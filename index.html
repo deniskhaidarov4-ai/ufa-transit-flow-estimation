@@ -5,10 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Transit Network Flow Estimator - Ufa</title>
     
-    <!-- Leaflet CSS -->
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-    
-    <!-- Custom CSS -->
     <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -86,52 +83,37 @@
         </div>
     </div>
 
-    <!-- Draggable Calibration Modal -->
+    <!-- Calibration Modal -->
     <div id="calibrationModal" class="modal-overlay">
         <div class="modal-content draggable-modal" id="calibrationModalContent">
             <h3 class="drag-handle">⚖️ Model Calibration</h3>
-            <div class="hint">Adjust the global scaling factors. β0 is the volume multiplier, β1 is demand elasticity, β2 is travel time decay.</div>
+            <div class="hint">Adjust the global scaling factors.</div>
             
             <div class="control-group">
-                <div class="slider-header">
-                    <label>Volume Scaling (β0)</label>
-                    <span id="modal_v0" class="slider-val">1.5</span>
-                </div>
+                <div class="slider-header"><label>Volume Scaling (β0)</label><span id="modal_v0" class="slider-val">1.5</span></div>
                 <input type="range" id="modal_b0" min="0.1" max="10" step="0.1" value="1.5">
             </div>
             <div class="control-group">
-                <div class="slider-header">
-                    <label>Demand Elasticity (β1)</label>
-                    <span id="modal_v1" class="slider-val">1.00</span>
-                </div>
+                <div class="slider-header"><label>Demand Elasticity (β1)</label><span id="modal_v1" class="slider-val">1.00</span></div>
                 <input type="range" id="modal_b1" min="0.5" max="2.5" step="0.05" value="1.0">
             </div>
             <div class="control-group">
-                <div class="slider-header">
-                    <label>Travel Time Decay (β2)</label>
-                    <span id="modal_v2" class="slider-val">1.30</span>
-                </div>
+                <div class="slider-header"><label>Travel Time Decay (β2)</label><span id="modal_v2" class="slider-val">1.30</span></div>
                 <input type="range" id="modal_b2" min="0.5" max="3.0" step="0.05" value="1.3">
             </div>
-
             <div class="modal-actions">
                 <button class="confirm-btn" id="closeCalibrationBtn" style="width: 100%;">Done</button>
             </div>
         </div>
     </div>
 
-    <!-- Draggable Global Calibration Modal -->
+    <!-- Global Calibration Modal -->
     <div id="globalCalibrationModal" class="modal-overlay">
         <div class="modal-content draggable-modal" id="globalCalibrationModalContent">
             <h3 class="drag-handle">🌍 Global Calibration</h3>
-            <p style="margin: 0; font-size: 13px; color: #495057;">Input actual ridership for existing routes to calibrate β0.</p>
-            
-            <div id="globalCalibrationList" style="display: flex; flex-direction: column; gap: 8px; margin: 10px 0;">
-                <!-- Route list will be injected here -->
-            </div>
-            
+            <p style="margin: 0; font-size: 13px; color: #495057;">Input actual ridership to calibrate β0.</p>
+            <div id="globalCalibrationList" style="display: flex; flex-direction: column; gap: 8px; margin: 10px 0;"></div>
             <button class="action-btn" id="calibrateWorkspaceBtn" style="width: 100%; background: #198754;">⚖️ Calibrate Workspace</button>
-            
             <div class="modal-actions" style="margin-top: 15px;">
                 <button class="cancel-btn" id="closeGlobalCalibrationBtn" style="width: 100%;">Close</button>
             </div>
@@ -152,13 +134,11 @@
 
         <div id="shareStatusBanner"></div>
 
-        <!-- Workspace Selector -->
         <div class="workspace-selector">
             <span style="font-weight: bold;">Workspace:</span>
             <select id="workspaceSelect"></select>
-            <button id="renameWorkspaceBtn" class="action-btn secondary" title="Rename Workspace">✏️</button>
-            <button id="newWorkspaceBtn" class="action-btn" title="Create New Workspace">➕ New</button>
-            
+            <button id="renameWorkspaceBtn" class="action-btn secondary">✏️</button>
+            <button id="newWorkspaceBtn" class="action-btn">➕ New</button>
             <div class="advanced-toggle" id="toggleAdvancedBtn">Advanced / Paste ID</div>
             <div id="advancedInputBlock" class="advanced-input">
                 <input type="text" id="workspaceIdInput" placeholder="Paste Workspace ID here">
@@ -166,7 +146,6 @@
             </div>
         </div>
 
-        <!-- Global Settings -->
         <div class="global-settings">
             <div>
                 <span>Color Mode:</span>
@@ -180,26 +159,21 @@
             </label>
         </div>
 
-        <!-- Route & Operator Management -->
         <div class="control-group">
             <div class="route-selector">
                 <select id="routeSelect"></select>
-                <button id="newRouteBtn" class="action-btn" title="Create New Route">➕</button>
+                <button id="newRouteBtn" class="action-btn">➕</button>
             </div>
-            
             <div style="display: flex; gap: 5px; margin-bottom: 5px;">
                 <button id="newOperatorBtn" class="action-btn secondary" style="width: 100%;">➕ Add New Operator</button>
             </div>
-
             <label style="font-size: 12px; text-transform: uppercase; color: #6c757d; margin-top: 5px;">Operators & Routes</label>
             <div id="visibilityTree" class="tree-container"></div>
         </div>
 
         <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
-
         <button id="addStopToggle" class="add-stop-btn">👆 Add Stop / Waypoint Mode: OFF</button>
 
-        <!-- Calibration Buttons (Replaced foldable sections) -->
         <div style="display: flex; gap: 10px; margin-top: 5px;">
             <button id="openCalibrationBtn" class="action-btn secondary" style="flex-grow: 1; padding: 10px;">⚖️ Calibrate Model</button>
             <button id="openGlobalCalibrationBtn" class="action-btn secondary" style="flex-grow: 1; padding: 10px;">🌍 Global Calibration</button>
@@ -207,7 +181,6 @@
 
         <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
 
-        <!-- Attraction Weights -->
         <div class="section-header" data-target="attractionSection">
             <h2>🏢 Attraction Weights</h2>
             <span id="attractionIcon">▼</span>
@@ -236,7 +209,6 @@
             </div>
             
             <div id="routeInsights" style="display: flex; flex-direction: column; gap: 10px;">
-                
                 <div class="metrics-grid">
                     <div class="metric-card">
                         <div class="metric-label">Total Daily Boardings</div>
@@ -247,37 +219,27 @@
                         <div id="totalDistance" class="metric-value">0.0 km</div>
                     </div>
                 </div>
-
                 <div style="display: flex; gap: 5px;">
-                    <button style="width: 100%; background: #0d6efd; padding: 6px;" id="openOverlapBtn" title="Compare Catchments">🔍 Compare Catchments</button>
-                    <button style="width: 100%; background: #6c757d; padding: 6px;" id="openMatrixBtn" title="O-D Matrix">🔢 View O-D Matrix</button>
+                    <button style="width: 100%; background: #0d6efd; padding: 6px;" id="openOverlapBtn">🔍 Compare Catchments</button>
+                    <button style="width: 100%; background: #6c757d; padding: 6px;" id="openMatrixBtn">🔢 View O-D Matrix</button>
                 </div>
-
                 <table id="segmentsTable">
-                    <thead>
-                        <tr><th>Segment Load</th><th>Km</th><th>Flow</th></tr>
-                    </thead>
+                    <thead><tr><th>Segment Load</th><th>Km</th><th>Flow</th></tr></thead>
                     <tbody></tbody>
                 </table>
-
                 <div id="manageStopsContainer" style="margin-top: 10px;">
                     <label style="font-size: 12px; text-transform: uppercase; color: #6c757d; font-weight: 600;">Manage Stops</label>
                     <div id="manageStopsList"></div>
                 </div>
-
                 <button id="clearBtn" style="background: #6c757d; margin-top: 10px;">🧹 Clear Current Route</button>
                 <button id="deleteBtn" style="background: #dc3545;">🗑️ Delete Current Route</button>
             </div>
         </div>
     </div>
 
-    <!-- Map Container -->
     <div id="map"></div>
 
-    <!-- Leaflet JS -->
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-    
-    <!-- Main Application Logic -->
     <script type="module" src="app.js"></script>
 </body>
 </html>
