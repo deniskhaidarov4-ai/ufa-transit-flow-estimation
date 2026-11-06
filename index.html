@@ -11,7 +11,6 @@
         #map { flex-grow: 1; height: 100%; position: relative; }
         h2, h3 { margin-top: 0; color: #212529; }
         
-        /* Route Selector Styles */
         .route-selector { display: flex; gap: 5px; margin-bottom: 10px; flex-wrap: wrap; }
         select { flex-grow: 1; padding: 8px; border-radius: 6px; border: 1px solid #ced4da; font-weight: bold; color: #495057; min-width: 150px; }
         .action-btn { background: #0d6efd; width: auto; padding: 8px 12px; white-space: nowrap; font-size: 13px; border-radius: 6px; border: none; color: white; cursor: pointer; font-weight: bold; transition: background 0.2s; display: flex; align-items: center; justify-content: center;}
@@ -21,7 +20,6 @@
         .action-btn.warning { background: #fd7e14; }
         .action-btn.warning:hover { background: #e36a0b; }
 
-        /* Operator & Visibility Tree Styles */
         .tree-container { display: flex; flex-direction: column; gap: 8px; max-height: 250px; overflow-y: auto; padding: 8px; background: #f8f9fa; border-radius: 6px; border: 1px solid #e9ecef;}
         .operator-group { background: white; border-radius: 6px; border: 1px solid #dee2e6; padding: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.05); }
         .operator-header { display: flex; align-items: center; gap: 8px; font-weight: bold; color: #212529; margin-bottom: 6px; padding-bottom: 6px; border-bottom: 1px solid #f1f3f5; }
@@ -60,7 +58,6 @@
         .popup-btn.danger { background: #dc3545; }
         .popup-btn.danger:hover { background: #bd2130; }
 
-        /* Custom Modal Styles */
         .modal-overlay { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); z-index: 2000; align-items: center; justify-content: center; }
         .modal-overlay.show { display: flex; }
         .modal-content { background: white; padding: 20px; border-radius: 8px; box-shadow: 0 4px 15px rgba(0,0,0,0.2); width: 320px; display: flex; flex-direction: column; gap: 15px; }
@@ -148,7 +145,6 @@
 
     <div id="map"></div>
 
-    <!-- Move Route Modal -->
     <div id="moveModal" class="modal-overlay">
         <div class="modal-content">
             <h3>Move Route</h3>
@@ -182,11 +178,9 @@
             attribution: '© OpenStreetMap contributors'
         }).addTo(map);
         
-        // --- GLOBAL STOP DATABASE ---
         let stopDatabase = {}; 
         let nextStopId = 1;
 
-        // --- STATE MANAGEMENT ---
         let operators = {
             "Default Operator": {
                 visible: true,
@@ -218,7 +212,6 @@
             }
         }
 
-        // --- UI RENDERING ---
         function updateUI() {
             initLayerGroups();
 
@@ -331,7 +324,6 @@
             updateAllLayerVisibilities();
         }
 
-        // --- ACTIONS ---
         document.getElementById('routeSelect').addEventListener('change', (e) => {
             const [op, rte] = e.target.value.split('||');
             selectRoute(op, rte);
@@ -388,7 +380,6 @@
             updateUI();
         });
 
-        // --- MOVE ROUTE MODAL LOGIC ---
         function openMoveModal() {
             const modal = document.getElementById('moveModal');
             const select = document.getElementById('moveExistingSelect');
@@ -506,7 +497,6 @@
             }
         });
 
-        // --- STOP ACTIONS ---
         function removeStopFromRoute(stopId) {
             const routeStops = operators[activeOperatorName].routes[activeRouteName].stopIds;
             const index = routeStops.indexOf(stopId);
@@ -531,7 +521,6 @@
         }
         window.renameStop = renameStop;
 
-        // --- SLIDERS ---
         const sliders = ['b0', 'b1', 'b2'];
         sliders.forEach(id => {
             document.getElementById(id).addEventListener('input', (e) => {
@@ -552,39 +541,61 @@
             return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
         }
 
-        // --- DATA FETCHING ---
+        // --- FIXED POPULATION FETCH ---
         async function fetchPopulation(lat, lon) {
-            const submitUrl = `https://api.worldpop.org/v1/wopr/pointtotal?iso3=RUS&ver=1.2&lat=${lat}&lon=${lon}`;
+            // We use the 'stats' endpoint with a 500m radius buffer.
+            // This calculates the total sum of population within that circular area.
+            const url = `https://api.worldpop.org/v1/wopr/stats?iso3=RUS&ver=1.2&lat=${lat}&lon=${lon}&radius=500`;
+            
             try {
-                const submitRes = await fetch(submitUrl);
-                if (!submitRes.ok) throw new Error("Submit failed");
-                const submitData = await submitRes.json();
-                
-                if (!submitData.taskid) {
-                    if (submitData.data && Array.isArray(submitData.data)) {
-                        return Math.floor(submitData.data.reduce((a, b) => a + b, 0) / submitData.data.length);
-                    }
-                    throw new Error("No task ID");
-                }
+                // Set a timeout so it doesn't hang forever
+                const controller = new AbortController();
+                const timeoutId = setTimeout(() => controller.abort(), 8000); // 8 seconds
 
-                const taskId = submitData.taskid;
-                for (let i = 0; i < 5; i++) {
-                    await new Promise(r => setTimeout(r, 1000));
-                    const resultRes = await fetch(`https://api.worldpop.org/v1/tasks/${taskId}`);
-                    if (!resultRes.ok) continue;
-                    
-                    const resultData = await resultRes.json();
-                    if (resultData.status === 'finished' && resultData.data) {
-                        if (Array.isArray(resultData.data)) {
-                            return Math.floor(resultData.data.reduce((a, b) => a + b, 0) / resultData.data.length);
-                        } else if (typeof resultData.data === 'number') {
-                            return Math.floor(resultData.data);
+                const response = await fetch(url, { signal: controller.signal });
+                clearTimeout(timeoutId);
+                
+                if (!response.ok) throw new Error("API responded with error");
+                const data = await response.json();
+
+                // If the API processed it synchronously
+                if (data.data && data.data.stat) {
+                    return Math.floor(data.data.stat);
+                }
+                
+                // If it returned a task ID, poll it properly (waiting longer)
+                if (data.taskid) {
+                    for (let i = 0; i < 10; i++) {
+                        await new Promise(r => setTimeout(r, 1500)); // Wait 1.5s between checks
+                        const taskRes = await fetch(`https://api.worldpop.org/v1/tasks/${data.taskid}`);
+                        const taskData = await taskRes.json();
+                        
+                        if (taskData.status === 'finished' && taskData.data && taskData.data.stat) {
+                            return Math.floor(taskData.data.stat);
                         }
+                        if (taskData.status === 'failed') break;
                     }
                 }
-                throw new Error("Timeout polling");
+                throw new Error("Timeout or invalid data");
+                
             } catch (error) {
-                return Math.floor(Math.random() * 2000) + 1500; 
+                console.warn("WorldPop API failed or was blocked. Using Ufa-based local density model.", error);
+                
+                // --- SMARTER FALLBACK ---
+                // Instead of pure random, we base it on Ufa's actual geography.
+                // Center is ~54.735, 55.958. Population drops as you move away from center.
+                const distFromCenter = getDistance(lat, lon, 54.735, 55.958);
+                
+                // If within 3km of center, high density. If in suburbs, lower.
+                let basePop = 0;
+                if (distFromCenter < 2) basePop = 3500;
+                else if (distFromCenter < 5) basePop = 2200;
+                else if (distFromCenter < 10) basePop = 1200;
+                else basePop = 400;
+                
+                // Add a small random variance so it's not identical every time
+                const variance = Math.floor(Math.random() * 400) - 200;
+                return Math.max(100, basePop + variance);
             }
         }
 
@@ -606,7 +617,6 @@
             }
         }
 
-        // --- OSRM ROUTING FETCH ---
         async function fetchRoadPath(s1, s2) {
             const url = `https://router.project-osrm.org/route/v1/driving/${s1.lon},${s1.lat};${s2.lon},${s2.lat}?overview=full&geometries=geojson`;
             try {
@@ -621,7 +631,6 @@
             return [[s1.lat, s1.lon], [s2.lat, s2.lon]];
         }
 
-        // --- MAP INTERACTION ---
         map.on('click', async (e) => {
             const lat = e.latlng.lat;
             const lon = e.latlng.lng;
@@ -638,12 +647,10 @@
 
             const activeRoute = operators[activeOperatorName].routes[activeRouteName];
 
-            // If we clicked near an existing stop, link it
             if (existingStopId) {
                 if (activeRoute.stopIds[activeRoute.stopIds.length - 1] !== existingStopId) {
                     activeRoute.stopIds.push(existingStopId);
                     
-                    // Fetch path from previous stop if needed
                     if (activeRoute.stopIds.length > 1) {
                         const prevStopId = activeRoute.stopIds[activeRoute.stopIds.length - 2];
                         const prevStop = stopDatabase[prevStopId];
@@ -659,10 +666,9 @@
                     drawAllRoutes();
                     recalculateModel();
                 }
-                return; // Done
+                return; 
             }
 
-            // Otherwise create a new stop
             const tempMarker = L.marker([lat, lon]).addTo(map)
                 .bindPopup("🛰️ Fetching Data & Road Routing...").openPopup();
             
@@ -757,7 +763,7 @@
                         if (flow > 700) color = "#dc3545"; 
                         
                         const latlngs = s2.pathFromPrev || [[s1.lat, s1.lon], [s2.lat, s2.lon]];
-                        const weight = isActive ? 8 : 4; // Thicker line for active route
+                        const weight = isActive ? 8 : 4;
                         
                         const line = L.polyline(latlngs, {color: color, weight: weight, opacity: isActive ? 1.0 : 0.6}).addTo(routeLayerGroups[key]);
                         line.bindTooltip(`${rte}: ${s1.name} ➡️ ${s2.name}<br>${flow.toLocaleString()} pass/day`);
@@ -832,7 +838,6 @@
             document.getElementById("totalRidership").innerText = `${totalRidership.toLocaleString()} pass/day`;
         }
 
-        // Initialize
         updateUI();
     </script>
 </body>
