@@ -542,7 +542,6 @@
             });
         });
 
-        // Distance Calculator (Haversine)
         function getDistance(lat1, lon1, lat2, lon2) {
             const R = 6371; 
             const dLat = (lat2 - lat1) * Math.PI / 180;
@@ -607,22 +606,18 @@
             }
         }
 
-        // --- NEW: OSRM ROUTING FETCH ---
+        // --- OSRM ROUTING FETCH ---
         async function fetchRoadPath(s1, s2) {
-            // OSRM expects lon,lat
             const url = `https://router.project-osrm.org/route/v1/driving/${s1.lon},${s1.lat};${s2.lon},${s2.lat}?overview=full&geometries=geojson`;
             try {
                 const response = await fetch(url);
                 const data = await response.json();
                 if (data.routes && data.routes.length > 0) {
-                    // data.routes[0].geometry.coordinates is an array of [lon, lat]
-                    // Leaflet needs [lat, lon]
                     return data.routes[0].geometry.coordinates.map(coord => [coord[1], coord[0]]);
                 }
             } catch (e) {
                 console.warn("OSRM Routing failed, using straight line.");
             }
-            // Fallback to straight line if API fails
             return [[s1.lat, s1.lon], [s2.lat, s2.lon]];
         }
 
@@ -631,7 +626,6 @@
             const lat = e.latlng.lat;
             const lon = e.latlng.lng;
             
-            // 1. Check if we clicked near an existing stop (within ~50 meters)
             let existingStopId = null;
             for (let id in stopDatabase) {
                 const s = stopDatabase[id];
@@ -644,17 +638,31 @@
 
             const activeRoute = operators[activeOperatorName].routes[activeRouteName];
 
-            // 2. If we found an existing stop, link it directly
+            // If we clicked near an existing stop, link it
             if (existingStopId) {
-                if (!activeRoute.stopIds.includes(existingStopId)) {
+                if (activeRoute.stopIds[activeRoute.stopIds.length - 1] !== existingStopId) {
                     activeRoute.stopIds.push(existingStopId);
+                    
+                    // Fetch path from previous stop if needed
+                    if (activeRoute.stopIds.length > 1) {
+                        const prevStopId = activeRoute.stopIds[activeRoute.stopIds.length - 2];
+                        const prevStop = stopDatabase[prevStopId];
+                        const currentStop = stopDatabase[existingStopId];
+                        
+                        fetchRoadPath(prevStop, currentStop).then(path => {
+                            currentStop.pathFromPrev = path;
+                            drawAllRoutes();
+                            recalculateModel();
+                        });
+                    }
+                    
                     drawAllRoutes();
                     recalculateModel();
                 }
-                return;
+                return; // Done
             }
 
-            // 3. Create a new stop
+            // Otherwise create a new stop
             const tempMarker = L.marker([lat, lon]).addTo(map)
                 .bindPopup("🛰️ Fetching Data & Road Routing...").openPopup();
             
@@ -673,19 +681,14 @@
                 population, 
                 pois, 
                 name: `Stop ${nextStopId - 1}`,
-                pathToNext: null // Will be populated when the next stop is added
+                pathFromPrev: null 
             };
             
-            // Add to current route
-            const stopIds = activeRoute.stopIds;
-            
-            // If this isn't the first stop, fetch the road path from the previous stop
-            if (stopIds.length > 0) {
-                const prevStopId = stopIds[stopIds.length - 1];
+            if (activeRoute.stopIds.length > 0) {
+                const prevStopId = activeRoute.stopIds[activeRoute.stopIds.length - 1];
                 const prevStop = stopDatabase[prevStopId];
                 const newStop = stopDatabase[newId];
                 
-                // Note: Since this is async, we update the database reference
                 fetchRoadPath(prevStop, newStop).then(path => {
                     newStop.pathFromPrev = path;
                     drawAllRoutes();
@@ -693,7 +696,7 @@
                 });
             }
             
-            stopIds.push(newId);
+            activeRoute.stopIds.push(newId);
             drawAllRoutes();
             recalculateModel();
         });
@@ -701,7 +704,6 @@
         function drawAllRoutes() {
             globalMarkerLayer.clearLayers();
 
-            // 1. Draw all physical stops
             for (let id in stopDatabase) {
                 const s = stopDatabase[id];
                 
@@ -727,13 +729,13 @@
                 marker.bindPopup(popupHTML);
             }
 
-            // 2. Draw the route lines
             for (let op in operators) {
                 for (let rte in operators[op].routes) {
                     const key = getRouteKey(op, rte);
                     routeLayerGroups[key].clearLayers();
                     
                     const routeStopIds = operators[op].routes[rte].stopIds;
+                    const isActive = (op === activeOperatorName && rte === activeRouteName);
                     
                     for (let i = 0; i < routeStopIds.length - 1; i++) {
                         const s1 = stopDatabase[routeStopIds[i]];
@@ -754,11 +756,10 @@
                         if (flow > 250) color = "#fd7e14"; 
                         if (flow > 700) color = "#dc3545"; 
                         
-                        // Use cached road path if it exists, otherwise fallback to straight line
-                        // Note: s2.pathFromPrev is the path from s1 to s2
                         const latlngs = s2.pathFromPrev || [[s1.lat, s1.lon], [s2.lat, s2.lon]];
+                        const weight = isActive ? 8 : 4; // Thicker line for active route
                         
-                        const line = L.polyline(latlngs, {color: color, weight: 6, opacity: 0.85}).addTo(routeLayerGroups[key]);
+                        const line = L.polyline(latlngs, {color: color, weight: weight, opacity: isActive ? 1.0 : 0.6}).addTo(routeLayerGroups[key]);
                         line.bindTooltip(`${rte}: ${s1.name} ➡️ ${s2.name}<br>${flow.toLocaleString()} pass/day`);
                     }
                 }
