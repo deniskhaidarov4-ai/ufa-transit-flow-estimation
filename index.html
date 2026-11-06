@@ -131,8 +131,11 @@
 
         /* Workspace Selector */
         .workspace-selector { display: flex; gap: 5px; align-items: center; margin-bottom: 10px; background: #e9ecef; padding: 8px; border-radius: 6px; font-size: 12px; flex-wrap: wrap; }
-        .workspace-selector input { flex-grow: 1; padding: 6px; border-radius: 4px; border: 1px solid #ced4da; font-size: 12px; min-width: 100px; }
+        .workspace-selector select { flex-grow: 1; padding: 6px; border-radius: 4px; border: 1px solid #ced4da; font-size: 12px; min-width: 100px; }
         .workspace-selector button { width: auto; padding: 6px 10px; font-size: 12px; }
+        .advanced-toggle { font-size: 11px; color: #0d6efd; cursor: pointer; text-decoration: underline; width: 100%; text-align: right; margin-top: 2px;}
+        .advanced-input { display: none; width: 100%; margin-top: 5px; }
+        .advanced-input input { width: 100%; padding: 6px; border-radius: 4px; border: 1px solid #ced4da; font-size: 12px; }
     </style>
 </head>
 <body>
@@ -221,9 +224,15 @@
         <!-- Workspace Selector -->
         <div class="workspace-selector">
             <span style="font-weight: bold;">Workspace:</span>
-            <input type="text" id="workspaceIdInput" placeholder="Enter Workspace ID">
-            <button id="loadWorkspaceBtn" class="action-btn" title="Load Workspace">Load</button>
-            <button id="newWorkspaceBtn" class="action-btn secondary" title="Create New Workspace">New</button>
+            <select id="workspaceSelect"></select>
+            <button id="renameWorkspaceBtn" class="action-btn secondary" title="Rename Workspace">✏️</button>
+            <button id="newWorkspaceBtn" class="action-btn" title="Create New Workspace">➕ New</button>
+            
+            <div class="advanced-toggle" onclick="document.getElementById('advancedInputBlock').style.display = document.getElementById('advancedInputBlock').style.display === 'block' ? 'none' : 'block'">Advanced / Paste ID</div>
+            <div id="advancedInputBlock" class="advanced-input">
+                <input type="text" id="workspaceIdInput" placeholder="Paste Workspace ID here">
+                <button id="loadWorkspaceBtn" class="action-btn" style="width: 100%; margin-top: 5px;">Load ID</button>
+            </div>
         </div>
 
         <div class="global-settings">
@@ -363,7 +372,7 @@
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-app.js";
         import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut, setPersistence, browserLocalPersistence } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-auth.js";
-        import { getFirestore, doc, setDoc, getDoc } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-firestore.js";
+        import { getFirestore, doc, setDoc, getDoc, getDocs, collection, query, where } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-firestore.js";
 
         const firebaseConfig = {
             apiKey: "AIzaSyAU-yVukYVcHxFEqW_QDYKta_pAQ514J-k",
@@ -387,6 +396,10 @@
         window.firebaseDoc = doc;
         window.firebaseSetDoc = setDoc;
         window.firebaseGetDoc = getDoc;
+        window.firebaseGetDocs = getDocs;
+        window.firebaseCollection = collection;
+        window.firebaseQuery = query;
+        window.firebaseWhere = where;
 
         document.getElementById('loginBtn').addEventListener('click', async () => {
             const email = document.getElementById('authEmail').value;
@@ -461,6 +474,7 @@
 
         let isFirebaseReady = false;
         let saveTimeout = null;
+        let allMyWorkspaces = []; // To hold list of {id, name}
 
         // --- UI TOGGLES ---
         function toggleSection(sectionId) {
@@ -499,21 +513,123 @@
         });
 
         // --- WORKSPACE MANAGEMENT ---
-        document.getElementById('loadWorkspaceBtn').addEventListener('click', () => {
-            const inputId = document.getElementById('workspaceIdInput').value.trim();
-            if (!inputId) { alert("Please enter a Workspace ID."); return; }
+        async function loadWorkspaceList() {
+            if (!window.currentUserId) return;
             
-            localStorage.setItem('myWorkspaceId', inputId);
-            window.location.href = `${window.location.pathname}?workspace=${inputId}`;
+            const select = document.getElementById('workspaceSelect');
+            select.innerHTML = "<option value=''>Loading...</option>";
+            
+            try {
+                const q = window.firebaseQuery(window.firebaseCollection(window.firebaseDb, "workspaces"), window.firebaseWhere("ownerId", "==", window.currentUserId));
+                const snap = await window.firebaseGetDocs(q);
+                
+                allMyWorkspaces = [];
+                snap.forEach(doc => {
+                    const data = doc.data();
+                    let wsName = "Untitled Workspace";
+                    try {
+                        const parsed = JSON.parse(data.data);
+                        if (parsed.workspaceName) wsName = parsed.workspaceName;
+                    } catch(e) {}
+                    allMyWorkspaces.push({ id: doc.id, name: wsName });
+                });
+
+                // If no workspaces exist, create the first one
+                if (allMyWorkspaces.length === 0) {
+                    const newId = 'ws_' + Math.random().toString(36).substr(2, 9) + Date.now().toString(36);
+                    await window.firebaseSetDoc(window.firebaseDoc(window.firebaseDb, "workspaces", newId), { 
+                        ownerId: window.currentUserId,
+                        data: JSON.stringify({ workspaceName: "My First Workspace", operators: {}, stopDatabase: {} })
+                    });
+                    allMyWorkspaces.push({ id: newId, name: "My First Workspace" });
+                }
+
+                select.innerHTML = "";
+                allMyWorkspaces.forEach(ws => {
+                    const opt = document.createElement('option');
+                    opt.value = ws.id;
+                    opt.innerText = ws.name;
+                    select.appendChild(opt);
+                });
+
+                // Set active workspace
+                if (workspaceUrlId && allMyWorkspaces.find(w => w.id === workspaceUrlId)) {
+                    activeWorkspaceId = workspaceUrlId;
+                    isViewingShared = false;
+                } else if (localStorage.getItem('myWorkspaceId') && allMyWorkspaces.find(w => w.id === localStorage.getItem('myWorkspaceId'))) {
+                    activeWorkspaceId = localStorage.getItem('myWorkspaceId');
+                    isViewingShared = false;
+                } else {
+                    activeWorkspaceId = allMyWorkspaces[0].id;
+                    isViewingShared = false;
+                }
+
+                select.value = activeWorkspaceId;
+                localStorage.setItem('myWorkspaceId', activeWorkspaceId);
+                
+                await loadState();
+
+            } catch (e) {
+                console.error("Error loading workspace list:", e);
+                select.innerHTML = "<option value=''>Error loading</option>";
+            }
+        }
+
+        document.getElementById('workspaceSelect').addEventListener('change', (e) => {
+            const selectedId = e.target.value;
+            if (!selectedId) return;
+            localStorage.setItem('myWorkspaceId', selectedId);
+            window.location.href = `${window.location.pathname}?workspace=${selectedId}`;
         });
 
-        document.getElementById('newWorkspaceBtn').addEventListener('click', () => {
+        document.getElementById('newWorkspaceBtn').addEventListener('click', async () => {
             if (!window.currentUserId) return;
-            const newId = prompt("Enter a name/ID for your new workspace:", "my-workspace-" + Date.now().toString(36));
-            if (!newId) return;
-            
-            localStorage.setItem('myWorkspaceId', newId);
-            window.location.href = `${window.location.pathname}?workspace=${newId}`;
+            const name = prompt("Enter a name for your new workspace:", "New Scenario");
+            if (!name) return;
+
+            const newId = 'ws_' + Math.random().toString(36).substr(2, 9) + Date.now().toString(36);
+            try {
+                await window.firebaseSetDoc(window.firebaseDoc(window.firebaseDb, "workspaces", newId), { 
+                    ownerId: window.currentUserId,
+                    data: JSON.stringify({ workspaceName: name, operators: {}, stopDatabase: {} })
+                });
+                localStorage.setItem('myWorkspaceId', newId);
+                window.location.href = `${window.location.pathname}?workspace=${newId}`;
+            } catch (e) {
+                alert("Error creating workspace: " + e.message);
+            }
+        });
+
+        document.getElementById('renameWorkspaceBtn').addEventListener('click', async () => {
+            if (!activeWorkspaceId) return;
+            const currentWs = allMyWorkspaces.find(w => w.id === activeWorkspaceId);
+            const currentName = currentWs ? currentWs.name : "Workspace";
+            const newName = prompt("Rename this workspace:", currentName);
+            if (!newName || newName === currentName) return;
+
+            try {
+                const docRef = window.firebaseDoc(window.firebaseDb, "workspaces", activeWorkspaceId);
+                const docSnap = await window.firebaseGetDoc(docRef);
+                if (docSnap.exists()) {
+                    const state = JSON.parse(docSnap.data().data);
+                    state.workspaceName = newName;
+                    await window.firebaseSetDoc(docRef, { data: JSON.stringify(state), ownerId: window.currentUserId });
+                    
+                    // Update local list and UI
+                    currentWs.name = newName;
+                    document.getElementById('workspaceSelect').selectedOptions[0].innerText = newName;
+                    alert("Workspace renamed!");
+                }
+            } catch (e) {
+                alert("Error renaming workspace: " + e.message);
+            }
+        });
+
+        document.getElementById('loadWorkspaceBtn').addEventListener('click', () => {
+            const inputId = document.getElementById('workspaceIdInput').value.trim();
+            if (!inputId) { alert("Please paste a Workspace ID."); return; }
+            localStorage.setItem('myWorkspaceId', inputId);
+            window.location.href = `${window.location.pathname}?workspace=${inputId}`;
         });
 
         function toggleAddMode() {
@@ -815,6 +931,7 @@
             clearTimeout(saveTimeout);
             saveTimeout = setTimeout(async () => {
                 const state = {
+                    workspaceName: (allMyWorkspaces.find(w => w.id === activeWorkspaceId) || {}).name || "Workspace",
                     stopDatabase,
                     nextStopId,
                     operators,
@@ -848,32 +965,7 @@
         }
 
         async function loadState() {
-            if (!isFirebaseReady || !window.currentUserId) return;
-
-            // Determine which workspace to load
-            if (workspaceUrlId) {
-                activeWorkspaceId = workspaceUrlId;
-                // Check if we are the owner
-                const docSnap = await window.firebaseGetDoc(window.firebaseDoc(window.firebaseDb, "workspaces", activeWorkspaceId));
-                if (docSnap.exists() && docSnap.data().ownerId === window.currentUserId) {
-                    isViewingShared = false; // We are the owner viewing our own link
-                    localStorage.setItem('myWorkspaceId', activeWorkspaceId);
-                } else {
-                    isViewingShared = true;
-                }
-            } else {
-                activeWorkspaceId = localStorage.getItem('myWorkspaceId');
-                if (!activeWorkspaceId) {
-                    // First time login, create a default workspace
-                    activeWorkspaceId = 'ws_' + Math.random().toString(36).substr(2, 9) + Date.now().toString(36);
-                    localStorage.setItem('myWorkspaceId', activeWorkspaceId);
-                    console.log("Created new workspace:", activeWorkspaceId);
-                }
-                isViewingShared = false;
-            }
-
-            // Update input field
-            document.getElementById('workspaceIdInput').value = activeWorkspaceId;
+            if (!isFirebaseReady || !activeWorkspaceId) return;
 
             const banner = document.getElementById('shareStatusBanner');
             if (isViewingShared) {
@@ -881,15 +973,18 @@
                 banner.className = '';
                 banner.innerText = "👁️ Loading shared workspace...";
                 document.getElementById('userStatusBar').style.display = 'none';
-                document.getElementById('workspaceIdInput').disabled = true;
-                document.getElementById('loadWorkspaceBtn').disabled = true;
-                document.getElementById('newWorkspaceBtn').disabled = true;
             }
 
             try {
                 const docSnap = await window.firebaseGetDoc(window.firebaseDoc(window.firebaseDb, "workspaces", activeWorkspaceId));
                 if (docSnap.exists()) {
                     const docData = docSnap.data();
+                    
+                    if (docData.ownerId !== window.currentUserId) {
+                        isViewingShared = true; 
+                        document.getElementById('userStatusBar').style.display = 'none';
+                    }
+
                     const state = JSON.parse(docData.data);
                     
                     if (state.operators) {
@@ -936,10 +1031,10 @@
                     if (isViewingShared) {
                         const routeCount = Object.keys(operators).reduce((acc, op) => acc + Object.keys(operators[op].routes).length, 0);
                         const stopCount = Object.keys(stopDatabase).length;
-                        banner.innerText = `👁️ Read-Only View — Loaded ${routeCount} route(s) and ${stopCount} stop(s). Click "Load" with your own Workspace ID to return.`;
+                        banner.innerText = `👁️ Read-Only View — Loaded ${routeCount} route(s) and ${stopCount} stop(s).`;
                     }
                 } else {
-                    console.warn("Workspace not found. Starting fresh.");
+                    console.warn("Workspace not found.");
                     if (isViewingShared) {
                         banner.className = 'error';
                         banner.innerText = "❌ Workspace not found. Ask the owner to re-share.";
@@ -960,7 +1055,7 @@
 
         window.addEventListener('firebaseReady', async () => {
             isFirebaseReady = true;
-            await loadState();
+            await loadWorkspaceList();
         });
 
         // --- APP LOGIC ---
