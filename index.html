@@ -119,33 +119,13 @@
         .matrix-cell-val { font-weight: bold; color: #0d6efd; }
         .matrix-cell-zero { color: #adb5bd; }
         
-        .reorder-btn { 
-            background: #e2e6ea; 
-            border: 1px solid #adb5bd; 
-            color: #212529; 
-            padding: 3px 6px; 
-            border-radius: 4px; 
-            cursor: pointer; 
-            font-size: 12px; 
-            transition: all 0.1s;
-        }
+        .reorder-btn { background: #e2e6ea; border: 1px solid #adb5bd; color: #212529; padding: 3px 6px; border-radius: 4px; cursor: pointer; font-size: 12px; transition: all 0.1s;}
         .reorder-btn:hover:not(:disabled) { background: #ced4da; border-color: #6c757d; }
         .reorder-btn:disabled { opacity: 0.4; cursor: not-allowed; }
         
-        .delete-link { 
-            color: #dc3545; 
-            cursor: pointer; 
-            font-weight: bold; 
-            text-decoration: none; 
-            font-size: 12px; 
-            margin-left: 8px;
-            border: 1px solid #dc3545;
-            padding: 2px 6px;
-            border-radius: 4px;
-        }
+        .delete-link { color: #dc3545; cursor: pointer; font-weight: bold; text-decoration: none; font-size: 12px; margin-left: 8px; border: 1px solid #dc3545; padding: 2px 6px; border-radius: 4px;}
         .delete-link:hover { background: #dc3545; color: white; }
 
-        /* Share Status Banner */
         #shareStatusBanner { display: none; background: #d1e7dd; color: #0f5132; padding: 10px; border-radius: 6px; font-size: 13px; font-weight: bold; margin-bottom: 10px; border: 1px solid #badbcc; }
         #shareStatusBanner.error { background: #f8d7da; color: #842029; border-color: #f5c2c7; }
     </style>
@@ -434,8 +414,9 @@
     <script>
         const PROJECT_OWNER_EMAIL = "deniskhaidarov4@gmail.com"; 
         const urlParams = new URLSearchParams(window.location.search);
-        const viewId = urlParams.get('view');
+        const workspaceUrlId = urlParams.get('workspace');
         let isViewingShared = false;
+        let activeWorkspaceId = null;
 
         const map = L.map('map').setView([54.735, 55.958], 12);
         L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -495,10 +476,10 @@
 
         // --- SHARE BUTTON LOGIC ---
         document.getElementById('shareBtn').addEventListener('click', () => {
-            if (!window.currentUserId) return;
-            const shareUrl = `${window.location.origin}${window.location.pathname}?view=${window.currentUserId}`;
+            if (!activeWorkspaceId) return;
+            const shareUrl = `${window.location.origin}${window.location.pathname}?workspace=${activeWorkspaceId}`;
             navigator.clipboard.writeText(shareUrl).then(() => {
-                alert("Share link copied to clipboard!\n\nAnyone with this link can view your routes (they will need to log in to the app to view them).");
+                alert("Workspace link copied!\n\nAnyone with this link can view this workspace (Read-Only).");
             }).catch(err => {
                 alert("Failed to copy link: " + err);
             });
@@ -600,6 +581,7 @@
 
         // --- ROUTE SETTINGS MODAL ---
         function openRouteSettings(op, rte) {
+            if (isViewingShared) return;
             if (window.currentUserEmail !== PROJECT_OWNER_EMAIL && operators[op].routes[rte].creator !== window.currentUserEmail) {
                 alert("Only the creator or Owner can edit settings.");
                 return;
@@ -759,6 +741,7 @@
         }
 
         function toggleGlobalLock() {
+            if (isViewingShared) return;
             if (window.currentUserEmail !== PROJECT_OWNER_EMAIL) {
                 alert("Only the Project Owner can toggle the global workspace lock.");
                 return;
@@ -769,6 +752,7 @@
         }
 
         function toggleRouteLock(op, rte) {
+            if (isViewingShared) return;
             const route = operators[op].routes[rte];
             if (window.currentUserEmail !== PROJECT_OWNER_EMAIL && route.creator !== window.currentUserEmail) {
                 alert("Only the creator or Owner can lock/unlock this route.");
@@ -781,6 +765,7 @@
         window.toggleRouteLock = toggleRouteLock;
 
         function toggleRouteCategory(op, rte) {
+            if (isViewingShared) return;
             if (window.currentUserEmail !== PROJECT_OWNER_EMAIL && operators[op].routes[rte].creator !== window.currentUserEmail) {
                 alert("Only the creator or Owner can change the category.");
                 return;
@@ -794,7 +779,7 @@
 
         // --- CLOUD SAVE & LOAD ---
         async function saveState() {
-            if (isViewingShared || !isFirebaseReady || !window.currentUserId) return;
+            if (isViewingShared || !isFirebaseReady || !activeWorkspaceId) return;
 
             clearTimeout(saveTimeout);
             saveTimeout = setTimeout(async () => {
@@ -807,6 +792,7 @@
                     isWorkspaceLocked,
                     globalColorMode,
                     showCatchment,
+                    ownerId: window.currentUserId,
                     weights: {
                         edu: document.getElementById('w_edu').value,
                         health: document.getElementById('w_health').value,
@@ -822,8 +808,8 @@
                 };
 
                 try {
-                    await window.firebaseSetDoc(window.firebaseDoc(window.firebaseDb, "saves", window.currentUserId), { data: JSON.stringify(state) });
-                    console.log("☁️ Saved to cloud.");
+                    await window.firebaseSetDoc(window.firebaseDoc(window.firebaseDb, "workspaces", activeWorkspaceId), { data: JSON.stringify(state), ownerId: window.currentUserId });
+                    console.log("☁️ Saved to workspace:", activeWorkspaceId);
                 } catch (e) {
                     console.error("Error saving to cloud:", e);
                 }
@@ -833,26 +819,45 @@
         async function loadState() {
             if (!isFirebaseReady || !window.currentUserId) return;
 
-            const targetUserId = viewId ? viewId : window.currentUserId;
-            isViewingShared = (viewId && viewId !== window.currentUserId);
+            // Determine which workspace to load
+            if (workspaceUrlId) {
+                activeWorkspaceId = workspaceUrlId;
+                isViewingShared = true;
+            } else {
+                activeWorkspaceId = localStorage.getItem('myWorkspaceId');
+                if (!activeWorkspaceId) {
+                    // Create a new workspace for this user
+                    activeWorkspaceId = 'ws_' + Math.random().toString(36).substr(2, 9) + Date.now().toString(36);
+                    localStorage.setItem('myWorkspaceId', activeWorkspaceId);
+                    console.log("Created new workspace:", activeWorkspaceId);
+                }
+                isViewingShared = false;
+            }
 
-            // Show share status banner
             const banner = document.getElementById('shareStatusBanner');
             if (isViewingShared) {
                 banner.style.display = 'block';
                 banner.className = '';
-                banner.innerText = "👁️ Loading shared network...";
-
+                banner.innerText = "👁️ Loading shared workspace...";
                 document.getElementById('userStatusBar').style.display = 'none';
-                document.getElementById('sidebar').querySelectorAll('button, input, select').forEach(el => {
-                    if (el.id !== 'logoutBtn') el.disabled = true;
-                });
             }
 
             try {
-                const docSnap = await window.firebaseGetDoc(window.firebaseDoc(window.firebaseDb, "saves", targetUserId));
+                const docSnap = await window.firebaseGetDoc(window.firebaseDoc(window.firebaseDb, "workspaces", activeWorkspaceId));
                 if (docSnap.exists()) {
-                    const state = JSON.parse(docSnap.data().data);
+                    const docData = docSnap.data();
+                    
+                    // If this is the owner, ensure the ID matches
+                    if (!isViewingShared && docData.ownerId !== window.currentUserId) {
+                        console.warn("Workspace owner mismatch, generating a new workspace.");
+                        activeWorkspaceId = 'ws_' + Math.random().toString(36).substr(2, 9) + Date.now().toString(36);
+                        localStorage.setItem('myWorkspaceId', activeWorkspaceId);
+                        isViewingShared = false;
+                        banner.style.display = 'none';
+                        return;
+                    }
+
+                    const state = JSON.parse(docData.data);
                     
                     if (state.operators) {
                         for (let op in state.operators) {
@@ -901,10 +906,10 @@
                         banner.innerText = `👁️ Read-Only View — Loaded ${routeCount} route(s) and ${stopCount} stop(s)`;
                     }
                 } else {
-                    console.warn("No saved data found at", targetUserId);
+                    console.warn("Workspace not found. Starting fresh.");
                     if (isViewingShared) {
                         banner.className = 'error';
-                        banner.innerText = "❌ No shared data found at this link. Ask the owner to re-share.";
+                        banner.innerText = "❌ Workspace not found. Ask the owner to re-share.";
                     }
                 }
             } catch (e) {
@@ -917,7 +922,6 @@
             
             initLayerGroups();
             updateUI();
-            // CRITICAL FIX: Force layers onto the map after loading shared data
             updateAllLayerVisibilities();
         }
 
