@@ -51,8 +51,8 @@
                 <input type="color" id="rs_color" style="height: 40px; cursor: pointer;">
             </div>
             <div class="modal-actions">
-                <button class="cancel-btn" onclick="closeRouteSettings()">Cancel</button>
-                <button class="confirm-btn" onclick="applyRouteSettings()">Apply</button>
+                <button class="cancel-btn" id="closeRouteSettingsBtn">Cancel</button>
+                <button class="confirm-btn" id="applyRouteSettingsBtn">Apply</button>
             </div>
         </div>
     </div>
@@ -68,8 +68,8 @@
             </div>
             <div id="overlapResults" style="display: none; margin-top: 15px; background: #f8f9fa; padding: 10px; border-radius: 6px; border: 1px solid #dee2e6; font-size: 13px;"></div>
             <div class="modal-actions">
-                <button class="cancel-btn" onclick="closeOverlapModal()">Close</button>
-                <button class="confirm-btn" onclick="runOverlapAnalysis()">Analyze</button>
+                <button class="cancel-btn" id="closeOverlapModalBtn">Close</button>
+                <button class="confirm-btn" id="runOverlapAnalysisBtn">Analyze</button>
             </div>
         </div>
     </div>
@@ -81,7 +81,7 @@
             <p style="margin: 0; font-size: 13px; color: #495057;">Origin (rows) to Destination (columns) daily flows.</p>
             <div id="matrixContainer" class="matrix-container"></div>
             <div class="modal-actions">
-                <button class="cancel-btn" onclick="closeMatrixModal()">Close</button>
+                <button class="cancel-btn" id="closeMatrixModalBtn">Close</button>
             </div>
         </div>
     </div>
@@ -91,7 +91,7 @@
         <div id="userStatusBar" style="display: none;">
             <span>☁️ Cloud Synced</span>
             <div style="display: flex; gap: 5px;">
-                <button id="globalLockBtn" onclick="toggleGlobalLock()" title="Lock Entire Workspace">🔓 Lock All</button>
+                <button id="globalLockBtn" title="Lock Entire Workspace">🔓 Lock All</button>
                 <button id="shareBtn" title="Copy Share Link">🔗 Share</button>
                 <button id="inviteBtn" title="Invite Editor">👥 Invite</button>
                 <button id="logoutBtn">Log Out</button>
@@ -107,7 +107,7 @@
             <button id="renameWorkspaceBtn" class="action-btn secondary" title="Rename Workspace">✏️</button>
             <button id="newWorkspaceBtn" class="action-btn" title="Create New Workspace">➕ New</button>
             
-            <div class="advanced-toggle" onclick="document.getElementById('advancedInputBlock').style.display = document.getElementById('advancedInputBlock').style.display === 'block' ? 'none' : 'block'">Advanced / Paste ID</div>
+            <div class="advanced-toggle" id="toggleAdvancedBtn">Advanced / Paste ID</div>
             <div id="advancedInputBlock" class="advanced-input">
                 <input type="text" id="workspaceIdInput" placeholder="Paste Workspace ID here">
                 <button id="loadWorkspaceBtn" class="action-btn" style="width: 100%; margin-top: 5px;">Load ID</button>
@@ -118,13 +118,13 @@
         <div class="global-settings">
             <div>
                 <span>Color Mode:</span>
-                <select id="colorModeSelect" onchange="toggleColorMode(this.value)">
+                <select id="colorModeSelect">
                     <option value="flow">Load Flow</option>
                     <option value="route">Route Identity</option>
                 </select>
             </div>
             <label class="checkbox-group">
-                <input type="checkbox" id="catchmentToggle" onchange="toggleCatchment(this.checked)"> Show 400m Catchments
+                <input type="checkbox" id="catchmentToggle"> Show 400m Catchments
             </label>
         </div>
 
@@ -145,28 +145,28 @@
 
         <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
 
-        <button id="addStopToggle" class="add-stop-btn" onclick="toggleAddMode()">👆 Add Stop / Waypoint Mode: OFF</button>
+        <button id="addStopToggle" class="add-stop-btn">👆 Add Stop / Waypoint Mode: OFF</button>
 
         <!-- Attraction Weights -->
-        <div class="section-header" onclick="toggleSection('attractionSection')">
+        <div class="section-header" data-target="attractionSection">
             <h2>🏢 Attraction Weights</h2>
             <span id="attractionIcon">▼</span>
         </div>
         <div id="attractionSection" class="section-content">
             <div class="hint">Adjust the trip-generation weight of different POI categories.</div>
             <div class="weight-grid">
-                <span>🎓 Education</span><input type="number" id="w_edu" value="4.0" step="0.5" min="0" onchange="saveState(); recalculateModel();">
-                <span>🏥 Health</span><input type="number" id="w_health" value="3.0" step="0.5" min="0" onchange="saveState(); recalculateModel();">
-                <span>🛍️ Retail</span><input type="number" id="w_retail" value="2.0" step="0.5" min="0" onchange="saveState(); recalculateModel();">
-                <span>🍽️ Food/Leisure</span><input type="number" id="w_food" value="1.0" step="0.5" min="0" onchange="saveState(); recalculateModel();">
-                <span>🏢 Employment</span><input type="number" id="w_office" value="3.5" step="0.5" min="0" onchange="saveState(); recalculateModel();">
+                <span>🎓 Education</span><input type="number" id="w_edu" value="4.0" step="0.5" min="0">
+                <span>🏥 Health</span><input type="number" id="w_health" value="3.0" step="0.5" min="0">
+                <span>🛍️ Retail</span><input type="number" id="w_retail" value="2.0" step="0.5" min="0">
+                <span>🍽️ Food/Leisure</span><input type="number" id="w_food" value="1.0" step="0.5" min="0">
+                <span>🏢 Employment</span><input type="number" id="w_office" value="3.5" step="0.5" min="0">
             </div>
         </div>
 
         <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
 
         <!-- Model Calibration Sliders -->
-        <div class="section-header" onclick="toggleSection('calibrationSection')">
+        <div class="section-header" data-target="calibrationSection">
             <h2>🎛️ Model Calibration</h2>
             <span id="calibrationIcon">▼</span>
         </div>
@@ -198,8 +198,8 @@
 
         <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
 
-        <!-- Global Calibration Section (New) -->
-        <div class="section-header" onclick="toggleSection('globalCalibrationSection')">
+        <!-- Global Calibration Section -->
+        <div class="section-header" data-target="globalCalibrationSection">
             <h2>🌍 Global Calibration</h2>
             <span id="globalCalibrationIcon">▼</span>
         </div>
@@ -208,13 +208,13 @@
             <div id="globalCalibrationList" style="display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px;">
                 <!-- Route list will be injected here -->
             </div>
-            <button class="action-btn" style="width: 100%; background: #198754;" onclick="calibrateWorkspace()">⚖️ Calibrate Workspace</button>
+            <button class="action-btn" id="calibrateWorkspaceBtn" style="width: 100%; background: #198754;">⚖️ Calibrate Workspace</button>
         </div>
 
         <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
 
         <!-- Active Route Insights -->
-        <div class="section-header" onclick="toggleSection('activeRouteSection')">
+        <div class="section-header" data-target="activeRouteSection">
             <h2 id="activeRouteHeader">📊 Active Route: None</h2>
             <span id="activeRouteIcon">▼</span>
         </div>
@@ -237,8 +237,8 @@
                 </div>
 
                 <div style="display: flex; gap: 5px;">
-                    <button style="width: 100%; background: #0d6efd; padding: 6px;" onclick="openOverlapModal()" title="Compare Catchments">🔍 Compare Catchments</button>
-                    <button style="width: 100%; background: #6c757d; padding: 6px;" onclick="openMatrixModal()" title="O-D Matrix">🔢 View O-D Matrix</button>
+                    <button style="width: 100%; background: #0d6efd; padding: 6px;" id="openOverlapBtn" title="Compare Catchments">🔍 Compare Catchments</button>
+                    <button style="width: 100%; background: #6c757d; padding: 6px;" id="openMatrixBtn" title="O-D Matrix">🔢 View O-D Matrix</button>
                 </div>
 
                 <table id="segmentsTable">
