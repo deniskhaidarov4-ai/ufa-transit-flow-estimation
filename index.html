@@ -49,19 +49,16 @@
         .badge.proposed { background: #6c757d; }
         .lock-icon { cursor: pointer; font-size: 14px; }
         
-        /* Color Picker Styling */
-        input[type="color"] { 
-            -webkit-appearance: none; 
-            border: none; 
-            width: 20px; 
-            height: 20px; 
+        /* Custom Color Dot */
+        .color-dot { 
+            width: 16px; 
+            height: 16px; 
             border-radius: 50%; 
-            padding: 0; 
+            display: inline-block; 
             cursor: pointer; 
-            background: none;
+            border: 2px solid #ced4da; 
+            box-sizing: border-box;
         }
-        input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
-        input[type="color"]::-webkit-color-swatch { border: 2px solid #ced4da; border-radius: 50%; }
 
         /* Sliders */
         .control-group { display: flex; flex-direction: column; gap: 5px; }
@@ -135,6 +132,19 @@
                 <button class="confirm-btn" id="loginBtn" style="width:100%;">Log In</button>
             </div>
             <div id="authStatus" style="font-size: 13px; color: #198754; font-weight: bold; text-align: center;"></div>
+        </div>
+    </div>
+
+    <!-- Color Picker Modal -->
+    <div id="colorModal" class="modal-overlay">
+        <div class="modal-content">
+            <h3>🎨 Route Color</h3>
+            <p style="margin: 0; font-size: 13px; color: #495057;">Pick a unique color for this route.</p>
+            <input type="color" id="colorPickerInput" style="height: 50px; cursor: pointer; padding: 5px;">
+            <div class="modal-actions">
+                <button class="cancel-btn" onclick="closeColorModal()">Cancel</button>
+                <button class="confirm-btn" onclick="applyRouteColor()">Apply Color</button>
+            </div>
         </div>
     </div>
 
@@ -383,16 +393,35 @@
             saveState();
         }
 
-        function updateRouteColor(op, rte, newColor) {
+        // --- COLOR MODAL LOGIC ---
+        let targetRouteForColor = null;
+
+        function openColorModal(op, rte) {
             if (window.currentUserEmail !== PROJECT_OWNER_EMAIL && operators[op].routes[rte].creator !== window.currentUserEmail) {
                 alert("Only the creator or Owner can change the color.");
                 return;
             }
-            operators[op].routes[rte].color = newColor;
+            targetRouteForColor = { op, rte };
+            document.getElementById('colorPickerInput').value = operators[op].routes[rte].color || '#0d6efd';
+            document.getElementById('colorModal').classList.add('show');
+        }
+        window.openColorModal = openColorModal;
+
+        function closeColorModal() {
+            document.getElementById('colorModal').classList.remove('show');
+            targetRouteForColor = null;
+        }
+        window.closeColorModal = closeColorModal;
+
+        function applyRouteColor() {
+            if (!targetRouteForColor) return;
+            const newColor = document.getElementById('colorPickerInput').value;
+            operators[targetRouteForColor.op].routes[targetRouteForColor.rte].color = newColor;
+            closeColorModal();
             saveState();
             updateUI();
         }
-        window.updateRouteColor = updateRouteColor;
+        window.applyRouteColor = applyRouteColor;
 
         // --- LOCKING LOGIC ---
         function canEditActiveRoute() {
@@ -600,16 +629,15 @@
                         toggleRouteVisibility(op, rte, e.target.checked);
                     };
                     
-                    // Color Picker UI
-                    const colorPicker = document.createElement('input');
-                    colorPicker.type = 'color';
-                    colorPicker.value = route.color || '#0d6efd';
-                    colorPicker.title = "Change Route Color";
-                    colorPicker.oninput = (e) => {
+                    // Custom Color Dot
+                    const colorDot = document.createElement('span');
+                    colorDot.className = 'color-dot';
+                    colorDot.style.backgroundColor = route.color || '#0d6efd';
+                    colorDot.title = "Change Route Color";
+                    colorDot.onclick = (e) => {
                         e.stopPropagation();
-                        updateRouteColor(op, rte, e.target.value);
+                        openColorModal(op, rte);
                     };
-                    colorPicker.onclick = (e) => e.stopPropagation();
 
                     const rteLabel = document.createElement('label');
                     rteLabel.innerHTML = `${rte} <span class="badge ${route.category}" onclick="event.stopPropagation(); toggleRouteCategory('${op}', '${rte}')">${route.category}</span>`;
@@ -623,11 +651,11 @@
                     };
                     
                     rteDiv.onclick = (e) => {
-                        if(e.target !== rteCheckbox && e.target !== lockIcon && e.target.tagName !== 'SPAN' && e.target.type !== 'color') selectRoute(op, rte);
+                        if(e.target !== rteCheckbox && e.target !== lockIcon && e.target !== colorDot && e.target.tagName !== 'SPAN') selectRoute(op, rte);
                     };
                     
                     rteDiv.appendChild(rteCheckbox);
-                    rteDiv.appendChild(colorPicker);
+                    rteDiv.appendChild(colorDot);
                     rteDiv.appendChild(rteLabel);
                     rteDiv.appendChild(lockIcon);
                     opDiv.appendChild(rteDiv);
