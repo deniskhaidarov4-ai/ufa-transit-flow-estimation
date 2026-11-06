@@ -90,10 +90,11 @@
 
         .auth-modal { z-index: 3000; }
         #userStatusBar { font-size: 12px; background: #e7f1ff; color: #0d6efd; padding: 8px; border-radius: 6px; display: flex; justify-content: space-between; align-items: center; font-weight: bold; flex-wrap: wrap; gap: 5px;}
-        #logoutBtn, #shareBtn, #globalLockBtn { color: white; border: none; padding: 4px 8px; border-radius: 4px; cursor: pointer; font-size: 11px; width: auto; font-weight: bold;}
+        #logoutBtn, #shareBtn, #globalLockBtn, #inviteBtn { color: white; border: none; padding: 4px 8px; border-radius: 4px; cursor: pointer; font-size: 11px; width: auto; font-weight: bold;}
         #logoutBtn { background: #dc3545; } #logoutBtn:hover { background: #bd2130; }
         #shareBtn { background: #198754; } #shareBtn:hover { background: #157347; }
         #globalLockBtn { background: #6c757d; } #globalLockBtn.locked { background: #dc3545; }
+        #inviteBtn { background: #fd7e14; } #inviteBtn:hover { background: #e36a0b; }
 
         .calibration-box { background: #fff3cd; border: 1px solid #ffc107; padding: 10px; border-radius: 6px; display: flex; gap: 5px; align-items: center; margin-top: 10px;}
         .calibration-box input { width: 100px; padding: 6px; border-radius: 4px; border: 1px solid #ced4da; }
@@ -129,7 +130,6 @@
         #shareStatusBanner { display: none; background: #d1e7dd; color: #0f5132; padding: 10px; border-radius: 6px; font-size: 13px; font-weight: bold; margin-bottom: 10px; border: 1px solid #badbcc; }
         #shareStatusBanner.error { background: #f8d7da; color: #842029; border-color: #f5c2c7; }
 
-        /* Workspace Selector */
         .workspace-selector { display: flex; gap: 5px; align-items: center; margin-bottom: 10px; background: #e9ecef; padding: 8px; border-radius: 6px; font-size: 12px; flex-wrap: wrap; }
         .workspace-selector select { flex-grow: 1; padding: 6px; border-radius: 4px; border: 1px solid #ced4da; font-size: 12px; min-width: 100px; }
         .workspace-selector button { width: auto; padding: 6px 10px; font-size: 12px; }
@@ -215,13 +215,13 @@
             <div style="display: flex; gap: 5px;">
                 <button id="globalLockBtn" onclick="toggleGlobalLock()" title="Lock Entire Workspace">🔓 Lock All</button>
                 <button id="shareBtn" title="Copy Share Link">🔗 Share</button>
+                <button id="inviteBtn" title="Invite Editor">👥 Invite</button>
                 <button id="logoutBtn">Log Out</button>
             </div>
         </div>
 
         <div id="shareStatusBanner"></div>
 
-        <!-- Workspace Selector -->
         <div class="workspace-selector">
             <span style="font-weight: bold;">Workspace:</span>
             <select id="workspaceSelect"></select>
@@ -372,7 +372,7 @@
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-app.js";
         import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut, setPersistence, browserLocalPersistence } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-auth.js";
-        import { getFirestore, doc, setDoc, getDoc, getDocs, collection, query, where } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-firestore.js";
+        import { getFirestore, doc, setDoc, getDoc, getDocs, collection, query, where, updateDoc } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-firestore.js";
 
         const firebaseConfig = {
             apiKey: "AIzaSyAU-yVukYVcHxFEqW_QDYKta_pAQ514J-k",
@@ -400,6 +400,7 @@
         window.firebaseCollection = collection;
         window.firebaseQuery = query;
         window.firebaseWhere = where;
+        window.firebaseUpdateDoc = updateDoc;
 
         document.getElementById('loginBtn').addEventListener('click', async () => {
             const email = document.getElementById('authEmail').value;
@@ -474,7 +475,9 @@
 
         let isFirebaseReady = false;
         let saveTimeout = null;
-        let allMyWorkspaces = []; // To hold list of {id, name}
+        let allMyWorkspaces = [];
+        let currentWorkspaceOwnerId = null;
+        let currentWorkspaceEditors = [];
 
         // --- UI TOGGLES ---
         function toggleSection(sectionId) {
@@ -501,12 +504,41 @@
             saveState();
         }
 
+        // --- INVITE EDITOR ---
+        document.getElementById('inviteBtn').addEventListener('click', async () => {
+            if (!activeWorkspaceId) return;
+            if (currentWorkspaceOwnerId !== window.currentUserId) {
+                alert("Only the workspace owner can invite editors.");
+                return;
+            }
+            const email = prompt("Enter the email address of the colleague you want to invite as an editor:");
+            if (!email || !email.includes('@')) return;
+
+            try {
+                const docRef = window.firebaseDoc(window.firebaseDb, "workspaces", activeWorkspaceId);
+                // Note: We store UIDs, so we'll ask the user to provide the UID or use a simple approach
+                // For simplicity, we'll store the email as a "pending editor" 
+                // The colleague logs in and gets their UID - we match by email
+                
+                // For now, add to editors array by email
+                const currentEditors = currentWorkspaceEditors || [];
+                if (!currentEditors.includes(email)) {
+                    currentEditors.push(email);
+                }
+                await window.firebaseUpdateDoc(docRef, { editors: currentEditors });
+                alert(`Invited ${email}. They must log into the app with this email to gain edit access.`);
+                currentWorkspaceEditors = currentEditors;
+            } catch (e) {
+                alert("Error sending invite: " + e.message);
+            }
+        });
+
         // --- SHARE BUTTON LOGIC ---
         document.getElementById('shareBtn').addEventListener('click', () => {
             if (!activeWorkspaceId) return;
             const shareUrl = `${window.location.origin}${window.location.pathname}?workspace=${activeWorkspaceId}`;
             navigator.clipboard.writeText(shareUrl).then(() => {
-                alert("Workspace link copied!\n\nAnyone with this link can view this workspace (Read-Only).");
+                alert("Workspace link copied!\n\nAnyone with this link can view this workspace (Read-Only).\n\nTo allow editing, use the 👥 Invite button.");
             }).catch(err => {
                 alert("Failed to copy link: " + err);
             });
@@ -520,18 +552,38 @@
             select.innerHTML = "<option value=''>Loading...</option>";
             
             try {
-                const q = window.firebaseQuery(window.firebaseCollection(window.firebaseDb, "workspaces"), window.firebaseWhere("ownerId", "==", window.currentUserId));
-                const snap = await window.firebaseGetDocs(q);
+                // Query 1: My own workspaces
+                const qOwn = window.firebaseQuery(window.firebaseCollection(window.firebaseDb, "workspaces"), window.firebaseWhere("ownerId", "==", window.currentUserId));
+                const snapOwn = await window.firebaseGetDocs(qOwn);
+                
+                // Query 2: Workspaces where I am an editor
+                const qEditor = window.firebaseQuery(window.firebaseCollection(window.firebaseDb, "workspaces"), window.firebaseWhere("editors", "array-contains", window.currentUserEmail));
+                const snapEditor = await window.firebaseGetDocs(qEditor);
                 
                 allMyWorkspaces = [];
-                snap.forEach(doc => {
+                
+                // Process owned
+                snapOwn.forEach(doc => {
                     const data = doc.data();
                     let wsName = "Untitled Workspace";
                     try {
                         const parsed = JSON.parse(data.data);
                         if (parsed.workspaceName) wsName = parsed.workspaceName;
                     } catch(e) {}
-                    allMyWorkspaces.push({ id: doc.id, name: wsName });
+                    allMyWorkspaces.push({ id: doc.id, name: wsName, role: 'owner' });
+                });
+                
+                // Process shared/edited
+                snapEditor.forEach(doc => {
+                    const data = doc.data();
+                    let wsName = "Untitled Workspace";
+                    try {
+                        const parsed = JSON.parse(data.data);
+                        if (parsed.workspaceName) wsName = parsed.workspaceName;
+                    } catch(e) {}
+                    if (!allMyWorkspaces.find(w => w.id === doc.id)) {
+                        allMyWorkspaces.push({ id: doc.id, name: wsName + " (Shared)", role: 'editor' });
+                    }
                 });
 
                 // If no workspaces exist, create the first one
@@ -539,9 +591,10 @@
                     const newId = 'ws_' + Math.random().toString(36).substr(2, 9) + Date.now().toString(36);
                     await window.firebaseSetDoc(window.firebaseDoc(window.firebaseDb, "workspaces", newId), { 
                         ownerId: window.currentUserId,
+                        editors: [],
                         data: JSON.stringify({ workspaceName: "My First Workspace", operators: {}, stopDatabase: {} })
                     });
-                    allMyWorkspaces.push({ id: newId, name: "My First Workspace" });
+                    allMyWorkspaces.push({ id: newId, name: "My First Workspace", role: 'owner' });
                 }
 
                 select.innerHTML = "";
@@ -591,6 +644,7 @@
             try {
                 await window.firebaseSetDoc(window.firebaseDoc(window.firebaseDb, "workspaces", newId), { 
                     ownerId: window.currentUserId,
+                    editors: [],
                     data: JSON.stringify({ workspaceName: name, operators: {}, stopDatabase: {} })
                 });
                 localStorage.setItem('myWorkspaceId', newId);
@@ -602,6 +656,10 @@
 
         document.getElementById('renameWorkspaceBtn').addEventListener('click', async () => {
             if (!activeWorkspaceId) return;
+            if (currentWorkspaceOwnerId !== window.currentUserId) {
+                alert("Only the workspace owner can rename it.");
+                return;
+            }
             const currentWs = allMyWorkspaces.find(w => w.id === activeWorkspaceId);
             const currentName = currentWs ? currentWs.name : "Workspace";
             const newName = prompt("Rename this workspace:", currentName);
@@ -613,9 +671,8 @@
                 if (docSnap.exists()) {
                     const state = JSON.parse(docSnap.data().data);
                     state.workspaceName = newName;
-                    await window.firebaseSetDoc(docRef, { data: JSON.stringify(state), ownerId: window.currentUserId });
+                    await window.firebaseSetDoc(docRef, { data: JSON.stringify(state), ownerId: window.currentUserId, editors: currentWorkspaceEditors });
                     
-                    // Update local list and UI
                     currentWs.name = newName;
                     document.getElementById('workspaceSelect').selectedOptions[0].innerText = newName;
                     alert("Workspace renamed!");
@@ -638,7 +695,7 @@
                 return;
             }
             if (!canEditActiveRoute()) {
-                alert("This route is locked.");
+                alert("This route is locked or you are in read-only mode.");
                 return;
             }
             isAddMode = !isAddMode;
@@ -927,6 +984,7 @@
         // --- CLOUD SAVE & LOAD ---
         async function saveState() {
             if (isViewingShared || !isFirebaseReady || !activeWorkspaceId) return;
+            if (!canEditActiveRoute()) return; // Prevent save if not allowed to edit
 
             clearTimeout(saveTimeout);
             saveTimeout = setTimeout(async () => {
@@ -940,7 +998,7 @@
                     isWorkspaceLocked,
                     globalColorMode,
                     showCatchment,
-                    ownerId: window.currentUserId,
+                    ownerId: currentWorkspaceOwnerId,
                     weights: {
                         edu: document.getElementById('w_edu').value,
                         health: document.getElementById('w_health').value,
@@ -956,7 +1014,11 @@
                 };
 
                 try {
-                    await window.firebaseSetDoc(window.firebaseDoc(window.firebaseDb, "workspaces", activeWorkspaceId), { data: JSON.stringify(state), ownerId: window.currentUserId });
+                    await window.firebaseSetDoc(window.firebaseDoc(window.firebaseDb, "workspaces", activeWorkspaceId), { 
+                        data: JSON.stringify(state), 
+                        ownerId: currentWorkspaceOwnerId,
+                        editors: currentWorkspaceEditors
+                    });
                     console.log("☁️ Saved to workspace:", activeWorkspaceId);
                 } catch (e) {
                     console.error("Error saving to cloud:", e);
@@ -968,21 +1030,35 @@
             if (!isFirebaseReady || !activeWorkspaceId) return;
 
             const banner = document.getElementById('shareStatusBanner');
-            if (isViewingShared) {
-                banner.style.display = 'block';
-                banner.className = '';
-                banner.innerText = "👁️ Loading shared workspace...";
-                document.getElementById('userStatusBar').style.display = 'none';
-            }
-
+            
             try {
                 const docSnap = await window.firebaseGetDoc(window.firebaseDoc(window.firebaseDb, "workspaces", activeWorkspaceId));
                 if (docSnap.exists()) {
                     const docData = docSnap.data();
+                    currentWorkspaceOwnerId = docData.ownerId;
+                    currentWorkspaceEditors = docData.editors || [];
+
+                    // Determine edit permissions
+                    const isOwner = docData.ownerId === window.currentUserId;
+                    const isEditor = currentWorkspaceEditors.includes(window.currentUserEmail);
                     
-                    if (docData.ownerId !== window.currentUserId) {
-                        isViewingShared = true; 
+                    if (isOwner || isEditor) {
+                        isViewingShared = false; 
+                        document.getElementById('userStatusBar').style.display = 'flex';
+                        // Only the owner can invite others
+                        document.getElementById('inviteBtn').style.display = isOwner ? 'inline-block' : 'none';
+                    } else {
+                        isViewingShared = true;
                         document.getElementById('userStatusBar').style.display = 'none';
+                        
+                        // Ensure this viewer is in the members list so they see it later
+                        // (Firebase rules allow them to add themselves via the update rule)
+                        if (!currentWorkspaceEditors.includes(window.currentUserEmail)) {
+                            // Not an editor - read only
+                            banner.style.display = 'block';
+                            banner.className = '';
+                            banner.innerText = "👁️ Read-Only View — You are viewing a shared workspace.";
+                        }
                     }
 
                     const state = JSON.parse(docData.data);
@@ -1027,25 +1103,17 @@
                         document.getElementById('v1').innerText = parseFloat(state.sliders.b1).toFixed(2);
                         document.getElementById('v2').innerText = parseFloat(state.sliders.b2).toFixed(2);
                     }
-                    
-                    if (isViewingShared) {
-                        const routeCount = Object.keys(operators).reduce((acc, op) => acc + Object.keys(operators[op].routes).length, 0);
-                        const stopCount = Object.keys(stopDatabase).length;
-                        banner.innerText = `👁️ Read-Only View — Loaded ${routeCount} route(s) and ${stopCount} stop(s).`;
-                    }
                 } else {
                     console.warn("Workspace not found.");
                     if (isViewingShared) {
                         banner.className = 'error';
-                        banner.innerText = "❌ Workspace not found. Ask the owner to re-share.";
+                        banner.innerText = "❌ Workspace not found.";
                     }
                 }
             } catch (e) {
                 console.error("Error loading from cloud:", e);
-                if (isViewingShared) {
-                    banner.className = 'error';
-                    banner.innerText = "❌ Permission denied or network error. Check Firestore Rules.";
-                }
+                banner.className = 'error';
+                banner.innerText = "❌ Permission denied or network error. Check Firestore Rules.";
             }
             
             initLayerGroups();
@@ -1720,7 +1788,7 @@
             if (!isAddMode) return; 
             if (!isFirebaseReady) return alert("Please log in first.");
             if (!activeRouteName) return alert("Please select a route to edit first.");
-            if (!canEditActiveRoute()) return alert("Route is locked.");
+            if (!canEditActiveRoute()) return alert("Route is locked or you are in read-only mode.");
 
             const lat = e.latlng.lat;
             const lon = e.latlng.lng;
