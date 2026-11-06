@@ -59,6 +59,19 @@
         .popup-btn:hover { background: #0b5ed7; }
         .popup-btn.danger { background: #dc3545; }
         .popup-btn.danger:hover { background: #bd2130; }
+
+        /* Custom Modal Styles */
+        .modal-overlay { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); z-index: 2000; align-items: center; justify-content: center; }
+        .modal-overlay.show { display: flex; }
+        .modal-content { background: white; padding: 20px; border-radius: 8px; box-shadow: 0 4px 15px rgba(0,0,0,0.2); width: 320px; display: flex; flex-direction: column; gap: 15px; }
+        .modal-content h3 { margin: 0; font-size: 18px; }
+        .modal-content select, .modal-content input { width: 100%; padding: 10px; border-radius: 6px; border: 1px solid #ced4da; box-sizing: border-box; }
+        .modal-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 10px; }
+        .modal-actions button { width: auto; padding: 8px 16px; }
+        .modal-actions .cancel-btn { background: #6c757d; }
+        .modal-actions .cancel-btn:hover { background: #5c636a; }
+        .modal-actions .confirm-btn { background: #198754; }
+        .modal-actions .confirm-btn:hover { background: #157347; }
     </style>
 </head>
 <body>
@@ -135,6 +148,33 @@
 
     <div id="map"></div>
 
+    <!-- Move Route Modal -->
+    <div id="moveModal" class="modal-overlay">
+        <div class="modal-content">
+            <h3>Move Route</h3>
+            <p style="margin: 0; font-size: 14px; color: #495057;">Select an existing operator or type a new one below.</p>
+            
+            <div>
+                <label style="font-size: 12px; margin-bottom: 3px; display: block;">Existing Operators</label>
+                <select id="moveExistingSelect">
+                    <option value="">-- Select Operator --</option>
+                </select>
+            </div>
+            
+            <div style="text-align: center; color: #6c757d; font-size: 12px; font-weight: bold;">OR</div>
+            
+            <div>
+                <label style="font-size: 12px; margin-bottom: 3px; display: block;">New Operator Name</label>
+                <input type="text" id="moveNewInput" placeholder="Type new operator name...">
+            </div>
+
+            <div class="modal-actions">
+                <button class="cancel-btn" onclick="closeMoveModal()">Cancel</button>
+                <button class="confirm-btn" onclick="confirmMove()">Move</button>
+            </div>
+        </div>
+    </div>
+
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <script>
         const map = L.map('map').setView([54.735, 55.958], 12);
@@ -154,7 +194,7 @@
         
         let activeRouteName = "Route 1";
         let activeOperatorName = "Default Operator";
-        let layerGroups = {}; // Keyed by "Operator||Route"
+        let layerGroups = {}; 
 
         function getRouteKey(op, rte) { return `${op}||${rte}`; }
 
@@ -176,7 +216,6 @@
         function updateUI() {
             initLayerGroups();
 
-            // 1. Update Dropdown
             const select = document.getElementById('routeSelect');
             select.innerHTML = "";
             for (let op in operators) {
@@ -192,7 +231,6 @@
                 select.appendChild(group);
             }
 
-            // 2. Update Tree
             const tree = document.getElementById('visibilityTree');
             tree.innerHTML = "";
             
@@ -341,45 +379,85 @@
             updateUI();
         });
 
-        // --- MOVE ROUTE FEATURE ---
-        document.getElementById('moveRouteBtn').addEventListener('click', () => {
-            const targetOp = prompt(`Move "${activeRouteName}" to which Operator?\n(If the operator doesn't exist, it will be created.)`, activeOperatorName);
-            if (!targetOp || targetOp.trim() === "" || targetOp.trim() === activeOperatorName) return;
-            const trimmedOp = targetOp.trim();
-
-            // Create operator if it doesn't exist
-            if (!operators[trimmedOp]) {
-                operators[trimmedOp] = { visible: true, routes: {} };
+        // --- MOVE ROUTE MODAL LOGIC ---
+        function openMoveModal() {
+            const modal = document.getElementById('moveModal');
+            const select = document.getElementById('moveExistingSelect');
+            const input = document.getElementById('moveNewInput');
+            
+            select.innerHTML = '<option value="">-- Select Operator --</option>';
+            for (let op in operators) {
+                if (op !== activeOperatorName) {
+                    const opt = document.createElement('option');
+                    opt.value = op;
+                    opt.innerText = op;
+                    select.appendChild(opt);
+                }
             }
+            
+            select.value = "";
+            input.value = "";
+            modal.classList.add('show');
+        }
 
-            // Check if route already exists in target
-            if (operators[trimmedOp].routes[activeRouteName]) {
-                alert(`A route named "${activeRouteName}" already exists in ${trimmedOp}. Please rename it first.`);
+        function closeMoveModal() {
+            document.getElementById('moveModal').classList.remove('show');
+        }
+
+        function confirmMove() {
+            const selectVal = document.getElementById('moveExistingSelect').value;
+            const inputVal = document.getElementById('moveNewInput').value.trim();
+            
+            let targetOp = null;
+            
+            if (inputVal) {
+                targetOp = inputVal;
+            } else if (selectVal) {
+                targetOp = selectVal;
+            } else {
+                alert("Please select an operator or type a new name.");
                 return;
             }
 
-            // Move the route data
-            operators[trimmedOp].routes[activeRouteName] = operators[activeOperatorName].routes[activeRouteName];
+            if (targetOp === activeOperatorName) {
+                closeMoveModal();
+                return;
+            }
+
+            if (!operators[targetOp]) {
+                operators[targetOp] = { visible: true, routes: {} };
+            }
+
+            if (operators[targetOp].routes[activeRouteName]) {
+                alert(`A route named "${activeRouteName}" already exists in ${targetOp}. Please rename it first.`);
+                return;
+            }
+
+            operators[targetOp].routes[activeRouteName] = operators[activeOperatorName].routes[activeRouteName];
             delete operators[activeOperatorName].routes[activeRouteName];
 
-            // Move the LayerGroup
             const oldKey = getRouteKey(activeOperatorName, activeRouteName);
-            const newKey = getRouteKey(trimmedOp, activeRouteName);
+            const newKey = getRouteKey(targetOp, activeRouteName);
             layerGroups[newKey] = layerGroups[oldKey];
             delete layerGroups[oldKey];
 
-            // If the old operator has no routes left, optionally delete it (to keep UI clean)
             if (Object.keys(operators[activeOperatorName].routes).length === 0 && activeOperatorName !== "Default Operator") {
                 delete operators[activeOperatorName];
             }
 
-            // Update state to the new location
-            activeOperatorName = trimmedOp;
+            activeOperatorName = targetOp;
+            closeMoveModal();
             
-            // Force redraw
             updateUI();
             updateAllLayerVisibilities();
             drawAllRoutes();
+        }
+
+        document.getElementById('moveRouteBtn').addEventListener('click', openMoveModal);
+
+        // Close modal on outside click
+        document.getElementById('moveModal').addEventListener('click', (e) => {
+            if (e.target.id === 'moveModal') closeMoveModal();
         });
 
         document.getElementById('deleteBtn').addEventListener('click', () => {
@@ -389,12 +467,10 @@
                 delete layerGroups[key];
                 delete operators[activeOperatorName].routes[activeRouteName];
                 
-                // Clean up empty operators
                 if (Object.keys(operators[activeOperatorName].routes).length === 0 && activeOperatorName !== "Default Operator") {
                     delete operators[activeOperatorName];
                 }
                 
-                // Find another route to select
                 let found = false;
                 for (let op in operators) {
                     for (let rte in operators[op].routes) {
@@ -640,31 +716,4 @@
                 const s2 = routeStops[i+1];
                 
                 const dist = getDistance(s1.lat, s1.lon, s2.lat, s2.lon);
-                const time = (dist / 18.0) * 60.0 + 1.5; 
-                
-                const crossDemand = (s1.population * s2.pois) + (s2.population * s1.pois);
-                const massFactor = Math.pow(crossDemand, b1);
-                const timePenalty = Math.pow(time, b2);
-                
-                let flow = Math.max(15, Math.floor((massFactor / timePenalty) * b0 * 0.0001));
-                
-                totalRidership += flow;
-                let color = "#198754"; 
-                if (flow > 250) color = "#fd7e14"; 
-                if (flow > 700) color = "#dc3545"; 
-                
-                const row = `<tr>
-                    <td>${s1.name} ➡️ ${s2.name}</td>
-                    <td>${dist.toFixed(2)}</td>
-                    <td style="font-weight:bold; color:${color};">${flow.toLocaleString()}</td>
-                </tr>`;
-                tableBody.innerHTML += row;
-            }
-            document.getElementById("totalRidership").innerText = `${totalRidership.toLocaleString()} pass/day`;
-        }
-
-        // Initialize
-        updateUI();
-    </script>
-</body>
-</html>
+                const time = (dist / 18.0) * 60.0
