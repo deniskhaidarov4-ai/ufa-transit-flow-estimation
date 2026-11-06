@@ -20,7 +20,6 @@ setPersistence(auth, browserLocalPersistence).catch((error) => {
     console.error("Auth persistence error:", error);
 });
 
-// Expose Firebase functions globally
 window.firebaseAuth = auth;
 window.firebaseDb = db;
 window.firebaseDoc = doc;
@@ -31,7 +30,7 @@ window.firebaseCollection = collection;
 window.firebaseQuery = query;
 window.firebaseWhere = where;
 window.firebaseUpdateDoc = updateDoc;
-window.firebaseOnSnapshot = onSnapshot; // <-- NEW
+window.firebaseOnSnapshot = onSnapshot;
 
 // --- AUTHENTICATION LOGIC ---
 document.getElementById('loginBtn').addEventListener('click', async () => {
@@ -111,8 +110,8 @@ let currentWorkspaceOwnerId = null;
 let currentWorkspaceEditors = [];
 
 // Real-time sync state
-let activeUnsubscribe = null; // Function to cancel the current listener
-let isSavingLocally = false;  // Flag to prevent echo loops
+let activeUnsubscribe = null; 
+let isSavingLocally = false;  
 
 const waypointIcon = L.divIcon({
     className: 'custom-waypoint',
@@ -145,6 +144,84 @@ function toggleCatchment(isChecked) {
     drawAllRoutes();
     saveState();
 }
+
+// --- DRAGGABLE MODAL LOGIC ---
+function makeDraggable(modalId) {
+    const modal = document.getElementById(modalId);
+    if (!modal) return;
+    const header = modal.querySelector('.drag-handle');
+    if (!header) return;
+
+    let isDragging = false, startX, startY, startLeft, startTop;
+
+    header.onmousedown = (e) => {
+        isDragging = true;
+        startX = e.clientX;
+        startY = e.clientY;
+        
+        // Get current position
+        const rect = modal.getBoundingClientRect();
+        startLeft = rect.left;
+        startTop = rect.top;
+        
+        // Remove the transform centering so we can move it freely
+        modal.style.transform = 'none';
+        modal.style.left = startLeft + 'px';
+        modal.style.top = startTop + 'px';
+        
+        document.onmouseup = () => { isDragging = false; document.onmouseup = null; document.onmousemove = null; };
+        document.onmousemove = (e) => {
+            if (!isDragging) return;
+            e.preventDefault();
+            const dx = e.clientX - startX;
+            const dy = e.clientY - startY;
+            modal.style.left = (startLeft + dx) + 'px';
+            modal.style.top = (startTop + dy) + 'px';
+        };
+    };
+}
+
+// Initialize dragging for new modals
+makeDraggable('calibrationModalContent');
+makeDraggable('globalCalibrationModalContent');
+
+// Open/Close Modals
+document.getElementById('openCalibrationBtn').addEventListener('click', () => {
+    // Sync sliders
+    document.getElementById('modal_b0').value = document.getElementById('b0').value;
+    document.getElementById('modal_b1').value = document.getElementById('b1').value;
+    document.getElementById('modal_b2').value = document.getElementById('b2').value;
+    document.getElementById('modal_v0').innerText = document.getElementById('v0').innerText;
+    document.getElementById('modal_v1').innerText = document.getElementById('v1').innerText;
+    document.getElementById('modal_v2').innerText = document.getElementById('v2').innerText;
+    
+    document.getElementById('calibrationModal').classList.add('show');
+});
+document.getElementById('closeCalibrationBtn').addEventListener('click', () => {
+    document.getElementById('calibrationModal').classList.remove('show');
+});
+
+document.getElementById('openGlobalCalibrationBtn').addEventListener('click', () => {
+    populateGlobalCalibration();
+    document.getElementById('globalCalibrationModal').classList.add('show');
+});
+document.getElementById('closeGlobalCalibrationBtn').addEventListener('click', () => {
+    document.getElementById('globalCalibrationModal').classList.remove('show');
+});
+
+// Link Modal Sliders to Hidden Main Sliders
+['b0', 'b1', 'b2'].forEach(id => {
+    document.getElementById('modal_' + id).addEventListener('input', (e) => {
+        const val = e.target.value;
+        document.getElementById(id).value = val; // Update main hidden slider
+        document.getElementById('modal_v' + id.slice(1)).innerText = parseFloat(val).toFixed(id === 'b0' ? 1 : 2);
+        document.getElementById('v' + id.slice(1)).innerText = parseFloat(val).toFixed(id === 'b0' ? 1 : 2);
+        
+        drawAllRoutes();
+        recalculateModel();
+        saveState();
+    });
+});
 
 // --- INVITE EDITOR ---
 document.getElementById('inviteBtn').addEventListener('click', async () => {
@@ -251,7 +328,7 @@ async function loadWorkspaceList() {
         select.value = activeWorkspaceId;
         localStorage.setItem('myWorkspaceId', activeWorkspaceId);
         
-        await setupRealtimeListener(); // <-- NEW: Start listening
+        await setupRealtimeListener();
 
     } catch (e) {
         console.error("Error loading workspace list:", e);
@@ -662,6 +739,8 @@ document.getElementById('calibrateWorkspaceBtn').addEventListener('click', () =>
 
     document.getElementById('b0').value = newB0;
     document.getElementById('v0').innerText = newB0.toFixed(1);
+    document.getElementById('modal_b0').value = newB0;
+    document.getElementById('modal_v0').innerText = newB0.toFixed(1);
 
     saveState();
     drawAllRoutes();
@@ -725,7 +804,6 @@ async function saveState() {
     if (isViewingShared || !isFirebaseReady || !activeWorkspaceId) return;
     if (!canEditActiveRoute()) return;
     
-    // Set the flag so the listener knows this is our own echo
     isSavingLocally = true;
 
     clearTimeout(saveTimeout);
@@ -765,7 +843,6 @@ async function saveState() {
         } catch (e) {
             console.error("Error saving to cloud:", e);
         } finally {
-            // Release the flag after a short delay so we don't block external updates permanently
             setTimeout(() => { isSavingLocally = false; }, 1500);
         }
     }, 1000);
@@ -773,12 +850,11 @@ async function saveState() {
 
 // --- REAL-TIME SYNC LISTENER ---
 function setupRealtimeListener() {
-    if (activeUnsubscribe) activeUnsubscribe(); // Stop listening to the old workspace
+    if (activeUnsubscribe) activeUnsubscribe(); 
 
     const docRef = window.firebaseDoc(window.firebaseDb, "workspaces", activeWorkspaceId);
     
     activeUnsubscribe = window.firebaseOnSnapshot(docRef, (docSnap) => {
-        // If the change came from our own save, ignore it to prevent flickering
         if (isSavingLocally) return;
 
         if (docSnap.exists()) {
@@ -843,15 +919,21 @@ function setupRealtimeListener() {
                 document.getElementById('v0').innerText = parseFloat(state.sliders.b0).toFixed(1);
                 document.getElementById('v1').innerText = parseFloat(state.sliders.b1).toFixed(2);
                 document.getElementById('v2').innerText = parseFloat(state.sliders.b2).toFixed(2);
+                
+                // Also update modal sliders if they are open
+                document.getElementById('modal_b0').value = state.sliders.b0;
+                document.getElementById('modal_b1').value = state.sliders.b1;
+                document.getElementById('modal_b2').value = state.sliders.b2;
+                document.getElementById('modal_v0').innerText = parseFloat(state.sliders.b0).toFixed(1);
+                document.getElementById('modal_v1').innerText = parseFloat(state.sliders.b1).toFixed(2);
+                document.getElementById('modal_v2').innerText = parseFloat(state.sliders.b2).toFixed(2);
             }
 
-            // Refresh the UI with the new data
             initLayerGroups();
             updateUI();
             populateGlobalCalibration();
             updateAllLayerVisibilities();
 
-            // Show a subtle notification if someone else updated the map
             if (docData.ownerId !== window.currentUserId) {
                 const banner = document.getElementById('shareStatusBanner');
                 banner.innerText = "👁️ Map updated by another user.";
@@ -865,7 +947,6 @@ function setupRealtimeListener() {
     });
 }
 
-// Start the app
 window.addEventListener('firebaseReady', async () => {
     isFirebaseReady = true;
     await loadWorkspaceList();
@@ -1311,7 +1392,6 @@ function recalculateModel() {
                 ${actions}
             `;
             
-            // Attach listeners
             if (canEdit) {
                 const moveUp = row.querySelector('.move-up-btn');
                 const moveDown = row.querySelector('.move-down-btn');
@@ -1634,7 +1714,6 @@ function drawAllRoutes() {
         }
         marker.bindPopup(popupHTML);
         
-        // Attach listeners to popup content after it opens
         marker.on('popupopen', () => {
             const popupEl = marker.getPopup().getElement();
             
