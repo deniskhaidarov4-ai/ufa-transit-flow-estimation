@@ -108,6 +108,12 @@
         .weight-grid input { width: 100%; padding: 4px; }
         
         .end-stop-icon { font-size: 12px; cursor: pointer; color: #dc3545; margin-left: 5px; }
+
+        /* New: Metrics Grid */
+        .metrics-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; }
+        .metric-card { background: #f8f9fa; border: 1px solid #e9ecef; padding: 10px; border-radius: 8px; display: flex; flex-direction: column; justify-content: center; }
+        .metric-label { font-size: 11px; text-transform: uppercase; color: #6c757d; font-weight: 600; margin-bottom: 5px; }
+        .metric-value { font-size: 20px; font-weight: bold; color: #0d6efd; }
     </style>
 </head>
 <body>
@@ -270,9 +276,17 @@
             </div>
             
             <div id="routeInsights" style="display: flex; flex-direction: column; gap: 10px;">
-                <div class="metric-box">
-                    <label style="font-size: 12px; text-transform: uppercase; color: #6c757d; font-weight: 600;">Total Daily Boardings</label>
-                    <div id="totalRidership" class="metric">0 pass/day</div>
+                
+                <!-- New Metrics Grid -->
+                <div class="metrics-grid">
+                    <div class="metric-card">
+                        <div class="metric-label">Total Daily Boardings</div>
+                        <div id="totalRidership" class="metric-value">0</div>
+                    </div>
+                    <div class="metric-card">
+                        <div class="metric-label">Total Distance</div>
+                        <div id="totalDistance" class="metric-value">0.0 km</div>
+                    </div>
                 </div>
 
                 <div style="display: flex; gap: 5px;">
@@ -398,7 +412,7 @@
         let isWorkspaceLocked = false;
         let globalColorMode = 'flow';
         let showCatchment = false;
-        let isAddMode = false; // NEW: Add mode state
+        let isAddMode = false; 
         
         let routeLayerGroups = {};  
         let globalMarkerLayer = L.layerGroup().addTo(map); 
@@ -791,7 +805,7 @@
                 headerEl.innerText = `📊 Active Route: None`;
                 noRouteMsg.style.display = "block";
                 routeInsights.style.display = "none";
-                if (isAddMode) toggleAddMode(); // Turn off add mode if route deselected
+                if (isAddMode) toggleAddMode(); 
             }
 
             if (isWorkspaceLocked) {
@@ -1163,7 +1177,8 @@
 
             if (routeStopRefs.length === 0) {
                 manageContainer.style.display = "none";
-                document.getElementById("totalRidership").innerText = "0 pass/day";
+                document.getElementById("totalRidership").innerText = "0";
+                document.getElementById("totalDistance").innerText = "0.0 km";
                 return;
             } else {
                 manageContainer.style.display = "block";
@@ -1205,9 +1220,14 @@
 
             const segments = getValidSegments(routeStopRefs);
             if (segments.length === 0) {
-                document.getElementById("totalRidership").innerText = "0 pass/day";
+                document.getElementById("totalRidership").innerText = "0";
+                document.getElementById("totalDistance").innerText = "0.0 km";
                 return;
             }
+
+            let totalDistance = 0;
+            segments.forEach(seg => totalDistance += seg.dist);
+            document.getElementById("totalDistance").innerText = `${totalDistance.toFixed(1)} km`;
 
             const b0 = parseFloat(document.getElementById('b0').value);
             const b1 = parseFloat(document.getElementById('b1').value);
@@ -1259,7 +1279,7 @@
                 </tr>`;
                 tableBody.innerHTML += row;
             }
-            document.getElementById("totalRidership").innerText = `${totalBoardings.toLocaleString()} pass/day`;
+            document.getElementById("totalRidership").innerText = `${totalBoardings.toLocaleString()}`;
         }
 
         function calibrateModel() {
@@ -1408,9 +1428,8 @@
             return [[s1.lat, s1.lon], [s2.lat, s2.lon]];
         }
 
-        // --- MAP INTERACTION (Only works in Add Mode) ---
         map.on('click', async (e) => {
-            if (!isAddMode) return; // Ignore clicks if not in Add Mode
+            if (!isAddMode) return; 
             if (!isFirebaseReady) return alert("Please log in first.");
             if (!activeRouteName) return alert("Please select a route to edit first.");
             if (!canEditActiveRoute()) return alert("Route is locked.");
@@ -1435,7 +1454,7 @@
                     saveState();
                     updateRoutePaths();
                 }
-                toggleAddMode(); // Turn off mode after adding
+                toggleAddMode(); 
                 return; 
             }
 
@@ -1462,7 +1481,7 @@
             saveState();
             updateRoutePaths();
             
-            toggleAddMode(); // Turn off mode after adding
+            toggleAddMode(); 
         });
 
         function drawAllRoutes() {
