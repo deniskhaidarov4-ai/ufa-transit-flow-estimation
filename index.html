@@ -128,6 +128,11 @@
 
         #shareStatusBanner { display: none; background: #d1e7dd; color: #0f5132; padding: 10px; border-radius: 6px; font-size: 13px; font-weight: bold; margin-bottom: 10px; border: 1px solid #badbcc; }
         #shareStatusBanner.error { background: #f8d7da; color: #842029; border-color: #f5c2c7; }
+
+        /* Workspace Selector */
+        .workspace-selector { display: flex; gap: 5px; align-items: center; margin-bottom: 10px; background: #e9ecef; padding: 8px; border-radius: 6px; font-size: 12px; flex-wrap: wrap; }
+        .workspace-selector input { flex-grow: 1; padding: 6px; border-radius: 4px; border: 1px solid #ced4da; font-size: 12px; min-width: 100px; }
+        .workspace-selector button { width: auto; padding: 6px 10px; font-size: 12px; }
     </style>
 </head>
 <body>
@@ -212,6 +217,14 @@
         </div>
 
         <div id="shareStatusBanner"></div>
+
+        <!-- Workspace Selector -->
+        <div class="workspace-selector">
+            <span style="font-weight: bold;">Workspace:</span>
+            <input type="text" id="workspaceIdInput" placeholder="Enter Workspace ID">
+            <button id="loadWorkspaceBtn" class="action-btn" title="Load Workspace">Load</button>
+            <button id="newWorkspaceBtn" class="action-btn secondary" title="Create New Workspace">New</button>
+        </div>
 
         <div class="global-settings">
             <div>
@@ -483,6 +496,24 @@
             }).catch(err => {
                 alert("Failed to copy link: " + err);
             });
+        });
+
+        // --- WORKSPACE MANAGEMENT ---
+        document.getElementById('loadWorkspaceBtn').addEventListener('click', () => {
+            const inputId = document.getElementById('workspaceIdInput').value.trim();
+            if (!inputId) { alert("Please enter a Workspace ID."); return; }
+            
+            localStorage.setItem('myWorkspaceId', inputId);
+            window.location.href = `${window.location.pathname}?workspace=${inputId}`;
+        });
+
+        document.getElementById('newWorkspaceBtn').addEventListener('click', () => {
+            if (!window.currentUserId) return;
+            const newId = prompt("Enter a name/ID for your new workspace:", "my-workspace-" + Date.now().toString(36));
+            if (!newId) return;
+            
+            localStorage.setItem('myWorkspaceId', newId);
+            window.location.href = `${window.location.pathname}?workspace=${newId}`;
         });
 
         function toggleAddMode() {
@@ -822,11 +853,18 @@
             // Determine which workspace to load
             if (workspaceUrlId) {
                 activeWorkspaceId = workspaceUrlId;
-                isViewingShared = true;
+                // Check if we are the owner
+                const docSnap = await window.firebaseGetDoc(window.firebaseDoc(window.firebaseDb, "workspaces", activeWorkspaceId));
+                if (docSnap.exists() && docSnap.data().ownerId === window.currentUserId) {
+                    isViewingShared = false; // We are the owner viewing our own link
+                    localStorage.setItem('myWorkspaceId', activeWorkspaceId);
+                } else {
+                    isViewingShared = true;
+                }
             } else {
                 activeWorkspaceId = localStorage.getItem('myWorkspaceId');
                 if (!activeWorkspaceId) {
-                    // Create a new workspace for this user
+                    // First time login, create a default workspace
                     activeWorkspaceId = 'ws_' + Math.random().toString(36).substr(2, 9) + Date.now().toString(36);
                     localStorage.setItem('myWorkspaceId', activeWorkspaceId);
                     console.log("Created new workspace:", activeWorkspaceId);
@@ -834,29 +872,24 @@
                 isViewingShared = false;
             }
 
+            // Update input field
+            document.getElementById('workspaceIdInput').value = activeWorkspaceId;
+
             const banner = document.getElementById('shareStatusBanner');
             if (isViewingShared) {
                 banner.style.display = 'block';
                 banner.className = '';
                 banner.innerText = "👁️ Loading shared workspace...";
                 document.getElementById('userStatusBar').style.display = 'none';
+                document.getElementById('workspaceIdInput').disabled = true;
+                document.getElementById('loadWorkspaceBtn').disabled = true;
+                document.getElementById('newWorkspaceBtn').disabled = true;
             }
 
             try {
                 const docSnap = await window.firebaseGetDoc(window.firebaseDoc(window.firebaseDb, "workspaces", activeWorkspaceId));
                 if (docSnap.exists()) {
                     const docData = docSnap.data();
-                    
-                    // If this is the owner, ensure the ID matches
-                    if (!isViewingShared && docData.ownerId !== window.currentUserId) {
-                        console.warn("Workspace owner mismatch, generating a new workspace.");
-                        activeWorkspaceId = 'ws_' + Math.random().toString(36).substr(2, 9) + Date.now().toString(36);
-                        localStorage.setItem('myWorkspaceId', activeWorkspaceId);
-                        isViewingShared = false;
-                        banner.style.display = 'none';
-                        return;
-                    }
-
                     const state = JSON.parse(docData.data);
                     
                     if (state.operators) {
@@ -903,7 +936,7 @@
                     if (isViewingShared) {
                         const routeCount = Object.keys(operators).reduce((acc, op) => acc + Object.keys(operators[op].routes).length, 0);
                         const stopCount = Object.keys(stopDatabase).length;
-                        banner.innerText = `👁️ Read-Only View — Loaded ${routeCount} route(s) and ${stopCount} stop(s)`;
+                        banner.innerText = `👁️ Read-Only View — Loaded ${routeCount} route(s) and ${stopCount} stop(s). Click "Load" with your own Workspace ID to return.`;
                     }
                 } else {
                     console.warn("Workspace not found. Starting fresh.");
