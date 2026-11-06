@@ -73,9 +73,28 @@
         .modal-actions .cancel-btn:hover { background: #5c636a; }
         .modal-actions .confirm-btn { background: #198754; }
         .modal-actions .confirm-btn:hover { background: #157347; }
+
+        /* Auth Modal Specific */
+        .auth-modal { z-index: 3000; }
+        .auth-input { margin-bottom: 10px; }
+        #authStatus { font-size: 13px; color: #198754; font-weight: bold; margin-top: 10px; text-align: center; }
     </style>
 </head>
 <body>
+
+    <!-- Auth Modal -->
+    <div id="authModal" class="modal-overlay auth-modal show">
+        <div class="modal-content">
+            <h3>🔐 Cloud Sync Login</h3>
+            <p style="margin: 0; font-size: 13px; color: #495057;">Log in to save and load your routes across devices.</p>
+            <input type="email" id="authEmail" class="auth-input" placeholder="Email">
+            <input type="password" id="authPassword" class="auth-input" placeholder="Password">
+            <div class="modal-actions">
+                <button class="confirm-btn" id="loginBtn" style="width:100%;">Log In</button>
+            </div>
+            <div id="authStatus"></div>
+        </div>
+    </div>
 
     <div id="sidebar">
         <h2>🗺️ Operator Network Manager</h2>
@@ -99,7 +118,7 @@
         <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
 
         <h2>🎛️ Model Calibration</h2>
-        <div class="hint">💡 <b>Instructions:</b> Click points on the map to add stops. Drag any marker to adjust its location. To reuse a stop from another route, click it and select "Add to Active Route".</div>
+        <div class="hint">💡 <b>Instructions:</b> Click points on the map to add stops. Drag any marker to adjust its location. To reuse a stop, click it and select "Add to Active Route".</div>
         
         <div class="control-group">
             <div class="slider-header">
@@ -176,6 +195,52 @@
     </div>
 
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+    <!-- Firebase SDK via CDN -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-app.js";
+        import { getAuth, signInWithEmailAndPassword } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-auth.js";
+        import { getFirestore, doc, setDoc, getDoc } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-firestore.js";
+
+        const firebaseConfig = {
+            apiKey: "AIzaSyAU-yVukYVcHxFEqW_QDYKta_pAQ514J-k",
+            authDomain: "ufa-transit-estimator.firebaseapp.com",
+            projectId: "ufa-transit-estimator",
+            storageBucket: "ufa-transit-estimator.firebasestorage.app",
+            messagingSenderId: "927384310047",
+            appId: "1:927384310047:web:ed259e7a8d86787194e02a"
+        };
+
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+
+        window.firebaseAuth = auth;
+        window.firebaseDb = db;
+        window.firebaseDoc = doc;
+        window.firebaseSetDoc = setDoc;
+        window.firebaseGetDoc = getDoc;
+
+        document.getElementById('loginBtn').addEventListener('click', async () => {
+            const email = document.getElementById('authEmail').value;
+            const pass = document.getElementById('authPassword').value;
+            const status = document.getElementById('authStatus');
+            
+            status.style.color = "#6c757d";
+            status.innerText = "Logging in...";
+            
+            try {
+                await signInWithEmailAndPassword(auth, email, pass);
+                document.getElementById('authModal').classList.remove('show');
+                window.dispatchEvent(new Event('firebaseReady'));
+            } catch (e) {
+                status.style.color = "#dc3545";
+                status.innerText = "Error: " + e.message;
+            }
+        });
+    </script>
+
+    <!-- Main App Logic -->
     <script>
         const map = L.map('map').setView([54.735, 55.958], 12);
         L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -200,6 +265,81 @@
         let routeLayerGroups = {};  
         let globalMarkerLayer = L.layerGroup().addTo(map); 
 
+        let isFirebaseReady = false;
+        let currentUserId = null;
+        let saveTimeout = null;
+
+        // --- CLOUD SAVE & LOAD ---
+        async function saveState() {
+            if (!isFirebaseReady || !currentUserId) return;
+
+            // Debounce save to prevent hitting rate limits on rapid changes (like dragging sliders)
+            clearTimeout(saveTimeout);
+            saveTimeout = setTimeout(async () => {
+                const state = {
+                    stopDatabase,
+                    nextStopId,
+                    operators,
+                    activeRouteName,
+                    activeOperatorName,
+                    sliders: {
+                        b0: document.getElementById('b0').value,
+                        b1: document.getElementById('b1').value,
+                        b2: document.getElementById('b2').value
+                    }
+                };
+
+                try {
+                    await window.firebaseSetDoc(window.firebaseDoc(window.firebaseDb, "saves", currentUserId), { data: JSON.stringify(state) });
+                    console.log("☁️ Saved to cloud.");
+                } catch (e) {
+                    console.error("Error saving to cloud:", e);
+                }
+            }, 1000); // Wait 1 second after last change before saving
+        }
+
+        async function loadState() {
+            if (!isFirebaseReady || !currentUserId) return;
+
+            try {
+                const docSnap = await window.firebaseGetDoc(window.firebaseDoc(window.firebaseDb, "saves", currentUserId));
+                if (docSnap.exists()) {
+                    const state = JSON.parse(docSnap.data().data);
+                    stopDatabase = state.stopDatabase || {};
+                    nextStopId = state.nextStopId || 1;
+                    operators = state.operators || { "Default Operator": { visible: true, routes: { "Route 1": { stopIds: [], visible: true } } } };
+                    activeRouteName = state.activeRouteName || "Route 1";
+                    activeOperatorName = state.activeOperatorName || "Default Operator";
+                    
+                    if (state.sliders) {
+                        document.getElementById('b0').value = state.sliders.b0;
+                        document.getElementById('b1').value = state.sliders.b1;
+                        document.getElementById('b2').value = state.sliders.b2;
+                        document.getElementById('v0').innerText = parseFloat(state.sliders.b0).toFixed(1);
+                        document.getElementById('v1').innerText = parseFloat(state.sliders.b1).toFixed(2);
+                        document.getElementById('v2').innerText = parseFloat(state.sliders.b2).toFixed(2);
+                    }
+                    console.log("☁️ Loaded from cloud.");
+                } else {
+                    console.log("☁️ No saved data found. Starting fresh.");
+                }
+            } catch (e) {
+                console.error("Error loading from cloud:", e);
+            }
+            
+            // Refresh UI after load
+            initLayerGroups();
+            updateUI();
+        }
+
+        window.addEventListener('firebaseReady', async () => {
+            const auth = window.firebaseAuth;
+            currentUserId = auth.currentUser.uid;
+            isFirebaseReady = true;
+            await loadState();
+        });
+
+        // --- APP LOGIC ---
         function getRouteKey(op, rte) { return `${op}||${rte}`; }
 
         function initLayerGroups() {
@@ -298,6 +438,7 @@
                 operators[op].routes[rte].visible = true;
                 updateAllLayerVisibilities();
             }
+            saveState();
             updateUI();
         }
 
@@ -316,6 +457,7 @@
             if (!map.hasLayer(globalMarkerLayer)) {
                 map.addLayer(globalMarkerLayer);
             }
+            saveState();
         }
 
         function toggleOperatorVisibility(op, isVisible) {
@@ -346,6 +488,7 @@
                 visible: true,
                 routes: {}
             };
+            saveState();
             updateUI();
         });
 
@@ -381,6 +524,7 @@
             delete routeLayerGroups[oldKey];
             
             activeRouteName = trimmed;
+            saveState();
             updateUI();
         });
 
@@ -452,6 +596,7 @@
             activeOperatorName = targetOp;
             closeMoveModal();
             
+            saveState();
             updateUI();
             updateAllLayerVisibilities();
         }
@@ -489,6 +634,7 @@
                     activeRouteName = "Route 1";
                     operators[activeOperatorName].routes[activeRouteName] = { stopIds: [], visible: true };
                 }
+                saveState();
                 updateUI();
             }
         });
@@ -496,12 +642,12 @@
         document.getElementById('clearBtn').addEventListener('click', () => {
             if(confirm(`Clear all stops from ${activeRouteName}?`)) {
                 operators[activeOperatorName].routes[activeRouteName].stopIds = [];
+                saveState();
                 drawAllRoutes();
                 recalculateModel();
             }
         });
 
-        // --- STOP ACTIONS ---
         function addStopToActiveRoute(stopId) {
             const activeRoute = operators[activeOperatorName].routes[activeRouteName];
             if (activeRoute.stopIds[activeRoute.stopIds.length - 1] === stopId) {
@@ -518,13 +664,16 @@
                 
                 fetchRoadPath(prevStop, currentStop).then(path => {
                     currentStop.pathFromPrev = path;
+                    saveState();
                     drawAllRoutes();
                     recalculateModel();
                 });
+            } else {
+                saveState();
+                drawAllRoutes();
+                recalculateModel();
             }
             
-            drawAllRoutes();
-            recalculateModel();
             map.closePopup();
         }
         window.addStopToActiveRoute = addStopToActiveRoute;
@@ -534,6 +683,7 @@
             const index = routeStops.indexOf(stopId);
             if (index > -1) {
                 routeStops.splice(index, 1);
+                saveState();
                 drawAllRoutes();
                 recalculateModel();
             }
@@ -554,6 +704,7 @@
             }
             
             delete stopDatabase[stopId];
+            saveState();
             drawAllRoutes();
             recalculateModel();
         }
@@ -567,6 +718,7 @@
             if (!newName || newName.trim() === "") return;
             
             stop.name = newName.trim();
+            saveState();
             drawAllRoutes();
             recalculateModel();
         }
@@ -579,6 +731,7 @@
                 document.getElementById('v' + id.slice(1)).innerText = id !== 'b0' ? displayVal.toFixed(2) : displayVal.toFixed(1);
                 drawAllRoutes();
                 recalculateModel();
+                saveState();
             });
         });
 
@@ -668,6 +821,12 @@
         }
 
         map.on('click', async (e) => {
+            // Prevent clicking if not logged in
+            if (!isFirebaseReady) {
+                alert("Please log in first to edit routes.");
+                return;
+            }
+
             const lat = e.latlng.lat;
             const lon = e.latlng.lng;
             
@@ -694,13 +853,15 @@
                         
                         fetchRoadPath(prevStop, currentStop).then(path => {
                             currentStop.pathFromPrev = path;
+                            saveState();
                             drawAllRoutes();
                             recalculateModel();
                         });
+                    } else {
+                        saveState();
+                        drawAllRoutes();
+                        recalculateModel();
                     }
-                    
-                    drawAllRoutes();
-                    recalculateModel();
                 }
                 return; 
             }
@@ -733,9 +894,14 @@
                 
                 fetchRoadPath(prevStop, newStop).then(path => {
                     newStop.pathFromPrev = path;
+                    saveState();
                     drawAllRoutes();
                     recalculateModel();
                 });
+            } else {
+                saveState();
+                drawAllRoutes();
+                recalculateModel();
             }
             
             activeRoute.stopIds.push(newId);
@@ -759,6 +925,7 @@
                 const marker = L.marker([s.lat, s.lon], { draggable: true }).addTo(globalMarkerLayer);
                 
                 marker.on('dragend', async function(e) {
+                    if (!isFirebaseReady) return;
                     const newLatLng = e.target.getLatLng();
                     const stopId = this.stopId;
                     
@@ -796,6 +963,7 @@
                         }
                     }
                     
+                    saveState();
                     drawAllRoutes();
                     recalculateModel();
                 });
@@ -806,7 +974,6 @@
                                 `<span style="color:#198754; font-weight:bold;">Pop:</span> ${s.population.toLocaleString()}<br>` +
                                 `<span style="color:#0d6efd; font-weight:bold;">POIs:</span> ${s.pois.toLocaleString()}<br>`;
                 
-                // Always show the "Add to Active Route" button if it's not already in the route
                 if (!isUsedByActive) {
                     popupHTML += `<button class="popup-btn success" onclick="addStopToActiveRoute('${id}')">🔗 Add to Active Route</button>`;
                 } else {
