@@ -114,7 +114,6 @@
         .metric-label { font-size: 11px; text-transform: uppercase; color: #6c757d; font-weight: 600; margin-bottom: 5px; }
         .metric-value { font-size: 20px; font-weight: bold; color: #0d6efd; }
 
-        /* Matrix Table Styles */
         .matrix-container { overflow-x: auto; max-width: 90vw; max-height: 70vh; border: 1px solid #dee2e6; border-radius: 6px; }
         .matrix-table { border-collapse: collapse; font-size: 12px; width: 100%; }
         .matrix-table th, .matrix-table td { border: 1px solid #dee2e6; padding: 6px; text-align: center; min-width: 40px; }
@@ -185,7 +184,6 @@
         </div>
     </div>
 
-    <!-- Matrix Modal -->
     <div id="matrixModal" class="modal-overlay">
         <div class="modal-content" style="width: auto; max-width: 95vw;">
             <h3 id="matrixTitle">🔢 O-D Trip Matrix</h3>
@@ -505,7 +503,6 @@
             const b1 = parseFloat(document.getElementById('b1').value);
             const b2 = parseFloat(document.getElementById('b2').value);
 
-            // Collect all valid stops
             const stops = [];
             segments.forEach(seg => {
                 if (!stops.find(s => s.id === seg.startId)) stops.push({ id: seg.startId, name: stopDatabase[seg.startId].name });
@@ -516,7 +513,6 @@
             stops.forEach(s => html += `<th>${s.name}</th>`);
             html += `</tr></thead><tbody>`;
 
-            // Calculate flows
             for (let i = 0; i < segments.length; i++) {
                 const originId = segments[i].startId;
                 const o = stopDatabase[originId];
@@ -533,7 +529,6 @@
                     const destId = stops[j].id;
                     let flow = 0;
                     
-                    // Find if this dest is reachable from origin
                     const destSegIdx = segments.findIndex(seg => seg.endId === destId);
                     
                     if (destSegIdx >= i && destSegIdx <= maxJ) {
@@ -1222,14 +1217,6 @@
         }
         window.renameStop = renameStop;
 
-        function updateLocalPOI(stopId, newValue) {
-            if (!canEditActiveRoute()) return;
-            stopDatabase[stopId].pois = parseFloat(newValue) || 0;
-            saveState();
-            recalculateModel();
-        }
-        window.updateLocalPOI = updateLocalPOI;
-
         // --- O-D GRAVITY MODEL LOGIC ---
         function getValidSegments(routeStopRefs) {
             const segments = [];
@@ -1639,14 +1626,6 @@
                 
                 if (canEdit) {
                     if (isUsedByActive) {
-                        if (!s.isWaypoint) {
-                            popupHTML += `
-                                <div style="margin-top: 5px; display:flex; align-items:center; gap:5px;">
-                                    <span style="font-size:11px; font-weight:bold;">POI Score:</span>
-                                    <input type="number" value="${s.pois}" onchange="updateLocalPOI('${id}', this.value)" style="width: 60px; padding: 2px;">
-                                </div>
-                            `;
-                        }
                         popupHTML += `
                             <button class="popup-btn" onclick="toggleStopType('${id}')">🔄 Make ${s.isWaypoint ? 'Stop' : 'Waypoint'}</button>
                             <button class="popup-btn" onclick="renameStop('${id}')">✏️ Rename</button>
