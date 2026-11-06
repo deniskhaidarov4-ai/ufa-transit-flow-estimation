@@ -165,7 +165,7 @@
 
         <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
 
-        <!-- Model Calibration -->
+        <!-- Model Calibration Sliders -->
         <div class="section-header" onclick="toggleSection('calibrationSection')">
             <h2>🎛️ Model Calibration</h2>
             <span id="calibrationIcon">▼</span>
@@ -198,6 +198,21 @@
 
         <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
 
+        <!-- Global Calibration Section (New) -->
+        <div class="section-header" onclick="toggleSection('globalCalibrationSection')">
+            <h2>🌍 Global Calibration</h2>
+            <span id="globalCalibrationIcon">▼</span>
+        </div>
+        <div id="globalCalibrationSection" class="section-content">
+            <div class="hint">Input actual ridership data for your existing routes to calibrate the global multiplier (β0).</div>
+            <div id="globalCalibrationList" style="display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px;">
+                <!-- Route list will be injected here -->
+            </div>
+            <button class="action-btn" style="width: 100%; background: #198754;" onclick="calibrateWorkspace()">⚖️ Calibrate Workspace</button>
+        </div>
+
+        <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
+
         <!-- Active Route Insights -->
         <div class="section-header" onclick="toggleSection('activeRouteSection')">
             <h2 id="activeRouteHeader">📊 Active Route: None</h2>
@@ -222,13 +237,8 @@
                 </div>
 
                 <div style="display: flex; gap: 5px;">
-                    <div class="calibration-box" style="flex-grow: 1;">
-                        <span style="font-size: 12px; font-weight: bold; color: #664d03;">Actual:</span>
-                        <input type="number" id="actualRidership" placeholder="e.g. 5000" style="width: 80px;">
-                        <button onclick="calibrateModel()">⚖️</button>
-                    </div>
-                    <button style="width: auto; background: #0d6efd; padding: 0 10px;" onclick="openOverlapModal()" title="Compare Catchments">🔍</button>
-                    <button style="width: auto; background: #6c757d; padding: 0 10px;" onclick="openMatrixModal()" title="O-D Matrix">🔢</button>
+                    <button style="width: 100%; background: #0d6efd; padding: 6px;" onclick="openOverlapModal()" title="Compare Catchments">🔍 Compare Catchments</button>
+                    <button style="width: 100%; background: #6c757d; padding: 6px;" onclick="openMatrixModal()" title="O-D Matrix">🔢 View O-D Matrix</button>
                 </div>
 
                 <table id="segmentsTable">
