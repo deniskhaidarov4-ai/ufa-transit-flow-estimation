@@ -109,11 +109,20 @@
         
         .end-stop-icon { font-size: 12px; cursor: pointer; color: #dc3545; margin-left: 5px; }
 
-        /* New: Metrics Grid */
         .metrics-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; }
         .metric-card { background: #f8f9fa; border: 1px solid #e9ecef; padding: 10px; border-radius: 8px; display: flex; flex-direction: column; justify-content: center; }
         .metric-label { font-size: 11px; text-transform: uppercase; color: #6c757d; font-weight: 600; margin-bottom: 5px; }
         .metric-value { font-size: 20px; font-weight: bold; color: #0d6efd; }
+
+        /* Matrix Table Styles */
+        .matrix-container { overflow-x: auto; max-width: 90vw; max-height: 70vh; border: 1px solid #dee2e6; border-radius: 6px; }
+        .matrix-table { border-collapse: collapse; font-size: 12px; width: 100%; }
+        .matrix-table th, .matrix-table td { border: 1px solid #dee2e6; padding: 6px; text-align: center; min-width: 40px; }
+        .matrix-table th { background: #f8f9fa; position: sticky; top: 0; z-index: 10; }
+        .matrix-table td:first-child { position: sticky; left: 0; background: #f8f9fa; font-weight: bold; text-align: left; z-index: 5; }
+        .matrix-table th:first-child { z-index: 15; }
+        .matrix-cell-val { font-weight: bold; color: #0d6efd; }
+        .matrix-cell-zero { color: #adb5bd; }
     </style>
 </head>
 <body>
@@ -172,6 +181,18 @@
             <div class="modal-actions">
                 <button class="cancel-btn" onclick="closeOverlapModal()">Close</button>
                 <button class="confirm-btn" onclick="runOverlapAnalysis()">Analyze</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Matrix Modal -->
+    <div id="matrixModal" class="modal-overlay">
+        <div class="modal-content" style="width: auto; max-width: 95vw;">
+            <h3 id="matrixTitle">🔢 O-D Trip Matrix</h3>
+            <p style="margin: 0; font-size: 13px; color: #495057;">Origin (rows) to Destination (columns) daily flows.</p>
+            <div id="matrixContainer" class="matrix-container"></div>
+            <div class="modal-actions">
+                <button class="cancel-btn" onclick="closeMatrixModal()">Close</button>
             </div>
         </div>
     </div>
@@ -277,7 +298,6 @@
             
             <div id="routeInsights" style="display: flex; flex-direction: column; gap: 10px;">
                 
-                <!-- New Metrics Grid -->
                 <div class="metrics-grid">
                     <div class="metric-card">
                         <div class="metric-label">Total Daily Boardings</div>
@@ -296,6 +316,7 @@
                         <button onclick="calibrateModel()">⚖️</button>
                     </div>
                     <button style="width: auto; background: #0d6efd; padding: 0 10px;" onclick="openOverlapModal()" title="Compare Catchments">🔍</button>
+                    <button style="width: auto; background: #6c757d; padding: 0 10px;" onclick="openMatrixModal()" title="O-D Matrix">🔢</button>
                 </div>
 
                 <table id="segmentsTable">
@@ -468,6 +489,80 @@
             }
         }
         window.toggleAddMode = toggleAddMode;
+
+        // --- MATRIX MODAL ---
+        function openMatrixModal() {
+            if (!activeRouteName) return;
+            const routeRefs = operators[activeOperatorName].routes[activeRouteName].stopRefs;
+            const segments = getValidSegments(routeRefs);
+            
+            if (segments.length === 0) {
+                alert("Not enough stops to generate a matrix.");
+                return;
+            }
+
+            const b0 = parseFloat(document.getElementById('b0').value);
+            const b1 = parseFloat(document.getElementById('b1').value);
+            const b2 = parseFloat(document.getElementById('b2').value);
+
+            // Collect all valid stops
+            const stops = [];
+            segments.forEach(seg => {
+                if (!stops.find(s => s.id === seg.startId)) stops.push({ id: seg.startId, name: stopDatabase[seg.startId].name });
+                if (!stops.find(s => s.id === seg.endId)) stops.push({ id: seg.endId, name: stopDatabase[seg.endId].name });
+            });
+
+            let html = `<table class="matrix-table"><thead><tr><th>Origin \\ Dest</th>`;
+            stops.forEach(s => html += `<th>${s.name}</th>`);
+            html += `</tr></thead><tbody>`;
+
+            // Calculate flows
+            for (let i = 0; i < segments.length; i++) {
+                const originId = segments[i].startId;
+                const o = stopDatabase[originId];
+                
+                let maxJ = i;
+                for (let k = i; k < segments.length; k++) {
+                    maxJ = k;
+                    if (segments[k].isEndStop) break;
+                }
+
+                html += `<tr><td>${o.name}</td>`;
+                
+                for (let j = 0; j < stops.length; j++) {
+                    const destId = stops[j].id;
+                    let flow = 0;
+                    
+                    // Find if this dest is reachable from origin
+                    const destSegIdx = segments.findIndex(seg => seg.endId === destId);
+                    
+                    if (destSegIdx >= i && destSegIdx <= maxJ) {
+                        const d = stopDatabase[destId];
+                        let time = 0;
+                        for (let k = i; k <= destSegIdx; k++) time += (segments[k].dist / 18.0) * 60.0 + 1.5;
+                        const massFactor = Math.pow(o.population * d.pois, b1);
+                        flow = Math.max(0, Math.floor((massFactor / Math.pow(time, b2)) * b0 * 0.01));
+                    }
+                    
+                    if (flow > 0) {
+                        html += `<td class="matrix-cell-val">${flow}</td>`;
+                    } else {
+                        html += `<td class="matrix-cell-zero">-</td>`;
+                    }
+                }
+                html += `</tr>`;
+            }
+            
+            html += `</tbody></table>`;
+            document.getElementById('matrixContainer').innerHTML = html;
+            document.getElementById('matrixModal').classList.add('show');
+        }
+        window.openMatrixModal = openMatrixModal;
+
+        function closeMatrixModal() {
+            document.getElementById('matrixModal').classList.remove('show');
+        }
+        window.closeMatrixModal = closeMatrixModal;
 
         // --- ROUTE SETTINGS MODAL ---
         function openRouteSettings(op, rte) {
