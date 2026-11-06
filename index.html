@@ -681,7 +681,6 @@
                     rteDiv.dataset.op = op;
                     rteDiv.dataset.rte = rte;
                     
-                    // Drag events for routes
                     rteDiv.ondragstart = (e) => {
                         e.dataTransfer.setData("type", "route");
                         e.dataTransfer.setData("op", op);
@@ -1379,17 +1378,19 @@
 
             if (showCatchment && activeRouteName) {
                 const routeStops = operators[activeOperatorName].routes[activeRouteName].stopIds;
+                // Use Route Identity Color regardless of flow mode
                 const routeColor = operators[activeOperatorName].routes[activeRouteName].color || "#0d6efd";
+                
                 routeStops.forEach(id => {
                     const s = stopDatabase[id];
                     if (s && !s.isWaypoint) {
                         L.circle([s.lat, s.lon], {
                             radius: 400,
-                            color: globalColorMode === 'route' ? routeColor : '#0d6efd',
-                            fillColor: globalColorMode === 'route' ? routeColor : '#0d6efd',
-                            fillOpacity: 0.1,
-                            weight: 1,
-                            dashArray: '5, 5'
+                            color: routeColor,
+                            fillColor: routeColor,
+                            fillOpacity: 0.15,
+                            weight: 2,
+                            dashArray: '4, 4'
                         }).addTo(catchmentLayer);
                     }
                 });
