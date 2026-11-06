@@ -975,13 +975,13 @@
             const b2 = parseFloat(document.getElementById('b2').value);
             const routeStopIds = operators[activeOperatorName].routes[activeRouteName].stopIds;
 
-            for (let i = 0; i < routeStopIds.length - 1; i++) {
-                const s1 = stopDatabase[routeStopIds[i]];
-                const s2 = stopDatabase[routeStopIds[i+1]];
-                if (!s1 || !s2 || s1.isWaypoint || s2.isWaypoint) continue;
+            const segments = getValidSegments(routeStopIds);
+
+            for (let seg of segments) {
+                const s1 = stopDatabase[seg.startId];
+                const s2 = stopDatabase[seg.endId];
                 
-                const dist = getRoadDistance(s2.pathFromPrev, s1, s2);
-                const time = (dist / 18.0) * 60.0 + 1.5; 
+                const time = (seg.dist / 18.0) * 60.0 + 1.5; 
                 const crossDemand = (s1.population * s2.pois) + (s2.population * s1.pois);
                 const massFactor = Math.pow(crossDemand, b1);
                 const timePenalty = Math.pow(time, b2);
@@ -1136,6 +1136,36 @@
             updateRoutePaths();
         });
 
+        // Helper to group waypoints into the parent segment
+        function getValidSegments(routeStopIds) {
+            const segments = [];
+            let currentStartId = null;
+            let currentDist = 0;
+
+            for (let i = 0; i < routeStopIds.length; i++) {
+                const s = stopDatabase[routeStopIds[i]];
+                if (!s) continue;
+                
+                if (i > 0) {
+                    const prev = stopDatabase[routeStopIds[i-1]];
+                    currentDist += getRoadDistance(s.pathFromPrev, prev, s);
+                }
+
+                if (!s.isWaypoint) {
+                    if (currentStartId !== null) {
+                        segments.push({
+                            startId: currentStartId,
+                            endId: s.id,
+                            dist: currentDist
+                        });
+                    }
+                    currentStartId = s.id;
+                    currentDist = 0;
+                }
+            }
+            return segments;
+        }
+
         function drawAllRoutes() {
             globalMarkerLayer.clearLayers();
             const canEdit = canEditActiveRoute();
@@ -1198,16 +1228,31 @@
                     const routeColor = operators[op].routes[rte].color || "#0d6efd";
                     const isDashed = operators[op].routes[rte].category === "proposed";
                     
-                    for (let i = 0; i < routeStopIds.length - 1; i++) {
-                        const s1 = stopDatabase[routeStopIds[i]];
-                        const s2 = stopDatabase[routeStopIds[i+1]];
-                        if (!s1 || !s2) continue;
+                    const segments = getValidSegments(routeStopIds);
 
-                        const dist = getRoadDistance(s2.pathFromPrev, s1, s2);
+                    for (let seg of segments) {
+                        const s1 = stopDatabase[seg.startId];
+                        const s2 = stopDatabase[seg.endId];
+                        
+                        // Construct the full geometric path for this segment
+                        const fullLatLngs = [];
+                        let startIndex = routeStopIds.indexOf(seg.startId);
+                        let endIndex = routeStopIds.indexOf(seg.endId);
+                        
+                        for (let i = startIndex; i < endIndex; i++) {
+                            const curr = stopDatabase[routeStopIds[i]];
+                            const next = stopDatabase[routeStopIds[i+1]];
+                            const path = next.pathFromPrev || [[curr.lat, curr.lon], [next.lat, next.lon]];
+                            
+                            // Append path, avoiding duplicate points at the joints
+                            if (i === startIndex) fullLatLngs.push(...path);
+                            else fullLatLngs.push(...path.slice(1));
+                        }
+
                         let lineColor = routeColor;
                         
-                        if (globalColorMode === 'flow' && !s1.isWaypoint && !s2.isWaypoint) {
-                            const time = (dist / 18.0) * 60.0 + 1.5; 
+                        if (globalColorMode === 'flow') {
+                            const time = (seg.dist / 18.0) * 60.0 + 1.5; 
                             const crossDemand = (s1.population * s2.pois) + (s2.population * s1.pois);
                             const massFactor = Math.pow(crossDemand, parseFloat(document.getElementById('b1').value));
                             const timePenalty = Math.pow(time, parseFloat(document.getElementById('b2').value));
@@ -1217,21 +1262,18 @@
                             lineColor = "#198754"; 
                             if (flow > 250) lineColor = "#fd7e14"; 
                             if (flow > 700) lineColor = "#dc3545"; 
-                        } else if (globalColorMode === 'flow') {
-                            lineColor = "#adb5bd";
                         }
 
-                        const latlngs = s2.pathFromPrev || [[s1.lat, s1.lon], [s2.lat, s2.lon]];
                         const weight = isActive ? 8 : 4;
                         
-                        const line = L.polyline(latlngs, {
+                        const line = L.polyline(fullLatLngs, {
                             color: lineColor, 
                             weight: weight, 
                             opacity: isActive ? 1.0 : 0.6,
                             dashArray: isDashed ? '8, 8' : null
                         }).addTo(routeLayerGroups[key]);
                         
-                        line.bindTooltip(`${rte}: ${s1.name} ➡️ ${s2.name}<br>${dist.toFixed(2)} km`);
+                        line.bindTooltip(`${rte}: ${s1.name} ➡️ ${s2.name}<br>${seg.dist.toFixed(2)} km`);
                     }
                 }
             }
@@ -1293,34 +1335,27 @@
             const b2 = parseFloat(document.getElementById('b2').value);
             
             let totalRidership = 0;
-            for (let i = 0; i < routeStopIds.length - 1; i++) {
-                const s1 = stopDatabase[routeStopIds[i]];
-                const s2 = stopDatabase[routeStopIds[i+1]];
-                if (!s1 || !s2) continue;
-                
-                const dist = getRoadDistance(s2.pathFromPrev, s1, s2);
-                
-                let flow = 0;
-                let color = "#adb5bd"; 
+            const segments = getValidSegments(routeStopIds);
 
-                if (!s1.isWaypoint && !s2.isWaypoint) {
-                    const time = (dist / 18.0) * 60.0 + 1.5; 
-                    const crossDemand = (s1.population * s2.pois) + (s2.population * s1.pois);
-                    const massFactor = Math.pow(crossDemand, b1);
-                    const timePenalty = Math.pow(time, b2);
-                    flow = Math.max(5, Math.floor((massFactor / timePenalty) * b0 * 0.01));
-                    
-                    color = "#198754"; 
-                    if (flow > 250) color = "#fd7e14"; 
-                    if (flow > 700) color = "#dc3545"; 
-                }
+            for (let seg of segments) {
+                const s1 = stopDatabase[seg.startId];
+                const s2 = stopDatabase[seg.endId];
+                
+                const time = (seg.dist / 18.0) * 60.0 + 1.5; 
+                const crossDemand = (s1.population * s2.pois) + (s2.population * s1.pois);
+                const massFactor = Math.pow(crossDemand, b1);
+                const timePenalty = Math.pow(time, b2);
+                let flow = Math.max(5, Math.floor((massFactor / timePenalty) * b0 * 0.01));
                 
                 totalRidership += flow;
+                let color = "#198754"; 
+                if (flow > 250) color = "#fd7e14"; 
+                if (flow > 700) color = "#dc3545"; 
                 
                 const row = `<tr>
                     <td>${s1.name} ➡️ ${s2.name}</td>
-                    <td>${dist.toFixed(2)}</td>
-                    <td style="font-weight:bold; color:${color};">${flow > 0 ? flow.toLocaleString() : '-'}</td>
+                    <td>${seg.dist.toFixed(2)}</td>
+                    <td style="font-weight:bold; color:${color};">${flow.toLocaleString()}</td>
                 </tr>`;
                 tableBody.innerHTML += row;
             }
