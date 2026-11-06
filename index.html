@@ -24,6 +24,9 @@
         .metric-box { background: #f8f9fa; border: 1px solid #e9ecef; padding: 15px; border-radius: 8px; margin-top: 5px; }
         .metric { font-size: 26px; font-weight: bold; color: #0d6efd; }
         .hint { font-size: 13px; color: #664d03; line-height: 1.4; background: #fff3cd; padding: 10px; border-radius: 6px; border-left: 4px solid #ffc107; }
+        
+        /* Styling for the Manage Stops section */
+        .stop-list-item { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; font-size: 13px; border-bottom: 1px solid #f1f3f5; }
         .delete-link { color: #dc3545; cursor: pointer; font-weight: bold; text-decoration: none; }
         .delete-link:hover { text-decoration: underline; }
         .popup-btn { background: #dc3545; color: white; border: none; padding: 6px 10px; border-radius: 4px; cursor: pointer; font-size: 12px; margin-top: 6px; width: 100%; }
@@ -74,6 +77,12 @@
             </thead>
             <tbody></tbody>
         </table>
+
+        <!-- Dedicated container for Manage Stops -->
+        <div id="manageStopsContainer" style="margin-top: 10px; display: none;">
+            <label style="font-size: 12px; text-transform: uppercase; color: #6c757d; font-weight: 600;">Manage Stops</label>
+            <div id="manageStopsList"></div>
+        </div>
     </div>
 
     <div id="map"></div>
@@ -85,9 +94,11 @@
         L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
             attribution: '© OpenStreetMap contributors'
         }).addTo(map);
+        
         let stops = [];
         let polylines = [];
         let markers = [];
+        
         const sliders = ['b0', 'b1', 'b2'];
         sliders.forEach(id => {
             document.getElementById(id).addEventListener('input', (e) => {
@@ -96,6 +107,7 @@
                 recalculateModel();
             });
         });
+        
         function getDistance(lat1, lon1, lat2, lon2) {
             const R = 6371; 
             const dLat = (lat2 - lat1) * Math.PI / 180;
@@ -105,6 +117,7 @@
                       Math.sin(dLon/2) * Math.sin(dLon/2);
             return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
         }
+        
         async function fetchDensity(lat, lon) {
             const query = `[out:json][timeout:5];(node(around:400,${lat},${lon})["building"];way(around:400,${lat},${lon})["building"];node(around:400,${lat},${lon})["amenity"];);out body;`;
             try {
@@ -114,7 +127,6 @@
                     body: 'data=' + encodeURIComponent(query)
                 });
                 const data = await response.json();
-                
                 if (data && data.elements) {
                     const count = data.elements.length;
                     return count > 0 ? count + 5 : Math.floor(Math.random() * 30) + 15;
@@ -125,7 +137,6 @@
             }
         }
 
-        // Draw/update one marker for a stop at index i
         function renderMarker(i) {
             const s = stops[i];
             const marker = L.marker([s.lat, s.lon]).addTo(map);
@@ -134,32 +145,28 @@
                 `Catchment Density: ${s.density}<br>` +
                 `<button class="popup-btn" onclick="removeStop(${i})">🗑️ Remove this stop</button>`
             );
-            marker.on('popupopen', () => { /* no-op, kept for future */ });
             markers[i] = marker;
         }
 
-        // Rebuild all markers after a removal/renumber
         function rebuildMarkers() {
             markers.forEach(m => map.removeLayer(m));
             markers = [];
             stops.forEach((_, i) => renderMarker(i));
         }
 
-        // Remove a single stop by index, then renumber + redraw
         function removeStop(i) {
             if (i < 0 || i >= stops.length) return;
             stops.splice(i, 1);
             rebuildMarkers();
             recalculateModel();
         }
-        window.removeStop = removeStop; // expose to inline popup button
+        window.removeStop = removeStop;
 
         map.on('click', async (e) => {
             const lat = e.latlng.lat;
             const lon = e.latlng.lng;
             
             const tempMarker = L.marker([lat, lon]).addTo(map).bindPopup("🔍 Sampling corridor density metrics...").openPopup();
-            
             const density = await fetchDensity(lat, lon);
             map.removeLayer(tempMarker); 
             
@@ -175,10 +182,32 @@
             
             const tableBody = document.querySelector("#segmentsTable tbody");
             tableBody.innerHTML = "";
+            
+            // Clear and update the fixed Manage Stops container
+            const manageContainer = document.getElementById("manageStopsContainer");
+            const manageList = document.getElementById("manageStopsList");
+            manageList.innerHTML = "";
+
+            if (stops.length === 0) {
+                manageContainer.style.display = "none";
+                document.getElementById("totalRidership").innerText = "0 pass/day";
+                return;
+            } else {
+                manageContainer.style.display = "block";
+                stops.forEach((s, i) => {
+                    const row = document.createElement('div');
+                    row.className = "stop-list-item";
+                    row.innerHTML = `<span>Stop ${i + 1} (density ${s.density})</span>
+                                     <a class="delete-link" onclick="removeStop(${i})">remove</a>`;
+                    manageList.appendChild(row);
+                });
+            }
+
             if (stops.length < 2) {
                 document.getElementById("totalRidership").innerText = "0 pass/day";
                 return;
             }
+
             const b0 = parseFloat(document.getElementById('b0').value);
             const b1 = parseFloat(document.getElementById('b1').value);
             const b2 = parseFloat(document.getElementById('b2').value);
@@ -202,6 +231,7 @@
                 const line = L.polyline([[s1.lat, s1.lon], [s2.lat, s2.lon]], {color: color, weight: 6, opacity: 0.85}).addTo(map);
                 line.bindTooltip(`Segment ${i+1}➡️${i+2}: ${flow.toLocaleString()} pass/day`);
                 polylines.push(line);
+                
                 const row = `<tr>
                     <td>Stop ${i+1} ➡️ ${i+2}</td>
                     <td>${dist.toFixed(2)}</td>
@@ -209,18 +239,6 @@
                 </tr>`;
                 tableBody.innerHTML += row;
             }
-            // Add per-stop delete links beneath the segment table
-            const stopList = document.createElement('div');
-            stopList.style.marginTop = "10px";
-            stopList.innerHTML = "<label style='font-size:12px; color:#6c757d; text-transform:uppercase;'>Manage Stops</label>";
-            stops.forEach((s, i) => {
-                const row = document.createElement('div');
-                row.style.cssText = "display:flex; justify-content:space-between; align-items:center; padding:4px 0; font-size:13px; border-bottom:1px solid #f1f3f5;";
-                row.innerHTML = `<span>Stop ${i + 1} (density ${s.density})</span>
-                                 <a class="delete-link" onclick="removeStop(${i})">remove</a>`;
-                stopList.appendChild(row);
-            });
-            tableBody.parentElement.parentElement.appendChild(stopList); // attach after table
             document.getElementById("totalRidership").innerText = `${totalRidership.toLocaleString()} pass/day`;
         }
 
@@ -230,8 +248,6 @@
             polylines.forEach(p => map.removeLayer(p));
             markers = [];
             polylines = [];
-            // Clear any dynamically added stop-list from previous render
-            document.querySelectorAll('.manage-stops-block').forEach(el => el.remove());
             recalculateModel();
         });
     </script>
