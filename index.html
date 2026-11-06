@@ -3,14 +3,27 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Transit Route Flow Estimator - Ufa (Cross-Demand)</title>
-    <!-- Leaflet Mapping Library CSS -->
+    <title>Transit Network Flow Estimator - Ufa</title>
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <style>
         body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; margin: 0; display: flex; height: 100vh; background-color: #f8f9fa; }
-        #sidebar { width: 340px; background: white; padding: 20px; box-shadow: 2px 0 10px rgba(0,0,0,0.1); display: flex; flex-direction: column; gap: 20px; overflow-y: auto; z-index: 1000; }
+        #sidebar { width: 360px; background: white; padding: 20px; box-shadow: 2px 0 10px rgba(0,0,0,0.1); display: flex; flex-direction: column; gap: 20px; overflow-y: auto; z-index: 1000; }
         #map { flex-grow: 1; height: 100%; position: relative; }
         h2, h3 { margin-top: 0; color: #212529; }
+        
+        /* Route Selector Styles */
+        .route-selector { display: flex; gap: 10px; margin-bottom: 10px; }
+        select { flex-grow: 1; padding: 8px; border-radius: 6px; border: 1px solid #ced4da; font-weight: bold; color: #495057; }
+        .new-route-btn { background: #0d6efd; width: auto; padding: 8px 12px; white-space: nowrap; }
+        .new-route-btn:hover { background: #0b5ed7; }
+
+        /* Visibility List Styles */
+        .route-list { display: flex; flex-direction: column; gap: 5px; max-height: 150px; overflow-y: auto; padding: 5px; background: #f8f9fa; border-radius: 6px; border: 1px solid #e9ecef;}
+        .route-item { display: flex; align-items: center; gap: 10px; font-size: 13px; padding: 5px; background: white; border-radius: 4px; box-shadow: 0 1px 3px rgba(0,0,0,0.05); }
+        .route-item input[type="checkbox"] { width: 16px; height: 16px; cursor: pointer; }
+        .route-item label { font-weight: normal; margin: 0; cursor: pointer; flex-grow: 1; color: #212529; }
+        .route-item.active-route { border-left: 4px solid #0d6efd; background: #e7f1ff; }
+
         .control-group { display: flex; flex-direction: column; gap: 5px; }
         label { font-size: 14px; font-weight: bold; color: #495057; }
         input[type="range"] { width: 100%; cursor: pointer; }
@@ -27,7 +40,6 @@
         .metric { font-size: 26px; font-weight: bold; color: #0d6efd; }
         .hint { font-size: 13px; color: #664d03; line-height: 1.4; background: #fff3cd; padding: 10px; border-radius: 6px; border-left: 4px solid #ffc107; }
         
-        /* Styling for the Manage Stops section */
         .stop-list-item { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; font-size: 13px; border-bottom: 1px solid #f1f3f5; }
         .delete-link { color: #dc3545; cursor: pointer; font-weight: bold; text-decoration: none; }
         .delete-link:hover { text-decoration: underline; }
@@ -38,8 +50,23 @@
 <body>
 
     <div id="sidebar">
+        <h2>🗺️ Network Manager</h2>
+        
+        <!-- Route Selection -->
+        <div class="control-group">
+            <div class="route-selector">
+                <select id="routeSelect"></select>
+                <button id="newRouteBtn" class="new-route-btn">➕ New</button>
+            </div>
+            
+            <label style="font-size: 12px; text-transform: uppercase; color: #6c757d; margin-top: 5px;">Visible Routes</label>
+            <div id="visibilityList" class="route-list"></div>
+        </div>
+
+        <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
+
         <h2>🎛️ Model Calibration</h2>
-        <div class="hint">💡 <b>Instructions:</b> Click consecutive points on the map. The model uses <b>Bidirectional Cross-Demand</b>: trips flow between residential population and POIs of <i>different</i> stops.</div>
+        <div class="hint">💡 <b>Instructions:</b> Select a route to edit it. Click consecutive points on the map to add stops. The model uses <b>Cross-Demand</b>.</div>
         
         <div class="control-group">
             <div class="slider-header">
@@ -63,11 +90,12 @@
             <input type="range" id="b2" min="0.5" max="3.0" step="0.05" value="1.3">
         </div>
 
-        <button id="clearBtn">🧹 Clear Active Route Plan</button>
+        <button id="clearBtn" style="background: #6c757d;">🧹 Clear Current Route</button>
+        <button id="deleteBtn" style="background: #dc3545;">🗑️ Delete Current Route</button>
 
         <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 10px 0;">
 
-        <h3>📊 Operational Insights</h3>
+        <h3>📊 Insights (Active Route)</h3>
         <div class="metric-box">
             <label style="font-size: 12px; text-transform: uppercase; color: #6c757d; font-weight: 600;">Total Line Load Projection</label>
             <div id="totalRidership" class="metric">0 pass/day</div>
@@ -80,7 +108,6 @@
             <tbody></tbody>
         </table>
 
-        <!-- Dedicated container for Manage Stops -->
         <div id="manageStopsContainer" style="margin-top: 10px; display: none;">
             <label style="font-size: 12px; text-transform: uppercase; color: #6c757d; font-weight: 600;">Manage Stops</label>
             <div id="manageStopsList"></div>
@@ -89,7 +116,6 @@
 
     <div id="map"></div>
 
-    <!-- Leaflet Mapping Library JavaScript Backend -->
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <script>
         const map = L.map('map').setView([54.735, 55.958], 12);
@@ -97,10 +123,110 @@
             attribution: '© OpenStreetMap contributors'
         }).addTo(map);
         
-        let stops = [];
-        let polylines = [];
-        let markers = [];
+        // --- STATE MANAGEMENT ---
+        let routes = {
+            "Route 1": { stops: [], visible: true }
+        };
+        let activeRouteName = "Route 1";
         
+        // Leaflet layer groups to manage visual elements per route
+        let layerGroups = {}; 
+        for (let name in routes) {
+            layerGroups[name] = L.layerGroup().addTo(map);
+        }
+
+        // --- INITIALIZATION & UI UPDATES ---
+        function updateUI() {
+            // Update Select Dropdown
+            const select = document.getElementById('routeSelect');
+            select.innerHTML = "";
+            for (let name in routes) {
+                const opt = document.createElement('option');
+                opt.value = name;
+                opt.innerText = name;
+                if (name === activeRouteName) opt.selected = true;
+                select.appendChild(opt);
+            }
+
+            // Update Visibility Checkboxes
+            const visList = document.getElementById('visibilityList');
+            visList.innerHTML = "";
+            for (let name in routes) {
+                const div = document.createElement('div');
+                div.className = `route-item ${name === activeRouteName ? 'active-route' : ''}`;
+                
+                const checkbox = document.createElement('input');
+                checkbox.type = 'checkbox';
+                checkbox.checked = routes[name].visible;
+                checkbox.onchange = (e) => toggleRouteVisibility(name, e.target.checked);
+                
+                const label = document.createElement('label');
+                label.innerText = name;
+                label.onclick = () => selectRoute(name);
+                
+                div.appendChild(checkbox);
+                div.appendChild(label);
+                visList.appendChild(div);
+            }
+
+            // Update Map Layers & Model
+            drawRoute(activeRouteName);
+            recalculateModel();
+        }
+
+        function toggleRouteVisibility(name, isVisible) {
+            routes[name].visible = isVisible;
+            if (isVisible) {
+                map.addLayer(layerGroups[name]);
+            } else {
+                map.removeLayer(layerGroups[name]);
+            }
+        }
+
+        function selectRoute(name) {
+            activeRouteName = name;
+            // Ensure active route is visible
+            if (!routes[name].visible) {
+                routes[name].visible = true;
+                map.addLayer(layerGroups[name]);
+            }
+            updateUI();
+        }
+
+        document.getElementById('routeSelect').addEventListener('change', (e) => {
+            selectRoute(e.target.value);
+        });
+
+        document.getElementById('newRouteBtn').addEventListener('click', () => {
+            let newName = `Route ${Object.keys(routes).length + 1}`;
+            routes[newName] = { stops: [], visible: true };
+            layerGroups[newName] = L.layerGroup().addTo(map);
+            selectRoute(newName);
+        });
+
+        document.getElementById('deleteBtn').addEventListener('click', () => {
+            if (Object.keys(routes).length <= 1) {
+                alert("Cannot delete the last remaining route. Clear it instead.");
+                return;
+            }
+            if (confirm(`Delete ${activeRouteName}?`)) {
+                map.removeLayer(layerGroups[activeRouteName]);
+                delete routes[activeRouteName];
+                delete layerGroups[activeRouteName];
+                activeRouteName = Object.keys(routes)[0];
+                updateUI();
+            }
+        });
+
+        document.getElementById('clearBtn').addEventListener('click', () => {
+            if(confirm(`Clear all stops from ${activeRouteName}?`)) {
+                routes[activeRouteName].stops = [];
+                drawRoute(activeRouteName);
+                recalculateModel();
+            }
+        });
+
+        // --- SLIDERS ---
         const sliders = ['b0', 'b1', 'b2'];
         sliders.forEach(id => {
             document.getElementById(id).addEventListener('input', (e) => {
@@ -120,7 +246,7 @@
             return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
         }
 
-        // --- POPULATION FETCH (WorldPop) ---
+        // --- DATA FETCHING ---
         async function fetchPopulation(lat, lon) {
             const submitUrl = `https://api.worldpop.org/v1/wopr/pointtotal?iso3=RUS&ver=1.2&lat=${lat}&lon=${lon}`;
             try {
@@ -152,14 +278,11 @@
                 }
                 throw new Error("Timeout polling");
             } catch (error) {
-                console.warn("WorldPop API failed, using fallback simulation.", error);
                 return Math.floor(Math.random() * 2000) + 1500; 
             }
         }
 
-        // --- POI FETCH (OSM Overpass) ---
         async function fetchPOIs(lat, lon) {
-            // Query shops, offices, amenities, tourism within a 500m radius
             const query = `[out:json][timeout:10];(node(around:500,${lat},${lon})["shop"];node(around:500,${lat},${lon})["amenity"];node(around:500,${lat},${lon})["office"];node(around:500,${lat},${lon})["tourism"];);out count;`;
             try {
                 const response = await fetch('https://overpass-api.de/api/interpreter', {
@@ -173,76 +296,101 @@
                 }
                 return 0;
             } catch(e) {
-                console.warn("OSM API failed, using fallback simulation.");
                 return Math.floor(Math.random() * 40) + 5;
             }
         }
 
-        function renderMarker(i) {
-            const s = stops[i];
-            const marker = L.marker([s.lat, s.lon]).addTo(map);
-            marker.bindPopup(
-                `<b>Stop ${i + 1}</b><br>` +
-                `<span style="color:#198754; font-weight:bold;">Pop:</span> ${s.population.toLocaleString()}<br>` +
-                `<span style="color:#0d6efd; font-weight:bold;">POIs:</span> ${s.pois.toLocaleString()}<br>` +
-                `<button class="popup-btn" onclick="removeStop(${i})">🗑️ Remove this stop</button>`
-            );
-            markers[i] = marker;
-        }
-
-        function rebuildMarkers() {
-            markers.forEach(m => map.removeLayer(m));
-            markers = [];
-            stops.forEach((_, i) => renderMarker(i));
-        }
-
-        function removeStop(i) {
-            if (i < 0 || i >= stops.length) return;
-            stops.splice(i, 1);
-            rebuildMarkers();
-            recalculateModel();
-        }
-        window.removeStop = removeStop;
-
+        // --- RENDERING & INTERACTION ---
         map.on('click', async (e) => {
             const lat = e.latlng.lat;
             const lon = e.latlng.lng;
             
-            const tempMarker = L.marker([lat, lon]).addTo(map)
+            // Show temp marker on the active layer group
+            const tempMarker = L.marker([lat, lon]).addTo(layerGroups[activeRouteName])
                 .bindPopup("🛰️ Fetching Population & POIs...").openPopup();
             
-            // Fetch both simultaneously to save time
             const [population, pois] = await Promise.all([
                 fetchPopulation(lat, lon),
                 fetchPOIs(lat, lon)
             ]);
             
-            map.removeLayer(tempMarker); 
+            layerGroups[activeRouteName].removeLayer(tempMarker); 
             
-            stops.push({ lat, lon, population, pois });
-            renderMarker(stops.length - 1);
-            markers[stops.length - 1].openPopup();
+            routes[activeRouteName].stops.push({ lat, lon, population, pois });
+            drawRoute(activeRouteName);
             recalculateModel();
         });
 
-        function recalculateModel() {
-            polylines.forEach(p => map.removeLayer(p));
-            polylines = [];
+        function drawRoute(routeName) {
+            const group = layerGroups[routeName];
+            group.clearLayers();
+            const routeStops = routes[routeName].stops;
             
+            // Draw markers
+            routeStops.forEach((s, i) => {
+                // If it's the active route, make markers clickable for deletion
+                const isActive = routeName === activeRouteName;
+                const marker = L.marker([s.lat, s.lon]).addTo(group);
+                
+                let popupHTML = `<b>${routeName} - Stop ${i + 1}</b><br>` +
+                                `<span style="color:#198754; font-weight:bold;">Pop:</span> ${s.population.toLocaleString()}<br>` +
+                                `<span style="color:#0d6efd; font-weight:bold;">POIs:</span> ${s.pois.toLocaleString()}<br>`;
+                
+                if (isActive) {
+                    popupHTML += `<button class="popup-btn" onclick="removeStop(${i})">🗑️ Remove this stop</button>`;
+                }
+                marker.bindPopup(popupHTML);
+            });
+
+            // Draw polylines
+            for (let i = 0; i < routeStops.length - 1; i++) {
+                const s1 = routeStops[i];
+                const s2 = routeStops[i+1];
+                const dist = getDistance(s1.lat, s1.lon, s2.lat, s2.lon);
+                const time = (dist / 18.0) * 60.0 + 1.5; 
+                
+                const crossDemand = (s1.population * s2.pois) + (s2.population * s1.pois);
+                const massFactor = Math.pow(crossDemand, parseFloat(document.getElementById('b1').value));
+                const timePenalty = Math.pow(time, parseFloat(document.getElementById('b2').value));
+                const b0 = parseFloat(document.getElementById('b0').value);
+                
+                let flow = Math.max(15, Math.floor((massFactor / timePenalty) * b0 * 0.0001));
+                
+                let color = "#198754"; 
+                if (flow > 250) color = "#fd7e14"; 
+                if (flow > 700) color = "#dc3545"; 
+                
+                const line = L.polyline([[s1.lat, s1.lon], [s2.lat, s2.lon]], {color: color, weight: 6, opacity: 0.85}).addTo(group);
+                line.bindTooltip(`${routeName} Seg ${i+1}➡️${i+2}: ${flow.toLocaleString()} pass/day`);
+            }
+        }
+
+        function removeStop(i) {
+            const routeStops = routes[activeRouteName].stops;
+            if (i < 0 || i >= routeStops.length) return;
+            routeStops.splice(i, 1);
+            drawRoute(activeRouteName);
+            recalculateModel();
+        }
+        window.removeStop = removeStop;
+
+        function recalculateModel() {
             const tableBody = document.querySelector("#segmentsTable tbody");
             tableBody.innerHTML = "";
             
             const manageContainer = document.getElementById("manageStopsContainer");
             const manageList = document.getElementById("manageStopsList");
             manageList.innerHTML = "";
+            
+            const routeStops = routes[activeRouteName].stops;
 
-            if (stops.length === 0) {
+            if (routeStops.length === 0) {
                 manageContainer.style.display = "none";
                 document.getElementById("totalRidership").innerText = "0 pass/day";
                 return;
             } else {
                 manageContainer.style.display = "block";
-                stops.forEach((s, i) => {
+                routeStops.forEach((s, i) => {
                     const row = document.createElement('div');
                     row.className = "stop-list-item";
                     row.innerHTML = `<span>Stop ${i+1} <br><small>(Pop: ${s.population} | POI: ${s.pois})</small></span>
@@ -251,7 +399,7 @@
                 });
             }
 
-            if (stops.length < 2) {
+            if (routeStops.length < 2) {
                 document.getElementById("totalRidership").innerText = "0 pass/day";
                 return;
             }
@@ -261,32 +409,23 @@
             const b2 = parseFloat(document.getElementById('b2').value);
             
             let totalRidership = 0;
-            for (let i = 0; i < stops.length - 1; i++) {
-                const s1 = stops[i];
-                const s2 = stops[i+1];
+            for (let i = 0; i < routeStops.length - 1; i++) {
+                const s1 = routeStops[i];
+                const s2 = routeStops[i+1];
                 
                 const dist = getDistance(s1.lat, s1.lon, s2.lat, s2.lon);
                 const time = (dist / 18.0) * 60.0 + 1.5; 
                 
-                // BIDIRECTIONAL CROSS-DEMAND LOGIC
-                const demand1to2 = s1.population * s2.pois;
-                const demand2to1 = s2.population * s1.pois;
-                const crossDemand = demand1to2 + demand2to1;
-                
+                const crossDemand = (s1.population * s2.pois) + (s2.population * s1.pois);
                 const massFactor = Math.pow(crossDemand, b1);
                 const timePenalty = Math.pow(time, b2);
                 
-                // Scaling factor to bring numbers into a realistic daily ridership range
                 let flow = Math.max(15, Math.floor((massFactor / timePenalty) * b0 * 0.0001));
                 
                 totalRidership += flow;
                 let color = "#198754"; 
                 if (flow > 250) color = "#fd7e14"; 
                 if (flow > 700) color = "#dc3545"; 
-                
-                const line = L.polyline([[s1.lat, s1.lon], [s2.lat, s2.lon]], {color: color, weight: 6, opacity: 0.85}).addTo(map);
-                line.bindTooltip(`Segment ${i+1}➡️${i+2}: ${flow.toLocaleString()} pass/day`);
-                polylines.push(line);
                 
                 const row = `<tr>
                     <td>Stop ${i+1} ➡️ ${i+2}</td>
@@ -298,14 +437,8 @@
             document.getElementById("totalRidership").innerText = `${totalRidership.toLocaleString()} pass/day`;
         }
 
-        document.getElementById('clearBtn').addEventListener('click', () => {
-            stops = [];
-            markers.forEach(m => map.removeLayer(m));
-            polylines.forEach(p => map.removeLayer(p));
-            markers = [];
-            polylines = [];
-            recalculateModel();
-        });
+        // Initialize UI
+        updateUI();
     </script>
 </body>
 </html>
