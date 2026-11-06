@@ -98,7 +98,7 @@
         <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
 
         <h2>🎛️ Model Calibration</h2>
-        <div class="hint">💡 <b>Instructions:</b> Select a route to edit it. Click consecutive points on the map to add stops.</div>
+        <div class="hint">💡 <b>Instructions:</b> Click points on the map to add stops. If you click near an existing stop, it will link to it.</div>
         
         <div class="control-group">
             <div class="slider-header">
@@ -182,19 +182,26 @@
             attribution: '© OpenStreetMap contributors'
         }).addTo(map);
         
+        // --- GLOBAL STOP DATABASE ---
+        // Stops are defined independently. Routes reference them by ID.
+        let stopDatabase = {}; 
+        let nextStopId = 1;
+
         // --- STATE MANAGEMENT ---
         let operators = {
             "Default Operator": {
                 visible: true,
                 routes: {
-                    "Route 1": { stops: [], visible: true }
+                    "Route 1": { stopIds: [], visible: true }
                 }
             }
         };
         
         let activeRouteName = "Route 1";
         let activeOperatorName = "Default Operator";
-        let layerGroups = {}; 
+        
+        let routeLayerGroups = {};  // Keyed by "Operator||Route"
+        let globalMarkerLayer = L.layerGroup().addTo(map); // Holds all physical stop markers
 
         function getRouteKey(op, rte) { return `${op}||${rte}`; }
 
@@ -202,10 +209,10 @@
             for (let op in operators) {
                 for (let rte in operators[op].routes) {
                     const key = getRouteKey(op, rte);
-                    if (!layerGroups[key]) {
-                        layerGroups[key] = L.layerGroup();
+                    if (!routeLayerGroups[key]) {
+                        routeLayerGroups[key] = L.layerGroup();
                         if (operators[op].visible && operators[op].routes[rte].visible) {
-                            layerGroups[key].addTo(map);
+                            routeLayerGroups[key].addTo(map);
                         }
                     }
                 }
@@ -303,12 +310,16 @@
                 for (let rte in operators[op].routes) {
                     const key = getRouteKey(op, rte);
                     const isVisible = operators[op].visible && operators[op].routes[rte].visible;
-                    if (isVisible && !map.hasLayer(layerGroups[key])) {
-                        map.addLayer(layerGroups[key]);
-                    } else if (!isVisible && map.hasLayer(layerGroups[key])) {
-                        map.removeLayer(layerGroups[key]);
+                    if (isVisible && !map.hasLayer(routeLayerGroups[key])) {
+                        map.addLayer(routeLayerGroups[key]);
+                    } else if (!isVisible && map.hasLayer(routeLayerGroups[key])) {
+                        map.removeLayer(routeLayerGroups[key]);
                     }
                 }
+            }
+            // Always keep the marker layer on top
+            if (!map.hasLayer(globalMarkerLayer)) {
+                map.addLayer(globalMarkerLayer);
             }
         }
 
@@ -353,7 +364,7 @@
                 return;
             }
 
-            operators[activeOperatorName].routes[newRte.trim()] = { stops: [], visible: true };
+            operators[activeOperatorName].routes[newRte.trim()] = { stopIds: [], visible: true };
             selectRoute(activeOperatorName, newRte.trim());
         });
 
@@ -372,8 +383,8 @@
             
             const oldKey = getRouteKey(activeOperatorName, activeRouteName);
             const newKey = getRouteKey(activeOperatorName, trimmed);
-            layerGroups[newKey] = layerGroups[oldKey];
-            delete layerGroups[oldKey];
+            routeLayerGroups[newKey] = routeLayerGroups[oldKey];
+            delete routeLayerGroups[oldKey];
             
             activeRouteName = trimmed;
             updateUI();
@@ -438,8 +449,8 @@
 
             const oldKey = getRouteKey(activeOperatorName, activeRouteName);
             const newKey = getRouteKey(targetOp, activeRouteName);
-            layerGroups[newKey] = layerGroups[oldKey];
-            delete layerGroups[oldKey];
+            routeLayerGroups[newKey] = routeLayerGroups[oldKey];
+            delete routeLayerGroups[oldKey];
 
             if (Object.keys(operators[activeOperatorName].routes).length === 0 && activeOperatorName !== "Default Operator") {
                 delete operators[activeOperatorName];
@@ -450,12 +461,10 @@
             
             updateUI();
             updateAllLayerVisibilities();
-            drawAllRoutes();
         }
 
         document.getElementById('moveRouteBtn').addEventListener('click', openMoveModal);
 
-        // Close modal on outside click
         document.getElementById('moveModal').addEventListener('click', (e) => {
             if (e.target.id === 'moveModal') closeMoveModal();
         });
@@ -463,8 +472,8 @@
         document.getElementById('deleteBtn').addEventListener('click', () => {
             if (confirm(`Delete route ${activeRouteName}?`)) {
                 const key = getRouteKey(activeOperatorName, activeRouteName);
-                map.removeLayer(layerGroups[key]);
-                delete layerGroups[key];
+                map.removeLayer(routeLayerGroups[key]);
+                delete routeLayerGroups[key];
                 delete operators[activeOperatorName].routes[activeRouteName];
                 
                 if (Object.keys(operators[activeOperatorName].routes).length === 0 && activeOperatorName !== "Default Operator") {
@@ -485,7 +494,7 @@
                     activeOperatorName = "Default Operator";
                     if (!operators[activeOperatorName]) operators[activeOperatorName] = { visible: true, routes: {} };
                     activeRouteName = "Route 1";
-                    operators[activeOperatorName].routes[activeRouteName] = { stops: [], visible: true };
+                    operators[activeOperatorName].routes[activeRouteName] = { stopIds: [], visible: true };
                 }
                 updateUI();
             }
@@ -493,28 +502,29 @@
 
         document.getElementById('clearBtn').addEventListener('click', () => {
             if(confirm(`Clear all stops from ${activeRouteName}?`)) {
-                operators[activeOperatorName].routes[activeRouteName].stops = [];
+                operators[activeOperatorName].routes[activeRouteName].stopIds = [];
                 drawAllRoutes();
                 recalculateModel();
             }
         });
 
         // --- STOP ACTIONS ---
-        function removeStop(i) {
-            const routeStops = operators[activeOperatorName].routes[activeRouteName].stops;
-            if (i < 0 || i >= routeStops.length) return;
-            routeStops.splice(i, 1);
-            drawAllRoutes();
-            recalculateModel();
+        function removeStopFromRoute(stopId) {
+            const routeStops = operators[activeOperatorName].routes[activeRouteName].stopIds;
+            const index = routeStops.indexOf(stopId);
+            if (index > -1) {
+                routeStops.splice(index, 1);
+                drawAllRoutes();
+                recalculateModel();
+            }
         }
-        window.removeStop = removeStop;
+        window.removeStopFromRoute = removeStopFromRoute;
 
-        function renameStop(i) {
-            const routeStops = operators[activeOperatorName].routes[activeRouteName].stops;
-            const stop = routeStops[i];
-            const currentName = stop.name || `Stop ${i + 1}`;
+        function renameStop(stopId) {
+            const stop = stopDatabase[stopId];
+            if (!stop) return;
             
-            const newName = prompt(`Rename ${currentName}:`, currentName);
+            const newName = prompt(`Rename ${stop.name}:`, stop.name);
             if (!newName || newName.trim() === "") return;
             
             stop.name = newName.trim();
@@ -598,63 +608,105 @@
             }
         }
 
-        // --- MAP INTERACTION ---
+        // --- MAP INTERACTION (SNAPPING TO EXISTING STOPS) ---
         map.on('click', async (e) => {
             const lat = e.latlng.lat;
             const lon = e.latlng.lng;
-            const key = getRouteKey(activeOperatorName, activeRouteName);
             
-            const tempMarker = L.marker([lat, lon]).addTo(layerGroups[key])
-                .bindPopup("🛰️ Fetching Population & POIs...").openPopup();
+            // 1. Check if we clicked near an existing stop (within ~50 meters)
+            let existingStopId = null;
+            for (let id in stopDatabase) {
+                const s = stopDatabase[id];
+                const dist = getDistance(lat, lon, s.lat, s.lon);
+                if (dist < 0.05) { // 50 meters
+                    existingStopId = id;
+                    break;
+                }
+            }
+
+            const activeRoute = operators[activeOperatorName].routes[activeRouteName];
+            const key = getRouteKey(activeOperatorName, activeRouteName);
+
+            // 2. If we found an existing stop, link it directly
+            if (existingStopId) {
+                if (!activeRoute.stopIds.includes(existingStopId)) {
+                    activeRoute.stopIds.push(existingStopId);
+                    drawAllRoutes();
+                    recalculateModel();
+                }
+                return; // Done!
+            }
+
+            // 3. Otherwise, create a brand new stop
+            const tempMarker = L.marker([lat, lon]).addTo(map)
+                .bindPopup("🛰️ Fetching New Stop Data...").openPopup();
             
             const [population, pois] = await Promise.all([
                 fetchPopulation(lat, lon),
                 fetchPOIs(lat, lon)
             ]);
             
-            layerGroups[key].removeLayer(tempMarker); 
+            map.removeLayer(tempMarker); 
             
-            const newStop = { 
+            const newId = `stop_${nextStopId++}`;
+            stopDatabase[newId] = { 
+                id: newId,
                 lat, 
                 lon, 
                 population, 
                 pois, 
-                name: `Stop ${operators[activeOperatorName].routes[activeRouteName].stops.length + 1}` 
+                name: `Stop ${nextStopId - 1}` 
             };
             
-            operators[activeOperatorName].routes[activeRouteName].stops.push(newStop);
+            // Add to current route
+            activeRoute.stopIds.push(newId);
             drawAllRoutes();
             recalculateModel();
         });
 
         function drawAllRoutes() {
+            globalMarkerLayer.clearLayers();
+
+            // 1. Draw all physical stops first (they are shared globally)
+            for (let id in stopDatabase) {
+                const s = stopDatabase[id];
+                
+                // Find which active routes use this stop to see if we can edit it
+                let isUsedByActive = false;
+                if (operators[activeOperatorName] && operators[activeOperatorName].routes[activeRouteName]) {
+                    if (operators[activeOperatorName].routes[activeRouteName].stopIds.includes(id)) {
+                        isUsedByActive = true;
+                    }
+                }
+
+                const marker = L.marker([s.lat, s.lon]).addTo(globalMarkerLayer);
+                
+                let popupHTML = `<b>${s.name}</b><br>` +
+                                `<span style="color:#198754; font-weight:bold;">Pop:</span> ${s.population.toLocaleString()}<br>` +
+                                `<span style="color:#0d6efd; font-weight:bold;">POIs:</span> ${s.pois.toLocaleString()}<br>`;
+                
+                if (isUsedByActive) {
+                    popupHTML += `
+                        <button class="popup-btn" onclick="renameStop('${id}')">✏️ Rename Stop</button>
+                        <button class="popup-btn danger" onclick="removeStopFromRoute('${id}')">🗑️ Remove from Route</button>
+                    `;
+                }
+                marker.bindPopup(popupHTML);
+            }
+
+            // 2. Draw the route lines
             for (let op in operators) {
                 for (let rte in operators[op].routes) {
                     const key = getRouteKey(op, rte);
-                    layerGroups[key].clearLayers();
+                    routeLayerGroups[key].clearLayers();
                     
-                    const routeStops = operators[op].routes[rte].stops;
-                    const isActive = (op === activeOperatorName && rte === activeRouteName);
+                    const routeStopIds = operators[op].routes[rte].stopIds;
                     
-                    routeStops.forEach((s, i) => {
-                        const marker = L.marker([s.lat, s.lon]).addTo(layerGroups[key]);
-                        
-                        let popupHTML = `<b>${s.name}</b> (${rte})<br>` +
-                                        `<span style="color:#198754; font-weight:bold;">Pop:</span> ${s.population.toLocaleString()}<br>` +
-                                        `<span style="color:#0d6efd; font-weight:bold;">POIs:</span> ${s.pois.toLocaleString()}<br>`;
-                        
-                        if (isActive) {
-                            popupHTML += `
-                                <button class="popup-btn" onclick="renameStop(${i})">✏️ Rename Stop</button>
-                                <button class="popup-btn danger" onclick="removeStop(${i})">🗑️ Remove Stop</button>
-                            `;
-                        }
-                        marker.bindPopup(popupHTML);
-                    });
+                    for (let i = 0; i < routeStopIds.length - 1; i++) {
+                        const s1 = stopDatabase[routeStopIds[i]];
+                        const s2 = stopDatabase[routeStopIds[i+1]];
+                        if (!s1 || !s2) continue;
 
-                    for (let i = 0; i < routeStops.length - 1; i++) {
-                        const s1 = routeStops[i];
-                        const s2 = routeStops[i+1];
                         const dist = getDistance(s1.lat, s1.lon, s2.lat, s2.lon);
                         const time = (dist / 18.0) * 60.0 + 1.5; 
                         
@@ -669,7 +721,7 @@
                         if (flow > 250) color = "#fd7e14"; 
                         if (flow > 700) color = "#dc3545"; 
                         
-                        const line = L.polyline([[s1.lat, s1.lon], [s2.lat, s2.lon]], {color: color, weight: 6, opacity: 0.85}).addTo(layerGroups[key]);
+                        const line = L.polyline([[s1.lat, s1.lon], [s2.lat, s2.lon]], {color: color, weight: 6, opacity: 0.85}).addTo(routeLayerGroups[key]);
                         line.bindTooltip(`${rte}: ${s1.name} ➡️ ${s2.name}<br>${flow.toLocaleString()} pass/day`);
                     }
                 }
@@ -684,24 +736,26 @@
             const manageList = document.getElementById("manageStopsList");
             manageList.innerHTML = "";
             
-            const routeStops = operators[activeOperatorName].routes[activeRouteName].stops;
+            const routeStopIds = operators[activeOperatorName].routes[activeRouteName].stopIds;
 
-            if (routeStops.length === 0) {
+            if (routeStopIds.length === 0) {
                 manageContainer.style.display = "none";
                 document.getElementById("totalRidership").innerText = "0 pass/day";
                 return;
             } else {
                 manageContainer.style.display = "block";
-                routeStops.forEach((s, i) => {
+                routeStopIds.forEach((id, i) => {
+                    const s = stopDatabase[id];
+                    if (!s) return;
                     const row = document.createElement('div');
                     row.className = "stop-list-item";
-                    row.innerHTML = `<span><span class="stop-name" onclick="renameStop(${i})" title="Click to rename">${s.name}</span> <br><small>(Pop: ${s.population} | POI: ${s.pois})</small></span>
-                                     <a class="delete-link" onclick="removeStop(${i})">remove</a>`;
+                    row.innerHTML = `<span><span class="stop-name" onclick="renameStop('${id}')" title="Click to rename">${s.name}</span> <br><small>(Pop: ${s.population} | POI: ${s.pois})</small></span>
+                                     <a class="delete-link" onclick="removeStopFromRoute('${id}')">remove</a>`;
                     manageList.appendChild(row);
                 });
             }
 
-            if (routeStops.length < 2) {
+            if (routeStopIds.length < 2) {
                 document.getElementById("totalRidership").innerText = "0 pass/day";
                 return;
             }
@@ -711,9 +765,10 @@
             const b2 = parseFloat(document.getElementById('b2').value);
             
             let totalRidership = 0;
-            for (let i = 0; i < routeStops.length - 1; i++) {
-                const s1 = routeStops[i];
-                const s2 = routeStops[i+1];
+            for (let i = 0; i < routeStopIds.length - 1; i++) {
+                const s1 = stopDatabase[routeStopIds[i]];
+                const s2 = stopDatabase[routeStopIds[i+1]];
+                if (!s1 || !s2) continue;
                 
                 const dist = getDistance(s1.lat, s1.lon, s2.lat, s2.lon);
                 const time = (dist / 18.0) * 60.0 + 1.5; 
