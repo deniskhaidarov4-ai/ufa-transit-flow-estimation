@@ -7,22 +7,29 @@
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <style>
         body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; margin: 0; display: flex; height: 100vh; background-color: #f8f9fa; }
-        #sidebar { width: 360px; background: white; padding: 20px; box-shadow: 2px 0 10px rgba(0,0,0,0.1); display: flex; flex-direction: column; gap: 20px; overflow-y: auto; z-index: 1000; }
+        #sidebar { width: 380px; background: white; padding: 20px; box-shadow: 2px 0 10px rgba(0,0,0,0.1); display: flex; flex-direction: column; gap: 15px; overflow-y: auto; z-index: 1000; }
         #map { flex-grow: 1; height: 100%; position: relative; }
         h2, h3 { margin-top: 0; color: #212529; }
         
         /* Route Selector Styles */
-        .route-selector { display: flex; gap: 10px; margin-bottom: 10px; }
+        .route-selector { display: flex; gap: 5px; margin-bottom: 10px; }
         select { flex-grow: 1; padding: 8px; border-radius: 6px; border: 1px solid #ced4da; font-weight: bold; color: #495057; }
-        .new-route-btn { background: #0d6efd; width: auto; padding: 8px 12px; white-space: nowrap; }
-        .new-route-btn:hover { background: #0b5ed7; }
+        .action-btn { background: #0d6efd; width: auto; padding: 8px 12px; white-space: nowrap; font-size: 13px; border-radius: 6px; border: none; color: white; cursor: pointer; font-weight: bold; transition: background 0.2s; }
+        .action-btn:hover { background: #0b5ed7; }
+        .action-btn.secondary { background: #6c757d; }
+        .action-btn.secondary:hover { background: #5c636a; }
 
-        /* Visibility List Styles */
-        .route-list { display: flex; flex-direction: column; gap: 5px; max-height: 150px; overflow-y: auto; padding: 5px; background: #f8f9fa; border-radius: 6px; border: 1px solid #e9ecef;}
-        .route-item { display: flex; align-items: center; gap: 10px; font-size: 13px; padding: 5px; background: white; border-radius: 4px; box-shadow: 0 1px 3px rgba(0,0,0,0.05); }
-        .route-item input[type="checkbox"] { width: 16px; height: 16px; cursor: pointer; }
-        .route-item label { font-weight: normal; margin: 0; cursor: pointer; flex-grow: 1; color: #212529; }
-        .route-item.active-route { border-left: 4px solid #0d6efd; background: #e7f1ff; }
+        /* Operator & Visibility Tree Styles */
+        .tree-container { display: flex; flex-direction: column; gap: 8px; max-height: 250px; overflow-y: auto; padding: 8px; background: #f8f9fa; border-radius: 6px; border: 1px solid #e9ecef;}
+        .operator-group { background: white; border-radius: 6px; border: 1px solid #dee2e6; padding: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.05); }
+        .operator-header { display: flex; align-items: center; gap: 8px; font-weight: bold; color: #212529; margin-bottom: 6px; padding-bottom: 6px; border-bottom: 1px solid #f1f3f5; }
+        .operator-header input[type="checkbox"] { width: 16px; height: 16px; cursor: pointer; }
+        .operator-header label { cursor: pointer; flex-grow: 1; font-size: 14px; margin: 0; }
+        .route-item { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 4px 4px 4px 24px; margin-top: 2px; border-radius: 4px; cursor: pointer; transition: background 0.1s; }
+        .route-item:hover { background: #f1f3f5; }
+        .route-item input[type="checkbox"] { width: 14px; height: 14px; cursor: pointer; }
+        .route-item label { font-weight: normal; margin: 0; cursor: pointer; flex-grow: 1; color: #495057; }
+        .route-item.active-route { background: #e7f1ff; border-left: 3px solid #0d6efd; padding-left: 21px; }
 
         .control-group { display: flex; flex-direction: column; gap: 5px; }
         label { font-size: 14px; font-weight: bold; color: #495057; }
@@ -41,32 +48,41 @@
         .hint { font-size: 13px; color: #664d03; line-height: 1.4; background: #fff3cd; padding: 10px; border-radius: 6px; border-left: 4px solid #ffc107; }
         
         .stop-list-item { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; font-size: 13px; border-bottom: 1px solid #f1f3f5; }
+        .stop-name { cursor: pointer; color: #212529; transition: color 0.2s; }
+        .stop-name:hover { color: #0d6efd; text-decoration: underline; }
         .delete-link { color: #dc3545; cursor: pointer; font-weight: bold; text-decoration: none; }
         .delete-link:hover { text-decoration: underline; }
-        .popup-btn { background: #dc3545; color: white; border: none; padding: 6px 10px; border-radius: 4px; cursor: pointer; font-size: 12px; margin-top: 6px; width: 100%; }
-        .popup-btn:hover { background: #bd2130; }
+        
+        .popup-btn { background: #0d6efd; color: white; border: none; padding: 6px 10px; border-radius: 4px; cursor: pointer; font-size: 12px; margin-top: 6px; width: 100%; }
+        .popup-btn:hover { background: #0b5ed7; }
+        .popup-btn.danger { background: #dc3545; }
+        .popup-btn.danger:hover { background: #bd2130; }
     </style>
 </head>
 <body>
 
     <div id="sidebar">
-        <h2>🗺️ Network Manager</h2>
+        <h2>🗺️ Operator Network Manager</h2>
         
-        <!-- Route Selection -->
         <div class="control-group">
             <div class="route-selector">
                 <select id="routeSelect"></select>
-                <button id="newRouteBtn" class="new-route-btn">➕ New</button>
+                <button id="newRouteBtn" class="action-btn" title="Create New Route">➕ Route</button>
+                <button id="renameRouteBtn" class="action-btn secondary" title="Rename Active Route">✏️</button>
             </div>
             
-            <label style="font-size: 12px; text-transform: uppercase; color: #6c757d; margin-top: 5px;">Visible Routes</label>
-            <div id="visibilityList" class="route-list"></div>
+            <div style="display: flex; gap: 5px; margin-bottom: 5px;">
+                <button id="newOperatorBtn" class="action-btn secondary" style="width: 100%;">➕ Add New Operator</button>
+            </div>
+
+            <label style="font-size: 12px; text-transform: uppercase; color: #6c757d; margin-top: 5px;">Operators & Routes</label>
+            <div id="visibilityTree" class="tree-container"></div>
         </div>
 
         <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
 
         <h2>🎛️ Model Calibration</h2>
-        <div class="hint">💡 <b>Instructions:</b> Select a route to edit it. Click consecutive points on the map to add stops. The model uses <b>Cross-Demand</b>.</div>
+        <div class="hint">💡 <b>Instructions:</b> Select a route to edit it. Click consecutive points on the map to add stops.</div>
         
         <div class="control-group">
             <div class="slider-header">
@@ -123,108 +139,271 @@
             attribution: '© OpenStreetMap contributors'
         }).addTo(map);
         
-        // --- STATE MANAGEMENT ---
-        let routes = {
-            "Route 1": { stops: [], visible: true }
+        // --- STATE MANAGEMENT (Hierarchical) ---
+        // Structure: { [OperatorName]: { visible: bool, routes: { [RouteName]: { stops: [], visible: bool } } } }
+        let operators = {
+            "Default Operator": {
+                visible: true,
+                routes: {
+                    "Route 1": { stops: [], visible: true }
+                }
+            }
         };
-        let activeRouteName = "Route 1";
         
-        // Leaflet layer groups to manage visual elements per route
-        let layerGroups = {}; 
-        for (let name in routes) {
-            layerGroups[name] = L.layerGroup().addTo(map);
+        let activeRouteName = "Route 1";
+        let activeOperatorName = "Default Operator";
+        let layerGroups = {}; // Keyed by "Operator||Route"
+
+        function getRouteKey(op, rte) { return `${op}||${rte}`; }
+
+        function initLayerGroups() {
+            for (let op in operators) {
+                for (let rte in operators[op].routes) {
+                    const key = getRouteKey(op, rte);
+                    if (!layerGroups[key]) {
+                        layerGroups[key] = L.layerGroup();
+                        if (operators[op].visible && operators[op].routes[rte].visible) {
+                            layerGroups[key].addTo(map);
+                        }
+                    }
+                }
+            }
         }
 
-        // --- INITIALIZATION & UI UPDATES ---
+        // --- UI RENDERING ---
         function updateUI() {
-            // Update Select Dropdown
+            initLayerGroups();
+
+            // 1. Update Dropdown (Grouped by Operator)
             const select = document.getElementById('routeSelect');
             select.innerHTML = "";
-            for (let name in routes) {
-                const opt = document.createElement('option');
-                opt.value = name;
-                opt.innerText = name;
-                if (name === activeRouteName) opt.selected = true;
-                select.appendChild(opt);
+            for (let op in operators) {
+                const group = document.createElement('optgroup');
+                group.label = op;
+                for (let rte in operators[op].routes) {
+                    const opt = document.createElement('option');
+                    opt.value = getRouteKey(op, rte);
+                    opt.innerText = rte;
+                    if (op === activeOperatorName && rte === activeRouteName) opt.selected = true;
+                    group.appendChild(opt);
+                }
+                select.appendChild(group);
             }
 
-            // Update Visibility Checkboxes
-            const visList = document.getElementById('visibilityList');
-            visList.innerHTML = "";
-            for (let name in routes) {
-                const div = document.createElement('div');
-                div.className = `route-item ${name === activeRouteName ? 'active-route' : ''}`;
+            // 2. Update Tree Visibility List
+            const tree = document.getElementById('visibilityTree');
+            tree.innerHTML = "";
+            
+            for (let op in operators) {
+                const opDiv = document.createElement('div');
+                opDiv.className = 'operator-group';
                 
-                const checkbox = document.createElement('input');
-                checkbox.type = 'checkbox';
-                checkbox.checked = routes[name].visible;
-                checkbox.onchange = (e) => toggleRouteVisibility(name, e.target.checked);
+                // Operator Header with Checkbox
+                const opHeader = document.createElement('div');
+                opHeader.className = 'operator-header';
                 
-                const label = document.createElement('label');
-                label.innerText = name;
-                label.onclick = () => selectRoute(name);
+                const opCheckbox = document.createElement('input');
+                opCheckbox.type = 'checkbox';
+                opCheckbox.checked = operators[op].visible;
+                opCheckbox.onchange = (e) => toggleOperatorVisibility(op, e.target.checked);
                 
-                div.appendChild(checkbox);
-                div.appendChild(label);
-                visList.appendChild(div);
+                const opLabel = document.createElement('label');
+                opLabel.innerText = op;
+                
+                opHeader.appendChild(opCheckbox);
+                opHeader.appendChild(opLabel);
+                opDiv.appendChild(opHeader);
+
+                // Routes inside Operator
+                for (let rte in operators[op].routes) {
+                    const rteDiv = document.createElement('div');
+                    rteDiv.className = `route-item ${op === activeOperatorName && rte === activeRouteName ? 'active-route' : ''}`;
+                    
+                    const rteCheckbox = document.createElement('input');
+                    rteCheckbox.type = 'checkbox';
+                    rteCheckbox.checked = operators[op].routes[rte].visible;
+                    rteCheckbox.onchange = (e) => {
+                        e.stopPropagation(); // Prevent triggering the div click
+                        toggleRouteVisibility(op, rte, e.target.checked);
+                    };
+                    
+                    const rteLabel = document.createElement('label');
+                    rteLabel.innerText = rte;
+                    
+                    rteDiv.onclick = (e) => {
+                        if(e.target !== rteCheckbox) selectRoute(op, rte);
+                    };
+                    
+                    rteDiv.appendChild(rteCheckbox);
+                    rteDiv.appendChild(rteLabel);
+                    opDiv.appendChild(rteDiv);
+                }
+                tree.appendChild(opDiv);
             }
 
-            // Update Map Layers & Model
-            drawRoute(activeRouteName);
+            drawAllRoutes();
             recalculateModel();
         }
 
-        function toggleRouteVisibility(name, isVisible) {
-            routes[name].visible = isVisible;
-            if (isVisible) {
-                map.addLayer(layerGroups[name]);
-            } else {
-                map.removeLayer(layerGroups[name]);
+        function selectRoute(op, rte) {
+            activeOperatorName = op;
+            activeRouteName = rte;
+            
+            // Ensure route and operator are visible when selected
+            if (!operators[op].visible) {
+                operators[op].visible = true;
+                updateAllLayerVisibilities();
             }
-        }
-
-        function selectRoute(name) {
-            activeRouteName = name;
-            // Ensure active route is visible
-            if (!routes[name].visible) {
-                routes[name].visible = true;
-                map.addLayer(layerGroups[name]);
+            if (!operators[op].routes[rte].visible) {
+                operators[op].routes[rte].visible = true;
+                updateAllLayerVisibilities();
             }
             updateUI();
         }
 
+        function updateAllLayerVisibilities() {
+            for (let op in operators) {
+                for (let rte in operators[op].routes) {
+                    const key = getRouteKey(op, rte);
+                    const isVisible = operators[op].visible && operators[op].routes[rte].visible;
+                    if (isVisible && !map.hasLayer(layerGroups[key])) {
+                        map.addLayer(layerGroups[key]);
+                    } else if (!isVisible && map.hasLayer(layerGroups[key])) {
+                        map.removeLayer(layerGroups[key]);
+                    }
+                }
+            }
+        }
+
+        function toggleOperatorVisibility(op, isVisible) {
+            operators[op].visible = isVisible;
+            updateAllLayerVisibilities();
+        }
+
+        function toggleRouteVisibility(op, rte, isVisible) {
+            operators[op].routes[rte].visible = isVisible;
+            updateAllLayerVisibilities();
+        }
+
+        // --- ACTIONS ---
         document.getElementById('routeSelect').addEventListener('change', (e) => {
-            selectRoute(e.target.value);
+            const [op, rte] = e.target.value.split('||');
+            selectRoute(op, rte);
+        });
+
+        document.getElementById('newOperatorBtn').addEventListener('click', () => {
+            const newOp = prompt("Enter Operator name:", "New Operator");
+            if (!newOp || newOp.trim() === "") return;
+            
+            if (operators[newOp.trim()]) {
+                alert("Operator already exists.");
+                return;
+            }
+            
+            operators[newOp.trim()] = {
+                visible: true,
+                routes: {}
+            };
+            updateUI();
         });
 
         document.getElementById('newRouteBtn').addEventListener('click', () => {
-            let newName = `Route ${Object.keys(routes).length + 1}`;
-            routes[newName] = { stops: [], visible: true };
-            layerGroups[newName] = L.layerGroup().addTo(map);
-            selectRoute(newName);
+            const newRte = prompt(`Enter Route name for ${activeOperatorName}:`, `New Route`);
+            if (!newRte || newRte.trim() === "") return;
+            
+            if (operators[activeOperatorName].routes[newRte.trim()]) {
+                alert("Route already exists in this operator.");
+                return;
+            }
+
+            operators[activeOperatorName].routes[newRte.trim()] = { stops: [], visible: true };
+            selectRoute(activeOperatorName, newRte.trim());
+        });
+
+        document.getElementById('renameRouteBtn').addEventListener('click', () => {
+            const newName = prompt("Rename route:", activeRouteName);
+            if (!newName || newName.trim() === "" || newName === activeRouteName) return;
+            const trimmed = newName.trim();
+
+            if (operators[activeOperatorName].routes[trimmed]) {
+                alert("A route with this name already exists in this operator.");
+                return;
+            }
+
+            // Rename in state
+            operators[activeOperatorName].routes[trimmed] = operators[activeOperatorName].routes[activeRouteName];
+            delete operators[activeOperatorName].routes[activeRouteName];
+            
+            // Rename layerGroup key
+            const oldKey = getRouteKey(activeOperatorName, activeRouteName);
+            const newKey = getRouteKey(activeOperatorName, trimmed);
+            layerGroups[newKey] = layerGroups[oldKey];
+            delete layerGroups[oldKey];
+            
+            activeRouteName = trimmed;
+            updateUI();
         });
 
         document.getElementById('deleteBtn').addEventListener('click', () => {
-            if (Object.keys(routes).length <= 1) {
-                alert("Cannot delete the last remaining route. Clear it instead.");
-                return;
-            }
-            if (confirm(`Delete ${activeRouteName}?`)) {
-                map.removeLayer(layerGroups[activeRouteName]);
-                delete routes[activeRouteName];
-                delete layerGroups[activeRouteName];
-                activeRouteName = Object.keys(routes)[0];
+            if (confirm(`Delete route ${activeRouteName}?`)) {
+                const key = getRouteKey(activeOperatorName, activeRouteName);
+                map.removeLayer(layerGroups[key]);
+                delete layerGroups[key];
+                delete operators[activeOperatorName].routes[activeRouteName];
+                
+                // Find another route to select
+                let found = false;
+                for (let op in operators) {
+                    for (let rte in operators[op].routes) {
+                        selectRoute(op, rte);
+                        found = true;
+                        break;
+                    }
+                    if (found) break;
+                }
+                
+                if (!found) {
+                    // If no routes left anywhere, create a fresh one
+                    activeOperatorName = "Default Operator";
+                    if (!operators[activeOperatorName]) operators[activeOperatorName] = { visible: true, routes: {} };
+                    activeRouteName = "Route 1";
+                    operators[activeOperatorName].routes[activeRouteName] = { stops: [], visible: true };
+                }
                 updateUI();
             }
         });
 
         document.getElementById('clearBtn').addEventListener('click', () => {
             if(confirm(`Clear all stops from ${activeRouteName}?`)) {
-                routes[activeRouteName].stops = [];
-                drawRoute(activeRouteName);
+                operators[activeOperatorName].routes[activeRouteName].stops = [];
+                drawAllRoutes();
                 recalculateModel();
             }
         });
+
+        // --- STOP ACTIONS ---
+        function removeStop(i) {
+            const routeStops = operators[activeOperatorName].routes[activeRouteName].stops;
+            if (i < 0 || i >= routeStops.length) return;
+            routeStops.splice(i, 1);
+            drawAllRoutes();
+            recalculateModel();
+        }
+        window.removeStop = removeStop;
+
+        function renameStop(i) {
+            const routeStops = operators[activeOperatorName].routes[activeRouteName].stops;
+            const stop = routeStops[i];
+            const currentName = stop.name || `Stop ${i + 1}`;
+            
+            const newName = prompt(`Rename ${currentName}:`, currentName);
+            if (!newName || newName.trim() === "") return;
+            
+            stop.name = newName.trim();
+            drawAllRoutes();
+            recalculateModel();
+        }
+        window.renameStop = renameStop;
 
         // --- SLIDERS ---
         const sliders = ['b0', 'b1', 'b2'];
@@ -232,10 +411,11 @@
             document.getElementById(id).addEventListener('input', (e) => {
                 let displayVal = parseFloat(e.target.value);
                 document.getElementById('v' + id.slice(1)).innerText = id !== 'b0' ? displayVal.toFixed(2) : displayVal.toFixed(1);
+                drawAllRoutes();
                 recalculateModel();
             });
         });
-        
+
         function getDistance(lat1, lon1, lat2, lon2) {
             const R = 6371; 
             const dLat = (lat2 - lat1) * Math.PI / 180;
@@ -300,13 +480,13 @@
             }
         }
 
-        // --- RENDERING & INTERACTION ---
+        // --- MAP INTERACTION ---
         map.on('click', async (e) => {
             const lat = e.latlng.lat;
             const lon = e.latlng.lng;
+            const key = getRouteKey(activeOperatorName, activeRouteName);
             
-            // Show temp marker on the active layer group
-            const tempMarker = L.marker([lat, lon]).addTo(layerGroups[activeRouteName])
+            const tempMarker = L.marker([lat, lon]).addTo(layerGroups[key])
                 .bindPopup("🛰️ Fetching Population & POIs...").openPopup();
             
             const [population, pois] = await Promise.all([
@@ -314,65 +494,70 @@
                 fetchPOIs(lat, lon)
             ]);
             
-            layerGroups[activeRouteName].removeLayer(tempMarker); 
+            layerGroups[key].removeLayer(tempMarker); 
             
-            routes[activeRouteName].stops.push({ lat, lon, population, pois });
-            drawRoute(activeRouteName);
+            const newStop = { 
+                lat, 
+                lon, 
+                population, 
+                pois, 
+                name: `Stop ${operators[activeOperatorName].routes[activeRouteName].stops.length + 1}` 
+            };
+            
+            operators[activeOperatorName].routes[activeRouteName].stops.push(newStop);
+            drawAllRoutes();
             recalculateModel();
         });
 
-        function drawRoute(routeName) {
-            const group = layerGroups[routeName];
-            group.clearLayers();
-            const routeStops = routes[routeName].stops;
-            
-            // Draw markers
-            routeStops.forEach((s, i) => {
-                // If it's the active route, make markers clickable for deletion
-                const isActive = routeName === activeRouteName;
-                const marker = L.marker([s.lat, s.lon]).addTo(group);
-                
-                let popupHTML = `<b>${routeName} - Stop ${i + 1}</b><br>` +
-                                `<span style="color:#198754; font-weight:bold;">Pop:</span> ${s.population.toLocaleString()}<br>` +
-                                `<span style="color:#0d6efd; font-weight:bold;">POIs:</span> ${s.pois.toLocaleString()}<br>`;
-                
-                if (isActive) {
-                    popupHTML += `<button class="popup-btn" onclick="removeStop(${i})">🗑️ Remove this stop</button>`;
-                }
-                marker.bindPopup(popupHTML);
-            });
+        function drawAllRoutes() {
+            // Clear all layer groups
+            for (let op in operators) {
+                for (let rte in operators[op].routes) {
+                    const key = getRouteKey(op, rte);
+                    layerGroups[key].clearLayers();
+                    
+                    const routeStops = operators[op].routes[rte].stops;
+                    const isActive = (op === activeOperatorName && rte === activeRouteName);
+                    
+                    routeStops.forEach((s, i) => {
+                        const marker = L.marker([s.lat, s.lon]).addTo(layerGroups[key]);
+                        
+                        let popupHTML = `<b>${s.name}</b> (${rte})<br>` +
+                                        `<span style="color:#198754; font-weight:bold;">Pop:</span> ${s.population.toLocaleString()}<br>` +
+                                        `<span style="color:#0d6efd; font-weight:bold;">POIs:</span> ${s.pois.toLocaleString()}<br>`;
+                        
+                        if (isActive) {
+                            popupHTML += `
+                                <button class="popup-btn" onclick="renameStop(${i})">✏️ Rename Stop</button>
+                                <button class="popup-btn danger" onclick="removeStop(${i})">🗑️ Remove Stop</button>
+                            `;
+                        }
+                        marker.bindPopup(popupHTML);
+                    });
 
-            // Draw polylines
-            for (let i = 0; i < routeStops.length - 1; i++) {
-                const s1 = routeStops[i];
-                const s2 = routeStops[i+1];
-                const dist = getDistance(s1.lat, s1.lon, s2.lat, s2.lon);
-                const time = (dist / 18.0) * 60.0 + 1.5; 
-                
-                const crossDemand = (s1.population * s2.pois) + (s2.population * s1.pois);
-                const massFactor = Math.pow(crossDemand, parseFloat(document.getElementById('b1').value));
-                const timePenalty = Math.pow(time, parseFloat(document.getElementById('b2').value));
-                const b0 = parseFloat(document.getElementById('b0').value);
-                
-                let flow = Math.max(15, Math.floor((massFactor / timePenalty) * b0 * 0.0001));
-                
-                let color = "#198754"; 
-                if (flow > 250) color = "#fd7e14"; 
-                if (flow > 700) color = "#dc3545"; 
-                
-                const line = L.polyline([[s1.lat, s1.lon], [s2.lat, s2.lon]], {color: color, weight: 6, opacity: 0.85}).addTo(group);
-                line.bindTooltip(`${routeName} Seg ${i+1}➡️${i+2}: ${flow.toLocaleString()} pass/day`);
+                    for (let i = 0; i < routeStops.length - 1; i++) {
+                        const s1 = routeStops[i];
+                        const s2 = routeStops[i+1];
+                        const dist = getDistance(s1.lat, s1.lon, s2.lat, s2.lon);
+                        const time = (dist / 18.0) * 60.0 + 1.5; 
+                        
+                        const crossDemand = (s1.population * s2.pois) + (s2.population * s1.pois);
+                        const massFactor = Math.pow(crossDemand, parseFloat(document.getElementById('b1').value));
+                        const timePenalty = Math.pow(time, parseFloat(document.getElementById('b2').value));
+                        const b0 = parseFloat(document.getElementById('b0').value);
+                        
+                        let flow = Math.max(15, Math.floor((massFactor / timePenalty) * b0 * 0.0001));
+                        
+                        let color = "#198754"; 
+                        if (flow > 250) color = "#fd7e14"; 
+                        if (flow > 700) color = "#dc3545"; 
+                        
+                        const line = L.polyline([[s1.lat, s1.lon], [s2.lat, s2.lon]], {color: color, weight: 6, opacity: 0.85}).addTo(layerGroups[key]);
+                        line.bindTooltip(`${rte}: ${s1.name} ➡️ ${s2.name}<br>${flow.toLocaleString()} pass/day`);
+                    }
+                }
             }
         }
-
-        function removeStop(i) {
-            const routeStops = routes[activeRouteName].stops;
-            if (i < 0 || i >= routeStops.length) return;
-            routeStops.splice(i, 1);
-            drawRoute(activeRouteName);
-            recalculateModel();
-        }
-        window.removeStop = removeStop;
 
         function recalculateModel() {
             const tableBody = document.querySelector("#segmentsTable tbody");
@@ -382,7 +567,7 @@
             const manageList = document.getElementById("manageStopsList");
             manageList.innerHTML = "";
             
-            const routeStops = routes[activeRouteName].stops;
+            const routeStops = operators[activeOperatorName].routes[activeRouteName].stops;
 
             if (routeStops.length === 0) {
                 manageContainer.style.display = "none";
@@ -393,7 +578,7 @@
                 routeStops.forEach((s, i) => {
                     const row = document.createElement('div');
                     row.className = "stop-list-item";
-                    row.innerHTML = `<span>Stop ${i+1} <br><small>(Pop: ${s.population} | POI: ${s.pois})</small></span>
+                    row.innerHTML = `<span><span class="stop-name" onclick="renameStop(${i})" title="Click to rename">${s.name}</span> <br><small>(Pop: ${s.population} | POI: ${s.pois})</small></span>
                                      <a class="delete-link" onclick="removeStop(${i})">remove</a>`;
                     manageList.appendChild(row);
                 });
@@ -428,7 +613,7 @@
                 if (flow > 700) color = "#dc3545"; 
                 
                 const row = `<tr>
-                    <td>Stop ${i+1} ➡️ ${i+2}</td>
+                    <td>${s1.name} ➡️ ${s2.name}</td>
                     <td>${dist.toFixed(2)}</td>
                     <td style="font-weight:bold; color:${color};">${flow.toLocaleString()}</td>
                 </tr>`;
@@ -437,7 +622,7 @@
             document.getElementById("totalRidership").innerText = `${totalRidership.toLocaleString()} pass/day`;
         }
 
-        // Initialize UI
+        // Initialize
         updateUI();
     </script>
 </body>
