@@ -11,18 +11,15 @@
         #map { flex-grow: 1; height: 100%; position: relative; }
         h2, h3 { margin-top: 0; color: #212529; font-size: 18px; }
         
-        /* Foldable Sections */
         .section-header { display: flex; justify-content: space-between; align-items: center; cursor: pointer; user-select: none; padding: 5px 0; border-bottom: 1px solid #dee2e6; margin-bottom: 10px;}
         .section-header h2, .section-header h3 { margin: 0; }
         .section-content { display: flex; flex-direction: column; gap: 10px; }
         .section-content.collapsed { display: none; }
 
-        /* Global Settings */
         .global-settings { display: flex; justify-content: space-between; align-items: center; background: #f1f3f5; padding: 10px; border-radius: 6px; font-size: 13px; font-weight: bold; flex-wrap: wrap; gap: 10px;}
         .global-settings select { width: auto; padding: 4px; font-size: 12px; }
         .checkbox-group { display: flex; align-items: center; gap: 5px; cursor: pointer; }
 
-        /* Route Selector Styles */
         .route-selector { display: flex; gap: 5px; margin-bottom: 10px; flex-wrap: wrap; }
         select { flex-grow: 1; padding: 8px; border-radius: 6px; border: 1px solid #ced4da; font-weight: bold; color: #495057; min-width: 150px; }
         .action-btn { background: #0d6efd; width: auto; padding: 8px 12px; white-space: nowrap; font-size: 13px; border-radius: 6px; border: none; color: white; cursor: pointer; font-weight: bold; transition: background 0.2s; display: flex; align-items: center; justify-content: center;}
@@ -32,7 +29,6 @@
         .action-btn.warning { background: #fd7e14; }
         .action-btn.warning:hover { background: #e36a0b; }
         
-        /* Add Stop Mode Toggle */
         .add-stop-btn { width: 100%; padding: 10px; font-size: 14px; border-radius: 6px; border: 2px dashed #0d6efd; background: white; color: #0d6efd; cursor: pointer; font-weight: bold; transition: all 0.2s; display: flex; align-items: center; justify-content: center; gap: 5px;}
         .add-stop-btn.active { background: #0d6efd; color: white; border-style: solid; box-shadow: 0 0 10px rgba(13, 110, 253, 0.4); }
         .add-stop-btn:hover { background: #e7f1ff; }
@@ -123,7 +119,6 @@
         .matrix-cell-val { font-weight: bold; color: #0d6efd; }
         .matrix-cell-zero { color: #adb5bd; }
         
-        /* Improved Buttons */
         .reorder-btn { 
             background: #e2e6ea; 
             border: 1px solid #adb5bd; 
@@ -149,6 +144,10 @@
             border-radius: 4px;
         }
         .delete-link:hover { background: #dc3545; color: white; }
+
+        /* Share Status Banner */
+        #shareStatusBanner { display: none; background: #d1e7dd; color: #0f5132; padding: 10px; border-radius: 6px; font-size: 13px; font-weight: bold; margin-bottom: 10px; border: 1px solid #badbcc; }
+        #shareStatusBanner.error { background: #f8d7da; color: #842029; border-color: #f5c2c7; }
     </style>
 </head>
 <body>
@@ -231,6 +230,8 @@
                 <button id="logoutBtn">Log Out</button>
             </div>
         </div>
+
+        <div id="shareStatusBanner"></div>
 
         <div class="global-settings">
             <div>
@@ -835,7 +836,13 @@
             const targetUserId = viewId ? viewId : window.currentUserId;
             isViewingShared = (viewId && viewId !== window.currentUserId);
 
+            // Show share status banner
+            const banner = document.getElementById('shareStatusBanner');
             if (isViewingShared) {
+                banner.style.display = 'block';
+                banner.className = '';
+                banner.innerText = "👁️ Loading shared network...";
+
                 document.getElementById('userStatusBar').style.display = 'none';
                 document.getElementById('sidebar').querySelectorAll('button, input, select').forEach(el => {
                     if (el.id !== 'logoutBtn') el.disabled = true;
@@ -887,13 +894,31 @@
                         document.getElementById('v1').innerText = parseFloat(state.sliders.b1).toFixed(2);
                         document.getElementById('v2').innerText = parseFloat(state.sliders.b2).toFixed(2);
                     }
+                    
+                    if (isViewingShared) {
+                        const routeCount = Object.keys(operators).reduce((acc, op) => acc + Object.keys(operators[op].routes).length, 0);
+                        const stopCount = Object.keys(stopDatabase).length;
+                        banner.innerText = `👁️ Read-Only View — Loaded ${routeCount} route(s) and ${stopCount} stop(s)`;
+                    }
+                } else {
+                    console.warn("No saved data found at", targetUserId);
+                    if (isViewingShared) {
+                        banner.className = 'error';
+                        banner.innerText = "❌ No shared data found at this link. Ask the owner to re-share.";
+                    }
                 }
             } catch (e) {
                 console.error("Error loading from cloud:", e);
+                if (isViewingShared) {
+                    banner.className = 'error';
+                    banner.innerText = "❌ Permission denied or network error. Check Firestore Rules.";
+                }
             }
             
             initLayerGroups();
             updateUI();
+            // CRITICAL FIX: Force layers onto the map after loading shared data
+            updateAllLayerVisibilities();
         }
 
         window.addEventListener('firebaseReady', async () => {
@@ -910,9 +935,6 @@
                     const key = getRouteKey(op, rte);
                     if (!routeLayerGroups[key]) {
                         routeLayerGroups[key] = L.layerGroup();
-                        if (operators[op].visible && operators[op].routes[rte].visible) {
-                            routeLayerGroups[key].addTo(map);
-                        }
                     }
                 }
             }
@@ -1042,6 +1064,7 @@
         }
 
         function selectRoute(op, rte) {
+            if (isViewingShared) return;
             activeOperatorName = op;
             activeRouteName = rte;
             
@@ -1058,6 +1081,7 @@
         }
 
         document.getElementById('routeSelect').addEventListener('change', (e) => {
+            if (isViewingShared) return;
             if (!e.target.value) {
                 activeOperatorName = null;
                 activeRouteName = null;
@@ -1083,7 +1107,7 @@
             }
             if (!map.hasLayer(globalMarkerLayer)) map.addLayer(globalMarkerLayer);
             if (!map.hasLayer(catchmentLayer)) map.addLayer(catchmentLayer);
-            saveState();
+            if (!isViewingShared) saveState();
         }
 
         function toggleOperatorVisibility(op, isVisible) {
@@ -1097,6 +1121,7 @@
         }
 
         document.getElementById('newOperatorBtn').addEventListener('click', () => {
+            if (isViewingShared) return;
             const newOp = prompt("Enter Operator name:", "New Operator");
             if (!newOp || newOp.trim() === "") return;
             if (operators[newOp.trim()]) { alert("Operator already exists."); return; }
@@ -1106,6 +1131,7 @@
         });
 
         document.getElementById('newRouteBtn').addEventListener('click', () => {
+            if (isViewingShared) return;
             const targetOp = activeOperatorName || prompt("Enter Operator name to add this route to:", "Default Operator");
             if (!targetOp) return;
             if (!operators[targetOp]) operators[targetOp] = { visible: true, routes: {} };
@@ -1121,6 +1147,7 @@
         });
 
         document.getElementById('deleteBtn').addEventListener('click', () => {
+            if (isViewingShared) return;
             if (!activeRouteName) return;
             if (!canEditActiveRoute()) { alert("Route is locked."); return; }
             if (confirm(`Delete route ${activeRouteName}?`)) {
@@ -1140,6 +1167,7 @@
         });
 
         document.getElementById('clearBtn').addEventListener('click', () => {
+            if (isViewingShared) return;
             if (!activeRouteName) return;
             if (!canEditActiveRoute()) { alert("Route is locked."); return; }
             if(confirm(`Clear all stops from ${activeRouteName}?`)) {
@@ -1150,6 +1178,7 @@
 
         // --- STOP ACTIONS ---
         function moveStopInRoute(index, direction) {
+            if (isViewingShared) return;
             if (!canEditActiveRoute()) return;
             const route = operators[activeOperatorName].routes[activeRouteName];
             const refs = route.stopRefs;
@@ -1166,6 +1195,7 @@
         window.moveStopInRoute = moveStopInRoute;
 
         function toggleEndStop(index) {
+            if (isViewingShared) return;
             if (!canEditActiveRoute()) return;
             const route = operators[activeOperatorName].routes[activeRouteName];
             route.stopRefs[index].isEndStop = !route.stopRefs[index].isEndStop;
@@ -1191,6 +1221,7 @@
         }
 
         function toggleStopType(stopId) {
+            if (isViewingShared) return;
             if (!canEditActiveRoute()) return;
             const s = stopDatabase[stopId];
             s.isWaypoint = !s.isWaypoint;
@@ -1205,6 +1236,7 @@
         window.toggleStopType = toggleStopType;
 
         function addStopToActiveRoute(stopId) {
+            if (isViewingShared) return;
             if (!canEditActiveRoute()) return;
             const activeRoute = operators[activeOperatorName].routes[activeRouteName];
             if (activeRoute.stopRefs.length > 0 && activeRoute.stopRefs[activeRoute.stopRefs.length - 1].id === stopId) return;
@@ -1217,6 +1249,7 @@
         window.addStopToActiveRoute = addStopToActiveRoute;
 
         function removeStopFromRoute(stopId) {
+            if (isViewingShared) return;
             if (!canEditActiveRoute()) return;
             const routeStops = operators[activeOperatorName].routes[activeRouteName].stopRefs;
             const index = routeStops.findIndex(r => r.id === stopId);
@@ -1229,6 +1262,7 @@
         window.removeStopFromRoute = removeStopFromRoute;
 
         function deleteStopGlobally(stopId) {
+            if (isViewingShared) return;
             if (!canEditActiveRoute()) return;
             if (!confirm("Delete this stop entirely from all routes?")) return;
             
@@ -1245,6 +1279,7 @@
         window.deleteStopGlobally = deleteStopGlobally;
 
         function renameStop(stopId) {
+            if (isViewingShared) return;
             if (!canEditActiveRoute()) return;
             const stop = stopDatabase[stopId];
             if (!stop) return;
@@ -1403,6 +1438,7 @@
         }
 
         function calibrateModel() {
+            if (isViewingShared) return;
             if (!activeRouteName) return;
             const actual = parseFloat(document.getElementById('actualRidership').value);
             if (isNaN(actual) || actual <= 0) { alert("Enter a valid actual ridership number."); return; }
@@ -1639,7 +1675,6 @@
                     marker = L.marker([s.lat, s.lon]).addTo(globalMarkerLayer);
                 }
                 
-                // Enable dragging for everything if editable
                 if (canEdit) {
                     marker.dragging.enable();
                     marker.on('dragend', async function(e) {
@@ -1671,7 +1706,6 @@
                             <button class="popup-btn danger" onclick="removeStopFromRoute('${id}')">🗑️ Remove from Route</button>
                         `;
                     }
-                    // Always allow global delete and rename if canEdit
                     popupHTML += `
                         <button class="popup-btn" onclick="renameStop('${id}')">✏️ Rename</button>
                         <button class="popup-btn dark" onclick="deleteStopGlobally('${id}')">💀 Delete Globally</button>
