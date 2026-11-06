@@ -1536,7 +1536,6 @@
                     saveState();
                     updateRoutePaths();
                 }
-                toggleAddMode(); 
                 return; 
             }
 
@@ -1562,8 +1561,6 @@
             activeRoute.stopRefs.push({ id: newId, isEndStop: isFirst });
             saveState();
             updateRoutePaths();
-            
-            toggleAddMode(); 
         });
 
         function drawAllRoutes() {
