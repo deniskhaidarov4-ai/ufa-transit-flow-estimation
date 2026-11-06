@@ -9,12 +9,19 @@
         body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; margin: 0; display: flex; height: 100vh; background-color: #f8f9fa; }
         #sidebar { width: 400px; background: white; padding: 20px; box-shadow: 2px 0 10px rgba(0,0,0,0.1); display: flex; flex-direction: column; gap: 15px; overflow-y: auto; z-index: 1000; }
         #map { flex-grow: 1; height: 100%; position: relative; }
-        h2, h3 { margin-top: 0; color: #212529; }
+        h2, h3 { margin-top: 0; color: #212529; font-size: 18px; }
         
-        /* Lock Banner */
-        #globalLockBanner { display: none; background: #f8d7da; color: #842029; padding: 10px; border-radius: 6px; font-size: 13px; text-align: center; border: 1px solid #f5c2c7; margin-bottom: 10px; font-weight: bold;}
-        #globalLockBanner button { width: auto; padding: 4px 8px; font-size: 11px; margin-top: 5px; background: #dc3545; }
+        /* Foldable Sections */
+        .section-header { display: flex; justify-content: space-between; align-items: center; cursor: pointer; user-select: none; padding: 5px 0; border-bottom: 1px solid #dee2e6; margin-bottom: 10px;}
+        .section-header h2, .section-header h3 { margin: 0; }
+        .section-content { display: flex; flex-direction: column; gap: 10px; }
+        .section-content.collapsed { display: none; }
 
+        /* Global Settings */
+        .global-settings { display: flex; justify-content: space-between; align-items: center; background: #f1f3f5; padding: 10px; border-radius: 6px; font-size: 13px; font-weight: bold; }
+        .global-settings select { width: auto; padding: 4px; font-size: 12px; }
+
+        /* Route Selector Styles */
         .route-selector { display: flex; gap: 5px; margin-bottom: 10px; flex-wrap: wrap; }
         select { flex-grow: 1; padding: 8px; border-radius: 6px; border: 1px solid #ced4da; font-weight: bold; color: #495057; min-width: 150px; }
         .action-btn { background: #0d6efd; width: auto; padding: 8px 12px; white-space: nowrap; font-size: 13px; border-radius: 6px; border: none; color: white; cursor: pointer; font-weight: bold; transition: background 0.2s; display: flex; align-items: center; justify-content: center;}
@@ -33,23 +40,28 @@
         .route-item { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 4px; margin-top: 2px; border-radius: 4px; cursor: pointer; transition: background 0.1s; }
         .route-item:hover { background: #f1f3f5; }
         .route-item input[type="checkbox"] { width: 14px; height: 14px; cursor: pointer; }
-        .route-item label { font-weight: normal; margin: 0; cursor: pointer; flex-grow: 1; color: #495057; }
+        .route-item label { font-weight: normal; margin: 0; cursor: pointer; flex-grow: 1; color: #495057; display: flex; align-items: center; gap: 5px;}
         .route-item.active-route { background: #e7f1ff; border-left: 3px solid #0d6efd; }
         
-        /* Lock Icons */
-        .lock-icon { cursor: pointer; font-size: 14px; margin-left: 5px; transition: transform 0.1s; }
-        .lock-icon:hover { transform: scale(1.2); }
-        .locked-text { color: #dc3545; font-weight: bold; font-size: 11px; margin-left: 5px; }
+        /* Badges & Icons */
+        .badge { font-size: 10px; padding: 2px 4px; border-radius: 4px; font-weight: bold; color: white; }
+        .badge.current { background: #198754; }
+        .badge.proposed { background: #6c757d; }
+        .lock-icon { cursor: pointer; font-size: 14px; }
+        .color-dot { width: 12px; height: 12px; border-radius: 50%; display: inline-block; }
 
+        /* Sliders */
         .control-group { display: flex; flex-direction: column; gap: 5px; }
         label { font-size: 14px; font-weight: bold; color: #495057; }
         input[type="range"] { width: 100%; cursor: pointer; }
         .slider-header { display: flex; justify-content: space-between; align-items: center; }
         .slider-val { font-size: 13px; color: #0d6efd; font-weight: bold; background: #e7f1ff; padding: 2px 6px; border-radius: 4px; }
         
-        button { background: #dc3545; color: white; border: none; padding: 12px; border-radius: 6px; cursor: pointer; font-weight: bold; width: 100%; font-size: 14px; transition: background 0.2s; }
+        /* Buttons */
+        button { background: #dc3545; color: white; border: none; padding: 10px; border-radius: 6px; cursor: pointer; font-weight: bold; width: 100%; font-size: 14px; transition: background 0.2s; }
         button:hover { background: #bd2130; }
         
+        /* Tables & Lists */
         table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
         th, td { padding: 10px 8px; text-align: left; border-bottom: 1px solid #dee2e6; }
         th { background: #f1f3f5; font-weight: 600; color: #495057; }
@@ -58,20 +70,21 @@
         .hint { font-size: 13px; color: #664d03; line-height: 1.4; background: #fff3cd; padding: 10px; border-radius: 6px; border-left: 4px solid #ffc107; }
         
         .stop-list-item { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; font-size: 13px; border-bottom: 1px solid #f1f3f5; }
-        .stop-name { cursor: pointer; color: #212529; transition: color 0.2s; }
-        .stop-name:hover { color: #0d6efd; text-decoration: underline; }
-        .delete-link { color: #dc3545; cursor: pointer; font-weight: bold; text-decoration: none; }
-        .delete-link:hover { text-decoration: underline; }
+        .stop-info { display: flex; flex-direction: column; }
+        .stop-name { cursor: pointer; color: #212529; font-weight: bold;}
+        .stop-actions { display: flex; gap: 5px; align-items: center; }
+        .reorder-btn { background: #e9ecef; color: #495057; border: none; padding: 4px; border-radius: 4px; cursor: pointer; font-weight: bold; width: auto; font-size: 12px;}
+        .reorder-btn:hover { background: #ced4da; }
+        .delete-link { color: #dc3545; cursor: pointer; font-weight: bold; text-decoration: none; font-size: 12px; margin-left: 5px;}
         
+        /* Popups */
         .popup-btn { background: #0d6efd; color: white; border: none; padding: 6px 10px; border-radius: 4px; cursor: pointer; font-size: 12px; margin-top: 6px; width: 100%; display: block; box-sizing: border-box; font-weight: bold;}
         .popup-btn:hover { background: #0b5ed7; }
         .popup-btn.success { background: #198754; }
-        .popup-btn.success:hover { background: #157347; }
         .popup-btn.danger { background: #dc3545; }
-        .popup-btn.danger:hover { background: #bd2130; }
         .popup-btn.dark { background: #212529; }
-        .popup-btn.dark:hover { background: #000; }
 
+        /* Modals */
         .modal-overlay { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); z-index: 2000; align-items: center; justify-content: center; }
         .modal-overlay.show { display: flex; }
         .modal-content { background: white; padding: 20px; border-radius: 8px; box-shadow: 0 4px 15px rgba(0,0,0,0.2); width: 320px; display: flex; flex-direction: column; gap: 15px; }
@@ -80,26 +93,21 @@
         .modal-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 10px; }
         .modal-actions button { width: auto; padding: 8px 16px; }
         .modal-actions .cancel-btn { background: #6c757d; }
-        .modal-actions .cancel-btn:hover { background: #5c636a; }
         .modal-actions .confirm-btn { background: #198754; }
-        .modal-actions .confirm-btn:hover { background: #157347; }
 
-        /* Auth Modal Specific */
+        /* Auth & Status */
         .auth-modal { z-index: 3000; }
-        .auth-input { margin-bottom: 10px; }
-        #authStatus { font-size: 13px; color: #198754; font-weight: bold; margin-top: 10px; text-align: center; }
-        
-        /* User Status Bar */
         #userStatusBar { font-size: 12px; background: #e7f1ff; color: #0d6efd; padding: 8px; border-radius: 6px; display: flex; justify-content: space-between; align-items: center; font-weight: bold; flex-wrap: wrap; gap: 5px;}
         #logoutBtn, #shareBtn, #globalLockBtn { color: white; border: none; padding: 4px 8px; border-radius: 4px; cursor: pointer; font-size: 11px; width: auto; font-weight: bold;}
         #logoutBtn { background: #dc3545; } #logoutBtn:hover { background: #bd2130; }
         #shareBtn { background: #198754; } #shareBtn:hover { background: #157347; }
-        #globalLockBtn { background: #6c757d; } #globalLockBtn:hover { background: #5c636a; }
-        #globalLockBtn.locked { background: #dc3545; }
+        #globalLockBtn { background: #6c757d; } #globalLockBtn.locked { background: #dc3545; }
 
-        /* View Mode Banner */
-        #viewModeBanner { display: none; background: #fff3cd; color: #664d03; padding: 10px; border-radius: 6px; font-size: 13px; text-align: center; border: 1px solid #ffc107; margin-bottom: 10px; }
-        #viewModeBanner button { width: auto; padding: 4px 8px; font-size: 11px; margin-top: 5px; background: #6c757d; }
+        /* Calibration Box */
+        .calibration-box { background: #fff3cd; border: 1px solid #ffc107; padding: 10px; border-radius: 6px; display: flex; gap: 5px; align-items: center; margin-top: 10px;}
+        .calibration-box input { width: 100px; padding: 6px; border-radius: 4px; border: 1px solid #ced4da; }
+        .calibration-box button { width: auto; background: #ffc107; color: #000; padding: 6px 10px; font-size: 12px; }
+        .calibration-box button:hover { background: #ffca2c; }
     </style>
 </head>
 <body>
@@ -108,28 +116,16 @@
         <div class="modal-content">
             <h3>🔐 Cloud Sync Login</h3>
             <p style="margin: 0; font-size: 13px; color: #495057;">Log in to save and load your routes across devices.</p>
-            <input type="email" id="authEmail" class="auth-input" placeholder="Email">
-            <input type="password" id="authPassword" class="auth-input" placeholder="Password">
+            <input type="email" id="authEmail" placeholder="Email">
+            <input type="password" id="authPassword" placeholder="Password">
             <div class="modal-actions">
                 <button class="confirm-btn" id="loginBtn" style="width:100%;">Log In</button>
             </div>
-            <div id="authStatus"></div>
+            <div id="authStatus" style="font-size: 13px; color: #198754; font-weight: bold; text-align: center;"></div>
         </div>
     </div>
 
     <div id="sidebar">
-        <div id="viewModeBanner">
-            👁️ <b>Read-Only View</b><br>You are viewing someone else's network.<br>
-            <button onclick="window.location.href = window.location.pathname;">Return to My Network</button>
-        </div>
-
-        <div id="globalLockBanner">
-            🔒 <b>Workspace Locked Globally</b><br>No edits can be made at this time.<br>
-            <button id="globalUnlockBtn" onclick="toggleGlobalLock()">Unlock Workspace</button>
-        </div>
-
-        <h2>🗺️ Operator Network Manager</h2>
-        
         <div id="userStatusBar" style="display: none;">
             <span>☁️ Cloud Synced</span>
             <div style="display: flex; gap: 5px;">
@@ -137,6 +133,14 @@
                 <button id="shareBtn" title="Copy Share Link">🔗 Share</button>
                 <button id="logoutBtn">Log Out</button>
             </div>
+        </div>
+
+        <div class="global-settings">
+            <span>Color Mode:</span>
+            <select id="colorModeSelect" onchange="toggleColorMode(this.value)">
+                <option value="flow">Load Flow (Red/Orange/Green)</option>
+                <option value="route">Route Identity (Unique Colors)</option>
+            </select>
         </div>
 
         <div class="control-group">
@@ -157,52 +161,68 @@
 
         <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
 
-        <h2>🎛️ Model Calibration</h2>
-        <div class="hint" id="hintText">💡 <b>Instructions:</b> Click points on the map to add stops. Drag any marker to adjust its location. To reuse a stop, click it and select "Add to Active Route".</div>
-        
-        <div class="control-group">
-            <div class="slider-header">
-                <label>Volume Scaling Modifier (β0)</label>
-                <span id="v0" class="slider-val">1.5</span>
+        <div class="section-header" onclick="toggleSection('calibrationSection')">
+            <h2>🎛️ Model Calibration</h2>
+            <span id="calibrationIcon">▼</span>
+        </div>
+        <div id="calibrationSection" class="section-content">
+            <div class="hint">💡 <b>Tip:</b> Hold <b>Shift + Click</b> on the map to add an invisible waypoint for routing geometry.</div>
+            
+            <div class="control-group">
+                <div class="slider-header">
+                    <label>Volume Scaling (β0)</label>
+                    <span id="v0" class="slider-val">1.5</span>
+                </div>
+                <input type="range" id="b0" min="0.1" max="10" step="0.1" value="1.5">
             </div>
-            <input type="range" id="b0" min="0.1" max="10" step="0.1" value="1.5">
-        </div>
-        <div class="control-group">
-            <div class="slider-header">
-                <label>Demand Elasticity (β1)</label>
-                <span id="v1" class="slider-val">1.00</span>
+            <div class="control-group">
+                <div class="slider-header">
+                    <label>Demand Elasticity (β1)</label>
+                    <span id="v1" class="slider-val">1.00</span>
+                </div>
+                <input type="range" id="b1" min="0.5" max="2.5" step="0.05" value="1.0">
             </div>
-            <input type="range" id="b1" min="0.5" max="2.5" step="0.05" value="1.0">
-        </div>
-        <div class="control-group">
-            <div class="slider-header">
-                <label>Travel Time Decay (β2)</label>
-                <span id="v2" class="slider-val">1.30</span>
+            <div class="control-group">
+                <div class="slider-header">
+                    <label>Travel Time Decay (β2)</label>
+                    <span id="v2" class="slider-val">1.30</span>
+                </div>
+                <input type="range" id="b2" min="0.5" max="3.0" step="0.05" value="1.3">
             </div>
-            <input type="range" id="b2" min="0.5" max="3.0" step="0.05" value="1.3">
         </div>
 
-        <button id="clearBtn" style="background: #6c757d;">🧹 Clear Current Route</button>
-        <button id="deleteBtn" style="background: #dc3545;">🗑️ Delete Current Route</button>
+        <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
 
-        <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 10px 0;">
-
-        <h3>📊 Insights (Active Route)</h3>
-        <div class="metric-box">
-            <label style="font-size: 12px; text-transform: uppercase; color: #6c757d; font-weight: 600;">Total Line Load Projection</label>
-            <div id="totalRidership" class="metric">0 pass/day</div>
+        <div class="section-header" onclick="toggleSection('activeRouteSection')">
+            <h2 id="activeRouteHeader">📊 Active Route: Route 1</h2>
+            <span id="activeRouteIcon">▼</span>
         </div>
+        <div id="activeRouteSection" class="section-content">
+            <div class="metric-box">
+                <label style="font-size: 12px; text-transform: uppercase; color: #6c757d; font-weight: 600;">Total Line Load Projection</label>
+                <div id="totalRidership" class="metric">0 pass/day</div>
+            </div>
 
-        <table id="segmentsTable">
-            <thead>
-                <tr><th>Corridor Segment</th><th>Km</th><th>Est. Flow</th></tr>
-            </thead>
-            <tbody></tbody>
-        </table>
+            <div class="calibration-box">
+                <span style="font-size: 12px; font-weight: bold; color: #664d03;">Actual Ridership:</span>
+                <input type="number" id="actualRidership" placeholder="e.g. 5000">
+                <button onclick="calibrateModel()">⚖️ Calibrate</button>
+            </div>
 
-        <div id="manageStopsContainer" style="margin-top: 10px; display: none;">
-            <label style="font-size: 12px; text-transform: uppercase; color: #6c757d; font-weight: 600;">Manage Stops</label>
-            <div id="manageStopsList"></div>
+            <table id="segmentsTable">
+                <thead>
+                    <tr><th>Corridor Segment</th><th>Km (Road)</th><th>Est. Flow</th></tr>
+                </thead>
+                <tbody></tbody>
+            </table>
+
+            <div id="manageStopsContainer" style="margin-top: 10px;">
+                <label style="font-size: 12px; text-transform: uppercase; color: #6c757d; font-weight: 600;">Manage Stops</label>
+                <div id="manageStopsList"></div>
+            </div>
+
+            <button id="clearBtn" style="background: #6c757d; margin-top: 10px;">🧹 Clear Current Route</button>
+            <button id="deleteBtn" style="background: #dc3545;">🗑️ Delete Current Route</button>
         </div>
     </div>
 
@@ -212,21 +232,17 @@
         <div class="modal-content">
             <h3>Move Route</h3>
             <p style="margin: 0; font-size: 14px; color: #495057;">Select an existing operator or type a new one below.</p>
-            
             <div>
                 <label style="font-size: 12px; margin-bottom: 3px; display: block;">Existing Operators</label>
                 <select id="moveExistingSelect">
                     <option value="">-- Select Operator --</option>
                 </select>
             </div>
-            
             <div style="text-align: center; color: #6c757d; font-size: 12px; font-weight: bold;">OR</div>
-            
             <div>
                 <label style="font-size: 12px; margin-bottom: 3px; display: block;">New Operator Name</label>
                 <input type="text" id="moveNewInput" placeholder="Type new operator name...">
             </div>
-
             <div class="modal-actions">
                 <button class="cancel-btn" onclick="closeMoveModal()">Cancel</button>
                 <button class="confirm-btn" onclick="confirmMove()">Move</button>
@@ -301,8 +317,6 @@
     </script>
 
     <script>
-        // --- PROJECT OWNER CONFIG ---
-        // Put your email address here. You will have override powers.
         const PROJECT_OWNER_EMAIL = "your_email@example.com"; 
 
         const urlParams = new URLSearchParams(window.location.search);
@@ -317,12 +331,11 @@
         let stopDatabase = {}; 
         let nextStopId = 1;
 
-        // We add `creator` and `locked` to the default route
         let operators = {
             "Default Operator": {
                 visible: true,
                 routes: {
-                    "Route 1": { stopIds: [], visible: true, locked: false, creator: "" }
+                    "Route 1": { stopIds: [], visible: true, locked: false, creator: "", category: "current", color: "#0d6efd" }
                 }
             }
         };
@@ -330,12 +343,32 @@
         let activeRouteName = "Route 1";
         let activeOperatorName = "Default Operator";
         let isWorkspaceLocked = false;
+        let globalColorMode = 'flow'; // 'flow' or 'route'
         
         let routeLayerGroups = {};  
         let globalMarkerLayer = L.layerGroup().addTo(map); 
 
         let isFirebaseReady = false;
         let saveTimeout = null;
+
+        // --- UI TOGGLES ---
+        function toggleSection(sectionId) {
+            const el = document.getElementById(sectionId);
+            const icon = document.getElementById(sectionId.replace('Section', 'Icon'));
+            if (el.classList.contains('collapsed')) {
+                el.classList.remove('collapsed');
+                icon.innerText = "▼";
+            } else {
+                el.classList.add('collapsed');
+                icon.innerText = "▶";
+            }
+        }
+
+        function toggleColorMode(mode) {
+            globalColorMode = mode;
+            drawAllRoutes();
+            saveState();
+        }
 
         // --- LOCKING LOGIC ---
         function canEditActiveRoute() {
@@ -344,7 +377,6 @@
             
             const route = operators[activeOperatorName].routes[activeRouteName];
             if (route.locked) {
-                // If it's locked, only the Owner or the Creator can edit it
                 if (window.currentUserEmail === PROJECT_OWNER_EMAIL) return true;
                 if (route.creator === window.currentUserEmail) return true;
                 return false;
@@ -364,29 +396,27 @@
 
         function toggleRouteLock(op, rte) {
             const route = operators[op].routes[rte];
-            
-            // Only the creator or the project owner can toggle the route lock
             if (window.currentUserEmail !== PROJECT_OWNER_EMAIL && route.creator !== window.currentUserEmail) {
-                alert("Only the person who created this route (or the Project Owner) can lock/unlock it.");
+                alert("Only the creator or Owner can lock/unlock this route.");
                 return;
             }
-
             route.locked = !route.locked;
             saveState();
             updateUI();
         }
         window.toggleRouteLock = toggleRouteLock;
 
-        // --- SHARE BUTTON LOGIC ---
-        document.getElementById('shareBtn').addEventListener('click', () => {
-            if (!window.currentUserId) return;
-            const shareUrl = `${window.location.origin}${window.location.pathname}?view=${window.currentUserId}`;
-            navigator.clipboard.writeText(shareUrl).then(() => {
-                alert("Share link copied!\n\nAnyone with this link can VIEW your routes (Read-Only).");
-            }).catch(err => {
-                alert("Failed to copy link: " + err);
-            });
-        });
+        function toggleRouteCategory(op, rte) {
+            if (window.currentUserEmail !== PROJECT_OWNER_EMAIL && operators[op].routes[rte].creator !== window.currentUserEmail) {
+                alert("Only the creator or Owner can change the category.");
+                return;
+            }
+            const route = operators[op].routes[rte];
+            route.category = route.category === "current" ? "proposed" : "current";
+            saveState();
+            updateUI();
+        }
+        window.toggleRouteCategory = toggleRouteCategory;
 
         // --- CLOUD SAVE & LOAD ---
         async function saveState() {
@@ -401,6 +431,7 @@
                     activeRouteName,
                     activeOperatorName,
                     isWorkspaceLocked,
+                    globalColorMode,
                     sliders: {
                         b0: document.getElementById('b0').value,
                         b1: document.getElementById('b1').value,
@@ -424,12 +455,10 @@
             isViewingShared = (viewId && viewId !== window.currentUserId);
 
             if (isViewingShared) {
-                document.getElementById('viewModeBanner').style.display = 'block';
                 document.getElementById('userStatusBar').style.display = 'none';
                 document.getElementById('sidebar').querySelectorAll('button, input, select').forEach(el => {
                     if (el.id !== 'logoutBtn') el.disabled = true;
                 });
-                document.getElementById('hintText').innerText = "👁️ Read-only mode. You cannot edit someone else's routes.";
             }
 
             try {
@@ -438,10 +467,13 @@
                     const state = JSON.parse(docSnap.data().data);
                     stopDatabase = state.stopDatabase || {};
                     nextStopId = state.nextStopId || 1;
-                    operators = state.operators || { "Default Operator": { visible: true, routes: { "Route 1": { stopIds: [], visible: true, locked: false, creator: "" } } } };
+                    operators = state.operators || { "Default Operator": { visible: true, routes: { "Route 1": { stopIds: [], visible: true, locked: false, creator: "", category: "current", color: "#0d6efd" } } } };
                     activeRouteName = state.activeRouteName || "Route 1";
                     activeOperatorName = state.activeOperatorName || "Default Operator";
                     isWorkspaceLocked = state.isWorkspaceLocked || false;
+                    globalColorMode = state.globalColorMode || 'flow';
+                    
+                    document.getElementById('colorModeSelect').value = globalColorMode;
                     
                     if (state.sliders) {
                         document.getElementById('b0').value = state.sliders.b0;
@@ -484,14 +516,12 @@
 
         function updateUI() {
             initLayerGroups();
+            document.getElementById('activeRouteHeader').innerText = `📊 Active Route: ${activeRouteName}`;
 
-            // Global Lock UI
             if (isWorkspaceLocked) {
-                document.getElementById('globalLockBanner').style.display = 'block';
                 document.getElementById('globalLockBtn').classList.add('locked');
                 document.getElementById('globalLockBtn').innerText = "🔒 Locked";
             } else {
-                document.getElementById('globalLockBanner').style.display = 'none';
                 document.getElementById('globalLockBtn').classList.remove('locked');
                 document.getElementById('globalLockBtn').innerText = "🔓 Lock All";
             }
@@ -546,23 +576,27 @@
                         toggleRouteVisibility(op, rte, e.target.checked);
                     };
                     
+                    const colorDot = document.createElement('span');
+                    colorDot.className = 'color-dot';
+                    colorDot.style.backgroundColor = route.color || '#0d6efd';
+
                     const rteLabel = document.createElement('label');
-                    rteLabel.innerText = rte;
+                    rteLabel.innerHTML = `${rte} <span class="badge ${route.category}" onclick="event.stopPropagation(); toggleRouteCategory('${op}', '${rte}')">${route.category}</span>`;
                     
                     const lockIcon = document.createElement('span');
                     lockIcon.className = 'lock-icon';
                     lockIcon.innerText = route.locked ? "🔒" : "🔓";
-                    lockIcon.title = route.locked ? "Locked - Cannot edit" : "Unlocked - Editable";
                     lockIcon.onclick = (e) => {
                         e.stopPropagation();
                         toggleRouteLock(op, rte);
                     };
                     
                     rteDiv.onclick = (e) => {
-                        if(e.target !== rteCheckbox && e.target !== lockIcon) selectRoute(op, rte);
+                        if(e.target !== rteCheckbox && e.target !== lockIcon && e.target.tagName !== 'SPAN') selectRoute(op, rte);
                     };
                     
                     rteDiv.appendChild(rteCheckbox);
+                    rteDiv.appendChild(colorDot);
                     rteDiv.appendChild(rteLabel);
                     rteDiv.appendChild(lockIcon);
                     opDiv.appendChild(rteDiv);
@@ -632,10 +666,7 @@
                 return;
             }
             
-            operators[newOp.trim()] = {
-                visible: true,
-                routes: {}
-            };
+            operators[newOp.trim()] = { visible: true, routes: {} };
             saveState();
             updateUI();
         });
@@ -653,23 +684,21 @@
                 stopIds: [], 
                 visible: true, 
                 locked: false, 
-                creator: window.currentUserEmail // Stamp the creator
+                creator: window.currentUserEmail,
+                category: "proposed",
+                color: "#6c757d"
             };
             selectRoute(activeOperatorName, newRte.trim());
         });
 
         document.getElementById('renameRouteBtn').addEventListener('click', () => {
-            if (!canEditActiveRoute()) {
-                alert("You cannot rename a locked route.");
-                return;
-            }
-
+            if (!canEditActiveRoute()) { alert("Route is locked."); return; }
             const newName = prompt("Rename route:", activeRouteName);
             if (!newName || newName.trim() === "" || newName === activeRouteName) return;
             const trimmed = newName.trim();
 
             if (operators[activeOperatorName].routes[trimmed]) {
-                alert("A route with this name already exists in this operator.");
+                alert("A route with this name already exists.");
                 return;
             }
 
@@ -687,10 +716,7 @@
         });
 
         function openMoveModal() {
-            if (!canEditActiveRoute()) {
-                alert("You cannot move a locked route.");
-                return;
-            }
+            if (!canEditActiveRoute()) { alert("Route is locked."); return; }
             const modal = document.getElementById('moveModal');
             const select = document.getElementById('moveExistingSelect');
             const input = document.getElementById('moveNewInput');
@@ -704,42 +730,23 @@
                     select.appendChild(opt);
                 }
             }
-            
-            select.value = "";
-            input.value = "";
+            select.value = ""; input.value = "";
             modal.classList.add('show');
         }
 
-        function closeMoveModal() {
-            document.getElementById('moveModal').classList.remove('show');
-        }
+        function closeMoveModal() { document.getElementById('moveModal').classList.remove('show'); }
 
         function confirmMove() {
             const selectVal = document.getElementById('moveExistingSelect').value;
             const inputVal = document.getElementById('moveNewInput').value.trim();
             
-            let targetOp = null;
-            
-            if (inputVal) {
-                targetOp = inputVal;
-            } else if (selectVal) {
-                targetOp = selectVal;
-            } else {
-                alert("Please select an operator or type a new name.");
-                return;
-            }
+            let targetOp = (inputVal) ? inputVal : (selectVal ? selectVal : null);
+            if (!targetOp) { alert("Please select an operator or type a new name."); return; }
+            if (targetOp === activeOperatorName) { closeMoveModal(); return; }
 
-            if (targetOp === activeOperatorName) {
-                closeMoveModal();
-                return;
-            }
-
-            if (!operators[targetOp]) {
-                operators[targetOp] = { visible: true, routes: {} };
-            }
-
+            if (!operators[targetOp]) { operators[targetOp] = { visible: true, routes: {} }; }
             if (operators[targetOp].routes[activeRouteName]) {
-                alert(`A route named "${activeRouteName}" already exists in ${targetOp}. Please rename it first.`);
+                alert(`Route "${activeRouteName}" already exists in ${targetOp}.`);
                 return;
             }
 
@@ -757,24 +764,14 @@
 
             activeOperatorName = targetOp;
             closeMoveModal();
-            
-            saveState();
-            updateUI();
-            updateAllLayerVisibilities();
+            saveState(); updateUI(); updateAllLayerVisibilities();
         }
 
         document.getElementById('moveRouteBtn').addEventListener('click', openMoveModal);
-
-        document.getElementById('moveModal').addEventListener('click', (e) => {
-            if (e.target.id === 'moveModal') closeMoveModal();
-        });
+        document.getElementById('moveModal').addEventListener('click', (e) => { if (e.target.id === 'moveModal') closeMoveModal(); });
 
         document.getElementById('deleteBtn').addEventListener('click', () => {
-            if (!canEditActiveRoute()) {
-                alert("You cannot delete a locked route.");
-                return;
-            }
-
+            if (!canEditActiveRoute()) { alert("Route is locked."); return; }
             if (confirm(`Delete route ${activeRouteName}?`)) {
                 const key = getRouteKey(activeOperatorName, activeRouteName);
                 map.removeLayer(routeLayerGroups[key]);
@@ -788,9 +785,7 @@
                 let found = false;
                 for (let op in operators) {
                     for (let rte in operators[op].routes) {
-                        selectRoute(op, rte);
-                        found = true;
-                        break;
+                        selectRoute(op, rte); found = true; break;
                     }
                     if (found) break;
                 }
@@ -799,118 +794,158 @@
                     activeOperatorName = "Default Operator";
                     if (!operators[activeOperatorName]) operators[activeOperatorName] = { visible: true, routes: {} };
                     activeRouteName = "Route 1";
-                    operators[activeOperatorName].routes[activeRouteName] = { stopIds: [], visible: true, locked: false, creator: window.currentUserEmail };
+                    operators[activeOperatorName].routes[activeRouteName] = { stopIds: [], visible: true, locked: false, creator: window.currentUserEmail, category: "current", color: "#0d6efd" };
                 }
-                saveState();
-                updateUI();
+                saveState(); updateUI();
             }
         });
 
         document.getElementById('clearBtn').addEventListener('click', () => {
-            if (!canEditActiveRoute()) {
-                alert("You cannot clear a locked route.");
-                return;
-            }
+            if (!canEditActiveRoute()) { alert("Route is locked."); return; }
             if(confirm(`Clear all stops from ${activeRouteName}?`)) {
                 operators[activeOperatorName].routes[activeRouteName].stopIds = [];
-                saveState();
-                drawAllRoutes();
-                recalculateModel();
+                saveState(); drawAllRoutes(); recalculateModel();
             }
         });
 
+        // --- STOP ACTIONS ---
+        function moveStopInRoute(index, direction) {
+            if (!canEditActiveRoute()) return;
+            const route = operators[activeOperatorName].routes[activeRouteName];
+            const ids = route.stopIds;
+            if (index + direction < 0 || index + direction >= ids.length) return;
+
+            // Swap
+            const temp = ids[index];
+            ids[index] = ids[index + direction];
+            ids[index + direction] = temp;
+
+            saveState();
+            recalculateModel();
+            // Re-fetch paths for the affected segment
+            updateRoutePaths();
+        }
+        window.moveStopInRoute = moveStopInRoute;
+
+        async function updateRoutePaths() {
+            const route = operators[activeOperatorName].routes[activeRouteName];
+            for (let i = 0; i < route.stopIds.length - 1; i++) {
+                const s1 = stopDatabase[route.stopIds[i]];
+                const s2 = stopDatabase[route.stopIds[i+1]];
+                if (!s2.pathFromPrev || s2.pathPrevFromId !== s1.id) {
+                    const path = await fetchRoadPath(s1, s2);
+                    s2.pathFromPrev = path;
+                    s2.pathPrevFromId = s1.id;
+                }
+            }
+            drawAllRoutes();
+            recalculateModel();
+        }
+
+        function toggleStopType(stopId) {
+            if (!canEditActiveRoute()) return;
+            const s = stopDatabase[stopId];
+            s.isWaypoint = !s.isWaypoint;
+            if (!s.isWaypoint && !s.population) {
+                // Converted to stop, fetch data
+                fetchPopulation(s.lat, s.lon).then(pop => { s.population = pop; drawAllRoutes(); recalculateModel(); });
+                fetchPOIs(s.lat, s.lon).then(pois => { s.pois = pois; drawAllRoutes(); recalculateModel(); });
+            }
+            saveState();
+            drawAllRoutes();
+            recalculateModel();
+        }
+        window.toggleStopType = toggleStopType;
+
         function addStopToActiveRoute(stopId) {
-            if (!canEditActiveRoute()) {
-                alert("This route is locked.");
-                return;
-            }
+            if (!canEditActiveRoute()) return;
             const activeRoute = operators[activeOperatorName].routes[activeRouteName];
-            if (activeRoute.stopIds[activeRoute.stopIds.length - 1] === stopId) {
-                alert("This stop is already the last stop in your active route.");
-                return;
-            }
+            if (activeRoute.stopIds[activeRoute.stopIds.length - 1] === stopId) return;
 
             activeRoute.stopIds.push(stopId);
-            
-            if (activeRoute.stopIds.length > 1) {
-                const prevStopId = activeRoute.stopIds[activeRoute.stopIds.length - 2];
-                const prevStop = stopDatabase[prevStopId];
-                const currentStop = stopDatabase[stopId];
-                
-                fetchRoadPath(prevStop, currentStop).then(path => {
-                    currentStop.pathFromPrev = path;
-                    saveState();
-                    drawAllRoutes();
-                    recalculateModel();
-                });
-            } else {
-                saveState();
-                drawAllRoutes();
-                recalculateModel();
-            }
-            
+            saveState();
+            updateRoutePaths();
             map.closePopup();
         }
         window.addStopToActiveRoute = addStopToActiveRoute;
 
         function removeStopFromRoute(stopId) {
-            if (!canEditActiveRoute()) {
-                alert("This route is locked.");
-                return;
-            }
+            if (!canEditActiveRoute()) return;
             const routeStops = operators[activeOperatorName].routes[activeRouteName].stopIds;
             const index = routeStops.indexOf(stopId);
             if (index > -1) {
                 routeStops.splice(index, 1);
                 saveState();
-                drawAllRoutes();
-                recalculateModel();
+                updateRoutePaths();
             }
         }
         window.removeStopFromRoute = removeStopFromRoute;
 
         function deleteStopGlobally(stopId) {
-            if (!canEditActiveRoute()) {
-                alert("You cannot delete stops while the active route is locked.");
-                return;
-            }
-            if (!confirm("Are you sure you want to delete this stop entirely? It will be removed from all routes.")) return;
+            if (!canEditActiveRoute()) return;
+            if (!confirm("Delete this stop entirely from all routes?")) return;
             
             for (let op in operators) {
                 for (let rte in operators[op].routes) {
                     const stopIds = operators[op].routes[rte].stopIds;
                     const idx = stopIds.indexOf(stopId);
-                    if (idx > -1) {
-                        stopIds.splice(idx, 1);
-                    }
+                    if (idx > -1) stopIds.splice(idx, 1);
                 }
             }
-            
             delete stopDatabase[stopId];
-            saveState();
-            drawAllRoutes();
-            recalculateModel();
+            saveState(); drawAllRoutes(); recalculateModel();
         }
         window.deleteStopGlobally = deleteStopGlobally;
 
         function renameStop(stopId) {
-            if (!canEditActiveRoute()) {
-                alert("You cannot rename stops while the active route is locked.");
-                return;
-            }
+            if (!canEditActiveRoute()) return;
             const stop = stopDatabase[stopId];
             if (!stop) return;
-            
             const newName = prompt(`Rename ${stop.name}:`, stop.name);
             if (!newName || newName.trim() === "") return;
-            
             stop.name = newName.trim();
-            saveState();
-            drawAllRoutes();
-            recalculateModel();
+            saveState(); drawAllRoutes(); recalculateModel();
         }
         window.renameStop = renameStop;
 
+        // --- CALIBRATION ---
+        function calibrateModel() {
+            const actual = parseFloat(document.getElementById('actualRidership').value);
+            if (isNaN(actual) || actual <= 0) { alert("Enter a valid actual ridership number."); return; }
+            
+            let currentTotal = 0;
+            const b0 = parseFloat(document.getElementById('b0').value);
+            const b1 = parseFloat(document.getElementById('b1').value);
+            const b2 = parseFloat(document.getElementById('b2').value);
+            const routeStopIds = operators[activeOperatorName].routes[activeRouteName].stopIds;
+
+            for (let i = 0; i < routeStopIds.length - 1; i++) {
+                const s1 = stopDatabase[routeStopIds[i]];
+                const s2 = stopDatabase[routeStopIds[i+1]];
+                if (!s1 || !s2 || s1.isWaypoint || s2.isWaypoint) continue;
+                
+                const dist = getRoadDistance(s2.pathFromPrev, s1, s2);
+                const time = (dist / 18.0) * 60.0 + 1.5; 
+                const crossDemand = (s1.population * s2.pois) + (s2.population * s1.pois);
+                const massFactor = Math.pow(crossDemand, b1);
+                const timePenalty = Math.pow(time, b2);
+                currentTotal += Math.max(5, Math.floor((massFactor / timePenalty) * b0 * 0.01));
+            }
+
+            if (currentTotal === 0) { alert("Not enough data to calibrate (add stops first)."); return; }
+
+            const ratio = actual / currentTotal;
+            const newB0 = Math.min(10, Math.max(0.1, b0 * ratio)); 
+            
+            document.getElementById('b0').value = newB0;
+            document.getElementById('v0').innerText = newB0.toFixed(1);
+            
+            saveState(); drawAllRoutes(); recalculateModel();
+            alert(`Calibrated! β0 adjusted from ${b0} to ${newB0.toFixed(1)} to match ${actual} daily riders.`);
+        }
+        window.calibrateModel = calibrateModel;
+
+        // --- SLIDERS ---
         const sliders = ['b0', 'b1', 'b2'];
         sliders.forEach(id => {
             document.getElementById(id).addEventListener('input', (e) => {
@@ -932,46 +967,39 @@
             return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
         }
 
+        function getRoadDistance(path, s1, s2) {
+            if (!path || path.length < 2) return getDistance(s1.lat, s1.lon, s2.lat, s2.lon);
+            let total = 0;
+            for (let i = 0; i < path.length - 1; i++) {
+                total += getDistance(path[i][0], path[i][1], path[i+1][0], path[i+1][1]);
+            }
+            return total;
+        }
+
         async function fetchPopulation(lat, lon) {
             const url = `https://api.worldpop.org/v1/wopr/stats?iso3=RUS&ver=1.2&lat=${lat}&lon=${lon}&radius=500`;
             try {
                 const controller = new AbortController();
                 const timeoutId = setTimeout(() => controller.abort(), 8000); 
-
                 const response = await fetch(url, { signal: controller.signal });
                 clearTimeout(timeoutId);
-                
-                if (!response.ok) throw new Error("API responded with error");
+                if (!response.ok) throw new Error("API error");
                 const data = await response.json();
-
-                if (data.data && data.data.stat) {
-                    return Math.floor(data.data.stat);
-                }
-                
+                if (data.data && data.data.stat) return Math.floor(data.data.stat);
                 if (data.taskid) {
                     for (let i = 0; i < 10; i++) {
                         await new Promise(r => setTimeout(r, 1500)); 
                         const taskRes = await fetch(`https://api.worldpop.org/v1/tasks/${data.taskid}`);
                         const taskData = await taskRes.json();
-                        
-                        if (taskData.status === 'finished' && taskData.data && taskData.data.stat) {
-                            return Math.floor(taskData.data.stat);
-                        }
+                        if (taskData.status === 'finished' && taskData.data && taskData.data.stat) return Math.floor(taskData.data.stat);
                         if (taskData.status === 'failed') break;
                     }
                 }
-                throw new Error("Timeout or invalid data");
-                
+                throw new Error("Timeout");
             } catch (error) {
-                console.warn("WorldPop API failed. Using local density model.");
                 const distFromCenter = getDistance(lat, lon, 54.735, 55.958);
-                let basePop = 0;
-                if (distFromCenter < 2) basePop = 3500;
-                else if (distFromCenter < 5) basePop = 2200;
-                else if (distFromCenter < 10) basePop = 1200;
-                else basePop = 400;
-                const variance = Math.floor(Math.random() * 400) - 200;
-                return Math.max(100, basePop + variance);
+                let basePop = distFromCenter < 2 ? 3500 : distFromCenter < 5 ? 2200 : distFromCenter < 10 ? 1200 : 400;
+                return Math.max(100, basePop + Math.floor(Math.random() * 400) - 200);
             }
         }
 
@@ -984,13 +1012,9 @@
                     body: 'data=' + encodeURIComponent(query)
                 });
                 const data = await response.json();
-                if (data && data.elements && data.elements.length > 0) {
-                    return data.elements[0].tags.total || 0;
-                }
+                if (data && data.elements && data.elements.length > 0) return data.elements[0].tags.total || 0;
                 return 0;
-            } catch(e) {
-                return Math.floor(Math.random() * 40) + 5;
-            }
+            } catch(e) { return Math.floor(Math.random() * 40) + 5; }
         }
 
         async function fetchRoadPath(s1, s2) {
@@ -1001,32 +1025,24 @@
                 if (data.routes && data.routes.length > 0) {
                     return data.routes[0].geometry.coordinates.map(coord => [coord[1], coord[0]]);
                 }
-            } catch (e) {
-                console.warn("OSRM Routing failed, using straight line.");
-            }
+            } catch (e) { }
             return [[s1.lat, s1.lon], [s2.lat, s2.lon]];
         }
 
+        // --- MAP INTERACTION ---
         map.on('click', async (e) => {
-            if (!isFirebaseReady) {
-                alert("Please log in first to edit routes.");
-                return;
-            }
-            if (!canEditActiveRoute()) {
-                alert("You cannot add stops to a locked route.");
-                return;
-            }
+            if (!isFirebaseReady) return alert("Please log in first.");
+            if (!canEditActiveRoute()) return alert("Route is locked.");
 
             const lat = e.latlng.lat;
             const lon = e.latlng.lng;
+            const isShiftClick = e.originalEvent.shiftKey; // Check if Shift is held
             
             let existingStopId = null;
             for (let id in stopDatabase) {
                 const s = stopDatabase[id];
-                const dist = getDistance(lat, lon, s.lat, s.lon);
-                if (dist < 0.05) { 
-                    existingStopId = id;
-                    break;
+                if (getDistance(lat, lon, s.lat, s.lon) < 0.05) { 
+                    existingStopId = id; break;
                 }
             }
 
@@ -1035,151 +1051,90 @@
             if (existingStopId) {
                 if (activeRoute.stopIds[activeRoute.stopIds.length - 1] !== existingStopId) {
                     activeRoute.stopIds.push(existingStopId);
-                    
-                    if (activeRoute.stopIds.length > 1) {
-                        const prevStopId = activeRoute.stopIds[activeRoute.stopIds.length - 2];
-                        const prevStop = stopDatabase[prevStopId];
-                        const currentStop = stopDatabase[existingStopId];
-                        
-                        fetchRoadPath(prevStop, currentStop).then(path => {
-                            currentStop.pathFromPrev = path;
-                            saveState();
-                            drawAllRoutes();
-                            recalculateModel();
-                        });
-                    } else {
-                        saveState();
-                        drawAllRoutes();
-                        recalculateModel();
-                    }
+                    saveState();
+                    updateRoutePaths();
                 }
                 return; 
             }
 
-            const tempMarker = L.marker([lat, lon]).addTo(map)
-                .bindPopup("🛰️ Fetching Data & Road Routing...").openPopup();
+            // Create new item
+            const tempMarker = L.marker([lat, lon]).addTo(map).bindPopup("🛰️ Fetching...").openPopup();
             
-            const [population, pois] = await Promise.all([
-                fetchPopulation(lat, lon),
-                fetchPOIs(lat, lon)
-            ]);
+            let population = 0, pois = 0;
+            if (!isShiftClick) {
+                const results = await Promise.all([fetchPopulation(lat, lon), fetchPOIs(lat, lon)]);
+                population = results[0]; pois = results[1];
+            }
             
             map.removeLayer(tempMarker); 
             
             const newId = `stop_${nextStopId++}`;
             stopDatabase[newId] = { 
-                id: newId,
-                lat, 
-                lon, 
-                population, 
-                pois, 
-                name: `Stop ${nextStopId - 1}`,
-                pathFromPrev: null 
+                id: newId, lat, lon, population, pois, 
+                name: isShiftClick ? `Waypoint ${nextStopId - 1}` : `Stop ${nextStopId - 1}`,
+                isWaypoint: isShiftClick,
+                pathFromPrev: null, pathPrevFromId: null
             };
             
-            if (activeRoute.stopIds.length > 0) {
-                const prevStopId = activeRoute.stopIds[activeRoute.stopIds.length - 1];
-                const prevStop = stopDatabase[prevStopId];
-                const newStop = stopDatabase[newId];
-                
-                fetchRoadPath(prevStop, newStop).then(path => {
-                    newStop.pathFromPrev = path;
-                    saveState();
-                    drawAllRoutes();
-                    recalculateModel();
-                });
-            } else {
-                saveState();
-                drawAllRoutes();
-                recalculateModel();
-            }
-            
             activeRoute.stopIds.push(newId);
-            drawAllRoutes();
-            recalculateModel();
+            saveState();
+            updateRoutePaths();
         });
 
         function drawAllRoutes() {
             globalMarkerLayer.clearLayers();
-
             const canEdit = canEditActiveRoute();
 
             for (let id in stopDatabase) {
                 const s = stopDatabase[id];
-                
                 let isUsedByActive = false;
                 if (operators[activeOperatorName] && operators[activeOperatorName].routes[activeRouteName]) {
-                    if (operators[activeOperatorName].routes[activeRouteName].stopIds.includes(id)) {
-                        isUsedByActive = true;
-                    }
+                    if (operators[activeOperatorName].routes[activeRouteName].stopIds.includes(id)) isUsedByActive = true;
                 }
 
-                const marker = L.marker([s.lat, s.lon], { draggable: canEdit }).addTo(globalMarkerLayer);
+                let marker;
+                if (s.isWaypoint) {
+                    // Waypoint styling (small grey circle)
+                    marker = L.circleMarker([s.lat, s.lon], { radius: 5, color: '#6c757d', fillColor: '#ced4da', fillOpacity: 1, weight: 2, draggable: canEdit }).addTo(globalMarkerLayer);
+                } else {
+                    // Stop styling (marker pin)
+                    marker = L.marker([s.lat, s.lon], { draggable: canEdit }).addTo(globalMarkerLayer);
+                }
                 
                 if (canEdit) {
                     marker.on('dragend', async function(e) {
-                        if (!isFirebaseReady) return;
                         const newLatLng = e.target.getLatLng();
-                        const stopId = this.stopId;
+                        stopDatabase[id].lat = newLatLng.lat;
+                        stopDatabase[id].lon = newLatLng.lng;
                         
-                        stopDatabase[stopId].lat = newLatLng.lat;
-                        stopDatabase[stopId].lon = newLatLng.lng;
-                        
-                        this.bindPopup("<b>🔄 Updating data...</b>").openPopup();
-                        
-                        const [newPop, newPois] = await Promise.all([
-                            fetchPopulation(newLatLng.lat, newLatLng.lng),
-                            fetchPOIs(newLatLng.lat, newLatLng.lng)
-                        ]);
-                        
-                        stopDatabase[stopId].population = newPop;
-                        stopDatabase[stopId].pois = newPois;
-                        
-                        for (let op in operators) {
-                            for (let rte in operators[op].routes) {
-                                const stopIds = operators[op].routes[rte].stopIds;
-                                const idx = stopIds.indexOf(stopId);
-                                
-                                if (idx > -1) {
-                                    if (idx > 0) {
-                                        const prevStop = stopDatabase[stopIds[idx - 1]];
-                                        const path = await fetchRoadPath(prevStop, stopDatabase[stopId]);
-                                        stopDatabase[stopId].pathFromPrev = path;
-                                    }
-                                    
-                                    if (idx < stopIds.length - 1) {
-                                        const nextStop = stopDatabase[stopIds[idx + 1]];
-                                        const path = await fetchRoadPath(stopDatabase[stopId], nextStop);
-                                        if (nextStop) nextStop.pathFromPrev = path;
-                                    }
-                                }
-                            }
+                        if (!stopDatabase[id].isWaypoint) {
+                            // Re-fetch data if it's a real stop
+                            const [newPop, newPois] = await Promise.all([fetchPopulation(newLatLng.lat, newLatLng.lng), fetchPOIs(newLatLng.lat, newLatLng.lng)]);
+                            stopDatabase[id].population = newPop;
+                            stopDatabase[id].pois = newPois;
                         }
                         
-                        saveState();
-                        drawAllRoutes();
-                        recalculateModel();
+                        // Wipe paths to force a refetch for all affected segments
+                        for (let stId in stopDatabase) { stopDatabase[stId].pathFromPrev = null; }
+                        saveState(); updateRoutePaths();
                     });
                 }
-                
-                marker.stopId = id;
 
-                let popupHTML = `<b>${s.name}</b><br>` +
-                                `<span style="color:#198754; font-weight:bold;">Pop:</span> ${s.population.toLocaleString()}<br>` +
-                                `<span style="color:#0d6efd; font-weight:bold;">POIs:</span> ${s.pois.toLocaleString()}<br>`;
+                let popupHTML = s.isWaypoint ? `<b>${s.name}</b> (Waypoint)<br>` : 
+                    `<b>${s.name}</b><br><span style="color:#198754;">Pop:</span> ${s.population.toLocaleString()}<br><span style="color:#0d6efd;">POIs:</span> ${s.pois.toLocaleString()}<br>`;
                 
                 if (canEdit) {
-                    if (!isUsedByActive) {
-                        popupHTML += `<button class="popup-btn success" onclick="addStopToActiveRoute('${id}')">🔗 Add to Active Route</button>`;
-                    } else {
+                    if (isUsedByActive) {
                         popupHTML += `
-                            <button class="popup-btn" onclick="renameStop('${id}')">✏️ Rename Stop</button>
+                            <button class="popup-btn" onclick="toggleStopType('${id}')">🔄 Make ${s.isWaypoint ? 'Stop' : 'Waypoint'}</button>
+                            <button class="popup-btn" onclick="renameStop('${id}')">✏️ Rename</button>
                             <button class="popup-btn danger" onclick="removeStopFromRoute('${id}')">🗑️ Remove from Route</button>
+                            <button class="popup-btn dark" onclick="deleteStopGlobally('${id}')">💀 Delete</button>
                         `;
+                    } else {
+                        popupHTML += `<button class="popup-btn success" onclick="addStopToActiveRoute('${id}')">🔗 Add to Active Route</button>`;
                     }
-                    popupHTML += `<button class="popup-btn dark" onclick="deleteStopGlobally('${id}')">💀 Delete Stop Completely</button>`;
                 }
-                
                 marker.bindPopup(popupHTML);
             }
 
@@ -1187,34 +1142,47 @@
                 for (let rte in operators[op].routes) {
                     const key = getRouteKey(op, rte);
                     routeLayerGroups[key].clearLayers();
-                    
                     const routeStopIds = operators[op].routes[rte].stopIds;
                     const isActive = (op === activeOperatorName && rte === activeRouteName);
+                    const routeColor = operators[op].routes[rte].color || "#0d6efd";
+                    const isDashed = operators[op].routes[rte].category === "proposed";
                     
                     for (let i = 0; i < routeStopIds.length - 1; i++) {
                         const s1 = stopDatabase[routeStopIds[i]];
                         const s2 = stopDatabase[routeStopIds[i+1]];
                         if (!s1 || !s2) continue;
 
-                        const dist = getDistance(s1.lat, s1.lon, s2.lat, s2.lon);
-                        const time = (dist / 18.0) * 60.0 + 1.5; 
+                        const dist = getRoadDistance(s2.pathFromPrev, s1, s2);
+                        let lineColor = routeColor;
                         
-                        const crossDemand = (s1.population * s2.pois) + (s2.population * s1.pois);
-                        const massFactor = Math.pow(crossDemand, parseFloat(document.getElementById('b1').value));
-                        const timePenalty = Math.pow(time, parseFloat(document.getElementById('b2').value));
-                        const b0 = parseFloat(document.getElementById('b0').value);
-                        
-                        let flow = Math.max(5, Math.floor((massFactor / timePenalty) * b0 * 0.01));
-                        
-                        let color = "#198754"; 
-                        if (flow > 250) color = "#fd7e14"; 
-                        if (flow > 700) color = "#dc3545"; 
-                        
+                        // If Flow Mode, calculate the color dynamically
+                        if (globalColorMode === 'flow' && !s1.isWaypoint && !s2.isWaypoint) {
+                            const time = (dist / 18.0) * 60.0 + 1.5; 
+                            const crossDemand = (s1.population * s2.pois) + (s2.population * s1.pois);
+                            const massFactor = Math.pow(crossDemand, parseFloat(document.getElementById('b1').value));
+                            const timePenalty = Math.pow(time, parseFloat(document.getElementById('b2').value));
+                            const b0 = parseFloat(document.getElementById('b0').value);
+                            let flow = Math.max(5, Math.floor((massFactor / timePenalty) * b0 * 0.01));
+                            
+                            lineColor = "#198754"; 
+                            if (flow > 250) lineColor = "#fd7e14"; 
+                            if (flow > 700) lineColor = "#dc3545"; 
+                        } else if (globalColorMode === 'flow') {
+                            // Waypoints don't generate demand, so neutral color
+                            lineColor = "#adb5bd";
+                        }
+
                         const latlngs = s2.pathFromPrev || [[s1.lat, s1.lon], [s2.lat, s2.lon]];
                         const weight = isActive ? 8 : 4;
                         
-                        const line = L.polyline(latlngs, {color: color, weight: weight, opacity: isActive ? 1.0 : 0.6}).addTo(routeLayerGroups[key]);
-                        line.bindTooltip(`${rte}: ${s1.name} ➡️ ${s2.name}<br>${flow.toLocaleString()} pass/day`);
+                        const line = L.polyline(latlngs, {
+                            color: lineColor, 
+                            weight: weight, 
+                            opacity: isActive ? 1.0 : 0.6,
+                            dashArray: isDashed ? '8, 8' : null
+                        }).addTo(routeLayerGroups[key]);
+                        
+                        line.bindTooltip(`${rte}: ${s1.name} ➡️ ${s2.name}<br>${dist.toFixed(2)} km`);
                     }
                 }
             }
@@ -1229,6 +1197,7 @@
             manageList.innerHTML = "";
             
             const routeStopIds = operators[activeOperatorName].routes[activeRouteName].stopIds;
+            const canEdit = canEditActiveRoute();
 
             if (routeStopIds.length === 0) {
                 manageContainer.style.display = "none";
@@ -1242,13 +1211,25 @@
                     const row = document.createElement('div');
                     row.className = "stop-list-item";
                     
-                    let removeHTML = "";
-                    if (canEditActiveRoute()) {
-                        removeHTML = `<a class="delete-link" onclick="removeStopFromRoute('${id}')">remove</a>`;
+                    let actions = "";
+                    if (canEdit) {
+                        actions = `
+                            <div class="stop-actions">
+                                <button class="reorder-btn" onclick="moveStopInRoute(${i}, -1)" ${i === 0 ? 'disabled' : ''}>⬆️</button>
+                                <button class="reorder-btn" onclick="moveStopInRoute(${i}, 1)" ${i === routeStopIds.length - 1 ? 'disabled' : ''}>⬇️</button>
+                                <button class="reorder-btn" onclick="toggleStopType('${id}')" title="Switch Stop/Waypoint">🔄</button>
+                                <a class="delete-link" onclick="removeStopFromRoute('${id}')">remove</a>
+                            </div>
+                        `;
                     }
                     
-                    row.innerHTML = `<span><span class="stop-name" ${canEditActiveRoute() ? `onclick="renameStop('${id}')" title="Click to rename"` : ""}>${s.name}</span> <br><small>(Pop: ${s.population} | POI: ${s.pois})</small></span>
-                                     ${removeHTML}`;
+                    row.innerHTML = `
+                        <div class="stop-info">
+                            <span class="stop-name" ${canEdit ? `onclick="renameStop('${id}')" title="Rename"` : ""}>${s.name} ${s.isWaypoint ? '(Waypoint)' : ''}</span>
+                            ${!s.isWaypoint ? `<small>(Pop: ${s.population} | POI: ${s.pois})</small>` : ''}
+                        </div>
+                        ${actions}
+                    `;
                     manageList.appendChild(row);
                 });
             }
@@ -1268,24 +1249,29 @@
                 const s2 = stopDatabase[routeStopIds[i+1]];
                 if (!s1 || !s2) continue;
                 
-                const dist = getDistance(s1.lat, s1.lon, s2.lat, s2.lon);
-                const time = (dist / 18.0) * 60.0 + 1.5; 
+                const dist = getRoadDistance(s2.pathFromPrev, s1, s2);
                 
-                const crossDemand = (s1.population * s2.pois) + (s2.population * s1.pois);
-                const massFactor = Math.pow(crossDemand, b1);
-                const timePenalty = Math.pow(time, b2);
-                
-                let flow = Math.max(5, Math.floor((massFactor / timePenalty) * b0 * 0.01));
+                let flow = 0;
+                let color = "#adb5bd"; // Default for waypoint segments
+
+                if (!s1.isWaypoint && !s2.isWaypoint) {
+                    const time = (dist / 18.0) * 60.0 + 1.5; 
+                    const crossDemand = (s1.population * s2.pois) + (s2.population * s1.pois);
+                    const massFactor = Math.pow(crossDemand, b1);
+                    const timePenalty = Math.pow(time, b2);
+                    flow = Math.max(5, Math.floor((massFactor / timePenalty) * b0 * 0.01));
+                    
+                    color = "#198754"; 
+                    if (flow > 250) color = "#fd7e14"; 
+                    if (flow > 700) color = "#dc3545"; 
+                }
                 
                 totalRidership += flow;
-                let color = "#198754"; 
-                if (flow > 250) color = "#fd7e14"; 
-                if (flow > 700) color = "#dc3545"; 
                 
                 const row = `<tr>
                     <td>${s1.name} ➡️ ${s2.name}</td>
                     <td>${dist.toFixed(2)}</td>
-                    <td style="font-weight:bold; color:${color};">${flow.toLocaleString()}</td>
+                    <td style="font-weight:bold; color:${color};">${flow > 0 ? flow.toLocaleString() : '-'}</td>
                 </tr>`;
                 tableBody.innerHTML += row;
             }
