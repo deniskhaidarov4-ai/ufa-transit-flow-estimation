@@ -1,6 +1,6 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-app.js";
 import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut, setPersistence, browserLocalPersistence } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-auth.js";
-import { getFirestore, doc, setDoc, getDoc, getDocs, collection, query, where, updateDoc } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-firestore.js";
+import { getFirestore, doc, setDoc, getDoc, getDocs, collection, query, where, updateDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-firestore.js";
 
 // --- FIREBASE INITIALIZATION ---
 const firebaseConfig = {
@@ -20,6 +20,7 @@ setPersistence(auth, browserLocalPersistence).catch((error) => {
     console.error("Auth persistence error:", error);
 });
 
+// Expose Firebase functions globally
 window.firebaseAuth = auth;
 window.firebaseDb = db;
 window.firebaseDoc = doc;
@@ -30,6 +31,7 @@ window.firebaseCollection = collection;
 window.firebaseQuery = query;
 window.firebaseWhere = where;
 window.firebaseUpdateDoc = updateDoc;
+window.firebaseOnSnapshot = onSnapshot; // <-- NEW
 
 // --- AUTHENTICATION LOGIC ---
 document.getElementById('loginBtn').addEventListener('click', async () => {
@@ -107,6 +109,10 @@ let saveTimeout = null;
 let allMyWorkspaces = [];
 let currentWorkspaceOwnerId = null;
 let currentWorkspaceEditors = [];
+
+// Real-time sync state
+let activeUnsubscribe = null; // Function to cancel the current listener
+let isSavingLocally = false;  // Flag to prevent echo loops
 
 const waypointIcon = L.divIcon({
     className: 'custom-waypoint',
@@ -245,7 +251,7 @@ async function loadWorkspaceList() {
         select.value = activeWorkspaceId;
         localStorage.setItem('myWorkspaceId', activeWorkspaceId);
         
-        await loadState();
+        await setupRealtimeListener(); // <-- NEW: Start listening
 
     } catch (e) {
         console.error("Error loading workspace list:", e);
@@ -714,10 +720,13 @@ function toggleRouteCategory(op, rte) {
     updateUI();
 }
 
-// --- CLOUD SAVE & LOAD ---
+// --- CLOUD SAVE & REAL-TIME LISTENER ---
 async function saveState() {
     if (isViewingShared || !isFirebaseReady || !activeWorkspaceId) return;
     if (!canEditActiveRoute()) return;
+    
+    // Set the flag so the listener knows this is our own echo
+    isSavingLocally = true;
 
     clearTimeout(saveTimeout);
     saveTimeout = setTimeout(async () => {
@@ -755,17 +764,23 @@ async function saveState() {
             console.log("☁️ Saved to workspace:", activeWorkspaceId);
         } catch (e) {
             console.error("Error saving to cloud:", e);
+        } finally {
+            // Release the flag after a short delay so we don't block external updates permanently
+            setTimeout(() => { isSavingLocally = false; }, 1500);
         }
     }, 1000);
 }
 
-async function loadState() {
-    if (!isFirebaseReady || !activeWorkspaceId) return;
+// --- REAL-TIME SYNC LISTENER ---
+function setupRealtimeListener() {
+    if (activeUnsubscribe) activeUnsubscribe(); // Stop listening to the old workspace
 
-    const banner = document.getElementById('shareStatusBanner');
+    const docRef = window.firebaseDoc(window.firebaseDb, "workspaces", activeWorkspaceId);
     
-    try {
-        const docSnap = await window.firebaseGetDoc(window.firebaseDoc(window.firebaseDb, "workspaces", activeWorkspaceId));
+    activeUnsubscribe = window.firebaseOnSnapshot(docRef, (docSnap) => {
+        // If the change came from our own save, ignore it to prevent flickering
+        if (isSavingLocally) return;
+
         if (docSnap.exists()) {
             const docData = docSnap.data();
             currentWorkspaceOwnerId = docData.ownerId;
@@ -781,6 +796,7 @@ async function loadState() {
             } else {
                 isViewingShared = true;
                 document.getElementById('userStatusBar').style.display = 'none';
+                const banner = document.getElementById('shareStatusBanner');
                 banner.style.display = 'block';
                 banner.className = '';
                 banner.innerText = "👁️ Read-Only View — You are viewing a shared workspace.";
@@ -828,25 +844,28 @@ async function loadState() {
                 document.getElementById('v1').innerText = parseFloat(state.sliders.b1).toFixed(2);
                 document.getElementById('v2').innerText = parseFloat(state.sliders.b2).toFixed(2);
             }
-        } else {
-            console.warn("Workspace not found.");
-            if (isViewingShared) {
-                banner.className = 'error';
-                banner.innerText = "❌ Workspace not found.";
+
+            // Refresh the UI with the new data
+            initLayerGroups();
+            updateUI();
+            populateGlobalCalibration();
+            updateAllLayerVisibilities();
+
+            // Show a subtle notification if someone else updated the map
+            if (docData.ownerId !== window.currentUserId) {
+                const banner = document.getElementById('shareStatusBanner');
+                banner.innerText = "👁️ Map updated by another user.";
+                setTimeout(() => {
+                    if (isViewingShared) banner.innerText = "👁️ Read-Only View — You are viewing a shared workspace.";
+                }, 3000);
             }
         }
-    } catch (e) {
-        console.error("Error loading from cloud:", e);
-        banner.className = 'error';
-        banner.innerText = "❌ Permission denied or network error. Check Firestore Rules.";
-    }
-    
-    initLayerGroups();
-    updateUI();
-    populateGlobalCalibration();
-    updateAllLayerVisibilities();
+    }, (error) => {
+        console.error("Real-time listener error:", error);
+    });
 }
 
+// Start the app
 window.addEventListener('firebaseReady', async () => {
     isFirebaseReady = true;
     await loadWorkspaceList();
