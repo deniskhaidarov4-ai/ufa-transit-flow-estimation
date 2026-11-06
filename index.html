@@ -31,6 +31,12 @@
         .action-btn.secondary:hover { background: #5c636a; }
         .action-btn.warning { background: #fd7e14; }
         .action-btn.warning:hover { background: #e36a0b; }
+        
+        /* Add Stop Mode Toggle */
+        .add-stop-btn { width: 100%; padding: 10px; font-size: 14px; border-radius: 6px; border: 2px dashed #0d6efd; background: white; color: #0d6efd; cursor: pointer; font-weight: bold; transition: all 0.2s; display: flex; align-items: center; justify-content: center; gap: 5px;}
+        .add-stop-btn.active { background: #0d6efd; color: white; border-style: solid; box-shadow: 0 0 10px rgba(13, 110, 253, 0.4); }
+        .add-stop-btn:hover { background: #e7f1ff; }
+        .add-stop-btn.active:hover { background: #0b5ed7; }
 
         .tree-container { display: flex; flex-direction: column; gap: 8px; max-height: 250px; overflow-y: auto; padding: 8px; background: #f8f9fa; border-radius: 6px; border: 1px solid #e9ecef;}
         .operator-group { background: white; border-radius: 6px; border: 1px solid #dee2e6; padding: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.05); }
@@ -44,30 +50,25 @@
         .route-item label { font-weight: normal; margin: 0; cursor: pointer; flex-grow: 1; color: #495057; display: flex; align-items: center; gap: 5px;}
         .route-item.active-route { background: #e7f1ff; border-left: 3px solid #0d6efd; }
         
-        /* Drag and Drop Styles for Routes */
         .draggable-route { cursor: grab; }
         .draggable-route:active { cursor: grabbing; }
         .drag-over { border-top: 2px solid #0d6efd; }
         
         .stop-list-item { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; font-size: 13px; border-bottom: 1px solid #f1f3f5; }
 
-        /* Badges & Icons */
         .badge { font-size: 10px; padding: 2px 4px; border-radius: 4px; font-weight: bold; color: white; cursor: pointer;}
         .badge.current { background: #198754; }
         .badge.proposed { background: #6c757d; }
         .lock-icon { cursor: pointer; font-size: 14px; }
         .settings-icon { cursor: pointer; font-size: 14px; margin-left: 5px;}
-        
         .color-dot { width: 16px; height: 16px; border-radius: 50%; display: inline-block; cursor: pointer; border: 2px solid #ced4da; box-sizing: border-box; }
 
-        /* Sliders */
         .control-group { display: flex; flex-direction: column; gap: 5px; }
         label { font-size: 14px; font-weight: bold; color: #495057; }
         input[type="range"] { width: 100%; cursor: pointer; }
         .slider-header { display: flex; justify-content: space-between; align-items: center; }
         .slider-val { font-size: 13px; color: #0d6efd; font-weight: bold; background: #e7f1ff; padding: 2px 6px; border-radius: 4px; }
 
-        /* Tables & Lists */
         table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
         th, td { padding: 10px 8px; text-align: left; border-bottom: 1px solid #dee2e6; }
         th { background: #f1f3f5; font-weight: 600; color: #495057; }
@@ -75,14 +76,12 @@
         .metric { font-size: 26px; font-weight: bold; color: #0d6efd; }
         .hint { font-size: 13px; color: #664d03; line-height: 1.4; background: #fff3cd; padding: 10px; border-radius: 6px; border-left: 4px solid #ffc107; }
 
-        /* Popups */
         .popup-btn { background: #0d6efd; color: white; border: none; padding: 6px 10px; border-radius: 4px; cursor: pointer; font-size: 12px; margin-top: 6px; width: 100%; display: block; box-sizing: border-box; font-weight: bold;}
         .popup-btn:hover { background: #0b5ed7; }
         .popup-btn.success { background: #198754; }
         .popup-btn.danger { background: #dc3545; }
         .popup-btn.dark { background: #212529; }
 
-        /* Modals */
         .modal-overlay { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); z-index: 2000; align-items: center; justify-content: center; }
         .modal-overlay.show { display: flex; }
         .modal-content { background: white; padding: 20px; border-radius: 8px; box-shadow: 0 4px 15px rgba(0,0,0,0.2); width: 320px; display: flex; flex-direction: column; gap: 15px; }
@@ -93,7 +92,6 @@
         .modal-actions .cancel-btn { background: #6c757d; }
         .modal-actions .confirm-btn { background: #198754; }
 
-        /* Auth & Status */
         .auth-modal { z-index: 3000; }
         #userStatusBar { font-size: 12px; background: #e7f1ff; color: #0d6efd; padding: 8px; border-radius: 6px; display: flex; justify-content: space-between; align-items: center; font-weight: bold; flex-wrap: wrap; gap: 5px;}
         #logoutBtn, #shareBtn, #globalLockBtn { color: white; border: none; padding: 4px 8px; border-radius: 4px; cursor: pointer; font-size: 11px; width: auto; font-weight: bold;}
@@ -101,17 +99,14 @@
         #shareBtn { background: #198754; } #shareBtn:hover { background: #157347; }
         #globalLockBtn { background: #6c757d; } #globalLockBtn.locked { background: #dc3545; }
 
-        /* Calibration Box */
         .calibration-box { background: #fff3cd; border: 1px solid #ffc107; padding: 10px; border-radius: 6px; display: flex; gap: 5px; align-items: center; margin-top: 10px;}
         .calibration-box input { width: 100px; padding: 6px; border-radius: 4px; border: 1px solid #ced4da; }
         .calibration-box button { width: auto; background: #ffc107; color: #000; padding: 6px 10px; font-size: 12px; }
         .calibration-box button:hover { background: #ffca2c; }
 
-        /* Weight Sliders Grid */
         .weight-grid { display: grid; grid-template-columns: 1fr 60px; gap: 5px; align-items: center; font-size: 13px; }
         .weight-grid input { width: 100%; padding: 4px; }
         
-        /* End Stop Icon */
         .end-stop-icon { font-size: 12px; cursor: pointer; color: #dc3545; margin-left: 5px; }
     </style>
 </head>
@@ -130,16 +125,13 @@
         </div>
     </div>
 
-    <!-- Route Settings Modal -->
     <div id="routeSettingsModal" class="modal-overlay">
         <div class="modal-content">
             <h3>⚙️ Route Settings</h3>
-            
             <div>
                 <label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;">Name</label>
                 <input type="text" id="rs_name">
             </div>
-            
             <div>
                 <label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;">Category</label>
                 <select id="rs_category">
@@ -147,17 +139,14 @@
                     <option value="proposed">Proposed</option>
                 </select>
             </div>
-            
             <div>
                 <label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;">Operator</label>
                 <select id="rs_operator"></select>
             </div>
-            
             <div>
                 <label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;">Color</label>
                 <input type="color" id="rs_color" style="height: 40px; cursor: pointer;">
             </div>
-            
             <div class="modal-actions">
                 <button class="cancel-btn" onclick="closeRouteSettings()">Cancel</button>
                 <button class="confirm-btn" onclick="applyRouteSettings()">Apply</button>
@@ -165,21 +154,15 @@
         </div>
     </div>
 
-    <!-- Catchment Overlap Modal -->
     <div id="overlapModal" class="modal-overlay">
         <div class="modal-content">
             <h3>🔍 Catchment Overlap</h3>
             <p style="margin: 0; font-size: 13px; color: #495057;">Compare the 400m catchments of the active route against another route.</p>
-            
             <div>
                 <label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;">Compare against:</label>
                 <select id="overlapTargetSelect"></select>
             </div>
-            
-            <div id="overlapResults" style="display: none; margin-top: 15px; background: #f8f9fa; padding: 10px; border-radius: 6px; border: 1px solid #dee2e6; font-size: 13px;">
-                <!-- Results injected here -->
-            </div>
-            
+            <div id="overlapResults" style="display: none; margin-top: 15px; background: #f8f9fa; padding: 10px; border-radius: 6px; border: 1px solid #dee2e6; font-size: 13px;"></div>
             <div class="modal-actions">
                 <button class="cancel-btn" onclick="closeOverlapModal()">Close</button>
                 <button class="confirm-btn" onclick="runOverlapAnalysis()">Analyze</button>
@@ -220,11 +203,13 @@
                 <button id="newOperatorBtn" class="action-btn secondary" style="width: 100%;">➕ Add New Operator</button>
             </div>
 
-            <label style="font-size: 12px; text-transform: uppercase; color: #6c757d; margin-top: 5px;">Operators & Routes (Drag to Reorder Z-Index)</label>
+            <label style="font-size: 12px; text-transform: uppercase; color: #6c757d; margin-top: 5px;">Operators & Routes</label>
             <div id="visibilityTree" class="tree-container"></div>
         </div>
 
         <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
+
+        <button id="addStopToggle" class="add-stop-btn" onclick="toggleAddMode()">👆 Add Stop / Waypoint Mode: OFF</button>
 
         <div class="section-header" onclick="toggleSection('attractionSection')">
             <h2>🏢 Attraction Weights</h2>
@@ -248,7 +233,7 @@
             <span id="calibrationIcon">▼</span>
         </div>
         <div id="calibrationSection" class="section-content">
-            <div class="hint">💡 <b>Tip:</b> Hold <b>Shift + Click</b> to add a waypoint. <b>O-D Model:</b> Trips are calculated from Stop \(i\) to Stop \(j\) (\(j > i\)).</div>
+            <div class="hint">💡 <b>Tip:</b> Turn on "Add Stop" mode to edit. <b>O-D Model:</b> Trips are calculated from Stop \(i\) to Stop \(j\) (\(j > i\)).</div>
             
             <div class="control-group">
                 <div class="slider-header">
@@ -399,7 +384,6 @@
         let stopDatabase = {}; 
         let nextStopId = 1;
 
-        // We change stopIds to stopRefs to store route-specific data (isEndStop)
         let operators = {
             "Default Operator": {
                 visible: true,
@@ -414,6 +398,7 @@
         let isWorkspaceLocked = false;
         let globalColorMode = 'flow';
         let showCatchment = false;
+        let isAddMode = false; // NEW: Add mode state
         
         let routeLayerGroups = {};  
         let globalMarkerLayer = L.layerGroup().addTo(map); 
@@ -447,6 +432,29 @@
             saveState();
         }
 
+        function toggleAddMode() {
+            if (!activeRouteName) {
+                alert("Please select a route first before adding stops.");
+                return;
+            }
+            if (!canEditActiveRoute()) {
+                alert("This route is locked.");
+                return;
+            }
+            isAddMode = !isAddMode;
+            const btn = document.getElementById('addStopToggle');
+            if (isAddMode) {
+                btn.classList.add('active');
+                btn.innerText = "👆 Add Stop / Waypoint Mode: ON (Click Map)";
+                map.getContainer().style.cursor = 'crosshair';
+            } else {
+                btn.classList.remove('active');
+                btn.innerText = "👆 Add Stop / Waypoint Mode: OFF";
+                map.getContainer().style.cursor = '';
+            }
+        }
+        window.toggleAddMode = toggleAddMode;
+
         // --- ROUTE SETTINGS MODAL ---
         function openRouteSettings(op, rte) {
             if (window.currentUserEmail !== PROJECT_OWNER_EMAIL && operators[op].routes[rte].creator !== window.currentUserEmail) {
@@ -469,7 +477,6 @@
             }
             
             document.getElementById('routeSettingsModal').classList.add('show');
-            // Store context
             window.currentSettingsContext = { op, rte };
         }
         window.openRouteSettings = openRouteSettings;
@@ -500,7 +507,6 @@
             route.color = newColor;
 
             if (newOp !== op) {
-                // Move operator
                 operators[newOp].routes[newName] = route;
                 delete operators[op].routes[rte];
                 if (Object.keys(operators[op].routes).length === 0 && op !== "Default Operator") delete operators[op];
@@ -513,7 +519,6 @@
                 activeOperatorName = newOp;
                 activeRouteName = newName;
             } else if (newName !== rte) {
-                // Rename only
                 operators[op].routes[newName] = route;
                 delete operators[op].routes[rte];
                 
@@ -700,7 +705,6 @@
                 if (docSnap.exists()) {
                     const state = JSON.parse(docSnap.data().data);
                     
-                    // Migration: if old save uses stopIds instead of stopRefs
                     if (state.operators) {
                         for (let op in state.operators) {
                             for (let rte in state.operators[op].routes) {
@@ -787,6 +791,7 @@
                 headerEl.innerText = `📊 Active Route: None`;
                 noRouteMsg.style.display = "block";
                 routeInsights.style.display = "none";
+                if (isAddMode) toggleAddMode(); // Turn off add mode if route deselected
             }
 
             if (isWorkspaceLocked) {
@@ -837,28 +842,8 @@
                 for (let rte in operators[op].routes) {
                     const route = operators[op].routes[rte];
                     const rteDiv = document.createElement('div');
-                    rteDiv.className = `route-item draggable-route ${op === activeOperatorName && rte === activeRouteName ? 'active-route' : ''}`;
-                    rteDiv.draggable = true;
-                    rteDiv.dataset.op = op;
-                    rteDiv.dataset.rte = rte;
+                    rteDiv.className = `route-item ${op === activeOperatorName && rte === activeRouteName ? 'active-route' : ''}`;
                     
-                    rteDiv.ondragstart = (e) => {
-                        e.dataTransfer.setData("type", "route");
-                        e.dataTransfer.setData("op", op);
-                        e.dataTransfer.setData("rte", rte);
-                    };
-                    rteDiv.ondragover = (e) => { e.preventDefault(); rteDiv.classList.add('drag-over'); };
-                    rteDiv.ondragleave = () => rteDiv.classList.remove('drag-over');
-                    rteDiv.ondrop = (e) => {
-                        e.preventDefault();
-                        rteDiv.classList.remove('drag-over');
-                        if (e.dataTransfer.getData("type") === "route") {
-                            const srcOp = e.dataTransfer.getData("op");
-                            const srcRte = e.dataTransfer.getData("rte");
-                            reorderRoutes(srcOp, srcRte, op, rte);
-                        }
-                    };
-
                     const rteCheckbox = document.createElement('input');
                     rteCheckbox.type = 'checkbox';
                     rteCheckbox.checked = route.visible;
@@ -912,30 +897,6 @@
 
             drawAllRoutes();
             recalculateModel();
-        }
-
-        function reorderRoutes(srcOp, srcRte, targetOp, targetRte) {
-            if (srcOp !== targetOp) {
-                alert("Routes can currently only be reordered within the same operator.");
-                return;
-            }
-            const routesObj = operators[srcOp].routes;
-            const keys = Object.keys(routesObj);
-            
-            const srcIdx = keys.indexOf(srcRte);
-            const targetIdx = keys.indexOf(targetRte);
-            
-            if (srcIdx === -1 || targetIdx === -1 || srcIdx === targetIdx) return;
-
-            const [moved] = keys.splice(srcIdx, 1);
-            keys.splice(targetIdx, 0, moved);
-
-            const newRoutes = {};
-            keys.forEach(k => newRoutes[k] = routesObj[k]);
-            operators[srcOp].routes = newRoutes;
-            
-            saveState();
-            updateUI();
         }
 
         function selectRoute(op, rte) {
@@ -1068,7 +1029,7 @@
             route.stopRefs[index].isEndStop = !route.stopRefs[index].isEndStop;
             saveState();
             recalculateModel();
-            updateUI(); // Refresh popup if open
+            updateUI();
         }
         window.toggleEndStop = toggleEndStop;
 
@@ -1160,7 +1121,7 @@
         }
         window.updateLocalPOI = updateLocalPOI;
 
-        // --- O-D GRAVITY MODEL LOGIC (With End-Stops) ---
+        // --- O-D GRAVITY MODEL LOGIC ---
         function getValidSegments(routeStopRefs) {
             const segments = [];
             let currentStartId = null;
@@ -1176,7 +1137,6 @@
                     currentDist += getRoadDistance(s.pathFromPrev, prev, s);
                 }
 
-                // A segment ends if it's a real stop OR if it's flagged as an end-stop
                 if (!s.isWaypoint) {
                     if (currentStartId !== null) {
                         segments.push({ startId: currentStartId, endId: s.id, dist: currentDist, isEndStop: ref.isEndStop });
@@ -1225,7 +1185,6 @@
                         `;
                     }
                     
-                    // End stop badge
                     let endStopBadge = "";
                     if (ref.isEndStop) {
                         endStopBadge = `<span class="end-stop-icon" onclick="toggleEndStop(${i})" title="This is an end-stop">🛑</span>`;
@@ -1261,7 +1220,6 @@
                 const originId = segments[i].startId;
                 const o = stopDatabase[originId];
                 
-                // Find the closest end-stop from here
                 let maxJ = i;
                 for (let k = i; k < segments.length; k++) {
                     maxJ = k;
@@ -1450,7 +1408,9 @@
             return [[s1.lat, s1.lon], [s2.lat, s2.lon]];
         }
 
+        // --- MAP INTERACTION (Only works in Add Mode) ---
         map.on('click', async (e) => {
+            if (!isAddMode) return; // Ignore clicks if not in Add Mode
             if (!isFirebaseReady) return alert("Please log in first.");
             if (!activeRouteName) return alert("Please select a route to edit first.");
             if (!canEditActiveRoute()) return alert("Route is locked.");
@@ -1475,6 +1435,7 @@
                     saveState();
                     updateRoutePaths();
                 }
+                toggleAddMode(); // Turn off mode after adding
                 return; 
             }
 
@@ -1496,11 +1457,12 @@
                 pathFromPrev: null, pathPrevFromId: null
             };
             
-            // Auto-flag first stop of a route as End-Stop
             const isFirst = activeRoute.stopRefs.length === 0;
             activeRoute.stopRefs.push({ id: newId, isEndStop: isFirst });
             saveState();
             updateRoutePaths();
+            
+            toggleAddMode(); // Turn off mode after adding
         });
 
         function drawAllRoutes() {
