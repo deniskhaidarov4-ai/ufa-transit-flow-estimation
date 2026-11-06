@@ -716,4 +716,31 @@
                 const s2 = routeStops[i+1];
                 
                 const dist = getDistance(s1.lat, s1.lon, s2.lat, s2.lon);
-                const time = (dist / 18.0) * 60.0
+                const time = (dist / 18.0) * 60.0 + 1.5; 
+                
+                const crossDemand = (s1.population * s2.pois) + (s2.population * s1.pois);
+                const massFactor = Math.pow(crossDemand, b1);
+                const timePenalty = Math.pow(time, b2);
+                
+                let flow = Math.max(15, Math.floor((massFactor / timePenalty) * b0 * 0.0001));
+                
+                totalRidership += flow;
+                let color = "#198754"; 
+                if (flow > 250) color = "#fd7e14"; 
+                if (flow > 700) color = "#dc3545"; 
+                
+                const row = `<tr>
+                    <td>${s1.name} ➡️ ${s2.name}</td>
+                    <td>${dist.toFixed(2)}</td>
+                    <td style="font-weight:bold; color:${color};">${flow.toLocaleString()}</td>
+                </tr>`;
+                tableBody.innerHTML += row;
+            }
+            document.getElementById("totalRidership").innerText = `${totalRidership.toLocaleString()} pass/day`;
+        }
+
+        // Initialize
+        updateUI();
+    </script>
+</body>
+</html>
