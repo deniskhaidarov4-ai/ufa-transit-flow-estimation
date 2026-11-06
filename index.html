@@ -12,12 +12,14 @@
         h2, h3 { margin-top: 0; color: #212529; }
         
         /* Route Selector Styles */
-        .route-selector { display: flex; gap: 5px; margin-bottom: 10px; }
-        select { flex-grow: 1; padding: 8px; border-radius: 6px; border: 1px solid #ced4da; font-weight: bold; color: #495057; }
-        .action-btn { background: #0d6efd; width: auto; padding: 8px 12px; white-space: nowrap; font-size: 13px; border-radius: 6px; border: none; color: white; cursor: pointer; font-weight: bold; transition: background 0.2s; }
+        .route-selector { display: flex; gap: 5px; margin-bottom: 10px; flex-wrap: wrap; }
+        select { flex-grow: 1; padding: 8px; border-radius: 6px; border: 1px solid #ced4da; font-weight: bold; color: #495057; min-width: 150px; }
+        .action-btn { background: #0d6efd; width: auto; padding: 8px 12px; white-space: nowrap; font-size: 13px; border-radius: 6px; border: none; color: white; cursor: pointer; font-weight: bold; transition: background 0.2s; display: flex; align-items: center; justify-content: center;}
         .action-btn:hover { background: #0b5ed7; }
         .action-btn.secondary { background: #6c757d; }
         .action-btn.secondary:hover { background: #5c636a; }
+        .action-btn.warning { background: #fd7e14; }
+        .action-btn.warning:hover { background: #e36a0b; }
 
         /* Operator & Visibility Tree Styles */
         .tree-container { display: flex; flex-direction: column; gap: 8px; max-height: 250px; overflow-y: auto; padding: 8px; background: #f8f9fa; border-radius: 6px; border: 1px solid #e9ecef;}
@@ -67,8 +69,9 @@
         <div class="control-group">
             <div class="route-selector">
                 <select id="routeSelect"></select>
-                <button id="newRouteBtn" class="action-btn" title="Create New Route">➕ Route</button>
+                <button id="newRouteBtn" class="action-btn" title="Create New Route">➕</button>
                 <button id="renameRouteBtn" class="action-btn secondary" title="Rename Active Route">✏️</button>
+                <button id="moveRouteBtn" class="action-btn warning" title="Move Route to Another Operator">📦</button>
             </div>
             
             <div style="display: flex; gap: 5px; margin-bottom: 5px;">
@@ -139,8 +142,7 @@
             attribution: '© OpenStreetMap contributors'
         }).addTo(map);
         
-        // --- STATE MANAGEMENT (Hierarchical) ---
-        // Structure: { [OperatorName]: { visible: bool, routes: { [RouteName]: { stops: [], visible: bool } } } }
+        // --- STATE MANAGEMENT ---
         let operators = {
             "Default Operator": {
                 visible: true,
@@ -174,7 +176,7 @@
         function updateUI() {
             initLayerGroups();
 
-            // 1. Update Dropdown (Grouped by Operator)
+            // 1. Update Dropdown
             const select = document.getElementById('routeSelect');
             select.innerHTML = "";
             for (let op in operators) {
@@ -190,7 +192,7 @@
                 select.appendChild(group);
             }
 
-            // 2. Update Tree Visibility List
+            // 2. Update Tree
             const tree = document.getElementById('visibilityTree');
             tree.innerHTML = "";
             
@@ -198,7 +200,6 @@
                 const opDiv = document.createElement('div');
                 opDiv.className = 'operator-group';
                 
-                // Operator Header with Checkbox
                 const opHeader = document.createElement('div');
                 opHeader.className = 'operator-header';
                 
@@ -214,7 +215,6 @@
                 opHeader.appendChild(opLabel);
                 opDiv.appendChild(opHeader);
 
-                // Routes inside Operator
                 for (let rte in operators[op].routes) {
                     const rteDiv = document.createElement('div');
                     rteDiv.className = `route-item ${op === activeOperatorName && rte === activeRouteName ? 'active-route' : ''}`;
@@ -223,7 +223,7 @@
                     rteCheckbox.type = 'checkbox';
                     rteCheckbox.checked = operators[op].routes[rte].visible;
                     rteCheckbox.onchange = (e) => {
-                        e.stopPropagation(); // Prevent triggering the div click
+                        e.stopPropagation();
                         toggleRouteVisibility(op, rte, e.target.checked);
                     };
                     
@@ -249,7 +249,6 @@
             activeOperatorName = op;
             activeRouteName = rte;
             
-            // Ensure route and operator are visible when selected
             if (!operators[op].visible) {
                 operators[op].visible = true;
                 updateAllLayerVisibilities();
@@ -330,11 +329,9 @@
                 return;
             }
 
-            // Rename in state
             operators[activeOperatorName].routes[trimmed] = operators[activeOperatorName].routes[activeRouteName];
             delete operators[activeOperatorName].routes[activeRouteName];
             
-            // Rename layerGroup key
             const oldKey = getRouteKey(activeOperatorName, activeRouteName);
             const newKey = getRouteKey(activeOperatorName, trimmed);
             layerGroups[newKey] = layerGroups[oldKey];
@@ -344,12 +341,58 @@
             updateUI();
         });
 
+        // --- MOVE ROUTE FEATURE ---
+        document.getElementById('moveRouteBtn').addEventListener('click', () => {
+            const targetOp = prompt(`Move "${activeRouteName}" to which Operator?\n(If the operator doesn't exist, it will be created.)`, activeOperatorName);
+            if (!targetOp || targetOp.trim() === "" || targetOp.trim() === activeOperatorName) return;
+            const trimmedOp = targetOp.trim();
+
+            // Create operator if it doesn't exist
+            if (!operators[trimmedOp]) {
+                operators[trimmedOp] = { visible: true, routes: {} };
+            }
+
+            // Check if route already exists in target
+            if (operators[trimmedOp].routes[activeRouteName]) {
+                alert(`A route named "${activeRouteName}" already exists in ${trimmedOp}. Please rename it first.`);
+                return;
+            }
+
+            // Move the route data
+            operators[trimmedOp].routes[activeRouteName] = operators[activeOperatorName].routes[activeRouteName];
+            delete operators[activeOperatorName].routes[activeRouteName];
+
+            // Move the LayerGroup
+            const oldKey = getRouteKey(activeOperatorName, activeRouteName);
+            const newKey = getRouteKey(trimmedOp, activeRouteName);
+            layerGroups[newKey] = layerGroups[oldKey];
+            delete layerGroups[oldKey];
+
+            // If the old operator has no routes left, optionally delete it (to keep UI clean)
+            if (Object.keys(operators[activeOperatorName].routes).length === 0 && activeOperatorName !== "Default Operator") {
+                delete operators[activeOperatorName];
+            }
+
+            // Update state to the new location
+            activeOperatorName = trimmedOp;
+            
+            // Force redraw
+            updateUI();
+            updateAllLayerVisibilities();
+            drawAllRoutes();
+        });
+
         document.getElementById('deleteBtn').addEventListener('click', () => {
             if (confirm(`Delete route ${activeRouteName}?`)) {
                 const key = getRouteKey(activeOperatorName, activeRouteName);
                 map.removeLayer(layerGroups[key]);
                 delete layerGroups[key];
                 delete operators[activeOperatorName].routes[activeRouteName];
+                
+                // Clean up empty operators
+                if (Object.keys(operators[activeOperatorName].routes).length === 0 && activeOperatorName !== "Default Operator") {
+                    delete operators[activeOperatorName];
+                }
                 
                 // Find another route to select
                 let found = false;
@@ -363,7 +406,6 @@
                 }
                 
                 if (!found) {
-                    // If no routes left anywhere, create a fresh one
                     activeOperatorName = "Default Operator";
                     if (!operators[activeOperatorName]) operators[activeOperatorName] = { visible: true, routes: {} };
                     activeRouteName = "Route 1";
@@ -510,7 +552,6 @@
         });
 
         function drawAllRoutes() {
-            // Clear all layer groups
             for (let op in operators) {
                 for (let rte in operators[op].routes) {
                     const key = getRouteKey(op, rte);
