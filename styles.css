@@ -141,3 +141,9 @@ th { background: #f1f3f5; font-weight: 600; color: #495057; }
     width: 12px;
     height: 12px;
 }
+
+/* Global Calibration Styles */
+#globalCalibrationList input[type="number"] {
+    font-family: inherit;
+    text-align: right;
+}
