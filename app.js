@@ -20,7 +20,6 @@ setPersistence(auth, browserLocalPersistence).catch((error) => {
     console.error("Auth persistence error:", error);
 });
 
-// Expose Firebase functions globally so our main script can use them
 window.firebaseAuth = auth;
 window.firebaseDb = db;
 window.firebaseDoc = doc;
@@ -109,7 +108,6 @@ let allMyWorkspaces = [];
 let currentWorkspaceOwnerId = null;
 let currentWorkspaceEditors = [];
 
-// Custom Leaflet icon for Waypoints so they can be dragged
 const waypointIcon = L.divIcon({
     className: 'custom-waypoint',
     html: '<div class="custom-waypoint-icon"></div>',
@@ -185,17 +183,14 @@ async function loadWorkspaceList() {
     select.innerHTML = "<option value=''>Loading...</option>";
     
     try {
-        // Query 1: My own workspaces
         const qOwn = window.firebaseQuery(window.firebaseCollection(window.firebaseDb, "workspaces"), window.firebaseWhere("ownerId", "==", window.currentUserId));
         const snapOwn = await window.firebaseGetDocs(qOwn);
         
-        // Query 2: Workspaces where I am an editor
         const qEditor = window.firebaseQuery(window.firebaseCollection(window.firebaseDb, "workspaces"), window.firebaseWhere("editors", "array-contains", window.currentUserEmail));
         const snapEditor = await window.firebaseGetDocs(qEditor);
         
         allMyWorkspaces = [];
         
-        // Process owned
         snapOwn.forEach(doc => {
             const data = doc.data();
             let wsName = "Untitled Workspace";
@@ -206,7 +201,6 @@ async function loadWorkspaceList() {
             allMyWorkspaces.push({ id: doc.id, name: wsName, role: 'owner' });
         });
         
-        // Process shared/edited
         snapEditor.forEach(doc => {
             const data = doc.data();
             let wsName = "Untitled Workspace";
@@ -219,7 +213,6 @@ async function loadWorkspaceList() {
             }
         });
 
-        // If no workspaces exist, create the first one
         if (allMyWorkspaces.length === 0) {
             const newId = 'ws_' + Math.random().toString(36).substr(2, 9) + Date.now().toString(36);
             await window.firebaseSetDoc(window.firebaseDoc(window.firebaseDb, "workspaces", newId), { 
@@ -238,7 +231,6 @@ async function loadWorkspaceList() {
             select.appendChild(opt);
         });
 
-        // Set active workspace
         if (workspaceUrlId && allMyWorkspaces.find(w => w.id === workspaceUrlId)) {
             activeWorkspaceId = workspaceUrlId;
             isViewingShared = false;
@@ -322,6 +314,11 @@ document.getElementById('loadWorkspaceBtn').addEventListener('click', () => {
     window.location.href = `${window.location.pathname}?workspace=${inputId}`;
 });
 
+document.getElementById('toggleAdvancedBtn').addEventListener('click', () => {
+    const el = document.getElementById('advancedInputBlock');
+    el.style.display = el.style.display === 'block' ? 'none' : 'block';
+});
+
 function toggleAddMode() {
     if (!activeRouteName) {
         alert("Please select a route first before adding stops.");
@@ -343,6 +340,8 @@ function toggleAddMode() {
         map.getContainer().style.cursor = '';
     }
 }
+
+document.getElementById('addStopToggle').addEventListener('click', toggleAddMode);
 
 // --- MATRIX MODAL ---
 function openMatrixModal() {
@@ -413,6 +412,9 @@ function closeMatrixModal() {
     document.getElementById('matrixModal').classList.remove('show');
 }
 
+document.getElementById('openMatrixBtn').addEventListener('click', openMatrixModal);
+document.getElementById('closeMatrixModalBtn').addEventListener('click', closeMatrixModal);
+
 // --- ROUTE SETTINGS MODAL ---
 function openRouteSettings(op, rte) {
     if (isViewingShared) return;
@@ -444,7 +446,9 @@ function closeRouteSettings() {
     window.currentSettingsContext = null;
 }
 
-function applyRouteSettings() {
+document.getElementById('closeRouteSettingsBtn').addEventListener('click', closeRouteSettings);
+
+document.getElementById('applyRouteSettingsBtn').addEventListener('click', () => {
     if (!window.currentSettingsContext) return;
     const { op, rte } = window.currentSettingsContext;
     const newName = document.getElementById('rs_name').value.trim();
@@ -468,8 +472,8 @@ function applyRouteSettings() {
         delete operators[op].routes[rte];
         if (Object.keys(operators[op].routes).length === 0 && op !== "Default Operator") delete operators[op];
         
-        const oldKey = getRouteKey(op, rte);
-        const newKey = getRouteKey(newOp, newName);
+        const oldKey = `${op}||${rte}`;
+        const newKey = `${newOp}||${newName}`;
         routeLayerGroups[newKey] = routeLayerGroups[oldKey];
         delete routeLayerGroups[oldKey];
         
@@ -479,8 +483,8 @@ function applyRouteSettings() {
         operators[op].routes[newName] = route;
         delete operators[op].routes[rte];
         
-        const oldKey = getRouteKey(op, rte);
-        const newKey = getRouteKey(op, newName);
+        const oldKey = `${op}||${rte}`;
+        const newKey = `${op}||${newName}`;
         routeLayerGroups[newKey] = routeLayerGroups[oldKey];
         delete routeLayerGroups[oldKey];
         
@@ -490,7 +494,7 @@ function applyRouteSettings() {
     closeRouteSettings();
     saveState();
     updateUI();
-}
+});
 
 // --- CATCHMENT OVERLAP ---
 function openOverlapModal() {
@@ -503,7 +507,7 @@ function openOverlapModal() {
         for (let rte in operators[op].routes) {
             if (op === activeOperatorName && rte === activeRouteName) continue;
             const opt = document.createElement('option');
-            opt.value = getRouteKey(op, rte);
+            opt.value = `${op}||${rte}`;
             opt.innerText = `${op} - ${rte}`;
             select.appendChild(opt);
             hasOptions = true;
@@ -523,7 +527,10 @@ function closeOverlapModal() {
     document.getElementById('overlapModal').classList.remove('show');
 }
 
-function runOverlapAnalysis() {
+document.getElementById('openOverlapBtn').addEventListener('click', openOverlapModal);
+document.getElementById('closeOverlapModalBtn').addEventListener('click', closeOverlapModal);
+
+document.getElementById('runOverlapAnalysisBtn').addEventListener('click', () => {
     const targetKey = document.getElementById('overlapTargetSelect').value;
     if (!targetKey) return;
     const [targetOp, targetRte] = targetKey.split('||');
@@ -551,7 +558,7 @@ function runOverlapAnalysis() {
         <div style="margin-top: 5px; font-size: 11px; color: #6c757d;">(${matches} out of ${activeStops.length} stops overlap)</div>
     `;
     document.getElementById('overlapResults').style.display = 'block';
-}
+});
 
 // --- GLOBAL CALIBRATION LOGIC ---
 function populateGlobalCalibration() {
@@ -572,7 +579,7 @@ function populateGlobalCalibration() {
             
             div.innerHTML = `
                 <span style="flex-grow: 1; font-weight: bold; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${rte}</span>
-                <input type="number" id="calib_${op}_${rte}" value="${route.actualRidership || ''}" placeholder="Actual riders" style="width: 90px; padding: 4px; border-radius: 4px; border: 1px solid #ced4da;" onchange="updateActualRidership('${op}', '${rte}', this.value)">
+                <input type="number" id="calib_${op}_${rte}" value="${route.actualRidership || ''}" placeholder="Actual riders" style="width: 90px; padding: 4px; border-radius: 4px; border: 1px solid #ced4da;" data-op="${op}" data-rte="${rte}">
             `;
             container.appendChild(div);
         }
@@ -583,20 +590,24 @@ function populateGlobalCalibration() {
     }
 }
 
-function updateActualRidership(op, rte, val) {
-    if (!operators[op] || !operators[op].routes[rte]) return;
-    const num = parseFloat(val);
-    operators[op].routes[rte].actualRidership = isNaN(num) ? 0 : num;
-    saveState();
-}
+// Event delegation for dynamically generated calibration inputs
+document.getElementById('globalCalibrationList').addEventListener('change', (e) => {
+    if (e.target.tagName === 'INPUT' && e.target.type === 'number') {
+        const op = e.target.getAttribute('data-op');
+        const rte = e.target.getAttribute('data-rte');
+        if (!operators[op] || !operators[op].routes[rte]) return;
+        const num = parseFloat(e.target.value);
+        operators[op].routes[rte].actualRidership = isNaN(num) ? 0 : num;
+        saveState();
+    }
+});
 
-function calibrateWorkspace() {
+document.getElementById('calibrateWorkspaceBtn').addEventListener('click', () => {
     if (isViewingShared) return;
 
     let totalRatioWeight = 0;
     let totalWeight = 0;
     
-    // Get current b0, b1, b2
     const currentB0 = parseFloat(document.getElementById('b0').value);
     const b1 = parseFloat(document.getElementById('b1').value);
     const b2 = parseFloat(document.getElementById('b2').value);
@@ -606,10 +617,7 @@ function calibrateWorkspace() {
             const route = operators[op].routes[rte];
             const actual = parseFloat(route.actualRidership);
             
-            // Only calibrate routes that have actual data
             if (route.category === "current" && !isNaN(actual) && actual > 0) {
-                
-                // Calculate the raw total for this route using current B0
                 const segments = getValidSegments(route.stopRefs);
                 let rawTotal = 0;
                 
@@ -631,7 +639,6 @@ function calibrateWorkspace() {
 
                 if (rawTotal > 0) {
                     const ratio = actual / rawTotal;
-                    // Weight the ratio by the actual ridership size
                     totalRatioWeight += (ratio * actual);
                     totalWeight += actual;
                 }
@@ -647,7 +654,6 @@ function calibrateWorkspace() {
     const averageRatio = totalRatioWeight / totalWeight;
     const newB0 = Math.min(10, Math.max(0.1, currentB0 * averageRatio));
 
-    // Update UI
     document.getElementById('b0').value = newB0;
     document.getElementById('v0').innerText = newB0.toFixed(1);
 
@@ -656,7 +662,7 @@ function calibrateWorkspace() {
     recalculateModel();
 
     alert(`Workspace Calibrated!\n\nWeighted Average Adjustment: ×${averageRatio.toFixed(2)}\nβ0 adjusted from ${currentB0.toFixed(1)} to ${newB0.toFixed(1)}.`);
-}
+});
 
 // --- LOCKING LOGIC ---
 function canEditActiveRoute() {
@@ -673,7 +679,7 @@ function canEditActiveRoute() {
     return true;
 }
 
-function toggleGlobalLock() {
+document.getElementById('globalLockBtn').addEventListener('click', () => {
     if (isViewingShared) return;
     if (window.currentUserEmail !== PROJECT_OWNER_EMAIL) {
         alert("Only the Project Owner can toggle the global workspace lock.");
@@ -682,7 +688,7 @@ function toggleGlobalLock() {
     isWorkspaceLocked = !isWorkspaceLocked;
     saveState();
     updateUI();
-}
+});
 
 function toggleRouteLock(op, rte) {
     if (isViewingShared) return;
@@ -847,12 +853,10 @@ window.addEventListener('firebaseReady', async () => {
 });
 
 // --- APP LOGIC ---
-function getRouteKey(op, rte) { return `${op}||${rte}`; }
-
 function initLayerGroups() {
     for (let op in operators) {
         for (let rte in operators[op].routes) {
-            const key = getRouteKey(op, rte);
+            const key = `${op}||${rte}`;
             if (!routeLayerGroups[key]) {
                 routeLayerGroups[key] = L.layerGroup();
             }
@@ -894,7 +898,7 @@ function updateUI() {
         group.label = op;
         for (let rte in operators[op].routes) {
             const opt = document.createElement('option');
-            opt.value = getRouteKey(op, rte);
+            opt.value = `${op}||${rte}`;
             opt.innerText = rte + (operators[op].routes[rte].locked ? " (Locked)" : "");
             if (op === activeOperatorName && rte === activeRouteName) opt.selected = true;
             group.appendChild(opt);
@@ -947,7 +951,11 @@ function updateUI() {
             };
 
             const rteLabel = document.createElement('label');
-            rteLabel.innerHTML = `${rte} <span class="badge ${route.category}" onclick="event.stopPropagation(); toggleRouteCategory('${op}', '${rte}')">${route.category}</span>`;
+            rteLabel.innerHTML = `${rte} <span class="badge ${route.category}">${route.category}</span>`;
+            rteLabel.querySelector('.badge').addEventListener('click', (e) => {
+                e.stopPropagation();
+                toggleRouteCategory(op, rte);
+            });
             
             const lockIcon = document.createElement('span');
             lockIcon.className = 'lock-icon';
@@ -1017,7 +1025,7 @@ document.getElementById('routeSelect').addEventListener('change', (e) => {
 function updateAllLayerVisibilities() {
     for (let op in operators) {
         for (let rte in operators[op].routes) {
-            const key = getRouteKey(op, rte);
+            const key = `${op}||${rte}`;
             const isVisible = operators[op].visible && operators[op].routes[rte].visible;
             if (isVisible && !map.hasLayer(routeLayerGroups[key])) {
                 map.addLayer(routeLayerGroups[key]);
@@ -1072,7 +1080,7 @@ document.getElementById('deleteBtn').addEventListener('click', () => {
     if (!activeRouteName) return;
     if (!canEditActiveRoute()) { alert("Route is locked."); return; }
     if (confirm(`Delete route ${activeRouteName}?`)) {
-        const key = getRouteKey(activeOperatorName, activeRouteName);
+        const key = `${activeOperatorName}||${activeRouteName}`;
         map.removeLayer(routeLayerGroups[key]);
         delete routeLayerGroups[key];
         delete operators[activeOperatorName].routes[activeRouteName];
@@ -1261,28 +1269,46 @@ function recalculateModel() {
             if (canEdit) {
                 actions = `
                     <div class="stop-actions">
-                        <button class="reorder-btn" onclick="moveStopInRoute(${i}, -1)" ${i === 0 ? 'disabled' : ''}>⬆️</button>
-                        <button class="reorder-btn" onclick="moveStopInRoute(${i}, 1)" ${i === routeStopRefs.length - 1 ? 'disabled' : ''}>⬇️</button>
-                        <button class="reorder-btn" onclick="toggleStopType('${ref.id}')" title="Switch Stop/Waypoint">🔄</button>
-                        <a class="delete-link" onclick="removeStopFromRoute('${ref.id}')">remove</a>
+                        <button class="reorder-btn move-up-btn" ${i === 0 ? 'disabled' : ''}>⬆️</button>
+                        <button class="reorder-btn move-down-btn" ${i === routeStopRefs.length - 1 ? 'disabled' : ''}>⬇️</button>
+                        <button class="reorder-btn toggle-type-btn" title="Switch Stop/Waypoint">🔄</button>
+                        <a class="delete-link remove-stop-link">remove</a>
                     </div>
                 `;
             }
             
             let endStopBadge = "";
             if (ref.isEndStop) {
-                endStopBadge = `<span class="end-stop-icon" onclick="toggleEndStop(${i})" title="This is an end-stop">🛑</span>`;
+                endStopBadge = `<span class="end-stop-icon" title="This is an end-stop">🛑</span>`;
             } else if (canEdit) {
-                endStopBadge = `<span class="end-stop-icon" style="color:#ced4da" onclick="toggleEndStop(${i})" title="Make End-Stop">⚪</span>`;
+                endStopBadge = `<span class="end-stop-icon inactive" style="color:#ced4da" title="Make End-Stop">⚪</span>`;
             }
 
             row.innerHTML = `
                 <div class="stop-info">
-                    <span class="stop-name" ${canEdit ? `onclick="renameStop('${ref.id}')" title="Rename"` : ""}>${s.name} ${s.isWaypoint ? '(Waypoint)' : ''} ${endStopBadge}</span>
+                    <span class="stop-name" ${canEdit ? `title="Rename"` : ""}>${s.name} ${s.isWaypoint ? '(Waypoint)' : ''} ${endStopBadge}</span>
                     ${!s.isWaypoint ? `<small>(Pop: ${s.population} | POI: ${s.pois})</small>` : ''}
                 </div>
                 ${actions}
             `;
+            
+            // Attach listeners
+            if (canEdit) {
+                const moveUp = row.querySelector('.move-up-btn');
+                const moveDown = row.querySelector('.move-down-btn');
+                const toggleType = row.querySelector('.toggle-type-btn');
+                const removeBtn = row.querySelector('.remove-stop-link');
+                const endStopIcon = row.querySelector('.end-stop-icon');
+                const nameEl = row.querySelector('.stop-name');
+
+                if (moveUp) moveUp.addEventListener('click', () => moveStopInRoute(i, -1));
+                if (moveDown) moveDown.addEventListener('click', () => moveStopInRoute(i, 1));
+                if (toggleType) toggleType.addEventListener('click', () => toggleStopType(ref.id));
+                if (removeBtn) removeBtn.addEventListener('click', () => removeStopFromRoute(ref.id));
+                if (endStopIcon) endStopIcon.addEventListener('click', () => toggleEndStop(i));
+                if (nameEl) nameEl.addEventListener('click', () => renameStop(ref.id));
+            }
+            
             manageList.appendChild(row);
         });
     }
@@ -1573,26 +1599,43 @@ function drawAllRoutes() {
         if (canEdit) {
             if (isUsedByActive) {
                 popupHTML += `
-                    <button class="popup-btn" onclick="toggleStopType('${id}')">🔄 Make ${s.isWaypoint ? 'Stop' : 'Waypoint'}</button>
-                    <button class="popup-btn" onclick="renameStop('${id}')">✏️ Rename</button>
-                    <button class="popup-btn danger" onclick="removeStopFromRoute('${id}')">🗑️ Remove from Route</button>
+                    <button class="popup-btn toggle-stop-type-btn" data-id="${id}">🔄 Make ${s.isWaypoint ? 'Stop' : 'Waypoint'}</button>
+                    <button class="popup-btn rename-stop-btn" data-id="${id}">✏️ Rename</button>
+                    <button class="popup-btn danger remove-stop-btn" data-id="${id}">🗑️ Remove from Route</button>
                 `;
             }
             popupHTML += `
-                <button class="popup-btn" onclick="renameStop('${id}')">✏️ Rename</button>
-                <button class="popup-btn dark" onclick="deleteStopGlobally('${id}')">💀 Delete Globally</button>
+                <button class="popup-btn rename-stop-btn" data-id="${id}">✏️ Rename</button>
+                <button class="popup-btn dark delete-stop-btn" data-id="${id}">💀 Delete Globally</button>
             `;
             
             if (!isUsedByActive) {
-                popupHTML += `<button class="popup-btn success" onclick="addStopToActiveRoute('${id}')">🔗 Add to Active Route</button>`;
+                popupHTML += `<button class="popup-btn success add-stop-btn" data-id="${id}">🔗 Add to Active Route</button>`;
             }
         }
         marker.bindPopup(popupHTML);
+        
+        // Attach listeners to popup content after it opens
+        marker.on('popupopen', () => {
+            const popupEl = marker.getPopup().getElement();
+            
+            const toggleBtn = popupEl.querySelector('.toggle-stop-type-btn');
+            const renameBtn = popupEl.querySelector('.rename-stop-btn');
+            const removeBtn = popupEl.querySelector('.remove-stop-btn');
+            const deleteBtn = popupEl.querySelector('.delete-stop-btn');
+            const addBtn = popupEl.querySelector('.add-stop-btn');
+
+            if (toggleBtn) toggleBtn.addEventListener('click', () => toggleStopType(id));
+            if (renameBtn) renameBtn.addEventListener('click', () => renameStop(id));
+            if (removeBtn) removeBtn.addEventListener('click', () => removeStopFromRoute(id));
+            if (deleteBtn) deleteBtn.addEventListener('click', () => deleteStopGlobally(id));
+            if (addBtn) addBtn.addEventListener('click', () => addStopToActiveRoute(id));
+        });
     }
 
     for (let op in operators) {
         for (let rte in operators[op].routes) {
-            const key = getRouteKey(op, rte);
+            const key = `${op}||${rte}`;
             routeLayerGroups[key].clearLayers();
             const routeRefs = operators[op].routes[rte].stopRefs;
             const isActive = (op === activeOperatorName && rte === activeRouteName);
@@ -1649,5 +1692,13 @@ function drawAllRoutes() {
         }
     }
 }
+
+// --- SECTION FOLDING ---
+document.querySelectorAll('.section-header').forEach(header => {
+    header.addEventListener('click', () => {
+        const targetId = header.getAttribute('data-target');
+        if (targetId) toggleSection(targetId);
+    });
+});
 
 updateUI();
