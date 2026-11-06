@@ -122,6 +122,33 @@
         .matrix-table th:first-child { z-index: 15; }
         .matrix-cell-val { font-weight: bold; color: #0d6efd; }
         .matrix-cell-zero { color: #adb5bd; }
+        
+        /* Improved Buttons */
+        .reorder-btn { 
+            background: #e2e6ea; 
+            border: 1px solid #adb5bd; 
+            color: #212529; 
+            padding: 3px 6px; 
+            border-radius: 4px; 
+            cursor: pointer; 
+            font-size: 12px; 
+            transition: all 0.1s;
+        }
+        .reorder-btn:hover:not(:disabled) { background: #ced4da; border-color: #6c757d; }
+        .reorder-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+        
+        .delete-link { 
+            color: #dc3545; 
+            cursor: pointer; 
+            font-weight: bold; 
+            text-decoration: none; 
+            font-size: 12px; 
+            margin-left: 8px;
+            border: 1px solid #dc3545;
+            padding: 2px 6px;
+            border-radius: 4px;
+        }
+        .delete-link:hover { background: #dc3545; color: white; }
     </style>
 </head>
 <body>
@@ -464,6 +491,17 @@
             drawAllRoutes();
             saveState();
         }
+
+        // --- SHARE BUTTON LOGIC ---
+        document.getElementById('shareBtn').addEventListener('click', () => {
+            if (!window.currentUserId) return;
+            const shareUrl = `${window.location.origin}${window.location.pathname}?view=${window.currentUserId}`;
+            navigator.clipboard.writeText(shareUrl).then(() => {
+                alert("Share link copied to clipboard!\n\nAnyone with this link can view your routes (they will need to log in to the app to view them).");
+            }).catch(err => {
+                alert("Failed to copy link: " + err);
+            });
+        });
 
         function toggleAddMode() {
             if (!activeRouteName) {
@@ -1596,12 +1634,14 @@
 
                 let marker;
                 if (s.isWaypoint) {
-                    marker = L.circleMarker([s.lat, s.lon], { radius: 5, color: '#6c757d', fillColor: '#ced4da', fillOpacity: 1, weight: 2, draggable: canEdit }).addTo(globalMarkerLayer);
+                    marker = L.circleMarker([s.lat, s.lon], { radius: 6, color: '#6c757d', fillColor: '#ced4da', fillOpacity: 1, weight: 2 }).addTo(globalMarkerLayer);
                 } else {
-                    marker = L.marker([s.lat, s.lon], { draggable: canEdit }).addTo(globalMarkerLayer);
+                    marker = L.marker([s.lat, s.lon]).addTo(globalMarkerLayer);
                 }
                 
+                // Enable dragging for everything if editable
                 if (canEdit) {
+                    marker.dragging.enable();
                     marker.on('dragend', async function(e) {
                         const newLatLng = e.target.getLatLng();
                         stopDatabase[id].lat = newLatLng.lat;
@@ -1616,6 +1656,8 @@
                         for (let stId in stopDatabase) { stopDatabase[stId].pathFromPrev = null; }
                         saveState(); updateRoutePaths();
                     });
+                } else {
+                    marker.dragging.disable();
                 }
 
                 let popupHTML = s.isWaypoint ? `<b>${s.name}</b> (Waypoint)<br>` : 
@@ -1627,9 +1669,15 @@
                             <button class="popup-btn" onclick="toggleStopType('${id}')">🔄 Make ${s.isWaypoint ? 'Stop' : 'Waypoint'}</button>
                             <button class="popup-btn" onclick="renameStop('${id}')">✏️ Rename</button>
                             <button class="popup-btn danger" onclick="removeStopFromRoute('${id}')">🗑️ Remove from Route</button>
-                            <button class="popup-btn dark" onclick="deleteStopGlobally('${id}')">💀 Delete</button>
                         `;
-                    } else {
+                    }
+                    // Always allow global delete and rename if canEdit
+                    popupHTML += `
+                        <button class="popup-btn" onclick="renameStop('${id}')">✏️ Rename</button>
+                        <button class="popup-btn dark" onclick="deleteStopGlobally('${id}')">💀 Delete Globally</button>
+                    `;
+                    
+                    if (!isUsedByActive) {
                         popupHTML += `<button class="popup-btn success" onclick="addStopToActiveRoute('${id}')">🔗 Add to Active Route</button>`;
                     }
                 }
