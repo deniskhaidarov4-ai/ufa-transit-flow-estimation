@@ -136,6 +136,15 @@
         .advanced-toggle { font-size: 11px; color: #0d6efd; cursor: pointer; text-decoration: underline; width: 100%; text-align: right; margin-top: 2px;}
         .advanced-input { display: none; width: 100%; margin-top: 5px; }
         .advanced-input input { width: 100%; padding: 6px; border-radius: 4px; border: 1px solid #ced4da; font-size: 12px; }
+        
+        /* Custom Icon for Waypoints to enable dragging */
+        .custom-waypoint-icon {
+            background-color: #ced4da;
+            border: 2px solid #6c757d;
+            border-radius: 50%;
+            width: 12px;
+            height: 12px;
+        }
     </style>
 </head>
 <body>
@@ -479,6 +488,14 @@
         let currentWorkspaceOwnerId = null;
         let currentWorkspaceEditors = [];
 
+        // Custom Leaflet icon for Waypoints so they can be dragged
+        const waypointIcon = L.divIcon({
+            className: 'custom-waypoint',
+            html: '<div class="custom-waypoint-icon"></div>',
+            iconSize: [12, 12],
+            iconAnchor: [6, 6]
+        });
+
         // --- UI TOGGLES ---
         function toggleSection(sectionId) {
             const el = document.getElementById(sectionId);
@@ -516,11 +533,6 @@
 
             try {
                 const docRef = window.firebaseDoc(window.firebaseDb, "workspaces", activeWorkspaceId);
-                // Note: We store UIDs, so we'll ask the user to provide the UID or use a simple approach
-                // For simplicity, we'll store the email as a "pending editor" 
-                // The colleague logs in and gets their UID - we match by email
-                
-                // For now, add to editors array by email
                 const currentEditors = currentWorkspaceEditors || [];
                 if (!currentEditors.includes(email)) {
                     currentEditors.push(email);
@@ -984,7 +996,7 @@
         // --- CLOUD SAVE & LOAD ---
         async function saveState() {
             if (isViewingShared || !isFirebaseReady || !activeWorkspaceId) return;
-            if (!canEditActiveRoute()) return; // Prevent save if not allowed to edit
+            if (!canEditActiveRoute()) return;
 
             clearTimeout(saveTimeout);
             saveTimeout = setTimeout(async () => {
@@ -1038,27 +1050,19 @@
                     currentWorkspaceOwnerId = docData.ownerId;
                     currentWorkspaceEditors = docData.editors || [];
 
-                    // Determine edit permissions
                     const isOwner = docData.ownerId === window.currentUserId;
                     const isEditor = currentWorkspaceEditors.includes(window.currentUserEmail);
                     
                     if (isOwner || isEditor) {
                         isViewingShared = false; 
                         document.getElementById('userStatusBar').style.display = 'flex';
-                        // Only the owner can invite others
                         document.getElementById('inviteBtn').style.display = isOwner ? 'inline-block' : 'none';
                     } else {
                         isViewingShared = true;
                         document.getElementById('userStatusBar').style.display = 'none';
-                        
-                        // Ensure this viewer is in the members list so they see it later
-                        // (Firebase rules allow them to add themselves via the update rule)
-                        if (!currentWorkspaceEditors.includes(window.currentUserEmail)) {
-                            // Not an editor - read only
-                            banner.style.display = 'block';
-                            banner.className = '';
-                            banner.innerText = "👁️ Read-Only View — You are viewing a shared workspace.";
-                        }
+                        banner.style.display = 'block';
+                        banner.className = '';
+                        banner.innerText = "👁️ Read-Only View — You are viewing a shared workspace.";
                     }
 
                     const state = JSON.parse(docData.data);
@@ -1870,7 +1874,8 @@
 
                 let marker;
                 if (s.isWaypoint) {
-                    marker = L.circleMarker([s.lat, s.lon], { radius: 6, color: '#6c757d', fillColor: '#ced4da', fillOpacity: 1, weight: 2 }).addTo(globalMarkerLayer);
+                    // Use the custom icon that CAN be dragged
+                    marker = L.marker([s.lat, s.lon], { icon: waypointIcon }).addTo(globalMarkerLayer);
                 } else {
                     marker = L.marker([s.lat, s.lon]).addTo(globalMarkerLayer);
                 }
