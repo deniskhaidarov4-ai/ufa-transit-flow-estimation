@@ -44,11 +44,24 @@
         .route-item.active-route { background: #e7f1ff; border-left: 3px solid #0d6efd; }
         
         /* Badges & Icons */
-        .badge { font-size: 10px; padding: 2px 4px; border-radius: 4px; font-weight: bold; color: white; }
+        .badge { font-size: 10px; padding: 2px 4px; border-radius: 4px; font-weight: bold; color: white; cursor: pointer;}
         .badge.current { background: #198754; }
         .badge.proposed { background: #6c757d; }
         .lock-icon { cursor: pointer; font-size: 14px; }
-        .color-dot { width: 12px; height: 12px; border-radius: 50%; display: inline-block; }
+        
+        /* Color Picker Styling */
+        input[type="color"] { 
+            -webkit-appearance: none; 
+            border: none; 
+            width: 20px; 
+            height: 20px; 
+            border-radius: 50%; 
+            padding: 0; 
+            cursor: pointer; 
+            background: none;
+        }
+        input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
+        input[type="color"]::-webkit-color-swatch { border: 2px solid #ced4da; border-radius: 50%; }
 
         /* Sliders */
         .control-group { display: flex; flex-direction: column; gap: 5px; }
@@ -317,7 +330,7 @@
     </script>
 
     <script>
-        const PROJECT_OWNER_EMAIL = "your_email@example.com"; 
+        const PROJECT_OWNER_EMAIL = "deniskhaidarov4@gmail.com"; 
 
         const urlParams = new URLSearchParams(window.location.search);
         const viewId = urlParams.get('view');
@@ -369,6 +382,17 @@
             drawAllRoutes();
             saveState();
         }
+
+        function updateRouteColor(op, rte, newColor) {
+            if (window.currentUserEmail !== PROJECT_OWNER_EMAIL && operators[op].routes[rte].creator !== window.currentUserEmail) {
+                alert("Only the creator or Owner can change the color.");
+                return;
+            }
+            operators[op].routes[rte].color = newColor;
+            saveState();
+            updateUI();
+        }
+        window.updateRouteColor = updateRouteColor;
 
         // --- LOCKING LOGIC ---
         function canEditActiveRoute() {
@@ -576,9 +600,16 @@
                         toggleRouteVisibility(op, rte, e.target.checked);
                     };
                     
-                    const colorDot = document.createElement('span');
-                    colorDot.className = 'color-dot';
-                    colorDot.style.backgroundColor = route.color || '#0d6efd';
+                    // Color Picker UI
+                    const colorPicker = document.createElement('input');
+                    colorPicker.type = 'color';
+                    colorPicker.value = route.color || '#0d6efd';
+                    colorPicker.title = "Change Route Color";
+                    colorPicker.oninput = (e) => {
+                        e.stopPropagation();
+                        updateRouteColor(op, rte, e.target.value);
+                    };
+                    colorPicker.onclick = (e) => e.stopPropagation();
 
                     const rteLabel = document.createElement('label');
                     rteLabel.innerHTML = `${rte} <span class="badge ${route.category}" onclick="event.stopPropagation(); toggleRouteCategory('${op}', '${rte}')">${route.category}</span>`;
@@ -592,11 +623,11 @@
                     };
                     
                     rteDiv.onclick = (e) => {
-                        if(e.target !== rteCheckbox && e.target !== lockIcon && e.target.tagName !== 'SPAN') selectRoute(op, rte);
+                        if(e.target !== rteCheckbox && e.target !== lockIcon && e.target.tagName !== 'SPAN' && e.target.type !== 'color') selectRoute(op, rte);
                     };
                     
                     rteDiv.appendChild(rteCheckbox);
-                    rteDiv.appendChild(colorDot);
+                    rteDiv.appendChild(colorPicker);
                     rteDiv.appendChild(rteLabel);
                     rteDiv.appendChild(lockIcon);
                     opDiv.appendChild(rteDiv);
@@ -815,14 +846,12 @@
             const ids = route.stopIds;
             if (index + direction < 0 || index + direction >= ids.length) return;
 
-            // Swap
             const temp = ids[index];
             ids[index] = ids[index + direction];
             ids[index + direction] = temp;
 
             saveState();
             recalculateModel();
-            // Re-fetch paths for the affected segment
             updateRoutePaths();
         }
         window.moveStopInRoute = moveStopInRoute;
@@ -847,7 +876,6 @@
             const s = stopDatabase[stopId];
             s.isWaypoint = !s.isWaypoint;
             if (!s.isWaypoint && !s.population) {
-                // Converted to stop, fetch data
                 fetchPopulation(s.lat, s.lon).then(pop => { s.population = pop; drawAllRoutes(); recalculateModel(); });
                 fetchPOIs(s.lat, s.lon).then(pois => { s.pois = pois; drawAllRoutes(); recalculateModel(); });
             }
@@ -1036,7 +1064,7 @@
 
             const lat = e.latlng.lat;
             const lon = e.latlng.lng;
-            const isShiftClick = e.originalEvent.shiftKey; // Check if Shift is held
+            const isShiftClick = e.originalEvent.shiftKey; 
             
             let existingStopId = null;
             for (let id in stopDatabase) {
@@ -1057,7 +1085,6 @@
                 return; 
             }
 
-            // Create new item
             const tempMarker = L.marker([lat, lon]).addTo(map).bindPopup("🛰️ Fetching...").openPopup();
             
             let population = 0, pois = 0;
@@ -1094,10 +1121,8 @@
 
                 let marker;
                 if (s.isWaypoint) {
-                    // Waypoint styling (small grey circle)
                     marker = L.circleMarker([s.lat, s.lon], { radius: 5, color: '#6c757d', fillColor: '#ced4da', fillOpacity: 1, weight: 2, draggable: canEdit }).addTo(globalMarkerLayer);
                 } else {
-                    // Stop styling (marker pin)
                     marker = L.marker([s.lat, s.lon], { draggable: canEdit }).addTo(globalMarkerLayer);
                 }
                 
@@ -1108,13 +1133,11 @@
                         stopDatabase[id].lon = newLatLng.lng;
                         
                         if (!stopDatabase[id].isWaypoint) {
-                            // Re-fetch data if it's a real stop
                             const [newPop, newPois] = await Promise.all([fetchPopulation(newLatLng.lat, newLatLng.lng), fetchPOIs(newLatLng.lat, newLatLng.lng)]);
                             stopDatabase[id].population = newPop;
                             stopDatabase[id].pois = newPois;
                         }
                         
-                        // Wipe paths to force a refetch for all affected segments
                         for (let stId in stopDatabase) { stopDatabase[stId].pathFromPrev = null; }
                         saveState(); updateRoutePaths();
                     });
@@ -1155,7 +1178,6 @@
                         const dist = getRoadDistance(s2.pathFromPrev, s1, s2);
                         let lineColor = routeColor;
                         
-                        // If Flow Mode, calculate the color dynamically
                         if (globalColorMode === 'flow' && !s1.isWaypoint && !s2.isWaypoint) {
                             const time = (dist / 18.0) * 60.0 + 1.5; 
                             const crossDemand = (s1.population * s2.pois) + (s2.population * s1.pois);
@@ -1168,7 +1190,6 @@
                             if (flow > 250) lineColor = "#fd7e14"; 
                             if (flow > 700) lineColor = "#dc3545"; 
                         } else if (globalColorMode === 'flow') {
-                            // Waypoints don't generate demand, so neutral color
                             lineColor = "#adb5bd";
                         }
 
@@ -1252,7 +1273,7 @@
                 const dist = getRoadDistance(s2.pathFromPrev, s1, s2);
                 
                 let flow = 0;
-                let color = "#adb5bd"; // Default for waypoint segments
+                let color = "#adb5bd"; 
 
                 if (!s1.isWaypoint && !s2.isWaypoint) {
                     const time = (dist / 18.0) * 60.0 + 1.5; 
