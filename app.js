@@ -87,7 +87,7 @@ let operators = {
     "Default Operator": {
         visible: true,
         routes: {
-            "Route 1": { stopRefs: [], visible: true, locked: false, creator: "", category: "current", color: "#0d6efd" }
+            "Route 1": { stopRefs: [], visible: true, locked: false, creator: "", category: "current", color: "#0d6efd", actualRidership: 0 }
         }
     }
 };
@@ -553,6 +553,111 @@ function runOverlapAnalysis() {
     document.getElementById('overlapResults').style.display = 'block';
 }
 
+// --- GLOBAL CALIBRATION LOGIC ---
+function populateGlobalCalibration() {
+    const container = document.getElementById('globalCalibrationList');
+    if (!container) return;
+    container.innerHTML = "";
+
+    let hasRoutes = false;
+
+    for (let op in operators) {
+        for (let rte in operators[op].routes) {
+            const route = operators[op].routes[rte];
+            if (route.category !== "current") continue;
+            
+            hasRoutes = true;
+            const div = document.createElement('div');
+            div.style.cssText = "display: flex; align-items: center; justify-content: space-between; gap: 5px; font-size: 13px;";
+            
+            div.innerHTML = `
+                <span style="flex-grow: 1; font-weight: bold; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${rte}</span>
+                <input type="number" id="calib_${op}_${rte}" value="${route.actualRidership || ''}" placeholder="Actual riders" style="width: 90px; padding: 4px; border-radius: 4px; border: 1px solid #ced4da;" onchange="updateActualRidership('${op}', '${rte}', this.value)">
+            `;
+            container.appendChild(div);
+        }
+    }
+
+    if (!hasRoutes) {
+        container.innerHTML = `<div class="hint" style="margin: 0;">No routes marked as "Current" exist in this workspace. Create a current route to calibrate.</div>`;
+    }
+}
+
+function updateActualRidership(op, rte, val) {
+    if (!operators[op] || !operators[op].routes[rte]) return;
+    const num = parseFloat(val);
+    operators[op].routes[rte].actualRidership = isNaN(num) ? 0 : num;
+    saveState();
+}
+
+function calibrateWorkspace() {
+    if (isViewingShared) return;
+
+    let totalRatioWeight = 0;
+    let totalWeight = 0;
+    
+    // Get current b0, b1, b2
+    const currentB0 = parseFloat(document.getElementById('b0').value);
+    const b1 = parseFloat(document.getElementById('b1').value);
+    const b2 = parseFloat(document.getElementById('b2').value);
+
+    for (let op in operators) {
+        for (let rte in operators[op].routes) {
+            const route = operators[op].routes[rte];
+            const actual = parseFloat(route.actualRidership);
+            
+            // Only calibrate routes that have actual data
+            if (route.category === "current" && !isNaN(actual) && actual > 0) {
+                
+                // Calculate the raw total for this route using current B0
+                const segments = getValidSegments(route.stopRefs);
+                let rawTotal = 0;
+                
+                for (let i = 0; i < segments.length; i++) {
+                    const o = stopDatabase[segments[i].startId];
+                    let maxJ = i;
+                    for (let k = i; k < segments.length; k++) {
+                        maxJ = k;
+                        if (segments[k].isEndStop) break;
+                    }
+                    for (let j = i; j <= maxJ; j++) {
+                        const d = stopDatabase[segments[j].endId];
+                        let time = 0;
+                        for (let k = i; k <= j; k++) time += (segments[k].dist / 18.0) * 60.0 + 1.5;
+                        const massFactor = Math.pow(o.population * d.pois, b1);
+                        rawTotal += Math.max(0, Math.floor((massFactor / Math.pow(time, b2)) * currentB0 * 0.01));
+                    }
+                }
+
+                if (rawTotal > 0) {
+                    const ratio = actual / rawTotal;
+                    // Weight the ratio by the actual ridership size
+                    totalRatioWeight += (ratio * actual);
+                    totalWeight += actual;
+                }
+            }
+        }
+    }
+
+    if (totalWeight === 0) {
+        alert("No valid 'Actual Ridership' data found. Please input numbers for your Current routes.");
+        return;
+    }
+
+    const averageRatio = totalRatioWeight / totalWeight;
+    const newB0 = Math.min(10, Math.max(0.1, currentB0 * averageRatio));
+
+    // Update UI
+    document.getElementById('b0').value = newB0;
+    document.getElementById('v0').innerText = newB0.toFixed(1);
+
+    saveState();
+    drawAllRoutes();
+    recalculateModel();
+
+    alert(`Workspace Calibrated!\n\nWeighted Average Adjustment: ×${averageRatio.toFixed(2)}\nβ0 adjusted from ${currentB0.toFixed(1)} to ${newB0.toFixed(1)}.`);
+}
+
 // --- LOCKING LOGIC ---
 function canEditActiveRoute() {
     if (!activeRouteName) return false;
@@ -691,7 +796,7 @@ async function loadState() {
 
             stopDatabase = state.stopDatabase || {};
             nextStopId = state.nextStopId || 1;
-            operators = state.operators || { "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, locked: false, creator: "", category: "current", color: "#0d6efd" } } } };
+            operators = state.operators || { "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, locked: false, creator: "", category: "current", color: "#0d6efd", actualRidership: 0 } } } };
             activeRouteName = state.activeRouteName || null;
             activeOperatorName = state.activeOperatorName || null;
             isWorkspaceLocked = state.isWorkspaceLocked || false;
@@ -732,6 +837,7 @@ async function loadState() {
     
     initLayerGroups();
     updateUI();
+    populateGlobalCalibration();
     updateAllLayerVisibilities();
 }
 
@@ -756,6 +862,7 @@ function initLayerGroups() {
 
 function updateUI() {
     initLayerGroups();
+    populateGlobalCalibration();
     
     const headerEl = document.getElementById('activeRouteHeader');
     const noRouteMsg = document.getElementById('noRouteMessage');
@@ -955,7 +1062,7 @@ document.getElementById('newRouteBtn').addEventListener('click', () => {
     if (operators[targetOp].routes[newRte.trim()]) { alert("Route already exists."); return; }
 
     operators[targetOp].routes[newRte.trim()] = { 
-        stopRefs: [], visible: true, locked: false, creator: window.currentUserEmail, category: "proposed", color: "#6c757d"
+        stopRefs: [], visible: true, locked: false, creator: window.currentUserEmail, category: "proposed", color: "#6c757d", actualRidership: 0
     };
     selectRoute(targetOp, newRte.trim());
 });
@@ -1242,47 +1349,6 @@ function recalculateModel() {
         tableBody.innerHTML += row;
     }
     document.getElementById("totalRidership").innerText = `${totalBoardings.toLocaleString()}`;
-}
-
-function calibrateModel() {
-    if (isViewingShared) return;
-    if (!activeRouteName) return;
-    const actual = parseFloat(document.getElementById('actualRidership').value);
-    if (isNaN(actual) || actual <= 0) { alert("Enter a valid actual ridership number."); return; }
-    
-    let currentTotal = 0;
-    const b0 = parseFloat(document.getElementById('b0').value);
-    const b1 = parseFloat(document.getElementById('b1').value);
-    const b2 = parseFloat(document.getElementById('b2').value);
-    
-    const segments = getValidSegments(operators[activeOperatorName].routes[activeRouteName].stopRefs);
-
-    for (let i = 0; i < segments.length; i++) {
-        const o = stopDatabase[segments[i].startId];
-        let maxJ = i;
-        for (let k = i; k < segments.length; k++) {
-            maxJ = k;
-            if (segments[k].isEndStop) break;
-        }
-        for (let j = i; j <= maxJ; j++) {
-            const d = stopDatabase[segments[j].endId];
-            let time = 0;
-            for (let k = i; k <= j; k++) time += (segments[k].dist / 18.0) * 60.0 + 1.5;
-            const massFactor = Math.pow(o.population * d.pois, b1);
-            currentTotal += Math.max(0, Math.floor((massFactor / Math.pow(time, b2)) * b0 * 0.01));
-        }
-    }
-
-    if (currentTotal === 0) { alert("Not enough data to calibrate."); return; }
-
-    const ratio = actual / currentTotal;
-    const newB0 = Math.min(10, Math.max(0.1, b0 * ratio)); 
-    
-    document.getElementById('b0').value = newB0;
-    document.getElementById('v0').innerText = newB0.toFixed(1);
-    
-    saveState(); drawAllRoutes(); recalculateModel();
-    alert(`Calibrated! β0 adjusted to ${newB0.toFixed(1)} to match ${actual} daily boardings.`);
 }
 
 // --- SLIDERS ---
