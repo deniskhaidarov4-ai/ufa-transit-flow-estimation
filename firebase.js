@@ -24,9 +24,9 @@ export async function saveState() {
             workspaceName: (state.allMyWorkspaces.find(w => w.id === state.activeWorkspaceId) || {}).name || "Workspace",
             stopDatabase: state.stopDatabase, nextStopId: state.nextStopId, operators: state.operators, activeRouteName: state.activeRouteName, activeOperatorName: state.activeOperatorName, isWorkspaceLocked: state.isWorkspaceLocked, globalColorMode: state.globalColorMode, showCatchment: state.showCatchment, ownerId: state.currentWorkspaceOwnerId,
             weights: { edu: document.getElementById('w_edu')?.value || 4, health: document.getElementById('w_health')?.value || 3, retail: document.getElementById('w_retail')?.value || 2, food: document.getElementById('w_food')?.value || 1, office: document.getElementById('w_office')?.value || 3.5 },
-            sliders: { b0: document.getElementById('b0')?.value || 1.5, b1: document.getElementById('b1')?.value || 1.0, b2: document.getElementById('b2')?.value || 1.3 }
+            sliders: state.sliders
         };
-        try { await setDoc(doc(db, "workspaces", state.activeWorkspaceId), { data: JSON.stringify(dataToSave), ownerId: state.currentWorkspaceOwnerId, editors: state.currentWorkspaceEditors }); } catch (e) { console.error(e); } finally { setTimeout(() => { state.isSavingLocally = false; }, 1500); }
+        try { await setDoc(doc(db, "workspaces", state.activeWorkspaceId), { data: JSON.stringify(dataToSave), ownerId: state.currentWorkspaceOwnerId, editors: state.currentWorkspaceEditors }); } catch (e) { console.error(e); } finally { setTimeout(() => { state.isSavingLocally = false; }, 2000); }
     }, 1000);
 }
 
@@ -64,6 +64,7 @@ export function setupRealtimeListener() {
             }
             
             state.stopDatabase = parsed.stopDatabase || {}; 
+            let hasCorruptedStops = false;
             for (let id in state.stopDatabase) {
                 let s = state.stopDatabase[id];
                 s.lat = parseFloat(s.lat);
@@ -72,7 +73,12 @@ export function setupRealtimeListener() {
                 s.pois = parseInt(s.pois) || 0;
                 if (isNaN(s.lat) || isNaN(s.lon)) {
                     delete state.stopDatabase[id];
+                    hasCorruptedStops = true;
                 }
+            }
+            if (hasCorruptedStops) {
+                console.warn("Cleaned corrupted stops from memory. Saving to DB...");
+                window.saveState();
             }
 
             state.nextStopId = parsed.nextStopId || 1;
@@ -105,19 +111,10 @@ export function setupRealtimeListener() {
             }
             
             state.isWorkspaceLocked = parsed.isWorkspaceLocked || false; state.globalColorMode = parsed.globalColorMode || 'flow'; state.showCatchment = parsed.showCatchment || false;
+            if (parsed.sliders) { state.sliders = parsed.sliders; }
             
             if(document.getElementById('colorModeSelect')) document.getElementById('colorModeSelect').value = state.globalColorMode;
             if(document.getElementById('catchmentToggle')) document.getElementById('catchmentToggle').checked = state.showCatchment;
-            
-            if (parsed.weights) { if(document.getElementById('w_edu')) document.getElementById('w_edu').value = parsed.weights.edu; }
-            if (parsed.sliders) {
-                if(document.getElementById('b0')) document.getElementById('b0').value = parsed.sliders.b0;
-                if(document.getElementById('b1')) document.getElementById('b1').value = parsed.sliders.b1;
-                if(document.getElementById('b2')) document.getElementById('b2').value = parsed.sliders.b2;
-                if(document.getElementById('v0')) document.getElementById('v0').innerText = parseFloat(parsed.sliders.b0).toFixed(1);
-                if(document.getElementById('v1')) document.getElementById('v1').innerText = parseFloat(parsed.sliders.b1).toFixed(2);
-                if(document.getElementById('v2')) document.getElementById('v2').innerText = parseFloat(parsed.sliders.b2).toFixed(2);
-            }
             
             initLayerGroups(); window.updateUI(); window.populateGlobalCalibration(); updateAllLayerVisibilities();
             window.dispatchEvent(new Event('stateUpdated'));
