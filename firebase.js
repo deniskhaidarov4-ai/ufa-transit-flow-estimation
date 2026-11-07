@@ -42,9 +42,34 @@ export function setupRealtimeListener() {
             
             const parsed = JSON.parse(docData.data);
             if (parsed.operators) { for (let op in parsed.operators) { for (let rte in parsed.operators[op].routes) { const route = parsed.operators[op].routes[rte]; if (route.stopIds && !route.stopRefs) { route.stopRefs = route.stopIds.map(id => ({ id, isEndStop: false })); delete route.stopIds; } } } }
-            state.stopDatabase = parsed.stopDatabase || {}; state.nextStopId = parsed.nextStopId || 1;
-            state.operators = parsed.operators || { "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, locked: false, creator: "", category: "current", color: "#0d6efd", actualRidership: 0 } } } };
-            state.activeRouteName = parsed.activeRouteName || null; state.activeOperatorName = parsed.activeOperatorName || null;
+            
+            state.stopDatabase = parsed.stopDatabase || {}; 
+            state.nextStopId = parsed.nextStopId || 1;
+            
+            // RECOVERY: If operators are empty but stops exist, recreate a route
+            if (!parsed.operators || Object.keys(parsed.operators).length === 0) {
+                if (Object.keys(state.stopDatabase).length > 0) {
+                    const allStops = Object.keys(state.stopDatabase);
+                    state.operators = {
+                        "Recovered Operator": {
+                            visible: true,
+                            routes: {
+                                "Recovered Route": { stopRefs: allStops.map(id => ({ id, isEndStop: false })), visible: true, locked: false, creator: state.currentUserEmail || "", category: "current", color: "#0d6efd", actualRidership: 0 }
+                            }
+                        }
+                    };
+                    state.activeRouteName = "Recovered Route";
+                    state.activeOperatorName = "Recovered Operator";
+                } else {
+                    state.operators = { "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, locked: false, creator: state.currentUserEmail || "", category: "current", color: "#0d6efd", actualRidership: 0 } } } };
+                    state.activeRouteName = null;
+                    state.activeOperatorName = null;
+                }
+            } else {
+                state.operators = parsed.operators;
+                state.activeRouteName = parsed.activeRouteName || null; state.activeOperatorName = parsed.activeOperatorName || null;
+            }
+            
             state.isWorkspaceLocked = parsed.isWorkspaceLocked || false; state.globalColorMode = parsed.globalColorMode || 'flow'; state.showCatchment = parsed.showCatchment || false;
             
             if(document.getElementById('colorModeSelect')) document.getElementById('colorModeSelect').value = state.globalColorMode;
@@ -100,15 +125,8 @@ export async function loadWorkspaceList() {
 
         if (state.allMyWorkspaces.length === 0) {
             const newId = 'ws_' + Math.random().toString(36).substr(2, 9) + Date.now().toString(36);
-            await setDoc(doc(db, "workspaces", newId), { 
-                ownerId: state.currentUserId, 
-                editors: [], 
-                data: JSON.stringify({ 
-                    workspaceName: "My First Workspace", 
-                    operators: { "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, locked: false, creator: state.currentUserEmail, category: "current", color: "#0d6efd", actualRidership: 0 } } } }, 
-                    stopDatabase: {} 
-                }) 
-            });
+            const defaultOperators = { "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, locked: false, creator: state.currentUserEmail || "", category: "current", color: "#0d6efd", actualRidership: 0 } } } };
+            await setDoc(doc(db, "workspaces", newId), { ownerId: state.currentUserId, editors: [], data: JSON.stringify({ workspaceName: "My First Workspace", operators: defaultOperators, stopDatabase: {} }) });
             state.allMyWorkspaces.push({ id: newId, name: "My First Workspace", role: 'owner' });
         }
 
