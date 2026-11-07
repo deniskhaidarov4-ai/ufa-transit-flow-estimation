@@ -39,10 +39,28 @@ export function drawAllRoutes() {
         if (canEdit) { 
             marker.dragging.enable(); 
             marker.on('dragend', async function(e) { 
-                const newLatLng = e.target.getLatLng(); state.stopDatabase[id].lat = newLatLng.lat; state.stopDatabase[id].lon = newLatLng.lng; 
-                if (!state.stopDatabase[id].isWaypoint) { const [newPop, newPois] = await Promise.all([fetchPopulation(newLatLng.lat, newLatLng.lng), fetchPOIs(newLatLng.lat, newLatLng.lng)]); state.stopDatabase[id].population = newPop; state.stopDatabase[id].pois = newPois; } 
-                for (let stId in state.stopDatabase) { state.stopDatabase[stId].pathFromPrev = null; } 
-                window.saveState(); window.updateRoutePaths(); 
+                const newLatLng = e.target.getLatLng(); 
+                state.stopDatabase[id].lat = newLatLng.lat; 
+                state.stopDatabase[id].lon = newLatLng.lon;
+                
+                // OPTIMIZATION: Only wipe the path TO this stop, and the path FROM this stop. 
+                // Do not wipe the whole route.
+                for (let stId in state.stopDatabase) {
+                    if (stId === id) {
+                        state.stopDatabase[stId].pathFromPrev = null; // Path to this stop is broken
+                    } else if (state.stopDatabase[stId].pathPrevFromId === id) {
+                        state.stopDatabase[stId].pathFromPrev = null; // Path from this stop is broken
+                    }
+                }
+                
+                if (!state.stopDatabase[id].isWaypoint) { 
+                    const [newPop, newPois] = await Promise.all([fetchPopulation(newLatLng.lat, newLatLng.lng), fetchPOIs(newLatLng.lat, newLatLng.lng)]); 
+                    state.stopDatabase[id].population = newPop; 
+                    state.stopDatabase[id].pois = newPois; 
+                } 
+                
+                window.saveState(); 
+                window.updateRoutePaths(); 
             }); 
         } else { marker.dragging.disable(); }
         
