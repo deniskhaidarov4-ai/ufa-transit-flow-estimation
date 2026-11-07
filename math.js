@@ -109,7 +109,12 @@ export function recalculateModel() {
         if (segments.length === 0) { const ridershipEl = document.getElementById("totalRidership"); if(ridershipEl) ridershipEl.innerText = "0"; const distEl = document.getElementById("totalDistance"); if(distEl) distEl.innerText = "0.0 km"; return; }
         
         let totalDistance = 0; segments.forEach(seg => totalDistance += seg.dist); const distEl = document.getElementById("totalDistance"); if(distEl) distEl.innerText = `${totalDistance.toFixed(1)} km`;
-        const b0 = parseFloat(document.getElementById('b0')?.value) || 1.5; const b1 = parseFloat(document.getElementById('b1')?.value) || 1.0; const b2 = parseFloat(document.getElementById('b2')?.value) || 1.3;
+        
+        // Use centralized state for sliders
+        const b0 = state.sliders?.b0 || 1.5; 
+        const b1 = state.sliders?.b1 || 1.0; 
+        const b2 = state.sliders?.b2 || 1.3;
+        
         let totalBoardings = 0; const segmentLoads = new Array(segments.length).fill(0);
         
         for (let i = 0; i < segments.length; i++) {
