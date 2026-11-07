@@ -10,7 +10,7 @@ const PROJECT_OWNER_EMAIL = "deniskhaidarov4@gmail.com";
 initAuth();
 
 // Re-render UI when state updates
-window.addEventListener('stateUpdated', () => { updateUI(); syncSlidersToDOM(); });
+window.addEventListener('stateUpdated', () => { window.updateUI(); syncSlidersToDOM(); });
 
 function toggleSection(sectionId) {
     const el = document.getElementById(sectionId);
@@ -19,6 +19,7 @@ function toggleSection(sectionId) {
     if (el.classList.contains('collapsed')) { el.classList.remove('collapsed'); if(icon) icon.innerText = "▼"; }
     else { el.classList.add('collapsed'); if(icon) icon.innerText = "▶"; }
 }
+window.toggleSection = toggleSection;
 
 window.canEditActiveRoute = function() { 
     if (!state.activeRouteName) return false; if (state.isViewingShared) return false; if (state.isWorkspaceLocked) return false;
@@ -29,7 +30,7 @@ window.canEditActiveRoute = function() {
 
 let isUpdatingPaths = false;
 window.updateRoutePaths = async function() {
-    if (isUpdatingPaths) return; // Prevent concurrent runs
+    if (isUpdatingPaths) return; 
     isUpdatingPaths = true;
 
     const activeOp = state.activeOperatorName;
@@ -47,10 +48,9 @@ window.updateRoutePaths = async function() {
             const path = await fetchRoadPath(s1, s2); 
             s2.pathFromPrev = path; 
             s2.pathPrevFromId = s1.id; 
-            drawAllRoutes(); // Draw incrementally so user sees the lines snap
+            drawAllRoutes(); 
         }
     }
-    
     recalculateModel();
     isUpdatingPaths = false;
 };
@@ -59,22 +59,37 @@ window.saveState = saveState;
 window.loadWorkspaceList = loadWorkspaceList;
 
 window.updateUI = function() {
-    initLayerGroups(); populateGlobalCalibration();
-    const headerEl = document.getElementById('activeRouteHeader'); const noRouteMsg = document.getElementById('noRouteMessage'); const routeInsights = document.getElementById('routeInsights');
+    initLayerGroups(); 
+    window.populateGlobalCalibration();
+    
+    const headerEl = document.getElementById('activeRouteHeader'); 
+    const noRouteMsg = document.getElementById('noRouteMessage'); 
+    const routeInsights = document.getElementById('routeInsights');
     if (headerEl) {
         if (state.activeRouteName) { headerEl.innerText = `📊 Active Route: ${state.activeRouteName}`; if(noRouteMsg) noRouteMsg.style.display = "none"; if(routeInsights) routeInsights.style.display = "flex"; }
-        else { headerEl.innerText = `📊 Active Route: None`; if(noRouteMsg) noRouteMsg.style.display = "block"; if(routeInsights) routeInsights.style.display = "none"; if (state.isAddMode) toggleAddMode(); }
+        else { headerEl.innerText = `📊 Active Route: None`; if(noRouteMsg) noRouteMsg.style.display = "block"; if(routeInsights) routeInsights.style.display = "none"; if (state.isAddMode) window.toggleAddMode(); }
     }
+    
     const lockBtn = document.getElementById('globalLockBtn');
     if(lockBtn) {
         if (state.isWorkspaceLocked) { lockBtn.classList.add('locked'); lockBtn.innerText = "🔒 Locked"; }
         else { lockBtn.classList.remove('locked'); lockBtn.innerText = "🔓 Lock All"; }
     }
+    
     const select = document.getElementById('routeSelect');
     if (select) {
         select.innerHTML = "<option value=''>-- Deselect / View Overview --</option>";
-        for (let op in state.operators) { const group = document.createElement('optgroup'); group.label = op; for (let rte in state.operators[op].routes) { const opt = document.createElement('option'); opt.value = `${op}||${rte}`; opt.innerText = rte + (state.operators[op].routes[rte].locked ? " (Locked)" : ""); if (op === state.activeOperatorName && rte === state.activeRouteName) opt.selected = true; group.appendChild(opt); } select.appendChild(group); }
+        for (let op in state.operators) { 
+            const group = document.createElement('optgroup'); group.label = op; 
+            for (let rte in state.operators[op].routes) { 
+                const opt = document.createElement('option'); opt.value = `${op}||${rte}`; opt.innerText = rte + (state.operators[op].routes[rte].locked ? " (Locked)" : ""); 
+                if (op === state.activeOperatorName && rte === state.activeRouteName) opt.selected = true; 
+                group.appendChild(opt); 
+            } 
+            select.appendChild(group); 
+        }
     }
+    
     const tree = document.getElementById('visibilityTree');
     if (tree) {
         tree.innerHTML = "";
@@ -105,41 +120,71 @@ function syncSlidersToDOM() {
     if(document.getElementById('catchmentToggle')) document.getElementById('catchmentToggle').checked = state.showCatchment;
 }
 
+window.selectRoute = function(op, rte) {
+    if (state.isViewingShared) return; 
+    state.activeOperatorName = op; 
+    state.activeRouteName = rte;
+    if (!state.operators[op].visible) { state.operators[op].visible = true; updateAllLayerVisibilities(); }
+    if (!state.operators[op].routes[rte].visible) { state.operators[op].routes[rte].visible = true; updateAllLayerVisibilities(); }
+    saveState(); window.updateUI();
+};
+
 window.toggleOperatorVisibility = (op, isVisible) => { state.operators[op].visible = isVisible; updateAllLayerVisibilities(); saveState(); };
 window.toggleRouteVisibility = (op, rte, isVisible) => { state.operators[op].routes[rte].visible = isVisible; updateAllLayerVisibilities(); saveState(); };
-window.toggleRouteLock = (op, rte) => { if (state.isViewingShared) return; const route = state.operators[op].routes[rte]; if (state.currentUserEmail !== PROJECT_OWNER_EMAIL && route.creator !== state.currentUserEmail) return alert("Locked."); route.locked = !route.locked; saveState(); updateUI(); };
-window.toggleRouteCategory = (op, rte) => { if (state.isViewingShared) return; if (state.currentUserEmail !== PROJECT_OWNER_EMAIL && state.operators[op].routes[rte].creator !== state.currentUserEmail) return alert("Locked."); const route = state.operators[op].routes[rte]; route.category = route.category === "current" ? "proposed" : "current"; saveState(); updateUI(); };
+window.toggleRouteLock = (op, rte) => { if (state.isViewingShared) return; const route = state.operators[op].routes[rte]; if (state.currentUserEmail !== PROJECT_OWNER_EMAIL && route.creator !== state.currentUserEmail) return alert("Locked."); route.locked = !route.locked; saveState(); window.updateUI(); };
+window.toggleRouteCategory = (op, rte) => { if (state.isViewingShared) return; if (state.currentUserEmail !== PROJECT_OWNER_EMAIL && state.operators[op].routes[rte].creator !== state.currentUserEmail) return alert("Locked."); const route = state.operators[op].routes[rte]; route.category = route.category === "current" ? "proposed" : "current"; saveState(); window.updateUI(); };
 
 window.toggleAddMode = function() {
     if (!state.activeRouteName) return alert("Select a route first.");
-    if (!canEditActiveRoute()) return alert("Locked.");
+    if (!window.canEditActiveRoute()) return alert("Locked.");
     state.isAddMode = !state.isAddMode; const btn = document.getElementById('addStopToggle');
     if (state.isAddMode) { btn.classList.add('active'); btn.innerText = "👆 Add Stop Mode: ON"; map.getContainer().style.cursor = 'crosshair'; }
     else { btn.classList.remove('active'); btn.innerText = "👆 Add Stop Mode: OFF"; map.getContainer().style.cursor = ''; }
 };
 
+window.openRouteSettings = function(op, rte) {
+    if (state.isViewingShared) return;
+    if (state.currentUserEmail !== PROJECT_OWNER_EMAIL && state.operators[op].routes[rte].creator !== state.currentUserEmail) return alert("Locked.");
+    const route = state.operators[op].routes[rte];
+    document.getElementById('rs_name').value = rte; document.getElementById('rs_category').value = route.category || "current"; document.getElementById('rs_color').value = route.color || "#0d6efd";
+    const opSelect = document.getElementById('rs_operator'); opSelect.innerHTML = ""; for (let o in state.operators) { const opt = document.createElement('option'); opt.value = o; opt.innerText = o; if (o === op) opt.selected = true; opSelect.appendChild(opt); }
+    document.getElementById('routeSettingsModal').classList.add('show'); window.currentSettingsContext = { op, rte };
+};
+
+window.populateGlobalCalibration = function() {
+    const container = document.getElementById('globalCalibrationList'); if (!container) return; container.innerHTML = ""; let hasRoutes = false;
+    for (let op in state.operators) { for (let rte in state.operators[op].routes) { const route = state.operators[op].routes[rte]; if (route.category !== "current") continue; hasRoutes = true; const div = document.createElement('div'); div.style.cssText = "display: flex; align-items: center; justify-content: space-between; gap: 5px; font-size: 13px;"; div.innerHTML = `<span style="flex-grow: 1; font-weight: bold;">${rte}</span><input type="number" id="calib_${op}_${rte}" value="${route.actualRidership || ''}" placeholder="Actual" style="width: 90px; padding: 4px;" data-op="${op}" data-rte="${rte}">`; container.appendChild(div); } }
+    if (!hasRoutes) container.innerHTML = `<div class="hint">No "Current" routes.</div>`;
+};
+
 // Stop Actions
-window.moveStopInRoute = function(index, direction) { if (state.isViewingShared || !canEditActiveRoute()) return; const route = state.operators[state.activeOperatorName].routes[state.activeRouteName]; const refs = route.stopRefs; if (index + direction < 0 || index + direction >= refs.length) return; const temp = refs[index]; refs[index] = refs[index + direction]; refs[index + direction] = temp; saveState(); recalculateModel(); updateRoutePaths(); };
-window.toggleEndStop = function(index) { if (state.isViewingShared || !canEditActiveRoute()) return; const route = state.operators[state.activeOperatorName].routes[state.activeRouteName]; route.stopRefs[index].isEndStop = !route.stopRefs[index].isEndStop; saveState(); recalculateModel(); updateUI(); };
-window.toggleStopType = function(stopId) { if (state.isViewingShared || !canEditActiveRoute()) return; const s = state.stopDatabase[stopId]; s.isWaypoint = !s.isWaypoint; if (!s.isWaypoint && !s.population) { fetchPopulation(s.lat, s.lon).then(pop => { s.population = pop; drawAllRoutes(); recalculateModel(); }); fetchPOIs(s.lat, s.lon).then(pois => { s.pois = pois; drawAllRoutes(); recalculateModel(); }); } saveState(); drawAllRoutes(); recalculateModel(); };
-window.addStopToActiveRoute = function(stopId) { if (state.isViewingShared || !canEditActiveRoute()) return; const activeRoute = state.operators[state.activeOperatorName].routes[state.activeRouteName]; if (activeRoute.stopRefs.length > 0 && activeRoute.stopRefs[activeRoute.stopRefs.length - 1].id === stopId) return; activeRoute.stopRefs.push({ id: stopId, isEndStop: false }); saveState(); updateRoutePaths(); map.closePopup(); };
-window.removeStopFromRoute = function(stopId) { if (state.isViewingShared || !canEditActiveRoute()) return; const routeStops = state.operators[state.activeOperatorName].routes[state.activeRouteName].stopRefs; const index = routeStops.findIndex(r => r.id === stopId); if (index > -1) { routeStops.splice(index, 1); saveState(); updateRoutePaths(); } };
-window.deleteStopGlobally = function(stopId) { if (state.isViewingShared || !canEditActiveRoute()) return; if (!confirm("Delete stop globally?")) return; for (let op in state.operators) { for (let rte in state.operators[op].routes) { const refs = state.operators[op].routes[rte].stopRefs; const idx = refs.findIndex(r => r.id === stopId); if (idx > -1) refs.splice(idx, 1); } } delete state.stopDatabase[stopId]; saveState(); drawAllRoutes(); recalculateModel(); };
-window.renameStop = function(stopId) { if (state.isViewingShared || !canEditActiveRoute()) return; const stop = state.stopDatabase[stopId]; if (!stop) return; const newName = prompt(`Rename ${stop.name}:`, stop.name); if (!newName || newName.trim() === "") return; stop.name = newName.trim(); saveState(); drawAllRoutes(); recalculateModel(); };
+window.moveStopInRoute = function(index, direction) { if (state.isViewingShared || !window.canEditActiveRoute()) return; const route = state.operators[state.activeOperatorName].routes[state.activeRouteName]; const refs = route.stopRefs; if (index + direction < 0 || index + direction >= refs.length) return; const temp = refs[index]; refs[index] = refs[index + direction]; refs[index + direction] = temp; saveState(); recalculateModel(); window.updateRoutePaths(); };
+window.toggleEndStop = function(index) { if (state.isViewingShared || !window.canEditActiveRoute()) return; const route = state.operators[state.activeOperatorName].routes[state.activeRouteName]; route.stopRefs[index].isEndStop = !route.stopRefs[index].isEndStop; saveState(); recalculateModel(); window.updateUI(); };
+window.toggleStopType = function(stopId) { if (state.isViewingShared || !window.canEditActiveRoute()) return; const s = state.stopDatabase[stopId]; s.isWaypoint = !s.isWaypoint; if (!s.isWaypoint && !s.population) { fetchPopulation(s.lat, s.lon).then(pop => { s.population = pop; drawAllRoutes(); recalculateModel(); }); fetchPOIs(s.lat, s.lon).then(pois => { s.pois = pois; drawAllRoutes(); recalculateModel(); }); } saveState(); drawAllRoutes(); recalculateModel(); };
+window.addStopToActiveRoute = function(stopId) { if (state.isViewingShared || !window.canEditActiveRoute()) return; const activeRoute = state.operators[state.activeOperatorName].routes[state.activeRouteName]; if (activeRoute.stopRefs.length > 0 && activeRoute.stopRefs[activeRoute.stopRefs.length - 1].id === stopId) return; activeRoute.stopRefs.push({ id: stopId, isEndStop: false }); saveState(); window.updateRoutePaths(); map.closePopup(); };
+window.removeStopFromRoute = function(stopId) { if (state.isViewingShared || !window.canEditActiveRoute()) return; const routeStops = state.operators[state.activeOperatorName].routes[state.activeRouteName].stopRefs; const index = routeStops.findIndex(r => r.id === stopId); if (index > -1) { routeStops.splice(index, 1); saveState(); window.updateRoutePaths(); } };
+window.deleteStopGlobally = function(stopId) { if (state.isViewingShared || !window.canEditActiveRoute()) return; if (!confirm("Delete stop globally?")) return; for (let op in state.operators) { for (let rte in state.operators[op].routes) { const refs = state.operators[op].routes[rte].stopRefs; const idx = refs.findIndex(r => r.id === stopId); if (idx > -1) refs.splice(idx, 1); } } delete state.stopDatabase[stopId]; saveState(); drawAllRoutes(); recalculateModel(); };
+window.renameStop = function(stopId) { if (state.isViewingShared || !window.canEditActiveRoute()) return; const stop = state.stopDatabase[stopId]; if (!stop) return; const newName = prompt(`Rename ${stop.name}:`, stop.name); if (!newName || newName.trim() === "") return; stop.name = newName.trim(); saveState(); drawAllRoutes(); recalculateModel(); };
 
-// UI Event Listeners
-document.getElementById('workspaceSelect').addEventListener('change', (e) => { const id = e.target.value; if (!id) return; localStorage.setItem('myWorkspaceId', id); window.location.href = `${window.location.pathname}?workspace=${id}`; });
-document.getElementById('addStopToggle').addEventListener('click', window.toggleAddMode);
-document.getElementById('routeSelect').addEventListener('change', (e) => { if (state.isViewingShared) return; if (!e.target.value) { state.activeOperatorName = null; state.activeRouteName = null; saveState(); updateUI(); } else { const [op, rte] = e.target.value.split('||'); window.selectRoute(op, rte); } });
-document.getElementById('colorModeSelect').addEventListener('change', (e) => { state.globalColorMode = e.target.value; drawAllRoutes(); saveState(); });
-document.getElementById('catchmentToggle').addEventListener('change', (e) => { state.showCatchment = e.target.checked; drawAllRoutes(); saveState(); });
+// Global Event Listeners
+document.getElementById('workspaceSelect')?.addEventListener('change', (e) => { const id = e.target.value; if (!id) return; localStorage.setItem('myWorkspaceId', id); window.location.href = `${window.location.pathname}?workspace=${id}`; });
+document.getElementById('addStopToggle')?.addEventListener('click', window.toggleAddMode);
+document.getElementById('routeSelect')?.addEventListener('change', (e) => { if (state.isViewingShared) return; if (!e.target.value) { state.activeOperatorName = null; state.activeRouteName = null; saveState(); window.updateUI(); } else { const [op, rte] = e.target.value.split('||'); window.selectRoute(op, rte); } });
+document.getElementById('colorModeSelect')?.addEventListener('change', (e) => { state.globalColorMode = e.target.value; drawAllRoutes(); saveState(); });
+document.getElementById('catchmentToggle')?.addEventListener('change', (e) => { state.showCatchment = e.target.checked; drawAllRoutes(); saveState(); });
+document.getElementById('openCalibrationBtn')?.addEventListener('click', () => { document.getElementById('calibrationModal').classList.add('show'); });
+document.getElementById('closeCalibrationBtn')?.addEventListener('click', () => { document.getElementById('calibrationModal').classList.remove('show'); });
+document.getElementById('openGlobalCalibrationBtn')?.addEventListener('click', () => { window.populateGlobalCalibration(); document.getElementById('globalCalibrationModal').classList.add('show'); });
+document.getElementById('closeGlobalCalibrationBtn')?.addEventListener('click', () => { document.getElementById('globalCalibrationModal').classList.remove('show'); });
+document.getElementById('closeRouteSettingsBtn')?.addEventListener('click', () => { document.getElementById('routeSettingsModal').classList.remove('show'); });
 
-// Fix for folding sections (Removed DOMContentLoaded because modules execute after DOM is ready)
+// Slider sync
+['b0', 'b1', 'b2'].forEach(id => {
+    document.getElementById('modal_' + id)?.addEventListener('input', (e) => { const val = e.target.value; const mainSlider = document.getElementById(id); if (mainSlider) mainSlider.value = val; const displaySpan = document.getElementById('modal_v' + id.slice(1)); const mainSpan = document.getElementById('v' + id.slice(1)); if(displaySpan) displaySpan.innerText = parseFloat(val).toFixed(id === 'b0' ? 1 : 2); if(mainSpan) mainSpan.innerText = parseFloat(val).toFixed(id === 'b0' ? 1 : 2); drawAllRoutes(); recalculateModel(); saveState(); });
+});
+
 document.querySelectorAll('.section-header').forEach(header => {
-    header.addEventListener('click', () => { 
-        const targetId = header.getAttribute('data-target'); 
-        if (targetId) toggleSection(targetId); 
-    });
+    header.addEventListener('click', () => { const targetId = header.getAttribute('data-target'); if (targetId) toggleSection(targetId); });
 });
 
 // Initial Run
