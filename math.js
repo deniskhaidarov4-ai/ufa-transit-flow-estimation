@@ -77,12 +77,29 @@ export function recalculateModel() {
                 const row = document.createElement('div'); row.className = "stop-list-item";
                 let actions = "";
                 if (canEdit) { actions = `<div class="stop-actions"><button class="reorder-btn move-up-btn" ${i === 0 ? 'disabled' : ''}>⬆️</button><button class="reorder-btn move-down-btn" ${i === routeStopRefs.length - 1 ? 'disabled' : ''}>⬇️</button><button class="reorder-btn toggle-type-btn">🔄</button><a class="delete-link remove-stop-link">remove</a></div>`; }
-                let endStopBadge = ""; if (ref.isEndStop) endStopBadge = `<span class="end-stop-icon" title="End">🛑</span>`; else if (canEdit) endStopBadge = `<span class="end-stop-icon inactive" style="color:#ced4da" title="Make End">⚪</span>`;
-                row.innerHTML = `<div class="stop-info"><span class="stop-name" ${canEdit ? `title="Rename"` : ""}>${s.name || 'Stop'} ${s.isWaypoint ? '(Waypoint)' : ''} ${endStopBadge}</span>${!s.isWaypoint ? `<small>(Pop: ${s.population || 0} | POI: ${s.pois || 0})</small>` : ''}</div>${actions}`;
+                
+                let endStopBadge = ""; 
+                if (ref.isEndStop) endStopBadge = `<span class="end-stop-icon" style="cursor:pointer; margin-left:5px;" title="End">🛑</span>`; 
+                else if (canEdit) endStopBadge = `<span class="end-stop-icon inactive" style="color:#ced4da; cursor:pointer; margin-left:5px;" title="Make End">⚪</span>`;
+                
+                row.innerHTML = `
+                    <div class="stop-info">
+                        <span>
+                            <span class="stop-name" ${canEdit ? `title="Rename" style="cursor:pointer;"` : ""}>${s.name || 'Stop'} ${s.isWaypoint ? '(Waypoint)' : ''}</span>
+                            ${endStopBadge}
+                        </span>
+                        ${!s.isWaypoint ? `<small>(Pop: ${s.population || 0} | POI: ${s.pois || 0})</small>` : ''}
+                    </div>
+                    ${actions}
+                `;
+                
                 if (canEdit) {
-                    row.querySelector('.move-up-btn')?.addEventListener('click', () => window.moveStopInRoute(i, -1)); row.querySelector('.move-down-btn')?.addEventListener('click', () => window.moveStopInRoute(i, 1));
-                    row.querySelector('.toggle-type-btn')?.addEventListener('click', () => window.toggleStopType(ref.id)); row.querySelector('.remove-stop-link')?.addEventListener('click', () => window.removeStopFromRoute(ref.id));
-                    row.querySelector('.end-stop-icon')?.addEventListener('click', () => window.toggleEndStop(i)); row.querySelector('.stop-name')?.addEventListener('click', () => window.renameStop(ref.id));
+                    row.querySelector('.move-up-btn')?.addEventListener('click', () => window.moveStopInRoute(i, -1)); 
+                    row.querySelector('.move-down-btn')?.addEventListener('click', () => window.moveStopInRoute(i, 1));
+                    row.querySelector('.toggle-type-btn')?.addEventListener('click', () => window.toggleStopType(ref.id)); 
+                    row.querySelector('.remove-stop-link')?.addEventListener('click', () => window.removeStopFromRoute(ref.id));
+                    row.querySelector('.end-stop-icon')?.addEventListener('click', (e) => { e.stopPropagation(); window.toggleEndStop(i); }); 
+                    row.querySelector('.stop-name')?.addEventListener('click', () => window.renameStop(ref.id));
                 }
                 manageList.appendChild(row);
             });
