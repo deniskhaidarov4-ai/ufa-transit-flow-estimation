@@ -26,14 +26,14 @@ export function drawAllRoutes() {
     globalMarkerLayer.clearLayers(); catchmentLayer.clearLayers(); 
     const canEdit = window.canEditActiveRoute();
     
-    if (state.showCatchment && state.activeRouteName) { 
+    if (state.showCatchment && state.activeRouteName && state.activeOperatorName) { 
         const routeRefs = state.operators[state.activeOperatorName].routes[state.activeRouteName].stopRefs; 
         const routeColor = state.operators[state.activeOperatorName].routes[state.activeRouteName].color || "#0d6efd"; 
         routeRefs.forEach(ref => { const s = state.stopDatabase[ref.id]; if (s && !s.isWaypoint) { L.circle([s.lat, s.lon], { radius: 400, color: routeColor, fillColor: routeColor, fillOpacity: 0.15, weight: 2, dashArray: '4, 4' }).addTo(catchmentLayer); } }); 
     }
     
     for (let id in state.stopDatabase) {
-        const s = state.stopDatabase[id]; let isUsedByActive = false; if (state.activeRouteName) { isUsedByActive = state.operators[state.activeOperatorName].routes[state.activeRouteName].stopRefs.some(r => r.id === id); }
+        const s = state.stopDatabase[id]; let isUsedByActive = false; if (state.activeRouteName && state.activeOperatorName) { isUsedByActive = state.operators[state.activeOperatorName].routes[state.activeRouteName].stopRefs.some(r => r.id === id); }
         let marker; if (s.isWaypoint) { marker = L.marker([s.lat, s.lon], { icon: waypointIcon }).addTo(globalMarkerLayer); } else { marker = L.marker([s.lat, s.lon]).addTo(globalMarkerLayer); }
         
         if (canEdit) { 
@@ -57,7 +57,9 @@ export function drawAllRoutes() {
     }
     
     for (let op in state.operators) { for (let rte in state.operators[op].routes) {
-        const key = `${op}||${rte}`; state.routeLayerGroups[key].clearLayers(); const routeRefs = state.operators[op].routes[rte].stopRefs; const isActive = (op === state.activeOperatorName && rte === state.activeRouteName); const routeColor = state.operators[op].routes[rte].color || "#0d6efd"; const isDashed = state.operators[op].routes[rte].category === "proposed"; const segments = getValidSegments(routeRefs); const opacity = isActive ? 1.0 : 0.6;
+        const key = `${op}||${rte}`; 
+        if (!state.routeLayerGroups[key]) continue; // Safety check
+        state.routeLayerGroups[key].clearLayers(); const routeRefs = state.operators[op].routes[rte].stopRefs; const isActive = (op === state.activeOperatorName && rte === state.activeRouteName); const routeColor = state.operators[op].routes[rte].color || "#0d6efd"; const isDashed = state.operators[op].routes[rte].category === "proposed"; const segments = getValidSegments(routeRefs); const opacity = isActive ? 1.0 : 0.6;
         for (let seg of segments) {
             const s1 = state.stopDatabase[seg.startId]; const s2 = state.stopDatabase[seg.endId]; const fullLatLngs = []; let startIndex = routeRefs.findIndex(r => r.id === seg.startId); let endIndex = routeRefs.findIndex(r => r.id === seg.endId);
             for (let i = startIndex; i < endIndex; i++) { const curr = state.stopDatabase[routeRefs[i].id]; const next = state.stopDatabase[routeRefs[i+1].id]; const path = next.pathFromPrev || [[curr.lat, curr.lon], [next.lat, next.lon]]; if (i === startIndex) fullLatLngs.push(...path); else fullLatLngs.push(...path.slice(1)); }
@@ -69,7 +71,7 @@ export function drawAllRoutes() {
 }
 
 map.on('click', async (e) => {
-    if (!state.isAddMode || !state.isFirebaseReady || !state.activeRouteName || !window.canEditActiveRoute()) return; 
+    if (!state.isAddMode || !state.isFirebaseReady || !state.activeRouteName || !state.activeOperatorName || !window.canEditActiveRoute()) return; 
     const lat = e.latlng.lat; const lon = e.latlng.lng; const isShiftClick = e.originalEvent.shiftKey;
     let existingStopId = null; for (let id in state.stopDatabase) { const s = state.stopDatabase[id]; if (getDistance(lat, lon, s.lat, s.lon) < 0.05) { existingStopId = id; break; } }
     const activeRoute = state.operators[state.activeOperatorName].routes[state.activeRouteName];
