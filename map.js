@@ -31,7 +31,6 @@ export function updateAllLayerVisibilities() {
 export function drawAllRoutes() {
     globalMarkerLayer.clearLayers(); catchmentLayer.clearLayers(); 
     
-    // We separate global edit rights from route-specific edit rights
     const canEditGlobally = !state.isViewingShared && !state.isWorkspaceLocked;
     const canEditActive = window.canEditActiveRoute();
     
@@ -93,7 +92,7 @@ export function drawAllRoutes() {
                     }
                     window.saveState(); 
                     window.updateRoutePaths(); 
-                    setTimeout(() => { state.isSavingLocally = false; }, 1500);
+                    setTimeout(() => { state.isSavingLocally = false; }, 2000);
                 }); 
             } else { 
                 if (marker.dragging) marker.dragging.disable(); 
@@ -101,15 +100,12 @@ export function drawAllRoutes() {
             
             let popupHTML = s.isWaypoint ? `<b>${s.name || 'Waypoint'}</b> (Waypoint)<br>` : `<b>${s.name || 'Stop'}</b><br><span style="color:#198754;">Pop:</span> ${s.population?.toLocaleString() || 0}<br><span style="color:#0d6efd;">POIs:</span> ${s.pois?.toLocaleString() || 0}<br>`;
             
-            // Show buttons if you have global edit rights
             if (canEditGlobally) { 
                 if (isUsedByActive && canEditActive) { 
                     popupHTML += `<button class="popup-btn toggle-stop-type-btn" data-id="${id}">🔄 Make ${s.isWaypoint ? 'Stop' : 'Waypoint'}</button><button class="popup-btn danger remove-stop-btn" data-id="${id}">🗑️ Remove from Route</button>`; 
                 } else if (!isUsedByActive && canEditActive) {
                     popupHTML += `<button class="popup-btn success add-stop-btn" data-id="${id}">🔗 Add to Active Route</button>`; 
                 }
-                
-                // Always show Rename & Delete Globally if logged in
                 popupHTML += `<button class="popup-btn rename-stop-btn" data-id="${id}">✏️ Rename</button>`;
                 popupHTML += `<button class="popup-btn dark delete-stop-btn" data-id="${id}">💀 Delete Globally</button>`; 
             }
@@ -162,9 +158,9 @@ export function drawAllRoutes() {
                         const poi2 = parseFloat(s2.pois) || 0;
                         
                         const crossDemand = (pop1 * poi2) + (pop2 * poi1); 
-                        const b1 = parseFloat(document.getElementById('b1')?.value) || 1.0;
-                        const b2 = parseFloat(document.getElementById('b2')?.value) || 1.3;
-                        const b0 = parseFloat(document.getElementById('b0')?.value) || 1.5;
+                        const b1 = state.sliders?.b1 || 1.0;
+                        const b2 = state.sliders?.b2 || 1.3;
+                        const b0 = state.sliders?.b0 || 1.5;
                         
                         const massFactor = Math.pow(crossDemand, b1); 
                         const timePenalty = Math.pow(time, b2); 
@@ -195,6 +191,7 @@ map.on('click', async (e) => {
     if (!isShiftClick) { const results = await Promise.all([fetchPopulation(lat, lon), fetchPOIs(lat, lon)]); population = results[0]; pois = results[1]; }
     map.removeLayer(tempMarker); const newId = `stop_${state.nextStopId++}`;
     state.stopDatabase[newId] = { id: newId, lat, lon, population, pois, name: isShiftClick ? `Waypoint ${state.nextStopId - 1}` : `Stop ${state.nextStopId - 1}`, isWaypoint: isShiftClick, pathFromPrev: null, pathPrevFromId: null };
-    const isFirst = activeRoute.stopRefs.length === 0; activeRoute.stopRefs.push({ id: newId, isEndStop: isFirst }); 
+    // Phase 1: Removed auto end-stop flagging
+    activeRoute.stopRefs.push({ id: newId, isEndStop: false }); 
     window.saveState(); window.updateRoutePaths();
 });
