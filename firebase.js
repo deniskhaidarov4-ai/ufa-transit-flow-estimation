@@ -104,6 +104,7 @@ export function setupRealtimeListener() {
                 s.population = parseInt(s.population) || 0;
                 s.pois = parseInt(s.pois) || 0;
                 s.dataVersion = 0;
+                if (!s.stopType) s.stopType = "bus";
                 if (isNaN(s.lat) || isNaN(s.lon)) {
                     delete state.stopDatabase[id];
                     hasCorruptedStops = true;
