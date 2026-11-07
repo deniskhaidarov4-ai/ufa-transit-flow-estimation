@@ -103,3 +103,72 @@ window.clearRouteStops = function(op, rte) {
     saveState();
     window.updateUI();
 };
+
+window.createNewRoute = function() {
+    if (state.isViewingShared) return alert("Read-only view.");
+    if (state.isWorkspaceLocked) return alert("Workspace is locked.");
+    
+    let targetOp = state.activeOperatorName;
+    if (!targetOp || !state.operators[targetOp]) {
+        targetOp = Object.keys(state.operators)[0];
+    }
+    if (!targetOp) return alert("No operators exist. Create an operator first.");
+    
+    const defaultName = `New Route ${Object.keys(state.operators[targetOp].routes).length + 1}`;
+    const userInput = prompt("New route name:", defaultName);
+    if (userInput === null) return;
+    const newName = userInput.trim();
+    if (!newName) return alert("Route name cannot be empty.");
+    if (state.operators[targetOp].routes[newName]) {
+        return alert(`A route named "${newName}" already exists in "${targetOp}".`);
+    }
+    
+    state.operators[targetOp].routes[newName] = {
+        stopRefs: [],
+        visible: true,
+        creator: state.currentUserEmail || "",
+        category: "current",
+        color: "#0d6efd",
+        annualRidership: 0
+    };
+    
+    state.activeOperatorName = targetOp;
+    state.activeRouteName = newName;
+    
+    saveState();
+    window.updateUI();
+};
+
+window.createNewOperator = function() {
+    if (state.isViewingShared) return alert("Read-only view.");
+    if (state.isWorkspaceLocked) return alert("Workspace is locked.");
+    
+    const defaultName = `Operator ${Object.keys(state.operators).length + 1}`;
+    const userInput = prompt("New operator name:", defaultName);
+    if (userInput === null) return;
+    const newName = userInput.trim();
+    if (!newName) return alert("Operator name cannot be empty.");
+    if (state.operators[newName]) {
+        return alert(`An operator named "${newName}" already exists.`);
+    }
+    
+    state.operators[newName] = {
+        visible: true,
+        routes: {
+            "Route 1": {
+                stopRefs: [],
+                visible: true,
+                creator: state.currentUserEmail || "",
+                category: "current",
+                color: "#0d6efd",
+                annualRidership: 0
+            }
+        }
+    };
+    
+    state.activeOperatorName = newName;
+    state.activeRouteName = "Route 1";
+    
+    saveState();
+    window.updateUI();
+};
