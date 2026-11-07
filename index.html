@@ -85,8 +85,8 @@
 
     <!-- Calibration Modal -->
     <div id="calibrationModal" class="modal-overlay">
-        <div class="modal-content draggable-modal" id="calibrationModalContent">
-            <h3 class="drag-handle">⚖️ Model Calibration</h3>
+        <div class="modal-content draggable-modal" id="calibrationModalContent" style="max-height: 90vh; overflow-y: auto;">
+            <h3 class="drag-handle">⚖️ Model Calibration & Weights</h3>
             <div class="hint">Adjust the global scaling factors.</div>
             
             <div class="control-group">
@@ -101,6 +101,18 @@
                 <div class="slider-header"><label>Travel Time Decay (β2)</label><span id="modal_v2" class="slider-val">1.30</span></div>
                 <input type="range" id="modal_b2" min="0.5" max="3.0" step="0.05" value="1.3">
             </div>
+
+            <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
+            <h4 style="margin: 0; font-size: 14px; color: #495057;">🏢 Attraction Weights</h4>
+            <div class="hint" style="font-size: 12px; padding: 8px;">Adjust the trip-generation weight of different POI categories. Changes apply to future POI fetches.</div>
+            <div class="weight-grid">
+                <span>🎓 Education</span><input type="number" id="w_edu" value="4.0" step="0.5" min="0">
+                <span>🏥 Health</span><input type="number" id="w_health" value="3.0" step="0.5" min="0">
+                <span>🛍️ Retail</span><input type="number" id="w_retail" value="2.0" step="0.5" min="0">
+                <span>🍽️ Food/Leisure</span><input type="number" id="w_food" value="1.0" step="0.5" min="0">
+                <span>🏢 Employment</span><input type="number" id="w_office" value="3.5" step="0.5" min="0">
+            </div>
+
             <div class="modal-actions">
                 <button class="confirm-btn" id="closeCalibrationBtn" style="width: 100%;">Done</button>
             </div>
@@ -177,23 +189,6 @@
         <div style="display: flex; gap: 10px; margin-top: 5px;">
             <button id="openCalibrationBtn" class="action-btn secondary" style="flex-grow: 1; padding: 10px;">⚖️ Calibrate Model</button>
             <button id="openGlobalCalibrationBtn" class="action-btn secondary" style="flex-grow: 1; padding: 10px;">🌍 Global Calibration</button>
-        </div>
-
-        <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
-
-        <div class="section-header" data-target="attractionSection">
-            <h2>🏢 Attraction Weights</h2>
-            <span id="attractionIcon">▼</span>
-        </div>
-        <div id="attractionSection" class="section-content">
-            <div class="hint">Adjust the trip-generation weight of different POI categories.</div>
-            <div class="weight-grid">
-                <span>🎓 Education</span><input type="number" id="w_edu" value="4.0" step="0.5" min="0">
-                <span>🏥 Health</span><input type="number" id="w_health" value="3.0" step="0.5" min="0">
-                <span>🛍️ Retail</span><input type="number" id="w_retail" value="2.0" step="0.5" min="0">
-                <span>🍽️ Food/Leisure</span><input type="number" id="w_food" value="1.0" step="0.5" min="0">
-                <span>🏢 Employment</span><input type="number" id="w_office" value="3.5" step="0.5" min="0">
-            </div>
         </div>
 
         <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
