@@ -45,7 +45,7 @@ export async function fetchRoadPath(s1, s2) {
         const response = await fetch(url); 
         if (!response.ok) {
             console.warn(`OSRM API Error (Status: ${response.status}). Rate limited.`);
-            return null; // Return null so it doesn't cache a straight line
+            return null; 
         }
         const data = await response.json();
         if (data.routes && data.routes.length > 0) { 
