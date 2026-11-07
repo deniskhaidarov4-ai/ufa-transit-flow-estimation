@@ -16,7 +16,7 @@ export function recalculateModel() {
     const manageContainer = document.getElementById("manageStopsContainer"); const manageList = document.getElementById("manageStopsList"); if(!manageList) return; manageList.innerHTML = "";
     if (!state.activeRouteName) return;
     
-    const routeStopRefs = state.operators[state.activeOperatorName]?.routes[state.activeRouteName]?.stopRefs || [];
+    const routeStopRefs = state.operators[state.activeOperatorName].routes[state.activeRouteName].stopRefs;
     const canEdit = window.canEditActiveRoute(); 
 
     if (routeStopRefs.length === 0) { if(manageContainer) manageContainer.style.display = "none"; const ridershipEl = document.getElementById("totalRidership"); if(ridershipEl) ridershipEl.innerText = "0"; const distEl = document.getElementById("totalDistance"); if(distEl) distEl.innerText = "0.0 km"; return; }
@@ -27,7 +27,7 @@ export function recalculateModel() {
             let actions = "";
             if (canEdit) { actions = `<div class="stop-actions"><button class="reorder-btn move-up-btn" ${i === 0 ? 'disabled' : ''}>⬆️</button><button class="reorder-btn move-down-btn" ${i === routeStopRefs.length - 1 ? 'disabled' : ''}>⬇️</button><button class="reorder-btn toggle-type-btn">🔄</button><a class="delete-link remove-stop-link">remove</a></div>`; }
             let endStopBadge = ""; if (ref.isEndStop) endStopBadge = `<span class="end-stop-icon" title="End">🛑</span>`; else if (canEdit) endStopBadge = `<span class="end-stop-icon inactive" style="color:#ced4da" title="Make End">⚪</span>`;
-            row.innerHTML = `<div class="stop-info"><span class="stop-name" ${canEdit ? `title="Rename"` : ""}>${s.name || 'Stop'} ${s.isWaypoint ? '(Waypoint)' : ''} ${endStopBadge}</span>${!s.isWaypoint ? `<small>(Pop: ${s.population || 0} | POI: ${s.pois || 0})</small>` : ''}</div>${actions}`;
+            row.innerHTML = `<div class="stop-info"><span class="stop-name" ${canEdit ? `title="Rename"` : ""}>${s.name} ${s.isWaypoint ? '(Waypoint)' : ''} ${endStopBadge}</span>${!s.isWaypoint ? `<small>(Pop: ${s.population} | POI: ${s.pois})</small>` : ''}</div>${actions}`;
             if (canEdit) {
                 row.querySelector('.move-up-btn')?.addEventListener('click', () => window.moveStopInRoute(i, -1)); row.querySelector('.move-down-btn')?.addEventListener('click', () => window.moveStopInRoute(i, 1));
                 row.querySelector('.toggle-type-btn')?.addEventListener('click', () => window.toggleStopType(ref.id)); row.querySelector('.remove-stop-link')?.addEventListener('click', () => window.removeStopFromRoute(ref.id));
@@ -50,8 +50,7 @@ export function recalculateModel() {
         for (let j = i; j <= maxJ; j++) { 
             const destId = segments[j].endId; const d = state.stopDatabase[destId]; 
             let time = 0; for (let k = i; k <= j; k++) time += (segments[k].dist / 18.0) * 60.0 + 1.5; 
-            const massFactor = Math.pow((o.population || 0) * (d.pois || 0), b1); 
-            const timePenalty = Math.pow(time, b2); 
+            const massFactor = Math.pow(o.population * d.pois, b1); const timePenalty = Math.pow(time, b2); 
             let flow = Math.max(0, Math.floor((massFactor / timePenalty) * b0 * 0.01)); totalBoardings += flow; 
             for (let k = i; k <= j; k++) segmentLoads[k] += flow; 
         }
@@ -59,7 +58,7 @@ export function recalculateModel() {
     for (let i = 0; i < segments.length; i++) { 
         const s1 = state.stopDatabase[segments[i].startId]; const s2 = state.stopDatabase[segments[i].endId]; const load = segmentLoads[i]; 
         let color = "#198754"; if (load > 250) color = "#fd7e14"; if (load > 700) color = "#dc3545"; 
-        const row = `<tr><td>${s1.name || 'Stop'} ➡️ ${s2.name || 'Stop'}</td><td>${segments[i].dist.toFixed(2)}</td><td style="font-weight:bold; color:${color};">${load.toLocaleString()}</td></tr>`; tableBody.innerHTML += row; 
+        const row = `<tr><td>${s1.name} ➡️ ${s2.name}</td><td>${segments[i].dist.toFixed(2)}</td><td style="font-weight:bold; color:${color};">${load.toLocaleString()}</td></tr>`; tableBody.innerHTML += row; 
     }
     const ridershipEl = document.getElementById("totalRidership"); if(ridershipEl) ridershipEl.innerText = `${totalBoardings.toLocaleString()}`;
 }
