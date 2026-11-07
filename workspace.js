@@ -1,9 +1,46 @@
 import { state } from './state.js';
 import { saveState, db, buildWorkspacePayload } from './firebase.js';
-import { doc, getDoc, setDoc } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-firestore.js";
+import { doc, getDoc, setDoc, deleteDoc } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-firestore.js";
 
 function generateId() {
     return 'ws_' + Math.random().toString(36).substr(2, 9) + Date.now().toString(36);
+}
+
+function blankWorkspacePayload(name, currentUserEmail) {
+    return {
+        workspaceName: name,
+        operators: {
+            "Default Operator": {
+                visible: true,
+                routes: {
+                    "Route 1": {
+                        stopRefs: [], visible: true, creator: currentUserEmail || "",
+                        category: "current", color: "#0d6efd", annualRidership: 0
+                    }
+                }
+            }
+        },
+        stopDatabase: {},
+        nextStopId: 1,
+        activeRouteName: null,
+        activeOperatorName: null,
+        isWorkspaceLocked: false,
+        globalColorMode: 'flow',
+        showCatchment: false,
+        sliders: { b0: 1.5, b1: 1.0, b2: 1.3 },
+        tripPenalty: { minKm: 0.4, fullKm: 1.0 },
+        weights: { edu: 4, health: 3, retail: 2, food: 1, office: 3.5 }
+    };
+}
+
+async function createBlankWorkspaceInDb(name) {
+    const newId = generateId();
+    await setDoc(doc(db, "workspaces", newId), {
+        ownerId: state.currentUserId,
+        editors: [],
+        data: JSON.stringify(blankWorkspacePayload(name, state.currentUserEmail))
+    });
+    return newId;
 }
 
 window.forkWorkspace = async function() {
@@ -43,45 +80,47 @@ window.createEmptyWorkspace = async function() {
     if (!newName) return alert("Name cannot be empty.");
     
     try {
-        const newId = generateId();
-        const emptyOperators = {
-            "Default Operator": {
-                visible: true,
-                routes: {
-                    "Route 1": {
-                        stopRefs: [],
-                        visible: true,
-                        creator: state.currentUserEmail || "",
-                        category: "current",
-                        color: "#0d6efd",
-                        annualRidership: 0
-                    }
-                }
-            }
-        };
-        await setDoc(doc(db, "workspaces", newId), {
-            ownerId: state.currentUserId,
-            editors: [],
-            data: JSON.stringify({
-                workspaceName: newName,
-                operators: emptyOperators,
-                stopDatabase: {},
-                nextStopId: 1,
-                activeRouteName: null,
-                activeOperatorName: null,
-                isWorkspaceLocked: false,
-                globalColorMode: 'flow',
-                showCatchment: false,
-                sliders: { b0: 1.5, b1: 1.0, b2: 1.3 },
-                tripPenalty: { minKm: 0.4, fullKm: 1.0 },
-                weights: { edu: 4, health: 3, retail: 2, food: 1, office: 3.5 }
-            })
-        });
+        const newId = await createBlankWorkspaceInDb(newName);
         localStorage.setItem('myWorkspaceId', newId);
         window.location.href = `${window.location.pathname}?workspace=${newId}`;
     } catch(e) {
         console.error(e);
         alert("Creation failed: " + e.message);
+    }
+};
+
+window.deleteWorkspace = async function() {
+    if (!state.isFirebaseReady || !state.activeWorkspaceId) return alert("Workspace not loaded.");
+    
+    const current = state.allMyWorkspaces.find(w => w.id === state.activeWorkspaceId);
+    if (!current) return alert("Workspace not found.");
+    if (current.role !== 'owner') return alert("Only the workspace owner can delete it.");
+    
+    if (!confirm(`Delete workspace "${current.name}"? This cannot be undone.`)) return;
+    
+    const deletedId = state.activeWorkspaceId;
+    try {
+        await deleteDoc(doc(db, "workspaces", deletedId));
+    } catch(e) {
+        console.error(e);
+        return alert("Delete failed: " + e.message);
+    }
+    
+    state.allMyWorkspaces = state.allMyWorkspaces.filter(w => w.id !== deletedId);
+    
+    if (state.allMyWorkspaces.length > 0) {
+        const next = state.allMyWorkspaces[0];
+        localStorage.setItem('myWorkspaceId', next.id);
+        window.location.href = `${window.location.pathname}?workspace=${next.id}`;
+    } else {
+        try {
+            const newId = await createBlankWorkspaceInDb("New Workspace");
+            localStorage.setItem('myWorkspaceId', newId);
+            window.location.href = `${window.location.pathname}?workspace=${newId}`;
+        } catch(e) {
+            console.error(e);
+            alert("Deleted, but could not create a fresh workspace: " + e.message);
+        }
     }
 };
 
@@ -144,3 +183,16 @@ window.copyShareLink = async function() {
         prompt("Copy this link:", url);
     }
 };
+
+// Click-to-copy on current workspace ID display
+document.getElementById('currentWorkspaceIdDisplay')?.addEventListener('click', async function() {
+    if (!state.activeWorkspaceId) return;
+    try {
+        await navigator.clipboard.writeText(state.activeWorkspaceId);
+        const hint = document.getElementById('wsIdCopyHint');
+        if (hint) {
+            hint.style.display = 'inline';
+            setTimeout(() => { hint.style.display = 'none'; }, 1200);
+        }
+    } catch(e) { /* clipboard blocked; silent fail */ }
+});
