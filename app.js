@@ -74,6 +74,15 @@ window.updateUI = function() {
         if (state.activeRouteName) { headerEl.innerText = `📊 Active Route: ${state.activeRouteName}`; if(noRouteMsg) noRouteMsg.style.display = "none"; if(routeInsights) routeInsights.style.display = "flex"; }
         else { headerEl.innerText = `📊 Active Route: None`; if(noRouteMsg) noRouteMsg.style.display = "block"; if(routeInsights) routeInsights.style.display = "none"; if (state.isAddMode) window.toggleAddMode(); }
     }
+
+    // Show "Clear Current Route" only when the active route is a Proposed variant
+    const clearBtn = document.getElementById('clearBtn');
+    if (clearBtn) {
+        const activeRoute = (state.activeRouteName && state.activeOperatorName)
+            ? state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]
+            : null;
+        clearBtn.style.display = (activeRoute && activeRoute.category === "proposed") ? "block" : "none";
+    }
     
     const lockBtn = document.getElementById('globalLockBtn');
     if(lockBtn) {
@@ -105,13 +114,63 @@ window.updateUI = function() {
             const opLabel = document.createElement('label'); opLabel.innerText = op;
             opHeader.appendChild(opCheckbox); opHeader.appendChild(opLabel); opDiv.appendChild(opHeader);
             for (let rte in state.operators[op].routes) {
-                const route = state.operators[op].routes[rte]; const rteDiv = document.createElement('div'); rteDiv.className = `route-item ${op === state.activeOperatorName && rte === state.activeRouteName ? 'active-route' : ''}`;
-                const rteCheckbox = document.createElement('input'); rteCheckbox.type = 'checkbox'; rteCheckbox.checked = route.visible; rteCheckbox.onchange = (e) => { e.stopPropagation(); window.toggleRouteVisibility(op, rte, e.target.checked); };
-                const colorDot = document.createElement('span'); colorDot.className = 'color-dot'; colorDot.style.backgroundColor = route.color || '#0d6efd'; colorDot.onclick = (e) => { e.stopPropagation(); window.openRouteSettings(op, rte); };
-                const rteLabel = document.createElement('label'); rteLabel.innerHTML = `${rte} <span class="badge ${route.category}">${route.category}</span>`; rteLabel.querySelector('.badge').addEventListener('click', (e) => { e.stopPropagation(); window.toggleRouteCategory(op, rte); });
-                const settingsIcon = document.createElement('span'); settingsIcon.className = 'settings-icon'; settingsIcon.innerText = "⚙️"; settingsIcon.onclick = (e) => { e.stopPropagation(); window.openRouteSettings(op, rte); };
-                rteDiv.onclick = (e) => { if(e.target !== rteCheckbox && e.target !== colorDot && e.target !== settingsIcon && e.target.tagName !== 'SPAN') window.selectRoute(op, rte); };
-                rteDiv.appendChild(rteCheckbox); rteDiv.appendChild(colorDot); rteDiv.appendChild(rteLabel); rteDiv.appendChild(settingsIcon); opDiv.appendChild(rteDiv);
+                const route = state.operators[op].routes[rte];
+                const rteDiv = document.createElement('div');
+                rteDiv.className = `route-item ${op === state.activeOperatorName && rte === state.activeRouteName ? 'active-route' : ''}`;
+                
+                const rteCheckbox = document.createElement('input');
+                rteCheckbox.type = 'checkbox';
+                rteCheckbox.checked = route.visible;
+                rteCheckbox.onchange = (e) => { e.stopPropagation(); window.toggleRouteVisibility(op, rte, e.target.checked); };
+                
+                const colorDot = document.createElement('span');
+                colorDot.className = 'color-dot';
+                colorDot.style.backgroundColor = route.color || '#0d6efd';
+                colorDot.onclick = (e) => { e.stopPropagation(); window.openRouteSettings(op, rte); };
+                
+                const rteLabel = document.createElement('label');
+                rteLabel.innerHTML = `${rte} <span class="badge ${route.category}">${route.category}</span>`;
+                rteLabel.querySelector('.badge').addEventListener('click', (e) => { e.stopPropagation(); window.toggleRouteCategory(op, rte); });
+                
+                // Per-route actions: 🔀 fork (all routes), 🗑️ delete (proposed only)
+                const actionsDiv = document.createElement('div');
+                actionsDiv.className = 'route-actions';
+                
+                const forkIcon = document.createElement('span');
+                forkIcon.className = 'route-action-btn';
+                forkIcon.innerText = '🔀';
+                forkIcon.title = 'Fork as Proposed';
+                forkIcon.onclick = (e) => { e.stopPropagation(); window.forkRoute(op, rte); };
+                actionsDiv.appendChild(forkIcon);
+                
+                if (route.category === 'proposed') {
+                    const delIcon = document.createElement('span');
+                    delIcon.className = 'route-action-btn';
+                    delIcon.innerText = '🗑️';
+                    delIcon.title = 'Delete Proposed Route';
+                    delIcon.onclick = (e) => { e.stopPropagation(); window.deleteRoute(op, rte); };
+                    actionsDiv.appendChild(delIcon);
+                }
+                
+                const settingsIcon = document.createElement('span');
+                settingsIcon.className = 'settings-icon';
+                settingsIcon.innerText = '⚙️';
+                settingsIcon.onclick = (e) => { e.stopPropagation(); window.openRouteSettings(op, rte); };
+                
+                rteDiv.onclick = (e) => {
+                    if (e.target === rteCheckbox) return;
+                    if (e.target === colorDot) return;
+                    if (e.target.tagName === 'SPAN') return;
+                    if (actionsDiv.contains(e.target)) return;
+                    window.selectRoute(op, rte);
+                };
+                
+                rteDiv.appendChild(rteCheckbox);
+                rteDiv.appendChild(colorDot);
+                rteDiv.appendChild(rteLabel);
+                rteDiv.appendChild(actionsDiv);
+                rteDiv.appendChild(settingsIcon);
+                opDiv.appendChild(rteDiv);
             }
             tree.appendChild(opDiv);
         }
@@ -193,41 +252,94 @@ window.deleteStopGlobally = function(stopId) { if (state.isViewingShared || !win
 window.renameStop = function(stopId) { if (state.isViewingShared || !window.canEditActiveRoute()) return; const stop = state.stopDatabase[stopId]; if (!stop) return; const newName = prompt(`Rename ${stop.name}:`, stop.name); if (!newName || newName.trim() === "") return; stop.name = newName.trim(); saveState(); drawAllRoutes(); recalculateModel(); };
 
 // ─────────────────────────────────────────────────────────────
-// Phase 1.2 — Route Forking
+// Phase 1.2 — Per-route Fork
 // ─────────────────────────────────────────────────────────────
-window.forkRouteAsProposed = function() {
-    if (!state.activeRouteName || !state.activeOperatorName) return alert("Select a route first.");
+window.forkRoute = function(op, rte) {
     if (state.isViewingShared) return alert("Read-only view.");
-    if (!window.canEditActiveRoute()) return alert("Workspace is locked.");
+    if (state.isWorkspaceLocked) return alert("Workspace is locked.");
+    const sourceRoute = state.operators[op]?.routes?.[rte];
+    if (!sourceRoute) return;
 
-    const op = state.activeOperatorName;
-    const rte = state.activeRouteName;
-    const route = state.operators[op].routes[rte];
+    // Strip any existing "(Proposed...)" suffix so proposals always fork from the base name
+    const baseName = rte.replace(/\s*\(Proposed(?:\s+\d+)?\)\s*$/i, '').trim();
 
-    // Generate a unique name in the same operator
-    let newName = `${rte} (Proposed)`;
-    let counter = 2;
-    while (state.operators[op].routes[newName]) {
-        newName = `${rte} (Proposed ${counter})`;
-        counter++;
+    // Find next available proposal number for that base
+    let newName;
+    if (!state.operators[op].routes[`${baseName} (Proposed)`]) {
+        newName = `${baseName} (Proposed)`;
+    } else {
+        let counter = 2;
+        while (state.operators[op].routes[`${baseName} (Proposed ${counter})`]) counter++;
+        newName = `${baseName} (Proposed ${counter})`;
     }
 
     // Deep-copy stopRefs so end-stop flags can diverge independently
-    const forkedRefs = route.stopRefs.map(ref => ({ id: ref.id, isEndStop: !!ref.isEndStop }));
+    const forkedRefs = sourceRoute.stopRefs.map(ref => ({ id: ref.id, isEndStop: !!ref.isEndStop }));
 
     state.operators[op].routes[newName] = {
         stopRefs: forkedRefs,
         visible: true,
         creator: state.currentUserEmail || "",
         category: "proposed",
-        color: route.color || "#0d6efd",
+        color: sourceRoute.color || "#0d6efd",
         actualRidership: 0
     };
 
+    // Make the fork the active route
+    state.activeOperatorName = op;
     state.activeRouteName = newName;
+
     saveState();
     window.updateUI();
-    alert(`Forked as "${newName}". End-stops can now be changed independently.`);
+};
+
+// ─────────────────────────────────────────────────────────────
+// Phase 1.2 — Per-route Delete (Proposed only)
+// ─────────────────────────────────────────────────────────────
+window.deleteRoute = function(op, rte) {
+    if (state.isViewingShared) return alert("Read-only view.");
+    if (state.isWorkspaceLocked) return alert("Workspace is locked.");
+    const route = state.operators[op]?.routes?.[rte];
+    if (!route) return;
+    if (route.category !== "proposed") return alert("Only Proposed routes can be deleted.");
+    if (!confirm(`Delete the proposed route "${rte}"? This cannot be undone.`)) return;
+
+    // Tear down the Leaflet layer group for this route
+    const layerKey = `${op}||${rte}`;
+    if (state.routeLayerGroups[layerKey]) {
+        if (map.hasLayer(state.routeLayerGroups[layerKey])) map.removeLayer(state.routeLayerGroups[layerKey]);
+        delete state.routeLayerGroups[layerKey];
+    }
+
+    delete state.operators[op].routes[rte];
+
+    // If this was the active route, deselect
+    if (state.activeOperatorName === op && state.activeRouteName === rte) {
+        state.activeOperatorName = null;
+        state.activeRouteName = null;
+    }
+
+    saveState();
+    window.updateUI();
+};
+
+// ─────────────────────────────────────────────────────────────
+// Phase 1.2 — Clear route stops (Proposed only)
+// Unassigns all stops from the route but leaves stops on the map.
+// ─────────────────────────────────────────────────────────────
+window.clearRouteStops = function(op, rte) {
+    if (state.isViewingShared) return alert("Read-only view.");
+    if (state.isWorkspaceLocked) return alert("Workspace is locked.");
+    const route = state.operators[op]?.routes?.[rte];
+    if (!route) return;
+    if (route.category !== "proposed") return alert("Clear is available only on Proposed routes.");
+    if (route.stopRefs.length === 0) return alert("This route has no stops to clear.");
+    if (!confirm(`Clear all stops from "${rte}"? Stops will remain on the map.`)) return;
+
+    route.stopRefs = [];
+
+    saveState();
+    window.updateUI();
 };
 
 // ─────────────────────────────────────────────────────────────
@@ -482,8 +594,11 @@ document.getElementById('globalLockBtn')?.addEventListener('click', () => {
     saveState(true);
 });
 
-// Phase 1.2 — Fork button
-document.getElementById('forkRouteBtn')?.addEventListener('click', window.forkRouteAsProposed);
+// Clear current route (only shown for proposed routes via updateUI)
+document.getElementById('clearBtn')?.addEventListener('click', () => {
+    if (!state.activeOperatorName || !state.activeRouteName) return;
+    window.clearRouteStops(state.activeOperatorName, state.activeRouteName);
+});
 
 // Centralized Slider Sync
 ['b0', 'b1', 'b2'].forEach(id => {
