@@ -1,8 +1,42 @@
 import { state } from './state.js';
 import { getRoadDistance } from './api.js';
 
-export const SHORT_SEGMENT_THRESHOLD_KM = 0.4; // Phase 1.3 — segments shorter than this get no load
+// ─────────────────────────────────────────────────────────────
+// Version / cache helpers
+// ─────────────────────────────────────────────────────────────
+export function bumpModelVersion() {
+    state.modelVersion = (state.modelVersion || 0) + 1;
+}
 
+export function bumpStopVersion(stopId) {
+    const s = state.stopDatabase[stopId];
+    if (s) s.dataVersion = (s.dataVersion || 0) + 1;
+}
+
+export function invalidateRouteCache(op, rte) {
+    delete state.routeODCache[`${op}||${rte}`];
+}
+
+export function invalidateAllRouteCache() {
+    state.routeODCache = {};
+}
+
+// ─────────────────────────────────────────────────────────────
+// Trip length multiplier (smoothstep ramp between minKm and fullKm)
+// ─────────────────────────────────────────────────────────────
+export function tripLengthMultiplier(km) {
+    const minKm = state.tripPenalty?.minKm ?? 0.4;
+    const fullKm = state.tripPenalty?.fullKm ?? 1.0;
+    if (fullKm <= minKm) return km >= fullKm ? 1 : 0;
+    if (km <= minKm) return 0;
+    if (km >= fullKm) return 1;
+    const t = (km - minKm) / (fullKm - minKm);
+    return t * t * (3 - 2 * t);
+}
+
+// ─────────────────────────────────────────────────────────────
+// Segments builder (unchanged)
+// ─────────────────────────────────────────────────────────────
 export function getValidSegments(routeStopRefs) {
     if (!Array.isArray(routeStopRefs)) return [];
     const segments = []; 
@@ -55,6 +89,133 @@ export function getValidSegments(routeStopRefs) {
     return segments;
 }
 
+// ─────────────────────────────────────────────────────────────
+// Canonical O-D computation with per-route caching
+// ─────────────────────────────────────────────────────────────
+export function computeRouteOD(op, rte) {
+    const route = state.operators[op]?.routes?.[rte];
+    if (!route) return null;
+    const stopRefs = route.stopRefs || [];
+
+    // Cache keys
+    const stopRefsHash = stopRefs.map(r => `${r.id}:${r.isEndStop ? 1 : 0}`).join('|');
+    const stopVersions = {};
+    for (const r of stopRefs) {
+        const s = state.stopDatabase[r.id];
+        stopVersions[r.id] = s?.dataVersion ?? 0;
+    }
+    const modelVersion = state.modelVersion || 0;
+
+    // Cache lookup
+    const cached = state.routeODCache[`${op}||${rte}`];
+    if (cached && cached.stopRefsHash === stopRefsHash && cached.modelVersion === modelVersion) {
+        let stale = false;
+        for (const id in stopVersions) {
+            if (cached.stopVersions[id] !== stopVersions[id]) { stale = true; break; }
+        }
+        if (!stale) return cached.result;
+    }
+
+    // Compute fresh
+    const segments = getValidSegments(stopRefs);
+    if (segments.length === 0) {
+        const result = { orderedIds: [], segments: [], flowByOD: {}, segmentLoads: [], totalBoardings: 0 };
+        state.routeODCache[`${op}||${rte}`] = { result, stopRefsHash, stopVersions, modelVersion };
+        return result;
+    }
+
+    const b0 = state.sliders?.b0 ?? 1.5;
+    const b1 = state.sliders?.b1 ?? 1.0;
+    const b2 = state.sliders?.b2 ?? 1.3;
+
+    const flowByOD = {};
+    const segmentLoads = new Array(segments.length).fill(0);
+    let totalBoardings = 0;
+
+    for (let i = 0; i < segments.length; i++) {
+        const originId = segments[i].startId;
+        const o = state.stopDatabase[originId];
+        if (!o) continue;
+
+        let maxJ = i;
+        for (let k = i; k < segments.length; k++) { maxJ = k; if (segments[k].isEndStop) break; }
+
+        for (let j = i; j <= maxJ; j++) {
+            const destId = segments[j].endId;
+            const d = state.stopDatabase[destId];
+            if (!d) continue;
+
+            let time = 0;
+            let odDist = 0;
+            for (let k = i; k <= j; k++) {
+                time += (segments[k].dist / 18.0) * 60.0 + 1.5;
+                odDist += segments[k].dist;
+            }
+
+            const pop1 = parseFloat(o.population) || 0;
+            const poi1 = parseFloat(o.pois) || 0;
+            const pop2 = parseFloat(d.population) || 0;
+            const poi2 = parseFloat(d.pois) || 0;
+            const massFactor = Math.pow((pop1 * poi2) + (pop2 * poi1), b1);
+            const timePenalty = Math.pow(time, b2);
+            if (timePenalty <= 0) continue;
+
+            const rawFlow = Math.max(0, (massFactor / timePenalty) * b0 * 0.01);
+            const multiplier = tripLengthMultiplier(odDist);
+            const flow = Math.floor(rawFlow * multiplier);
+            if (flow <= 0) continue;
+
+            if (!flowByOD[originId]) flowByOD[originId] = {};
+            flowByOD[originId][destId] = (flowByOD[originId][destId] || 0) + flow;
+            totalBoardings += flow;
+            for (let k = i; k <= j; k++) segmentLoads[k] += flow;
+        }
+    }
+
+    // Ordered stop list for matrix display
+    const stopIdSet = new Set();
+    segments.forEach(seg => { stopIdSet.add(seg.startId); stopIdSet.add(seg.endId); });
+    const orderedIds = [];
+    stopRefs.forEach(ref => {
+        if (stopIdSet.has(ref.id) && !orderedIds.includes(ref.id)) orderedIds.push(ref.id);
+    });
+
+    const result = { orderedIds, segments, flowByOD, segmentLoads, totalBoardings };
+    state.routeODCache[`${op}||${rte}`] = { result, stopRefsHash, stopVersions, modelVersion };
+    return result;
+}
+
+// ─────────────────────────────────────────────────────────────
+// Ridership-weighted β0 solve
+// ─────────────────────────────────────────────────────────────
+export function solveBeta0() {
+    let sumNumerator = 0;   // Σ(daily_i^2 / model_i)
+    let sumDenominator = 0; // Σ(daily_i)
+    let count = 0;
+
+    for (let op in state.operators) {
+        for (let rte in state.operators[op].routes) {
+            const route = state.operators[op].routes[rte];
+            if (route.category !== "current") continue;
+            const annual = parseFloat(route.annualRidership) || 0;
+            if (annual <= 0) continue;
+            const daily = annual / 365;
+            const od = computeRouteOD(op, rte);
+            const modelCurrent = od ? od.totalBoardings : 0;
+            if (modelCurrent <= 0) continue;
+            sumNumerator += (daily * daily) / modelCurrent;
+            sumDenominator += daily;
+            count++;
+        }
+    }
+    if (sumDenominator <= 0) return null;
+    const currentB0 = state.sliders?.b0 ?? 1.5;
+    return { solved: currentB0 * sumNumerator / sumDenominator, count };
+}
+
+// ─────────────────────────────────────────────────────────────
+// UI render for active route
+// ─────────────────────────────────────────────────────────────
 export function recalculateModel() {
     try {
         const tableBody = document.querySelector("#segmentsTable tbody"); if(!tableBody) return; tableBody.innerHTML = "";
@@ -107,48 +268,30 @@ export function recalculateModel() {
             });
         }
         
-        const segments = getValidSegments(routeStopRefs); 
-        if (segments.length === 0) { const ridershipEl = document.getElementById("totalRidership"); if(ridershipEl) ridershipEl.innerText = "0"; const distEl = document.getElementById("totalDistance"); if(distEl) distEl.innerText = "0.0 km"; return; }
-        
-        let totalDistance = 0; segments.forEach(seg => totalDistance += seg.dist); const distEl = document.getElementById("totalDistance"); if(distEl) distEl.innerText = `${totalDistance.toFixed(1)} km`;
-        
-        // Use centralized state for sliders
-        const b0 = state.sliders?.b0 || 1.5; 
-        const b1 = state.sliders?.b1 || 1.0; 
-        const b2 = state.sliders?.b2 || 1.3;
-        
-        let totalBoardings = 0; const segmentLoads = new Array(segments.length).fill(0);
-        
-        for (let i = 0; i < segments.length; i++) {
-            const originId = segments[i].startId; const o = state.stopDatabase[originId]; 
-            let maxJ = i; for (let k = i; k < segments.length; k++) { maxJ = k; if (segments[k].isEndStop) break; }
-            for (let j = i; j <= maxJ; j++) { 
-                const destId = segments[j].endId; const d = state.stopDatabase[destId]; 
-                let time = 0; for (let k = i; k <= j; k++) time += (segments[k].dist / 18.0) * 60.0 + 1.5; 
-                const pop1 = parseFloat(o.population) || 0;
-                const poi1 = parseFloat(o.pois) || 0;
-                const pop2 = parseFloat(d.population) || 0;
-                const poi2 = parseFloat(d.pois) || 0;
-                const massFactor = Math.pow((pop1 * poi2) + (pop2 * poi1), b1); 
-                const timePenalty = Math.pow(time, b2); 
-                let flow = Math.max(0, Math.floor((massFactor / timePenalty) * b0 * 0.01)); totalBoardings += flow; 
-                // Phase 1.3 — Suppress load on segments shorter than threshold (short-trip penalty)
-                for (let k = i; k <= j; k++) {
-                    if (segments[k].dist >= SHORT_SEGMENT_THRESHOLD_KM) segmentLoads[k] += flow;
-                }
-            }
+        const od = computeRouteOD(state.activeOperatorName, state.activeRouteName);
+        if (!od || od.segments.length === 0) {
+            const ridershipEl = document.getElementById("totalRidership"); if(ridershipEl) ridershipEl.innerText = "0";
+            const distEl = document.getElementById("totalDistance"); if(distEl) distEl.innerText = "0.0 km";
+            return;
         }
-        for (let i = 0; i < segments.length; i++) { 
-            const s1 = state.stopDatabase[segments[i].startId]; const s2 = state.stopDatabase[segments[i].endId]; const load = segmentLoads[i];
-            const isShort = segments[i].dist < SHORT_SEGMENT_THRESHOLD_KM;
-            let color = "#198754"; if (load > 250) color = "#fd7e14"; if (load > 700) color = "#dc3545";
-            if (isShort) color = "#adb5bd";
-            const flowCell = isShort
-                ? `<span style="color:${color}; font-weight:bold;" title="Segments shorter than ${SHORT_SEGMENT_THRESHOLD_KM * 1000}m are suppressed (Phase 1.3)">0 <small>⏸</small></span>`
-                : `<span style="font-weight:bold; color:${color};">${load.toLocaleString()}</span>`;
-            const row = `<tr><td>${s1.name || 'Stop'} ➡️ ${s2.name || 'Stop'}</td><td>${segments[i].dist.toFixed(2)}</td><td>${flowCell}</td></tr>`; tableBody.innerHTML += row; 
+
+        const totalDistance = od.segments.reduce((sum, seg) => sum + seg.dist, 0);
+        const distEl = document.getElementById("totalDistance"); if(distEl) distEl.innerText = `${totalDistance.toFixed(1)} km`;
+
+        for (let i = 0; i < od.segments.length; i++) {
+            const s1 = state.stopDatabase[od.segments[i].startId];
+            const s2 = state.stopDatabase[od.segments[i].endId];
+            if (!s1 || !s2) continue;
+            const load = od.segmentLoads[i] || 0;
+            let color = "#198754";
+            if (load > 250) color = "#fd7e14";
+            if (load > 700) color = "#dc3545";
+            const row = `<tr><td>${s1.name || 'Stop'} ➡️ ${s2.name || 'Stop'}</td><td>${od.segments[i].dist.toFixed(2)}</td><td style="font-weight:bold; color:${color};">${load.toLocaleString()}</td></tr>`;
+            tableBody.innerHTML += row;
         }
-        const ridershipEl = document.getElementById("totalRidership"); if(ridershipEl) ridershipEl.innerText = `${totalBoardings.toLocaleString()}`;
+
+        const ridershipEl = document.getElementById("totalRidership");
+        if (ridershipEl) ridershipEl.innerText = `${od.totalBoardings.toLocaleString()}`;
     } catch(e) {
         console.error("Math Error:", e);
     }
