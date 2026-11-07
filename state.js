@@ -20,5 +20,6 @@ export const state = {
     currentWorkspaceEditors: [],
     activeUnsubscribe: null, 
     isSavingLocally: false,
-    isFirebaseReady: false
+    isFirebaseReady: false,
+    sliders: { b0: 1.5, b1: 1.0, b2: 1.3 } // Centralized slider state
 };
