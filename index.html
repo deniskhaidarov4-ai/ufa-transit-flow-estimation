@@ -188,6 +188,9 @@
             <label class="checkbox-group">
                 <input type="checkbox" id="catchmentToggle"> Show 400m Catchments
             </label>
+            <label class="checkbox-group">
+                <input type="checkbox" id="inventoryToggle"> Show Full Stop Inventory
+            </label>
         </div>
 
         <div class="control-group">
@@ -251,6 +254,7 @@
     </div>
 
     <div id="map"></div>
+    <div id="busyIndicator" class="busy-indicator">⟳ Recalculating…</div>
 
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <script type="module" src="app.js"></script>
