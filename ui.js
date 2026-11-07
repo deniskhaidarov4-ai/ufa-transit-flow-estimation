@@ -41,7 +41,7 @@ export function updateUI() {
     
     const select = document.getElementById('routeSelect');
     if (select) {
-        select.innerHTML = "<option value=''>-- Deselect / View Overview --</option>";
+        select.innerHTML = "";
         for (let op in state.operators) { 
             const group = document.createElement('optgroup'); group.label = op; 
             for (let rte in state.operators[op].routes) { 
