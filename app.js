@@ -82,7 +82,6 @@ window.refreshAffectedSegments = async function(stopId) {
     state.pendingFetches++;
     try {
         const keys = getAffectedSegmentKeys(stopId);
-        // Stop coordinates changed → every segment touching this stop is now stale.
         invalidateSegmentsForStop(stopId);
 
         let fetched = 0;
@@ -316,7 +315,26 @@ document.getElementById('calibResetBtn')?.addEventListener('click', () => {
 // ─────────────────────────────────────────────────────────────
 document.getElementById('workspaceSelect')?.addEventListener('change', (e) => { const id = e.target.value; if (!id) return; localStorage.setItem('myWorkspaceId', id); window.location.href = `${window.location.pathname}?workspace=${id}`; });
 document.getElementById('addStopToggle')?.addEventListener('click', window.toggleAddMode);
-document.getElementById('routeSelect')?.addEventListener('change', (e) => { if (state.isViewingShared) return; if (!e.target.value) { state.activeOperatorName = null; state.activeRouteName = null; saveState(); window.updateUI(); } else { const [op, rte] = e.target.value.split('||'); window.selectRoute(op, rte); } });
+document.getElementById('routeSelect')?.addEventListener('change', (e) => { 
+    if (state.isViewingShared) return; 
+    if (!e.target.value) { 
+        state.activeOperatorName = null; 
+        state.activeRouteName = null; 
+        saveState(); 
+        window.updateUI(); 
+    } else { 
+        const [op, rte] = e.target.value.split('||'); 
+        window.selectRoute(op, rte); 
+    } 
+});
+document.getElementById('deselectRouteBtn')?.addEventListener('click', () => {
+    if (state.isViewingShared) return;
+    if (!state.activeRouteName && !state.activeOperatorName) return;
+    state.activeOperatorName = null;
+    state.activeRouteName = null;
+    saveState();
+    window.updateUI();
+});
 document.getElementById('colorModeSelect')?.addEventListener('change', (e) => { state.globalColorMode = e.target.value; drawAllRoutes(); saveState(); });
 document.getElementById('catchmentToggle')?.addEventListener('change', (e) => { state.showCatchment = e.target.checked; drawAllRoutes(); saveState(); });
 document.getElementById('inventoryToggle')?.addEventListener('change', (e) => { state.inventoryMode = e.target.checked; drawAllRoutes(); saveState(); });
