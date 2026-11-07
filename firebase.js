@@ -42,40 +42,41 @@ export function setupRealtimeListener() {
             
             const parsed = JSON.parse(docData.data);
             
+            // FORCE MIGRATION & SANITIZATION OF ALL ROUTES
             if (parsed.operators) { 
                 for (let op in parsed.operators) { 
+                    if (!parsed.operators[op].routes) parsed.operators[op].routes = {};
                     for (let rte in parsed.operators[op].routes) { 
                         const route = parsed.operators[op].routes[rte]; 
-                        if (route.stopIds && !route.stopRefs) { 
-                            route.stopRefs = route.stopIds.map(id => ({ id, isEndStop: false })); 
+                        
+                        // If it has stopIds, convert to stopRefs
+                        if (route.stopIds && Array.isArray(route.stopIds)) { 
+                            route.stopRefs = route.stopIds.map(id => ({ id: typeof id === 'string' ? id : id.id, isEndStop: false })); 
                             delete route.stopIds; 
                         } 
+                        // If stopRefs exists but is an array of strings, convert to objects
+                        else if (route.stopRefs && Array.isArray(route.stopRefs)) {
+                            route.stopRefs = route.stopRefs.map(ref => {
+                                if (typeof ref === 'string') return { id: ref, isEndStop: false };
+                                return ref;
+                            });
+                        } else {
+                            route.stopRefs = [];
+                        }
                     } 
                 } 
             }
             
-            // SANITIZE DATA: Remove stops with missing/invalid coordinates
+            // SANITIZE STOP DATABASE
             state.stopDatabase = parsed.stopDatabase || {}; 
             for (let id in state.stopDatabase) {
                 let s = state.stopDatabase[id];
                 s.lat = parseFloat(s.lat);
                 s.lon = parseFloat(s.lon);
+                s.population = parseInt(s.population) || 0;
+                s.pois = parseInt(s.pois) || 0;
                 if (isNaN(s.lat) || isNaN(s.lon)) {
-                    console.warn("Removing stop with invalid coordinates:", id, s);
                     delete state.stopDatabase[id];
-                    // Also remove from any routes
-                    if (parsed.operators) {
-                        for (let op in parsed.operators) {
-                            for (let rte in parsed.operators[op].routes) {
-                                if (parsed.operators[op].routes[rte].stopRefs) {
-                                    parsed.operators[op].routes[rte].stopRefs = parsed.operators[op].routes[rte].stopRefs.filter(r => r.id !== id);
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    s.population = parseInt(s.population) || 0;
-                    s.pois = parseInt(s.pois) || 0;
                 }
             }
 
@@ -96,10 +97,6 @@ export function setupRealtimeListener() {
                 }
             } else {
                 state.operators = parsed.operators;
-                for (let op in state.operators) {
-                    if (!state.operators[op].routes) state.operators[op].routes = {};
-                    if (state.operators[op].visible === undefined) state.operators[op].visible = true;
-                }
                 state.activeRouteName = parsed.activeRouteName || null; 
                 state.activeOperatorName = parsed.activeOperatorName || null;
                 if (state.activeRouteName && !state.activeOperatorName) {
