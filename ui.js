@@ -56,12 +56,22 @@ export function updateUI() {
     const tree = document.getElementById('visibilityTree');
     if (tree) {
         tree.innerHTML = "";
+        const opCount = Object.keys(state.operators).length;
         for (let op in state.operators) {
             const opDiv = document.createElement('div'); opDiv.className = 'operator-group';
             const opHeader = document.createElement('div'); opHeader.className = 'operator-header';
             const opCheckbox = document.createElement('input'); opCheckbox.type = 'checkbox'; opCheckbox.checked = state.operators[op].visible; opCheckbox.onchange = (e) => window.toggleOperatorVisibility(op, e.target.checked);
             const opLabel = document.createElement('label'); opLabel.innerText = op;
-            opHeader.appendChild(opCheckbox); opHeader.appendChild(opLabel); opDiv.appendChild(opHeader);
+            opHeader.appendChild(opCheckbox); opHeader.appendChild(opLabel);
+            if (opCount > 1) {
+                const opDeleteBtn = document.createElement('span');
+                opDeleteBtn.className = 'route-action-btn';
+                opDeleteBtn.innerText = '🗑️';
+                opDeleteBtn.title = 'Delete Operator';
+                opDeleteBtn.onclick = (e) => { e.stopPropagation(); window.deleteOperator(op); };
+                opHeader.appendChild(opDeleteBtn);
+            }
+            opDiv.appendChild(opHeader);
             for (let rte in state.operators[op].routes) {
                 const route = state.operators[op].routes[rte];
                 const rteDiv = document.createElement('div');
@@ -123,6 +133,10 @@ export function updateUI() {
             tree.appendChild(opDiv);
         }
     }
+
+    const wsIdText = document.getElementById('wsIdText');
+    if (wsIdText) wsIdText.innerText = state.activeWorkspaceId || '—';
+
     drawAllRoutes(); recalculateModel();
 }
 window.updateUI = updateUI;
