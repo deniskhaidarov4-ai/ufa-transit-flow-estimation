@@ -6,10 +6,8 @@ import { initAuth, saveState, loadWorkspaceList, setupRealtimeListener, auth, db
 
 const PROJECT_OWNER_EMAIL = "deniskhaidarov4@gmail.com"; 
 
-// Start Auth
 initAuth();
 
-// Re-render UI when state updates
 window.addEventListener('stateUpdated', () => { window.updateUI(); syncSlidersToDOM(); });
 
 function toggleSection(sectionId) {
@@ -29,9 +27,15 @@ window.canEditActiveRoute = function() {
 };
 
 let isUpdatingPaths = false;
+let needsPathUpdate = false;
+
 window.updateRoutePaths = async function() {
-    if (isUpdatingPaths) return; 
+    if (isUpdatingPaths) {
+        needsPathUpdate = true;
+        return;
+    }
     isUpdatingPaths = true;
+    needsPathUpdate = false;
 
     const activeOp = state.activeOperatorName;
     const activeRte = state.activeRouteName;
@@ -43,16 +47,22 @@ window.updateRoutePaths = async function() {
         const s1 = state.stopDatabase[route.stopRefs[i].id]; 
         const s2 = state.stopDatabase[route.stopRefs[i+1].id];
         if (!s2.pathFromPrev || s2.pathPrevFromId !== s1.id) { 
-            // Wait 1.1 seconds to avoid hitting the OSRM public rate limit
-            await new Promise(r => setTimeout(r, 1100)); 
+            await new Promise(r => setTimeout(r, 1100)); // 1.1s delay for OSRM rate limit
             const path = await fetchRoadPath(s1, s2); 
-            s2.pathFromPrev = path; 
-            s2.pathPrevFromId = s1.id; 
-            drawAllRoutes(); 
+            if (path) { 
+                s2.pathFromPrev = path; 
+                s2.pathPrevFromId = s1.id; 
+                drawAllRoutes(); 
+            }
         }
     }
     recalculateModel();
     isUpdatingPaths = false;
+    
+    // If user clicked too fast and added more stops while we were processing, run again
+    if (needsPathUpdate) {
+        window.updateRoutePaths();
+    }
 };
 
 window.saveState = saveState;
@@ -187,5 +197,4 @@ document.querySelectorAll('.section-header').forEach(header => {
     header.addEventListener('click', () => { const targetId = header.getAttribute('data-target'); if (targetId) toggleSection(targetId); });
 });
 
-// Initial Run
 window.updateUI();
