@@ -6,7 +6,7 @@ export const state = {
     stopDatabase: {}, 
     nextStopId: 1,
     operators: {
-        "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, locked: false, creator: "", category: "current", color: "#0d6efd", actualRidership: 0 } } }
+        "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, creator: "", category: "current", color: "#0d6efd", actualRidership: 0 } } }
     },
     activeRouteName: null,
     activeOperatorName: null,
