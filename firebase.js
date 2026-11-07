@@ -16,18 +16,36 @@ export const db = getFirestore(app);
 
 setPersistence(auth, browserLocalPersistence).catch((error) => { console.error(error); });
 
+export function buildWorkspacePayload() {
+    return {
+        workspaceName: (state.allMyWorkspaces.find(w => w.id === state.activeWorkspaceId) || {}).name || "Workspace",
+        stopDatabase: state.stopDatabase,
+        nextStopId: state.nextStopId,
+        operators: state.operators,
+        activeRouteName: state.activeRouteName,
+        activeOperatorName: state.activeOperatorName,
+        isWorkspaceLocked: state.isWorkspaceLocked,
+        globalColorMode: state.globalColorMode,
+        showCatchment: state.showCatchment,
+        ownerId: state.currentWorkspaceOwnerId,
+        weights: { 
+            edu: document.getElementById('w_edu')?.value || 4, 
+            health: document.getElementById('w_health')?.value || 3, 
+            retail: document.getElementById('w_retail')?.value || 2, 
+            food: document.getElementById('w_food')?.value || 1, 
+            office: document.getElementById('w_office')?.value || 3.5 
+        },
+        sliders: state.sliders,
+        tripPenalty: state.tripPenalty
+    };
+}
+
 export async function saveState(force = false) {
     if (state.isViewingShared || !state.isFirebaseReady || !state.activeWorkspaceId) return;
     if (!force && !window.canEditActiveRoute()) return;
     state.isSavingLocally = true; clearTimeout(window.saveTimeout);
     window.saveTimeout = setTimeout(async () => {
-        const dataToSave = {
-            workspaceName: (state.allMyWorkspaces.find(w => w.id === state.activeWorkspaceId) || {}).name || "Workspace",
-            stopDatabase: state.stopDatabase, nextStopId: state.nextStopId, operators: state.operators, activeRouteName: state.activeRouteName, activeOperatorName: state.activeOperatorName, isWorkspaceLocked: state.isWorkspaceLocked, globalColorMode: state.globalColorMode, showCatchment: state.showCatchment, ownerId: state.currentWorkspaceOwnerId,
-            weights: { edu: document.getElementById('w_edu')?.value || 4, health: document.getElementById('w_health')?.value || 3, retail: document.getElementById('w_retail')?.value || 2, food: document.getElementById('w_food')?.value || 1, office: document.getElementById('w_office')?.value || 3.5 },
-            sliders: state.sliders,
-            tripPenalty: state.tripPenalty
-        };
+        const dataToSave = buildWorkspacePayload();
         try { await setDoc(doc(db, "workspaces", state.activeWorkspaceId), { data: JSON.stringify(dataToSave), ownerId: state.currentWorkspaceOwnerId, editors: state.currentWorkspaceEditors }); } catch (e) { console.error(e); } finally { setTimeout(() => { state.isSavingLocally = false; }, 2000); }
     }, 1000);
 }
@@ -126,7 +144,6 @@ export function setupRealtimeListener() {
                 });
             }
 
-            // Cache must be cleared on any reload from Firestore
             state.routeODCache = {};
 
             if(document.getElementById('colorModeSelect')) document.getElementById('colorModeSelect').value = state.globalColorMode;
@@ -159,7 +176,10 @@ export function initAuth() {
 }
 
 export async function loadWorkspaceList() {
-    if (!state.currentUserId) return; const select = document.getElementById('workspaceSelect'); if (!select) return; select.innerHTML = "<option value=''>Loading...</option>";
+    if (!state.currentUserId) return; 
+    const select = document.getElementById('workspaceSelect'); 
+    if (!select) return; 
+    select.innerHTML = "<option value=''>Loading...</option>";
     try {
         const qOwn = query(collection(db, "workspaces"), where("ownerId", "==", state.currentUserId));
         const snapOwn = await getDocs(qOwn);
@@ -170,21 +190,41 @@ export async function loadWorkspaceList() {
         snapOwn.forEach(doc => { const data = doc.data(); let wsName = "Untitled"; try { const parsed = JSON.parse(data.data); if (parsed.workspaceName) wsName = parsed.workspaceName; } catch(e) {} state.allMyWorkspaces.push({ id: doc.id, name: wsName, role: 'owner' }); });
         snapEditor.forEach(doc => { const data = doc.data(); let wsName = "Untitled"; try { const parsed = JSON.parse(data.data); if (parsed.workspaceName) wsName = parsed.workspaceName; } catch(e) {} if (!state.allMyWorkspaces.find(w => w.id === doc.id)) state.allMyWorkspaces.push({ id: doc.id, name: wsName + " (Shared)", role: 'editor' }); });
 
-        if (state.allMyWorkspaces.length === 0) {
+        const urlParams = new URLSearchParams(window.location.search); 
+        const workspaceUrlId = urlParams.get('workspace');
+
+        // Create a default workspace only if user has none AND no URL points elsewhere
+        if (state.allMyWorkspaces.length === 0 && !workspaceUrlId) {
             const newId = 'ws_' + Math.random().toString(36).substr(2, 9) + Date.now().toString(36);
             const defaultOperators = { "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, creator: state.currentUserEmail || "", category: "current", color: "#0d6efd", annualRidership: 0 } } } };
             await setDoc(doc(db, "workspaces", newId), { ownerId: state.currentUserId, editors: [], data: JSON.stringify({ workspaceName: "My First Workspace", operators: defaultOperators, stopDatabase: {} }) });
             state.allMyWorkspaces.push({ id: newId, name: "My First Workspace", role: 'owner' });
         }
 
-        select.innerHTML = ""; state.allMyWorkspaces.forEach(ws => { const opt = document.createElement('option'); opt.value = ws.id; opt.innerText = ws.name; select.appendChild(opt); });
+        // If URL points to a workspace not in the user's list, add a placeholder entry so the selector reflects it.
+        // The realtime listener will handle access checks (owner / editor / read-only).
+        if (workspaceUrlId && !state.allMyWorkspaces.find(w => w.id === workspaceUrlId)) {
+            state.allMyWorkspaces.push({ id: workspaceUrlId, name: "Shared Workspace", role: 'viewer' });
+        }
 
-        const urlParams = new URLSearchParams(window.location.search); const workspaceUrlId = urlParams.get('workspace');
-        if (workspaceUrlId && state.allMyWorkspaces.find(w => w.id === workspaceUrlId)) { state.activeWorkspaceId = workspaceUrlId; state.isViewingShared = false; }
-        else if (localStorage.getItem('myWorkspaceId') && state.allMyWorkspaces.find(w => w.id === localStorage.getItem('myWorkspaceId'))) { state.activeWorkspaceId = localStorage.getItem('myWorkspaceId'); state.isViewingShared = false; }
-        else { state.activeWorkspaceId = state.allMyWorkspaces[0].id; state.isViewingShared = false; }
+        select.innerHTML = ""; 
+        state.allMyWorkspaces.forEach(ws => { const opt = document.createElement('option'); opt.value = ws.id; opt.innerText = ws.name; select.appendChild(opt); });
 
-        select.value = state.activeWorkspaceId; localStorage.setItem('myWorkspaceId', state.activeWorkspaceId);
+        if (workspaceUrlId) {
+            state.activeWorkspaceId = workspaceUrlId;
+            state.isViewingShared = false;
+        }
+        else if (localStorage.getItem('myWorkspaceId') && state.allMyWorkspaces.find(w => w.id === localStorage.getItem('myWorkspaceId'))) { 
+            state.activeWorkspaceId = localStorage.getItem('myWorkspaceId'); 
+            state.isViewingShared = false; 
+        }
+        else if (state.allMyWorkspaces.length > 0) { 
+            state.activeWorkspaceId = state.allMyWorkspaces[0].id; 
+            state.isViewingShared = false; 
+        }
+
+        select.value = state.activeWorkspaceId; 
+        localStorage.setItem('myWorkspaceId', state.activeWorkspaceId);
         setupRealtimeListener();
     } catch (e) { console.error(e); select.innerHTML = "<option value=''>Error</option>"; }
 }
