@@ -1,5 +1,3 @@
-import { state } from './state.js';
-
 export function getDistance(lat1, lon1, lat2, lon2) {
     const R = 6371; const dLat = (lat2 - lat1) * Math.PI / 180; const dLon = (lon2 - lon1) * Math.PI / 180;
     const a = Math.sin(dLat/2) * Math.sin(dLat/2) + Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLon/2) * Math.sin(dLon/2);
@@ -44,7 +42,13 @@ export async function fetchPOIs(lat, lon) {
 export async function fetchRoadPath(s1, s2) {
     const url = `https://router.project-osrm.org/route/v1/driving/${s1.lon},${s1.lat};${s2.lon},${s2.lat}?overview=full&geometries=geojson`;
     try {
-        const response = await fetch(url); const data = await response.json();
+        const response = await fetch(url); 
+        if (!response.ok) {
+            console.warn("OSRM API Rate Limit or Error (Status:", response.status, "). Falling back to straight line.");
+            return [[s1.lat, s1.lon], [s2.lat, s2.lon]];
+        }
+        const data = await response.json();
         if (data.routes && data.routes.length > 0) { return data.routes[0].geometry.coordinates.map(coord => [coord[1], coord[0]]); }
-    } catch (e) { } return [[s1.lat, s1.lon], [s2.lat, s2.lon]];
+    } catch (e) { console.error("OSRM Fetch Error:", e); } 
+    return [[s1.lat, s1.lon], [s2.lat, s2.lon]];
 }
