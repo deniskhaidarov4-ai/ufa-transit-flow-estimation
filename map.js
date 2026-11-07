@@ -10,15 +10,21 @@ export const catchmentLayer = L.layerGroup().addTo(map);
 export const waypointIcon = L.divIcon({ className: 'custom-waypoint', html: '<div class="custom-waypoint-icon"></div>', iconSize: [12, 12], iconAnchor: [6, 6] });
 
 export function initLayerGroups() { 
-    for (let op in state.operators) { for (let rte in state.operators[op].routes) { const key = `${op}||${rte}`; if (!state.routeLayerGroups[key]) state.routeLayerGroups[key] = L.layerGroup(); } } 
+    for (let op in state.operators) { 
+        const routes = state.operators[op].routes || {};
+        for (let rte in routes) { const key = `${op}||${rte}`; if (!state.routeLayerGroups[key]) state.routeLayerGroups[key] = L.layerGroup(); } 
+    } 
 }
 
 export function updateAllLayerVisibilities() {
-    for (let op in state.operators) { for (let rte in state.operators[op].routes) {
-        const key = `${op}||${rte}`; const isVisible = state.operators[op].visible && state.operators[op].routes[rte].visible;
-        if (isVisible && !map.hasLayer(state.routeLayerGroups[key])) map.addLayer(state.routeLayerGroups[key]);
-        else if (!isVisible && map.hasLayer(state.routeLayerGroups[key])) map.removeLayer(state.routeLayerGroups[key]);
-    }}
+    for (let op in state.operators) { 
+        const routes = state.operators[op].routes || {};
+        for (let rte in routes) {
+            const key = `${op}||${rte}`; const isVisible = state.operators[op].visible && state.operators[op].routes[rte].visible;
+            if (isVisible && !map.hasLayer(state.routeLayerGroups[key])) map.addLayer(state.routeLayerGroups[key]);
+            else if (!isVisible && map.hasLayer(state.routeLayerGroups[key])) map.removeLayer(state.routeLayerGroups[key]);
+        }
+    }
     if (!map.hasLayer(globalMarkerLayer)) map.addLayer(globalMarkerLayer); if (!map.hasLayer(catchmentLayer)) map.addLayer(catchmentLayer);
 }
 
@@ -56,18 +62,21 @@ export function drawAllRoutes() {
         marker.on('popupopen', () => { const popupEl = marker.getPopup().getElement(); popupEl.querySelector('.toggle-stop-type-btn')?.addEventListener('click', () => window.toggleStopType(id)); popupEl.querySelector('.rename-stop-btn')?.addEventListener('click', () => window.renameStop(id)); popupEl.querySelector('.remove-stop-btn')?.addEventListener('click', () => window.removeStopFromRoute(id)); popupEl.querySelector('.delete-stop-btn')?.addEventListener('click', () => window.deleteStopGlobally(id)); popupEl.querySelector('.add-stop-btn')?.addEventListener('click', () => window.addStopToActiveRoute(id)); });
     }
     
-    for (let op in state.operators) { for (let rte in state.operators[op].routes) {
-        const key = `${op}||${rte}`; 
-        if (!state.routeLayerGroups[key]) continue; // Safety check
-        state.routeLayerGroups[key].clearLayers(); const routeRefs = state.operators[op].routes[rte].stopRefs; const isActive = (op === state.activeOperatorName && rte === state.activeRouteName); const routeColor = state.operators[op].routes[rte].color || "#0d6efd"; const isDashed = state.operators[op].routes[rte].category === "proposed"; const segments = getValidSegments(routeRefs); const opacity = isActive ? 1.0 : 0.6;
-        for (let seg of segments) {
-            const s1 = state.stopDatabase[seg.startId]; const s2 = state.stopDatabase[seg.endId]; const fullLatLngs = []; let startIndex = routeRefs.findIndex(r => r.id === seg.startId); let endIndex = routeRefs.findIndex(r => r.id === seg.endId);
-            for (let i = startIndex; i < endIndex; i++) { const curr = state.stopDatabase[routeRefs[i].id]; const next = state.stopDatabase[routeRefs[i+1].id]; const path = next.pathFromPrev || [[curr.lat, curr.lon], [next.lat, next.lon]]; if (i === startIndex) fullLatLngs.push(...path); else fullLatLngs.push(...path.slice(1)); }
-            let lineColor = routeColor;
-            if (state.globalColorMode === 'flow') { const time = (seg.dist / 18.0) * 60.0 + 1.5; const crossDemand = (s1.population * s2.pois) + (s2.population * s1.pois); const massFactor = Math.pow(crossDemand, parseFloat(document.getElementById('b1')?.value) || 1.0); const timePenalty = Math.pow(time, parseFloat(document.getElementById('b2')?.value) || 1.3); const b0 = parseFloat(document.getElementById('b0')?.value) || 1.5; let flow = Math.max(5, Math.floor((massFactor / timePenalty) * b0 * 0.01)); lineColor = "#198754"; if (flow > 250) lineColor = "#fd7e14"; if (flow > 700) lineColor = "#dc3545"; }
-            const weight = isActive ? 8 : 4; const line = L.polyline(fullLatLngs, { color: lineColor, weight: weight, opacity: opacity, dashArray: isDashed ? '8, 8' : null }).addTo(state.routeLayerGroups[key]); if (isActive) line.bringToFront(); line.bindTooltip(`${rte}: ${s1.name} ➡️ ${s2.name}<br>${seg.dist.toFixed(2)} km`);
+    for (let op in state.operators) { 
+        const routes = state.operators[op].routes || {};
+        for (let rte in routes) {
+            const key = `${op}||${rte}`; 
+            if (!state.routeLayerGroups[key]) continue; 
+            state.routeLayerGroups[key].clearLayers(); const routeRefs = state.operators[op].routes[rte].stopRefs; const isActive = (op === state.activeOperatorName && rte === state.activeRouteName); const routeColor = state.operators[op].routes[rte].color || "#0d6efd"; const isDashed = state.operators[op].routes[rte].category === "proposed"; const segments = getValidSegments(routeRefs); const opacity = isActive ? 1.0 : 0.6;
+            for (let seg of segments) {
+                const s1 = state.stopDatabase[seg.startId]; const s2 = state.stopDatabase[seg.endId]; const fullLatLngs = []; let startIndex = routeRefs.findIndex(r => r.id === seg.startId); let endIndex = routeRefs.findIndex(r => r.id === seg.endId);
+                for (let i = startIndex; i < endIndex; i++) { const curr = state.stopDatabase[routeRefs[i].id]; const next = state.stopDatabase[routeRefs[i+1].id]; const path = next.pathFromPrev || [[curr.lat, curr.lon], [next.lat, next.lon]]; if (i === startIndex) fullLatLngs.push(...path); else fullLatLngs.push(...path.slice(1)); }
+                let lineColor = routeColor;
+                if (state.globalColorMode === 'flow') { const time = (seg.dist / 18.0) * 60.0 + 1.5; const crossDemand = (s1.population * s2.pois) + (s2.population * s1.pois); const massFactor = Math.pow(crossDemand, parseFloat(document.getElementById('b1')?.value) || 1.0); const timePenalty = Math.pow(time, parseFloat(document.getElementById('b2')?.value) || 1.3); const b0 = parseFloat(document.getElementById('b0')?.value) || 1.5; let flow = Math.max(5, Math.floor((massFactor / timePenalty) * b0 * 0.01)); lineColor = "#198754"; if (flow > 250) lineColor = "#fd7e14"; if (flow > 700) lineColor = "#dc3545"; }
+                const weight = isActive ? 8 : 4; const line = L.polyline(fullLatLngs, { color: lineColor, weight: weight, opacity: opacity, dashArray: isDashed ? '8, 8' : null }).addTo(state.routeLayerGroups[key]); if (isActive) line.bringToFront(); line.bindTooltip(`${rte}: ${s1.name} ➡️ ${s2.name}<br>${seg.dist.toFixed(2)} km`);
+            }
         }
-    }}
+    }
 }
 
 map.on('click', async (e) => {
