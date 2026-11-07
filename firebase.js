@@ -41,16 +41,83 @@ export function setupRealtimeListener() {
             else { state.isViewingShared = true; document.getElementById('userStatusBar').style.display = 'none'; const banner = document.getElementById('shareStatusBanner'); banner.style.display = 'block'; banner.className = ''; banner.innerText = "👁️ Read-Only View"; }
             
             const parsed = JSON.parse(docData.data);
-            if (parsed.operators) { for (let op in parsed.operators) { for (let rte in parsed.operators[op].routes) { const route = parsed.operators[op].routes[rte]; if (route.stopIds && !route.stopRefs) { route.stopRefs = route.stopIds.map(id => ({ id, isEndStop: false })); delete route.stopIds; } } } }
-            state.stopDatabase = parsed.stopDatabase || {}; state.nextStopId = parsed.nextStopId || 1;
-            state.operators = parsed.operators || { "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, locked: false, creator: "", category: "current", color: "#0d6efd", actualRidership: 0 } } } };
-            state.activeRouteName = parsed.activeRouteName || null; state.activeOperatorName = parsed.activeOperatorName || null;
+            
+            if (parsed.operators) { 
+                for (let op in parsed.operators) { 
+                    for (let rte in parsed.operators[op].routes) { 
+                        const route = parsed.operators[op].routes[rte]; 
+                        if (route.stopIds && !route.stopRefs) { 
+                            route.stopRefs = route.stopIds.map(id => ({ id, isEndStop: false })); 
+                            delete route.stopIds; 
+                        } 
+                    } 
+                } 
+            }
+            
+            // SANITIZE DATA: Remove stops with missing/invalid coordinates
+            state.stopDatabase = parsed.stopDatabase || {}; 
+            for (let id in state.stopDatabase) {
+                let s = state.stopDatabase[id];
+                s.lat = parseFloat(s.lat);
+                s.lon = parseFloat(s.lon);
+                if (isNaN(s.lat) || isNaN(s.lon)) {
+                    console.warn("Removing stop with invalid coordinates:", id, s);
+                    delete state.stopDatabase[id];
+                    // Also remove from any routes
+                    if (parsed.operators) {
+                        for (let op in parsed.operators) {
+                            for (let rte in parsed.operators[op].routes) {
+                                if (parsed.operators[op].routes[rte].stopRefs) {
+                                    parsed.operators[op].routes[rte].stopRefs = parsed.operators[op].routes[rte].stopRefs.filter(r => r.id !== id);
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    s.population = parseInt(s.population) || 0;
+                    s.pois = parseInt(s.pois) || 0;
+                }
+            }
+
+            state.nextStopId = parsed.nextStopId || 1;
+            
+            if (!parsed.operators || Object.keys(parsed.operators).length === 0) {
+                if (Object.keys(state.stopDatabase).length > 0) {
+                    const allStops = Object.keys(state.stopDatabase);
+                    state.operators = {
+                        "Recovered Operator": { visible: true, routes: { "Recovered Route": { stopRefs: allStops.map(id => ({ id, isEndStop: false })), visible: true, locked: false, creator: state.currentUserEmail || "", category: "current", color: "#0d6efd", actualRidership: 0 } } }
+                    };
+                    state.activeRouteName = "Recovered Route";
+                    state.activeOperatorName = "Recovered Operator";
+                } else {
+                    state.operators = { "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, locked: false, creator: state.currentUserEmail || "", category: "current", color: "#0d6efd", actualRidership: 0 } } } };
+                    state.activeRouteName = null;
+                    state.activeOperatorName = null;
+                }
+            } else {
+                state.operators = parsed.operators;
+                for (let op in state.operators) {
+                    if (!state.operators[op].routes) state.operators[op].routes = {};
+                    if (state.operators[op].visible === undefined) state.operators[op].visible = true;
+                }
+                state.activeRouteName = parsed.activeRouteName || null; 
+                state.activeOperatorName = parsed.activeOperatorName || null;
+                if (state.activeRouteName && !state.activeOperatorName) {
+                    for (let op in state.operators) {
+                        if (state.operators[op].routes[state.activeRouteName]) {
+                            state.activeOperatorName = op;
+                            break;
+                        }
+                    }
+                }
+            }
+            
             state.isWorkspaceLocked = parsed.isWorkspaceLocked || false; state.globalColorMode = parsed.globalColorMode || 'flow'; state.showCatchment = parsed.showCatchment || false;
             
             if(document.getElementById('colorModeSelect')) document.getElementById('colorModeSelect').value = state.globalColorMode;
             if(document.getElementById('catchmentToggle')) document.getElementById('catchmentToggle').checked = state.showCatchment;
             
-            if (parsed.weights) { if(document.getElementById('w_edu')) document.getElementById('w_edu').value = parsed.weights.edu; /*... other weights ...*/ }
+            if (parsed.weights) { if(document.getElementById('w_edu')) document.getElementById('w_edu').value = parsed.weights.edu; }
             if (parsed.sliders) {
                 if(document.getElementById('b0')) document.getElementById('b0').value = parsed.sliders.b0;
                 if(document.getElementById('b1')) document.getElementById('b1').value = parsed.sliders.b1;
@@ -100,7 +167,8 @@ export async function loadWorkspaceList() {
 
         if (state.allMyWorkspaces.length === 0) {
             const newId = 'ws_' + Math.random().toString(36).substr(2, 9) + Date.now().toString(36);
-            await setDoc(doc(db, "workspaces", newId), { ownerId: state.currentUserId, editors: [], data: JSON.stringify({ workspaceName: "My First Workspace", operators: {}, stopDatabase: {} }) });
+            const defaultOperators = { "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, locked: false, creator: state.currentUserEmail || "", category: "current", color: "#0d6efd", actualRidership: 0 } } } };
+            await setDoc(doc(db, "workspaces", newId), { ownerId: state.currentUserId, editors: [], data: JSON.stringify({ workspaceName: "My First Workspace", operators: defaultOperators, stopDatabase: {} }) });
             state.allMyWorkspaces.push({ id: newId, name: "My First Workspace", role: 'owner' });
         }
 
