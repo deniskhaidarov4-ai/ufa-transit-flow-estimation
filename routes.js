@@ -1,5 +1,5 @@
 import { state } from './state.js';
-import { map, updateAllLayerVisibilities } from './map.js';
+import { map, updateAllLayerVisibilities, drawAllRoutes } from './map.js';
 import { saveState } from './firebase.js';
 
 window.selectRoute = function(op, rte) {
@@ -11,8 +11,20 @@ window.selectRoute = function(op, rte) {
     saveState(); window.updateUI();
 };
 
-window.toggleOperatorVisibility = (op, isVisible) => { state.operators[op].visible = isVisible; updateAllLayerVisibilities(); saveState(); };
-window.toggleRouteVisibility = (op, rte, isVisible) => { state.operators[op].routes[rte].visible = isVisible; updateAllLayerVisibilities(); saveState(); };
+window.toggleOperatorVisibility = (op, isVisible) => { 
+    state.operators[op].visible = isVisible; 
+    updateAllLayerVisibilities(); 
+    drawAllRoutes(); 
+    saveState(); 
+};
+
+window.toggleRouteVisibility = (op, rte, isVisible) => { 
+    state.operators[op].routes[rte].visible = isVisible; 
+    updateAllLayerVisibilities(); 
+    drawAllRoutes(); 
+    saveState(); 
+};
+
 window.toggleRouteCategory = (op, rte) => { 
     if (state.isViewingShared) return; 
     const route = state.operators[op].routes[rte]; 
@@ -22,6 +34,7 @@ window.toggleRouteCategory = (op, rte) => {
 
 window.openRouteSettings = function(op, rte) {
     if (state.isViewingShared) return;
+    if (state.isWorkspaceLocked) return alert("Workspace is locked.");
     const route = state.operators[op].routes[rte];
     document.getElementById('rs_name').value = rte; document.getElementById('rs_category').value = route.category || "current"; document.getElementById('rs_color').value = route.color || "#0d6efd";
     const opSelect = document.getElementById('rs_operator'); opSelect.innerHTML = ""; for (let o in state.operators) { const opt = document.createElement('option'); opt.value = o; opt.innerText = o; if (o === op) opt.selected = true; opSelect.appendChild(opt); }
@@ -183,7 +196,6 @@ window.deleteOperator = function(op) {
     const routeCount = Object.keys(state.operators[op].routes).length;
     if (!confirm(`Delete operator "${op}" and its ${routeCount} route(s)? This cannot be undone.`)) return;
 
-    // Tear down each route's layer group and cache entry
     for (let rte in state.operators[op].routes) {
         const key = `${op}||${rte}`;
         if (state.routeLayerGroups[key]) {
@@ -193,7 +205,6 @@ window.deleteOperator = function(op) {
         delete state.routeODCache[key];
     }
 
-    // Deselect if active route was inside this operator
     if (state.activeOperatorName === op) {
         state.activeOperatorName = null;
         state.activeRouteName = null;
