@@ -172,3 +172,35 @@ window.createNewOperator = function() {
     saveState();
     window.updateUI();
 };
+
+window.deleteOperator = function(op) {
+    if (state.isViewingShared) return alert("Read-only view.");
+    if (state.isWorkspaceLocked) return alert("Workspace is locked.");
+    if (!state.operators[op]) return;
+    if (Object.keys(state.operators).length <= 1) {
+        return alert("Cannot delete the last operator. Create another operator first.");
+    }
+    const routeCount = Object.keys(state.operators[op].routes).length;
+    if (!confirm(`Delete operator "${op}" and its ${routeCount} route(s)? This cannot be undone.`)) return;
+
+    // Tear down each route's layer group and cache entry
+    for (let rte in state.operators[op].routes) {
+        const key = `${op}||${rte}`;
+        if (state.routeLayerGroups[key]) {
+            if (map.hasLayer(state.routeLayerGroups[key])) map.removeLayer(state.routeLayerGroups[key]);
+            delete state.routeLayerGroups[key];
+        }
+        delete state.routeODCache[key];
+    }
+
+    // Deselect if active route was inside this operator
+    if (state.activeOperatorName === op) {
+        state.activeOperatorName = null;
+        state.activeRouteName = null;
+    }
+
+    delete state.operators[op];
+
+    saveState();
+    window.updateUI();
+};
