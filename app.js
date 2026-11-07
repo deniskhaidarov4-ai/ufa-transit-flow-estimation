@@ -4,8 +4,6 @@ import { getValidSegments, recalculateModel } from './math.js';
 import { fetchPopulation, fetchPOIs, fetchRoadPath, getDistance } from './api.js';
 import { initAuth, saveState, loadWorkspaceList, setupRealtimeListener, auth, db } from './firebase.js';
 
-const PROJECT_OWNER_EMAIL = "deniskhaidarov4@gmail.com"; 
-
 initAuth();
 
 window.addEventListener('stateUpdated', () => { window.updateUI(); syncSlidersToDOM(); });
@@ -20,9 +18,9 @@ function toggleSection(sectionId) {
 window.toggleSection = toggleSection;
 
 window.canEditActiveRoute = function() { 
-    if (!state.activeRouteName) return false; if (state.isViewingShared) return false; if (state.isWorkspaceLocked) return false;
-    const route = state.operators[state.activeOperatorName].routes[state.activeRouteName];
-    if (route.locked) { if (state.currentUserEmail === PROJECT_OWNER_EMAIL) return true; if (route.creator === state.currentUserEmail) return true; return false; }
+    if (!state.activeRouteName) return false;
+    if (state.isViewingShared) return false;      // read-only share link
+    if (state.isWorkspaceLocked) return false;    // global freeze
     return true;
 };
 
@@ -89,7 +87,7 @@ window.updateUI = function() {
         for (let op in state.operators) { 
             const group = document.createElement('optgroup'); group.label = op; 
             for (let rte in state.operators[op].routes) { 
-                const opt = document.createElement('option'); opt.value = `${op}||${rte}`; opt.innerText = rte + (state.operators[op].routes[rte].locked ? " (Locked)" : ""); 
+                const opt = document.createElement('option'); opt.value = `${op}||${rte}`; opt.innerText = rte; 
                 if (op === state.activeOperatorName && rte === state.activeRouteName) opt.selected = true; 
                 group.appendChild(opt); 
             } 
@@ -111,10 +109,9 @@ window.updateUI = function() {
                 const rteCheckbox = document.createElement('input'); rteCheckbox.type = 'checkbox'; rteCheckbox.checked = route.visible; rteCheckbox.onchange = (e) => { e.stopPropagation(); window.toggleRouteVisibility(op, rte, e.target.checked); };
                 const colorDot = document.createElement('span'); colorDot.className = 'color-dot'; colorDot.style.backgroundColor = route.color || '#0d6efd'; colorDot.onclick = (e) => { e.stopPropagation(); window.openRouteSettings(op, rte); };
                 const rteLabel = document.createElement('label'); rteLabel.innerHTML = `${rte} <span class="badge ${route.category}">${route.category}</span>`; rteLabel.querySelector('.badge').addEventListener('click', (e) => { e.stopPropagation(); window.toggleRouteCategory(op, rte); });
-                const lockIcon = document.createElement('span'); lockIcon.className = 'lock-icon'; lockIcon.innerText = route.locked ? "🔒" : "🔓"; lockIcon.onclick = (e) => { e.stopPropagation(); window.toggleRouteLock(op, rte); };
                 const settingsIcon = document.createElement('span'); settingsIcon.className = 'settings-icon'; settingsIcon.innerText = "⚙️"; settingsIcon.onclick = (e) => { e.stopPropagation(); window.openRouteSettings(op, rte); };
-                rteDiv.onclick = (e) => { if(e.target !== rteCheckbox && e.target !== lockIcon && e.target !== colorDot && e.target !== settingsIcon && e.target.tagName !== 'SPAN') window.selectRoute(op, rte); };
-                rteDiv.appendChild(rteCheckbox); rteDiv.appendChild(colorDot); rteDiv.appendChild(rteLabel); rteDiv.appendChild(lockIcon); rteDiv.appendChild(settingsIcon); opDiv.appendChild(rteDiv);
+                rteDiv.onclick = (e) => { if(e.target !== rteCheckbox && e.target !== colorDot && e.target !== settingsIcon && e.target.tagName !== 'SPAN') window.selectRoute(op, rte); };
+                rteDiv.appendChild(rteCheckbox); rteDiv.appendChild(colorDot); rteDiv.appendChild(rteLabel); rteDiv.appendChild(settingsIcon); opDiv.appendChild(rteDiv);
             }
             tree.appendChild(opDiv);
         }
@@ -146,8 +143,12 @@ window.selectRoute = function(op, rte) {
 
 window.toggleOperatorVisibility = (op, isVisible) => { state.operators[op].visible = isVisible; updateAllLayerVisibilities(); saveState(); };
 window.toggleRouteVisibility = (op, rte, isVisible) => { state.operators[op].routes[rte].visible = isVisible; updateAllLayerVisibilities(); saveState(); };
-window.toggleRouteLock = (op, rte) => { if (state.isViewingShared) return; const route = state.operators[op].routes[rte]; if (state.currentUserEmail !== PROJECT_OWNER_EMAIL && route.creator !== state.currentUserEmail) return alert("Locked."); route.locked = !route.locked; saveState(); window.updateUI(); };
-window.toggleRouteCategory = (op, rte) => { if (state.isViewingShared) return; if (state.currentUserEmail !== PROJECT_OWNER_EMAIL && state.operators[op].routes[rte].creator !== state.currentUserEmail) return alert("Locked."); const route = state.operators[op].routes[rte]; route.category = route.category === "current" ? "proposed" : "current"; saveState(); window.updateUI(); };
+window.toggleRouteCategory = (op, rte) => { 
+    if (state.isViewingShared) return; 
+    const route = state.operators[op].routes[rte]; 
+    route.category = route.category === "current" ? "proposed" : "current"; 
+    saveState(); window.updateUI(); 
+};
 
 window.toggleAddMode = function() {
     if (!state.activeRouteName) return alert("Select a route first.");
@@ -159,7 +160,6 @@ window.toggleAddMode = function() {
 
 window.openRouteSettings = function(op, rte) {
     if (state.isViewingShared) return;
-    if (state.currentUserEmail !== PROJECT_OWNER_EMAIL && state.operators[op].routes[rte].creator !== state.currentUserEmail) return alert("Locked.");
     const route = state.operators[op].routes[rte];
     document.getElementById('rs_name').value = rte; document.getElementById('rs_category').value = route.category || "current"; document.getElementById('rs_color').value = route.color || "#0d6efd";
     const opSelect = document.getElementById('rs_operator'); opSelect.innerHTML = ""; for (let o in state.operators) { const opt = document.createElement('option'); opt.value = o; opt.innerText = o; if (o === op) opt.selected = true; opSelect.appendChild(opt); }
@@ -214,6 +214,15 @@ document.getElementById('closeRouteSettingsBtn')?.addEventListener('click', () =
         if(document.getElementById(id)) document.getElementById(id).value = val;
         
         drawAllRoutes(); recalculateModel(); saveState(); 
+    });
+});
+
+// Attraction weight inputs now live inside the calibration modal
+['w_edu', 'w_health', 'w_retail', 'w_food', 'w_office'].forEach(id => {
+    document.getElementById(id)?.addEventListener('change', () => {
+        // Persist new weights; POIs already fetched keep their stored score until re-fetched.
+        saveState();
+        recalculateModel();
     });
 });
 
