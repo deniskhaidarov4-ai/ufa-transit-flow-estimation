@@ -44,11 +44,16 @@ export async function fetchRoadPath(s1, s2) {
     try {
         const response = await fetch(url); 
         if (!response.ok) {
-            console.warn("OSRM API Rate Limit or Error (Status:", response.status, "). Falling back to straight line.");
-            return [[s1.lat, s1.lon], [s2.lat, s2.lon]];
+            console.warn(`OSRM API Error (Status: ${response.status}). This usually means you are clicking too fast and hitting the rate limit.`);
+            return null; // Return null so we don't cache a straight line
         }
         const data = await response.json();
-        if (data.routes && data.routes.length > 0) { return data.routes[0].geometry.coordinates.map(coord => [coord[1], coord[0]]); }
-    } catch (e) { console.error("OSRM Fetch Error:", e); } 
-    return [[s1.lat, s1.lon], [s2.lat, s2.lon]];
+        if (data.routes && data.routes.length > 0) { 
+            return data.routes[0].geometry.coordinates.map(coord => [coord[1], coord[0]]); 
+        }
+        return null;
+    } catch (e) { 
+        console.error("OSRM Fetch Error:", e); 
+        return null; 
+    } 
 }
