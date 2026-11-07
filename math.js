@@ -2,11 +2,41 @@ import { state } from './state.js';
 import { getRoadDistance } from './api.js';
 
 export function getValidSegments(routeStopRefs) {
-    const segments = []; let currentStartId = null; let currentDist = 0;
+    const segments = []; 
+    let currentStartId = null; 
+    let currentDist = 0;
+    let currentPath = [];
+
     for (let i = 0; i < routeStopRefs.length; i++) {
-        const ref = routeStopRefs[i]; const s = state.stopDatabase[ref.id]; if (!s) continue;
-        if (i > 0) { const prev = state.stopDatabase[routeStopRefs[i-1].id]; currentDist += getRoadDistance(s.pathFromPrev, prev, s); }
-        if (!s.isWaypoint) { if (currentStartId !== null) segments.push({ startId: currentStartId, endId: s.id, dist: currentDist, isEndStop: ref.isEndStop }); currentStartId = s.id; currentDist = 0; }
+        const ref = routeStopRefs[i]; 
+        const s = state.stopDatabase[ref.id]; 
+        if (!s || isNaN(s.lat) || isNaN(s.lon)) continue;
+        
+        if (i > 0) {
+            const prev = state.stopDatabase[routeStopRefs[i-1].id]; 
+            if (prev && !isNaN(prev.lat) && !isNaN(prev.lon)) {
+                currentDist += getRoadDistance(s.pathFromPrev, prev, s);
+                
+                const stepPath = (s.pathFromPrev && Array.isArray(s.pathFromPrev) && s.pathFromPrev.length > 0) ? s.pathFromPrev : [[prev.lat, prev.lon], [s.lat, s.lon]];
+                if (currentPath.length === 0) currentPath.push(...stepPath);
+                else currentPath.push(...stepPath.slice(1));
+            }
+        }
+
+        if (!s.isWaypoint) { 
+            if (currentStartId !== null) {
+                segments.push({ 
+                    startId: currentStartId, 
+                    endId: s.id, 
+                    dist: currentDist, 
+                    isEndStop: ref.isEndStop,
+                    path: [...currentPath] // Store the accumulated path
+                }); 
+            }
+            currentStartId = s.id; 
+            currentDist = 0; 
+            currentPath = []; 
+        }
     }
     return segments;
 }
