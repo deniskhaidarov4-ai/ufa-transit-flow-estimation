@@ -59,6 +59,7 @@ export function setupRealtimeListener() {
                         } else {
                             route.stopRefs = [];
                         }
+                        delete route.locked;   // Remove legacy per-route lock flag
                     } 
                 } 
             }
@@ -87,12 +88,12 @@ export function setupRealtimeListener() {
                 if (Object.keys(state.stopDatabase).length > 0) {
                     const allStops = Object.keys(state.stopDatabase);
                     state.operators = {
-                        "Recovered Operator": { visible: true, routes: { "Recovered Route": { stopRefs: allStops.map(id => ({ id, isEndStop: false })), visible: true, locked: false, creator: state.currentUserEmail || "", category: "current", color: "#0d6efd", actualRidership: 0 } } }
+                        "Recovered Operator": { visible: true, routes: { "Recovered Route": { stopRefs: allStops.map(id => ({ id, isEndStop: false })), visible: true, creator: state.currentUserEmail || "", category: "current", color: "#0d6efd", actualRidership: 0 } } }
                     };
                     state.activeRouteName = "Recovered Route";
                     state.activeOperatorName = "Recovered Operator";
                 } else {
-                    state.operators = { "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, locked: false, creator: state.currentUserEmail || "", category: "current", color: "#0d6efd", actualRidership: 0 } } } };
+                    state.operators = { "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, creator: state.currentUserEmail || "", category: "current", color: "#0d6efd", actualRidership: 0 } } } };
                     state.activeRouteName = null;
                     state.activeOperatorName = null;
                 }
@@ -112,6 +113,12 @@ export function setupRealtimeListener() {
             
             state.isWorkspaceLocked = parsed.isWorkspaceLocked || false; state.globalColorMode = parsed.globalColorMode || 'flow'; state.showCatchment = parsed.showCatchment || false;
             if (parsed.sliders) { state.sliders = parsed.sliders; }
+            if (parsed.weights) {
+                ['edu', 'health', 'retail', 'food', 'office'].forEach(k => {
+                    const el = document.getElementById('w_' + k);
+                    if (el && parsed.weights[k] !== undefined) el.value = parsed.weights[k];
+                });
+            }
             
             if(document.getElementById('colorModeSelect')) document.getElementById('colorModeSelect').value = state.globalColorMode;
             if(document.getElementById('catchmentToggle')) document.getElementById('catchmentToggle').checked = state.showCatchment;
@@ -156,7 +163,7 @@ export async function loadWorkspaceList() {
 
         if (state.allMyWorkspaces.length === 0) {
             const newId = 'ws_' + Math.random().toString(36).substr(2, 9) + Date.now().toString(36);
-            const defaultOperators = { "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, locked: false, creator: state.currentUserEmail || "", category: "current", color: "#0d6efd", actualRidership: 0 } } } };
+            const defaultOperators = { "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, creator: state.currentUserEmail || "", category: "current", color: "#0d6efd", actualRidership: 0 } } } };
             await setDoc(doc(db, "workspaces", newId), { ownerId: state.currentUserId, editors: [], data: JSON.stringify({ workspaceName: "My First Workspace", operators: defaultOperators, stopDatabase: {} }) });
             state.allMyWorkspaces.push({ id: newId, name: "My First Workspace", role: 'owner' });
         }
