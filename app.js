@@ -1,6 +1,6 @@
 import { state } from './state.js';
 import { drawAllRoutes } from './map.js';
-import { recalculateModel, computeRouteOD, solveBeta0, bumpModelVersion, bumpStopVersion } from './math.js';
+import { recalculateModel, computeRouteOD, solveBeta0, bumpModelVersion, bumpStopVersion, getAffectedSegmentKeys, invalidateSegmentsForStop, bumpSegmentCacheVersion } from './math.js';
 import { fetchRoadPath, getDistance } from './api.js';
 import { initAuth, saveState, loadWorkspaceList } from './firebase.js';
 import { updateUI, syncSlidersToDOM, populateGlobalCalibration, updateCalibSummary, toggleSection } from './ui.js';
@@ -8,50 +8,109 @@ import './routes.js';
 import './stops.js';
 import './workspace.js';
 
+// ── Instrument pendingFetches for the busy indicator ──
+let _pendingFetches = state.pendingFetches || 0;
+Object.defineProperty(state, 'pendingFetches', {
+    get() { return _pendingFetches; },
+    set(v) {
+        _pendingFetches = v;
+        const el = document.getElementById('busyIndicator');
+        if (el) el.classList.toggle('show', _pendingFetches > 0);
+    },
+    configurable: true
+});
+
 initAuth();
 
-window.canEditActiveRoute = function() { 
-    if (!state.activeRouteName) return false;
+window.canEditWorkspace = function() {
     if (state.isViewingShared) return false;
     if (state.isWorkspaceLocked) return false;
     return true;
+};
+
+window.canEditActiveRoute = function() { 
+    if (!state.activeRouteName) return false;
+    return window.canEditWorkspace();
 };
 
 let isUpdatingPaths = false;
 window.updateRoutePaths = async function() {
     if (isUpdatingPaths) return; 
     isUpdatingPaths = true;
+    state.pendingFetches++;
 
-    const activeOp = state.activeOperatorName;
-    const activeRte = state.activeRouteName;
-    if (!activeOp || !activeRte) { isUpdatingPaths = false; return; }
-    
-    const route = state.operators[activeOp].routes[activeRte];
-    let pathsUpdated = false; 
-    
-    for (let i = 0; i < route.stopRefs.length - 1; i++) {
-        const s1 = state.stopDatabase[route.stopRefs[i].id]; 
-        const s2 = state.stopDatabase[route.stopRefs[i+1].id];
+    try {
+        const activeOp = state.activeOperatorName;
+        const activeRte = state.activeRouteName;
+        if (!activeOp || !activeRte) return;
         
-        if (!s2.pathFromPrev || s2.pathPrevFromId !== s1.id) { 
-            if (pathsUpdated) await new Promise(r => setTimeout(r, 1100)); 
+        const route = state.operators[activeOp].routes[activeRte];
+        let pathsUpdated = false; 
+        
+        for (let i = 0; i < route.stopRefs.length - 1; i++) {
+            const s1 = state.stopDatabase[route.stopRefs[i].id]; 
+            const s2 = state.stopDatabase[route.stopRefs[i+1].id];
+            if (!s1 || !s2) continue;
+            const key = `${route.stopRefs[i].id}||${route.stopRefs[i+1].id}`;
             
-            const path = await fetchRoadPath(s1, s2); 
-            s2.pathFromPrev = path; 
-            s2.pathPrevFromId = s1.id; 
-            bumpStopVersion(s2.id);
-            pathsUpdated = true;
+            if (!state.segmentCache[key]) { 
+                if (pathsUpdated) await new Promise(r => setTimeout(r, 1100)); 
+                const path = await fetchRoadPath(s1, s2); 
+                state.segmentCache[key] = path;
+                pathsUpdated = true;
+            }
         }
+        
+        if (pathsUpdated) {
+            bumpSegmentCacheVersion();
+        }
+        
+        drawAllRoutes(); 
+        recalculateModel();
+        
+        if (pathsUpdated) {
+            window.saveState();
+        }
+    } finally {
+        state.pendingFetches--;
+        isUpdatingPaths = false;
     }
-    
-    drawAllRoutes(); 
-    recalculateModel();
-    
-    if (pathsUpdated) {
-        window.saveState();
+};
+
+// Eager cross-route refresh after a stop drag.
+window.refreshAffectedSegments = async function(stopId) {
+    state.pendingFetches++;
+    try {
+        const keys = getAffectedSegmentKeys(stopId);
+        // Stop coordinates changed → every segment touching this stop is now stale.
+        invalidateSegmentsForStop(stopId);
+
+        let fetched = 0;
+        for (const key of keys) {
+            if (state.segmentCache[key]) continue;
+            const parts = key.split('||');
+            const s1 = state.stopDatabase[parts[0]];
+            const s2 = state.stopDatabase[parts[1]];
+            if (!s1 || !s2) continue;
+            if (fetched > 0) await new Promise(r => setTimeout(r, 1100));
+            const path = await fetchRoadPath(s1, s2);
+            state.segmentCache[key] = path;
+            fetched++;
+        }
+
+        if (fetched > 0) {
+            bumpSegmentCacheVersion();
+        }
+
+        drawAllRoutes();
+        recalculateModel();
+
+        if (fetched > 0) {
+            window.saveState();
+        }
+    } finally {
+        state.pendingFetches--;
     }
-    
-    isUpdatingPaths = false;
 };
 
 window.saveState = saveState;
@@ -185,6 +244,7 @@ let calibOpenB0 = null;
 let calibPreviewActive = false;
 
 function openGlobalCalibrationModal() {
+    if (state.isViewingShared) return;
     calibOpenB0 = state.sliders?.b0 ?? 1.5;
     calibPreviewActive = false;
     populateGlobalCalibration();
@@ -207,6 +267,7 @@ document.getElementById('openGlobalCalibrationBtn')?.addEventListener('click', o
 document.getElementById('closeGlobalCalibrationBtn')?.addEventListener('click', closeGlobalCalibrationModal);
 
 document.getElementById('calibPreviewBtn')?.addEventListener('click', () => {
+    if (state.isViewingShared) return;
     const result = solveBeta0();
     if (!result) return alert("Enter annual ridership for at least one route with non-zero model output.");
     const clamped = Math.max(0.1, Math.min(10, result.solved));
@@ -220,6 +281,7 @@ document.getElementById('calibPreviewBtn')?.addEventListener('click', () => {
 });
 
 document.getElementById('calibrateWorkspaceBtn')?.addEventListener('click', () => {
+    if (state.isViewingShared) return;
     const result = solveBeta0();
     if (!result) return alert("Enter annual ridership for at least one route with non-zero model output.");
     const clamped = Math.max(0.1, Math.min(10, result.solved));
@@ -257,6 +319,7 @@ document.getElementById('addStopToggle')?.addEventListener('click', window.toggl
 document.getElementById('routeSelect')?.addEventListener('change', (e) => { if (state.isViewingShared) return; if (!e.target.value) { state.activeOperatorName = null; state.activeRouteName = null; saveState(); window.updateUI(); } else { const [op, rte] = e.target.value.split('||'); window.selectRoute(op, rte); } });
 document.getElementById('colorModeSelect')?.addEventListener('change', (e) => { state.globalColorMode = e.target.value; drawAllRoutes(); saveState(); });
 document.getElementById('catchmentToggle')?.addEventListener('change', (e) => { state.showCatchment = e.target.checked; drawAllRoutes(); saveState(); });
+document.getElementById('inventoryToggle')?.addEventListener('change', (e) => { state.inventoryMode = e.target.checked; drawAllRoutes(); saveState(); });
 document.getElementById('openCalibrationBtn')?.addEventListener('click', () => {
     syncSlidersToDOM();
     document.getElementById('calibrationModal').classList.add('show');
@@ -285,6 +348,7 @@ document.getElementById('closeRouteSettingsBtn')?.addEventListener('click', () =
 document.getElementById('applyRouteSettingsBtn')?.addEventListener('click', () => {
     if (!window.currentSettingsContext) return;
     if (state.isViewingShared) return;
+    if (state.isWorkspaceLocked) return;
     
     const { op, rte } = window.currentSettingsContext;
     const newName = document.getElementById('rs_name').value.trim();
