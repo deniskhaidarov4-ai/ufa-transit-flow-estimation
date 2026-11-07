@@ -100,7 +100,15 @@ export async function loadWorkspaceList() {
 
         if (state.allMyWorkspaces.length === 0) {
             const newId = 'ws_' + Math.random().toString(36).substr(2, 9) + Date.now().toString(36);
-            await setDoc(doc(db, "workspaces", newId), { ownerId: state.currentUserId, editors: [], data: JSON.stringify({ workspaceName: "My First Workspace", operators: {}, stopDatabase: {} }) });
+            await setDoc(doc(db, "workspaces", newId), { 
+                ownerId: state.currentUserId, 
+                editors: [], 
+                data: JSON.stringify({ 
+                    workspaceName: "My First Workspace", 
+                    operators: { "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, locked: false, creator: state.currentUserEmail, category: "current", color: "#0d6efd", actualRidership: 0 } } } }, 
+                    stopDatabase: {} 
+                }) 
+            });
             state.allMyWorkspaces.push({ id: newId, name: "My First Workspace", role: 'owner' });
         }
 
