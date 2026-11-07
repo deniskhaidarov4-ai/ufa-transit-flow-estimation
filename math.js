@@ -13,12 +13,43 @@ export function bumpStopVersion(stopId) {
     if (s) s.dataVersion = (s.dataVersion || 0) + 1;
 }
 
+export function bumpSegmentCacheVersion() {
+    state.segmentCacheVersion = (state.segmentCacheVersion || 0) + 1;
+}
+
 export function invalidateRouteCache(op, rte) {
     delete state.routeODCache[`${op}||${rte}`];
 }
 
 export function invalidateAllRouteCache() {
     state.routeODCache = {};
+}
+
+// Delete every segment (prev||cur) that has stopId as an endpoint.
+export function invalidateSegmentsForStop(stopId) {
+    for (const key in state.segmentCache) {
+        const parts = key.split('||');
+        if (parts[0] === stopId || parts[1] === stopId) {
+            delete state.segmentCache[key];
+        }
+    }
+}
+
+// Collect every segment key (prev||cur) touching stopId across all routes.
+export function getAffectedSegmentKeys(stopId) {
+    const keys = new Set();
+    for (let op in state.operators) {
+        const routes = state.operators[op].routes || {};
+        for (let rte in routes) {
+            const refs = routes[rte].stopRefs || [];
+            for (let i = 0; i < refs.length; i++) {
+                if (refs[i].id !== stopId) continue;
+                if (i > 0) keys.add(`${refs[i-1].id}||${stopId}`);
+                if (i < refs.length - 1) keys.add(`${stopId}||${refs[i+1].id}`);
+            }
+        }
+    }
+    return keys;
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -35,7 +66,7 @@ export function tripLengthMultiplier(km) {
 }
 
 // ─────────────────────────────────────────────────────────────
-// Segments builder
+// Segments builder — reads from state.segmentCache
 // ─────────────────────────────────────────────────────────────
 export function getValidSegments(routeStopRefs) {
     if (!Array.isArray(routeStopRefs)) return [];
@@ -62,9 +93,11 @@ export function getValidSegments(routeStopRefs) {
                 const pLat = parseFloat(prev.lat);
                 const pLon = parseFloat(prev.lon);
                 if (!isNaN(pLat) && !isNaN(pLon)) {
-                    currentDist += getRoadDistance(s.pathFromPrev, prev, s);
+                    const segKey = `${prevRef.id}||${s.id}`;
+                    const cachedPath = state.segmentCache[segKey];
+                    currentDist += getRoadDistance(cachedPath, prev, s);
                     
-                    const stepPath = (s.pathFromPrev && Array.isArray(s.pathFromPrev) && s.pathFromPrev.length > 0) ? s.pathFromPrev : [[pLat, pLon], [s.lat, s.lon]];
+                    const stepPath = (cachedPath && Array.isArray(cachedPath) && cachedPath.length > 0) ? cachedPath : [[pLat, pLon], [s.lat, s.lon]];
                     if (currentPath.length === 0) currentPath.push(...stepPath);
                     else currentPath.push(...stepPath.slice(1));
                 }
@@ -104,9 +137,10 @@ export function computeRouteOD(op, rte) {
         stopVersions[r.id] = s?.dataVersion ?? 0;
     }
     const modelVersion = state.modelVersion || 0;
+    const segVer = state.segmentCacheVersion || 0;
 
     const cached = state.routeODCache[`${op}||${rte}`];
-    if (cached && cached.stopRefsHash === stopRefsHash && cached.modelVersion === modelVersion) {
+    if (cached && cached.stopRefsHash === stopRefsHash && cached.modelVersion === modelVersion && cached.segmentCacheVersion === segVer) {
         let stale = false;
         for (const id in stopVersions) {
             if (cached.stopVersions[id] !== stopVersions[id]) { stale = true; break; }
@@ -117,7 +151,7 @@ export function computeRouteOD(op, rte) {
     const segments = getValidSegments(stopRefs);
     if (segments.length === 0) {
         const result = { orderedIds: [], segments: [], flowByOD: {}, segmentLoads: [], totalBoardings: 0 };
-        state.routeODCache[`${op}||${rte}`] = { result, stopRefsHash, stopVersions, modelVersion };
+        state.routeODCache[`${op}||${rte}`] = { result, stopRefsHash, stopVersions, modelVersion, segmentCacheVersion: segVer };
         return result;
     }
 
@@ -161,8 +195,6 @@ export function computeRouteOD(op, rte) {
             const multiplier = tripLengthMultiplier(odDist);
             const flow = Math.floor(rawFlow * multiplier);
 
-            // Store evaluated pair (including zero) so callers can distinguish
-            // "evaluated, no demand" from "not modeled here" (beyond end-stop / below diagonal).
             if (!flowByOD[originId]) flowByOD[originId] = {};
             flowByOD[originId][destId] = (flowByOD[originId][destId] || 0) + flow;
 
@@ -181,7 +213,7 @@ export function computeRouteOD(op, rte) {
     });
 
     const result = { orderedIds, segments, flowByOD, segmentLoads, totalBoardings };
-    state.routeODCache[`${op}||${rte}`] = { result, stopRefsHash, stopVersions, modelVersion };
+    state.routeODCache[`${op}||${rte}`] = { result, stopRefsHash, stopVersions, modelVersion, segmentCacheVersion: segVer };
     return result;
 }
 
