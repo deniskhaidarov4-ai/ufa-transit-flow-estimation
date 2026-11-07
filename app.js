@@ -48,10 +48,13 @@ window.updateRoutePaths = async function() {
             const path = await fetchRoadPath(s1, s2); 
             s2.pathFromPrev = path; 
             s2.pathPrevFromId = s1.id; 
-            drawAllRoutes(); 
         }
     }
+    
+    // Only redraw the map once all paths are calculated
+    drawAllRoutes(); 
     recalculateModel();
+    
     isUpdatingPaths = false;
 };
 
