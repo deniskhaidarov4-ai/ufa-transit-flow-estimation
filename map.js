@@ -32,7 +32,6 @@ export function drawAllRoutes() {
     globalMarkerLayer.clearLayers(); catchmentLayer.clearLayers(); 
     const canEdit = window.canEditActiveRoute();
     
-    // 1. Draw Catchments
     if (state.showCatchment && state.activeRouteName && state.activeOperatorName) { 
         const routeRefs = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.stopRefs; 
         if (routeRefs) {
@@ -46,11 +45,10 @@ export function drawAllRoutes() {
         }
     }
     
-    // 2. Draw Markers
     for (let id in state.stopDatabase) {
         try {
             const s = state.stopDatabase[id]; 
-            if (isNaN(s.lat) || isNaN(s.lon)) continue; // Skip invalid coordinates
+            if (isNaN(s.lat) || isNaN(s.lon)) continue; 
 
             let isUsedByActive = false; 
             if (state.activeRouteName && state.activeOperatorName) { 
@@ -108,7 +106,6 @@ export function drawAllRoutes() {
         }
     }
     
-    // 3. Draw Lines
     for (let op in state.operators) { 
         const routes = state.operators[op].routes || {};
         for (let rte in routes) {
@@ -163,7 +160,6 @@ export function drawAllRoutes() {
         }
     }
     
-    // 4. Enforce Z-Index (Bring markers to top)
     if (map.hasLayer(globalMarkerLayer)) globalMarkerLayer.bringToFront();
     if (map.hasLayer(catchmentLayer)) catchmentLayer.bringToFront();
 }
