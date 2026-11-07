@@ -16,12 +16,6 @@ export const db = getFirestore(app);
 
 setPersistence(auth, browserLocalPersistence).catch((error) => { console.error(error); });
 
-/**
- * Persist workspace state to Firestore (debounced).
- * @param {boolean} force - If true, bypass the canEditActiveRoute() guard.
- *   Used by the Global Lock toggle, which must persist even though it
- *   locks the very workspace it's saving into.
- */
 export async function saveState(force = false) {
     if (state.isViewingShared || !state.isFirebaseReady || !state.activeWorkspaceId) return;
     if (!force && !window.canEditActiveRoute()) return;
@@ -31,7 +25,8 @@ export async function saveState(force = false) {
             workspaceName: (state.allMyWorkspaces.find(w => w.id === state.activeWorkspaceId) || {}).name || "Workspace",
             stopDatabase: state.stopDatabase, nextStopId: state.nextStopId, operators: state.operators, activeRouteName: state.activeRouteName, activeOperatorName: state.activeOperatorName, isWorkspaceLocked: state.isWorkspaceLocked, globalColorMode: state.globalColorMode, showCatchment: state.showCatchment, ownerId: state.currentWorkspaceOwnerId,
             weights: { edu: document.getElementById('w_edu')?.value || 4, health: document.getElementById('w_health')?.value || 3, retail: document.getElementById('w_retail')?.value || 2, food: document.getElementById('w_food')?.value || 1, office: document.getElementById('w_office')?.value || 3.5 },
-            sliders: state.sliders
+            sliders: state.sliders,
+            tripPenalty: state.tripPenalty
         };
         try { await setDoc(doc(db, "workspaces", state.activeWorkspaceId), { data: JSON.stringify(dataToSave), ownerId: state.currentWorkspaceOwnerId, editors: state.currentWorkspaceEditors }); } catch (e) { console.error(e); } finally { setTimeout(() => { state.isSavingLocally = false; }, 2000); }
     }, 1000);
@@ -66,7 +61,9 @@ export function setupRealtimeListener() {
                         } else {
                             route.stopRefs = [];
                         }
-                        delete route.locked;   // Remove legacy per-route lock flag
+                        delete route.locked;
+                        delete route.actualRidership;
+                        if (route.annualRidership === undefined) route.annualRidership = 0;
                     } 
                 } 
             }
@@ -79,6 +76,7 @@ export function setupRealtimeListener() {
                 s.lon = parseFloat(s.lon);
                 s.population = parseInt(s.population) || 0;
                 s.pois = parseInt(s.pois) || 0;
+                s.dataVersion = 0;
                 if (isNaN(s.lat) || isNaN(s.lon)) {
                     delete state.stopDatabase[id];
                     hasCorruptedStops = true;
@@ -95,12 +93,12 @@ export function setupRealtimeListener() {
                 if (Object.keys(state.stopDatabase).length > 0) {
                     const allStops = Object.keys(state.stopDatabase);
                     state.operators = {
-                        "Recovered Operator": { visible: true, routes: { "Recovered Route": { stopRefs: allStops.map(id => ({ id, isEndStop: false })), visible: true, creator: state.currentUserEmail || "", category: "current", color: "#0d6efd", actualRidership: 0 } } }
+                        "Recovered Operator": { visible: true, routes: { "Recovered Route": { stopRefs: allStops.map(id => ({ id, isEndStop: false })), visible: true, creator: state.currentUserEmail || "", category: "current", color: "#0d6efd", annualRidership: 0 } } }
                     };
                     state.activeRouteName = "Recovered Route";
                     state.activeOperatorName = "Recovered Operator";
                 } else {
-                    state.operators = { "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, creator: state.currentUserEmail || "", category: "current", color: "#0d6efd", actualRidership: 0 } } } };
+                    state.operators = { "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, creator: state.currentUserEmail || "", category: "current", color: "#0d6efd", annualRidership: 0 } } } };
                     state.activeRouteName = null;
                     state.activeOperatorName = null;
                 }
@@ -120,17 +118,21 @@ export function setupRealtimeListener() {
             
             state.isWorkspaceLocked = parsed.isWorkspaceLocked || false; state.globalColorMode = parsed.globalColorMode || 'flow'; state.showCatchment = parsed.showCatchment || false;
             if (parsed.sliders) { state.sliders = parsed.sliders; }
+            if (parsed.tripPenalty) { state.tripPenalty = parsed.tripPenalty; }
             if (parsed.weights) {
                 ['edu', 'health', 'retail', 'food', 'office'].forEach(k => {
                     const el = document.getElementById('w_' + k);
                     if (el && parsed.weights[k] !== undefined) el.value = parsed.weights[k];
                 });
             }
-            
+
+            // Cache must be cleared on any reload from Firestore
+            state.routeODCache = {};
+
             if(document.getElementById('colorModeSelect')) document.getElementById('colorModeSelect').value = state.globalColorMode;
             if(document.getElementById('catchmentToggle')) document.getElementById('catchmentToggle').checked = state.showCatchment;
             
-            initLayerGroups(); window.updateUI(); window.populateGlobalCalibration(); updateAllLayerVisibilities();
+            initLayerGroups(); window.updateUI(); updateAllLayerVisibilities();
             window.dispatchEvent(new Event('stateUpdated'));
         }
     }, (error) => { console.error("Listener error:", error); });
@@ -170,7 +172,7 @@ export async function loadWorkspaceList() {
 
         if (state.allMyWorkspaces.length === 0) {
             const newId = 'ws_' + Math.random().toString(36).substr(2, 9) + Date.now().toString(36);
-            const defaultOperators = { "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, creator: state.currentUserEmail || "", category: "current", color: "#0d6efd", actualRidership: 0 } } } };
+            const defaultOperators = { "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, creator: state.currentUserEmail || "", category: "current", color: "#0d6efd", annualRidership: 0 } } } };
             await setDoc(doc(db, "workspaces", newId), { ownerId: state.currentUserId, editors: [], data: JSON.stringify({ workspaceName: "My First Workspace", operators: defaultOperators, stopDatabase: {} }) });
             state.allMyWorkspaces.push({ id: newId, name: "My First Workspace", role: 'owner' });
         }
