@@ -27,6 +27,8 @@ export function buildWorkspacePayload() {
         isWorkspaceLocked: state.isWorkspaceLocked,
         globalColorMode: state.globalColorMode,
         showCatchment: state.showCatchment,
+        inventoryMode: state.inventoryMode,
+        segmentCache: state.segmentCache,
         ownerId: state.currentWorkspaceOwnerId,
         weights: { 
             edu: document.getElementById('w_edu')?.value || 4, 
@@ -42,11 +44,18 @@ export function buildWorkspacePayload() {
 
 export async function saveState(force = false) {
     if (state.isViewingShared || !state.isFirebaseReady || !state.activeWorkspaceId) return;
-    if (!force && !window.canEditActiveRoute()) return;
-    state.isSavingLocally = true; clearTimeout(window.saveTimeout);
+    if (!force && !window.canEditWorkspace()) return;
+    state._isSavingDebounced = true;
+    clearTimeout(window.saveTimeout);
     window.saveTimeout = setTimeout(async () => {
         const dataToSave = buildWorkspacePayload();
-        try { await setDoc(doc(db, "workspaces", state.activeWorkspaceId), { data: JSON.stringify(dataToSave), ownerId: state.currentWorkspaceOwnerId, editors: state.currentWorkspaceEditors }); } catch (e) { console.error(e); } finally { setTimeout(() => { state.isSavingLocally = false; }, 2000); }
+        try { 
+            await setDoc(doc(db, "workspaces", state.activeWorkspaceId), { data: JSON.stringify(dataToSave), ownerId: state.currentWorkspaceOwnerId, editors: state.currentWorkspaceEditors }); 
+        } catch (e) { 
+            console.error(e); 
+        } finally { 
+            setTimeout(() => { state._isSavingDebounced = false; }, 2000); 
+        }
     }, 1000);
 }
 
@@ -100,8 +109,30 @@ export function setupRealtimeListener() {
                     hasCorruptedStops = true;
                 }
             }
-            if (hasCorruptedStops) {
-                console.warn("Cleaned corrupted stops from memory. Saving to DB...");
+
+            // ── Phase 2.1 migration: sweep legacy pathFromPrev into segmentCache ──
+            state.segmentCache = parsed.segmentCache || {};
+            let migratedPaths = false;
+            for (let id in state.stopDatabase) {
+                const s = state.stopDatabase[id];
+                if (s.pathFromPrev && Array.isArray(s.pathFromPrev) && s.pathFromPrev.length > 0 && s.pathPrevFromId) {
+                    const key = `${s.pathPrevFromId}||${id}`;
+                    if (!state.segmentCache[key]) {
+                        state.segmentCache[key] = s.pathFromPrev;
+                        migratedPaths = true;
+                    }
+                }
+                if (s.pathFromPrev !== undefined) { delete s.pathFromPrev; migratedPaths = true; }
+                if (s.pathPrevFromId !== undefined) { delete s.pathPrevFromId; migratedPaths = true; }
+            }
+            if (migratedPaths) {
+                console.log("Phase 2.1: migrated legacy path data into segmentCache.");
+            }
+            state.segmentCacheVersion = (state.segmentCacheVersion || 0) + 1;
+            state.inventoryMode = parsed.inventoryMode || false;
+
+            if (hasCorruptedStops || migratedPaths) {
+                if (hasCorruptedStops) console.warn("Cleaned corrupted stops from memory. Saving to DB...");
                 window.saveState();
             }
 
@@ -148,6 +179,7 @@ export function setupRealtimeListener() {
 
             if(document.getElementById('colorModeSelect')) document.getElementById('colorModeSelect').value = state.globalColorMode;
             if(document.getElementById('catchmentToggle')) document.getElementById('catchmentToggle').checked = state.showCatchment;
+            if(document.getElementById('inventoryToggle')) document.getElementById('inventoryToggle').checked = state.inventoryMode;
             
             initLayerGroups(); window.updateUI(); updateAllLayerVisibilities();
             window.dispatchEvent(new Event('stateUpdated'));
@@ -193,16 +225,13 @@ export async function loadWorkspaceList() {
         const urlParams = new URLSearchParams(window.location.search); 
         const workspaceUrlId = urlParams.get('workspace');
 
-        // Create a default workspace only if user has none AND no URL points elsewhere
         if (state.allMyWorkspaces.length === 0 && !workspaceUrlId) {
             const newId = 'ws_' + Math.random().toString(36).substr(2, 9) + Date.now().toString(36);
             const defaultOperators = { "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, creator: state.currentUserEmail || "", category: "current", color: "#0d6efd", annualRidership: 0 } } } };
-            await setDoc(doc(db, "workspaces", newId), { ownerId: state.currentUserId, editors: [], data: JSON.stringify({ workspaceName: "My First Workspace", operators: defaultOperators, stopDatabase: {} }) });
+            await setDoc(doc(db, "workspaces", newId), { ownerId: state.currentUserId, editors: [], data: JSON.stringify({ workspaceName: "My First Workspace", operators: defaultOperators, stopDatabase: {}, segmentCache: {}, inventoryMode: false }) });
             state.allMyWorkspaces.push({ id: newId, name: "My First Workspace", role: 'owner' });
         }
 
-        // If URL points to a workspace not in the user's list, add a placeholder entry so the selector reflects it.
-        // The realtime listener will handle access checks (owner / editor / read-only).
         if (workspaceUrlId && !state.allMyWorkspaces.find(w => w.id === workspaceUrlId)) {
             state.allMyWorkspaces.push({ id: workspaceUrlId, name: "Shared Workspace", role: 'viewer' });
         }
