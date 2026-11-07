@@ -6,7 +6,7 @@ export const state = {
     stopDatabase: {}, 
     nextStopId: 1,
     operators: {
-        "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, creator: "", category: "current", color: "#0d6efd", actualRidership: 0 } } }
+        "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, creator: "", category: "current", color: "#0d6efd" } } }
     },
     activeRouteName: null,
     activeOperatorName: null,
@@ -21,5 +21,8 @@ export const state = {
     activeUnsubscribe: null, 
     isSavingLocally: false,
     isFirebaseReady: false,
-    sliders: { b0: 1.5, b1: 1.0, b2: 1.3 } // Centralized slider state
+    sliders: { b0: 1.5, b1: 1.0, b2: 1.3 },
+    tripPenalty: { minKm: 0.4, fullKm: 1.0 },
+    modelVersion: 1,
+    routeODCache: {}
 };
