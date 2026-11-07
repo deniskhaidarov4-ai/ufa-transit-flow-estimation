@@ -1,6 +1,6 @@
 import { state } from './state.js';
 import { map, drawAllRoutes, initLayerGroups, updateAllLayerVisibilities } from './map.js';
-import { getValidSegments, recalculateModel } from './math.js';
+import { getValidSegments, recalculateModel, computeRouteOD, solveBeta0, bumpModelVersion, bumpStopVersion, invalidateAllRouteCache } from './math.js';
 import { fetchPopulation, fetchPOIs, fetchRoadPath, getDistance } from './api.js';
 import { initAuth, saveState, loadWorkspaceList, setupRealtimeListener, auth, db } from './firebase.js';
 
@@ -19,8 +19,8 @@ window.toggleSection = toggleSection;
 
 window.canEditActiveRoute = function() { 
     if (!state.activeRouteName) return false;
-    if (state.isViewingShared) return false;      // read-only share link
-    if (state.isWorkspaceLocked) return false;    // global freeze
+    if (state.isViewingShared) return false;
+    if (state.isWorkspaceLocked) return false;
     return true;
 };
 
@@ -46,6 +46,7 @@ window.updateRoutePaths = async function() {
             const path = await fetchRoadPath(s1, s2); 
             s2.pathFromPrev = path; 
             s2.pathPrevFromId = s1.id; 
+            bumpStopVersion(s2.id);
             pathsUpdated = true;
         }
     }
@@ -65,7 +66,6 @@ window.loadWorkspaceList = loadWorkspaceList;
 
 window.updateUI = function() {
     initLayerGroups(); 
-    window.populateGlobalCalibration();
     
     const headerEl = document.getElementById('activeRouteHeader'); 
     const noRouteMsg = document.getElementById('noRouteMessage'); 
@@ -75,7 +75,6 @@ window.updateUI = function() {
         else { headerEl.innerText = `📊 Active Route: None`; if(noRouteMsg) noRouteMsg.style.display = "block"; if(routeInsights) routeInsights.style.display = "none"; if (state.isAddMode) window.toggleAddMode(); }
     }
 
-    // Show "Clear Current Route" only when the active route is a Proposed variant
     const clearBtn = document.getElementById('clearBtn');
     if (clearBtn) {
         const activeRoute = (state.activeRouteName && state.activeOperatorName)
@@ -132,7 +131,6 @@ window.updateUI = function() {
                 rteLabel.innerHTML = `${rte} <span class="badge ${route.category}">${route.category}</span>`;
                 rteLabel.querySelector('.badge').addEventListener('click', (e) => { e.stopPropagation(); window.toggleRouteCategory(op, rte); });
                 
-                // Per-route actions: 🔀 fork (all routes), 🗑️ delete (proposed only)
                 const actionsDiv = document.createElement('div');
                 actionsDiv.className = 'route-actions';
                 
@@ -182,13 +180,15 @@ function syncSlidersToDOM() {
     if(document.getElementById('colorModeSelect')) document.getElementById('colorModeSelect').value = state.globalColorMode;
     if(document.getElementById('catchmentToggle')) document.getElementById('catchmentToggle').checked = state.showCatchment;
     
-    // Sync sliders
     ['b0', 'b1', 'b2'].forEach(id => {
         if(document.getElementById(id)) document.getElementById(id).value = state.sliders[id];
         if(document.getElementById('v' + id.slice(1))) document.getElementById('v' + id.slice(1)).innerText = id === 'b0' ? state.sliders[id].toFixed(1) : state.sliders[id].toFixed(2);
         if(document.getElementById('modal_' + id)) document.getElementById('modal_' + id).value = state.sliders[id];
         if(document.getElementById('modal_v' + id.slice(1))) document.getElementById('modal_v' + id.slice(1)).innerText = id === 'b0' ? state.sliders[id].toFixed(1) : state.sliders[id].toFixed(2);
     });
+
+    if (document.getElementById('tp_minKm')) document.getElementById('tp_minKm').value = state.tripPenalty.minKm;
+    if (document.getElementById('tp_fullKm')) document.getElementById('tp_fullKm').value = state.tripPenalty.fullKm;
 }
 
 window.selectRoute = function(op, rte) {
@@ -225,24 +225,18 @@ window.openRouteSettings = function(op, rte) {
     document.getElementById('routeSettingsModal').classList.add('show'); window.currentSettingsContext = { op, rte };
 };
 
-window.populateGlobalCalibration = function() {
-    const container = document.getElementById('globalCalibrationList'); if (!container) return; container.innerHTML = ""; let hasRoutes = false;
-    for (let op in state.operators) { for (let rte in state.operators[op].routes) { const route = state.operators[op].routes[rte]; if (route.category !== "current") continue; hasRoutes = true; const div = document.createElement('div'); div.style.cssText = "display: flex; align-items: center; justify-content: space-between; gap: 5px; font-size: 13px;"; div.innerHTML = `<span style="flex-grow: 1; font-weight: bold;">${rte}</span><input type="number" id="calib_${op}_${rte}" value="${route.actualRidership || ''}" placeholder="Actual" style="width: 90px; padding: 4px;" data-op="${op}" data-rte="${rte}">`; container.appendChild(div); } }
-    if (!hasRoutes) container.innerHTML = `<div class="hint">No "Current" routes.</div>`;
-};
-
 window.moveStopInRoute = function(index, direction) { if (state.isViewingShared || !window.canEditActiveRoute()) return; const route = state.operators[state.activeOperatorName].routes[state.activeRouteName]; const refs = route.stopRefs; if (index + direction < 0 || index + direction >= refs.length) return; const temp = refs[index]; refs[index] = refs[index + direction]; refs[index + direction] = temp; saveState(); recalculateModel(); window.updateRoutePaths(); };
 window.toggleEndStop = function(index) { if (state.isViewingShared || !window.canEditActiveRoute()) return; const route = state.operators[state.activeOperatorName].routes[state.activeRouteName]; route.stopRefs[index].isEndStop = !route.stopRefs[index].isEndStop; saveState(); recalculateModel(); window.updateUI(); };
 window.toggleStopType = function(stopId) { 
     if (state.isViewingShared || !window.canEditActiveRoute()) return; 
     const s = state.stopDatabase[stopId]; 
     s.isWaypoint = !s.isWaypoint; 
-    // If converting back to a Stop, force a refetch of population
+    bumpStopVersion(stopId);
     if (!s.isWaypoint) { 
         s.population = null; 
         s.pois = null;
-        fetchPopulation(s.lat, s.lon).then(pop => { s.population = pop; drawAllRoutes(); recalculateModel(); }); 
-        fetchPOIs(s.lat, s.lon).then(pois => { s.pois = pois; drawAllRoutes(); recalculateModel(); }); 
+        fetchPopulation(s.lat, s.lon).then(pop => { s.population = pop; bumpStopVersion(stopId); drawAllRoutes(); recalculateModel(); }); 
+        fetchPOIs(s.lat, s.lon).then(pois => { s.pois = pois; bumpStopVersion(stopId); drawAllRoutes(); recalculateModel(); }); 
     } 
     saveState(); drawAllRoutes(); recalculateModel(); 
 };
@@ -252,7 +246,7 @@ window.deleteStopGlobally = function(stopId) { if (state.isViewingShared || !win
 window.renameStop = function(stopId) { if (state.isViewingShared || !window.canEditActiveRoute()) return; const stop = state.stopDatabase[stopId]; if (!stop) return; const newName = prompt(`Rename ${stop.name}:`, stop.name); if (!newName || newName.trim() === "") return; stop.name = newName.trim(); saveState(); drawAllRoutes(); recalculateModel(); };
 
 // ─────────────────────────────────────────────────────────────
-// Phase 1.2 — Per-route Fork
+// Per-route Fork / Delete / Clear
 // ─────────────────────────────────────────────────────────────
 window.forkRoute = function(op, rte) {
     if (state.isViewingShared) return alert("Read-only view.");
@@ -260,10 +254,8 @@ window.forkRoute = function(op, rte) {
     const sourceRoute = state.operators[op]?.routes?.[rte];
     if (!sourceRoute) return;
 
-    // Strip any existing "(Proposed...)" suffix so proposals always fork from the base name
     const baseName = rte.replace(/\s*\(Proposed(?:\s+\d+)?\)\s*$/i, '').trim();
 
-    // Find next available proposal number for that base
     let newName;
     if (!state.operators[op].routes[`${baseName} (Proposed)`]) {
         newName = `${baseName} (Proposed)`;
@@ -273,7 +265,6 @@ window.forkRoute = function(op, rte) {
         newName = `${baseName} (Proposed ${counter})`;
     }
 
-    // Deep-copy stopRefs so end-stop flags can diverge independently
     const forkedRefs = sourceRoute.stopRefs.map(ref => ({ id: ref.id, isEndStop: !!ref.isEndStop }));
 
     state.operators[op].routes[newName] = {
@@ -282,10 +273,9 @@ window.forkRoute = function(op, rte) {
         creator: state.currentUserEmail || "",
         category: "proposed",
         color: sourceRoute.color || "#0d6efd",
-        actualRidership: 0
+        annualRidership: 0
     };
 
-    // Make the fork the active route
     state.activeOperatorName = op;
     state.activeRouteName = newName;
 
@@ -293,9 +283,6 @@ window.forkRoute = function(op, rte) {
     window.updateUI();
 };
 
-// ─────────────────────────────────────────────────────────────
-// Phase 1.2 — Per-route Delete (Proposed only)
-// ─────────────────────────────────────────────────────────────
 window.deleteRoute = function(op, rte) {
     if (state.isViewingShared) return alert("Read-only view.");
     if (state.isWorkspaceLocked) return alert("Workspace is locked.");
@@ -304,16 +291,15 @@ window.deleteRoute = function(op, rte) {
     if (route.category !== "proposed") return alert("Only Proposed routes can be deleted.");
     if (!confirm(`Delete the proposed route "${rte}"? This cannot be undone.`)) return;
 
-    // Tear down the Leaflet layer group for this route
     const layerKey = `${op}||${rte}`;
     if (state.routeLayerGroups[layerKey]) {
         if (map.hasLayer(state.routeLayerGroups[layerKey])) map.removeLayer(state.routeLayerGroups[layerKey]);
         delete state.routeLayerGroups[layerKey];
     }
+    delete state.routeODCache[layerKey];
 
     delete state.operators[op].routes[rte];
 
-    // If this was the active route, deselect
     if (state.activeOperatorName === op && state.activeRouteName === rte) {
         state.activeOperatorName = null;
         state.activeRouteName = null;
@@ -323,10 +309,6 @@ window.deleteRoute = function(op, rte) {
     window.updateUI();
 };
 
-// ─────────────────────────────────────────────────────────────
-// Phase 1.2 — Clear route stops (Proposed only)
-// Unassigns all stops from the route but leaves stops on the map.
-// ─────────────────────────────────────────────────────────────
 window.clearRouteStops = function(op, rte) {
     if (state.isViewingShared) return alert("Read-only view.");
     if (state.isWorkspaceLocked) return alert("Workspace is locked.");
@@ -343,7 +325,7 @@ window.clearRouteStops = function(op, rte) {
 };
 
 // ─────────────────────────────────────────────────────────────
-// Catchment Overlap Modal
+// Overlap Modal
 // ─────────────────────────────────────────────────────────────
 window.openOverlapModal = function() {
     if (!state.activeRouteName || !state.activeOperatorName) {
@@ -390,15 +372,11 @@ window.runOverlapAnalysis = function() {
         return;
     }
     
-    // For each active stop, check if any target stop is within 400 m (shared catchment)
     const overlaps = [];
     for (const s1 of activeStops) {
         for (const s2 of targetStops) {
             const dist = getDistance(s1.lat, s1.lon, s2.lat, s2.lon);
-            if (dist <= 0.4) {
-                overlaps.push({ active: s1.name, target: s2.name, dist });
-                break; // count each active stop at most once
-            }
+            if (dist <= 0.4) { overlaps.push({ active: s1.name, target: s2.name, dist }); break; }
         }
     }
     const pct = ((overlaps.length / activeStops.length) * 100).toFixed(1);
@@ -421,78 +399,33 @@ window.runOverlapAnalysis = function() {
 };
 
 // ─────────────────────────────────────────────────────────────
-// O-D Matrix Modal
+// O-D Matrix Modal (uses computeRouteOD)
 // ─────────────────────────────────────────────────────────────
 window.openMatrixModal = function() {
     if (!state.activeRouteName || !state.activeOperatorName) {
         return alert("Select a route first.");
     }
     const container = document.getElementById('matrixContainer');
-    const routeRefs = state.operators[state.activeOperatorName].routes[state.activeRouteName].stopRefs;
-    const segments = getValidSegments(routeRefs);
-    
-    if (segments.length === 0) {
+    const od = computeRouteOD(state.activeOperatorName, state.activeRouteName);
+    if (!od || od.segments.length === 0 || od.orderedIds.length === 0) {
         container.innerHTML = '<div class="hint">No valid segments to display.</div>';
         document.getElementById('matrixModal').classList.add('show');
         return;
     }
-    
-    // Build ordered stop list from route order, limited to stops that appear in segments
-    const stopIdSet = new Set();
-    segments.forEach(seg => { stopIdSet.add(seg.startId); stopIdSet.add(seg.endId); });
-    const orderedIds = [];
-    routeRefs.forEach(ref => {
-        if (stopIdSet.has(ref.id) && !orderedIds.includes(ref.id)) orderedIds.push(ref.id);
-    });
+
     const stopMap = {};
-    orderedIds.forEach(id => {
+    od.orderedIds.forEach(id => {
         const s = state.stopDatabase[id];
         if (s) stopMap[id] = s.name || id;
     });
-    
-    const b0 = state.sliders?.b0 || 1.5;
-    const b1 = state.sliders?.b1 || 1.0;
-    const b2 = state.sliders?.b2 || 1.3;
-    
-    // Empty matrix
-    const matrix = {};
-    orderedIds.forEach(oId => { matrix[oId] = {}; orderedIds.forEach(dId => { matrix[oId][dId] = 0; }); });
-    
-    let totalFlow = 0;
-    for (let i = 0; i < segments.length; i++) {
-        const originId = segments[i].startId;
-        const o = state.stopDatabase[originId];
-        if (!o || !matrix[originId]) continue;
-        let maxJ = i;
-        for (let k = i; k < segments.length; k++) { maxJ = k; if (segments[k].isEndStop) break; }
-        for (let j = i; j <= maxJ; j++) {
-            const destId = segments[j].endId;
-            const d = state.stopDatabase[destId];
-            if (!d || matrix[originId][destId] === undefined) continue;
-            
-            let time = 0;
-            for (let k = i; k <= j; k++) time += (segments[k].dist / 18.0) * 60.0 + 1.5;
-            
-            const pop1 = parseFloat(o.population) || 0;
-            const poi1 = parseFloat(o.pois) || 0;
-            const pop2 = parseFloat(d.population) || 0;
-            const poi2 = parseFloat(d.pois) || 0;
-            const massFactor = Math.pow((pop1 * poi2) + (pop2 * poi1), b1);
-            const timePenalty = Math.pow(time, b2);
-            const flow = Math.max(0, Math.floor((massFactor / timePenalty) * b0 * 0.01));
-            
-            matrix[originId][destId] += flow;
-            totalFlow += flow;
-        }
-    }
-    
+
     let html = '<table class="matrix-table"><thead><tr><th>O \\ D</th>';
-    orderedIds.forEach(dId => { html += `<th>${stopMap[dId]}</th>`; });
+    od.orderedIds.forEach(dId => { html += `<th>${stopMap[dId]}</th>`; });
     html += '</tr></thead><tbody>';
-    orderedIds.forEach(oId => {
+    od.orderedIds.forEach(oId => {
         html += `<tr><td>${stopMap[oId]}</td>`;
-        orderedIds.forEach(dId => {
-            const val = matrix[oId][dId] || 0;
+        od.orderedIds.forEach(dId => {
+            const val = (od.flowByOD[oId] && od.flowByOD[oId][dId]) || 0;
             html += val === 0
                 ? `<td class="matrix-cell-zero">—</td>`
                 : `<td class="matrix-cell-val">${val.toLocaleString()}</td>`;
@@ -500,10 +433,165 @@ window.openMatrixModal = function() {
         html += '</tr>';
     });
     html += '</tbody></table>';
-    html += `<div style="margin-top: 10px; font-size: 12px; color: #6c757d;">Total O-D trips: <b>${totalFlow.toLocaleString()}</b></div>`;
+    html += `<div style="margin-top: 10px; font-size: 12px; color: #6c757d;">Total O-D trips: <b>${od.totalBoardings.toLocaleString()}</b></div>`;
     container.innerHTML = html;
     document.getElementById('matrixModal').classList.add('show');
 };
+
+// ─────────────────────────────────────────────────────────────
+// Ridership Calibration
+// ─────────────────────────────────────────────────────────────
+window.populateGlobalCalibration = function() {
+    const container = document.getElementById('globalCalibrationList'); if (!container) return;
+    container.innerHTML = "";
+    let hasRoutes = false;
+
+    for (let op in state.operators) {
+        for (let rte in state.operators[op].routes) {
+            const route = state.operators[op].routes[rte];
+            if (route.category !== "current") continue;
+            hasRoutes = true;
+
+            const row = document.createElement('div');
+            row.className = 'calib-row';
+
+            const nameEl = document.createElement('div');
+            nameEl.className = 'calib-row-name';
+            nameEl.innerText = rte;
+
+            const inputEl = document.createElement('input');
+            inputEl.type = 'number';
+            inputEl.className = 'calib-row-input';
+            inputEl.placeholder = 'Annual ridership';
+            inputEl.value = route.annualRidership > 0 ? route.annualRidership : '';
+            inputEl.dataset.op = op;
+            inputEl.dataset.rte = rte;
+
+            const metaEl = document.createElement('div');
+            metaEl.className = 'calib-row-meta';
+            metaEl.innerHTML = '<span class="derived"></span><span class="required"></span>';
+
+            row.appendChild(nameEl);
+            row.appendChild(inputEl);
+            row.appendChild(metaEl);
+            container.appendChild(row);
+
+            inputEl.addEventListener('input', () => {
+                const v = parseFloat(inputEl.value);
+                route.annualRidership = isNaN(v) || v < 0 ? 0 : v;
+                updateCalibRowMeta(op, rte, metaEl);
+                updateCalibSummary();
+            });
+
+            updateCalibRowMeta(op, rte, metaEl);
+        }
+    }
+    if (!hasRoutes) {
+        container.innerHTML = `<div class="hint">No "Current" routes to calibrate.</div>`;
+    }
+    updateCalibSummary();
+};
+
+function updateCalibRowMeta(op, rte, metaEl) {
+    const route = state.operators[op]?.routes?.[rte];
+    if (!route || !metaEl) return;
+    const annual = parseFloat(route.annualRidership) || 0;
+    const daily = annual / 365;
+    const od = computeRouteOD(op, rte);
+    const modelCurrent = od ? od.totalBoardings : 0;
+    const currentB0 = state.sliders?.b0 ?? 1.5;
+    const requiredB0 = (daily > 0 && modelCurrent > 0) ? (currentB0 * daily / modelCurrent) : null;
+
+    const derivedEl = metaEl.querySelector('.derived');
+    const requiredEl = metaEl.querySelector('.required');
+    if (derivedEl) derivedEl.innerText = annual > 0 ? `≈ ${Math.round(daily).toLocaleString()} / weekday` : '—';
+    if (requiredEl) requiredEl.innerText = requiredB0 !== null ? `Required β0: ${requiredB0.toFixed(2)}` : '';
+}
+
+function updateCalibSummary(solvedOverride) {
+    const summaryEl = document.getElementById('calibSummary');
+    if (!summaryEl) return;
+    const result = solvedOverride !== undefined ? solvedOverride : solveBeta0();
+    if (result === null || (result && result.solved === null)) {
+        summaryEl.style.display = 'none';
+        return;
+    }
+    const solved = result.solved;
+    const count = result.count;
+    const currentB0 = state.sliders?.b0 ?? 1.5;
+    const clamped = Math.max(0.1, Math.min(10, solved));
+    const warning = clamped !== solved ? ' ⚠️ (clamped to slider range)' : '';
+    summaryEl.style.display = 'block';
+    summaryEl.innerHTML = `Current β0: <b>${currentB0.toFixed(2)}</b> → Solved β0: <b>${solved.toFixed(2)}</b>${warning}<br><small style="color:#6c757d;">Ridership-weighted fit across ${count} route(s).</small>`;
+}
+
+let calibOpenB0 = null;
+let calibPreviewActive = false;
+
+function openGlobalCalibrationModal() {
+    calibOpenB0 = state.sliders?.b0 ?? 1.5;
+    calibPreviewActive = false;
+    window.populateGlobalCalibration();
+    document.getElementById('globalCalibrationModal').classList.add('show');
+}
+
+function closeGlobalCalibrationModal() {
+    if (calibPreviewActive) {
+        state.sliders.b0 = calibOpenB0;
+        bumpModelVersion();
+        drawAllRoutes();
+        recalculateModel();
+        syncSlidersToDOM();
+    }
+    calibPreviewActive = false;
+    document.getElementById('globalCalibrationModal').classList.remove('show');
+}
+
+document.getElementById('openGlobalCalibrationBtn')?.addEventListener('click', openGlobalCalibrationModal);
+document.getElementById('closeGlobalCalibrationBtn')?.addEventListener('click', closeGlobalCalibrationModal);
+
+document.getElementById('calibPreviewBtn')?.addEventListener('click', () => {
+    const result = solveBeta0();
+    if (!result) return alert("Enter annual ridership for at least one route with non-zero model output.");
+    const clamped = Math.max(0.1, Math.min(10, result.solved));
+    state.sliders.b0 = clamped;
+    calibPreviewActive = true;
+    bumpModelVersion();
+    drawAllRoutes();
+    recalculateModel();
+    syncSlidersToDOM();
+    updateCalibSummary(result);
+});
+
+document.getElementById('calibrateWorkspaceBtn')?.addEventListener('click', () => {
+    const result = solveBeta0();
+    if (!result) return alert("Enter annual ridership for at least one route with non-zero model output.");
+    const clamped = Math.max(0.1, Math.min(10, result.solved));
+    state.sliders.b0 = clamped;
+    calibPreviewActive = false;
+    bumpModelVersion();
+    drawAllRoutes();
+    recalculateModel();
+    syncSlidersToDOM();
+    saveState();
+    document.getElementById('globalCalibrationModal').classList.remove('show');
+});
+
+document.getElementById('calibResetBtn')?.addEventListener('click', () => {
+    state.sliders.b0 = calibOpenB0;
+    calibPreviewActive = false;
+    bumpModelVersion();
+    drawAllRoutes();
+    recalculateModel();
+    syncSlidersToDOM();
+    for (let op in state.operators) {
+        for (let rte in state.operators[op].routes) {
+            const r = state.operators[op].routes[rte];
+            if (r.category === "current") r.annualRidership = 0;
+        }
+    }
+    window.populateGlobalCalibration();
+});
 
 // ─────────────────────────────────────────────────────────────
 // DOM Wiring
@@ -513,10 +601,11 @@ document.getElementById('addStopToggle')?.addEventListener('click', window.toggl
 document.getElementById('routeSelect')?.addEventListener('change', (e) => { if (state.isViewingShared) return; if (!e.target.value) { state.activeOperatorName = null; state.activeRouteName = null; saveState(); window.updateUI(); } else { const [op, rte] = e.target.value.split('||'); window.selectRoute(op, rte); } });
 document.getElementById('colorModeSelect')?.addEventListener('change', (e) => { state.globalColorMode = e.target.value; drawAllRoutes(); saveState(); });
 document.getElementById('catchmentToggle')?.addEventListener('change', (e) => { state.showCatchment = e.target.checked; drawAllRoutes(); saveState(); });
-document.getElementById('openCalibrationBtn')?.addEventListener('click', () => { document.getElementById('calibrationModal').classList.add('show'); });
+document.getElementById('openCalibrationBtn')?.addEventListener('click', () => {
+    syncSlidersToDOM();
+    document.getElementById('calibrationModal').classList.add('show');
+});
 document.getElementById('closeCalibrationBtn')?.addEventListener('click', () => { document.getElementById('calibrationModal').classList.remove('show'); });
-document.getElementById('openGlobalCalibrationBtn')?.addEventListener('click', () => { window.populateGlobalCalibration(); document.getElementById('globalCalibrationModal').classList.add('show'); });
-document.getElementById('closeGlobalCalibrationBtn')?.addEventListener('click', () => { document.getElementById('globalCalibrationModal').classList.remove('show'); });
 
 // Route settings
 document.getElementById('closeRouteSettingsBtn')?.addEventListener('click', () => {
@@ -540,7 +629,6 @@ document.getElementById('applyRouteSettingsBtn')?.addEventListener('click', () =
     const nameChanged = newName !== rte;
     const opChanged = newOperator !== op;
     
-    // Conflict check: target slot must be free (unless it's the same route)
     if (nameChanged || opChanged) {
         if (state.operators[newOperator]?.routes[newName]) {
             alert("A route with that name already exists in the target operator.");
@@ -586,7 +674,7 @@ document.getElementById('closeMatrixModalBtn')?.addEventListener('click', () => 
     document.getElementById('matrixModal').classList.remove('show');
 });
 
-// Global workspace lock (force-save because the lock blocks normal saves)
+// Global lock
 document.getElementById('globalLockBtn')?.addEventListener('click', () => {
     if (state.isViewingShared) return;
     state.isWorkspaceLocked = !state.isWorkspaceLocked;
@@ -594,17 +682,18 @@ document.getElementById('globalLockBtn')?.addEventListener('click', () => {
     saveState(true);
 });
 
-// Clear current route (only shown for proposed routes via updateUI)
+// Clear current route
 document.getElementById('clearBtn')?.addEventListener('click', () => {
     if (!state.activeOperatorName || !state.activeRouteName) return;
     window.clearRouteStops(state.activeOperatorName, state.activeRouteName);
 });
 
-// Centralized Slider Sync
+// Sliders (β0/β1/β2)
 ['b0', 'b1', 'b2'].forEach(id => {
     document.getElementById('modal_' + id)?.addEventListener('input', (e) => { 
         const val = parseFloat(e.target.value); 
         state.sliders[id] = val; 
+        bumpModelVersion();
         
         if(document.getElementById('modal_v' + id.slice(1))) document.getElementById('modal_v' + id.slice(1)).innerText = id === 'b0' ? val.toFixed(1) : val.toFixed(2);
         if(document.getElementById('v' + id.slice(1))) document.getElementById('v' + id.slice(1)).innerText = id === 'b0' ? val.toFixed(1) : val.toFixed(2);
@@ -614,10 +703,27 @@ document.getElementById('clearBtn')?.addEventListener('click', () => {
     });
 });
 
-// Attraction weight inputs now live inside the calibration modal
+// Trip penalty inputs
+document.getElementById('tp_minKm')?.addEventListener('input', (e) => {
+    const v = parseFloat(e.target.value);
+    if (isNaN(v) || v < 0) return;
+    if (v >= state.tripPenalty.fullKm) return;
+    state.tripPenalty.minKm = v;
+    bumpModelVersion();
+    drawAllRoutes(); recalculateModel(); saveState();
+});
+
+document.getElementById('tp_fullKm')?.addEventListener('input', (e) => {
+    const v = parseFloat(e.target.value);
+    if (isNaN(v) || v <= state.tripPenalty.minKm) return;
+    state.tripPenalty.fullKm = v;
+    bumpModelVersion();
+    drawAllRoutes(); recalculateModel(); saveState();
+});
+
+// Attraction weights
 ['w_edu', 'w_health', 'w_retail', 'w_food', 'w_office'].forEach(id => {
     document.getElementById(id)?.addEventListener('change', () => {
-        // Persist new weights; POIs already fetched keep their stored score until re-fetched.
         saveState();
         recalculateModel();
     });
