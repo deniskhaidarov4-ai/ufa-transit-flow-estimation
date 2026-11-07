@@ -1,6 +1,6 @@
 import { state } from './state.js';
-import { getValidSegments, recalculateModel } from './math.js';
-import { fetchPopulation, fetchPOIs, fetchRoadPath, getDistance } from './api.js';
+import { computeRouteOD, bumpStopVersion } from './math.js';
+import { fetchPopulation, fetchPOIs, getDistance } from './api.js';
 
 export const map = L.map('map').setView([54.735, 55.958], 12);
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap contributors' }).addTo(map);
@@ -71,11 +71,13 @@ export function drawAllRoutes() {
                     const newLatLng = e.target.getLatLng(); 
                     state.stopDatabase[id].lat = newLatLng.lat; 
                     state.stopDatabase[id].lon = newLatLng.lng; 
+                    bumpStopVersion(id);
                     window.saveState();
                     if (!state.stopDatabase[id].isWaypoint) { 
                         const [newPop, newPois] = await Promise.all([fetchPopulation(newLatLng.lat, newLatLng.lng), fetchPOIs(newLatLng.lat, newLatLng.lng)]); 
                         state.stopDatabase[id].population = newPop; 
-                        state.stopDatabase[id].pois = newPois; 
+                        state.stopDatabase[id].pois = newPois;
+                        bumpStopVersion(id);
                     } 
                     for (let op in state.operators) {
                         for (let rte in state.operators[op].routes) {
@@ -85,6 +87,7 @@ export function drawAllRoutes() {
                                     if (state.stopDatabase[id]) state.stopDatabase[id].pathFromPrev = null;
                                     if (i < refs.length - 1 && state.stopDatabase[refs[i+1].id]) {
                                         state.stopDatabase[refs[i+1].id].pathFromPrev = null;
+                                        bumpStopVersion(refs[i+1].id);
                                     }
                                 }
                             }
@@ -133,15 +136,17 @@ export function drawAllRoutes() {
                 if (!state.routeLayerGroups[key]) continue; 
                 state.routeLayerGroups[key].clearLayers(); 
                 
-                const routeRefs = routes[rte].stopRefs || []; 
                 const isActive = (op === state.activeOperatorName && rte === state.activeRouteName); 
                 const routeColor = routes[rte].color || "#0d6efd"; 
                 const isDashed = routes[rte].category === "proposed"; 
-                
-                const segments = getValidSegments(routeRefs); 
                 const opacity = isActive ? 1.0 : 0.6;
-                
-                for (let seg of segments) {
+                const weight = isActive ? 8 : 4; 
+
+                const od = computeRouteOD(op, rte);
+                if (!od || od.segments.length === 0) continue;
+
+                for (let i = 0; i < od.segments.length; i++) {
+                    const seg = od.segments[i];
                     const s1 = state.stopDatabase[seg.startId]; 
                     const s2 = state.stopDatabase[seg.endId]; 
                     if (!s1 || !s2) continue;
@@ -150,30 +155,16 @@ export function drawAllRoutes() {
                     if (fullLatLngs.length < 2) continue;
 
                     let lineColor = routeColor;
-                    if (state.globalColorMode === 'flow') { 
-                        const time = (seg.dist / 18.0) * 60.0 + 1.5; 
-                        const pop1 = parseFloat(s1.population) || 0;
-                        const poi1 = parseFloat(s1.pois) || 0;
-                        const pop2 = parseFloat(s2.population) || 0;
-                        const poi2 = parseFloat(s2.pois) || 0;
-                        
-                        const crossDemand = (pop1 * poi2) + (pop2 * poi1); 
-                        const b1 = state.sliders?.b1 || 1.0;
-                        const b2 = state.sliders?.b2 || 1.3;
-                        const b0 = state.sliders?.b0 || 1.5;
-                        
-                        const massFactor = Math.pow(crossDemand, b1); 
-                        const timePenalty = Math.pow(time, b2); 
-                        
-                        let flow = Math.max(5, Math.floor((massFactor / timePenalty) * b0 * 0.01)); 
-                        lineColor = "#198754"; 
-                        if (flow > 250) lineColor = "#fd7e14"; 
-                        if (flow > 700) lineColor = "#dc3545"; 
+                    if (state.globalColorMode === 'flow') {
+                        const load = od.segmentLoads[i] || 0;
+                        lineColor = "#198754";
+                        if (load > 250) lineColor = "#fd7e14";
+                        if (load > 700) lineColor = "#dc3545";
                     }
-                    const weight = isActive ? 8 : 4; 
                     const line = L.polyline(fullLatLngs, { color: lineColor, weight: weight, opacity: opacity, dashArray: isDashed ? '8, 8' : null }).addTo(state.routeLayerGroups[key]); 
                     if (isActive) line.bringToFront(); 
-                    line.bindTooltip(`${rte}: ${s1.name} ➡️ ${s2.name}<br>${seg.dist.toFixed(2)} km`);
+                    const segLoad = od.segmentLoads[i] || 0;
+                    line.bindTooltip(`${rte}: ${s1.name} ➡️ ${s2.name}<br>${seg.dist.toFixed(2)} km · ${segLoad.toLocaleString()} pax`);
                 }
             } catch(e) { console.error("Line error", e); }
         }
@@ -190,8 +181,7 @@ map.on('click', async (e) => {
     const tempMarker = L.marker([lat, lon]).addTo(map).bindPopup("🛰️ Fetching...").openPopup(); let population = 0, pois = 0;
     if (!isShiftClick) { const results = await Promise.all([fetchPopulation(lat, lon), fetchPOIs(lat, lon)]); population = results[0]; pois = results[1]; }
     map.removeLayer(tempMarker); const newId = `stop_${state.nextStopId++}`;
-    state.stopDatabase[newId] = { id: newId, lat, lon, population, pois, name: isShiftClick ? `Waypoint ${state.nextStopId - 1}` : `Stop ${state.nextStopId - 1}`, isWaypoint: isShiftClick, pathFromPrev: null, pathPrevFromId: null };
-    // Phase 1: Removed auto end-stop flagging
+    state.stopDatabase[newId] = { id: newId, lat, lon, population, pois, name: isShiftClick ? `Waypoint ${state.nextStopId - 1}` : `Stop ${state.nextStopId - 1}`, isWaypoint: isShiftClick, pathFromPrev: null, pathPrevFromId: null, dataVersion: 0 };
     activeRoute.stopRefs.push({ id: newId, isEndStop: false }); 
     window.saveState(); window.updateRoutePaths();
 });
