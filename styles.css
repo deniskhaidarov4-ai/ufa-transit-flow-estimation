@@ -39,8 +39,13 @@ select { flex-grow: 1; padding: 8px; border-radius: 6px; border: 1px solid #ced4
 .route-item { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 4px; margin-top: 2px; border-radius: 4px; cursor: pointer; transition: background 0.1s; }
 .route-item:hover { background: #f1f3f5; }
 .route-item input[type="checkbox"] { width: 14px; height: 14px; cursor: pointer; }
-.route-item label { font-weight: normal; margin: 0; cursor: pointer; flex-grow: 1; color: #495057; display: flex; align-items: center; gap: 5px;}
+.route-item label { font-weight: normal; margin: 0; cursor: pointer; flex-grow: 1; color: #495057; display: flex; align-items: center; gap: 5px; overflow: hidden; }
 .route-item.active-route { background: #e7f1ff; border-left: 3px solid #0d6efd; }
+
+/* Per-route action icons (fork / delete) */
+.route-actions { display: flex; gap: 2px; align-items: center; flex-shrink: 0; }
+.route-action-btn { cursor: pointer; font-size: 13px; padding: 1px 3px; border-radius: 3px; transition: background 0.1s; user-select: none; line-height: 1; }
+.route-action-btn:hover { background: #e2e6ea; }
 
 .draggable-route { cursor: grab; }
 .draggable-route:active { cursor: grabbing; }
@@ -51,8 +56,8 @@ select { flex-grow: 1; padding: 8px; border-radius: 6px; border: 1px solid #ced4
 .badge { font-size: 10px; padding: 2px 4px; border-radius: 4px; font-weight: bold; color: white; cursor: pointer;}
 .badge.current { background: #198754; }
 .badge.proposed { background: #6c757d; }
-.settings-icon { cursor: pointer; font-size: 14px; margin-left: 5px;}
-.color-dot { width: 16px; height: 16px; border-radius: 50%; display: inline-block; cursor: pointer; border: 2px solid #ced4da; box-sizing: border-box; }
+.settings-icon { cursor: pointer; font-size: 14px; margin-left: 5px; flex-shrink: 0; }
+.color-dot { width: 16px; height: 16px; border-radius: 50%; display: inline-block; cursor: pointer; border: 2px solid #ced4da; box-sizing: border-box; flex-shrink: 0; }
 
 .control-group { display: flex; flex-direction: column; gap: 5px; }
 label { font-size: 14px; font-weight: bold; color: #495057; }
