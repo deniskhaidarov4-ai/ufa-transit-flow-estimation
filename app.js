@@ -46,10 +46,15 @@ window.updateRoutePaths = async function() {
     for (let i = 0; i < route.stopRefs.length - 1; i++) {
         const s1 = state.stopDatabase[route.stopRefs[i].id]; 
         const s2 = state.stopDatabase[route.stopRefs[i+1].id];
-        if (!s2.pathFromPrev || s2.pathPrevFromId !== s1.id) { 
+        
+        // Check if it's missing, OR if it's a straight line (length 2), OR if it's the wrong previous stop
+        const isStraightLine = s2.pathFromPrev && s2.pathFromPrev.length === 2;
+        
+        if (!s2.pathFromPrev || isStraightLine || s2.pathPrevFromId !== s1.id) { 
             await new Promise(r => setTimeout(r, 1100)); // 1.1s delay for OSRM rate limit
             const path = await fetchRoadPath(s1, s2); 
-            if (path) { 
+            
+            if (path) { // Only accept valid paths
                 s2.pathFromPrev = path; 
                 s2.pathPrevFromId = s1.id; 
                 drawAllRoutes(); 
@@ -59,7 +64,6 @@ window.updateRoutePaths = async function() {
     recalculateModel();
     isUpdatingPaths = false;
     
-    // If user clicked too fast and added more stops while we were processing, run again
     if (needsPathUpdate) {
         window.updateRoutePaths();
     }
@@ -197,4 +201,5 @@ document.querySelectorAll('.section-header').forEach(header => {
     header.addEventListener('click', () => { const targetId = header.getAttribute('data-target'); if (targetId) toggleSection(targetId); });
 });
 
+// Initial Run
 window.updateUI();
