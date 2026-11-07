@@ -51,7 +51,6 @@ select { flex-grow: 1; padding: 8px; border-radius: 6px; border: 1px solid #ced4
 .badge { font-size: 10px; padding: 2px 4px; border-radius: 4px; font-weight: bold; color: white; cursor: pointer;}
 .badge.current { background: #198754; }
 .badge.proposed { background: #6c757d; }
-.lock-icon { cursor: pointer; font-size: 14px; }
 .settings-icon { cursor: pointer; font-size: 14px; margin-left: 5px;}
 .color-dot { width: 16px; height: 16px; border-radius: 50%; display: inline-block; cursor: pointer; border: 2px solid #ced4da; box-sizing: border-box; }
 
