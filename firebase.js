@@ -16,8 +16,15 @@ export const db = getFirestore(app);
 
 setPersistence(auth, browserLocalPersistence).catch((error) => { console.error(error); });
 
-export async function saveState() {
-    if (state.isViewingShared || !state.isFirebaseReady || !state.activeWorkspaceId || !window.canEditActiveRoute()) return;
+/**
+ * Persist workspace state to Firestore (debounced).
+ * @param {boolean} force - If true, bypass the canEditActiveRoute() guard.
+ *   Used by the Global Lock toggle, which must persist even though it
+ *   locks the very workspace it's saving into.
+ */
+export async function saveState(force = false) {
+    if (state.isViewingShared || !state.isFirebaseReady || !state.activeWorkspaceId) return;
+    if (!force && !window.canEditActiveRoute()) return;
     state.isSavingLocally = true; clearTimeout(window.saveTimeout);
     window.saveTimeout = setTimeout(async () => {
         const dataToSave = {
