@@ -165,8 +165,13 @@
             <button id="renameWorkspaceBtn" class="action-btn secondary" title="Rename workspace">✏️</button>
             <button id="forkWorkspaceBtn" class="action-btn secondary" title="Fork current workspace into a new one">📋</button>
             <button id="newWorkspaceBtn" class="action-btn" title="Create blank workspace">➕</button>
+            <button id="deleteWorkspaceBtn" class="action-btn secondary" title="Delete current workspace">🗑️</button>
             <div class="advanced-toggle" id="toggleAdvancedBtn">Advanced / Paste ID</div>
             <div id="advancedInputBlock" class="advanced-input">
+                <div id="currentWorkspaceIdDisplay" style="font-size: 11px; padding: 6px 8px; background: #fff; border: 1px solid #ced4da; border-radius: 4px; margin-bottom: 6px; word-break: break-all; font-family: monospace; cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: 4px;" title="Click to copy">
+                    <span id="wsIdText" style="flex: 1; overflow: hidden; text-overflow: ellipsis;">—</span>
+                    <span id="wsIdCopyHint" style="display: none; color: #198754; font-family: inherit;">✅</span>
+                </div>
                 <input type="text" id="workspaceIdInput" placeholder="Paste Workspace ID here">
                 <button id="loadWorkspaceBtn" class="action-btn" style="width: 100%; margin-top: 5px;">Load ID</button>
             </div>
