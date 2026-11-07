@@ -192,6 +192,172 @@ window.removeStopFromRoute = function(stopId) { if (state.isViewingShared || !wi
 window.deleteStopGlobally = function(stopId) { if (state.isViewingShared || !window.canEditActiveRoute()) return; if (!confirm("Delete stop globally?")) return; for (let op in state.operators) { for (let rte in state.operators[op].routes) { const refs = state.operators[op].routes[rte].stopRefs; const idx = refs.findIndex(r => r.id === stopId); if (idx > -1) refs.splice(idx, 1); } } delete state.stopDatabase[stopId]; saveState(); drawAllRoutes(); recalculateModel(); };
 window.renameStop = function(stopId) { if (state.isViewingShared || !window.canEditActiveRoute()) return; const stop = state.stopDatabase[stopId]; if (!stop) return; const newName = prompt(`Rename ${stop.name}:`, stop.name); if (!newName || newName.trim() === "") return; stop.name = newName.trim(); saveState(); drawAllRoutes(); recalculateModel(); };
 
+// ─────────────────────────────────────────────────────────────
+// Catchment Overlap Modal
+// ─────────────────────────────────────────────────────────────
+window.openOverlapModal = function() {
+    if (!state.activeRouteName || !state.activeOperatorName) {
+        return alert("Select a route first.");
+    }
+    const select = document.getElementById('overlapTargetSelect');
+    select.innerHTML = '';
+    let count = 0;
+    for (let op in state.operators) {
+        for (let rte in state.operators[op].routes) {
+            if (op === state.activeOperatorName && rte === state.activeRouteName) continue;
+            const opt = document.createElement('option');
+            opt.value = `${op}||${rte}`;
+            opt.innerText = `${op} — ${rte}`;
+            select.appendChild(opt);
+            count++;
+        }
+    }
+    if (count === 0) {
+        select.innerHTML = '<option value="">No other routes available</option>';
+    }
+    const resultsEl = document.getElementById('overlapResults');
+    if (resultsEl) { resultsEl.style.display = 'none'; resultsEl.innerHTML = ''; }
+    document.getElementById('overlapModal').classList.add('show');
+};
+
+window.runOverlapAnalysis = function() {
+    const target = document.getElementById('overlapTargetSelect').value;
+    const resultsEl = document.getElementById('overlapResults');
+    if (!target) {
+        resultsEl.style.display = 'block';
+        resultsEl.innerHTML = '⚠️ No comparison route selected.';
+        return;
+    }
+    const [targetOp, targetRte] = target.split('||');
+    const activeRefs = state.operators[state.activeOperatorName]?.routes[state.activeRouteName]?.stopRefs || [];
+    const targetRefs = state.operators[targetOp]?.routes[targetRte]?.stopRefs || [];
+    const activeStops = activeRefs.map(r => state.stopDatabase[r.id]).filter(s => s && !s.isWaypoint && !isNaN(s.lat) && !isNaN(s.lon));
+    const targetStops = targetRefs.map(r => state.stopDatabase[r.id]).filter(s => s && !s.isWaypoint && !isNaN(s.lat) && !isNaN(s.lon));
+    
+    if (activeStops.length === 0 || targetStops.length === 0) {
+        resultsEl.style.display = 'block';
+        resultsEl.innerHTML = '⚠️ One of the routes has no valid stops to compare.';
+        return;
+    }
+    
+    // For each active stop, check if any target stop is within 400 m (shared catchment)
+    const overlaps = [];
+    for (const s1 of activeStops) {
+        for (const s2 of targetStops) {
+            const dist = getDistance(s1.lat, s1.lon, s2.lat, s2.lon);
+            if (dist <= 0.4) {
+                overlaps.push({ active: s1.name, target: s2.name, dist });
+                break; // count each active stop at most once
+            }
+        }
+    }
+    const pct = ((overlaps.length / activeStops.length) * 100).toFixed(1);
+    
+    let html = `<div style="font-weight: bold; margin-bottom: 8px; color: ${overlaps.length > 0 ? '#fd7e14' : '#198754'};">
+        ${overlaps.length} of ${activeStops.length} active stops (${pct}%) share 400m catchment with "${targetRte}"
+    </div>`;
+    if (overlaps.length > 0) {
+        html += '<div style="max-height: 220px; overflow-y: auto;">';
+        overlaps.forEach(o => {
+            html += `<div style="padding: 4px 0; border-bottom: 1px solid #f1f3f5;">
+                • <b>${o.active}</b> ↔ <b>${o.target}</b>
+                <span style="color: #6c757d;">(${(o.dist * 1000).toFixed(0)} m)</span>
+            </div>`;
+        });
+        html += '</div>';
+    }
+    resultsEl.style.display = 'block';
+    resultsEl.innerHTML = html;
+};
+
+// ─────────────────────────────────────────────────────────────
+// O-D Matrix Modal
+// ─────────────────────────────────────────────────────────────
+window.openMatrixModal = function() {
+    if (!state.activeRouteName || !state.activeOperatorName) {
+        return alert("Select a route first.");
+    }
+    const container = document.getElementById('matrixContainer');
+    const routeRefs = state.operators[state.activeOperatorName].routes[state.activeRouteName].stopRefs;
+    const segments = getValidSegments(routeRefs);
+    
+    if (segments.length === 0) {
+        container.innerHTML = '<div class="hint">No valid segments to display.</div>';
+        document.getElementById('matrixModal').classList.add('show');
+        return;
+    }
+    
+    // Build ordered stop list from route order, limited to stops that appear in segments
+    const stopIdSet = new Set();
+    segments.forEach(seg => { stopIdSet.add(seg.startId); stopIdSet.add(seg.endId); });
+    const orderedIds = [];
+    routeRefs.forEach(ref => {
+        if (stopIdSet.has(ref.id) && !orderedIds.includes(ref.id)) orderedIds.push(ref.id);
+    });
+    const stopMap = {};
+    orderedIds.forEach(id => {
+        const s = state.stopDatabase[id];
+        if (s) stopMap[id] = s.name || id;
+    });
+    
+    const b0 = state.sliders?.b0 || 1.5;
+    const b1 = state.sliders?.b1 || 1.0;
+    const b2 = state.sliders?.b2 || 1.3;
+    
+    // Empty matrix
+    const matrix = {};
+    orderedIds.forEach(oId => { matrix[oId] = {}; orderedIds.forEach(dId => { matrix[oId][dId] = 0; }); });
+    
+    let totalFlow = 0;
+    for (let i = 0; i < segments.length; i++) {
+        const originId = segments[i].startId;
+        const o = state.stopDatabase[originId];
+        if (!o || !matrix[originId]) continue;
+        let maxJ = i;
+        for (let k = i; k < segments.length; k++) { maxJ = k; if (segments[k].isEndStop) break; }
+        for (let j = i; j <= maxJ; j++) {
+            const destId = segments[j].endId;
+            const d = state.stopDatabase[destId];
+            if (!d || matrix[originId][destId] === undefined) continue;
+            
+            let time = 0;
+            for (let k = i; k <= j; k++) time += (segments[k].dist / 18.0) * 60.0 + 1.5;
+            
+            const pop1 = parseFloat(o.population) || 0;
+            const poi1 = parseFloat(o.pois) || 0;
+            const pop2 = parseFloat(d.population) || 0;
+            const poi2 = parseFloat(d.pois) || 0;
+            const massFactor = Math.pow((pop1 * poi2) + (pop2 * poi1), b1);
+            const timePenalty = Math.pow(time, b2);
+            const flow = Math.max(0, Math.floor((massFactor / timePenalty) * b0 * 0.01));
+            
+            matrix[originId][destId] += flow;
+            totalFlow += flow;
+        }
+    }
+    
+    let html = '<table class="matrix-table"><thead><tr><th>O \\ D</th>';
+    orderedIds.forEach(dId => { html += `<th>${stopMap[dId]}</th>`; });
+    html += '</tr></thead><tbody>';
+    orderedIds.forEach(oId => {
+        html += `<tr><td>${stopMap[oId]}</td>`;
+        orderedIds.forEach(dId => {
+            const val = matrix[oId][dId] || 0;
+            html += val === 0
+                ? `<td class="matrix-cell-zero">—</td>`
+                : `<td class="matrix-cell-val">${val.toLocaleString()}</td>`;
+        });
+        html += '</tr>';
+    });
+    html += '</tbody></table>';
+    html += `<div style="margin-top: 10px; font-size: 12px; color: #6c757d;">Total O-D trips: <b>${totalFlow.toLocaleString()}</b></div>`;
+    container.innerHTML = html;
+    document.getElementById('matrixModal').classList.add('show');
+};
+
+// ─────────────────────────────────────────────────────────────
+// DOM Wiring
+// ─────────────────────────────────────────────────────────────
 document.getElementById('workspaceSelect')?.addEventListener('change', (e) => { const id = e.target.value; if (!id) return; localStorage.setItem('myWorkspaceId', id); window.location.href = `${window.location.pathname}?workspace=${id}`; });
 document.getElementById('addStopToggle')?.addEventListener('click', window.toggleAddMode);
 document.getElementById('routeSelect')?.addEventListener('change', (e) => { if (state.isViewingShared) return; if (!e.target.value) { state.activeOperatorName = null; state.activeRouteName = null; saveState(); window.updateUI(); } else { const [op, rte] = e.target.value.split('||'); window.selectRoute(op, rte); } });
@@ -201,7 +367,82 @@ document.getElementById('openCalibrationBtn')?.addEventListener('click', () => {
 document.getElementById('closeCalibrationBtn')?.addEventListener('click', () => { document.getElementById('calibrationModal').classList.remove('show'); });
 document.getElementById('openGlobalCalibrationBtn')?.addEventListener('click', () => { window.populateGlobalCalibration(); document.getElementById('globalCalibrationModal').classList.add('show'); });
 document.getElementById('closeGlobalCalibrationBtn')?.addEventListener('click', () => { document.getElementById('globalCalibrationModal').classList.remove('show'); });
-document.getElementById('closeRouteSettingsBtn')?.addEventListener('click', () => { document.getElementById('routeSettingsModal').classList.remove('show'); });
+
+// Route settings
+document.getElementById('closeRouteSettingsBtn')?.addEventListener('click', () => {
+    document.getElementById('routeSettingsModal').classList.remove('show');
+    window.currentSettingsContext = null;
+});
+
+document.getElementById('applyRouteSettingsBtn')?.addEventListener('click', () => {
+    if (!window.currentSettingsContext) return;
+    if (state.isViewingShared) return;
+    
+    const { op, rte } = window.currentSettingsContext;
+    const newName = document.getElementById('rs_name').value.trim();
+    const newCategory = document.getElementById('rs_category').value;
+    const newOperator = document.getElementById('rs_operator').value;
+    const newColor = document.getElementById('rs_color').value;
+    
+    if (!newName) { alert("Route name cannot be empty."); return; }
+    if (!state.operators[newOperator]) { alert("Target operator no longer exists."); return; }
+    
+    const nameChanged = newName !== rte;
+    const opChanged = newOperator !== op;
+    
+    // Conflict check: target slot must be free (unless it's the same route)
+    if (nameChanged || opChanged) {
+        if (state.operators[newOperator]?.routes[newName]) {
+            alert("A route with that name already exists in the target operator.");
+            return;
+        }
+    }
+    
+    const route = state.operators[op].routes[rte];
+    route.category = newCategory;
+    route.color = newColor;
+    
+    if (opChanged) {
+        delete state.operators[op].routes[rte];
+        state.operators[newOperator].routes[newName] = route;
+        if (state.activeOperatorName === op && state.activeRouteName === rte) {
+            state.activeOperatorName = newOperator;
+            state.activeRouteName = newName;
+        }
+    } else if (nameChanged) {
+        state.operators[op].routes[newName] = route;
+        delete state.operators[op].routes[rte];
+        if (state.activeOperatorName === op && state.activeRouteName === rte) {
+            state.activeRouteName = newName;
+        }
+    }
+    
+    saveState();
+    window.updateUI();
+    document.getElementById('routeSettingsModal').classList.remove('show');
+    window.currentSettingsContext = null;
+});
+
+// Overlap modal
+document.getElementById('openOverlapBtn')?.addEventListener('click', window.openOverlapModal);
+document.getElementById('closeOverlapModalBtn')?.addEventListener('click', () => {
+    document.getElementById('overlapModal').classList.remove('show');
+});
+document.getElementById('runOverlapAnalysisBtn')?.addEventListener('click', window.runOverlapAnalysis);
+
+// O-D matrix modal
+document.getElementById('openMatrixBtn')?.addEventListener('click', window.openMatrixModal);
+document.getElementById('closeMatrixModalBtn')?.addEventListener('click', () => {
+    document.getElementById('matrixModal').classList.remove('show');
+});
+
+// Global workspace lock (force-save because the lock blocks normal saves)
+document.getElementById('globalLockBtn')?.addEventListener('click', () => {
+    if (state.isViewingShared) return;
+    state.isWorkspaceLocked = !state.isWorkspaceLocked;
+    window.updateUI();
+    saveState(true);
+});
 
 // Centralized Slider Sync
 ['b0', 'b1', 'b2'].forEach(id => {
