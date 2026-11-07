@@ -83,7 +83,7 @@
         </div>
     </div>
 
-    <!-- Calibration Modal -->
+    <!-- Calibration Modal (model parameters) -->
     <div id="calibrationModal" class="modal-overlay">
         <div class="modal-content draggable-modal" id="calibrationModalContent" style="max-height: 90vh; overflow-y: auto;">
             <h3 class="drag-handle">⚖️ Model Calibration & Weights</h3>
@@ -103,6 +103,14 @@
             </div>
 
             <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
+            <h4 style="margin: 0; font-size: 14px; color: #495057;">📐 Trip Length Penalty</h4>
+            <div class="weight-grid">
+                <span>Min cutoff (km)</span><input type="number" id="tp_minKm" value="0.4" step="0.05" min="0">
+                <span>Full demand at (km)</span><input type="number" id="tp_fullKm" value="1.0" step="0.1" min="0.05">
+            </div>
+            <div class="hint" style="font-size: 11px; padding: 8px;">O-D trips shorter than the cutoff carry no load; between cutoff and full demand, load ramps smoothly (smoothstep). Changing these invalidates prior β0 fits — recalibrate after adjusting.</div>
+
+            <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
             <h4 style="margin: 0; font-size: 14px; color: #495057;">🏢 Attraction Weights</h4>
             <div class="hint" style="font-size: 12px; padding: 8px;">Adjust the trip-generation weight of different POI categories. Changes apply to future POI fetches.</div>
             <div class="weight-grid">
@@ -119,15 +127,20 @@
         </div>
     </div>
 
-    <!-- Global Calibration Modal -->
+    <!-- Global Calibration Modal (annual ridership) -->
     <div id="globalCalibrationModal" class="modal-overlay">
-        <div class="modal-content draggable-modal" id="globalCalibrationModalContent">
-            <h3 class="drag-handle">🌍 Global Calibration</h3>
-            <p style="margin: 0; font-size: 13px; color: #495057;">Input actual ridership to calibrate β0.</p>
-            <div id="globalCalibrationList" style="display: flex; flex-direction: column; gap: 8px; margin: 10px 0;"></div>
-            <button class="action-btn" id="calibrateWorkspaceBtn" style="width: 100%; background: #198754;">⚖️ Calibrate Workspace</button>
-            <div class="modal-actions" style="margin-top: 15px;">
-                <button class="cancel-btn" id="closeGlobalCalibrationBtn" style="width: 100%;">Close</button>
+        <div class="modal-content draggable-modal" id="globalCalibrationModalContent" style="width: 400px; max-height: 90vh; overflow-y: auto;">
+            <h3 class="drag-handle">🌍 Ridership Calibration</h3>
+            <p style="margin: 0; font-size: 13px; color: #495057;">Enter annual ridership per Current route. Daily target = annual / 365.</p>
+            <div id="globalCalibrationList" style="display: flex; flex-direction: column; max-height: 55vh; overflow-y: auto; padding-right: 4px;"></div>
+            <div id="calibSummary" class="hint" style="display:none; font-size: 12px; padding: 8px;"></div>
+            <div class="modal-actions" style="margin-top: 12px; display: flex; gap: 6px;">
+                <button class="cancel-btn" id="calibResetBtn" style="flex: 1; padding: 8px;">Reset</button>
+                <button class="action-btn secondary" id="calibPreviewBtn" style="flex: 1; padding: 8px;">Preview</button>
+                <button class="confirm-btn" id="calibrateWorkspaceBtn" style="flex: 1; padding: 8px;">Apply</button>
+            </div>
+            <div class="modal-actions" style="margin-top: 6px;">
+                <button class="cancel-btn" id="closeGlobalCalibrationBtn" style="width: 100%; padding: 8px;">Close</button>
             </div>
         </div>
     </div>
@@ -188,7 +201,7 @@
 
         <div style="display: flex; gap: 10px; margin-top: 5px;">
             <button id="openCalibrationBtn" class="action-btn secondary" style="flex-grow: 1; padding: 10px;">⚖️ Calibrate Model</button>
-            <button id="openGlobalCalibrationBtn" class="action-btn secondary" style="flex-grow: 1; padding: 10px;">🌍 Global Calibration</button>
+            <button id="openGlobalCalibrationBtn" class="action-btn secondary" style="flex-grow: 1; padding: 10px;">🌍 Ridership Calibration</button>
         </div>
 
         <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
