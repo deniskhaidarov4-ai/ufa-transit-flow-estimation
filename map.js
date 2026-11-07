@@ -30,7 +30,10 @@ export function updateAllLayerVisibilities() {
 
 export function drawAllRoutes() {
     globalMarkerLayer.clearLayers(); catchmentLayer.clearLayers(); 
-    const canEdit = window.canEditActiveRoute();
+    
+    // We separate global edit rights from route-specific edit rights
+    const canEditGlobally = !state.isViewingShared && !state.isWorkspaceLocked;
+    const canEditActive = window.canEditActiveRoute();
     
     if (state.showCatchment && state.activeRouteName && state.activeOperatorName) { 
         const routeRefs = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.stopRefs; 
@@ -62,34 +65,25 @@ export function drawAllRoutes() {
                 marker = L.marker([s.lat, s.lon]).addTo(globalMarkerLayer); 
             }
             
-            if (canEdit) { 
+            if (canEditGlobally) { 
                 if (marker.dragging) marker.dragging.enable(); 
                 marker.on('dragend', async function(e) { 
-                    // Lock state so Firebase doesn't overwrite the new position
                     state.isSavingLocally = true; 
-
                     const newLatLng = e.target.getLatLng(); 
                     state.stopDatabase[id].lat = newLatLng.lat; 
                     state.stopDatabase[id].lon = newLatLng.lng; 
-                    
-                    // Save immediately to Firebase
                     window.saveState();
-
                     if (!state.stopDatabase[id].isWaypoint) { 
                         const [newPop, newPois] = await Promise.all([fetchPopulation(newLatLng.lat, newLatLng.lng), fetchPOIs(newLatLng.lat, newLatLng.lng)]); 
                         state.stopDatabase[id].population = newPop; 
                         state.stopDatabase[id].pois = newPois; 
                     } 
-                    
-                    // ONLY invalidate paths connected to this specific stop
                     for (let op in state.operators) {
                         for (let rte in state.operators[op].routes) {
                             const refs = state.operators[op].routes[rte].stopRefs;
                             for (let i = 0; i < refs.length; i++) {
                                 if (refs[i].id === id) {
-                                    // Clear path TO this stop
                                     if (state.stopDatabase[id]) state.stopDatabase[id].pathFromPrev = null;
-                                    // Clear path FROM this stop to the next
                                     if (i < refs.length - 1 && state.stopDatabase[refs[i+1].id]) {
                                         state.stopDatabase[refs[i+1].id].pathFromPrev = null;
                                     }
@@ -97,12 +91,8 @@ export function drawAllRoutes() {
                             }
                         }
                     }
-                    
-                    // Save again with population data
                     window.saveState(); 
                     window.updateRoutePaths(); 
-                    
-                    // Unlock state after a short delay
                     setTimeout(() => { state.isSavingLocally = false; }, 1500);
                 }); 
             } else { 
@@ -110,15 +100,20 @@ export function drawAllRoutes() {
             }
             
             let popupHTML = s.isWaypoint ? `<b>${s.name || 'Waypoint'}</b> (Waypoint)<br>` : `<b>${s.name || 'Stop'}</b><br><span style="color:#198754;">Pop:</span> ${s.population?.toLocaleString() || 0}<br><span style="color:#0d6efd;">POIs:</span> ${s.pois?.toLocaleString() || 0}<br>`;
-            if (canEdit) { 
-                if (isUsedByActive) { 
-                    popupHTML += `<button class="popup-btn toggle-stop-type-btn" data-id="${id}">🔄 Make ${s.isWaypoint ? 'Stop' : 'Waypoint'}</button><button class="popup-btn rename-stop-btn" data-id="${id}">✏️ Rename</button><button class="popup-btn danger remove-stop-btn" data-id="${id}">🗑️ Remove from Route</button>`; 
-                } 
-                popupHTML += `<button class="popup-btn rename-stop-btn" data-id="${id}">✏️ Rename</button><button class="popup-btn dark delete-stop-btn" data-id="${id}">💀 Delete Globally</button>`; 
-                if (!isUsedByActive) { 
+            
+            // Show buttons if you have global edit rights
+            if (canEditGlobally) { 
+                if (isUsedByActive && canEditActive) { 
+                    popupHTML += `<button class="popup-btn toggle-stop-type-btn" data-id="${id}">🔄 Make ${s.isWaypoint ? 'Stop' : 'Waypoint'}</button><button class="popup-btn danger remove-stop-btn" data-id="${id}">🗑️ Remove from Route</button>`; 
+                } else if (!isUsedByActive && canEditActive) {
                     popupHTML += `<button class="popup-btn success add-stop-btn" data-id="${id}">🔗 Add to Active Route</button>`; 
-                } 
+                }
+                
+                // Always show Rename & Delete Globally if logged in
+                popupHTML += `<button class="popup-btn rename-stop-btn" data-id="${id}">✏️ Rename</button>`;
+                popupHTML += `<button class="popup-btn dark delete-stop-btn" data-id="${id}">💀 Delete Globally</button>`; 
             }
+            
             marker.bindPopup(popupHTML);
             marker.on('popupopen', () => { 
                 const popupEl = marker.getPopup()?.getElement(); 
