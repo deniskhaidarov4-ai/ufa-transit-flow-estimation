@@ -5,7 +5,6 @@ import { fetchPopulation, fetchPOIs } from './api.js';
 import { saveState } from './firebase.js';
 
 window.toggleAddMode = function() {
-    // Turning OFF — unconditional (bug fix: guard used to fire on off-transition too)
     if (state.isAddMode) {
         state.isAddMode = false;
         const btn = document.getElementById('addStopToggle');
@@ -14,7 +13,6 @@ window.toggleAddMode = function() {
         map.getContainer().style.cursor = '';
         return;
     }
-    // Turning ON — requires a target
     if (!state.activeRouteName && !state.inventoryMode) {
         return alert("Select a route first, or enable inventory mode.");
     }
@@ -51,6 +49,26 @@ window.toggleEndStop = function(index) {
     window.updateUI(); 
 };
 
+window.toggleStopMode = function(stopId) {
+    if (!window.canEditWorkspace()) return;
+    const s = state.stopDatabase[stopId];
+    if (!s || s.isWaypoint) return;
+    
+    // Safety check: only allow toggling if orphan
+    for (let op in state.operators) {
+        for (let rte in state.operators[op].routes) {
+            if (state.operators[op].routes[rte].stopRefs.some(r => r.id === stopId)) {
+                return alert("Cannot change stop type while it is attached to a route.");
+            }
+        }
+    }
+
+    s.stopType = s.stopType === "tram" ? "bus" : "tram";
+    saveState();
+    drawAllRoutes();
+    map.closePopup();
+};
+
 window.toggleStopType = function(stopId) { 
     if (state.isViewingShared || !window.canEditActiveRoute()) return; 
     const activeRoute = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName];
@@ -73,6 +91,10 @@ window.toggleStopType = function(stopId) {
 
 window.addStopToActiveRoute = function(stopId) { 
     if (state.isViewingShared || !window.canEditActiveRoute()) return; 
+    const stop = state.stopDatabase[stopId];
+    if (stop && stop.stopType === "tram") {
+        return alert("Cannot add a Tram stop to a Bus route. (Tram routes coming soon.)");
+    }
     const activeRoute = state.operators[state.activeOperatorName].routes[state.activeRouteName]; 
     if (activeRoute.stopRefs.length > 0 && activeRoute.stopRefs[activeRoute.stopRefs.length - 1].id === stopId) return; 
     activeRoute.stopRefs.push({ id: stopId, isEndStop: false }); 
