@@ -39,7 +39,7 @@ export function drawAllRoutes() {
             const routeColor = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.color || "#0d6efd"; 
             routeRefs.forEach(ref => { 
                 const s = state.stopDatabase[ref.id]; 
-                if (s && !s.isWaypoint) { 
+                if (s && !s.isWaypoint && !isNaN(s.lat) && !isNaN(s.lon)) { 
                     L.circle([s.lat, s.lon], { radius: 400, color: routeColor, fillColor: routeColor, fillOpacity: 0.15, weight: 2, dashArray: '4, 4' }).addTo(catchmentLayer); 
                 } 
             }); 
@@ -50,6 +50,8 @@ export function drawAllRoutes() {
     for (let id in state.stopDatabase) {
         try {
             const s = state.stopDatabase[id]; 
+            if (isNaN(s.lat) || isNaN(s.lon)) continue; // Skip invalid coordinates
+
             let isUsedByActive = false; 
             if (state.activeRouteName && state.activeOperatorName) { 
                 isUsedByActive = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.stopRefs?.some(r => r.id === id) || false; 
@@ -128,21 +130,8 @@ export function drawAllRoutes() {
                     const s2 = state.stopDatabase[seg.endId]; 
                     if (!s1 || !s2) continue;
                     
-                    const fullLatLngs = []; 
-                    let startIndex = routeRefs.findIndex(r => r.id === seg.startId); 
-                    let endIndex = routeRefs.findIndex(r => r.id === seg.endId);
-                    
-                    for (let i = startIndex; i < endIndex; i++) { 
-                        const curr = state.stopDatabase[routeRefs[i].id]; 
-                        const next = state.stopDatabase[routeRefs[i+1].id]; 
-                        if (!curr || !next) continue;
-                        
-                        const path = (next.pathFromPrev && Array.isArray(next.pathFromPrev)) ? next.pathFromPrev : [[curr.lat, curr.lon], [next.lat, next.lon]]; 
-                        if (i === startIndex) fullLatLngs.push(...path); 
-                        else fullLatLngs.push(...path.slice(1)); 
-                    }
-                    
-                    if (fullLatLngs.length < 2) continue; 
+                    let fullLatLngs = seg.path && seg.path.length > 0 ? seg.path : [[s1.lat, s1.lon], [s2.lat, s2.lon]];
+                    if (fullLatLngs.length < 2) continue;
 
                     let lineColor = routeColor;
                     if (state.globalColorMode === 'flow') { 
