@@ -21,6 +21,8 @@ function blankWorkspacePayload(name, currentUserEmail) {
             }
         },
         stopDatabase: {},
+        segmentCache: {},
+        inventoryMode: false,
         nextStopId: 1,
         activeRouteName: null,
         activeOperatorName: null,
