@@ -42,19 +42,15 @@ export function setupRealtimeListener() {
             
             const parsed = JSON.parse(docData.data);
             
-            // FORCE MIGRATION & SANITIZATION OF ALL ROUTES
             if (parsed.operators) { 
                 for (let op in parsed.operators) { 
                     if (!parsed.operators[op].routes) parsed.operators[op].routes = {};
                     for (let rte in parsed.operators[op].routes) { 
                         const route = parsed.operators[op].routes[rte]; 
-                        
-                        // If it has stopIds, convert to stopRefs
                         if (route.stopIds && Array.isArray(route.stopIds)) { 
                             route.stopRefs = route.stopIds.map(id => ({ id: typeof id === 'string' ? id : id.id, isEndStop: false })); 
                             delete route.stopIds; 
                         } 
-                        // If stopRefs exists but is an array of strings, convert to objects
                         else if (route.stopRefs && Array.isArray(route.stopRefs)) {
                             route.stopRefs = route.stopRefs.map(ref => {
                                 if (typeof ref === 'string') return { id: ref, isEndStop: false };
@@ -67,7 +63,6 @@ export function setupRealtimeListener() {
                 } 
             }
             
-            // SANITIZE STOP DATABASE
             state.stopDatabase = parsed.stopDatabase || {}; 
             for (let id in state.stopDatabase) {
                 let s = state.stopDatabase[id];
