@@ -46,17 +46,11 @@ export function setupRealtimeListener() {
             state.stopDatabase = parsed.stopDatabase || {}; 
             state.nextStopId = parsed.nextStopId || 1;
             
-            // RECOVERY: If operators are empty but stops exist, recreate a route
             if (!parsed.operators || Object.keys(parsed.operators).length === 0) {
                 if (Object.keys(state.stopDatabase).length > 0) {
                     const allStops = Object.keys(state.stopDatabase);
                     state.operators = {
-                        "Recovered Operator": {
-                            visible: true,
-                            routes: {
-                                "Recovered Route": { stopRefs: allStops.map(id => ({ id, isEndStop: false })), visible: true, locked: false, creator: state.currentUserEmail || "", category: "current", color: "#0d6efd", actualRidership: 0 }
-                            }
-                        }
+                        "Recovered Operator": { visible: true, routes: { "Recovered Route": { stopRefs: allStops.map(id => ({ id, isEndStop: false })), visible: true, locked: false, creator: state.currentUserEmail || "", category: "current", color: "#0d6efd", actualRidership: 0 } } }
                     };
                     state.activeRouteName = "Recovered Route";
                     state.activeOperatorName = "Recovered Operator";
@@ -67,7 +61,18 @@ export function setupRealtimeListener() {
                 }
             } else {
                 state.operators = parsed.operators;
-                state.activeRouteName = parsed.activeRouteName || null; state.activeOperatorName = parsed.activeOperatorName || null;
+                state.activeRouteName = parsed.activeRouteName || null; 
+                state.activeOperatorName = parsed.activeOperatorName || null;
+                
+                // Safety check: If activeRouteName is set but activeOperatorName is missing (or vice-versa)
+                if (state.activeRouteName && !state.activeOperatorName) {
+                    for (let op in state.operators) {
+                        if (state.operators[op].routes[state.activeRouteName]) {
+                            state.activeOperatorName = op;
+                            break;
+                        }
+                    }
+                }
             }
             
             state.isWorkspaceLocked = parsed.isWorkspaceLocked || false; state.globalColorMode = parsed.globalColorMode || 'flow'; state.showCatchment = parsed.showCatchment || false;
@@ -75,7 +80,7 @@ export function setupRealtimeListener() {
             if(document.getElementById('colorModeSelect')) document.getElementById('colorModeSelect').value = state.globalColorMode;
             if(document.getElementById('catchmentToggle')) document.getElementById('catchmentToggle').checked = state.showCatchment;
             
-            if (parsed.weights) { if(document.getElementById('w_edu')) document.getElementById('w_edu').value = parsed.weights.edu; /*... other weights ...*/ }
+            if (parsed.weights) { if(document.getElementById('w_edu')) document.getElementById('w_edu').value = parsed.weights.edu; }
             if (parsed.sliders) {
                 if(document.getElementById('b0')) document.getElementById('b0').value = parsed.sliders.b0;
                 if(document.getElementById('b1')) document.getElementById('b1').value = parsed.sliders.b1;
