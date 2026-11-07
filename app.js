@@ -6,8 +6,10 @@ import { initAuth, saveState, loadWorkspaceList, setupRealtimeListener, auth, db
 
 const PROJECT_OWNER_EMAIL = "deniskhaidarov4@gmail.com"; 
 
+// Start Auth
 initAuth();
 
+// Re-render UI when state updates
 window.addEventListener('stateUpdated', () => { window.updateUI(); syncSlidersToDOM(); });
 
 function toggleSection(sectionId) {
@@ -20,31 +22,16 @@ function toggleSection(sectionId) {
 window.toggleSection = toggleSection;
 
 window.canEditActiveRoute = function() { 
-    if (!state.activeRouteName || !state.activeOperatorName) return false; 
-    if (state.isViewingShared) return false; 
-    if (state.isWorkspaceLocked) return false;
-    
-    const route = state.operators[state.activeOperatorName]?.routes[state.activeRouteName];
-    if (!route) return false;
-    
-    if (route.locked) { 
-        if (state.currentUserEmail === PROJECT_OWNER_EMAIL) return true; 
-        if (route.creator === state.currentUserEmail) return true; 
-        return false; 
-    }
+    if (!state.activeRouteName) return false; if (state.isViewingShared) return false; if (state.isWorkspaceLocked) return false;
+    const route = state.operators[state.activeOperatorName].routes[state.activeRouteName];
+    if (route.locked) { if (state.currentUserEmail === PROJECT_OWNER_EMAIL) return true; if (route.creator === state.currentUserEmail) return true; return false; }
     return true;
 };
 
 let isUpdatingPaths = false;
-let needsPathUpdate = false;
-
 window.updateRoutePaths = async function() {
-    if (isUpdatingPaths) {
-        needsPathUpdate = true;
-        return;
-    }
+    if (isUpdatingPaths) return; 
     isUpdatingPaths = true;
-    needsPathUpdate = false;
 
     const activeOp = state.activeOperatorName;
     const activeRte = state.activeRouteName;
@@ -55,26 +42,17 @@ window.updateRoutePaths = async function() {
     for (let i = 0; i < route.stopRefs.length - 1; i++) {
         const s1 = state.stopDatabase[route.stopRefs[i].id]; 
         const s2 = state.stopDatabase[route.stopRefs[i+1].id];
-        
-        const isStraightLine = s2.pathFromPrev && s2.pathFromPrev.length === 2;
-        
-        if (!s2.pathFromPrev || isStraightLine || s2.pathPrevFromId !== s1.id) { 
+        if (!s2.pathFromPrev || s2.pathPrevFromId !== s1.id) { 
+            // Wait 1.1 seconds to avoid hitting the OSRM public rate limit
             await new Promise(r => setTimeout(r, 1100)); 
             const path = await fetchRoadPath(s1, s2); 
-            
-            if (path) { 
-                s2.pathFromPrev = path; 
-                s2.pathPrevFromId = s1.id; 
-                drawAllRoutes(); 
-            }
+            s2.pathFromPrev = path; 
+            s2.pathPrevFromId = s1.id; 
+            drawAllRoutes(); 
         }
     }
     recalculateModel();
     isUpdatingPaths = false;
-    
-    if (needsPathUpdate) {
-        window.updateRoutePaths();
-    }
 };
 
 window.saveState = saveState;
@@ -103,9 +81,8 @@ window.updateUI = function() {
         select.innerHTML = "<option value=''>-- Deselect / View Overview --</option>";
         for (let op in state.operators) { 
             const group = document.createElement('optgroup'); group.label = op; 
-            const routes = state.operators[op].routes || {};
-            for (let rte in routes) { 
-                const opt = document.createElement('option'); opt.value = `${op}||${rte}`; opt.innerText = rte + (routes[rte].locked ? " (Locked)" : ""); 
+            for (let rte in state.operators[op].routes) { 
+                const opt = document.createElement('option'); opt.value = `${op}||${rte}`; opt.innerText = rte + (state.operators[op].routes[rte].locked ? " (Locked)" : ""); 
                 if (op === state.activeOperatorName && rte === state.activeRouteName) opt.selected = true; 
                 group.appendChild(opt); 
             } 
@@ -122,10 +99,8 @@ window.updateUI = function() {
             const opCheckbox = document.createElement('input'); opCheckbox.type = 'checkbox'; opCheckbox.checked = state.operators[op].visible; opCheckbox.onchange = (e) => window.toggleOperatorVisibility(op, e.target.checked);
             const opLabel = document.createElement('label'); opLabel.innerText = op;
             opHeader.appendChild(opCheckbox); opHeader.appendChild(opLabel); opDiv.appendChild(opHeader);
-            
-            const routes = state.operators[op].routes || {};
-            for (let rte in routes) {
-                const route = routes[rte]; const rteDiv = document.createElement('div'); rteDiv.className = `route-item ${op === state.activeOperatorName && rte === state.activeRouteName ? 'active-route' : ''}`;
+            for (let rte in state.operators[op].routes) {
+                const route = state.operators[op].routes[rte]; const rteDiv = document.createElement('div'); rteDiv.className = `route-item ${op === state.activeOperatorName && rte === state.activeRouteName ? 'active-route' : ''}`;
                 const rteCheckbox = document.createElement('input'); rteCheckbox.type = 'checkbox'; rteCheckbox.checked = route.visible; rteCheckbox.onchange = (e) => { e.stopPropagation(); window.toggleRouteVisibility(op, rte, e.target.checked); };
                 const colorDot = document.createElement('span'); colorDot.className = 'color-dot'; colorDot.style.backgroundColor = route.color || '#0d6efd'; colorDot.onclick = (e) => { e.stopPropagation(); window.openRouteSettings(op, rte); };
                 const rteLabel = document.createElement('label'); rteLabel.innerHTML = `${rte} <span class="badge ${route.category}">${route.category}</span>`; rteLabel.querySelector('.badge').addEventListener('click', (e) => { e.stopPropagation(); window.toggleRouteCategory(op, rte); });
@@ -178,23 +153,20 @@ window.openRouteSettings = function(op, rte) {
 
 window.populateGlobalCalibration = function() {
     const container = document.getElementById('globalCalibrationList'); if (!container) return; container.innerHTML = ""; let hasRoutes = false;
-    for (let op in state.operators) { 
-        const routes = state.operators[op].routes || {};
-        for (let rte in routes) { 
-            const route = routes[rte]; if (route.category !== "current") continue; hasRoutes = true; const div = document.createElement('div'); div.style.cssText = "display: flex; align-items: center; justify-content: space-between; gap: 5px; font-size: 13px;"; div.innerHTML = `<span style="flex-grow: 1; font-weight: bold;">${rte}</span><input type="number" id="calib_${op}_${rte}" value="${route.actualRidership || ''}" placeholder="Actual" style="width: 90px; padding: 4px;" data-op="${op}" data-rte="${rte}">`; container.appendChild(div); 
-        } 
-    }
+    for (let op in state.operators) { for (let rte in state.operators[op].routes) { const route = state.operators[op].routes[rte]; if (route.category !== "current") continue; hasRoutes = true; const div = document.createElement('div'); div.style.cssText = "display: flex; align-items: center; justify-content: space-between; gap: 5px; font-size: 13px;"; div.innerHTML = `<span style="flex-grow: 1; font-weight: bold;">${rte}</span><input type="number" id="calib_${op}_${rte}" value="${route.actualRidership || ''}" placeholder="Actual" style="width: 90px; padding: 4px;" data-op="${op}" data-rte="${rte}">`; container.appendChild(div); } }
     if (!hasRoutes) container.innerHTML = `<div class="hint">No "Current" routes.</div>`;
 };
 
+// Stop Actions
 window.moveStopInRoute = function(index, direction) { if (state.isViewingShared || !window.canEditActiveRoute()) return; const route = state.operators[state.activeOperatorName].routes[state.activeRouteName]; const refs = route.stopRefs; if (index + direction < 0 || index + direction >= refs.length) return; const temp = refs[index]; refs[index] = refs[index + direction]; refs[index + direction] = temp; saveState(); recalculateModel(); window.updateRoutePaths(); };
 window.toggleEndStop = function(index) { if (state.isViewingShared || !window.canEditActiveRoute()) return; const route = state.operators[state.activeOperatorName].routes[state.activeRouteName]; route.stopRefs[index].isEndStop = !route.stopRefs[index].isEndStop; saveState(); recalculateModel(); window.updateUI(); };
 window.toggleStopType = function(stopId) { if (state.isViewingShared || !window.canEditActiveRoute()) return; const s = state.stopDatabase[stopId]; s.isWaypoint = !s.isWaypoint; if (!s.isWaypoint && !s.population) { fetchPopulation(s.lat, s.lon).then(pop => { s.population = pop; drawAllRoutes(); recalculateModel(); }); fetchPOIs(s.lat, s.lon).then(pois => { s.pois = pois; drawAllRoutes(); recalculateModel(); }); } saveState(); drawAllRoutes(); recalculateModel(); };
 window.addStopToActiveRoute = function(stopId) { if (state.isViewingShared || !window.canEditActiveRoute()) return; const activeRoute = state.operators[state.activeOperatorName].routes[state.activeRouteName]; if (activeRoute.stopRefs.length > 0 && activeRoute.stopRefs[activeRoute.stopRefs.length - 1].id === stopId) return; activeRoute.stopRefs.push({ id: stopId, isEndStop: false }); saveState(); window.updateRoutePaths(); map.closePopup(); };
 window.removeStopFromRoute = function(stopId) { if (state.isViewingShared || !window.canEditActiveRoute()) return; const routeStops = state.operators[state.activeOperatorName].routes[state.activeRouteName].stopRefs; const index = routeStops.findIndex(r => r.id === stopId); if (index > -1) { routeStops.splice(index, 1); saveState(); window.updateRoutePaths(); } };
-window.deleteStopGlobally = function(stopId) { if (state.isViewingShared || !window.canEditActiveRoute()) return; if (!confirm("Delete stop globally?")) return; for (let op in state.operators) { const routes = state.operators[op].routes || {}; for (let rte in routes) { const refs = routes[rte].stopRefs; const idx = refs.findIndex(r => r.id === stopId); if (idx > -1) refs.splice(idx, 1); } } delete state.stopDatabase[stopId]; saveState(); drawAllRoutes(); recalculateModel(); };
+window.deleteStopGlobally = function(stopId) { if (state.isViewingShared || !window.canEditActiveRoute()) return; if (!confirm("Delete stop globally?")) return; for (let op in state.operators) { for (let rte in state.operators[op].routes) { const refs = state.operators[op].routes[rte].stopRefs; const idx = refs.findIndex(r => r.id === stopId); if (idx > -1) refs.splice(idx, 1); } } delete state.stopDatabase[stopId]; saveState(); drawAllRoutes(); recalculateModel(); };
 window.renameStop = function(stopId) { if (state.isViewingShared || !window.canEditActiveRoute()) return; const stop = state.stopDatabase[stopId]; if (!stop) return; const newName = prompt(`Rename ${stop.name}:`, stop.name); if (!newName || newName.trim() === "") return; stop.name = newName.trim(); saveState(); drawAllRoutes(); recalculateModel(); };
 
+// Global Event Listeners
 document.getElementById('workspaceSelect')?.addEventListener('change', (e) => { const id = e.target.value; if (!id) return; localStorage.setItem('myWorkspaceId', id); window.location.href = `${window.location.pathname}?workspace=${id}`; });
 document.getElementById('addStopToggle')?.addEventListener('click', window.toggleAddMode);
 document.getElementById('routeSelect')?.addEventListener('change', (e) => { if (state.isViewingShared) return; if (!e.target.value) { state.activeOperatorName = null; state.activeRouteName = null; saveState(); window.updateUI(); } else { const [op, rte] = e.target.value.split('||'); window.selectRoute(op, rte); } });
@@ -206,6 +178,7 @@ document.getElementById('openGlobalCalibrationBtn')?.addEventListener('click', (
 document.getElementById('closeGlobalCalibrationBtn')?.addEventListener('click', () => { document.getElementById('globalCalibrationModal').classList.remove('show'); });
 document.getElementById('closeRouteSettingsBtn')?.addEventListener('click', () => { document.getElementById('routeSettingsModal').classList.remove('show'); });
 
+// Slider sync
 ['b0', 'b1', 'b2'].forEach(id => {
     document.getElementById('modal_' + id)?.addEventListener('input', (e) => { const val = e.target.value; const mainSlider = document.getElementById(id); if (mainSlider) mainSlider.value = val; const displaySpan = document.getElementById('modal_v' + id.slice(1)); const mainSpan = document.getElementById('v' + id.slice(1)); if(displaySpan) displaySpan.innerText = parseFloat(val).toFixed(id === 'b0' ? 1 : 2); if(mainSpan) mainSpan.innerText = parseFloat(val).toFixed(id === 'b0' ? 1 : 2); drawAllRoutes(); recalculateModel(); saveState(); });
 });
@@ -214,4 +187,5 @@ document.querySelectorAll('.section-header').forEach(header => {
     header.addEventListener('click', () => { const targetId = header.getAttribute('data-target'); if (targetId) toggleSection(targetId); });
 });
 
+// Initial Run
 window.updateUI();
