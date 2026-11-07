@@ -35,7 +35,7 @@ export function tripLengthMultiplier(km) {
 }
 
 // ─────────────────────────────────────────────────────────────
-// Segments builder (unchanged)
+// Segments builder
 // ─────────────────────────────────────────────────────────────
 export function getValidSegments(routeStopRefs) {
     if (!Array.isArray(routeStopRefs)) return [];
@@ -97,7 +97,6 @@ export function computeRouteOD(op, rte) {
     if (!route) return null;
     const stopRefs = route.stopRefs || [];
 
-    // Cache keys
     const stopRefsHash = stopRefs.map(r => `${r.id}:${r.isEndStop ? 1 : 0}`).join('|');
     const stopVersions = {};
     for (const r of stopRefs) {
@@ -106,7 +105,6 @@ export function computeRouteOD(op, rte) {
     }
     const modelVersion = state.modelVersion || 0;
 
-    // Cache lookup
     const cached = state.routeODCache[`${op}||${rte}`];
     if (cached && cached.stopRefsHash === stopRefsHash && cached.modelVersion === modelVersion) {
         let stale = false;
@@ -116,7 +114,6 @@ export function computeRouteOD(op, rte) {
         if (!stale) return cached.result;
     }
 
-    // Compute fresh
     const segments = getValidSegments(stopRefs);
     if (segments.length === 0) {
         const result = { orderedIds: [], segments: [], flowByOD: {}, segmentLoads: [], totalBoardings: 0 };
@@ -163,16 +160,19 @@ export function computeRouteOD(op, rte) {
             const rawFlow = Math.max(0, (massFactor / timePenalty) * b0 * 0.01);
             const multiplier = tripLengthMultiplier(odDist);
             const flow = Math.floor(rawFlow * multiplier);
-            if (flow <= 0) continue;
 
+            // Store evaluated pair (including zero) so callers can distinguish
+            // "evaluated, no demand" from "not modeled here" (beyond end-stop / below diagonal).
             if (!flowByOD[originId]) flowByOD[originId] = {};
             flowByOD[originId][destId] = (flowByOD[originId][destId] || 0) + flow;
-            totalBoardings += flow;
-            for (let k = i; k <= j; k++) segmentLoads[k] += flow;
+
+            if (flow > 0) {
+                totalBoardings += flow;
+                for (let k = i; k <= j; k++) segmentLoads[k] += flow;
+            }
         }
     }
 
-    // Ordered stop list for matrix display
     const stopIdSet = new Set();
     segments.forEach(seg => { stopIdSet.add(seg.startId); stopIdSet.add(seg.endId); });
     const orderedIds = [];
@@ -189,8 +189,8 @@ export function computeRouteOD(op, rte) {
 // Ridership-weighted β0 solve
 // ─────────────────────────────────────────────────────────────
 export function solveBeta0() {
-    let sumNumerator = 0;   // Σ(daily_i^2 / model_i)
-    let sumDenominator = 0; // Σ(daily_i)
+    let sumNumerator = 0;
+    let sumDenominator = 0;
     let count = 0;
 
     for (let op in state.operators) {
