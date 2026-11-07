@@ -80,7 +80,23 @@ export function drawAllRoutes() {
                         state.stopDatabase[id].population = newPop; 
                         state.stopDatabase[id].pois = newPois; 
                     } 
-                    for (let stId in state.stopDatabase) { state.stopDatabase[stId].pathFromPrev = null; } 
+                    
+                    // ONLY invalidate paths connected to this specific stop
+                    for (let op in state.operators) {
+                        for (let rte in state.operators[op].routes) {
+                            const refs = state.operators[op].routes[rte].stopRefs;
+                            for (let i = 0; i < refs.length; i++) {
+                                if (refs[i].id === id) {
+                                    // Clear path TO this stop
+                                    if (state.stopDatabase[id]) state.stopDatabase[id].pathFromPrev = null;
+                                    // Clear path FROM this stop to the next
+                                    if (i < refs.length - 1 && state.stopDatabase[refs[i+1].id]) {
+                                        state.stopDatabase[refs[i+1].id].pathFromPrev = null;
+                                    }
+                                }
+                            }
+                        }
+                    }
                     
                     // Save again with population data
                     window.saveState(); 
