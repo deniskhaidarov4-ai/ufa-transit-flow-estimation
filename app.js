@@ -425,15 +425,24 @@ window.openMatrixModal = function() {
     od.orderedIds.forEach(oId => {
         html += `<tr><td>${stopMap[oId]}</td>`;
         od.orderedIds.forEach(dId => {
-            const val = (od.flowByOD[oId] && od.flowByOD[oId][dId]) || 0;
-            html += val === 0
-                ? `<td class="matrix-cell-zero">—</td>`
-                : `<td class="matrix-cell-val">${val.toLocaleString()}</td>`;
+            const cell = od.flowByOD[oId]?.[dId];
+            if (cell === undefined) {
+                // Not modeled here: below/on diagonal, or beyond an end-stop boundary
+                html += `<td class="matrix-cell-zero">—</td>`;
+            } else if (cell === 0) {
+                // Evaluated, no demand (short-trip suppression or floor to zero)
+                html += `<td class="matrix-cell-zero">0</td>`;
+            } else {
+                html += `<td class="matrix-cell-val">${cell.toLocaleString()}</td>`;
+            }
         });
         html += '</tr>';
     });
     html += '</tbody></table>';
-    html += `<div style="margin-top: 10px; font-size: 12px; color: #6c757d;">Total O-D trips: <b>${od.totalBoardings.toLocaleString()}</b></div>`;
+    html += `<div style="margin-top: 10px; font-size: 11px; color: #6c757d;">
+        Legend: <span style="color:#adb5bd;">—</span> not modeled here · <span style="color:#adb5bd;">0</span> evaluated, no demand · <span style="color:#0d6efd; font-weight:bold;">bold blue</span> = demand
+    </div>`;
+    html += `<div style="margin-top: 4px; font-size: 12px; color: #6c757d;">Total O-D trips: <b>${od.totalBoardings.toLocaleString()}</b></div>`;
     container.innerHTML = html;
     document.getElementById('matrixModal').classList.add('show');
 };
