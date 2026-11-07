@@ -38,22 +38,31 @@ window.updateRoutePaths = async function() {
     if (!activeOp || !activeRte) { isUpdatingPaths = false; return; }
     
     const route = state.operators[activeOp].routes[activeRte];
+    let pathsUpdated = false; 
     
     for (let i = 0; i < route.stopRefs.length - 1; i++) {
         const s1 = state.stopDatabase[route.stopRefs[i].id]; 
         const s2 = state.stopDatabase[route.stopRefs[i+1].id];
+        
         if (!s2.pathFromPrev || s2.pathPrevFromId !== s1.id) { 
-            // Wait 1.1 seconds to avoid hitting the OSRM public rate limit
-            await new Promise(r => setTimeout(r, 1100)); 
+            // Only wait 1.1s if we are making consecutive requests (OSRM rate limit)
+            if (pathsUpdated) await new Promise(r => setTimeout(r, 1100)); 
+            
             const path = await fetchRoadPath(s1, s2); 
             s2.pathFromPrev = path; 
             s2.pathPrevFromId = s1.id; 
+            pathsUpdated = true;
         }
     }
     
-    // Only redraw the map once all paths are calculated
+    // Redraw the map once all fetching is done
     drawAllRoutes(); 
     recalculateModel();
+    
+    // Save the newly fetched geometries to Firebase permanently
+    if (pathsUpdated) {
+        window.saveState();
+    }
     
     isUpdatingPaths = false;
 };
