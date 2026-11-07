@@ -193,6 +193,44 @@ window.deleteStopGlobally = function(stopId) { if (state.isViewingShared || !win
 window.renameStop = function(stopId) { if (state.isViewingShared || !window.canEditActiveRoute()) return; const stop = state.stopDatabase[stopId]; if (!stop) return; const newName = prompt(`Rename ${stop.name}:`, stop.name); if (!newName || newName.trim() === "") return; stop.name = newName.trim(); saveState(); drawAllRoutes(); recalculateModel(); };
 
 // ─────────────────────────────────────────────────────────────
+// Phase 1.2 — Route Forking
+// ─────────────────────────────────────────────────────────────
+window.forkRouteAsProposed = function() {
+    if (!state.activeRouteName || !state.activeOperatorName) return alert("Select a route first.");
+    if (state.isViewingShared) return alert("Read-only view.");
+    if (!window.canEditActiveRoute()) return alert("Workspace is locked.");
+
+    const op = state.activeOperatorName;
+    const rte = state.activeRouteName;
+    const route = state.operators[op].routes[rte];
+
+    // Generate a unique name in the same operator
+    let newName = `${rte} (Proposed)`;
+    let counter = 2;
+    while (state.operators[op].routes[newName]) {
+        newName = `${rte} (Proposed ${counter})`;
+        counter++;
+    }
+
+    // Deep-copy stopRefs so end-stop flags can diverge independently
+    const forkedRefs = route.stopRefs.map(ref => ({ id: ref.id, isEndStop: !!ref.isEndStop }));
+
+    state.operators[op].routes[newName] = {
+        stopRefs: forkedRefs,
+        visible: true,
+        creator: state.currentUserEmail || "",
+        category: "proposed",
+        color: route.color || "#0d6efd",
+        actualRidership: 0
+    };
+
+    state.activeRouteName = newName;
+    saveState();
+    window.updateUI();
+    alert(`Forked as "${newName}". End-stops can now be changed independently.`);
+};
+
+// ─────────────────────────────────────────────────────────────
 // Catchment Overlap Modal
 // ─────────────────────────────────────────────────────────────
 window.openOverlapModal = function() {
@@ -443,6 +481,9 @@ document.getElementById('globalLockBtn')?.addEventListener('click', () => {
     window.updateUI();
     saveState(true);
 });
+
+// Phase 1.2 — Fork button
+document.getElementById('forkRouteBtn')?.addEventListener('click', window.forkRouteAsProposed);
 
 // Centralized Slider Sync
 ['b0', 'b1', 'b2'].forEach(id => {
