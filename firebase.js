@@ -61,10 +61,17 @@ export function setupRealtimeListener() {
                 }
             } else {
                 state.operators = parsed.operators;
+                
+                // SANITIZE OPERATORS
+                for (let op in state.operators) {
+                    if (!state.operators[op].routes) state.operators[op].routes = {};
+                    if (state.operators[op].visible === undefined) state.operators[op].visible = true;
+                }
+                
                 state.activeRouteName = parsed.activeRouteName || null; 
                 state.activeOperatorName = parsed.activeOperatorName || null;
                 
-                // Safety check: If activeRouteName is set but activeOperatorName is missing (or vice-versa)
+                // Safety check: If activeRouteName is set but activeOperatorName is missing
                 if (state.activeRouteName && !state.activeOperatorName) {
                     for (let op in state.operators) {
                         if (state.operators[op].routes[state.activeRouteName]) {
