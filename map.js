@@ -59,17 +59,17 @@ export function drawAllRoutes() {
             const activeIdSet = new Set(activeRefs.map(r => r.id));
             const activeRouteColor = (state.activeOperatorName && state.activeRouteName)
                 ? (state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.color || "#0d6efd")
-                : "#adb5bd";
+                : "#ffffff";
             for (let id in state.stopDatabase) {
                 const s = state.stopDatabase[id];
                 if (!s || s.isWaypoint || isNaN(s.lat) || isNaN(s.lon)) continue;
                 const isActive = activeIdSet.has(id);
                 L.circle([s.lat, s.lon], {
                     radius: 400,
-                    color: isActive ? activeRouteColor : "#adb5bd",
+                    color: isActive ? activeRouteColor : "#ffffff",
                     fillColor: isActive ? activeRouteColor : "#ffffff",
-                    fillOpacity: isActive ? 0.15 : 0.08,
-                    weight: isActive ? 2 : 1,
+                    fillOpacity: 0.15,
+                    weight: 2,
                     dashArray: '4, 4'
                 }).addTo(catchmentLayer);
             }
