@@ -1,6 +1,8 @@
 import { state } from './state.js';
 import { getRoadDistance } from './api.js';
 
+export const SHORT_SEGMENT_THRESHOLD_KM = 0.4; // Phase 1.3 — segments shorter than this get no load
+
 export function getValidSegments(routeStopRefs) {
     if (!Array.isArray(routeStopRefs)) return [];
     const segments = []; 
@@ -130,13 +132,21 @@ export function recalculateModel() {
                 const massFactor = Math.pow((pop1 * poi2) + (pop2 * poi1), b1); 
                 const timePenalty = Math.pow(time, b2); 
                 let flow = Math.max(0, Math.floor((massFactor / timePenalty) * b0 * 0.01)); totalBoardings += flow; 
-                for (let k = i; k <= j; k++) segmentLoads[k] += flow; 
+                // Phase 1.3 — Suppress load on segments shorter than threshold (short-trip penalty)
+                for (let k = i; k <= j; k++) {
+                    if (segments[k].dist >= SHORT_SEGMENT_THRESHOLD_KM) segmentLoads[k] += flow;
+                }
             }
         }
         for (let i = 0; i < segments.length; i++) { 
-            const s1 = state.stopDatabase[segments[i].startId]; const s2 = state.stopDatabase[segments[i].endId]; const load = segmentLoads[i]; 
-            let color = "#198754"; if (load > 250) color = "#fd7e14"; if (load > 700) color = "#dc3545"; 
-            const row = `<tr><td>${s1.name || 'Stop'} ➡️ ${s2.name || 'Stop'}</td><td>${segments[i].dist.toFixed(2)}</td><td style="font-weight:bold; color:${color};">${load.toLocaleString()}</td></tr>`; tableBody.innerHTML += row; 
+            const s1 = state.stopDatabase[segments[i].startId]; const s2 = state.stopDatabase[segments[i].endId]; const load = segmentLoads[i];
+            const isShort = segments[i].dist < SHORT_SEGMENT_THRESHOLD_KM;
+            let color = "#198754"; if (load > 250) color = "#fd7e14"; if (load > 700) color = "#dc3545";
+            if (isShort) color = "#adb5bd";
+            const flowCell = isShort
+                ? `<span style="color:${color}; font-weight:bold;" title="Segments shorter than ${SHORT_SEGMENT_THRESHOLD_KM * 1000}m are suppressed (Phase 1.3)">0 <small>⏸</small></span>`
+                : `<span style="font-weight:bold; color:${color};">${load.toLocaleString()}</span>`;
+            const row = `<tr><td>${s1.name || 'Stop'} ➡️ ${s2.name || 'Stop'}</td><td>${segments[i].dist.toFixed(2)}</td><td>${flowCell}</td></tr>`; tableBody.innerHTML += row; 
         }
         const ridershipEl = document.getElementById("totalRidership"); if(ridershipEl) ridershipEl.innerText = `${totalBoardings.toLocaleString()}`;
     } catch(e) {
