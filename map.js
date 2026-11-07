@@ -160,8 +160,7 @@ export function drawAllRoutes() {
         }
     }
     
-    if (map.hasLayer(globalMarkerLayer)) globalMarkerLayer.bringToFront();
-    if (map.hasLayer(catchmentLayer)) catchmentLayer.bringToFront();
+    // REMOVED THE TWO CRASHING LINES HERE
 }
 
 map.on('click', async (e) => {
