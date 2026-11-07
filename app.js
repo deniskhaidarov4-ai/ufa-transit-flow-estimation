@@ -6,6 +6,7 @@ import { initAuth, saveState, loadWorkspaceList } from './firebase.js';
 import { updateUI, syncSlidersToDOM, populateGlobalCalibration, updateCalibSummary, toggleSection } from './ui.js';
 import './routes.js';
 import './stops.js';
+import './workspace.js';
 
 initAuth();
 
@@ -261,6 +262,18 @@ document.getElementById('openCalibrationBtn')?.addEventListener('click', () => {
     document.getElementById('calibrationModal').classList.add('show');
 });
 document.getElementById('closeCalibrationBtn')?.addEventListener('click', () => { document.getElementById('calibrationModal').classList.remove('show'); });
+
+// Workspace buttons
+document.getElementById('renameWorkspaceBtn')?.addEventListener('click', window.renameWorkspace);
+document.getElementById('forkWorkspaceBtn')?.addEventListener('click', window.forkWorkspace);
+document.getElementById('newWorkspaceBtn')?.addEventListener('click', window.createEmptyWorkspace);
+document.getElementById('toggleAdvancedBtn')?.addEventListener('click', window.toggleAdvancedInput);
+document.getElementById('loadWorkspaceBtn')?.addEventListener('click', window.loadWorkspaceById);
+document.getElementById('shareBtn')?.addEventListener('click', window.copyShareLink);
+
+// Route / operator creation
+document.getElementById('newRouteBtn')?.addEventListener('click', window.createNewRoute);
+document.getElementById('newOperatorBtn')?.addEventListener('click', window.createNewOperator);
 
 // Route settings
 document.getElementById('closeRouteSettingsBtn')?.addEventListener('click', () => {
