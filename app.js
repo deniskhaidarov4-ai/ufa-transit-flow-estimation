@@ -267,6 +267,7 @@ document.getElementById('closeCalibrationBtn')?.addEventListener('click', () => 
 document.getElementById('renameWorkspaceBtn')?.addEventListener('click', window.renameWorkspace);
 document.getElementById('forkWorkspaceBtn')?.addEventListener('click', window.forkWorkspace);
 document.getElementById('newWorkspaceBtn')?.addEventListener('click', window.createEmptyWorkspace);
+document.getElementById('deleteWorkspaceBtn')?.addEventListener('click', window.deleteWorkspace);
 document.getElementById('toggleAdvancedBtn')?.addEventListener('click', window.toggleAdvancedInput);
 document.getElementById('loadWorkspaceBtn')?.addEventListener('click', window.loadWorkspaceById);
 document.getElementById('shareBtn')?.addEventListener('click', window.copyShareLink);
