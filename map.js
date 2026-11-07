@@ -65,17 +65,29 @@ export function drawAllRoutes() {
             if (canEdit) { 
                 if (marker.dragging) marker.dragging.enable(); 
                 marker.on('dragend', async function(e) { 
+                    // Lock state so Firebase doesn't overwrite the new position
+                    state.isSavingLocally = true; 
+
                     const newLatLng = e.target.getLatLng(); 
                     state.stopDatabase[id].lat = newLatLng.lat; 
                     state.stopDatabase[id].lon = newLatLng.lng; 
+                    
+                    // Save immediately to Firebase
+                    window.saveState();
+
                     if (!state.stopDatabase[id].isWaypoint) { 
                         const [newPop, newPois] = await Promise.all([fetchPopulation(newLatLng.lat, newLatLng.lng), fetchPOIs(newLatLng.lat, newLatLng.lng)]); 
                         state.stopDatabase[id].population = newPop; 
                         state.stopDatabase[id].pois = newPois; 
                     } 
                     for (let stId in state.stopDatabase) { state.stopDatabase[stId].pathFromPrev = null; } 
+                    
+                    // Save again with population data
                     window.saveState(); 
                     window.updateRoutePaths(); 
+                    
+                    // Unlock state after a short delay
+                    setTimeout(() => { state.isSavingLocally = false; }, 1500);
                 }); 
             } else { 
                 if (marker.dragging) marker.dragging.disable(); 
@@ -159,8 +171,6 @@ export function drawAllRoutes() {
             } catch(e) { console.error("Line error", e); }
         }
     }
-    
-    // REMOVED THE TWO CRASHING LINES HERE
 }
 
 map.on('click', async (e) => {
