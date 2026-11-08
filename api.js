@@ -48,12 +48,12 @@ export function isPopulationGridLoaded() { return populationGrid !== null; }
 export function isPopulationGridFailed() { return _populationGridFailed; }
 export function getPopulationGridError() { return _populationGridError; }
 
-function sumPopulationInRadius(lat, lon) {
+export function getRawJSONPopulation(lat, lon) {
     if (!populationGrid) return null;
     const { meta, data } = populationGrid;
     const { north, south, west, east, width, height } = meta;
     
-    // Apply offset
+    // Always use the real offset for the math. The preview is just visual.
     const offX = state.populationGridOffset?.x || 0;
     const offY = state.populationGridOffset?.y || 0;
     const adjLat = lat - offY;
@@ -161,17 +161,15 @@ export async function fetchStopData(lat, lon) {
     let poisSource = "estimate", residentialRatio = null;
 
     // 1. Base Population from JSON
-    if (populationGrid) {
-        const v = sumPopulationInRadius(lat, lon);
-        if (v !== null) {
-            population = v;
-            populationSource = "json";
-            populationSourceReason = null;
-        } else {
-            populationSourceReason = "outside";
-        }
+    const jsonPop = getRawJSONPopulation(lat, lon);
+    if (jsonPop !== null) {
+        population = jsonPop;
+        populationSource = "json";
+        populationSourceReason = null;
     } else if (_populationGridFailed) {
         populationSourceReason = "error";
+    } else if (populationGrid) {
+        populationSourceReason = "outside";
     }
 
     // 2. Overpass Query (Buildings + POIs)
@@ -189,6 +187,7 @@ export async function fetchStopData(lat, lon) {
         const wRetail = parseFloat(document.getElementById('w_retail')?.value) || 2;
         const wFood = parseFloat(document.getElementById('w_food')?.value) || 1;
         const wOffice = parseFloat(document.getElementById('w_office')?.value) || 3.5;
+        const wMassive = parseFloat(document.getElementById('w_massive')?.value) || 10;
 
         osmData.elements.forEach(el => {
             const tags = el.tags || {};
@@ -201,9 +200,9 @@ export async function fetchStopData(lat, lon) {
             
             if (tags.shop || tags.amenity || tags.office || tags.tourism) {
                 let weight = 1;
-                if (tags.amenity === 'university' || tags.amenity === 'college') weight = wEdu * 10;
-                else if (tags.amenity === 'school') weight = wEdu * 5;
-                else if (tags.amenity === 'hospital') weight = wHealth * 10;
+                if (tags.amenity === 'university' || tags.amenity === 'college') weight = wEdu * wMassive;
+                else if (tags.amenity === 'school') weight = wEdu * (wMassive / 2);
+                else if (tags.amenity === 'hospital') weight = wHealth * wMassive;
                 else if (tags.amenity === 'clinic' || tags.amenity === 'pharmacy') weight = wHealth;
                 else if (tags.shop) weight = wRetail;
                 else if (tags.amenity === 'restaurant' || tags.amenity === 'cafe' || tags.amenity === 'bar' || tags.amenity === 'fast_food') weight = wFood;
