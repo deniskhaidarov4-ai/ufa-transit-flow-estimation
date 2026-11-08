@@ -24,6 +24,7 @@ function blankWorkspacePayload(name, currentUserEmail) {
         segmentCache: {},
         inventoryMode: false,
         showPopulationGrid: false,
+        populationGridOffset: { x: 0, y: 0 },
         nextStopId: 1,
         activeRouteName: null,
         activeOperatorName: null,
@@ -217,6 +218,7 @@ window.importWorkspace = function(e) {
             state.segmentCache = parsed.segmentCache || {};
             state.sliders = parsed.sliders || { b0: 1.5, b1: 1.0, b2: 1.3 };
             state.tripPenalty = parsed.tripPenalty || { minKm: 0.4, fullKm: 1.0 };
+            state.populationGridOffset = parsed.populationGridOffset || { x: 0, y: 0 };
             
             if (parsed.activeRouteName) state.activeRouteName = parsed.activeRouteName;
             if (parsed.activeOperatorName) state.activeOperatorName = parsed.activeOperatorName;
@@ -244,7 +246,6 @@ window.importWorkspace = function(e) {
     e.target.value = ''; 
 };
 
-// DOM wiring for Export/Import
 document.getElementById('exportWorkspaceBtn')?.addEventListener('click', window.exportWorkspace);
 document.getElementById('importWorkspaceBtn')?.addEventListener('click', () => document.getElementById('importFileInput').click());
 document.getElementById('importFileInput')?.addEventListener('change', window.importWorkspace);
