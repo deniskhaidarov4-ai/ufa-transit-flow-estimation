@@ -33,7 +33,8 @@ function blankWorkspacePayload(name, currentUserEmail) {
         showCatchment: false,
         sliders: { b0: 1.5, b1: 1.0, b2: 1.3 },
         tripPenalty: { minKm: 0.4, fullKm: 1.0 },
-        weights: { edu: 4, health: 3, retail: 2, food: 1, office: 3.5 }
+        // Patch 2.1.4: added `massive`
+        weights: { edu: 4, health: 3, retail: 2, food: 1, office: 3.5, massive: 10 }
     };
 }
 
@@ -227,10 +228,26 @@ window.importWorkspace = function(e) {
             state.routeODCache = {};
             state.isHydrated = true;
             
+            // Patch 2.1.4: weights → state.weights + DOM sync (no stateUpdated fired here)
             if (parsed.weights) {
-                ['edu', 'health', 'retail', 'food', 'office'].forEach(k => {
-                    const el = document.getElementById('w_' + k);
-                    if (el && parsed.weights[k] !== undefined) el.value = parsed.weights[k];
+                const wn = (v, d) => {
+                    if (v === undefined || v === null || v === '') return d;
+                    const n = parseFloat(v);
+                    return isNaN(n) ? d : n;
+                };
+                state.weights = {
+                    edu: wn(parsed.weights.edu, 4),
+                    health: wn(parsed.weights.health, 3),
+                    retail: wn(parsed.weights.retail, 2),
+                    food: wn(parsed.weights.food, 1),
+                    office: wn(parsed.weights.office, 3.5),
+                    massive: wn(parsed.weights.massive, 10)
+                };
+                const wids = ['w_edu', 'w_health', 'w_retail', 'w_food', 'w_office', 'w_massive'];
+                const wkeys = ['edu', 'health', 'retail', 'food', 'office', 'massive'];
+                wids.forEach((id, i) => {
+                    const el = document.getElementById(id);
+                    if (el) el.value = state.weights[wkeys[i]];
                 });
             }
 
