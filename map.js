@@ -1,5 +1,5 @@
 import { state } from './state.js';
-import { computeRouteOD, bumpStopVersion } from './math.js';
+import { computeRouteOD, bumpStopVersion, recalculateModel } from './math.js';
 import { fetchStopData } from './api.js';
 import { getDistance } from './geo.js';
 import { populationGrid } from './grid.js';
@@ -125,7 +125,6 @@ export function drawPopulationGrid() {
             populationLayer = L.imageOverlay(dataUrl, bounds, { className: 'population-overlay' });
         }
         
-        // Use preview offset if it exists, otherwise the real one
         const offX = state._previewGridOffset ? state._previewGridOffset.x : (state.populationGridOffset?.x || 0);
         const offY = state._previewGridOffset ? state._previewGridOffset.y : (state.populationGridOffset?.y || 0);
         
@@ -165,8 +164,8 @@ export function drawAllRoutes() {
                 const isActive = activeIdSet.has(id);
                 L.circle([s.lat, s.lon], {
                     radius: 400,
-                    color: isActive ? activeRouteColor : "#343a40", // Graphite outline
-                    fillColor: isActive ? activeRouteColor : "#ffffff", // White fill
+                    color: isActive ? activeRouteColor : "#343a40",
+                    fillColor: isActive ? activeRouteColor : "#ffffff",
                     fillOpacity: 0.15,
                     weight: 2,
                     dashArray: '4, 4'
@@ -218,17 +217,16 @@ export function drawAllRoutes() {
                     if (marker.dragging) marker.dragging.enable(); 
                     marker.on('dragend', async function(e) { 
                         state.pendingFetches++;
+                        if (window.setBusyLabel) window.setBusyLabel("⟳ Fetching POI data…");
                         try {
                             const newLatLng = e.target.getLatLng(); 
                             state.stopDatabase[id].lat = newLatLng.lat; 
                             state.stopDatabase[id].lon = newLatLng.lng; 
                             bumpStopVersion(id);
                             
-                            // 1. Instantly draw the new position with straight lines
                             drawAllRoutes();
                             window.saveState();
 
-                            // 2. Fetch land-use data and update path in background
                             if (!state.stopDatabase[id].isWaypoint) { 
                                 const result = await fetchStopData(newLatLng.lat, newLatLng.lng); 
                                 state.stopDatabase[id].population = result.population; 
@@ -239,9 +237,12 @@ export function drawAllRoutes() {
                                 state.stopDatabase[id].residentialRatio = result.residentialRatio;
                                 bumpStopVersion(id);
                             } 
+                            if (window.setBusyLabel) window.setBusyLabel("⟳ Fetching road path…");
                             await window.refreshAffectedSegments(id);
                         } finally {
                             state.pendingFetches--;
+                            if (window.setBusyLabel) window.setBusyLabel(null);
+                            if (window.updateRetryButton) window.updateRetryButton();
                         }
                     }); 
                 } else { 
@@ -320,7 +321,11 @@ export function drawAllRoutes() {
                     const line = L.polyline(fullLatLngs, { color: lineColor, weight: weight, opacity: opacity, dashArray: isDashed ? '8, 8' : null }).addTo(state.routeLayerGroups[key]); 
                     if (isActive) line.bringToFront(); 
                     const segLoad = od.segmentLoads[i] || 0;
-                    line.bindTooltip(`${rte}: ${s1.name} ➡️ ${s2.name}<br>${seg.dist.toFixed(2)} km · ${segLoad.toLocaleString()} pax`);
+                    if (seg.isTerminalWaypoint) {
+                        line.bindTooltip(`${rte}: ${s1.name} ➡️ ${s2.name} (waypoint)`);
+                    } else {
+                        line.bindTooltip(`${rte}: ${s1.name} ➡️ ${s2.name}<br>${seg.dist.toFixed(2)} km · ${segLoad.toLocaleString()} pax`);
+                    }
                 }
             } catch(e) { console.error("Line error", e); }
         }
@@ -336,9 +341,14 @@ map.on('click', async (e) => {
     const isShiftClick = e.originalEvent.shiftKey;
     const makeWaypoint = isShiftClick && !!state.activeRouteName;
 
+    // Patch 2.1.5: skip waypoints when searching for an existing stop to reuse.
+    // Waypoints are decorative shaping points; clicking near one should create a
+    // new stop, not silently no-op against the waypoint's existing route position.
     let existingStopId = null; 
     for (let id in state.stopDatabase) { 
         const s = state.stopDatabase[id]; 
+        if (!s || s.isWaypoint) continue;
+        if (isNaN(s.lat) || isNaN(s.lon)) continue;
         if (getDistance(lat, lon, s.lat, s.lon) < 0.05) { existingStopId = id; break; } 
     }
 
@@ -352,29 +362,33 @@ map.on('click', async (e) => {
         if (activeRoute.stopRefs.length === 0 || activeRoute.stopRefs[activeRoute.stopRefs.length - 1].id !== existingStopId) { 
             activeRoute.stopRefs.push({ id: existingStopId, isEndStop: false }); 
             window.saveState(); 
-            drawAllRoutes(); // Immediately draw the new straight line
+            drawAllRoutes(); 
             window.updateRoutePaths(); 
         } 
         return; 
     }
     
-    const tempMarker = L.marker([lat, lon]).addTo(map).bindPopup("🛰️ Fetching land-use data...").openPopup(); 
-    let result = { population: 0, populationSource: "estimate", populationSourceReason: "pending", pois: 0, poisSource: "estimate", residentialRatio: null };
-    
-    if (!makeWaypoint) { 
-        result = await fetchStopData(lat, lon); 
-    }
-    map.removeLayer(tempMarker); 
-    
+    // Patch 2.1.5: create the stop immediately with placeholder data, then
+    // fetch OSM data in the background. This eliminates the "frozen while
+    // Overpass is slow" UX. Waypoints need no POI fetch at all.
     const newId = `stop_${state.nextStopId++}`;
+    const placeholder = {
+        population: 0,
+        populationSource: "estimate",
+        populationSourceReason: "pending",
+        pois: 0,
+        poisSource: "estimate",
+        residentialRatio: null
+    };
+
     state.stopDatabase[newId] = { 
         id: newId, lat, lon, 
-        population: result.population, 
-        populationSource: result.populationSource, 
-        populationSourceReason: result.populationSourceReason,
-        pois: result.pois, 
-        poisSource: result.poisSource,
-        residentialRatio: result.residentialRatio,
+        population: placeholder.population, 
+        populationSource: placeholder.populationSource, 
+        populationSourceReason: placeholder.populationSourceReason,
+        pois: placeholder.pois, 
+        poisSource: placeholder.poisSource,
+        residentialRatio: placeholder.residentialRatio,
         name: makeWaypoint ? `Waypoint ${state.nextStopId - 1}` : `Stop ${state.nextStopId - 1}`, 
         isWaypoint: makeWaypoint, stopType: "bus", dataVersion: 0 
     };
@@ -383,10 +397,39 @@ map.on('click', async (e) => {
         const activeRoute = state.operators[state.activeOperatorName].routes[state.activeRouteName];
         activeRoute.stopRefs.push({ id: newId, isEndStop: false }); 
         window.saveState(); 
-        drawAllRoutes(); // Immediately draw the new straight line
+        drawAllRoutes();
         window.updateRoutePaths();
     } else {
         window.saveState();
         drawAllRoutes();
     }
+    if (window.updateRetryButton) window.updateRetryButton();
+
+    if (makeWaypoint) return;
+
+    // Background POI fetch — does not block the click handler.
+    const stopRef = state.stopDatabase[newId];
+    state.pendingFetches++;
+    if (window.setBusyLabel) window.setBusyLabel("⟳ Fetching POI data…");
+    (async () => {
+        try {
+            const result = await fetchStopData(lat, lon);
+            stopRef.population = result.population;
+            stopRef.populationSource = result.populationSource;
+            stopRef.populationSourceReason = result.populationSourceReason;
+            stopRef.pois = result.pois;
+            stopRef.poisSource = result.poisSource;
+            stopRef.residentialRatio = result.residentialRatio;
+            bumpStopVersion(newId);
+            drawAllRoutes();
+            recalculateModel();
+            window.saveState();
+        } catch (err) {
+            console.error("Background POI fetch failed:", err);
+        } finally {
+            state.pendingFetches--;
+            if (window.setBusyLabel) window.setBusyLabel(null);
+            if (window.updateRetryButton) window.updateRetryButton();
+        }
+    })();
 });
