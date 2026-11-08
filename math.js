@@ -65,6 +65,12 @@ export function tripLengthMultiplier(km) {
 
 // ─────────────────────────────────────────────────────────────
 // Segments builder — reads from state.segmentCache
+//
+// Patch 2.1.5: handles terminal waypoints. If a route ends on one or
+// more waypoints after its last real stop, a terminal segment is emitted
+// (isTerminalWaypoint: true). It draws the polyline through those
+// waypoints so the route visually continues to them, but it carries no
+// passenger load and is excluded from O-D math.
 // ─────────────────────────────────────────────────────────────
 export function getValidSegments(routeStopRefs) {
     if (!Array.isArray(routeStopRefs)) return [];
@@ -72,6 +78,7 @@ export function getValidSegments(routeStopRefs) {
     let currentStartId = null; 
     let currentDist = 0;
     let currentPath = [];
+    let lastStopId = null;
 
     for (let i = 0; i < routeStopRefs.length; i++) {
         const ref = routeStopRefs[i]; 
@@ -102,6 +109,8 @@ export function getValidSegments(routeStopRefs) {
             }
         }
 
+        lastStopId = s.id;
+
         if (!s.isWaypoint) { 
             if (currentStartId !== null) {
                 segments.push({ 
@@ -109,6 +118,7 @@ export function getValidSegments(routeStopRefs) {
                     endId: s.id, 
                     dist: currentDist, 
                     isEndStop: ref.isEndStop,
+                    isTerminalWaypoint: false,
                     path: [...currentPath] 
                 }); 
             }
@@ -117,6 +127,19 @@ export function getValidSegments(routeStopRefs) {
             currentPath = []; 
         }
     }
+
+    // Terminal waypoint: route ended on waypoint(s) after the last real stop.
+    if (currentStartId !== null && lastStopId !== null && lastStopId !== currentStartId) {
+        segments.push({
+            startId: currentStartId,
+            endId: lastStopId,
+            dist: currentDist,
+            isEndStop: false,
+            isTerminalWaypoint: true,
+            path: [...currentPath]
+        });
+    }
+    
     return segments;
 }
 
@@ -162,14 +185,22 @@ export function computeRouteOD(op, rte) {
     let totalBoardings = 0;
 
     for (let i = 0; i < segments.length; i++) {
+        // Terminal waypoint segments carry no O-D demand.
+        if (segments[i].isTerminalWaypoint) continue;
+
         const originId = segments[i].startId;
         const o = state.stopDatabase[originId];
         if (!o) continue;
 
         let maxJ = i;
-        for (let k = i; k < segments.length; k++) { maxJ = k; if (segments[k].isEndStop) break; }
+        for (let k = i; k < segments.length; k++) { 
+            if (segments[k].isTerminalWaypoint) break;
+            maxJ = k; 
+            if (segments[k].isEndStop) break; 
+        }
 
         for (let j = i; j <= maxJ; j++) {
+            if (segments[j].isTerminalWaypoint) break;
             const destId = segments[j].endId;
             const d = state.stopDatabase[destId];
             if (!d) continue;
@@ -181,7 +212,6 @@ export function computeRouteOD(op, rte) {
                 odDist += segments[k].dist;
             }
 
-            // CIRCUITY FIX: Use straight-line physical distance for trip penalty
             const straightDist = getDistance(o.lat, o.lon, d.lat, d.lon);
 
             const pop1 = parseFloat(o.population) || 0;
@@ -207,7 +237,10 @@ export function computeRouteOD(op, rte) {
     }
 
     const stopIdSet = new Set();
-    segments.forEach(seg => { stopIdSet.add(seg.startId); stopIdSet.add(seg.endId); });
+    segments.forEach(seg => {
+        stopIdSet.add(seg.startId);
+        if (!seg.isTerminalWaypoint) stopIdSet.add(seg.endId);
+    });
     const orderedIds = [];
     stopRefs.forEach(ref => {
         if (stopIdSet.has(ref.id) && !orderedIds.includes(ref.id)) orderedIds.push(ref.id);
@@ -308,10 +341,15 @@ export function recalculateModel() {
             return;
         }
 
-        const totalDistance = od.segments.reduce((sum, seg) => sum + seg.dist, 0);
+        // Patch 2.1.5: exclude terminal waypoint stubs from distance + table.
+        const totalDistance = od.segments.reduce((sum, seg) => {
+            if (seg.isTerminalWaypoint) return sum;
+            return sum + seg.dist;
+        }, 0);
         const distEl = document.getElementById("totalDistance"); if(distEl) distEl.innerText = `${totalDistance.toFixed(1)} km`;
 
         for (let i = 0; i < od.segments.length; i++) {
+            if (od.segments[i].isTerminalWaypoint) continue;
             const s1 = state.stopDatabase[od.segments[i].startId];
             const s2 = state.stopDatabase[od.segments[i].endId];
             if (!s1 || !s2) continue;
