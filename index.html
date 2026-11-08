@@ -204,6 +204,24 @@
             </label>
         </div>
 
+        <!-- Grid Alignment (Owner Only) -->
+        <div id="gridOffsetControls" style="display: none; background: #fff3cd; border: 1px solid #ffc107; padding: 10px; border-radius: 6px; margin-bottom: 10px;">
+            <h4 style="margin: 0 0 8px 0; font-size: 14px; color: #664d03;">📐 Grid Alignment</h4>
+            <div style="display: flex; gap: 5px; margin-bottom: 5px;">
+                <button class="action-btn secondary" style="flex:1;" onclick="window.nudgeGrid(0, 0.001)">⬆️ Up</button>
+                <button class="action-btn secondary" style="flex:1;" onclick="window.nudgeGrid(0, -0.001)">⬇️ Down</button>
+            </div>
+            <div style="display: flex; gap: 5px; margin-bottom: 5px;">
+                <button class="action-btn secondary" style="flex:1;" onclick="window.nudgeGrid(-0.001, 0)">⬅️ Left</button>
+                <button class="action-btn secondary" style="flex:1;" onclick="window.nudgeGrid(0.001, 0)">➡️ Right</button>
+            </div>
+            <div class="weight-grid">
+                <span>Offset X (Lon)</span><input type="number" id="grid_offset_x" step="0.0001" value="0">
+                <span>Offset Y (Lat)</span><input type="number" id="grid_offset_y" step="0.0001" value="0">
+            </div>
+            <button class="action-btn" style="width: 100%; margin-top: 5px;" onclick="window.resetGridOffset()">Reset Offset</button>
+        </div>
+
         <div class="control-group">
             <div class="route-selector">
                 <select id="routeSelect"></select>
