@@ -45,6 +45,10 @@ export function buildWorkspacePayload() {
 export async function saveState(force = false) {
     if (state.isViewingShared || !state.isFirebaseReady || !state.activeWorkspaceId) return;
     if (!force && !window.canEditWorkspace()) return;
+    // Patch 2.1.2 hotfix: refuse to save if we don't yet know the owner.
+    // Writing `ownerId: null` is what orphaned the workspace in the first
+    // place; the guard prevents that specific failure from ever recurring.
+    if (!state.currentWorkspaceOwnerId && !force) return;
     state._isSavingDebounced = true;
     clearTimeout(window.saveTimeout);
     window.saveTimeout = setTimeout(async () => {
@@ -105,7 +109,6 @@ export function setupRealtimeListener() {
                 s.pois = parseInt(s.pois) || 0;
                 s.dataVersion = 0;
                 if (!s.stopType) s.stopType = "bus";
-                // Migration: source fields may be missing on older saved stops.
                 if (!s.populationSource) s.populationSource = "estimate";
                 if (s.populationSource === "estimate" && !s.populationSourceReason) s.populationSourceReason = "unknown";
                 if (!s.poisSource) s.poisSource = "estimate";
@@ -188,14 +191,11 @@ export function setupRealtimeListener() {
             window.dispatchEvent(new Event('stateUpdated'));
 
             // ── Patch 2.1.2: post-hydration hooks ──
-            // 1) Heal missing road paths on the active route (decoupled via setTimeout)
             setTimeout(() => {
                 if (state.activeRouteName && state.activeOperatorName) {
                     window.updateRoutePaths();
                 }
             }, 500);
-            // 2) If the population grid is already loaded, backfill any stops
-            //    that were hydrated with stale/unknown sources.
             setTimeout(() => {
                 if (window.backfillPopulation) window.backfillPopulation();
             }, 150);
@@ -241,11 +241,38 @@ export async function loadWorkspaceList() {
         const urlParams = new URLSearchParams(window.location.search);
         const workspaceUrlId = urlParams.get('workspace');
 
+        // ── Patch 2.1.2 auto-recovery ──
+        // A previous bootstrap bug could overwrite ownerId with null,
+        // orphaning the workspace from every owner query. If the local
+        // pointer (or the URL the user explicitly loaded) still names such
+        // a document, reclaim it for the current user. Safe because a null
+        // owner is unreachable by any normal query, so nobody is claiming it.
+        const knownIds = new Set(state.allMyWorkspaces.map(w => w.id));
+        const recoveryCandidates = [localStorage.getItem('myWorkspaceId'), workspaceUrlId].filter(Boolean);
+        for (const cid of recoveryCandidates) {
+            if (knownIds.has(cid)) continue;
+            try {
+                const snap = await getDoc(doc(db, "workspaces", cid));
+                if (!snap.exists()) continue;
+                const d = snap.data();
+                if (d.ownerId) continue; // already owned by someone — leave alone
+                await updateDoc(doc(db, "workspaces", cid), { ownerId: state.currentUserId });
+                let wsName = "Recovered Workspace";
+                try { const parsed = JSON.parse(d.data); if (parsed.workspaceName) wsName = parsed.workspaceName + " (Recovered)"; } catch(e) {}
+                state.allMyWorkspaces.push({ id: cid, name: wsName, role: 'owner' });
+                knownIds.add(cid);
+                console.log("Recovered orphaned workspace:", cid);
+            } catch (e) {
+                console.warn("Recovery attempt failed for", cid, e);
+            }
+        }
+
         if (state.allMyWorkspaces.length === 0 && !workspaceUrlId) {
             const newId = 'ws_' + Math.random().toString(36).substr(2, 9) + Date.now().toString(36);
             const defaultOperators = { "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, creator: state.currentUserEmail || "", category: "current", color: "#0d6efd", annualRidership: 0 } } } };
             await setDoc(doc(db, "workspaces", newId), { ownerId: state.currentUserId, editors: [], data: JSON.stringify({ workspaceName: "My First Workspace", operators: defaultOperators, stopDatabase: {}, segmentCache: {}, inventoryMode: false }) });
             state.allMyWorkspaces.push({ id: newId, name: "My First Workspace", role: 'owner' });
+            state.currentWorkspaceOwnerId = state.currentUserId;
         }
 
         if (workspaceUrlId && !state.allMyWorkspaces.find(w => w.id === workspaceUrlId)) {
