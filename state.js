@@ -13,6 +13,7 @@ export const state = {
     isWorkspaceLocked: false,
     globalColorMode: 'flow',
     showCatchment: false,
+    showPopulationGrid: false,
     inventoryMode: false,
     isAddMode: false, 
     routeLayerGroups: {},  
@@ -23,6 +24,8 @@ export const state = {
     _isSavingDebounced: false,
     pendingFetches: 0,
     isFirebaseReady: false,
+    isHydrated: false,
+    _cloudStopCount: 0,
     sliders: { b0: 1.5, b1: 1.0, b2: 1.3 },
     tripPenalty: { minKm: 0.4, fullKm: 1.0 },
     modelVersion: 1,
@@ -35,3 +38,6 @@ Object.defineProperty(state, 'isSavingLocally', {
     get() { return this.pendingFetches > 0 || this._isSavingDebounced; },
     configurable: true
 });
+
+// Expose state globally for debugging
+window.state = state;
