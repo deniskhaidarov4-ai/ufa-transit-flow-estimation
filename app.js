@@ -1,7 +1,7 @@
 import { state } from './state.js';
 import { drawAllRoutes } from './map.js';
 import { recalculateModel, computeRouteOD, solveBeta0, bumpModelVersion, bumpStopVersion, getAffectedSegmentKeys, invalidateSegmentsForStop, bumpSegmentCacheVersion } from './math.js';
-import { fetchRoadPath, fetchStopData } from './api.js';
+import { fetchRoadPath, fetchStopData, fetchStopDataBatch } from './api.js';
 import { getDistance } from './geo.js';
 import { loadPopulationGrid, isPopulationGridLoaded, getRawJSONPopulation } from './grid.js';
 import { initAuth, saveState, loadWorkspaceList } from './firebase.js';
@@ -155,42 +155,113 @@ window.refreshAffectedSegments = async function(stopId) {
 };
 
 // ─────────────────────────────────────────────────────────────
-// Population: grid load + post-load backfill
+// Population backfill — Patch 2.1.4: split into two jobs.
+//
+//   backfillPopulationFromJSON() — cheap, no network, auto on load.
+//     Re-reads GHSL JSON for every stop (handles stops created before
+//     the grid loaded, and grid-offset changes). Applies residentialRatio
+//     when one is stored. Always redraws (fixes the reload repaint bug
+//     where the grid overlay stayed hidden until the user toggled the
+//     checkbox off and back on).
+//
+//   retryMissingOsmData() — network, user-triggered only.
+//     Batched Overpass refetch for stops where poisSource !== 'osm'.
+//     Auto-retry on load is REMOVED (it was the source of the 502 storm).
 // ─────────────────────────────────────────────────────────────
 function showPopulationErrorBanner() {
     const banner = document.getElementById('populationErrorBanner');
     if (banner) banner.style.display = 'block';
 }
 
-let isBackfilling = false;
-let backfillQueued = false;
+let isBackfillingJSON = false;
+let backfillJSONQueued = false;
 
-async function backfillPopulation() {
+async function backfillPopulationFromJSON() {
     if (!isPopulationGridLoaded()) return;
-    if (!state.stopDatabase || Object.keys(state.stopDatabase).length === 0) return;
-    if (isBackfilling) { backfillQueued = true; return; }
-    isBackfilling = true;
-    state.pendingFetches++;
+    if (isBackfillingJSON) { backfillJSONQueued = true; return; }
+    isBackfillingJSON = true;
+    let updated = 0;
     try {
-        let updated = 0;
         for (let id in state.stopDatabase) {
             const s = state.stopDatabase[id];
             if (!s || s.isWaypoint) continue;
             if (isNaN(s.lat) || isNaN(s.lon)) continue;
-            
-            // Skip if we already have OSM data. 
-            if (s.poisSource === 'osm') continue;
+            if (s.populationSource === 'worldpop') continue;
 
-            const result = await fetchStopData(s.lat, s.lon);
-            const newReason = result.populationSourceReason || null;
-            
-            if (s.population !== result.population || s.populationSource !== result.populationSource || s.populationSourceReason !== newReason || s.pois !== result.pois) {
-                s.population = result.population;
-                s.populationSource = result.populationSource;
-                s.populationSourceReason = newReason;
-                s.pois = result.pois;
-                s.poisSource = result.poisSource;
-                s.residentialRatio = result.residentialRatio;
+            const rawPop = getRawJSONPopulation(s.lat, s.lon);
+            if (rawPop === null) continue;
+
+            let newPop;
+            if (s.residentialRatio !== null && s.residentialRatio !== undefined) {
+                newPop = Math.floor(rawPop * s.residentialRatio);
+            } else {
+                newPop = rawPop;
+            }
+
+            if (s.population !== newPop || s.populationSource !== 'json') {
+                s.population = newPop;
+                s.populationSource = 'json';
+                s.populationSourceReason = null;
+                bumpStopVersion(id);
+                updated++;
+            }
+        }
+        if (updated > 0) {
+            bumpModelVersion();
+            recalculateModel();
+            window.saveState();
+        }
+    } finally {
+        isBackfillingJSON = false;
+    }
+    // Always redraw: fixes the reload repaint bug AND reflects any pop updates.
+    drawAllRoutes();
+    updateRetryButton();
+    if (backfillJSONQueued) {
+        backfillJSONQueued = false;
+        await backfillPopulationFromJSON();
+    }
+}
+window.backfillPopulationFromJSON = backfillPopulationFromJSON;
+// Backward-compat alias for any external calls (the semantics changed: JSON only).
+window.backfillPopulation = backfillPopulationFromJSON;
+
+// ─────────────────────────────────────────────────────────────
+// Retry missing OSM data (batched, manual, Patch 2.1.4)
+// ─────────────────────────────────────────────────────────────
+let isRetryingOsm = false;
+
+async function retryMissingOsmData() {
+    if (isRetryingOsm) return;
+    const missing = [];
+    for (let id in state.stopDatabase) {
+        const s = state.stopDatabase[id];
+        if (!s || s.isWaypoint) continue;
+        if (isNaN(s.lat) || isNaN(s.lon)) continue;
+        if (s.poisSource === 'osm') continue;
+        missing.push({ id, lat: s.lat, lon: s.lon });
+    }
+    if (missing.length === 0) return;
+
+    isRetryingOsm = true;
+    state.pendingFetches++;
+    try {
+        const results = await fetchStopDataBatch(missing, (done, total) => {
+            updateRetryButton(done, total);
+        });
+        let updated = 0;
+        for (let i = 0; i < missing.length; i++) {
+            const { id } = missing[i];
+            const r = results[i];
+            const s = state.stopDatabase[id];
+            if (!s || !r) continue;
+            if (r.poisSource === 'osm') {
+                s.population = r.population;
+                s.populationSource = r.populationSource;
+                s.populationSourceReason = r.populationSourceReason;
+                s.pois = r.pois;
+                s.poisSource = r.poisSource;
+                s.residentialRatio = r.residentialRatio;
                 bumpStopVersion(id);
                 updated++;
             }
@@ -200,20 +271,39 @@ async function backfillPopulation() {
             drawAllRoutes();
             recalculateModel();
             window.saveState();
-            console.log(`Land-use data backfilled for ${updated} stop(s).`);
         }
-    } catch (e) {
-        console.error("Backfill error:", e);
     } finally {
         state.pendingFetches--;
-        isBackfilling = false;
+        isRetryingOsm = false;
     }
-    if (backfillQueued) {
-        backfillQueued = false;
-        await backfillPopulation();
+    updateRetryButton();
+}
+window.retryMissingOsmData = retryMissingOsmData;
+
+function updateRetryButton(done, total) {
+    const btn = document.getElementById('retryMissingOsmBtn');
+    if (!btn) return;
+    if (typeof done === 'number' && typeof total === 'number' && total > 0 && done < total) {
+        btn.innerText = `🔄 Retrying (${done}/${total})…`;
+        btn.style.display = 'block';
+        return;
+    }
+    let count = 0;
+    for (let id in state.stopDatabase) {
+        const s = state.stopDatabase[id];
+        if (!s || s.isWaypoint) continue;
+        if (isNaN(s.lat) || isNaN(s.lon)) continue;
+        if (s.poisSource === 'osm') continue;
+        count++;
+    }
+    if (count === 0) {
+        btn.style.display = 'none';
+    } else {
+        btn.style.display = 'block';
+        btn.innerText = `🔄 Retry Missing OSM Data (${count})`;
     }
 }
-window.backfillPopulation = backfillPopulation;
+window.updateRetryButton = updateRetryButton;
 
 // ── Kick off grid load at bootstrap ──
 _populationLoading = true;
@@ -221,7 +311,9 @@ refreshBusyIndicator();
 loadPopulationGrid().then(async () => {
     _populationLoading = false;
     refreshBusyIndicator();
-    await backfillPopulation();
+    // backfillPopulationFromJSON always redraws — this is what fixes the
+    // "grid overlay missing on reload despite checkbox checked" bug.
+    await backfillPopulationFromJSON();
 }).catch((e) => {
     console.error("Population grid load failed:", e);
     _populationLoading = false;
@@ -281,11 +373,14 @@ window.applyGridOffset = function() {
     for (let id in state.stopDatabase) {
         const s = state.stopDatabase[id];
         if (!s || s.isWaypoint || isNaN(s.lat) || isNaN(s.lon)) continue;
+        if (s.populationSource === 'worldpop') continue;
         const rawPop = getRawJSONPopulation(s.lat, s.lon);
         if (rawPop !== null) {
             s.populationSource = "json";
             s.populationSourceReason = null;
-            s.population = s.residentialRatio ? Math.floor(rawPop * s.residentialRatio) : rawPop;
+            s.population = (s.residentialRatio !== null && s.residentialRatio !== undefined)
+                ? Math.floor(rawPop * s.residentialRatio)
+                : rawPop;
             bumpStopVersion(id);
             updated++;
         }
@@ -555,6 +650,18 @@ document.getElementById('openCalibrationBtn')?.addEventListener('click', () => {
 });
 document.getElementById('closeCalibrationBtn')?.addEventListener('click', () => { document.getElementById('calibrationModal').classList.remove('show'); });
 
+// Patch 2.1.4: retry missing OSM data
+document.getElementById('retryMissingOsmBtn')?.addEventListener('click', async () => {
+    const btn = document.getElementById('retryMissingOsmBtn');
+    if (!btn || btn.disabled) return;
+    btn.disabled = true;
+    try {
+        await retryMissingOsmData();
+    } finally {
+        btn.disabled = false;
+    }
+});
+
 // Workspace buttons
 document.getElementById('renameWorkspaceBtn')?.addEventListener('click', window.renameWorkspace);
 document.getElementById('forkWorkspaceBtn')?.addEventListener('click', window.forkWorkspace);
@@ -683,9 +790,17 @@ document.getElementById('tp_fullKm')?.addEventListener('input', (e) => {
     drawAllRoutes(); recalculateModel(); saveState();
 });
 
-// Attraction weights
-['w_edu', 'w_health', 'w_retail', 'w_food', 'w_office', 'w_massive'].forEach(id => {
-    document.getElementById(id)?.addEventListener('change', () => {
+// Attraction weights — Patch 2.1.4: write to state.weights, not just DOM
+const weightIds = ['w_edu', 'w_health', 'w_retail', 'w_food', 'w_office', 'w_massive'];
+const weightKeys = ['edu', 'health', 'retail', 'food', 'office', 'massive'];
+weightIds.forEach((id, i) => {
+    document.getElementById(id)?.addEventListener('change', (e) => {
+        const v = parseFloat(e.target.value);
+        if (isNaN(v)) {
+            e.target.value = state.weights[weightKeys[i]];
+            return;
+        }
+        state.weights[weightKeys[i]] = v;
         saveState();
         recalculateModel();
     });
