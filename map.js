@@ -1,6 +1,6 @@
 import { state } from './state.js';
 import { computeRouteOD, bumpStopVersion } from './math.js';
-import { fetchPopulation, fetchPOIs, getDistance, populationGrid } from './api.js';
+import { fetchStopData, getDistance, populationGrid } from './api.js';
 
 export const map = L.map('map').setView([54.735, 55.958], 12);
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap contributors' }).addTo(map);
@@ -64,8 +64,15 @@ function computeVisibleStopIds() {
 function renderPopulationLine(s) {
     const val = (s.population || 0).toLocaleString();
     const source = s.populationSource;
+    const ratio = s.residentialRatio;
+    
+    let ratioStr = "";
+    if (ratio !== null && ratio !== undefined && source === "json") {
+        ratioStr = ` <span style="color:#6c757d; font-size:11px;">(${Math.round(ratio * 100)}% res)</span>`;
+    }
+
     if (source === "json") {
-        return `<span style="color:#198754;">Pop:</span> ${val} <span style="color:#6c757d; font-size:11px;">(JSON)</span><br>`;
+        return `<span style="color:#198754;">Pop:</span> ${val}${ratioStr} <span style="color:#6c757d; font-size:11px;">(JSON)</span><br>`;
     }
     if (source === "worldpop") {
         return `<span style="color:#0d6efd;">Pop:</span> ${val} <span style="color:#0d6efd; font-size:11px;">(WorldPop)</span><br>`;
@@ -112,6 +119,15 @@ export function drawPopulationGrid() {
             const bounds = [[meta.south, meta.west], [meta.north, meta.east]];
             populationLayer = L.imageOverlay(dataUrl, bounds, { className: 'population-overlay' });
         }
+        
+        // Apply offset to bounds
+        const offX = state.populationGridOffset?.x || 0;
+        const offY = state.populationGridOffset?.y || 0;
+        populationLayer.setBounds([
+            [populationGrid.meta.south + offY, populationGrid.meta.west + offX],
+            [populationGrid.meta.north + offY, populationGrid.meta.east + offX]
+        ]);
+        
         populationLayer.addTo(map);
     } else {
         if (populationLayer) map.removeLayer(populationLayer);
@@ -206,17 +222,15 @@ export function drawAllRoutes() {
                             drawAllRoutes();
                             window.saveState();
 
-                            // 2. Fetch population/POIs and update path in background
+                            // 2. Fetch land-use data and update path in background
                             if (!state.stopDatabase[id].isWaypoint) { 
-                                const [popResult, poiResult] = await Promise.all([
-                                    fetchPopulation(newLatLng.lat, newLatLng.lng),
-                                    fetchPOIs(newLatLng.lat, newLatLng.lng)
-                                ]); 
-                                state.stopDatabase[id].population = popResult.value; 
-                                state.stopDatabase[id].populationSource = popResult.source;
-                                state.stopDatabase[id].populationSourceReason = popResult.reason || null;
-                                state.stopDatabase[id].pois = poiResult.value;
-                                state.stopDatabase[id].poisSource = poiResult.source;
+                                const result = await fetchStopData(newLatLng.lat, newLatLng.lng); 
+                                state.stopDatabase[id].population = result.population; 
+                                state.stopDatabase[id].populationSource = result.populationSource;
+                                state.stopDatabase[id].populationSourceReason = result.populationSourceReason;
+                                state.stopDatabase[id].pois = result.pois;
+                                state.stopDatabase[id].poisSource = result.poisSource;
+                                state.stopDatabase[id].residentialRatio = result.residentialRatio;
                                 bumpStopVersion(id);
                             } 
                             await window.refreshAffectedSegments(id);
@@ -338,25 +352,23 @@ map.on('click', async (e) => {
         return; 
     }
     
-    const tempMarker = L.marker([lat, lon]).addTo(map).bindPopup("🛰️ Fetching...").openPopup(); 
-    let popResult = { value: 0, source: "estimate", reason: "pending" };
-    let poiResult = { value: 0, source: "estimate", reason: "error" };
+    const tempMarker = L.marker([lat, lon]).addTo(map).bindPopup("🛰️ Fetching land-use data...").openPopup(); 
+    let result = { population: 0, populationSource: "estimate", populationSourceReason: "pending", pois: 0, poisSource: "estimate", residentialRatio: null };
     
     if (!makeWaypoint) { 
-        const results = await Promise.all([fetchPopulation(lat, lon), fetchPOIs(lat, lon)]); 
-        popResult = results[0]; 
-        poiResult = results[1]; 
+        result = await fetchStopData(lat, lon); 
     }
     map.removeLayer(tempMarker); 
     
     const newId = `stop_${state.nextStopId++}`;
     state.stopDatabase[newId] = { 
         id: newId, lat, lon, 
-        population: popResult.value, 
-        populationSource: popResult.source, 
-        populationSourceReason: popResult.reason || null,
-        pois: poiResult.value, 
-        poisSource: poiResult.source,
+        population: result.population, 
+        populationSource: result.populationSource, 
+        populationSourceReason: result.populationSourceReason,
+        pois: result.pois, 
+        poisSource: result.poisSource,
+        residentialRatio: result.residentialRatio,
         name: makeWaypoint ? `Waypoint ${state.nextStopId - 1}` : `Stop ${state.nextStopId - 1}`, 
         isWaypoint: makeWaypoint, stopType: "bus", dataVersion: 0 
     };
