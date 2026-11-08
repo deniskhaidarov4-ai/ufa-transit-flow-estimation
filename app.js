@@ -210,8 +210,15 @@ async function backfillPopulationFromJSON() {
 window.backfillPopulationFromJSON = backfillPopulationFromJSON;
 window.backfillPopulation = backfillPopulationFromJSON;
 
-// ── Retry missing OSM data (batched, manual) ──
+// ─────────────────────────────────────────────────────────────
+// Retry missing OSM data — Patch 2.2.1: cancellable via AbortController.
+// Partial results are preserved: each stop's processed result is written
+// to state.stopDatabase as soon as it's ready, via the onResult callback.
+// If the user cancels mid-run, stops that already succeeded stay updated;
+// stops that hadn't completed are left as-is (still missing / estimate).
+// ─────────────────────────────────────────────────────────────
 let isRetryingOsm = false;
+let retryAbortController = null;
 
 function countMissingOsmStops() {
     let count = 0;
@@ -228,6 +235,7 @@ window.countMissingOsmStops = countMissingOsmStops;
 
 async function retryMissingOsmData() {
     if (isRetryingOsm) return;
+
     const missing = [];
     for (let id in state.stopDatabase) {
         const s = state.stopDatabase[id];
@@ -240,48 +248,64 @@ async function retryMissingOsmData() {
 
     isRetryingOsm = true;
     state.pendingFetches++;
+    const controller = new AbortController();
+    retryAbortController = controller;
     updateRetryButton(0, missing.length);
     setBusyLabel('retry', `Retrying OSM (0/${missing.length})`);
+
+    let updated = 0;
+    const processResult = (idx, r) => {
+        if (!r) return;
+        const id = missing[idx].id;
+        const s = state.stopDatabase[id];
+        if (!s) return;
+        if (r.poisSource === 'osm') {
+            s.population = r.population;
+            s.populationSource = r.populationSource;
+            s.populationSourceReason = r.populationSourceReason;
+            s.pois = r.pois;
+            s.poisSource = r.poisSource;
+            s.residentialRatio = r.residentialRatio;
+            bumpStopVersion(id);
+            updated++;
+        }
+    };
+
     try {
-        const results = await fetchStopDataBatch(missing, (done, total) => {
+        await fetchStopDataBatch(missing, (done, total) => {
+            if (controller.signal.aborted) return;
             updateRetryButton(done, total);
             setBusyLabel('retry', `Retrying OSM (${done}/${total})`);
-        });
-        let updated = 0;
-        for (let i = 0; i < missing.length; i++) {
-            const { id } = missing[i];
-            const r = results[i];
-            const s = state.stopDatabase[id];
-            if (!s || !r) continue;
-            if (r.poisSource === 'osm') {
-                s.population = r.population;
-                s.populationSource = r.populationSource;
-                s.populationSourceReason = r.populationSourceReason;
-                s.pois = r.pois;
-                s.poisSource = r.poisSource;
-                s.residentialRatio = r.residentialRatio;
-                bumpStopVersion(id);
-                updated++;
-            }
-        }
+        }, processResult, controller.signal);
+    } catch (e) {
+        if (e.name !== 'AbortError') console.error("Retry error:", e);
+    } finally {
         if (updated > 0) {
             bumpModelVersion();
             drawAllRoutes();
             recalculateModel();
             window.saveState();
         }
-    } finally {
         state.pendingFetches--;
         isRetryingOsm = false;
+        retryAbortController = null;
         setBusyLabel('retry', null);
+        updateRetryButton();
     }
-    updateRetryButton();
 }
 window.retryMissingOsmData = retryMissingOsmData;
 
 function updateRetryButton(done, total) {
     const btn = document.getElementById('retryMissingOsmBtn');
     if (!btn) return;
+    if (isRetryingOsm) {
+        // During a run — flip to a stop button, keep clickable.
+        btn.innerText = `⏹ Stop Retrying (${done || 0}/${total || 0})…`;
+        btn.disabled = false;
+        btn.style.display = 'block';
+        return;
+    }
+    // Between runs — progress from a stale onProgress is ignored.
     if (typeof done === 'number' && typeof total === 'number' && total > 0 && done < total) {
         btn.innerText = `🔄 Retrying (${done}/${total})…`;
         btn.style.display = 'block';
@@ -290,8 +314,10 @@ function updateRetryButton(done, total) {
     const count = countMissingOsmStops();
     if (count === 0) {
         btn.style.display = 'none';
+        btn.disabled = false;
     } else {
         btn.style.display = 'block';
+        btn.disabled = false;
         btn.innerText = `🔄 Retry Missing OSM Data (${count})`;
     }
 }
@@ -572,18 +598,16 @@ document.getElementById('openCalibrationBtn')?.addEventListener('click', () => {
 });
 document.getElementById('closeCalibrationBtn')?.addEventListener('click', () => { document.getElementById('calibrationModal').classList.remove('show'); });
 
-// Retry button — immediate (0/N) feedback.
+// Retry button — start if idle, cancel if running. Button stays enabled
+// during retry so the user can click again to abort.
 document.getElementById('retryMissingOsmBtn')?.addEventListener('click', async () => {
     const btn = document.getElementById('retryMissingOsmBtn');
-    if (!btn || btn.disabled) return;
-    const count = countMissingOsmStops();
-    if (count > 0) updateRetryButton(0, count);
-    btn.disabled = true;
-    try {
-        await retryMissingOsmData();
-    } finally {
-        btn.disabled = false;
+    if (!btn) return;
+    if (isRetryingOsm) {
+        if (retryAbortController) retryAbortController.abort();
+        return;
     }
+    await retryMissingOsmData();
 });
 
 // Workspace buttons
