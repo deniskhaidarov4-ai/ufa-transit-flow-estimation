@@ -39,6 +39,9 @@ export function updateUI() {
         else { lockBtn.classList.remove('locked'); lockBtn.innerText = "🔓 Lock All"; }
     }
     
+    // Patch 2.1.4: keep retry-missing-OSM button in sync with state
+    if (window.updateRetryButton) window.updateRetryButton();
+    
     const select = document.getElementById('routeSelect');
     if (select) {
         select.innerHTML = "";
@@ -156,6 +159,15 @@ export function syncSlidersToDOM() {
 
     if (document.getElementById('tp_minKm')) document.getElementById('tp_minKm').value = state.tripPenalty.minKm;
     if (document.getElementById('tp_fullKm')) document.getElementById('tp_fullKm').value = state.tripPenalty.fullKm;
+
+    // Patch 2.1.4: sync weights state → DOM
+    const weightIds = ['w_edu', 'w_health', 'w_retail', 'w_food', 'w_office', 'w_massive'];
+    const weightKeys = ['edu', 'health', 'retail', 'food', 'office', 'massive'];
+    weightIds.forEach((id, i) => {
+        const el = document.getElementById(id);
+        const v = state.weights?.[weightKeys[i]];
+        if (el && v !== undefined && v !== null) el.value = v;
+    });
 }
 window.syncSlidersToDOM = syncSlidersToDOM;
 
