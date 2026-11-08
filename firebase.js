@@ -28,6 +28,7 @@ export function buildWorkspacePayload() {
         globalColorMode: state.globalColorMode,
         showCatchment: state.showCatchment,
         showPopulationGrid: state.showPopulationGrid,
+        populationGridOffset: state.populationGridOffset,
         inventoryMode: state.inventoryMode,
         segmentCache: state.segmentCache,
         ownerId: state.currentWorkspaceOwnerId,
@@ -55,7 +56,7 @@ export async function saveState(force = false) {
 
     // Defense 2: Sanity Check
     if (!force && state._cloudStopCount > 0 && Object.keys(state.stopDatabase).length === 0) {
-        console.warn("Sanity Check: Prevented saving an empty workspace over existing data. Reload the page or Force Save to confirm deletion.");
+        console.warn("Sanity Check: Prevented saving an empty workspace over existing data.");
         alert("Safety check prevented overwriting the cloud with an empty workspace. If you truly want to delete everything, reload the page and do it again.");
         return;
     }
@@ -139,6 +140,7 @@ export function setupRealtimeListener() {
                 s.lon = parseFloat(s.lon);
                 s.population = parseInt(s.population) || 0;
                 s.pois = parseInt(s.pois) || 0;
+                s.residentialRatio = s.residentialRatio !== undefined ? s.residentialRatio : null;
                 s.dataVersion = 0;
                 if (!s.stopType) s.stopType = "bus";
                 if (!s.populationSource) s.populationSource = "estimate";
@@ -209,6 +211,8 @@ export function setupRealtimeListener() {
             state.globalColorMode = parsed.globalColorMode || 'flow'; 
             state.showCatchment = parsed.showCatchment || false;
             state.showPopulationGrid = parsed.showPopulationGrid || false;
+            state.populationGridOffset = parsed.populationGridOffset || { x: 0, y: 0 };
+            
             if (parsed.sliders) { state.sliders = parsed.sliders; }
             if (parsed.tripPenalty) { state.tripPenalty = parsed.tripPenalty; }
             if (parsed.weights) {
@@ -225,7 +229,7 @@ export function setupRealtimeListener() {
             if(document.getElementById('inventoryToggle')) document.getElementById('inventoryToggle').checked = state.inventoryMode;
             if(document.getElementById('populationGridToggle')) document.getElementById('populationGridToggle').checked = state.showPopulationGrid;
             
-            // Defense 1: Hydration Lock is removed here, data is fully parsed
+            // Hydration Lock released
             state.isHydrated = true;
 
             initLayerGroups(); window.updateUI(); updateAllLayerVisibilities();
