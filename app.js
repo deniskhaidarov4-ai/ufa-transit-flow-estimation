@@ -6,16 +6,14 @@ import { getDistance } from './geo.js';
 import { loadPopulationGrid, isPopulationGridLoaded, getRawJSONPopulation } from './grid.js';
 import { initAuth, saveState, loadWorkspaceList } from './firebase.js';
 import { updateUI, syncSlidersToDOM, populateGlobalCalibration, updateCalibSummary, toggleSection } from './ui.js';
+import { openMatrixModal } from './matrix.js';
 import './routes.js';
 import './stops.js';
 import './workspace.js';
 
-// ── Instrument pendingFetches + keyed busy labels ──
-// Patch 2.1.6: Map-based labels so concurrent operations don't stomp on each
-// other. Multiple active operations render as "⟳ A · B". No more vague
-// "Recalculating…" fallback — every pending path sets a specific label.
+// ── Keyed busy labels ──
 let _pendingFetches = state.pendingFetches || 0;
-const _busyLabels = new Map();   // key → human-readable label (no ⟳ prefix)
+const _busyLabels = new Map();
 
 function refreshBusyIndicator() {
     const el = document.getElementById('busyIndicator');
@@ -24,31 +22,19 @@ function refreshBusyIndicator() {
     const hasWork = _pendingFetches > 0 || labels.length > 0;
     el.classList.toggle('show', hasWork);
     if (!hasWork) return;
-    if (labels.length === 0) {
-        // Safety net — every known fetch path sets a specific label,
-        // so this should rarely trigger.
-        el.textContent = "⟳ Working…";
-    } else {
-        el.textContent = "⟳ " + labels.join(" · ");
-    }
+    el.textContent = labels.length === 0 ? "⟳ Working…" : "⟳ " + labels.join(" · ");
 }
 
 function setBusyLabel(key, label) {
-    if (label === null || label === undefined) {
-        _busyLabels.delete(key);
-    } else {
-        _busyLabels.set(key, label);
-    }
+    if (label === null || label === undefined) _busyLabels.delete(key);
+    else _busyLabels.set(key, label);
     refreshBusyIndicator();
 }
 window.setBusyLabel = setBusyLabel;
 
 Object.defineProperty(state, 'pendingFetches', {
     get() { return _pendingFetches; },
-    set(v) {
-        _pendingFetches = v;
-        refreshBusyIndicator();
-    },
+    set(v) { _pendingFetches = v; refreshBusyIndicator(); },
     configurable: true
 });
 
@@ -65,10 +51,7 @@ window.canEditActiveRoute = function() {
     return window.canEditWorkspace();
 };
 
-// ─────────────────────────────────────────────────────────────
-// Route path healing — queued so a second click during
-// a running heal doesn't get silently dropped.
-// ─────────────────────────────────────────────────────────────
+// ── Path healing ──
 let isUpdatingPaths = false;
 let pendingUpdateRoute = null;
 
@@ -81,7 +64,6 @@ async function doUpdateRoutePaths(op, rte) {
         const s2 = state.stopDatabase[route.stopRefs[i+1].id];
         if (!s1 || !s2) continue;
         const key = `${route.stopRefs[i].id}||${route.stopRefs[i+1].id}`;
-        
         if (!state.segmentCache[key]) { 
             if (pathsUpdated) await new Promise(r => setTimeout(r, 1100)); 
             const path = await fetchRoadPath(s1, s2); 
@@ -121,9 +103,7 @@ window.updateRoutePaths = async function() {
     }
 };
 
-// ─────────────────────────────────────────────────────────────
-// Segment refresh — coalescing lock, no parallel OSRM storms.
-// ─────────────────────────────────────────────────────────────
+// ── Segment refresh ──
 let isRefreshingSegments = false;
 const pendingDirtyStops = new Set();
 
@@ -179,11 +159,7 @@ window.refreshAffectedSegments = async function(stopId) {
     }
 };
 
-// ─────────────────────────────────────────────────────────────
-// Population backfill — split into two jobs.
-//   backfillPopulationFromJSON() — cheap, no network, auto on load.
-//   retryMissingOsmData()       — network, user-triggered only.
-// ─────────────────────────────────────────────────────────────
+// ── Population backfill (JSON only, auto on load) ──
 function showPopulationErrorBanner() {
     const banner = document.getElementById('populationErrorBanner');
     if (banner) banner.style.display = 'block';
@@ -203,17 +179,11 @@ async function backfillPopulationFromJSON() {
             if (!s || s.isWaypoint) continue;
             if (isNaN(s.lat) || isNaN(s.lon)) continue;
             if (s.populationSource === 'worldpop') continue;
-
             const rawPop = getRawJSONPopulation(s.lat, s.lon);
             if (rawPop === null) continue;
-
-            let newPop;
-            if (s.residentialRatio !== null && s.residentialRatio !== undefined) {
-                newPop = Math.floor(rawPop * s.residentialRatio);
-            } else {
-                newPop = rawPop;
-            }
-
+            const newPop = (s.residentialRatio !== null && s.residentialRatio !== undefined)
+                ? Math.floor(rawPop * s.residentialRatio)
+                : rawPop;
             if (s.population !== newPop || s.populationSource !== 'json') {
                 s.population = newPop;
                 s.populationSource = 'json';
@@ -240,9 +210,7 @@ async function backfillPopulationFromJSON() {
 window.backfillPopulationFromJSON = backfillPopulationFromJSON;
 window.backfillPopulation = backfillPopulationFromJSON;
 
-// ─────────────────────────────────────────────────────────────
-// Retry missing OSM data (batched, manual)
-// ─────────────────────────────────────────────────────────────
+// ── Retry missing OSM data (batched, manual) ──
 let isRetryingOsm = false;
 
 function countMissingOsmStops() {
@@ -329,7 +297,7 @@ function updateRetryButton(done, total) {
 }
 window.updateRetryButton = updateRetryButton;
 
-// ── Kick off grid load at bootstrap ──
+// ── Bootstrap: grid load ──
 setBusyLabel('grid', "Loading population data");
 loadPopulationGrid().then(async () => {
     setBusyLabel('grid', null);
@@ -343,14 +311,11 @@ loadPopulationGrid().then(async () => {
 window.saveState = saveState;
 window.loadWorkspaceList = loadWorkspaceList;
 
-// ─────────────────────────────────────────────────────────────
-// Grid Alignment Controls (Owner Only)
-// ─────────────────────────────────────────────────────────────
+// ── Grid offset controls ──
 function updateGridOffsetUI() {
     const isOwner = state.currentUserId && state.currentUserId === state.currentWorkspaceOwnerId;
     const btn = document.getElementById('openGridOffsetBtn');
     if (btn) btn.style.display = isOwner ? 'block' : 'none';
-    
     if (state._previewGridOffset) {
         document.getElementById('grid_offset_x').value = state._previewGridOffset.x;
         document.getElementById('grid_offset_y').value = state._previewGridOffset.y;
@@ -386,7 +351,6 @@ window.applyGridOffset = function() {
     if (!state._previewGridOffset) return;
     state.populationGridOffset = { ...state._previewGridOffset };
     state._previewGridOffset = null;
-    
     let updated = 0;
     for (let id in state.stopDatabase) {
         const s = state.stopDatabase[id];
@@ -403,12 +367,10 @@ window.applyGridOffset = function() {
             updated++;
         }
     }
-    
     if (updated > 0) {
         bumpModelVersion();
         recalculateModel();
     }
-    
     drawAllRoutes();
     saveState();
     document.getElementById('gridOffsetModal').classList.remove('show');
@@ -440,13 +402,9 @@ document.getElementById('grid_offset_y')?.addEventListener('change', (e) => {
 
 window.addEventListener('stateUpdated', updateGridOffsetUI);
 
-// ─────────────────────────────────────────────────────────────
-// Overlap Modal
-// ─────────────────────────────────────────────────────────────
+// ── Overlap modal ──
 window.openOverlapModal = function() {
-    if (!state.activeRouteName || !state.activeOperatorName) {
-        return alert("Select a route first.");
-    }
+    if (!state.activeRouteName || !state.activeOperatorName) return alert("Select a route first.");
     const select = document.getElementById('overlapTargetSelect');
     select.innerHTML = '';
     let count = 0;
@@ -479,13 +437,11 @@ window.runOverlapAnalysis = function() {
     const targetRefs = state.operators[targetOp]?.routes[targetRte]?.stopRefs || [];
     const activeStops = activeRefs.map(r => state.stopDatabase[r.id]).filter(s => s && !s.isWaypoint && !isNaN(s.lat) && !isNaN(s.lon));
     const targetStops = targetRefs.map(r => state.stopDatabase[r.id]).filter(s => s && !s.isWaypoint && !isNaN(s.lat) && !isNaN(s.lon));
-    
     if (activeStops.length === 0 || targetStops.length === 0) {
         resultsEl.style.display = 'block';
         resultsEl.innerHTML = '⚠️ One of the routes has no valid stops to compare.';
         return;
     }
-    
     const overlaps = [];
     for (const s1 of activeStops) {
         for (const s2 of targetStops) {
@@ -494,7 +450,6 @@ window.runOverlapAnalysis = function() {
         }
     }
     const pct = ((overlaps.length / activeStops.length) * 100).toFixed(1);
-    
     let html = `<div style="font-weight: bold; margin-bottom: 8px; color: ${overlaps.length > 0 ? '#fd7e14' : '#198754'};">
         ${overlaps.length} of ${activeStops.length} active stops (${pct}%) share 400m catchment with "${targetRte}"
     </div>`;
@@ -512,56 +467,7 @@ window.runOverlapAnalysis = function() {
     resultsEl.innerHTML = html;
 };
 
-// ─────────────────────────────────────────────────────────────
-// O-D Matrix Modal
-// ─────────────────────────────────────────────────────────────
-window.openMatrixModal = function() {
-    if (!state.activeRouteName || !state.activeOperatorName) {
-        return alert("Select a route first.");
-    }
-    const container = document.getElementById('matrixContainer');
-    const od = computeRouteOD(state.activeOperatorName, state.activeRouteName);
-    if (!od || od.segments.length === 0 || od.orderedIds.length === 0) {
-        container.innerHTML = '<div class="hint">No valid segments to display.</div>';
-        document.getElementById('matrixModal').classList.add('show');
-        return;
-    }
-
-    const stopMap = {};
-    od.orderedIds.forEach(id => {
-        const s = state.stopDatabase[id];
-        if (s) stopMap[id] = s.name || id;
-    });
-
-    let html = '<table class="matrix-table"><thead><tr><th>O \\ D</th>';
-    od.orderedIds.forEach(dId => { html += `<th>${stopMap[dId]}</th>`; });
-    html += '</tr></thead><tbody>';
-    od.orderedIds.forEach(oId => {
-        html += `<tr><td>${stopMap[oId]}</td>`;
-        od.orderedIds.forEach(dId => {
-            const cell = od.flowByOD[oId]?.[dId];
-            if (cell === undefined) {
-                html += `<td class="matrix-cell-zero">—</td>`;
-            } else if (cell === 0) {
-                html += `<td class="matrix-cell-zero">0</td>`;
-            } else {
-                html += `<td class="matrix-cell-val">${cell.toLocaleString()}</td>`;
-            }
-        });
-        html += '</tr>';
-    });
-    html += '</tbody></table>';
-    html += `<div style="margin-top: 10px; font-size: 11px; color: #6c757d;">
-        Legend: <span style="color:#adb5bd;">—</span> not modeled here · <span style="color:#adb5bd;">0</span> evaluated, no demand · <span style="color:#0d6efd; font-weight:bold;">blue</span> = demand
-    </div>`;
-    html += `<div style="margin-top: 4px; font-size: 12px; color: #6c757d;">Total O-D trips: <b>${od.totalBoardings.toLocaleString()}</b></div>`;
-    container.innerHTML = html;
-    document.getElementById('matrixModal').classList.add('show');
-};
-
-// ─────────────────────────────────────────────────────────────
-// Ridership Calibration (modal handlers)
-// ─────────────────────────────────────────────────────────────
+// ── Ridership calibration ──
 let calibOpenB0 = null;
 let calibPreviewActive = false;
 
@@ -633,9 +539,7 @@ document.getElementById('calibResetBtn')?.addEventListener('click', () => {
     populateGlobalCalibration();
 });
 
-// ─────────────────────────────────────────────────────────────
-// DOM Wiring
-// ─────────────────────────────────────────────────────────────
+// ── DOM wiring ──
 document.getElementById('workspaceSelect')?.addEventListener('change', (e) => { const id = e.target.value; if (!id) return; localStorage.setItem('myWorkspaceId', id); window.location.href = `${window.location.pathname}?workspace=${id}`; });
 document.getElementById('addStopToggle')?.addEventListener('click', window.toggleAddMode);
 document.getElementById('routeSelect')?.addEventListener('change', (e) => { 
@@ -668,14 +572,12 @@ document.getElementById('openCalibrationBtn')?.addEventListener('click', () => {
 });
 document.getElementById('closeCalibrationBtn')?.addEventListener('click', () => { document.getElementById('calibrationModal').classList.remove('show'); });
 
-// Retry button — immediate (0/N) feedback before the first chunk.
+// Retry button — immediate (0/N) feedback.
 document.getElementById('retryMissingOsmBtn')?.addEventListener('click', async () => {
     const btn = document.getElementById('retryMissingOsmBtn');
     if (!btn || btn.disabled) return;
-
     const count = countMissingOsmStops();
     if (count > 0) updateRetryButton(0, count);
-
     btn.disabled = true;
     try {
         await retryMissingOsmData();
@@ -707,30 +609,24 @@ document.getElementById('applyRouteSettingsBtn')?.addEventListener('click', () =
     if (!window.currentSettingsContext) return;
     if (state.isViewingShared) return;
     if (state.isWorkspaceLocked) return;
-    
     const { op, rte } = window.currentSettingsContext;
     const newName = document.getElementById('rs_name').value.trim();
     const newCategory = document.getElementById('rs_category').value;
     const newOperator = document.getElementById('rs_operator').value;
     const newColor = document.getElementById('rs_color').value;
-    
     if (!newName) { alert("Route name cannot be empty."); return; }
     if (!state.operators[newOperator]) { alert("Target operator no longer exists."); return; }
-    
     const nameChanged = newName !== rte;
     const opChanged = newOperator !== op;
-    
     if (nameChanged || opChanged) {
         if (state.operators[newOperator]?.routes[newName]) {
             alert("A route with that name already exists in the target operator.");
             return;
         }
     }
-    
     const route = state.operators[op].routes[rte];
     route.category = newCategory;
     route.color = newColor;
-    
     if (opChanged) {
         delete state.operators[op].routes[rte];
         state.operators[newOperator].routes[newName] = route;
@@ -745,7 +641,6 @@ document.getElementById('applyRouteSettingsBtn')?.addEventListener('click', () =
             state.activeRouteName = newName;
         }
     }
-    
     saveState();
     window.updateUI();
     document.getElementById('routeSettingsModal').classList.remove('show');
@@ -759,8 +654,8 @@ document.getElementById('closeOverlapModalBtn')?.addEventListener('click', () =>
 });
 document.getElementById('runOverlapAnalysisBtn')?.addEventListener('click', window.runOverlapAnalysis);
 
-// O-D matrix modal
-document.getElementById('openMatrixBtn')?.addEventListener('click', window.openMatrixModal);
+// O-D matrix — openMatrixModal imported from matrix.js
+document.getElementById('openMatrixBtn')?.addEventListener('click', openMatrixModal);
 document.getElementById('closeMatrixModalBtn')?.addEventListener('click', () => {
     document.getElementById('matrixModal').classList.remove('show');
 });
@@ -773,28 +668,25 @@ document.getElementById('globalLockBtn')?.addEventListener('click', () => {
     saveState(true);
 });
 
-// Clear current route
+// Clear route
 document.getElementById('clearBtn')?.addEventListener('click', () => {
     if (!state.activeOperatorName || !state.activeRouteName) return;
     window.clearRouteStops(state.activeOperatorName, state.activeRouteName);
 });
 
-// Sliders (β0/β1/β2)
+// Sliders
 ['b0', 'b1', 'b2'].forEach(id => {
     document.getElementById('modal_' + id)?.addEventListener('input', (e) => { 
         const val = parseFloat(e.target.value); 
         state.sliders[id] = val; 
         bumpModelVersion();
-        
         if(document.getElementById('modal_v' + id.slice(1))) document.getElementById('modal_v' + id.slice(1)).innerText = id === 'b0' ? val.toFixed(1) : val.toFixed(2);
         if(document.getElementById('v' + id.slice(1))) document.getElementById('v' + id.slice(1)).innerText = id === 'b0' ? val.toFixed(1) : val.toFixed(2);
         if(document.getElementById(id)) document.getElementById(id).value = val;
-        
         drawAllRoutes(); recalculateModel(); saveState(); 
     });
 });
 
-// Trip penalty inputs
 document.getElementById('tp_minKm')?.addEventListener('input', (e) => {
     const v = parseFloat(e.target.value);
     if (isNaN(v) || v < 0) return;
