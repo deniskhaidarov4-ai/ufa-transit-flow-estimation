@@ -15,6 +15,7 @@ export const state = {
     showCatchment: false,
     showPopulationGrid: false,
     populationGridOffset: { x: 0, y: 0 },
+    _previewGridOffset: null,
     inventoryMode: false,
     isAddMode: false, 
     routeLayerGroups: {},  
