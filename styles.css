@@ -217,3 +217,10 @@ th { background: #f1f3f5; font-weight: 600; color: #495057; }
     letter-spacing: 0.3px;
 }
 .busy-indicator.show { display: block; }
+
+/* Population Grid Overlay */
+.population-overlay {
+    pointer-events: none;
+    image-rendering: pixelated;
+    opacity: 0.6;
+}
