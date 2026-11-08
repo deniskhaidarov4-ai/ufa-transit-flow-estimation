@@ -102,6 +102,7 @@
         <div class="modal-content" style="width: auto; max-width: 95vw;">
             <h3 id="matrixTitle">🔢 O-D Trip Matrix</h3>
             <p style="margin: 0; font-size: 13px; color: #495057;">Origin (rows) to Destination (columns) daily flows.</p>
+            <div id="matrixLegToggle" class="leg-toggle"></div>
             <div id="matrixContainer" class="matrix-container"></div>
             <div class="modal-actions">
                 <button class="cancel-btn" id="closeMatrixModalBtn">Close</button>
@@ -272,6 +273,7 @@
                     <div class="metric-card">
                         <div class="metric-label">Total Daily Boardings</div>
                         <div id="totalRidership" class="metric-value">0</div>
+                        <div id="boardingsSplit" class="balance-line"></div>
                     </div>
                     <div class="metric-card">
                         <div class="metric-label">Total Distance</div>
@@ -282,6 +284,7 @@
                     <button style="width: 100%; background: #0d6efd; padding: 6px;" id="openOverlapBtn">🔍 Compare Catchments</button>
                     <button style="width: 100%; background: #6c757d; padding: 6px;" id="openMatrixBtn">🔢 View O-D Matrix</button>
                 </div>
+                <div id="segmentsLegToggle" class="leg-toggle"></div>
                 <table id="segmentsTable">
                     <thead><tr><th>Segment Load</th><th>Km</th><th>Flow</th></tr></thead>
                     <tbody></tbody>
