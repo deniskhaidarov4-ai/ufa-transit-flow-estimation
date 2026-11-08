@@ -23,6 +23,7 @@ function blankWorkspacePayload(name, currentUserEmail) {
         stopDatabase: {},
         segmentCache: {},
         inventoryMode: false,
+        showPopulationGrid: false,
         nextStopId: 1,
         activeRouteName: null,
         activeOperatorName: null,
@@ -103,6 +104,7 @@ window.deleteWorkspace = async function() {
     const deletedId = state.activeWorkspaceId;
     try {
         await deleteDoc(doc(db, "workspaces", deletedId));
+        localStorage.removeItem('backup_' + deletedId);
     } catch(e) {
         console.error(e);
         return alert("Delete failed: " + e.message);
@@ -186,7 +188,67 @@ window.copyShareLink = async function() {
     }
 };
 
-// Click-to-copy on current workspace ID display
+// Defense 4: Export / Import
+window.exportWorkspace = function() {
+    if (!state.activeWorkspaceId) return;
+    const payload = buildWorkspacePayload();
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `workspace_${payload.workspaceName.replace(/\s+/g, '_')}_${new Date().toISOString().split('T')[0]}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+};
+
+window.importWorkspace = function(e) {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = async (event) => {
+        try {
+            const parsed = JSON.parse(event.target.result);
+            if (!parsed.stopDatabase || !parsed.operators) throw new Error("Invalid workspace JSON format.");
+            if (!confirm("This will overwrite your current workspace with the file data. Proceed?")) return;
+            
+            state.stopDatabase = parsed.stopDatabase;
+            state.operators = parsed.operators;
+            state.nextStopId = parsed.nextStopId || 1;
+            state.segmentCache = parsed.segmentCache || {};
+            state.sliders = parsed.sliders || { b0: 1.5, b1: 1.0, b2: 1.3 };
+            state.tripPenalty = parsed.tripPenalty || { minKm: 0.4, fullKm: 1.0 };
+            
+            if (parsed.activeRouteName) state.activeRouteName = parsed.activeRouteName;
+            if (parsed.activeOperatorName) state.activeOperatorName = parsed.activeOperatorName;
+            
+            state.segmentCacheVersion = (state.segmentCacheVersion || 0) + 1;
+            state.routeODCache = {};
+            state.isHydrated = true;
+            
+            if (parsed.weights) {
+                ['edu', 'health', 'retail', 'food', 'office'].forEach(k => {
+                    const el = document.getElementById('w_' + k);
+                    if (el && parsed.weights[k] !== undefined) el.value = parsed.weights[k];
+                });
+            }
+
+            saveState(true);
+            window.updateUI();
+            alert("Workspace imported successfully.");
+        } catch (err) {
+            console.error(err);
+            alert("Failed to import: " + err.message);
+        }
+    };
+    reader.readAsText(file);
+    e.target.value = ''; 
+};
+
+// DOM wiring for Export/Import
+document.getElementById('exportWorkspaceBtn')?.addEventListener('click', window.exportWorkspace);
+document.getElementById('importWorkspaceBtn')?.addEventListener('click', () => document.getElementById('importFileInput').click());
+document.getElementById('importFileInput')?.addEventListener('change', window.importWorkspace);
+
 document.getElementById('currentWorkspaceIdDisplay')?.addEventListener('click', async function() {
     if (!state.activeWorkspaceId) return;
     try {
@@ -196,5 +258,5 @@ document.getElementById('currentWorkspaceIdDisplay')?.addEventListener('click', 
             hint.style.display = 'inline';
             setTimeout(() => { hint.style.display = 'none'; }, 1200);
         }
-    } catch(e) { /* clipboard blocked; silent fail */ }
+    } catch(e) { }
 });
