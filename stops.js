@@ -1,7 +1,7 @@
 import { state } from './state.js';
 import { map, drawAllRoutes, buildUsedStopIdSet } from './map.js';
 import { recalculateModel, bumpStopVersion, invalidateSegmentsForStop, bumpSegmentCacheVersion } from './math.js';
-import { fetchPopulation, fetchPOIs } from './api.js';
+import { fetchStopData } from './api.js';
 import { saveState } from './firebase.js';
 
 window.toggleAddMode = function() {
@@ -81,18 +81,13 @@ window.toggleStopType = function(stopId) {
         s.populationSourceReason = null;
         s.pois = null;
         s.poisSource = null;
-        fetchPopulation(s.lat, s.lon).then(result => { 
-            s.population = result.value; 
-            s.populationSource = result.source;
-            s.populationSourceReason = result.reason || null;
-            bumpStopVersion(stopId); 
-            drawAllRoutes(); 
-            recalculateModel(); 
-            saveState();
-        }); 
-        fetchPOIs(s.lat, s.lon).then(result => { 
-            s.pois = result.value; 
-            s.poisSource = result.source;
+        fetchStopData(s.lat, s.lon).then(result => { 
+            s.population = result.population; 
+            s.populationSource = result.populationSource;
+            s.populationSourceReason = result.populationSourceReason;
+            s.pois = result.pois;
+            s.poisSource = result.poisSource;
+            s.residentialRatio = result.residentialRatio;
             bumpStopVersion(stopId); 
             drawAllRoutes(); 
             recalculateModel(); 
