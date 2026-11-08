@@ -32,14 +32,8 @@ export function buildWorkspacePayload() {
         inventoryMode: state.inventoryMode,
         segmentCache: state.segmentCache,
         ownerId: state.currentWorkspaceOwnerId,
-        weights: { 
-            edu: document.getElementById('w_edu')?.value || 4, 
-            health: document.getElementById('w_health')?.value || 3, 
-            retail: document.getElementById('w_retail')?.value || 2, 
-            food: document.getElementById('w_food')?.value || 1, 
-            office: document.getElementById('w_office')?.value || 3.5,
-            massive: document.getElementById('w_massive')?.value || 10
-        },
+        // Patch 2.1.4: weights come from state, not from DOM reads.
+        weights: state.weights || { edu: 4, health: 3, retail: 2, food: 1, office: 3.5, massive: 10 },
         sliders: state.sliders,
         tripPenalty: state.tripPenalty
     };
@@ -221,11 +215,21 @@ export function setupRealtimeListener() {
             
             if (parsed.sliders) { state.sliders = parsed.sliders; }
             if (parsed.tripPenalty) { state.tripPenalty = parsed.tripPenalty; }
+            // Patch 2.1.4: weights → state.weights (DOM sync happens via stateUpdated)
             if (parsed.weights) {
-                ['edu', 'health', 'retail', 'food', 'office', 'massive'].forEach(k => {
-                    const el = document.getElementById('w_' + k);
-                    if (el && parsed.weights[k] !== undefined) el.value = parsed.weights[k];
-                });
+                const wn = (v, d) => {
+                    if (v === undefined || v === null || v === '') return d;
+                    const n = parseFloat(v);
+                    return isNaN(n) ? d : n;
+                };
+                state.weights = {
+                    edu: wn(parsed.weights.edu, 4),
+                    health: wn(parsed.weights.health, 3),
+                    retail: wn(parsed.weights.retail, 2),
+                    food: wn(parsed.weights.food, 1),
+                    office: wn(parsed.weights.office, 3.5),
+                    massive: wn(parsed.weights.massive, 10)
+                };
             }
 
             state.routeODCache = {};
@@ -246,8 +250,10 @@ export function setupRealtimeListener() {
                     window.updateRoutePaths();
                 }
             }, 500);
+            // Patch 2.1.4: hydration triggers the cheap JSON-pop backfill only.
+            // OSM retry is manual (button).
             setTimeout(() => {
-                if (window.backfillPopulation) window.backfillPopulation();
+                if (window.backfillPopulationFromJSON) window.backfillPopulationFromJSON();
             }, 150);
         }
     }, (error) => { console.error("Listener error:", error); });
