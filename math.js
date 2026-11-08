@@ -25,7 +25,6 @@ export function invalidateAllRouteCache() {
     state.routeODCache = {};
 }
 
-// Delete every segment (prev||cur) that has stopId as an endpoint.
 export function invalidateSegmentsForStop(stopId) {
     for (const key in state.segmentCache) {
         const parts = key.split('||');
@@ -35,7 +34,6 @@ export function invalidateSegmentsForStop(stopId) {
     }
 }
 
-// Collect every segment key (prev||cur) touching stopId across all routes.
 export function getAffectedSegmentKeys(stopId) {
     const keys = new Set();
     for (let op in state.operators) {
