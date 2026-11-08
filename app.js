@@ -164,6 +164,7 @@ let backfillQueued = false;
 
 async function backfillPopulation() {
     if (!isPopulationGridLoaded()) return;
+    if (!state.stopDatabase || Object.keys(state.stopDatabase).length === 0) return;
     if (isBackfilling) { backfillQueued = true; return; }
     isBackfilling = true;
     state.pendingFetches++;
@@ -204,17 +205,21 @@ async function backfillPopulation() {
 window.backfillPopulation = backfillPopulation;
 
 // ── Kick off grid load at bootstrap ──
+// IMPORTANT: this must NOT raise pendingFetches. pendingFetches gates
+// state.isSavingLocally, which gates the initial Firestore snapshot —
+// raising it before hydration blocks the very first snapshot and can
+// leave the app on an empty default workspace, then persist that empty
+// state with ownerId: null. The loading badge has its own _populationLoading flag.
 _populationLoading = true;
-state.pendingFetches++;
+refreshBusyIndicator();
 loadPopulationGrid().then(async () => {
     _populationLoading = false;
     refreshBusyIndicator();
     await backfillPopulation();
-    state.pendingFetches--;
 }).catch((e) => {
     console.error("Population grid load failed:", e);
     _populationLoading = false;
-    state.pendingFetches--;
+    refreshBusyIndicator();
     showPopulationErrorBanner();
 });
 
