@@ -1,6 +1,8 @@
 import { state } from './state.js';
 import { computeRouteOD, bumpStopVersion } from './math.js';
-import { fetchStopData, getDistance, populationGrid } from './api.js';
+import { fetchStopData } from './api.js';
+import { getDistance } from './geo.js';
+import { populationGrid } from './grid.js';
 
 export const map = L.map('map').setView([54.735, 55.958], 12);
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap contributors' }).addTo(map);
