@@ -1,5 +1,5 @@
 import { state } from './state.js';
-import { computeRouteOD, bumpStopVersion, recalculateModel } from './math.js';
+import { computeRouteOD, bumpStopVersion, invalidateSegmentsForStop, recalculateModel } from './math.js';
 import { fetchStopData } from './api.js';
 import { getDistance } from './geo.js';
 import { populationGrid } from './grid.js';
@@ -215,34 +215,58 @@ export function drawAllRoutes() {
                 
                 if (canEditGlobally) { 
                     if (marker.dragging) marker.dragging.enable(); 
-                    marker.on('dragend', async function(e) { 
-                        state.pendingFetches++;
-                        if (window.setBusyLabel) window.setBusyLabel("⟳ Fetching POI data…");
-                        try {
-                            const newLatLng = e.target.getLatLng(); 
-                            state.stopDatabase[id].lat = newLatLng.lat; 
-                            state.stopDatabase[id].lon = newLatLng.lng; 
-                            bumpStopVersion(id);
-                            
-                            drawAllRoutes();
-                            window.saveState();
+                    // Patch 2.1.6: drag handler matches add-stop pattern.
+                    // Invalidate + redraw first (instant straight line to new
+                    // position), then run POI and OSRM fetches concurrently in
+                    // the background. No more "await POI before OSRM" and no
+                    // more stale polyline while Overpass is slow.
+                    marker.on('dragend', function(e) { 
+                        const newLatLng = e.target.getLatLng(); 
+                        const stop = state.stopDatabase[id];
+                        if (!stop) return;
+                        stop.lat = newLatLng.lat; 
+                        stop.lon = newLatLng.lng; 
+                        bumpStopVersion(id);
 
-                            if (!state.stopDatabase[id].isWaypoint) { 
-                                const result = await fetchStopData(newLatLng.lat, newLatLng.lng); 
-                                state.stopDatabase[id].population = result.population; 
-                                state.stopDatabase[id].populationSource = result.populationSource;
-                                state.stopDatabase[id].populationSourceReason = result.populationSourceReason;
-                                state.stopDatabase[id].pois = result.pois;
-                                state.stopDatabase[id].poisSource = result.poisSource;
-                                state.stopDatabase[id].residentialRatio = result.residentialRatio;
-                                bumpStopVersion(id);
-                            } 
-                            if (window.setBusyLabel) window.setBusyLabel("⟳ Fetching road path…");
-                            await window.refreshAffectedSegments(id);
-                        } finally {
-                            state.pendingFetches--;
-                            if (window.setBusyLabel) window.setBusyLabel(null);
-                            if (window.updateRetryButton) window.updateRetryButton();
+                        // Cache invalidation must happen BEFORE draw so the
+                        // polyline falls back to a straight line to the new
+                        // position instead of the stale OSRM geometry.
+                        invalidateSegmentsForStop(id);
+                        drawAllRoutes();
+                        window.saveState();
+
+                        // Background POI fetch (concurrent, non-blocking)
+                        if (!stop.isWaypoint) { 
+                            state.pendingFetches++;
+                            if (window.setBusyLabel) window.setBusyLabel('poi', "Fetching POI data");
+                            (async () => {
+                                try {
+                                    const result = await fetchStopData(newLatLng.lat, newLatLng.lng); 
+                                    const s2 = state.stopDatabase[id];
+                                    if (!s2) return;
+                                    s2.population = result.population; 
+                                    s2.populationSource = result.populationSource;
+                                    s2.populationSourceReason = result.populationSourceReason;
+                                    s2.pois = result.pois;
+                                    s2.poisSource = result.poisSource;
+                                    s2.residentialRatio = result.residentialRatio;
+                                    bumpStopVersion(id);
+                                    drawAllRoutes();
+                                    recalculateModel();
+                                    window.saveState();
+                                } catch (err) {
+                                    console.error("Drag POI fetch failed:", err);
+                                } finally {
+                                    state.pendingFetches--;
+                                    if (window.setBusyLabel) window.setBusyLabel('poi', null);
+                                    if (window.updateRetryButton) window.updateRetryButton();
+                                }
+                            })();
+                        }
+                        
+                        // Background OSRM path refresh (concurrent)
+                        if (window.refreshAffectedSegments) {
+                            window.refreshAffectedSegments(id);
                         }
                     }); 
                 } else { 
@@ -341,9 +365,7 @@ map.on('click', async (e) => {
     const isShiftClick = e.originalEvent.shiftKey;
     const makeWaypoint = isShiftClick && !!state.activeRouteName;
 
-    // Patch 2.1.5: skip waypoints when searching for an existing stop to reuse.
-    // Waypoints are decorative shaping points; clicking near one should create a
-    // new stop, not silently no-op against the waypoint's existing route position.
+    // Skip waypoints when searching for a nearby existing stop to reuse.
     let existingStopId = null; 
     for (let id in state.stopDatabase) { 
         const s = state.stopDatabase[id]; 
@@ -368,27 +390,18 @@ map.on('click', async (e) => {
         return; 
     }
     
-    // Patch 2.1.5: create the stop immediately with placeholder data, then
-    // fetch OSM data in the background. This eliminates the "frozen while
-    // Overpass is slow" UX. Waypoints need no POI fetch at all.
+    // Create the stop immediately with placeholder data, then fetch
+    // OSM data in the background.
     const newId = `stop_${state.nextStopId++}`;
-    const placeholder = {
-        population: 0,
-        populationSource: "estimate",
-        populationSourceReason: "pending",
-        pois: 0,
-        poisSource: "estimate",
-        residentialRatio: null
-    };
 
     state.stopDatabase[newId] = { 
         id: newId, lat, lon, 
-        population: placeholder.population, 
-        populationSource: placeholder.populationSource, 
-        populationSourceReason: placeholder.populationSourceReason,
-        pois: placeholder.pois, 
-        poisSource: placeholder.poisSource,
-        residentialRatio: placeholder.residentialRatio,
+        population: 0, 
+        populationSource: "estimate", 
+        populationSourceReason: "pending",
+        pois: 0, 
+        poisSource: "estimate",
+        residentialRatio: null,
         name: makeWaypoint ? `Waypoint ${state.nextStopId - 1}` : `Stop ${state.nextStopId - 1}`, 
         isWaypoint: makeWaypoint, stopType: "bus", dataVersion: 0 
     };
@@ -410,7 +423,7 @@ map.on('click', async (e) => {
     // Background POI fetch — does not block the click handler.
     const stopRef = state.stopDatabase[newId];
     state.pendingFetches++;
-    if (window.setBusyLabel) window.setBusyLabel("⟳ Fetching POI data…");
+    if (window.setBusyLabel) window.setBusyLabel('poi', "Fetching POI data");
     (async () => {
         try {
             const result = await fetchStopData(lat, lon);
@@ -428,7 +441,7 @@ map.on('click', async (e) => {
             console.error("Background POI fetch failed:", err);
         } finally {
             state.pendingFetches--;
-            if (window.setBusyLabel) window.setBusyLabel(null);
+            if (window.setBusyLabel) window.setBusyLabel('poi', null);
             if (window.updateRetryButton) window.updateRetryButton();
         }
     })();
