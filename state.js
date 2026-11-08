@@ -14,6 +14,7 @@ export const state = {
     globalColorMode: 'flow',
     showCatchment: false,
     showPopulationGrid: false,
+    populationGridOffset: { x: 0, y: 0 },
     inventoryMode: false,
     isAddMode: false, 
     routeLayerGroups: {},  
@@ -39,5 +40,4 @@ Object.defineProperty(state, 'isSavingLocally', {
     configurable: true
 });
 
-// Expose state globally for debugging
 window.state = state;
