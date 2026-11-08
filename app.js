@@ -1,7 +1,9 @@
 import { state } from './state.js';
 import { drawAllRoutes } from './map.js';
 import { recalculateModel, computeRouteOD, solveBeta0, bumpModelVersion, bumpStopVersion, getAffectedSegmentKeys, invalidateSegmentsForStop, bumpSegmentCacheVersion } from './math.js';
-import { fetchRoadPath, getDistance, loadPopulationGrid, isPopulationGridLoaded, fetchStopData, getRawJSONPopulation } from './api.js';
+import { fetchRoadPath, fetchStopData } from './api.js';
+import { getDistance } from './geo.js';
+import { loadPopulationGrid, isPopulationGridLoaded, getRawJSONPopulation } from './grid.js';
 import { initAuth, saveState, loadWorkspaceList } from './firebase.js';
 import { updateUI, syncSlidersToDOM, populateGlobalCalibration, updateCalibSummary, toggleSection } from './ui.js';
 import './routes.js';
