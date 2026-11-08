@@ -13,14 +13,28 @@ import './workspace.js';
 // ── Instrument pendingFetches for the busy indicator ──
 let _pendingFetches = state.pendingFetches || 0;
 let _populationLoading = false;
+let _busyLabel = null;   // Patch 2.1.5: contextual busy label
 
 function refreshBusyIndicator() {
     const el = document.getElementById('busyIndicator');
     if (!el) return;
-    const show = _pendingFetches > 0 || _populationLoading;
+    const show = _pendingFetches > 0 || _populationLoading || !!_busyLabel;
     el.classList.toggle('show', show);
-    el.textContent = _populationLoading ? "⟳ Loading population data…" : "⟳ Recalculating…";
+    if (_populationLoading) {
+        el.textContent = "⟳ Loading population data…";
+    } else if (_busyLabel) {
+        el.textContent = _busyLabel;
+    } else {
+        el.textContent = "⟳ Recalculating…";
+    }
 }
+
+// Patch 2.1.5: contextual busy label — call with a string to set, null to clear.
+function setBusyLabel(label) {
+    _busyLabel = label || null;
+    refreshBusyIndicator();
+}
+window.setBusyLabel = setBusyLabel;
 
 Object.defineProperty(state, 'pendingFetches', {
     get() { return _pendingFetches; },
@@ -85,6 +99,7 @@ window.updateRoutePaths = async function() {
     }
     isUpdatingPaths = true;
     state.pendingFetches++;
+    setBusyLabel("⟳ Fetching road path…");
     try {
         await doUpdateRoutePaths(op, rte);
         while (pendingUpdateRoute) {
@@ -94,6 +109,7 @@ window.updateRoutePaths = async function() {
         }
     } finally {
         state.pendingFetches--;
+        setBusyLabel(null);
         isUpdatingPaths = false;
     }
 };
@@ -136,6 +152,7 @@ window.refreshAffectedSegments = async function(stopId) {
     }
     isRefreshingSegments = true;
     state.pendingFetches++;
+    setBusyLabel("⟳ Fetching road path…");
     try {
         let currentId = stopId;
         while (currentId) {
@@ -150,23 +167,15 @@ window.refreshAffectedSegments = async function(stopId) {
         }
     } finally {
         state.pendingFetches--;
+        setBusyLabel(null);
         isRefreshingSegments = false;
     }
 };
 
 // ─────────────────────────────────────────────────────────────
 // Population backfill — Patch 2.1.4: split into two jobs.
-//
 //   backfillPopulationFromJSON() — cheap, no network, auto on load.
-//     Re-reads GHSL JSON for every stop (handles stops created before
-//     the grid loaded, and grid-offset changes). Applies residentialRatio
-//     when one is stored. Always redraws (fixes the reload repaint bug
-//     where the grid overlay stayed hidden until the user toggled the
-//     checkbox off and back on).
-//
-//   retryMissingOsmData() — network, user-triggered only.
-//     Batched Overpass refetch for stops where poisSource !== 'osm'.
-//     Auto-retry on load is REMOVED (it was the source of the 502 storm).
+//   retryMissingOsmData()       — network, user-triggered only.
 // ─────────────────────────────────────────────────────────────
 function showPopulationErrorBanner() {
     const banner = document.getElementById('populationErrorBanner');
@@ -214,7 +223,6 @@ async function backfillPopulationFromJSON() {
     } finally {
         isBackfillingJSON = false;
     }
-    // Always redraw: fixes the reload repaint bug AND reflects any pop updates.
     drawAllRoutes();
     updateRetryButton();
     if (backfillJSONQueued) {
@@ -223,13 +231,25 @@ async function backfillPopulationFromJSON() {
     }
 }
 window.backfillPopulationFromJSON = backfillPopulationFromJSON;
-// Backward-compat alias for any external calls (the semantics changed: JSON only).
 window.backfillPopulation = backfillPopulationFromJSON;
 
 // ─────────────────────────────────────────────────────────────
 // Retry missing OSM data (batched, manual, Patch 2.1.4)
 // ─────────────────────────────────────────────────────────────
 let isRetryingOsm = false;
+
+function countMissingOsmStops() {
+    let count = 0;
+    for (let id in state.stopDatabase) {
+        const s = state.stopDatabase[id];
+        if (!s || s.isWaypoint) continue;
+        if (isNaN(s.lat) || isNaN(s.lon)) continue;
+        if (s.poisSource === 'osm') continue;
+        count++;
+    }
+    return count;
+}
+window.countMissingOsmStops = countMissingOsmStops;
 
 async function retryMissingOsmData() {
     if (isRetryingOsm) return;
@@ -245,9 +265,13 @@ async function retryMissingOsmData() {
 
     isRetryingOsm = true;
     state.pendingFetches++;
+    // Patch 2.1.5: immediate feedback before the first batch finishes.
+    updateRetryButton(0, missing.length);
+    setBusyLabel(`⟳ Retrying OSM (0/${missing.length})…`);
     try {
         const results = await fetchStopDataBatch(missing, (done, total) => {
             updateRetryButton(done, total);
+            setBusyLabel(`⟳ Retrying OSM (${done}/${total})…`);
         });
         let updated = 0;
         for (let i = 0; i < missing.length; i++) {
@@ -275,6 +299,7 @@ async function retryMissingOsmData() {
     } finally {
         state.pendingFetches--;
         isRetryingOsm = false;
+        setBusyLabel(null);
     }
     updateRetryButton();
 }
@@ -288,14 +313,7 @@ function updateRetryButton(done, total) {
         btn.style.display = 'block';
         return;
     }
-    let count = 0;
-    for (let id in state.stopDatabase) {
-        const s = state.stopDatabase[id];
-        if (!s || s.isWaypoint) continue;
-        if (isNaN(s.lat) || isNaN(s.lon)) continue;
-        if (s.poisSource === 'osm') continue;
-        count++;
-    }
+    const count = countMissingOsmStops();
     if (count === 0) {
         btn.style.display = 'none';
     } else {
@@ -311,8 +329,6 @@ refreshBusyIndicator();
 loadPopulationGrid().then(async () => {
     _populationLoading = false;
     refreshBusyIndicator();
-    // backfillPopulationFromJSON always redraws — this is what fixes the
-    // "grid overlay missing on reload despite checkbox checked" bug.
     await backfillPopulationFromJSON();
 }).catch((e) => {
     console.error("Population grid load failed:", e);
@@ -368,7 +384,6 @@ window.applyGridOffset = function() {
     state.populationGridOffset = { ...state._previewGridOffset };
     state._previewGridOffset = null;
     
-    // Recalculate populations based purely on the new JSON offset
     let updated = 0;
     for (let id in state.stopDatabase) {
         const s = state.stopDatabase[id];
@@ -650,10 +665,14 @@ document.getElementById('openCalibrationBtn')?.addEventListener('click', () => {
 });
 document.getElementById('closeCalibrationBtn')?.addEventListener('click', () => { document.getElementById('calibrationModal').classList.remove('show'); });
 
-// Patch 2.1.4: retry missing OSM data
+// Patch 2.1.5: retry button — immediate (0/N) feedback before the first chunk.
 document.getElementById('retryMissingOsmBtn')?.addEventListener('click', async () => {
     const btn = document.getElementById('retryMissingOsmBtn');
     if (!btn || btn.disabled) return;
+
+    const count = countMissingOsmStops();
+    if (count > 0) updateRetryButton(0, count);
+
     btn.disabled = true;
     try {
         await retryMissingOsmData();
