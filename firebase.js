@@ -37,7 +37,8 @@ export function buildWorkspacePayload() {
             health: document.getElementById('w_health')?.value || 3, 
             retail: document.getElementById('w_retail')?.value || 2, 
             food: document.getElementById('w_food')?.value || 1, 
-            office: document.getElementById('w_office')?.value || 3.5 
+            office: document.getElementById('w_office')?.value || 3.5,
+            massive: document.getElementById('w_massive')?.value || 10
         },
         sliders: state.sliders,
         tripPenalty: state.tripPenalty
@@ -95,13 +96,18 @@ export function setupRealtimeListener() {
             
             let parsed = JSON.parse(docData.data);
 
-            // Defense 3: Local Backup Restore
+            // Defense 3: Local Backup Restore with Dismiss Flag
             if (!parsed.stopDatabase || Object.keys(parsed.stopDatabase).length === 0) {
-                const localBackup = localStorage.getItem('backup_' + state.activeWorkspaceId);
-                if (localBackup) {
-                    if (confirm("⚠️ The cloud workspace is empty, but a local backup was found. Restore it?")) {
-                        parsed = JSON.parse(localBackup);
-                        setTimeout(() => saveState(true), 500);
+                const ignoreFlag = localStorage.getItem('ignore_backup_' + state.activeWorkspaceId);
+                if (!ignoreFlag) {
+                    const localBackup = localStorage.getItem('backup_' + state.activeWorkspaceId);
+                    if (localBackup) {
+                        if (confirm("⚠️ The cloud workspace is empty, but a local backup was found. Restore it?\n\n(Click Cancel to ignore this backup permanently for this workspace.)")) {
+                            parsed = JSON.parse(localBackup);
+                            setTimeout(() => saveState(true), 500);
+                        } else {
+                            localStorage.setItem('ignore_backup_' + state.activeWorkspaceId, 'true');
+                        }
                     }
                 }
             }
@@ -216,7 +222,7 @@ export function setupRealtimeListener() {
             if (parsed.sliders) { state.sliders = parsed.sliders; }
             if (parsed.tripPenalty) { state.tripPenalty = parsed.tripPenalty; }
             if (parsed.weights) {
-                ['edu', 'health', 'retail', 'food', 'office'].forEach(k => {
+                ['edu', 'health', 'retail', 'food', 'office', 'massive'].forEach(k => {
                     const el = document.getElementById('w_' + k);
                     if (el && parsed.weights[k] !== undefined) el.value = parsed.weights[k];
                 });
