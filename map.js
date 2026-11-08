@@ -67,16 +67,19 @@ function renderPopulationLine(s) {
     const ratio = s.residentialRatio;
     
     let ratioStr = "";
-    if (ratio !== null && ratio !== undefined && source === "json") {
-        ratioStr = ` <span style="color:#6c757d; font-size:11px;">(${Math.round(ratio * 100)}% res)</span>`;
-    }
-
     if (source === "json") {
-        return `<span style="color:#198754;">Pop:</span> ${val}${ratioStr} <span style="color:#6c757d; font-size:11px;">(JSON)</span><br>`;
+        if (ratio !== null && ratio !== undefined) {
+            ratioStr = ` <span style="color:#6c757d; font-size:11px;">(JSON, Adj: ${Math.round(ratio * 100)}%)</span>`;
+        } else {
+            ratioStr = ` <span style="color:#6c757d; font-size:11px;">(JSON)</span>`;
+        }
+        return `<span style="color:#198754;">Pop:</span> ${val}${ratioStr}<br>`;
     }
+    
     if (source === "worldpop") {
         return `<span style="color:#0d6efd;">Pop:</span> ${val} <span style="color:#0d6efd; font-size:11px;">(WorldPop)</span><br>`;
     }
+    
     const reason = s.populationSourceReason;
     let rt = "";
     if (reason === "outside") rt = " — outside";
@@ -95,7 +98,7 @@ function renderPOILine(s) {
 
 export function drawPopulationGrid() {
     if (!populationGrid) return;
-    if (state.showPopulationGrid) {
+    if (state.showPopulationGrid || state._previewGridOffset) {
         if (!populationLayer) {
             const { meta, data } = populationGrid;
             const canvas = document.createElement('canvas');
@@ -120,17 +123,18 @@ export function drawPopulationGrid() {
             populationLayer = L.imageOverlay(dataUrl, bounds, { className: 'population-overlay' });
         }
         
-        // Apply offset to bounds
-        const offX = state.populationGridOffset?.x || 0;
-        const offY = state.populationGridOffset?.y || 0;
+        // Use preview offset if it exists, otherwise the real one
+        const offX = state._previewGridOffset ? state._previewGridOffset.x : (state.populationGridOffset?.x || 0);
+        const offY = state._previewGridOffset ? state._previewGridOffset.y : (state.populationGridOffset?.y || 0);
+        
         populationLayer.setBounds([
             [populationGrid.meta.south + offY, populationGrid.meta.west + offX],
             [populationGrid.meta.north + offY, populationGrid.meta.east + offX]
         ]);
         
-        populationLayer.addTo(map);
+        if (!map.hasLayer(populationLayer)) populationLayer.addTo(map);
     } else {
-        if (populationLayer) map.removeLayer(populationLayer);
+        if (populationLayer && map.hasLayer(populationLayer)) map.removeLayer(populationLayer);
     }
 }
 
@@ -159,8 +163,8 @@ export function drawAllRoutes() {
                 const isActive = activeIdSet.has(id);
                 L.circle([s.lat, s.lon], {
                     radius: 400,
-                    color: isActive ? activeRouteColor : "#ffffff",
-                    fillColor: isActive ? activeRouteColor : "#ffffff",
+                    color: isActive ? activeRouteColor : "#343a40", // Graphite outline
+                    fillColor: isActive ? activeRouteColor : "#ffffff", // White fill
                     fillOpacity: 0.15,
                     weight: 2,
                     dashArray: '4, 4'
