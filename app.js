@@ -10,28 +10,35 @@ import './routes.js';
 import './stops.js';
 import './workspace.js';
 
-// ── Instrument pendingFetches for the busy indicator ──
+// ── Instrument pendingFetches + keyed busy labels ──
+// Patch 2.1.6: Map-based labels so concurrent operations don't stomp on each
+// other. Multiple active operations render as "⟳ A · B". No more vague
+// "Recalculating…" fallback — every pending path sets a specific label.
 let _pendingFetches = state.pendingFetches || 0;
-let _populationLoading = false;
-let _busyLabel = null;   // Patch 2.1.5: contextual busy label
+const _busyLabels = new Map();   // key → human-readable label (no ⟳ prefix)
 
 function refreshBusyIndicator() {
     const el = document.getElementById('busyIndicator');
     if (!el) return;
-    const show = _pendingFetches > 0 || _populationLoading || !!_busyLabel;
-    el.classList.toggle('show', show);
-    if (_populationLoading) {
-        el.textContent = "⟳ Loading population data…";
-    } else if (_busyLabel) {
-        el.textContent = _busyLabel;
+    const labels = [..._busyLabels.values()].filter(l => l);
+    const hasWork = _pendingFetches > 0 || labels.length > 0;
+    el.classList.toggle('show', hasWork);
+    if (!hasWork) return;
+    if (labels.length === 0) {
+        // Safety net — every known fetch path sets a specific label,
+        // so this should rarely trigger.
+        el.textContent = "⟳ Working…";
     } else {
-        el.textContent = "⟳ Recalculating…";
+        el.textContent = "⟳ " + labels.join(" · ");
     }
 }
 
-// Patch 2.1.5: contextual busy label — call with a string to set, null to clear.
-function setBusyLabel(label) {
-    _busyLabel = label || null;
+function setBusyLabel(key, label) {
+    if (label === null || label === undefined) {
+        _busyLabels.delete(key);
+    } else {
+        _busyLabels.set(key, label);
+    }
     refreshBusyIndicator();
 }
 window.setBusyLabel = setBusyLabel;
@@ -99,7 +106,7 @@ window.updateRoutePaths = async function() {
     }
     isUpdatingPaths = true;
     state.pendingFetches++;
-    setBusyLabel("⟳ Fetching road path…");
+    setBusyLabel('road', "Fetching road path");
     try {
         await doUpdateRoutePaths(op, rte);
         while (pendingUpdateRoute) {
@@ -109,7 +116,7 @@ window.updateRoutePaths = async function() {
         }
     } finally {
         state.pendingFetches--;
-        setBusyLabel(null);
+        setBusyLabel('road', null);
         isUpdatingPaths = false;
     }
 };
@@ -152,7 +159,7 @@ window.refreshAffectedSegments = async function(stopId) {
     }
     isRefreshingSegments = true;
     state.pendingFetches++;
-    setBusyLabel("⟳ Fetching road path…");
+    setBusyLabel('road', "Fetching road path");
     try {
         let currentId = stopId;
         while (currentId) {
@@ -167,13 +174,13 @@ window.refreshAffectedSegments = async function(stopId) {
         }
     } finally {
         state.pendingFetches--;
-        setBusyLabel(null);
+        setBusyLabel('road', null);
         isRefreshingSegments = false;
     }
 };
 
 // ─────────────────────────────────────────────────────────────
-// Population backfill — Patch 2.1.4: split into two jobs.
+// Population backfill — split into two jobs.
 //   backfillPopulationFromJSON() — cheap, no network, auto on load.
 //   retryMissingOsmData()       — network, user-triggered only.
 // ─────────────────────────────────────────────────────────────
@@ -234,7 +241,7 @@ window.backfillPopulationFromJSON = backfillPopulationFromJSON;
 window.backfillPopulation = backfillPopulationFromJSON;
 
 // ─────────────────────────────────────────────────────────────
-// Retry missing OSM data (batched, manual, Patch 2.1.4)
+// Retry missing OSM data (batched, manual)
 // ─────────────────────────────────────────────────────────────
 let isRetryingOsm = false;
 
@@ -265,13 +272,12 @@ async function retryMissingOsmData() {
 
     isRetryingOsm = true;
     state.pendingFetches++;
-    // Patch 2.1.5: immediate feedback before the first batch finishes.
     updateRetryButton(0, missing.length);
-    setBusyLabel(`⟳ Retrying OSM (0/${missing.length})…`);
+    setBusyLabel('retry', `Retrying OSM (0/${missing.length})`);
     try {
         const results = await fetchStopDataBatch(missing, (done, total) => {
             updateRetryButton(done, total);
-            setBusyLabel(`⟳ Retrying OSM (${done}/${total})…`);
+            setBusyLabel('retry', `Retrying OSM (${done}/${total})`);
         });
         let updated = 0;
         for (let i = 0; i < missing.length; i++) {
@@ -299,7 +305,7 @@ async function retryMissingOsmData() {
     } finally {
         state.pendingFetches--;
         isRetryingOsm = false;
-        setBusyLabel(null);
+        setBusyLabel('retry', null);
     }
     updateRetryButton();
 }
@@ -324,16 +330,13 @@ function updateRetryButton(done, total) {
 window.updateRetryButton = updateRetryButton;
 
 // ── Kick off grid load at bootstrap ──
-_populationLoading = true;
-refreshBusyIndicator();
+setBusyLabel('grid', "Loading population data");
 loadPopulationGrid().then(async () => {
-    _populationLoading = false;
-    refreshBusyIndicator();
+    setBusyLabel('grid', null);
     await backfillPopulationFromJSON();
 }).catch((e) => {
     console.error("Population grid load failed:", e);
-    _populationLoading = false;
-    refreshBusyIndicator();
+    setBusyLabel('grid', null);
     showPopulationErrorBanner();
 });
 
@@ -549,7 +552,7 @@ window.openMatrixModal = function() {
     });
     html += '</tbody></table>';
     html += `<div style="margin-top: 10px; font-size: 11px; color: #6c757d;">
-        Legend: <span style="color:#adb5bd;">—</span> not modeled here · <span style="color:#adb5bd;">0</span> evaluated, no demand · <span style="color:#0d6efd; font-weight:bold;">bold blue</span> = demand
+        Legend: <span style="color:#adb5bd;">—</span> not modeled here · <span style="color:#adb5bd;">0</span> evaluated, no demand · <span style="color:#0d6efd; font-weight:bold;">blue</span> = demand
     </div>`;
     html += `<div style="margin-top: 4px; font-size: 12px; color: #6c757d;">Total O-D trips: <b>${od.totalBoardings.toLocaleString()}</b></div>`;
     container.innerHTML = html;
@@ -665,7 +668,7 @@ document.getElementById('openCalibrationBtn')?.addEventListener('click', () => {
 });
 document.getElementById('closeCalibrationBtn')?.addEventListener('click', () => { document.getElementById('calibrationModal').classList.remove('show'); });
 
-// Patch 2.1.5: retry button — immediate (0/N) feedback before the first chunk.
+// Retry button — immediate (0/N) feedback before the first chunk.
 document.getElementById('retryMissingOsmBtn')?.addEventListener('click', async () => {
     const btn = document.getElementById('retryMissingOsmBtn');
     if (!btn || btn.disabled) return;
@@ -809,7 +812,7 @@ document.getElementById('tp_fullKm')?.addEventListener('input', (e) => {
     drawAllRoutes(); recalculateModel(); saveState();
 });
 
-// Attraction weights — Patch 2.1.4: write to state.weights, not just DOM
+// Attraction weights — write to state.weights, not just DOM
 const weightIds = ['w_edu', 'w_health', 'w_retail', 'w_food', 'w_office', 'w_massive'];
 const weightKeys = ['edu', 'health', 'retail', 'food', 'office', 'massive'];
 weightIds.forEach((id, i) => {
