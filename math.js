@@ -1,5 +1,5 @@
 import { state } from './state.js';
-import { getRoadDistance } from './api.js';
+import { getRoadDistance, getDistance } from './api.js';
 
 // ─────────────────────────────────────────────────────────────
 // Version / cache helpers
@@ -181,6 +181,9 @@ export function computeRouteOD(op, rte) {
                 odDist += segments[k].dist;
             }
 
+            // CIRCUITY FIX: Use straight-line physical distance for trip penalty
+            const straightDist = getDistance(o.lat, o.lon, d.lat, d.lon);
+
             const pop1 = parseFloat(o.population) || 0;
             const poi1 = parseFloat(o.pois) || 0;
             const pop2 = parseFloat(d.population) || 0;
@@ -190,7 +193,7 @@ export function computeRouteOD(op, rte) {
             if (timePenalty <= 0) continue;
 
             const rawFlow = Math.max(0, (massFactor / timePenalty) * b0 * 0.01);
-            const multiplier = tripLengthMultiplier(odDist);
+            const multiplier = tripLengthMultiplier(straightDist);
             const flow = Math.floor(rawFlow * multiplier);
 
             if (!flowByOD[originId]) flowByOD[originId] = {};
