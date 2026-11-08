@@ -1,7 +1,7 @@
 import { state } from './state.js';
 import { drawAllRoutes } from './map.js';
 import { recalculateModel, computeRouteOD, solveBeta0, bumpModelVersion, bumpStopVersion, getAffectedSegmentKeys, invalidateSegmentsForStop, bumpSegmentCacheVersion } from './math.js';
-import { fetchRoadPath, getDistance, loadPopulationGrid, isPopulationGridLoaded, fetchPopulation } from './api.js';
+import { fetchRoadPath, getDistance, loadPopulationGrid, isPopulationGridLoaded, fetchStopData } from './api.js';
 import { initAuth, saveState, loadWorkspaceList } from './firebase.js';
 import { updateUI, syncSlidersToDOM, populateGlobalCalibration, updateCalibSummary, toggleSection } from './ui.js';
 import './routes.js';
@@ -43,7 +43,7 @@ window.canEditActiveRoute = function() {
 };
 
 // ─────────────────────────────────────────────────────────────
-// Route path healing (Item 2) — queued so a second click during
+// Route path healing — queued so a second click during
 // a running heal doesn't get silently dropped.
 // ─────────────────────────────────────────────────────────────
 let isUpdatingPaths = false;
@@ -97,7 +97,7 @@ window.updateRoutePaths = async function() {
 };
 
 // ─────────────────────────────────────────────────────────────
-// Segment refresh (Item 5) — coalescing lock, no parallel OSRM storms.
+// Segment refresh — coalescing lock, no parallel OSRM storms.
 // ─────────────────────────────────────────────────────────────
 let isRefreshingSegments = false;
 const pendingDirtyStops = new Set();
@@ -175,12 +175,17 @@ async function backfillPopulation() {
             const s = state.stopDatabase[id];
             if (!s || s.isWaypoint) continue;
             if (isNaN(s.lat) || isNaN(s.lon)) continue;
-            const result = await fetchPopulation(s.lat, s.lon);
-            const newReason = result.reason || null;
-            if (s.population !== result.value || s.populationSource !== result.source || s.populationSourceReason !== newReason) {
-                s.population = result.value;
-                s.populationSource = result.source;
+            
+            const result = await fetchStopData(s.lat, s.lon);
+            const newReason = result.populationSourceReason || null;
+            
+            if (s.population !== result.population || s.populationSource !== result.populationSource || s.populationSourceReason !== newReason || s.pois !== result.pois) {
+                s.population = result.population;
+                s.populationSource = result.populationSource;
                 s.populationSourceReason = newReason;
+                s.pois = result.pois;
+                s.poisSource = result.poisSource;
+                s.residentialRatio = result.residentialRatio;
                 bumpStopVersion(id);
                 updated++;
             }
@@ -190,10 +195,10 @@ async function backfillPopulation() {
             drawAllRoutes();
             recalculateModel();
             window.saveState();
-            console.log(`Population backfilled for ${updated} stop(s).`);
+            console.log(`Land-use data backfilled for ${updated} stop(s).`);
         }
     } catch (e) {
-        console.error("Population backfill error:", e);
+        console.error("Backfill error:", e);
     } finally {
         state.pendingFetches--;
         isBackfilling = false;
@@ -221,6 +226,48 @@ loadPopulationGrid().then(async () => {
 
 window.saveState = saveState;
 window.loadWorkspaceList = loadWorkspaceList;
+
+// ─────────────────────────────────────────────────────────────
+// Grid Alignment Controls (Owner Only)
+// ─────────────────────────────────────────────────────────────
+function updateGridOffsetUI() {
+    if (state.currentUserId && state.currentUserId === state.currentWorkspaceOwnerId) {
+        document.getElementById('gridOffsetControls').style.display = 'block';
+    } else {
+        document.getElementById('gridOffsetControls').style.display = 'none';
+    }
+    document.getElementById('grid_offset_x').value = state.populationGridOffset.x;
+    document.getElementById('grid_offset_y').value = state.populationGridOffset.y;
+}
+
+window.nudgeGrid = function(x, y) {
+    state.populationGridOffset.x += x;
+    state.populationGridOffset.y += y;
+    updateGridOffsetUI();
+    drawAllRoutes();
+    window.saveState();
+};
+
+window.resetGridOffset = function() {
+    state.populationGridOffset = { x: 0, y: 0 };
+    updateGridOffsetUI();
+    drawAllRoutes();
+    window.saveState();
+};
+
+document.getElementById('grid_offset_x')?.addEventListener('change', (e) => {
+    state.populationGridOffset.x = parseFloat(e.target.value) || 0;
+    drawAllRoutes();
+    window.saveState();
+});
+
+document.getElementById('grid_offset_y')?.addEventListener('change', (e) => {
+    state.populationGridOffset.y = parseFloat(e.target.value) || 0;
+    drawAllRoutes();
+    window.saveState();
+});
+
+window.addEventListener('stateUpdated', updateGridOffsetUI);
 
 // ─────────────────────────────────────────────────────────────
 // Overlap Modal
