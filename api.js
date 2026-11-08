@@ -49,23 +49,31 @@ export function isPopulationGridFailed() { return _populationGridFailed; }
 export function getPopulationGridError() { return _populationGridError; }
 
 function sumPopulationInRadius(lat, lon) {
+    if (!populationGrid) return null;
     const { meta, data } = populationGrid;
     const { north, south, west, east, width, height } = meta;
-    if (lat > north || lat < south || lon < west || lon > east) return null;
+    
+    // Apply offset
+    const offX = state.populationGridOffset?.x || 0;
+    const offY = state.populationGridOffset?.y || 0;
+    const adjLat = lat - offY;
+    const adjLon = lon - offX;
+
+    if (adjLat > north || adjLat < south || adjLon < west || adjLon > east) return null;
     const dx = (east - west) / width;
     const dy = (north - south) / height;
     const latRad = 400 / 111320;
-    const lonRad = 400 / (111320 * Math.max(0.1, Math.cos(lat * Math.PI / 180)));
-    const minRow = Math.max(0, Math.floor((north - (lat + latRad)) / dy));
-    const maxRow = Math.min(height - 1, Math.ceil((north - (lat - latRad)) / dy));
-    const minCol = Math.max(0, Math.floor(((lon - lonRad) - west) / dx));
-    const maxCol = Math.min(width - 1, Math.ceil(((lon + lonRad) - west) / dx));
+    const lonRad = 400 / (111320 * Math.max(0.1, Math.cos(adjLat * Math.PI / 180)));
+    const minRow = Math.max(0, Math.floor((north - (adjLat + latRad)) / dy));
+    const maxRow = Math.min(height - 1, Math.ceil((north - (adjLat - latRad)) / dy));
+    const minCol = Math.max(0, Math.floor(((adjLon - lonRad) - west) / dx));
+    const maxCol = Math.min(width - 1, Math.ceil(((adjLon + lonRad) - west) / dx));
     let total = 0;
     for (let r = minRow; r <= maxRow; r++) {
         const pLat = north - (r + 0.5) * dy;
         for (let c = minCol; c <= maxCol; c++) {
             const pLon = west + (c + 0.5) * dx;
-            if (getDistance(lat, lon, pLat, pLon) * 1000 <= 400) {
+            if (getDistance(adjLat, adjLon, pLat, pLon) * 1000 <= 400) {
                 const v = data[r * width + c];
                 if (typeof v === 'number' && v > 0) total += v;
             }
@@ -93,93 +101,171 @@ function estimatePOIs(lat, lon) {
 }
 
 // ─────────────────────────────────────────────────────────────
-// WorldPop — silent attempt, only for stops outside the JSON bbox.
-// Currently blocked by CORS; kept structured so that if a relay is
-// added later, stops automatically tag as "worldpop".
+// Overpass: Resilience, Fallback Mirrors, Caching
 // ─────────────────────────────────────────────────────────────
-async function tryWorldPop(lat, lon) {
-    try {
-        const url = `https://api.worldpop.org/v1/wopr/stats?iso3=RUS&ver=3.0&lat=${lat}&lon=${lon}&radius=400`;
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 3000);
-        let response;
-        try { response = await fetch(url, { signal: controller.signal }); }
-        finally { clearTimeout(timeoutId); }
-        if (!response.ok) return null;
-        const data = await response.json();
-        if (data.data && data.data.stat) return Math.floor(data.data.stat);
-        if (data.taskid) {
-            for (let i = 0; i < 4; i++) {
-                await new Promise(r => setTimeout(r, 1500));
-                try {
-                    const tr = await fetch(`https://api.worldpop.org/v1/tasks/${data.taskid}`);
-                    const td = await tr.json();
-                    if (td.status === 'finished' && td.data && td.data.stat) return Math.floor(td.data.stat);
-                    if (td.status === 'failed') return null;
-                } catch (_) { return null; }
+const OVERPASS_MIRRORS = [
+    'https://overpass-api.de/api/interpreter',
+    'https://overpass.kumi.systems/api/interpreter',
+    'https://overpass.private.coffee/api/interpreter'
+];
+
+const overpassCache = new Map();
+
+async function fetchOverpassWithRetry(query, lat, lon) {
+    const cacheKey = `${lat.toFixed(4)},${lon.toFixed(4)}`;
+    if (overpassCache.has(cacheKey)) return overpassCache.get(cacheKey);
+
+    let attempt = 0;
+    const maxRetries = OVERPASS_MIRRORS.length;
+    
+    while (attempt < maxRetries) {
+        const url = OVERPASS_MIRRORS[attempt];
+        try {
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), 8000); // 8 seconds per mirror
+            const response = await fetch(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: 'data=' + encodeURIComponent(query),
+                signal: controller.signal
+            });
+            clearTimeout(timeoutId);
+            
+            if (response.status === 429 || response.status >= 500) {
+                throw new Error(`Server busy (${response.status})`);
+            }
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            
+            const data = await response.json();
+            overpassCache.set(cacheKey, data);
+            return data;
+        } catch (e) {
+            console.warn(`Overpass attempt ${attempt + 1} failed on ${url}:`, e.message);
+            attempt++;
+            if (attempt < maxRetries) {
+                // Exponential backoff with jitter
+                const wait = (Math.pow(2, attempt) * 1000) + (Math.random() * 1000);
+                await new Promise(r => setTimeout(r, wait));
             }
         }
-        return null;
-    } catch (_) {
-        return null;
     }
+    return null; // All mirrors failed
 }
 
 // ─────────────────────────────────────────────────────────────
-// Public fetchers — return { value, source, reason }
-//   source: "json" | "worldpop" | "estimate"
-//   reason: null | "outside" | "error" | "pending"
+// Public fetchers — Unified Data Fetch with Land-Use Logic
 // ─────────────────────────────────────────────────────────────
-export async function fetchPopulation(lat, lon) {
+export async function fetchStopData(lat, lon) {
+    let population = 0, pois = 0;
+    let populationSource = "estimate", populationSourceReason = "pending";
+    let poisSource = "estimate", residentialRatio = null;
+
+    // 1. Base Population from JSON
     if (populationGrid) {
         const v = sumPopulationInRadius(lat, lon);
-        if (v !== null) return { value: v, source: "json", reason: null };
-        const wp = await tryWorldPop(lat, lon);
-        if (wp !== null) return { value: wp, source: "worldpop", reason: null };
-        return { value: estimatePopulation(lat, lon), source: "estimate", reason: "outside" };
-    }
-    if (_populationGridFailed) {
-        return { value: estimatePopulation(lat, lon), source: "estimate", reason: "error" };
-    }
-    loadPopulationGrid().catch(() => {});
-    return { value: estimatePopulation(lat, lon), source: "estimate", reason: "pending" };
-}
-
-export async function fetchPOIs(lat, lon) {
-    const query = `[out:json][timeout:10];(node(around:400,${lat},${lon})["shop"];node(around:400,${lat},${lon})["amenity"];node(around:400,${lat},${lon})["office"];node(around:400,${lat},${lon})["tourism"];);out tags;`;
-    try {
-        const response = await fetch('https://overpass-api.de/api/interpreter', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            body: 'data=' + encodeURIComponent(query)
-        });
-        const data = await response.json();
-        if (data && data.elements) {
-            let weightedScore = 0;
-            const wEdu = parseFloat(document.getElementById('w_edu')?.value) || 4;
-            const wHealth = parseFloat(document.getElementById('w_health')?.value) || 3;
-            const wRetail = parseFloat(document.getElementById('w_retail')?.value) || 2;
-            const wFood = parseFloat(document.getElementById('w_food')?.value) || 1;
-            const wOffice = parseFloat(document.getElementById('w_office')?.value) || 3.5;
-            data.elements.forEach(el => {
-                const tags = el.tags || {};
-                if (tags.amenity === 'university' || tags.amenity === 'college' || tags.amenity === 'school') weightedScore += wEdu;
-                else if (tags.amenity === 'hospital' || tags.amenity === 'clinic' || tags.amenity === 'pharmacy') weightedScore += wHealth;
-                else if (tags.shop) weightedScore += wRetail;
-                else if (tags.amenity === 'restaurant' || tags.amenity === 'cafe' || tags.amenity === 'bar' || tags.amenity === 'fast_food') weightedScore += wFood;
-                else if (tags.office || tags.amenity === 'bank' || tags.amenity === 'post_office') weightedScore += wOffice;
-                else weightedScore += 1;
-            });
-            return { value: Math.round(weightedScore), source: "osm", reason: null };
+        if (v !== null) {
+            population = v;
+            populationSource = "json";
+            populationSourceReason = null;
+        } else {
+            populationSourceReason = "outside";
         }
-        return { value: 0, source: "osm", reason: null };
-    } catch (e) {
-        return { value: estimatePOIs(lat, lon), source: "estimate", reason: "error" };
+    } else if (_populationGridFailed) {
+        populationSourceReason = "error";
     }
+
+    // 2. Overpass Query (Buildings + POIs)
+    const query = `[out:json][timeout:15];(way["building"](around:400,${lat},${lon});node["shop"](around:400,${lat},${lon});node["amenity"](around:400,${lat},${lon});node["office"](around:400,${lat},${lon});node["tourism"](around:400,${lat},${lon}););out tags center;`;
+    const osmData = await fetchOverpassWithRetry(query, lat, lon);
+
+    if (osmData && osmData.elements) {
+        // Success! Calculate residential ratio and advanced POIs
+        let totalBuildings = 0;
+        let residentialBuildings = 0;
+        let weightedScore = 0;
+        
+        const wEdu = parseFloat(document.getElementById('w_edu')?.value) || 4;
+        const wHealth = parseFloat(document.getElementById('w_health')?.value) || 3;
+        const wRetail = parseFloat(document.getElementById('w_retail')?.value) || 2;
+        const wFood = parseFloat(document.getElementById('w_food')?.value) || 1;
+        const wOffice = parseFloat(document.getElementById('w_office')?.value) || 3.5;
+
+        osmData.elements.forEach(el => {
+            const tags = el.tags || {};
+            if (tags.building) {
+                totalBuildings++;
+                if (['residential', 'apartments', 'house', 'dormitory', 'yes'].includes(tags.building)) {
+                    residentialBuildings++;
+                }
+            }
+            
+            if (tags.shop || tags.amenity || tags.office || tags.tourism) {
+                let weight = 1;
+                if (tags.amenity === 'university' || tags.amenity === 'college') weight = wEdu * 10;
+                else if (tags.amenity === 'school') weight = wEdu * 5;
+                else if (tags.amenity === 'hospital') weight = wHealth * 10;
+                else if (tags.amenity === 'clinic' || tags.amenity === 'pharmacy') weight = wHealth;
+                else if (tags.shop) weight = wRetail;
+                else if (tags.amenity === 'restaurant' || tags.amenity === 'cafe' || tags.amenity === 'bar' || tags.amenity === 'fast_food') weight = wFood;
+                else if (tags.office || tags.amenity === 'bank' || tags.amenity === 'post_office') weight = wOffice;
+                else if (tags.amenity === 'industrial' || tags.building === 'industrial' || tags.building === 'factory') weight = 0;
+                weightedScore += weight;
+            }
+        });
+
+        if (totalBuildings > 0) {
+            residentialRatio = residentialBuildings / totalBuildings;
+            // Adjust JSON population based on residential share
+            if (populationSource === "json") {
+                population = Math.floor(population * residentialRatio);
+            }
+        }
+
+        pois = Math.round(weightedScore);
+        poisSource = "osm";
+    } else {
+        // Overpass failed: Fallback to estimated POIs, no residential ratio, raw JSON pop
+        pois = estimatePOIs(lat, lon);
+        poisSource = "estimate";
+        residentialRatio = null;
+    }
+
+    // 3. WorldPop Fallback (Only if outside JSON and no OSM data)
+    if (populationSourceReason === "outside" && !osmData) {
+        try {
+            const url = `https://api.worldpop.org/v1/wopr/stats?iso3=RUS&ver=3.0&lat=${lat}&lon=${lon}&radius=400`;
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), 3000);
+            const response = await fetch(url, { signal: controller.signal });
+            clearTimeout(timeoutId);
+            if (response.ok) {
+                const wData = await response.json();
+                if (wData.data && wData.data.stat) {
+                    population = Math.floor(wData.data.stat);
+                    populationSource = "worldpop";
+                    populationSourceReason = null;
+                }
+            }
+        } catch (_) {}
+    }
+
+    // Final fallback for population if all else failed
+    if (populationSource !== "json" && populationSource !== "worldpop") {
+        population = estimatePopulation(lat, lon);
+        populationSource = "estimate";
+    }
+
+    return {
+        population,
+        populationSource,
+        populationSourceReason,
+        pois,
+        poisSource,
+        residentialRatio
+    };
 }
 
 // Returns null on OSRM failure so callers can SKIP the cache write
-// and retry on the next healing opportunity.
 export async function fetchRoadPath(s1, s2) {
     const url = `https://router.project-osrm.org/route/v1/driving/${s1.lon},${s1.lat};${s2.lon},${s2.lat}?overview=full&geometries=geojson`;
     try {
