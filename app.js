@@ -1,7 +1,7 @@
 import { state } from './state.js';
 import { drawAllRoutes } from './map.js';
 import { recalculateModel, computeRouteOD, solveBeta0, bumpModelVersion, bumpStopVersion, getAffectedSegmentKeys, invalidateSegmentsForStop, bumpSegmentCacheVersion } from './math.js';
-import { fetchRoadPath, getDistance } from './api.js';
+import { fetchRoadPath, getDistance, loadPopulationGrid, isPopulationGridLoaded, fetchPopulation } from './api.js';
 import { initAuth, saveState, loadWorkspaceList } from './firebase.js';
 import { updateUI, syncSlidersToDOM, populateGlobalCalibration, updateCalibSummary, toggleSection } from './ui.js';
 import './routes.js';
@@ -10,12 +10,21 @@ import './workspace.js';
 
 // ── Instrument pendingFetches for the busy indicator ──
 let _pendingFetches = state.pendingFetches || 0;
+let _populationLoading = false;
+
+function refreshBusyIndicator() {
+    const el = document.getElementById('busyIndicator');
+    if (!el) return;
+    const show = _pendingFetches > 0 || _populationLoading;
+    el.classList.toggle('show', show);
+    el.textContent = _populationLoading ? "⟳ Loading population data…" : "⟳ Recalculating…";
+}
+
 Object.defineProperty(state, 'pendingFetches', {
     get() { return _pendingFetches; },
     set(v) {
         _pendingFetches = v;
-        const el = document.getElementById('busyIndicator');
-        if (el) el.classList.toggle('show', _pendingFetches > 0);
+        refreshBusyIndicator();
     },
     configurable: true
 });
@@ -28,48 +37,57 @@ window.canEditWorkspace = function() {
     return true;
 };
 
-window.canEditActiveRoute = function() { 
+window.canEditActiveRoute = function() {
     if (!state.activeRouteName) return false;
     return window.canEditWorkspace();
 };
 
+// ─────────────────────────────────────────────────────────────
+// Route path healing (Item 2) — queued so a second click during
+// a running heal doesn't get silently dropped.
+// ─────────────────────────────────────────────────────────────
 let isUpdatingPaths = false;
+let pendingUpdateRoute = null;
+
+async function doUpdateRoutePaths(op, rte) {
+    const route = state.operators[op]?.routes?.[rte];
+    if (!route) return;
+    let pathsUpdated = false;
+    for (let i = 0; i < route.stopRefs.length - 1; i++) {
+        const s1 = state.stopDatabase[route.stopRefs[i].id];
+        const s2 = state.stopDatabase[route.stopRefs[i+1].id];
+        if (!s1 || !s2) continue;
+        const key = `${route.stopRefs[i].id}||${route.stopRefs[i+1].id}`;
+        if (!state.segmentCache[key]) {
+            if (pathsUpdated) await new Promise(r => setTimeout(r, 1100));
+            const path = await fetchRoadPath(s1, s2);
+            if (path) { state.segmentCache[key] = path; pathsUpdated = true; }
+        }
+    }
+    if (pathsUpdated) {
+        bumpSegmentCacheVersion();
+        drawAllRoutes();
+        recalculateModel();
+        window.saveState();
+    }
+}
+
 window.updateRoutePaths = async function() {
-    if (isUpdatingPaths) return; 
+    const op = state.activeOperatorName;
+    const rte = state.activeRouteName;
+    if (!op || !rte) return;
+    if (isUpdatingPaths) {
+        pendingUpdateRoute = { op, rte };
+        return;
+    }
     isUpdatingPaths = true;
     state.pendingFetches++;
-
     try {
-        const activeOp = state.activeOperatorName;
-        const activeRte = state.activeRouteName;
-        if (!activeOp || !activeRte) return;
-        
-        const route = state.operators[activeOp].routes[activeRte];
-        let pathsUpdated = false; 
-        
-        for (let i = 0; i < route.stopRefs.length - 1; i++) {
-            const s1 = state.stopDatabase[route.stopRefs[i].id]; 
-            const s2 = state.stopDatabase[route.stopRefs[i+1].id];
-            if (!s1 || !s2) continue;
-            const key = `${route.stopRefs[i].id}||${route.stopRefs[i+1].id}`;
-            
-            if (!state.segmentCache[key]) { 
-                if (pathsUpdated) await new Promise(r => setTimeout(r, 1100)); 
-                const path = await fetchRoadPath(s1, s2); 
-                state.segmentCache[key] = path;
-                pathsUpdated = true;
-            }
-        }
-        
-        if (pathsUpdated) {
-            bumpSegmentCacheVersion();
-        }
-        
-        drawAllRoutes(); 
-        recalculateModel();
-        
-        if (pathsUpdated) {
-            window.saveState();
+        await doUpdateRoutePaths(op, rte);
+        while (pendingUpdateRoute) {
+            const pending = pendingUpdateRoute;
+            pendingUpdateRoute = null;
+            await doUpdateRoutePaths(pending.op, pending.rte);
         }
     } finally {
         state.pendingFetches--;
@@ -77,40 +95,128 @@ window.updateRoutePaths = async function() {
     }
 };
 
-// Eager cross-route refresh after a stop drag.
-window.refreshAffectedSegments = async function(stopId) {
-    state.pendingFetches++;
-    try {
-        const keys = getAffectedSegmentKeys(stopId);
-        invalidateSegmentsForStop(stopId);
+// ─────────────────────────────────────────────────────────────
+// Segment refresh (Item 5) — coalescing lock, no parallel OSRM storms.
+// ─────────────────────────────────────────────────────────────
+let isRefreshingSegments = false;
+const pendingDirtyStops = new Set();
 
-        let fetched = 0;
-        for (const key of keys) {
-            if (state.segmentCache[key]) continue;
-            const parts = key.split('||');
-            const s1 = state.stopDatabase[parts[0]];
-            const s2 = state.stopDatabase[parts[1]];
-            if (!s1 || !s2) continue;
-            if (fetched > 0) await new Promise(r => setTimeout(r, 1100));
-            const path = await fetchRoadPath(s1, s2);
+async function doRefreshForStop(stopId) {
+    if (!state.stopDatabase[stopId]) return;
+    const keys = getAffectedSegmentKeys(stopId);
+    invalidateSegmentsForStop(stopId);
+    let fetched = 0;
+    for (const key of keys) {
+        if (state.segmentCache[key]) continue;
+        const parts = key.split('||');
+        const s1 = state.stopDatabase[parts[0]];
+        const s2 = state.stopDatabase[parts[1]];
+        if (!s1 || !s2) continue;
+        if (fetched > 0) await new Promise(r => setTimeout(r, 1100));
+        const path = await fetchRoadPath(s1, s2);
+        if (path && Array.isArray(path) && path.length >= 2) {
             state.segmentCache[key] = path;
             fetched++;
         }
+    }
+    if (fetched > 0) bumpSegmentCacheVersion();
+    drawAllRoutes();
+    recalculateModel();
+    if (fetched > 0) window.saveState();
+}
 
-        if (fetched > 0) {
-            bumpSegmentCacheVersion();
-        }
-
-        drawAllRoutes();
-        recalculateModel();
-
-        if (fetched > 0) {
-            window.saveState();
+window.refreshAffectedSegments = async function(stopId) {
+    if (isRefreshingSegments) {
+        pendingDirtyStops.add(stopId);
+        invalidateSegmentsForStop(stopId);
+        return;
+    }
+    isRefreshingSegments = true;
+    state.pendingFetches++;
+    try {
+        let currentId = stopId;
+        while (currentId) {
+            try { await doRefreshForStop(currentId); }
+            catch (e) { console.error("refreshAffectedSegments error for", currentId, e); }
+            if (pendingDirtyStops.size > 0) {
+                currentId = pendingDirtyStops.values().next().value;
+                pendingDirtyStops.delete(currentId);
+            } else {
+                currentId = null;
+            }
         }
     } finally {
         state.pendingFetches--;
+        isRefreshingSegments = false;
     }
 };
+
+// ─────────────────────────────────────────────────────────────
+// Population: grid load + post-load backfill
+// ─────────────────────────────────────────────────────────────
+function showPopulationErrorBanner() {
+    const banner = document.getElementById('populationErrorBanner');
+    if (banner) banner.style.display = 'block';
+}
+
+let isBackfilling = false;
+let backfillQueued = false;
+
+async function backfillPopulation() {
+    if (!isPopulationGridLoaded()) return;
+    if (isBackfilling) { backfillQueued = true; return; }
+    isBackfilling = true;
+    state.pendingFetches++;
+    try {
+        let updated = 0;
+        for (let id in state.stopDatabase) {
+            const s = state.stopDatabase[id];
+            if (!s || s.isWaypoint) continue;
+            if (isNaN(s.lat) || isNaN(s.lon)) continue;
+            const result = await fetchPopulation(s.lat, s.lon);
+            const newReason = result.reason || null;
+            if (s.population !== result.value || s.populationSource !== result.source || s.populationSourceReason !== newReason) {
+                s.population = result.value;
+                s.populationSource = result.source;
+                s.populationSourceReason = newReason;
+                bumpStopVersion(id);
+                updated++;
+            }
+        }
+        if (updated > 0) {
+            bumpModelVersion();
+            drawAllRoutes();
+            recalculateModel();
+            window.saveState();
+            console.log(`Population backfilled for ${updated} stop(s).`);
+        }
+    } catch (e) {
+        console.error("Population backfill error:", e);
+    } finally {
+        state.pendingFetches--;
+        isBackfilling = false;
+    }
+    if (backfillQueued) {
+        backfillQueued = false;
+        await backfillPopulation();
+    }
+}
+window.backfillPopulation = backfillPopulation;
+
+// ── Kick off grid load at bootstrap ──
+_populationLoading = true;
+state.pendingFetches++;
+loadPopulationGrid().then(async () => {
+    _populationLoading = false;
+    refreshBusyIndicator();
+    await backfillPopulation();
+    state.pendingFetches--;
+}).catch((e) => {
+    console.error("Population grid load failed:", e);
+    _populationLoading = false;
+    state.pendingFetches--;
+    showPopulationErrorBanner();
+});
 
 window.saveState = saveState;
 window.loadWorkspaceList = loadWorkspaceList;
@@ -135,9 +241,7 @@ window.openOverlapModal = function() {
             count++;
         }
     }
-    if (count === 0) {
-        select.innerHTML = '<option value="">No other routes available</option>';
-    }
+    if (count === 0) select.innerHTML = '<option value="">No other routes available</option>';
     const resultsEl = document.getElementById('overlapResults');
     if (resultsEl) { resultsEl.style.display = 'none'; resultsEl.innerHTML = ''; }
     document.getElementById('overlapModal').classList.add('show');
@@ -156,13 +260,13 @@ window.runOverlapAnalysis = function() {
     const targetRefs = state.operators[targetOp]?.routes[targetRte]?.stopRefs || [];
     const activeStops = activeRefs.map(r => state.stopDatabase[r.id]).filter(s => s && !s.isWaypoint && !isNaN(s.lat) && !isNaN(s.lon));
     const targetStops = targetRefs.map(r => state.stopDatabase[r.id]).filter(s => s && !s.isWaypoint && !isNaN(s.lat) && !isNaN(s.lon));
-    
+
     if (activeStops.length === 0 || targetStops.length === 0) {
         resultsEl.style.display = 'block';
         resultsEl.innerHTML = '⚠️ One of the routes has no valid stops to compare.';
         return;
     }
-    
+
     const overlaps = [];
     for (const s1 of activeStops) {
         for (const s2 of targetStops) {
@@ -171,7 +275,7 @@ window.runOverlapAnalysis = function() {
         }
     }
     const pct = ((overlaps.length / activeStops.length) * 100).toFixed(1);
-    
+
     let html = `<div style="font-weight: bold; margin-bottom: 8px; color: ${overlaps.length > 0 ? '#fd7e14' : '#198754'};">
         ${overlaps.length} of ${activeStops.length} active stops (${pct}%) share 400m catchment with "${targetRte}"
     </div>`;
@@ -315,17 +419,17 @@ document.getElementById('calibResetBtn')?.addEventListener('click', () => {
 // ─────────────────────────────────────────────────────────────
 document.getElementById('workspaceSelect')?.addEventListener('change', (e) => { const id = e.target.value; if (!id) return; localStorage.setItem('myWorkspaceId', id); window.location.href = `${window.location.pathname}?workspace=${id}`; });
 document.getElementById('addStopToggle')?.addEventListener('click', window.toggleAddMode);
-document.getElementById('routeSelect')?.addEventListener('change', (e) => { 
-    if (state.isViewingShared) return; 
-    if (!e.target.value) { 
-        state.activeOperatorName = null; 
-        state.activeRouteName = null; 
-        saveState(); 
-        window.updateUI(); 
-    } else { 
-        const [op, rte] = e.target.value.split('||'); 
-        window.selectRoute(op, rte); 
-    } 
+document.getElementById('routeSelect')?.addEventListener('change', (e) => {
+    if (state.isViewingShared) return;
+    if (!e.target.value) {
+        state.activeOperatorName = null;
+        state.activeRouteName = null;
+        saveState();
+        window.updateUI();
+    } else {
+        const [op, rte] = e.target.value.split('||');
+        window.selectRoute(op, rte);
+    }
 });
 document.getElementById('deselectRouteBtn')?.addEventListener('click', () => {
     if (state.isViewingShared) return;
@@ -367,30 +471,30 @@ document.getElementById('applyRouteSettingsBtn')?.addEventListener('click', () =
     if (!window.currentSettingsContext) return;
     if (state.isViewingShared) return;
     if (state.isWorkspaceLocked) return;
-    
+
     const { op, rte } = window.currentSettingsContext;
     const newName = document.getElementById('rs_name').value.trim();
     const newCategory = document.getElementById('rs_category').value;
     const newOperator = document.getElementById('rs_operator').value;
     const newColor = document.getElementById('rs_color').value;
-    
+
     if (!newName) { alert("Route name cannot be empty."); return; }
     if (!state.operators[newOperator]) { alert("Target operator no longer exists."); return; }
-    
+
     const nameChanged = newName !== rte;
     const opChanged = newOperator !== op;
-    
+
     if (nameChanged || opChanged) {
         if (state.operators[newOperator]?.routes[newName]) {
             alert("A route with that name already exists in the target operator.");
             return;
         }
     }
-    
+
     const route = state.operators[op].routes[rte];
     route.category = newCategory;
     route.color = newColor;
-    
+
     if (opChanged) {
         delete state.operators[op].routes[rte];
         state.operators[newOperator].routes[newName] = route;
@@ -405,7 +509,7 @@ document.getElementById('applyRouteSettingsBtn')?.addEventListener('click', () =
             state.activeRouteName = newName;
         }
     }
-    
+
     saveState();
     window.updateUI();
     document.getElementById('routeSettingsModal').classList.remove('show');
@@ -441,16 +545,16 @@ document.getElementById('clearBtn')?.addEventListener('click', () => {
 
 // Sliders (β0/β1/β2)
 ['b0', 'b1', 'b2'].forEach(id => {
-    document.getElementById('modal_' + id)?.addEventListener('input', (e) => { 
-        const val = parseFloat(e.target.value); 
-        state.sliders[id] = val; 
+    document.getElementById('modal_' + id)?.addEventListener('input', (e) => {
+        const val = parseFloat(e.target.value);
+        state.sliders[id] = val;
         bumpModelVersion();
-        
+
         if(document.getElementById('modal_v' + id.slice(1))) document.getElementById('modal_v' + id.slice(1)).innerText = id === 'b0' ? val.toFixed(1) : val.toFixed(2);
         if(document.getElementById('v' + id.slice(1))) document.getElementById('v' + id.slice(1)).innerText = id === 'b0' ? val.toFixed(1) : val.toFixed(2);
         if(document.getElementById(id)) document.getElementById(id).value = val;
-        
-        drawAllRoutes(); recalculateModel(); saveState(); 
+
+        drawAllRoutes(); recalculateModel(); saveState();
     });
 });
 
