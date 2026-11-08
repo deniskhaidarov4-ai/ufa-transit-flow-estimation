@@ -24,6 +24,32 @@
         </div>
     </div>
 
+    <!-- Grid Offset Modal -->
+    <div id="gridOffsetModal" class="modal-overlay">
+        <div class="modal-content draggable-modal" id="gridOffsetModalContent" style="width: 320px;">
+            <h3 class="drag-handle">📐 Grid Alignment</h3>
+            <p style="margin: 0; font-size: 13px; color: #495057;">Nudge the population grid visually until it aligns with the roads.</p>
+            
+            <div style="display: flex; gap: 5px; justify-content: center; margin: 10px 0;">
+                <button class="action-btn secondary" style="width: 60px;" onclick="window.nudgeGrid(0, 0.001)">⬆️</button>
+                <button class="action-btn secondary" style="width: 60px;" onclick="window.nudgeGrid(0, -0.001)">⬇️</button>
+                <button class="action-btn secondary" style="width: 60px;" onclick="window.nudgeGrid(-0.001, 0)">⬅️</button>
+                <button class="action-btn secondary" style="width: 60px;" onclick="window.nudgeGrid(0.001, 0)">➡️</button>
+            </div>
+
+            <div class="weight-grid">
+                <span>Offset X (Lon)</span><input type="number" id="grid_offset_x" step="0.0001" value="0">
+                <span>Offset Y (Lat)</span><input type="number" id="grid_offset_y" step="0.0001" value="0">
+            </div>
+            
+            <div class="modal-actions" style="margin-top: 15px; display: flex; gap: 6px;">
+                <button class="cancel-btn" id="cancelGridOffsetBtn" style="flex: 1; padding: 8px;">Cancel</button>
+                <button class="action-btn secondary" id="resetGridOffsetBtn" style="flex: 1; padding: 8px;">Zero Offset</button>
+                <button class="confirm-btn" id="applyGridOffsetBtn" style="flex: 1; padding: 8px;">Apply</button>
+            </div>
+        </div>
+    </div>
+
     <!-- Route Settings Modal -->
     <div id="routeSettingsModal" class="modal-overlay">
         <div class="modal-content">
@@ -119,6 +145,7 @@
                 <span>🛍️ Retail</span><input type="number" id="w_retail" value="2.0" step="0.5" min="0">
                 <span>🍽️ Food/Leisure</span><input type="number" id="w_food" value="1.0" step="0.5" min="0">
                 <span>🏢 Employment</span><input type="number" id="w_office" value="3.5" step="0.5" min="0">
+                <span>🏛️ Massive Attractor Multiplier</span><input type="number" id="w_massive" value="10" step="1" min="1">
             </div>
 
             <div class="modal-actions">
@@ -202,24 +229,7 @@
             <label class="checkbox-group">
                 <input type="checkbox" id="populationGridToggle"> Show Population Grid
             </label>
-        </div>
-
-        <!-- Grid Alignment (Owner Only) -->
-        <div id="gridOffsetControls" style="display: none; background: #fff3cd; border: 1px solid #ffc107; padding: 10px; border-radius: 6px; margin-bottom: 10px;">
-            <h4 style="margin: 0 0 8px 0; font-size: 14px; color: #664d03;">📐 Grid Alignment</h4>
-            <div style="display: flex; gap: 5px; margin-bottom: 5px;">
-                <button class="action-btn secondary" style="flex:1;" onclick="window.nudgeGrid(0, 0.001)">⬆️ Up</button>
-                <button class="action-btn secondary" style="flex:1;" onclick="window.nudgeGrid(0, -0.001)">⬇️ Down</button>
-            </div>
-            <div style="display: flex; gap: 5px; margin-bottom: 5px;">
-                <button class="action-btn secondary" style="flex:1;" onclick="window.nudgeGrid(-0.001, 0)">⬅️ Left</button>
-                <button class="action-btn secondary" style="flex:1;" onclick="window.nudgeGrid(0.001, 0)">➡️ Right</button>
-            </div>
-            <div class="weight-grid">
-                <span>Offset X (Lon)</span><input type="number" id="grid_offset_x" step="0.0001" value="0">
-                <span>Offset Y (Lat)</span><input type="number" id="grid_offset_y" step="0.0001" value="0">
-            </div>
-            <button class="action-btn" style="width: 100%; margin-top: 5px;" onclick="window.resetGridOffset()">Reset Offset</button>
+            <button id="openGridOffsetBtn" class="action-btn secondary" style="display: none; width: 100%; font-size: 12px; padding: 6px; margin-top: 5px;">📐 Align Grid</button>
         </div>
 
         <div class="control-group">
