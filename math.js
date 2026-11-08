@@ -51,7 +51,7 @@ export function getAffectedSegmentKeys(stopId) {
 }
 
 // ─────────────────────────────────────────────────────────────
-// Trip length multiplier (smoothstep ramp between minKm and fullKm)
+// Trip length multiplier
 // ─────────────────────────────────────────────────────────────
 export function tripLengthMultiplier(km) {
     const minKm = state.tripPenalty?.minKm ?? 0.4;
@@ -64,13 +64,9 @@ export function tripLengthMultiplier(km) {
 }
 
 // ─────────────────────────────────────────────────────────────
-// Segments builder — reads from state.segmentCache
-//
-// Patch 2.1.5: handles terminal waypoints. If a route ends on one or
-// more waypoints after its last real stop, a terminal segment is emitted
-// (isTerminalWaypoint: true). It draws the polyline through those
-// waypoints so the route visually continues to them, but it carries no
-// passenger load and is excluded from O-D math.
+// Segments builder — Patch 2.2: tags each segment with legIndex.
+// A leg ends at a segment whose destination ref is marked isEndStop.
+// Terminal-waypoint segments belong to the leg they trail.
 // ─────────────────────────────────────────────────────────────
 export function getValidSegments(routeStopRefs) {
     if (!Array.isArray(routeStopRefs)) return [];
@@ -79,6 +75,7 @@ export function getValidSegments(routeStopRefs) {
     let currentDist = 0;
     let currentPath = [];
     let lastStopId = null;
+    let legIndex = 0;
 
     for (let i = 0; i < routeStopRefs.length; i++) {
         const ref = routeStopRefs[i]; 
@@ -119,8 +116,10 @@ export function getValidSegments(routeStopRefs) {
                     dist: currentDist, 
                     isEndStop: ref.isEndStop,
                     isTerminalWaypoint: false,
+                    legIndex,
                     path: [...currentPath] 
                 }); 
+                if (ref.isEndStop) legIndex++;
             }
             currentStartId = s.id; 
             currentDist = 0; 
@@ -128,7 +127,6 @@ export function getValidSegments(routeStopRefs) {
         }
     }
 
-    // Terminal waypoint: route ended on waypoint(s) after the last real stop.
     if (currentStartId !== null && lastStopId !== null && lastStopId !== currentStartId) {
         segments.push({
             startId: currentStartId,
@@ -136,6 +134,7 @@ export function getValidSegments(routeStopRefs) {
             dist: currentDist,
             isEndStop: false,
             isTerminalWaypoint: true,
+            legIndex,
             path: [...currentPath]
         });
     }
@@ -144,7 +143,57 @@ export function getValidSegments(routeStopRefs) {
 }
 
 // ─────────────────────────────────────────────────────────────
-// Canonical O-D computation with per-route caching
+// Leg aggregation — computes distance, peak load, and stopIds
+// per leg. Boardings are supplied by the caller (accumulated
+// during the OD loop where leg-of-origin is unambiguous).
+// Legs whose only segment is a terminal waypoint are dropped.
+// ─────────────────────────────────────────────────────────────
+function computeLegs(segments, segmentLoads, legBoardings) {
+    const legsMap = new Map();
+    for (let i = 0; i < segments.length; i++) {
+        const seg = segments[i];
+        if (!legsMap.has(seg.legIndex)) {
+            legsMap.set(seg.legIndex, {
+                index: seg.legIndex,
+                startId: seg.startId,
+                endId: seg.endId,
+                segmentIndices: [],
+                distance: 0,
+                peakLoad: 0,
+                boardings: 0,
+                stopIds: []
+            });
+        }
+        const leg = legsMap.get(seg.legIndex);
+        leg.segmentIndices.push(i);
+        leg.endId = seg.endId;
+        if (!seg.isTerminalWaypoint) {
+            leg.distance += seg.dist;
+            const load = segmentLoads[i] || 0;
+            if (load > leg.peakLoad) leg.peakLoad = load;
+            if (!leg.stopIds.includes(seg.startId)) leg.stopIds.push(seg.startId);
+            if (!leg.stopIds.includes(seg.endId)) leg.stopIds.push(seg.endId);
+        }
+    }
+
+    const legs = [...legsMap.values()].sort((a, b) => a.index - b.index);
+    for (const leg of legs) {
+        leg.boardings = legBoardings[leg.index] || 0;
+    }
+    return legs.filter(leg => leg.segmentIndices.some(i => !segments[i].isTerminalWaypoint));
+}
+
+// ─────────────────────────────────────────────────────────────
+// Human-readable leg label ("<startName> → <endName>")
+// ─────────────────────────────────────────────────────────────
+export function legLabel(leg) {
+    const sn = state.stopDatabase[leg.startId]?.name || leg.startId;
+    const en = state.stopDatabase[leg.endId]?.name || leg.endId;
+    return `${sn} → ${en}`;
+}
+
+// ─────────────────────────────────────────────────────────────
+// Canonical O-D computation
 // ─────────────────────────────────────────────────────────────
 export function computeRouteOD(op, rte) {
     const route = state.operators[op]?.routes?.[rte];
@@ -171,7 +220,7 @@ export function computeRouteOD(op, rte) {
 
     const segments = getValidSegments(stopRefs);
     if (segments.length === 0) {
-        const result = { orderedIds: [], segments: [], flowByOD: {}, segmentLoads: [], totalBoardings: 0 };
+        const result = { orderedIds: [], segments: [], flowByOD: {}, segmentLoads: [], totalBoardings: 0, legs: [] };
         state.routeODCache[`${op}||${rte}`] = { result, stopRefsHash, stopVersions, modelVersion, segmentCacheVersion: segVer };
         return result;
     }
@@ -182,15 +231,16 @@ export function computeRouteOD(op, rte) {
 
     const flowByOD = {};
     const segmentLoads = new Array(segments.length).fill(0);
+    const legBoardings = [];
     let totalBoardings = 0;
 
     for (let i = 0; i < segments.length; i++) {
-        // Terminal waypoint segments carry no O-D demand.
         if (segments[i].isTerminalWaypoint) continue;
 
         const originId = segments[i].startId;
         const o = state.stopDatabase[originId];
         if (!o) continue;
+        const originLeg = segments[i].legIndex;
 
         let maxJ = i;
         for (let k = i; k < segments.length; k++) { 
@@ -206,11 +256,7 @@ export function computeRouteOD(op, rte) {
             if (!d) continue;
 
             let time = 0;
-            let odDist = 0;
-            for (let k = i; k <= j; k++) {
-                time += (segments[k].dist / 18.0) * 60.0 + 1.5;
-                odDist += segments[k].dist;
-            }
+            for (let k = i; k <= j; k++) time += (segments[k].dist / 18.0) * 60.0 + 1.5;
 
             const straightDist = getDistance(o.lat, o.lon, d.lat, d.lon);
 
@@ -232,6 +278,7 @@ export function computeRouteOD(op, rte) {
             if (flow > 0) {
                 totalBoardings += flow;
                 for (let k = i; k <= j; k++) segmentLoads[k] += flow;
+                legBoardings[originLeg] = (legBoardings[originLeg] || 0) + flow;
             }
         }
     }
@@ -246,7 +293,9 @@ export function computeRouteOD(op, rte) {
         if (stopIdSet.has(ref.id) && !orderedIds.includes(ref.id)) orderedIds.push(ref.id);
     });
 
-    const result = { orderedIds, segments, flowByOD, segmentLoads, totalBoardings };
+    const legs = computeLegs(segments, segmentLoads, legBoardings);
+
+    const result = { orderedIds, segments, flowByOD, segmentLoads, totalBoardings, legs };
     state.routeODCache[`${op}||${rte}`] = { result, stopRefsHash, stopVersions, modelVersion, segmentCacheVersion: segVer };
     return result;
 }
@@ -280,89 +329,193 @@ export function solveBeta0() {
 }
 
 // ─────────────────────────────────────────────────────────────
-// UI render for active route
+// UI render for active route — Patch 2.2: leg toggle, grouped
+// segments table, per-leg boardings split. DOM rebuilt in one
+// pass (single innerHTML per list) instead of O(n²).
 // ─────────────────────────────────────────────────────────────
 export function recalculateModel() {
     try {
-        const tableBody = document.querySelector("#segmentsTable tbody"); if(!tableBody) return; tableBody.innerHTML = "";
-        const manageContainer = document.getElementById("manageStopsContainer"); const manageList = document.getElementById("manageStopsList"); if(!manageList) return; manageList.innerHTML = "";
-        if (!state.activeRouteName) return;
-        
-        const routeStopRefs = state.operators[state.activeOperatorName]?.routes[state.activeRouteName]?.stopRefs || [];
-        const canEdit = window.canEditActiveRoute(); 
+        const tableBody = document.querySelector("#segmentsTable tbody");
+        const manageContainer = document.getElementById("manageStopsContainer");
+        const manageList = document.getElementById("manageStopsList");
+        if (!manageList) return;
 
-        if (routeStopRefs.length === 0) { 
-            if(manageContainer) manageContainer.style.display = "none"; 
-            const ridershipEl = document.getElementById("totalRidership"); 
-            if(ridershipEl) ridershipEl.innerText = "0"; 
-            const distEl = document.getElementById("totalDistance"); 
-            if(distEl) distEl.innerText = "0.0 km"; 
-            return; 
+        // Reset leg filters when active route changes
+        const routeKey = `${state.activeOperatorName}||${state.activeRouteName}`;
+        if (state._legFilterRouteKey !== routeKey) {
+            state.segmentsLegFilter = 'all';
+            state.matrixLegFilter = 0;
+            state._legFilterRouteKey = routeKey;
         }
-        else {
-            if(manageContainer) manageContainer.style.display = "block";
-            routeStopRefs.forEach((ref, i) => {
-                const s = state.stopDatabase[ref.id]; if (!s) return; 
-                const row = document.createElement('div'); row.className = "stop-list-item";
-                let actions = "";
-                if (canEdit) { actions = `<div class="stop-actions"><button class="reorder-btn move-up-btn" ${i === 0 ? 'disabled' : ''}>⬆️</button><button class="reorder-btn move-down-btn" ${i === routeStopRefs.length - 1 ? 'disabled' : ''}>⬇️</button><button class="reorder-btn toggle-type-btn">🔄</button><a class="delete-link remove-stop-link">remove</a></div>`; }
-                
-                let endStopBadge = ""; 
-                if (ref.isEndStop) endStopBadge = `<span class="end-stop-icon" style="cursor:pointer; margin-left:5px;" title="End">🛑</span>`; 
-                else if (canEdit) endStopBadge = `<span class="end-stop-icon inactive" style="color:#ced4da; cursor:pointer; margin-left:5px;" title="Make End">⚪</span>`;
-                
-                row.innerHTML = `
-                    <div class="stop-info">
-                        <span>
-                            <span class="stop-name" ${canEdit ? `title="Rename" style="cursor:pointer;"` : ""}>${s.name || 'Stop'} ${s.isWaypoint ? '(Waypoint)' : ''}</span>
-                            ${endStopBadge}
-                        </span>
-                        ${!s.isWaypoint ? `<small>(Pop: ${s.population || 0} | POI: ${s.pois || 0})</small>` : ''}
-                    </div>
-                    ${actions}
-                `;
-                
-                if (canEdit) {
-                    row.querySelector('.move-up-btn')?.addEventListener('click', () => window.moveStopInRoute(i, -1)); 
-                    row.querySelector('.move-down-btn')?.addEventListener('click', () => window.moveStopInRoute(i, 1));
-                    row.querySelector('.toggle-type-btn')?.addEventListener('click', () => window.toggleStopType(ref.id)); 
-                    row.querySelector('.remove-stop-link')?.addEventListener('click', () => window.removeStopFromRoute(ref.id));
-                    row.querySelector('.end-stop-icon')?.addEventListener('click', (e) => { e.stopPropagation(); window.toggleEndStop(i); }); 
-                    row.querySelector('.stop-name')?.addEventListener('click', () => window.renameStop(ref.id));
-                }
-                manageList.appendChild(row);
-            });
-        }
-        
-        const od = computeRouteOD(state.activeOperatorName, state.activeRouteName);
-        if (!od || od.segments.length === 0) {
-            const ridershipEl = document.getElementById("totalRidership"); if(ridershipEl) ridershipEl.innerText = "0";
-            const distEl = document.getElementById("totalDistance"); if(distEl) distEl.innerText = "0.0 km";
+
+        if (!state.activeRouteName) {
+            if (tableBody) tableBody.innerHTML = "";
+            if (manageContainer) manageContainer.style.display = "none";
+            const ridershipEl = document.getElementById("totalRidership"); if (ridershipEl) ridershipEl.innerText = "0";
+            const distEl = document.getElementById("totalDistance"); if (distEl) distEl.innerText = "0.0 km";
+            const splitEl = document.getElementById("boardingsSplit"); if (splitEl) splitEl.textContent = "";
+            const segToggleEl = document.getElementById("segmentsLegToggle"); if (segToggleEl) segToggleEl.innerHTML = "";
             return;
         }
 
-        // Patch 2.1.5: exclude terminal waypoint stubs from distance + table.
-        const totalDistance = od.segments.reduce((sum, seg) => {
-            if (seg.isTerminalWaypoint) return sum;
-            return sum + seg.dist;
-        }, 0);
-        const distEl = document.getElementById("totalDistance"); if(distEl) distEl.innerText = `${totalDistance.toFixed(1)} km`;
+        const routeStopRefs = state.operators[state.activeOperatorName]?.routes[state.activeRouteName]?.stopRefs || [];
+        const canEdit = window.canEditActiveRoute();
 
-        for (let i = 0; i < od.segments.length; i++) {
-            if (od.segments[i].isTerminalWaypoint) continue;
-            const s1 = state.stopDatabase[od.segments[i].startId];
-            const s2 = state.stopDatabase[od.segments[i].endId];
-            if (!s1 || !s2) continue;
-            const load = od.segmentLoads[i] || 0;
+        if (routeStopRefs.length === 0) {
+            if (manageContainer) manageContainer.style.display = "none";
+        } else {
+            if (manageContainer) manageContainer.style.display = "block";
+            const rows = [];
+            routeStopRefs.forEach((ref, i) => {
+                const s = state.stopDatabase[ref.id]; 
+                if (!s) return;
+                const actions = canEdit
+                    ? `<div class="stop-actions"><button class="reorder-btn move-up-btn" ${i === 0 ? 'disabled' : ''}>⬆️</button><button class="reorder-btn move-down-btn" ${i === routeStopRefs.length - 1 ? 'disabled' : ''}>⬇️</button><button class="reorder-btn toggle-type-btn">🔄</button><a class="delete-link remove-stop-link">remove</a></div>`
+                    : "";
+                let endStopBadge = "";
+                if (ref.isEndStop) endStopBadge = `<span class="end-stop-icon" style="cursor:pointer; margin-left:5px;" title="End">🛑</span>`;
+                else if (canEdit) endStopBadge = `<span class="end-stop-icon inactive" style="color:#ced4da; cursor:pointer; margin-left:5px;" title="Make End">⚪</span>`;
+                rows.push(`
+                    <div class="stop-list-item">
+                        <div class="stop-info">
+                            <span>
+                                <span class="stop-name" ${canEdit ? `title="Rename" style="cursor:pointer;"` : ""}>${s.name || 'Stop'} ${s.isWaypoint ? '(Waypoint)' : ''}</span>
+                                ${endStopBadge}
+                            </span>
+                            ${!s.isWaypoint ? `<small>(Pop: ${s.population || 0} | POI: ${s.pois || 0})</small>` : ''}
+                        </div>
+                        ${actions}
+                    </div>
+                `);
+            });
+            manageList.innerHTML = rows.join("");
+            routeStopRefs.forEach((ref, i) => {
+                const el = manageList.children[i];
+                if (!el) return;
+                if (canEdit) {
+                    el.querySelector('.move-up-btn')?.addEventListener('click', () => window.moveStopInRoute(i, -1));
+                    el.querySelector('.move-down-btn')?.addEventListener('click', () => window.moveStopInRoute(i, 1));
+                    el.querySelector('.toggle-type-btn')?.addEventListener('click', () => window.toggleStopType(ref.id));
+                    el.querySelector('.remove-stop-link')?.addEventListener('click', () => window.removeStopFromRoute(ref.id));
+                    el.querySelector('.end-stop-icon')?.addEventListener('click', (e) => { e.stopPropagation(); window.toggleEndStop(i); });
+                    el.querySelector('.stop-name')?.addEventListener('click', () => window.renameStop(ref.id));
+                }
+            });
+        }
+
+        const od = computeRouteOD(state.activeOperatorName, state.activeRouteName);
+        if (!od || od.segments.length === 0) {
+            if (tableBody) tableBody.innerHTML = "";
+            const ridershipEl = document.getElementById("totalRidership"); if (ridershipEl) ridershipEl.innerText = "0";
+            const distEl = document.getElementById("totalDistance"); if (distEl) distEl.innerText = "0.0 km";
+            const splitEl = document.getElementById("boardingsSplit"); if (splitEl) splitEl.textContent = "";
+            const segToggleEl = document.getElementById("segmentsLegToggle"); if (segToggleEl) segToggleEl.innerHTML = "";
+            return;
+        }
+
+        const legs = od.legs || [];
+        const multiLeg = legs.length > 1;
+
+        // Validate filter
+        let activeFilter = state.segmentsLegFilter ?? 'all';
+        if (activeFilter !== 'all' && (typeof activeFilter !== 'number' || activeFilter >= legs.length)) {
+            activeFilter = 'all';
+            state.segmentsLegFilter = 'all';
+        }
+
+        // ── Sidebar leg toggle ──
+        const segToggleEl = document.getElementById("segmentsLegToggle");
+        if (segToggleEl) {
+            if (!multiLeg) {
+                segToggleEl.innerHTML = "";
+            } else {
+                const parts = [`<button data-leg="all" class="${activeFilter === 'all' ? 'active' : ''}">All</button>`];
+                for (const leg of legs) {
+                    parts.push(`<button data-leg="${leg.index}" class="${activeFilter === leg.index ? 'active' : ''}">${legLabel(leg)}</button>`);
+                }
+                segToggleEl.innerHTML = parts.join("");
+                segToggleEl.querySelectorAll('button').forEach(btn => {
+                    btn.addEventListener('click', () => {
+                        const v = btn.dataset.leg;
+                        state.segmentsLegFilter = v === 'all' ? 'all' : parseInt(v);
+                        recalculateModel();
+                    });
+                });
+            }
+        }
+
+        // ── Segments table ──
+        let totalDistance = 0;
+        const rows = [];
+
+        const renderSegRow = (seg, load) => {
+            const s1 = state.stopDatabase[seg.startId];
+            const s2 = state.stopDatabase[seg.endId];
+            if (!s1 || !s2) return;
             let color = "#198754";
             if (load > 250) color = "#fd7e14";
             if (load > 700) color = "#dc3545";
-            const row = `<tr><td>${s1.name || 'Stop'} ➡️ ${s2.name || 'Stop'}</td><td>${od.segments[i].dist.toFixed(2)}</td><td style="font-weight:bold; color:${color};">${load.toLocaleString()}</td></tr>`;
-            tableBody.innerHTML += row;
+            rows.push(`<tr><td>${s1.name || 'Stop'} ➡️ ${s2.name || 'Stop'}</td><td>${seg.dist.toFixed(2)}</td><td style="font-weight:bold; color:${color};">${load.toLocaleString()}</td></tr>`);
+        };
+
+        if (activeFilter === 'all') {
+            if (multiLeg) {
+                for (const leg of legs) {
+                    rows.push(`<tr><td colspan="3" class="segments-leg-header">${legLabel(leg)}</td></tr>`);
+                    for (const i of leg.segmentIndices) {
+                        const seg = od.segments[i];
+                        if (seg.isTerminalWaypoint) continue;
+                        totalDistance += seg.dist;
+                        renderSegRow(seg, od.segmentLoads[i] || 0);
+                    }
+                }
+            } else {
+                for (let i = 0; i < od.segments.length; i++) {
+                    const seg = od.segments[i];
+                    if (seg.isTerminalWaypoint) continue;
+                    totalDistance += seg.dist;
+                    renderSegRow(seg, od.segmentLoads[i] || 0);
+                }
+            }
+        } else {
+            const leg = legs[activeFilter];
+            if (leg) {
+                for (const i of leg.segmentIndices) {
+                    const seg = od.segments[i];
+                    if (seg.isTerminalWaypoint) continue;
+                    totalDistance += seg.dist;
+                    renderSegRow(seg, od.segmentLoads[i] || 0);
+                }
+            }
+            // Total distance reflects the entire route even when a single
+            // leg is shown — label is "Total Distance", not "Leg Distance".
+            totalDistance = 0;
+            for (let i = 0; i < od.segments.length; i++) {
+                const seg = od.segments[i];
+                if (seg.isTerminalWaypoint) continue;
+                totalDistance += seg.dist;
+            }
         }
 
+        if (tableBody) tableBody.innerHTML = rows.join("");
+        const distEl = document.getElementById("totalDistance"); if (distEl) distEl.innerText = `${totalDistance.toFixed(1)} km`;
+
+        // ── Total boardings + per-leg split ──
         const ridershipEl = document.getElementById("totalRidership");
         if (ridershipEl) ridershipEl.innerText = `${od.totalBoardings.toLocaleString()}`;
+
+        const splitEl = document.getElementById("boardingsSplit");
+        if (splitEl) {
+            if (!multiLeg) {
+                splitEl.textContent = "";
+            } else if (activeFilter === 'all') {
+                splitEl.textContent = legs.map(l => `${legLabel(l)}: ${l.boardings.toLocaleString()}`).join(" · ");
+            } else {
+                const leg = legs[activeFilter];
+                splitEl.textContent = leg ? `${legLabel(leg)}: ${leg.boardings.toLocaleString()}` : "";
+            }
+        }
+
     } catch(e) {
         console.error("Math Error:", e);
     }
