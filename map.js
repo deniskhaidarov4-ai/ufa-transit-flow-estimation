@@ -67,21 +67,15 @@ function renderPopulationLine(s) {
     const val = (s.population || 0).toLocaleString();
     const source = s.populationSource;
     const ratio = s.residentialRatio;
-    
     let ratioStr = "";
     if (source === "json") {
-        if (ratio !== null && ratio !== undefined) {
-            ratioStr = ` <span style="color:#6c757d; font-size:11px;">(JSON, Adj: ${Math.round(ratio * 100)}%)</span>`;
-        } else {
-            ratioStr = ` <span style="color:#6c757d; font-size:11px;">(JSON)</span>`;
-        }
+        if (ratio !== null && ratio !== undefined) ratioStr = ` <span style="color:#6c757d; font-size:11px;">(JSON, Adj: ${Math.round(ratio * 100)}%)</span>`;
+        else ratioStr = ` <span style="color:#6c757d; font-size:11px;">(JSON)</span>`;
         return `<span style="color:#198754;">Pop:</span> ${val}${ratioStr}<br>`;
     }
-    
     if (source === "worldpop") {
         return `<span style="color:#0d6efd;">Pop:</span> ${val} <span style="color:#0d6efd; font-size:11px;">(WorldPop)</span><br>`;
     }
-    
     const reason = s.populationSourceReason;
     let rt = "";
     if (reason === "outside") rt = " — outside";
@@ -92,9 +86,7 @@ function renderPopulationLine(s) {
 
 function renderPOILine(s) {
     const val = (s.pois || 0).toLocaleString();
-    if (s.poisSource === "estimate") {
-        return `<span style="color:#dc3545;">POIs:</span> <span style="color:#dc3545;">${val} (estimate)</span><br>`;
-    }
+    if (s.poisSource === "estimate") return `<span style="color:#dc3545;">POIs:</span> <span style="color:#dc3545;">${val} (estimate)</span><br>`;
     return `<span style="color:#0d6efd;">POIs:</span> ${val}<br>`;
 }
 
@@ -108,7 +100,6 @@ export function drawPopulationGrid() {
             canvas.height = meta.height;
             const ctx = canvas.getContext('2d');
             const imgData = ctx.createImageData(meta.width, meta.height);
-            
             for (let i = 0; i < data.length; i++) {
                 const val = data[i];
                 const idx = i * 4;
@@ -124,15 +115,12 @@ export function drawPopulationGrid() {
             const bounds = [[meta.south, meta.west], [meta.north, meta.east]];
             populationLayer = L.imageOverlay(dataUrl, bounds, { className: 'population-overlay' });
         }
-        
         const offX = state._previewGridOffset ? state._previewGridOffset.x : (state.populationGridOffset?.x || 0);
         const offY = state._previewGridOffset ? state._previewGridOffset.y : (state.populationGridOffset?.y || 0);
-        
         populationLayer.setBounds([
             [populationGrid.meta.south + offY, populationGrid.meta.west + offX],
             [populationGrid.meta.north + offY, populationGrid.meta.east + offX]
         ]);
-        
         if (!map.hasLayer(populationLayer)) populationLayer.addTo(map);
     } else {
         if (populationLayer && map.hasLayer(populationLayer)) map.removeLayer(populationLayer);
@@ -148,7 +136,6 @@ export function drawAllRoutes() {
     const visibleStopIds = computeVisibleStopIds();
     const usedStopIds = buildUsedStopIdSet();
 
-    // ── Catchments ──
     if (state.showCatchment) {
         if (state.inventoryMode) {
             const activeRefs = (state.activeOperatorName && state.activeRouteName)
@@ -187,24 +174,26 @@ export function drawAllRoutes() {
         }
     }
     
-    // ── Markers ──
     const shouldRenderMarkers = state.inventoryMode || !!state.activeRouteName;
     if (shouldRenderMarkers) {
+        // Active route context, used by "Finish the route" gate.
+        const activeRefs = (state.activeOperatorName && state.activeRouteName)
+            ? (state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.stopRefs || [])
+            : [];
+        const firstStopId = activeRefs.length > 0 ? activeRefs[0].id : null;
+        const isRouteClosed = activeRefs.length >= 2 && activeRefs[0].id === activeRefs[activeRefs.length - 1].id;
+
         for (let id in state.stopDatabase) {
             try {
                 const s = state.stopDatabase[id]; 
                 if (isNaN(s.lat) || isNaN(s.lon)) continue; 
-
                 const renderable = state.inventoryMode || visibleStopIds.has(id);
                 if (!renderable) continue;
-
                 let isUsedByActive = false; 
                 if (state.activeRouteName && state.activeOperatorName) { 
                     isUsedByActive = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.stopRefs?.some(r => r.id === id) || false; 
                 }
-
                 const orphan = !usedStopIds.has(id);
-                
                 let marker; 
                 if (s.isWaypoint) { 
                     marker = L.marker([s.lat, s.lon], { icon: waypointIcon }).addTo(globalMarkerLayer); 
@@ -212,14 +201,8 @@ export function drawAllRoutes() {
                     const icon = s.stopType === "tram" ? tramIcon : busIcon;
                     marker = L.marker([s.lat, s.lon], { icon: icon }).addTo(globalMarkerLayer); 
                 }
-                
                 if (canEditGlobally) { 
                     if (marker.dragging) marker.dragging.enable(); 
-                    // Patch 2.1.6: drag handler matches add-stop pattern.
-                    // Invalidate + redraw first (instant straight line to new
-                    // position), then run POI and OSRM fetches concurrently in
-                    // the background. No more "await POI before OSRM" and no
-                    // more stale polyline while Overpass is slow.
                     marker.on('dragend', function(e) { 
                         const newLatLng = e.target.getLatLng(); 
                         const stop = state.stopDatabase[id];
@@ -228,14 +211,10 @@ export function drawAllRoutes() {
                         stop.lon = newLatLng.lng; 
                         bumpStopVersion(id);
 
-                        // Cache invalidation must happen BEFORE draw so the
-                        // polyline falls back to a straight line to the new
-                        // position instead of the stale OSRM geometry.
                         invalidateSegmentsForStop(id);
                         drawAllRoutes();
                         window.saveState();
 
-                        // Background POI fetch (concurrent, non-blocking)
                         if (!stop.isWaypoint) { 
                             state.pendingFetches++;
                             if (window.setBusyLabel) window.setBusyLabel('poi', "Fetching POI data");
@@ -263,11 +242,7 @@ export function drawAllRoutes() {
                                 }
                             })();
                         }
-                        
-                        // Background OSRM path refresh (concurrent)
-                        if (window.refreshAffectedSegments) {
-                            window.refreshAffectedSegments(id);
-                        }
+                        if (window.refreshAffectedSegments) window.refreshAffectedSegments(id);
                     }); 
                 } else { 
                     if (marker.dragging) marker.dragging.disable(); 
@@ -280,6 +255,13 @@ export function drawAllRoutes() {
                 if (canEditGlobally) { 
                     if (!s.isWaypoint && orphan) {
                         popupHTML += `<button class="popup-btn toggle-stop-mode-btn" data-id="${id}">${s.stopType === 'tram' ? '🚌 Make Bus' : '🚋 Make Tram'}</button>`;
+                    }
+
+                    // Patch 2.2: "Finish the route" — only on the active route's
+                    // first stop, when the route is open and has ≥2 stops.
+                    if (canEditActive && !s.isWaypoint && s.stopType !== 'tram'
+                        && firstStopId === id && activeRefs.length >= 2 && !isRouteClosed) {
+                        popupHTML += `<button class="popup-btn success add-stop-btn" data-id="${id}">🏁 Finish the route</button>`;
                     }
 
                     if (isUsedByActive && canEditActive) { 
@@ -308,7 +290,6 @@ export function drawAllRoutes() {
         }
     }
     
-    // ── Polylines ──
     for (let op in state.operators) { 
         const routes = state.operators[op].routes || {};
         for (let rte in routes) {
@@ -316,25 +297,20 @@ export function drawAllRoutes() {
                 const key = `${op}||${rte}`; 
                 if (!state.routeLayerGroups[key]) continue; 
                 state.routeLayerGroups[key].clearLayers(); 
-                
                 const isActive = (op === state.activeOperatorName && rte === state.activeRouteName); 
                 const routeColor = routes[rte].color || "#0d6efd"; 
                 const isDashed = routes[rte].category === "proposed"; 
                 const opacity = isActive ? 1.0 : 0.6;
                 const weight = isActive ? 8 : 4; 
-
                 const od = computeRouteOD(op, rte);
                 if (!od || od.segments.length === 0) continue;
-
                 for (let i = 0; i < od.segments.length; i++) {
                     const seg = od.segments[i];
                     const s1 = state.stopDatabase[seg.startId]; 
                     const s2 = state.stopDatabase[seg.endId]; 
                     if (!s1 || !s2) continue;
-                    
                     let fullLatLngs = seg.path && seg.path.length > 0 ? seg.path : [[s1.lat, s1.lon], [s2.lat, s2.lon]];
                     if (fullLatLngs.length < 2) continue;
-
                     let lineColor = routeColor;
                     if (state.globalColorMode === 'flow') {
                         const load = od.segmentLoads[i] || 0;
@@ -365,35 +341,20 @@ map.on('click', async (e) => {
     const isShiftClick = e.originalEvent.shiftKey;
     const makeWaypoint = isShiftClick && !!state.activeRouteName;
 
-    // Skip waypoints when searching for a nearby existing stop to reuse.
-    let existingStopId = null; 
-    for (let id in state.stopDatabase) { 
-        const s = state.stopDatabase[id]; 
-        if (!s || s.isWaypoint) continue;
-        if (isNaN(s.lat) || isNaN(s.lon)) continue;
-        if (getDistance(lat, lon, s.lat, s.lon) < 0.05) { existingStopId = id; break; } 
-    }
-
-    if (existingStopId) { 
-        if (!state.activeRouteName || !state.activeOperatorName) return;
-        const stop = state.stopDatabase[existingStopId];
-        if (stop.stopType === "tram") {
-            return alert("Cannot add a Tram stop to a Bus route. (Tram routes coming soon.)");
+    // Patch 2.2: removed proximity-based reuse. Every click creates a new
+    // stop (or a waypoint on shift-click). A 5 m guard prevents accidental
+    // double-clicks from producing stacked duplicates; waypoints are exempt
+    // from the guard (shaping points may legitimately coincide with a stop).
+    if (!makeWaypoint) {
+        for (let id in state.stopDatabase) {
+            const s = state.stopDatabase[id];
+            if (!s || s.isWaypoint) continue;
+            if (isNaN(s.lat) || isNaN(s.lon)) continue;
+            if (getDistance(lat, lon, s.lat, s.lon) < 0.005) return;
         }
-        const activeRoute = state.operators[state.activeOperatorName].routes[state.activeRouteName];
-        if (activeRoute.stopRefs.length === 0 || activeRoute.stopRefs[activeRoute.stopRefs.length - 1].id !== existingStopId) { 
-            activeRoute.stopRefs.push({ id: existingStopId, isEndStop: false }); 
-            window.saveState(); 
-            drawAllRoutes(); 
-            window.updateRoutePaths(); 
-        } 
-        return; 
     }
-    
-    // Create the stop immediately with placeholder data, then fetch
-    // OSM data in the background.
-    const newId = `stop_${state.nextStopId++}`;
 
+    const newId = `stop_${state.nextStopId++}`;
     state.stopDatabase[newId] = { 
         id: newId, lat, lon, 
         population: 0, 
@@ -420,7 +381,6 @@ map.on('click', async (e) => {
 
     if (makeWaypoint) return;
 
-    // Background POI fetch — does not block the click handler.
     const stopRef = state.stopDatabase[newId];
     state.pendingFetches++;
     if (window.setBusyLabel) window.setBusyLabel('poi', "Fetching POI data");
