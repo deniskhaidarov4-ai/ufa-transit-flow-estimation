@@ -1,6 +1,6 @@
 import { state } from './state.js';
-import { map, drawAllRoutes } from './map.js';
-import { recalculateModel, bumpStopVersion, invalidateSegmentsForStop } from './math.js';
+import { map, drawAllRoutes, buildUsedStopIdSet } from './map.js';
+import { recalculateModel, bumpStopVersion, invalidateSegmentsForStop, bumpSegmentCacheVersion } from './math.js';
 import { fetchPopulation, fetchPOIs } from './api.js';
 import { saveState } from './firebase.js';
 
@@ -28,39 +28,35 @@ window.toggleAddMode = function() {
     map.getContainer().style.cursor = 'crosshair';
 };
 
-window.moveStopInRoute = function(index, direction) { 
-    if (state.isViewingShared || !window.canEditActiveRoute()) return; 
-    const route = state.operators[state.activeOperatorName].routes[state.activeRouteName]; 
-    const refs = route.stopRefs; 
-    if (index + direction < 0 || index + direction >= refs.length) return; 
-    const temp = refs[index]; 
-    refs[index] = refs[index + direction]; 
-    refs[index + direction] = temp; 
-    saveState(); 
-    window.updateRoutePaths(); 
+window.moveStopInRoute = function(index, direction) {
+    if (state.isViewingShared || !window.canEditActiveRoute()) return;
+    const route = state.operators[state.activeOperatorName].routes[state.activeRouteName];
+    const refs = route.stopRefs;
+    if (index + direction < 0 || index + direction >= refs.length) return;
+    const temp = refs[index];
+    refs[index] = refs[index + direction];
+    refs[index + direction] = temp;
+    saveState();
+    window.updateRoutePaths();
 };
 
-window.toggleEndStop = function(index) { 
-    if (state.isViewingShared || !window.canEditActiveRoute()) return; 
-    const route = state.operators[state.activeOperatorName].routes[state.activeRouteName]; 
-    route.stopRefs[index].isEndStop = !route.stopRefs[index].isEndStop; 
-    saveState(); 
-    recalculateModel(); 
-    window.updateUI(); 
+window.toggleEndStop = function(index) {
+    if (state.isViewingShared || !window.canEditActiveRoute()) return;
+    const route = state.operators[state.activeOperatorName].routes[state.activeRouteName];
+    route.stopRefs[index].isEndStop = !route.stopRefs[index].isEndStop;
+    saveState();
+    recalculateModel();
+    window.updateUI();
 };
 
 window.toggleStopMode = function(stopId) {
     if (!window.canEditWorkspace()) return;
     const s = state.stopDatabase[stopId];
     if (!s || s.isWaypoint) return;
-    
-    // Safety check: only allow toggling if orphan
-    for (let op in state.operators) {
-        for (let rte in state.operators[op].routes) {
-            if (state.operators[op].routes[rte].stopRefs.some(r => r.id === stopId)) {
-                return alert("Cannot change stop type while it is attached to a route.");
-            }
-        }
+
+    const usedIds = buildUsedStopIdSet();
+    if (usedIds.has(stopId)) {
+        return alert("Cannot change stop type while it is attached to a route.");
     }
 
     s.stopType = s.stopType === "tram" ? "bus" : "tram";
@@ -69,76 +65,99 @@ window.toggleStopMode = function(stopId) {
     map.closePopup();
 };
 
-window.toggleStopType = function(stopId) { 
-    if (state.isViewingShared || !window.canEditActiveRoute()) return; 
+window.toggleStopType = function(stopId) {
+    if (state.isViewingShared || !window.canEditActiveRoute()) return;
     const activeRoute = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName];
     if (!activeRoute || !activeRoute.stopRefs.some(r => r.id === stopId)) return;
 
-    const s = state.stopDatabase[stopId]; 
+    const s = state.stopDatabase[stopId];
     if (!s) return;
-    s.isWaypoint = !s.isWaypoint; 
+    s.isWaypoint = !s.isWaypoint;
     bumpStopVersion(stopId);
-    if (!s.isWaypoint) { 
-        s.population = null; 
+    if (!s.isWaypoint) {
+        s.population = null;
+        s.populationSource = null;
+        s.populationSourceReason = null;
         s.pois = null;
-        fetchPopulation(s.lat, s.lon).then(pop => { s.population = pop; bumpStopVersion(stopId); drawAllRoutes(); recalculateModel(); }); 
-        fetchPOIs(s.lat, s.lon).then(pois => { s.pois = pois; bumpStopVersion(stopId); drawAllRoutes(); recalculateModel(); }); 
-    } 
-    saveState(); 
-    drawAllRoutes(); 
-    recalculateModel(); 
+        s.poisSource = null;
+        fetchPopulation(s.lat, s.lon).then(result => {
+            s.population = result.value;
+            s.populationSource = result.source;
+            s.populationSourceReason = result.reason || null;
+            bumpStopVersion(stopId);
+            drawAllRoutes();
+            recalculateModel();
+            saveState();
+        });
+        fetchPOIs(s.lat, s.lon).then(result => {
+            s.pois = result.value;
+            s.poisSource = result.source;
+            bumpStopVersion(stopId);
+            drawAllRoutes();
+            recalculateModel();
+            saveState();
+        });
+    }
+    saveState();
+    drawAllRoutes();
+    recalculateModel();
 };
 
-window.addStopToActiveRoute = function(stopId) { 
-    if (state.isViewingShared || !window.canEditActiveRoute()) return; 
+window.addStopToActiveRoute = function(stopId) {
+    if (state.isViewingShared || !window.canEditActiveRoute()) return;
     const stop = state.stopDatabase[stopId];
     if (stop && stop.stopType === "tram") {
         return alert("Cannot add a Tram stop to a Bus route. (Tram routes coming soon.)");
     }
-    const activeRoute = state.operators[state.activeOperatorName].routes[state.activeRouteName]; 
-    if (activeRoute.stopRefs.length > 0 && activeRoute.stopRefs[activeRoute.stopRefs.length - 1].id === stopId) return; 
-    activeRoute.stopRefs.push({ id: stopId, isEndStop: false }); 
-    saveState(); 
-    window.updateRoutePaths(); 
-    map.closePopup(); 
+    const activeRoute = state.operators[state.activeOperatorName].routes[state.activeRouteName];
+    if (activeRoute.stopRefs.length > 0 && activeRoute.stopRefs[activeRoute.stopRefs.length - 1].id === stopId) return;
+    activeRoute.stopRefs.push({ id: stopId, isEndStop: false });
+    saveState();
+    window.updateRoutePaths();
+    map.closePopup();
 };
 
-window.removeStopFromRoute = function(stopId) { 
-    if (state.isViewingShared || !window.canEditActiveRoute()) return; 
-    const routeStops = state.operators[state.activeOperatorName].routes[state.activeRouteName].stopRefs; 
-    const index = routeStops.findIndex(r => r.id === stopId); 
-    if (index > -1) { 
-        routeStops.splice(index, 1); 
-        saveState(); 
-        window.updateRoutePaths(); 
-    } 
+window.removeStopFromRoute = function(stopId) {
+    if (state.isViewingShared || !window.canEditActiveRoute()) return;
+    const routeStops = state.operators[state.activeOperatorName].routes[state.activeRouteName].stopRefs;
+    const index = routeStops.findIndex(r => r.id === stopId);
+    if (index > -1) {
+        routeStops.splice(index, 1);
+        saveState();
+        window.updateRoutePaths();
+    }
 };
 
-window.deleteStopGlobally = function(stopId) { 
-    if (!window.canEditWorkspace()) return; 
-    if (!confirm("Delete stop globally?")) return; 
+window.deleteStopGlobally = function(stopId) {
+    if (!window.canEditWorkspace()) return;
+    if (!confirm("Delete stop globally?")) return;
     invalidateSegmentsForStop(stopId);
-    for (let op in state.operators) { 
-        for (let rte in state.operators[op].routes) { 
-            const refs = state.operators[op].routes[rte].stopRefs; 
-            const idx = refs.findIndex(r => r.id === stopId); 
-            if (idx > -1) refs.splice(idx, 1); 
-        } 
-    } 
-    delete state.stopDatabase[stopId]; 
-    saveState(); 
-    drawAllRoutes(); 
-    recalculateModel(); 
+    for (let op in state.operators) {
+        for (let rte in state.operators[op].routes) {
+            const refs = state.operators[op].routes[rte].stopRefs;
+            const idx = refs.findIndex(r => r.id === stopId);
+            if (idx > -1) refs.splice(idx, 1);
+        }
+    }
+    delete state.stopDatabase[stopId];
+    bumpSegmentCacheVersion();
+    saveState();
+    drawAllRoutes();
+    recalculateModel();
+    // Bundled heal: repair (X||Y) on the active route after the stop was spliced out.
+    if (state.activeRouteName && state.activeOperatorName) {
+        window.updateRoutePaths();
+    }
 };
 
-window.renameStop = function(stopId) { 
-    if (!window.canEditWorkspace()) return; 
-    const stop = state.stopDatabase[stopId]; 
-    if (!stop) return; 
-    const newName = prompt(`Rename ${stop.name}:`, stop.name); 
-    if (!newName || newName.trim() === "") return; 
-    stop.name = newName.trim(); 
-    saveState(); 
-    drawAllRoutes(); 
-    recalculateModel(); 
+window.renameStop = function(stopId) {
+    if (!window.canEditWorkspace()) return;
+    const stop = state.stopDatabase[stopId];
+    if (!stop) return;
+    const newName = prompt(`Rename ${stop.name}:`, stop.name);
+    if (!newName || newName.trim() === "") return;
+    stop.name = newName.trim();
+    saveState();
+    drawAllRoutes();
+    recalculateModel();
 };
