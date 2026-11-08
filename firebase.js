@@ -30,12 +30,12 @@ export function buildWorkspacePayload() {
         inventoryMode: state.inventoryMode,
         segmentCache: state.segmentCache,
         ownerId: state.currentWorkspaceOwnerId,
-        weights: { 
-            edu: document.getElementById('w_edu')?.value || 4, 
-            health: document.getElementById('w_health')?.value || 3, 
-            retail: document.getElementById('w_retail')?.value || 2, 
-            food: document.getElementById('w_food')?.value || 1, 
-            office: document.getElementById('w_office')?.value || 3.5 
+        weights: {
+            edu: document.getElementById('w_edu')?.value || 4,
+            health: document.getElementById('w_health')?.value || 3,
+            retail: document.getElementById('w_retail')?.value || 2,
+            food: document.getElementById('w_food')?.value || 1,
+            office: document.getElementById('w_office')?.value || 3.5
         },
         sliders: state.sliders,
         tripPenalty: state.tripPenalty
@@ -49,12 +49,12 @@ export async function saveState(force = false) {
     clearTimeout(window.saveTimeout);
     window.saveTimeout = setTimeout(async () => {
         const dataToSave = buildWorkspacePayload();
-        try { 
-            await setDoc(doc(db, "workspaces", state.activeWorkspaceId), { data: JSON.stringify(dataToSave), ownerId: state.currentWorkspaceOwnerId, editors: state.currentWorkspaceEditors }); 
-        } catch (e) { 
-            console.error(e); 
-        } finally { 
-            setTimeout(() => { state._isSavingDebounced = false; }, 2000); 
+        try {
+            await setDoc(doc(db, "workspaces", state.activeWorkspaceId), { data: JSON.stringify(dataToSave), ownerId: state.currentWorkspaceOwnerId, editors: state.currentWorkspaceEditors });
+        } catch (e) {
+            console.error(e);
+        } finally {
+            setTimeout(() => { state._isSavingDebounced = false; }, 2000);
         }
     }, 1000);
 }
@@ -68,18 +68,18 @@ export function setupRealtimeListener() {
             const isOwner = docData.ownerId === state.currentUserId; const isEditor = state.currentWorkspaceEditors.includes(state.currentUserEmail);
             if (isOwner || isEditor) { state.isViewingShared = false; document.getElementById('userStatusBar').style.display = 'flex'; document.getElementById('inviteBtn').style.display = isOwner ? 'inline-block' : 'none'; }
             else { state.isViewingShared = true; document.getElementById('userStatusBar').style.display = 'none'; const banner = document.getElementById('shareStatusBanner'); banner.style.display = 'block'; banner.className = ''; banner.innerText = "👁️ Read-Only View"; }
-            
+
             const parsed = JSON.parse(docData.data);
-            
-            if (parsed.operators) { 
-                for (let op in parsed.operators) { 
+
+            if (parsed.operators) {
+                for (let op in parsed.operators) {
                     if (!parsed.operators[op].routes) parsed.operators[op].routes = {};
-                    for (let rte in parsed.operators[op].routes) { 
-                        const route = parsed.operators[op].routes[rte]; 
-                        if (route.stopIds && Array.isArray(route.stopIds)) { 
-                            route.stopRefs = route.stopIds.map(id => ({ id: typeof id === 'string' ? id : id.id, isEndStop: false })); 
-                            delete route.stopIds; 
-                        } 
+                    for (let rte in parsed.operators[op].routes) {
+                        const route = parsed.operators[op].routes[rte];
+                        if (route.stopIds && Array.isArray(route.stopIds)) {
+                            route.stopRefs = route.stopIds.map(id => ({ id: typeof id === 'string' ? id : id.id, isEndStop: false }));
+                            delete route.stopIds;
+                        }
                         else if (route.stopRefs && Array.isArray(route.stopRefs)) {
                             route.stopRefs = route.stopRefs.map(ref => {
                                 if (typeof ref === 'string') return { id: ref, isEndStop: false };
@@ -91,11 +91,11 @@ export function setupRealtimeListener() {
                         delete route.locked;
                         delete route.actualRidership;
                         if (route.annualRidership === undefined) route.annualRidership = 0;
-                    } 
-                } 
+                    }
+                }
             }
-            
-            state.stopDatabase = parsed.stopDatabase || {}; 
+
+            state.stopDatabase = parsed.stopDatabase || {};
             let hasCorruptedStops = false;
             for (let id in state.stopDatabase) {
                 let s = state.stopDatabase[id];
@@ -105,13 +105,17 @@ export function setupRealtimeListener() {
                 s.pois = parseInt(s.pois) || 0;
                 s.dataVersion = 0;
                 if (!s.stopType) s.stopType = "bus";
+                // Migration: source fields may be missing on older saved stops.
+                if (!s.populationSource) s.populationSource = "estimate";
+                if (s.populationSource === "estimate" && !s.populationSourceReason) s.populationSourceReason = "unknown";
+                if (!s.poisSource) s.poisSource = "estimate";
                 if (isNaN(s.lat) || isNaN(s.lon)) {
                     delete state.stopDatabase[id];
                     hasCorruptedStops = true;
                 }
             }
 
-            // ── Phase 2.1 migration: sweep legacy pathFromPrev into segmentCache ──
+            // Phase 2.1 migration: sweep legacy pathFromPrev into segmentCache
             state.segmentCache = parsed.segmentCache || {};
             let migratedPaths = false;
             for (let id in state.stopDatabase) {
@@ -126,9 +130,7 @@ export function setupRealtimeListener() {
                 if (s.pathFromPrev !== undefined) { delete s.pathFromPrev; migratedPaths = true; }
                 if (s.pathPrevFromId !== undefined) { delete s.pathPrevFromId; migratedPaths = true; }
             }
-            if (migratedPaths) {
-                console.log("Phase 2.1: migrated legacy path data into segmentCache.");
-            }
+            if (migratedPaths) console.log("Phase 2.1: migrated legacy path data into segmentCache.");
             state.segmentCacheVersion = (state.segmentCacheVersion || 0) + 1;
             state.inventoryMode = parsed.inventoryMode || false;
 
@@ -138,7 +140,7 @@ export function setupRealtimeListener() {
             }
 
             state.nextStopId = parsed.nextStopId || 1;
-            
+
             if (!parsed.operators || Object.keys(parsed.operators).length === 0) {
                 if (Object.keys(state.stopDatabase).length > 0) {
                     const allStops = Object.keys(state.stopDatabase);
@@ -154,7 +156,7 @@ export function setupRealtimeListener() {
                 }
             } else {
                 state.operators = parsed.operators;
-                state.activeRouteName = parsed.activeRouteName || null; 
+                state.activeRouteName = parsed.activeRouteName || null;
                 state.activeOperatorName = parsed.activeOperatorName || null;
                 if (state.activeRouteName && !state.activeOperatorName) {
                     for (let op in state.operators) {
@@ -165,10 +167,10 @@ export function setupRealtimeListener() {
                     }
                 }
             }
-            
+
             state.isWorkspaceLocked = parsed.isWorkspaceLocked || false; state.globalColorMode = parsed.globalColorMode || 'flow'; state.showCatchment = parsed.showCatchment || false;
-            if (parsed.sliders) { state.sliders = parsed.sliders; }
-            if (parsed.tripPenalty) { state.tripPenalty = parsed.tripPenalty; }
+            if (parsed.sliders) state.sliders = parsed.sliders;
+            if (parsed.tripPenalty) state.tripPenalty = parsed.tripPenalty;
             if (parsed.weights) {
                 ['edu', 'health', 'retail', 'food', 'office'].forEach(k => {
                     const el = document.getElementById('w_' + k);
@@ -181,9 +183,22 @@ export function setupRealtimeListener() {
             if(document.getElementById('colorModeSelect')) document.getElementById('colorModeSelect').value = state.globalColorMode;
             if(document.getElementById('catchmentToggle')) document.getElementById('catchmentToggle').checked = state.showCatchment;
             if(document.getElementById('inventoryToggle')) document.getElementById('inventoryToggle').checked = state.inventoryMode;
-            
+
             initLayerGroups(); window.updateUI(); updateAllLayerVisibilities();
             window.dispatchEvent(new Event('stateUpdated'));
+
+            // ── Patch 2.1.2: post-hydration hooks ──
+            // 1) Heal missing road paths on the active route (decoupled via setTimeout)
+            setTimeout(() => {
+                if (state.activeRouteName && state.activeOperatorName) {
+                    window.updateRoutePaths();
+                }
+            }, 500);
+            // 2) If the population grid is already loaded, backfill any stops
+            //    that were hydrated with stale/unknown sources.
+            setTimeout(() => {
+                if (window.backfillPopulation) window.backfillPopulation();
+            }, 150);
         }
     }, (error) => { console.error("Listener error:", error); });
 }
@@ -195,7 +210,7 @@ export function initAuth() {
         try { await signInWithEmailAndPassword(auth, email, pass); } catch (e) { status.style.color = "#dc3545"; status.innerText = "Error: " + e.message; }
     });
     document.getElementById('logoutBtn').addEventListener('click', async () => { await signOut(auth); window.location.href = window.location.pathname; });
-    
+
     onAuthStateChanged(auth, (user) => {
         if (user) {
             document.getElementById('authModal').classList.remove('show'); document.getElementById('userStatusBar').style.display = 'flex';
@@ -209,21 +224,21 @@ export function initAuth() {
 }
 
 export async function loadWorkspaceList() {
-    if (!state.currentUserId) return; 
-    const select = document.getElementById('workspaceSelect'); 
-    if (!select) return; 
+    if (!state.currentUserId) return;
+    const select = document.getElementById('workspaceSelect');
+    if (!select) return;
     select.innerHTML = "<option value=''>Loading...</option>";
     try {
         const qOwn = query(collection(db, "workspaces"), where("ownerId", "==", state.currentUserId));
         const snapOwn = await getDocs(qOwn);
         const qEditor = query(collection(db, "workspaces"), where("editors", "array-contains", state.currentUserEmail));
         const snapEditor = await getDocs(qEditor);
-        
+
         state.allMyWorkspaces = [];
         snapOwn.forEach(doc => { const data = doc.data(); let wsName = "Untitled"; try { const parsed = JSON.parse(data.data); if (parsed.workspaceName) wsName = parsed.workspaceName; } catch(e) {} state.allMyWorkspaces.push({ id: doc.id, name: wsName, role: 'owner' }); });
         snapEditor.forEach(doc => { const data = doc.data(); let wsName = "Untitled"; try { const parsed = JSON.parse(data.data); if (parsed.workspaceName) wsName = parsed.workspaceName; } catch(e) {} if (!state.allMyWorkspaces.find(w => w.id === doc.id)) state.allMyWorkspaces.push({ id: doc.id, name: wsName + " (Shared)", role: 'editor' }); });
 
-        const urlParams = new URLSearchParams(window.location.search); 
+        const urlParams = new URLSearchParams(window.location.search);
         const workspaceUrlId = urlParams.get('workspace');
 
         if (state.allMyWorkspaces.length === 0 && !workspaceUrlId) {
@@ -237,23 +252,23 @@ export async function loadWorkspaceList() {
             state.allMyWorkspaces.push({ id: workspaceUrlId, name: "Shared Workspace", role: 'viewer' });
         }
 
-        select.innerHTML = ""; 
+        select.innerHTML = "";
         state.allMyWorkspaces.forEach(ws => { const opt = document.createElement('option'); opt.value = ws.id; opt.innerText = ws.name; select.appendChild(opt); });
 
         if (workspaceUrlId) {
             state.activeWorkspaceId = workspaceUrlId;
             state.isViewingShared = false;
         }
-        else if (localStorage.getItem('myWorkspaceId') && state.allMyWorkspaces.find(w => w.id === localStorage.getItem('myWorkspaceId'))) { 
-            state.activeWorkspaceId = localStorage.getItem('myWorkspaceId'); 
-            state.isViewingShared = false; 
+        else if (localStorage.getItem('myWorkspaceId') && state.allMyWorkspaces.find(w => w.id === localStorage.getItem('myWorkspaceId'))) {
+            state.activeWorkspaceId = localStorage.getItem('myWorkspaceId');
+            state.isViewingShared = false;
         }
-        else if (state.allMyWorkspaces.length > 0) { 
-            state.activeWorkspaceId = state.allMyWorkspaces[0].id; 
-            state.isViewingShared = false; 
+        else if (state.allMyWorkspaces.length > 0) {
+            state.activeWorkspaceId = state.allMyWorkspaces[0].id;
+            state.isViewingShared = false;
         }
 
-        select.value = state.activeWorkspaceId; 
+        select.value = state.activeWorkspaceId;
         localStorage.setItem('myWorkspaceId', state.activeWorkspaceId);
         setupRealtimeListener();
     } catch (e) { console.error(e); select.innerHTML = "<option value=''>Error</option>"; }
