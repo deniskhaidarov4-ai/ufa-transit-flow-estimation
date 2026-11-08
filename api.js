@@ -1,7 +1,7 @@
 import { state } from './state.js';
 import { getDistance } from './geo.js';
 import { getRawJSONPopulation, isPopulationGridFailed, populationGrid } from './grid.js';
-import { fetchOverpassBatch, fetchOverpassWithRetry } from './overpass.js';
+import { fetchOverpassBatch, fetchOverpassWithRetry, combineSignals } from './overpass.js';
 
 // ─────────────────────────────────────────────────────────────
 // Deterministic fallback estimates (lat/lon hash, not Math.random)
@@ -21,9 +21,6 @@ function estimatePOIs(lat, lon) {
     return Math.floor(hash01(lat, lon) * 40) + 5;
 }
 
-// ─────────────────────────────────────────────────────────────
-// Weights — read from state.weights (Patch 2.1.4), not from the DOM.
-// ─────────────────────────────────────────────────────────────
 function num(v, d) {
     if (v === undefined || v === null || v === '') return d;
     const n = parseFloat(v);
@@ -80,12 +77,13 @@ function parseStopOSMData(osmElements, weights) {
     return { pois: Math.round(weightedScore), poisSource: 'osm', residentialRatio };
 }
 
-async function worldPopLookup(lat, lon) {
+async function worldPopLookup(lat, lon, abortSignal) {
     try {
         const url = `https://api.worldpop.org/v1/wopr/stats?iso3=RUS&ver=3.0&lat=${lat}&lon=${lon}&radius=400`;
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 3000);
-        const response = await fetch(url, { signal: controller.signal });
+        const signal = combineSignals([controller.signal, abortSignal]);
+        const response = await fetch(url, { signal });
         clearTimeout(timeoutId);
         if (response.ok) {
             const wData = await response.json();
@@ -96,12 +94,18 @@ async function worldPopLookup(lat, lon) {
 }
 
 // ─────────────────────────────────────────────────────────────
-// Batched fetch — primary entry point for the retry button.
+// Batched fetch.
+//   stops       — [{ lat, lon }, ...]
+//   onProgress  — (done, total) fires after each completed chunk
+//   onResult    — (index, result) fires as each stop's processed result is
+//                 ready. Callers can persist results incrementally so an
+//                 abort mid-run preserves whatever already completed.
+//   abortSignal — optional; aborts the underlying fetches. Batch fetch
+//                 returns partial results rather than throwing.
 // ─────────────────────────────────────────────────────────────
-export async function fetchStopDataBatch(stops, onProgress) {
+export async function fetchStopDataBatch(stops, onProgress, onResult, abortSignal) {
     const weights = resolveWeights();
 
-    // 1. Base population from JSON grid
     const bases = stops.map(s => {
         const jsonPop = getRawJSONPopulation(s.lat, s.lon);
         if (jsonPop !== null) {
@@ -114,12 +118,16 @@ export async function fetchStopDataBatch(stops, onProgress) {
         return { population: 0, populationSource: 'estimate', populationSourceReason: 'pending' };
     });
 
-    // 2. Fetch OSM elements (batched, cached)
-    const osmDataList = await fetchOverpassBatch(stops, onProgress);
+    const osmDataList = await fetchOverpassBatch(stops, onProgress, abortSignal);
+    const results = new Array(stops.length).fill(null);
 
-    // 3. Parse per-stop and resolve WorldPop fallback
-    const results = [];
     for (let i = 0; i < stops.length; i++) {
+        const hadOsm = osmDataList[i] !== null;
+        // After abort, only process stops with real OSM data — no point
+        // running the WorldPop fallback or recomputing estimates for stops
+        // we're not going to retry in this run.
+        if (abortSignal?.aborted && !hadOsm) break;
+
         const s = stops[i];
         const base = bases[i];
         const osmData = osmDataList[i];
@@ -137,7 +145,7 @@ export async function fetchStopDataBatch(stops, onProgress) {
         }
 
         if (!osmData && populationSourceReason === 'outside') {
-            const wp = await worldPopLookup(s.lat, s.lon);
+            const wp = await worldPopLookup(s.lat, s.lon, abortSignal);
             if (wp !== null) {
                 population = wp;
                 populationSource = 'worldpop';
@@ -150,29 +158,29 @@ export async function fetchStopDataBatch(stops, onProgress) {
             populationSource = 'estimate';
         }
 
-        results.push({
+        const result = {
             population,
             populationSource,
             populationSourceReason,
             pois,
             poisSource,
             residentialRatio
-        });
+        };
+        results[i] = result;
+        if (onResult) onResult(i, result);
     }
 
     return results;
 }
 
-// ─────────────────────────────────────────────────────────────
 // Single-stop wrapper — preserves the old call signature for
-// drag-move and add-stop paths in map.js.
-// ─────────────────────────────────────────────────────────────
+// drag-move and add-stop paths. Not abortable (short, user-initiated).
 export async function fetchStopData(lat, lon) {
-    const batch = await fetchStopDataBatch([{ lat, lon }]);
-    return batch[0];
+    let result = null;
+    await fetchStopDataBatch([{ lat, lon }], null, (idx, r) => { result = r; }, null);
+    return result;
 }
 
-// Returns null on OSRM failure so callers can SKIP the cache write
 export async function fetchRoadPath(s1, s2) {
     const url = `https://router.project-osrm.org/route/v1/driving/${s1.lon},${s1.lat};${s2.lon},${s2.lat}?overview=full&geometries=geojson`;
     try {
