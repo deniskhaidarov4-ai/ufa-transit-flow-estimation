@@ -15,7 +15,7 @@ export function getRoadDistance(path, s1, s2) {
 // Population grid (local JSON, lazy-loaded at bootstrap)
 // meta.north / meta.west are the OUTER EDGES of pixel (0,0).
 // ─────────────────────────────────────────────────────────────
-let _populationGrid = null;
+export let populationGrid = null;
 let _populationGridPromise = null;
 let _populationGridFailed = false;
 let _populationGridError = null;
@@ -31,7 +31,8 @@ export function loadPopulationGrid() {
             const { north, south, west, east, width, height } = json.meta;
             if ([north, south, west, east, width, height].some(v => typeof v !== 'number')) throw new Error("Malformed meta block");
             if (json.data.length !== width * height) throw new Error(`data length ${json.data.length} != width*height ${width * height}`);
-            _populationGrid = json;
+            populationGrid = json;
+            window.populationGrid = json;
             console.log(`Population grid loaded: ${width}×${height}, ${json.data.length} pixels.`);
             return json;
         } catch (e) {
@@ -43,14 +44,13 @@ export function loadPopulationGrid() {
     return _populationGridPromise;
 }
 
-export function isPopulationGridLoaded() { return _populationGrid !== null; }
+export function isPopulationGridLoaded() { return populationGrid !== null; }
 export function isPopulationGridFailed() { return _populationGridFailed; }
 export function getPopulationGridError() { return _populationGridError; }
 
 function sumPopulationInRadius(lat, lon) {
-    const { meta, data } = _populationGrid;
+    const { meta, data } = populationGrid;
     const { north, south, west, east, width, height } = meta;
-    // Outside the bbox entirely → no clamp, return null (caller decides fallback)
     if (lat > north || lat < south || lon < west || lon > east) return null;
     const dx = (east - west) / width;
     const dy = (north - south) / height;
@@ -131,7 +131,7 @@ async function tryWorldPop(lat, lon) {
 //   reason: null | "outside" | "error" | "pending"
 // ─────────────────────────────────────────────────────────────
 export async function fetchPopulation(lat, lon) {
-    if (_populationGrid) {
+    if (populationGrid) {
         const v = sumPopulationInRadius(lat, lon);
         if (v !== null) return { value: v, source: "json", reason: null };
         const wp = await tryWorldPop(lat, lon);
