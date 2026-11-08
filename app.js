@@ -1,7 +1,7 @@
 import { state } from './state.js';
 import { drawAllRoutes } from './map.js';
 import { recalculateModel, computeRouteOD, solveBeta0, bumpModelVersion, bumpStopVersion, getAffectedSegmentKeys, invalidateSegmentsForStop, bumpSegmentCacheVersion } from './math.js';
-import { fetchRoadPath, getDistance, loadPopulationGrid, isPopulationGridLoaded, fetchStopData } from './api.js';
+import { fetchRoadPath, getDistance, loadPopulationGrid, isPopulationGridLoaded, fetchStopData, getRawJSONPopulation } from './api.js';
 import { initAuth, saveState, loadWorkspaceList } from './firebase.js';
 import { updateUI, syncSlidersToDOM, populateGlobalCalibration, updateCalibSummary, toggleSection } from './ui.js';
 import './routes.js';
@@ -176,6 +176,9 @@ async function backfillPopulation() {
             if (!s || s.isWaypoint) continue;
             if (isNaN(s.lat) || isNaN(s.lon)) continue;
             
+            // Skip if we already have OSM data. 
+            if (s.poisSource === 'osm') continue;
+
             const result = await fetchStopData(s.lat, s.lon);
             const newReason = result.populationSourceReason || null;
             
@@ -231,40 +234,93 @@ window.loadWorkspaceList = loadWorkspaceList;
 // Grid Alignment Controls (Owner Only)
 // ─────────────────────────────────────────────────────────────
 function updateGridOffsetUI() {
-    if (state.currentUserId && state.currentUserId === state.currentWorkspaceOwnerId) {
-        document.getElementById('gridOffsetControls').style.display = 'block';
-    } else {
-        document.getElementById('gridOffsetControls').style.display = 'none';
+    const isOwner = state.currentUserId && state.currentUserId === state.currentWorkspaceOwnerId;
+    const btn = document.getElementById('openGridOffsetBtn');
+    if (btn) btn.style.display = isOwner ? 'block' : 'none';
+    
+    if (state._previewGridOffset) {
+        document.getElementById('grid_offset_x').value = state._previewGridOffset.x;
+        document.getElementById('grid_offset_y').value = state._previewGridOffset.y;
     }
-    document.getElementById('grid_offset_x').value = state.populationGridOffset.x;
-    document.getElementById('grid_offset_y').value = state.populationGridOffset.y;
 }
 
-window.nudgeGrid = function(x, y) {
-    state.populationGridOffset.x += x;
-    state.populationGridOffset.y += y;
+window.openGridOffsetModal = function() {
+    if (state.currentUserId !== state.currentWorkspaceOwnerId) return;
+    state._previewGridOffset = { ...state.populationGridOffset };
+    state.showPopulationGrid = true;
+    document.getElementById('populationGridToggle').checked = true;
     updateGridOffsetUI();
     drawAllRoutes();
-    window.saveState();
+    document.getElementById('gridOffsetModal').classList.add('show');
+};
+
+window.nudgeGrid = function(x, y) {
+    if (!state._previewGridOffset) state._previewGridOffset = { ...state.populationGridOffset };
+    state._previewGridOffset.x += x;
+    state._previewGridOffset.y += y;
+    updateGridOffsetUI();
+    drawAllRoutes();
 };
 
 window.resetGridOffset = function() {
-    state.populationGridOffset = { x: 0, y: 0 };
+    if (!state._previewGridOffset) state._previewGridOffset = { ...state.populationGridOffset };
+    state._previewGridOffset = { x: 0, y: 0 };
     updateGridOffsetUI();
     drawAllRoutes();
-    window.saveState();
 };
 
-document.getElementById('grid_offset_x')?.addEventListener('change', (e) => {
-    state.populationGridOffset.x = parseFloat(e.target.value) || 0;
+window.applyGridOffset = function() {
+    if (!state._previewGridOffset) return;
+    state.populationGridOffset = { ...state._previewGridOffset };
+    state._previewGridOffset = null;
+    
+    // Recalculate populations based purely on the new JSON offset
+    let updated = 0;
+    for (let id in state.stopDatabase) {
+        const s = state.stopDatabase[id];
+        if (!s || s.isWaypoint || isNaN(s.lat) || isNaN(s.lon)) continue;
+        const rawPop = getRawJSONPopulation(s.lat, s.lon);
+        if (rawPop !== null) {
+            s.populationSource = "json";
+            s.populationSourceReason = null;
+            s.population = s.residentialRatio ? Math.floor(rawPop * s.residentialRatio) : rawPop;
+            bumpStopVersion(id);
+            updated++;
+        }
+    }
+    
+    if (updated > 0) {
+        bumpModelVersion();
+        recalculateModel();
+    }
+    
     drawAllRoutes();
-    window.saveState();
+    saveState();
+    document.getElementById('gridOffsetModal').classList.remove('show');
+};
+
+window.cancelGridOffset = function() {
+    state._previewGridOffset = null;
+    updateGridOffsetUI();
+    drawAllRoutes();
+    document.getElementById('gridOffsetModal').classList.remove('show');
+};
+
+document.getElementById('openGridOffsetBtn')?.addEventListener('click', window.openGridOffsetModal);
+document.getElementById('applyGridOffsetBtn')?.addEventListener('click', window.applyGridOffset);
+document.getElementById('cancelGridOffsetBtn')?.addEventListener('click', window.cancelGridOffset);
+document.getElementById('resetGridOffsetBtn')?.addEventListener('click', window.resetGridOffset);
+
+document.getElementById('grid_offset_x')?.addEventListener('change', (e) => {
+    if (!state._previewGridOffset) state._previewGridOffset = { ...state.populationGridOffset };
+    state._previewGridOffset.x = parseFloat(e.target.value) || 0;
+    drawAllRoutes();
 });
 
 document.getElementById('grid_offset_y')?.addEventListener('change', (e) => {
-    state.populationGridOffset.y = parseFloat(e.target.value) || 0;
+    if (!state._previewGridOffset) state._previewGridOffset = { ...state.populationGridOffset };
+    state._previewGridOffset.y = parseFloat(e.target.value) || 0;
     drawAllRoutes();
-    window.saveState();
 });
 
 window.addEventListener('stateUpdated', updateGridOffsetUI);
@@ -626,7 +682,7 @@ document.getElementById('tp_fullKm')?.addEventListener('input', (e) => {
 });
 
 // Attraction weights
-['w_edu', 'w_health', 'w_retail', 'w_food', 'w_office'].forEach(id => {
+['w_edu', 'w_health', 'w_retail', 'w_food', 'w_office', 'w_massive'].forEach(id => {
     document.getElementById(id)?.addEventListener('change', () => {
         saveState();
         recalculateModel();
