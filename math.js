@@ -1,5 +1,5 @@
 import { state } from './state.js';
-import { getRoadDistance, getDistance } from './api.js';
+import { getRoadDistance, getDistance } from './geo.js';
 
 // ─────────────────────────────────────────────────────────────
 // Version / cache helpers
