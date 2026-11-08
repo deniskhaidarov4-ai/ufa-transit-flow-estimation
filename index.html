@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Transit Network Flow Estimator - Ufa</title>
-
+    
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <link rel="stylesheet" href="styles.css">
 </head>
@@ -88,7 +88,7 @@
         <div class="modal-content draggable-modal" id="calibrationModalContent" style="max-height: 90vh; overflow-y: auto;">
             <h3 class="drag-handle">⚖️ Model Calibration & Weights</h3>
             <div class="hint">Adjust the global scaling factors.</div>
-
+            
             <div class="control-group">
                 <div class="slider-header"><label>Volume Scaling (β0)</label><span id="modal_v0" class="slider-val">1.5</span></div>
                 <input type="range" id="modal_b0" min="0.1" max="10" step="0.1" value="1.5">
@@ -167,6 +167,13 @@
             <button id="forkWorkspaceBtn" class="action-btn secondary" title="Fork current workspace into a new one">📋</button>
             <button id="newWorkspaceBtn" class="action-btn" title="Create blank workspace">➕</button>
             <button id="deleteWorkspaceBtn" class="action-btn secondary" title="Delete current workspace">🗑️</button>
+            
+            <div style="display: flex; gap: 5px; width: 100%; margin-top: 5px;">
+                <button id="exportWorkspaceBtn" class="action-btn secondary" style="flex: 1;" title="Download Backup JSON">⬇️ Export</button>
+                <button id="importWorkspaceBtn" class="action-btn secondary" style="flex: 1;" title="Upload Backup JSON">⬆️ Import</button>
+                <input type="file" id="importFileInput" accept=".json" style="display: none;">
+            </div>
+
             <div class="advanced-toggle" id="toggleAdvancedBtn">Advanced / Paste ID</div>
             <div id="advancedInputBlock" class="advanced-input">
                 <div id="currentWorkspaceIdDisplay" style="font-size: 11px; padding: 6px 8px; background: #fff; border: 1px solid #ced4da; border-radius: 4px; margin-bottom: 6px; word-break: break-all; font-family: monospace; cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: 4px;" title="Click to copy">
@@ -191,6 +198,9 @@
             </label>
             <label class="checkbox-group">
                 <input type="checkbox" id="inventoryToggle"> Show Full Stop Inventory
+            </label>
+            <label class="checkbox-group">
+                <input type="checkbox" id="populationGridToggle"> Show Population Grid
             </label>
         </div>
 
@@ -226,7 +236,7 @@
             <div id="noRouteMessage" class="hint" style="display: none;">
                 No route selected. Select a route from the list above to view insights.
             </div>
-
+            
             <div id="routeInsights" style="display: flex; flex-direction: column; gap: 10px;">
                 <div class="metrics-grid">
                     <div class="metric-card">
