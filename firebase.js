@@ -27,15 +27,16 @@ export function buildWorkspacePayload() {
         isWorkspaceLocked: state.isWorkspaceLocked,
         globalColorMode: state.globalColorMode,
         showCatchment: state.showCatchment,
+        showPopulationGrid: state.showPopulationGrid,
         inventoryMode: state.inventoryMode,
         segmentCache: state.segmentCache,
         ownerId: state.currentWorkspaceOwnerId,
-        weights: {
-            edu: document.getElementById('w_edu')?.value || 4,
-            health: document.getElementById('w_health')?.value || 3,
-            retail: document.getElementById('w_retail')?.value || 2,
-            food: document.getElementById('w_food')?.value || 1,
-            office: document.getElementById('w_office')?.value || 3.5
+        weights: { 
+            edu: document.getElementById('w_edu')?.value || 4, 
+            health: document.getElementById('w_health')?.value || 3, 
+            retail: document.getElementById('w_retail')?.value || 2, 
+            food: document.getElementById('w_food')?.value || 1, 
+            office: document.getElementById('w_office')?.value || 3.5 
         },
         sliders: state.sliders,
         tripPenalty: state.tripPenalty
@@ -45,20 +46,38 @@ export function buildWorkspacePayload() {
 export async function saveState(force = false) {
     if (state.isViewingShared || !state.isFirebaseReady || !state.activeWorkspaceId) return;
     if (!force && !window.canEditWorkspace()) return;
-    // Patch 2.1.2 hotfix: refuse to save if we don't yet know the owner.
-    // Writing `ownerId: null` is what orphaned the workspace in the first
-    // place; the guard prevents that specific failure from ever recurring.
-    if (!state.currentWorkspaceOwnerId && !force) return;
+    
+    // Defense 1: Hydration Lock
+    if (!state.isHydrated) {
+        console.warn("Save blocked: Workspace is not hydrated yet.");
+        return;
+    }
+
+    // Defense 2: Sanity Check
+    if (!force && state._cloudStopCount > 0 && Object.keys(state.stopDatabase).length === 0) {
+        console.warn("Sanity Check: Prevented saving an empty workspace over existing data. Reload the page or Force Save to confirm deletion.");
+        alert("Safety check prevented overwriting the cloud with an empty workspace. If you truly want to delete everything, reload the page and do it again.");
+        return;
+    }
+
+    // Defense 3 & 4: Local Backups
+    const payload = buildWorkspacePayload();
+    localStorage.setItem('backup_' + state.activeWorkspaceId, JSON.stringify(payload));
+
     state._isSavingDebounced = true;
     clearTimeout(window.saveTimeout);
     window.saveTimeout = setTimeout(async () => {
-        const dataToSave = buildWorkspacePayload();
-        try {
-            await setDoc(doc(db, "workspaces", state.activeWorkspaceId), { data: JSON.stringify(dataToSave), ownerId: state.currentWorkspaceOwnerId, editors: state.currentWorkspaceEditors });
-        } catch (e) {
-            console.error(e);
-        } finally {
-            setTimeout(() => { state._isSavingDebounced = false; }, 2000);
+        try { 
+            await setDoc(doc(db, "workspaces", state.activeWorkspaceId), { 
+                data: JSON.stringify(payload), 
+                ownerId: state.currentWorkspaceOwnerId, 
+                editors: state.currentWorkspaceEditors 
+            }); 
+            state._cloudStopCount = Object.keys(state.stopDatabase).length;
+        } catch (e) { 
+            console.error(e); 
+        } finally { 
+            setTimeout(() => { state._isSavingDebounced = false; }, 2000); 
         }
     }, 1000);
 }
@@ -72,18 +91,29 @@ export function setupRealtimeListener() {
             const isOwner = docData.ownerId === state.currentUserId; const isEditor = state.currentWorkspaceEditors.includes(state.currentUserEmail);
             if (isOwner || isEditor) { state.isViewingShared = false; document.getElementById('userStatusBar').style.display = 'flex'; document.getElementById('inviteBtn').style.display = isOwner ? 'inline-block' : 'none'; }
             else { state.isViewingShared = true; document.getElementById('userStatusBar').style.display = 'none'; const banner = document.getElementById('shareStatusBanner'); banner.style.display = 'block'; banner.className = ''; banner.innerText = "👁️ Read-Only View"; }
+            
+            let parsed = JSON.parse(docData.data);
 
-            const parsed = JSON.parse(docData.data);
-
-            if (parsed.operators) {
-                for (let op in parsed.operators) {
+            // Defense 3: Local Backup Restore
+            if (!parsed.stopDatabase || Object.keys(parsed.stopDatabase).length === 0) {
+                const localBackup = localStorage.getItem('backup_' + state.activeWorkspaceId);
+                if (localBackup) {
+                    if (confirm("⚠️ The cloud workspace is empty, but a local backup was found. Restore it?")) {
+                        parsed = JSON.parse(localBackup);
+                        setTimeout(() => saveState(true), 500);
+                    }
+                }
+            }
+            
+            if (parsed.operators) { 
+                for (let op in parsed.operators) { 
                     if (!parsed.operators[op].routes) parsed.operators[op].routes = {};
-                    for (let rte in parsed.operators[op].routes) {
-                        const route = parsed.operators[op].routes[rte];
-                        if (route.stopIds && Array.isArray(route.stopIds)) {
-                            route.stopRefs = route.stopIds.map(id => ({ id: typeof id === 'string' ? id : id.id, isEndStop: false }));
-                            delete route.stopIds;
-                        }
+                    for (let rte in parsed.operators[op].routes) { 
+                        const route = parsed.operators[op].routes[rte]; 
+                        if (route.stopIds && Array.isArray(route.stopIds)) { 
+                            route.stopRefs = route.stopIds.map(id => ({ id: typeof id === 'string' ? id : id.id, isEndStop: false })); 
+                            delete route.stopIds; 
+                        } 
                         else if (route.stopRefs && Array.isArray(route.stopRefs)) {
                             route.stopRefs = route.stopRefs.map(ref => {
                                 if (typeof ref === 'string') return { id: ref, isEndStop: false };
@@ -95,11 +125,13 @@ export function setupRealtimeListener() {
                         delete route.locked;
                         delete route.actualRidership;
                         if (route.annualRidership === undefined) route.annualRidership = 0;
-                    }
-                }
+                    } 
+                } 
             }
-
-            state.stopDatabase = parsed.stopDatabase || {};
+            
+            state.stopDatabase = parsed.stopDatabase || {}; 
+            state._cloudStopCount = Object.keys(state.stopDatabase).length;
+            
             let hasCorruptedStops = false;
             for (let id in state.stopDatabase) {
                 let s = state.stopDatabase[id];
@@ -133,7 +165,9 @@ export function setupRealtimeListener() {
                 if (s.pathFromPrev !== undefined) { delete s.pathFromPrev; migratedPaths = true; }
                 if (s.pathPrevFromId !== undefined) { delete s.pathPrevFromId; migratedPaths = true; }
             }
-            if (migratedPaths) console.log("Phase 2.1: migrated legacy path data into segmentCache.");
+            if (migratedPaths) {
+                console.log("Phase 2.1: migrated legacy path data into segmentCache.");
+            }
             state.segmentCacheVersion = (state.segmentCacheVersion || 0) + 1;
             state.inventoryMode = parsed.inventoryMode || false;
 
@@ -143,7 +177,7 @@ export function setupRealtimeListener() {
             }
 
             state.nextStopId = parsed.nextStopId || 1;
-
+            
             if (!parsed.operators || Object.keys(parsed.operators).length === 0) {
                 if (Object.keys(state.stopDatabase).length > 0) {
                     const allStops = Object.keys(state.stopDatabase);
@@ -159,7 +193,7 @@ export function setupRealtimeListener() {
                 }
             } else {
                 state.operators = parsed.operators;
-                state.activeRouteName = parsed.activeRouteName || null;
+                state.activeRouteName = parsed.activeRouteName || null; 
                 state.activeOperatorName = parsed.activeOperatorName || null;
                 if (state.activeRouteName && !state.activeOperatorName) {
                     for (let op in state.operators) {
@@ -170,10 +204,13 @@ export function setupRealtimeListener() {
                     }
                 }
             }
-
-            state.isWorkspaceLocked = parsed.isWorkspaceLocked || false; state.globalColorMode = parsed.globalColorMode || 'flow'; state.showCatchment = parsed.showCatchment || false;
-            if (parsed.sliders) state.sliders = parsed.sliders;
-            if (parsed.tripPenalty) state.tripPenalty = parsed.tripPenalty;
+            
+            state.isWorkspaceLocked = parsed.isWorkspaceLocked || false; 
+            state.globalColorMode = parsed.globalColorMode || 'flow'; 
+            state.showCatchment = parsed.showCatchment || false;
+            state.showPopulationGrid = parsed.showPopulationGrid || false;
+            if (parsed.sliders) { state.sliders = parsed.sliders; }
+            if (parsed.tripPenalty) { state.tripPenalty = parsed.tripPenalty; }
             if (parsed.weights) {
                 ['edu', 'health', 'retail', 'food', 'office'].forEach(k => {
                     const el = document.getElementById('w_' + k);
@@ -186,11 +223,14 @@ export function setupRealtimeListener() {
             if(document.getElementById('colorModeSelect')) document.getElementById('colorModeSelect').value = state.globalColorMode;
             if(document.getElementById('catchmentToggle')) document.getElementById('catchmentToggle').checked = state.showCatchment;
             if(document.getElementById('inventoryToggle')) document.getElementById('inventoryToggle').checked = state.inventoryMode;
+            if(document.getElementById('populationGridToggle')) document.getElementById('populationGridToggle').checked = state.showPopulationGrid;
+            
+            // Defense 1: Hydration Lock is removed here, data is fully parsed
+            state.isHydrated = true;
 
             initLayerGroups(); window.updateUI(); updateAllLayerVisibilities();
             window.dispatchEvent(new Event('stateUpdated'));
 
-            // ── Patch 2.1.2: post-hydration hooks ──
             setTimeout(() => {
                 if (state.activeRouteName && state.activeOperatorName) {
                     window.updateRoutePaths();
@@ -210,7 +250,7 @@ export function initAuth() {
         try { await signInWithEmailAndPassword(auth, email, pass); } catch (e) { status.style.color = "#dc3545"; status.innerText = "Error: " + e.message; }
     });
     document.getElementById('logoutBtn').addEventListener('click', async () => { await signOut(auth); window.location.href = window.location.pathname; });
-
+    
     onAuthStateChanged(auth, (user) => {
         if (user) {
             document.getElementById('authModal').classList.remove('show'); document.getElementById('userStatusBar').style.display = 'flex';
@@ -224,29 +264,23 @@ export function initAuth() {
 }
 
 export async function loadWorkspaceList() {
-    if (!state.currentUserId) return;
-    const select = document.getElementById('workspaceSelect');
-    if (!select) return;
+    if (!state.currentUserId) return; 
+    const select = document.getElementById('workspaceSelect'); 
+    if (!select) return; 
     select.innerHTML = "<option value=''>Loading...</option>";
     try {
         const qOwn = query(collection(db, "workspaces"), where("ownerId", "==", state.currentUserId));
         const snapOwn = await getDocs(qOwn);
         const qEditor = query(collection(db, "workspaces"), where("editors", "array-contains", state.currentUserEmail));
         const snapEditor = await getDocs(qEditor);
-
+        
         state.allMyWorkspaces = [];
         snapOwn.forEach(doc => { const data = doc.data(); let wsName = "Untitled"; try { const parsed = JSON.parse(data.data); if (parsed.workspaceName) wsName = parsed.workspaceName; } catch(e) {} state.allMyWorkspaces.push({ id: doc.id, name: wsName, role: 'owner' }); });
         snapEditor.forEach(doc => { const data = doc.data(); let wsName = "Untitled"; try { const parsed = JSON.parse(data.data); if (parsed.workspaceName) wsName = parsed.workspaceName; } catch(e) {} if (!state.allMyWorkspaces.find(w => w.id === doc.id)) state.allMyWorkspaces.push({ id: doc.id, name: wsName + " (Shared)", role: 'editor' }); });
 
-        const urlParams = new URLSearchParams(window.location.search);
+        const urlParams = new URLSearchParams(window.location.search); 
         const workspaceUrlId = urlParams.get('workspace');
 
-        // ── Patch 2.1.2 auto-recovery ──
-        // A previous bootstrap bug could overwrite ownerId with null,
-        // orphaning the workspace from every owner query. If the local
-        // pointer (or the URL the user explicitly loaded) still names such
-        // a document, reclaim it for the current user. Safe because a null
-        // owner is unreachable by any normal query, so nobody is claiming it.
         const knownIds = new Set(state.allMyWorkspaces.map(w => w.id));
         const recoveryCandidates = [localStorage.getItem('myWorkspaceId'), workspaceUrlId].filter(Boolean);
         for (const cid of recoveryCandidates) {
@@ -255,7 +289,7 @@ export async function loadWorkspaceList() {
                 const snap = await getDoc(doc(db, "workspaces", cid));
                 if (!snap.exists()) continue;
                 const d = snap.data();
-                if (d.ownerId) continue; // already owned by someone — leave alone
+                if (d.ownerId) continue;
                 await updateDoc(doc(db, "workspaces", cid), { ownerId: state.currentUserId });
                 let wsName = "Recovered Workspace";
                 try { const parsed = JSON.parse(d.data); if (parsed.workspaceName) wsName = parsed.workspaceName + " (Recovered)"; } catch(e) {}
@@ -272,30 +306,29 @@ export async function loadWorkspaceList() {
             const defaultOperators = { "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, creator: state.currentUserEmail || "", category: "current", color: "#0d6efd", annualRidership: 0 } } } };
             await setDoc(doc(db, "workspaces", newId), { ownerId: state.currentUserId, editors: [], data: JSON.stringify({ workspaceName: "My First Workspace", operators: defaultOperators, stopDatabase: {}, segmentCache: {}, inventoryMode: false }) });
             state.allMyWorkspaces.push({ id: newId, name: "My First Workspace", role: 'owner' });
-            state.currentWorkspaceOwnerId = state.currentUserId;
         }
 
         if (workspaceUrlId && !state.allMyWorkspaces.find(w => w.id === workspaceUrlId)) {
             state.allMyWorkspaces.push({ id: workspaceUrlId, name: "Shared Workspace", role: 'viewer' });
         }
 
-        select.innerHTML = "";
+        select.innerHTML = ""; 
         state.allMyWorkspaces.forEach(ws => { const opt = document.createElement('option'); opt.value = ws.id; opt.innerText = ws.name; select.appendChild(opt); });
 
         if (workspaceUrlId) {
             state.activeWorkspaceId = workspaceUrlId;
             state.isViewingShared = false;
         }
-        else if (localStorage.getItem('myWorkspaceId') && state.allMyWorkspaces.find(w => w.id === localStorage.getItem('myWorkspaceId'))) {
-            state.activeWorkspaceId = localStorage.getItem('myWorkspaceId');
-            state.isViewingShared = false;
+        else if (localStorage.getItem('myWorkspaceId') && state.allMyWorkspaces.find(w => w.id === localStorage.getItem('myWorkspaceId'))) { 
+            state.activeWorkspaceId = localStorage.getItem('myWorkspaceId'); 
+            state.isViewingShared = false; 
         }
-        else if (state.allMyWorkspaces.length > 0) {
-            state.activeWorkspaceId = state.allMyWorkspaces[0].id;
-            state.isViewingShared = false;
+        else if (state.allMyWorkspaces.length > 0) { 
+            state.activeWorkspaceId = state.allMyWorkspaces[0].id; 
+            state.isViewingShared = false; 
         }
 
-        select.value = state.activeWorkspaceId;
+        select.value = state.activeWorkspaceId; 
         localStorage.setItem('myWorkspaceId', state.activeWorkspaceId);
         setupRealtimeListener();
     } catch (e) { console.error(e); select.innerHTML = "<option value=''>Error</option>"; }
