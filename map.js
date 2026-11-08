@@ -5,7 +5,7 @@ import { fetchPopulation, fetchPOIs, getDistance } from './api.js';
 export const map = L.map('map').setView([54.735, 55.958], 12);
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap contributors' }).addTo(map);
 
-export const globalMarkerLayer = L.layerGroup().addTo(map); 
+export const globalMarkerLayer = L.layerGroup().addTo(map);
 export const catchmentLayer = L.layerGroup().addTo(map);
 
 const busSvg = `<svg viewBox="0 0 24 24" width="24" height="24" fill="#0d6efd" stroke="#ffffff" stroke-width="1.5" stroke-linejoin="round"><path d="M4 16c0 .88.39 1.67 1 2.22V20c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1h8v1c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1.78c.61-.55 1-1.34 1-2.22V6c0-3.5-3.58-4-8-4s-8 .5-8 4v10zm3.5 1c-.83 0-1.5-.67-1.5-1.5S6.67 14 7.5 14s1.5.67 1.5 1.5S8.33 17 7.5 17zm9 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm1.5-6H6V6h12v5z"/></svg>`;
@@ -15,24 +15,31 @@ const busIcon = L.divIcon({ className: 'custom-stop-icon', html: busSvg, iconSiz
 const tramIcon = L.divIcon({ className: 'custom-stop-icon', html: tramSvg, iconSize: [24, 24], iconAnchor: [12, 24], popupAnchor: [0, -24] });
 export const waypointIcon = L.divIcon({ className: 'custom-waypoint', html: '<div class="custom-waypoint-icon"></div>', iconSize: [12, 12], iconAnchor: [6, 6] });
 
-function isStopOrphan(stopId) {
+// ─────────────────────────────────────────────────────────────
+// Shared orphan Set — one pass over all operators/routes, ignores visibility.
+// Used by drawAllRoutes and by stops.js::toggleStopMode.
+// ─────────────────────────────────────────────────────────────
+export function buildUsedStopIdSet() {
+    const ids = new Set();
     for (let op in state.operators) {
-        for (let rte in state.operators[op].routes) {
-            if (state.operators[op].routes[rte].stopRefs.some(r => r.id === stopId)) return false;
+        const routes = state.operators[op].routes || {};
+        for (let rte in routes) {
+            const refs = routes[rte].stopRefs || [];
+            for (const r of refs) if (r && r.id) ids.add(r.id);
         }
     }
-    return true;
+    return ids;
 }
 
-export function initLayerGroups() { 
-    for (let op in state.operators) { 
+export function initLayerGroups() {
+    for (let op in state.operators) {
         const routes = state.operators[op].routes || {};
-        for (let rte in routes) { const key = `${op}||${rte}`; if (!state.routeLayerGroups[key]) state.routeLayerGroups[key] = L.layerGroup(); } 
-    } 
+        for (let rte in routes) { const key = `${op}||${rte}`; if (!state.routeLayerGroups[key]) state.routeLayerGroups[key] = L.layerGroup(); }
+    }
 }
 
 export function updateAllLayerVisibilities() {
-    for (let op in state.operators) { 
+    for (let op in state.operators) {
         const routes = state.operators[op].routes || {};
         for (let rte in routes) {
             const key = `${op}||${rte}`; const isVisible = state.operators[op].visible && state.operators[op].routes[rte].visible;
@@ -57,12 +64,38 @@ function computeVisibleStopIds() {
     return ids;
 }
 
+function renderPopulationLine(s) {
+    const val = (s.population || 0).toLocaleString();
+    const source = s.populationSource;
+    if (source === "json") {
+        return `<span style="color:#198754;">Pop:</span> ${val} <span style="color:#6c757d; font-size:11px;">(JSON)</span><br>`;
+    }
+    if (source === "worldpop") {
+        return `<span style="color:#0d6efd;">Pop:</span> ${val} <span style="color:#0d6efd; font-size:11px;">(WorldPop)</span><br>`;
+    }
+    const reason = s.populationSourceReason;
+    let rt = "";
+    if (reason === "outside") rt = " — outside";
+    else if (reason === "error") rt = " — data error";
+    else if (reason === "pending") rt = " — loading";
+    return `<span style="color:#dc3545;">Pop:</span> <span style="color:#dc3545;">${val} (estimate${rt})</span><br>`;
+}
+
+function renderPOILine(s) {
+    const val = (s.pois || 0).toLocaleString();
+    if (s.poisSource === "estimate") {
+        return `<span style="color:#dc3545;">POIs:</span> <span style="color:#dc3545;">${val} (estimate)</span><br>`;
+    }
+    return `<span style="color:#0d6efd;">POIs:</span> ${val}<br>`;
+}
+
 export function drawAllRoutes() {
-    globalMarkerLayer.clearLayers(); catchmentLayer.clearLayers(); 
-    
+    globalMarkerLayer.clearLayers(); catchmentLayer.clearLayers();
+
     const canEditGlobally = !state.isViewingShared && !state.isWorkspaceLocked;
     const canEditActive = window.canEditActiveRoute();
     const visibleStopIds = computeVisibleStopIds();
+    const usedStopIds = buildUsedStopIdSet();
 
     // ── Catchments ──
     if (state.showCatchment) {
@@ -88,129 +121,137 @@ export function drawAllRoutes() {
                 }).addTo(catchmentLayer);
             }
         } else {
-            if (state.activeRouteName && state.activeOperatorName) { 
-                const routeRefs = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.stopRefs; 
+            if (state.activeRouteName && state.activeOperatorName) {
+                const routeRefs = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.stopRefs;
                 if (routeRefs) {
-                    const routeColor = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.color || "#0d6efd"; 
-                    routeRefs.forEach(ref => { 
-                        const s = state.stopDatabase[ref.id]; 
-                        if (s && !s.isWaypoint && !isNaN(s.lat) && !isNaN(s.lon)) { 
-                            L.circle([s.lat, s.lon], { radius: 400, color: routeColor, fillColor: routeColor, fillOpacity: 0.15, weight: 2, dashArray: '4, 4' }).addTo(catchmentLayer); 
-                        } 
-                    }); 
+                    const routeColor = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.color || "#0d6efd";
+                    routeRefs.forEach(ref => {
+                        const s = state.stopDatabase[ref.id];
+                        if (s && !s.isWaypoint && !isNaN(s.lat) && !isNaN(s.lon)) {
+                            L.circle([s.lat, s.lon], { radius: 400, color: routeColor, fillColor: routeColor, fillOpacity: 0.15, weight: 2, dashArray: '4, 4' }).addTo(catchmentLayer);
+                        }
+                    });
                 }
             }
         }
     }
-    
+
     // ── Markers ──
     const shouldRenderMarkers = state.inventoryMode || !!state.activeRouteName;
     if (shouldRenderMarkers) {
         for (let id in state.stopDatabase) {
             try {
-                const s = state.stopDatabase[id]; 
-                if (isNaN(s.lat) || isNaN(s.lon)) continue; 
+                const s = state.stopDatabase[id];
+                if (isNaN(s.lat) || isNaN(s.lon)) continue;
 
                 const renderable = state.inventoryMode || visibleStopIds.has(id);
                 if (!renderable) continue;
 
-                let isUsedByActive = false; 
-                if (state.activeRouteName && state.activeOperatorName) { 
-                    isUsedByActive = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.stopRefs?.some(r => r.id === id) || false; 
+                let isUsedByActive = false;
+                if (state.activeRouteName && state.activeOperatorName) {
+                    isUsedByActive = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.stopRefs?.some(r => r.id === id) || false;
                 }
 
-                const orphan = isStopOrphan(id);
-                
-                let marker; 
-                if (s.isWaypoint) { 
-                    marker = L.marker([s.lat, s.lon], { icon: waypointIcon }).addTo(globalMarkerLayer); 
-                } else { 
+                const orphan = !usedStopIds.has(id);
+
+                let marker;
+                if (s.isWaypoint) {
+                    marker = L.marker([s.lat, s.lon], { icon: waypointIcon }).addTo(globalMarkerLayer);
+                } else {
                     const icon = s.stopType === "tram" ? tramIcon : busIcon;
-                    marker = L.marker([s.lat, s.lon], { icon: icon }).addTo(globalMarkerLayer); 
+                    marker = L.marker([s.lat, s.lon], { icon: icon }).addTo(globalMarkerLayer);
                 }
-                
-                if (canEditGlobally) { 
-                    if (marker.dragging) marker.dragging.enable(); 
-                    marker.on('dragend', async function(e) { 
+
+                if (canEditGlobally) {
+                    if (marker.dragging) marker.dragging.enable();
+                    marker.on('dragend', async function(e) {
                         state.pendingFetches++;
                         try {
-                            const newLatLng = e.target.getLatLng(); 
-                            state.stopDatabase[id].lat = newLatLng.lat; 
-                            state.stopDatabase[id].lon = newLatLng.lng; 
+                            const newLatLng = e.target.getLatLng();
+                            state.stopDatabase[id].lat = newLatLng.lat;
+                            state.stopDatabase[id].lon = newLatLng.lng;
                             bumpStopVersion(id);
-                            window.saveState();
-                            if (!state.stopDatabase[id].isWaypoint) { 
-                                const [newPop, newPois] = await Promise.all([fetchPopulation(newLatLng.lat, newLatLng.lng), fetchPOIs(newLatLng.lat, newLatLng.lng)]); 
-                                state.stopDatabase[id].population = newPop; 
-                                state.stopDatabase[id].pois = newPois;
+                            if (!state.stopDatabase[id].isWaypoint) {
+                                const [popResult, poiResult] = await Promise.all([
+                                    fetchPopulation(newLatLng.lat, newLatLng.lng),
+                                    fetchPOIs(newLatLng.lat, newLatLng.lng)
+                                ]);
+                                state.stopDatabase[id].population = popResult.value;
+                                state.stopDatabase[id].populationSource = popResult.source;
+                                state.stopDatabase[id].populationSourceReason = popResult.reason || null;
+                                state.stopDatabase[id].pois = poiResult.value;
+                                state.stopDatabase[id].poisSource = poiResult.source;
                                 bumpStopVersion(id);
-                            } 
+                            }
+                            window.saveState();
                             await window.refreshAffectedSegments(id);
                         } finally {
                             state.pendingFetches--;
                         }
-                    }); 
-                } else { 
-                    if (marker.dragging) marker.dragging.disable(); 
+                    });
+                } else {
+                    if (marker.dragging) marker.dragging.disable();
                 }
-                
-                let popupHTML = s.isWaypoint ? `<b>${s.name || 'Waypoint'}</b> (Waypoint)<br>` : `<b>${s.name || 'Stop'}</b><br><span style="color:#198754;">Pop:</span> ${s.population?.toLocaleString() || 0}<br><span style="color:#0d6efd;">POIs:</span> ${s.pois?.toLocaleString() || 0}<br>`;
-                
-                if (canEditGlobally) { 
+
+                let popupHTML = s.isWaypoint
+                    ? `<b>${s.name || 'Waypoint'}</b> (Waypoint)<br>`
+                    : `<b>${s.name || 'Stop'}</b><br>${renderPopulationLine(s)}${renderPOILine(s)}`;
+
+                if (canEditGlobally) {
                     if (!s.isWaypoint && orphan) {
                         popupHTML += `<button class="popup-btn toggle-stop-mode-btn" data-id="${id}">${s.stopType === 'tram' ? '🚌 Make Bus' : '🚋 Make Tram'}</button>`;
                     }
 
-                    if (isUsedByActive && canEditActive) { 
-                        popupHTML += `<button class="popup-btn toggle-stop-type-btn" data-id="${id}">🔄 Make ${s.isWaypoint ? 'Stop' : 'Waypoint'}</button><button class="popup-btn danger remove-stop-btn" data-id="${id}">🗑️ Remove from Route</button>`; 
+                    if (isUsedByActive && canEditActive) {
+                        popupHTML += `<button class="popup-btn toggle-stop-type-btn" data-id="${id}">🔄 Make ${s.isWaypoint ? 'Stop' : 'Waypoint'}</button><button class="popup-btn danger remove-stop-btn" data-id="${id}">🗑️ Remove from Route</button>`;
                     } else if (!isUsedByActive && canEditActive && s.stopType !== 'tram') {
-                        popupHTML += `<button class="popup-btn success add-stop-btn" data-id="${id}">🔗 Add to Active Route</button>`; 
+                        popupHTML += `<button class="popup-btn success add-stop-btn" data-id="${id}">🔗 Add to Active Route</button>`;
                     }
                     popupHTML += `<button class="popup-btn rename-stop-btn" data-id="${id}">✏️ Rename</button>`;
-                    popupHTML += `<button class="popup-btn dark delete-stop-btn" data-id="${id}">💀 Delete Globally</button>`; 
+                    popupHTML += `<button class="popup-btn dark delete-stop-btn" data-id="${id}">💀 Delete Globally</button>`;
                 }
-                
+
                 marker.bindPopup(popupHTML);
-                marker.on('popupopen', () => { 
-                    const popupEl = marker.getPopup()?.getElement(); 
+                marker.on('popupopen', () => {
+                    const popupEl = marker.getPopup()?.getElement();
                     if (!popupEl) return;
-                    popupEl.querySelector('.toggle-stop-mode-btn')?.addEventListener('click', () => window.toggleStopMode(id)); 
-                    popupEl.querySelector('.toggle-stop-type-btn')?.addEventListener('click', () => window.toggleStopType(id)); 
-                    popupEl.querySelector('.rename-stop-btn')?.addEventListener('click', () => window.renameStop(id)); 
-                    popupEl.querySelector('.remove-stop-btn')?.addEventListener('click', () => window.removeStopFromRoute(id)); 
-                    popupEl.querySelector('.delete-stop-btn')?.addEventListener('click', () => window.deleteStopGlobally(id)); 
-                    popupEl.querySelector('.add-stop-btn')?.addEventListener('click', () => window.addStopToActiveRoute(id)); 
+                    popupEl.querySelector('.toggle-stop-mode-btn')?.addEventListener('click', () => window.toggleStopMode(id));
+                    popupEl.querySelector('.toggle-stop-type-btn')?.addEventListener('click', () => window.toggleStopType(id));
+                    popupEl.querySelector('.rename-stop-btn')?.addEventListener('click', () => window.renameStop(id));
+                    popupEl.querySelector('.remove-stop-btn')?.addEventListener('click', () => window.removeStopFromRoute(id));
+                    popupEl.querySelector('.delete-stop-btn')?.addEventListener('click', () => window.deleteStopGlobally(id));
+                    popupEl.querySelector('.add-stop-btn')?.addEventListener('click', () => window.addStopToActiveRoute(id));
                 });
             } catch (err) {
                 console.error("Error drawing marker:", id, err);
             }
         }
     }
-    
+
     // ── Polylines ──
-    for (let op in state.operators) { 
+    for (let op in state.operators) {
         const routes = state.operators[op].routes || {};
         for (let rte in routes) {
             try {
-                const key = `${op}||${rte}`; 
-                if (!state.routeLayerGroups[key]) continue; 
-                state.routeLayerGroups[key].clearLayers(); 
-                
-                const isActive = (op === state.activeOperatorName && rte === state.activeRouteName); 
-                const routeColor = routes[rte].color || "#0d6efd"; 
-                const isDashed = routes[rte].category === "proposed"; 
+                const key = `${op}||${rte}`;
+                if (!state.routeLayerGroups[key]) continue;
+                state.routeLayerGroups[key].clearLayers();
+
+                const isActive = (op === state.activeOperatorName && rte === state.activeRouteName);
+                const routeColor = routes[rte].color || "#0d6efd";
+                const isDashed = routes[rte].category === "proposed";
                 const opacity = isActive ? 1.0 : 0.6;
-                const weight = isActive ? 8 : 4; 
+                const weight = isActive ? 8 : 4;
 
                 const od = computeRouteOD(op, rte);
                 if (!od || od.segments.length === 0) continue;
 
                 for (let i = 0; i < od.segments.length; i++) {
                     const seg = od.segments[i];
-                    const s1 = state.stopDatabase[seg.startId]; 
-                    const s2 = state.stopDatabase[seg.endId]; 
+                    const s1 = state.stopDatabase[seg.startId];
+                    const s2 = state.stopDatabase[seg.endId];
                     if (!s1 || !s2) continue;
-                    
+
                     let fullLatLngs = seg.path && seg.path.length > 0 ? seg.path : [[s1.lat, s1.lon], [s2.lat, s2.lon]];
                     if (fullLatLngs.length < 2) continue;
 
@@ -221,8 +262,8 @@ export function drawAllRoutes() {
                         if (load > 250) lineColor = "#fd7e14";
                         if (load > 700) lineColor = "#dc3545";
                     }
-                    const line = L.polyline(fullLatLngs, { color: lineColor, weight: weight, opacity: opacity, dashArray: isDashed ? '8, 8' : null }).addTo(state.routeLayerGroups[key]); 
-                    if (isActive) line.bringToFront(); 
+                    const line = L.polyline(fullLatLngs, { color: lineColor, weight: weight, opacity: opacity, dashArray: isDashed ? '8, 8' : null }).addTo(state.routeLayerGroups[key]);
+                    if (isActive) line.bringToFront();
                     const segLoad = od.segmentLoads[i] || 0;
                     line.bindTooltip(`${rte}: ${s1.name} ➡️ ${s2.name}<br>${seg.dist.toFixed(2)} km · ${segLoad.toLocaleString()} pax`);
                 }
@@ -232,55 +273,63 @@ export function drawAllRoutes() {
 }
 
 map.on('click', async (e) => {
-    if (!state.isAddMode || !state.isFirebaseReady) return; 
+    if (!state.isAddMode || !state.isFirebaseReady) return;
     if (!window.canEditWorkspace()) return;
     if (!state.activeRouteName && !state.inventoryMode) return;
 
-    const lat = e.latlng.lat; const lon = e.latlng.lng; 
+    const lat = e.latlng.lat; const lon = e.latlng.lng;
     const isShiftClick = e.originalEvent.shiftKey;
     const makeWaypoint = isShiftClick && !!state.activeRouteName;
 
-    let existingStopId = null; 
-    for (let id in state.stopDatabase) { 
-        const s = state.stopDatabase[id]; 
-        if (getDistance(lat, lon, s.lat, s.lon) < 0.05) { existingStopId = id; break; } 
+    let existingStopId = null;
+    for (let id in state.stopDatabase) {
+        const s = state.stopDatabase[id];
+        if (getDistance(lat, lon, s.lat, s.lon) < 0.05) { existingStopId = id; break; }
     }
 
-    if (existingStopId) { 
+    if (existingStopId) {
         if (!state.activeRouteName || !state.activeOperatorName) return;
         const stop = state.stopDatabase[existingStopId];
         if (stop.stopType === "tram") {
             return alert("Cannot add a Tram stop to a Bus route. (Tram routes coming soon.)");
         }
         const activeRoute = state.operators[state.activeOperatorName].routes[state.activeRouteName];
-        if (activeRoute.stopRefs.length === 0 || activeRoute.stopRefs[activeRoute.stopRefs.length - 1].id !== existingStopId) { 
-            activeRoute.stopRefs.push({ id: existingStopId, isEndStop: false }); 
-            window.saveState(); 
-            window.updateRoutePaths(); 
-        } 
-        return; 
+        if (activeRoute.stopRefs.length === 0 || activeRoute.stopRefs[activeRoute.stopRefs.length - 1].id !== existingStopId) {
+            activeRoute.stopRefs.push({ id: existingStopId, isEndStop: false });
+            window.saveState();
+            window.updateRoutePaths();
+        }
+        return;
     }
-    
-    const tempMarker = L.marker([lat, lon]).addTo(map).bindPopup("🛰️ Fetching...").openPopup(); 
+
+    const tempMarker = L.marker([lat, lon]).addTo(map).bindPopup("🛰️ Fetching...").openPopup();
     let population = 0, pois = 0;
-    if (!makeWaypoint) { 
-        const results = await Promise.all([fetchPopulation(lat, lon), fetchPOIs(lat, lon)]); 
-        population = results[0]; 
-        pois = results[1]; 
+    let populationSource = null, populationSourceReason = null, poisSource = null;
+    if (!makeWaypoint) {
+        const [popResult, poiResult] = await Promise.all([
+            fetchPopulation(lat, lon),
+            fetchPOIs(lat, lon)
+        ]);
+        population = popResult.value;
+        populationSource = popResult.source;
+        populationSourceReason = popResult.reason || null;
+        pois = poiResult.value;
+        poisSource = poiResult.source;
     }
-    map.removeLayer(tempMarker); 
-    
+    map.removeLayer(tempMarker);
+
     const newId = `stop_${state.nextStopId++}`;
-    state.stopDatabase[newId] = { 
-        id: newId, lat, lon, population, pois, 
-        name: makeWaypoint ? `Waypoint ${state.nextStopId - 1}` : `Stop ${state.nextStopId - 1}`, 
-        isWaypoint: makeWaypoint, stopType: "bus", dataVersion: 0 
+    state.stopDatabase[newId] = {
+        id: newId, lat, lon, population, pois,
+        populationSource, populationSourceReason, poisSource,
+        name: makeWaypoint ? `Waypoint ${state.nextStopId - 1}` : `Stop ${state.nextStopId - 1}`,
+        isWaypoint: makeWaypoint, stopType: "bus", dataVersion: 0
     };
-    
+
     if (state.activeRouteName) {
         const activeRoute = state.operators[state.activeOperatorName].routes[state.activeRouteName];
-        activeRoute.stopRefs.push({ id: newId, isEndStop: false }); 
-        window.saveState(); 
+        activeRoute.stopRefs.push({ id: newId, isEndStop: false });
+        window.saveState();
         window.updateRoutePaths();
     } else {
         window.saveState();
