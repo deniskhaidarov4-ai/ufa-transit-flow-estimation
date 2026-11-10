@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Transit Network Flow Estimator - Ufa</title>
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://cdn.jsdelivr.net/npm/sortablejs@latest/Sortable.min.js"></script>
     <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -17,6 +18,18 @@
             <input type="password" id="authPassword" placeholder="Password">
             <div class="modal-actions"><button class="confirm-btn" id="loginBtn" style="width:100%;">Log In</button></div>
             <div id="authStatus" style="font-size: 13px; color: #198754; font-weight: bold; text-align: center;"></div>
+        </div>
+    </div>
+
+    <div id="needsReviewModal" class="modal-overlay">
+        <div class="modal-content">
+            <h3>⚠️ Segment Review Required</h3>
+            <p style="margin: 0; font-size: 13px; color: #495057;">A stop on this segment was moved more than 50 meters. Would you like to confirm the automatically fetched road path, or open the drawing editor to manually adjust it?</p>
+            <div class="modal-actions" style="margin-top: 15px; display: flex; gap: 6px;">
+                <button class="cancel-btn" id="reviewCancelBtn" style="flex: 1; padding: 8px;">Cancel</button>
+                <button class="action-btn secondary" id="reviewOsrmBtn" style="flex: 1; padding: 8px;">Confirm OSRM</button>
+                <button class="confirm-btn" id="reviewEditBtn" style="flex: 1; padding: 8px;">Open Editor</button>
+            </div>
         </div>
     </div>
 
@@ -174,7 +187,7 @@
 
         <div id="shareStatusBanner"></div>
         <div id="populationErrorBanner" class="error-banner" style="display:none;">⚠️ Population data failed to load. Showing placeholder estimates — do not rely on these numbers.</div>
-        <!-- v2.3.1.2: Voronoi refinement indicator -->
+        
         <div id="voronoiPendingBanner" style="display:none; background: #fff3cd; color: #664d03; padding: 8px 10px; border-radius: 6px; font-size: 12px; font-weight: bold; border-left: 4px solid #ffc107; margin-bottom: 8px;">
             ⏳ <span id="voronoiPendingText">0</span> stop(s) pending place refinement
         </div>
@@ -265,7 +278,7 @@
                 </div>
                 <div id="segmentsLegToggle" class="leg-toggle"></div>
                 <table id="segmentsTable">
-                    <thead><tr><th>Segment Load</th><th>Km</th><th>Flow</th></tr></thead>
+                    <thead><tr><th style="width: 24px;"></th><th>Segment Load</th><th>Km</th><th>Flow</th></tr></thead>
                     <tbody></tbody>
                 </table>
                 <div id="manageStopsContainer" style="margin-top: 10px;">
@@ -279,6 +292,10 @@
 
     <div id="map"></div>
     <div id="busyIndicator" class="busy-indicator">⟳ Recalculating…</div>
+
+    <div id="drawingBanner" style="display: none; position: fixed; top: 20px; left: 50%; transform: translateX(-50%); background: #198754; color: white; padding: 10px 20px; border-radius: 20px; font-weight: bold; z-index: 2000; box-shadow: 0 4px 12px rgba(0,0,0,0.2);">
+        ✏️ Drawing Mode: Click to add points. [Enter] to commit, [Backspace] to undo, [Esc] to cancel.
+    </div>
 
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <script type="module" src="app.js"></script>
