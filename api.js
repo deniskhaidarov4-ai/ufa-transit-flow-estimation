@@ -4,10 +4,11 @@ import { getRawJSONPopulation, isPopulationGridFailed, populationGrid } from './
 import { fetchOverpassBatch, fetchOverpassWithRetry, combineSignals } from './overpass.js';
 
 // v2.3.2: Centralized geometry retrieval.
-// Priority: override -> cache -> null (OSRM fetch).
-export function getSegmentGeometry(s1, s2, key) {
+// Priority: override -> cache -> null (caller falls back to OSRM).
+export function getSegmentGeometry(prevId, nextId) {
+    const key = `${prevId}||${nextId}`;
     if (state.segmentOverrides && state.segmentOverrides[key]) {
-        return state.segmentOverrides[key];
+        return state.segmentOverrides[key].path;
     }
     if (state.segmentCache && state.segmentCache[key]) {
         return state.segmentCache[key];
