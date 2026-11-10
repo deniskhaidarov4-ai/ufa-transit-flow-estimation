@@ -1,10 +1,9 @@
-// allocation.js — v2.3.1.9: Fixed stale cache for proposed routes.
-// computeAllocationSig now includes proposed routes in the signature so the
-// perRoute cache invalidates when a proposed route is added/edited.
+// allocation.js — v2.3.2: Uses getSegmentGeometry for manual override precedence.
 
 import { state } from './state.js';
 import { getRoadDistance } from './geo.js';
 import { computePlaces, computeRawOD, computeRawODSignature } from './places.js';
+import { getSegmentGeometry } from './api.js';
 
 export function getValidSegments(routeStopRefs) {
     if (!Array.isArray(routeStopRefs)) return [];
@@ -32,9 +31,10 @@ export function getValidSegments(routeStopRefs) {
                 const pLon = parseFloat(prev.lon);
                 if (!isNaN(pLat) && !isNaN(pLon)) {
                     const segKey = `${prevRef.id}||${s.id}`;
-                    const cachedPath = state.segmentCache[segKey];
-                    currentDist += getRoadDistance(cachedPath, prev, s);
-                    const stepPath = (cachedPath && Array.isArray(cachedPath) && cachedPath.length > 0) ? cachedPath : [[pLat, pLon], [lat, lon]];
+                    // v2.3.2: getSegmentGeometry prioritizes override -> cache.
+                    const geo = getSegmentGeometry(prev, s, segKey);
+                    currentDist += getRoadDistance(geo, prev, s);
+                    const stepPath = (geo && Array.isArray(geo) && geo.length > 0) ? geo : [[pLat, pLon], [lat, lon]];
                     if (currentPath.length === 0) currentPath.push(...stepPath);
                     else currentPath.push(...stepPath.slice(1));
                 }
@@ -91,10 +91,6 @@ function computeLegs(segments, segmentLoads, legBoardings) {
     return legs.filter(leg => leg.segmentIndices.some(i => !segments[i].isTerminalWaypoint));
 }
 
-// v2.3.1.8: Reconstruct the full ordered stop sequence for a leg, INCLUDING
-// the loop-closing duplicate. Used by matrix.js to validate O→D directionality
-// on loops — leg.stopIds is deduped and cannot distinguish "A→D" from "D→A"
-// when A appears at both ends of a closed loop.
 export function getLegStopSequence(leg, segments) {
     if (!leg || !leg.segmentIndices || !segments) return [];
     const seq = [];
@@ -171,10 +167,6 @@ function computeAllocationSig() {
     for (const op in state.operators) {
         for (const rte in state.operators[op].routes) {
             const route = state.operators[op].routes[rte];
-            // v2.3.1.9: Include ALL routes in the signature, not just current.
-            // Proposed routes don't participate in allocation, but their presence
-            // and geometry must invalidate the cache so they appear in perRoute
-            // for the matrix modal.
             const refsSig = route.stopRefs.map(r => `${r.id}:${r.isEndStop ? 1 : 0}`).join(',');
             parts.push(`${op}||${rte}||${route.category || 'current'}||${refsSig}`);
         }
@@ -198,7 +190,7 @@ function computeAllAllocations() {
     const pairCompetitors = {};
     const allocByCell = {};
     const rawByCell = {};
-    const floatLegBoardings = {}; // routeKey -> legIndex -> float
+    const floatLegBoardings = {};
 
     for (const op in state.operators) {
         for (const rte in state.operators[op].routes) {
@@ -258,7 +250,6 @@ function computeAllAllocations() {
                         const weights = pairs.map(p => pairWeight(p.so, p.sd));
                         const totalWeight = weights.reduce((a, b) => a + b, 0);
 
-                        // Proposed routes get 100% of raw demand
                         floatLegBoardings[routeKey][leg.legIndex] = (floatLegBoardings[routeKey][leg.legIndex] || 0) + raw;
 
                         if (totalWeight <= 0) {
@@ -309,7 +300,6 @@ function computeAllAllocations() {
                 const weights = pairs.map(p => pairWeight(p.so, p.sd));
                 const totalWeight = weights.reduce((a, b) => a + b, 0);
 
-                // Attribute the entire route share to the leg where this competitor lives
                 floatLegBoardings[c.routeKey][c.legIndex] = (floatLegBoardings[c.routeKey][c.legIndex] || 0) + routeShare;
 
                 if (totalWeight <= 0) {
@@ -349,7 +339,6 @@ function computeAllAllocations() {
         const intAlloc = largestRemainderRound(floatAlloc, targetAlloc);
         const intRaw = largestRemainderRound(floatRaw, targetRaw);
         
-        // Round leg splits against the exact same target, ensuring perfect sync
         const intLegBoardings = largestRemainderRound(floatLegBoardings[routeKey] || {}, targetAlloc);
 
         const bestAlloc = {};
@@ -407,8 +396,6 @@ function computeAllAllocations() {
             }
         }
 
-        // v2.3.1.8: Proposed routes do not participate in allocation, so their
-        // leg boardings must be zero.
         const legBoardingsToUse = struct.category === 'current' ? intLegBoardings : {};
         const legsComputed = computeLegs(segments, segmentLoads, legBoardingsToUse);
 
