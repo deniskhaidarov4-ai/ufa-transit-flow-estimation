@@ -52,7 +52,8 @@ export function getAffectedSegmentKeys(stopId) {
     return keys;
 }
 
-// solveBeta0 — network-total fit (Option B)
+// v2.3.1.2: solveBeta0 uses totalBoardingsFloat (pre-rounded) for mathematical
+// stability. UI displays integer totals; calibration fits against floats.
 export function solveBeta0() {
     let sumObserved = 0;
     let count = 0;
