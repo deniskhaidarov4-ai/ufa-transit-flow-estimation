@@ -34,20 +34,23 @@ export const state = {
     modelVersion: 1,
     routeODCache: {},
     segmentCache: {},
-    segmentOverrides: {}, // v2.3.2: Manual segment overrides
+    segmentOverrides: {},
     segmentCacheVersion: 0,
-    // v2.3.0 — Network Demand
     placeNameOverrides: {},
     placeCache: { result: null, sig: null },
     rawODCache: { result: null, sig: null },
-    // v2.3.1 — Allocation
     allocationSensitivity: 5,
     allocatedCache: { sig: null, perRoute: {}, summary: null },
     matrixView: 'allocated',
     _migratedBeta0_2_3_1: false,
     // v2.3.2 — UI optimization signatures
     _manageStopsSig: null,
-    _legToggleSig: null
+    _legToggleSig: null,
+    _expandedSegments: new Set(),
+    // v2.3.2 — Drawing Mode
+    drawingMode: false,
+    drawingSegmentKey: null,
+    drawingVertices: []
 };
 
 Object.defineProperty(state, 'isSavingLocally', {
