@@ -1,5 +1,4 @@
-// allocation.js — v2.3.2: Uses getSegmentGeometry for manual override precedence.
-
+// allocation.js — v2.3.2: getValidSegments builds subSegments array for the drawing editor.
 import { state } from './state.js';
 import { getRoadDistance } from './geo.js';
 import { computePlaces, computeRawOD, computeRawODSignature } from './places.js';
@@ -11,6 +10,7 @@ export function getValidSegments(routeStopRefs) {
     let currentStartId = null; 
     let currentDist = 0;
     let currentPath = [];
+    let currentSubSegments = [];
     let lastStopId = null;
     let legIndex = 0;
 
@@ -30,13 +30,18 @@ export function getValidSegments(routeStopRefs) {
                 const pLat = parseFloat(prev.lat);
                 const pLon = parseFloat(prev.lon);
                 if (!isNaN(pLat) && !isNaN(pLon)) {
-                    const segKey = `${prevRef.id}||${s.id}`;
-                    // v2.3.2: getSegmentGeometry prioritizes override -> cache.
-                    const geo = getSegmentGeometry(prev, s, segKey);
-                    currentDist += getRoadDistance(geo, prev, s);
+                    const subKey = `${prevRef.id}||${s.id}`;
+                    const geo = getSegmentGeometry(prevRef.id, s.id);
+                    const hopDist = getRoadDistance(geo, prev, s);
+                    currentDist += hopDist;
                     const stepPath = (geo && Array.isArray(geo) && geo.length > 0) ? geo : [[pLat, pLon], [lat, lon]];
+                    
                     if (currentPath.length === 0) currentPath.push(...stepPath);
                     else currentPath.push(...stepPath.slice(1));
+                    
+                    currentSubSegments.push({
+                        fromId: prevRef.id, toId: s.id, key: subKey, dist: hopDist
+                    });
                 }
             }
         }
@@ -48,18 +53,21 @@ export function getValidSegments(routeStopRefs) {
                 segments.push({ 
                     startId: currentStartId, endId: s.id, dist: currentDist, 
                     isEndStop: ref.isEndStop, isTerminalWaypoint: false,
-                    legIndex, path: [...currentPath] 
+                    legIndex, path: [...currentPath], subSegments: [...currentSubSegments]
                 }); 
                 if (ref.isEndStop) legIndex++;
             }
-            currentStartId = s.id; currentDist = 0; currentPath = []; 
+            currentStartId = s.id; 
+            currentDist = 0; 
+            currentPath = []; 
+            currentSubSegments = [];
         }
     }
 
     if (currentStartId !== null && lastStopId !== null && lastStopId !== currentStartId) {
         segments.push({
             startId: currentStartId, endId: lastStopId, dist: currentDist,
-            isEndStop: false, isTerminalWaypoint: true, legIndex, path: [...currentPath]
+            isEndStop: false, isTerminalWaypoint: true, legIndex, path: [...currentPath], subSegments: [...currentSubSegments]
         });
     }
     return segments;
@@ -338,7 +346,6 @@ function computeAllAllocations() {
 
         const intAlloc = largestRemainderRound(floatAlloc, targetAlloc);
         const intRaw = largestRemainderRound(floatRaw, targetRaw);
-        
         const intLegBoardings = largestRemainderRound(floatLegBoardings[routeKey] || {}, targetAlloc);
 
         const bestAlloc = {};
