@@ -1,11 +1,6 @@
 // matrix.js — v2.3.1.5: Fixed render order so out-of-span checks happen 
 // before checking for cell values. Prevents double-counting cells from 
 // opposite legs of out-and-back routes.
-//
-// Cell states:
-//   —: out of span (backward, diagonal, or cross-leg barrier)
-//   0: in-span but no demand (intra-place, zero weight, or zero raw)
-//   N: in-span allocation
 
 import { state } from './state.js';
 import { computeRouteOD } from './allocation.js';
@@ -64,8 +59,6 @@ function renderCell(od, so, sd, currentLeg) {
     if (so === sd) return { cls: 'matrix-cell-zero', text: '0', title: UNIVERSAL_ZERO_TOOLTIP };
 
     // 1. Determine if this pair is physically out of span based on leg order.
-    // This MUST happen before checking for a value, otherwise cells from other 
-    // legs (e.g. the forward trip) will bleed into the reverse leg's matrix.
     let isOutOfSpan = false;
     if (currentLeg) {
         const soIdx = currentLeg.stopIds.indexOf(so);
