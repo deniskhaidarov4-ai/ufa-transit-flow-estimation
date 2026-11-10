@@ -46,6 +46,11 @@ select { flex-grow: 1; padding: 8px; border-radius: 6px; border: 1px solid #ced4
 .route-action-btn { cursor: pointer; font-size: 13px; padding: 1px 3px; border-radius: 3px; transition: background 0.1s; user-select: none; line-height: 1; }
 .route-action-btn:hover { background: #e2e6ea; }
 
+/* v2.3.2.1 Restored Badges */
+.badge { font-size: 10px; padding: 2px 6px; border-radius: 10px; font-weight: bold; color: white; cursor: pointer; display: inline-block; margin-left: 4px; }
+.badge.current { background: #198754; }
+.badge.proposed { background: #6c757d; }
+
 /* v2.3.2 Manage Stops */
 .stop-list-item { display: flex; justify-content: space-between; align-items: center; padding: 6px 4px; font-size: 13px; border-bottom: 1px solid #f1f3f5; background: white; }
 .stop-list-item.sortable-ghost { opacity: 0.4; background: #e7f1ff; }
@@ -93,6 +98,12 @@ select { flex-grow: 1; padding: 8px; border-radius: 6px; border: 1px solid #ced4
 .modal-actions button { width: auto; padding: 8px 16px; }
 .modal-actions .cancel-btn { background: #6c757d; }
 .modal-actions .confirm-btn { background: #198754; }
+
+/* v2.3.2.1 Floating Drawing Widget */
+#drawingWidget { display: none; position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); width: 320px; background: white; border-radius: 8px; box-shadow: 0 4px 15px rgba(0,0,0,0.3); z-index: 4000; flex-direction: column; padding: 12px; gap: 8px; }
+.dw-list-item { padding: 4px 8px; background: #f8f9fa; border-radius: 4px; font-size: 12px; display: flex; align-items: center; cursor: grab; border: 1px solid #dee2e6; margin-bottom: 2px; }
+.dw-list-item:active { cursor: grabbing; }
+.dw-list-item.sortable-ghost { opacity: 0.4; background: #e7f1ff; }
 
 /* User Status & Workspace Settings */
 #userStatusBar { font-size: 12px; background: #e7f1ff; color: #0d6efd; padding: 8px; border-radius: 6px; display: flex; justify-content: space-between; align-items: center; font-weight: bold; flex-wrap: wrap; gap: 5px;}
