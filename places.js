@@ -1,6 +1,12 @@
-// places.js — v2.3.0: Network Demand + v2.3.1: computeRawODSignature export.
-// Owns place clustering, raw OD computation, place naming, and the
-// Network Demand modal. Routes and allocation live elsewhere.
+// places.js — v2.3.0 Network Demand + v2.3.1 signature export
+//                       + v2.3.1.2 Voronoi-aware magnitude.
+//
+// Place population = sum of member stops' exclusivePopulation when all
+// members have been refined; falls back to max(member.population) when any
+// member is still pending. This preserves no-double-count protection while
+// pending, and switches to overlap-corrected sums once Voronoi is ready.
+//
+// POI magnitude still uses max(members.pois) — POI Voronoi deferred.
 
 import { state } from './state.js';
 import { getDistance } from './geo.js';
@@ -26,13 +32,12 @@ function computePlaceSignature() {
         const lat = parseFloat(s.lat);
         const lon = parseFloat(s.lon);
         if (isNaN(lat) || isNaN(lon)) continue;
+        // dataVersion bumps whenever exclusivePopulation changes
         hash += `${id}:${lat.toFixed(6)}:${lon.toFixed(6)}:${s.dataVersion || 0}|`;
     }
     return `minKm=${minKm}|${hash}`;
 }
 
-// v2.3.1: exported for allocation.js so computeAllocationSig can derive a
-// fresh signature without depending on state.rawODCache being populated.
 export function computeRawODSignature() {
     const placeSig = computePlaceSignature();
     const b0 = state.sliders?.b0 ?? 1.5;
@@ -106,18 +111,33 @@ export function computePlaces() {
     const places = clusters.map((cluster, idx) => {
         const memberStopIds = cluster.memberIds.slice().sort(compareStopIds);
         const centroid = computeCentroid(memberStopIds);
-        let population = 0, pois = 0, hasEstimatedData = false;
+
+        let anyExclusiveMissing = false;
+        let sumExclusive = 0;
+        let maxNaivePop = 0;
+        let pois = 0;
+        let hasEstimatedData = false;
         let highestPopMember = null, highestPop = -1;
+
         for (const id of memberStopIds) {
             const s = state.stopDatabase[id];
             if (!s) continue;
-            const p = s.population || 0;
+            const naivePop = s.population || 0;
+            if (s.exclusivePopulation !== undefined) {
+                sumExclusive += s.exclusivePopulation;
+            } else {
+                anyExclusiveMissing = true;
+            }
+            if (naivePop > maxNaivePop) maxNaivePop = naivePop;
             const pi = s.pois || 0;
-            if (p > population) population = p;
             if (pi > pois) pois = pi;
-            if (s.poisSource === 'estimate') hasEstimatedData = true;
-            if (p > highestPop) { highestPop = p; highestPopMember = s; }
+            if (s.poisSource === 'estimate' || s.exclusivePopulation === undefined) hasEstimatedData = true;
+            if (naivePop > highestPop) { highestPop = naivePop; highestPopMember = s; }
         }
+
+        // Magnitude: exclusive sum when ready, max(naive) as safe fallback
+        const population = anyExclusiveMissing ? maxNaivePop : sumExclusive;
+
         let autoName = highestPopMember?.name || `Place ${idx + 1}`;
         if (memberStopIds.length > 1) autoName += ` (+${memberStopIds.length - 1})`;
         return { id: `place_${idx}`, memberStopIds, centroid, population, pois, hasEstimatedData, name: autoName };
@@ -246,7 +266,7 @@ function renderNetworkDemand() {
         }
         summaryEl.innerHTML = `<b>Total raw demand:</b> ${totalTrips.toLocaleString()} trips across ${rowPlaces.length} place${rowPlaces.length === 1 ? '' : 's'}.${extra}`;
     }
-    if (footerEl) footerEl.innerHTML = '* includes stops with estimated data (Overpass unavailable or pending).';
+    if (footerEl) footerEl.innerHTML = '* includes stops with estimated or pending place-refinement data.';
 
     container.querySelectorAll('th[data-place-id]').forEach(th => {
         th.addEventListener('click', () => {
