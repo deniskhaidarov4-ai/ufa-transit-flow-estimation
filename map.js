@@ -3,6 +3,7 @@ import { computeRouteOD, bumpStopVersion, invalidateSegmentsForStop, recalculate
 import { fetchStopData } from './api.js';
 import { getDistance } from './geo.js';
 import { populationGrid } from './grid.js';
+import { saveState } from './firebase.js';
 
 export const map = L.map('map').setView([54.735, 55.958], 12);
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap contributors' }).addTo(map);
@@ -10,6 +11,10 @@ L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution:
 export const globalMarkerLayer = L.layerGroup().addTo(map); 
 export const catchmentLayer = L.layerGroup().addTo(map);
 let populationLayer = null;
+
+// Drawing Layer
+let drawingLayer = L.layerGroup().addTo(map);
+let previewPolyline = null;
 
 const busSvg = `<svg viewBox="0 0 24 24" width="24" height="24" fill="#0d6efd" stroke="#ffffff" stroke-width="1.5" stroke-linejoin="round"><path d="M4 16c0 .88.39 1.67 1 2.22V20c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1h8v1c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1.78c.61-.55 1-1.34 1-2.22V6c0-3.5-3.58-4-8-4s-8 .5-8 4v10zm3.5 1c-.83 0-1.5-.67-1.5-1.5S6.67 14 7.5 14s1.5.67 1.5 1.5S8.33 17 7.5 17zm9 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm1.5-6H6V6h12v5z"/></svg>`;
 const tramSvg = `<svg viewBox="0 0 24 24" width="24" height="24" fill="#0d6efd" stroke="#ffffff" stroke-width="1.5" stroke-linejoin="round"><path d="M19 16.94V8.5c0-2.79-2.61-3.4-6.01-3.49l.76-1.51H17V2H7v1.5h4.75l-.76 1.52C7.86 5.11 5 5.73 5 8.5v8.44c0 1.45 1.19 2.66 2.59 2.97L6 21.5v.5h2.23l2-2H14l2 2h2v-.5L16.5 20h-.08c1.4-.31 2.58-1.52 2.58-2.97zm-7-3.94c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm-4.5-6h9v4h-9v-4zm-1.5 9.88c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm9 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5z"/></svg>`;
@@ -197,14 +202,43 @@ export function drawAllRoutes() {
                 let marker; 
                 if (s.isWaypoint) marker = L.marker([s.lat, s.lon], { icon: waypointIcon }).addTo(globalMarkerLayer); 
                 else { const icon = s.stopType === "tram" ? tramIcon : busIcon; marker = L.marker([s.lat, s.lon], { icon: icon }).addTo(globalMarkerLayer); }
+                
                 if (canEditGlobally) { 
                     if (marker.dragging) marker.dragging.enable(); 
                     marker.on('dragend', function(e) { 
                         const newLatLng = e.target.getLatLng(); 
                         const stop = state.stopDatabase[id];
                         if (!stop) return;
+                        const oldLat = stop.lat, oldLon = stop.lon;
                         stop.lat = newLatLng.lat; stop.lon = newLatLng.lng; 
-                        // v2.3.1.2: invalidate this stop's Voronoi attribution
+                        
+                        // v2.3.2 needsReview check
+                        const distMovedKm = getDistance(oldLat, oldLon, stop.lat, stop.lon);
+                        if (distMovedKm > 0.05) {
+                            for (const op in state.operators) {
+                                for (const rte in state.operators[op].routes) {
+                                    const refs = state.operators[op].routes[rte].stopRefs;
+                                    const idx = refs.findIndex(r => r.id === id);
+                                    if (idx > -1) {
+                                        if (idx > 0) {
+                                            const k = `${refs[idx-1].id}||${id}`;
+                                            if (state.segmentOverrides[k]) {
+                                                state.segmentOverrides[k].needsReview = true;
+                                                state.segmentOverrides[k].reviewReason = 'stop_moved';
+                                            }
+                                        }
+                                        if (idx < refs.length - 1) {
+                                            const k = `${id}||${refs[idx+1].id}`;
+                                            if (state.segmentOverrides[k]) {
+                                                state.segmentOverrides[k].needsReview = true;
+                                                state.segmentOverrides[k].reviewReason = 'stop_moved';
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         delete stop.exclusivePopulation;
                         bumpStopVersion(id);
                         invalidateSegmentsForStop(id);
@@ -304,7 +338,15 @@ export function drawAllRoutes() {
                     }
 
                     const line = L.polyline(fullLatLngs, { color: lineColor, weight, opacity, dashArray }).addTo(state.routeLayerGroups[key]); 
-                    if (isActive) line.bringToFront(); 
+                    if (isActive) {
+                        line.bringToFront(); 
+                        line.on('contextmenu', function(e) {
+                            L.DomEvent.preventDefault(e);
+                            if (!window.canEditActiveRoute() || !seg.subSegments || seg.subSegments.length === 0) return;
+                            const sub = seg.subSegments[0];
+                            window.startSegmentDraw(sub.key, sub.fromId, sub.toId);
+                        });
+                    }
                     const segLoad = od.segmentLoads[i] || 0;
                     if (seg.isTerminalWaypoint) line.bindTooltip(`${rte}: ${s1.name} ➡️ ${s2.name} (waypoint)`);
                     else if (isProposed && state.globalColorMode === 'flow') line.bindTooltip(`${rte}: ${s1.name} ➡️ ${s2.name}<br>${seg.dist.toFixed(2)} km (proposed — no allocation)`);
@@ -315,7 +357,73 @@ export function drawAllRoutes() {
     }
 }
 
+// ─────────────────────────────────────────────────────────────
+// v2.3.2 — Drawing Mode
+// ─────────────────────────────────────────────────────────────
+window.startSegmentDraw = function(key, fromId, toId) {
+    if (!window.canEditActiveRoute()) return;
+    state.drawingMode = true;
+    state.drawingSegmentKey = key;
+    state.drawingVertices = [];
+    
+    document.getElementById('drawingBanner').style.display = 'block';
+    map.getContainer().style.cursor = 'crosshair';
+    
+    drawingLayer.clearLayers();
+    const s1 = state.stopDatabase[fromId];
+    const s2 = state.stopDatabase[toId];
+    
+    L.circleMarker([s1.lat, s1.lon], { radius: 6, color: '#198754', fillColor: '#198754', fillOpacity: 1 }).addTo(drawingLayer);
+    L.circleMarker([s2.lat, s2.lon], { radius: 6, color: '#198754', fillColor: '#198754', fillOpacity: 1 }).addTo(drawingLayer);
+};
+
+window.cancelSegmentDraw = function() {
+    state.drawingMode = false;
+    state.drawingSegmentKey = null;
+    state.drawingVertices = [];
+    document.getElementById('drawingBanner').style.display = 'none';
+    map.getContainer().style.cursor = '';
+    drawingLayer.clearLayers();
+    if (previewPolyline) { map.removeLayer(previewPolyline); previewPolyline = null; }
+};
+
+window.commitSegmentDraw = function() {
+    if (state.drawingVertices.length < 1) return alert("Add at least 1 intermediate vertex.");
+    const key = state.drawingSegmentKey;
+    if (!key) return;
+    
+    const parts = key.split('||');
+    const s1 = state.stopDatabase[parts[0]];
+    const s2 = state.stopDatabase[parts[1]];
+    if (!s1 || !s2) return;
+
+    const finalPath = [[s1.lat, s1.lon], ...state.drawingVertices, [s2.lat, s2.lon]];
+    
+    state.segmentOverrides[key] = {
+        path: finalPath,
+        drawnAt: Date.now(),
+        needsReview: false
+    };
+    
+    window.cancelSegmentDraw();
+    window.bumpSegmentCacheVersion();
+    drawAllRoutes();
+    recalculateModel();
+    saveState();
+};
+
 map.on('click', async (e) => {
+    if (state.drawingMode) {
+        state.drawingVertices.push([e.latlng.lat, e.latlng.lng]);
+        if (previewPolyline) map.removeLayer(previewPolyline);
+        const key = state.drawingSegmentKey;
+        const parts = key.split('||');
+        const s1 = state.stopDatabase[parts[0]];
+        const s2 = state.stopDatabase[parts[1]];
+        previewPolyline = L.polyline([[s1.lat, s1.lon], ...state.drawingVertices, [s2.lat, s2.lon]], { color: '#6c757d', weight: 4, dashArray: '6, 6', opacity: 0.4 }).addTo(map);
+        return;
+    }
+    
     if (!state.isAddMode || !state.isFirebaseReady) return; 
     if (!window.canEditWorkspace()) return;
     if (!state.activeRouteName && !state.inventoryMode) return;
@@ -372,4 +480,26 @@ map.on('click', async (e) => {
             if (window.updateRetryButton) window.updateRetryButton();
         }
     })();
+});
+
+window.addEventListener('keydown', (e) => {
+    if (!state.drawingMode) return;
+    if (e.key === 'Escape') {
+        window.cancelSegmentDraw();
+    } else if (e.key === 'Backspace') {
+        e.preventDefault();
+        state.drawingVertices.pop();
+        if (previewPolyline) map.removeLayer(previewPolyline);
+        const key = state.drawingSegmentKey;
+        const parts = key.split('||');
+        const s1 = state.stopDatabase[parts[0]];
+        const s2 = state.stopDatabase[parts[1]];
+        if (state.drawingVertices.length > 0) {
+            previewPolyline = L.polyline([[s1.lat, s1.lon], ...state.drawingVertices, [s2.lat, s2.lon]], { color: '#6c757d', weight: 4, dashArray: '6, 6', opacity: 0.4 }).addTo(map);
+        } else {
+            previewPolyline = L.polyline([[s1.lat, s1.lon], [s2.lat, s2.lon]], { color: '#6c757d', weight: 4, dashArray: '6, 6', opacity: 0.4 }).addTo(map);
+        }
+    } else if (e.key === 'Enter') {
+        window.commitSegmentDraw();
+    }
 });
