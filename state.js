@@ -38,7 +38,12 @@ export const state = {
     // v2.3.0 — Network Demand
     placeNameOverrides: {},
     placeCache: { result: null, sig: null },
-    rawODCache: { result: null, sig: null }
+    rawODCache: { result: null, sig: null },
+    // v2.3.1 — Allocation
+    allocationSensitivity: 5,
+    allocatedCache: { sig: null, perRoute: {}, summary: null },
+    matrixView: 'allocated',
+    _migratedBeta0_2_3_1: false
 };
 
 Object.defineProperty(state, 'isSavingLocally', {
