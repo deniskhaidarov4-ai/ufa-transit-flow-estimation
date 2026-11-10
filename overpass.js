@@ -3,6 +3,10 @@
 // combined via AbortSignal.any (fallback for older browsers). Batch fetching
 // returns partial results on abort instead of throwing — the caller decides
 // whether to keep or discard them.
+// Patch 2.3.0: fetchOverpassBatch fires onProgress after each per-stop
+// fallback completes (was once per chunk), so a chunk of N stops falling back
+// reports N progress ticks — the modal/retry UI stays responsive during
+// extended Overpass outages.
 
 const OVERPASS_MIRRORS = [
     'https://overpass-api.de/api/interpreter',
@@ -137,6 +141,10 @@ export async function fetchOverpassWithRetry(query, lat, lon, abortSignal) {
 // Coords already served from cache are returned immediately; only uncached
 // coords are queried. Per-stop fallback if a batch chunk fails for reasons
 // other than abort.
+//
+// onProgress fires as:
+//   - one tick per chunk when the batch succeeds (advances by chunk size)
+//   - one tick per stop when the batch falls back to per-stop (patch 2.3.0)
 export async function fetchOverpassBatch(coords, onProgress, abortSignal) {
     const results = new Array(coords.length).fill(null);
     const uncachedIndices = [];
@@ -155,6 +163,7 @@ export async function fetchOverpassBatch(coords, onProgress, abortSignal) {
     }
 
     let aborted = false;
+    let completedCount = 0;
     for (let start = 0; start < uncachedIndices.length; start += BATCH_CHUNK_SIZE) {
         if (abortSignal?.aborted || aborted) break;
         const chunk = uncachedIndices.slice(start, start + BATCH_CHUNK_SIZE);
@@ -178,6 +187,8 @@ export async function fetchOverpassBatch(coords, onProgress, abortSignal) {
                         overpassCache.set(cacheKey(stopCoord.lat, stopCoord.lon), perStop);
                     }
                     chunkSuccess = true;
+                    completedCount += chunk.length;
+                    if (!aborted && onProgress) onProgress(completedCount, uncachedIndices.length);
                 }
             } catch (e) {
                 if (e.name === 'AbortError') { aborted = true; break; }
@@ -198,11 +209,9 @@ export async function fetchOverpassBatch(coords, onProgress, abortSignal) {
                 } catch (e) {
                     if (e.name === 'AbortError') { aborted = true; break; }
                 }
+                completedCount++;
+                if (!aborted && onProgress) onProgress(completedCount, uncachedIndices.length);
             }
-        }
-
-        if (!aborted && onProgress) {
-            onProgress(Math.min(start + BATCH_CHUNK_SIZE, uncachedIndices.length), uncachedIndices.length);
         }
     }
 
