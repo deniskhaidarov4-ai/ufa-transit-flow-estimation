@@ -13,18 +13,13 @@ window.toggleAddMode = function() {
         map.getContainer().style.cursor = '';
         return;
     }
-    if (!state.activeRouteName && !state.inventoryMode) {
-        return alert("Select a route first, or enable inventory mode.");
-    }
+    if (!state.activeRouteName && !state.inventoryMode) return alert("Select a route first, or enable inventory mode.");
     if (!window.canEditWorkspace()) return alert("Locked.");
     if (state.activeRouteName && !window.canEditActiveRoute()) return alert("Locked.");
-
     state.isAddMode = true;
     const btn = document.getElementById('addStopToggle');
     btn.classList.add('active');
-    btn.innerText = state.activeRouteName
-        ? "👆 Add Stop Mode: ON"
-        : "👆 Add Inventory Stop Mode: ON";
+    btn.innerText = state.activeRouteName ? "👆 Add Stop Mode: ON" : "👆 Add Inventory Stop Mode: ON";
     map.getContainer().style.cursor = 'crosshair';
 };
 
@@ -37,81 +32,57 @@ window.moveStopInRoute = function(index, direction) {
     refs[index] = refs[index + direction]; 
     refs[index + direction] = temp; 
     saveState(); 
-    drawAllRoutes();
-    window.updateRoutePaths(); 
+    drawAllRoutes(); window.updateRoutePaths(); 
 };
 
 window.toggleEndStop = function(index) { 
     if (state.isViewingShared || !window.canEditActiveRoute()) return; 
     const route = state.operators[state.activeOperatorName].routes[state.activeRouteName]; 
     route.stopRefs[index].isEndStop = !route.stopRefs[index].isEndStop; 
-    saveState(); 
-    recalculateModel(); 
-    window.updateUI(); 
+    saveState(); recalculateModel(); window.updateUI(); 
 };
 
 window.toggleStopMode = function(stopId) {
     if (!window.canEditWorkspace()) return;
     const s = state.stopDatabase[stopId];
     if (!s || s.isWaypoint) return;
-    
     const usedIds = buildUsedStopIdSet();
-    if (usedIds.has(stopId)) {
-        return alert("Cannot change stop type while it is attached to a route.");
-    }
-
+    if (usedIds.has(stopId)) return alert("Cannot change stop type while it is attached to a route.");
     s.stopType = s.stopType === "tram" ? "bus" : "tram";
-    saveState();
-    drawAllRoutes();
-    map.closePopup();
+    saveState(); drawAllRoutes(); map.closePopup();
 };
 
 window.toggleStopType = function(stopId) { 
     if (state.isViewingShared || !window.canEditActiveRoute()) return; 
     const activeRoute = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName];
     if (!activeRoute || !activeRoute.stopRefs.some(r => r.id === stopId)) return;
-
     const s = state.stopDatabase[stopId]; 
     if (!s) return;
     s.isWaypoint = !s.isWaypoint; 
     bumpStopVersion(stopId);
     if (!s.isWaypoint) { 
-        s.population = null; 
-        s.populationSource = null;
-        s.populationSourceReason = null;
-        s.pois = null;
-        s.poisSource = null;
+        s.population = null; s.populationSource = null;
+        s.populationSourceReason = null; s.pois = null; s.poisSource = null;
         fetchStopData(s.lat, s.lon).then(result => { 
-            s.population = result.population; 
-            s.populationSource = result.populationSource;
+            s.population = result.population; s.populationSource = result.populationSource;
             s.populationSourceReason = result.populationSourceReason;
-            s.pois = result.pois;
-            s.poisSource = result.poisSource;
+            s.pois = result.pois; s.poisSource = result.poisSource;
             s.residentialRatio = result.residentialRatio;
-            bumpStopVersion(stopId); 
-            drawAllRoutes(); 
-            recalculateModel(); 
-            saveState();
+            bumpStopVersion(stopId); drawAllRoutes(); recalculateModel(); saveState();
         }); 
     } 
-    saveState(); 
-    drawAllRoutes(); 
-    recalculateModel(); 
+    saveState(); drawAllRoutes(); recalculateModel(); 
 };
 
 window.addStopToActiveRoute = function(stopId) { 
     if (state.isViewingShared || !window.canEditActiveRoute()) return; 
     const stop = state.stopDatabase[stopId];
-    if (stop && stop.stopType === "tram") {
-        return alert("Cannot add a Tram stop to a Bus route. (Tram routes coming soon.)");
-    }
+    if (stop && stop.stopType === "tram") return alert("Cannot add a Tram stop to a Bus route. (Tram routes coming soon.)");
     const activeRoute = state.operators[state.activeOperatorName].routes[state.activeRouteName]; 
     if (activeRoute.stopRefs.length > 0 && activeRoute.stopRefs[activeRoute.stopRefs.length - 1].id === stopId) return; 
     activeRoute.stopRefs.push({ id: stopId, isEndStop: false }); 
     saveState(); 
-    drawAllRoutes();
-    window.updateRoutePaths(); 
-    map.closePopup(); 
+    drawAllRoutes(); window.updateRoutePaths(); map.closePopup(); 
 };
 
 window.removeStopFromRoute = function(stopId) { 
@@ -121,8 +92,7 @@ window.removeStopFromRoute = function(stopId) {
     if (index > -1) { 
         routeStops.splice(index, 1); 
         saveState(); 
-        drawAllRoutes();
-        window.updateRoutePaths(); 
+        drawAllRoutes(); window.updateRoutePaths(); 
     } 
 };
 
@@ -139,12 +109,10 @@ window.deleteStopGlobally = function(stopId) {
     } 
     delete state.stopDatabase[stopId]; 
     bumpSegmentCacheVersion();
-    saveState(); 
-    drawAllRoutes(); 
-    recalculateModel(); 
-    if (state.activeRouteName && state.activeOperatorName) {
-        window.updateRoutePaths();
-    }
+    saveState(); drawAllRoutes(); recalculateModel(); 
+    if (state.activeRouteName && state.activeOperatorName) window.updateRoutePaths();
+    // v2.3.1.2: trigger Voronoi recompute — neighbors absorb the deleted stop's area.
+    if (window.scheduleVoronoiRecompute) window.scheduleVoronoiRecompute();
 };
 
 window.renameStop = function(stopId) { 
@@ -154,7 +122,5 @@ window.renameStop = function(stopId) {
     const newName = prompt(`Rename ${stop.name}:`, stop.name); 
     if (!newName || newName.trim() === "") return; 
     stop.name = newName.trim(); 
-    saveState(); 
-    drawAllRoutes(); 
-    recalculateModel(); 
+    saveState(); drawAllRoutes(); recalculateModel(); 
 };
