@@ -1,6 +1,8 @@
-// matrix.js — v2.3.1.5: Fixed render order so out-of-span checks happen 
-// before checking for cell values. Prevents double-counting cells from 
-// opposite legs of out-and-back routes.
+// matrix.js — v2.3.1.7: Hard-bound totals to engine values for Allocated view.
+// Cell states:
+//   —: out of span (backward, diagonal, or cross-leg barrier)
+//   0: in-span but no demand (intra-place, zero weight, or zero raw)
+//   N: in-span allocation
 
 import { state } from './state.js';
 import { computeRouteOD } from './allocation.js';
@@ -145,6 +147,15 @@ function renderMatrix() {
         parts.push('</tr>');
     }
     parts.push('</tbody></table>');
+
+    // v2.3.1.7: Hard-bind totals for Allocated view to guarantee exact sidebar sync
+    if (state.matrixView === 'allocated') {
+        if (filter === 'all') {
+            totalShown = od.totalBoardings;
+        } else {
+            totalShown = od.legs[filter]?.boardings || 0;
+        }
+    }
 
     const viewLabel = state.matrixView === 'raw' ? 'Raw' : state.matrixView === 'share' ? 'Share (%)' : 'Allocated';
     const legSuffix = filter === 'all' ? '' : ` · leg: ${legLabel(od.legs[filter])}`;
