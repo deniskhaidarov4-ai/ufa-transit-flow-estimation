@@ -17,6 +17,7 @@ function blankWorkspacePayload(name, currentUserEmail) {
         },
         stopDatabase: {},
         segmentCache: {},
+        segmentOverrides: {}, // v2.3.2
         inventoryMode: false,
         showPopulationGrid: false,
         populationGridOffset: { x: 0, y: 0 },
@@ -173,6 +174,7 @@ window.importWorkspace = function(e) {
             state.operators = parsed.operators;
             state.nextStopId = parsed.nextStopId || 1;
             state.segmentCache = parsed.segmentCache || {};
+            state.segmentOverrides = parsed.segmentOverrides || {}; // v2.3.2
             state.sliders = parsed.sliders || { b0: 1.5, b1: 1.0, b2: 1.3 };
             state.tripPenalty = parsed.tripPenalty || { minKm: 0.4, fullKm: 1.0 };
             state.populationGridOffset = parsed.populationGridOffset || { x: 0, y: 0 };
@@ -183,11 +185,12 @@ window.importWorkspace = function(e) {
             state.segmentCacheVersion = (state.segmentCacheVersion || 0) + 1;
             state.routeODCache = {};
             state.allocatedCache = { sig: null, perRoute: {}, summary: null };
-            // v2.3.1.8: uniform cache reset + matrix UI reset on import.
             state.placeCache = { result: null, sig: null };
             state.rawODCache = { result: null, sig: null };
             state.matrixView = 'allocated';
             state._legFilterRouteKey = null;
+            state._manageStopsSig = null;
+            state._legToggleSig = null;
             state.isHydrated = true;
 
             state.placeNameOverrides = (parsed.placeNameOverrides && typeof parsed.placeNameOverrides === 'object') ? parsed.placeNameOverrides : {};
@@ -212,7 +215,6 @@ window.importWorkspace = function(e) {
 
             saveState(true);
             window.updateUI();
-            // v2.3.1.2: refresh Voronoi pending indicator + schedule recompute
             if (window.updateVoronoiPendingUI) window.updateVoronoiPendingUI();
             let anyPending = false;
             for (const id in state.stopDatabase) {
