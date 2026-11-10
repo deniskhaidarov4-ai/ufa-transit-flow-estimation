@@ -36,7 +36,6 @@ export function buildWorkspacePayload() {
         sliders: state.sliders,
         tripPenalty: state.tripPenalty,
         placeNameOverrides: state.placeNameOverrides || {},
-        // v2.3.1
         allocationSensitivity: state.allocationSensitivity ?? 5,
         _migratedBeta0_2_3_1: state._migratedBeta0_2_3_1 || false
     };
@@ -85,15 +84,9 @@ function runBeta0MigrationIfNeeded() {
             if (result && typeof result.solved === 'number' && isFinite(result.solved)) {
                 const clamped = Math.max(0.1, Math.min(10, result.solved));
                 state.sliders.b0 = clamped;
-                console.log(`v2.3.1 migration: β0 auto-solved to ${clamped.toFixed(2)} (network-total, ${result.count} routes, ${result.servedPairs} place pairs).`);
-            } else {
-                console.log(`v2.3.1 migration: no solvable β0 (no ridership data on solvable routes). Flag set.`);
+                console.log(`v2.3.1 migration: β0 auto-solved to ${clamped.toFixed(2)} (${result.count} routes, ${result.servedPairs} place pairs).`);
             }
-        } catch (e) {
-            console.error("β0 migration failed:", e);
-        }
-    } else {
-        console.log(`v2.3.1 migration: no route has annualRidership > 0. β0 left untouched. Flag set.`);
+        } catch (e) { console.error("β0 migration failed:", e); }
     }
     state._migratedBeta0_2_3_1 = true;
     setTimeout(() => saveState(true), 100);
@@ -161,6 +154,11 @@ export function setupRealtimeListener() {
                 if (!s.populationSource) s.populationSource = "estimate";
                 if (s.populationSource === "estimate" && !s.populationSourceReason) s.populationSourceReason = "unknown";
                 if (!s.poisSource) s.poisSource = "estimate";
+                // v2.3.1.2: preserve exclusivePopulation; do not overwrite if present.
+                // undefined → will be computed by Voronoi recompute after hydration.
+                if (s.exclusivePopulation !== undefined && typeof s.exclusivePopulation !== 'number') {
+                    delete s.exclusivePopulation;
+                }
                 if (isNaN(s.lat) || isNaN(s.lon)) { delete state.stopDatabase[id]; hasCorruptedStops = true; }
             }
 
@@ -251,10 +249,21 @@ export function setupRealtimeListener() {
             setTimeout(() => {
                 if (window.backfillPopulationFromJSON) window.backfillPopulationFromJSON();
             }, 150);
-            // v2.3.1: β0 migration runs after hydration UI settles. Deferred
-            // because solveBeta0() may compute the full allocation network,
-            // which is the cold path.
             setTimeout(() => { runBeta0MigrationIfNeeded(); }, 1500);
+
+            // v2.3.1.2: schedule Voronoi recompute if any stop is pending.
+            setTimeout(() => {
+                let anyPending = false;
+                for (const id in state.stopDatabase) {
+                    const s = state.stopDatabase[id];
+                    if (s && !s.isWaypoint && s.exclusivePopulation === undefined) { anyPending = true; break; }
+                }
+                if (anyPending && window.scheduleVoronoiRecompute) {
+                    window.scheduleVoronoiRecompute();
+                } else if (window.updateVoronoiPendingUI) {
+                    window.updateVoronoiPendingUI();
+                }
+            }, 2000);
         } catch (e) {
             console.error("Hydration failed:", e);
             const banner = document.getElementById('populationErrorBanner');
