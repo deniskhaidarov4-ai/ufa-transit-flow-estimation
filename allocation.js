@@ -1,6 +1,6 @@
-// allocation.js — v2.3.1.8: Proposed route leg boardings no longer leak raw
-// demand into the matrix footer. getLegStopSequence exported for matrix.js
-// span-check (fixes loop closure span detection).
+// allocation.js — v2.3.1.9: Fixed stale cache for proposed routes.
+// computeAllocationSig now includes proposed routes in the signature so the
+// perRoute cache invalidates when a proposed route is added/edited.
 
 import { state } from './state.js';
 import { getRoadDistance } from './geo.js';
@@ -171,9 +171,12 @@ function computeAllocationSig() {
     for (const op in state.operators) {
         for (const rte in state.operators[op].routes) {
             const route = state.operators[op].routes[rte];
-            if (route.category !== 'current') continue;
+            // v2.3.1.9: Include ALL routes in the signature, not just current.
+            // Proposed routes don't participate in allocation, but their presence
+            // and geometry must invalidate the cache so they appear in perRoute
+            // for the matrix modal.
             const refsSig = route.stopRefs.map(r => `${r.id}:${r.isEndStop ? 1 : 0}`).join(',');
-            parts.push(`${op}||${rte}||${refsSig}`);
+            parts.push(`${op}||${rte}||${route.category || 'current'}||${refsSig}`);
         }
     }
     parts.sort();
@@ -405,9 +408,7 @@ function computeAllAllocations() {
         }
 
         // v2.3.1.8: Proposed routes do not participate in allocation, so their
-        // leg boardings must be zero. Previously, largestRemainderRound with
-        // target 0 returned the floors of raw leg totals, causing the filtered
-        // matrix footer to display non-zero values that no cell could sum to.
+        // leg boardings must be zero.
         const legBoardingsToUse = struct.category === 'current' ? intLegBoardings : {};
         const legsComputed = computeLegs(segments, segmentLoads, legBoardingsToUse);
 
