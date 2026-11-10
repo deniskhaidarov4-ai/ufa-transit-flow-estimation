@@ -1,9 +1,13 @@
 // grid.js — GHSL population grid loader and lookups.
 // Extracted from api.js. Owns the populationGrid live binding and the
 // 400 m catchment sampling that feeds fetchStopData().
-// NOTE: the reload-repaint race in app.js (grid overlay not showing when
-// checkbox is already checked on reload) is intentionally preserved here;
-// it is fixed in the next patch, not in this extraction.
+// Grid overlay repaint on reload is handled by app.js:
+// backfillPopulationFromJSON() calls drawAllRoutes() after the grid load
+// resolves, so drawPopulationGrid() sees a populated populationGrid
+// binding on first paint.
+// (The pre-2.1.4 comment claiming the reload-repaint race was still open
+// was stale — the fix landed in 2.1.4's backfill scheduling. Removed in
+// 2.3.0. No behavioural change.)
 
 import { state } from './state.js';
 import { getDistance } from './geo.js';
