@@ -449,10 +449,14 @@ window.startSegmentDraw = function(key) {
     const s1 = state.stopDatabase[parts[0]];
     const s2 = state.stopDatabase[parts[1]];
     
-    const v1 = { lat: s1.trajectoryLat !== undefined ? s1.trajectoryLat : s1.lat, lng: s1.trajectoryLon !== undefined ? s1.trajectoryLon : s1.lon };
-    const v2 = { lat: s2.trajectoryLat !== undefined ? s2.trajectoryLat : s2.lat, lng: s2.trajectoryLon !== undefined ? s2.trajectoryLon : s2.lon };
-
-    state.drawingVertices = [v1, v2];
+    // v2.3.2.3: Load existing manual path if it exists
+    if (state.segmentOverrides[key] && state.segmentOverrides[key].path) {
+        state.drawingVertices = state.segmentOverrides[key].path.map(pt => ({ lat: pt[0], lng: pt[1] }));
+    } else {
+        const v1 = { lat: s1.trajectoryLat !== undefined ? s1.trajectoryLat : s1.lat, lng: s1.trajectoryLon !== undefined ? s1.trajectoryLon : s1.lon };
+        const v2 = { lat: s2.trajectoryLat !== undefined ? s2.trajectoryLat : s2.lat, lng: s2.trajectoryLon !== undefined ? s2.trajectoryLon : s2.lon };
+        state.drawingVertices = [v1, v2];
+    }
     
     document.getElementById('drawingWidget').style.display = 'flex';
     map.getContainer().style.cursor = 'crosshair';
