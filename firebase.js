@@ -1,6 +1,6 @@
 import { state } from './state.js';
 import { initLayerGroups, drawAllRoutes, updateAllLayerVisibilities } from './map.js';
-import { recalculateModel } from './math.js';
+import { recalculateModel, solveBeta0 } from './math.js';
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-app.js";
 import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut, setPersistence, browserLocalPersistence } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-auth.js";
@@ -32,33 +32,26 @@ export function buildWorkspacePayload() {
         inventoryMode: state.inventoryMode,
         segmentCache: state.segmentCache,
         ownerId: state.currentWorkspaceOwnerId,
-        // Patch 2.1.4: weights come from state, not from DOM reads.
         weights: state.weights || { edu: 4, health: 3, retail: 2, food: 1, office: 3.5, massive: 10 },
         sliders: state.sliders,
         tripPenalty: state.tripPenalty,
-        // v2.3.0: place display-name overrides (Network Demand).
-        placeNameOverrides: state.placeNameOverrides || {}
+        placeNameOverrides: state.placeNameOverrides || {},
+        // v2.3.1
+        allocationSensitivity: state.allocationSensitivity ?? 5,
+        _migratedBeta0_2_3_1: state._migratedBeta0_2_3_1 || false
     };
 }
 
 export async function saveState(force = false) {
     if (state.isViewingShared || !state.isFirebaseReady || !state.activeWorkspaceId) return;
     if (!force && !window.canEditWorkspace()) return;
-    
-    // Defense 1: Hydration Lock
-    if (!state.isHydrated) {
-        console.warn("Save blocked: Workspace is not hydrated yet.");
-        return;
-    }
-
-    // Defense 2: Sanity Check
+    if (!state.isHydrated) { console.warn("Save blocked: Workspace is not hydrated yet."); return; }
     if (!force && state._cloudStopCount > 0 && Object.keys(state.stopDatabase).length === 0) {
         console.warn("Sanity Check: Prevented saving an empty workspace over existing data.");
         alert("Safety check prevented overwriting the cloud with an empty workspace. If you truly want to delete everything, reload the page and do it again.");
         return;
     }
 
-    // Defense 3 & 4: Local Backups
     const payload = buildWorkspacePayload();
     localStorage.setItem('backup_' + state.activeWorkspaceId, JSON.stringify(payload));
 
@@ -72,19 +65,40 @@ export async function saveState(force = false) {
                 editors: state.currentWorkspaceEditors 
             }); 
             state._cloudStopCount = Object.keys(state.stopDatabase).length;
-        } catch (e) { 
-            console.error(e); 
-        } finally { 
-            setTimeout(() => { state._isSavingDebounced = false; }, 2000); 
-        }
+        } catch (e) { console.error(e); }
+        finally { setTimeout(() => { state._isSavingDebounced = false; }, 2000); }
     }, 1000);
 }
 
-// v2.3.0: hydration is now wrapped in try/catch. A parse or hydration failure
-// leaves isHydrated = false (safety pillar: no half-hydrated writes), surfaces
-// a banner, and keeps the listener alive. The half-hydrated in-memory state is
-// never saved — the cloud doc remains the source of truth, and the user is
-// prompted to Import Backup or contact the owner.
+function runBeta0MigrationIfNeeded() {
+    if (state._migratedBeta0_2_3_1) return;
+    let hasRidership = false;
+    for (const op in state.operators) {
+        for (const rte in state.operators[op].routes) {
+            if ((state.operators[op].routes[rte].annualRidership || 0) > 0) { hasRidership = true; break; }
+        }
+        if (hasRidership) break;
+    }
+    if (hasRidership) {
+        try {
+            const result = solveBeta0();
+            if (result && typeof result.solved === 'number' && isFinite(result.solved)) {
+                const clamped = Math.max(0.1, Math.min(10, result.solved));
+                state.sliders.b0 = clamped;
+                console.log(`v2.3.1 migration: β0 auto-solved to ${clamped.toFixed(2)} (network-total, ${result.count} routes, ${result.servedPairs} place pairs).`);
+            } else {
+                console.log(`v2.3.1 migration: no solvable β0 (no ridership data on solvable routes). Flag set.`);
+            }
+        } catch (e) {
+            console.error("β0 migration failed:", e);
+        }
+    } else {
+        console.log(`v2.3.1 migration: no route has annualRidership > 0. β0 left untouched. Flag set.`);
+    }
+    state._migratedBeta0_2_3_1 = true;
+    setTimeout(() => saveState(true), 100);
+}
+
 export function setupRealtimeListener() {
     if (state.activeUnsubscribe) state.activeUnsubscribe();
     state.activeUnsubscribe = onSnapshot(doc(db, "workspaces", state.activeWorkspaceId), (docSnap) => {
@@ -100,7 +114,6 @@ export function setupRealtimeListener() {
             
             let parsed = JSON.parse(docData.data);
 
-            // Defense 3: Local Backup Restore with Dismiss Flag
             if (!parsed.stopDatabase || Object.keys(parsed.stopDatabase).length === 0) {
                 const ignoreFlag = localStorage.getItem('ignore_backup_' + state.activeWorkspaceId);
                 if (!ignoreFlag) {
@@ -124,17 +137,10 @@ export function setupRealtimeListener() {
                         if (route.stopIds && Array.isArray(route.stopIds)) { 
                             route.stopRefs = route.stopIds.map(id => ({ id: typeof id === 'string' ? id : id.id, isEndStop: false })); 
                             delete route.stopIds; 
-                        } 
-                        else if (route.stopRefs && Array.isArray(route.stopRefs)) {
-                            route.stopRefs = route.stopRefs.map(ref => {
-                                if (typeof ref === 'string') return { id: ref, isEndStop: false };
-                                return ref;
-                            });
-                        } else {
-                            route.stopRefs = [];
-                        }
-                        delete route.locked;
-                        delete route.actualRidership;
+                        } else if (route.stopRefs && Array.isArray(route.stopRefs)) {
+                            route.stopRefs = route.stopRefs.map(ref => (typeof ref === 'string' ? { id: ref, isEndStop: false } : ref));
+                        } else { route.stopRefs = []; }
+                        delete route.locked; delete route.actualRidership;
                         if (route.annualRidership === undefined) route.annualRidership = 0;
                     } 
                 } 
@@ -146,8 +152,7 @@ export function setupRealtimeListener() {
             let hasCorruptedStops = false;
             for (let id in state.stopDatabase) {
                 let s = state.stopDatabase[id];
-                s.lat = parseFloat(s.lat);
-                s.lon = parseFloat(s.lon);
+                s.lat = parseFloat(s.lat); s.lon = parseFloat(s.lon);
                 s.population = parseInt(s.population) || 0;
                 s.pois = parseInt(s.pois) || 0;
                 s.residentialRatio = s.residentialRatio !== undefined ? s.residentialRatio : null;
@@ -156,30 +161,21 @@ export function setupRealtimeListener() {
                 if (!s.populationSource) s.populationSource = "estimate";
                 if (s.populationSource === "estimate" && !s.populationSourceReason) s.populationSourceReason = "unknown";
                 if (!s.poisSource) s.poisSource = "estimate";
-                if (isNaN(s.lat) || isNaN(s.lon)) {
-                    delete state.stopDatabase[id];
-                    hasCorruptedStops = true;
-                }
+                if (isNaN(s.lat) || isNaN(s.lon)) { delete state.stopDatabase[id]; hasCorruptedStops = true; }
             }
 
-            // Phase 2.1 migration: sweep legacy pathFromPrev into segmentCache
             state.segmentCache = parsed.segmentCache || {};
             let migratedPaths = false;
             for (let id in state.stopDatabase) {
                 const s = state.stopDatabase[id];
                 if (s.pathFromPrev && Array.isArray(s.pathFromPrev) && s.pathFromPrev.length > 0 && s.pathPrevFromId) {
                     const key = `${s.pathPrevFromId}||${id}`;
-                    if (!state.segmentCache[key]) {
-                        state.segmentCache[key] = s.pathFromPrev;
-                        migratedPaths = true;
-                    }
+                    if (!state.segmentCache[key]) { state.segmentCache[key] = s.pathFromPrev; migratedPaths = true; }
                 }
                 if (s.pathFromPrev !== undefined) { delete s.pathFromPrev; migratedPaths = true; }
                 if (s.pathPrevFromId !== undefined) { delete s.pathPrevFromId; migratedPaths = true; }
             }
-            if (migratedPaths) {
-                console.log("Phase 2.1: migrated legacy path data into segmentCache.");
-            }
+            if (migratedPaths) console.log("Phase 2.1: migrated legacy path data into segmentCache.");
             state.segmentCacheVersion = (state.segmentCacheVersion || 0) + 1;
             state.inventoryMode = parsed.inventoryMode || false;
 
@@ -196,12 +192,10 @@ export function setupRealtimeListener() {
                     state.operators = {
                         "Recovered Operator": { visible: true, routes: { "Recovered Route": { stopRefs: allStops.map(id => ({ id, isEndStop: false })), visible: true, creator: state.currentUserEmail || "", category: "current", color: "#0d6efd", annualRidership: 0 } } }
                     };
-                    state.activeRouteName = "Recovered Route";
-                    state.activeOperatorName = "Recovered Operator";
+                    state.activeRouteName = "Recovered Route"; state.activeOperatorName = "Recovered Operator";
                 } else {
                     state.operators = { "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, creator: state.currentUserEmail || "", category: "current", color: "#0d6efd", annualRidership: 0 } } } };
-                    state.activeRouteName = null;
-                    state.activeOperatorName = null;
+                    state.activeRouteName = null; state.activeOperatorName = null;
                 }
             } else {
                 state.operators = parsed.operators;
@@ -209,10 +203,7 @@ export function setupRealtimeListener() {
                 state.activeOperatorName = parsed.activeOperatorName || null;
                 if (state.activeRouteName && !state.activeOperatorName) {
                     for (let op in state.operators) {
-                        if (state.operators[op].routes[state.activeRouteName]) {
-                            state.activeOperatorName = op;
-                            break;
-                        }
+                        if (state.operators[op].routes[state.activeRouteName]) { state.activeOperatorName = op; break; }
                     }
                 }
             }
@@ -223,9 +214,8 @@ export function setupRealtimeListener() {
             state.showPopulationGrid = parsed.showPopulationGrid || false;
             state.populationGridOffset = parsed.populationGridOffset || { x: 0, y: 0 };
             
-            if (parsed.sliders) { state.sliders = parsed.sliders; }
-            if (parsed.tripPenalty) { state.tripPenalty = parsed.tripPenalty; }
-            // Patch 2.1.4: weights → state.weights (DOM sync happens via stateUpdated)
+            if (parsed.sliders) state.sliders = parsed.sliders;
+            if (parsed.tripPenalty) state.tripPenalty = parsed.tripPenalty;
             if (parsed.weights) {
                 const wn = (v, d) => {
                     if (v === undefined || v === null || v === '') return d;
@@ -233,52 +223,40 @@ export function setupRealtimeListener() {
                     return isNaN(n) ? d : n;
                 };
                 state.weights = {
-                    edu: wn(parsed.weights.edu, 4),
-                    health: wn(parsed.weights.health, 3),
-                    retail: wn(parsed.weights.retail, 2),
-                    food: wn(parsed.weights.food, 1),
-                    office: wn(parsed.weights.office, 3.5),
-                    massive: wn(parsed.weights.massive, 10)
+                    edu: wn(parsed.weights.edu, 4), health: wn(parsed.weights.health, 3),
+                    retail: wn(parsed.weights.retail, 2), food: wn(parsed.weights.food, 1),
+                    office: wn(parsed.weights.office, 3.5), massive: wn(parsed.weights.massive, 10)
                 };
             }
-
-            // v2.3.0: place-name overrides are persisted as a plain object.
-            state.placeNameOverrides = (parsed.placeNameOverrides && typeof parsed.placeNameOverrides === 'object')
-                ? parsed.placeNameOverrides
-                : {};
-            // Invalidate place/rawOD caches lazily via signature — no explicit
-            // reset needed; first computePlaces()/computeRawOD() read will
-            // recompute since sig changed.
+            state.placeNameOverrides = (parsed.placeNameOverrides && typeof parsed.placeNameOverrides === 'object') ? parsed.placeNameOverrides : {};
+            state.allocationSensitivity = typeof parsed.allocationSensitivity === 'number' ? parsed.allocationSensitivity : 5;
+            state._migratedBeta0_2_3_1 = !!parsed._migratedBeta0_2_3_1;
 
             state.routeODCache = {};
+            state.allocatedCache = { sig: null, perRoute: {}, summary: null };
 
             if(document.getElementById('colorModeSelect')) document.getElementById('colorModeSelect').value = state.globalColorMode;
             if(document.getElementById('catchmentToggle')) document.getElementById('catchmentToggle').checked = state.showCatchment;
             if(document.getElementById('inventoryToggle')) document.getElementById('inventoryToggle').checked = state.inventoryMode;
             if(document.getElementById('populationGridToggle')) document.getElementById('populationGridToggle').checked = state.showPopulationGrid;
             
-            // Hydration Lock released
             state.isHydrated = true;
 
             initLayerGroups(); window.updateUI(); updateAllLayerVisibilities();
             window.dispatchEvent(new Event('stateUpdated'));
 
             setTimeout(() => {
-                if (state.activeRouteName && state.activeOperatorName) {
-                    window.updateRoutePaths();
-                }
+                if (state.activeRouteName && state.activeOperatorName) window.updateRoutePaths();
             }, 500);
-            // Patch 2.1.4: hydration triggers the cheap JSON-pop backfill only.
-            // OSM retry is manual (button).
             setTimeout(() => {
                 if (window.backfillPopulationFromJSON) window.backfillPopulationFromJSON();
             }, 150);
+            // v2.3.1: β0 migration runs after hydration UI settles. Deferred
+            // because solveBeta0() may compute the full allocation network,
+            // which is the cold path.
+            setTimeout(() => { runBeta0MigrationIfNeeded(); }, 1500);
         } catch (e) {
             console.error("Hydration failed:", e);
-            // isHydrated remains false — saves stay blocked, cloud data intact.
-            // Reuse the population-error banner for visibility; its text is
-            // overwritten for this failure mode. Page reload will restore the
-            // default banner text.
             const banner = document.getElementById('populationErrorBanner');
             if (banner) {
                 banner.innerText = "⚠️ Workspace data could not be parsed. Use Import Backup to restore from local JSON, or contact the workspace owner.";
@@ -341,9 +319,7 @@ export async function loadWorkspaceList() {
                 state.allMyWorkspaces.push({ id: cid, name: wsName, role: 'owner' });
                 knownIds.add(cid);
                 console.log("Recovered orphaned workspace:", cid);
-            } catch (e) {
-                console.warn("Recovery attempt failed for", cid, e);
-            }
+            } catch (e) { console.warn("Recovery attempt failed for", cid, e); }
         }
 
         if (state.allMyWorkspaces.length === 0 && !workspaceUrlId) {
@@ -360,18 +336,9 @@ export async function loadWorkspaceList() {
         select.innerHTML = ""; 
         state.allMyWorkspaces.forEach(ws => { const opt = document.createElement('option'); opt.value = ws.id; opt.innerText = ws.name; select.appendChild(opt); });
 
-        if (workspaceUrlId) {
-            state.activeWorkspaceId = workspaceUrlId;
-            state.isViewingShared = false;
-        }
-        else if (localStorage.getItem('myWorkspaceId') && state.allMyWorkspaces.find(w => w.id === localStorage.getItem('myWorkspaceId'))) { 
-            state.activeWorkspaceId = localStorage.getItem('myWorkspaceId'); 
-            state.isViewingShared = false; 
-        }
-        else if (state.allMyWorkspaces.length > 0) { 
-            state.activeWorkspaceId = state.allMyWorkspaces[0].id; 
-            state.isViewingShared = false; 
-        }
+        if (workspaceUrlId) { state.activeWorkspaceId = workspaceUrlId; state.isViewingShared = false; }
+        else if (localStorage.getItem('myWorkspaceId') && state.allMyWorkspaces.find(w => w.id === localStorage.getItem('myWorkspaceId'))) { state.activeWorkspaceId = localStorage.getItem('myWorkspaceId'); state.isViewingShared = false; }
+        else if (state.allMyWorkspaces.length > 0) { state.activeWorkspaceId = state.allMyWorkspaces[0].id; state.isViewingShared = false; }
 
         select.value = state.activeWorkspaceId; 
         localStorage.setItem('myWorkspaceId', state.activeWorkspaceId);
