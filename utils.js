@@ -1,5 +1,6 @@
 // utils.js — shared helpers with state dependency only.
 // Extracted in v2.3.1 to break the math.js ↔ allocation.js cycle.
+// v2.3.1.8: legLabel renders "(loop)" for closed-loop legs instead of "A → A".
 
 import { state } from './state.js';
 
@@ -15,6 +16,7 @@ export function tripLengthMultiplier(km) {
 
 export function legLabel(leg) {
     const sn = state.stopDatabase[leg.startId]?.name || leg.startId;
+    if (leg.startId === leg.endId) return `${sn} (loop)`;
     const en = state.stopDatabase[leg.endId]?.name || leg.endId;
     return `${sn} → ${en}`;
 }
