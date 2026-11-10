@@ -3,17 +3,17 @@ import { drawAllRoutes } from './map.js';
 import { recalculateModel, computeRouteOD, solveBeta0, bumpModelVersion, bumpStopVersion, getAffectedSegmentKeys, invalidateSegmentsForStop, bumpSegmentCacheVersion } from './math.js';
 import { fetchRoadPath, fetchStopData, fetchStopDataBatch } from './api.js';
 import { getDistance } from './geo.js';
-import { loadPopulationGrid, isPopulationGridLoaded, getRawJSONPopulation } from './grid.js';
+import { loadPopulationGrid, isPopulationGridLoaded, getRawJSONPopulation, populationGrid } from './grid.js';
 import { initAuth, saveState, loadWorkspaceList } from './firebase.js';
 import { updateUI, syncSlidersToDOM, populateGlobalCalibration, updateCalibSummary, toggleSection } from './ui.js';
 import { openMatrixModal } from './matrix.js';
 import { openNetworkDemandModal } from './places.js';
 import { getNetworkSummary, getProposedMaximalDemand } from './allocation.js';
+import { computeVoronoiExclusiveAsync } from './geometry.js';
 import './routes.js';
 import './stops.js';
 import './workspace.js';
 
-// ── Keyed busy labels ──
 let _pendingFetches = state.pendingFetches || 0;
 const _busyLabels = new Map();
 
@@ -53,10 +53,109 @@ window.canEditActiveRoute = function() {
     return window.canEditWorkspace();
 };
 
-// Expose allocation helpers to places.js (which cannot import allocation.js
-// directly — would create a cycle) and to recalculateModel.
 window.getProposedMaximalDemand = getProposedMaximalDemand;
 window._getNetworkSummary = getNetworkSummary;
+
+// ─────────────────────────────────────────────────────────────
+// v2.3.1.2: Voronoi orchestration.
+// Debounced schedule → run full compute → apply → invalidate caches.
+// Cancel-on-supersede: if a new schedule arrives while running, the
+// running job aborts at the next batch yield.
+// ─────────────────────────────────────────────────────────────
+let _voronoiJob = null;
+let _voronoiDebounce = null;
+
+function countPendingVoronoi() {
+    let n = 0;
+    for (const id in state.stopDatabase) {
+        const s = state.stopDatabase[id];
+        if (!s || s.isWaypoint) continue;
+        if (s.exclusivePopulation === undefined) n++;
+    }
+    return n;
+}
+
+function updateVoronoiPendingUI() {
+    const banner = document.getElementById('voronoiPendingBanner');
+    if (!banner) return;
+    const pending = countPendingVoronoi();
+    if (pending === 0) {
+        banner.style.display = 'none';
+    } else {
+        banner.style.display = 'block';
+        const text = document.getElementById('voronoiPendingText');
+        if (text) text.innerText = pending;
+    }
+}
+window.updateVoronoiPendingUI = updateVoronoiPendingUI;
+
+async function runVoronoiRecompute() {
+    if (_voronoiJob) return;
+    if (!populationGrid) return;
+
+    const stops = [];
+    for (const id in state.stopDatabase) {
+        const s = state.stopDatabase[id];
+        if (!s || s.isWaypoint) continue;
+        const lat = parseFloat(s.lat);
+        const lon = parseFloat(s.lon);
+        if (isNaN(lat) || isNaN(lon)) continue;
+        stops.push({ id, lat, lon });
+    }
+    if (stops.length === 0) { updateVoronoiPendingUI(); return; }
+
+    const jobId = Date.now() + Math.random();
+    _voronoiJob = { id: jobId };
+    const jobRef = _voronoiJob;
+    const isCancelled = () => _voronoiJob !== jobRef;
+
+    setBusyLabel('voronoi', `Refining places (0%)`);
+    updateVoronoiPendingUI();
+
+    try {
+        const exclusive = await computeVoronoiExclusiveAsync(stops, populationGrid, state.populationGridOffset, (done, total) => {
+            if (isCancelled()) return;
+            const pct = Math.floor(done / total * 100);
+            setBusyLabel('voronoi', `Refining places (${pct}%)`);
+        }, isCancelled);
+
+        if (isCancelled() || !exclusive) return;
+
+        let changed = false;
+        for (const id in exclusive) {
+            const s = state.stopDatabase[id];
+            if (!s) continue;
+            if (s.exclusivePopulation !== exclusive[id]) {
+                s.exclusivePopulation = exclusive[id];
+                bumpStopVersion(id);
+                changed = true;
+            }
+        }
+        if (changed) {
+            bumpModelVersion();
+            drawAllRoutes();
+            recalculateModel();
+            saveState();
+        }
+    } catch (e) {
+        console.error("Voronoi recompute failed:", e);
+    } finally {
+        if (_voronoiJob === jobRef) {
+            _voronoiJob = null;
+            setBusyLabel('voronoi', null);
+            updateVoronoiPendingUI();
+        }
+    }
+}
+
+window.scheduleVoronoiRecompute = function() {
+    if (_voronoiDebounce) clearTimeout(_voronoiDebounce);
+    updateVoronoiPendingUI();
+    _voronoiDebounce = setTimeout(() => {
+        _voronoiDebounce = null;
+        runVoronoiRecompute();
+    }, 1500);
+};
 
 // ── Path healing ──
 let isUpdatingPaths = false;
@@ -239,8 +338,7 @@ async function retryMissingOsmData() {
     } catch (e) { if (e.name !== 'AbortError') console.error("Retry error:", e); }
     finally {
         if (updated > 0) { bumpModelVersion(); drawAllRoutes(); recalculateModel(); window.saveState(); }
-        state.pendingFetches--;
-        isRetryingOsm = false;
+        state.pendingFetches--; isRetryingOsm = false;
         retryAbortController = null;
         setBusyLabel('retry', null);
         updateRetryButton();
@@ -310,10 +408,21 @@ window.resetGridOffset = function() {
     updateGridOffsetUI(); drawAllRoutes();
 };
 
-window.applyGridOffset = function() {
+window.applyGridOffset = async function() {
     if (!state._previewGridOffset) return;
     state.populationGridOffset = { ...state._previewGridOffset };
     state._previewGridOffset = null;
+    // v2.3.1.2: grid offset invalidates ALL Voronoi cells. Clear and recompute.
+    for (const id in state.stopDatabase) {
+        const s = state.stopDatabase[id];
+        if (!s || s.isWaypoint) continue;
+        delete s.exclusivePopulation;
+        bumpStopVersion(id);
+    }
+    updateVoronoiPendingUI();
+    // Blocking — user chose this behavior
+    await runVoronoiRecompute();
+    // Also update naive populations
     let updated = 0;
     for (let id in state.stopDatabase) {
         const s = state.stopDatabase[id];
@@ -483,19 +592,16 @@ document.getElementById('openCalibrationBtn')?.addEventListener('click', () => {
 });
 document.getElementById('closeCalibrationBtn')?.addEventListener('click', () => { document.getElementById('calibrationModal').classList.remove('show'); });
 
-// Network Demand
 document.getElementById('openNetworkDemandBtn')?.addEventListener('click', openNetworkDemandModal);
 document.getElementById('closeNetworkDemandBtn')?.addEventListener('click', () => {
     document.getElementById('networkDemandModal').classList.remove('show');
 });
 
-// Retry button
 document.getElementById('retryMissingOsmBtn')?.addEventListener('click', async () => {
     if (isRetryingOsm) { if (retryAbortController) retryAbortController.abort(); return; }
     await retryMissingOsmData();
 });
 
-// Workspace buttons
 document.getElementById('renameWorkspaceBtn')?.addEventListener('click', window.renameWorkspace);
 document.getElementById('forkWorkspaceBtn')?.addEventListener('click', window.forkWorkspace);
 document.getElementById('newWorkspaceBtn')?.addEventListener('click', window.createEmptyWorkspace);
@@ -504,11 +610,9 @@ document.getElementById('toggleAdvancedBtn')?.addEventListener('click', window.t
 document.getElementById('loadWorkspaceBtn')?.addEventListener('click', window.loadWorkspaceById);
 document.getElementById('shareBtn')?.addEventListener('click', window.copyShareLink);
 
-// Route / operator creation
 document.getElementById('newRouteBtn')?.addEventListener('click', window.createNewRoute);
 document.getElementById('newOperatorBtn')?.addEventListener('click', window.createNewOperator);
 
-// Route settings
 document.getElementById('closeRouteSettingsBtn')?.addEventListener('click', () => {
     document.getElementById('routeSettingsModal').classList.remove('show');
     window.currentSettingsContext = null;
@@ -549,33 +653,28 @@ document.getElementById('applyRouteSettingsBtn')?.addEventListener('click', () =
     window.currentSettingsContext = null;
 });
 
-// Overlap modal
 document.getElementById('openOverlapBtn')?.addEventListener('click', window.openOverlapModal);
 document.getElementById('closeOverlapModalBtn')?.addEventListener('click', () => {
     document.getElementById('overlapModal').classList.remove('show');
 });
 document.getElementById('runOverlapAnalysisBtn')?.addEventListener('click', window.runOverlapAnalysis);
 
-// Matrix
 document.getElementById('openMatrixBtn')?.addEventListener('click', openMatrixModal);
 document.getElementById('closeMatrixModalBtn')?.addEventListener('click', () => {
     document.getElementById('matrixModal').classList.remove('show');
 });
 
-// Global lock
 document.getElementById('globalLockBtn')?.addEventListener('click', () => {
     if (state.isViewingShared) return;
     state.isWorkspaceLocked = !state.isWorkspaceLocked;
     window.updateUI(); saveState(true);
 });
 
-// Clear route
 document.getElementById('clearBtn')?.addEventListener('click', () => {
     if (!state.activeOperatorName || !state.activeRouteName) return;
     window.clearRouteStops(state.activeOperatorName, state.activeRouteName);
 });
 
-// ── Number inputs: β0 / β1 / β2 (v2.3.1 — clamp on change, revert on invalid) ──
 const sliderBounds = {
     b0: { min: 0.1, max: 10, step: 0.1 },
     b1: { min: 0.5, max: 2.5, step: 0.05 },
@@ -588,35 +687,25 @@ const sliderBounds = {
     el.addEventListener('change', (e) => {
         const raw = parseFloat(e.target.value);
         const bounds = sliderBounds[id];
-        if (isNaN(raw)) {
-            e.target.value = state.sliders[id];
-            return;
-        }
+        if (isNaN(raw)) { e.target.value = state.sliders[id]; return; }
         const clamped = Math.max(bounds.min, Math.min(bounds.max, raw));
         e.target.value = clamped;
         if (state.sliders[id] === clamped) return;
         state.sliders[id] = clamped;
-        bumpModelVersion();
-        drawAllRoutes(); recalculateModel(); saveState();
+        bumpModelVersion(); drawAllRoutes(); recalculateModel(); saveState();
     });
 });
 
-// Sensitivity
 document.getElementById('allocation_sensitivity')?.addEventListener('change', (e) => {
     const raw = parseInt(e.target.value, 10);
-    if (isNaN(raw)) {
-        e.target.value = state.allocationSensitivity;
-        return;
-    }
+    if (isNaN(raw)) { e.target.value = state.allocationSensitivity; return; }
     const clamped = Math.max(1, Math.min(10, raw));
     e.target.value = clamped;
     if (state.allocationSensitivity === clamped) return;
     state.allocationSensitivity = clamped;
-    saveState();
-    drawAllRoutes(); recalculateModel();
+    saveState(); drawAllRoutes(); recalculateModel();
 });
 
-// Trip penalty
 document.getElementById('tp_minKm')?.addEventListener('change', (e) => {
     const v = parseFloat(e.target.value);
     if (isNaN(v) || v < 0) { e.target.value = state.tripPenalty.minKm; return; }
@@ -631,7 +720,6 @@ document.getElementById('tp_fullKm')?.addEventListener('change', (e) => {
     bumpModelVersion(); drawAllRoutes(); recalculateModel(); saveState();
 });
 
-// Attraction weights
 const weightIds = ['w_edu', 'w_health', 'w_retail', 'w_food', 'w_office', 'w_massive'];
 const weightKeys = ['edu', 'health', 'retail', 'food', 'office', 'massive'];
 weightIds.forEach((id, i) => {
@@ -647,4 +735,7 @@ document.querySelectorAll('.section-header').forEach(header => {
     header.addEventListener('click', () => { const targetId = header.getAttribute('data-target'); if (targetId) toggleSection(targetId); });
 });
 
+window.addEventListener('stateUpdated', () => { updateVoronoiPendingUI(); });
+
 updateUI();
+updateVoronoiPendingUI();
