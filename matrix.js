@@ -4,9 +4,9 @@
 //   0: in-span but no demand (intra-place, zero weight, or zero raw)
 //   N: in-span allocation
 //
-// Bug fix: previously checked sequence using global orderedIds, which broke
-// loops and out-and-back routes where a stop appears on multiple legs.
-// Now derives validity strictly from the current leg's stop sequence.
+// Bug fix: uses leg.stopIds (which contains the exact physical sequence of 
+// stops for that leg) instead of global orderedIds for row/column generation 
+// and span validation. This correctly renders loops and out-and-back routes.
 
 import { state } from './state.js';
 import { computeRouteOD } from './allocation.js';
@@ -24,32 +24,18 @@ function resolveFilter(legs) {
 }
 
 function legMatrixDims(leg, od) {
-    const origins = new Set();
-    const dests = new Set();
-    for (const i of leg.segmentIndices) {
-        const seg = od.segments[i];
-        if (seg.isTerminalWaypoint) continue;
-        origins.add(seg.startId);
-        dests.add(seg.endId);
-    }
-    
-    // Preserve the actual sequence of stops within this specific leg.
-    const rowIds = [];
-    const colIds = [];
-    const seenR = new Set();
-    const seenC = new Set();
-    for (const sid of leg.stops) {
-        if (origins.has(sid) && !seenR.has(sid)) { rowIds.push(sid); seenR.add(sid); }
-        if (dests.has(sid) && !seenC.has(sid)) { colIds.push(sid); seenC.add(sid); }
-    }
-    return { rowIds, colIds };
+    // leg.stopIds is the ordered, unique physical sequence for this leg.
+    return { rowIds: [...leg.stopIds], colIds: [...leg.stopIds] };
 }
 
 function renderLegToggle(toggleEl, od, activeFilter) {
     if (!toggleEl) return;
     if (!od.legs || od.legs.length <= 1) { toggleEl.innerHTML = ""; return; }
     const parts = [`<button data-leg="all" class="${activeFilter === 'all' ? 'active' : ''}">All</button>`];
-    for (const leg of od.legs) parts.push(`<button data-leg="${leg.index}" class="${activeFilter === leg.index ? 'active' : ''}">${legLabel(leg)}</button>`);
+    for (const leg of od.legs) {
+        const label = legLabel(leg);
+        parts.push(`<button data-leg="${leg.index}" class="${activeFilter === leg.index ? 'active' : ''}">${label}</button>`);
+    }
     toggleEl.innerHTML = parts.join("");
     toggleEl.querySelectorAll('button').forEach(btn => {
         btn.addEventListener('click', () => {
@@ -77,28 +63,27 @@ function renderViewToggle(toggleEl, activeView) {
 }
 
 function renderCell(od, so, sd, currentLeg) {
-    if (so === sd) return { cls: 'matrix-cell-zero', text: '0' };
+    if (so === sd) return { cls: 'matrix-cell-zero', text: '0', title: UNIVERSAL_ZERO_TOOLTIP };
 
     // 1. If we have an allocation or raw value, it was a valid pair
     const bestVal = od.flowByOD?.[so]?.[sd];
-    if (bestVal !== undefined) {
-        if (bestVal > 0) return { cls: 'matrix-cell-val', text: bestVal.toLocaleString() };
-        return { cls: 'matrix-cell-zero', text: '0', title: UNIVERSAL_ZERO_TOOLTIP };
+    if (bestVal !== undefined && bestVal > 0) {
+        return { cls: 'matrix-cell-val', text: bestVal.toLocaleString() };
     }
 
     // 2. Determine if this pair is physically out of span based on leg order
     let isOutOfSpan = false;
     if (currentLeg) {
-        // Specific leg view: strict order check within this leg
-        const soIdx = currentLeg.stops.indexOf(so);
-        const sdIdx = currentLeg.stops.indexOf(sd);
+        // Specific leg view: strict order check using physical stop sequence
+        const soIdx = currentLeg.stopIds.indexOf(so);
+        const sdIdx = currentLeg.stopIds.indexOf(sd);
         if (soIdx === -1 || sdIdx === -1 || soIdx >= sdIdx) isOutOfSpan = true;
     } else {
         // "All" view: check if ANY leg allows this sequence
         let anyLegValid = false;
         for (const leg of od.legs) {
-            const soIdx = leg.stops.indexOf(so);
-            const sdIdx = leg.stops.indexOf(sd);
+            const soIdx = leg.stopIds.indexOf(so);
+            const sdIdx = leg.stopIds.indexOf(sd);
             if (soIdx !== -1 && sdIdx !== -1 && soIdx < sdIdx) {
                 anyLegValid = true;
                 break;
@@ -109,7 +94,7 @@ function renderCell(od, so, sd, currentLeg) {
 
     if (isOutOfSpan) return { cls: 'matrix-cell-zero', text: '—', title: OUT_OF_SPAN_TOOLTIP };
 
-    // 3. In span, but no demand (intra-place or zero raw)
+    // 3. In span, but no demand (intra-place or zero weight)
     return { cls: 'matrix-cell-zero', text: '0', title: UNIVERSAL_ZERO_TOOLTIP };
 }
 
