@@ -289,10 +289,10 @@ export function drawAllRoutes() {
                             dashArray = null;
                         }
                     } else {
-                        // identity mode — unchanged
+                        // identity mode — unchanged, but proposed dashes spaced out per user feedback
                         lineColor = routeColor;
                         opacity = isActive ? 1.0 : 0.6;
-                        dashArray = isProposed ? '8, 8' : null;
+                        dashArray = isProposed ? '12, 8' : null;
                     }
 
                     const line = L.polyline(fullLatLngs, { color: lineColor, weight, opacity, dashArray }).addTo(state.routeLayerGroups[key]); 
