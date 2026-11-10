@@ -31,6 +31,7 @@ export function buildWorkspacePayload() {
         populationGridOffset: state.populationGridOffset,
         inventoryMode: state.inventoryMode,
         segmentCache: state.segmentCache,
+        segmentOverrides: state.segmentOverrides || {}, // v2.3.2
         ownerId: state.currentWorkspaceOwnerId,
         weights: state.weights || { edu: 4, health: 3, retail: 2, food: 1, office: 3.5, massive: 10 },
         sliders: state.sliders,
@@ -154,8 +155,6 @@ export function setupRealtimeListener() {
                 if (!s.populationSource) s.populationSource = "estimate";
                 if (s.populationSource === "estimate" && !s.populationSourceReason) s.populationSourceReason = "unknown";
                 if (!s.poisSource) s.poisSource = "estimate";
-                // v2.3.1.2: preserve exclusivePopulation; do not overwrite if present.
-                // undefined → will be computed by Voronoi recompute after hydration.
                 if (s.exclusivePopulation !== undefined && typeof s.exclusivePopulation !== 'number') {
                     delete s.exclusivePopulation;
                 }
@@ -163,6 +162,7 @@ export function setupRealtimeListener() {
             }
 
             state.segmentCache = parsed.segmentCache || {};
+            state.segmentOverrides = parsed.segmentOverrides || {}; // v2.3.2
             let migratedPaths = false;
             for (let id in state.stopDatabase) {
                 const s = state.stopDatabase[id];
@@ -232,13 +232,12 @@ export function setupRealtimeListener() {
 
             state.routeODCache = {};
             state.allocatedCache = { sig: null, perRoute: {}, summary: null };
-            // v2.3.1.8: uniform cache reset — prevent stale place/OD results.
             state.placeCache = { result: null, sig: null };
             state.rawODCache = { result: null, sig: null };
-            // v2.3.1.8: reset matrix UI state so the previous workspace's
-            // view doesn't bleed into the new one.
             state.matrixView = 'allocated';
             state._legFilterRouteKey = null;
+            state._manageStopsSig = null;
+            state._legToggleSig = null;
 
             if(document.getElementById('colorModeSelect')) document.getElementById('colorModeSelect').value = state.globalColorMode;
             if(document.getElementById('catchmentToggle')) document.getElementById('catchmentToggle').checked = state.showCatchment;
@@ -258,7 +257,6 @@ export function setupRealtimeListener() {
             }, 150);
             setTimeout(() => { runBeta0MigrationIfNeeded(); }, 1500);
 
-            // v2.3.1.2: schedule Voronoi recompute if any stop is pending.
             setTimeout(() => {
                 let anyPending = false;
                 for (const id in state.stopDatabase) {
