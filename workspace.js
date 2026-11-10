@@ -183,6 +183,11 @@ window.importWorkspace = function(e) {
             state.segmentCacheVersion = (state.segmentCacheVersion || 0) + 1;
             state.routeODCache = {};
             state.allocatedCache = { sig: null, perRoute: {}, summary: null };
+            // v2.3.1.8: uniform cache reset + matrix UI reset on import.
+            state.placeCache = { result: null, sig: null };
+            state.rawODCache = { result: null, sig: null };
+            state.matrixView = 'allocated';
+            state._legFilterRouteKey = null;
             state.isHydrated = true;
 
             state.placeNameOverrides = (parsed.placeNameOverrides && typeof parsed.placeNameOverrides === 'object') ? parsed.placeNameOverrides : {};
