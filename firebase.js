@@ -1,351 +1,219 @@
-import { state } from './state.js';
-import { initLayerGroups, drawAllRoutes, updateAllLayerVisibilities } from './map.js';
-import { recalculateModel } from './math.js';
+// overpass.js — Overpass API transport layer.
+// Patch 2.2.1: abort-signal threading. Per-mirror timeout and user cancel are
+// combined via AbortSignal.any (fallback for older browsers). Batch fetching
+// returns partial results on abort instead of throwing — the caller decides
+// whether to keep or discard them.
+// Patch 2.3.0: fetchOverpassBatch fires onProgress after each per-stop
+// fallback completes (was once per chunk), so a chunk of N stops falling back
+// reports N progress ticks — the modal/retry UI stays responsive during
+// extended Overpass outages.
 
-import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-app.js";
-import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut, setPersistence, browserLocalPersistence } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-auth.js";
-import { getFirestore, doc, setDoc, getDoc, getDocs, collection, query, where, updateDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-firestore.js";
+const OVERPASS_MIRRORS = [
+    'https://overpass-api.de/api/interpreter',
+    'https://overpass.kumi.systems/api/interpreter',
+    'https://overpass.private.coffee/api/interpreter'
+];
 
-const firebaseConfig = {
-    apiKey: "AIzaSyAU-yVukYVcHxFEqW_QDYKta_pAQ514J-k", authDomain: "ufa-transit-estimator.firebaseapp.com", projectId: "ufa-transit-estimator", storageBucket: "ufa-transit-estimator.firebasestorage.app", messagingSenderId: "927384310047", appId: "1:927384310047:web:ed259e7a8d86787194e02a"
-};
+const MIRROR_TIMEOUT_MS = 15000;
+const BATCH_CHUNK_SIZE = 10;
+const CACHE_KEY_PRECISION = 5;
 
-const app = initializeApp(firebaseConfig);
-export const auth = getAuth(app);
-export const db = getFirestore(app);
+const overpassCache = new Map();
 
-setPersistence(auth, browserLocalPersistence).catch((error) => { console.error(error); });
-
-export function buildWorkspacePayload() {
-    return {
-        workspaceName: (state.allMyWorkspaces.find(w => w.id === state.activeWorkspaceId) || {}).name || "Workspace",
-        stopDatabase: state.stopDatabase,
-        nextStopId: state.nextStopId,
-        operators: state.operators,
-        activeRouteName: state.activeRouteName,
-        activeOperatorName: state.activeOperatorName,
-        isWorkspaceLocked: state.isWorkspaceLocked,
-        globalColorMode: state.globalColorMode,
-        showCatchment: state.showCatchment,
-        showPopulationGrid: state.showPopulationGrid,
-        populationGridOffset: state.populationGridOffset,
-        inventoryMode: state.inventoryMode,
-        segmentCache: state.segmentCache,
-        ownerId: state.currentWorkspaceOwnerId,
-        // Patch 2.1.4: weights come from state, not from DOM reads.
-        weights: state.weights || { edu: 4, health: 3, retail: 2, food: 1, office: 3.5, massive: 10 },
-        sliders: state.sliders,
-        tripPenalty: state.tripPenalty
-    };
+function cacheKey(lat, lon) {
+    return `${lat.toFixed(CACHE_KEY_PRECISION)},${lon.toFixed(CACHE_KEY_PRECISION)}`;
 }
 
-export async function saveState(force = false) {
-    if (state.isViewingShared || !state.isFirebaseReady || !state.activeWorkspaceId) return;
-    if (!force && !window.canEditWorkspace()) return;
-    
-    // Defense 1: Hydration Lock
-    if (!state.isHydrated) {
-        console.warn("Save blocked: Workspace is not hydrated yet.");
-        return;
+function buildSingleQuery(lat, lon) {
+    return `[out:json][timeout:15];(way["building"](around:400,${lat},${lon});node["shop"](around:400,${lat},${lon});node["amenity"](around:400,${lat},${lon});node["office"](around:400,${lat},${lon});node["tourism"](around:400,${lat},${lon}););out tags center;`;
+}
+
+function buildBatchQuery(coords) {
+    const around = coords.map(c => `${c.lat},${c.lon}`).join(',');
+    return `[out:json][timeout:60];(way["building"](around:400,${around});node["shop"](around:400,${around});node["amenity"](around:400,${around});node["office"](around:400,${around});node["tourism"](around:400,${around}););out tags center;`;
+}
+
+// ─────────────────────────────────────────────────────────────
+// Abort helpers
+// ─────────────────────────────────────────────────────────────
+export function combineSignals(signals) {
+    const active = signals.filter(Boolean);
+    if (active.length === 0) return null;
+    if (active.length === 1) return active[0];
+    if (typeof AbortSignal.any === 'function') return AbortSignal.any(active);
+    const controller = new AbortController();
+    for (const sig of active) {
+        if (sig.aborted) { controller.abort(); break; }
+        sig.addEventListener('abort', () => controller.abort(), { once: true });
     }
+    return controller.signal;
+}
 
-    // Defense 2: Sanity Check
-    if (!force && state._cloudStopCount > 0 && Object.keys(state.stopDatabase).length === 0) {
-        console.warn("Sanity Check: Prevented saving an empty workspace over existing data.");
-        alert("Safety check prevented overwriting the cloud with an empty workspace. If you truly want to delete everything, reload the page and do it again.");
-        return;
-    }
-
-    // Defense 3 & 4: Local Backups
-    const payload = buildWorkspacePayload();
-    localStorage.setItem('backup_' + state.activeWorkspaceId, JSON.stringify(payload));
-
-    state._isSavingDebounced = true;
-    clearTimeout(window.saveTimeout);
-    window.saveTimeout = setTimeout(async () => {
-        try { 
-            await setDoc(doc(db, "workspaces", state.activeWorkspaceId), { 
-                data: JSON.stringify(payload), 
-                ownerId: state.currentWorkspaceOwnerId, 
-                editors: state.currentWorkspaceEditors 
-            }); 
-            state._cloudStopCount = Object.keys(state.stopDatabase).length;
-        } catch (e) { 
-            console.error(e); 
-        } finally { 
-            setTimeout(() => { state._isSavingDebounced = false; }, 2000); 
+function sleepAbortable(ms, abortSignal) {
+    return new Promise((resolve, reject) => {
+        if (abortSignal?.aborted) return reject(new DOMException('Aborted', 'AbortError'));
+        const id = setTimeout(resolve, ms);
+        if (abortSignal) {
+            abortSignal.addEventListener('abort', () => {
+                clearTimeout(id);
+                reject(new DOMException('Aborted', 'AbortError'));
+            }, { once: true });
         }
-    }, 1000);
+    });
 }
 
-export function setupRealtimeListener() {
-    if (state.activeUnsubscribe) state.activeUnsubscribe();
-    state.activeUnsubscribe = onSnapshot(doc(db, "workspaces", state.activeWorkspaceId), (docSnap) => {
-        if (state.isSavingLocally) return;
-        if (docSnap.exists()) {
-            const docData = docSnap.data(); state.currentWorkspaceOwnerId = docData.ownerId; state.currentWorkspaceEditors = docData.editors || [];
-            const isOwner = docData.ownerId === state.currentUserId; const isEditor = state.currentWorkspaceEditors.includes(state.currentUserEmail);
-            if (isOwner || isEditor) { state.isViewingShared = false; document.getElementById('userStatusBar').style.display = 'flex'; document.getElementById('inviteBtn').style.display = isOwner ? 'inline-block' : 'none'; }
-            else { state.isViewingShared = true; document.getElementById('userStatusBar').style.display = 'none'; const banner = document.getElementById('shareStatusBanner'); banner.style.display = 'block'; banner.className = ''; banner.innerText = "👁️ Read-Only View"; }
-            
-            let parsed = JSON.parse(docData.data);
+function distanceKm(lat1, lon1, lat2, lon2) {
+    const R = 6371;
+    const dLat = (lat2 - lat1) * Math.PI / 180;
+    const dLon = (lon2 - lon1) * Math.PI / 180;
+    const a = Math.sin(dLat/2)**2 + Math.cos(lat1 * Math.PI/180) * Math.cos(lat2 * Math.PI/180) * Math.sin(dLon/2)**2;
+    return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+}
 
-            // Defense 3: Local Backup Restore with Dismiss Flag
-            if (!parsed.stopDatabase || Object.keys(parsed.stopDatabase).length === 0) {
-                const ignoreFlag = localStorage.getItem('ignore_backup_' + state.activeWorkspaceId);
-                if (!ignoreFlag) {
-                    const localBackup = localStorage.getItem('backup_' + state.activeWorkspaceId);
-                    if (localBackup) {
-                        if (confirm("⚠️ The cloud workspace is empty, but a local backup was found. Restore it?\n\n(Click Cancel to ignore this backup permanently for this workspace.)")) {
-                            parsed = JSON.parse(localBackup);
-                            setTimeout(() => saveState(true), 500);
-                        } else {
-                            localStorage.setItem('ignore_backup_' + state.activeWorkspaceId, 'true');
-                        }
-                    }
-                }
-            }
-            
-            if (parsed.operators) { 
-                for (let op in parsed.operators) { 
-                    if (!parsed.operators[op].routes) parsed.operators[op].routes = {};
-                    for (let rte in parsed.operators[op].routes) { 
-                        const route = parsed.operators[op].routes[rte]; 
-                        if (route.stopIds && Array.isArray(route.stopIds)) { 
-                            route.stopRefs = route.stopIds.map(id => ({ id: typeof id === 'string' ? id : id.id, isEndStop: false })); 
-                            delete route.stopIds; 
-                        } 
-                        else if (route.stopRefs && Array.isArray(route.stopRefs)) {
-                            route.stopRefs = route.stopRefs.map(ref => {
-                                if (typeof ref === 'string') return { id: ref, isEndStop: false };
-                                return ref;
-                            });
-                        } else {
-                            route.stopRefs = [];
-                        }
-                        delete route.locked;
-                        delete route.actualRidership;
-                        if (route.annualRidership === undefined) route.annualRidership = 0;
-                    } 
-                } 
-            }
-            
-            state.stopDatabase = parsed.stopDatabase || {}; 
-            state._cloudStopCount = Object.keys(state.stopDatabase).length;
-            
-            let hasCorruptedStops = false;
-            for (let id in state.stopDatabase) {
-                let s = state.stopDatabase[id];
-                s.lat = parseFloat(s.lat);
-                s.lon = parseFloat(s.lon);
-                s.population = parseInt(s.population) || 0;
-                s.pois = parseInt(s.pois) || 0;
-                s.residentialRatio = s.residentialRatio !== undefined ? s.residentialRatio : null;
-                s.dataVersion = 0;
-                if (!s.stopType) s.stopType = "bus";
-                if (!s.populationSource) s.populationSource = "estimate";
-                if (s.populationSource === "estimate" && !s.populationSourceReason) s.populationSourceReason = "unknown";
-                if (!s.poisSource) s.poisSource = "estimate";
-                if (isNaN(s.lat) || isNaN(s.lon)) {
-                    delete state.stopDatabase[id];
-                    hasCorruptedStops = true;
-                }
-            }
+function getElementCoords(el) {
+    if (el.type === 'node' && typeof el.lat === 'number' && typeof el.lon === 'number') {
+        return { lat: el.lat, lon: el.lon };
+    }
+    if (el.center && typeof el.center.lat === 'number' && typeof el.center.lon === 'number') {
+        return { lat: el.center.lat, lon: el.center.lon };
+    }
+    return null;
+}
 
-            // Phase 2.1 migration: sweep legacy pathFromPrev into segmentCache
-            state.segmentCache = parsed.segmentCache || {};
-            let migratedPaths = false;
-            for (let id in state.stopDatabase) {
-                const s = state.stopDatabase[id];
-                if (s.pathFromPrev && Array.isArray(s.pathFromPrev) && s.pathFromPrev.length > 0 && s.pathPrevFromId) {
-                    const key = `${s.pathPrevFromId}||${id}`;
-                    if (!state.segmentCache[key]) {
-                        state.segmentCache[key] = s.pathFromPrev;
-                        migratedPaths = true;
-                    }
-                }
-                if (s.pathFromPrev !== undefined) { delete s.pathFromPrev; migratedPaths = true; }
-                if (s.pathPrevFromId !== undefined) { delete s.pathPrevFromId; migratedPaths = true; }
+// ─────────────────────────────────────────────────────────────
+// Single-attempt-with-retries. Throws DOMException('Aborted', 'AbortError')
+// on user cancel — internal timeout aborts are counted as failed attempts
+// (retried on the next mirror) rather than user cancellations.
+// ─────────────────────────────────────────────────────────────
+async function fetchWithRetry(query, abortSignal) {
+    let attempt = 0;
+    const maxRetries = OVERPASS_MIRRORS.length;
+    while (attempt < maxRetries) {
+        if (abortSignal?.aborted) throw new DOMException('Aborted', 'AbortError');
+        const url = OVERPASS_MIRRORS[attempt];
+        let timeoutId = null;
+        try {
+            const controller = new AbortController();
+            timeoutId = setTimeout(() => controller.abort(), MIRROR_TIMEOUT_MS);
+            const signal = combineSignals([controller.signal, abortSignal]);
+            const response = await fetch(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: 'data=' + encodeURIComponent(query),
+                signal
+            });
+            if (timeoutId) { clearTimeout(timeoutId); timeoutId = null; }
+            if (response.status === 429 || response.status >= 500) {
+                throw new Error(`Server busy (${response.status})`);
             }
-            if (migratedPaths) {
-                console.log("Phase 2.1: migrated legacy path data into segmentCache.");
-            }
-            state.segmentCacheVersion = (state.segmentCacheVersion || 0) + 1;
-            state.inventoryMode = parsed.inventoryMode || false;
-
-            if (hasCorruptedStops || migratedPaths) {
-                if (hasCorruptedStops) console.warn("Cleaned corrupted stops from memory. Saving to DB...");
-                window.saveState();
-            }
-
-            state.nextStopId = parsed.nextStopId || 1;
-            
-            if (!parsed.operators || Object.keys(parsed.operators).length === 0) {
-                if (Object.keys(state.stopDatabase).length > 0) {
-                    const allStops = Object.keys(state.stopDatabase);
-                    state.operators = {
-                        "Recovered Operator": { visible: true, routes: { "Recovered Route": { stopRefs: allStops.map(id => ({ id, isEndStop: false })), visible: true, creator: state.currentUserEmail || "", category: "current", color: "#0d6efd", annualRidership: 0 } } }
-                    };
-                    state.activeRouteName = "Recovered Route";
-                    state.activeOperatorName = "Recovered Operator";
-                } else {
-                    state.operators = { "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, creator: state.currentUserEmail || "", category: "current", color: "#0d6efd", annualRidership: 0 } } } };
-                    state.activeRouteName = null;
-                    state.activeOperatorName = null;
-                }
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            return await response.json();
+        } catch (e) {
+            if (timeoutId) { clearTimeout(timeoutId); timeoutId = null; }
+            if (abortSignal?.aborted) throw new DOMException('Aborted', 'AbortError');
+            if (e.name === 'AbortError') {
+                console.warn(`Overpass attempt ${attempt + 1} timed out on ${url}`);
             } else {
-                state.operators = parsed.operators;
-                state.activeRouteName = parsed.activeRouteName || null; 
-                state.activeOperatorName = parsed.activeOperatorName || null;
-                if (state.activeRouteName && !state.activeOperatorName) {
-                    for (let op in state.operators) {
-                        if (state.operators[op].routes[state.activeRouteName]) {
-                            state.activeOperatorName = op;
-                            break;
-                        }
-                    }
-                }
+                console.warn(`Overpass attempt ${attempt + 1} failed on ${url}:`, e.message);
             }
-            
-            state.isWorkspaceLocked = parsed.isWorkspaceLocked || false; 
-            state.globalColorMode = parsed.globalColorMode || 'flow'; 
-            state.showCatchment = parsed.showCatchment || false;
-            state.showPopulationGrid = parsed.showPopulationGrid || false;
-            state.populationGridOffset = parsed.populationGridOffset || { x: 0, y: 0 };
-            
-            if (parsed.sliders) { state.sliders = parsed.sliders; }
-            if (parsed.tripPenalty) { state.tripPenalty = parsed.tripPenalty; }
-            // Patch 2.1.4: weights → state.weights (DOM sync happens via stateUpdated)
-            if (parsed.weights) {
-                const wn = (v, d) => {
-                    if (v === undefined || v === null || v === '') return d;
-                    const n = parseFloat(v);
-                    return isNaN(n) ? d : n;
-                };
-                state.weights = {
-                    edu: wn(parsed.weights.edu, 4),
-                    health: wn(parsed.weights.health, 3),
-                    retail: wn(parsed.weights.retail, 2),
-                    food: wn(parsed.weights.food, 1),
-                    office: wn(parsed.weights.office, 3.5),
-                    massive: wn(parsed.weights.massive, 10)
-                };
+            attempt++;
+            if (attempt < maxRetries) {
+                const wait = (Math.pow(2, attempt) * 1000) + (Math.random() * 1000);
+                await sleepAbortable(wait, abortSignal);
             }
-
-            state.routeODCache = {};
-
-            if(document.getElementById('colorModeSelect')) document.getElementById('colorModeSelect').value = state.globalColorMode;
-            if(document.getElementById('catchmentToggle')) document.getElementById('catchmentToggle').checked = state.showCatchment;
-            if(document.getElementById('inventoryToggle')) document.getElementById('inventoryToggle').checked = state.inventoryMode;
-            if(document.getElementById('populationGridToggle')) document.getElementById('populationGridToggle').checked = state.showPopulationGrid;
-            
-            // Hydration Lock released
-            state.isHydrated = true;
-
-            initLayerGroups(); window.updateUI(); updateAllLayerVisibilities();
-            window.dispatchEvent(new Event('stateUpdated'));
-
-            setTimeout(() => {
-                if (state.activeRouteName && state.activeOperatorName) {
-                    window.updateRoutePaths();
-                }
-            }, 500);
-            // Patch 2.1.4: hydration triggers the cheap JSON-pop backfill only.
-            // OSM retry is manual (button).
-            setTimeout(() => {
-                if (window.backfillPopulationFromJSON) window.backfillPopulationFromJSON();
-            }, 150);
         }
-    }, (error) => { console.error("Listener error:", error); });
+    }
+    return null;
 }
 
-export function initAuth() {
-    document.getElementById('loginBtn').addEventListener('click', async () => {
-        const email = document.getElementById('authEmail').value; const pass = document.getElementById('authPassword').value; const status = document.getElementById('authStatus');
-        status.style.color = "#6c757d"; status.innerText = "Logging in...";
-        try { await signInWithEmailAndPassword(auth, email, pass); } catch (e) { status.style.color = "#dc3545"; status.innerText = "Error: " + e.message; }
-    });
-    document.getElementById('logoutBtn').addEventListener('click', async () => { await signOut(auth); window.location.href = window.location.pathname; });
-    
-    onAuthStateChanged(auth, (user) => {
-        if (user) {
-            document.getElementById('authModal').classList.remove('show'); document.getElementById('userStatusBar').style.display = 'flex';
-            state.currentUserId = user.uid; state.currentUserEmail = user.email; state.isFirebaseReady = true;
-            window.loadWorkspaceList();
+// ─────────────────────────────────────────────────────────────
+// Public API
+// ─────────────────────────────────────────────────────────────
+export async function fetchOverpassWithRetry(query, lat, lon, abortSignal) {
+    const key = cacheKey(lat, lon);
+    if (overpassCache.has(key)) return overpassCache.get(key);
+    const data = await fetchWithRetry(query, abortSignal);
+    if (data) overpassCache.set(key, data);
+    return data;
+}
+
+// Batched fetch. Returns partial results on abort — never throws on cancel.
+// Coords already served from cache are returned immediately; only uncached
+// coords are queried. Per-stop fallback if a batch chunk fails for reasons
+// other than abort.
+//
+// onProgress fires as:
+//   - one tick per chunk when the batch succeeds (advances by chunk size)
+//   - one tick per stop when the batch falls back to per-stop (patch 2.3.0)
+export async function fetchOverpassBatch(coords, onProgress, abortSignal) {
+    const results = new Array(coords.length).fill(null);
+    const uncachedIndices = [];
+    for (let i = 0; i < coords.length; i++) {
+        const key = cacheKey(coords[i].lat, coords[i].lon);
+        if (overpassCache.has(key)) {
+            results[i] = overpassCache.get(key);
         } else {
-            document.getElementById('authModal').classList.add('show'); document.getElementById('userStatusBar').style.display = 'none';
-            state.currentUserId = null;
+            uncachedIndices.push(i);
         }
-    });
-}
+    }
 
-export async function loadWorkspaceList() {
-    if (!state.currentUserId) return; 
-    const select = document.getElementById('workspaceSelect'); 
-    if (!select) return; 
-    select.innerHTML = "<option value=''>Loading...</option>";
-    try {
-        const qOwn = query(collection(db, "workspaces"), where("ownerId", "==", state.currentUserId));
-        const snapOwn = await getDocs(qOwn);
-        const qEditor = query(collection(db, "workspaces"), where("editors", "array-contains", state.currentUserEmail));
-        const snapEditor = await getDocs(qEditor);
-        
-        state.allMyWorkspaces = [];
-        snapOwn.forEach(doc => { const data = doc.data(); let wsName = "Untitled"; try { const parsed = JSON.parse(data.data); if (parsed.workspaceName) wsName = parsed.workspaceName; } catch(e) {} state.allMyWorkspaces.push({ id: doc.id, name: wsName, role: 'owner' }); });
-        snapEditor.forEach(doc => { const data = doc.data(); let wsName = "Untitled"; try { const parsed = JSON.parse(data.data); if (parsed.workspaceName) wsName = parsed.workspaceName; } catch(e) {} if (!state.allMyWorkspaces.find(w => w.id === doc.id)) state.allMyWorkspaces.push({ id: doc.id, name: wsName + " (Shared)", role: 'editor' }); });
+    if (uncachedIndices.length === 0) {
+        if (onProgress) onProgress(0, 0);
+        return results;
+    }
 
-        const urlParams = new URLSearchParams(window.location.search); 
-        const workspaceUrlId = urlParams.get('workspace');
+    let aborted = false;
+    let completedCount = 0;
+    for (let start = 0; start < uncachedIndices.length; start += BATCH_CHUNK_SIZE) {
+        if (abortSignal?.aborted || aborted) break;
+        const chunk = uncachedIndices.slice(start, start + BATCH_CHUNK_SIZE);
+        const chunkCoords = chunk.map(i => coords[i]);
 
-        const knownIds = new Set(state.allMyWorkspaces.map(w => w.id));
-        const recoveryCandidates = [localStorage.getItem('myWorkspaceId'), workspaceUrlId].filter(Boolean);
-        for (const cid of recoveryCandidates) {
-            if (knownIds.has(cid)) continue;
+        let chunkSuccess = false;
+        if (chunk.length > 1) {
             try {
-                const snap = await getDoc(doc(db, "workspaces", cid));
-                if (!snap.exists()) continue;
-                const d = snap.data();
-                if (d.ownerId) continue;
-                await updateDoc(doc(db, "workspaces", cid), { ownerId: state.currentUserId });
-                let wsName = "Recovered Workspace";
-                try { const parsed = JSON.parse(d.data); if (parsed.workspaceName) wsName = parsed.workspaceName + " (Recovered)"; } catch(e) {}
-                state.allMyWorkspaces.push({ id: cid, name: wsName, role: 'owner' });
-                knownIds.add(cid);
-                console.log("Recovered orphaned workspace:", cid);
+                const batchData = await fetchWithRetry(buildBatchQuery(chunkCoords), abortSignal);
+                if (batchData && Array.isArray(batchData.elements)) {
+                    for (let k = 0; k < chunk.length; k++) {
+                        const idx = chunk[k];
+                        const stopCoord = coords[idx];
+                        const filtered = batchData.elements.filter(el => {
+                            const c = getElementCoords(el);
+                            if (!c) return false;
+                            return distanceKm(stopCoord.lat, stopCoord.lon, c.lat, c.lon) <= 0.4;
+                        });
+                        const perStop = { elements: filtered };
+                        results[idx] = perStop;
+                        overpassCache.set(cacheKey(stopCoord.lat, stopCoord.lon), perStop);
+                    }
+                    chunkSuccess = true;
+                    completedCount += chunk.length;
+                    if (!aborted && onProgress) onProgress(completedCount, uncachedIndices.length);
+                }
             } catch (e) {
-                console.warn("Recovery attempt failed for", cid, e);
+                if (e.name === 'AbortError') { aborted = true; break; }
+                // fall through to per-stop fallback
             }
         }
 
-        if (state.allMyWorkspaces.length === 0 && !workspaceUrlId) {
-            const newId = 'ws_' + Math.random().toString(36).substr(2, 9) + Date.now().toString(36);
-            const defaultOperators = { "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, creator: state.currentUserEmail || "", category: "current", color: "#0d6efd", annualRidership: 0 } } } };
-            await setDoc(doc(db, "workspaces", newId), { ownerId: state.currentUserId, editors: [], data: JSON.stringify({ workspaceName: "My First Workspace", operators: defaultOperators, stopDatabase: {}, segmentCache: {}, inventoryMode: false }) });
-            state.allMyWorkspaces.push({ id: newId, name: "My First Workspace", role: 'owner' });
+        if (!chunkSuccess) {
+            for (const idx of chunk) {
+                if (abortSignal?.aborted || aborted) break;
+                const stopCoord = coords[idx];
+                try {
+                    const singleData = await fetchWithRetry(buildSingleQuery(stopCoord.lat, stopCoord.lon), abortSignal);
+                    if (singleData && Array.isArray(singleData.elements)) {
+                        results[idx] = singleData;
+                        overpassCache.set(cacheKey(stopCoord.lat, stopCoord.lon), singleData);
+                    }
+                } catch (e) {
+                    if (e.name === 'AbortError') { aborted = true; break; }
+                }
+                completedCount++;
+                if (!aborted && onProgress) onProgress(completedCount, uncachedIndices.length);
+            }
         }
+    }
 
-        if (workspaceUrlId && !state.allMyWorkspaces.find(w => w.id === workspaceUrlId)) {
-            state.allMyWorkspaces.push({ id: workspaceUrlId, name: "Shared Workspace", role: 'viewer' });
-        }
-
-        select.innerHTML = ""; 
-        state.allMyWorkspaces.forEach(ws => { const opt = document.createElement('option'); opt.value = ws.id; opt.innerText = ws.name; select.appendChild(opt); });
-
-        if (workspaceUrlId) {
-            state.activeWorkspaceId = workspaceUrlId;
-            state.isViewingShared = false;
-        }
-        else if (localStorage.getItem('myWorkspaceId') && state.allMyWorkspaces.find(w => w.id === localStorage.getItem('myWorkspaceId'))) { 
-            state.activeWorkspaceId = localStorage.getItem('myWorkspaceId'); 
-            state.isViewingShared = false; 
-        }
-        else if (state.allMyWorkspaces.length > 0) { 
-            state.activeWorkspaceId = state.allMyWorkspaces[0].id; 
-            state.isViewingShared = false; 
-        }
-
-        select.value = state.activeWorkspaceId; 
-        localStorage.setItem('myWorkspaceId', state.activeWorkspaceId);
-        setupRealtimeListener();
-    } catch (e) { console.error(e); select.innerHTML = "<option value=''>Error</option>"; }
+    return results;
 }
