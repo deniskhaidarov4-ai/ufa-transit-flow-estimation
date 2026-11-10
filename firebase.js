@@ -232,6 +232,13 @@ export function setupRealtimeListener() {
 
             state.routeODCache = {};
             state.allocatedCache = { sig: null, perRoute: {}, summary: null };
+            // v2.3.1.8: uniform cache reset — prevent stale place/OD results.
+            state.placeCache = { result: null, sig: null };
+            state.rawODCache = { result: null, sig: null };
+            // v2.3.1.8: reset matrix UI state so the previous workspace's
+            // view doesn't bleed into the new one.
+            state.matrixView = 'allocated';
+            state._legFilterRouteKey = null;
 
             if(document.getElementById('colorModeSelect')) document.getElementById('colorModeSelect').value = state.globalColorMode;
             if(document.getElementById('catchmentToggle')) document.getElementById('catchmentToggle').checked = state.showCatchment;
