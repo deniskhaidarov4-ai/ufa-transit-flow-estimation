@@ -7,6 +7,7 @@ import { loadPopulationGrid, isPopulationGridLoaded, getRawJSONPopulation } from
 import { initAuth, saveState, loadWorkspaceList } from './firebase.js';
 import { updateUI, syncSlidersToDOM, populateGlobalCalibration, updateCalibSummary, toggleSection } from './ui.js';
 import { openMatrixModal } from './matrix.js';
+import { openNetworkDemandModal } from './places.js';
 import './routes.js';
 import './stops.js';
 import './workspace.js';
@@ -597,6 +598,12 @@ document.getElementById('openCalibrationBtn')?.addEventListener('click', () => {
     document.getElementById('calibrationModal').classList.add('show');
 });
 document.getElementById('closeCalibrationBtn')?.addEventListener('click', () => { document.getElementById('calibrationModal').classList.remove('show'); });
+
+// v2.3.0: Network Demand button + modal close
+document.getElementById('openNetworkDemandBtn')?.addEventListener('click', openNetworkDemandModal);
+document.getElementById('closeNetworkDemandBtn')?.addEventListener('click', () => {
+    document.getElementById('networkDemandModal').classList.remove('show');
+});
 
 // Retry button — start if idle, cancel if running. Button stays enabled
 // during retry so the user can click again to abort.
