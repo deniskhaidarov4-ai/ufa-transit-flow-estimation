@@ -88,6 +88,13 @@ function renderPOILine(s) {
     return `<span style="color:#0d6efd;">POIs:</span> ${val}<br>`;
 }
 
+function pendingRefiningNote(s) {
+    if (!s.isWaypoint && s.exclusivePopulation === undefined) {
+        return `<div style="color:#fd7e14; font-size:10px; margin-top:2px;">⏳ Place refinement pending</div>`;
+    }
+    return '';
+}
+
 export function drawPopulationGrid() {
     if (!populationGrid) return;
     if (state.showPopulationGrid || state._previewGridOffset) {
@@ -197,10 +204,13 @@ export function drawAllRoutes() {
                         const stop = state.stopDatabase[id];
                         if (!stop) return;
                         stop.lat = newLatLng.lat; stop.lon = newLatLng.lng; 
+                        // v2.3.1.2: invalidate this stop's Voronoi attribution
+                        delete stop.exclusivePopulation;
                         bumpStopVersion(id);
                         invalidateSegmentsForStop(id);
                         drawAllRoutes();
                         window.saveState();
+                        if (window.scheduleVoronoiRecompute) window.scheduleVoronoiRecompute();
                         if (!stop.isWaypoint) { 
                             state.pendingFetches++;
                             if (window.setBusyLabel) window.setBusyLabel('poi', "Fetching POI data");
@@ -228,7 +238,7 @@ export function drawAllRoutes() {
                 
                 let popupHTML = s.isWaypoint 
                     ? `<b>${s.name || 'Waypoint'}</b> (Waypoint)<br>` 
-                    : `<b>${s.name || 'Stop'}</b><br>${renderPopulationLine(s)}${renderPOILine(s)}`;
+                    : `<b>${s.name || 'Stop'}</b><br>${renderPopulationLine(s)}${renderPOILine(s)}${pendingRefiningNote(s)}`;
                 if (canEditGlobally) { 
                     if (!s.isWaypoint && orphan) popupHTML += `<button class="popup-btn toggle-stop-mode-btn" data-id="${id}">${s.stopType === 'tram' ? '🚌 Make Bus' : '🚋 Make Tram'}</button>`;
                     if (canEditActive && !s.isWaypoint && s.stopType !== 'tram' && firstStopId === id && activeRefs.length >= 2 && !isRouteClosed) popupHTML += `<button class="popup-btn success add-stop-btn" data-id="${id}">🏁 Finish the route</button>`;
@@ -276,7 +286,6 @@ export function drawAllRoutes() {
                     let lineColor, opacity, dashArray;
                     if (state.globalColorMode === 'flow') {
                         if (isProposed) {
-                            // v2.3.1: proposed routes in flow mode = gray solid opacity 0.4
                             lineColor = '#6c757d';
                             opacity = 0.4;
                             dashArray = null;
@@ -289,7 +298,6 @@ export function drawAllRoutes() {
                             dashArray = null;
                         }
                     } else {
-                        // identity mode — unchanged, but proposed dashes spaced out per user feedback
                         lineColor = routeColor;
                         opacity = isActive ? 1.0 : 0.6;
                         dashArray = isProposed ? '12, 8' : null;
@@ -341,6 +349,7 @@ map.on('click', async (e) => {
         drawAllRoutes(); window.updateRoutePaths();
     } else { window.saveState(); drawAllRoutes(); }
     if (window.updateRetryButton) window.updateRetryButton();
+    if (!makeWaypoint && window.scheduleVoronoiRecompute) window.scheduleVoronoiRecompute();
     if (makeWaypoint) return;
 
     const stopRef = state.stopDatabase[newId];
