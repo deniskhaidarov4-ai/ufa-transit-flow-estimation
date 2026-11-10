@@ -1,6 +1,6 @@
 // utils.js — shared helpers with state dependency only.
 // Extracted in v2.3.1 to break the math.js ↔ allocation.js cycle.
-// v2.3.1.8: legLabel renders "(loop)" for closed-loop legs instead of "A → A".
+// v2.3.2: legLabel renders "(loop)" for closed-loop legs.
 
 import { state } from './state.js';
 
