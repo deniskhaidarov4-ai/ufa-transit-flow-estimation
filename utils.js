@@ -1,4 +1,4 @@
-// utils.js — shared helpers that read state but have no computation deps.
+// utils.js — shared helpers with state dependency only.
 // Extracted in v2.3.1 to break the math.js ↔ allocation.js cycle.
 
 import { state } from './state.js';
