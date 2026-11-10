@@ -1,8 +1,12 @@
-// matrix.js — v2.3.1.2: 3-way view toggle. Cell semantics:
+// matrix.js — v2.3.1.3: Fixed matrix dimension ordering and span validation.
+// Cell states:
 //   —: out of span (backward, diagonal, or cross-leg barrier)
 //   0: in-span but no demand (intra-place, zero weight, or zero raw)
-//   N: in-span allocation (every forward same-leg pair gets a share after
-//      v2.3.1.2 distribution)
+//   N: in-span allocation
+//
+// Bug fix: previously checked sequence using global orderedIds, which broke
+// loops and out-and-back routes where a stop appears on multiple legs.
+// Now derives validity strictly from the current leg's stop sequence.
 
 import { state } from './state.js';
 import { computeRouteOD } from './allocation.js';
@@ -28,8 +32,16 @@ function legMatrixDims(leg, od) {
         origins.add(seg.startId);
         dests.add(seg.endId);
     }
-    const rowIds = od.orderedIds.filter(id => origins.has(id));
-    const colIds = od.orderedIds.filter(id => dests.has(id));
+    
+    // Preserve the actual sequence of stops within this specific leg.
+    const rowIds = [];
+    const colIds = [];
+    const seenR = new Set();
+    const seenC = new Set();
+    for (const sid of leg.stops) {
+        if (origins.has(sid) && !seenR.has(sid)) { rowIds.push(sid); seenR.add(sid); }
+        if (dests.has(sid) && !seenC.has(sid)) { colIds.push(sid); seenC.add(sid); }
+    }
     return { rowIds, colIds };
 }
 
@@ -64,28 +76,40 @@ function renderViewToggle(toggleEl, activeView) {
     });
 }
 
-function renderCell(od, so, sd, indexMap) {
-    const soIndex = indexMap[so];
-    const sdIndex = indexMap[sd];
-    const soLeg = od.stopLeg?.[so];
-    const sdLeg = od.stopLeg?.[sd];
-    const crossLeg = (soLeg !== undefined && sdLeg !== undefined && soLeg !== sdLeg);
+function renderCell(od, so, sd, currentLeg) {
+    if (so === sd) return { cls: 'matrix-cell-zero', text: '0' };
 
-    // Backward, diagonal, cross-leg → out of span
-    if (soIndex >= sdIndex || crossLeg) {
-        return { cls: 'matrix-cell-zero', text: '—', title: OUT_OF_SPAN_TOOLTIP };
-    }
-    // In-span: intra-place?
-    const soPlace = od.placeOfStop?.[so];
-    const sdPlace = od.placeOfStop?.[sd];
-    if (soPlace && sdPlace && soPlace === sdPlace) {
+    // 1. If we have an allocation or raw value, it was a valid pair
+    const bestVal = od.flowByOD?.[so]?.[sd];
+    if (bestVal !== undefined) {
+        if (bestVal > 0) return { cls: 'matrix-cell-val', text: bestVal.toLocaleString() };
         return { cls: 'matrix-cell-zero', text: '0', title: UNIVERSAL_ZERO_TOOLTIP };
     }
-    // In-span, different place
-    const bestVal = od.flowByOD?.[so]?.[sd];
-    if (bestVal !== undefined && bestVal > 0) {
-        return { cls: 'matrix-cell-val', text: bestVal.toLocaleString() };
+
+    // 2. Determine if this pair is physically out of span based on leg order
+    let isOutOfSpan = false;
+    if (currentLeg) {
+        // Specific leg view: strict order check within this leg
+        const soIdx = currentLeg.stops.indexOf(so);
+        const sdIdx = currentLeg.stops.indexOf(sd);
+        if (soIdx === -1 || sdIdx === -1 || soIdx >= sdIdx) isOutOfSpan = true;
+    } else {
+        // "All" view: check if ANY leg allows this sequence
+        let anyLegValid = false;
+        for (const leg of od.legs) {
+            const soIdx = leg.stops.indexOf(so);
+            const sdIdx = leg.stops.indexOf(sd);
+            if (soIdx !== -1 && sdIdx !== -1 && soIdx < sdIdx) {
+                anyLegValid = true;
+                break;
+            }
+        }
+        if (!anyLegValid) isOutOfSpan = true;
     }
+
+    if (isOutOfSpan) return { cls: 'matrix-cell-zero', text: '—', title: OUT_OF_SPAN_TOOLTIP };
+
+    // 3. In span, but no demand (intra-place or zero raw)
     return { cls: 'matrix-cell-zero', text: '0', title: UNIVERSAL_ZERO_TOOLTIP };
 }
 
@@ -109,18 +133,19 @@ function renderMatrix() {
     state.matrixLegFilter = filter;
     renderLegToggle(document.getElementById('matrixLegToggle'), od, filter);
 
-    let rowIds, colIds;
-    if (filter === 'all') { rowIds = od.orderedIds; colIds = od.orderedIds; }
-    else {
-        const leg = (od.legs || [])[filter];
-        if (!leg) { container.innerHTML = '<div class="hint">Selected leg has no stops.</div>'; return; }
-        const dims = legMatrixDims(leg, od);
-        rowIds = dims.rowIds; colIds = dims.colIds;
+    let rowIds, colIds, currentLeg = null;
+    if (filter === 'all') { 
+        rowIds = od.orderedIds; 
+        colIds = od.orderedIds; 
+    } else {
+        currentLeg = (od.legs || [])[filter];
+        if (!currentLeg) { container.innerHTML = '<div class="hint">Selected leg has no stops.</div>'; return; }
+        const dims = legMatrixDims(currentLeg, od);
+        rowIds = dims.rowIds; 
+        colIds = dims.colIds;
     }
 
     const stopMap = {};
-    const indexMap = {};
-    for (let i = 0; i < od.orderedIds.length; i++) indexMap[od.orderedIds[i]] = i;
     for (const id of new Set([...rowIds, ...colIds])) {
         const s = state.stopDatabase[id];
         if (s) stopMap[id] = s.name || id;
@@ -134,7 +159,7 @@ function renderMatrix() {
     for (const oId of rowIds) {
         parts.push(`<tr><td>${stopMap[oId] || oId}</td>`);
         for (const dId of colIds) {
-            const cell = renderCell(od, oId, dId, indexMap);
+            const cell = renderCell(od, oId, dId, currentLeg);
             if (cell.cls === 'matrix-cell-val') totalShown += parseInt(cell.text.replace(/,/g, ''), 10) || 0;
             const titleAttr = cell.title ? ` title="${cell.title}"` : '';
             parts.push(`<td class="${cell.cls}"${titleAttr}>${cell.text}</td>`);
@@ -145,10 +170,12 @@ function renderMatrix() {
 
     const viewLabel = state.matrixView === 'raw' ? 'Raw' : state.matrixView === 'share' ? 'Share (%)' : 'Allocated';
     const legSuffix = filter === 'all' ? '' : ` · leg: ${legLabel(od.legs[filter])}`;
+    
     let note = '';
     if (od.category === 'proposed') {
         note = `<div style="margin-top: 6px; font-size: 12px; color: #856404; background: #fff3cd; padding: 6px 8px; border-radius: 4px;">Proposed routes do not participate in allocation (Policy A). See Raw view for demand potential.</div>`;
     }
+    
     parts.push(`<div style="margin-top: 10px; font-size: 11px; color: #6c757d;">Legend: <span style="color:#adb5bd;">—</span> out of span · <span style="color:#adb5bd;">0</span> in span, no demand · <span style="color:#0d6efd; font-weight:bold;">bold blue</span> = ${viewLabel}${legSuffix}</div>`);
     parts.push(`<div style="margin-top: 4px; font-size: 12px; color: #6c757d;">Total shown: <b>${totalShown.toLocaleString()}</b>${state.matrixView === 'share' ? ' (sum of percentages across cells)' : ''}</div>`);
     if (note) parts.push(note);
