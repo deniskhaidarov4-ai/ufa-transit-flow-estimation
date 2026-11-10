@@ -40,6 +40,12 @@ export function invalidateSegmentsForStop(stopId) {
             delete state.segmentOverrides[key];
         }
     }
+    // v2.3.2.2: Clear trajectory override when a stop is moved or deleted.
+    const s = state.stopDatabase[stopId];
+    if (s) {
+        delete s.trajectoryLat;
+        delete s.trajectoryLon;
+    }
 }
 
 export function getAffectedSegmentKeys(stopId) {
@@ -352,7 +358,7 @@ export function recalculateModel() {
         tableBody.querySelectorAll('.sub-seg-edit-btn').forEach(el => {
             el.addEventListener('click', () => {
                 if (!window.canEditActiveRoute()) return;
-                window.startSegmentDraw(el.dataset.key, el.dataset.from, el.dataset.to);
+                window.startSegmentDraw(el.dataset.key);
             });
         });
 
