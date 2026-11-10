@@ -73,9 +73,7 @@ function renderPopulationLine(s) {
         else ratioStr = ` <span style="color:#6c757d; font-size:11px;">(JSON)</span>`;
         return `<span style="color:#198754;">Pop:</span> ${val}${ratioStr}<br>`;
     }
-    if (source === "worldpop") {
-        return `<span style="color:#0d6efd;">Pop:</span> ${val} <span style="color:#0d6efd; font-size:11px;">(WorldPop)</span><br>`;
-    }
+    if (source === "worldpop") return `<span style="color:#0d6efd;">Pop:</span> ${val} <span style="color:#0d6efd; font-size:11px;">(WorldPop)</span><br>`;
     const reason = s.populationSourceReason;
     let rt = "";
     if (reason === "outside") rt = " — outside";
@@ -96,13 +94,11 @@ export function drawPopulationGrid() {
         if (!populationLayer) {
             const { meta, data } = populationGrid;
             const canvas = document.createElement('canvas');
-            canvas.width = meta.width;
-            canvas.height = meta.height;
+            canvas.width = meta.width; canvas.height = meta.height;
             const ctx = canvas.getContext('2d');
             const imgData = ctx.createImageData(meta.width, meta.height);
             for (let i = 0; i < data.length; i++) {
-                const val = data[i];
-                const idx = i * 4;
+                const val = data[i]; const idx = i * 4;
                 if (val > 0) {
                     imgData.data[idx] = 255;
                     imgData.data[idx+1] = Math.max(0, 100 - val);
@@ -153,9 +149,7 @@ export function drawAllRoutes() {
                     radius: 400,
                     color: isActive ? activeRouteColor : "#343a40",
                     fillColor: isActive ? activeRouteColor : "#ffffff",
-                    fillOpacity: 0.15,
-                    weight: 2,
-                    dashArray: '4, 4'
+                    fillOpacity: 0.15, weight: 2, dashArray: '4, 4'
                 }).addTo(catchmentLayer);
             }
         } else {
@@ -176,7 +170,6 @@ export function drawAllRoutes() {
     
     const shouldRenderMarkers = state.inventoryMode || !!state.activeRouteName;
     if (shouldRenderMarkers) {
-        // Active route context, used by "Finish the route" gate.
         const activeRefs = (state.activeOperatorName && state.activeRouteName)
             ? (state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.stopRefs || [])
             : [];
@@ -195,26 +188,19 @@ export function drawAllRoutes() {
                 }
                 const orphan = !usedStopIds.has(id);
                 let marker; 
-                if (s.isWaypoint) { 
-                    marker = L.marker([s.lat, s.lon], { icon: waypointIcon }).addTo(globalMarkerLayer); 
-                } else { 
-                    const icon = s.stopType === "tram" ? tramIcon : busIcon;
-                    marker = L.marker([s.lat, s.lon], { icon: icon }).addTo(globalMarkerLayer); 
-                }
+                if (s.isWaypoint) marker = L.marker([s.lat, s.lon], { icon: waypointIcon }).addTo(globalMarkerLayer); 
+                else { const icon = s.stopType === "tram" ? tramIcon : busIcon; marker = L.marker([s.lat, s.lon], { icon: icon }).addTo(globalMarkerLayer); }
                 if (canEditGlobally) { 
                     if (marker.dragging) marker.dragging.enable(); 
                     marker.on('dragend', function(e) { 
                         const newLatLng = e.target.getLatLng(); 
                         const stop = state.stopDatabase[id];
                         if (!stop) return;
-                        stop.lat = newLatLng.lat; 
-                        stop.lon = newLatLng.lng; 
+                        stop.lat = newLatLng.lat; stop.lon = newLatLng.lng; 
                         bumpStopVersion(id);
-
                         invalidateSegmentsForStop(id);
                         drawAllRoutes();
                         window.saveState();
-
                         if (!stop.isWaypoint) { 
                             state.pendingFetches++;
                             if (window.setBusyLabel) window.setBusyLabel('poi', "Fetching POI data");
@@ -223,19 +209,13 @@ export function drawAllRoutes() {
                                     const result = await fetchStopData(newLatLng.lat, newLatLng.lng); 
                                     const s2 = state.stopDatabase[id];
                                     if (!s2) return;
-                                    s2.population = result.population; 
-                                    s2.populationSource = result.populationSource;
+                                    s2.population = result.population; s2.populationSource = result.populationSource;
                                     s2.populationSourceReason = result.populationSourceReason;
-                                    s2.pois = result.pois;
-                                    s2.poisSource = result.poisSource;
+                                    s2.pois = result.pois; s2.poisSource = result.poisSource;
                                     s2.residentialRatio = result.residentialRatio;
-                                    bumpStopVersion(id);
-                                    drawAllRoutes();
-                                    recalculateModel();
-                                    window.saveState();
-                                } catch (err) {
-                                    console.error("Drag POI fetch failed:", err);
-                                } finally {
+                                    bumpStopVersion(id); drawAllRoutes(); recalculateModel(); window.saveState();
+                                } catch (err) { console.error("Drag POI fetch failed:", err); }
+                                finally {
                                     state.pendingFetches--;
                                     if (window.setBusyLabel) window.setBusyLabel('poi', null);
                                     if (window.updateRetryButton) window.updateRetryButton();
@@ -244,35 +224,19 @@ export function drawAllRoutes() {
                         }
                         if (window.refreshAffectedSegments) window.refreshAffectedSegments(id);
                     }); 
-                } else { 
-                    if (marker.dragging) marker.dragging.disable(); 
-                }
+                } else { if (marker.dragging) marker.dragging.disable(); }
                 
                 let popupHTML = s.isWaypoint 
                     ? `<b>${s.name || 'Waypoint'}</b> (Waypoint)<br>` 
                     : `<b>${s.name || 'Stop'}</b><br>${renderPopulationLine(s)}${renderPOILine(s)}`;
-                
                 if (canEditGlobally) { 
-                    if (!s.isWaypoint && orphan) {
-                        popupHTML += `<button class="popup-btn toggle-stop-mode-btn" data-id="${id}">${s.stopType === 'tram' ? '🚌 Make Bus' : '🚋 Make Tram'}</button>`;
-                    }
-
-                    // Patch 2.2: "Finish the route" — only on the active route's
-                    // first stop, when the route is open and has ≥2 stops.
-                    if (canEditActive && !s.isWaypoint && s.stopType !== 'tram'
-                        && firstStopId === id && activeRefs.length >= 2 && !isRouteClosed) {
-                        popupHTML += `<button class="popup-btn success add-stop-btn" data-id="${id}">🏁 Finish the route</button>`;
-                    }
-
-                    if (isUsedByActive && canEditActive) { 
-                        popupHTML += `<button class="popup-btn toggle-stop-type-btn" data-id="${id}">🔄 Make ${s.isWaypoint ? 'Stop' : 'Waypoint'}</button><button class="popup-btn danger remove-stop-btn" data-id="${id}">🗑️ Remove from Route</button>`; 
-                    } else if (!isUsedByActive && canEditActive && s.stopType !== 'tram') {
-                        popupHTML += `<button class="popup-btn success add-stop-btn" data-id="${id}">🔗 Add to Active Route</button>`; 
-                    }
+                    if (!s.isWaypoint && orphan) popupHTML += `<button class="popup-btn toggle-stop-mode-btn" data-id="${id}">${s.stopType === 'tram' ? '🚌 Make Bus' : '🚋 Make Tram'}</button>`;
+                    if (canEditActive && !s.isWaypoint && s.stopType !== 'tram' && firstStopId === id && activeRefs.length >= 2 && !isRouteClosed) popupHTML += `<button class="popup-btn success add-stop-btn" data-id="${id}">🏁 Finish the route</button>`;
+                    if (isUsedByActive && canEditActive) popupHTML += `<button class="popup-btn toggle-stop-type-btn" data-id="${id}">🔄 Make ${s.isWaypoint ? 'Stop' : 'Waypoint'}</button><button class="popup-btn danger remove-stop-btn" data-id="${id}">🗑️ Remove from Route</button>`; 
+                    else if (!isUsedByActive && canEditActive && s.stopType !== 'tram') popupHTML += `<button class="popup-btn success add-stop-btn" data-id="${id}">🔗 Add to Active Route</button>`; 
                     popupHTML += `<button class="popup-btn rename-stop-btn" data-id="${id}">✏️ Rename</button>`;
                     popupHTML += `<button class="popup-btn dark delete-stop-btn" data-id="${id}">💀 Delete Globally</button>`; 
                 }
-                
                 marker.bindPopup(popupHTML);
                 marker.on('popupopen', () => { 
                     const popupEl = marker.getPopup()?.getElement(); 
@@ -284,9 +248,7 @@ export function drawAllRoutes() {
                     popupEl.querySelector('.delete-stop-btn')?.addEventListener('click', () => window.deleteStopGlobally(id)); 
                     popupEl.querySelector('.add-stop-btn')?.addEventListener('click', () => window.addStopToActiveRoute(id)); 
                 });
-            } catch (err) {
-                console.error("Error drawing marker:", id, err);
-            }
+            } catch (err) { console.error("Error drawing marker:", id, err); }
         }
     }
     
@@ -299,8 +261,7 @@ export function drawAllRoutes() {
                 state.routeLayerGroups[key].clearLayers(); 
                 const isActive = (op === state.activeOperatorName && rte === state.activeRouteName); 
                 const routeColor = routes[rte].color || "#0d6efd"; 
-                const isDashed = routes[rte].category === "proposed"; 
-                const opacity = isActive ? 1.0 : 0.6;
+                const isProposed = routes[rte].category === "proposed";
                 const weight = isActive ? 8 : 4; 
                 const od = computeRouteOD(op, rte);
                 if (!od || od.segments.length === 0) continue;
@@ -311,21 +272,35 @@ export function drawAllRoutes() {
                     if (!s1 || !s2) continue;
                     let fullLatLngs = seg.path && seg.path.length > 0 ? seg.path : [[s1.lat, s1.lon], [s2.lat, s2.lon]];
                     if (fullLatLngs.length < 2) continue;
-                    let lineColor = routeColor;
+
+                    let lineColor, opacity, dashArray;
                     if (state.globalColorMode === 'flow') {
-                        const load = od.segmentLoads[i] || 0;
-                        lineColor = "#198754";
-                        if (load > 250) lineColor = "#fd7e14";
-                        if (load > 700) lineColor = "#dc3545";
+                        if (isProposed) {
+                            // v2.3.1: proposed routes in flow mode = gray solid opacity 0.4
+                            lineColor = '#6c757d';
+                            opacity = 0.4;
+                            dashArray = null;
+                        } else {
+                            const load = od.segmentLoads[i] || 0;
+                            lineColor = "#198754";
+                            if (load > 250) lineColor = "#fd7e14";
+                            if (load > 700) lineColor = "#dc3545";
+                            opacity = isActive ? 1.0 : 0.6;
+                            dashArray = null;
+                        }
+                    } else {
+                        // identity mode — unchanged
+                        lineColor = routeColor;
+                        opacity = isActive ? 1.0 : 0.6;
+                        dashArray = isProposed ? '8, 8' : null;
                     }
-                    const line = L.polyline(fullLatLngs, { color: lineColor, weight: weight, opacity: opacity, dashArray: isDashed ? '8, 8' : null }).addTo(state.routeLayerGroups[key]); 
+
+                    const line = L.polyline(fullLatLngs, { color: lineColor, weight, opacity, dashArray }).addTo(state.routeLayerGroups[key]); 
                     if (isActive) line.bringToFront(); 
                     const segLoad = od.segmentLoads[i] || 0;
-                    if (seg.isTerminalWaypoint) {
-                        line.bindTooltip(`${rte}: ${s1.name} ➡️ ${s2.name} (waypoint)`);
-                    } else {
-                        line.bindTooltip(`${rte}: ${s1.name} ➡️ ${s2.name}<br>${seg.dist.toFixed(2)} km · ${segLoad.toLocaleString()} pax`);
-                    }
+                    if (seg.isTerminalWaypoint) line.bindTooltip(`${rte}: ${s1.name} ➡️ ${s2.name} (waypoint)`);
+                    else if (isProposed && state.globalColorMode === 'flow') line.bindTooltip(`${rte}: ${s1.name} ➡️ ${s2.name}<br>${seg.dist.toFixed(2)} km (proposed — no allocation)`);
+                    else line.bindTooltip(`${rte}: ${s1.name} ➡️ ${s2.name}<br>${seg.dist.toFixed(2)} km · ${segLoad.toLocaleString()} pax`);
                 }
             } catch(e) { console.error("Line error", e); }
         }
@@ -341,10 +316,6 @@ map.on('click', async (e) => {
     const isShiftClick = e.originalEvent.shiftKey;
     const makeWaypoint = isShiftClick && !!state.activeRouteName;
 
-    // Patch 2.2: removed proximity-based reuse. Every click creates a new
-    // stop (or a waypoint on shift-click). A 5 m guard prevents accidental
-    // double-clicks from producing stacked duplicates; waypoints are exempt
-    // from the guard (shaping points may legitimately coincide with a stop).
     if (!makeWaypoint) {
         for (let id in state.stopDatabase) {
             const s = state.stopDatabase[id];
@@ -356,13 +327,9 @@ map.on('click', async (e) => {
 
     const newId = `stop_${state.nextStopId++}`;
     state.stopDatabase[newId] = { 
-        id: newId, lat, lon, 
-        population: 0, 
-        populationSource: "estimate", 
-        populationSourceReason: "pending",
-        pois: 0, 
-        poisSource: "estimate",
-        residentialRatio: null,
+        id: newId, lat, lon, population: 0, 
+        populationSource: "estimate", populationSourceReason: "pending",
+        pois: 0, poisSource: "estimate", residentialRatio: null,
         name: makeWaypoint ? `Waypoint ${state.nextStopId - 1}` : `Stop ${state.nextStopId - 1}`, 
         isWaypoint: makeWaypoint, stopType: "bus", dataVersion: 0 
     };
@@ -371,14 +338,9 @@ map.on('click', async (e) => {
         const activeRoute = state.operators[state.activeOperatorName].routes[state.activeRouteName];
         activeRoute.stopRefs.push({ id: newId, isEndStop: false }); 
         window.saveState(); 
-        drawAllRoutes();
-        window.updateRoutePaths();
-    } else {
-        window.saveState();
-        drawAllRoutes();
-    }
+        drawAllRoutes(); window.updateRoutePaths();
+    } else { window.saveState(); drawAllRoutes(); }
     if (window.updateRetryButton) window.updateRetryButton();
-
     if (makeWaypoint) return;
 
     const stopRef = state.stopDatabase[newId];
@@ -393,13 +355,9 @@ map.on('click', async (e) => {
             stopRef.pois = result.pois;
             stopRef.poisSource = result.poisSource;
             stopRef.residentialRatio = result.residentialRatio;
-            bumpStopVersion(newId);
-            drawAllRoutes();
-            recalculateModel();
-            window.saveState();
-        } catch (err) {
-            console.error("Background POI fetch failed:", err);
-        } finally {
+            bumpStopVersion(newId); drawAllRoutes(); recalculateModel(); window.saveState();
+        } catch (err) { console.error("Background POI fetch failed:", err); }
+        finally {
             state.pendingFetches--;
             if (window.setBusyLabel) window.setBusyLabel('poi', null);
             if (window.updateRetryButton) window.updateRetryButton();
