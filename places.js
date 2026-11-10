@@ -1,3 +1,7 @@
+// places.js — v2.3.0: Network Demand + v2.3.1: computeRawODSignature export.
+// Owns place clustering, raw OD computation, place naming, and the
+// Network Demand modal. Routes and allocation live elsewhere.
+
 import { state } from './state.js';
 import { getDistance } from './geo.js';
 import { tripLengthMultiplier } from './utils.js';
@@ -27,7 +31,9 @@ function computePlaceSignature() {
     return `minKm=${minKm}|${hash}`;
 }
 
-function computeRawODSignature() {
+// v2.3.1: exported for allocation.js so computeAllocationSig can derive a
+// fresh signature without depending on state.rawODCache being populated.
+export function computeRawODSignature() {
     const placeSig = computePlaceSignature();
     const b0 = state.sliders?.b0 ?? 1.5;
     const b1 = state.sliders?.b1 ?? 1.0;
