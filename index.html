@@ -4,44 +4,36 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Transit Network Flow Estimator - Ufa</title>
-    
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <link rel="stylesheet" href="styles.css">
 </head>
 <body>
 
-    <!-- Authentication Modal -->
     <div id="authModal" class="modal-overlay auth-modal show">
         <div class="modal-content">
             <h3>🔐 Cloud Sync Login</h3>
             <p style="margin: 0; font-size: 13px; color: #495057;">Log in to save and load your routes across devices.</p>
             <input type="email" id="authEmail" placeholder="Email">
             <input type="password" id="authPassword" placeholder="Password">
-            <div class="modal-actions">
-                <button class="confirm-btn" id="loginBtn" style="width:100%;">Log In</button>
-            </div>
+            <div class="modal-actions"><button class="confirm-btn" id="loginBtn" style="width:100%;">Log In</button></div>
             <div id="authStatus" style="font-size: 13px; color: #198754; font-weight: bold; text-align: center;"></div>
         </div>
     </div>
 
-    <!-- Grid Offset Modal -->
     <div id="gridOffsetModal" class="modal-overlay">
         <div class="modal-content draggable-modal" id="gridOffsetModalContent" style="width: 320px;">
             <h3 class="drag-handle">📐 Grid Alignment</h3>
             <p style="margin: 0; font-size: 13px; color: #495057;">Nudge the population grid visually until it aligns with the roads.</p>
-            
             <div style="display: flex; gap: 5px; justify-content: center; margin: 10px 0;">
                 <button class="action-btn secondary" style="width: 60px;" onclick="window.nudgeGrid(0, 0.001)">⬆️</button>
                 <button class="action-btn secondary" style="width: 60px;" onclick="window.nudgeGrid(0, -0.001)">⬇️</button>
                 <button class="action-btn secondary" style="width: 60px;" onclick="window.nudgeGrid(-0.001, 0)">⬅️</button>
                 <button class="action-btn secondary" style="width: 60px;" onclick="window.nudgeGrid(0.001, 0)">➡️</button>
             </div>
-
             <div class="weight-grid">
                 <span>Offset X (Lon)</span><input type="number" id="grid_offset_x" step="0.0001" value="0">
                 <span>Offset Y (Lat)</span><input type="number" id="grid_offset_y" step="0.0001" value="0">
             </div>
-            
             <div class="modal-actions" style="margin-top: 15px; display: flex; gap: 6px;">
                 <button class="cancel-btn" id="cancelGridOffsetBtn" style="flex: 1; padding: 8px;">Cancel</button>
                 <button class="action-btn secondary" id="resetGridOffsetBtn" style="flex: 1; padding: 8px;">Zero Offset</button>
@@ -50,29 +42,13 @@
         </div>
     </div>
 
-    <!-- Route Settings Modal -->
     <div id="routeSettingsModal" class="modal-overlay">
         <div class="modal-content">
             <h3>⚙️ Route Settings</h3>
-            <div>
-                <label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;">Name</label>
-                <input type="text" id="rs_name">
-            </div>
-            <div>
-                <label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;">Category</label>
-                <select id="rs_category">
-                    <option value="current">Current</option>
-                    <option value="proposed">Proposed</option>
-                </select>
-            </div>
-            <div>
-                <label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;">Operator</label>
-                <select id="rs_operator"></select>
-            </div>
-            <div>
-                <label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;">Color</label>
-                <input type="color" id="rs_color" style="height: 40px; cursor: pointer;">
-            </div>
+            <div><label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;">Name</label><input type="text" id="rs_name"></div>
+            <div><label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;">Category</label><select id="rs_category"><option value="current">Current</option><option value="proposed">Proposed</option></select></div>
+            <div><label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;">Operator</label><select id="rs_operator"></select></div>
+            <div><label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;">Color</label><input type="color" id="rs_color" style="height: 40px; cursor: pointer;"></div>
             <div class="modal-actions">
                 <button class="cancel-btn" id="closeRouteSettingsBtn">Cancel</button>
                 <button class="confirm-btn" id="applyRouteSettingsBtn">Apply</button>
@@ -80,15 +56,11 @@
         </div>
     </div>
 
-    <!-- Catchment Overlap Modal -->
     <div id="overlapModal" class="modal-overlay">
         <div class="modal-content">
             <h3>🔍 Catchment Overlap</h3>
             <p style="margin: 0; font-size: 13px; color: #495057;">Compare the 400m catchments of the active route against another route.</p>
-            <div>
-                <label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;">Compare against:</label>
-                <select id="overlapTargetSelect"></select>
-            </div>
+            <div><label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;">Compare against:</label><select id="overlapTargetSelect"></select></div>
             <div id="overlapResults" style="display: none; margin-top: 15px; background: #f8f9fa; padding: 10px; border-radius: 6px; border: 1px solid #dee2e6; font-size: 13px;"></div>
             <div class="modal-actions">
                 <button class="cancel-btn" id="closeOverlapModalBtn">Close</button>
@@ -97,11 +69,11 @@
         </div>
     </div>
 
-    <!-- O-D Matrix Modal -->
     <div id="matrixModal" class="modal-overlay">
         <div class="modal-content" style="width: auto; max-width: 95vw;">
             <h3 id="matrixTitle">🔢 O-D Trip Matrix</h3>
             <p style="margin: 0; font-size: 13px; color: #495057;">Origin (rows) to Destination (columns) daily flows.</p>
+            <div id="matrixViewToggle" class="view-toggle"></div>
             <div id="matrixLegToggle" class="leg-toggle"></div>
             <div id="matrixContainer" class="matrix-container"></div>
             <div class="modal-actions">
@@ -110,23 +82,22 @@
         </div>
     </div>
 
-    <!-- Calibration Modal (model parameters) -->
     <div id="calibrationModal" class="modal-overlay">
         <div class="modal-content draggable-modal" id="calibrationModalContent" style="max-height: 90vh; overflow-y: auto;">
             <h3 class="drag-handle">⚖️ Model Calibration & Weights</h3>
             <div class="hint">Adjust the global scaling factors.</div>
             
             <div class="control-group">
-                <div class="slider-header"><label>Volume Scaling (β0)</label><span id="modal_v0" class="slider-val">1.5</span></div>
-                <input type="range" id="modal_b0" min="0.1" max="10" step="0.1" value="1.5">
+                <label>Volume Scaling (β0)</label>
+                <input type="number" id="modal_b0" min="0.1" max="10" step="0.1" value="1.5">
             </div>
             <div class="control-group">
-                <div class="slider-header"><label>Demand Elasticity (β1)</label><span id="modal_v1" class="slider-val">1.00</span></div>
-                <input type="range" id="modal_b1" min="0.5" max="2.5" step="0.05" value="1.0">
+                <label>Demand Elasticity (β1)</label>
+                <input type="number" id="modal_b1" min="0.5" max="2.5" step="0.05" value="1.0">
             </div>
             <div class="control-group">
-                <div class="slider-header"><label>Travel Time Decay (β2)</label><span id="modal_v2" class="slider-val">1.30</span></div>
-                <input type="range" id="modal_b2" min="0.5" max="3.0" step="0.05" value="1.3">
+                <label>Travel Time Decay (β2)</label>
+                <input type="number" id="modal_b2" min="0.5" max="3.0" step="0.05" value="1.3">
             </div>
 
             <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
@@ -135,11 +106,17 @@
                 <span>Min cutoff (km)</span><input type="number" id="tp_minKm" value="0.4" step="0.05" min="0">
                 <span>Full demand at (km)</span><input type="number" id="tp_fullKm" value="1.0" step="0.1" min="0.05">
             </div>
-            <div class="hint" style="font-size: 11px; padding: 8px;">O-D trips shorter than the cutoff carry no load; between cutoff and full demand, load ramps smoothly (smoothstep). Changing these invalidates prior β0 fits — recalibrate after adjusting.</div>
+            <div class="hint" style="font-size: 11px; padding: 8px;">O-D trips shorter than the cutoff carry no load; between cutoff and full demand, load ramps smoothly (smoothstep).</div>
+
+            <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
+            <h4 style="margin: 0; font-size: 14px; color: #495057;">🎯 Allocation Sensitivity</h4>
+            <div class="weight-grid">
+                <span>Sensitivity (1–10)</span><input type="number" id="allocation_sensitivity" min="1" max="10" step="1" value="5">
+            </div>
+            <div class="hint" style="font-size: 11px; padding: 8px;">Higher = passengers more strongly prefer faster routes (softmax β = sensitivity × 0.03).</div>
 
             <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
             <h4 style="margin: 0; font-size: 14px; color: #495057;">🏢 Attraction Weights</h4>
-            <div class="hint" style="font-size: 12px; padding: 8px;">Adjust the trip-generation weight of different POI categories. Changes apply to future POI fetches.</div>
             <div class="weight-grid">
                 <span>🎓 Education</span><input type="number" id="w_edu" value="4.0" step="0.5" min="0">
                 <span>🏥 Health</span><input type="number" id="w_health" value="3.0" step="0.5" min="0">
@@ -155,7 +132,6 @@
         </div>
     </div>
 
-    <!-- Global Calibration Modal (annual ridership) -->
     <div id="globalCalibrationModal" class="modal-overlay">
         <div class="modal-content draggable-modal" id="globalCalibrationModalContent" style="width: 400px; max-height: 90vh; overflow-y: auto;">
             <h3 class="drag-handle">🌍 Ridership Calibration</h3>
@@ -173,7 +149,6 @@
         </div>
     </div>
 
-    <!-- Network Demand Modal (v2.3.0) -->
     <div id="networkDemandModal" class="modal-overlay">
         <div class="modal-content" style="width: auto; max-width: 95vw;">
             <h3>🌐 Network Demand</h3>
@@ -187,7 +162,6 @@
         </div>
     </div>
 
-    <!-- Sidebar -->
     <div id="sidebar">
         <div id="userStatusBar" style="display: none;">
             <span>☁️ Cloud Synced</span>
@@ -209,13 +183,11 @@
             <button id="forkWorkspaceBtn" class="action-btn secondary" title="Fork current workspace into a new one">📋</button>
             <button id="newWorkspaceBtn" class="action-btn" title="Create blank workspace">➕</button>
             <button id="deleteWorkspaceBtn" class="action-btn secondary" title="Delete current workspace">🗑️</button>
-            
             <div style="display: flex; gap: 5px; width: 100%; margin-top: 5px;">
                 <button id="exportWorkspaceBtn" class="action-btn secondary" style="flex: 1;" title="Download Backup JSON">⬇️ Export</button>
                 <button id="importWorkspaceBtn" class="action-btn secondary" style="flex: 1;" title="Upload Backup JSON">⬆️ Import</button>
                 <input type="file" id="importFileInput" accept=".json" style="display: none;">
             </div>
-
             <div class="advanced-toggle" id="toggleAdvancedBtn">Advanced / Paste ID</div>
             <div id="advancedInputBlock" class="advanced-input">
                 <div id="currentWorkspaceIdDisplay" style="font-size: 11px; padding: 6px 8px; background: #fff; border: 1px solid #ced4da; border-radius: 4px; margin-bottom: 6px; word-break: break-all; font-family: monospace; cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: 4px;" title="Click to copy">
@@ -235,15 +207,9 @@
                     <option value="route">Route Identity</option>
                 </select>
             </div>
-            <label class="checkbox-group">
-                <input type="checkbox" id="catchmentToggle"> Show 400m Catchments
-            </label>
-            <label class="checkbox-group">
-                <input type="checkbox" id="inventoryToggle"> Show Full Stop Inventory
-            </label>
-            <label class="checkbox-group">
-                <input type="checkbox" id="populationGridToggle"> Show Population Grid
-            </label>
+            <label class="checkbox-group"><input type="checkbox" id="catchmentToggle"> Show 400m Catchments</label>
+            <label class="checkbox-group"><input type="checkbox" id="inventoryToggle"> Show Full Stop Inventory</label>
+            <label class="checkbox-group"><input type="checkbox" id="populationGridToggle"> Show Population Grid</label>
             <button id="openGridOffsetBtn" class="action-btn secondary" style="display: none; width: 100%; font-size: 12px; padding: 6px; margin-top: 5px;">📐 Align Grid</button>
         </div>
 
@@ -262,7 +228,6 @@
 
         <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
         <button id="addStopToggle" class="add-stop-btn">👆 Add Stop / Waypoint Mode: OFF</button>
-
         <button id="retryMissingOsmBtn" class="action-btn warning" style="display: none; width: 100%; margin-top: 5px;">🔄 Retry Missing OSM Data</button>
 
         <div style="display: flex; gap: 10px; margin-top: 5px;">
@@ -273,20 +238,16 @@
 
         <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
 
-        <!-- Active Route Insights -->
         <div class="section-header" data-target="activeRouteSection">
             <h2 id="activeRouteHeader">📊 Active Route: None</h2>
             <span id="activeRouteIcon">▼</span>
         </div>
         <div id="activeRouteSection" class="section-content">
-            <div id="noRouteMessage" class="hint" style="display: none;">
-                No route selected. Select a route from the list above to view insights.
-            </div>
-            
+            <div id="noRouteMessage" class="hint" style="display: none;">No route selected. Select a route from the list above to view insights.</div>
             <div id="routeInsights" style="display: flex; flex-direction: column; gap: 10px;">
                 <div class="metrics-grid">
                     <div class="metric-card">
-                        <div class="metric-label">Total Daily Boardings</div>
+                        <div id="totalRidershipLabel" class="metric-label">Total Daily Boardings</div>
                         <div id="totalRidership" class="metric-value">0</div>
                         <div id="boardingsSplit" class="balance-line"></div>
                     </div>
