@@ -1,21 +1,8 @@
-// places.js — v2.3.0: Network Demand.
-// Owns place clustering, raw OD computation, place naming, and the
-// Network Demand modal. Route's O-D Matrix (matrix.js) is untouched:
-// places are a network-wide concept and surface only here.
-//
-// Clustering is greedy and deterministic. Raw OD uses the same gravity
-// formula as computeRouteOD, applied to place centroids and place-
-// aggregated pop/poi (max over members). Caches are lazily invalidated
-// via signature comparison on read — no explicit cross-module wiring.
-
 import { state } from './state.js';
 import { getDistance } from './geo.js';
-import { tripLengthMultiplier } from './math.js';
+import { tripLengthMultiplier } from './utils.js';
 import { saveState } from './firebase.js';
 
-// ─────────────────────────────────────────────────────────────
-// Stop ID comparator — numeric when possible, lexicographic otherwise.
-// ─────────────────────────────────────────────────────────────
 function compareStopIds(a, b) {
     const na = parseInt(a.replace(/^stop_/, ''), 10);
     const nb = parseInt(b.replace(/^stop_/, ''), 10);
@@ -25,13 +12,6 @@ function compareStopIds(a, b) {
     return a.localeCompare(b);
 }
 
-// ─────────────────────────────────────────────────────────────
-// Cache signatures — lazy invalidation on read.
-//   placeCache: minKm + stop coordinates + waypoint status + dataVersion.
-//   rawODCache: placeCache signature + b0/b1/b2 + fullKm + weights.
-// Bumping any of these bumps the corresponding signature; the next read
-// misses and recomputes. No cross-module invalidate() wiring needed.
-// ─────────────────────────────────────────────────────────────
 function computePlaceSignature() {
     const minKm = state.tripPenalty?.minKm ?? 0.4;
     const ids = Object.keys(state.stopDatabase).sort(compareStopIds);
@@ -58,25 +38,12 @@ function computeRawODSignature() {
     return `${placeSig}|b0=${b0}|b1=${b1}|b2=${b2}|fullKm=${fullKm}|w=${weightsHash}`;
 }
 
-// ─────────────────────────────────────────────────────────────
-// Place clustering
-//   - Pairwise graph: edge where distance(A, B) <= minKm. Waypoints excluded.
-//   - Sort stops by ID.
-//   - For each stop in order: add to an existing cluster where
-//     (a) it connects to at least one member via a pairwise edge,
-//     (b) the resulting cluster diameter <= 2 * minKm.
-//     If multiple candidates, pick the one with the smallest resulting
-//     diameter. Otherwise, start a new cluster.
-// Order-dependent but deterministic.
-// ─────────────────────────────────────────────────────────────
 function computeCentroid(memberIds) {
     let lat = 0, lon = 0, count = 0;
     for (const id of memberIds) {
         const s = state.stopDatabase[id];
         if (!s) continue;
-        lat += parseFloat(s.lat);
-        lon += parseFloat(s.lon);
-        count++;
+        lat += parseFloat(s.lat); lon += parseFloat(s.lon); count++;
     }
     if (count === 0) return { lat: 0, lon: 0 };
     return { lat: lat / count, lon: lon / count };
@@ -95,9 +62,7 @@ function computeDiameter(members) {
 
 export function computePlaces() {
     const sig = computePlaceSignature();
-    if (state.placeCache?.result && state.placeCache.sig === sig) {
-        return state.placeCache.result;
-    }
+    if (state.placeCache?.result && state.placeCache.sig === sig) return state.placeCache.result;
 
     const eligible = [];
     for (const id in state.stopDatabase) {
@@ -113,7 +78,7 @@ export function computePlaces() {
     const minKm = Math.max(0, state.tripPenalty?.minKm ?? 0.4);
     const maxDiameter = 2 * minKm;
 
-    const clusters = []; // { memberIds: [id], members: [{lat, lon}] }
+    const clusters = [];
     for (const stop of eligible) {
         let bestCluster = null;
         let bestDiameter = Infinity;
@@ -128,18 +93,13 @@ export function computePlaces() {
             if (d > maxDiameter) continue;
             if (d < bestDiameter) { bestDiameter = d; bestCluster = cluster; }
         }
-        if (bestCluster) {
-            bestCluster.memberIds.push(stop.id);
-            bestCluster.members.push({ lat: stop.lat, lon: stop.lon });
-        } else {
-            clusters.push({ memberIds: [stop.id], members: [{ lat: stop.lat, lon: stop.lon }] });
-        }
+        if (bestCluster) { bestCluster.memberIds.push(stop.id); bestCluster.members.push({ lat: stop.lat, lon: stop.lon }); }
+        else { clusters.push({ memberIds: [stop.id], members: [{ lat: stop.lat, lon: stop.lon }] }); }
     }
 
     const places = clusters.map((cluster, idx) => {
         const memberStopIds = cluster.memberIds.slice().sort(compareStopIds);
         const centroid = computeCentroid(memberStopIds);
-
         let population = 0, pois = 0, hasEstimatedData = false;
         let highestPopMember = null, highestPop = -1;
         for (const id of memberStopIds) {
@@ -152,37 +112,20 @@ export function computePlaces() {
             if (s.poisSource === 'estimate') hasEstimatedData = true;
             if (p > highestPop) { highestPop = p; highestPopMember = s; }
         }
-
         let autoName = highestPopMember?.name || `Place ${idx + 1}`;
         if (memberStopIds.length > 1) autoName += ` (+${memberStopIds.length - 1})`;
-
-        return {
-            id: `place_${idx}`,
-            memberStopIds,
-            centroid,
-            population,
-            pois,
-            hasEstimatedData,
-            name: autoName
-        };
+        return { id: `place_${idx}`, memberStopIds, centroid, population, pois, hasEstimatedData, name: autoName };
     });
 
     state.placeCache = { result: places, sig };
     return places;
 }
 
-// ─────────────────────────────────────────────────────────────
-// Display name — override-first, live auto-name fallback.
-// Override key: sorted(memberStopIds).join('|').
-// Auto-name is recomputed from current stop data so renames reflect
-// immediately, without requiring cache invalidation.
-// ─────────────────────────────────────────────────────────────
 export function getPlaceName(place) {
     if (!place) return 'Unnamed Place';
     const key = place.memberStopIds.slice().sort(compareStopIds).join('|');
     const override = state.placeNameOverrides?.[key];
     if (override) return override;
-
     let highestPop = -1, highestPopMember = null;
     for (const id of place.memberStopIds) {
         const s = state.stopDatabase[id];
@@ -196,14 +139,9 @@ export function getPlaceName(place) {
     return autoName;
 }
 
-// ─────────────────────────────────────────────────────────────
-// Raw OD. Same gravity formula as computeRouteOD, over place centroids.
-// ─────────────────────────────────────────────────────────────
 export function computeRawOD() {
     const sig = computeRawODSignature();
-    if (state.rawODCache?.result && state.rawODCache.sig === sig) {
-        return state.rawODCache.result;
-    }
+    if (state.rawODCache?.result && state.rawODCache.sig === sig) return state.rawODCache.result;
 
     const places = computePlaces();
     const n = places.length;
@@ -217,19 +155,15 @@ export function computeRawOD() {
     for (let i = 0; i < n; i++) {
         for (let j = 0; j < n; j++) {
             if (i === j) continue;
-            const A = places[i];
-            const B = places[j];
-
+            const A = places[i]; const B = places[j];
             const massFactor = Math.pow((A.population * B.pois) + (B.population * A.pois), b1);
             const straightDist = getDistance(A.centroid.lat, A.centroid.lon, B.centroid.lat, B.centroid.lon);
             const time = (straightDist / 18.0) * 60.0 + 1.5;
             const timePenalty = Math.pow(time, b2);
             if (timePenalty <= 0) continue;
-
             const rawFlow = Math.max(0, (massFactor / timePenalty) * b0 * 0.01);
             const multiplier = tripLengthMultiplier(straightDist);
             const flow = Math.floor(rawFlow * multiplier);
-
             if (flow > 0) {
                 if (!matrix[A.id]) matrix[A.id] = {};
                 matrix[A.id][B.id] = flow;
@@ -243,11 +177,6 @@ export function computeRawOD() {
     return result;
 }
 
-// ─────────────────────────────────────────────────────────────
-// Modal render. Row/col set = places with at least one non-zero
-// raw OD entry. Self-place cells unpopulated. No leg toggle.
-// Click a column header to override the place's display name.
-// ─────────────────────────────────────────────────────────────
 function renderNetworkDemand() {
     const container = document.getElementById('networkDemandContainer');
     const summaryEl = document.getElementById('networkDemandSummary');
@@ -265,7 +194,7 @@ function renderNetworkDemand() {
     const rowPlaces = places.filter(p => usedIds.has(p.id));
 
     if (rowPlaces.length === 0) {
-        container.innerHTML = '<div class="hint">No non-zero place pairs to display. Add stops or adjust parameters.</div>';
+        container.innerHTML = '<div class="hint">No non-zero place pairs to display.</div>';
         if (summaryEl) summaryEl.innerHTML = `<b>Total raw demand:</b> 0 trips across 0 places.`;
         if (footerEl) footerEl.innerHTML = '';
         return;
@@ -289,11 +218,8 @@ function renderNetworkDemand() {
                 parts.push('<td class="matrix-cell-zero">—</td>');
             } else {
                 const cell = matrix[oP.id]?.[dP.id];
-                if (cell === undefined || cell === 0) {
-                    parts.push('<td class="matrix-cell-zero">0</td>');
-                } else {
-                    parts.push(`<td class="matrix-cell-val">${cell.toLocaleString()}</td>`);
-                }
+                if (cell === undefined || cell === 0) parts.push('<td class="matrix-cell-zero">0</td>');
+                else parts.push(`<td class="matrix-cell-val">${cell.toLocaleString()}</td>`);
             }
         }
         parts.push('</tr>');
@@ -302,11 +228,19 @@ function renderNetworkDemand() {
     container.innerHTML = parts.join('');
 
     if (summaryEl) {
-        summaryEl.innerHTML = `<b>Total raw demand:</b> ${totalTrips.toLocaleString()} trips across ${rowPlaces.length} place${rowPlaces.length === 1 ? '' : 's'}.`;
+        let extra = '';
+        if (window._getNetworkSummary) {
+            try {
+                const sum = window._getNetworkSummary();
+                if (sum) {
+                    const servedPct = sum.totalRawAll > 0 ? Math.round(sum.totalServed / sum.totalRawAll * 100) : 0;
+                    extra = `<div style="margin-top: 6px; font-size: 12px; color: #495057;">Of ${sum.totalRawAll.toLocaleString()} total demand across ${sum.servedPairs} served place pairs: ${sum.totalServed.toLocaleString()} served by current routes (${servedPct}%), ${sum.totalUnserved.toLocaleString()} unserved.</div>`;
+                }
+            } catch (e) { /* ignore */ }
+        }
+        summaryEl.innerHTML = `<b>Total raw demand:</b> ${totalTrips.toLocaleString()} trips across ${rowPlaces.length} place${rowPlaces.length === 1 ? '' : 's'}.${extra}`;
     }
-    if (footerEl) {
-        footerEl.innerHTML = '* includes stops with estimated data (Overpass unavailable or pending).';
-    }
+    if (footerEl) footerEl.innerHTML = '* includes stops with estimated data (Overpass unavailable or pending).';
 
     container.querySelectorAll('th[data-place-id]').forEach(th => {
         th.addEventListener('click', () => {
