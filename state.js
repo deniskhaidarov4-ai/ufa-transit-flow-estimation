@@ -34,6 +34,7 @@ export const state = {
     modelVersion: 1,
     routeODCache: {},
     segmentCache: {},
+    segmentOverrides: {}, // v2.3.2: Manual segment overrides
     segmentCacheVersion: 0,
     // v2.3.0 — Network Demand
     placeNameOverrides: {},
@@ -43,7 +44,10 @@ export const state = {
     allocationSensitivity: 5,
     allocatedCache: { sig: null, perRoute: {}, summary: null },
     matrixView: 'allocated',
-    _migratedBeta0_2_3_1: false
+    _migratedBeta0_2_3_1: false,
+    // v2.3.2 — UI optimization signatures
+    _manageStopsSig: null,
+    _legToggleSig: null
 };
 
 Object.defineProperty(state, 'isSavingLocally', {
