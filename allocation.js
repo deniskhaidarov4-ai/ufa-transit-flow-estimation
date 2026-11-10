@@ -1,6 +1,6 @@
-// allocation.js — v2.3.1.2 + v2.3.1.5 fix
-// Correctly attributes boardings to the specific leg they occur on, 
-// ensuring the sidebar leg split perfectly matches the matrix totals.
+// allocation.js — v2.3.1.6: Fixed leg split synchronization.
+// Leg boardings are captured during allocation and rounded exactly once,
+// ensuring the sidebar split perfectly matches the matrix total.
 
 import { state } from './state.js';
 import { getRoadDistance } from './geo.js';
@@ -238,21 +238,21 @@ function computeAllAllocations() {
                         const pairs = pairsByPlacePair[pk];
                         const weights = pairs.map(p => pairWeight(p.so, p.sd));
                         const totalWeight = weights.reduce((a, b) => a + b, 0);
+
+                        // Proposed routes get 100% of raw demand
+                        floatLegBoardings[routeKey][leg.legIndex] = (floatLegBoardings[routeKey][leg.legIndex] || 0) + raw;
+
                         if (totalWeight <= 0) {
                             const n = pairs.length;
                             for (const p of pairs) {
                                 const ck = `${p.so}||${p.sd}`;
-                                const alloc = raw / n;
-                                rawByCell[routeKey][ck] = (rawByCell[routeKey][ck] || 0) + alloc;
-                                floatLegBoardings[routeKey][leg.legIndex] = (floatLegBoardings[routeKey][leg.legIndex] || 0) + alloc;
+                                rawByCell[routeKey][ck] = (rawByCell[routeKey][ck] || 0) + raw / n;
                             }
                         } else {
                             for (let i = 0; i < pairs.length; i++) {
                                 const w = weights[i] / totalWeight;
                                 const ck = `${pairs[i].so}||${pairs[i].sd}`;
-                                const alloc = raw * w;
-                                rawByCell[routeKey][ck] = (rawByCell[routeKey][ck] || 0) + alloc;
-                                floatLegBoardings[routeKey][leg.legIndex] = (floatLegBoardings[routeKey][leg.legIndex] || 0) + alloc;
+                                rawByCell[routeKey][ck] = (rawByCell[routeKey][ck] || 0) + raw * w;
                             }
                         }
                     }
@@ -290,23 +290,22 @@ function computeAllAllocations() {
                 const weights = pairs.map(p => pairWeight(p.so, p.sd));
                 const totalWeight = weights.reduce((a, b) => a + b, 0);
 
+                // Attribute the entire route share to the leg where this competitor lives
+                floatLegBoardings[c.routeKey][c.legIndex] = (floatLegBoardings[c.routeKey][c.legIndex] || 0) + routeShare;
+
                 if (totalWeight <= 0) {
                     const n = pairs.length;
                     for (const p of pairs) {
                         const ck = `${p.so}||${p.sd}`;
-                        const alloc = routeShare / n;
-                        allocByCell[c.routeKey][ck] = (allocByCell[c.routeKey][ck] || 0) + alloc;
+                        allocByCell[c.routeKey][ck] = (allocByCell[c.routeKey][ck] || 0) + routeShare / n;
                         rawByCell[c.routeKey][ck] = (rawByCell[c.routeKey][ck] || 0) + raw / n;
-                        floatLegBoardings[c.routeKey][c.legIndex] = (floatLegBoardings[c.routeKey][c.legIndex] || 0) + alloc;
                     }
                 } else {
                     for (let i = 0; i < pairs.length; i++) {
                         const w = weights[i] / totalWeight;
                         const ck = `${pairs[i].so}||${pairs[i].sd}`;
-                        const alloc = routeShare * w;
-                        allocByCell[c.routeKey][ck] = (allocByCell[c.routeKey][ck] || 0) + alloc;
+                        allocByCell[c.routeKey][ck] = (allocByCell[c.routeKey][ck] || 0) + routeShare * w;
                         rawByCell[c.routeKey][ck] = (rawByCell[c.routeKey][ck] || 0) + raw * w;
-                        floatLegBoardings[c.routeKey][c.legIndex] = (floatLegBoardings[c.routeKey][c.legIndex] || 0) + alloc;
                     }
                 }
             }
@@ -330,6 +329,8 @@ function computeAllAllocations() {
 
         const intAlloc = largestRemainderRound(floatAlloc, targetAlloc);
         const intRaw = largestRemainderRound(floatRaw, targetRaw);
+        
+        // Round leg splits against the exact same target, ensuring perfect sync
         const intLegBoardings = largestRemainderRound(floatLegBoardings[routeKey] || {}, targetAlloc);
 
         const bestAlloc = {};
