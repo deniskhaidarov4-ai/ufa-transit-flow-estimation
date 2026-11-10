@@ -34,7 +34,9 @@ function blankWorkspacePayload(name, currentUserEmail) {
         sliders: { b0: 1.5, b1: 1.0, b2: 1.3 },
         tripPenalty: { minKm: 0.4, fullKm: 1.0 },
         // Patch 2.1.4: added `massive`
-        weights: { edu: 4, health: 3, retail: 2, food: 1, office: 3.5, massive: 10 }
+        weights: { edu: 4, health: 3, retail: 2, food: 1, office: 3.5, massive: 10 },
+        // v2.3.0
+        placeNameOverrides: {}
     };
 }
 
@@ -227,6 +229,12 @@ window.importWorkspace = function(e) {
             state.segmentCacheVersion = (state.segmentCacheVersion || 0) + 1;
             state.routeODCache = {};
             state.isHydrated = true;
+
+            // v2.3.0: place-name overrides
+            state.placeNameOverrides = (parsed.placeNameOverrides && typeof parsed.placeNameOverrides === 'object')
+                ? parsed.placeNameOverrides
+                : {};
+            // Lazy signature invalidation handles place/rawOD caches.
             
             // Patch 2.1.4: weights → state.weights + DOM sync (no stateUpdated fired here)
             if (parsed.weights) {
