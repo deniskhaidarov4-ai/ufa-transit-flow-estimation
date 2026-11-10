@@ -34,6 +34,12 @@ export function invalidateSegmentsForStop(stopId) {
             delete state.segmentCache[key];
         }
     }
+    for (const key in state.segmentOverrides) {
+        const parts = key.split('||');
+        if (parts[0] === stopId || parts[1] === stopId) {
+            delete state.segmentOverrides[key];
+        }
+    }
 }
 
 export function getAffectedSegmentKeys(stopId) {
@@ -52,11 +58,6 @@ export function getAffectedSegmentKeys(stopId) {
     return keys;
 }
 
-// v2.3.1.8: comment corrected. This function fits β0 against raw OD sums
-// over served place pairs — it deliberately does NOT use totalBoardingsFloat
-// (float totals are for stable display math elsewhere and would over-weight
-// served pairs here). The previous comment claimed the opposite; behavior
-// is unchanged.
 export function solveBeta0() {
     let sumObserved = 0;
     let count = 0;
@@ -106,6 +107,8 @@ export function recalculateModel() {
             state.segmentsLegFilter = 'all';
             state.matrixLegFilter = 0;
             state._legFilterRouteKey = routeKey;
+            state._manageStopsSig = null; // Force rebuild on route change
+            state._legToggleSig = null;
         }
 
         if (!state.activeRouteName) {
@@ -116,6 +119,8 @@ export function recalculateModel() {
             const distEl = document.getElementById("totalDistance"); if (distEl) distEl.innerText = "0.0 km";
             const splitEl = document.getElementById("boardingsSplit"); if (splitEl) splitEl.textContent = "";
             const segToggleEl = document.getElementById("segmentsLegToggle"); if (segToggleEl) segToggleEl.innerHTML = "";
+            state._manageStopsSig = null;
+            state._legToggleSig = null;
             return;
         }
 
@@ -123,46 +128,54 @@ export function recalculateModel() {
         const canEdit = window.canEditActiveRoute();
         const routeCategory = state.operators[state.activeOperatorName]?.routes[state.activeRouteName]?.category || 'current';
 
+        // v2.3.2: Signature-based DOM updates to prevent table thrashing on background fetches.
+        const manageStopsSig = routeStopRefs.map(r => `${r.id}:${r.isEndStop ? 1 : 0}:${state.stopDatabase[r.id]?.name || ''}:${state.stopDatabase[r.id]?.isWaypoint ? 1 : 0}:${state.stopDatabase[r.id]?.population || 0}:${state.stopDatabase[r.id]?.pois || 0}`).join('|') + `_${canEdit}`;
+
         if (routeStopRefs.length === 0) {
             if (manageContainer) manageContainer.style.display = "none";
+            state._manageStopsSig = null;
         } else {
             if (manageContainer) manageContainer.style.display = "block";
-            const rows = [];
-            routeStopRefs.forEach((ref, i) => {
-                const s = state.stopDatabase[ref.id]; 
-                if (!s) return;
-                const actions = canEdit
-                    ? `<div class="stop-actions"><button class="reorder-btn move-up-btn" ${i === 0 ? 'disabled' : ''}>⬆️</button><button class="reorder-btn move-down-btn" ${i === routeStopRefs.length - 1 ? 'disabled' : ''}>⬇️</button><button class="reorder-btn toggle-type-btn">🔄</button><a class="delete-link remove-stop-link">remove</a></div>`
-                    : "";
-                let endStopBadge = "";
-                if (ref.isEndStop) endStopBadge = `<span class="end-stop-icon" style="cursor:pointer; margin-left:5px;" title="End">🛑</span>`;
-                else if (canEdit) endStopBadge = `<span class="end-stop-icon inactive" style="color:#ced4da; cursor:pointer; margin-left:5px;" title="Make End">⚪</span>`;
-                rows.push(`
-                    <div class="stop-list-item">
-                        <div class="stop-info">
-                            <span>
-                                <span class="stop-name" ${canEdit ? `title="Rename" style="cursor:pointer;"` : ""}>${s.name || 'Stop'} ${s.isWaypoint ? '(Waypoint)' : ''}</span>
-                                ${endStopBadge}
-                            </span>
-                            ${!s.isWaypoint ? `<small>(Pop: ${s.population || 0} | POI: ${s.pois || 0})</small>` : ''}
+            
+            if (state._manageStopsSig !== manageStopsSig) {
+                const rows = [];
+                routeStopRefs.forEach((ref, i) => {
+                    const s = state.stopDatabase[ref.id]; 
+                    if (!s) return;
+                    const actions = canEdit
+                        ? `<div class="stop-actions"><button class="reorder-btn move-up-btn" ${i === 0 ? 'disabled' : ''}>⬆️</button><button class="reorder-btn move-down-btn" ${i === routeStopRefs.length - 1 ? 'disabled' : ''}>⬇️</button><button class="reorder-btn toggle-type-btn">🔄</button><a class="delete-link remove-stop-link">remove</a></div>`
+                        : "";
+                    let endStopBadge = "";
+                    if (ref.isEndStop) endStopBadge = `<span class="end-stop-icon" style="cursor:pointer; margin-left:5px;" title="End">🛑</span>`;
+                    else if (canEdit) endStopBadge = `<span class="end-stop-icon inactive" style="color:#ced4da; cursor:pointer; margin-left:5px;" title="Make End">⚪</span>`;
+                    rows.push(`
+                        <div class="stop-list-item">
+                            <div class="stop-info">
+                                <span>
+                                    <span class="stop-name" ${canEdit ? `title="Rename" style="cursor:pointer;"` : ""}>${s.name || 'Stop'} ${s.isWaypoint ? '(Waypoint)' : ''}</span>
+                                    ${endStopBadge}
+                                </span>
+                                ${!s.isWaypoint ? `<small>(Pop: ${s.population || 0} | POI: ${s.pois || 0})</small>` : ''}
+                            </div>
+                            ${actions}
                         </div>
-                        ${actions}
-                    </div>
-                `);
-            });
-            manageList.innerHTML = rows.join("");
-            routeStopRefs.forEach((ref, i) => {
-                const el = manageList.children[i];
-                if (!el) return;
-                if (canEdit) {
-                    el.querySelector('.move-up-btn')?.addEventListener('click', () => window.moveStopInRoute(i, -1));
-                    el.querySelector('.move-down-btn')?.addEventListener('click', () => window.moveStopInRoute(i, 1));
-                    el.querySelector('.toggle-type-btn')?.addEventListener('click', () => window.toggleStopType(ref.id));
-                    el.querySelector('.remove-stop-link')?.addEventListener('click', () => window.removeStopFromRoute(ref.id));
-                    el.querySelector('.end-stop-icon')?.addEventListener('click', (e) => { e.stopPropagation(); window.toggleEndStop(i); });
-                    el.querySelector('.stop-name')?.addEventListener('click', () => window.renameStop(ref.id));
-                }
-            });
+                    `);
+                });
+                manageList.innerHTML = rows.join("");
+                routeStopRefs.forEach((ref, i) => {
+                    const el = manageList.children[i];
+                    if (!el) return;
+                    if (canEdit) {
+                        el.querySelector('.move-up-btn')?.addEventListener('click', () => window.moveStopInRoute(i, -1));
+                        el.querySelector('.move-down-btn')?.addEventListener('click', () => window.moveStopInRoute(i, 1));
+                        el.querySelector('.toggle-type-btn')?.addEventListener('click', () => window.toggleStopType(ref.id));
+                        el.querySelector('.remove-stop-link')?.addEventListener('click', () => window.removeStopFromRoute(ref.id));
+                        el.querySelector('.end-stop-icon')?.addEventListener('click', (e) => { e.stopPropagation(); window.toggleEndStop(i); });
+                        el.querySelector('.stop-name')?.addEventListener('click', () => window.renameStop(ref.id));
+                    }
+                });
+                state._manageStopsSig = manageStopsSig;
+            }
         }
 
         const od = computeRouteOD(state.activeOperatorName, state.activeRouteName);
@@ -172,6 +185,7 @@ export function recalculateModel() {
             const distEl = document.getElementById("totalDistance"); if (distEl) distEl.innerText = "0.0 km";
             const splitEl = document.getElementById("boardingsSplit"); if (splitEl) splitEl.textContent = "";
             const segToggleEl = document.getElementById("segmentsLegToggle"); if (segToggleEl) segToggleEl.innerHTML = "";
+            state._legToggleSig = null;
             return;
         }
 
@@ -199,18 +213,27 @@ export function recalculateModel() {
 
         const segToggleEl = document.getElementById("segmentsLegToggle");
         if (segToggleEl) {
-            if (!multiLeg) { segToggleEl.innerHTML = ""; }
+            if (!multiLeg) { 
+                if (state._legToggleSig !== 'single') {
+                    segToggleEl.innerHTML = ""; 
+                    state._legToggleSig = 'single';
+                }
+            }
             else {
-                const parts = [`<button data-leg="all" class="${activeFilter === 'all' ? 'active' : ''}">All</button>`];
-                for (const leg of legs) parts.push(`<button data-leg="${leg.index}" class="${activeFilter === leg.index ? 'active' : ''}">${legLabel(leg)}</button>`);
-                segToggleEl.innerHTML = parts.join("");
-                segToggleEl.querySelectorAll('button').forEach(btn => {
-                    btn.addEventListener('click', () => {
-                        const v = btn.dataset.leg;
-                        state.segmentsLegFilter = v === 'all' ? 'all' : parseInt(v);
-                        recalculateModel();
+                const legToggleSig = `${legs.length}_${activeFilter}`;
+                if (state._legToggleSig !== legToggleSig) {
+                    const parts = [`<button data-leg="all" class="${activeFilter === 'all' ? 'active' : ''}">All</button>`];
+                    for (const leg of legs) parts.push(`<button data-leg="${leg.index}" class="${activeFilter === leg.index ? 'active' : ''}">${legLabel(leg)}</button>`);
+                    segToggleEl.innerHTML = parts.join("");
+                    segToggleEl.querySelectorAll('button').forEach(btn => {
+                        btn.addEventListener('click', () => {
+                            const v = btn.dataset.leg;
+                            state.segmentsLegFilter = v === 'all' ? 'all' : parseInt(v);
+                            recalculateModel();
+                        });
                     });
-                });
+                    state._legToggleSig = legToggleSig;
+                }
             }
         }
 
