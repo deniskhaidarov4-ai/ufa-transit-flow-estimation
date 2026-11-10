@@ -1,7 +1,11 @@
 // matrix.js — v2.3.1: 3-way view toggle (Raw | Allocated | Share).
-// Default Allocated. Cell states inferred from per-route structure:
-//   best: in od.flowByOD; not-best: pair served but not at this cell;
-//   intra-place: same place; self: so === sd; out-of-span: otherwise.
+// Default Allocated. Cell states:
+//   —: out of span (backwards, cross-leg, or barrier between place pairs)
+//   0: evaluated, no allocation (not-best pair or intra-place)
+//   N: best-pair allocation for its (leg, place pair)
+//
+// v2.3.1 fix: renderCell now checks route order and leg membership FIRST,
+// so the lower triangle and cross-leg cells render as — instead of 0.
 
 import { state } from './state.js';
 import { computeRouteOD } from './allocation.js';
@@ -60,12 +64,26 @@ function renderViewToggle(toggleEl, activeView) {
     });
 }
 
-function renderCell(od, so, sd) {
+function renderCell(od, so, sd, indexMap) {
+    // v2.3.1 fix: order and leg checks come before intra-place / not-best.
+    // This makes lower-triangle and cross-leg cells — (out of span) rather
+    // than 0 (not-best) or 0 (intra-place).
+    const soIndex = indexMap[so];
+    const sdIndex = indexMap[sd];
+    const soLeg = od.stopLeg?.[so];
+    const sdLeg = od.stopLeg?.[sd];
+    const crossLeg = (soLeg !== undefined && sdLeg !== undefined && soLeg !== sdLeg);
+
+    if (soIndex >= sdIndex || crossLeg) {
+        return { cls: 'matrix-cell-zero', text: '—', title: 'Route cannot serve this pair (out of span).' };
+    }
     if (so === sd) return { cls: 'matrix-cell-zero', text: '0' };
+
     const bestVal = od.flowByOD?.[so]?.[sd];
     if (bestVal !== undefined) {
         return { cls: 'matrix-cell-val', text: bestVal.toLocaleString() };
     }
+
     const soPlace = od.placeOfStop?.[so];
     const sdPlace = od.placeOfStop?.[sd];
     if (!soPlace || !sdPlace) return { cls: 'matrix-cell-zero', text: '—', title: 'Route cannot serve this pair (out of span).' };
@@ -106,6 +124,8 @@ function renderMatrix() {
     }
 
     const stopMap = {};
+    const indexMap = {};
+    for (let i = 0; i < od.orderedIds.length; i++) indexMap[od.orderedIds[i]] = i;
     for (const id of new Set([...rowIds, ...colIds])) {
         const s = state.stopDatabase[id];
         if (s) stopMap[id] = s.name || id;
@@ -119,7 +139,7 @@ function renderMatrix() {
     for (const oId of rowIds) {
         parts.push(`<tr><td>${stopMap[oId] || oId}</td>`);
         for (const dId of colIds) {
-            const cell = renderCell(od, oId, dId);
+            const cell = renderCell(od, oId, dId, indexMap);
             if (cell.cls === 'matrix-cell-val') totalShown += parseInt(cell.text.replace(/,/g, ''), 10) || 0;
             const titleAttr = cell.title ? ` title="${cell.title}"` : '';
             parts.push(`<td class="${cell.cls}"${titleAttr}>${cell.text}</td>`);
