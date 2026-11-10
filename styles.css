@@ -266,3 +266,32 @@ th { background: #f1f3f5; font-weight: 600; color: #495057; }
     letter-spacing: 0.5px;
     text-align: left;
 }
+
+/* ... existing styles ... */
+
+/* v2.3.1: matrix view toggle (Raw | Allocated | Share) */
+.view-toggle {
+    display: flex;
+    gap: 4px;
+    margin: 8px 0;
+    justify-content: center;
+    border-bottom: 1px solid #dee2e6;
+    padding-bottom: 8px;
+}
+.view-toggle button {
+    background: #f1f3f5;
+    border: 1px solid #ced4da;
+    color: #495057;
+    padding: 6px 14px;
+    font-size: 12px;
+    font-weight: 600;
+    border-radius: 4px;
+    cursor: pointer;
+    transition: all 0.15s;
+}
+.view-toggle button:hover { background: #dee2e6; }
+.view-toggle button.active {
+    background: #0d6efd;
+    border-color: #0d6efd;
+    color: white;
+}
