@@ -1,4 +1,4 @@
-// allocation.js — v2.3.2: getValidSegments builds subSegments array for the drawing editor.
+// allocation.js — v2.3.2.1: getValidSegments builds subSegments array for the drawing editor.
 import { state } from './state.js';
 import { getRoadDistance } from './geo.js';
 import { computePlaces, computeRawOD, computeRawODSignature } from './places.js';
@@ -36,11 +36,14 @@ export function getValidSegments(routeStopRefs) {
                     currentDist += hopDist;
                     const stepPath = (geo && Array.isArray(geo) && geo.length > 0) ? geo : [[pLat, pLon], [lat, lon]];
                     
+                    const startIdx = currentPath.length === 0 ? 0 : currentPath.length - 1;
+                    
                     if (currentPath.length === 0) currentPath.push(...stepPath);
                     else currentPath.push(...stepPath.slice(1));
                     
                     currentSubSegments.push({
-                        fromId: prevRef.id, toId: s.id, key: subKey, dist: hopDist
+                        fromId: prevRef.id, toId: s.id, key: subKey, dist: hopDist,
+                        startIdx: startIdx, endIdx: currentPath.length - 1
                     });
                 }
             }
