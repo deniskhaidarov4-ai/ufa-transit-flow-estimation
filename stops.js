@@ -59,6 +59,10 @@ window.toggleStopType = function(stopId) {
     const s = state.stopDatabase[stopId]; 
     if (!s) return;
     s.isWaypoint = !s.isWaypoint; 
+    // v2.3.1.8: toggling waypoint↔stop changes Voronoi cell geometry (waypoints
+    // excluded from Delaunay). Invalidate and schedule a recompute so the
+    // pending banner doesn't stick forever and neighbours absorb/release area.
+    delete s.exclusivePopulation;
     bumpStopVersion(stopId);
     if (!s.isWaypoint) { 
         s.population = null; s.populationSource = null;
@@ -69,9 +73,10 @@ window.toggleStopType = function(stopId) {
             s.pois = result.pois; s.poisSource = result.poisSource;
             s.residentialRatio = result.residentialRatio;
             bumpStopVersion(stopId); drawAllRoutes(); recalculateModel(); saveState();
-        }); 
+        }).catch(err => console.error("toggleStopType fetchStopData failed:", err));
     } 
     saveState(); drawAllRoutes(); recalculateModel(); 
+    if (window.scheduleVoronoiRecompute) window.scheduleVoronoiRecompute();
 };
 
 window.addStopToActiveRoute = function(stopId) { 
