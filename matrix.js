@@ -1,11 +1,13 @@
-// matrix.js — v2.3.1.7: Hard-bound totals to engine values for Allocated view.
-// Cell states:
-//   —: out of span (backward, diagonal, or cross-leg barrier)
-//   0: in-span but no demand (intra-place, zero weight, or zero raw)
-//   N: in-span allocation
+// matrix.js — v2.3.1.8: Span check via full leg stop sequence.
+//   leg.stopIds is deduped; on closed loops the closure duplicate disappears,
+//   so indexOf-based span checks incorrectly marked the closing segment
+//   (e.g. D→A on [A,B,C,D,A]) as out-of-span. getLegStopSequence preserves
+//   the full ordered sequence including the closure, and isPairInSpan scans
+//   all (i, j) pairs with i < j. Multi-leg ambiguity is unchanged
+//   (deferred to 2.3.2 as documented).
 
 import { state } from './state.js';
-import { computeRouteOD } from './allocation.js';
+import { computeRouteOD, getLegStopSequence } from './allocation.js';
 import { legLabel } from './utils.js';
 
 const UNIVERSAL_ZERO_TOOLTIP = 'No boardings — same place, split across other stops, or no demand at this pair.';
@@ -21,6 +23,21 @@ function resolveFilter(legs) {
 
 function legMatrixDims(leg, od) {
     return { rowIds: [...leg.stopIds], colIds: [...leg.stopIds] };
+}
+
+// v2.3.1.8: Directionality check via full sequences. Returns true if any
+// sequence has an occurrence of `so` strictly before an occurrence of `sd`.
+function isPairInSpan(so, sd, sequences) {
+    if (so === sd) return false;
+    for (const seq of sequences) {
+        for (let i = 0; i < seq.length; i++) {
+            if (seq[i] !== so) continue;
+            for (let j = i + 1; j < seq.length; j++) {
+                if (seq[j] === sd) return true;
+            }
+        }
+    }
+    return false;
 }
 
 function renderLegToggle(toggleEl, od, activeFilter) {
@@ -57,37 +74,20 @@ function renderViewToggle(toggleEl, activeView) {
     });
 }
 
-function renderCell(od, so, sd, currentLeg) {
+// v2.3.1.8: sequences replaces currentLeg. Span is decided by scanning
+// full ordered sequences (one per leg for 'all', one for filtered leg).
+function renderCell(od, so, sd, sequences) {
     if (so === sd) return { cls: 'matrix-cell-zero', text: '0', title: UNIVERSAL_ZERO_TOOLTIP };
 
-    // 1. Determine if this pair is physically out of span based on leg order.
-    let isOutOfSpan = false;
-    if (currentLeg) {
-        const soIdx = currentLeg.stopIds.indexOf(so);
-        const sdIdx = currentLeg.stopIds.indexOf(sd);
-        if (soIdx === -1 || sdIdx === -1 || soIdx >= sdIdx) isOutOfSpan = true;
-    } else {
-        let anyLegValid = false;
-        for (const leg of od.legs) {
-            const soIdx = leg.stopIds.indexOf(so);
-            const sdIdx = leg.stopIds.indexOf(sd);
-            if (soIdx !== -1 && sdIdx !== -1 && soIdx < sdIdx) {
-                anyLegValid = true;
-                break;
-            }
-        }
-        if (!anyLegValid) isOutOfSpan = true;
+    if (!isPairInSpan(so, sd, sequences)) {
+        return { cls: 'matrix-cell-zero', text: '—', title: OUT_OF_SPAN_TOOLTIP };
     }
 
-    if (isOutOfSpan) return { cls: 'matrix-cell-zero', text: '—', title: OUT_OF_SPAN_TOOLTIP };
-
-    // 2. If we have an allocation or raw value, it was a valid pair
     const bestVal = od.flowByOD?.[so]?.[sd];
     if (bestVal !== undefined && bestVal > 0) {
         return { cls: 'matrix-cell-val', text: bestVal.toLocaleString(), val: bestVal };
     }
 
-    // 3. In span, but no demand (intra-place or zero weight)
     return { cls: 'matrix-cell-zero', text: '0', title: UNIVERSAL_ZERO_TOOLTIP };
 }
 
@@ -111,16 +111,18 @@ function renderMatrix() {
     state.matrixLegFilter = filter;
     renderLegToggle(document.getElementById('matrixLegToggle'), od, filter);
 
-    let rowIds, colIds, currentLeg = null;
+    let rowIds, colIds, currentLeg = null, sequences;
     if (filter === 'all') { 
         rowIds = od.orderedIds; 
         colIds = od.orderedIds; 
+        sequences = (od.legs || []).map(l => getLegStopSequence(l, od.segments));
     } else {
         currentLeg = (od.legs || [])[filter];
         if (!currentLeg) { container.innerHTML = '<div class="hint">Selected leg has no stops.</div>'; return; }
         const dims = legMatrixDims(currentLeg, od);
         rowIds = dims.rowIds; 
         colIds = dims.colIds;
+        sequences = [getLegStopSequence(currentLeg, od.segments)];
     }
 
     const stopMap = {};
@@ -137,7 +139,7 @@ function renderMatrix() {
     for (const oId of rowIds) {
         parts.push(`<tr><td>${stopMap[oId] || oId}</td>`);
         for (const dId of colIds) {
-            const cell = renderCell(od, oId, dId, currentLeg);
+            const cell = renderCell(od, oId, dId, sequences);
             if (cell.val !== undefined) {
                 totalShown += cell.val;
             }
