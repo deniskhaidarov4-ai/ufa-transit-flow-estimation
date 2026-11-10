@@ -2,7 +2,6 @@
 // Current-category routes via softmax logit on travel time (Policy A).
 //
 // Canonical OD. computeRouteOD(op, rte, view) is the sole source of truth.
-// Legacy math.js re-exports this for backward compat.
 //
 // Leg-scoped semantics: each leg is its own competitor. A route with two
 // legs both serving place pair (A, B) occupies two softmax slots. Each leg's
@@ -15,9 +14,6 @@ import { state } from './state.js';
 import { getRoadDistance } from './geo.js';
 import { computePlaces, computeRawOD } from './places.js';
 
-// ─────────────────────────────────────────────────────────────
-// Segments builder (moved from math.js in 2.3.1).
-// ─────────────────────────────────────────────────────────────
 export function getValidSegments(routeStopRefs) {
     if (!Array.isArray(routeStopRefs)) return [];
     const segments = []; 
@@ -103,9 +99,6 @@ function computeLegs(segments, segmentLoads, legBoardings) {
     return legs.filter(leg => leg.segmentIndices.some(i => !segments[i].isTerminalWaypoint));
 }
 
-// ─────────────────────────────────────────────────────────────
-// Helpers
-// ─────────────────────────────────────────────────────────────
 function buildPlaceOfStop(places) {
     const map = {};
     for (const p of places) for (const sid of p.memberStopIds) map[sid] = p.id;
@@ -128,9 +121,6 @@ function getLegStopLists(segments) {
     return legs;
 }
 
-// ─────────────────────────────────────────────────────────────
-// Global allocation signature
-// ─────────────────────────────────────────────────────────────
 function computeAllocationSig() {
     const rawSig = state.rawODCache?.sig;
     if (!rawSig) return null;
@@ -149,16 +139,13 @@ function computeAllocationSig() {
     return `${rawSig}|${parts.join('$')}|${sens}|${seg}`;
 }
 
-// ─────────────────────────────────────────────────────────────
-// Full network allocation
-// ─────────────────────────────────────────────────────────────
 function computeAllAllocations() {
     const places = computePlaces();
     const { matrix: rawOD } = computeRawOD();
     const placeOfStop = buildPlaceOfStop(places);
 
-    const routeStructs = {};   // routeKey -> { legs, segments, category }
-    const pairCompetitors = {}; // "A||B" -> [{routeKey, legIndex, T, so, sd}]
+    const routeStructs = {};
+    const pairCompetitors = {};
 
     for (const op in state.operators) {
         for (const rte in state.operators[op].routes) {
@@ -193,7 +180,6 @@ function computeAllAllocations() {
                     }
                 }
                 legs.push({ legIndex: leg.legIndex, stops, tStart, bestPairs });
-
                 if (route.category === 'current') {
                     for (const pk in bestPairs) {
                         if (!pairCompetitors[pk]) pairCompetitors[pk] = [];
@@ -208,7 +194,6 @@ function computeAllAllocations() {
         }
     }
 
-    // Softmax allocation per place pair
     const sensitivity = state.allocationSensitivity ?? 5;
     const beta = sensitivity * 0.03;
 
@@ -246,7 +231,6 @@ function computeAllAllocations() {
         }
     }
 
-    // Build per-route results
     const perRoute = {};
     for (const routeKey in routeStructs) {
         const struct = routeStructs[routeKey];
@@ -256,20 +240,24 @@ function computeAllAllocations() {
 
         const bestAlloc = {};
         const bestRaw = {};
+        for (const ck in rawCells) {
+            const [so, sd] = ck.split('||');
+            if (!bestRaw[so]) bestRaw[so] = {};
+            bestRaw[so][sd] = Math.floor(rawCells[ck]);
+        }
         for (const ck in alloc) {
             const [so, sd] = ck.split('||');
             if (!bestAlloc[so]) bestAlloc[so] = {};
             bestAlloc[so][sd] = Math.floor(alloc[ck]);
         }
-        for (const ck in rawCells) {
-            const [so, sd] = ck.split('||');
-            if (!bestRaw[so]) bestRaw[so] = {};
-            bestRaw[so][sd] = Math.floor(rawCells[ck]);
-            if (!bestAlloc[so]) bestAlloc[so] = {};
-            if (bestAlloc[so][sd] === undefined) bestAlloc[so][sd] = 0;
+        // Ensure aligned cells exist in both
+        for (const so in bestRaw) {
+            for (const sd in bestRaw[so]) {
+                if (!bestAlloc[so]) bestAlloc[so] = {};
+                if (bestAlloc[so][sd] === undefined) bestAlloc[so][sd] = 0;
+            }
         }
 
-        // orderedIds, unique stop order
         const orderedIds = [];
         const seenIds = new Set();
         for (const leg of struct.legs) {
@@ -280,14 +268,13 @@ function computeAllAllocations() {
 
         const servedRoutePairs = new Set();
         for (const so in bestRaw) {
+            const soPlace = placeOfStop[so];
             for (const sd in bestRaw[so]) {
-                const soPlace = placeOfStop[so];
                 const sdPlace = placeOfStop[sd];
                 if (soPlace && sdPlace && soPlace !== sdPlace) servedRoutePairs.add(`${soPlace}||${sdPlace}`);
             }
         }
 
-        // Segment loads
         const segmentLoads = new Array(segments.length).fill(0);
         for (const ck in alloc) {
             const [so, sd] = ck.split('||');
@@ -309,11 +296,9 @@ function computeAllAllocations() {
         for (const ck in alloc) totalBoardings += alloc[ck];
         totalBoardings = Math.floor(totalBoardings);
 
-        // Leg boardings — attribute to leg of origin
         const legBoardings = {};
         for (const ck in alloc) {
             const [so, sd] = ck.split('||');
-            // find leg whose stops include so and sd (same leg by construction)
             let legIdx = -1;
             for (const leg of struct.legs) {
                 if (leg.stops.includes(so) && leg.stops.includes(sd)) {
@@ -340,9 +325,6 @@ function computeAllAllocations() {
     };
 }
 
-// ─────────────────────────────────────────────────────────────
-// Lazy cache access
-// ─────────────────────────────────────────────────────────────
 function getAllocationResult(op, rte) {
     const sig = computeAllocationSig();
     if (!sig) return null;
@@ -383,9 +365,6 @@ export function getProposedMaximalDemand(op, rte) {
     return total;
 }
 
-// ─────────────────────────────────────────────────────────────
-// Canonical OD — per-view
-// ─────────────────────────────────────────────────────────────
 export function computeRouteOD(op, rte, view = 'allocated') {
     const base = getAllocationResult(op, rte);
     if (!base) {
