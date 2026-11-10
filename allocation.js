@@ -1,13 +1,6 @@
-// allocation.js — v2.3.1 + v2.3.1.2.
-//
-// v2.3.1: softmax logit allocation, leg-scoped semantics, barrier rule.
-// v2.3.1.2 Part A: largest-remainder rounding — single source of truth for
-//   integer boardings across matrix / sidebar / leg split / segment loads.
-// v2.3.1.2 Part B: distribution — route share for place pair (A, B) is split
-//   across ALL forward-same-leg stop pairs proportional to symmetric weight
-//   w(s_o, s_d) = (exclPop_so × poi_sd) + (exclPop_sd × poi_so). Every
-//   physically-valid stop pair carries its share — no more best-pair-only.
-//   alloc(A→B) == alloc(B→A) by construction.
+// allocation.js — v2.3.1.2 + v2.3.1.5 fix
+// Correctly attributes boardings to the specific leg they occur on, 
+// ensuring the sidebar leg split perfectly matches the matrix totals.
 
 import { state } from './state.js';
 import { getRoadDistance } from './geo.js';
@@ -120,11 +113,6 @@ function getLegStopLists(segments) {
     return legs;
 }
 
-// ─────────────────────────────────────────────────────────────
-// v2.3.1.2 Part A — largest-remainder rounding.
-// Ensures Σ intCells == target exactly.
-// Deterministic tie-break by cell-key ascending.
-// ─────────────────────────────────────────────────────────────
 function largestRemainderRound(floatMap, target) {
     const keys = Object.keys(floatMap);
     const floors = {};
@@ -148,10 +136,6 @@ function largestRemainderRound(floatMap, target) {
     return floors;
 }
 
-// v2.3.1.2 Part B — symmetric weight for a stop pair.
-// Uses exclusivePopulation when available (Voronoi-corrected), falls back
-// to naive population for pending stops so distribution works during the
-// refinement window.
 function pairWeight(so, sd) {
     const a = state.stopDatabase[so];
     const b = state.stopDatabase[sd];
@@ -195,6 +179,7 @@ function computeAllAllocations() {
     const pairCompetitors = {};
     const allocByCell = {};
     const rawByCell = {};
+    const floatLegBoardings = {}; // routeKey -> legIndex -> float
 
     for (const op in state.operators) {
         for (const rte in state.operators[op].routes) {
@@ -205,6 +190,7 @@ function computeAllAllocations() {
 
             allocByCell[routeKey] = {};
             rawByCell[routeKey] = {};
+            floatLegBoardings[routeKey] = {};
 
             const legs = [];
             for (const leg of legStops) {
@@ -215,7 +201,6 @@ function computeAllAllocations() {
                     const seg = leg.segments[i - 1];
                     tStart[stops[i]] = tStart[stops[i-1]] + (seg.dist / 18.0) * 60.0 + 1.5;
                 }
-                // Collect ALL valid pairs per place pair (not just best)
                 const pairsByPlacePair = {};
                 for (let i = 0; i < stops.length; i++) {
                     const so = stops[i];
@@ -246,7 +231,6 @@ function computeAllAllocations() {
                         });
                     }
                 } else if (route.category === 'proposed') {
-                    // Proposed routes don't compete, but distribute raw across own pairs
                     for (const pk in pairsByPlacePair) {
                         const [oPlace, dPlace] = pk.split('||');
                         const raw = rawOD[oPlace]?.[dPlace] || 0;
@@ -258,13 +242,17 @@ function computeAllAllocations() {
                             const n = pairs.length;
                             for (const p of pairs) {
                                 const ck = `${p.so}||${p.sd}`;
-                                rawByCell[routeKey][ck] = (rawByCell[routeKey][ck] || 0) + raw / n;
+                                const alloc = raw / n;
+                                rawByCell[routeKey][ck] = (rawByCell[routeKey][ck] || 0) + alloc;
+                                floatLegBoardings[routeKey][leg.legIndex] = (floatLegBoardings[routeKey][leg.legIndex] || 0) + alloc;
                             }
                         } else {
                             for (let i = 0; i < pairs.length; i++) {
                                 const w = weights[i] / totalWeight;
                                 const ck = `${pairs[i].so}||${pairs[i].sd}`;
-                                rawByCell[routeKey][ck] = (rawByCell[routeKey][ck] || 0) + raw * w;
+                                const alloc = raw * w;
+                                rawByCell[routeKey][ck] = (rawByCell[routeKey][ck] || 0) + alloc;
+                                floatLegBoardings[routeKey][leg.legIndex] = (floatLegBoardings[routeKey][leg.legIndex] || 0) + alloc;
                             }
                         }
                     }
@@ -306,15 +294,19 @@ function computeAllAllocations() {
                     const n = pairs.length;
                     for (const p of pairs) {
                         const ck = `${p.so}||${p.sd}`;
-                        allocByCell[c.routeKey][ck] = (allocByCell[c.routeKey][ck] || 0) + routeShare / n;
+                        const alloc = routeShare / n;
+                        allocByCell[c.routeKey][ck] = (allocByCell[c.routeKey][ck] || 0) + alloc;
                         rawByCell[c.routeKey][ck] = (rawByCell[c.routeKey][ck] || 0) + raw / n;
+                        floatLegBoardings[c.routeKey][c.legIndex] = (floatLegBoardings[c.routeKey][c.legIndex] || 0) + alloc;
                     }
                 } else {
                     for (let i = 0; i < pairs.length; i++) {
                         const w = weights[i] / totalWeight;
                         const ck = `${pairs[i].so}||${pairs[i].sd}`;
-                        allocByCell[c.routeKey][ck] = (allocByCell[c.routeKey][ck] || 0) + routeShare * w;
+                        const alloc = routeShare * w;
+                        allocByCell[c.routeKey][ck] = (allocByCell[c.routeKey][ck] || 0) + alloc;
                         rawByCell[c.routeKey][ck] = (rawByCell[c.routeKey][ck] || 0) + raw * w;
+                        floatLegBoardings[c.routeKey][c.legIndex] = (floatLegBoardings[c.routeKey][c.legIndex] || 0) + alloc;
                     }
                 }
             }
@@ -330,7 +322,6 @@ function computeAllAllocations() {
         const floatAlloc = allocByCell[routeKey];
         const floatRaw = rawByCell[routeKey];
 
-        // ── Part A: largest-remainder rounding ──
         let targetAlloc = 0, targetRaw = 0;
         for (const ck in floatAlloc) targetAlloc += floatAlloc[ck];
         for (const ck in floatRaw) targetRaw += floatRaw[ck];
@@ -339,8 +330,8 @@ function computeAllAllocations() {
 
         const intAlloc = largestRemainderRound(floatAlloc, targetAlloc);
         const intRaw = largestRemainderRound(floatRaw, targetRaw);
+        const intLegBoardings = largestRemainderRound(floatLegBoardings[routeKey] || {}, targetAlloc);
 
-        // Build nested bestAlloc / bestRaw / allocFloat
         const bestAlloc = {};
         const bestRaw = {};
         const allocFloatNested = {};
@@ -379,7 +370,6 @@ function computeAllAllocations() {
             }
         }
 
-        // Segment loads: integer sums of contributing cells
         const segmentLoads = new Array(segments.length).fill(0);
         for (const ck in intAlloc) {
             const [so, sd] = ck.split('||');
@@ -397,17 +387,7 @@ function computeAllAllocations() {
             }
         }
 
-        // Leg boardings: integer, each cell attributed to its leg
-        const legBoardings = {};
-        for (const ck in intAlloc) {
-            const [so, sd] = ck.split('||');
-            let legIdx = -1;
-            for (const leg of struct.legs) {
-                if (leg.stops.includes(so) && leg.stops.includes(sd)) { legIdx = leg.legIndex; break; }
-            }
-            if (legIdx >= 0) legBoardings[legIdx] = (legBoardings[legIdx] || 0) + intAlloc[ck];
-        }
-        const legsComputed = computeLegs(segments, segmentLoads, legBoardings);
+        const legsComputed = computeLegs(segments, segmentLoads, intLegBoardings);
 
         let totalFloat = 0;
         for (const ck in floatAlloc) totalFloat += floatAlloc[ck];
