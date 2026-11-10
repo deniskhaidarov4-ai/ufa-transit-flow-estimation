@@ -1,0 +1,20 @@
+// utils.js — shared helpers that read state but have no computation deps.
+// Extracted in v2.3.1 to break the math.js ↔ allocation.js cycle.
+
+import { state } from './state.js';
+
+export function tripLengthMultiplier(km) {
+    const minKm = state.tripPenalty?.minKm ?? 0.4;
+    const fullKm = state.tripPenalty?.fullKm ?? 1.0;
+    if (fullKm <= minKm) return km >= fullKm ? 1 : 0;
+    if (km <= minKm) return 0;
+    if (km >= fullKm) return 1;
+    const t = (km - minKm) / (fullKm - minKm);
+    return t * t * (3 - 2 * t);
+}
+
+export function legLabel(leg) {
+    const sn = state.stopDatabase[leg.startId]?.name || leg.startId;
+    const en = state.stopDatabase[leg.endId]?.name || leg.endId;
+    return `${sn} → ${en}`;
+}
