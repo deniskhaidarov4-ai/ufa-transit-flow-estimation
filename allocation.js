@@ -1,4 +1,4 @@
-// allocation.js — v2.3.2.1: getValidSegments builds subSegments array for the drawing editor.
+// allocation.js — v2.3.2.2: Supports persistent trajectory points for stops.
 import { state } from './state.js';
 import { getRoadDistance } from './geo.js';
 import { computePlaces, computeRawOD, computeRawODSignature } from './places.js';
@@ -19,9 +19,13 @@ export function getValidSegments(routeStopRefs) {
         if (!ref || !ref.id) continue;
         const s = state.stopDatabase[ref.id]; 
         if (!s) continue;
+        
         const lat = parseFloat(s.lat);
         const lon = parseFloat(s.lon);
         if (isNaN(lat) || isNaN(lon)) continue;
+        
+        const tLat = s.trajectoryLat !== undefined ? s.trajectoryLat : lat;
+        const tLon = s.trajectoryLon !== undefined ? s.trajectoryLon : lon;
 
         if (i > 0) {
             const prevRef = routeStopRefs[i-1];
@@ -30,11 +34,16 @@ export function getValidSegments(routeStopRefs) {
                 const pLat = parseFloat(prev.lat);
                 const pLon = parseFloat(prev.lon);
                 if (!isNaN(pLat) && !isNaN(pLon)) {
+                    const ptLat = prev.trajectoryLat !== undefined ? prev.trajectoryLat : pLat;
+                    const ptLon = prev.trajectoryLon !== undefined ? prev.trajectoryLon : pLon;
+
                     const subKey = `${prevRef.id}||${s.id}`;
                     const geo = getSegmentGeometry(prevRef.id, s.id);
-                    const hopDist = getRoadDistance(geo, prev, s);
+                    
+                    const hopDist = getRoadDistance(geo, {lat: ptLat, lon: ptLon}, {lat: tLat, lon: tLon});
                     currentDist += hopDist;
-                    const stepPath = (geo && Array.isArray(geo) && geo.length > 0) ? geo : [[pLat, pLon], [lat, lon]];
+                    
+                    const stepPath = (geo && Array.isArray(geo) && geo.length > 0) ? geo : [[ptLat, ptLon], [tLat, tLon]];
                     
                     const startIdx = currentPath.length === 0 ? 0 : currentPath.length - 1;
                     
