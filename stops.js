@@ -4,6 +4,36 @@ import { recalculateModel, bumpStopVersion, invalidateSegmentsForStop, bumpSegme
 import { fetchStopData } from './api.js';
 import { saveState } from './firebase.js';
 
+// v2.3.2.5: Finds a sequence of waypoints that connect stop A to stop B in any existing route.
+function getConnectingWaypoints(fromId, toId) {
+    const fromStop = state.stopDatabase[fromId];
+    const toStop = state.stopDatabase[toId];
+    // Only auto-insert waypoints between regular stops
+    if (!fromStop || fromStop.isWaypoint || !toStop || toStop.isWaypoint) return null;
+
+    for (let op in state.operators) {
+        for (let rte in state.operators[op].routes) {
+            const refs = state.operators[op].routes[rte].stopRefs;
+            for (let i = 0; i < refs.length; i++) {
+                if (refs[i].id === fromId) {
+                    const waypoints = [];
+                    let j = i + 1;
+                    // Collect consecutive waypoints
+                    while (j < refs.length && state.stopDatabase[refs[j].id]?.isWaypoint) {
+                        waypoints.push(refs[j].id);
+                        j++;
+                    }
+                    // If the next stop is our destination, and we collected waypoints, return them
+                    if (j < refs.length && refs[j].id === toId && waypoints.length > 0) {
+                        return waypoints;
+                    }
+                }
+            }
+        }
+    }
+    return null;
+}
+
 window.toggleAddMode = function() {
     if (state.isAddMode) {
         state.isAddMode = false;
@@ -112,6 +142,18 @@ window.addStopToActiveRoute = function(stopId) {
     if (stop && stop.stopType === "tram") return alert("Cannot add a Tram stop to a Bus route. (Tram routes coming soon.)");
     const activeRoute = state.operators[state.activeOperatorName].routes[state.activeRouteName]; 
     if (activeRoute.stopRefs.length > 0 && activeRoute.stopRefs[activeRoute.stopRefs.length - 1].id === stopId) return; 
+
+    // v2.3.2.5: Auto-insert connecting waypoints
+    if (activeRoute.stopRefs.length > 0) {
+        const prevId = activeRoute.stopRefs[activeRoute.stopRefs.length - 1].id;
+        const waypoints = getConnectingWaypoints(prevId, stopId);
+        if (waypoints) {
+            for (const wId of waypoints) {
+                activeRoute.stopRefs.push({ id: wId, isEndStop: false });
+            }
+        }
+    }
+
     activeRoute.stopRefs.push({ id: stopId, isEndStop: false }); 
     saveState(); 
     drawAllRoutes(); 
