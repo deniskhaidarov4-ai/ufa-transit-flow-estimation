@@ -35,7 +35,9 @@ export function buildWorkspacePayload() {
         // Patch 2.1.4: weights come from state, not from DOM reads.
         weights: state.weights || { edu: 4, health: 3, retail: 2, food: 1, office: 3.5, massive: 10 },
         sliders: state.sliders,
-        tripPenalty: state.tripPenalty
+        tripPenalty: state.tripPenalty,
+        // v2.3.0: place display-name overrides (Network Demand).
+        placeNameOverrides: state.placeNameOverrides || {}
     };
 }
 
@@ -78,11 +80,19 @@ export async function saveState(force = false) {
     }, 1000);
 }
 
+// v2.3.0: hydration is now wrapped in try/catch. A parse or hydration failure
+// leaves isHydrated = false (safety pillar: no half-hydrated writes), surfaces
+// a banner, and keeps the listener alive. The half-hydrated in-memory state is
+// never saved — the cloud doc remains the source of truth, and the user is
+// prompted to Import Backup or contact the owner.
 export function setupRealtimeListener() {
     if (state.activeUnsubscribe) state.activeUnsubscribe();
     state.activeUnsubscribe = onSnapshot(doc(db, "workspaces", state.activeWorkspaceId), (docSnap) => {
         if (state.isSavingLocally) return;
-        if (docSnap.exists()) {
+        if (!docSnap.exists()) return;
+        try {
+            state.isHydrated = false;
+
             const docData = docSnap.data(); state.currentWorkspaceOwnerId = docData.ownerId; state.currentWorkspaceEditors = docData.editors || [];
             const isOwner = docData.ownerId === state.currentUserId; const isEditor = state.currentWorkspaceEditors.includes(state.currentUserEmail);
             if (isOwner || isEditor) { state.isViewingShared = false; document.getElementById('userStatusBar').style.display = 'flex'; document.getElementById('inviteBtn').style.display = isOwner ? 'inline-block' : 'none'; }
@@ -232,6 +242,14 @@ export function setupRealtimeListener() {
                 };
             }
 
+            // v2.3.0: place-name overrides are persisted as a plain object.
+            state.placeNameOverrides = (parsed.placeNameOverrides && typeof parsed.placeNameOverrides === 'object')
+                ? parsed.placeNameOverrides
+                : {};
+            // Invalidate place/rawOD caches lazily via signature — no explicit
+            // reset needed; first computePlaces()/computeRawOD() read will
+            // recompute since sig changed.
+
             state.routeODCache = {};
 
             if(document.getElementById('colorModeSelect')) document.getElementById('colorModeSelect').value = state.globalColorMode;
@@ -255,6 +273,17 @@ export function setupRealtimeListener() {
             setTimeout(() => {
                 if (window.backfillPopulationFromJSON) window.backfillPopulationFromJSON();
             }, 150);
+        } catch (e) {
+            console.error("Hydration failed:", e);
+            // isHydrated remains false — saves stay blocked, cloud data intact.
+            // Reuse the population-error banner for visibility; its text is
+            // overwritten for this failure mode. Page reload will restore the
+            // default banner text.
+            const banner = document.getElementById('populationErrorBanner');
+            if (banner) {
+                banner.innerText = "⚠️ Workspace data could not be parsed. Use Import Backup to restore from local JSON, or contact the workspace owner.";
+                banner.style.display = 'block';
+            }
         }
     }, (error) => { console.error("Listener error:", error); });
 }
