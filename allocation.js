@@ -1,6 +1,6 @@
-// allocation.js — v2.3.1.2 + v2.3.1.5 fix
-// Correctly attributes boardings to the specific leg they occur on, 
-// ensuring the sidebar leg split perfectly matches the matrix totals.
+// allocation.js — v2.3.1.6: Fixed leg split synchronization.
+// Leg boardings are now derived by summing the already-rounded integer cells,
+// guaranteeing that the sidebar leg split perfectly matches the matrix total.
 
 import { state } from './state.js';
 import { getRoadDistance } from './geo.js';
@@ -179,7 +179,6 @@ function computeAllAllocations() {
     const pairCompetitors = {};
     const allocByCell = {};
     const rawByCell = {};
-    const floatLegBoardings = {}; // routeKey -> legIndex -> float
 
     for (const op in state.operators) {
         for (const rte in state.operators[op].routes) {
@@ -190,7 +189,6 @@ function computeAllAllocations() {
 
             allocByCell[routeKey] = {};
             rawByCell[routeKey] = {};
-            floatLegBoardings[routeKey] = {};
 
             const legs = [];
             for (const leg of legStops) {
@@ -242,17 +240,13 @@ function computeAllAllocations() {
                             const n = pairs.length;
                             for (const p of pairs) {
                                 const ck = `${p.so}||${p.sd}`;
-                                const alloc = raw / n;
-                                rawByCell[routeKey][ck] = (rawByCell[routeKey][ck] || 0) + alloc;
-                                floatLegBoardings[routeKey][leg.legIndex] = (floatLegBoardings[routeKey][leg.legIndex] || 0) + alloc;
+                                rawByCell[routeKey][ck] = (rawByCell[routeKey][ck] || 0) + raw / n;
                             }
                         } else {
                             for (let i = 0; i < pairs.length; i++) {
                                 const w = weights[i] / totalWeight;
                                 const ck = `${pairs[i].so}||${pairs[i].sd}`;
-                                const alloc = raw * w;
-                                rawByCell[routeKey][ck] = (rawByCell[routeKey][ck] || 0) + alloc;
-                                floatLegBoardings[routeKey][leg.legIndex] = (floatLegBoardings[routeKey][leg.legIndex] || 0) + alloc;
+                                rawByCell[routeKey][ck] = (rawByCell[routeKey][ck] || 0) + raw * w;
                             }
                         }
                     }
@@ -294,19 +288,15 @@ function computeAllAllocations() {
                     const n = pairs.length;
                     for (const p of pairs) {
                         const ck = `${p.so}||${p.sd}`;
-                        const alloc = routeShare / n;
-                        allocByCell[c.routeKey][ck] = (allocByCell[c.routeKey][ck] || 0) + alloc;
+                        allocByCell[c.routeKey][ck] = (allocByCell[c.routeKey][ck] || 0) + routeShare / n;
                         rawByCell[c.routeKey][ck] = (rawByCell[c.routeKey][ck] || 0) + raw / n;
-                        floatLegBoardings[c.routeKey][c.legIndex] = (floatLegBoardings[c.routeKey][c.legIndex] || 0) + alloc;
                     }
                 } else {
                     for (let i = 0; i < pairs.length; i++) {
                         const w = weights[i] / totalWeight;
                         const ck = `${pairs[i].so}||${pairs[i].sd}`;
-                        const alloc = routeShare * w;
-                        allocByCell[c.routeKey][ck] = (allocByCell[c.routeKey][ck] || 0) + alloc;
+                        allocByCell[c.routeKey][ck] = (allocByCell[c.routeKey][ck] || 0) + routeShare * w;
                         rawByCell[c.routeKey][ck] = (rawByCell[c.routeKey][ck] || 0) + raw * w;
-                        floatLegBoardings[c.routeKey][c.legIndex] = (floatLegBoardings[c.routeKey][c.legIndex] || 0) + alloc;
                     }
                 }
             }
@@ -330,7 +320,23 @@ function computeAllAllocations() {
 
         const intAlloc = largestRemainderRound(floatAlloc, targetAlloc);
         const intRaw = largestRemainderRound(floatRaw, targetRaw);
-        const intLegBoardings = largestRemainderRound(floatLegBoardings[routeKey] || {}, targetAlloc);
+
+        // Derive leg boardings directly from the rounded integer cells
+        // to ensure the sidebar split matches the matrix totals exactly.
+        const intLegBoardings = {};
+        for (const ck in intAlloc) {
+            const [so, sd] = ck.split('||');
+            let legIdx = -1;
+            for (const leg of struct.legs) {
+                if (leg.stops.includes(so) && leg.stops.includes(sd)) {
+                    legIdx = leg.legIndex;
+                    break;
+                }
+            }
+            if (legIdx >= 0) {
+                intLegBoardings[legIdx] = (intLegBoardings[legIdx] || 0) + intAlloc[ck];
+            }
+        }
 
         const bestAlloc = {};
         const bestRaw = {};
