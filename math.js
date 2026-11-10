@@ -107,8 +107,9 @@ export function recalculateModel() {
             state.segmentsLegFilter = 'all';
             state.matrixLegFilter = 0;
             state._legFilterRouteKey = routeKey;
-            state._manageStopsSig = null; // Force rebuild on route change
+            state._manageStopsSig = null;
             state._legToggleSig = null;
+            state._expandedSegments.clear();
         }
 
         if (!state.activeRouteName) {
@@ -128,7 +129,6 @@ export function recalculateModel() {
         const canEdit = window.canEditActiveRoute();
         const routeCategory = state.operators[state.activeOperatorName]?.routes[state.activeRouteName]?.category || 'current';
 
-        // v2.3.2: Signature-based DOM updates to prevent table thrashing on background fetches.
         const manageStopsSig = routeStopRefs.map(r => `${r.id}:${r.isEndStop ? 1 : 0}:${state.stopDatabase[r.id]?.name || ''}:${state.stopDatabase[r.id]?.isWaypoint ? 1 : 0}:${state.stopDatabase[r.id]?.population || 0}:${state.stopDatabase[r.id]?.pois || 0}`).join('|') + `_${canEdit}`;
 
         if (routeStopRefs.length === 0) {
@@ -143,35 +143,66 @@ export function recalculateModel() {
                     const s = state.stopDatabase[ref.id]; 
                     if (!s) return;
                     const actions = canEdit
-                        ? `<div class="stop-actions"><button class="reorder-btn move-up-btn" ${i === 0 ? 'disabled' : ''}>⬆️</button><button class="reorder-btn move-down-btn" ${i === routeStopRefs.length - 1 ? 'disabled' : ''}>⬇️</button><button class="reorder-btn toggle-type-btn">🔄</button><a class="delete-link remove-stop-link">remove</a></div>`
+                        ? `<div class="stop-actions">
+                            <button class="reorder-btn move-up-btn" title="Move Up" ${i === 0 ? 'disabled' : ''}>⬆️</button>
+                            <button class="reorder-btn move-down-btn" title="Move Down" ${i === routeStopRefs.length - 1 ? 'disabled' : ''}>⬇️</button>
+                            <button class="reorder-btn toggle-type-btn" title="Toggle Waypoint">🔄</button>
+                            <a class="delete-link remove-stop-link">remove</a>
+                           </div>`
                         : "";
                     let endStopBadge = "";
-                    if (ref.isEndStop) endStopBadge = `<span class="end-stop-icon" style="cursor:pointer; margin-left:5px;" title="End">🛑</span>`;
+                    if (ref.isEndStop) endStopBadge = `<span class="end-stop-icon" style="cursor:pointer; margin-left:5px; color:#dc3545;" title="End">🛑</span>`;
                     else if (canEdit) endStopBadge = `<span class="end-stop-icon inactive" style="color:#ced4da; cursor:pointer; margin-left:5px;" title="Make End">⚪</span>`;
+                    
+                    const jumpActions = canEdit 
+                        ? `<div class="quick-jump-actions" style="display:flex; flex-direction:column; gap:2px;">
+                             <button class="quick-jump-btn jump-top" title="Move to Top">⬆️ Top</button>
+                             <button class="quick-jump-btn jump-bottom" title="Move to Bottom">⬇️ Bot</button>
+                           </div>` : "";
+
                     rows.push(`
-                        <div class="stop-list-item">
+                        <div class="stop-list-item" data-id="${ref.id}">
+                            <div class="drag-handle" ${canEdit ? '' : 'style="display:none;"'}>⋮⋮</div>
+                            <div class="pos-number" title="Edit Position">${i + 1}</div>
                             <div class="stop-info">
                                 <span>
                                     <span class="stop-name" ${canEdit ? `title="Rename" style="cursor:pointer;"` : ""}>${s.name || 'Stop'} ${s.isWaypoint ? '(Waypoint)' : ''}</span>
                                     ${endStopBadge}
                                 </span>
-                                ${!s.isWaypoint ? `<small>(Pop: ${s.population || 0} | POI: ${s.pois || 0})</small>` : ''}
+                                ${!s.isWaypoint ? `<small style="color:#6c757d; font-size:11px;">(Pop: ${s.population || 0} | POI: ${s.pois || 0})</small>` : ''}
                             </div>
+                            ${jumpActions}
                             ${actions}
                         </div>
                     `);
                 });
                 manageList.innerHTML = rows.join("");
+                
+                if (canEdit && window.Sortable) {
+                    if (window.manageStopsSortable) window.manageStopsSortable.destroy();
+                    window.manageStopsSortable = new Sortable(manageList, {
+                        handle: '.drag-handle',
+                        animation: 150,
+                        ghostClass: 'sortable-ghost',
+                        onEnd: function(evt) {
+                            window.moveStopToPosition(evt.oldIndex, evt.newIndex);
+                        }
+                    });
+                }
+
                 routeStopRefs.forEach((ref, i) => {
                     const el = manageList.children[i];
                     if (!el) return;
                     if (canEdit) {
                         el.querySelector('.move-up-btn')?.addEventListener('click', () => window.moveStopInRoute(i, -1));
                         el.querySelector('.move-down-btn')?.addEventListener('click', () => window.moveStopInRoute(i, 1));
+                        el.querySelector('.jump-top')?.addEventListener('click', () => window.moveStopToPosition(i, 0));
+                        el.querySelector('.jump-bottom')?.addEventListener('click', () => window.moveStopToPosition(i, routeStopRefs.length - 1));
                         el.querySelector('.toggle-type-btn')?.addEventListener('click', () => window.toggleStopType(ref.id));
                         el.querySelector('.remove-stop-link')?.addEventListener('click', () => window.removeStopFromRoute(ref.id));
                         el.querySelector('.end-stop-icon')?.addEventListener('click', (e) => { e.stopPropagation(); window.toggleEndStop(i); });
                         el.querySelector('.stop-name')?.addEventListener('click', () => window.renameStop(ref.id));
+                        el.querySelector('.pos-number')?.addEventListener('click', () => window.promptStopPosition(i));
                     }
                 });
                 state._manageStopsSig = manageStopsSig;
@@ -218,8 +249,7 @@ export function recalculateModel() {
                     segToggleEl.innerHTML = ""; 
                     state._legToggleSig = 'single';
                 }
-            }
-            else {
+            } else {
                 const legToggleSig = `${legs.length}_${activeFilter}`;
                 if (state._legToggleSig !== legToggleSig) {
                     const parts = [`<button data-leg="all" class="${activeFilter === 'all' ? 'active' : ''}">All</button>`];
@@ -239,25 +269,48 @@ export function recalculateModel() {
 
         let totalDistance = 0;
         const rows = [];
-        const renderSegRow = (seg, load) => {
+        const renderSegRow = (seg, load, segIdx) => {
             const s1 = state.stopDatabase[seg.startId];
             const s2 = state.stopDatabase[seg.endId];
             if (!s1 || !s2) return;
             let color = "#198754";
             if (load > 250) color = "#fd7e14";
             if (load > 700) color = "#dc3545";
-            rows.push(`<tr><td>${s1.name || 'Stop'} ➡️ ${s2.name || 'Stop'}</td><td>${seg.dist.toFixed(2)}</td><td style="font-weight:bold; color:${color};">${load.toLocaleString()}</td></tr>`);
+
+            const hasWarn = seg.subSegments && seg.subSegments.some(sub => state.segmentOverrides[sub.key]?.needsReview);
+            const isExpanded = state._expandedSegments.has(segIdx);
+            const chevron = seg.subSegments && seg.subSegments.length > 0 ? `<span class="seg-chevron ${isExpanded ? 'open' : ''}" data-idx="${segIdx}">▶</span>` : '';
+            
+            rows.push(`<tr><td>${chevron} ${hasWarn ? '⚠️' : ''}</td><td>${s1.name || 'Stop'} ➡️ ${s2.name || 'Stop'}</td><td>${seg.dist.toFixed(2)}</td><td style="font-weight:bold; color:${color};">${load.toLocaleString()}</td></tr>`);
+
+            if (isExpanded && seg.subSegments) {
+                seg.subSegments.forEach(sub => {
+                    const ss1 = state.stopDatabase[sub.fromId];
+                    const ss2 = state.stopDatabase[sub.toId];
+                    const ovr = state.segmentOverrides[sub.key];
+                    const warnIcon = ovr?.needsReview ? ` <button class="sub-seg-warn-btn" data-key="${sub.key}">⚠️</button>` : '';
+                    const isOverridden = ovr ? ' (Manual)' : '';
+                    rows.push(`
+                        <tr class="sub-seg-row"><td colspan="4">
+                            <div class="sub-seg-content">
+                                <span>↳ ${ss1?.name || '?'} ➡️ ${ss2?.name || '?'} (${sub.dist.toFixed(2)} km)${isOverridden}${warnIcon}</span>
+                                <button class="sub-seg-edit-btn" data-key="${sub.key}" data-from="${sub.fromId}" data-to="${sub.toId}" title="Edit Path">✏️</button>
+                            </div>
+                        </td></tr>
+                    `);
+                });
+            }
         };
 
         if (activeFilter === 'all') {
             if (multiLeg) {
                 for (const leg of legs) {
-                    rows.push(`<tr><td colspan="3" class="segments-leg-header">${legLabel(leg)}</td></tr>`);
+                    rows.push(`<tr><td colspan="4" class="segments-leg-header">${legLabel(leg)}</td></tr>`);
                     for (const i of leg.segmentIndices) {
                         const seg = od.segments[i];
                         if (seg.isTerminalWaypoint) continue;
                         totalDistance += seg.dist;
-                        renderSegRow(seg, od.segmentLoads[i] || 0);
+                        renderSegRow(seg, od.segmentLoads[i] || 0, i);
                     }
                 }
             } else {
@@ -265,7 +318,7 @@ export function recalculateModel() {
                     const seg = od.segments[i];
                     if (seg.isTerminalWaypoint) continue;
                     totalDistance += seg.dist;
-                    renderSegRow(seg, od.segmentLoads[i] || 0);
+                    renderSegRow(seg, od.segmentLoads[i] || 0, i);
                 }
             }
         } else {
@@ -274,7 +327,7 @@ export function recalculateModel() {
                 for (const i of leg.segmentIndices) {
                     const seg = od.segments[i];
                     if (seg.isTerminalWaypoint) continue;
-                    renderSegRow(seg, od.segmentLoads[i] || 0);
+                    renderSegRow(seg, od.segmentLoads[i] || 0, i);
                 }
             }
             totalDistance = 0;
@@ -286,6 +339,30 @@ export function recalculateModel() {
         }
 
         if (tableBody) tableBody.innerHTML = rows.join("");
+        
+        tableBody.querySelectorAll('.seg-chevron').forEach(el => {
+            el.addEventListener('click', () => {
+                const idx = parseInt(el.dataset.idx);
+                if (state._expandedSegments.has(idx)) state._expandedSegments.delete(idx);
+                else state._expandedSegments.add(idx);
+                recalculateModel();
+            });
+        });
+
+        tableBody.querySelectorAll('.sub-seg-edit-btn').forEach(el => {
+            el.addEventListener('click', () => {
+                if (!window.canEditActiveRoute()) return;
+                window.startSegmentDraw(el.dataset.key, el.dataset.from, el.dataset.to);
+            });
+        });
+
+        tableBody.querySelectorAll('.sub-seg-warn-btn').forEach(el => {
+            el.addEventListener('click', () => {
+                if (!window.canEditActiveRoute()) return;
+                window.openReviewModal(el.dataset.key);
+            });
+        });
+
         const distEl = document.getElementById("totalDistance"); if (distEl) distEl.innerText = `${totalDistance.toFixed(1)} km`;
 
         const splitEl = document.getElementById("boardingsSplit");
