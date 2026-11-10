@@ -57,17 +57,46 @@ window.getProposedMaximalDemand = getProposedMaximalDemand;
 window._getNetworkSummary = getNetworkSummary;
 
 // ─────────────────────────────────────────────────────────────
-// v2.3.2.1 Drawing Widget Wiring
+// v2.3.2.3 Drawing Widget Wiring
 // ─────────────────────────────────────────────────────────────
 document.getElementById('dwCancelTop')?.addEventListener('click', window.cancelSegmentDraw);
 document.getElementById('dwCancelBtn')?.addEventListener('click', window.cancelSegmentDraw);
 document.getElementById('dwSaveBtn')?.addEventListener('click', window.commitSegmentDraw);
+
 document.getElementById('dwUndoBtn')?.addEventListener('click', () => {
     if (state.drawingVertices.length > 2) {
         state.drawingVertices.splice(state.drawingVertices.length - 2, 1);
-        // Need to call renderDrawingUI which is in map.js
-        // Let's expose a helper for undo
         if (window.undoDrawingVertex) window.undoDrawingVertex();
+    }
+});
+
+document.getElementById('dwResetBtn')?.addEventListener('click', () => {
+    const key = state.drawingSegmentKey;
+    if (!key) return;
+    
+    const parts = key.split('||');
+    const s1 = state.stopDatabase[parts[0]];
+    const s2 = state.stopDatabase[parts[1]];
+
+    // Delete manual override
+    delete state.segmentOverrides[key];
+    
+    // Clear trajectory offsets for connected stops
+    if (s1) { delete s1.trajectoryLat; delete s1.trajectoryLon; }
+    if (s2) { delete s2.trajectoryLat; delete s2.trajectoryLon; }
+    
+    // Clear OSRM cache so it refetches
+    if (state.segmentCache[key]) delete state.segmentCache[key];
+    
+    bumpSegmentCacheVersion();
+    window.cancelSegmentDraw();
+    drawAllRoutes();
+    recalculateModel();
+    saveState();
+    
+    // Trigger OSRM fetch
+    if (state.activeRouteName && state.activeOperatorName) {
+        window.updateRoutePaths();
     }
 });
 
