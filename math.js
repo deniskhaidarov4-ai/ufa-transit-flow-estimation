@@ -1,13 +1,10 @@
 import { state } from './state.js';
-import { computeRouteOD } from './allocation.js';
+import { computeRouteOD, getProposedMaximalDemand } from './allocation.js';
 import { legLabel } from './utils.js';
-import { computePlaces, computeRawOD } from './places.js';
-import { getAllocationSummary } from './allocation.js';
+import { computeRawOD } from './places.js';
 
-// Re-exports for backward compatibility
-export { computeRouteOD, getValidSegments, computeLegs } from './allocation.js';
+export { computeRouteOD, getValidSegments, computeLegs, getProposedMaximalDemand, getNetworkSummary } from './allocation.js';
 export { legLabel, tripLengthMultiplier } from './utils.js';
-export { getProposedMaximalDemand, getNetworkSummary } from './allocation.js';
 
 export function bumpModelVersion() {
     state.modelVersion = (state.modelVersion || 0) + 1;
@@ -55,10 +52,7 @@ export function getAffectedSegmentKeys(stopId) {
     return keys;
 }
 
-// ─────────────────────────────────────────────────────────────
 // solveBeta0 — network-total fit (Option B)
-//   β0_new = β0_current × Σ observed / Σ raw_over_served_place_pairs
-// ─────────────────────────────────────────────────────────────
 export function solveBeta0() {
     let sumObserved = 0;
     let count = 0;
@@ -96,9 +90,6 @@ export function solveBeta0() {
     return { solved: currentB0 * sumObserved / sumRaw, count, servedPairs: servedPairs.size };
 }
 
-// ─────────────────────────────────────────────────────────────
-// recalculateModel — sidebar render
-// ─────────────────────────────────────────────────────────────
 export function recalculateModel() {
     try {
         const tableBody = document.querySelector("#segmentsTable tbody");
@@ -180,15 +171,12 @@ export function recalculateModel() {
             return;
         }
 
-        // Sidebar headline metric: allocated for current, maximal for proposed
         const ridershipEl = document.getElementById("totalRidership");
         const labelEl = document.getElementById("totalRidershipLabel");
         if (routeCategory === 'proposed') {
             if (labelEl) labelEl.innerText = "Maximal daily demand";
             if (ridershipEl) {
-                const maximal = window.getProposedMaximalDemand
-                    ? window.getProposedMaximalDemand(state.activeOperatorName, state.activeRouteName)
-                    : 0;
+                const maximal = getProposedMaximalDemand(state.activeOperatorName, state.activeRouteName);
                 ridershipEl.innerText = maximal.toLocaleString();
             }
         } else {
