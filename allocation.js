@@ -1,6 +1,6 @@
-// allocation.js — v2.3.1.6: Fixed leg split synchronization.
-// Leg boardings are captured during allocation and rounded exactly once,
-// ensuring the sidebar split perfectly matches the matrix total.
+// allocation.js — v2.3.1.8: Proposed route leg boardings no longer leak raw
+// demand into the matrix footer. getLegStopSequence exported for matrix.js
+// span-check (fixes loop closure span detection).
 
 import { state } from './state.js';
 import { getRoadDistance } from './geo.js';
@@ -89,6 +89,22 @@ function computeLegs(segments, segmentLoads, legBoardings) {
     const legs = [...legsMap.values()].sort((a, b) => a.index - b.index);
     for (const leg of legs) leg.boardings = legBoardings[leg.index] || 0;
     return legs.filter(leg => leg.segmentIndices.some(i => !segments[i].isTerminalWaypoint));
+}
+
+// v2.3.1.8: Reconstruct the full ordered stop sequence for a leg, INCLUDING
+// the loop-closing duplicate. Used by matrix.js to validate O→D directionality
+// on loops — leg.stopIds is deduped and cannot distinguish "A→D" from "D→A"
+// when A appears at both ends of a closed loop.
+export function getLegStopSequence(leg, segments) {
+    if (!leg || !leg.segmentIndices || !segments) return [];
+    const seq = [];
+    for (const idx of leg.segmentIndices) {
+        const seg = segments[idx];
+        if (!seg || seg.isTerminalWaypoint) continue;
+        if (seq.length === 0) seq.push(seg.startId);
+        seq.push(seg.endId);
+    }
+    return seq;
 }
 
 function buildPlaceOfStop(places) {
@@ -388,7 +404,12 @@ function computeAllAllocations() {
             }
         }
 
-        const legsComputed = computeLegs(segments, segmentLoads, intLegBoardings);
+        // v2.3.1.8: Proposed routes do not participate in allocation, so their
+        // leg boardings must be zero. Previously, largestRemainderRound with
+        // target 0 returned the floors of raw leg totals, causing the filtered
+        // matrix footer to display non-zero values that no cell could sum to.
+        const legBoardingsToUse = struct.category === 'current' ? intLegBoardings : {};
+        const legsComputed = computeLegs(segments, segmentLoads, legBoardingsToUse);
 
         let totalFloat = 0;
         for (const ck in floatAlloc) totalFloat += floatAlloc[ck];
