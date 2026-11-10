@@ -12,9 +12,7 @@ function blankWorkspacePayload(name, currentUserEmail) {
         operators: {
             "Default Operator": {
                 visible: true,
-                routes: {
-                    "Route 1": { stopRefs: [], visible: true, creator: currentUserEmail || "", category: "current", color: "#0d6efd", annualRidership: 0 }
-                }
+                routes: { "Route 1": { stopRefs: [], visible: true, creator: currentUserEmail || "", category: "current", color: "#0d6efd", annualRidership: 0 } }
             }
         },
         stopDatabase: {},
@@ -209,6 +207,14 @@ window.importWorkspace = function(e) {
 
             saveState(true);
             window.updateUI();
+            // v2.3.1.2: refresh Voronoi pending indicator + schedule recompute
+            if (window.updateVoronoiPendingUI) window.updateVoronoiPendingUI();
+            let anyPending = false;
+            for (const id in state.stopDatabase) {
+                const s = state.stopDatabase[id];
+                if (s && !s.isWaypoint && s.exclusivePopulation === undefined) { anyPending = true; break; }
+            }
+            if (anyPending && window.scheduleVoronoiRecompute) window.scheduleVoronoiRecompute();
             alert("Workspace imported successfully.");
         } catch (err) { console.error(err); alert("Failed to import: " + err.message); }
     };
