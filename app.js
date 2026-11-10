@@ -57,13 +57,19 @@ window.getProposedMaximalDemand = getProposedMaximalDemand;
 window._getNetworkSummary = getNetworkSummary;
 
 // ─────────────────────────────────────────────────────────────
-// v2.3.1.2: Voronoi orchestration.
-// Debounced schedule → run full compute → apply → invalidate caches.
-// Cancel-on-supersede: if a new schedule arrives while running, the
-// running job aborts at the next batch yield.
+// v2.3.1.8: Voronoi orchestration.
+//   - Debounced schedule → run full compute → apply → invalidate caches.
+//   - Queue-on-busy: if a schedule arrives while a job is running, set
+//     _voronoiPendingRerun; the running job kicks one follow-up on exit.
+//   - Explicit cancel (cancelVoronoiAndWait) for callers whose state changes
+//     underneath the running job (applyGridOffset). Bumps generation so
+//     isCancelled() returns true; waits for the job to unwind before
+//     starting a fresh run.
 // ─────────────────────────────────────────────────────────────
 let _voronoiJob = null;
 let _voronoiDebounce = null;
+let _voronoiPendingRerun = false;
+let _voronoiGeneration = 0;
 
 function countPendingVoronoi() {
     let n = 0;
@@ -90,7 +96,10 @@ function updateVoronoiPendingUI() {
 window.updateVoronoiPendingUI = updateVoronoiPendingUI;
 
 async function runVoronoiRecompute() {
-    if (_voronoiJob) return;
+    if (_voronoiJob) {
+        _voronoiPendingRerun = true;
+        return;
+    }
     if (!populationGrid) return;
 
     const stops = [];
@@ -104,10 +113,9 @@ async function runVoronoiRecompute() {
     }
     if (stops.length === 0) { updateVoronoiPendingUI(); return; }
 
-    const jobId = Date.now() + Math.random();
-    _voronoiJob = { id: jobId };
-    const jobRef = _voronoiJob;
-    const isCancelled = () => _voronoiJob !== jobRef;
+    const gen = ++_voronoiGeneration;
+    _voronoiJob = { gen };
+    const isCancelled = () => _voronoiGeneration !== gen;
 
     setBusyLabel('voronoi', `Refining places (0%)`);
     updateVoronoiPendingUI();
@@ -140,12 +148,28 @@ async function runVoronoiRecompute() {
     } catch (e) {
         console.error("Voronoi recompute failed:", e);
     } finally {
-        if (_voronoiJob === jobRef) {
+        if (_voronoiJob && _voronoiJob.gen === gen) {
             _voronoiJob = null;
             setBusyLabel('voronoi', null);
             updateVoronoiPendingUI();
+            if (_voronoiPendingRerun) {
+                _voronoiPendingRerun = false;
+                setTimeout(() => runVoronoiRecompute(), 0);
+            }
         }
     }
+}
+
+async function cancelVoronoiAndWait() {
+    if (_voronoiDebounce) { clearTimeout(_voronoiDebounce); _voronoiDebounce = null; }
+    _voronoiPendingRerun = false;
+    if (!_voronoiJob) return;
+    const targetGen = _voronoiJob.gen;
+    _voronoiGeneration++;
+    while (_voronoiJob && _voronoiJob.gen === targetGen) {
+        await new Promise(r => setTimeout(r, 25));
+    }
+    _voronoiPendingRerun = false;
 }
 
 window.scheduleVoronoiRecompute = function() {
@@ -262,7 +286,9 @@ async function backfillPopulationFromJSON() {
             const s = state.stopDatabase[id];
             if (!s || s.isWaypoint) continue;
             if (isNaN(s.lat) || isNaN(s.lon)) continue;
-            if (s.populationSource === 'worldpop') continue;
+            // v2.3.1.8: WorldPop stops now upgrade to JSON when the grid covers
+            // them (e.g. after a grid-offset change). Previously skipped, leaving
+            // the older WorldPop estimate frozen in place.
             const rawPop = getRawJSONPopulation(s.lat, s.lon);
             if (rawPop === null) continue;
             const newPop = (s.residentialRatio !== null && s.residentialRatio !== undefined) ? Math.floor(rawPop * s.residentialRatio) : rawPop;
@@ -420,6 +446,9 @@ window.applyGridOffset = async function() {
         bumpStopVersion(id);
     }
     updateVoronoiPendingUI();
+    // v2.3.1.8: cancel any in-flight Voronoi job (its results were computed
+    // against the old offset) before starting a blocking fresh run.
+    await cancelVoronoiAndWait();
     // Blocking — user chose this behavior
     await runVoronoiRecompute();
     // Also update naive populations
@@ -427,7 +456,7 @@ window.applyGridOffset = async function() {
     for (let id in state.stopDatabase) {
         const s = state.stopDatabase[id];
         if (!s || s.isWaypoint || isNaN(s.lat) || isNaN(s.lon)) continue;
-        if (s.populationSource === 'worldpop') continue;
+        // v2.3.1.8: WorldPop stops upgrade to JSON when the new offset covers them.
         const rawPop = getRawJSONPopulation(s.lat, s.lon);
         if (rawPop !== null) {
             s.populationSource = "json"; s.populationSourceReason = null;
