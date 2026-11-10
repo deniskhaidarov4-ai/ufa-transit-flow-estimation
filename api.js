@@ -3,9 +3,18 @@ import { getDistance } from './geo.js';
 import { getRawJSONPopulation, isPopulationGridFailed, populationGrid } from './grid.js';
 import { fetchOverpassBatch, fetchOverpassWithRetry, combineSignals } from './overpass.js';
 
-// ─────────────────────────────────────────────────────────────
-// Deterministic fallback estimates (lat/lon hash, not Math.random)
-// ─────────────────────────────────────────────────────────────
+// v2.3.2: Centralized geometry retrieval.
+// Priority: override -> cache -> null (OSRM fetch).
+export function getSegmentGeometry(s1, s2, key) {
+    if (state.segmentOverrides && state.segmentOverrides[key]) {
+        return state.segmentOverrides[key];
+    }
+    if (state.segmentCache && state.segmentCache[key]) {
+        return state.segmentCache[key];
+    }
+    return null;
+}
+
 function hash01(lat, lon) {
     const s = Math.sin(lat * 12.9898 + lon * 78.233) * 43758.5453;
     return Math.abs(s - Math.floor(s));
@@ -39,9 +48,6 @@ function resolveWeights() {
     };
 }
 
-// ─────────────────────────────────────────────────────────────
-// OSM element parsing — pure, per-stop.
-// ─────────────────────────────────────────────────────────────
 function parseStopOSMData(osmElements, weights) {
     if (!osmElements) {
         return { pois: null, poisSource: 'estimate', residentialRatio: null };
@@ -93,16 +99,6 @@ async function worldPopLookup(lat, lon, abortSignal) {
     return null;
 }
 
-// ─────────────────────────────────────────────────────────────
-// Batched fetch.
-//   stops       — [{ lat, lon }, ...]
-//   onProgress  — (done, total) fires after each completed chunk
-//   onResult    — (index, result) fires as each stop's processed result is
-//                 ready. Callers can persist results incrementally so an
-//                 abort mid-run preserves whatever already completed.
-//   abortSignal — optional; aborts the underlying fetches. Batch fetch
-//                 returns partial results rather than throwing.
-// ─────────────────────────────────────────────────────────────
 export async function fetchStopDataBatch(stops, onProgress, onResult, abortSignal) {
     const weights = resolveWeights();
 
@@ -123,9 +119,6 @@ export async function fetchStopDataBatch(stops, onProgress, onResult, abortSigna
 
     for (let i = 0; i < stops.length; i++) {
         const hadOsm = osmDataList[i] !== null;
-        // After abort, only process stops with real OSM data — no point
-        // running the WorldPop fallback or recomputing estimates for stops
-        // we're not going to retry in this run.
         if (abortSignal?.aborted && !hadOsm) break;
 
         const s = stops[i];
@@ -173,8 +166,6 @@ export async function fetchStopDataBatch(stops, onProgress, onResult, abortSigna
     return results;
 }
 
-// Single-stop wrapper — preserves the old call signature for
-// drag-move and add-stop paths. Not abortable (short, user-initiated).
 export async function fetchStopData(lat, lon) {
     let result = null;
     await fetchStopDataBatch([{ lat, lon }], null, (idx, r) => { result = r; }, null);
