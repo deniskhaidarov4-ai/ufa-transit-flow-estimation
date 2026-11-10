@@ -33,9 +33,36 @@ window.moveStopInRoute = function(index, direction) {
     refs[index + direction] = temp; 
     saveState(); 
     drawAllRoutes(); 
-    // v2.3.2: Immediate UI update for reordering (don't wait for OSRM)
     recalculateModel(); 
     window.updateRoutePaths(); 
+};
+
+window.moveStopToPosition = function(oldIndex, newIndex) {
+    if (state.isViewingShared || !window.canEditActiveRoute()) return;
+    const route = state.operators[state.activeOperatorName].routes[state.activeRouteName];
+    const refs = route.stopRefs;
+    if (oldIndex === newIndex || oldIndex < 0 || oldIndex >= refs.length || newIndex < 0 || newIndex >= refs.length) return;
+    
+    const item = refs.splice(oldIndex, 1)[0];
+    refs.splice(newIndex, 0, item);
+    
+    saveState();
+    drawAllRoutes();
+    recalculateModel();
+    window.updateRoutePaths();
+};
+
+window.promptStopPosition = function(index) {
+    if (state.isViewingShared || !window.canEditActiveRoute()) return;
+    const route = state.operators[state.activeOperatorName].routes[state.activeRouteName];
+    const refs = route.stopRefs;
+    const current = index + 1;
+    const input = prompt(`Move stop to position (1 to ${refs.length}):`, current);
+    if (input === null) return;
+    const newPos = parseInt(input, 10);
+    if (isNaN(newPos) || newPos < 1 || newPos > refs.length) return alert("Invalid position.");
+    if (newPos - 1 === index) return;
+    window.moveStopToPosition(index, newPos - 1);
 };
 
 window.toggleEndStop = function(index) { 
@@ -88,7 +115,7 @@ window.addStopToActiveRoute = function(stopId) {
     activeRoute.stopRefs.push({ id: stopId, isEndStop: false }); 
     saveState(); 
     drawAllRoutes(); 
-    recalculateModel(); // Immediate UI update
+    recalculateModel();
     window.updateRoutePaths(); 
     map.closePopup(); 
 };
@@ -101,7 +128,7 @@ window.removeStopFromRoute = function(stopId) {
         routeStops.splice(index, 1); 
         saveState(); 
         drawAllRoutes(); 
-        recalculateModel(); // Immediate UI update
+        recalculateModel();
         window.updateRoutePaths(); 
     } 
 };
