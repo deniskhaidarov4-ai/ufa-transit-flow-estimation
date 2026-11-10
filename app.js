@@ -8,6 +8,7 @@ import { initAuth, saveState, loadWorkspaceList } from './firebase.js';
 import { updateUI, syncSlidersToDOM, populateGlobalCalibration, updateCalibSummary, toggleSection } from './ui.js';
 import { openMatrixModal } from './matrix.js';
 import { openNetworkDemandModal } from './places.js';
+import { getNetworkSummary, getProposedMaximalDemand } from './allocation.js';
 import './routes.js';
 import './stops.js';
 import './workspace.js';
@@ -52,6 +53,11 @@ window.canEditActiveRoute = function() {
     return window.canEditWorkspace();
 };
 
+// Expose allocation helpers to places.js (which cannot import allocation.js
+// directly — would create a cycle) and to recalculateModel.
+window.getProposedMaximalDemand = getProposedMaximalDemand;
+window._getNetworkSummary = getNetworkSummary;
+
 // ── Path healing ──
 let isUpdatingPaths = false;
 let pendingUpdateRoute = null;
@@ -72,10 +78,7 @@ async function doUpdateRoutePaths(op, rte) {
         }
     }
     if (pathsUpdated) {
-        bumpSegmentCacheVersion();
-        drawAllRoutes(); 
-        recalculateModel();
-        window.saveState();
+        bumpSegmentCacheVersion(); drawAllRoutes(); recalculateModel(); window.saveState();
     }
 }
 
@@ -83,24 +86,18 @@ window.updateRoutePaths = async function() {
     const op = state.activeOperatorName;
     const rte = state.activeRouteName;
     if (!op || !rte) return;
-    if (isUpdatingPaths) {
-        pendingUpdateRoute = { op, rte };
-        return;
-    }
+    if (isUpdatingPaths) { pendingUpdateRoute = { op, rte }; return; }
     isUpdatingPaths = true;
     state.pendingFetches++;
     setBusyLabel('road', "Fetching road path");
     try {
         await doUpdateRoutePaths(op, rte);
         while (pendingUpdateRoute) {
-            const pending = pendingUpdateRoute;
-            pendingUpdateRoute = null;
+            const pending = pendingUpdateRoute; pendingUpdateRoute = null;
             await doUpdateRoutePaths(pending.op, pending.rte);
         }
     } finally {
-        state.pendingFetches--;
-        setBusyLabel('road', null);
-        isUpdatingPaths = false;
+        state.pendingFetches--; setBusyLabel('road', null); isUpdatingPaths = false;
     }
 };
 
@@ -121,46 +118,33 @@ async function doRefreshForStop(stopId) {
         if (!s1 || !s2) continue;
         if (fetched > 0) await new Promise(r => setTimeout(r, 1100));
         const path = await fetchRoadPath(s1, s2);
-        if (path && Array.isArray(path) && path.length >= 2) {
-            state.segmentCache[key] = path;
-            fetched++;
-        }
+        if (path && Array.isArray(path) && path.length >= 2) { state.segmentCache[key] = path; fetched++; }
     }
     if (fetched > 0) bumpSegmentCacheVersion();
-    drawAllRoutes();
-    recalculateModel();
+    drawAllRoutes(); recalculateModel();
     if (fetched > 0) window.saveState();
 }
 
 window.refreshAffectedSegments = async function(stopId) {
-    if (isRefreshingSegments) {
-        pendingDirtyStops.add(stopId);
-        invalidateSegmentsForStop(stopId);
-        return;
-    }
+    if (isRefreshingSegments) { pendingDirtyStops.add(stopId); invalidateSegmentsForStop(stopId); return; }
     isRefreshingSegments = true;
     state.pendingFetches++;
     setBusyLabel('road', "Fetching road path");
     try {
         let currentId = stopId;
         while (currentId) {
-            try { await doRefreshForStop(currentId); }
-            catch (e) { console.error("refreshAffectedSegments error for", currentId, e); }
+            try { await doRefreshForStop(currentId); } catch (e) { console.error(e); }
             if (pendingDirtyStops.size > 0) {
                 currentId = pendingDirtyStops.values().next().value;
                 pendingDirtyStops.delete(currentId);
-            } else {
-                currentId = null;
-            }
+            } else currentId = null;
         }
     } finally {
-        state.pendingFetches--;
-        setBusyLabel('road', null);
-        isRefreshingSegments = false;
+        state.pendingFetches--; setBusyLabel('road', null); isRefreshingSegments = false;
     }
 };
 
-// ── Population backfill (JSON only, auto on load) ──
+// ── Population backfill ──
 function showPopulationErrorBanner() {
     const banner = document.getElementById('populationErrorBanner');
     if (banner) banner.style.display = 'block';
@@ -182,42 +166,21 @@ async function backfillPopulationFromJSON() {
             if (s.populationSource === 'worldpop') continue;
             const rawPop = getRawJSONPopulation(s.lat, s.lon);
             if (rawPop === null) continue;
-            const newPop = (s.residentialRatio !== null && s.residentialRatio !== undefined)
-                ? Math.floor(rawPop * s.residentialRatio)
-                : rawPop;
+            const newPop = (s.residentialRatio !== null && s.residentialRatio !== undefined) ? Math.floor(rawPop * s.residentialRatio) : rawPop;
             if (s.population !== newPop || s.populationSource !== 'json') {
-                s.population = newPop;
-                s.populationSource = 'json';
-                s.populationSourceReason = null;
-                bumpStopVersion(id);
-                updated++;
+                s.population = newPop; s.populationSource = 'json'; s.populationSourceReason = null;
+                bumpStopVersion(id); updated++;
             }
         }
-        if (updated > 0) {
-            bumpModelVersion();
-            recalculateModel();
-            window.saveState();
-        }
-    } finally {
-        isBackfillingJSON = false;
-    }
-    drawAllRoutes();
-    updateRetryButton();
-    if (backfillJSONQueued) {
-        backfillJSONQueued = false;
-        await backfillPopulationFromJSON();
-    }
+        if (updated > 0) { bumpModelVersion(); recalculateModel(); window.saveState(); }
+    } finally { isBackfillingJSON = false; }
+    drawAllRoutes(); updateRetryButton();
+    if (backfillJSONQueued) { backfillJSONQueued = false; await backfillPopulationFromJSON(); }
 }
 window.backfillPopulationFromJSON = backfillPopulationFromJSON;
 window.backfillPopulation = backfillPopulationFromJSON;
 
-// ─────────────────────────────────────────────────────────────
-// Retry missing OSM data — Patch 2.2.1: cancellable via AbortController.
-// Partial results are preserved: each stop's processed result is written
-// to state.stopDatabase as soon as it's ready, via the onResult callback.
-// If the user cancels mid-run, stops that already succeeded stay updated;
-// stops that hadn't completed are left as-is (still missing / estimate).
-// ─────────────────────────────────────────────────────────────
+// ── Retry missing OSM data ──
 let isRetryingOsm = false;
 let retryAbortController = null;
 
@@ -236,7 +199,6 @@ window.countMissingOsmStops = countMissingOsmStops;
 
 async function retryMissingOsmData() {
     if (isRetryingOsm) return;
-
     const missing = [];
     for (let id in state.stopDatabase) {
         const s = state.stopDatabase[id];
@@ -261,14 +223,10 @@ async function retryMissingOsmData() {
         const s = state.stopDatabase[id];
         if (!s) return;
         if (r.poisSource === 'osm') {
-            s.population = r.population;
-            s.populationSource = r.populationSource;
+            s.population = r.population; s.populationSource = r.populationSource;
             s.populationSourceReason = r.populationSourceReason;
-            s.pois = r.pois;
-            s.poisSource = r.poisSource;
-            s.residentialRatio = r.residentialRatio;
-            bumpStopVersion(id);
-            updated++;
+            s.pois = r.pois; s.poisSource = r.poisSource; s.residentialRatio = r.residentialRatio;
+            bumpStopVersion(id); updated++;
         }
     };
 
@@ -278,15 +236,9 @@ async function retryMissingOsmData() {
             updateRetryButton(done, total);
             setBusyLabel('retry', `Retrying OSM (${done}/${total})`);
         }, processResult, controller.signal);
-    } catch (e) {
-        if (e.name !== 'AbortError') console.error("Retry error:", e);
-    } finally {
-        if (updated > 0) {
-            bumpModelVersion();
-            drawAllRoutes();
-            recalculateModel();
-            window.saveState();
-        }
+    } catch (e) { if (e.name !== 'AbortError') console.error("Retry error:", e); }
+    finally {
+        if (updated > 0) { bumpModelVersion(); drawAllRoutes(); recalculateModel(); window.saveState(); }
         state.pendingFetches--;
         isRetryingOsm = false;
         retryAbortController = null;
@@ -300,31 +252,19 @@ function updateRetryButton(done, total) {
     const btn = document.getElementById('retryMissingOsmBtn');
     if (!btn) return;
     if (isRetryingOsm) {
-        // During a run — flip to a stop button, keep clickable.
         btn.innerText = `⏹ Stop Retrying (${done || 0}/${total || 0})…`;
-        btn.disabled = false;
-        btn.style.display = 'block';
-        return;
+        btn.disabled = false; btn.style.display = 'block'; return;
     }
-    // Between runs — progress from a stale onProgress is ignored.
     if (typeof done === 'number' && typeof total === 'number' && total > 0 && done < total) {
-        btn.innerText = `🔄 Retrying (${done}/${total})…`;
-        btn.style.display = 'block';
-        return;
+        btn.innerText = `🔄 Retrying (${done}/${total})…`; btn.style.display = 'block'; return;
     }
     const count = countMissingOsmStops();
-    if (count === 0) {
-        btn.style.display = 'none';
-        btn.disabled = false;
-    } else {
-        btn.style.display = 'block';
-        btn.disabled = false;
-        btn.innerText = `🔄 Retry Missing OSM Data (${count})`;
-    }
+    if (count === 0) { btn.style.display = 'none'; btn.disabled = false; }
+    else { btn.style.display = 'block'; btn.disabled = false; btn.innerText = `🔄 Retry Missing OSM Data (${count})`; }
 }
 window.updateRetryButton = updateRetryButton;
 
-// ── Bootstrap: grid load ──
+// ── Bootstrap ──
 setBusyLabel('grid', "Loading population data");
 loadPopulationGrid().then(async () => {
     setBusyLabel('grid', null);
@@ -354,24 +294,20 @@ window.openGridOffsetModal = function() {
     state._previewGridOffset = { ...state.populationGridOffset };
     state.showPopulationGrid = true;
     document.getElementById('populationGridToggle').checked = true;
-    updateGridOffsetUI();
-    drawAllRoutes();
+    updateGridOffsetUI(); drawAllRoutes();
     document.getElementById('gridOffsetModal').classList.add('show');
 };
 
 window.nudgeGrid = function(x, y) {
     if (!state._previewGridOffset) state._previewGridOffset = { ...state.populationGridOffset };
-    state._previewGridOffset.x += x;
-    state._previewGridOffset.y += y;
-    updateGridOffsetUI();
-    drawAllRoutes();
+    state._previewGridOffset.x += x; state._previewGridOffset.y += y;
+    updateGridOffsetUI(); drawAllRoutes();
 };
 
 window.resetGridOffset = function() {
     if (!state._previewGridOffset) state._previewGridOffset = { ...state.populationGridOffset };
     state._previewGridOffset = { x: 0, y: 0 };
-    updateGridOffsetUI();
-    drawAllRoutes();
+    updateGridOffsetUI(); drawAllRoutes();
 };
 
 window.applyGridOffset = function() {
@@ -385,28 +321,19 @@ window.applyGridOffset = function() {
         if (s.populationSource === 'worldpop') continue;
         const rawPop = getRawJSONPopulation(s.lat, s.lon);
         if (rawPop !== null) {
-            s.populationSource = "json";
-            s.populationSourceReason = null;
-            s.population = (s.residentialRatio !== null && s.residentialRatio !== undefined)
-                ? Math.floor(rawPop * s.residentialRatio)
-                : rawPop;
-            bumpStopVersion(id);
-            updated++;
+            s.populationSource = "json"; s.populationSourceReason = null;
+            s.population = (s.residentialRatio !== null && s.residentialRatio !== undefined) ? Math.floor(rawPop * s.residentialRatio) : rawPop;
+            bumpStopVersion(id); updated++;
         }
     }
-    if (updated > 0) {
-        bumpModelVersion();
-        recalculateModel();
-    }
-    drawAllRoutes();
-    saveState();
+    if (updated > 0) { bumpModelVersion(); recalculateModel(); }
+    drawAllRoutes(); saveState();
     document.getElementById('gridOffsetModal').classList.remove('show');
 };
 
 window.cancelGridOffset = function() {
     state._previewGridOffset = null;
-    updateGridOffsetUI();
-    drawAllRoutes();
+    updateGridOffsetUI(); drawAllRoutes();
     document.getElementById('gridOffsetModal').classList.remove('show');
 };
 
@@ -414,19 +341,14 @@ document.getElementById('openGridOffsetBtn')?.addEventListener('click', window.o
 document.getElementById('applyGridOffsetBtn')?.addEventListener('click', window.applyGridOffset);
 document.getElementById('cancelGridOffsetBtn')?.addEventListener('click', window.cancelGridOffset);
 document.getElementById('resetGridOffsetBtn')?.addEventListener('click', window.resetGridOffset);
-
 document.getElementById('grid_offset_x')?.addEventListener('change', (e) => {
     if (!state._previewGridOffset) state._previewGridOffset = { ...state.populationGridOffset };
-    state._previewGridOffset.x = parseFloat(e.target.value) || 0;
-    drawAllRoutes();
+    state._previewGridOffset.x = parseFloat(e.target.value) || 0; drawAllRoutes();
 });
-
 document.getElementById('grid_offset_y')?.addEventListener('change', (e) => {
     if (!state._previewGridOffset) state._previewGridOffset = { ...state.populationGridOffset };
-    state._previewGridOffset.y = parseFloat(e.target.value) || 0;
-    drawAllRoutes();
+    state._previewGridOffset.y = parseFloat(e.target.value) || 0; drawAllRoutes();
 });
-
 window.addEventListener('stateUpdated', updateGridOffsetUI);
 
 // ── Overlap modal ──
@@ -439,10 +361,8 @@ window.openOverlapModal = function() {
         for (let rte in state.operators[op].routes) {
             if (op === state.activeOperatorName && rte === state.activeRouteName) continue;
             const opt = document.createElement('option');
-            opt.value = `${op}||${rte}`;
-            opt.innerText = `${op} — ${rte}`;
-            select.appendChild(opt);
-            count++;
+            opt.value = `${op}||${rte}`; opt.innerText = `${op} — ${rte}`;
+            select.appendChild(opt); count++;
         }
     }
     if (count === 0) select.innerHTML = '<option value="">No other routes available</option>';
@@ -454,20 +374,14 @@ window.openOverlapModal = function() {
 window.runOverlapAnalysis = function() {
     const target = document.getElementById('overlapTargetSelect').value;
     const resultsEl = document.getElementById('overlapResults');
-    if (!target) {
-        resultsEl.style.display = 'block';
-        resultsEl.innerHTML = '⚠️ No comparison route selected.';
-        return;
-    }
+    if (!target) { resultsEl.style.display = 'block'; resultsEl.innerHTML = '⚠️ No comparison route selected.'; return; }
     const [targetOp, targetRte] = target.split('||');
     const activeRefs = state.operators[state.activeOperatorName]?.routes[state.activeRouteName]?.stopRefs || [];
     const targetRefs = state.operators[targetOp]?.routes[targetRte]?.stopRefs || [];
     const activeStops = activeRefs.map(r => state.stopDatabase[r.id]).filter(s => s && !s.isWaypoint && !isNaN(s.lat) && !isNaN(s.lon));
     const targetStops = targetRefs.map(r => state.stopDatabase[r.id]).filter(s => s && !s.isWaypoint && !isNaN(s.lat) && !isNaN(s.lon));
     if (activeStops.length === 0 || targetStops.length === 0) {
-        resultsEl.style.display = 'block';
-        resultsEl.innerHTML = '⚠️ One of the routes has no valid stops to compare.';
-        return;
+        resultsEl.style.display = 'block'; resultsEl.innerHTML = '⚠️ One of the routes has no valid stops to compare.'; return;
     }
     const overlaps = [];
     for (const s1 of activeStops) {
@@ -477,21 +391,13 @@ window.runOverlapAnalysis = function() {
         }
     }
     const pct = ((overlaps.length / activeStops.length) * 100).toFixed(1);
-    let html = `<div style="font-weight: bold; margin-bottom: 8px; color: ${overlaps.length > 0 ? '#fd7e14' : '#198754'};">
-        ${overlaps.length} of ${activeStops.length} active stops (${pct}%) share 400m catchment with "${targetRte}"
-    </div>`;
+    let html = `<div style="font-weight: bold; margin-bottom: 8px; color: ${overlaps.length > 0 ? '#fd7e14' : '#198754'};">${overlaps.length} of ${activeStops.length} active stops (${pct}%) share 400m catchment with "${targetRte}"</div>`;
     if (overlaps.length > 0) {
         html += '<div style="max-height: 220px; overflow-y: auto;">';
-        overlaps.forEach(o => {
-            html += `<div style="padding: 4px 0; border-bottom: 1px solid #f1f3f5;">
-                • <b>${o.active}</b> ↔ <b>${o.target}</b>
-                <span style="color: #6c757d;">(${(o.dist * 1000).toFixed(0)} m)</span>
-            </div>`;
-        });
+        overlaps.forEach(o => { html += `<div style="padding: 4px 0; border-bottom: 1px solid #f1f3f5;">• <b>${o.active}</b> ↔ <b>${o.target}</b> <span style="color: #6c757d;">(${(o.dist * 1000).toFixed(0)} m)</span></div>`; });
         html += '</div>';
     }
-    resultsEl.style.display = 'block';
-    resultsEl.innerHTML = html;
+    resultsEl.style.display = 'block'; resultsEl.innerHTML = html;
 };
 
 // ── Ridership calibration ──
@@ -509,10 +415,7 @@ function openGlobalCalibrationModal() {
 function closeGlobalCalibrationModal() {
     if (calibPreviewActive) {
         state.sliders.b0 = calibOpenB0;
-        bumpModelVersion();
-        drawAllRoutes();
-        recalculateModel();
-        syncSlidersToDOM();
+        bumpModelVersion(); drawAllRoutes(); recalculateModel(); syncSlidersToDOM();
     }
     calibPreviewActive = false;
     document.getElementById('globalCalibrationModal').classList.remove('show');
@@ -528,10 +431,7 @@ document.getElementById('calibPreviewBtn')?.addEventListener('click', () => {
     const clamped = Math.max(0.1, Math.min(10, result.solved));
     state.sliders.b0 = clamped;
     calibPreviewActive = true;
-    bumpModelVersion();
-    drawAllRoutes();
-    recalculateModel();
-    syncSlidersToDOM();
+    bumpModelVersion(); drawAllRoutes(); recalculateModel(); syncSlidersToDOM();
     updateCalibSummary(result);
 });
 
@@ -542,21 +442,14 @@ document.getElementById('calibrateWorkspaceBtn')?.addEventListener('click', () =
     const clamped = Math.max(0.1, Math.min(10, result.solved));
     state.sliders.b0 = clamped;
     calibPreviewActive = false;
-    bumpModelVersion();
-    drawAllRoutes();
-    recalculateModel();
-    syncSlidersToDOM();
-    saveState();
+    bumpModelVersion(); drawAllRoutes(); recalculateModel(); syncSlidersToDOM(); saveState();
     document.getElementById('globalCalibrationModal').classList.remove('show');
 });
 
 document.getElementById('calibResetBtn')?.addEventListener('click', () => {
     state.sliders.b0 = calibOpenB0;
     calibPreviewActive = false;
-    bumpModelVersion();
-    drawAllRoutes();
-    recalculateModel();
-    syncSlidersToDOM();
+    bumpModelVersion(); drawAllRoutes(); recalculateModel(); syncSlidersToDOM();
     for (let op in state.operators) {
         for (let rte in state.operators[op].routes) {
             const r = state.operators[op].routes[rte];
@@ -571,23 +464,14 @@ document.getElementById('workspaceSelect')?.addEventListener('change', (e) => { 
 document.getElementById('addStopToggle')?.addEventListener('click', window.toggleAddMode);
 document.getElementById('routeSelect')?.addEventListener('change', (e) => { 
     if (state.isViewingShared) return; 
-    if (!e.target.value) { 
-        state.activeOperatorName = null; 
-        state.activeRouteName = null; 
-        saveState(); 
-        window.updateUI(); 
-    } else { 
-        const [op, rte] = e.target.value.split('||'); 
-        window.selectRoute(op, rte); 
-    } 
+    if (!e.target.value) { state.activeOperatorName = null; state.activeRouteName = null; saveState(); window.updateUI(); }
+    else { const [op, rte] = e.target.value.split('||'); window.selectRoute(op, rte); } 
 });
 document.getElementById('deselectRouteBtn')?.addEventListener('click', () => {
     if (state.isViewingShared) return;
     if (!state.activeRouteName && !state.activeOperatorName) return;
-    state.activeOperatorName = null;
-    state.activeRouteName = null;
-    saveState();
-    window.updateUI();
+    state.activeOperatorName = null; state.activeRouteName = null;
+    saveState(); window.updateUI();
 });
 document.getElementById('colorModeSelect')?.addEventListener('change', (e) => { state.globalColorMode = e.target.value; drawAllRoutes(); saveState(); });
 document.getElementById('catchmentToggle')?.addEventListener('change', (e) => { state.showCatchment = e.target.checked; drawAllRoutes(); saveState(); });
@@ -599,21 +483,15 @@ document.getElementById('openCalibrationBtn')?.addEventListener('click', () => {
 });
 document.getElementById('closeCalibrationBtn')?.addEventListener('click', () => { document.getElementById('calibrationModal').classList.remove('show'); });
 
-// v2.3.0: Network Demand button + modal close
+// Network Demand
 document.getElementById('openNetworkDemandBtn')?.addEventListener('click', openNetworkDemandModal);
 document.getElementById('closeNetworkDemandBtn')?.addEventListener('click', () => {
     document.getElementById('networkDemandModal').classList.remove('show');
 });
 
-// Retry button — start if idle, cancel if running. Button stays enabled
-// during retry so the user can click again to abort.
+// Retry button
 document.getElementById('retryMissingOsmBtn')?.addEventListener('click', async () => {
-    const btn = document.getElementById('retryMissingOsmBtn');
-    if (!btn) return;
-    if (isRetryingOsm) {
-        if (retryAbortController) retryAbortController.abort();
-        return;
-    }
+    if (isRetryingOsm) { if (retryAbortController) retryAbortController.abort(); return; }
     await retryMissingOsmData();
 });
 
@@ -635,7 +513,6 @@ document.getElementById('closeRouteSettingsBtn')?.addEventListener('click', () =
     document.getElementById('routeSettingsModal').classList.remove('show');
     window.currentSettingsContext = null;
 });
-
 document.getElementById('applyRouteSettingsBtn')?.addEventListener('click', () => {
     if (!window.currentSettingsContext) return;
     if (state.isViewingShared) return;
@@ -651,29 +528,23 @@ document.getElementById('applyRouteSettingsBtn')?.addEventListener('click', () =
     const opChanged = newOperator !== op;
     if (nameChanged || opChanged) {
         if (state.operators[newOperator]?.routes[newName]) {
-            alert("A route with that name already exists in the target operator.");
-            return;
+            alert("A route with that name already exists in the target operator."); return;
         }
     }
     const route = state.operators[op].routes[rte];
-    route.category = newCategory;
-    route.color = newColor;
+    route.category = newCategory; route.color = newColor;
     if (opChanged) {
         delete state.operators[op].routes[rte];
         state.operators[newOperator].routes[newName] = route;
         if (state.activeOperatorName === op && state.activeRouteName === rte) {
-            state.activeOperatorName = newOperator;
-            state.activeRouteName = newName;
+            state.activeOperatorName = newOperator; state.activeRouteName = newName;
         }
     } else if (nameChanged) {
         state.operators[op].routes[newName] = route;
         delete state.operators[op].routes[rte];
-        if (state.activeOperatorName === op && state.activeRouteName === rte) {
-            state.activeRouteName = newName;
-        }
+        if (state.activeOperatorName === op && state.activeRouteName === rte) state.activeRouteName = newName;
     }
-    saveState();
-    window.updateUI();
+    saveState(); window.updateUI();
     document.getElementById('routeSettingsModal').classList.remove('show');
     window.currentSettingsContext = null;
 });
@@ -685,7 +556,7 @@ document.getElementById('closeOverlapModalBtn')?.addEventListener('click', () =>
 });
 document.getElementById('runOverlapAnalysisBtn')?.addEventListener('click', window.runOverlapAnalysis);
 
-// O-D matrix — openMatrixModal imported from matrix.js
+// Matrix
 document.getElementById('openMatrixBtn')?.addEventListener('click', openMatrixModal);
 document.getElementById('closeMatrixModalBtn')?.addEventListener('click', () => {
     document.getElementById('matrixModal').classList.remove('show');
@@ -695,8 +566,7 @@ document.getElementById('closeMatrixModalBtn')?.addEventListener('click', () => 
 document.getElementById('globalLockBtn')?.addEventListener('click', () => {
     if (state.isViewingShared) return;
     state.isWorkspaceLocked = !state.isWorkspaceLocked;
-    window.updateUI();
-    saveState(true);
+    window.updateUI(); saveState(true);
 });
 
 // Clear route
@@ -705,49 +575,71 @@ document.getElementById('clearBtn')?.addEventListener('click', () => {
     window.clearRouteStops(state.activeOperatorName, state.activeRouteName);
 });
 
-// Sliders
+// ── Number inputs: β0 / β1 / β2 (v2.3.1 — clamp on change, revert on invalid) ──
+const sliderBounds = {
+    b0: { min: 0.1, max: 10, step: 0.1 },
+    b1: { min: 0.5, max: 2.5, step: 0.05 },
+    b2: { min: 0.5, max: 3.0, step: 0.05 }
+};
+
 ['b0', 'b1', 'b2'].forEach(id => {
-    document.getElementById('modal_' + id)?.addEventListener('input', (e) => { 
-        const val = parseFloat(e.target.value); 
-        state.sliders[id] = val; 
+    const el = document.getElementById('modal_' + id);
+    if (!el) return;
+    el.addEventListener('change', (e) => {
+        const raw = parseFloat(e.target.value);
+        const bounds = sliderBounds[id];
+        if (isNaN(raw)) {
+            e.target.value = state.sliders[id];
+            return;
+        }
+        const clamped = Math.max(bounds.min, Math.min(bounds.max, raw));
+        e.target.value = clamped;
+        if (state.sliders[id] === clamped) return;
+        state.sliders[id] = clamped;
         bumpModelVersion();
-        if(document.getElementById('modal_v' + id.slice(1))) document.getElementById('modal_v' + id.slice(1)).innerText = id === 'b0' ? val.toFixed(1) : val.toFixed(2);
-        if(document.getElementById('v' + id.slice(1))) document.getElementById('v' + id.slice(1)).innerText = id === 'b0' ? val.toFixed(1) : val.toFixed(2);
-        if(document.getElementById(id)) document.getElementById(id).value = val;
-        drawAllRoutes(); recalculateModel(); saveState(); 
+        drawAllRoutes(); recalculateModel(); saveState();
     });
 });
 
-document.getElementById('tp_minKm')?.addEventListener('input', (e) => {
+// Sensitivity
+document.getElementById('allocation_sensitivity')?.addEventListener('change', (e) => {
+    const raw = parseInt(e.target.value, 10);
+    if (isNaN(raw)) {
+        e.target.value = state.allocationSensitivity;
+        return;
+    }
+    const clamped = Math.max(1, Math.min(10, raw));
+    e.target.value = clamped;
+    if (state.allocationSensitivity === clamped) return;
+    state.allocationSensitivity = clamped;
+    saveState();
+    drawAllRoutes(); recalculateModel();
+});
+
+// Trip penalty
+document.getElementById('tp_minKm')?.addEventListener('change', (e) => {
     const v = parseFloat(e.target.value);
-    if (isNaN(v) || v < 0) return;
-    if (v >= state.tripPenalty.fullKm) return;
+    if (isNaN(v) || v < 0) { e.target.value = state.tripPenalty.minKm; return; }
+    if (v >= state.tripPenalty.fullKm) { e.target.value = state.tripPenalty.minKm; return; }
     state.tripPenalty.minKm = v;
-    bumpModelVersion();
-    drawAllRoutes(); recalculateModel(); saveState();
+    bumpModelVersion(); drawAllRoutes(); recalculateModel(); saveState();
 });
-
-document.getElementById('tp_fullKm')?.addEventListener('input', (e) => {
+document.getElementById('tp_fullKm')?.addEventListener('change', (e) => {
     const v = parseFloat(e.target.value);
-    if (isNaN(v) || v <= state.tripPenalty.minKm) return;
+    if (isNaN(v) || v <= state.tripPenalty.minKm) { e.target.value = state.tripPenalty.fullKm; return; }
     state.tripPenalty.fullKm = v;
-    bumpModelVersion();
-    drawAllRoutes(); recalculateModel(); saveState();
+    bumpModelVersion(); drawAllRoutes(); recalculateModel(); saveState();
 });
 
-// Attraction weights — write to state.weights, not just DOM
+// Attraction weights
 const weightIds = ['w_edu', 'w_health', 'w_retail', 'w_food', 'w_office', 'w_massive'];
 const weightKeys = ['edu', 'health', 'retail', 'food', 'office', 'massive'];
 weightIds.forEach((id, i) => {
     document.getElementById(id)?.addEventListener('change', (e) => {
         const v = parseFloat(e.target.value);
-        if (isNaN(v)) {
-            e.target.value = state.weights[weightKeys[i]];
-            return;
-        }
+        if (isNaN(v)) { e.target.value = state.weights[weightKeys[i]]; return; }
         state.weights[weightKeys[i]] = v;
-        saveState();
-        recalculateModel();
+        saveState(); recalculateModel();
     });
 });
 
