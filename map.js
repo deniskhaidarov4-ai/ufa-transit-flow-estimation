@@ -338,15 +338,33 @@ export function drawAllRoutes() {
                     }
 
                     const line = L.polyline(fullLatLngs, { color: lineColor, weight, opacity, dashArray }).addTo(state.routeLayerGroups[key]); 
+                    
                     if (isActive) {
                         line.bringToFront(); 
                         line.on('contextmenu', function(e) {
                             L.DomEvent.preventDefault(e);
                             if (!window.canEditActiveRoute() || !seg.subSegments || seg.subSegments.length === 0) return;
-                            const sub = seg.subSegments[0];
-                            window.startSegmentDraw(sub.key);
+                            
+                            let closestSub = seg.subSegments[0];
+                            let minDist = Infinity;
+                            const clickLatLng = e.latlng;
+                            
+                            for (const sub of seg.subSegments) {
+                                for (let i = sub.startIdx; i <= sub.endIdx; i++) {
+                                    const pt = seg.path[i];
+                                    if (!pt) continue;
+                                    const d = map.distance(clickLatLng, L.latLng(pt[0], pt[1]));
+                                    if (d < minDist) {
+                                        minDist = d;
+                                        closestSub = sub;
+                                    }
+                                }
+                            }
+                            
+                            window.startSegmentDraw(closestSub.key);
                         });
                     }
+                    
                     const segLoad = od.segmentLoads[i] || 0;
                     if (seg.isTerminalWaypoint) line.bindTooltip(`${rte}: ${s1.name} ➡️ ${s2.name} (waypoint)`);
                     else if (isProposed && state.globalColorMode === 'flow') line.bindTooltip(`${rte}: ${s1.name} ➡️ ${s2.name}<br>${seg.dist.toFixed(2)} km (proposed — no allocation)`);
@@ -488,6 +506,13 @@ window.addEventListener('keydown', (e) => {
         window.commitSegmentDraw();
     }
 });
+
+window.undoDrawingVertex = function() {
+    if (state.drawingVertices.length > 2) {
+        state.drawingVertices.splice(state.drawingVertices.length - 2, 1);
+        renderDrawingUI();
+    }
+};
 
 map.on('click', async (e) => {
     if (state.drawingMode) {
