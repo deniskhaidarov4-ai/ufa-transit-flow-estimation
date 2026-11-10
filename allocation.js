@@ -9,10 +9,16 @@
 //
 // Barrier rule: s_o must precede s_d within the same leg. That is
 // computeRouteOD's existing maxJ restated, not a new rule.
+//
+// v2.3.1 fix: computeAllocationSig uses computeRawODSignature() (derived from
+// current state) instead of state.rawODCache.sig (populated lazily). The
+// previous approach returned null on first call after load, leaving segments
+// empty and blocking all route rendering. Memoized per microtask so
+// drawAllRoutes' N-route loop shares one signature computation.
 
 import { state } from './state.js';
 import { getRoadDistance } from './geo.js';
-import { computePlaces, computeRawOD } from './places.js';
+import { computePlaces, computeRawOD, computeRawODSignature } from './places.js';
 
 export function getValidSegments(routeStopRefs) {
     if (!Array.isArray(routeStopRefs)) return [];
@@ -121,9 +127,14 @@ function getLegStopLists(segments) {
     return legs;
 }
 
+// v2.3.1 fix: derive rawOD sig from current state via computeRawODSignature().
+// Microtask-scoped memo lets drawAllRoutes' N-route loop share one computation.
+let _sigCacheValue = null;
+let _sigCacheActive = false;
+
 function computeAllocationSig() {
-    const rawSig = state.rawODCache?.sig;
-    if (!rawSig) return null;
+    if (_sigCacheActive) return _sigCacheValue;
+    const rawSig = computeRawODSignature();
     const parts = [];
     for (const op in state.operators) {
         for (const rte in state.operators[op].routes) {
@@ -136,7 +147,11 @@ function computeAllocationSig() {
     parts.sort();
     const sens = state.allocationSensitivity ?? 5;
     const seg = state.segmentCacheVersion || 0;
-    return `${rawSig}|${parts.join('$')}|${sens}|${seg}`;
+    const sig = `${rawSig}|${parts.join('$')}|${sens}|${seg}`;
+    _sigCacheValue = sig;
+    _sigCacheActive = true;
+    Promise.resolve().then(() => { _sigCacheActive = false; });
+    return sig;
 }
 
 function computeAllAllocations() {
@@ -250,7 +265,6 @@ function computeAllAllocations() {
             if (!bestAlloc[so]) bestAlloc[so] = {};
             bestAlloc[so][sd] = Math.floor(alloc[ck]);
         }
-        // Ensure aligned cells exist in both
         for (const so in bestRaw) {
             for (const sd in bestRaw[so]) {
                 if (!bestAlloc[so]) bestAlloc[so] = {};
@@ -327,7 +341,6 @@ function computeAllAllocations() {
 
 function getAllocationResult(op, rte) {
     const sig = computeAllocationSig();
-    if (!sig) return null;
     if (state.allocatedCache?.sig !== sig) {
         const result = computeAllAllocations();
         state.allocatedCache = { sig, perRoute: result.perRoute, summary: result.summary };
@@ -337,7 +350,6 @@ function getAllocationResult(op, rte) {
 
 export function getNetworkSummary() {
     const sig = computeAllocationSig();
-    if (!sig) return null;
     if (state.allocatedCache?.sig !== sig) {
         const result = computeAllAllocations();
         state.allocatedCache = { sig, perRoute: result.perRoute, summary: result.summary };
