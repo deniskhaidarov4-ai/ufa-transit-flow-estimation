@@ -449,10 +449,10 @@ window.startSegmentDraw = function(key) {
     const s1 = state.stopDatabase[parts[0]];
     const s2 = state.stopDatabase[parts[1]];
     
-    state.drawingVertices = [
-        { lat: s1.lat, lng: s1.lon }, // Start
-        { lat: s2.lat, lng: s2.lon }  // End
-    ];
+    const v1 = { lat: s1.trajectoryLat !== undefined ? s1.trajectoryLat : s1.lat, lng: s1.trajectoryLon !== undefined ? s1.trajectoryLon : s1.lon };
+    const v2 = { lat: s2.trajectoryLat !== undefined ? s2.trajectoryLat : s2.lat, lng: s2.trajectoryLon !== undefined ? s2.trajectoryLon : s2.lon };
+
+    state.drawingVertices = [v1, v2];
     
     document.getElementById('drawingWidget').style.display = 'flex';
     map.getContainer().style.cursor = 'crosshair';
@@ -474,6 +474,50 @@ window.commitSegmentDraw = function() {
     const key = state.drawingSegmentKey;
     if (!key) return;
     
+    const parts = key.split('||');
+    const s1 = state.stopDatabase[parts[0]];
+    const s2 = state.stopDatabase[parts[1]];
+
+    const startV = state.drawingVertices[0];
+    const endV = state.drawingVertices[state.drawingVertices.length - 1];
+
+    const s1Moved = Math.abs(startV.lat - s1.lat) > 1e-6 || Math.abs(startV.lng - s1.lon) > 1e-6;
+    const s2Moved = Math.abs(endV.lat - s2.lat) > 1e-6 || Math.abs(endV.lng - s2.lon) > 1e-6;
+
+    if (s1Moved) {
+        s1.trajectoryLat = startV.lat;
+        s1.trajectoryLon = startV.lng;
+    } else {
+        delete s1.trajectoryLat;
+        delete s1.trajectoryLon;
+    }
+
+    if (s2Moved) {
+        s2.trajectoryLat = endV.lat;
+        s2.trajectoryLon = endV.lng;
+    } else {
+        delete s2.trajectoryLat;
+        delete s2.trajectoryLon;
+    }
+
+    for (const k in state.segmentOverrides) {
+        const partsK = k.split('||');
+        if (partsK[0] === s1.id) {
+            state.segmentOverrides[k].path[0] = [s1.trajectoryLat || s1.lat, s1.trajectoryLon || s1.lon];
+        }
+        if (partsK[1] === s1.id) {
+            const p = state.segmentOverrides[k].path;
+            p[p.length - 1] = [s1.trajectoryLat || s1.lat, s1.trajectoryLon || s1.lon];
+        }
+        if (partsK[0] === s2.id) {
+            state.segmentOverrides[k].path[0] = [s2.trajectoryLat || s2.lat, s2.trajectoryLon || s2.lon];
+        }
+        if (partsK[1] === s2.id) {
+            const p = state.segmentOverrides[k].path;
+            p[p.length - 1] = [s2.trajectoryLat || s2.lat, s2.trajectoryLon || s2.lon];
+        }
+    }
+
     const finalPath = state.drawingVertices.map(v => [v.lat, v.lng]);
     
     state.segmentOverrides[key] = {
