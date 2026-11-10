@@ -10,11 +10,13 @@
 // Barrier rule: s_o must precede s_d within the same leg. That is
 // computeRouteOD's existing maxJ restated, not a new rule.
 //
-// v2.3.1 fix: computeAllocationSig uses computeRawODSignature() (derived from
-// current state) instead of state.rawODCache.sig (populated lazily). The
-// previous approach returned null on first call after load, leaving segments
-// empty and blocking all route rendering. Memoized per microtask so
-// drawAllRoutes' N-route loop shares one signature computation.
+// v2.3.1 fix 1: computeAllocationSig uses computeRawODSignature() (derived
+// from current state) instead of state.rawODCache.sig (populated lazily).
+// v2.3.1 fix 2: rawByCell is populated for proposed routes so the Raw view
+// and the sidebar's "Maximal daily demand" work. Proposed routes remain
+// absent from pairCompetitors, so allocated/share correctly show 0.
+// v2.3.1 fix 3: stopLeg is returned per-route so matrix.js can mark
+// cross-leg cells as out-of-span.
 
 import { state } from './state.js';
 import { getRoadDistance } from './geo.js';
@@ -127,7 +129,7 @@ function getLegStopLists(segments) {
     return legs;
 }
 
-// v2.3.1 fix: derive rawOD sig from current state via computeRawODSignature().
+// v2.3.1 fix 1: derive rawOD sig from current state via computeRawODSignature().
 // Microtask-scoped memo lets drawAllRoutes' N-route loop share one computation.
 let _sigCacheValue = null;
 let _sigCacheActive = false;
@@ -162,12 +164,18 @@ function computeAllAllocations() {
     const routeStructs = {};
     const pairCompetitors = {};
 
+    const allocByCell = {};
+    const rawByCell = {};
+
     for (const op in state.operators) {
         for (const rte in state.operators[op].routes) {
             const route = state.operators[op].routes[rte];
             const routeKey = `${op}||${rte}`;
             const segments = getValidSegments(route.stopRefs);
             const legStops = getLegStopLists(segments);
+
+            allocByCell[routeKey] = {};
+            rawByCell[routeKey] = {};
 
             const legs = [];
             for (const leg of legStops) {
@@ -195,6 +203,7 @@ function computeAllAllocations() {
                     }
                 }
                 legs.push({ legIndex: leg.legIndex, stops, tStart, bestPairs });
+                
                 if (route.category === 'current') {
                     for (const pk in bestPairs) {
                         if (!pairCompetitors[pk]) pairCompetitors[pk] = [];
@@ -202,6 +211,18 @@ function computeAllAllocations() {
                             routeKey, legIndex: leg.legIndex,
                             T: bestPairs[pk].T, so: bestPairs[pk].so, sd: bestPairs[pk].sd
                         });
+                    }
+                } else if (route.category === 'proposed') {
+                    // v2.3.1 fix 2: proposed routes don't compete, but their
+                    // Raw view (and sidebar maximal demand) needs cells.
+                    for (const pk in bestPairs) {
+                        const [oPlace, dPlace] = pk.split('||');
+                        const raw = rawOD[oPlace]?.[dPlace] || 0;
+                        if (raw > 0) {
+                            const { so, sd } = bestPairs[pk];
+                            const cellKey = `${so}||${sd}`;
+                            rawByCell[routeKey][cellKey] = (rawByCell[routeKey][cellKey] || 0) + raw;
+                        }
                     }
                 }
             }
@@ -211,10 +232,6 @@ function computeAllAllocations() {
 
     const sensitivity = state.allocationSensitivity ?? 5;
     const beta = sensitivity * 0.03;
-
-    const allocByCell = {};
-    const rawByCell = {};
-    for (const rk in routeStructs) { allocByCell[rk] = {}; rawByCell[rk] = {}; }
 
     let totalRawAll = 0, totalServed = 0, totalUnserved = 0;
     const servedPairs = new Set();
@@ -265,6 +282,7 @@ function computeAllAllocations() {
             if (!bestAlloc[so]) bestAlloc[so] = {};
             bestAlloc[so][sd] = Math.floor(alloc[ck]);
         }
+        // Ensure raw cells carry an explicit 0 in Allocated view (they don't compete).
         for (const so in bestRaw) {
             for (const sd in bestRaw[so]) {
                 if (!bestAlloc[so]) bestAlloc[so] = {};
@@ -274,8 +292,10 @@ function computeAllAllocations() {
 
         const orderedIds = [];
         const seenIds = new Set();
+        const stopLeg = {};
         for (const leg of struct.legs) {
             for (const sid of leg.stops) {
+                stopLeg[sid] = leg.legIndex;
                 if (!seenIds.has(sid)) { seenIds.add(sid); orderedIds.push(sid); }
             }
         }
@@ -325,7 +345,7 @@ function computeAllAllocations() {
         const legsComputed = computeLegs(segments, segmentLoads, legBoardings);
 
         perRoute[routeKey] = {
-            bestAlloc, bestRaw, placeOfStop,
+            bestAlloc, bestRaw, placeOfStop, stopLeg,
             servedPlacePairs: servedRoutePairs,
             orderedIds, segments, segmentLoads, totalBoardings,
             legs: legsComputed,
@@ -380,7 +400,7 @@ export function getProposedMaximalDemand(op, rte) {
 export function computeRouteOD(op, rte, view = 'allocated') {
     const base = getAllocationResult(op, rte);
     if (!base) {
-        return { orderedIds: [], segments: [], flowByOD: {}, segmentLoads: [], totalBoardings: 0, legs: [], bestAlloc: {}, bestRaw: {}, placeOfStop: {}, servedPlacePairs: new Set(), category: null };
+        return { orderedIds: [], segments: [], flowByOD: {}, segmentLoads: [], totalBoardings: 0, legs: [], bestAlloc: {}, bestRaw: {}, placeOfStop: {}, stopLeg: {}, servedPlacePairs: new Set(), category: null };
     }
 
     let flowByOD;
@@ -410,6 +430,7 @@ export function computeRouteOD(op, rte, view = 'allocated') {
         bestAlloc: base.bestAlloc,
         bestRaw: base.bestRaw,
         placeOfStop: base.placeOfStop,
+        stopLeg: base.stopLeg,
         servedPlacePairs: base.servedPlacePairs,
         category: base.category,
     };
