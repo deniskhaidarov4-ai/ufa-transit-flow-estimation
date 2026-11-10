@@ -52,8 +52,11 @@ export function getAffectedSegmentKeys(stopId) {
     return keys;
 }
 
-// v2.3.1.2: solveBeta0 uses totalBoardingsFloat (pre-rounded) for mathematical
-// stability. UI displays integer totals; calibration fits against floats.
+// v2.3.1.8: comment corrected. This function fits β0 against raw OD sums
+// over served place pairs — it deliberately does NOT use totalBoardingsFloat
+// (float totals are for stable display math elsewhere and would over-weight
+// served pairs here). The previous comment claimed the opposite; behavior
+// is unchanged.
 export function solveBeta0() {
     let sumObserved = 0;
     let count = 0;
