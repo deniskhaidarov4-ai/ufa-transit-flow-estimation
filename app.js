@@ -78,14 +78,11 @@ document.getElementById('dwResetBtn')?.addEventListener('click', () => {
     const s1 = state.stopDatabase[parts[0]];
     const s2 = state.stopDatabase[parts[1]];
 
-    // Delete manual override
     delete state.segmentOverrides[key];
     
-    // Clear trajectory offsets for connected stops
     if (s1) { delete s1.trajectoryLat; delete s1.trajectoryLon; }
     if (s2) { delete s2.trajectoryLat; delete s2.trajectoryLon; }
     
-    // Clear OSRM cache so it refetches
     if (state.segmentCache[key]) delete state.segmentCache[key];
     
     bumpSegmentCacheVersion();
@@ -94,7 +91,6 @@ document.getElementById('dwResetBtn')?.addEventListener('click', () => {
     recalculateModel();
     saveState();
     
-    // Trigger OSRM fetch
     if (state.activeRouteName && state.activeOperatorName) {
         window.updateRoutePaths();
     }
@@ -268,7 +264,10 @@ async function doUpdateRoutePaths(op, rte) {
         const key = `${route.stopRefs[i].id}||${route.stopRefs[i+1].id}`;
         if (!state.segmentOverrides[key] && !state.segmentCache[key]) { 
             if (pathsUpdated) await new Promise(r => setTimeout(r, 1100)); 
-            const path = await fetchRoadPath(s1, s2); 
+            // v2.3.2.4: Use trajectory points if they exist to prevent visual gaps
+            const p1 = { lat: s1.trajectoryLat !== undefined ? s1.trajectoryLat : s1.lat, lon: s1.trajectoryLon !== undefined ? s1.trajectoryLon : s1.lon };
+            const p2 = { lat: s2.trajectoryLat !== undefined ? s2.trajectoryLat : s2.lat, lon: s2.trajectoryLon !== undefined ? s2.trajectoryLon : s2.lon };
+            const path = await fetchRoadPath(p1, p2); 
             if (path) { state.segmentCache[key] = path; pathsUpdated = true; }
         }
     }
@@ -313,7 +312,10 @@ async function doRefreshForStop(stopId) {
         const s2 = state.stopDatabase[parts[1]];
         if (!s1 || !s2) continue;
         if (fetched > 0) await new Promise(r => setTimeout(r, 1100));
-        const path = await fetchRoadPath(s1, s2);
+        // v2.3.2.4: Use trajectory points if they exist
+        const p1 = { lat: s1.trajectoryLat !== undefined ? s1.trajectoryLat : s1.lat, lon: s1.trajectoryLon !== undefined ? s1.trajectoryLon : s1.lon };
+        const p2 = { lat: s2.trajectoryLat !== undefined ? s2.trajectoryLat : s2.lat, lon: s2.trajectoryLon !== undefined ? s2.trajectoryLon : s2.lon };
+        const path = await fetchRoadPath(p1, p2);
         if (path && Array.isArray(path) && path.length >= 2) { state.segmentCache[key] = path; fetched++; }
     }
     if (fetched > 0) bumpSegmentCacheVersion();
