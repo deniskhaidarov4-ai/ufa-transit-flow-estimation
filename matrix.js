@@ -1,15 +1,15 @@
-// matrix.js — v2.3.1: 3-way view toggle (Raw | Allocated | Share).
-// Default Allocated. Cell states:
-//   —: out of span (backwards, cross-leg, or barrier between place pairs)
-//   0: evaluated, no allocation (not-best pair or intra-place)
-//   N: best-pair allocation for its (leg, place pair)
-//
-// v2.3.1 fix: renderCell now checks route order and leg membership FIRST,
-// so the lower triangle and cross-leg cells render as — instead of 0.
+// matrix.js — v2.3.1.2: 3-way view toggle. Cell semantics:
+//   —: out of span (backward, diagonal, or cross-leg barrier)
+//   0: in-span but no demand (intra-place, zero weight, or zero raw)
+//   N: in-span allocation (every forward same-leg pair gets a share after
+//      v2.3.1.2 distribution)
 
 import { state } from './state.js';
 import { computeRouteOD } from './allocation.js';
 import { legLabel } from './utils.js';
+
+const UNIVERSAL_ZERO_TOOLTIP = 'No boardings — same place, split across other stops, or no demand at this pair.';
+const OUT_OF_SPAN_TOOLTIP = 'Route cannot serve this pair (out of span).';
 
 function resolveFilter(legs) {
     if (!legs || legs.length <= 1) return 'all';
@@ -65,33 +65,28 @@ function renderViewToggle(toggleEl, activeView) {
 }
 
 function renderCell(od, so, sd, indexMap) {
-    // v2.3.1 fix: order and leg checks come before intra-place / not-best.
-    // This makes lower-triangle and cross-leg cells — (out of span) rather
-    // than 0 (not-best) or 0 (intra-place).
     const soIndex = indexMap[so];
     const sdIndex = indexMap[sd];
     const soLeg = od.stopLeg?.[so];
     const sdLeg = od.stopLeg?.[sd];
     const crossLeg = (soLeg !== undefined && sdLeg !== undefined && soLeg !== sdLeg);
 
+    // Backward, diagonal, cross-leg → out of span
     if (soIndex >= sdIndex || crossLeg) {
-        return { cls: 'matrix-cell-zero', text: '—', title: 'Route cannot serve this pair (out of span).' };
+        return { cls: 'matrix-cell-zero', text: '—', title: OUT_OF_SPAN_TOOLTIP };
     }
-    if (so === sd) return { cls: 'matrix-cell-zero', text: '0' };
-
-    const bestVal = od.flowByOD?.[so]?.[sd];
-    if (bestVal !== undefined) {
-        return { cls: 'matrix-cell-val', text: bestVal.toLocaleString() };
-    }
-
+    // In-span: intra-place?
     const soPlace = od.placeOfStop?.[so];
     const sdPlace = od.placeOfStop?.[sd];
-    if (!soPlace || !sdPlace) return { cls: 'matrix-cell-zero', text: '—', title: 'Route cannot serve this pair (out of span).' };
-    if (soPlace === sdPlace) return { cls: 'matrix-cell-zero', text: '0' };
-    if (od.servedPlacePairs?.has(`${soPlace}||${sdPlace}`)) {
-        return { cls: 'matrix-cell-zero', text: '0', title: 'Demand for these places routes through a different stop pair on this route.' };
+    if (soPlace && sdPlace && soPlace === sdPlace) {
+        return { cls: 'matrix-cell-zero', text: '0', title: UNIVERSAL_ZERO_TOOLTIP };
     }
-    return { cls: 'matrix-cell-zero', text: '—', title: 'Route cannot serve this place pair — end-stop barrier between origin and destination.' };
+    // In-span, different place
+    const bestVal = od.flowByOD?.[so]?.[sd];
+    if (bestVal !== undefined && bestVal > 0) {
+        return { cls: 'matrix-cell-val', text: bestVal.toLocaleString() };
+    }
+    return { cls: 'matrix-cell-zero', text: '0', title: UNIVERSAL_ZERO_TOOLTIP };
 }
 
 function renderMatrix() {
@@ -154,7 +149,7 @@ function renderMatrix() {
     if (od.category === 'proposed') {
         note = `<div style="margin-top: 6px; font-size: 12px; color: #856404; background: #fff3cd; padding: 6px 8px; border-radius: 4px;">Proposed routes do not participate in allocation (Policy A). See Raw view for demand potential.</div>`;
     }
-    parts.push(`<div style="margin-top: 10px; font-size: 11px; color: #6c757d;">Legend: <span style="color:#adb5bd;">—</span> not modeled · <span style="color:#adb5bd;">0</span> evaluated, no demand · <span style="color:#0d6efd; font-weight:bold;">bold blue</span> = ${viewLabel}${legSuffix}</div>`);
+    parts.push(`<div style="margin-top: 10px; font-size: 11px; color: #6c757d;">Legend: <span style="color:#adb5bd;">—</span> out of span · <span style="color:#adb5bd;">0</span> in span, no demand · <span style="color:#0d6efd; font-weight:bold;">bold blue</span> = ${viewLabel}${legSuffix}</div>`);
     parts.push(`<div style="margin-top: 4px; font-size: 12px; color: #6c757d;">Total shown: <b>${totalShown.toLocaleString()}</b>${state.matrixView === 'share' ? ' (sum of percentages across cells)' : ''}</div>`);
     if (note) parts.push(note);
 
