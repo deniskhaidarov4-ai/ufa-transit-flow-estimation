@@ -57,6 +57,21 @@ window.getProposedMaximalDemand = getProposedMaximalDemand;
 window._getNetworkSummary = getNetworkSummary;
 
 // ─────────────────────────────────────────────────────────────
+// v2.3.2.1 Drawing Widget Wiring
+// ─────────────────────────────────────────────────────────────
+document.getElementById('dwCancelTop')?.addEventListener('click', window.cancelSegmentDraw);
+document.getElementById('dwCancelBtn')?.addEventListener('click', window.cancelSegmentDraw);
+document.getElementById('dwSaveBtn')?.addEventListener('click', window.commitSegmentDraw);
+document.getElementById('dwUndoBtn')?.addEventListener('click', () => {
+    if (state.drawingVertices.length > 2) {
+        state.drawingVertices.splice(state.drawingVertices.length - 2, 1);
+        // Need to call renderDrawingUI which is in map.js
+        // Let's expose a helper for undo
+        if (window.undoDrawingVertex) window.undoDrawingVertex();
+    }
+});
+
+// ─────────────────────────────────────────────────────────────
 // v2.3.2 needsReview Modal Handler
 // ─────────────────────────────────────────────────────────────
 let _activeReviewKey = null;
@@ -74,7 +89,7 @@ document.getElementById('reviewCancelBtn')?.addEventListener('click', () => {
 document.getElementById('reviewOsrmBtn')?.addEventListener('click', () => {
     if (_activeReviewKey && state.segmentOverrides[_activeReviewKey]) {
         delete state.segmentOverrides[_activeReviewKey];
-        window.bumpSegmentCacheVersion();
+        bumpSegmentCacheVersion();
         drawAllRoutes(); recalculateModel(); saveState();
     }
     document.getElementById('needsReviewModal').classList.remove('show');
@@ -87,9 +102,8 @@ document.getElementById('reviewEditBtn')?.addEventListener('click', () => {
     _activeReviewKey = null;
     if (!key) return;
     if (state.segmentOverrides[key]) delete state.segmentOverrides[key];
-    window.bumpSegmentCacheVersion();
-    const parts = key.split('||');
-    window.startSegmentDraw(key, parts[0], parts[1]);
+    bumpSegmentCacheVersion();
+    window.startSegmentDraw(key);
 });
 
 // ─────────────────────────────────────────────────────────────
