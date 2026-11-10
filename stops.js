@@ -32,7 +32,10 @@ window.moveStopInRoute = function(index, direction) {
     refs[index] = refs[index + direction]; 
     refs[index + direction] = temp; 
     saveState(); 
-    drawAllRoutes(); window.updateRoutePaths(); 
+    drawAllRoutes(); 
+    // v2.3.2: Immediate UI update for reordering (don't wait for OSRM)
+    recalculateModel(); 
+    window.updateRoutePaths(); 
 };
 
 window.toggleEndStop = function(index) { 
@@ -59,9 +62,6 @@ window.toggleStopType = function(stopId) {
     const s = state.stopDatabase[stopId]; 
     if (!s) return;
     s.isWaypoint = !s.isWaypoint; 
-    // v2.3.1.8: toggling waypoint↔stop changes Voronoi cell geometry (waypoints
-    // excluded from Delaunay). Invalidate and schedule a recompute so the
-    // pending banner doesn't stick forever and neighbours absorb/release area.
     delete s.exclusivePopulation;
     bumpStopVersion(stopId);
     if (!s.isWaypoint) { 
@@ -87,7 +87,10 @@ window.addStopToActiveRoute = function(stopId) {
     if (activeRoute.stopRefs.length > 0 && activeRoute.stopRefs[activeRoute.stopRefs.length - 1].id === stopId) return; 
     activeRoute.stopRefs.push({ id: stopId, isEndStop: false }); 
     saveState(); 
-    drawAllRoutes(); window.updateRoutePaths(); map.closePopup(); 
+    drawAllRoutes(); 
+    recalculateModel(); // Immediate UI update
+    window.updateRoutePaths(); 
+    map.closePopup(); 
 };
 
 window.removeStopFromRoute = function(stopId) { 
@@ -97,7 +100,9 @@ window.removeStopFromRoute = function(stopId) {
     if (index > -1) { 
         routeStops.splice(index, 1); 
         saveState(); 
-        drawAllRoutes(); window.updateRoutePaths(); 
+        drawAllRoutes(); 
+        recalculateModel(); // Immediate UI update
+        window.updateRoutePaths(); 
     } 
 };
 
@@ -116,7 +121,6 @@ window.deleteStopGlobally = function(stopId) {
     bumpSegmentCacheVersion();
     saveState(); drawAllRoutes(); recalculateModel(); 
     if (state.activeRouteName && state.activeOperatorName) window.updateRoutePaths();
-    // v2.3.1.2: trigger Voronoi recompute — neighbors absorb the deleted stop's area.
     if (window.scheduleVoronoiRecompute) window.scheduleVoronoiRecompute();
 };
 
