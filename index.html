@@ -293,8 +293,18 @@
     <div id="map"></div>
     <div id="busyIndicator" class="busy-indicator">⟳ Recalculating…</div>
 
-    <div id="drawingBanner" style="display: none; position: fixed; top: 20px; left: 50%; transform: translateX(-50%); background: #198754; color: white; padding: 10px 20px; border-radius: 20px; font-weight: bold; z-index: 2000; box-shadow: 0 4px 12px rgba(0,0,0,0.2);">
-        ✏️ Drawing Mode: Click to add points. [Enter] to commit, [Backspace] to undo, [Esc] to cancel.
+    <!-- v2.3.2.1 Floating Drawing Widget -->
+    <div id="drawingWidget">
+        <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #dee2e6; padding-bottom: 8px;">
+            <strong id="dwTitle" style="font-size: 14px; color: #212529;">Stop A ➡️ Stop B</strong>
+            <button id="dwCancelTop" style="background: none; border: none; font-size: 16px; cursor: pointer; color: #dc3545; padding: 0;">✖</button>
+        </div>
+        <div id="dwVertexList" style="max-height: 150px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px;"></div>
+        <div style="display: flex; gap: 6px; margin-top: 4px;">
+            <button id="dwUndoBtn" class="action-btn secondary" style="flex: 1; padding: 6px; font-size: 12px;">↩️ Undo</button>
+            <button id="dwCancelBtn" class="cancel-btn" style="flex: 1; padding: 6px; font-size: 12px;">Cancel</button>
+            <button id="dwSaveBtn" class="confirm-btn" style="flex: 1; padding: 6px; font-size: 12px;">✅ Save</button>
+        </div>
     </div>
 
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
