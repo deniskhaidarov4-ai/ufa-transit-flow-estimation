@@ -57,14 +57,43 @@ window.getProposedMaximalDemand = getProposedMaximalDemand;
 window._getNetworkSummary = getNetworkSummary;
 
 // ─────────────────────────────────────────────────────────────
-// v2.3.1.8: Voronoi orchestration.
-//   - Debounced schedule → run full compute → apply → invalidate caches.
-//   - Queue-on-busy: if a schedule arrives while a job is running, set
-//     _voronoiPendingRerun; the running job kicks one follow-up on exit.
-//   - Explicit cancel (cancelVoronoiAndWait) for callers whose state changes
-//     underneath the running job (applyGridOffset). Bumps generation so
-//     isCancelled() returns true; waits for the job to unwind before
-//     starting a fresh run.
+// v2.3.2 needsReview Modal Handler
+// ─────────────────────────────────────────────────────────────
+let _activeReviewKey = null;
+
+window.openReviewModal = function(key) {
+    _activeReviewKey = key;
+    document.getElementById('needsReviewModal').classList.add('show');
+};
+
+document.getElementById('reviewCancelBtn')?.addEventListener('click', () => {
+    document.getElementById('needsReviewModal').classList.remove('show');
+    _activeReviewKey = null;
+});
+
+document.getElementById('reviewOsrmBtn')?.addEventListener('click', () => {
+    if (_activeReviewKey && state.segmentOverrides[_activeReviewKey]) {
+        delete state.segmentOverrides[_activeReviewKey];
+        window.bumpSegmentCacheVersion();
+        drawAllRoutes(); recalculateModel(); saveState();
+    }
+    document.getElementById('needsReviewModal').classList.remove('show');
+    _activeReviewKey = null;
+});
+
+document.getElementById('reviewEditBtn')?.addEventListener('click', () => {
+    const key = _activeReviewKey;
+    document.getElementById('needsReviewModal').classList.remove('show');
+    _activeReviewKey = null;
+    if (!key) return;
+    if (state.segmentOverrides[key]) delete state.segmentOverrides[key];
+    window.bumpSegmentCacheVersion();
+    const parts = key.split('||');
+    window.startSegmentDraw(key, parts[0], parts[1]);
+});
+
+// ─────────────────────────────────────────────────────────────
+// Voronoi orchestration.
 // ─────────────────────────────────────────────────────────────
 let _voronoiJob = null;
 let _voronoiDebounce = null;
@@ -194,7 +223,7 @@ async function doUpdateRoutePaths(op, rte) {
         const s2 = state.stopDatabase[route.stopRefs[i+1].id];
         if (!s1 || !s2) continue;
         const key = `${route.stopRefs[i].id}||${route.stopRefs[i+1].id}`;
-        if (!state.segmentCache[key]) { 
+        if (!state.segmentOverrides[key] && !state.segmentCache[key]) { 
             if (pathsUpdated) await new Promise(r => setTimeout(r, 1100)); 
             const path = await fetchRoadPath(s1, s2); 
             if (path) { state.segmentCache[key] = path; pathsUpdated = true; }
@@ -234,6 +263,7 @@ async function doRefreshForStop(stopId) {
     invalidateSegmentsForStop(stopId);
     let fetched = 0;
     for (const key of keys) {
+        if (state.segmentOverrides[key]) continue;
         if (state.segmentCache[key]) continue;
         const parts = key.split('||');
         const s1 = state.stopDatabase[parts[0]];
@@ -286,9 +316,6 @@ async function backfillPopulationFromJSON() {
             const s = state.stopDatabase[id];
             if (!s || s.isWaypoint) continue;
             if (isNaN(s.lat) || isNaN(s.lon)) continue;
-            // v2.3.1.8: WorldPop stops now upgrade to JSON when the grid covers
-            // them (e.g. after a grid-offset change). Previously skipped, leaving
-            // the older WorldPop estimate frozen in place.
             const rawPop = getRawJSONPopulation(s.lat, s.lon);
             if (rawPop === null) continue;
             const newPop = (s.residentialRatio !== null && s.residentialRatio !== undefined) ? Math.floor(rawPop * s.residentialRatio) : rawPop;
@@ -438,7 +465,6 @@ window.applyGridOffset = async function() {
     if (!state._previewGridOffset) return;
     state.populationGridOffset = { ...state._previewGridOffset };
     state._previewGridOffset = null;
-    // v2.3.1.2: grid offset invalidates ALL Voronoi cells. Clear and recompute.
     for (const id in state.stopDatabase) {
         const s = state.stopDatabase[id];
         if (!s || s.isWaypoint) continue;
@@ -446,17 +472,12 @@ window.applyGridOffset = async function() {
         bumpStopVersion(id);
     }
     updateVoronoiPendingUI();
-    // v2.3.1.8: cancel any in-flight Voronoi job (its results were computed
-    // against the old offset) before starting a blocking fresh run.
     await cancelVoronoiAndWait();
-    // Blocking — user chose this behavior
     await runVoronoiRecompute();
-    // Also update naive populations
     let updated = 0;
     for (let id in state.stopDatabase) {
         const s = state.stopDatabase[id];
         if (!s || s.isWaypoint || isNaN(s.lat) || isNaN(s.lon)) continue;
-        // v2.3.1.8: WorldPop stops upgrade to JSON when the new offset covers them.
         const rawPop = getRawJSONPopulation(s.lat, s.lon);
         if (rawPop !== null) {
             s.populationSource = "json"; s.populationSourceReason = null;
