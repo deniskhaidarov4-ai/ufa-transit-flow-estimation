@@ -1,12 +1,10 @@
-// matrix.js — v2.3.1.3: Fixed matrix dimension ordering and span validation.
+// matrix.js — v2.3.1.4: Fixed locale string parsing bug in totalShown.
 // Cell states:
 //   —: out of span (backward, diagonal, or cross-leg barrier)
 //   0: in-span but no demand (intra-place, zero weight, or zero raw)
 //   N: in-span allocation
 //
-// Bug fix: uses leg.stopIds (which contains the exact physical sequence of 
-// stops for that leg) instead of global orderedIds for row/column generation 
-// and span validation. This correctly renders loops and out-and-back routes.
+// Uses leg.stopIds for exact physical sequence rendering and validation.
 
 import { state } from './state.js';
 import { computeRouteOD } from './allocation.js';
@@ -24,7 +22,6 @@ function resolveFilter(legs) {
 }
 
 function legMatrixDims(leg, od) {
-    // leg.stopIds is the ordered, unique physical sequence for this leg.
     return { rowIds: [...leg.stopIds], colIds: [...leg.stopIds] };
 }
 
@@ -68,18 +65,16 @@ function renderCell(od, so, sd, currentLeg) {
     // 1. If we have an allocation or raw value, it was a valid pair
     const bestVal = od.flowByOD?.[so]?.[sd];
     if (bestVal !== undefined && bestVal > 0) {
-        return { cls: 'matrix-cell-val', text: bestVal.toLocaleString() };
+        return { cls: 'matrix-cell-val', text: bestVal.toLocaleString(), val: bestVal };
     }
 
     // 2. Determine if this pair is physically out of span based on leg order
     let isOutOfSpan = false;
     if (currentLeg) {
-        // Specific leg view: strict order check using physical stop sequence
         const soIdx = currentLeg.stopIds.indexOf(so);
         const sdIdx = currentLeg.stopIds.indexOf(sd);
         if (soIdx === -1 || sdIdx === -1 || soIdx >= sdIdx) isOutOfSpan = true;
     } else {
-        // "All" view: check if ANY leg allows this sequence
         let anyLegValid = false;
         for (const leg of od.legs) {
             const soIdx = leg.stopIds.indexOf(so);
@@ -145,7 +140,10 @@ function renderMatrix() {
         parts.push(`<tr><td>${stopMap[oId] || oId}</td>`);
         for (const dId of colIds) {
             const cell = renderCell(od, oId, dId, currentLeg);
-            if (cell.cls === 'matrix-cell-val') totalShown += parseInt(cell.text.replace(/,/g, ''), 10) || 0;
+            // Use the raw val directly, avoiding locale string parsing issues
+            if (cell.val !== undefined) {
+                totalShown += cell.val;
+            }
             const titleAttr = cell.title ? ` title="${cell.title}"` : '';
             parts.push(`<td class="${cell.cls}"${titleAttr}>${cell.text}</td>`);
         }
