@@ -173,6 +173,20 @@
         </div>
     </div>
 
+    <!-- Network Demand Modal (v2.3.0) -->
+    <div id="networkDemandModal" class="modal-overlay">
+        <div class="modal-content" style="width: auto; max-width: 95vw;">
+            <h3>🌐 Network Demand</h3>
+            <p style="margin: 0; font-size: 13px; color: #495057;">Place-level raw OD view, independent of routes.</p>
+            <div id="networkDemandSummary" style="font-size: 13px; color: #495057; padding: 8px; background: #f8f9fa; border-radius: 6px; border: 1px solid #dee2e6;"></div>
+            <div id="networkDemandContainer" class="matrix-container"></div>
+            <div id="networkDemandFooter" style="font-size: 11px; color: #6c757d; margin-top: 6px;"></div>
+            <div class="modal-actions">
+                <button class="cancel-btn" id="closeNetworkDemandBtn">Close</button>
+            </div>
+        </div>
+    </div>
+
     <!-- Sidebar -->
     <div id="sidebar">
         <div id="userStatusBar" style="display: none;">
@@ -255,6 +269,7 @@
             <button id="openCalibrationBtn" class="action-btn secondary" style="flex-grow: 1; padding: 10px;">⚖️ Calibrate Model</button>
             <button id="openGlobalCalibrationBtn" class="action-btn secondary" style="flex-grow: 1; padding: 10px;">🌍 Ridership Calibration</button>
         </div>
+        <button id="openNetworkDemandBtn" class="action-btn secondary" style="width: 100%; margin-top: 5px; padding: 10px;">🌐 Network Demand</button>
 
         <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
 
