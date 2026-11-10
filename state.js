@@ -34,7 +34,11 @@ export const state = {
     modelVersion: 1,
     routeODCache: {},
     segmentCache: {},
-    segmentCacheVersion: 0
+    segmentCacheVersion: 0,
+    // v2.3.0 — Network Demand
+    placeNameOverrides: {},
+    placeCache: { result: null, sig: null },
+    rawODCache: { result: null, sig: null }
 };
 
 Object.defineProperty(state, 'isSavingLocally', {
