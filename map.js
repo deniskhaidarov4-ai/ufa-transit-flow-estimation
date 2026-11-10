@@ -449,7 +449,6 @@ window.startSegmentDraw = function(key) {
     const s1 = state.stopDatabase[parts[0]];
     const s2 = state.stopDatabase[parts[1]];
     
-    // v2.3.2.3: Load existing manual path if it exists
     if (state.segmentOverrides[key] && state.segmentOverrides[key].path) {
         state.drawingVertices = state.segmentOverrides[key].path.map(pt => ({ lat: pt[0], lng: pt[1] }));
     } else {
@@ -489,36 +488,58 @@ window.commitSegmentDraw = function() {
     const s2Moved = Math.abs(endV.lat - s2.lat) > 1e-6 || Math.abs(endV.lng - s2.lon) > 1e-6;
 
     if (s1Moved) {
-        s1.trajectoryLat = startV.lat;
-        s1.trajectoryLon = startV.lng;
+        if (s1.isWaypoint) {
+            s1.lat = startV.lat;
+            s1.lon = startV.lng;
+            delete s1.trajectoryLat;
+            delete s1.trajectoryLon;
+            bumpStopVersion(s1.id);
+            for (const k in state.segmentCache) {
+                if (k.startsWith(s1.id + '||') || k.endsWith('||' + s1.id)) delete state.segmentCache[k];
+            }
+        } else {
+            s1.trajectoryLat = startV.lat;
+            s1.trajectoryLon = startV.lng;
+        }
     } else {
         delete s1.trajectoryLat;
         delete s1.trajectoryLon;
     }
 
     if (s2Moved) {
-        s2.trajectoryLat = endV.lat;
-        s2.trajectoryLon = endV.lng;
+        if (s2.isWaypoint) {
+            s2.lat = endV.lat;
+            s2.lon = endV.lng;
+            delete s2.trajectoryLat;
+            delete s2.trajectoryLon;
+            bumpStopVersion(s2.id);
+            for (const k in state.segmentCache) {
+                if (k.startsWith(s2.id + '||') || k.endsWith('||' + s2.id)) delete state.segmentCache[k];
+            }
+        } else {
+            s2.trajectoryLat = endV.lat;
+            s2.trajectoryLon = endV.lng;
+        }
     } else {
         delete s2.trajectoryLat;
         delete s2.trajectoryLon;
     }
 
     for (const k in state.segmentOverrides) {
+        if (k === key) continue; // skip current
         const partsK = k.split('||');
-        if (partsK[0] === s1.id) {
-            state.segmentOverrides[k].path[0] = [s1.trajectoryLat || s1.lat, s1.trajectoryLon || s1.lon];
-        }
+        const coord1 = [s1.trajectoryLat || s1.lat, s1.trajectoryLon || s1.lon];
+        const coord2 = [s2.trajectoryLat || s2.lat, s2.trajectoryLon || s2.lon];
+
+        if (partsK[0] === s1.id) state.segmentOverrides[k].path[0] = coord1;
         if (partsK[1] === s1.id) {
             const p = state.segmentOverrides[k].path;
-            p[p.length - 1] = [s1.trajectoryLat || s1.lat, s1.trajectoryLon || s1.lon];
+            p[p.length - 1] = coord1;
         }
-        if (partsK[0] === s2.id) {
-            state.segmentOverrides[k].path[0] = [s2.trajectoryLat || s2.lat, s2.trajectoryLon || s2.lon];
-        }
+        if (partsK[0] === s2.id) state.segmentOverrides[k].path[0] = coord2;
         if (partsK[1] === s2.id) {
             const p = state.segmentOverrides[k].path;
-            p[p.length - 1] = [s2.trajectoryLat || s2.lat, s2.trajectoryLon || s2.lon];
+            p[p.length - 1] = coord2;
         }
     }
 
@@ -535,6 +556,10 @@ window.commitSegmentDraw = function() {
     drawAllRoutes();
     recalculateModel();
     saveState();
+    
+    if (state.activeRouteName && state.activeOperatorName) {
+        window.updateRoutePaths();
+    }
 };
 
 window.addEventListener('keydown', (e) => {
