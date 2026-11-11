@@ -1,7 +1,7 @@
 import { state, stopPoiMass } from './state.js';
 import { getDistance } from './geo.js';
 import { getRawJSONPopulation, isPopulationGridFailed, populationGrid } from './grid.js';
-import { getBaselineData } from './baseline.js';
+import { getBaselineData, getEffectivePois } from './baseline.js';
 import { fetchOverpassBatch, fetchOverpassWithRetry, combineSignals } from './overpass.js';
 
 export function getSegmentGeometry(prevId, nextId) {
@@ -26,8 +26,6 @@ function estimatePopulation(lat, lon) {
     return Math.max(50, base + Math.floor(hash01(lat, lon) * 200) - 100);
 }
 
-// v2.3.5b: delegates to state.js's stopPoiMass so the 8-category contract
-// lives in exactly one place.
 export function getWeightedPoiMass(s) {
     return stopPoiMass(s);
 }
@@ -44,7 +42,7 @@ function parseStopOSMData(osmElements) {
         const tags = el.tags || {};
         if (tags.building) {
             totalBuildings++;
-            if (['residential', 'apartments', 'house', 'dormitory', 'yes'].includes(tags.building)) {
+            if (['residential', 'apartments', 'house', 'dormitory'].includes(tags.building)) {
                 residentialBuildings++;
             }
         }
@@ -97,23 +95,26 @@ export async function fetchStopDataBatch(stops, onProgress, onResult, abortSigna
 
         let population = rawPopulation;
         let residentialRatio = parsed.residentialRatio;
+        
         if (residentialRatio !== null && populationSource === 'json') {
             population = Math.floor(population * residentialRatio);
         }
+
+        const rawPois = {
+            pois_office: parsed.pois_office, pois_retail: parsed.pois_retail,
+            pois_factory: parsed.pois_factory, pois_health: parsed.pois_health,
+            pois_edu: parsed.pois_edu, pois_park: parsed.pois_park,
+            pois_culture: parsed.pois_culture, pois_transport: parsed.pois_transport
+        };
+        
+        const effPois = getEffectivePois(s.lat, s.lon, rawPopulation, rawPois, residentialRatio);
 
         const result = {
             rawPopulation,
             population,
             populationSource,
             populationSourceReason: null,
-            pois_office: parsed.pois_office,
-            pois_retail: parsed.pois_retail,
-            pois_factory: parsed.pois_factory,
-            pois_health: parsed.pois_health,
-            pois_edu: parsed.pois_edu,
-            pois_park: parsed.pois_park,
-            pois_culture: parsed.pois_culture,
-            pois_transport: parsed.pois_transport,
+            ...effPois,
             poisSource: parsed.poisSource,
             residentialRatio
         };
