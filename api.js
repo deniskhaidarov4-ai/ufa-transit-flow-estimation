@@ -1,21 +1,10 @@
 import { state } from './state.js';
 import { getDistance } from './geo.js';
 import { getRawJSONPopulation, isPopulationGridFailed, populationGrid } from './grid.js';
+import { getBaselineData, isBaselineGridLoaded } from './baseline.js';
 import { fetchOverpassBatch, fetchOverpassWithRetry, combineSignals } from './overpass.js';
 
-// v2.3.2: Centralized geometry retrieval.
-// Priority: override -> cache -> null (caller falls back to OSRM).
-export function getSegmentGeometry(prevId, nextId) {
-    const key = `${prevId}||${nextId}`;
-    if (state.segmentOverrides && state.segmentOverrides[key]) {
-        return state.segmentOverrides[key].path;
-    }
-    if (state.segmentCache && state.segmentCache[key]) {
-        return state.segmentCache[key];
-    }
-    return null;
-}
-
+// v2.3.3: Hash fallback scaled down to realistic numbers (no more 20K shocks).
 function hash01(lat, lon) {
     const s = Math.sin(lat * 12.9898 + lon * 78.233) * 43758.5453;
     return Math.abs(s - Math.floor(s));
@@ -23,39 +12,28 @@ function hash01(lat, lon) {
 
 function estimatePopulation(lat, lon) {
     const d = getDistance(lat, lon, 54.735, 55.958);
-    const base = d < 2 ? 3500 : d < 5 ? 2200 : d < 10 ? 1200 : 400;
-    return Math.max(100, base + Math.floor(hash01(lat, lon) * 400) - 200);
+    const base = d < 2 ? 1200 : d < 5 ? 800 : d < 10 ? 400 : 100;
+    return Math.max(50, base + Math.floor(hash01(lat, lon) * 200) - 100);
 }
 
-function estimatePOIs(lat, lon) {
-    return Math.floor(hash01(lat, lon) * 40) + 5;
+export function getWeightedPoiMass(s) {
+    if (!s) return 0;
+    const w = state.weights || { edu: 4, health: 3, retail: 2, food: 1, office: 3.5, massive: 10 };
+    return (s.pois_edu || 0) * w.edu + 
+           (s.pois_health || 0) * w.health + 
+           (s.pois_retail || 0) * w.retail + 
+           (s.pois_food || 0) * w.food + 
+           (s.pois_office || 0) * w.office + 
+           (s.pois_massive || 0) * w.massive;
 }
 
-function num(v, d) {
-    if (v === undefined || v === null || v === '') return d;
-    const n = parseFloat(v);
-    return isNaN(n) ? d : n;
-}
-
-function resolveWeights() {
-    const w = state.weights || {};
-    return {
-        edu: num(w.edu, 4),
-        health: num(w.health, 3),
-        retail: num(w.retail, 2),
-        food: num(w.food, 1),
-        office: num(w.office, 3.5),
-        massive: num(w.massive, 10)
-    };
-}
-
-function parseStopOSMData(osmElements, weights) {
+function parseStopOSMData(osmElements) {
     if (!osmElements) {
-        return { pois: null, poisSource: 'estimate', residentialRatio: null };
+        return { pois_edu: 0, pois_health: 0, pois_retail: 0, pois_food: 0, pois_office: 0, pois_massive: 0, poisSource: 'estimate', residentialRatio: null };
     }
     let totalBuildings = 0;
     let residentialBuildings = 0;
-    let weightedScore = 0;
+    let pois_edu = 0, pois_health = 0, pois_retail = 0, pois_food = 0, pois_office = 0, pois_massive = 0;
 
     osmElements.forEach(el => {
         const tags = el.tags || {};
@@ -66,55 +44,22 @@ function parseStopOSMData(osmElements, weights) {
             }
         }
         if (tags.shop || tags.amenity || tags.office || tags.tourism) {
-            let weight = 1;
-            if (tags.amenity === 'university' || tags.amenity === 'college') weight = weights.edu * weights.massive;
-            else if (tags.amenity === 'school') weight = weights.edu * (weights.massive / 2);
-            else if (tags.amenity === 'hospital') weight = weights.health * weights.massive;
-            else if (tags.amenity === 'clinic' || tags.amenity === 'pharmacy') weight = weights.health;
-            else if (tags.shop) weight = weights.retail;
-            else if (tags.amenity === 'restaurant' || tags.amenity === 'cafe' || tags.amenity === 'bar' || tags.amenity === 'fast_food') weight = weights.food;
-            else if (tags.office || tags.amenity === 'bank' || tags.amenity === 'post_office') weight = weights.office;
-            else if (tags.amenity === 'industrial' || tags.building === 'industrial' || tags.building === 'factory') weight = 0;
-            weightedScore += weight;
+            if (tags.amenity === 'university' || tags.amenity === 'college') { pois_edu++; pois_massive++; }
+            else if (tags.amenity === 'school') { pois_edu++; }
+            else if (tags.amenity === 'hospital') { pois_health++; pois_massive++; }
+            else if (tags.amenity === 'clinic' || tags.amenity === 'pharmacy') { pois_health++; }
+            else if (tags.shop) { pois_retail++; }
+            else if (tags.amenity === 'restaurant' || tags.amenity === 'cafe' || tags.amenity === 'bar' || tags.amenity === 'fast_food') { pois_food++; }
+            else if (tags.office || tags.amenity === 'bank' || tags.amenity === 'post_office') { pois_office++; }
         }
     });
 
     let residentialRatio = null;
     if (totalBuildings > 0) residentialRatio = residentialBuildings / totalBuildings;
-    return { pois: Math.round(weightedScore), poisSource: 'osm', residentialRatio };
-}
-
-async function worldPopLookup(lat, lon, abortSignal) {
-    try {
-        const url = `https://api.worldpop.org/v1/wopr/stats?iso3=RUS&ver=3.0&lat=${lat}&lon=${lon}&radius=400`;
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 3000);
-        const signal = combineSignals([controller.signal, abortSignal]);
-        const response = await fetch(url, { signal });
-        clearTimeout(timeoutId);
-        if (response.ok) {
-            const wData = await response.json();
-            if (wData.data && wData.data.stat) return Math.floor(wData.data.stat);
-        }
-    } catch (_) {}
-    return null;
+    return { pois_edu, pois_health, pois_retail, pois_food, pois_office, pois_massive, poisSource: 'osm', residentialRatio };
 }
 
 export async function fetchStopDataBatch(stops, onProgress, onResult, abortSignal) {
-    const weights = resolveWeights();
-
-    const bases = stops.map(s => {
-        const jsonPop = getRawJSONPopulation(s.lat, s.lon);
-        if (jsonPop !== null) {
-            return { population: jsonPop, populationSource: 'json', populationSourceReason: null };
-        } else if (isPopulationGridFailed()) {
-            return { population: 0, populationSource: 'estimate', populationSourceReason: 'error' };
-        } else if (populationGrid) {
-            return { population: 0, populationSource: 'estimate', populationSourceReason: 'outside' };
-        }
-        return { population: 0, populationSource: 'estimate', populationSourceReason: 'pending' };
-    });
-
     const osmDataList = await fetchOverpassBatch(stops, onProgress, abortSignal);
     const results = new Array(stops.length).fill(null);
 
@@ -123,41 +68,53 @@ export async function fetchStopDataBatch(stops, onProgress, onResult, abortSigna
         if (abortSignal?.aborted && !hadOsm) break;
 
         const s = stops[i];
-        const base = bases[i];
-        const osmData = osmDataList[i];
-        const parsed = parseStopOSMData(osmData?.elements, weights);
-
-        let population = base.population;
-        let populationSource = base.populationSource;
-        let populationSourceReason = base.populationSourceReason;
-        let pois = parsed.pois ?? estimatePOIs(s.lat, s.lon);
-        let poisSource = parsed.poisSource;
-        let residentialRatio = parsed.residentialRatio;
-
-        if (parsed.poisSource === 'osm' && populationSource === 'json' && residentialRatio !== null) {
-            population = Math.floor(population * residentialRatio);
-        }
-
-        if (!osmData && populationSourceReason === 'outside') {
-            const wp = await worldPopLookup(s.lat, s.lon, abortSignal);
-            if (wp !== null) {
-                population = wp;
-                populationSource = 'worldpop';
-                populationSourceReason = null;
+        
+        // Population base (GHSL only, no WorldPop)
+        let rawPopulation = getRawJSONPopulation(s.lat, s.lon);
+        let populationSource = 'json';
+        if (rawPopulation === null) {
+            if (isPopulationGridFailed()) {
+                rawPopulation = estimatePopulation(s.lat, s.lon);
+                populationSource = 'estimate';
+            } else if (populationGrid) {
+                rawPopulation = estimatePopulation(s.lat, s.lon);
+                populationSource = 'estimate';
+            } else {
+                rawPopulation = estimatePopulation(s.lat, s.lon);
+                populationSource = 'estimate';
             }
         }
 
-        if (populationSource !== 'json' && populationSource !== 'worldpop') {
-            population = estimatePopulation(s.lat, s.lon);
-            populationSource = 'estimate';
+        const osmData = osmDataList[i];
+        let parsed = parseStopOSMData(osmData?.elements);
+        
+        if (parsed.poisSource !== 'osm') {
+            const baseline = getBaselineData(s.lat, s.lon);
+            if (baseline) {
+                parsed = { ...baseline, poisSource: 'baseline' };
+            } else {
+                parsed.poisSource = 'estimate';
+            }
+        }
+
+        let population = rawPopulation;
+        let residentialRatio = parsed.residentialRatio;
+        if (residentialRatio !== null && populationSource === 'json') {
+            population = Math.floor(population * residentialRatio);
         }
 
         const result = {
+            rawPopulation,
             population,
             populationSource,
-            populationSourceReason,
-            pois,
-            poisSource,
+            populationSourceReason: null,
+            pois_edu: parsed.pois_edu,
+            pois_health: parsed.pois_health,
+            pois_retail: parsed.pois_retail,
+            pois_food: parsed.pois_food,
+            pois_office: parsed.pois_office,
+            pois_massive: parsed.pois_massive,
+            poisSource: parsed.poisSource,
             residentialRatio
         };
         results[i] = result;
