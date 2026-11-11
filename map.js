@@ -3,6 +3,7 @@ import { computeRouteOD, bumpStopVersion, invalidateSegmentsForStop, recalculate
 import { fetchStopData, getWeightedPoiMass } from './api.js';
 import { getDistance } from './geo.js';
 import { populationGrid } from './grid.js';
+import { baselineGrid } from './baseline.js';
 import { saveState } from './firebase.js';
 import { getBaselineData } from './baseline.js';
 
@@ -12,6 +13,7 @@ L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution:
 export const globalMarkerLayer = L.layerGroup().addTo(map); 
 export const catchmentLayer = L.layerGroup().addTo(map);
 let populationLayer = null;
+let baselineLayer = null;
 
 // Drawing Layer
 let drawingLayer = L.layerGroup().addTo(map);
@@ -152,9 +154,50 @@ export function drawPopulationGrid() {
     }
 }
 
+// v2.3.3.1: Draws the Overture Baseline POI grid (purple heatmap)
+export function drawBaselineGrid() {
+    if (!baselineGrid) return;
+    if (state.showBaselineGrid) {
+        if (!baselineLayer) {
+            const { meta, data } = baselineGrid;
+            const canvas = document.createElement('canvas');
+            canvas.width = meta.width; canvas.height = meta.height;
+            const ctx = canvas.getContext('2d');
+            const imgData = ctx.createImageData(meta.width, meta.height);
+            
+            for (let r = 0; r < meta.height; r++) {
+                for (let c = 0; c < meta.width; c++) {
+                    const idx = (r * meta.width + c) * 7;
+                    const pois = data[idx] + data[idx+1] + data[idx+2] + data[idx+3] + data[idx+4];
+                    
+                    if (pois > 0) {
+                        // Y-axis flip fix
+                        const actualRow = meta.height - 1 - r;
+                        const pxIdx = (actualRow * meta.width + c) * 4;
+                        // Purple color for POIs
+                        imgData.data[pxIdx] = 128;
+                        imgData.data[pxIdx+1] = 0;
+                        imgData.data[pxIdx+2] = 128;
+                        // Opacity based on density (cap at 10 POIs for full opacity)
+                        imgData.data[pxIdx+3] = Math.min(255, 60 + (pois * 20));
+                    }
+                }
+            }
+            ctx.putImageData(imgData, 0, 0);
+            const dataUrl = canvas.toDataURL();
+            const bounds = [[meta.south, meta.west], [meta.north, meta.east]];
+            baselineLayer = L.imageOverlay(dataUrl, bounds, { className: 'population-overlay' });
+        }
+        if (!map.hasLayer(baselineLayer)) baselineLayer.addTo(map);
+    } else {
+        if (baselineLayer && map.hasLayer(baselineLayer)) map.removeLayer(baselineLayer);
+    }
+}
+
 export function drawAllRoutes() {
     globalMarkerLayer.clearLayers(); catchmentLayer.clearLayers(); 
     drawPopulationGrid();
+    drawBaselineGrid();
     
     const canEditGlobally = !state.isViewingShared && !state.isWorkspaceLocked;
     const canEditActive = window.canEditActiveRoute();
