@@ -30,6 +30,7 @@ export function buildWorkspacePayload() {
         showPopulationGrid: state.showPopulationGrid,
         showBaselineGrid: state.showBaselineGrid,
         populationGridOffset: state.populationGridOffset,
+        baselineGridOffset: state.baselineGridOffset,
         inventoryMode: state.inventoryMode,
         segmentCache: state.segmentCache,
         segmentOverrides: state.segmentOverrides || {},
@@ -158,13 +159,11 @@ export function setupRealtimeListener() {
                 if (s.populationSource === "estimate" && !s.populationSourceReason) s.populationSourceReason = "unknown";
                 if (!s.poisSource) s.poisSource = "estimate";
                 
-                // v2.3.3 Migration: Old single 'pois' field -> 'pois_retail'
                 if (s.pois !== undefined) {
                     s.pois_office = 0; s.pois_retail = s.pois; s.pois_factory = 0; s.pois_health = 0; s.pois_edu = 0; s.pois_park = 0; s.pois_culture = 0; s.pois_transport = 0;
                     delete s.pois;
                 }
                 
-                // v2.3.4 Migration: Old categories -> New 8 categories
                 if (s.pois_massive !== undefined || s.pois_food !== undefined) {
                     s.pois_office = s.pois_office || 0;
                     s.pois_retail = (s.pois_retail || 0) + (s.pois_food || 0);
@@ -185,7 +184,6 @@ export function setupRealtimeListener() {
                     delete s.pois_food;
                 }
                 
-                // Ensure all new categories exist and are numbers
                 s.pois_office = parseInt(s.pois_office) || 0;
                 s.pois_retail = parseInt(s.pois_retail) || 0;
                 s.pois_factory = parseInt(s.pois_factory) || 0;
@@ -252,6 +250,7 @@ export function setupRealtimeListener() {
             state.showPopulationGrid = parsed.showPopulationGrid || false;
             state.showBaselineGrid = parsed.showBaselineGrid || false;
             state.populationGridOffset = parsed.populationGridOffset || { x: 0, y: 0 };
+            state.baselineGridOffset = parsed.baselineGridOffset || { x: 0, y: 0 };
             
             if (parsed.sliders) state.sliders = parsed.sliders;
             if (parsed.tripPenalty) state.tripPenalty = parsed.tripPenalty;
