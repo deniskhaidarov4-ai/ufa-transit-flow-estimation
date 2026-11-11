@@ -17,7 +17,9 @@ export function getSegmentGeometry(prevId, nextId) {
     return null;
 }
 
-// v2.3.3: Hash fallback scaled down to realistic numbers (no more 20K shocks).
+// Deterministic fallback population estimate based on distance from city center.
+// The base population decreases with distance (2km, 5km, 10km tiers), 
+// with a stable ±100 hash jitter to avoid perfectly flat rings.
 function hash01(lat, lon) {
     const s = Math.sin(lat * 12.9898 + lon * 78.233) * 43758.5453;
     return Math.abs(s - Math.floor(s));
