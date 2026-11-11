@@ -2,9 +2,9 @@ import { state } from './state.js';
 import { initLayerGroups, drawAllRoutes, updateAllLayerVisibilities } from './map.js';
 import { recalculateModel, solveBeta0 } from './math.js';
 
-import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-app.js";
-import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut, setPersistence, browserLocalPersistence } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-auth.js";
-import { getFirestore, doc, setDoc, getDoc, getDocs, collection, query, where, updateDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-firestore.js";
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut, setPersistence, browserLocalPersistence } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { getFirestore, doc, setDoc, getDoc, getDocs, collection, query, where, updateDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 const firebaseConfig = {
     apiKey: "AIzaSyAU-yVukYVcHxFEqW_QDYKta_pAQ514J-k", authDomain: "ufa-transit-estimator.firebaseapp.com", projectId: "ufa-transit-estimator", storageBucket: "ufa-transit-estimator.firebasestorage.app", messagingSenderId: "927384310047", appId: "1:927384310047:web:ed259e7a8d86787194e02a"
