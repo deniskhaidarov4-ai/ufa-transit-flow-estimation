@@ -125,12 +125,27 @@ window.toggleStopType = function(stopId) {
     delete s.exclusivePopulation;
     bumpStopVersion(stopId);
     if (!s.isWaypoint) { 
-        s.population = null; s.populationSource = null;
-        s.populationSourceReason = null; s.pois = null; s.poisSource = null;
+        // v2.3.5: Reset and refetch all 8 categories. Legacy `s.pois` field is gone.
+        s.population = null;
+        s.populationSource = null;
+        s.populationSourceReason = null;
+        s.poisSource = null;
+        s.pois_office = 0; s.pois_retail = 0; s.pois_factory = 0; s.pois_health = 0;
+        s.pois_edu = 0; s.pois_park = 0; s.pois_culture = 0; s.pois_transport = 0;
         fetchStopData(s.lat, s.lon).then(result => { 
-            s.population = result.population; s.populationSource = result.populationSource;
+            s.rawPopulation = result.rawPopulation;
+            s.population = result.population;
+            s.populationSource = result.populationSource;
             s.populationSourceReason = result.populationSourceReason;
-            s.pois = result.pois; s.poisSource = result.poisSource;
+            s.pois_office = result.pois_office;
+            s.pois_retail = result.pois_retail;
+            s.pois_factory = result.pois_factory;
+            s.pois_health = result.pois_health;
+            s.pois_edu = result.pois_edu;
+            s.pois_park = result.pois_park;
+            s.pois_culture = result.pois_culture;
+            s.pois_transport = result.pois_transport;
+            s.poisSource = result.poisSource;
             s.residentialRatio = result.residentialRatio;
             bumpStopVersion(stopId); drawAllRoutes(); recalculateModel(); saveState();
         }).catch(err => console.error("toggleStopType fetchStopData failed:", err));
