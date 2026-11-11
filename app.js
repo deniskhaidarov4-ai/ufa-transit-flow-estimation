@@ -11,7 +11,7 @@ import { openMatrixModal } from './matrix.js';
 import { openNetworkDemandModal } from './places.js';
 import { getNetworkSummary, getProposedMaximalDemand } from './allocation.js';
 import { computeVoronoiExclusiveAsync } from './geometry.js';
-import { getCombinedMirrors } from './overpass.js';
+import { getCombinedMirrors, DEFAULT_MIRRORS } from './overpass.js';
 import './routes.js';
 import './stops.js';
 import './workspace.js';
@@ -57,7 +57,7 @@ window.getProposedMaximalDemand = getProposedMaximalDemand;
 window._getNetworkSummary = getNetworkSummary;
 
 // ─────────────────────────────────────────────────────────────
-// v2.3.2.5 Path Selection Modal
+// Path Selection Modal
 // ─────────────────────────────────────────────────────────────
 window.openPathSelectionModal = function(fromId, toId, options) {
     const fromName = state.stopDatabase[fromId]?.name || fromId;
@@ -114,7 +114,7 @@ document.getElementById('psmConfirmBtn')?.addEventListener('click', () => {
 });
 
 // ─────────────────────────────────────────────────────────────
-// v2.3.2.3 Drawing Widget Wiring
+// Drawing Widget Wiring
 // ─────────────────────────────────────────────────────────────
 document.getElementById('dwCancelTop')?.addEventListener('click', window.cancelSegmentDraw);
 document.getElementById('dwCancelBtn')?.addEventListener('click', window.cancelSegmentDraw);
@@ -154,7 +154,7 @@ document.getElementById('dwResetBtn')?.addEventListener('click', () => {
 });
 
 // ─────────────────────────────────────────────────────────────
-// v2.3.2 needsReview Modal Handler
+// needsReview Modal Handler
 // ─────────────────────────────────────────────────────────────
 let _activeReviewKey = null;
 
@@ -521,7 +521,7 @@ function updateRetryButton(done, total) {
 window.updateRetryButton = updateRetryButton;
 
 // ─────────────────────────────────────────────────────────────
-// v2.3.4 Network Settings (Overpass Mirrors)
+// Network Settings (Overpass Mirrors)
 // ─────────────────────────────────────────────────────────────
 
 const ADMIN_EMAIL = "admin@example.com"; // REPLACE WITH YOUR EMAIL
@@ -556,7 +556,7 @@ function renderMirrorList(containerId, mirrors, isLocal) {
             
             const delBtn = document.createElement('button');
             delBtn.innerText = '✖';
-            delBtn.style.cssText = 'background: none; border: none; color: #dc3545; cursor: pointer; font-weight: bold; font-size: 14px;';
+            delBtn.style.cssText = 'background: none; border: none; color: #dc3545; cursor: pointer; font-weight: bold; font-size: 14px; padding: 0 4px;';
             delBtn.onclick = () => {
                 mirrors.splice(idx, 1);
                 saveLocalMirrors();
@@ -581,9 +581,10 @@ async function testMirrors(containerId) {
     for (const row of rows) {
         const dot = row.querySelector('.status-dot');
         const input = row.querySelector('input');
-        const url = input.value.trim();
+        let url = input.value.trim();
         
         if (!url) continue;
+        if (!url.startsWith('http')) url = 'https://' + url;
         
         dot.className = 'status-dot testing';
         
@@ -611,11 +612,15 @@ async function testMirrors(containerId) {
 }
 
 document.getElementById('openNetworkSettingsBtn')?.addEventListener('click', () => {
-    if (state.localMirrors.length === 0) {
-        try {
-            const stored = localStorage.getItem('ufa_local_mirrors');
-            if (stored) state.localMirrors = JSON.parse(stored);
-        } catch (e) {}
+    // Load local overrides from storage
+    try {
+        const stored = localStorage.getItem('ufa_local_mirrors');
+        if (stored) state.localMirrors = JSON.parse(stored);
+    } catch (e) {}
+
+    // If global mirrors are empty, seed the UI with the hardcoded defaults so the admin can see/edit them
+    if (state.globalMirrors.length === 0) {
+        state.globalMirrors = [...DEFAULT_MIRRORS];
     }
     
     renderMirrorList('globalMirrorsList', state.globalMirrors, false);
@@ -635,12 +640,21 @@ document.getElementById('closeNetworkSettingsBtn')?.addEventListener('click', ()
 
 document.getElementById('addMirrorBtn')?.addEventListener('click', () => {
     const input = document.getElementById('newMirrorInput');
-    const url = input.value.trim();
-    if (url && url.startsWith('http')) {
+    let url = input.value.trim();
+    
+    if (url) {
+        if (!url.startsWith('http')) url = 'https://' + url;
         state.localMirrors.push(url);
         input.value = '';
         saveLocalMirrors();
         renderMirrorList('localMirrorsList', state.localMirrors, true);
+    }
+});
+
+// Allow pressing Enter in the input field to add
+document.getElementById('newMirrorInput')?.addEventListener('keypress', (e) => {
+    if (e.key === 'Enter') {
+        document.getElementById('addMirrorBtn')?.click();
     }
 });
 
