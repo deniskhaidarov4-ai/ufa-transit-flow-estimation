@@ -1,3 +1,14 @@
+// v2.3.5b: POI categories are now a single named constant. All 8-term
+// expressions across the codebase should iterate this list, not spell out
+// the fields by hand. Adding a 9th category is a one-line change.
+export const POI_CATEGORIES = ['office', 'retail', 'factory', 'health', 'edu', 'park', 'culture', 'transport'];
+
+// v2.3.5b: workspace schema version. Bump when the persisted shape changes
+// in a way that requires distinguishing old workspaces from new ones.
+// v1 = pre-2.3.5b (no field). v2 = 8-category POI schema (current).
+// v2.4.0 will introduce v3 when period data lands.
+export const SCHEMA_VERSION = 2;
+
 export const state = {
     currentUserId: null,
     currentUserEmail: null,
@@ -55,10 +66,53 @@ export const state = {
     drawingSegmentKey: null,
     drawingVertices: [],
     _pendingStopAdd: null,
+    // v2.4.0 reservation: period will become 'AM' | 'PM' | 'midday' | 'evening'
+    // and will be included in modelParamsFingerprint automatically.
+    period: 'daily',
     // v2.3.4 Network Settings
     globalMirrors: [],
     localMirrors: []
 };
+
+// ─────────────────────────────────────────────────────────────
+// POI field helpers. All read/write of the 8 category fields goes
+// through these so that schema drift (the exact bug class that broke
+// in v2.3.5's toggleStopType) cannot silently recur.
+// ─────────────────────────────────────────────────────────────
+
+export function stopPoiMass(stop, weights) {
+    if (!stop) return 0;
+    const w = weights || state.weights || {};
+    let total = 0;
+    for (const cat of POI_CATEGORIES) {
+        total += (stop['pois_' + cat] || 0) * (w[cat] || 0);
+    }
+    return total;
+}
+
+export function stopPoiCount(stop) {
+    if (!stop) return 0;
+    let n = 0;
+    for (const cat of POI_CATEGORIES) {
+        n += (stop['pois_' + cat] || 0);
+    }
+    return n;
+}
+
+export function copyPoiFields(dest, source) {
+    if (!dest || !source) return;
+    for (const cat of POI_CATEGORIES) {
+        const v = source['pois_' + cat];
+        dest['pois_' + cat] = (v !== undefined && v !== null) ? v : 0;
+    }
+}
+
+export function zeroPoiFields(stop) {
+    if (!stop) return;
+    for (const cat of POI_CATEGORIES) {
+        stop['pois_' + cat] = 0;
+    }
+}
 
 Object.defineProperty(state, 'isSavingLocally', {
     get() { return this.pendingFetches > 0 || this._isSavingDebounced; },
