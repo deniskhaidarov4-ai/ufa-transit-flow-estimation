@@ -4,8 +4,6 @@ import { getRawJSONPopulation, isPopulationGridFailed, populationGrid } from './
 import { getBaselineData, isBaselineGridLoaded } from './baseline.js';
 import { fetchOverpassBatch, fetchOverpassWithRetry, combineSignals } from './overpass.js';
 
-// v2.3.2: Centralized geometry retrieval.
-// Priority: override -> cache -> null (caller falls back to OSRM).
 export function getSegmentGeometry(prevId, nextId) {
     const key = `${prevId}||${nextId}`;
     if (state.segmentOverrides && state.segmentOverrides[key]) {
@@ -17,9 +15,6 @@ export function getSegmentGeometry(prevId, nextId) {
     return null;
 }
 
-// Deterministic fallback population estimate based on distance from city center.
-// The base population decreases with distance (2km, 5km, 10km tiers), 
-// with a stable ±100 hash jitter to avoid perfectly flat rings.
 function hash01(lat, lon) {
     const s = Math.sin(lat * 12.9898 + lon * 78.233) * 43758.5453;
     return Math.abs(s - Math.floor(s));
@@ -33,22 +28,24 @@ function estimatePopulation(lat, lon) {
 
 export function getWeightedPoiMass(s) {
     if (!s) return 0;
-    const w = state.weights || { edu: 4, health: 3, retail: 2, food: 1, office: 3.5, massive: 10 };
-    return (s.pois_edu || 0) * w.edu + 
-           (s.pois_health || 0) * w.health + 
+    const w = state.weights;
+    return (s.pois_office || 0) * w.office + 
            (s.pois_retail || 0) * w.retail + 
-           (s.pois_food || 0) * w.food + 
-           (s.pois_office || 0) * w.office + 
-           (s.pois_massive || 0) * w.massive;
+           (s.pois_factory || 0) * w.factory + 
+           (s.pois_health || 0) * w.health + 
+           (s.pois_edu || 0) * w.edu + 
+           (s.pois_park || 0) * w.park + 
+           (s.pois_culture || 0) * w.culture + 
+           (s.pois_transport || 0) * w.transport;
 }
 
 function parseStopOSMData(osmElements) {
     if (!osmElements) {
-        return { pois_edu: 0, pois_health: 0, pois_retail: 0, pois_food: 0, pois_office: 0, pois_massive: 0, poisSource: 'estimate', residentialRatio: null };
+        return { pois_office: 0, pois_retail: 0, pois_factory: 0, pois_health: 0, pois_edu: 0, pois_park: 0, pois_culture: 0, pois_transport: 0, poisSource: 'estimate', residentialRatio: null };
     }
     let totalBuildings = 0;
     let residentialBuildings = 0;
-    let pois_edu = 0, pois_health = 0, pois_retail = 0, pois_food = 0, pois_office = 0, pois_massive = 0;
+    let pois_office = 0, pois_retail = 0, pois_factory = 0, pois_health = 0, pois_edu = 0, pois_park = 0, pois_culture = 0, pois_transport = 0;
 
     osmElements.forEach(el => {
         const tags = el.tags || {};
@@ -58,20 +55,22 @@ function parseStopOSMData(osmElements) {
                 residentialBuildings++;
             }
         }
-        if (tags.shop || tags.amenity || tags.office || tags.tourism) {
-            if (tags.amenity === 'university' || tags.amenity === 'college') { pois_edu++; pois_massive++; }
-            else if (tags.amenity === 'school') { pois_edu++; }
-            else if (tags.amenity === 'hospital') { pois_health++; pois_massive++; }
-            else if (tags.amenity === 'clinic' || tags.amenity === 'pharmacy') { pois_health++; }
-            else if (tags.shop) { pois_retail++; }
-            else if (tags.amenity === 'restaurant' || tags.amenity === 'cafe' || tags.amenity === 'bar' || tags.amenity === 'fast_food') { pois_food++; }
+        
+        if (tags.shop || tags.amenity || tags.office || tags.tourism || tags.leisure || tags.landuse) {
+            if (tags.amenity === 'university' || tags.amenity === 'college' || tags.amenity === 'school') { pois_edu++; }
+            else if (tags.amenity === 'hospital' || tags.amenity === 'clinic' || tags.amenity === 'pharmacy' || tags.healthcare) { pois_health++; }
+            else if (tags.shop || tags.amenity === 'restaurant' || tags.amenity === 'cafe' || tags.amenity === 'bar' || tags.amenity === 'fast_food') { pois_retail++; }
             else if (tags.office || tags.amenity === 'bank' || tags.amenity === 'post_office') { pois_office++; }
+            else if (tags.man_made === 'works' || tags.landuse === 'industrial' || tags.building === 'industrial') { pois_factory++; }
+            else if (tags.leisure === 'park' || tags.landuse === 'recreation_ground') { pois_park++; }
+            else if (tags.amenity === 'theatre' || tags.amenity === 'cinema' || tags.amenity === 'stadium' || tags.leisure === 'sports_centre') { pois_culture++; }
+            else if (tags.railway === 'station' || tags.aeroway === 'aerodrome' || tags.amenity === 'bus_station') { pois_transport++; }
         }
     });
 
     let residentialRatio = null;
     if (totalBuildings > 0) residentialRatio = residentialBuildings / totalBuildings;
-    return { pois_edu, pois_health, pois_retail, pois_food, pois_office, pois_massive, poisSource: 'osm', residentialRatio };
+    return { pois_office, pois_retail, pois_factory, pois_health, pois_edu, pois_park, pois_culture, pois_transport, poisSource: 'osm', residentialRatio };
 }
 
 export async function fetchStopDataBatch(stops, onProgress, onResult, abortSignal) {
@@ -84,20 +83,11 @@ export async function fetchStopDataBatch(stops, onProgress, onResult, abortSigna
 
         const s = stops[i];
         
-        // Population base (GHSL only, no WorldPop)
         let rawPopulation = getRawJSONPopulation(s.lat, s.lon);
         let populationSource = 'json';
         if (rawPopulation === null) {
-            if (isPopulationGridFailed()) {
-                rawPopulation = estimatePopulation(s.lat, s.lon);
-                populationSource = 'estimate';
-            } else if (populationGrid) {
-                rawPopulation = estimatePopulation(s.lat, s.lon);
-                populationSource = 'estimate';
-            } else {
-                rawPopulation = estimatePopulation(s.lat, s.lon);
-                populationSource = 'estimate';
-            }
+            rawPopulation = estimatePopulation(s.lat, s.lon);
+            populationSource = 'estimate';
         }
 
         const osmData = osmDataList[i];
@@ -123,12 +113,14 @@ export async function fetchStopDataBatch(stops, onProgress, onResult, abortSigna
             population,
             populationSource,
             populationSourceReason: null,
-            pois_edu: parsed.pois_edu,
-            pois_health: parsed.pois_health,
-            pois_retail: parsed.pois_retail,
-            pois_food: parsed.pois_food,
             pois_office: parsed.pois_office,
-            pois_massive: parsed.pois_massive,
+            pois_retail: parsed.pois_retail,
+            pois_factory: parsed.pois_factory,
+            pois_health: parsed.pois_health,
+            pois_edu: parsed.pois_edu,
+            pois_park: parsed.pois_park,
+            pois_culture: parsed.pois_culture,
+            pois_transport: parsed.pois_transport,
             poisSource: parsed.poisSource,
             residentialRatio
         };
