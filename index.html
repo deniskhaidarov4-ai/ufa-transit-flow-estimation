@@ -21,6 +21,19 @@
         </div>
     </div>
 
+    <!-- v2.3.2.5 Path Selection Modal -->
+    <div id="pathSelectionModal" class="modal-overlay">
+        <div class="modal-content" style="width: 420px;">
+            <h3>🔀 Select Connection Path</h3>
+            <p style="margin: 0; font-size: 13px; color: #495057;">Multiple paths found between <b id="psm_fromName"></b> and <b id="psm_toName"></b>. Choose how to connect them:</p>
+            <div id="psm_optionsList" style="max-height: 250px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; margin-top: 10px;"></div>
+            <div class="modal-actions" style="margin-top: 15px;">
+                <button class="cancel-btn" id="psmCancelBtn">Cancel</button>
+                <button class="confirm-btn" id="psmConfirmBtn">Confirm Selection</button>
+            </div>
+        </div>
+    </div>
+
     <div id="needsReviewModal" class="modal-overlay">
         <div class="modal-content">
             <h3>⚠️ Segment Review Required</h3>
