@@ -1,6 +1,6 @@
-import { state, SCHEMA_VERSION, POI_CATEGORIES, zeroPoiFields } from './state.js';
-import { initLayerGroups, drawAllRoutes, updateAllLayerVisibilities } from './map.js';
-import { recalculateModel, solveBeta0 } from './math.js';
+import { state, SCHEMA_VERSION } from './state.js';
+import { initLayerGroups, updateAllLayerVisibilities } from './map.js';
+import { applyHydratedWorkspace, migrateStopDatabase, runBeta0MigrationIfNeeded } from './hydration.js';
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut, setPersistence, browserLocalPersistence } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
@@ -15,6 +15,9 @@ export const auth = getAuth(app);
 export const db = getFirestore(app);
 
 setPersistence(auth, browserLocalPersistence).catch((error) => { console.error(error); });
+
+// Re-export for modules that need to import migrateStopDatabase from firebase.js.
+export { migrateStopDatabase };
 
 export async function fetchGlobalConfig() {
     try {
@@ -38,63 +41,6 @@ export async function saveGlobalConfigToDb(mirrors) {
         console.error("Failed to save global config:", e);
         return false;
     }
-}
-
-// v2.3.5b: centralized stop-database migration. Used by both hydration and import.
-// Rule: any legacy POI shape ('pois', 'pois_massive', 'pois_food') zeroes the 8
-// category fields via zeroPoiFields() and marks poisSource='migrated' so the
-// retry button picks it up. Intentionally destructive — showing an obsolete
-// model is worse than blank data.
-export function migrateStopDatabase(stops) {
-    let corrupted = 0;
-    let migrated = 0;
-    if (!stops || typeof stops !== 'object') return { corrupted, migrated };
-
-    for (const id in stops) {
-        const s = stops[id];
-        if (!s) continue;
-
-        s.lat = parseFloat(s.lat);
-        s.lon = parseFloat(s.lon);
-        s.rawPopulation = parseInt(s.rawPopulation) || s.population || 0;
-        s.population = parseInt(s.population) || 0;
-        s.residentialRatio = s.residentialRatio !== undefined ? s.residentialRatio : null;
-        s.dataVersion = 0;
-        if (!s.stopType) s.stopType = "bus";
-        if (!s.populationSource) s.populationSource = "estimate";
-        if (s.populationSource === "estimate" && !s.populationSourceReason) s.populationSourceReason = "unknown";
-        if (!s.poisSource) s.poisSource = "estimate";
-
-        // Legacy single 'pois' field (pre-2.3.0) — cannot be split meaningfully.
-        if (s.pois !== undefined) {
-            zeroPoiFields(s);
-            delete s.pois;
-            s.poisSource = 'migrated';
-            migrated++;
-        }
-
-        // v2.3.3 legacy: pois_massive + pois_food. Obsolete model, zero out and force retry.
-        if (s.pois_massive !== undefined || s.pois_food !== undefined) {
-            zeroPoiFields(s);
-            delete s.pois_massive;
-            delete s.pois_food;
-            s.poisSource = 'migrated';
-            migrated++;
-        }
-
-        for (const cat of POI_CATEGORIES) {
-            s['pois_' + cat] = parseInt(s['pois_' + cat]) || 0;
-        }
-
-        if (s.exclusivePopulation !== undefined && typeof s.exclusivePopulation !== 'number') {
-            delete s.exclusivePopulation;
-        }
-        if (isNaN(s.lat) || isNaN(s.lon)) {
-            delete stops[id];
-            corrupted++;
-        }
-    }
-    return { corrupted, migrated };
 }
 
 export function buildWorkspacePayload() {
@@ -158,29 +104,6 @@ export async function saveState(force = false) {
     }, 1000);
 }
 
-function runBeta0MigrationIfNeeded() {
-    if (state._migratedBeta0_2_3_1) return;
-    let hasRidership = false;
-    for (const op in state.operators) {
-        for (const rte in state.operators[op].routes) {
-            if ((state.operators[op].routes[rte].annualRidership || 0) > 0) { hasRidership = true; break; }
-        }
-        if (hasRidership) break;
-    }
-    if (hasRidership) {
-        try {
-            const result = solveBeta0();
-            if (result && typeof result.solved === 'number' && isFinite(result.solved)) {
-                const clamped = Math.max(0.1, Math.min(10, result.solved));
-                state.sliders.b0 = clamped;
-                console.log(`v2.3.1 migration: β0 auto-solved to ${clamped.toFixed(2)} (${result.count} routes, ${result.servedPairs} place pairs).`);
-            }
-        } catch (e) { console.error("β0 migration failed:", e); }
-    }
-    state._migratedBeta0_2_3_1 = true;
-    setTimeout(() => saveState(true), 100);
-}
-
 export function setupRealtimeListener() {
     if (state.activeUnsubscribe) state.activeUnsubscribe();
     state.activeUnsubscribe = onSnapshot(doc(db, "workspaces", state.activeWorkspaceId), (docSnap) => {
@@ -189,15 +112,25 @@ export function setupRealtimeListener() {
         try {
             state.isHydrated = false;
 
-            const docData = docSnap.data(); state.currentWorkspaceOwnerId = docData.ownerId; state.currentWorkspaceEditors = docData.editors || [];
-            const isOwner = docData.ownerId === state.currentUserId; const isEditor = state.currentWorkspaceEditors.includes(state.currentUserEmail);
-            if (isOwner || isEditor) { state.isViewingShared = false; document.getElementById('userStatusBar').style.display = 'flex'; document.getElementById('inviteBtn').style.display = isOwner ? 'inline-block' : 'none'; }
-            else { state.isViewingShared = true; document.getElementById('userStatusBar').style.display = 'none'; const banner = document.getElementById('shareStatusBanner'); banner.style.display = 'block'; banner.className = ''; banner.innerText = "👁️ Read-Only View"; }
+            const docData = docSnap.data(); 
+            state.currentWorkspaceOwnerId = docData.ownerId; 
+            state.currentWorkspaceEditors = docData.editors || [];
+            const isOwner = docData.ownerId === state.currentUserId; 
+            const isEditor = state.currentWorkspaceEditors.includes(state.currentUserEmail);
+            if (isOwner || isEditor) { 
+                state.isViewingShared = false; 
+                document.getElementById('userStatusBar').style.display = 'flex'; 
+                document.getElementById('inviteBtn').style.display = isOwner ? 'inline-block' : 'none'; 
+            }
+            else { 
+                state.isViewingShared = true; 
+                document.getElementById('userStatusBar').style.display = 'none'; 
+                const banner = document.getElementById('shareStatusBanner'); 
+                banner.style.display = 'block'; banner.className = ''; banner.innerText = "👁️ Read-Only View"; 
+            }
             
             let parsed = JSON.parse(docData.data);
 
-            // v2.3.5b: schema version check. Anything newer than what this app
-            // understands is loaded best-effort; migration below still runs.
             const incomingSchema = parsed.schemaVersion || 1;
             if (incomingSchema > SCHEMA_VERSION) {
                 console.warn(`Workspace schema v${incomingSchema} is newer than this app (v${SCHEMA_VERSION}). Loading anyway — some features may not work.`);
@@ -217,136 +150,25 @@ export function setupRealtimeListener() {
                     }
                 }
             }
-            
-            if (parsed.operators) { 
-                for (let op in parsed.operators) { 
-                    if (!parsed.operators[op].routes) parsed.operators[op].routes = {};
-                    for (let rte in parsed.operators[op].routes) { 
-                        const route = parsed.operators[op].routes[rte]; 
-                        if (route.stopIds && Array.isArray(route.stopIds)) { 
-                            route.stopRefs = route.stopIds.map(id => ({ id: typeof id === 'string' ? id : id.id, isEndStop: false })); 
-                            delete route.stopIds; 
-                        } else if (route.stopRefs && Array.isArray(route.stopRefs)) {
-                            route.stopRefs = route.stopRefs.map(ref => (typeof ref === 'string' ? { id: ref, isEndStop: false } : ref));
-                        } else { route.stopRefs = []; }
-                        delete route.locked; delete route.actualRidership;
-                        if (route.annualRidership === undefined) route.annualRidership = 0;
-                    } 
-                } 
-            }
-            
-            state.stopDatabase = parsed.stopDatabase || {}; 
-            state._cloudStopCount = Object.keys(state.stopDatabase).length;
 
-            const migrationResult = migrateStopDatabase(state.stopDatabase);
-            const hasCorruptedStops = migrationResult.corrupted > 0;
+            const result = applyHydratedWorkspace(parsed);
 
-            state.segmentCache = parsed.segmentCache || {};
-            state.segmentOverrides = parsed.segmentOverrides || {};
-            let migratedPaths = false;
-            for (let id in state.stopDatabase) {
-                const s = state.stopDatabase[id];
-                if (s.pathFromPrev && Array.isArray(s.pathFromPrev) && s.pathFromPrev.length > 0 && s.pathPrevFromId) {
-                    const key = `${s.pathPrevFromId}||${id}`;
-                    if (!state.segmentCache[key]) { state.segmentCache[key] = s.pathFromPrev; migratedPaths = true; }
-                }
-                if (s.pathFromPrev !== undefined) { delete s.pathFromPrev; migratedPaths = true; }
-                if (s.pathPrevFromId !== undefined) { delete s.pathPrevFromId; migratedPaths = true; }
-            }
-            if (migratedPaths) console.log("Phase 2.1: migrated legacy path data into segmentCache.");
-            state.segmentCacheVersion = (state.segmentCacheVersion || 0) + 1;
-            state.inventoryMode = parsed.inventoryMode || false;
-
-            if (hasCorruptedStops || migratedPaths || migrationResult.migrated > 0) {
-                if (hasCorruptedStops) console.warn(`Cleaned ${migrationResult.corrupted} corrupted stop(s) from memory. Saving to DB...`);
-                if (migrationResult.migrated > 0) console.log(`Migrated ${migrationResult.migrated} stop(s) to 8-category schema. Saving to DB...`);
-                window.saveState();
+            if (result.hasCorruptedStops || result.migratedPaths || result.migratedCount > 0) {
+                if (result.hasCorruptedStops) console.warn(`Cleaned corrupted stops from memory. Saving to DB...`);
+                if (result.migratedCount > 0) console.log(`Migrated ${result.migratedCount} stop(s) to 8-category schema. Saving to DB...`);
+                saveState();
             }
 
-            state.nextStopId = parsed.nextStopId || 1;
-            
-            if (!parsed.operators || Object.keys(parsed.operators).length === 0) {
-                if (Object.keys(state.stopDatabase).length > 0) {
-                    const allStops = Object.keys(state.stopDatabase);
-                    state.operators = {
-                        "Recovered Operator": { visible: true, routes: { "Recovered Route": { stopRefs: allStops.map(id => ({ id, isEndStop: false })), visible: true, creator: state.currentUserEmail || "", category: "current", color: "#0d6efd", annualRidership: 0 } } }
-                    };
-                    state.activeRouteName = "Recovered Route"; state.activeOperatorName = "Recovered Operator";
-                } else {
-                    state.operators = { "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, creator: state.currentUserEmail || "", category: "current", color: "#0d6efd", annualRidership: 0 } } } };
-                    state.activeRouteName = null; state.activeOperatorName = null;
-                }
-            } else {
-                state.operators = parsed.operators;
-                state.activeRouteName = parsed.activeRouteName || null; 
-                state.activeOperatorName = parsed.activeOperatorName || null;
-                if (state.activeRouteName && !state.activeOperatorName) {
-                    for (let op in state.operators) {
-                        if (state.operators[op].routes[state.activeRouteName]) { state.activeOperatorName = op; break; }
-                    }
-                }
-            }
-            
-            state.isWorkspaceLocked = parsed.isWorkspaceLocked || false; 
-            state.globalColorMode = parsed.globalColorMode || 'flow'; 
-            state.showCatchment = parsed.showCatchment || false;
-            state.showPopulationGrid = parsed.showPopulationGrid || false;
-            state.showBaselineGrid = parsed.showBaselineGrid || false;
-            state.populationGridOffset = parsed.populationGridOffset || { x: 0, y: 0 };
-            state.baselineGridOffset = parsed.baselineGridOffset || { x: 0, y: 0 };
-            
-            if (parsed.sliders) state.sliders = parsed.sliders;
-            if (parsed.tripPenalty) state.tripPenalty = parsed.tripPenalty;
-            if (parsed.modelConstants) state.modelConstants = parsed.modelConstants;
-            
-            if (parsed.weights) {
-                const wn = (v, d) => {
-                    if (v === undefined || v === null || v === '') return d;
-                    const n = parseFloat(v);
-                    return isNaN(n) ? d : n;
-                };
-                state.weights = {
-                    office: wn(parsed.weights.office, 3.5), 
-                    retail: wn(parsed.weights.retail, 2.0), 
-                    factory: wn(parsed.weights.factory, 2.0),
-                    health: wn(parsed.weights.health, 3.0), 
-                    edu: wn(parsed.weights.edu, 4.0), 
-                    park: wn(parsed.weights.park, 1.0),
-                    culture: wn(parsed.weights.culture, 2.0), 
-                    transport: wn(parsed.weights.transport, 5.0)
-                };
-            } else {
-                state.weights = { office: 3.5, retail: 2.0, factory: 2.0, health: 3.0, edu: 4.0, park: 1.0, culture: 2.0, transport: 5.0 };
-            }
-            state.placeNameOverrides = (parsed.placeNameOverrides && typeof parsed.placeNameOverrides === 'object') ? parsed.placeNameOverrides : {};
-            state.allocationSensitivity = typeof parsed.allocationSensitivity === 'number' ? parsed.allocationSensitivity : 5;
-            state._migratedBeta0_2_3_1 = !!parsed._migratedBeta0_2_3_1;
-
-            state.routeODCache = {};
-            state.allocatedCache = { sig: null, perRoute: {}, summary: null };
-            state.placeCache = { result: null, sig: null };
-            state.rawODCache = { result: null, sig: null };
-            state.matrixView = 'allocated';
-            state._legFilterRouteKey = null;
-            state._manageStopsSig = null;
-            state._legToggleSig = null;
-
-            if(document.getElementById('colorModeSelect')) document.getElementById('colorModeSelect').value = state.globalColorMode;
-            if(document.getElementById('catchmentToggle')) document.getElementById('catchmentToggle').checked = state.showCatchment;
-            if(document.getElementById('inventoryToggle')) document.getElementById('inventoryToggle').checked = state.inventoryMode;
-            if(document.getElementById('populationGridToggle')) document.getElementById('populationGridToggle').checked = state.showPopulationGrid;
-            if(document.getElementById('baselineGridToggle')) document.getElementById('baselineGridToggle').checked = state.showBaselineGrid;
-            
-            state.isHydrated = true;
-
-            initLayerGroups(); window.updateUI(); updateAllLayerVisibilities();
+            initLayerGroups(); 
+            window.updateUI(); 
+            updateAllLayerVisibilities();
             window.dispatchEvent(new Event('stateUpdated'));
 
             setTimeout(() => {
-                if (state.activeRouteName && state.activeOperatorName) window.updateRoutePaths();
+                if (state.activeRouteName && state.activeOperatorName) window.updateRoutePaths?.();
             }, 500);
             setTimeout(() => {
-                if (window.backfillPopulationFromJSON) window.backfillPopulationFromJSON();
+                window.backfillPopulationFromJSON?.();
             }, 150);
             setTimeout(() => { runBeta0MigrationIfNeeded(); }, 1500);
 
