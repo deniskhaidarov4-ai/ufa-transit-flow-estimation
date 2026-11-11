@@ -1,4 +1,5 @@
-// baseline.js — v2.3.3: Overture static baseline grid loader and 400m aggregation.
+// baseline.js — v2.3.3.1: Overture static baseline grid loader and 400m aggregation.
+// Fixed Y-axis flip: Python writes South-to-North, JS now reads correctly.
 import { getDistance } from './geo.js';
 
 export let baselineGrid = null;
@@ -54,11 +55,16 @@ export function getBaselineData(lat, lon) {
 
     for (let r = minRow; r <= maxRow; r++) {
         const pLat = north - (r + 0.5) * dy;
+        
+        // v2.3.3.1 Fix: Python script wrote rows from South to North. 
+        // We must flip the row index to read from North to South.
+        const actualRow = height - 1 - r;
+
         for (let c = minCol; c <= maxCol; c++) {
             const pLon = west + (c + 0.5) * dx;
             if (getDistance(lat, lon, pLat, pLon) * 1000 <= 400) {
                 foundAny = true;
-                const idx = (r * width + c) * 7;
+                const idx = (actualRow * width + c) * 7;
                 edu += data[idx + 0];
                 health += data[idx + 1];
                 retail += data[idx + 2];
@@ -78,7 +84,7 @@ export function getBaselineData(lat, lon) {
         pois_retail: retail,
         pois_food: food,
         pois_office: office,
-        pois_massive: 0, // Overture basic mapping doesn't easily identify massive attractors
+        pois_massive: 0,
         residentialRatio: bldgTotal > 0 ? (bldgRes / bldgTotal) : null
     };
 }
