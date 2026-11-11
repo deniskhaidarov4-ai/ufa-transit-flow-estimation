@@ -14,6 +14,7 @@ export const state = {
     globalColorMode: 'flow',
     showCatchment: false,
     showPopulationGrid: false,
+    showBaselineGrid: false,
     populationGridOffset: { x: 0, y: 0 },
     _previewGridOffset: null,
     inventoryMode: false,
