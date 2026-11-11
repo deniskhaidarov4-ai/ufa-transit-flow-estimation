@@ -37,7 +37,8 @@ export function computeRawODSignature() {
     const fullKm = state.tripPenalty?.fullKm ?? 1.0;
     const w = state.weights || {};
     const c = state.modelConstants || { speedKmH: 18, waitTimeMin: 1.5, gravityScale: 0.01 };
-    const weightsHash = `${w.edu ?? 4},${w.health ?? 3},${w.retail ?? 2},${w.food ?? 1},${w.office ?? 3.5},${w.massive ?? 10}`;
+    // v2.3.5: hash all eight real category keys in fixed order. Legacy 'food'/'massive' removed.
+    const weightsHash = `${w.office ?? 3.5},${w.retail ?? 2.0},${w.factory ?? 2.0},${w.health ?? 3.0},${w.edu ?? 4.0},${w.park ?? 1.0},${w.culture ?? 2.0},${w.transport ?? 5.0}`;
     const constantsHash = `${c.speedKmH},${c.waitTimeMin},${c.gravityScale}`;
     return `${placeSig}|b0=${b0}|b1=${b1}|b2=${b2}|fullKm=${fullKm}|w=${weightsHash}|c=${constantsHash}`;
 }
@@ -126,7 +127,7 @@ export function computePlaces() {
             const mass = getWeightedPoiMass(s);
             if (mass > maxPoisMass) maxPoisMass = mass;
             
-            if (s.poisSource === 'estimate' || s.poisSource === 'baseline' || s.exclusivePopulation === undefined) hasEstimatedData = true;
+            if (s.poisSource === 'estimate' || s.poisSource === 'baseline' || s.poisSource === 'migrated' || s.exclusivePopulation === undefined) hasEstimatedData = true;
             if (naivePop > highestPop) { highestPop = naivePop; highestPopMember = s; }
         }
 
@@ -264,7 +265,7 @@ function renderNetworkDemand() {
         }
         summaryEl.innerHTML = `<b>Total raw demand:</b> ${totalTrips.toLocaleString()} trips across ${rowPlaces.length} place${rowPlaces.length === 1 ? '' : 's'}.${extra}`;
     }
-    if (footerEl) footerEl.innerHTML = '* includes stops with estimated or baseline place data.';
+    if (footerEl) footerEl.innerHTML = '* includes stops with estimated, baseline, or migrated place data.';
 
     container.querySelectorAll('th[data-place-id]').forEach(th => {
         th.addEventListener('click', () => {
