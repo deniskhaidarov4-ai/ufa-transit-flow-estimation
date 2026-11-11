@@ -205,6 +205,41 @@
         </div>
     </div>
 
+    <div id="networkSettingsModal" class="modal-overlay">
+        <div class="modal-content" style="width: 480px; max-height: 90vh; overflow-y: auto;">
+            <h3>🌐 Network Settings (Overpass Mirrors)</h3>
+            <p style="margin: 0; font-size: 13px; color: #495057;">If the app cannot fetch OSM data, test the mirrors below. You can add your own custom Overpass endpoints to bypass local network blocks.</p>
+            
+            <div style="margin-top: 15px;">
+                <h4 style="margin: 0 0 5px 0; font-size: 14px;">Global Mirrors (Synced)</h4>
+                <div id="globalMirrorsList" style="display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px;"></div>
+                <div style="display: flex; gap: 5px;">
+                    <button class="action-btn secondary" id="testGlobalMirrorsBtn" style="font-size: 12px; padding: 6px; flex: 1;">Test Global Mirrors</button>
+                    <button class="action-btn" id="saveGlobalMirrorsBtn" style="font-size: 12px; padding: 6px; flex: 1; display: none; background: #198754;">Save to Firebase</button>
+                </div>
+            </div>
+
+            <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 10px 0;">
+
+            <div>
+                <h4 style="margin: 0 0 5px 0; font-size: 14px;">Local Overrides (Your Device)</h4>
+                <div id="localMirrorsList" style="display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px;"></div>
+                <div style="display: flex; gap: 5px;">
+                    <input type="text" id="newMirrorInput" placeholder="https://my-custom-overpass.com/api/interpreter" style="flex-grow: 1; padding: 6px; font-size: 12px; border: 1px solid #ced4da; border-radius: 4px;">
+                    <button class="action-btn" id="addMirrorBtn" style="font-size: 12px; padding: 6px 10px;">Add</button>
+                </div>
+                <div style="display: flex; gap: 5px; margin-top: 8px;">
+                    <button class="action-btn secondary" id="testLocalMirrorsBtn" style="font-size: 12px; padding: 6px; flex: 1;">Test Local Mirrors</button>
+                    <button class="action-btn secondary" id="saveLocalMirrorsBtn" style="font-size: 12px; padding: 6px; flex: 1;">Save Local Overrides</button>
+                </div>
+            </div>
+            
+            <div class="modal-actions" style="margin-top: 15px;">
+                <button class="cancel-btn" id="closeNetworkSettingsBtn" style="width: 100%;">Close</button>
+            </div>
+        </div>
+    </div>
+
     <div id="sidebar">
         <div id="userStatusBar" style="display: none;">
             <span>☁️ Cloud Synced</span>
@@ -259,6 +294,7 @@
             <label class="checkbox-group"><input type="checkbox" id="populationGridToggle"> Show Population Grid</label>
             <label class="checkbox-group"><input type="checkbox" id="baselineGridToggle"> Show Baseline POI Grid</label>
             <button id="openGridOffsetBtn" class="action-btn secondary" style="display: none; width: 100%; font-size: 12px; padding: 6px; margin-top: 5px;">📐 Align Grid</button>
+            <button id="openNetworkSettingsBtn" class="action-btn secondary" style="width: 100%; font-size: 12px; padding: 6px; margin-top: 5px;">🌐 Network Settings</button>
         </div>
 
         <div class="control-group">
