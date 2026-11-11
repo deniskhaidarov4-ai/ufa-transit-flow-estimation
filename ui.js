@@ -134,7 +134,6 @@ export function syncSlidersToDOM() {
     if(document.getElementById('populationGridToggle')) document.getElementById('populationGridToggle').checked = state.showPopulationGrid;
     if(document.getElementById('baselineGridToggle')) document.getElementById('baselineGridToggle').checked = state.showBaselineGrid;
     
-    // v2.3.1: β0/b1/b2 are number inputs (was range + span)
     ['b0', 'b1', 'b2'].forEach(id => {
         const el = document.getElementById('modal_' + id);
         if (el) el.value = state.sliders[id];
@@ -148,8 +147,8 @@ export function syncSlidersToDOM() {
     if (document.getElementById('model_wait')) document.getElementById('model_wait').value = state.modelConstants.waitTimeMin;
     if (document.getElementById('model_scale')) document.getElementById('model_scale').value = state.modelConstants.gravityScale;
 
-    const weightIds = ['w_edu', 'w_health', 'w_retail', 'w_food', 'w_office', 'w_massive'];
-    const weightKeys = ['edu', 'health', 'retail', 'food', 'office', 'massive'];
+    const weightIds = ['w_office', 'w_retail', 'w_factory', 'w_health', 'w_edu', 'w_park', 'w_culture', 'w_transport'];
+    const weightKeys = ['office', 'retail', 'factory', 'health', 'edu', 'park', 'culture', 'transport'];
     weightIds.forEach((id, i) => {
         const el = document.getElementById(id);
         const v = state.weights?.[weightKeys[i]];
