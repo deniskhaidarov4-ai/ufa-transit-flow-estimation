@@ -4,6 +4,7 @@ import { recalculateModel, computeRouteOD, solveBeta0, bumpModelVersion, bumpSto
 import { fetchRoadPath, fetchStopData, fetchStopDataBatch } from './api.js';
 import { getDistance } from './geo.js';
 import { loadPopulationGrid, isPopulationGridLoaded, getRawJSONPopulation, populationGrid } from './grid.js';
+import { loadBaselineGrid } from './baseline.js';
 import { initAuth, saveState, loadWorkspaceList } from './firebase.js';
 import { updateUI, syncSlidersToDOM, populateGlobalCalibration, updateCalibSummary, toggleSection } from './ui.js';
 import { openMatrixModal } from './matrix.js';
@@ -69,8 +70,7 @@ window.openPathSelectionModal = function(fromId, toId, options) {
     const list = document.getElementById('psm_optionsList');
     list.innerHTML = '';
     
-    // Always offer Direct connection as fallback
-    const allOptions = [...options, []]; // Empty array = Direct
+    const allOptions = [...options, []]; 
     
     allOptions.forEach((path, idx) => {
         const li = document.createElement('label');
@@ -109,7 +109,6 @@ document.getElementById('psmConfirmBtn')?.addEventListener('click', () => {
     if (!selected) return;
     const idx = parseInt(selected.value);
     if (state._pendingStopAdd) {
-        // Note: If idx corresponds to the last option (empty array), it acts as Direct.
         const isDirect = idx === state._pendingStopAdd.options.length;
         window.confirmAddStopWithWaypoints(isDirect ? -1 : idx);
     }
@@ -421,8 +420,11 @@ async function backfillPopulationFromJSON() {
             const rawPop = getRawJSONPopulation(s.lat, s.lon);
             if (rawPop === null) continue;
             const newPop = (s.residentialRatio !== null && s.residentialRatio !== undefined) ? Math.floor(rawPop * s.residentialRatio) : rawPop;
-            if (s.population !== newPop || s.populationSource !== 'json') {
-                s.population = newPop; s.populationSource = 'json'; s.populationSourceReason = null;
+            if (s.population !== newPop || s.rawPopulation !== rawPop || s.populationSource !== 'json') {
+                s.rawPopulation = rawPop;
+                s.population = newPop; 
+                s.populationSource = 'json'; 
+                s.populationSourceReason = null;
                 bumpStopVersion(id); updated++;
             }
         }
@@ -477,9 +479,10 @@ async function retryMissingOsmData() {
         const s = state.stopDatabase[id];
         if (!s) return;
         if (r.poisSource === 'osm') {
-            s.population = r.population; s.populationSource = r.populationSource;
-            s.populationSourceReason = r.populationSourceReason;
-            s.pois = r.pois; s.poisSource = r.poisSource; s.residentialRatio = r.residentialRatio;
+            s.rawPopulation = r.rawPopulation; s.population = r.population; s.populationSource = r.populationSource;
+            s.pois_edu = r.pois_edu; s.pois_health = r.pois_health; s.pois_retail = r.pois_retail;
+            s.pois_food = r.pois_food; s.pois_office = r.pois_office; s.pois_massive = r.pois_massive;
+            s.poisSource = r.poisSource; s.residentialRatio = r.residentialRatio;
             bumpStopVersion(id); updated++;
         }
     };
@@ -526,6 +529,15 @@ loadPopulationGrid().then(async () => {
     console.error("Population grid load failed:", e);
     setBusyLabel('grid', null);
     showPopulationErrorBanner();
+});
+
+setBusyLabel('baseline', "Loading baseline data");
+loadBaselineGrid().then(() => {
+    setBusyLabel('baseline', null);
+    drawAllRoutes();
+}).catch((e) => {
+    console.warn("Baseline load failed:", e);
+    setBusyLabel('baseline', null);
 });
 
 window.saveState = saveState;
@@ -583,6 +595,7 @@ window.applyGridOffset = async function() {
         const rawPop = getRawJSONPopulation(s.lat, s.lon);
         if (rawPop !== null) {
             s.populationSource = "json"; s.populationSourceReason = null;
+            s.rawPopulation = rawPop;
             s.population = (s.residentialRatio !== null && s.residentialRatio !== undefined) ? Math.floor(rawPop * s.residentialRatio) : rawPop;
             bumpStopVersion(id); updated++;
         }
