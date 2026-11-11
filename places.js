@@ -1,17 +1,8 @@
-// places.js — v2.3.0 Network Demand + v2.3.1 signature export
-//                       + v2.3.1.2 Voronoi-aware magnitude.
-//
-// Place population = sum of member stops' exclusivePopulation when all
-// members have been refined; falls back to max(member.population) when any
-// member is still pending. This preserves no-double-count protection while
-// pending, and switches to overlap-corrected sums once Voronoi is ready.
-//
-// POI magnitude still uses max(members.pois) — POI Voronoi deferred.
-
 import { state } from './state.js';
 import { getDistance } from './geo.js';
 import { tripLengthMultiplier } from './utils.js';
 import { saveState } from './firebase.js';
+import { getWeightedPoiMass } from './api.js';
 
 function compareStopIds(a, b) {
     const na = parseInt(a.replace(/^stop_/, ''), 10);
@@ -32,8 +23,8 @@ function computePlaceSignature() {
         const lat = parseFloat(s.lat);
         const lon = parseFloat(s.lon);
         if (isNaN(lat) || isNaN(lon)) continue;
-        // dataVersion bumps whenever exclusivePopulation changes
-        hash += `${id}:${lat.toFixed(6)}:${lon.toFixed(6)}:${s.dataVersion || 0}|`;
+        const mass = getWeightedPoiMass(s);
+        hash += `${id}:${lat.toFixed(6)}:${lon.toFixed(6)}:${s.dataVersion || 0}:${mass.toFixed(2)}|`;
     }
     return `minKm=${minKm}|${hash}`;
 }
@@ -115,7 +106,7 @@ export function computePlaces() {
         let anyExclusiveMissing = false;
         let sumExclusive = 0;
         let maxNaivePop = 0;
-        let pois = 0;
+        let maxPoisMass = 0;
         let hasEstimatedData = false;
         let highestPopMember = null, highestPop = -1;
 
@@ -129,18 +120,19 @@ export function computePlaces() {
                 anyExclusiveMissing = true;
             }
             if (naivePop > maxNaivePop) maxNaivePop = naivePop;
-            const pi = s.pois || 0;
-            if (pi > pois) pois = pi;
-            if (s.poisSource === 'estimate' || s.exclusivePopulation === undefined) hasEstimatedData = true;
+            
+            const mass = getWeightedPoiMass(s);
+            if (mass > maxPoisMass) maxPoisMass = mass;
+            
+            if (s.poisSource === 'estimate' || s.poisSource === 'baseline' || s.exclusivePopulation === undefined) hasEstimatedData = true;
             if (naivePop > highestPop) { highestPop = naivePop; highestPopMember = s; }
         }
 
-        // Magnitude: exclusive sum when ready, max(naive) as safe fallback
         const population = anyExclusiveMissing ? maxNaivePop : sumExclusive;
 
         let autoName = highestPopMember?.name || `Place ${idx + 1}`;
         if (memberStopIds.length > 1) autoName += ` (+${memberStopIds.length - 1})`;
-        return { id: `place_${idx}`, memberStopIds, centroid, population, pois, hasEstimatedData, name: autoName };
+        return { id: `place_${idx}`, memberStopIds, centroid, population, pois: maxPoisMass, hasEstimatedData, name: autoName };
     });
 
     state.placeCache = { result: places, sig };
@@ -266,7 +258,7 @@ function renderNetworkDemand() {
         }
         summaryEl.innerHTML = `<b>Total raw demand:</b> ${totalTrips.toLocaleString()} trips across ${rowPlaces.length} place${rowPlaces.length === 1 ? '' : 's'}.${extra}`;
     }
-    if (footerEl) footerEl.innerHTML = '* includes stops with estimated or pending place-refinement data.';
+    if (footerEl) footerEl.innerHTML = '* includes stops with estimated or baseline place data.';
 
     container.querySelectorAll('th[data-place-id]').forEach(th => {
         th.addEventListener('click', () => {
