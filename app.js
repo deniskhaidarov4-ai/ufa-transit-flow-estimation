@@ -55,9 +55,6 @@ window.canEditActiveRoute = function() {
 window.getProposedMaximalDemand = getProposedMaximalDemand;
 window._getNetworkSummary = getNetworkSummary;
 
-// ─────────────────────────────────────────────────────────────
-// v2.3.2.5 Path Selection Modal
-// ─────────────────────────────────────────────────────────────
 window.openPathSelectionModal = function(fromId, toId, options) {
     const fromName = state.stopDatabase[fromId]?.name || fromId;
     const toName = state.stopDatabase[toId]?.name || toId;
@@ -112,9 +109,6 @@ document.getElementById('psmConfirmBtn')?.addEventListener('click', () => {
     }
 });
 
-// ─────────────────────────────────────────────────────────────
-// v2.3.2.3 Drawing Widget Wiring
-// ─────────────────────────────────────────────────────────────
 document.getElementById('dwCancelTop')?.addEventListener('click', window.cancelSegmentDraw);
 document.getElementById('dwCancelBtn')?.addEventListener('click', window.cancelSegmentDraw);
 document.getElementById('dwSaveBtn')?.addEventListener('click', window.commitSegmentDraw);
@@ -152,9 +146,6 @@ document.getElementById('dwResetBtn')?.addEventListener('click', () => {
     }
 });
 
-// ─────────────────────────────────────────────────────────────
-// v2.3.2 needsReview Modal Handler
-// ─────────────────────────────────────────────────────────────
 let _activeReviewKey = null;
 
 window.openReviewModal = function(key) {
@@ -187,9 +178,6 @@ document.getElementById('reviewEditBtn')?.addEventListener('click', () => {
     window.startSegmentDraw(key);
 });
 
-// ─────────────────────────────────────────────────────────────
-// Voronoi orchestration.
-// ─────────────────────────────────────────────────────────────
 let _voronoiJob = null;
 let _voronoiDebounce = null;
 let _voronoiPendingRerun = false;
@@ -305,7 +293,6 @@ window.scheduleVoronoiRecompute = function() {
     }, 1500);
 };
 
-// ── Path healing ──
 let isUpdatingPaths = false;
 let pendingUpdateRoute = null;
 
@@ -350,7 +337,6 @@ window.updateRoutePaths = async function() {
     }
 };
 
-// ── Segment refresh ──
 let isRefreshingSegments = false;
 const pendingDirtyStops = new Set();
 
@@ -396,7 +382,6 @@ window.refreshAffectedSegments = async function(stopId) {
     }
 };
 
-// ── Population backfill ──
 function showPopulationErrorBanner() {
     const banner = document.getElementById('populationErrorBanner');
     if (banner) banner.style.display = 'block';
@@ -434,7 +419,6 @@ async function backfillPopulationFromJSON() {
 window.backfillPopulationFromJSON = backfillPopulationFromJSON;
 window.backfillPopulation = backfillPopulationFromJSON;
 
-// ── Retry missing OSM data ──
 let isRetryingOsm = false;
 let retryAbortController = null;
 
@@ -478,8 +462,9 @@ async function retryMissingOsmData() {
         if (!s) return;
         if (r.poisSource === 'osm') {
             s.rawPopulation = r.rawPopulation; s.population = r.population; s.populationSource = r.populationSource;
-            s.pois_edu = r.pois_edu; s.pois_health = r.pois_health; s.pois_retail = r.pois_retail;
-            s.pois_food = r.pois_food; s.pois_office = r.pois_office; s.pois_massive = r.pois_massive;
+            s.pois_office = r.pois_office; s.pois_retail = r.pois_retail; s.pois_factory = r.pois_factory;
+            s.pois_health = r.pois_health; s.pois_edu = r.pois_edu; s.pois_park = r.pois_park;
+            s.pois_culture = r.pois_culture; s.pois_transport = r.pois_transport;
             s.poisSource = r.poisSource; s.residentialRatio = r.residentialRatio;
             bumpStopVersion(id); updated++;
         }
@@ -518,7 +503,6 @@ function updateRetryButton(done, total) {
 }
 window.updateRetryButton = updateRetryButton;
 
-// ── Bootstrap ──
 window.saveState = saveState;
 window.loadWorkspaceList = loadWorkspaceList;
 
@@ -543,7 +527,6 @@ loadBaselineGrid().then(() => {
     setBusyLabel('baseline', null);
 });
 
-// ── Grid offset controls ──
 function updateGridOffsetUI() {
     const isOwner = state.currentUserId && state.currentUserId === state.currentWorkspaceOwnerId;
     const btn = document.getElementById('openGridOffsetBtn');
@@ -625,7 +608,6 @@ document.getElementById('grid_offset_y')?.addEventListener('change', (e) => {
 });
 window.addEventListener('stateUpdated', updateGridOffsetUI);
 
-// ── Overlap modal ──
 window.openOverlapModal = function() {
     if (!state.activeRouteName || !state.activeOperatorName) return alert("Select a route first.");
     const select = document.getElementById('overlapTargetSelect');
@@ -674,7 +656,6 @@ window.runOverlapAnalysis = function() {
     resultsEl.style.display = 'block'; resultsEl.innerHTML = html;
 };
 
-// ── Ridership calibration ──
 let calibOpenB0 = null;
 let calibPreviewActive = false;
 
@@ -733,7 +714,6 @@ document.getElementById('calibResetBtn')?.addEventListener('click', () => {
     populateGlobalCalibration();
 });
 
-// ── DOM wiring ──
 document.getElementById('workspaceSelect')?.addEventListener('change', (e) => { const id = e.target.value; if (!id) return; localStorage.setItem('myWorkspaceId', id); window.location.href = `${window.location.pathname}?workspace=${id}`; });
 document.getElementById('addStopToggle')?.addEventListener('click', window.toggleAddMode);
 document.getElementById('routeSelect')?.addEventListener('change', (e) => { 
@@ -886,7 +866,6 @@ document.getElementById('tp_fullKm')?.addEventListener('change', (e) => {
     bumpModelVersion(); drawAllRoutes(); recalculateModel(); saveState();
 });
 
-// NEW: Model Constants UI Listeners
 document.getElementById('model_speed')?.addEventListener('change', (e) => {
     const v = parseFloat(e.target.value);
     if (isNaN(v) || v <= 0) { e.target.value = state.modelConstants.speedKmH; return; }
@@ -906,8 +885,8 @@ document.getElementById('model_scale')?.addEventListener('change', (e) => {
     bumpModelVersion(); drawAllRoutes(); recalculateModel(); saveState();
 });
 
-const weightIds = ['w_edu', 'w_health', 'w_retail', 'w_food', 'w_office', 'w_massive'];
-const weightKeys = ['edu', 'health', 'retail', 'food', 'office', 'massive'];
+const weightIds = ['w_office', 'w_retail', 'w_factory', 'w_health', 'w_edu', 'w_park', 'w_culture', 'w_transport'];
+const weightKeys = ['office', 'retail', 'factory', 'health', 'edu', 'park', 'culture', 'transport'];
 weightIds.forEach((id, i) => {
     document.getElementById(id)?.addEventListener('change', (e) => {
         const v = parseFloat(e.target.value);
@@ -923,8 +902,5 @@ document.querySelectorAll('.section-header').forEach(header => {
 
 window.addEventListener('stateUpdated', () => { updateVoronoiPendingUI(); });
 
-// ─────────────────────────────────────────────────────────────
-// BOOTSTRAP
-// ─────────────────────────────────────────────────────────────
 updateUI();
 updateVoronoiPendingUI();
