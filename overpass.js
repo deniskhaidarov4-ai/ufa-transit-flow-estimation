@@ -1,14 +1,7 @@
-// overpass.js — Overpass API transport layer.
-// Patch 2.2.1: abort-signal threading. Per-mirror timeout and user cancel are
-// combined via AbortSignal.any (fallback for older browsers). Batch fetching
-// returns partial results on abort instead of throwing — the caller decides
-// whether to keep or discard them.
-// Patch 2.3.0: fetchOverpassBatch fires onProgress after each per-stop
-// fallback completes (was once per chunk), so a chunk of N stops falling back
-// reports N progress ticks — the modal/retry UI stays responsive during
-// extended Overpass outages.
+// overpass.js — v2.3.4: Dynamic mirror list.
+import { state } from './state.js';
 
-const OVERPASS_MIRRORS = [
+const DEFAULT_MIRRORS = [
     'https://overpass-api.de/api/interpreter',
     'https://overpass.kumi.systems/api/interpreter',
     'https://overpass.private.coffee/api/interpreter'
@@ -19,6 +12,15 @@ const BATCH_CHUNK_SIZE = 10;
 const CACHE_KEY_PRECISION = 5;
 
 const overpassCache = new Map();
+
+export function getCombinedMirrors() {
+    const locals = state.localMirrors || [];
+    const globals = state.globalMirrors || [];
+    // Order: Local -> Global -> Default (deduplicated)
+    const combined = [...locals, ...globals, ...DEFAULT_MIRRORS];
+    const unique = [...new Set(combined)].filter(url => url && url.startsWith('http'));
+    return unique;
+}
 
 function cacheKey(lat, lon) {
     return `${lat.toFixed(CACHE_KEY_PRECISION)},${lon.toFixed(CACHE_KEY_PRECISION)}`;
@@ -33,9 +35,6 @@ function buildBatchQuery(coords) {
     return `[out:json][timeout:60];(way["building"](around:400,${around});node["shop"](around:400,${around});node["amenity"](around:400,${around});node["office"](around:400,${around});node["tourism"](around:400,${around}););out tags center;`;
 }
 
-// ─────────────────────────────────────────────────────────────
-// Abort helpers
-// ─────────────────────────────────────────────────────────────
 export function combineSignals(signals) {
     const active = signals.filter(Boolean);
     if (active.length === 0) return null;
@@ -80,17 +79,14 @@ function getElementCoords(el) {
     return null;
 }
 
-// ─────────────────────────────────────────────────────────────
-// Single-attempt-with-retries. Throws DOMException('Aborted', 'AbortError')
-// on user cancel — internal timeout aborts are counted as failed attempts
-// (retried on the next mirror) rather than user cancellations.
-// ─────────────────────────────────────────────────────────────
 async function fetchWithRetry(query, abortSignal) {
+    const activeMirrors = getCombinedMirrors();
     let attempt = 0;
-    const maxRetries = OVERPASS_MIRRORS.length;
+    const maxRetries = activeMirrors.length;
+    
     while (attempt < maxRetries) {
         if (abortSignal?.aborted) throw new DOMException('Aborted', 'AbortError');
-        const url = OVERPASS_MIRRORS[attempt];
+        const url = activeMirrors[attempt];
         let timeoutId = null;
         try {
             const controller = new AbortController();
@@ -126,9 +122,6 @@ async function fetchWithRetry(query, abortSignal) {
     return null;
 }
 
-// ─────────────────────────────────────────────────────────────
-// Public API
-// ─────────────────────────────────────────────────────────────
 export async function fetchOverpassWithRetry(query, lat, lon, abortSignal) {
     const key = cacheKey(lat, lon);
     if (overpassCache.has(key)) return overpassCache.get(key);
@@ -137,14 +130,6 @@ export async function fetchOverpassWithRetry(query, lat, lon, abortSignal) {
     return data;
 }
 
-// Batched fetch. Returns partial results on abort — never throws on cancel.
-// Coords already served from cache are returned immediately; only uncached
-// coords are queried. Per-stop fallback if a batch chunk fails for reasons
-// other than abort.
-//
-// onProgress fires as:
-//   - one tick per chunk when the batch succeeds (advances by chunk size)
-//   - one tick per stop when the batch falls back to per-stop (patch 2.3.0)
 export async function fetchOverpassBatch(coords, onProgress, abortSignal) {
     const results = new Array(coords.length).fill(null);
     const uncachedIndices = [];
@@ -192,7 +177,6 @@ export async function fetchOverpassBatch(coords, onProgress, abortSignal) {
                 }
             } catch (e) {
                 if (e.name === 'AbortError') { aborted = true; break; }
-                // fall through to per-stop fallback
             }
         }
 
