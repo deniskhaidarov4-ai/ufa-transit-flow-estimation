@@ -13,11 +13,10 @@ L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution:
 export const globalMarkerLayer = L.layerGroup().addTo(map); 
 export const catchmentLayer = L.layerGroup().addTo(map);
 let populationLayer = null;
-let populationDataUrl = null; // Cache the image data
+let populationDataUrl = null;
 let baselineLayer = null;
-let baselineDataUrl = null;   // Cache the image data
+let baselineDataUrl = null;
 
-// Drawing Layer
 let drawingLayer = L.layerGroup().addTo(map);
 let drawingMarkers = [];
 let previewPolyline = null;
@@ -77,7 +76,6 @@ function computeVisibleStopIds() {
 function renderPopupData(s) {
     let html = `<b>${s.name || 'Stop'}</b><br>`;
     
-    // Population rendering
     if (s.rawPopulation !== undefined) {
         let popStr = `<span style="color:#198754;">Pop:</span> ${s.rawPopulation.toLocaleString()} (Raw JSON)`;
         if (s.residentialRatio !== null) {
@@ -88,10 +86,9 @@ function renderPopupData(s) {
         html += `<span style="color:#dc3545;">Pop:</span> ${(s.population || 0).toLocaleString()}<br>`;
     }
 
-    // OSM POI status
     let osmPois = 'Pending';
     if (s.poisSource === 'osm') {
-        const total = (s.pois_edu || 0) + (s.pois_health || 0) + (s.pois_retail || 0) + (s.pois_food || 0) + (s.pois_office || 0) + (s.pois_massive || 0);
+        const total = (s.pois_office || 0) + (s.pois_retail || 0) + (s.pois_factory || 0) + (s.pois_health || 0) + (s.pois_edu || 0) + (s.pois_park || 0) + (s.pois_culture || 0) + (s.pois_transport || 0);
         osmPois = `<span style="color:#0d6efd; font-weight:bold;">${total.toLocaleString()} total</span>`;
     } else if (s.poisSource === 'baseline') {
         osmPois = `<span style="color:#6c757d;">Failed / Offline</span>`;
@@ -99,12 +96,11 @@ function renderPopupData(s) {
         osmPois = `<span style="color:#dc3545;">Estimate</span>`;
     }
     
-    // Baseline comparison
     let blPois = '<span style="color:#adb5bd;">Unavailable</span>';
     if (window.baselineGrid) {
         const bl = getBaselineData(s.lat, s.lon);
         if (bl) {
-            const blTotal = bl.pois_edu + bl.pois_health + bl.pois_retail + bl.pois_food + bl.pois_office + bl.pois_massive;
+            const blTotal = (bl.pois_office || 0) + (bl.pois_retail || 0) + (bl.pois_factory || 0) + (bl.pois_health || 0) + (bl.pois_edu || 0) + (bl.pois_park || 0) + (bl.pois_culture || 0) + (bl.pois_transport || 0);
             const blResStr = bl.residentialRatio !== null ? ` (${Math.round(bl.residentialRatio * 100)}% Res)` : '';
             blPois = `<span style="color:#495057; font-weight:bold;">${blTotal.toLocaleString()} total${blResStr}</span>`;
         }
@@ -143,7 +139,6 @@ export function drawPopulationGrid() {
             populationDataUrl = canvas.toDataURL();
         }
         
-        // Recreate the layer to prevent Leaflet re-add bugs
         if (populationLayer && map.hasLayer(populationLayer)) map.removeLayer(populationLayer);
         
         const bounds = [[populationGrid.meta.south, populationGrid.meta.west], [populationGrid.meta.north, populationGrid.meta.east]];
@@ -161,47 +156,30 @@ export function drawPopulationGrid() {
     }
 }
 
-// v2.3.3.2: Draws the Overture Baseline POI grid aggregated to 400m for a readable heatmap.
+// v2.3.3.4: Draws 200m baseline grid. No aggregation needed.
 export function drawBaselineGrid() {
     if (!baselineGrid) return;
     if (state.showBaselineGrid) {
         if (!baselineDataUrl) {
             const { meta, data } = baselineGrid;
-            
-            // Aggregate 100m cells into 400m blocks (4x4) to make a smooth heatmap
-            const scale = 4;
-            const aggWidth = Math.ceil(meta.width / scale);
-            const aggHeight = Math.ceil(meta.height / scale);
-            const aggData = new Float32Array(aggWidth * aggHeight);
+            const canvas = document.createElement('canvas');
+            canvas.width = meta.width; canvas.height = meta.height;
+            const ctx = canvas.getContext('2d');
+            const imgData = ctx.createImageData(meta.width, meta.height);
 
             for (let r = 0; r < meta.height; r++) {
-                const ar = Math.floor(r / scale);
+                const actualRow = meta.height - 1 - r;
                 for (let c = 0; c < meta.width; c++) {
-                    const ac = Math.floor(c / scale);
-                    const idx = (r * meta.width + c) * 7;
-                    const pois = data[idx] + data[idx+1] + data[idx+2] + data[idx+3] + data[idx+4];
+                    const idx = (r * meta.width + c) * 9;
+                    const pois = data[idx] + data[idx+1] + data[idx+2] + data[idx+3] + data[idx+4] + data[idx+5] + data[idx+6] + data[idx+7];
+                    
                     if (pois > 0) {
-                        aggData[ar * aggWidth + ac] += pois;
-                    }
-                }
-            }
-
-            const canvas = document.createElement('canvas');
-            canvas.width = aggWidth; canvas.height = aggHeight;
-            const ctx = canvas.getContext('2d');
-            const imgData = ctx.createImageData(aggWidth, aggHeight);
-
-            for (let r = 0; r < aggHeight; r++) {
-                for (let c = 0; c < aggWidth; c++) {
-                    const pois = aggData[r * aggWidth + c];
-                    if (pois > 0) {
-                        const actualRow = aggHeight - 1 - r;
-                        const pxIdx = (actualRow * aggWidth + c) * 4;
+                        const pxIdx = (actualRow * meta.width + c) * 4;
                         imgData.data[pxIdx] = 128; // R
                         imgData.data[pxIdx+1] = 0; // G
                         imgData.data[pxIdx+2] = 128; // B
-                        // 50 POIs per 400m cell = max opacity
-                        imgData.data[pxIdx+3] = Math.min(255, 40 + (pois * 5));
+                        // Max opacity at 10 POIs per 200m cell
+                        imgData.data[pxIdx+3] = Math.min(255, 40 + (pois * 20));
                     }
                 }
             }
@@ -209,7 +187,6 @@ export function drawBaselineGrid() {
             baselineDataUrl = canvas.toDataURL();
         }
 
-        // Recreate the layer to prevent Leaflet re-add bugs
         if (baselineLayer && map.hasLayer(baselineLayer)) map.removeLayer(baselineLayer);
         
         const bounds = [[baselineGrid.meta.south, baselineGrid.meta.west], [baselineGrid.meta.north, baselineGrid.meta.east]];
@@ -339,8 +316,9 @@ export function drawAllRoutes() {
                                     const s2 = state.stopDatabase[id];
                                     if (!s2) return;
                                     s2.rawPopulation = result.rawPopulation; s2.population = result.population; s2.populationSource = result.populationSource;
-                                    s2.pois_edu = result.pois_edu; s2.pois_health = result.pois_health; s2.pois_retail = result.pois_retail;
-                                    s2.pois_food = result.pois_food; s2.pois_office = result.pois_office; s2.pois_massive = result.pois_massive;
+                                    s2.pois_office = result.pois_office; s2.pois_retail = result.pois_retail; s2.pois_factory = result.pois_factory;
+                                    s2.pois_health = result.pois_health; s2.pois_edu = result.pois_edu; s2.pois_park = result.pois_park;
+                                    s2.pois_culture = result.pois_culture; s2.pois_transport = result.pois_transport;
                                     s2.poisSource = result.poisSource; s2.residentialRatio = result.residentialRatio;
                                     bumpStopVersion(id); drawAllRoutes(); recalculateModel(); window.saveState();
                                 } catch (err) { console.error("Drag POI fetch failed:", err); }
@@ -461,9 +439,6 @@ export function drawAllRoutes() {
     }
 }
 
-// ─────────────────────────────────────────────────────────────
-// v2.3.2.1 — Drawing Mode Overhaul
-// ─────────────────────────────────────────────────────────────
 function renderDrawingUI() {
     drawingLayer.clearLayers();
     drawingMarkers = [];
@@ -701,7 +676,7 @@ map.on('click', async (e) => {
     state.stopDatabase[newId] = { 
         id: newId, lat, lon, rawPopulation: 0, population: 0, 
         populationSource: "estimate", populationSourceReason: "pending",
-        pois_edu: 0, pois_health: 0, pois_retail: 0, pois_food: 0, pois_office: 0, pois_massive: 0,
+        pois_office: 0, pois_retail: 0, pois_factory: 0, pois_health: 0, pois_edu: 0, pois_park: 0, pois_culture: 0, pois_transport: 0,
         poisSource: "estimate", residentialRatio: null,
         name: makeWaypoint ? `Waypoint ${state.nextStopId - 1}` : `Stop ${state.nextStopId - 1}`, 
         isWaypoint: makeWaypoint, stopType: "bus", dataVersion: 0 
@@ -727,12 +702,14 @@ map.on('click', async (e) => {
             stopRef.population = result.population;
             stopRef.populationSource = result.populationSource;
             stopRef.populationSourceReason = result.populationSourceReason;
-            stopRef.pois_edu = result.pois_edu;
-            stopRef.pois_health = result.pois_health;
-            stopRef.pois_retail = result.pois_retail;
-            stopRef.pois_food = result.pois_food;
             stopRef.pois_office = result.pois_office;
-            stopRef.pois_massive = result.pois_massive;
+            stopRef.pois_retail = result.pois_retail;
+            stopRef.pois_factory = result.pois_factory;
+            stopRef.pois_health = result.pois_health;
+            stopRef.pois_edu = result.pois_edu;
+            stopRef.pois_park = result.pois_park;
+            stopRef.pois_culture = result.pois_culture;
+            stopRef.pois_transport = result.pois_transport;
             stopRef.poisSource = result.poisSource;
             stopRef.residentialRatio = result.residentialRatio;
             bumpStopVersion(newId); drawAllRoutes(); recalculateModel(); window.saveState();
