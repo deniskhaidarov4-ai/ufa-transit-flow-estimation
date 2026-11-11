@@ -132,6 +132,7 @@ export function syncSlidersToDOM() {
     if(document.getElementById('catchmentToggle')) document.getElementById('catchmentToggle').checked = state.showCatchment;
     if(document.getElementById('inventoryToggle')) document.getElementById('inventoryToggle').checked = state.inventoryMode;
     if(document.getElementById('populationGridToggle')) document.getElementById('populationGridToggle').checked = state.showPopulationGrid;
+    if(document.getElementById('baselineGridToggle')) document.getElementById('baselineGridToggle').checked = state.showBaselineGrid;
     
     // v2.3.1: β0/b1/b2 are number inputs (was range + span)
     ['b0', 'b1', 'b2'].forEach(id => {
@@ -142,6 +143,10 @@ export function syncSlidersToDOM() {
     if (document.getElementById('tp_minKm')) document.getElementById('tp_minKm').value = state.tripPenalty.minKm;
     if (document.getElementById('tp_fullKm')) document.getElementById('tp_fullKm').value = state.tripPenalty.fullKm;
     if (document.getElementById('allocation_sensitivity')) document.getElementById('allocation_sensitivity').value = state.allocationSensitivity;
+
+    if (document.getElementById('model_speed')) document.getElementById('model_speed').value = state.modelConstants.speedKmH;
+    if (document.getElementById('model_wait')) document.getElementById('model_wait').value = state.modelConstants.waitTimeMin;
+    if (document.getElementById('model_scale')) document.getElementById('model_scale').value = state.modelConstants.gravityScale;
 
     const weightIds = ['w_edu', 'w_health', 'w_retail', 'w_food', 'w_office', 'w_massive'];
     const weightKeys = ['edu', 'health', 'retail', 'food', 'office', 'massive'];
@@ -216,7 +221,7 @@ export function updateCalibSummary(solvedOverride) {
     const pairCount = result.servedPairs ?? 0;
     const currentB0 = state.sliders?.b0 ?? 1.5;
     const clamped = Math.max(0.1, Math.min(10, solved));
-    const warning = clamped !== solved ? ' ⚠️ (clamped to slider range)' : '';
+    const warning = clamped !== solved ? ' ⚠️ (Clamped to slider range. The true fit is outside 0.1 - 10.0)' : '';
     summaryEl.style.display = 'block';
     summaryEl.innerHTML = `Network β0: current <b>${currentB0.toFixed(2)}</b> → solved <b>${solved.toFixed(2)}</b>${warning}<br><small style="color:#6c757d;">Fitted to ${count} observed route${count === 1 ? '' : 's'} across ${pairCount} served place pair${pairCount === 1 ? '' : 's'}.</small>`;
 }
