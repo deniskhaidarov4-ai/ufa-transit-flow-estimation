@@ -1,4 +1,4 @@
-import { state, SCHEMA_VERSION } from './state.js';
+import { state, SCHEMA_VERSION, POI_CATEGORIES, zeroPoiFields } from './state.js';
 import { initLayerGroups, updateAllLayerVisibilities } from './map.js';
 import { applyHydratedWorkspace, migrateStopDatabase, runBeta0MigrationIfNeeded } from './hydration.js';
 
@@ -16,7 +16,6 @@ export const db = getFirestore(app);
 
 setPersistence(auth, browserLocalPersistence).catch((error) => { console.error(error); });
 
-// Re-export for modules that need to import migrateStopDatabase from firebase.js.
 export { migrateStopDatabase };
 
 export async function fetchGlobalConfig() {
@@ -55,8 +54,7 @@ export function buildWorkspacePayload() {
         isWorkspaceLocked: state.isWorkspaceLocked,
         globalColorMode: state.globalColorMode,
         showCatchment: state.showCatchment,
-        showPopulationGrid: state.showPopulationGrid,
-        showBaselineGrid: state.showBaselineGrid,
+        activeGridLayer: state.activeGridLayer,
         populationGridOffset: state.populationGridOffset,
         baselineGridOffset: state.baselineGridOffset,
         inventoryMode: state.inventoryMode,
