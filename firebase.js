@@ -16,6 +16,30 @@ export const db = getFirestore(app);
 
 setPersistence(auth, browserLocalPersistence).catch((error) => { console.error(error); });
 
+export async function fetchGlobalConfig() {
+    try {
+        const docSnap = await getDoc(doc(db, "config", "global"));
+        if (docSnap.exists()) {
+            const data = docSnap.data();
+            if (data.overpassMirrors && Array.isArray(data.overpassMirrors)) {
+                state.globalMirrors = data.overpassMirrors;
+            }
+        }
+    } catch (e) {
+        console.warn("Could not fetch global mirrors from Firebase:", e);
+    }
+}
+
+export async function saveGlobalConfigToDb(mirrors) {
+    try {
+        await setDoc(doc(db, "config", "global"), { overpassMirrors: mirrors });
+        return true;
+    } catch (e) {
+        console.error("Failed to save global config:", e);
+        return false;
+    }
+}
+
 export function buildWorkspacePayload() {
     return {
         workspaceName: (state.allMyWorkspaces.find(w => w.id === state.activeWorkspaceId) || {}).name || "Workspace",
