@@ -46,10 +46,19 @@
     </div>
 
     <div id="gridOffsetModal" class="modal-overlay">
-        <div class="modal-content draggable-modal" id="gridOffsetModalContent" style="width: 320px;">
+        <div class="modal-content draggable-modal" id="gridOffsetModalContent" style="width: 340px;">
             <h3 class="drag-handle">📐 Grid Alignment</h3>
-            <p style="margin: 0; font-size: 13px; color: #495057;">Nudge the population grid visually until it aligns with the roads.</p>
-            <div style="display: flex; gap: 5px; justify-content: center; margin: 10px 0;">
+            <p style="margin: 0; font-size: 13px; color: #495057;">Nudge the selected grid visually until it aligns with the roads.</p>
+            
+            <div style="margin-top: 8px;">
+                <label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;">Target Grid:</label>
+                <select id="gridOffsetTarget" style="width: 100%; padding: 6px; border-radius: 4px; border: 1px solid #ced4da;">
+                    <option value="pop">Population Grid (GHSL)</option>
+                    <option value="baseline">Baseline POI Grid (Overture)</option>
+                </select>
+            </div>
+
+            <div style="display: flex; gap: 5px; justify-content: center; margin: 15px 0;">
                 <button class="action-btn secondary" style="width: 60px;" onclick="window.nudgeGrid(0, 0.001)">⬆️</button>
                 <button class="action-btn secondary" style="width: 60px;" onclick="window.nudgeGrid(0, -0.001)">⬇️</button>
                 <button class="action-btn secondary" style="width: 60px;" onclick="window.nudgeGrid(-0.001, 0)">⬅️</button>
