@@ -611,14 +611,22 @@ async function testMirrors(containerId) {
     }
 }
 
-document.getElementById('openNetworkSettingsBtn')?.addEventListener('click', () => {
+document.getElementById('openNetworkSettingsBtn')?.addEventListener('click', async () => {
     // Load local overrides from storage
     try {
         const stored = localStorage.getItem('ufa_local_mirrors');
         if (stored) state.localMirrors = JSON.parse(stored);
     } catch (e) {}
 
-    // If global mirrors are empty, seed the UI with the hardcoded defaults so the admin can see/edit them
+    // v2.3.5: await the live global config before seeding, so we never save defaults
+    // over the real list when the bootstrap fetch hasn't resolved yet.
+    try {
+        await fetchGlobalConfig();
+    } catch (e) {
+        console.warn("Network Settings: could not refresh global mirrors — using cached values.", e);
+    }
+
+    // If global mirrors are still empty, seed the UI with the hardcoded defaults so the admin can see/edit them
     if (state.globalMirrors.length === 0) {
         state.globalMirrors = [...DEFAULT_MIRRORS];
     }
