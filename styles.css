@@ -46,18 +46,15 @@ select { flex-grow: 1; padding: 8px; border-radius: 6px; border: 1px solid #ced4
 .route-action-btn { cursor: pointer; font-size: 13px; padding: 1px 3px; border-radius: 3px; transition: background 0.1s; user-select: none; line-height: 1; }
 .route-action-btn:hover { background: #e2e6ea; }
 
-/* v2.3.2.5 Path Selection Options */
 .psm-option { padding: 8px 12px; border: 1px solid #ced4da; border-radius: 6px; cursor: pointer; display: flex; align-items: center; gap: 8px; font-size: 13px; transition: all 0.15s; }
 .psm-option:hover { background: #f8f9fa; }
 .psm-option.selected { border-color: #0d6efd; background: #e7f1ff; font-weight: bold; color: #0d6efd; }
 .psm-option input[type="radio"] { margin: 0; cursor: pointer; }
 
-/* v2.3.2.1 Restored Badges */
 .badge { font-size: 10px; padding: 2px 6px; border-radius: 10px; font-weight: bold; color: white; cursor: pointer; display: inline-block; margin-left: 4px; }
 .badge.current { background: #198754; }
 .badge.proposed { background: #6c757d; }
 
-/* v2.3.2 Manage Stops */
 .stop-list-item { display: flex; justify-content: space-between; align-items: center; padding: 6px 4px; font-size: 13px; border-bottom: 1px solid #f1f3f5; background: white; }
 .stop-list-item.sortable-ghost { opacity: 0.4; background: #e7f1ff; }
 .drag-handle { cursor: grab; color: #adb5bd; padding: 0 4px; font-size: 14px; }
@@ -72,7 +69,6 @@ select { flex-grow: 1; padding: 8px; border-radius: 6px; border: 1px solid #ced4
 .delete-link { color: #dc3545; cursor: pointer; font-weight: bold; text-decoration: none; font-size: 11px; margin-left: 4px; }
 .delete-link:hover { text-decoration: underline; }
 
-/* v2.3.2 Chevron & Sub-segments */
 .seg-chevron { cursor: pointer; color: #6c757d; font-size: 10px; transition: transform 0.2s; display: inline-block; }
 .seg-chevron.open { transform: rotate(90deg); color: #0d6efd; }
 .sub-seg-row td { background: #f8f9fa; padding: 4px 8px; font-size: 11px; border-bottom: 1px dashed #dee2e6; }
@@ -105,13 +101,11 @@ select { flex-grow: 1; padding: 8px; border-radius: 6px; border: 1px solid #ced4
 .modal-actions .cancel-btn { background: #6c757d; }
 .modal-actions .confirm-btn { background: #198754; }
 
-/* v2.3.2.1 Floating Drawing Widget */
 #drawingWidget { display: none; position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); width: 320px; background: white; border-radius: 8px; box-shadow: 0 4px 15px rgba(0,0,0,0.3); z-index: 4000; flex-direction: column; padding: 12px; gap: 8px; }
 .dw-list-item { padding: 4px 8px; background: #f8f9fa; border-radius: 4px; font-size: 12px; display: flex; align-items: center; cursor: grab; border: 1px solid #dee2e6; margin-bottom: 2px; }
 .dw-list-item:active { cursor: grabbing; }
 .dw-list-item.sortable-ghost { opacity: 0.4; background: #e7f1ff; }
 
-/* User Status & Workspace Settings */
 #userStatusBar { font-size: 12px; background: #e7f1ff; color: #0d6efd; padding: 8px; border-radius: 6px; display: flex; justify-content: space-between; align-items: center; font-weight: bold; flex-wrap: wrap; gap: 5px;}
 #logoutBtn, #shareBtn, #globalLockBtn, #inviteBtn { color: white; border: none; padding: 4px 8px; border-radius: 4px; cursor: pointer; font-size: 11px; width: auto; font-weight: bold;}
 #logoutBtn { background: #dc3545; } #logoutBtn:hover { background: #bd2130; }
@@ -126,7 +120,6 @@ select { flex-grow: 1; padding: 8px; border-radius: 6px; border: 1px solid #ced4
 .advanced-input { display: none; width: 100%; margin-top: 5px; }
 .advanced-input input { width: 100%; padding: 6px; border-radius: 4px; border: 1px solid #ced4da; font-size: 12px; }
 
-/* Misc */
 table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
 th, td { padding: 10px 8px; text-align: left; border-bottom: 1px solid #dee2e6; }
 th { background: #f1f3f5; font-weight: 600; color: #495057; }
@@ -174,3 +167,13 @@ th { background: #f1f3f5; font-weight: 600; color: #495057; }
 #shareStatusBanner { display: none; background: #d1e7dd; color: #0f5132; padding: 10px; border-radius: 6px; font-size: 13px; font-weight: bold; margin-bottom: 10px; border: 1px solid #badbcc; }
 #shareStatusBanner.error { background: #f8d7da; color: #842029; border-color: #f5c2c7; }
 .error-banner { display: none; background: #f8d7da; color: #842029; padding: 10px; border-radius: 6px; font-size: 13px; font-weight: bold; margin-bottom: 10px; border: 1px solid #f5c2c7; }
+
+/* v2.3.4 Network Settings */
+.mirror-row { display: flex; align-items: center; gap: 6px; background: #f8f9fa; padding: 6px; border-radius: 4px; border: 1px solid #dee2e6; font-size: 12px; }
+.mirror-row input { flex-grow: 1; border: none; background: transparent; font-family: monospace; font-size: 11px; color: #495057; }
+.mirror-row input:focus { outline: none; }
+.mirror-row .status-dot { width: 10px; height: 10px; border-radius: 50%; background: #ced4da; flex-shrink: 0; }
+.mirror-row .status-dot.testing { background: #ffc107; animation: pulse 1s infinite; }
+.mirror-row .status-dot.success { background: #198754; }
+.mirror-row .status-dot.error { background: #dc3545; }
+@keyframes pulse { 0% { opacity: 1; } 50% { opacity: 0.4; } 100% { opacity: 1; } }
