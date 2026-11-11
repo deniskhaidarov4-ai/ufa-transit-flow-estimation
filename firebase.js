@@ -28,6 +28,7 @@ export function buildWorkspacePayload() {
         globalColorMode: state.globalColorMode,
         showCatchment: state.showCatchment,
         showPopulationGrid: state.showPopulationGrid,
+        showBaselineGrid: state.showBaselineGrid,
         populationGridOffset: state.populationGridOffset,
         inventoryMode: state.inventoryMode,
         segmentCache: state.segmentCache,
@@ -223,6 +224,7 @@ export function setupRealtimeListener() {
             state.globalColorMode = parsed.globalColorMode || 'flow'; 
             state.showCatchment = parsed.showCatchment || false;
             state.showPopulationGrid = parsed.showPopulationGrid || false;
+            state.showBaselineGrid = parsed.showBaselineGrid || false;
             state.populationGridOffset = parsed.populationGridOffset || { x: 0, y: 0 };
             
             if (parsed.sliders) state.sliders = parsed.sliders;
@@ -256,6 +258,7 @@ export function setupRealtimeListener() {
             if(document.getElementById('catchmentToggle')) document.getElementById('catchmentToggle').checked = state.showCatchment;
             if(document.getElementById('inventoryToggle')) document.getElementById('inventoryToggle').checked = state.inventoryMode;
             if(document.getElementById('populationGridToggle')) document.getElementById('populationGridToggle').checked = state.showPopulationGrid;
+            if(document.getElementById('baselineGridToggle')) document.getElementById('baselineGridToggle').checked = state.showBaselineGrid;
             
             state.isHydrated = true;
 
