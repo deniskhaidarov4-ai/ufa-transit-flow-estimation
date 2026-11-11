@@ -31,6 +31,7 @@ export const state = {
     _cloudStopCount: 0,
     sliders: { b0: 1.5, b1: 1.0, b2: 1.3 },
     tripPenalty: { minKm: 0.4, fullKm: 1.0 },
+    modelConstants: { speedKmH: 18.0, waitTimeMin: 1.5, gravityScale: 0.01 },
     weights: { edu: 4, health: 3, retail: 2, food: 1, office: 3.5, massive: 10 },
     modelVersion: 1,
     routeODCache: {},
