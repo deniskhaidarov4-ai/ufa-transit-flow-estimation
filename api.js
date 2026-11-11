@@ -1,4 +1,4 @@
-import { state } from './state.js';
+import { state, stopPoiMass } from './state.js';
 import { getDistance } from './geo.js';
 import { getRawJSONPopulation, isPopulationGridFailed, populationGrid } from './grid.js';
 import { getBaselineData } from './baseline.js';
@@ -26,17 +26,10 @@ function estimatePopulation(lat, lon) {
     return Math.max(50, base + Math.floor(hash01(lat, lon) * 200) - 100);
 }
 
+// v2.3.5b: delegates to state.js's stopPoiMass so the 8-category contract
+// lives in exactly one place.
 export function getWeightedPoiMass(s) {
-    if (!s) return 0;
-    const w = state.weights;
-    return (s.pois_office || 0) * w.office + 
-           (s.pois_retail || 0) * w.retail + 
-           (s.pois_factory || 0) * w.factory + 
-           (s.pois_health || 0) * w.health + 
-           (s.pois_edu || 0) * w.edu + 
-           (s.pois_park || 0) * w.park + 
-           (s.pois_culture || 0) * w.culture + 
-           (s.pois_transport || 0) * w.transport;
+    return stopPoiMass(s);
 }
 
 function parseStopOSMData(osmElements) {
