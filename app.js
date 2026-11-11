@@ -522,7 +522,6 @@ window.updateRetryButton = updateRetryButton;
 window.saveState = saveState;
 window.loadWorkspaceList = loadWorkspaceList;
 
-// v2.3.3 Fix: Initialize auth before other UI rendering
 initAuth();
 
 setBusyLabel('grid', "Loading population data");
@@ -752,6 +751,7 @@ document.getElementById('colorModeSelect')?.addEventListener('change', (e) => { 
 document.getElementById('catchmentToggle')?.addEventListener('change', (e) => { state.showCatchment = e.target.checked; drawAllRoutes(); saveState(); });
 document.getElementById('inventoryToggle')?.addEventListener('change', (e) => { state.inventoryMode = e.target.checked; drawAllRoutes(); saveState(); });
 document.getElementById('populationGridToggle')?.addEventListener('change', (e) => { state.showPopulationGrid = e.target.checked; drawAllRoutes(); saveState(); });
+document.getElementById('baselineGridToggle')?.addEventListener('change', (e) => { state.showBaselineGrid = e.target.checked; drawAllRoutes(); saveState(); });
 document.getElementById('openCalibrationBtn')?.addEventListener('click', () => {
     syncSlidersToDOM();
     document.getElementById('calibrationModal').classList.add('show');
