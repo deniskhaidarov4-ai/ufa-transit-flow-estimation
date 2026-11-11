@@ -40,6 +40,69 @@ export async function saveGlobalConfigToDb(mirrors) {
     }
 }
 
+// v2.3.5: centralized stop-database migration. Used by both hydration and import.
+// Rule: any legacy POI shape ('pois', 'pois_massive', 'pois_food') zeroes the 8
+// category fields and marks poisSource='migrated' so the retry button picks it up.
+// This is intentionally destructive: showing an obsolete model is worse than blank.
+export function migrateStopDatabase(stops) {
+    let corrupted = 0;
+    let migrated = 0;
+    if (!stops || typeof stops !== 'object') return { corrupted, migrated };
+
+    for (const id in stops) {
+        const s = stops[id];
+        if (!s) continue;
+
+        s.lat = parseFloat(s.lat);
+        s.lon = parseFloat(s.lon);
+        s.rawPopulation = parseInt(s.rawPopulation) || s.population || 0;
+        s.population = parseInt(s.population) || 0;
+        s.residentialRatio = s.residentialRatio !== undefined ? s.residentialRatio : null;
+        s.dataVersion = 0;
+        if (!s.stopType) s.stopType = "bus";
+        if (!s.populationSource) s.populationSource = "estimate";
+        if (s.populationSource === "estimate" && !s.populationSourceReason) s.populationSourceReason = "unknown";
+        if (!s.poisSource) s.poisSource = "estimate";
+
+        // Legacy single 'pois' field (pre-2.3.0) — cannot be split meaningfully.
+        if (s.pois !== undefined) {
+            s.pois_office = 0; s.pois_retail = 0; s.pois_factory = 0; s.pois_health = 0;
+            s.pois_edu = 0; s.pois_park = 0; s.pois_culture = 0; s.pois_transport = 0;
+            delete s.pois;
+            s.poisSource = 'migrated';
+            migrated++;
+        }
+
+        // v2.3.3 legacy: pois_massive + pois_food. Obsolete model, zero out and force retry.
+        if (s.pois_massive !== undefined || s.pois_food !== undefined) {
+            s.pois_office = 0; s.pois_retail = 0; s.pois_factory = 0; s.pois_health = 0;
+            s.pois_edu = 0; s.pois_park = 0; s.pois_culture = 0; s.pois_transport = 0;
+            delete s.pois_massive;
+            delete s.pois_food;
+            s.poisSource = 'migrated';
+            migrated++;
+        }
+
+        s.pois_office = parseInt(s.pois_office) || 0;
+        s.pois_retail = parseInt(s.pois_retail) || 0;
+        s.pois_factory = parseInt(s.pois_factory) || 0;
+        s.pois_health = parseInt(s.pois_health) || 0;
+        s.pois_edu = parseInt(s.pois_edu) || 0;
+        s.pois_park = parseInt(s.pois_park) || 0;
+        s.pois_culture = parseInt(s.pois_culture) || 0;
+        s.pois_transport = parseInt(s.pois_transport) || 0;
+
+        if (s.exclusivePopulation !== undefined && typeof s.exclusivePopulation !== 'number') {
+            delete s.exclusivePopulation;
+        }
+        if (isNaN(s.lat) || isNaN(s.lon)) {
+            delete stops[id];
+            corrupted++;
+        }
+    }
+    return { corrupted, migrated };
+}
+
 export function buildWorkspacePayload() {
     return {
         workspaceName: (state.allMyWorkspaces.find(w => w.id === state.activeWorkspaceId) || {}).name || "Workspace",
@@ -74,9 +137,13 @@ export async function saveState(force = false) {
     if (!force && !window.canEditWorkspace()) return;
     if (!state.isHydrated) { console.warn("Save blocked: Workspace is not hydrated yet."); return; }
     if (!force && state._cloudStopCount > 0 && Object.keys(state.stopDatabase).length === 0) {
-        console.warn("Sanity Check: Prevented saving an empty workspace over existing data.");
-        alert("Safety check prevented overwriting the cloud with an empty workspace. If you truly want to delete everything, reload the page and do it again.");
-        return;
+        // v2.3.5: real confirm() so a deliberate wipe is possible, a guard remains for accidents.
+        const proceed = confirm(
+            "Safety check: The cloud workspace has stops, but your local workspace is empty.\n\n" +
+            "Overwrite the cloud with an empty workspace?\n\n" +
+            "(Click Cancel to skip this save. Nothing is deleted.)"
+        );
+        if (!proceed) return;
     }
 
     const payload = buildWorkspacePayload();
@@ -169,59 +236,10 @@ export function setupRealtimeListener() {
             
             state.stopDatabase = parsed.stopDatabase || {}; 
             state._cloudStopCount = Object.keys(state.stopDatabase).length;
-            
-            let hasCorruptedStops = false;
-            for (let id in state.stopDatabase) {
-                let s = state.stopDatabase[id];
-                s.lat = parseFloat(s.lat); s.lon = parseFloat(s.lon);
-                s.rawPopulation = parseInt(s.rawPopulation) || s.population || 0;
-                s.population = parseInt(s.population) || 0;
-                s.residentialRatio = s.residentialRatio !== undefined ? s.residentialRatio : null;
-                s.dataVersion = 0;
-                if (!s.stopType) s.stopType = "bus";
-                if (!s.populationSource) s.populationSource = "estimate";
-                if (s.populationSource === "estimate" && !s.populationSourceReason) s.populationSourceReason = "unknown";
-                if (!s.poisSource) s.poisSource = "estimate";
-                
-                if (s.pois !== undefined) {
-                    s.pois_office = 0; s.pois_retail = s.pois; s.pois_factory = 0; s.pois_health = 0; s.pois_edu = 0; s.pois_park = 0; s.pois_culture = 0; s.pois_transport = 0;
-                    delete s.pois;
-                }
-                
-                if (s.pois_massive !== undefined || s.pois_food !== undefined) {
-                    s.pois_office = s.pois_office || 0;
-                    s.pois_retail = (s.pois_retail || 0) + (s.pois_food || 0);
-                    s.pois_factory = s.pois_factory || 0;
-                    s.pois_health = s.pois_health || 0;
-                    s.pois_edu = s.pois_edu || 0;
-                    s.pois_park = s.pois_park || 0;
-                    s.pois_culture = s.pois_culture || 0;
-                    s.pois_transport = s.pois_transport || 0;
-                    
-                    const massive = s.pois_massive || 0;
-                    if (massive > 0) {
-                        s.pois_edu += Math.ceil(massive / 2);
-                        s.pois_health += Math.floor(massive / 2);
-                    }
-                    
-                    delete s.pois_massive;
-                    delete s.pois_food;
-                }
-                
-                s.pois_office = parseInt(s.pois_office) || 0;
-                s.pois_retail = parseInt(s.pois_retail) || 0;
-                s.pois_factory = parseInt(s.pois_factory) || 0;
-                s.pois_health = parseInt(s.pois_health) || 0;
-                s.pois_edu = parseInt(s.pois_edu) || 0;
-                s.pois_park = parseInt(s.pois_park) || 0;
-                s.pois_culture = parseInt(s.pois_culture) || 0;
-                s.pois_transport = parseInt(s.pois_transport) || 0;
 
-                if (s.exclusivePopulation !== undefined && typeof s.exclusivePopulation !== 'number') {
-                    delete s.exclusivePopulation;
-                }
-                if (isNaN(s.lat) || isNaN(s.lon)) { delete state.stopDatabase[id]; hasCorruptedStops = true; }
-            }
+            // v2.3.5: centralized migration. Zeros legacy POI shapes and marks 'migrated'.
+            const migrationResult = migrateStopDatabase(state.stopDatabase);
+            const hasCorruptedStops = migrationResult.corrupted > 0;
 
             state.segmentCache = parsed.segmentCache || {};
             state.segmentOverrides = parsed.segmentOverrides || {};
@@ -239,8 +257,9 @@ export function setupRealtimeListener() {
             state.segmentCacheVersion = (state.segmentCacheVersion || 0) + 1;
             state.inventoryMode = parsed.inventoryMode || false;
 
-            if (hasCorruptedStops || migratedPaths) {
-                if (hasCorruptedStops) console.warn("Cleaned corrupted stops from memory. Saving to DB...");
+            if (hasCorruptedStops || migratedPaths || migrationResult.migrated > 0) {
+                if (hasCorruptedStops) console.warn(`Cleaned ${migrationResult.corrupted} corrupted stop(s) from memory. Saving to DB...`);
+                if (migrationResult.migrated > 0) console.log(`Migrated ${migrationResult.migrated} stop(s) to 8-category schema. Saving to DB...`);
                 window.saveState();
             }
 
