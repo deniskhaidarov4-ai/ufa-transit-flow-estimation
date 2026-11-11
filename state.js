@@ -32,7 +32,7 @@ export const state = {
     sliders: { b0: 1.5, b1: 1.0, b2: 1.3 },
     tripPenalty: { minKm: 0.4, fullKm: 1.0 },
     modelConstants: { speedKmH: 18.0, waitTimeMin: 1.5, gravityScale: 0.01 },
-    weights: { edu: 4, health: 3, retail: 2, food: 1, office: 3.5, massive: 10 },
+    weights: { office: 3.5, retail: 2.0, factory: 2.0, health: 3.0, edu: 4.0, park: 1.0, culture: 2.0, transport: 5.0 },
     modelVersion: 1,
     routeODCache: {},
     segmentCache: {},
@@ -45,15 +45,12 @@ export const state = {
     allocatedCache: { sig: null, perRoute: {}, summary: null },
     matrixView: 'allocated',
     _migratedBeta0_2_3_1: false,
-    // v2.3.2 — UI optimization signatures
     _manageStopsSig: null,
     _legToggleSig: null,
     _expandedSegments: new Set(),
-    // v2.3.2 — Drawing Mode
     drawingMode: false,
     drawingSegmentKey: null,
     drawingVertices: [],
-    // v2.3.2.5 — Path Selection Modal
     _pendingStopAdd: null
 };
 
