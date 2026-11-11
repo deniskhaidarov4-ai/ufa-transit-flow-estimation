@@ -1,6 +1,6 @@
 import { state } from './state.js';
 import { computeRouteOD, bumpStopVersion, invalidateSegmentsForStop, recalculateModel, bumpSegmentCacheVersion } from './math.js';
-import { fetchStopData, getWeightedPoiMass } from './api.js';
+import { fetchStopData } from './api.js';
 import { getDistance } from './geo.js';
 import { populationGrid } from './grid.js';
 import { baselineGrid } from './baseline.js';
@@ -78,7 +78,7 @@ function renderPopupData(s) {
     
     if (s.rawPopulation !== undefined) {
         let popStr = `<span style="color:#198754;">Pop:</span> ${s.rawPopulation.toLocaleString()} (Raw JSON)`;
-        if (s.residentialRatio !== null) {
+        if (s.residentialRatio !== null && s.residentialRatio !== undefined) {
             popStr += ` → ${(s.population || 0).toLocaleString()} (${Math.round(s.residentialRatio * 100)}% Res)`;
         }
         html += `${popStr}<br>`;
@@ -92,6 +92,8 @@ function renderPopupData(s) {
         osmPois = `<span style="color:#0d6efd; font-weight:bold;">${total.toLocaleString()} total</span>`;
     } else if (s.poisSource === 'baseline') {
         osmPois = `<span style="color:#6c757d;">Failed / Offline</span>`;
+    } else if (s.poisSource === 'migrated') {
+        osmPois = `<span style="color:#fd7e14; font-weight:bold;">Migrated — retry to refresh</span>`;
     } else if (s.poisSource === 'estimate') {
         osmPois = `<span style="color:#dc3545;">Estimate</span>`;
     }
