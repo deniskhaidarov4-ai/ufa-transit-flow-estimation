@@ -6,8 +6,8 @@ export const POI_CATEGORIES = ['office', 'retail', 'factory', 'health', 'edu', '
 // v2.3.5b: workspace schema version. Bump when the persisted shape changes
 // in a way that requires distinguishing old workspaces from new ones.
 // v1 = pre-2.3.5b (no field). v2 = 8-category POI schema (current).
-// v2.4.0 will introduce v3 when period data lands.
-export const SCHEMA_VERSION = 2;
+// v3 = activeGridLayer replaces showPopulationGrid/showBaselineGrid.
+export const SCHEMA_VERSION = 3;
 
 export const state = {
     currentUserId: null,
@@ -24,8 +24,7 @@ export const state = {
     isWorkspaceLocked: false,
     globalColorMode: 'flow',
     showCatchment: false,
-    showPopulationGrid: false,
-    showBaselineGrid: false,
+    activeGridLayer: 'none', // 'none', 'pop', 'poi_total', 'poi_office', etc., 'poi_residential'
     populationGridOffset: { x: 0, y: 0 },
     baselineGridOffset: { x: 0, y: 0 },
     _previewGridOffset: null,
@@ -66,18 +65,13 @@ export const state = {
     drawingSegmentKey: null,
     drawingVertices: [],
     _pendingStopAdd: null,
-    // v2.4.0 reservation: period will become 'AM' | 'PM' | 'midday' | 'evening'
-    // and will be included in modelParamsFingerprint automatically.
     period: 'daily',
-    // v2.3.4 Network Settings
     globalMirrors: [],
     localMirrors: []
 };
 
 // ─────────────────────────────────────────────────────────────
-// POI field helpers. All read/write of the 8 category fields goes
-// through these so that schema drift (the exact bug class that broke
-// in v2.3.5's toggleStopType) cannot silently recur.
+// POI field helpers.
 // ─────────────────────────────────────────────────────────────
 
 export function stopPoiMass(stop, weights) {
