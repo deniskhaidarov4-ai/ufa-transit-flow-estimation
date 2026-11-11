@@ -34,9 +34,10 @@ export function buildWorkspacePayload() {
         segmentCache: state.segmentCache,
         segmentOverrides: state.segmentOverrides || {},
         ownerId: state.currentWorkspaceOwnerId,
-        weights: state.weights || { edu: 4, health: 3, retail: 2, food: 1, office: 3.5, massive: 10 },
+        weights: state.weights || { office: 3.5, retail: 2.0, factory: 2.0, health: 3.0, edu: 4.0, park: 1.0, culture: 2.0, transport: 5.0 },
         sliders: state.sliders,
         tripPenalty: state.tripPenalty,
+        modelConstants: state.modelConstants,
         placeNameOverrides: state.placeNameOverrides || {},
         allocationSensitivity: state.allocationSensitivity ?? 5,
         _migratedBeta0_2_3_1: state._migratedBeta0_2_3_1 || false
@@ -156,18 +157,43 @@ export function setupRealtimeListener() {
                 if (!s.populationSource) s.populationSource = "estimate";
                 if (s.populationSource === "estimate" && !s.populationSourceReason) s.populationSourceReason = "unknown";
                 if (!s.poisSource) s.poisSource = "estimate";
-                // v2.3.3 Migration: convert old single 'pois' field into raw categories
+                
+                // v2.3.3 Migration: Old single 'pois' field -> 'pois_retail'
                 if (s.pois !== undefined) {
-                    s.pois_edu = 0; s.pois_health = 0; s.pois_retail = s.pois; s.pois_food = 0; s.pois_office = 0; s.pois_massive = 0;
+                    s.pois_office = 0; s.pois_retail = s.pois; s.pois_factory = 0; s.pois_health = 0; s.pois_edu = 0; s.pois_park = 0; s.pois_culture = 0; s.pois_transport = 0;
                     delete s.pois;
-                } else {
-                    s.pois_edu = parseInt(s.pois_edu) || 0;
-                    s.pois_health = parseInt(s.pois_health) || 0;
-                    s.pois_retail = parseInt(s.pois_retail) || 0;
-                    s.pois_food = parseInt(s.pois_food) || 0;
-                    s.pois_office = parseInt(s.pois_office) || 0;
-                    s.pois_massive = parseInt(s.pois_massive) || 0;
                 }
+                
+                // v2.3.4 Migration: Old categories -> New 8 categories
+                if (s.pois_massive !== undefined || s.pois_food !== undefined) {
+                    s.pois_office = s.pois_office || 0;
+                    s.pois_retail = (s.pois_retail || 0) + (s.pois_food || 0);
+                    s.pois_factory = s.pois_factory || 0;
+                    s.pois_health = s.pois_health || 0;
+                    s.pois_edu = s.pois_edu || 0;
+                    s.pois_park = s.pois_park || 0;
+                    s.pois_culture = s.pois_culture || 0;
+                    s.pois_transport = s.pois_transport || 0;
+                    
+                    const massive = s.pois_massive || 0;
+                    if (massive > 0) {
+                        s.pois_edu += Math.ceil(massive / 2);
+                        s.pois_health += Math.floor(massive / 2);
+                    }
+                    
+                    delete s.pois_massive;
+                    delete s.pois_food;
+                }
+                
+                // Ensure all new categories exist and are numbers
+                s.pois_office = parseInt(s.pois_office) || 0;
+                s.pois_retail = parseInt(s.pois_retail) || 0;
+                s.pois_factory = parseInt(s.pois_factory) || 0;
+                s.pois_health = parseInt(s.pois_health) || 0;
+                s.pois_edu = parseInt(s.pois_edu) || 0;
+                s.pois_park = parseInt(s.pois_park) || 0;
+                s.pois_culture = parseInt(s.pois_culture) || 0;
+                s.pois_transport = parseInt(s.pois_transport) || 0;
 
                 if (s.exclusivePopulation !== undefined && typeof s.exclusivePopulation !== 'number') {
                     delete s.exclusivePopulation;
@@ -229,6 +255,8 @@ export function setupRealtimeListener() {
             
             if (parsed.sliders) state.sliders = parsed.sliders;
             if (parsed.tripPenalty) state.tripPenalty = parsed.tripPenalty;
+            if (parsed.modelConstants) state.modelConstants = parsed.modelConstants;
+            
             if (parsed.weights) {
                 const wn = (v, d) => {
                     if (v === undefined || v === null || v === '') return d;
@@ -236,10 +264,17 @@ export function setupRealtimeListener() {
                     return isNaN(n) ? d : n;
                 };
                 state.weights = {
-                    edu: wn(parsed.weights.edu, 4), health: wn(parsed.weights.health, 3),
-                    retail: wn(parsed.weights.retail, 2), food: wn(parsed.weights.food, 1),
-                    office: wn(parsed.weights.office, 3.5), massive: wn(parsed.weights.massive, 10)
+                    office: wn(parsed.weights.office, 3.5), 
+                    retail: wn(parsed.weights.retail, 2.0), 
+                    factory: wn(parsed.weights.factory, 2.0),
+                    health: wn(parsed.weights.health, 3.0), 
+                    edu: wn(parsed.weights.edu, 4.0), 
+                    park: wn(parsed.weights.park, 1.0),
+                    culture: wn(parsed.weights.culture, 2.0), 
+                    transport: wn(parsed.weights.transport, 5.0)
                 };
+            } else {
+                state.weights = { office: 3.5, retail: 2.0, factory: 2.0, health: 3.0, edu: 4.0, park: 1.0, culture: 2.0, transport: 5.0 };
             }
             state.placeNameOverrides = (parsed.placeNameOverrides && typeof parsed.placeNameOverrides === 'object') ? parsed.placeNameOverrides : {};
             state.allocationSensitivity = typeof parsed.allocationSensitivity === 'number' ? parsed.allocationSensitivity : 5;
