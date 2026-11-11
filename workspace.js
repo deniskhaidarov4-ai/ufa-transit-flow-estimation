@@ -1,4 +1,4 @@
-import { state } from './state.js';
+import { state, SCHEMA_VERSION } from './state.js';
 import { saveState, db, buildWorkspacePayload, migrateStopDatabase } from './firebase.js';
 import { syncSlidersToDOM } from './ui.js';
 import { doc, getDoc, setDoc, deleteDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
@@ -9,6 +9,7 @@ function generateId() {
 
 function blankWorkspacePayload(name, currentUserEmail) {
     return {
+        schemaVersion: SCHEMA_VERSION,
         workspaceName: name,
         operators: {
             "Default Operator": {
@@ -173,9 +174,14 @@ window.importWorkspace = function(e) {
             const parsed = JSON.parse(event.target.result);
             if (!parsed.stopDatabase || !parsed.operators) throw new Error("Invalid workspace JSON format.");
             if (!confirm("This will overwrite your current workspace with the file data. Proceed?")) return;
-            
-            // v2.3.5: use the same centralized migration as hydration, so imports and cloud loads
-            // are identical. Legacy POI shapes are zeroed and marked 'migrated' for retry.
+
+            // v2.3.5b: schema version check — same policy as hydration. Anything
+            // newer than this app is loaded best-effort with a warning.
+            const incomingSchema = parsed.schemaVersion || 1;
+            if (incomingSchema > SCHEMA_VERSION) {
+                console.warn(`Import: file schema v${incomingSchema} is newer than this app (v${SCHEMA_VERSION}). Loading anyway — some features may not work.`);
+            }
+
             const rawStops = (parsed.stopDatabase && typeof parsed.stopDatabase === 'object') ? parsed.stopDatabase : {};
             const migrationResult = migrateStopDatabase(rawStops);
             state.stopDatabase = rawStops;
@@ -197,7 +203,6 @@ window.importWorkspace = function(e) {
             state.baselineGridOffset = parsed.baselineGridOffset || { x: 0, y: 0 };
             state.showBaselineGrid = parsed.showBaselineGrid || false;
 
-            // v2.3.5: restore the UI state fields that were previously dropped on import.
             state.isWorkspaceLocked = !!parsed.isWorkspaceLocked;
             state.globalColorMode = parsed.globalColorMode || 'flow';
             state.showCatchment = !!parsed.showCatchment;
