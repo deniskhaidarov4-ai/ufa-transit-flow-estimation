@@ -21,8 +21,7 @@ function blankWorkspacePayload(name, currentUserEmail) {
         segmentCache: {},
         segmentOverrides: {},
         inventoryMode: false,
-        showPopulationGrid: false,
-        showBaselineGrid: false,
+        activeGridLayer: 'none',
         populationGridOffset: { x: 0, y: 0 },
         baselineGridOffset: { x: 0, y: 0 },
         nextStopId: 1,
@@ -175,8 +174,6 @@ window.importWorkspace = function(e) {
             if (!parsed.stopDatabase || !parsed.operators) throw new Error("Invalid workspace JSON format.");
             if (!confirm("This will overwrite your current workspace with the file data. Proceed?")) return;
 
-            // v2.3.5b: schema version check — same policy as hydration. Anything
-            // newer than this app is loaded best-effort with a warning.
             const incomingSchema = parsed.schemaVersion || 1;
             if (incomingSchema > SCHEMA_VERSION) {
                 console.warn(`Import: file schema v${incomingSchema} is newer than this app (v${SCHEMA_VERSION}). Loading anyway — some features may not work.`);
@@ -201,13 +198,12 @@ window.importWorkspace = function(e) {
             state.modelConstants = parsed.modelConstants || { speedKmH: 18.0, waitTimeMin: 1.5, gravityScale: 0.01 };
             state.populationGridOffset = parsed.populationGridOffset || { x: 0, y: 0 };
             state.baselineGridOffset = parsed.baselineGridOffset || { x: 0, y: 0 };
-            state.showBaselineGrid = parsed.showBaselineGrid || false;
-
+            
             state.isWorkspaceLocked = !!parsed.isWorkspaceLocked;
             state.globalColorMode = parsed.globalColorMode || 'flow';
             state.showCatchment = !!parsed.showCatchment;
-            state.showPopulationGrid = !!parsed.showPopulationGrid;
             state.inventoryMode = !!parsed.inventoryMode;
+            state.activeGridLayer = parsed.activeGridLayer || 'none';
             
             if (parsed.activeRouteName) state.activeRouteName = parsed.activeRouteName;
             if (parsed.activeOperatorName) state.activeOperatorName = parsed.activeOperatorName;
