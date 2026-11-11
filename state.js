@@ -54,7 +54,11 @@ export const state = {
     drawingMode: false,
     drawingSegmentKey: null,
     drawingVertices: [],
-    _pendingStopAdd: null
+    _pendingStopAdd: null,
+    // v2.3.4 Network Settings
+    globalMirrors: [],
+    localMirrors: [],
+    overpassMirrors: []
 };
 
 Object.defineProperty(state, 'isSavingLocally', {
