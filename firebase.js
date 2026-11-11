@@ -31,7 +31,7 @@ export function buildWorkspacePayload() {
         populationGridOffset: state.populationGridOffset,
         inventoryMode: state.inventoryMode,
         segmentCache: state.segmentCache,
-        segmentOverrides: state.segmentOverrides || {}, // v2.3.2
+        segmentOverrides: state.segmentOverrides || {},
         ownerId: state.currentWorkspaceOwnerId,
         weights: state.weights || { edu: 4, health: 3, retail: 2, food: 1, office: 3.5, massive: 10 },
         sliders: state.sliders,
@@ -147,14 +147,27 @@ export function setupRealtimeListener() {
             for (let id in state.stopDatabase) {
                 let s = state.stopDatabase[id];
                 s.lat = parseFloat(s.lat); s.lon = parseFloat(s.lon);
+                s.rawPopulation = parseInt(s.rawPopulation) || s.population || 0;
                 s.population = parseInt(s.population) || 0;
-                s.pois = parseInt(s.pois) || 0;
                 s.residentialRatio = s.residentialRatio !== undefined ? s.residentialRatio : null;
                 s.dataVersion = 0;
                 if (!s.stopType) s.stopType = "bus";
                 if (!s.populationSource) s.populationSource = "estimate";
                 if (s.populationSource === "estimate" && !s.populationSourceReason) s.populationSourceReason = "unknown";
                 if (!s.poisSource) s.poisSource = "estimate";
+                // v2.3.3 Migration: convert old single 'pois' field into raw categories
+                if (s.pois !== undefined) {
+                    s.pois_edu = 0; s.pois_health = 0; s.pois_retail = s.pois; s.pois_food = 0; s.pois_office = 0; s.pois_massive = 0;
+                    delete s.pois;
+                } else {
+                    s.pois_edu = parseInt(s.pois_edu) || 0;
+                    s.pois_health = parseInt(s.pois_health) || 0;
+                    s.pois_retail = parseInt(s.pois_retail) || 0;
+                    s.pois_food = parseInt(s.pois_food) || 0;
+                    s.pois_office = parseInt(s.pois_office) || 0;
+                    s.pois_massive = parseInt(s.pois_massive) || 0;
+                }
+
                 if (s.exclusivePopulation !== undefined && typeof s.exclusivePopulation !== 'number') {
                     delete s.exclusivePopulation;
                 }
@@ -162,7 +175,7 @@ export function setupRealtimeListener() {
             }
 
             state.segmentCache = parsed.segmentCache || {};
-            state.segmentOverrides = parsed.segmentOverrides || {}; // v2.3.2
+            state.segmentOverrides = parsed.segmentOverrides || {};
             let migratedPaths = false;
             for (let id in state.stopDatabase) {
                 const s = state.stopDatabase[id];
