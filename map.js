@@ -1,4 +1,4 @@
-import { state } from './state.js';
+import { state, stopPoiCount, copyPoiFields, zeroPoiFields } from './state.js';
 import { computeRouteOD, bumpStopVersion, invalidateSegmentsForStop, recalculateModel, bumpSegmentCacheVersion } from './math.js';
 import { fetchStopData } from './api.js';
 import { getDistance } from './geo.js';
@@ -88,7 +88,7 @@ function renderPopupData(s) {
 
     let osmPois = 'Pending';
     if (s.poisSource === 'osm') {
-        const total = (s.pois_office || 0) + (s.pois_retail || 0) + (s.pois_factory || 0) + (s.pois_health || 0) + (s.pois_edu || 0) + (s.pois_park || 0) + (s.pois_culture || 0) + (s.pois_transport || 0);
+        const total = stopPoiCount(s);
         osmPois = `<span style="color:#0d6efd; font-weight:bold;">${total.toLocaleString()} total</span>`;
     } else if (s.poisSource === 'baseline') {
         osmPois = `<span style="color:#6c757d;">Failed / Offline</span>`;
@@ -102,7 +102,7 @@ function renderPopupData(s) {
     if (window.baselineGrid) {
         const bl = getBaselineData(s.lat, s.lon);
         if (bl) {
-            const blTotal = (bl.pois_office || 0) + (bl.pois_retail || 0) + (bl.pois_factory || 0) + (bl.pois_health || 0) + (bl.pois_edu || 0) + (bl.pois_park || 0) + (bl.pois_culture || 0) + (bl.pois_transport || 0);
+            const blTotal = stopPoiCount(bl);
             const blResStr = bl.residentialRatio !== null ? ` (${Math.round(bl.residentialRatio * 100)}% Res)` : '';
             blPois = `<span style="color:#495057; font-weight:bold;">${blTotal.toLocaleString()} total${blResStr}</span>`;
         }
@@ -321,11 +321,12 @@ export function drawAllRoutes() {
                                     const result = await fetchStopData(newLatLng.lat, newLatLng.lng); 
                                     const s2 = state.stopDatabase[id];
                                     if (!s2) return;
-                                    s2.rawPopulation = result.rawPopulation; s2.population = result.population; s2.populationSource = result.populationSource;
-                                    s2.pois_office = result.pois_office; s2.pois_retail = result.pois_retail; s2.pois_factory = result.pois_factory;
-                                    s2.pois_health = result.pois_health; s2.pois_edu = result.pois_edu; s2.pois_park = result.pois_park;
-                                    s2.pois_culture = result.pois_culture; s2.pois_transport = result.pois_transport;
-                                    s2.poisSource = result.poisSource; s2.residentialRatio = result.residentialRatio;
+                                    s2.rawPopulation = result.rawPopulation;
+                                    s2.population = result.population;
+                                    s2.populationSource = result.populationSource;
+                                    copyPoiFields(s2, result);
+                                    s2.poisSource = result.poisSource;
+                                    s2.residentialRatio = result.residentialRatio;
                                     bumpStopVersion(id); drawAllRoutes(); recalculateModel(); window.saveState();
                                 } catch (err) { console.error("Drag POI fetch failed:", err); }
                                 finally {
@@ -682,11 +683,11 @@ map.on('click', async (e) => {
     state.stopDatabase[newId] = { 
         id: newId, lat, lon, rawPopulation: 0, population: 0, 
         populationSource: "estimate", populationSourceReason: "pending",
-        pois_office: 0, pois_retail: 0, pois_factory: 0, pois_health: 0, pois_edu: 0, pois_park: 0, pois_culture: 0, pois_transport: 0,
         poisSource: "estimate", residentialRatio: null,
         name: makeWaypoint ? `Waypoint ${state.nextStopId - 1}` : `Stop ${state.nextStopId - 1}`, 
         isWaypoint: makeWaypoint, stopType: "bus", dataVersion: 0 
     };
+    zeroPoiFields(state.stopDatabase[newId]);
     
     if (state.activeRouteName) {
         const activeRoute = state.operators[state.activeOperatorName].routes[state.activeRouteName];
@@ -708,14 +709,7 @@ map.on('click', async (e) => {
             stopRef.population = result.population;
             stopRef.populationSource = result.populationSource;
             stopRef.populationSourceReason = result.populationSourceReason;
-            stopRef.pois_office = result.pois_office;
-            stopRef.pois_retail = result.pois_retail;
-            stopRef.pois_factory = result.pois_factory;
-            stopRef.pois_health = result.pois_health;
-            stopRef.pois_edu = result.pois_edu;
-            stopRef.pois_park = result.pois_park;
-            stopRef.pois_culture = result.pois_culture;
-            stopRef.pois_transport = result.pois_transport;
+            copyPoiFields(stopRef, result);
             stopRef.poisSource = result.poisSource;
             stopRef.residentialRatio = result.residentialRatio;
             bumpStopVersion(newId); drawAllRoutes(); recalculateModel(); window.saveState();
