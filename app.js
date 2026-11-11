@@ -1,64 +1,38 @@
-import { state, copyPoiFields } from './state.js';
+import { state } from './state.js';
+import './busy.js';
 import { drawAllRoutes } from './map.js';
-import { recalculateModel, computeRouteOD, solveBeta0, bumpModelVersion, bumpStopVersion, getAffectedSegmentKeys, invalidateSegmentsForStop, bumpSegmentCacheVersion } from './math.js';
-import { fetchRoadPath, fetchStopData, fetchStopDataBatch } from './api.js';
-import { getDistance } from './geo.js';
-import { loadPopulationGrid, isPopulationGridLoaded, getRawJSONPopulation, populationGrid } from './grid.js';
-import { loadBaselineGrid, getBaselineData } from './baseline.js';
-import { initAuth, saveState, loadWorkspaceList, fetchGlobalConfig, saveGlobalConfigToDb } from './firebase.js';
+import { recalculateModel, solveBeta0, bumpModelVersion } from './math.js';
+import { getNetworkSummary, getProposedMaximalDemand } from './allocation.js';
+import { loadPopulationGrid } from './grid.js';
+import { loadBaselineGrid } from './baseline.js';
+import { initAuth, saveState, loadWorkspaceList } from './firebase.js';
 import { updateUI, syncSlidersToDOM, populateGlobalCalibration, updateCalibSummary, toggleSection } from './ui.js';
 import { openMatrixModal } from './matrix.js';
 import { openNetworkDemandModal } from './places.js';
-import { getNetworkSummary, getProposedMaximalDemand } from './allocation.js';
-import { computeVoronoiExclusiveAsync } from './geometry.js';
-import { getCombinedMirrors, DEFAULT_MIRRORS } from './overpass.js';
+import { backfillPopulationFromJSON, showPopulationErrorBanner } from './network.js';
+import './voronoi.js';
+import './network.js';
+import './mirrors.js';
+import './gridoffset.js';
 import './routes.js';
 import './stops.js';
 import './workspace.js';
 
-let _pendingFetches = state.pendingFetches || 0;
-const _busyLabels = new Map();
-
-function refreshBusyIndicator() {
-    const el = document.getElementById('busyIndicator');
-    if (!el) return;
-    const labels = [..._busyLabels.values()].filter(l => l);
-    const hasWork = _pendingFetches > 0 || labels.length > 0;
-    el.classList.toggle('show', hasWork);
-    if (!hasWork) return;
-    el.textContent = labels.length === 0 ? "⟳ Working…" : "⟳ " + labels.join(" · ");
-}
-
-function setBusyLabel(key, label) {
-    if (label === null || label === undefined) _busyLabels.delete(key);
-    else _busyLabels.set(key, label);
-    refreshBusyIndicator();
-}
-window.setBusyLabel = setBusyLabel;
-
-Object.defineProperty(state, 'pendingFetches', {
-    get() { return _pendingFetches; },
-    set(v) { _pendingFetches = v; refreshBusyIndicator(); },
-    configurable: true
-});
-
+window.saveState = saveState;
+window.loadWorkspaceList = loadWorkspaceList;
 window.canEditWorkspace = function() {
     if (state.isViewingShared) return false;
     if (state.isWorkspaceLocked) return false;
     return true;
 };
-
 window.canEditActiveRoute = function() { 
     if (!state.activeRouteName) return false;
     return window.canEditWorkspace();
 };
-
 window.getProposedMaximalDemand = getProposedMaximalDemand;
 window._getNetworkSummary = getNetworkSummary;
 
-// ─────────────────────────────────────────────────────────────
-// Path Selection Modal
-// ─────────────────────────────────────────────────────────────
+// ── Path Selection Modal ──
 window.openPathSelectionModal = function(fromId, toId, options) {
     const fromName = state.stopDatabase[fromId]?.name || fromId;
     const toName = state.stopDatabase[toId]?.name || toId;
@@ -113,9 +87,7 @@ document.getElementById('psmConfirmBtn')?.addEventListener('click', () => {
     }
 });
 
-// ─────────────────────────────────────────────────────────────
-// Drawing Widget Wiring
-// ─────────────────────────────────────────────────────────────
+// ── Drawing Widget Wiring ──
 document.getElementById('dwCancelTop')?.addEventListener('click', window.cancelSegmentDraw);
 document.getElementById('dwCancelBtn')?.addEventListener('click', window.cancelSegmentDraw);
 document.getElementById('dwSaveBtn')?.addEventListener('click', window.commitSegmentDraw);
@@ -142,20 +114,20 @@ document.getElementById('dwResetBtn')?.addEventListener('click', () => {
     
     if (state.segmentCache[key]) delete state.segmentCache[key];
     
-    bumpSegmentCacheVersion();
+    // Bump segment cache version so dependent caches recompute
+    import('./math.js').then(m => m.bumpSegmentCacheVersion());
+    
     window.cancelSegmentDraw();
     drawAllRoutes();
     recalculateModel();
     saveState();
     
     if (state.activeRouteName && state.activeOperatorName) {
-        window.updateRoutePaths();
+        window.updateRoutePaths?.();
     }
 });
 
-// ─────────────────────────────────────────────────────────────
-// needsReview Modal Handler
-// ─────────────────────────────────────────────────────────────
+// ── needsReview Modal ──
 let _activeReviewKey = null;
 
 window.openReviewModal = function(key) {
@@ -171,7 +143,7 @@ document.getElementById('reviewCancelBtn')?.addEventListener('click', () => {
 document.getElementById('reviewOsrmBtn')?.addEventListener('click', () => {
     if (_activeReviewKey && state.segmentOverrides[_activeReviewKey]) {
         delete state.segmentOverrides[_activeReviewKey];
-        bumpSegmentCacheVersion();
+        import('./math.js').then(m => m.bumpSegmentCacheVersion());
         drawAllRoutes(); recalculateModel(); saveState();
     }
     document.getElementById('needsReviewModal').classList.remove('show');
@@ -184,682 +156,11 @@ document.getElementById('reviewEditBtn')?.addEventListener('click', () => {
     _activeReviewKey = null;
     if (!key) return;
     if (state.segmentOverrides[key]) delete state.segmentOverrides[key];
-    bumpSegmentCacheVersion();
+    import('./math.js').then(m => m.bumpSegmentCacheVersion());
     window.startSegmentDraw(key);
 });
 
-// ─────────────────────────────────────────────────────────────
-// Voronoi orchestration.
-// ─────────────────────────────────────────────────────────────
-let _voronoiJob = null;
-let _voronoiDebounce = null;
-let _voronoiPendingRerun = false;
-let _voronoiGeneration = 0;
-
-function countPendingVoronoi() {
-    let n = 0;
-    for (const id in state.stopDatabase) {
-        const s = state.stopDatabase[id];
-        if (!s || s.isWaypoint) continue;
-        if (s.exclusivePopulation === undefined) n++;
-    }
-    return n;
-}
-
-function updateVoronoiPendingUI() {
-    const banner = document.getElementById('voronoiPendingBanner');
-    if (!banner) return;
-    const pending = countPendingVoronoi();
-    if (pending === 0) {
-        banner.style.display = 'none';
-    } else {
-        banner.style.display = 'block';
-        const text = document.getElementById('voronoiPendingText');
-        if (text) text.innerText = pending;
-    }
-}
-window.updateVoronoiPendingUI = updateVoronoiPendingUI;
-
-async function runVoronoiRecompute() {
-    if (_voronoiJob) {
-        _voronoiPendingRerun = true;
-        return;
-    }
-    if (!populationGrid) return;
-
-    const stops = [];
-    for (const id in state.stopDatabase) {
-        const s = state.stopDatabase[id];
-        if (!s || s.isWaypoint) continue;
-        const lat = parseFloat(s.lat);
-        const lon = parseFloat(s.lon);
-        if (isNaN(lat) || isNaN(lon)) continue;
-        stops.push({ id, lat, lon });
-    }
-    if (stops.length === 0) { updateVoronoiPendingUI(); return; }
-
-    const gen = ++_voronoiGeneration;
-    _voronoiJob = { gen };
-    const isCancelled = () => _voronoiGeneration !== gen;
-
-    setBusyLabel('voronoi', `Refining places (0%)`);
-    updateVoronoiPendingUI();
-
-    try {
-        const exclusive = await computeVoronoiExclusiveAsync(stops, populationGrid, state.populationGridOffset, (done, total) => {
-            if (isCancelled()) return;
-            const pct = Math.floor(done / total * 100);
-            setBusyLabel('voronoi', `Refining places (${pct}%)`);
-        }, isCancelled);
-
-        if (isCancelled() || !exclusive) return;
-
-        let changed = false;
-        for (const id in exclusive) {
-            const s = state.stopDatabase[id];
-            if (!s) continue;
-            if (s.exclusivePopulation !== exclusive[id]) {
-                s.exclusivePopulation = exclusive[id];
-                bumpStopVersion(id);
-                changed = true;
-            }
-        }
-        if (changed) {
-            bumpModelVersion();
-            drawAllRoutes();
-            recalculateModel();
-            saveState();
-        }
-    } catch (e) {
-        console.error("Voronoi recompute failed:", e);
-    } finally {
-        if (_voronoiJob && _voronoiJob.gen === gen) {
-            _voronoiJob = null;
-            setBusyLabel('voronoi', null);
-            updateVoronoiPendingUI();
-            if (_voronoiPendingRerun) {
-                _voronoiPendingRerun = false;
-                setTimeout(() => runVoronoiRecompute(), 0);
-            }
-        }
-    }
-}
-
-async function cancelVoronoiAndWait() {
-    if (_voronoiDebounce) { clearTimeout(_voronoiDebounce); _voronoiDebounce = null; }
-    _voronoiPendingRerun = false;
-    if (!_voronoiJob) return;
-    const targetGen = _voronoiJob.gen;
-    _voronoiGeneration++;
-    while (_voronoiJob && _voronoiJob.gen === targetGen) {
-        await new Promise(r => setTimeout(r, 25));
-    }
-    _voronoiPendingRerun = false;
-}
-
-window.scheduleVoronoiRecompute = function() {
-    if (_voronoiDebounce) clearTimeout(_voronoiDebounce);
-    updateVoronoiPendingUI();
-    _voronoiDebounce = setTimeout(() => {
-        _voronoiDebounce = null;
-        runVoronoiRecompute();
-    }, 1500);
-};
-
-// ── Path healing ──
-let isUpdatingPaths = false;
-let pendingUpdateRoute = null;
-
-async function doUpdateRoutePaths(op, rte) {
-    const route = state.operators[op]?.routes?.[rte];
-    if (!route) return;
-    let pathsUpdated = false; 
-    for (let i = 0; i < route.stopRefs.length - 1; i++) {
-        const s1 = state.stopDatabase[route.stopRefs[i].id]; 
-        const s2 = state.stopDatabase[route.stopRefs[i+1].id];
-        if (!s1 || !s2) continue;
-        const key = `${route.stopRefs[i].id}||${route.stopRefs[i+1].id}`;
-        if (!state.segmentOverrides[key] && !state.segmentCache[key]) { 
-            if (pathsUpdated) await new Promise(r => setTimeout(r, 1100)); 
-            const p1 = { lat: s1.trajectoryLat !== undefined ? s1.trajectoryLat : s1.lat, lon: s1.trajectoryLon !== undefined ? s1.trajectoryLon : s1.lon };
-            const p2 = { lat: s2.trajectoryLat !== undefined ? s2.trajectoryLat : s2.lat, lon: s2.trajectoryLon !== undefined ? s2.trajectoryLon : s2.lon };
-            const path = await fetchRoadPath(p1, p2); 
-            if (path) { state.segmentCache[key] = path; pathsUpdated = true; }
-        }
-    }
-    if (pathsUpdated) {
-        bumpSegmentCacheVersion(); drawAllRoutes(); recalculateModel(); window.saveState();
-    }
-}
-
-window.updateRoutePaths = async function() {
-    const op = state.activeOperatorName;
-    const rte = state.activeRouteName;
-    if (!op || !rte) return;
-    if (isUpdatingPaths) { pendingUpdateRoute = { op, rte }; return; }
-    isUpdatingPaths = true;
-    state.pendingFetches++;
-    setBusyLabel('road', "Fetching road path");
-    try {
-        await doUpdateRoutePaths(op, rte);
-        while (pendingUpdateRoute) {
-            const pending = pendingUpdateRoute; pendingUpdateRoute = null;
-            await doUpdateRoutePaths(pending.op, pending.rte);
-        }
-    } finally {
-        state.pendingFetches--; setBusyLabel('road', null); isUpdatingPaths = false;
-    }
-};
-
-// ── Segment refresh ──
-let isRefreshingSegments = false;
-const pendingDirtyStops = new Set();
-
-async function doRefreshForStop(stopId) {
-    if (!state.stopDatabase[stopId]) return;
-    const keys = getAffectedSegmentKeys(stopId);
-    invalidateSegmentsForStop(stopId);
-    let fetched = 0;
-    for (const key of keys) {
-        if (state.segmentOverrides[key]) continue;
-        if (state.segmentCache[key]) continue;
-        const parts = key.split('||');
-        const s1 = state.stopDatabase[parts[0]];
-        const s2 = state.stopDatabase[parts[1]];
-        if (!s1 || !s2) continue;
-        if (fetched > 0) await new Promise(r => setTimeout(r, 1100));
-        const p1 = { lat: s1.trajectoryLat !== undefined ? s1.trajectoryLat : s1.lat, lon: s1.trajectoryLon !== undefined ? s1.trajectoryLon : s1.lon };
-        const p2 = { lat: s2.trajectoryLat !== undefined ? s2.trajectoryLat : s2.lat, lon: s2.trajectoryLon !== undefined ? s2.trajectoryLon : s2.lon };
-        const path = await fetchRoadPath(p1, p2);
-        if (path && Array.isArray(path) && path.length >= 2) { state.segmentCache[key] = path; fetched++; }
-    }
-    if (fetched > 0) bumpSegmentCacheVersion();
-    drawAllRoutes(); recalculateModel();
-    if (fetched > 0) window.saveState();
-}
-
-window.refreshAffectedSegments = async function(stopId) {
-    if (isRefreshingSegments) { pendingDirtyStops.add(stopId); invalidateSegmentsForStop(stopId); return; }
-    isRefreshingSegments = true;
-    state.pendingFetches++;
-    setBusyLabel('road', "Fetching road path");
-    try {
-        let currentId = stopId;
-        while (currentId) {
-            try { await doRefreshForStop(currentId); } catch (e) { console.error(e); }
-            if (pendingDirtyStops.size > 0) {
-                currentId = pendingDirtyStops.values().next().value;
-                pendingDirtyStops.delete(currentId);
-            } else currentId = null;
-        }
-    } finally {
-        state.pendingFetches--; setBusyLabel('road', null); isRefreshingSegments = false;
-    }
-};
-
-// ── Population backfill ──
-function showPopulationErrorBanner() {
-    const banner = document.getElementById('populationErrorBanner');
-    if (banner) banner.style.display = 'block';
-}
-
-let isBackfillingJSON = false;
-let backfillJSONQueued = false;
-
-async function backfillPopulationFromJSON() {
-    if (!isPopulationGridLoaded()) return;
-    if (isBackfillingJSON) { backfillJSONQueued = true; return; }
-    isBackfillingJSON = true;
-    let updated = 0;
-    try {
-        for (let id in state.stopDatabase) {
-            const s = state.stopDatabase[id];
-            if (!s || s.isWaypoint) continue;
-            if (isNaN(s.lat) || isNaN(s.lon)) continue;
-            const rawPop = getRawJSONPopulation(s.lat, s.lon);
-            if (rawPop === null) continue;
-            const newPop = (s.residentialRatio !== null && s.residentialRatio !== undefined) ? Math.floor(rawPop * s.residentialRatio) : rawPop;
-            if (s.population !== newPop || s.rawPopulation !== rawPop || s.populationSource !== 'json') {
-                s.rawPopulation = rawPop;
-                s.population = newPop; 
-                s.populationSource = 'json'; 
-                s.populationSourceReason = null;
-                bumpStopVersion(id); updated++;
-            }
-        }
-        if (updated > 0) { bumpModelVersion(); recalculateModel(); window.saveState(); }
-    } finally { isBackfillingJSON = false; }
-    drawAllRoutes(); updateRetryButton();
-    if (backfillJSONQueued) { backfillJSONQueued = false; await backfillPopulationFromJSON(); }
-}
-window.backfillPopulationFromJSON = backfillPopulationFromJSON;
-window.backfillPopulation = backfillPopulationFromJSON;
-
-// ── Retry missing OSM data ──
-let isRetryingOsm = false;
-let retryAbortController = null;
-
-function countMissingOsmStops() {
-    let count = 0;
-    for (let id in state.stopDatabase) {
-        const s = state.stopDatabase[id];
-        if (!s || s.isWaypoint) continue;
-        if (isNaN(s.lat) || isNaN(s.lon)) continue;
-        if (s.poisSource === 'osm') continue;
-        count++;
-    }
-    return count;
-}
-window.countMissingOsmStops = countMissingOsmStops;
-
-async function retryMissingOsmData() {
-    if (isRetryingOsm) return;
-    const missing = [];
-    for (let id in state.stopDatabase) {
-        const s = state.stopDatabase[id];
-        if (!s || s.isWaypoint) continue;
-        if (isNaN(s.lat) || isNaN(s.lon)) continue;
-        if (s.poisSource === 'osm') continue;
-        missing.push({ id, lat: s.lat, lon: s.lon });
-    }
-    if (missing.length === 0) return;
-
-    isRetryingOsm = true;
-    state.pendingFetches++;
-    const controller = new AbortController();
-    retryAbortController = controller;
-    updateRetryButton(0, missing.length);
-    setBusyLabel('retry', `Retrying OSM (0/${missing.length})`);
-
-    let updated = 0;
-    const processResult = (idx, r) => {
-        if (!r) return;
-        const id = missing[idx].id;
-        const s = state.stopDatabase[id];
-        if (!s) return;
-        if (r.poisSource === 'osm') {
-            s.rawPopulation = r.rawPopulation; 
-            s.population = r.population; 
-            s.populationSource = r.populationSource;
-            copyPoiFields(s, r);
-            s.poisSource = r.poisSource; 
-            s.residentialRatio = r.residentialRatio;
-            bumpStopVersion(id); updated++;
-        }
-    };
-
-    try {
-        await fetchStopDataBatch(missing, (done, total) => {
-            if (controller.signal.aborted) return;
-            updateRetryButton(done, total);
-            setBusyLabel('retry', `Retrying OSM (${done}/${total})`);
-        }, processResult, controller.signal);
-    } catch (e) { if (e.name !== 'AbortError') console.error("Retry error:", e); }
-    finally {
-        if (updated > 0) { bumpModelVersion(); drawAllRoutes(); recalculateModel(); window.saveState(); }
-        state.pendingFetches--; isRetryingOsm = false;
-        retryAbortController = null;
-        setBusyLabel('retry', null);
-        updateRetryButton();
-    }
-}
-window.retryMissingOsmData = retryMissingOsmData;
-
-function updateRetryButton(done, total) {
-    const btn = document.getElementById('retryMissingOsmBtn');
-    if (!btn) return;
-    if (isRetryingOsm) {
-        btn.innerText = `⏹ Stop Retrying (${done || 0}/${total || 0})…`;
-        btn.disabled = false; btn.style.display = 'block'; return;
-    }
-    if (typeof done === 'number' && typeof total === 'number' && total > 0 && done < total) {
-        btn.innerText = `🔄 Retrying (${done}/${total})…`; btn.style.display = 'block'; return;
-    }
-    const count = countMissingOsmStops();
-    if (count === 0) { btn.style.display = 'none'; btn.disabled = false; }
-    else { btn.style.display = 'block'; btn.disabled = false; btn.innerText = `🔄 Retry Missing OSM Data (${count})`; }
-}
-window.updateRetryButton = updateRetryButton;
-
-// ─────────────────────────────────────────────────────────────
-// Network Settings (Overpass Mirrors)
-// ─────────────────────────────────────────────────────────────
-
-const ADMIN_EMAIL = "admin@example.com"; // REPLACE WITH YOUR EMAIL
-
-function renderMirrorList(containerId, mirrors, isLocal) {
-    const container = document.getElementById(containerId);
-    if (!container) return;
-    container.innerHTML = '';
-    
-    mirrors.forEach((url, idx) => {
-        const row = document.createElement('div');
-        row.className = 'mirror-row';
-        
-        const dot = document.createElement('div');
-        dot.className = 'status-dot';
-        
-        const input = document.createElement('input');
-        input.value = url;
-        input.readOnly = !isLocal && state.currentUserEmail !== ADMIN_EMAIL;
-        
-        row.appendChild(dot);
-        row.appendChild(input);
-        
-        if (isLocal) {
-            input.addEventListener('change', (e) => {
-                const newVal = e.target.value.trim();
-                if (newVal) mirrors[idx] = newVal;
-                else mirrors.splice(idx, 1);
-                saveLocalMirrors();
-                renderMirrorList(containerId, mirrors, isLocal);
-            });
-            
-            const delBtn = document.createElement('button');
-            delBtn.innerText = '✖';
-            delBtn.style.cssText = 'background: none; border: none; color: #dc3545; cursor: pointer; font-weight: bold; font-size: 14px; padding: 0 4px;';
-            delBtn.onclick = () => {
-                mirrors.splice(idx, 1);
-                saveLocalMirrors();
-                renderMirrorList(containerId, mirrors, isLocal);
-            };
-            row.appendChild(delBtn);
-        }
-        
-        container.appendChild(row);
-    });
-}
-
-function saveLocalMirrors() {
-    localStorage.setItem('ufa_local_mirrors', JSON.stringify(state.localMirrors));
-}
-
-async function testMirrors(containerId) {
-    const container = document.getElementById(containerId);
-    if (!container) return;
-    const rows = container.querySelectorAll('.mirror-row');
-    
-    for (const row of rows) {
-        const dot = row.querySelector('.status-dot');
-        const input = row.querySelector('input');
-        let url = input.value.trim();
-        
-        if (!url) continue;
-        if (!url.startsWith('http')) url = 'https://' + url;
-        
-        dot.className = 'status-dot testing';
-        
-        try {
-            const controller = new AbortController();
-            const timeoutId = setTimeout(() => controller.abort(), 5000);
-            
-            const resp = await fetch(url, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                body: 'data=' + encodeURIComponent('[out:json];node(1);out;'),
-                signal: controller.signal
-            });
-            clearTimeout(timeoutId);
-            
-            if (resp.ok) {
-                dot.className = 'status-dot success';
-            } else {
-                dot.className = 'status-dot error';
-            }
-        } catch (e) {
-            dot.className = 'status-dot error';
-        }
-    }
-}
-
-document.getElementById('openNetworkSettingsBtn')?.addEventListener('click', async () => {
-    // Load local overrides from storage
-    try {
-        const stored = localStorage.getItem('ufa_local_mirrors');
-        if (stored) state.localMirrors = JSON.parse(stored);
-    } catch (e) {}
-
-    // v2.3.5: await the live global config before seeding, so we never save defaults
-    // over the real list when the bootstrap fetch hasn't resolved yet.
-    try {
-        await fetchGlobalConfig();
-    } catch (e) {
-        console.warn("Network Settings: could not refresh global mirrors — using cached values.", e);
-    }
-
-    // If global mirrors are still empty, seed the UI with the hardcoded defaults so the admin can see/edit them
-    if (state.globalMirrors.length === 0) {
-        state.globalMirrors = [...DEFAULT_MIRRORS];
-    }
-    
-    renderMirrorList('globalMirrorsList', state.globalMirrors, false);
-    renderMirrorList('localMirrorsList', state.localMirrors, true);
-    
-    const saveGlobalBtn = document.getElementById('saveGlobalMirrorsBtn');
-    if (saveGlobalBtn) {
-        saveGlobalBtn.style.display = (state.currentUserEmail === ADMIN_EMAIL) ? 'inline-block' : 'none';
-    }
-    
-    document.getElementById('networkSettingsModal').classList.add('show');
-});
-
-document.getElementById('closeNetworkSettingsBtn')?.addEventListener('click', () => {
-    document.getElementById('networkSettingsModal').classList.remove('show');
-});
-
-document.getElementById('addMirrorBtn')?.addEventListener('click', () => {
-    const input = document.getElementById('newMirrorInput');
-    let url = input.value.trim();
-    
-    if (url) {
-        if (!url.startsWith('http')) url = 'https://' + url;
-        state.localMirrors.push(url);
-        input.value = '';
-        saveLocalMirrors();
-        renderMirrorList('localMirrorsList', state.localMirrors, true);
-    }
-});
-
-// Allow pressing Enter in the input field to add
-document.getElementById('newMirrorInput')?.addEventListener('keypress', (e) => {
-    if (e.key === 'Enter') {
-        document.getElementById('addMirrorBtn')?.click();
-    }
-});
-
-document.getElementById('saveLocalMirrorsBtn')?.addEventListener('click', () => {
-    saveLocalMirrors();
-    alert("Local overrides saved to your device.");
-});
-
-document.getElementById('testGlobalMirrorsBtn')?.addEventListener('click', () => testMirrors('globalMirrorsList'));
-document.getElementById('testLocalMirrorsBtn')?.addEventListener('click', () => testMirrors('localMirrorsList'));
-
-document.getElementById('saveGlobalMirrorsBtn')?.addEventListener('click', async () => {
-    if (state.currentUserEmail !== ADMIN_EMAIL) return alert("Only the administrator can save global mirrors.");
-    
-    const container = document.getElementById('globalMirrorsList');
-    const inputs = container.querySelectorAll('input');
-    const newMirrors = Array.from(inputs).map(i => i.value.trim()).filter(Boolean);
-    
-    if (await saveGlobalConfigToDb(newMirrors)) {
-        state.globalMirrors = newMirrors;
-        alert("Global mirrors updated successfully.");
-    } else {
-        alert("Failed to update global mirrors. Check your Firebase permissions.");
-    }
-});
-
-// ─────────────────────────────────────────────────────────────
-// Grid offset controls
-// ─────────────────────────────────────────────────────────────
-function updateGridOffsetUI() {
-    const isOwner = state.currentUserId && state.currentUserId === state.currentWorkspaceOwnerId;
-    const btn = document.getElementById('openGridOffsetBtn');
-    if (btn) btn.style.display = isOwner ? 'block' : 'none';
-
-    const target = state._alignTarget || 'pop';
-    document.getElementById('gridOffsetTarget').value = target;
-    
-    const activePreview = target === 'pop' ? state._previewGridOffset : state._previewBaselineOffset;
-    const activeOffset = target === 'pop' ? state.populationGridOffset : state.baselineGridOffset;
-
-    const current = activePreview || activeOffset || {x: 0, y: 0};
-    document.getElementById('grid_offset_x').value = current.x;
-    document.getElementById('grid_offset_y').value = current.y;
-}
-
-window.openGridOffsetModal = function() {
-    if (state.currentUserId !== state.currentWorkspaceOwnerId) return;
-    state._alignTarget = 'pop';
-    state._previewGridOffset = { ...state.populationGridOffset };
-    state._previewBaselineOffset = { ...state.baselineGridOffset };
-    
-    state.showPopulationGrid = true;
-    state.showBaselineGrid = true;
-    document.getElementById('populationGridToggle').checked = true;
-    document.getElementById('baselineGridToggle').checked = true;
-    
-    updateGridOffsetUI(); drawAllRoutes();
-    document.getElementById('gridOffsetModal').classList.add('show');
-};
-
-window.nudgeGrid = function(x, y) {
-    if (state._alignTarget === 'pop') {
-        if (!state._previewGridOffset) state._previewGridOffset = { ...state.populationGridOffset };
-        state._previewGridOffset.x += x; state._previewGridOffset.y += y;
-    } else {
-        if (!state._previewBaselineOffset) state._previewBaselineOffset = { ...state.baselineGridOffset };
-        state._previewBaselineOffset.x += x; state._previewBaselineOffset.y += y;
-    }
-    updateGridOffsetUI(); drawAllRoutes();
-};
-
-window.resetGridOffset = function() {
-    if (state._alignTarget === 'pop') {
-        state._previewGridOffset = { x: 0, y: 0 };
-    } else {
-        state._previewBaselineOffset = { x: 0, y: 0 };
-    }
-    updateGridOffsetUI(); drawAllRoutes();
-};
-
-window.applyGridOffset = async function() {
-    let popChanged = false;
-    let baselineChanged = false;
-
-    if (state._previewGridOffset) {
-        if (state._previewGridOffset.x !== state.populationGridOffset.x || state._previewGridOffset.y !== state.populationGridOffset.y) {
-            popChanged = true;
-            state.populationGridOffset = { ...state._previewGridOffset };
-            for (const id in state.stopDatabase) {
-                const s = state.stopDatabase[id];
-                if (!s || s.isWaypoint) continue;
-                delete s.exclusivePopulation;
-                bumpStopVersion(id);
-            }
-        }
-    }
-
-    if (state._previewBaselineOffset) {
-        if (state._previewBaselineOffset.x !== state.baselineGridOffset.x || state._previewBaselineOffset.y !== state.baselineGridOffset.y) {
-            baselineChanged = true;
-            state.baselineGridOffset = { ...state._previewBaselineOffset };
-        }
-    }
-
-    state._previewGridOffset = null;
-    state._previewBaselineOffset = null;
-
-    if (popChanged) {
-        updateVoronoiPendingUI();
-        await cancelVoronoiAndWait();
-        await runVoronoiRecompute();
-        let updated = 0;
-        for (let id in state.stopDatabase) {
-            const s = state.stopDatabase[id];
-            if (!s || s.isWaypoint || isNaN(s.lat) || isNaN(s.lon)) continue;
-            const rawPop = getRawJSONPopulation(s.lat, s.lon);
-            if (rawPop !== null) {
-                s.populationSource = "json"; s.populationSourceReason = null;
-                s.rawPopulation = rawPop;
-                s.population = (s.residentialRatio !== null && s.residentialRatio !== undefined) ? Math.floor(rawPop * s.residentialRatio) : rawPop;
-                bumpStopVersion(id); updated++;
-            }
-        }
-        if (updated > 0) { bumpModelVersion(); recalculateModel(); }
-    }
-
-    if (baselineChanged) {
-        setBusyLabel('baseline_refresh', 'Refreshing baseline POIs');
-        let updated = 0;
-        for (let id in state.stopDatabase) {
-            const s = state.stopDatabase[id];
-            if (!s || s.isWaypoint || s.poisSource !== 'baseline') continue;
-            const bl = getBaselineData(s.lat, s.lon);
-            if (bl) {
-                s.pois_office = bl.pois_office;
-                s.pois_retail = bl.pois_retail;
-                s.pois_factory = bl.pois_factory;
-                s.pois_health = bl.pois_health;
-                s.pois_edu = bl.pois_edu;
-                s.pois_park = bl.pois_park;
-                s.pois_culture = bl.pois_culture;
-                s.pois_transport = bl.pois_transport;
-                s.residentialRatio = bl.residentialRatio;
-                bumpStopVersion(id);
-                updated++;
-            }
-        }
-        setBusyLabel('baseline_refresh', null);
-        if (updated > 0) { bumpModelVersion(); recalculateModel(); }
-    }
-
-    drawAllRoutes(); saveState();
-    document.getElementById('gridOffsetModal').classList.remove('show');
-};
-
-window.cancelGridOffset = function() {
-    state._previewGridOffset = null;
-    state._previewBaselineOffset = null;
-    updateGridOffsetUI(); drawAllRoutes();
-    document.getElementById('gridOffsetModal').classList.remove('show');
-};
-
-document.getElementById('openGridOffsetBtn')?.addEventListener('click', window.openGridOffsetModal);
-document.getElementById('applyGridOffsetBtn')?.addEventListener('click', window.applyGridOffset);
-document.getElementById('cancelGridOffsetBtn')?.addEventListener('click', window.cancelGridOffset);
-document.getElementById('resetGridOffsetBtn')?.addEventListener('click', window.resetGridOffset);
-
-document.getElementById('gridOffsetTarget')?.addEventListener('change', (e) => {
-    state._alignTarget = e.target.value;
-    updateGridOffsetUI();
-});
-
-document.getElementById('grid_offset_x')?.addEventListener('change', (e) => {
-    const val = parseFloat(e.target.value) || 0;
-    if (state._alignTarget === 'pop') {
-        if (!state._previewGridOffset) state._previewGridOffset = { ...state.populationGridOffset };
-        state._previewGridOffset.x = val;
-    } else {
-        if (!state._previewBaselineOffset) state._previewBaselineOffset = { ...state.baselineGridOffset };
-        state._previewBaselineOffset.x = val;
-    }
-    drawAllRoutes();
-});
-document.getElementById('grid_offset_y')?.addEventListener('change', (e) => {
-    const val = parseFloat(e.target.value) || 0;
-    if (state._alignTarget === 'pop') {
-        if (!state._previewGridOffset) state._previewGridOffset = { ...state.populationGridOffset };
-        state._previewGridOffset.y = val;
-    } else {
-        if (!state._previewBaselineOffset) state._previewBaselineOffset = { ...state.baselineGridOffset };
-        state._previewBaselineOffset.y = val;
-    }
-    drawAllRoutes();
-});
-window.addEventListener('stateUpdated', updateGridOffsetUI);
-
+// ── Overlap Modal ──
 window.openOverlapModal = function() {
     if (!state.activeRouteName || !state.activeOperatorName) return alert("Select a route first.");
     const select = document.getElementById('overlapTargetSelect');
@@ -891,11 +192,17 @@ window.runOverlapAnalysis = function() {
     if (activeStops.length === 0 || targetStops.length === 0) {
         resultsEl.style.display = 'block'; resultsEl.innerHTML = '⚠️ One of the routes has no valid stops to compare.'; return;
     }
+    // Inline getDistance — small enough not to warrant an import
+    const dist = (lat1, lon1, lat2, lon2) => {
+        const R = 6371; const dLat = (lat2 - lat1) * Math.PI / 180; const dLon = (lon2 - lon1) * Math.PI / 180;
+        const a = Math.sin(dLat/2) * Math.sin(dLat/2) + Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLon/2) * Math.sin(dLon/2);
+        return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+    };
     const overlaps = [];
     for (const s1 of activeStops) {
         for (const s2 of targetStops) {
-            const dist = getDistance(s1.lat, s1.lon, s2.lat, s2.lon);
-            if (dist <= 0.4) { overlaps.push({ active: s1.name, target: s2.name, dist }); break; }
+            const d = dist(s1.lat, s1.lon, s2.lat, s2.lon);
+            if (d <= 0.4) { overlaps.push({ active: s1.name, target: s2.name, dist: d }); break; }
         }
     }
     const pct = ((overlaps.length / activeStops.length) * 100).toFixed(1);
@@ -908,6 +215,7 @@ window.runOverlapAnalysis = function() {
     resultsEl.style.display = 'block'; resultsEl.innerHTML = html;
 };
 
+// ── Global Calibration Modal ──
 let calibOpenB0 = null;
 let calibPreviewActive = false;
 
@@ -966,6 +274,7 @@ document.getElementById('calibResetBtn')?.addEventListener('click', () => {
     populateGlobalCalibration();
 });
 
+// ── Standard UI event handlers ──
 document.getElementById('workspaceSelect')?.addEventListener('change', (e) => { const id = e.target.value; if (!id) return; localStorage.setItem('myWorkspaceId', id); window.location.href = `${window.location.pathname}?workspace=${id}`; });
 document.getElementById('addStopToggle')?.addEventListener('click', window.toggleAddMode);
 document.getElementById('routeSelect')?.addEventListener('change', (e) => { 
@@ -989,17 +298,10 @@ document.getElementById('openCalibrationBtn')?.addEventListener('click', () => {
     document.getElementById('calibrationModal').classList.add('show');
 });
 document.getElementById('closeCalibrationBtn')?.addEventListener('click', () => { document.getElementById('calibrationModal').classList.remove('show'); });
-
 document.getElementById('openNetworkDemandBtn')?.addEventListener('click', openNetworkDemandModal);
 document.getElementById('closeNetworkDemandBtn')?.addEventListener('click', () => {
     document.getElementById('networkDemandModal').classList.remove('show');
 });
-
-document.getElementById('retryMissingOsmBtn')?.addEventListener('click', async () => {
-    if (isRetryingOsm) { if (retryAbortController) retryAbortController.abort(); return; }
-    await retryMissingOsmData();
-});
-
 document.getElementById('renameWorkspaceBtn')?.addEventListener('click', window.renameWorkspace);
 document.getElementById('forkWorkspaceBtn')?.addEventListener('click', window.forkWorkspace);
 document.getElementById('newWorkspaceBtn')?.addEventListener('click', window.createEmptyWorkspace);
@@ -1007,9 +309,26 @@ document.getElementById('deleteWorkspaceBtn')?.addEventListener('click', window.
 document.getElementById('toggleAdvancedBtn')?.addEventListener('click', window.toggleAdvancedInput);
 document.getElementById('loadWorkspaceBtn')?.addEventListener('click', window.loadWorkspaceById);
 document.getElementById('shareBtn')?.addEventListener('click', window.copyShareLink);
-
 document.getElementById('newRouteBtn')?.addEventListener('click', window.createNewRoute);
 document.getElementById('newOperatorBtn')?.addEventListener('click', window.createNewOperator);
+document.getElementById('openOverlapBtn')?.addEventListener('click', window.openOverlapModal);
+document.getElementById('closeOverlapModalBtn')?.addEventListener('click', () => {
+    document.getElementById('overlapModal').classList.remove('show');
+});
+document.getElementById('runOverlapAnalysisBtn')?.addEventListener('click', window.runOverlapAnalysis);
+document.getElementById('openMatrixBtn')?.addEventListener('click', openMatrixModal);
+document.getElementById('closeMatrixModalBtn')?.addEventListener('click', () => {
+    document.getElementById('matrixModal').classList.remove('show');
+});
+document.getElementById('globalLockBtn')?.addEventListener('click', () => {
+    if (state.isViewingShared) return;
+    state.isWorkspaceLocked = !state.isWorkspaceLocked;
+    window.updateUI(); saveState(true);
+});
+document.getElementById('clearBtn')?.addEventListener('click', () => {
+    if (!state.activeOperatorName || !state.activeRouteName) return;
+    window.clearRouteStops(state.activeOperatorName, state.activeRouteName);
+});
 
 document.getElementById('closeRouteSettingsBtn')?.addEventListener('click', () => {
     document.getElementById('routeSettingsModal').classList.remove('show');
@@ -1051,28 +370,7 @@ document.getElementById('applyRouteSettingsBtn')?.addEventListener('click', () =
     window.currentSettingsContext = null;
 });
 
-document.getElementById('openOverlapBtn')?.addEventListener('click', window.openOverlapModal);
-document.getElementById('closeOverlapModalBtn')?.addEventListener('click', () => {
-    document.getElementById('overlapModal').classList.remove('show');
-});
-document.getElementById('runOverlapAnalysisBtn')?.addEventListener('click', window.runOverlapAnalysis);
-
-document.getElementById('openMatrixBtn')?.addEventListener('click', openMatrixModal);
-document.getElementById('closeMatrixModalBtn')?.addEventListener('click', () => {
-    document.getElementById('matrixModal').classList.remove('show');
-});
-
-document.getElementById('globalLockBtn')?.addEventListener('click', () => {
-    if (state.isViewingShared) return;
-    state.isWorkspaceLocked = !state.isWorkspaceLocked;
-    window.updateUI(); saveState(true);
-});
-
-document.getElementById('clearBtn')?.addEventListener('click', () => {
-    if (!state.activeOperatorName || !state.activeRouteName) return;
-    window.clearRouteStops(state.activeOperatorName, state.activeRouteName);
-});
-
+// ── Calibration slider handlers ──
 const sliderBounds = {
     b0: { min: 0.1, max: 10, step: 0.1 },
     b1: { min: 0.5, max: 2.5, step: 0.05 },
@@ -1152,38 +450,33 @@ document.querySelectorAll('.section-header').forEach(header => {
     header.addEventListener('click', () => { const targetId = header.getAttribute('data-target'); if (targetId) toggleSection(targetId); });
 });
 
-window.addEventListener('stateUpdated', () => { updateVoronoiPendingUI(); });
-
-// ─────────────────────────────────────────────────────────────
-// BOOTSTRAP
-// ─────────────────────────────────────────────────────────────
-window.saveState = saveState;
-window.loadWorkspaceList = loadWorkspaceList;
-
+// ── Bootstrap ──
 initAuth();
 
-fetchGlobalConfig().then(() => {
-    console.log("Global mirrors loaded from Firebase.");
+import('./firebase.js').then(({ fetchGlobalConfig }) => {
+    fetchGlobalConfig().then(() => {
+        console.log("Global mirrors loaded from Firebase.");
+    });
 });
 
-setBusyLabel('grid', "Loading population data");
+window.setBusyLabel('grid', "Loading population data");
 loadPopulationGrid().then(async () => {
-    setBusyLabel('grid', null);
+    window.setBusyLabel('grid', null);
     await backfillPopulationFromJSON();
 }).catch((e) => {
     console.error("Population grid load failed:", e);
-    setBusyLabel('grid', null);
+    window.setBusyLabel('grid', null);
     showPopulationErrorBanner();
 });
 
-setBusyLabel('baseline', "Loading baseline data");
+window.setBusyLabel('baseline', "Loading baseline data");
 loadBaselineGrid().then(() => {
-    setBusyLabel('baseline', null);
+    window.setBusyLabel('baseline', null);
     drawAllRoutes();
 }).catch((e) => {
     console.warn("Baseline load failed:", e);
-    setBusyLabel('baseline', null);
+    window.setBusyLabel('baseline', null);
 });
 
 updateUI();
-updateVoronoiPendingUI();
+import('./voronoi.js').then(({ updateVoronoiPendingUI }) => updateVoronoiPendingUI());
