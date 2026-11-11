@@ -131,8 +131,8 @@ export function syncSlidersToDOM() {
     if(document.getElementById('colorModeSelect')) document.getElementById('colorModeSelect').value = state.globalColorMode;
     if(document.getElementById('catchmentToggle')) document.getElementById('catchmentToggle').checked = state.showCatchment;
     if(document.getElementById('inventoryToggle')) document.getElementById('inventoryToggle').checked = state.inventoryMode;
-    if(document.getElementById('populationGridToggle')) document.getElementById('populationGridToggle').checked = state.showPopulationGrid;
-    if(document.getElementById('baselineGridToggle')) document.getElementById('baselineGridToggle').checked = state.showBaselineGrid;
+    
+    if (document.getElementById('gridLayerSelect')) document.getElementById('gridLayerSelect').value = state.activeGridLayer || 'none';
     
     ['b0', 'b1', 'b2'].forEach(id => {
         const el = document.getElementById('modal_' + id);
