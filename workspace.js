@@ -22,6 +22,7 @@ function blankWorkspacePayload(name, currentUserEmail) {
         showPopulationGrid: false,
         showBaselineGrid: false,
         populationGridOffset: { x: 0, y: 0 },
+        baselineGridOffset: { x: 0, y: 0 },
         nextStopId: 1,
         activeRouteName: null,
         activeOperatorName: null,
@@ -30,7 +31,8 @@ function blankWorkspacePayload(name, currentUserEmail) {
         showCatchment: false,
         sliders: { b0: 1.5, b1: 1.0, b2: 1.3 },
         tripPenalty: { minKm: 0.4, fullKm: 1.0 },
-        weights: { edu: 4, health: 3, retail: 2, food: 1, office: 3.5, massive: 10 },
+        modelConstants: { speedKmH: 18.0, waitTimeMin: 1.5, gravityScale: 0.01 },
+        weights: { office: 3.5, retail: 2.0, factory: 2.0, health: 3.0, edu: 4.0, park: 1.0, culture: 2.0, transport: 5.0 },
         placeNameOverrides: {},
         allocationSensitivity: 5,
         _migratedBeta0_2_3_1: false
@@ -173,12 +175,28 @@ window.importWorkspace = function(e) {
             
             state.stopDatabase = parsed.stopDatabase;
             
-            // Migration for old stops
             for (let id in state.stopDatabase) {
                 let s = state.stopDatabase[id];
                 if (s.pois !== undefined) {
-                    s.pois_edu = 0; s.pois_health = 0; s.pois_retail = s.pois; s.pois_food = 0; s.pois_office = 0; s.pois_massive = 0;
+                    s.pois_office = 0; s.pois_retail = s.pois; s.pois_factory = 0; s.pois_health = 0; s.pois_edu = 0; s.pois_park = 0; s.pois_culture = 0; s.pois_transport = 0;
                     delete s.pois;
+                }
+                if (s.pois_massive !== undefined || s.pois_food !== undefined) {
+                    s.pois_office = s.pois_office || 0;
+                    s.pois_retail = (s.pois_retail || 0) + (s.pois_food || 0);
+                    s.pois_factory = s.pois_factory || 0;
+                    s.pois_health = s.pois_health || 0;
+                    s.pois_edu = s.pois_edu || 0;
+                    s.pois_park = s.pois_park || 0;
+                    s.pois_culture = s.pois_culture || 0;
+                    s.pois_transport = s.pois_transport || 0;
+                    const massive = s.pois_massive || 0;
+                    if (massive > 0) {
+                        s.pois_edu += Math.ceil(massive / 2);
+                        s.pois_health += Math.floor(massive / 2);
+                    }
+                    delete s.pois_massive;
+                    delete s.pois_food;
                 }
             }
 
@@ -188,7 +206,9 @@ window.importWorkspace = function(e) {
             state.segmentOverrides = parsed.segmentOverrides || {};
             state.sliders = parsed.sliders || { b0: 1.5, b1: 1.0, b2: 1.3 };
             state.tripPenalty = parsed.tripPenalty || { minKm: 0.4, fullKm: 1.0 };
+            state.modelConstants = parsed.modelConstants || { speedKmH: 18.0, waitTimeMin: 1.5, gravityScale: 0.01 };
             state.populationGridOffset = parsed.populationGridOffset || { x: 0, y: 0 };
+            state.baselineGridOffset = parsed.baselineGridOffset || { x: 0, y: 0 };
             state.showBaselineGrid = parsed.showBaselineGrid || false;
             
             if (parsed.activeRouteName) state.activeRouteName = parsed.activeRouteName;
@@ -216,13 +236,15 @@ window.importWorkspace = function(e) {
                     return isNaN(n) ? d : n;
                 };
                 state.weights = {
-                    edu: wn(parsed.weights.edu, 4), health: wn(parsed.weights.health, 3),
-                    retail: wn(parsed.weights.retail, 2), food: wn(parsed.weights.food, 1),
-                    office: wn(parsed.weights.office, 3.5), massive: wn(parsed.weights.massive, 10)
+                    office: wn(parsed.weights.office, 3.5), 
+                    retail: wn(parsed.weights.retail, 2.0), 
+                    factory: wn(parsed.weights.factory, 2.0),
+                    health: wn(parsed.weights.health, 3.0), 
+                    edu: wn(parsed.weights.edu, 4.0), 
+                    park: wn(parsed.weights.park, 1.0),
+                    culture: wn(parsed.weights.culture, 2.0), 
+                    transport: wn(parsed.weights.transport, 5.0)
                 };
-                const wids = ['w_edu', 'w_health', 'w_retail', 'w_food', 'w_office', 'w_massive'];
-                const wkeys = ['edu', 'health', 'retail', 'food', 'office', 'massive'];
-                wids.forEach((id, i) => { const el = document.getElementById(id); if (el) el.value = state.weights[wkeys[i]]; });
             }
 
             saveState(true);
