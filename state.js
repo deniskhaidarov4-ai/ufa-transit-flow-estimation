@@ -50,7 +50,9 @@ export const state = {
     // v2.3.2 — Drawing Mode
     drawingMode: false,
     drawingSegmentKey: null,
-    drawingVertices: []
+    drawingVertices: [],
+    // v2.3.2.5 — Path Selection Modal
+    _pendingStopAdd: null
 };
 
 Object.defineProperty(state, 'isSavingLocally', {
