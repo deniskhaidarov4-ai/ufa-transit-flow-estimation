@@ -519,6 +519,12 @@ function updateRetryButton(done, total) {
 window.updateRetryButton = updateRetryButton;
 
 // ── Bootstrap ──
+window.saveState = saveState;
+window.loadWorkspaceList = loadWorkspaceList;
+
+// v2.3.3 Fix: Initialize auth before other UI rendering
+initAuth();
+
 setBusyLabel('grid', "Loading population data");
 loadPopulationGrid().then(async () => {
     setBusyLabel('grid', null);
@@ -537,9 +543,6 @@ loadBaselineGrid().then(() => {
     console.warn("Baseline load failed:", e);
     setBusyLabel('baseline', null);
 });
-
-window.saveState = saveState;
-window.loadWorkspaceList = loadWorkspaceList;
 
 // ── Grid offset controls ──
 function updateGridOffsetUI() {
@@ -905,7 +908,3 @@ window.addEventListener('stateUpdated', () => { updateVoronoiPendingUI(); });
 // ─────────────────────────────────────────────────────────────
 updateUI();
 updateVoronoiPendingUI();
-
-// v2.3.3 Fix: initAuth() moved to the very end so all window.* 
-// globals are registered before Firebase fires onAuthStateChanged.
-initAuth(); 
