@@ -57,8 +57,7 @@ export const state = {
     _pendingStopAdd: null,
     // v2.3.4 Network Settings
     globalMirrors: [],
-    localMirrors: [],
-    overpassMirrors: []
+    localMirrors: []
 };
 
 Object.defineProperty(state, 'isSavingLocally', {
