@@ -131,9 +131,9 @@ export function recalculateModel() {
             return;
         }
 
-        const routeStopRefs = state.operators[state.activeOperatorName]?.routes[state.activeRouteName]?.stopRefs || [];
+        const routeStopRefs = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.stopRefs || [];
         const canEdit = window.canEditActiveRoute();
-        const routeCategory = state.operators[state.activeOperatorName]?.routes[state.activeRouteName]?.category || 'current';
+        const routeCategory = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.category || 'current';
 
         const manageStopsSig = routeStopRefs.map(r => `${r.id}:${r.isEndStop ? 1 : 0}:${state.stopDatabase[r.id]?.name || ''}:${state.stopDatabase[r.id]?.isWaypoint ? 1 : 0}:${state.stopDatabase[r.id]?.population || 0}:${state.stopDatabase[r.id]?.pois || 0}`).join('|') + `_${canEdit}`;
 
