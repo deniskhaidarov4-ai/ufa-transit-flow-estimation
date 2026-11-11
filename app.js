@@ -57,6 +57,65 @@ window.getProposedMaximalDemand = getProposedMaximalDemand;
 window._getNetworkSummary = getNetworkSummary;
 
 // ─────────────────────────────────────────────────────────────
+// v2.3.2.5 Path Selection Modal
+// ─────────────────────────────────────────────────────────────
+window.openPathSelectionModal = function(fromId, toId, options) {
+    const fromName = state.stopDatabase[fromId]?.name || fromId;
+    const toName = state.stopDatabase[toId]?.name || toId;
+    
+    document.getElementById('psm_fromName').innerText = fromName;
+    document.getElementById('psm_toName').innerText = toName;
+    
+    const list = document.getElementById('psm_optionsList');
+    list.innerHTML = '';
+    
+    // Always offer Direct connection as fallback
+    const allOptions = [...options, []]; // Empty array = Direct
+    
+    allOptions.forEach((path, idx) => {
+        const li = document.createElement('label');
+        li.className = `psm-option ${idx === 0 ? 'selected' : ''}`;
+        
+        let labelText = 'Direct connection (No waypoints)';
+        if (path.length > 0) {
+            const wNames = path.map(id => state.stopDatabase[id]?.name || id);
+            labelText = `Via ${wNames.join(' ➡️ ')}`;
+        }
+        
+        li.innerHTML = `
+            <input type="radio" name="psm_path" value="${idx}" ${idx === 0 ? 'checked' : ''}>
+            <span>${labelText}</span>
+        `;
+        
+        li.addEventListener('click', () => {
+            list.querySelectorAll('.psm-option').forEach(el => el.classList.remove('selected'));
+            li.classList.add('selected');
+            li.querySelector('input').checked = true;
+        });
+        
+        list.appendChild(li);
+    });
+
+    document.getElementById('pathSelectionModal').classList.add('show');
+};
+
+document.getElementById('psmCancelBtn')?.addEventListener('click', () => {
+    document.getElementById('pathSelectionModal').classList.remove('show');
+    state._pendingStopAdd = null;
+});
+
+document.getElementById('psmConfirmBtn')?.addEventListener('click', () => {
+    const selected = document.querySelector('input[name="psm_path"]:checked');
+    if (!selected) return;
+    const idx = parseInt(selected.value);
+    if (state._pendingStopAdd) {
+        // Note: If idx corresponds to the last option (empty array), it acts as Direct.
+        const isDirect = idx === state._pendingStopAdd.options.length;
+        window.confirmAddStopWithWaypoints(isDirect ? -1 : idx);
+    }
+});
+
+// ─────────────────────────────────────────────────────────────
 // v2.3.2.3 Drawing Widget Wiring
 // ─────────────────────────────────────────────────────────────
 document.getElementById('dwCancelTop')?.addEventListener('click', window.cancelSegmentDraw);
@@ -264,7 +323,6 @@ async function doUpdateRoutePaths(op, rte) {
         const key = `${route.stopRefs[i].id}||${route.stopRefs[i+1].id}`;
         if (!state.segmentOverrides[key] && !state.segmentCache[key]) { 
             if (pathsUpdated) await new Promise(r => setTimeout(r, 1100)); 
-            // v2.3.2.4: Use trajectory points if they exist to prevent visual gaps
             const p1 = { lat: s1.trajectoryLat !== undefined ? s1.trajectoryLat : s1.lat, lon: s1.trajectoryLon !== undefined ? s1.trajectoryLon : s1.lon };
             const p2 = { lat: s2.trajectoryLat !== undefined ? s2.trajectoryLat : s2.lat, lon: s2.trajectoryLon !== undefined ? s2.trajectoryLon : s2.lon };
             const path = await fetchRoadPath(p1, p2); 
@@ -312,7 +370,6 @@ async function doRefreshForStop(stopId) {
         const s2 = state.stopDatabase[parts[1]];
         if (!s1 || !s2) continue;
         if (fetched > 0) await new Promise(r => setTimeout(r, 1100));
-        // v2.3.2.4: Use trajectory points if they exist
         const p1 = { lat: s1.trajectoryLat !== undefined ? s1.trajectoryLat : s1.lat, lon: s1.trajectoryLon !== undefined ? s1.trajectoryLon : s1.lon };
         const p2 = { lat: s2.trajectoryLat !== undefined ? s2.trajectoryLat : s2.lat, lon: s2.trajectoryLon !== undefined ? s2.trajectoryLon : s2.lon };
         const path = await fetchRoadPath(p1, p2);
