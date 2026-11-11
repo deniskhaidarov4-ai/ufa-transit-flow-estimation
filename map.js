@@ -156,10 +156,10 @@ export function drawPopulationGrid() {
     }
 }
 
-// v2.3.3.4: Draws 200m baseline grid. No aggregation needed.
+// Draws baseline grid, now respecting populationGridOffset
 export function drawBaselineGrid() {
     if (!baselineGrid) return;
-    if (state.showBaselineGrid) {
+    if (state.showBaselineGrid || state._previewGridOffset) {
         if (!baselineDataUrl) {
             const { meta, data } = baselineGrid;
             const canvas = document.createElement('canvas');
@@ -178,8 +178,8 @@ export function drawBaselineGrid() {
                         imgData.data[pxIdx] = 128; // R
                         imgData.data[pxIdx+1] = 0; // G
                         imgData.data[pxIdx+2] = 128; // B
-                        // Max opacity at 10 POIs per 200m cell
-                        imgData.data[pxIdx+3] = Math.min(255, 40 + (pois * 20));
+                        // Max opacity at 20 POIs per 200m cell (increased sensitivity for alignment)
+                        imgData.data[pxIdx+3] = Math.min(255, 60 + (pois * 15));
                     }
                 }
             }
@@ -189,7 +189,13 @@ export function drawBaselineGrid() {
 
         if (baselineLayer && map.hasLayer(baselineLayer)) map.removeLayer(baselineLayer);
         
-        const bounds = [[baselineGrid.meta.south, baselineGrid.meta.west], [baselineGrid.meta.north, baselineGrid.meta.east]];
+        const offX = state._previewGridOffset ? state._previewGridOffset.x : (state.populationGridOffset?.x || 0);
+        const offY = state._previewGridOffset ? state._previewGridOffset.y : (state.populationGridOffset?.y || 0);
+
+        const bounds = [
+            [baselineGrid.meta.south + offY, baselineGrid.meta.west + offX], 
+            [baselineGrid.meta.north + offY, baselineGrid.meta.east + offX]
+        ];
         baselineLayer = L.imageOverlay(baselineDataUrl, bounds, { className: 'population-overlay' });
         if (!map.hasLayer(baselineLayer)) baselineLayer.addTo(map);
     } else {
