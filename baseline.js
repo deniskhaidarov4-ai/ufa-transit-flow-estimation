@@ -1,4 +1,4 @@
-// baseline.js — v2.3.3.5: Aligned with populationGridOffset.
+// baseline.js — v2.3.3.5: Aligned with separate baselineGridOffset.
 import { getDistance } from './geo.js';
 import { state } from './state.js';
 
@@ -41,9 +41,8 @@ export function getBaselineData(lat, lon) {
     const { meta, data } = baselineGrid;
     const { north, south, west, east, width, height, gridSize } = meta;
 
-    // Apply the visual/mathematical offset
-    const offX = state.populationGridOffset?.x || 0;
-    const offY = state.populationGridOffset?.y || 0;
+    const offX = state.baselineGridOffset?.x || 0;
+    const offY = state.baselineGridOffset?.y || 0;
     const adjLat = lat - offY;
     const adjLon = lon - offX;
 
@@ -52,7 +51,6 @@ export function getBaselineData(lat, lon) {
     const dx = gridSize || ((east - west) / width);
     const dy = gridSize || ((north - south) / height);
     
-    // 400m radius math
     const latRad = 400 / 111320;
     const lonRad = 400 / (111320 * Math.max(0.1, Math.cos(adjLat * Math.PI / 180)));
     
