@@ -1,8 +1,9 @@
-// allocation.js — v2.3.2.2: Supports persistent trajectory points for stops.
+// allocation.js — v2.3.3: Uses getWeightedPoiMass for dynamic raw POI math.
 import { state } from './state.js';
 import { getRoadDistance } from './geo.js';
 import { computePlaces, computeRawOD, computeRawODSignature } from './places.js';
 import { getSegmentGeometry } from './api.js';
+import { getWeightedPoiMass } from './api.js';
 
 export function getValidSegments(routeStopRefs) {
     if (!Array.isArray(routeStopRefs)) return [];
@@ -174,7 +175,9 @@ function pairWeight(so, sd) {
     if (!a || !b) return 0;
     const popA = a.exclusivePopulation !== undefined ? a.exclusivePopulation : (a.population || 0);
     const popB = b.exclusivePopulation !== undefined ? b.exclusivePopulation : (b.population || 0);
-    return (popA * (b.pois || 0)) + (popB * (a.pois || 0));
+    const massA = getWeightedPoiMass(a);
+    const massB = getWeightedPoiMass(b);
+    return (popA * massB) + (popB * massA);
 }
 
 let _sigCacheValue = null;
