@@ -1,10 +1,10 @@
-import { state, stopPoiCount, copyPoiFields, zeroPoiFields } from './state.js';
+import { state, POI_CATEGORIES, stopPoiCount, copyPoiFields, zeroPoiFields } from './state.js';
 import { map } from './leaflet.js';
 import { computeRouteOD, bumpStopVersion, invalidateSegmentsForStop, recalculateModel, bumpSegmentCacheVersion } from './math.js';
 import { fetchStopData } from './api.js';
 import { getDistance } from './geo.js';
-import { drawPopulationGrid, drawBaselineGrid } from './overlays.js';
-import { getBaselineData } from './baseline.js';
+import { populationGrid } from './grid.js';
+import { baselineGrid, getBaselineData, getEffectivePois, getEffectiveGridCache } from './baseline.js';
 
 export { map };
 
@@ -14,6 +14,34 @@ export const catchmentLayer = L.layerGroup().addTo(map);
 let drawingLayer = L.layerGroup().addTo(map);
 let drawingMarkers = [];
 let previewPolyline = null;
+
+let activeGridLayerInstance = null;
+let activeGridDataUrl = null;
+let currentRenderedLayer = null;
+
+// Leaflet Legend Control
+let legendControl = L.control({ position: 'bottomright' });
+legendControl.onAdd = function() {
+    this._div = L.DomUtil.create('div', 'info legend');
+    this._div.style.cssText = 'background: white; padding: 10px; border-radius: 6px; box-shadow: 0 1px 5px rgba(0,0,0,0.4); display: none; font-size: 12px; z-index: 1000;';
+    return this._div;
+};
+legendControl.update = function(title, color, min, max) {
+    if (state.activeGridLayer === 'none' || !this._div) {
+        if (this._div) this._div.style.display = 'none';
+        return;
+    }
+    this._div.style.display = 'block';
+    this._div.innerHTML = `
+        <div style="font-weight: bold; margin-bottom: 4px;">${title}</div>
+        <div style="display: flex; align-items: center; gap: 6px;">
+            <span>${min}</span>
+            <div style="width: 100px; height: 12px; background: ${color}; border-radius: 2px; border: 1px solid #ccc;"></div>
+            <span>${max}</span>
+        </div>
+    `;
+};
+legendControl.addTo(map);
 
 const busSvg = `<svg viewBox="0 0 24 24" width="24" height="24" fill="#0d6efd" stroke="#ffffff" stroke-width="1.5" stroke-linejoin="round"><path d="M4 16c0 .88.39 1.67 1 2.22V20c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1h8v1c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1.78c.61-.55 1-1.34 1-2.22V6c0-3.5-3.58-4-8-4s-8 .5-8 4v10zm3.5 1c-.83 0-1.5-.67-1.5-1.5S6.67 14 7.5 14s1.5.67 1.5 1.5S8.33 17 7.5 17zm9 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm1.5-6H6V6h12v5z"/></svg>`;
 const tramSvg = `<svg viewBox="0 0 24 24" width="24" height="24" fill="#0d6efd" stroke="#ffffff" stroke-width="1.5" stroke-linejoin="round"><path d="M19 16.94V8.5c0-2.79-2.61-3.4-6.01-3.49l.76-1.51H17V2H7v1.5h4.75l-.76 1.52C7.86 5.11 5 5.73 5 8.5v8.44c0 1.45 1.19 2.66 2.59 2.97L6 21.5v.5h2.23l2-2H14l2 2h2v-.5L16.5 20h-.08c1.4-.31 2.58-1.52 2.58-2.97zm-7-3.94c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm-4.5-6h9v4h-9v-4zm-1.5 9.88c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm9 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5z"/></svg>`;
@@ -71,7 +99,7 @@ function renderPopupData(s) {
     let html = `<b>${s.name || 'Stop'}</b><br>`;
     
     if (s.rawPopulation !== undefined) {
-        let popStr = `<span style="color:#198754;">Pop:</span> ${s.rawPopulation.toLocaleString()} (Raw JSON)`;
+        let popStr = `<span style="color:#198754;">Pop:</span> ${s.rawPopulation.toLocaleString()} (Raw)`;
         if (s.residentialRatio !== null && s.residentialRatio !== undefined) {
             popStr += ` → ${(s.population || 0).toLocaleString()} (${Math.round(s.residentialRatio * 100)}% Res)`;
         }
@@ -83,11 +111,11 @@ function renderPopupData(s) {
     let osmPois = 'Pending';
     if (s.poisSource === 'osm') {
         const total = stopPoiCount(s);
-        osmPois = `<span style="color:#0d6efd; font-weight:bold;">${total.toLocaleString()} total</span>`;
+        osmPois = `<span style="color:#0d6efd; font-weight:bold;">${total.toLocaleString()} effective</span>`;
     } else if (s.poisSource === 'baseline') {
-        osmPois = `<span style="color:#6c757d;">Failed / Offline</span>`;
+        osmPois = `<span style="color:#6c757d;">Offline</span>`;
     } else if (s.poisSource === 'migrated') {
-        osmPois = `<span style="color:#fd7e14; font-weight:bold;">Migrated — retry to refresh</span>`;
+        osmPois = `<span style="color:#fd7e14; font-weight:bold;">Migrated</span>`;
     } else if (s.poisSource === 'estimate') {
         osmPois = `<span style="color:#dc3545;">Estimate</span>`;
     }
@@ -104,7 +132,7 @@ function renderPopupData(s) {
 
     html += `<div style="font-size:11px; margin-top:6px; line-height:1.4; background:#f8f9fa; padding:6px; border-radius:4px; border:1px solid #dee2e6;">`;
     html += `<div>POIs (OSM): ${osmPois}</div>`;
-    html += `<div>POIs (Overture): ${blPois}</div>`;
+    html += `<div>POIs (Baseline): ${blPois}</div>`;
     html += `</div>`;
 
     if (!s.isWaypoint && s.exclusivePopulation === undefined) {
@@ -113,10 +141,117 @@ function renderPopupData(s) {
     return html;
 }
 
+export function drawActiveGridLayer() {
+    if (activeGridLayerInstance && map.hasLayer(activeGridLayerInstance)) {
+        map.removeLayer(activeGridLayerInstance);
+    }
+    if (state.activeGridLayer === 'none') {
+        legendControl.update("", "", 0, 0);
+        return;
+    }
+
+    const layerType = state.activeGridLayer;
+    let meta, bounds, dataUrl, legendTitle, legendColor, maxVal = 0;
+    let needsRedraw = (currentRenderedLayer !== layerType) || !activeGridDataUrl;
+
+    if (layerType === 'pop') {
+        if (!populationGrid) return;
+        meta = populationGrid.meta;
+        if (needsRedraw) {
+            const { data } = populationGrid;
+            const canvas = document.createElement('canvas');
+            canvas.width = meta.width; canvas.height = meta.height;
+            const ctx = canvas.getContext('2d');
+            const imgData = ctx.createImageData(meta.width, meta.height);
+            for (let i = 0; i < data.length; i++) {
+                const val = data[i]; const idx = i * 4;
+                if (val > maxVal) maxVal = val;
+                if (val > 0) {
+                    imgData.data[idx] = 255;
+                    imgData.data[idx+1] = Math.max(0, 100 - val);
+                    imgData.data[idx+2] = 0;
+                    imgData.data[idx+3] = 150;
+                }
+            }
+            ctx.putImageData(imgData, 0, 0);
+            activeGridDataUrl = canvas.toDataURL();
+            currentRenderedLayer = 'pop';
+        }
+        bounds = [[meta.south, meta.west], [meta.north, meta.east]];
+        legendTitle = "Population"; legendColor = "linear-gradient(to right, #ff6400, #ff0000)";
+    } else {
+        if (!baselineGrid) return;
+        meta = baselineGrid.meta;
+        if (needsRedraw) {
+            const data = getEffectiveGridCache(); // Pre-calculated!
+            if (!data) return;
+            const canvas = document.createElement('canvas');
+            canvas.width = meta.width; canvas.height = meta.height;
+            const ctx = canvas.getContext('2d');
+            const imgData = ctx.createImageData(meta.width, meta.height);
+
+            for (let i = 0; i < meta.width * meta.height; i++) {
+                const idx = i * 9;
+                const pxIdx = i * 4;
+                let cellValue = 0;
+                let red = 128, green = 0, blue = 128;
+
+                if (layerType === 'poi_residential') {
+                    cellValue = data[idx + 8];
+                    red = Math.floor(255 * (1 - cellValue));
+                    green = Math.floor(255 * cellValue);
+                    blue = 0;
+                } else {
+                    if (layerType === 'poi_total') {
+                        for (let j = 0; j < 8; j++) cellValue += data[idx + j];
+                    } else {
+                        const cat = layerType.replace('poi_', '');
+                        const catIdx = POI_CATEGORIES.indexOf(cat);
+                        cellValue = data[idx + (catIdx >= 0 ? catIdx : 0)];
+                    }
+                }
+
+                if (cellValue > maxVal) maxVal = cellValue;
+
+                if (cellValue > 0) {
+                    imgData.data[pxIdx] = red;
+                    imgData.data[pxIdx+1] = green;
+                    imgData.data[pxIdx+2] = blue;
+                    imgData.data[pxIdx+3] = Math.min(255, 50 + (cellValue * 20));
+                }
+            }
+            ctx.putImageData(imgData, 0, 0);
+            activeGridDataUrl = canvas.toDataURL();
+            currentRenderedLayer = layerType;
+        }
+        
+        // The cache is already aligned with south/north (we flipped it in the builder)
+        bounds = [[meta.south, meta.west], [meta.north, meta.east]];
+        
+        if (layerType === 'poi_residential') {
+            legendTitle = "Residential Share"; legendColor = "linear-gradient(to right, #ff0000, #00ff00)";
+            maxVal = 1;
+        } else {
+            legendTitle = layerType === 'poi_total' ? "Total Effective POIs" : `Effective ${layerType.replace('poi_', '').toUpperCase()}`;
+            legendColor = "linear-gradient(to right, #800080, #ff00ff)";
+        }
+    }
+
+    const isPop = layerType === 'pop';
+    const offX = isPop ? (state.populationGridOffset?.x || 0) : (state.baselineGridOffset?.x || 0);
+    const offY = isPop ? (state.populationGridOffset?.y || 0) : (state.baselineGridOffset?.y || 0);
+    
+    activeGridLayerInstance = L.imageOverlay(activeGridDataUrl, [
+        [meta.south + offY, meta.west + offX],
+        [meta.north + offY, meta.east + offX]
+    ], { className: 'population-overlay' }).addTo(map);
+
+    legendControl.update(legendTitle, legendColor, 0, Math.round(maxVal));
+}
+
 export function drawAllRoutes() {
     globalMarkerLayer.clearLayers(); catchmentLayer.clearLayers(); 
-    drawPopulationGrid();
-    drawBaselineGrid();
+    drawActiveGridLayer();
     
     const canEditGlobally = !state.isViewingShared && !state.isWorkspaceLocked;
     const canEditActive = window.canEditActiveRoute();
@@ -356,7 +491,7 @@ export function drawAllRoutes() {
     }
 }
 
-// ── Drawing editor (unchanged from v2.3.5b) ──
+// ── Drawing editor (unchanged) ──
 function renderDrawingUI() {
     drawingLayer.clearLayers();
     drawingMarkers = [];
