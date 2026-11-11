@@ -1,9 +1,10 @@
 import { state } from './state.js';
 import { computeRouteOD, bumpStopVersion, invalidateSegmentsForStop, recalculateModel, bumpSegmentCacheVersion } from './math.js';
-import { fetchStopData } from './api.js';
+import { fetchStopData, getWeightedPoiMass } from './api.js';
 import { getDistance } from './geo.js';
 import { populationGrid } from './grid.js';
 import { saveState } from './firebase.js';
+import { getBaselineData } from './baseline.js';
 
 export const map = L.map('map').setView([54.735, 55.958], 12);
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap contributors' }).addTo(map);
@@ -69,36 +70,51 @@ function computeVisibleStopIds() {
     return ids;
 }
 
-function renderPopulationLine(s) {
-    const val = (s.population || 0).toLocaleString();
-    const source = s.populationSource;
-    const ratio = s.residentialRatio;
-    let ratioStr = "";
-    if (source === "json") {
-        if (ratio !== null && ratio !== undefined) ratioStr = ` <span style="color:#6c757d; font-size:11px;">(JSON, Adj: ${Math.round(ratio * 100)}%)</span>`;
-        else ratioStr = ` <span style="color:#6c757d; font-size:11px;">(JSON)</span>`;
-        return `<span style="color:#198754;">Pop:</span> ${val}${ratioStr}<br>`;
+function renderPopupData(s) {
+    let html = `<b>${s.name || 'Stop'}</b><br>`;
+    
+    // Population rendering
+    if (s.rawPopulation !== undefined) {
+        let popStr = `<span style="color:#198754;">Pop:</span> ${s.rawPopulation.toLocaleString()} (Raw JSON)`;
+        if (s.residentialRatio !== null) {
+            popStr += ` → ${(s.population || 0).toLocaleString()} (${Math.round(s.residentialRatio * 100)}% Res)`;
+        }
+        html += `${popStr}<br>`;
+    } else {
+        html += `<span style="color:#dc3545;">Pop:</span> ${(s.population || 0).toLocaleString()}<br>`;
     }
-    if (source === "worldpop") return `<span style="color:#0d6efd;">Pop:</span> ${val} <span style="color:#0d6efd; font-size:11px;">(WorldPop)</span><br>`;
-    const reason = s.populationSourceReason;
-    let rt = "";
-    if (reason === "outside") rt = " — outside";
-    else if (reason === "error") rt = " — data error";
-    else if (reason === "pending") rt = " — loading";
-    return `<span style="color:#dc3545;">Pop:</span> <span style="color:#dc3545;">${val} (estimate${rt})</span><br>`;
-}
 
-function renderPOILine(s) {
-    const val = (s.pois || 0).toLocaleString();
-    if (s.poisSource === "estimate") return `<span style="color:#dc3545;">POIs:</span> <span style="color:#dc3545;">${val} (estimate)</span><br>`;
-    return `<span style="color:#0d6efd;">POIs:</span> ${val}<br>`;
-}
+    // OSM POI status
+    let osmPois = 'Pending';
+    if (s.poisSource === 'osm') {
+        const total = (s.pois_edu || 0) + (s.pois_health || 0) + (s.pois_retail || 0) + (s.pois_food || 0) + (s.pois_office || 0) + (s.pois_massive || 0);
+        osmPois = `<span style="color:#0d6efd; font-weight:bold;">${total.toLocaleString()} total</span>`;
+    } else if (s.poisSource === 'baseline') {
+        osmPois = `<span style="color:#6c757d;">Failed / Offline</span>`;
+    } else if (s.poisSource === 'estimate') {
+        osmPois = `<span style="color:#dc3545;">Estimate</span>`;
+    }
+    
+    // Baseline comparison
+    let blPois = '<span style="color:#adb5bd;">Unavailable</span>';
+    if (window.baselineGrid) {
+        const bl = getBaselineData(s.lat, s.lon);
+        if (bl) {
+            const blTotal = bl.pois_edu + bl.pois_health + bl.pois_retail + bl.pois_food + bl.pois_office;
+            const blResStr = bl.residentialRatio !== null ? ` (${Math.round(bl.residentialRatio * 100)}% Res)` : '';
+            blPois = `<span style="color:#495057; font-weight:bold;">${blTotal.toLocaleString()} total${blResStr}</span>`;
+        }
+    }
 
-function pendingRefiningNote(s) {
+    html += `<div style="font-size:11px; margin-top:6px; line-height:1.4; background:#f8f9fa; padding:6px; border-radius:4px; border:1px solid #dee2e6;">`;
+    html += `<div>POIs (OSM): ${osmPois}</div>`;
+    html += `<div>POIs (Overture): ${blPois}</div>`;
+    html += `</div>`;
+
     if (!s.isWaypoint && s.exclusivePopulation === undefined) {
-        return `<div style="color:#fd7e14; font-size:10px; margin-top:2px;">⏳ Place refinement pending</div>`;
+        html += `<div style="color:#fd7e14; font-size:10px; margin-top:2px;">⏳ Place refinement pending</div>`;
     }
-    return '';
+    return html;
 }
 
 export function drawPopulationGrid() {
@@ -253,10 +269,10 @@ export function drawAllRoutes() {
                                     const result = await fetchStopData(newLatLng.lat, newLatLng.lng); 
                                     const s2 = state.stopDatabase[id];
                                     if (!s2) return;
-                                    s2.population = result.population; s2.populationSource = result.populationSource;
-                                    s2.populationSourceReason = result.populationSourceReason;
-                                    s2.pois = result.pois; s2.poisSource = result.poisSource;
-                                    s2.residentialRatio = result.residentialRatio;
+                                    s2.rawPopulation = result.rawPopulation; s2.population = result.population; s2.populationSource = result.populationSource;
+                                    s2.pois_edu = result.pois_edu; s2.pois_health = result.pois_health; s2.pois_retail = result.pois_retail;
+                                    s2.pois_food = result.pois_food; s2.pois_office = result.pois_office; s2.pois_massive = result.pois_massive;
+                                    s2.poisSource = result.poisSource; s2.residentialRatio = result.residentialRatio;
                                     bumpStopVersion(id); drawAllRoutes(); recalculateModel(); window.saveState();
                                 } catch (err) { console.error("Drag POI fetch failed:", err); }
                                 finally {
@@ -272,7 +288,8 @@ export function drawAllRoutes() {
                 
                 let popupHTML = s.isWaypoint 
                     ? `<b>${s.name || 'Waypoint'}</b> (Waypoint)<br>` 
-                    : `<b>${s.name || 'Stop'}</b><br>${renderPopulationLine(s)}${renderPOILine(s)}${pendingRefiningNote(s)}`;
+                    : renderPopupData(s);
+                    
                 if (canEditGlobally) { 
                     if (!s.isWaypoint && orphan) popupHTML += `<button class="popup-btn toggle-stop-mode-btn" data-id="${id}">${s.stopType === 'tram' ? '🚌 Make Bus' : '🚋 Make Tram'}</button>`;
                     if (canEditActive && !s.isWaypoint && s.stopType !== 'tram' && firstStopId === id && activeRefs.length >= 2 && !isRouteClosed) popupHTML += `<button class="popup-btn success add-stop-btn" data-id="${id}">🏁 Finish the route</button>`;
@@ -526,7 +543,7 @@ window.commitSegmentDraw = function() {
     }
 
     for (const k in state.segmentOverrides) {
-        if (k === key) continue; // skip current
+        if (k === key) continue; 
         const partsK = k.split('||');
         const coord1 = [s1.trajectoryLat || s1.lat, s1.trajectoryLon || s1.lon];
         const coord2 = [s2.trajectoryLat || s2.lat, s2.trajectoryLon || s2.lon];
@@ -613,9 +630,10 @@ map.on('click', async (e) => {
 
     const newId = `stop_${state.nextStopId++}`;
     state.stopDatabase[newId] = { 
-        id: newId, lat, lon, population: 0, 
+        id: newId, lat, lon, rawPopulation: 0, population: 0, 
         populationSource: "estimate", populationSourceReason: "pending",
-        pois: 0, poisSource: "estimate", residentialRatio: null,
+        pois_edu: 0, pois_health: 0, pois_retail: 0, pois_food: 0, pois_office: 0, pois_massive: 0,
+        poisSource: "estimate", residentialRatio: null,
         name: makeWaypoint ? `Waypoint ${state.nextStopId - 1}` : `Stop ${state.nextStopId - 1}`, 
         isWaypoint: makeWaypoint, stopType: "bus", dataVersion: 0 
     };
@@ -636,10 +654,16 @@ map.on('click', async (e) => {
     (async () => {
         try {
             const result = await fetchStopData(lat, lon);
+            stopRef.rawPopulation = result.rawPopulation;
             stopRef.population = result.population;
             stopRef.populationSource = result.populationSource;
             stopRef.populationSourceReason = result.populationSourceReason;
-            stopRef.pois = result.pois;
+            stopRef.pois_edu = result.pois_edu;
+            stopRef.pois_health = result.pois_health;
+            stopRef.pois_retail = result.pois_retail;
+            stopRef.pois_food = result.pois_food;
+            stopRef.pois_office = result.pois_office;
+            stopRef.pois_massive = result.pois_massive;
             stopRef.poisSource = result.poisSource;
             stopRef.residentialRatio = result.residentialRatio;
             bumpStopVersion(newId); drawAllRoutes(); recalculateModel(); window.saveState();
