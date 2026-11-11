@@ -1,5 +1,6 @@
-// baseline.js — v2.3.3.1: Overture static baseline grid loader and 400m aggregation.
+// baseline.js — v2.3.3.2: Overture static baseline grid loader and 400m aggregation.
 // Fixed Y-axis flip: Python writes South-to-North, JS now reads correctly.
+// Added validation: data.length must match width * height * 7.
 import { getDistance } from './geo.js';
 
 export let baselineGrid = null;
@@ -14,6 +15,12 @@ export function loadBaselineGrid() {
             if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
             const json = await resp.json();
             if (!json.meta || !json.data || !Array.isArray(json.data)) throw new Error("Malformed baseline JSON");
+            
+            const { width, height } = json.meta;
+            if (json.data.length !== width * height * 7) {
+                throw new Error(`Malformed baseline JSON: data length ${json.data.length} != width*height*7 (${width * height * 7})`);
+            }
+
             baselineGrid = json;
             window.baselineGrid = json;
             console.log(`Baseline grid loaded: ${json.meta.width}×${json.meta.height}, ${json.data.length} data points.`);
@@ -37,8 +44,8 @@ export function getBaselineData(lat, lon) {
 
     if (lat > north || lat < south || lon < west || lon > east) return null;
     
-    const dx = gridSize;
-    const dy = gridSize;
+    const dx = gridSize || ((east - west) / width);
+    const dy = gridSize || ((north - south) / height);
     
     // 400m radius math
     const latRad = 400 / 111320;
@@ -56,8 +63,8 @@ export function getBaselineData(lat, lon) {
     for (let r = minRow; r <= maxRow; r++) {
         const pLat = north - (r + 0.5) * dy;
         
-        // v2.3.3.1 Fix: Python script wrote rows from South to North. 
-        // We must flip the row index to read from North to South.
+        // Python script writes rows South-to-North.
+        // We flip the row index to read North-to-South.
         const actualRow = height - 1 - r;
 
         for (let c = minCol; c <= maxCol; c++) {
