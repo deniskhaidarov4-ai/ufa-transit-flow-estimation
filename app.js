@@ -1,4 +1,4 @@
-import { state } from './state.js';
+import { state, copyPoiFields } from './state.js';
 import { drawAllRoutes } from './map.js';
 import { recalculateModel, computeRouteOD, solveBeta0, bumpModelVersion, bumpStopVersion, getAffectedSegmentKeys, invalidateSegmentsForStop, bumpSegmentCacheVersion } from './math.js';
 import { fetchRoadPath, fetchStopData, fetchStopDataBatch } from './api.js';
@@ -478,11 +478,12 @@ async function retryMissingOsmData() {
         const s = state.stopDatabase[id];
         if (!s) return;
         if (r.poisSource === 'osm') {
-            s.rawPopulation = r.rawPopulation; s.population = r.population; s.populationSource = r.populationSource;
-            s.pois_office = r.pois_office; s.pois_retail = r.pois_retail; s.pois_factory = r.pois_factory;
-            s.pois_health = r.pois_health; s.pois_edu = r.pois_edu; s.pois_park = r.pois_park;
-            s.pois_culture = r.pois_culture; s.pois_transport = r.pois_transport;
-            s.poisSource = r.poisSource; s.residentialRatio = r.residentialRatio;
+            s.rawPopulation = r.rawPopulation; 
+            s.population = r.population; 
+            s.populationSource = r.populationSource;
+            copyPoiFields(s, r);
+            s.poisSource = r.poisSource; 
+            s.residentialRatio = r.residentialRatio;
             bumpStopVersion(id); updated++;
         }
     };
