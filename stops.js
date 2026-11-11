@@ -4,34 +4,37 @@ import { recalculateModel, bumpStopVersion, invalidateSegmentsForStop, bumpSegme
 import { fetchStopData } from './api.js';
 import { saveState } from './firebase.js';
 
-// v2.3.2.5: Finds a sequence of waypoints that connect stop A to stop B in any existing route.
-function getConnectingWaypoints(fromId, toId) {
+// v2.3.2.5: Finds all unique sequences of waypoints that connect stop A to stop B.
+function findPathsBetween(fromId, toId) {
     const fromStop = state.stopDatabase[fromId];
     const toStop = state.stopDatabase[toId];
-    // Only auto-insert waypoints between regular stops
-    if (!fromStop || fromStop.isWaypoint || !toStop || toStop.isWaypoint) return null;
+    if (!fromStop || fromStop.isWaypoint || !toStop || toStop.isWaypoint) return [];
+
+    const uniquePaths = new Map();
 
     for (let op in state.operators) {
         for (let rte in state.operators[op].routes) {
             const refs = state.operators[op].routes[rte].stopRefs;
             for (let i = 0; i < refs.length; i++) {
                 if (refs[i].id === fromId) {
-                    const waypoints = [];
+                    const path = [];
                     let j = i + 1;
-                    // Collect consecutive waypoints
                     while (j < refs.length && state.stopDatabase[refs[j].id]?.isWaypoint) {
-                        waypoints.push(refs[j].id);
+                        path.push(refs[j].id);
                         j++;
                     }
-                    // If the next stop is our destination, and we collected waypoints, return them
-                    if (j < refs.length && refs[j].id === toId && waypoints.length > 0) {
-                        return waypoints;
+                    if (j < refs.length && refs[j].id === toId && path.length > 0) {
+                        const key = path.join('|');
+                        if (!uniquePaths.has(key)) {
+                            uniquePaths.set(key, path);
+                        }
                     }
                 }
             }
         }
     }
-    return null;
+    
+    return Array.from(uniquePaths.values());
 }
 
 window.toggleAddMode = function() {
@@ -143,23 +146,53 @@ window.addStopToActiveRoute = function(stopId) {
     const activeRoute = state.operators[state.activeOperatorName].routes[state.activeRouteName]; 
     if (activeRoute.stopRefs.length > 0 && activeRoute.stopRefs[activeRoute.stopRefs.length - 1].id === stopId) return; 
 
-    // v2.3.2.5: Auto-insert connecting waypoints
+    // v2.3.2.5: Evaluate connecting waypoints
     if (activeRoute.stopRefs.length > 0) {
         const prevId = activeRoute.stopRefs[activeRoute.stopRefs.length - 1].id;
-        const waypoints = getConnectingWaypoints(prevId, stopId);
-        if (waypoints) {
-            for (const wId of waypoints) {
-                activeRoute.stopRefs.push({ id: wId, isEndStop: false });
-            }
+        const paths = findPathsBetween(prevId, stopId);
+
+        if (paths.length === 0) {
+            // Direct connection
+            activeRoute.stopRefs.push({ id: stopId, isEndStop: false });
+            saveState(); drawAllRoutes(); recalculateModel(); window.updateRoutePaths(); map.closePopup();
+        } else if (paths.length === 1) {
+            // Unambiguous auto-insert
+            for (const wId of paths[0]) activeRoute.stopRefs.push({ id: wId, isEndStop: false });
+            activeRoute.stopRefs.push({ id: stopId, isEndStop: false });
+            saveState(); drawAllRoutes(); recalculateModel(); window.updateRoutePaths(); map.closePopup();
+        } else {
+            // Ambiguous: Open modal
+            state._pendingStopAdd = { fromId: prevId, toId: stopId, options: paths };
+            window.openPathSelectionModal(prevId, stopId, paths);
+        }
+    } else {
+        activeRoute.stopRefs.push({ id: stopId, isEndStop: false }); 
+        saveState(); drawAllRoutes(); recalculateModel(); window.updateRoutePaths(); map.closePopup();
+    }
+};
+
+window.confirmAddStopWithWaypoints = function(selectedPathIndex) {
+    const pending = state._pendingStopAdd;
+    if (!pending) return;
+    const activeRoute = state.operators[state.activeOperatorName].routes[state.activeRouteName];
+    
+    if (selectedPathIndex >= 0 && selectedPathIndex < pending.options.length) {
+        for (const wId of pending.options[selectedPathIndex]) {
+            activeRoute.stopRefs.push({ id: wId, isEndStop: false });
         }
     }
+    // If selectedPathIndex is -1, it's a direct connection (no waypoints)
 
-    activeRoute.stopRefs.push({ id: stopId, isEndStop: false }); 
+    activeRoute.stopRefs.push({ id: pending.toId, isEndStop: false });
+    
+    state._pendingStopAdd = null;
+    document.getElementById('pathSelectionModal').classList.remove('show');
+    
     saveState(); 
     drawAllRoutes(); 
-    recalculateModel();
+    recalculateModel(); 
     window.updateRoutePaths(); 
-    map.closePopup(); 
+    map.closePopup();
 };
 
 window.removeStopFromRoute = function(stopId) { 
