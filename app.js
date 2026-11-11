@@ -41,8 +41,6 @@ Object.defineProperty(state, 'pendingFetches', {
     configurable: true
 });
 
-initAuth();
-
 window.canEditWorkspace = function() {
     if (state.isViewingShared) return false;
     if (state.isWorkspaceLocked) return false;
@@ -902,5 +900,12 @@ document.querySelectorAll('.section-header').forEach(header => {
 
 window.addEventListener('stateUpdated', () => { updateVoronoiPendingUI(); });
 
+// ─────────────────────────────────────────────────────────────
+// BOOTSTRAP
+// ─────────────────────────────────────────────────────────────
 updateUI();
 updateVoronoiPendingUI();
+
+// v2.3.3 Fix: initAuth() moved to the very end so all window.* 
+// globals are registered before Firebase fires onAuthStateChanged.
+initAuth(); 
