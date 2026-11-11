@@ -6,8 +6,6 @@ import { state, SCHEMA_VERSION, POI_CATEGORIES, zeroPoiFields } from './state.js
 import { solveBeta0 } from './math.js';
 
 // v2.3.5b: centralized stop-database migration. Used by both hydration and import.
-// Legacy POI shapes ('pois', 'pois_massive', 'pois_food') are zeroed via
-// zeroPoiFields() and marked poisSource='migrated' so the retry button picks them up.
 export function migrateStopDatabase(stops) {
     let corrupted = 0;
     let migrated = 0;
@@ -151,8 +149,7 @@ export function applyHydratedWorkspace(parsed) {
     state.isWorkspaceLocked = parsed.isWorkspaceLocked || false; 
     state.globalColorMode = parsed.globalColorMode || 'flow'; 
     state.showCatchment = parsed.showCatchment || false;
-    state.showPopulationGrid = parsed.showPopulationGrid || false;
-    state.showBaselineGrid = parsed.showBaselineGrid || false;
+    state.activeGridLayer = parsed.activeGridLayer || 'none';
     state.populationGridOffset = parsed.populationGridOffset || { x: 0, y: 0 };
     state.baselineGridOffset = parsed.baselineGridOffset || { x: 0, y: 0 };
 
@@ -195,8 +192,7 @@ export function applyHydratedWorkspace(parsed) {
     if(document.getElementById('colorModeSelect')) document.getElementById('colorModeSelect').value = state.globalColorMode;
     if(document.getElementById('catchmentToggle')) document.getElementById('catchmentToggle').checked = state.showCatchment;
     if(document.getElementById('inventoryToggle')) document.getElementById('inventoryToggle').checked = state.inventoryMode;
-    if(document.getElementById('populationGridToggle')) document.getElementById('populationGridToggle').checked = state.showPopulationGrid;
-    if(document.getElementById('baselineGridToggle')) document.getElementById('baselineGridToggle').checked = state.showBaselineGrid;
+    if(document.getElementById('gridLayerSelect')) document.getElementById('gridLayerSelect').value = state.activeGridLayer;
 
     state.isHydrated = true;
 
