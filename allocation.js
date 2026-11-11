@@ -1,4 +1,4 @@
-// allocation.js — v2.3.3: Uses getWeightedPoiMass for dynamic raw POI math.
+// allocation.js — v2.3.5: leg-time constants now read from state.modelConstants.
 import { state } from './state.js';
 import { getRoadDistance } from './geo.js';
 import { computePlaces, computeRawOD, computeRawODSignature } from './places.js';
@@ -215,6 +215,10 @@ function computeAllAllocations() {
     const rawByCell = {};
     const floatLegBoardings = {};
 
+    // v2.3.5: read leg-time constants from state so calibration actually affects route choice.
+    const speedKmH = state.modelConstants?.speedKmH ?? 18.0;
+    const waitTimeMin = state.modelConstants?.waitTimeMin ?? 1.5;
+
     for (const op in state.operators) {
         for (const rte in state.operators[op].routes) {
             const route = state.operators[op].routes[rte];
@@ -233,7 +237,7 @@ function computeAllAllocations() {
                 tStart[stops[0]] = 0;
                 for (let i = 1; i < stops.length; i++) {
                     const seg = leg.segments[i - 1];
-                    tStart[stops[i]] = tStart[stops[i-1]] + (seg.dist / 18.0) * 60.0 + 1.5;
+                    tStart[stops[i]] = tStart[stops[i-1]] + (seg.dist / speedKmH) * 60.0 + waitTimeMin;
                 }
                 const pairsByPlacePair = {};
                 for (let i = 0; i < stops.length; i++) {
