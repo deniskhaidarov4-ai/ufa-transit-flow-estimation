@@ -32,6 +32,22 @@ window.canEditActiveRoute = function() {
 window.getProposedMaximalDemand = getProposedMaximalDemand;
 window._getNetworkSummary = getNetworkSummary;
 
+// ── Grid Layer Modal ──
+document.getElementById('openGridLayerModalBtn')?.addEventListener('click', () => {
+    document.getElementById('gridLayerSelect').value = state.activeGridLayer || 'none';
+    document.getElementById('gridLayerModal').classList.add('show');
+});
+
+document.getElementById('closeGridLayerBtn')?.addEventListener('click', () => {
+    document.getElementById('gridLayerModal').classList.remove('show');
+});
+
+document.getElementById('gridLayerSelect')?.addEventListener('change', (e) => {
+    state.activeGridLayer = e.target.value;
+    drawAllRoutes(); 
+    saveState();
+});
+
 // ── Path Selection Modal ──
 window.openPathSelectionModal = function(fromId, toId, options) {
     const fromName = state.stopDatabase[fromId]?.name || fromId;
@@ -114,7 +130,6 @@ document.getElementById('dwResetBtn')?.addEventListener('click', () => {
     
     if (state.segmentCache[key]) delete state.segmentCache[key];
     
-    // Bump segment cache version so dependent caches recompute
     import('./math.js').then(m => m.bumpSegmentCacheVersion());
     
     window.cancelSegmentDraw();
@@ -192,7 +207,6 @@ window.runOverlapAnalysis = function() {
     if (activeStops.length === 0 || targetStops.length === 0) {
         resultsEl.style.display = 'block'; resultsEl.innerHTML = '⚠️ One of the routes has no valid stops to compare.'; return;
     }
-    // Inline getDistance — small enough not to warrant an import
     const dist = (lat1, lon1, lat2, lon2) => {
         const R = 6371; const dLat = (lat2 - lat1) * Math.PI / 180; const dLon = (lon2 - lon1) * Math.PI / 180;
         const a = Math.sin(dLat/2) * Math.sin(dLat/2) + Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLon/2) * Math.sin(dLon/2);
@@ -291,8 +305,6 @@ document.getElementById('deselectRouteBtn')?.addEventListener('click', () => {
 document.getElementById('colorModeSelect')?.addEventListener('change', (e) => { state.globalColorMode = e.target.value; drawAllRoutes(); saveState(); });
 document.getElementById('catchmentToggle')?.addEventListener('change', (e) => { state.showCatchment = e.target.checked; drawAllRoutes(); saveState(); });
 document.getElementById('inventoryToggle')?.addEventListener('change', (e) => { state.inventoryMode = e.target.checked; drawAllRoutes(); saveState(); });
-document.getElementById('populationGridToggle')?.addEventListener('change', (e) => { state.showPopulationGrid = e.target.checked; drawAllRoutes(); saveState(); });
-document.getElementById('baselineGridToggle')?.addEventListener('change', (e) => { state.showBaselineGrid = e.target.checked; drawAllRoutes(); saveState(); });
 document.getElementById('openCalibrationBtn')?.addEventListener('click', () => {
     syncSlidersToDOM();
     document.getElementById('calibrationModal').classList.add('show');
