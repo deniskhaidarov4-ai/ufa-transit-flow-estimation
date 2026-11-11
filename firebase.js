@@ -1,4 +1,4 @@
-import { state } from './state.js';
+import { state, SCHEMA_VERSION, POI_CATEGORIES, zeroPoiFields } from './state.js';
 import { initLayerGroups, drawAllRoutes, updateAllLayerVisibilities } from './map.js';
 import { recalculateModel, solveBeta0 } from './math.js';
 
@@ -40,10 +40,11 @@ export async function saveGlobalConfigToDb(mirrors) {
     }
 }
 
-// v2.3.5: centralized stop-database migration. Used by both hydration and import.
+// v2.3.5b: centralized stop-database migration. Used by both hydration and import.
 // Rule: any legacy POI shape ('pois', 'pois_massive', 'pois_food') zeroes the 8
-// category fields and marks poisSource='migrated' so the retry button picks it up.
-// This is intentionally destructive: showing an obsolete model is worse than blank.
+// category fields via zeroPoiFields() and marks poisSource='migrated' so the
+// retry button picks it up. Intentionally destructive — showing an obsolete
+// model is worse than blank data.
 export function migrateStopDatabase(stops) {
     let corrupted = 0;
     let migrated = 0;
@@ -66,8 +67,7 @@ export function migrateStopDatabase(stops) {
 
         // Legacy single 'pois' field (pre-2.3.0) — cannot be split meaningfully.
         if (s.pois !== undefined) {
-            s.pois_office = 0; s.pois_retail = 0; s.pois_factory = 0; s.pois_health = 0;
-            s.pois_edu = 0; s.pois_park = 0; s.pois_culture = 0; s.pois_transport = 0;
+            zeroPoiFields(s);
             delete s.pois;
             s.poisSource = 'migrated';
             migrated++;
@@ -75,22 +75,16 @@ export function migrateStopDatabase(stops) {
 
         // v2.3.3 legacy: pois_massive + pois_food. Obsolete model, zero out and force retry.
         if (s.pois_massive !== undefined || s.pois_food !== undefined) {
-            s.pois_office = 0; s.pois_retail = 0; s.pois_factory = 0; s.pois_health = 0;
-            s.pois_edu = 0; s.pois_park = 0; s.pois_culture = 0; s.pois_transport = 0;
+            zeroPoiFields(s);
             delete s.pois_massive;
             delete s.pois_food;
             s.poisSource = 'migrated';
             migrated++;
         }
 
-        s.pois_office = parseInt(s.pois_office) || 0;
-        s.pois_retail = parseInt(s.pois_retail) || 0;
-        s.pois_factory = parseInt(s.pois_factory) || 0;
-        s.pois_health = parseInt(s.pois_health) || 0;
-        s.pois_edu = parseInt(s.pois_edu) || 0;
-        s.pois_park = parseInt(s.pois_park) || 0;
-        s.pois_culture = parseInt(s.pois_culture) || 0;
-        s.pois_transport = parseInt(s.pois_transport) || 0;
+        for (const cat of POI_CATEGORIES) {
+            s['pois_' + cat] = parseInt(s['pois_' + cat]) || 0;
+        }
 
         if (s.exclusivePopulation !== undefined && typeof s.exclusivePopulation !== 'number') {
             delete s.exclusivePopulation;
@@ -105,6 +99,7 @@ export function migrateStopDatabase(stops) {
 
 export function buildWorkspacePayload() {
     return {
+        schemaVersion: SCHEMA_VERSION,
         workspaceName: (state.allMyWorkspaces.find(w => w.id === state.activeWorkspaceId) || {}).name || "Workspace",
         stopDatabase: state.stopDatabase,
         nextStopId: state.nextStopId,
@@ -137,7 +132,6 @@ export async function saveState(force = false) {
     if (!force && !window.canEditWorkspace()) return;
     if (!state.isHydrated) { console.warn("Save blocked: Workspace is not hydrated yet."); return; }
     if (!force && state._cloudStopCount > 0 && Object.keys(state.stopDatabase).length === 0) {
-        // v2.3.5: real confirm() so a deliberate wipe is possible, a guard remains for accidents.
         const proceed = confirm(
             "Safety check: The cloud workspace has stops, but your local workspace is empty.\n\n" +
             "Overwrite the cloud with an empty workspace?\n\n" +
@@ -202,6 +196,13 @@ export function setupRealtimeListener() {
             
             let parsed = JSON.parse(docData.data);
 
+            // v2.3.5b: schema version check. Anything newer than what this app
+            // understands is loaded best-effort; migration below still runs.
+            const incomingSchema = parsed.schemaVersion || 1;
+            if (incomingSchema > SCHEMA_VERSION) {
+                console.warn(`Workspace schema v${incomingSchema} is newer than this app (v${SCHEMA_VERSION}). Loading anyway — some features may not work.`);
+            }
+
             if (!parsed.stopDatabase || Object.keys(parsed.stopDatabase).length === 0) {
                 const ignoreFlag = localStorage.getItem('ignore_backup_' + state.activeWorkspaceId);
                 if (!ignoreFlag) {
@@ -237,7 +238,6 @@ export function setupRealtimeListener() {
             state.stopDatabase = parsed.stopDatabase || {}; 
             state._cloudStopCount = Object.keys(state.stopDatabase).length;
 
-            // v2.3.5: centralized migration. Zeros legacy POI shapes and marks 'migrated'.
             const migrationResult = migrateStopDatabase(state.stopDatabase);
             const hasCorruptedStops = migrationResult.corrupted > 0;
 
@@ -432,7 +432,7 @@ export async function loadWorkspaceList() {
         if (state.allMyWorkspaces.length === 0 && !workspaceUrlId) {
             const newId = 'ws_' + Math.random().toString(36).substr(2, 9) + Date.now().toString(36);
             const defaultOperators = { "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, creator: state.currentUserEmail || "", category: "current", color: "#0d6efd", annualRidership: 0 } } } };
-            await setDoc(doc(db, "workspaces", newId), { ownerId: state.currentUserId, editors: [], data: JSON.stringify({ workspaceName: "My First Workspace", operators: defaultOperators, stopDatabase: {}, segmentCache: {}, inventoryMode: false }) });
+            await setDoc(doc(db, "workspaces", newId), { ownerId: state.currentUserId, editors: [], data: JSON.stringify({ schemaVersion: SCHEMA_VERSION, workspaceName: "My First Workspace", operators: defaultOperators, stopDatabase: {}, segmentCache: {}, inventoryMode: false }) });
             state.allMyWorkspaces.push({ id: newId, name: "My First Workspace", role: 'owner' });
         }
 
