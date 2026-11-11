@@ -1,7 +1,7 @@
 import { state } from './state.js';
 import { getDistance } from './geo.js';
 import { getRawJSONPopulation, isPopulationGridFailed, populationGrid } from './grid.js';
-import { getBaselineData, isBaselineGridLoaded } from './baseline.js';
+import { getBaselineData } from './baseline.js';
 import { fetchOverpassBatch, fetchOverpassWithRetry, combineSignals } from './overpass.js';
 
 export function getSegmentGeometry(prevId, nextId) {
