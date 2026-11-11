@@ -1,5 +1,5 @@
-// geometry.js — v2.3.1.2: Voronoi-exclusive population.
-// Full recompute only (localization deferred to 2.3.1.3 if needed).
+// geometry.js — v2.3.3.2: Voronoi-exclusive population with rounding.
+// Full recompute only (localization deferred if needed).
 // Uses d3-delaunay for triangulation + nearest-point lookup.
 // Lon is scaled by cos(meanLat) before triangulation so Voronoi cells
 // are metrically correct (equal lat/lon degrees ≠ equal distance).
@@ -33,7 +33,7 @@ export async function computeVoronoiExclusiveAsync(stops, grid, offset, onProgre
             const v = data[i];
             if (typeof v === 'number' && v > 0) total += v;
         }
-        return { [stops[0].id]: Math.floor(total) };
+        return { [stops[0].id]: Math.round(total) };
     }
 
     const Delaunay = await getDelaunay();
@@ -76,7 +76,7 @@ export async function computeVoronoiExclusiveAsync(stops, grid, offset, onProgre
 
     const result = {};
     for (let i = 0; i < stops.length; i++) {
-        result[stops[i].id] = Math.floor(totals[i]);
+        result[stops[i].id] = Math.round(totals[i]);
     }
     return result;
 }
