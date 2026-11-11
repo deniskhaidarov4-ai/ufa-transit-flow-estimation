@@ -13,7 +13,9 @@ L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution:
 export const globalMarkerLayer = L.layerGroup().addTo(map); 
 export const catchmentLayer = L.layerGroup().addTo(map);
 let populationLayer = null;
+let populationDataUrl = null; // Cache the image data
 let baselineLayer = null;
+let baselineDataUrl = null;   // Cache the image data
 
 // Drawing Layer
 let drawingLayer = L.layerGroup().addTo(map);
@@ -102,7 +104,7 @@ function renderPopupData(s) {
     if (window.baselineGrid) {
         const bl = getBaselineData(s.lat, s.lon);
         if (bl) {
-            const blTotal = bl.pois_edu + bl.pois_health + bl.pois_retail + bl.pois_food + bl.pois_office;
+            const blTotal = bl.pois_edu + bl.pois_health + bl.pois_retail + bl.pois_food + bl.pois_office + bl.pois_massive;
             const blResStr = bl.residentialRatio !== null ? ` (${Math.round(bl.residentialRatio * 100)}% Res)` : '';
             blPois = `<span style="color:#495057; font-weight:bold;">${blTotal.toLocaleString()} total${blResStr}</span>`;
         }
@@ -122,7 +124,7 @@ function renderPopupData(s) {
 export function drawPopulationGrid() {
     if (!populationGrid) return;
     if (state.showPopulationGrid || state._previewGridOffset) {
-        if (!populationLayer) {
+        if (!populationDataUrl) {
             const { meta, data } = populationGrid;
             const canvas = document.createElement('canvas');
             canvas.width = meta.width; canvas.height = meta.height;
@@ -138,10 +140,15 @@ export function drawPopulationGrid() {
                 }
             }
             ctx.putImageData(imgData, 0, 0);
-            const dataUrl = canvas.toDataURL();
-            const bounds = [[meta.south, meta.west], [meta.north, meta.east]];
-            populationLayer = L.imageOverlay(dataUrl, bounds, { className: 'population-overlay' });
+            populationDataUrl = canvas.toDataURL();
         }
+        
+        // Recreate the layer to prevent Leaflet re-add bugs
+        if (populationLayer && map.hasLayer(populationLayer)) map.removeLayer(populationLayer);
+        
+        const bounds = [[populationGrid.meta.south, populationGrid.meta.west], [populationGrid.meta.north, populationGrid.meta.east]];
+        populationLayer = L.imageOverlay(populationDataUrl, bounds, { className: 'population-overlay' });
+        
         const offX = state._previewGridOffset ? state._previewGridOffset.x : (state.populationGridOffset?.x || 0);
         const offY = state._previewGridOffset ? state._previewGridOffset.y : (state.populationGridOffset?.y || 0);
         populationLayer.setBounds([
@@ -154,40 +161,59 @@ export function drawPopulationGrid() {
     }
 }
 
-// v2.3.3.1: Draws the Overture Baseline POI grid (purple heatmap)
+// v2.3.3.2: Draws the Overture Baseline POI grid aggregated to 400m for a readable heatmap.
 export function drawBaselineGrid() {
     if (!baselineGrid) return;
     if (state.showBaselineGrid) {
-        if (!baselineLayer) {
+        if (!baselineDataUrl) {
             const { meta, data } = baselineGrid;
-            const canvas = document.createElement('canvas');
-            canvas.width = meta.width; canvas.height = meta.height;
-            const ctx = canvas.getContext('2d');
-            const imgData = ctx.createImageData(meta.width, meta.height);
             
+            // Aggregate 100m cells into 400m blocks (4x4) to make a smooth heatmap
+            const scale = 4;
+            const aggWidth = Math.ceil(meta.width / scale);
+            const aggHeight = Math.ceil(meta.height / scale);
+            const aggData = new Float32Array(aggWidth * aggHeight);
+
             for (let r = 0; r < meta.height; r++) {
+                const ar = Math.floor(r / scale);
                 for (let c = 0; c < meta.width; c++) {
+                    const ac = Math.floor(c / scale);
                     const idx = (r * meta.width + c) * 7;
                     const pois = data[idx] + data[idx+1] + data[idx+2] + data[idx+3] + data[idx+4];
-                    
                     if (pois > 0) {
-                        // Y-axis flip fix
-                        const actualRow = meta.height - 1 - r;
-                        const pxIdx = (actualRow * meta.width + c) * 4;
-                        // Purple color for POIs
-                        imgData.data[pxIdx] = 128;
-                        imgData.data[pxIdx+1] = 0;
-                        imgData.data[pxIdx+2] = 128;
-                        // Opacity based on density (cap at 10 POIs for full opacity)
-                        imgData.data[pxIdx+3] = Math.min(255, 60 + (pois * 20));
+                        aggData[ar * aggWidth + ac] += pois;
+                    }
+                }
+            }
+
+            const canvas = document.createElement('canvas');
+            canvas.width = aggWidth; canvas.height = aggHeight;
+            const ctx = canvas.getContext('2d');
+            const imgData = ctx.createImageData(aggWidth, aggHeight);
+
+            for (let r = 0; r < aggHeight; r++) {
+                for (let c = 0; c < aggWidth; c++) {
+                    const pois = aggData[r * aggWidth + c];
+                    if (pois > 0) {
+                        const actualRow = aggHeight - 1 - r;
+                        const pxIdx = (actualRow * aggWidth + c) * 4;
+                        imgData.data[pxIdx] = 128; // R
+                        imgData.data[pxIdx+1] = 0; // G
+                        imgData.data[pxIdx+2] = 128; // B
+                        // 50 POIs per 400m cell = max opacity
+                        imgData.data[pxIdx+3] = Math.min(255, 40 + (pois * 5));
                     }
                 }
             }
             ctx.putImageData(imgData, 0, 0);
-            const dataUrl = canvas.toDataURL();
-            const bounds = [[meta.south, meta.west], [meta.north, meta.east]];
-            baselineLayer = L.imageOverlay(dataUrl, bounds, { className: 'population-overlay' });
+            baselineDataUrl = canvas.toDataURL();
         }
+
+        // Recreate the layer to prevent Leaflet re-add bugs
+        if (baselineLayer && map.hasLayer(baselineLayer)) map.removeLayer(baselineLayer);
+        
+        const bounds = [[baselineGrid.meta.south, baselineGrid.meta.west], [baselineGrid.meta.north, baselineGrid.meta.east]];
+        baselineLayer = L.imageOverlay(baselineDataUrl, bounds, { className: 'population-overlay' });
         if (!map.hasLayer(baselineLayer)) baselineLayer.addTo(map);
     } else {
         if (baselineLayer && map.hasLayer(baselineLayer)) map.removeLayer(baselineLayer);
