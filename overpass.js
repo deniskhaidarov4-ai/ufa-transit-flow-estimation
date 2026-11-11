@@ -1,7 +1,7 @@
 // overpass.js — v2.3.4: Dynamic mirror list.
 import { state } from './state.js';
 
-const DEFAULT_MIRRORS = [
+export const DEFAULT_MIRRORS = [
     'https://overpass-api.de/api/interpreter',
     'https://overpass.kumi.systems/api/interpreter',
     'https://overpass.private.coffee/api/interpreter'
