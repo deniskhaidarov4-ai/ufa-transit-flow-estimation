@@ -1,5 +1,6 @@
-// baseline.js — v2.3.3.4: 200m Dense Array with 9 columns (8 POIs + residential share).
+// baseline.js — v2.3.3.5: Aligned with populationGridOffset.
 import { getDistance } from './geo.js';
+import { state } from './state.js';
 
 export let baselineGrid = null;
 let _baselineGridPromise = null;
@@ -40,19 +41,25 @@ export function getBaselineData(lat, lon) {
     const { meta, data } = baselineGrid;
     const { north, south, west, east, width, height, gridSize } = meta;
 
-    if (lat > north || lat < south || lon < west || lon > east) return null;
+    // Apply the visual/mathematical offset
+    const offX = state.populationGridOffset?.x || 0;
+    const offY = state.populationGridOffset?.y || 0;
+    const adjLat = lat - offY;
+    const adjLon = lon - offX;
+
+    if (adjLat > north || adjLat < south || adjLon < west || adjLon > east) return null;
     
     const dx = gridSize || ((east - west) / width);
     const dy = gridSize || ((north - south) / height);
     
     // 400m radius math
     const latRad = 400 / 111320;
-    const lonRad = 400 / (111320 * Math.max(0.1, Math.cos(lat * Math.PI / 180)));
+    const lonRad = 400 / (111320 * Math.max(0.1, Math.cos(adjLat * Math.PI / 180)));
     
-    const minRow = Math.max(0, Math.floor((north - (lat + latRad)) / dy));
-    const maxRow = Math.min(height - 1, Math.ceil((north - (lat - latRad)) / dy));
-    const minCol = Math.max(0, Math.floor(((lon - lonRad) - west) / dx));
-    const maxCol = Math.min(width - 1, Math.ceil(((lon + lonRad) - west) / dx));
+    const minRow = Math.max(0, Math.floor((north - (adjLat + latRad)) / dy));
+    const maxRow = Math.min(height - 1, Math.ceil((north - (adjLat - latRad)) / dy));
+    const minCol = Math.max(0, Math.floor(((adjLon - lonRad) - west) / dx));
+    const maxCol = Math.min(width - 1, Math.ceil(((adjLon + lonRad) - west) / dx));
     
     let office = 0, retail = 0, factory = 0, health = 0, edu = 0, park = 0, culture = 0, transport = 0;
     let resShareSum = 0;
@@ -66,7 +73,7 @@ export function getBaselineData(lat, lon) {
 
         for (let c = minCol; c <= maxCol; c++) {
             const pLon = west + (c + 0.5) * dx;
-            if (getDistance(lat, lon, pLat, pLon) * 1000 <= 400) {
+            if (getDistance(adjLat, adjLon, pLat, pLon) * 1000 <= 400) {
                 const idx = (actualRow * width + c) * 9;
                 office += data[idx + 0];
                 retail += data[idx + 1];
