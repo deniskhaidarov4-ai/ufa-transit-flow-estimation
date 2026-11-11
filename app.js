@@ -5,12 +5,13 @@ import { fetchRoadPath, fetchStopData, fetchStopDataBatch } from './api.js';
 import { getDistance } from './geo.js';
 import { loadPopulationGrid, isPopulationGridLoaded, getRawJSONPopulation, populationGrid } from './grid.js';
 import { loadBaselineGrid, getBaselineData } from './baseline.js';
-import { initAuth, saveState, loadWorkspaceList } from './firebase.js';
+import { initAuth, saveState, loadWorkspaceList, fetchGlobalConfig, saveGlobalConfigToDb } from './firebase.js';
 import { updateUI, syncSlidersToDOM, populateGlobalCalibration, updateCalibSummary, toggleSection } from './ui.js';
 import { openMatrixModal } from './matrix.js';
 import { openNetworkDemandModal } from './places.js';
 import { getNetworkSummary, getProposedMaximalDemand } from './allocation.js';
 import { computeVoronoiExclusiveAsync } from './geometry.js';
+import { getCombinedMirrors } from './overpass.js';
 import './routes.js';
 import './stops.js';
 import './workspace.js';
@@ -55,6 +56,9 @@ window.canEditActiveRoute = function() {
 window.getProposedMaximalDemand = getProposedMaximalDemand;
 window._getNetworkSummary = getNetworkSummary;
 
+// ─────────────────────────────────────────────────────────────
+// v2.3.2.5 Path Selection Modal
+// ─────────────────────────────────────────────────────────────
 window.openPathSelectionModal = function(fromId, toId, options) {
     const fromName = state.stopDatabase[fromId]?.name || fromId;
     const toName = state.stopDatabase[toId]?.name || toId;
@@ -109,6 +113,9 @@ document.getElementById('psmConfirmBtn')?.addEventListener('click', () => {
     }
 });
 
+// ─────────────────────────────────────────────────────────────
+// v2.3.2.3 Drawing Widget Wiring
+// ─────────────────────────────────────────────────────────────
 document.getElementById('dwCancelTop')?.addEventListener('click', window.cancelSegmentDraw);
 document.getElementById('dwCancelBtn')?.addEventListener('click', window.cancelSegmentDraw);
 document.getElementById('dwSaveBtn')?.addEventListener('click', window.commitSegmentDraw);
@@ -146,6 +153,9 @@ document.getElementById('dwResetBtn')?.addEventListener('click', () => {
     }
 });
 
+// ─────────────────────────────────────────────────────────────
+// v2.3.2 needsReview Modal Handler
+// ─────────────────────────────────────────────────────────────
 let _activeReviewKey = null;
 
 window.openReviewModal = function(key) {
@@ -178,6 +188,9 @@ document.getElementById('reviewEditBtn')?.addEventListener('click', () => {
     window.startSegmentDraw(key);
 });
 
+// ─────────────────────────────────────────────────────────────
+// Voronoi orchestration.
+// ─────────────────────────────────────────────────────────────
 let _voronoiJob = null;
 let _voronoiDebounce = null;
 let _voronoiPendingRerun = false;
@@ -293,6 +306,7 @@ window.scheduleVoronoiRecompute = function() {
     }, 1500);
 };
 
+// ── Path healing ──
 let isUpdatingPaths = false;
 let pendingUpdateRoute = null;
 
@@ -337,6 +351,7 @@ window.updateRoutePaths = async function() {
     }
 };
 
+// ── Segment refresh ──
 let isRefreshingSegments = false;
 const pendingDirtyStops = new Set();
 
@@ -382,6 +397,7 @@ window.refreshAffectedSegments = async function(stopId) {
     }
 };
 
+// ── Population backfill ──
 function showPopulationErrorBanner() {
     const banner = document.getElementById('populationErrorBanner');
     if (banner) banner.style.display = 'block';
@@ -419,6 +435,7 @@ async function backfillPopulationFromJSON() {
 window.backfillPopulationFromJSON = backfillPopulationFromJSON;
 window.backfillPopulation = backfillPopulationFromJSON;
 
+// ── Retry missing OSM data ──
 let isRetryingOsm = false;
 let retryAbortController = null;
 
@@ -503,30 +520,156 @@ function updateRetryButton(done, total) {
 }
 window.updateRetryButton = updateRetryButton;
 
-window.saveState = saveState;
-window.loadWorkspaceList = loadWorkspaceList;
+// ─────────────────────────────────────────────────────────────
+// v2.3.4 Network Settings (Overpass Mirrors)
+// ─────────────────────────────────────────────────────────────
 
-initAuth();
+const ADMIN_EMAIL = "admin@example.com"; // REPLACE WITH YOUR EMAIL
 
-setBusyLabel('grid', "Loading population data");
-loadPopulationGrid().then(async () => {
-    setBusyLabel('grid', null);
-    await backfillPopulationFromJSON();
-}).catch((e) => {
-    console.error("Population grid load failed:", e);
-    setBusyLabel('grid', null);
-    showPopulationErrorBanner();
+function renderMirrorList(containerId, mirrors, isLocal) {
+    const container = document.getElementById(containerId);
+    if (!container) return;
+    container.innerHTML = '';
+    
+    mirrors.forEach((url, idx) => {
+        const row = document.createElement('div');
+        row.className = 'mirror-row';
+        
+        const dot = document.createElement('div');
+        dot.className = 'status-dot';
+        
+        const input = document.createElement('input');
+        input.value = url;
+        input.readOnly = !isLocal && state.currentUserEmail !== ADMIN_EMAIL;
+        
+        row.appendChild(dot);
+        row.appendChild(input);
+        
+        if (isLocal) {
+            input.addEventListener('change', (e) => {
+                const newVal = e.target.value.trim();
+                if (newVal) mirrors[idx] = newVal;
+                else mirrors.splice(idx, 1);
+                saveLocalMirrors();
+                renderMirrorList(containerId, mirrors, isLocal);
+            });
+            
+            const delBtn = document.createElement('button');
+            delBtn.innerText = '✖';
+            delBtn.style.cssText = 'background: none; border: none; color: #dc3545; cursor: pointer; font-weight: bold; font-size: 14px;';
+            delBtn.onclick = () => {
+                mirrors.splice(idx, 1);
+                saveLocalMirrors();
+                renderMirrorList(containerId, mirrors, isLocal);
+            };
+            row.appendChild(delBtn);
+        }
+        
+        container.appendChild(row);
+    });
+}
+
+function saveLocalMirrors() {
+    localStorage.setItem('ufa_local_mirrors', JSON.stringify(state.localMirrors));
+}
+
+async function testMirrors(containerId) {
+    const container = document.getElementById(containerId);
+    if (!container) return;
+    const rows = container.querySelectorAll('.mirror-row');
+    
+    for (const row of rows) {
+        const dot = row.querySelector('.status-dot');
+        const input = row.querySelector('input');
+        const url = input.value.trim();
+        
+        if (!url) continue;
+        
+        dot.className = 'status-dot testing';
+        
+        try {
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), 5000);
+            
+            const resp = await fetch(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: 'data=' + encodeURIComponent('[out:json];node(1);out;'),
+                signal: controller.signal
+            });
+            clearTimeout(timeoutId);
+            
+            if (resp.ok) {
+                dot.className = 'status-dot success';
+            } else {
+                dot.className = 'status-dot error';
+            }
+        } catch (e) {
+            dot.className = 'status-dot error';
+        }
+    }
+}
+
+document.getElementById('openNetworkSettingsBtn')?.addEventListener('click', () => {
+    if (state.localMirrors.length === 0) {
+        try {
+            const stored = localStorage.getItem('ufa_local_mirrors');
+            if (stored) state.localMirrors = JSON.parse(stored);
+        } catch (e) {}
+    }
+    
+    renderMirrorList('globalMirrorsList', state.globalMirrors, false);
+    renderMirrorList('localMirrorsList', state.localMirrors, true);
+    
+    const saveGlobalBtn = document.getElementById('saveGlobalMirrorsBtn');
+    if (saveGlobalBtn) {
+        saveGlobalBtn.style.display = (state.currentUserEmail === ADMIN_EMAIL) ? 'inline-block' : 'none';
+    }
+    
+    document.getElementById('networkSettingsModal').classList.add('show');
 });
 
-setBusyLabel('baseline', "Loading baseline data");
-loadBaselineGrid().then(() => {
-    setBusyLabel('baseline', null);
-    drawAllRoutes();
-}).catch((e) => {
-    console.warn("Baseline load failed:", e);
-    setBusyLabel('baseline', null);
+document.getElementById('closeNetworkSettingsBtn')?.addEventListener('click', () => {
+    document.getElementById('networkSettingsModal').classList.remove('show');
 });
 
+document.getElementById('addMirrorBtn')?.addEventListener('click', () => {
+    const input = document.getElementById('newMirrorInput');
+    const url = input.value.trim();
+    if (url && url.startsWith('http')) {
+        state.localMirrors.push(url);
+        input.value = '';
+        saveLocalMirrors();
+        renderMirrorList('localMirrorsList', state.localMirrors, true);
+    }
+});
+
+document.getElementById('saveLocalMirrorsBtn')?.addEventListener('click', () => {
+    saveLocalMirrors();
+    alert("Local overrides saved to your device.");
+});
+
+document.getElementById('testGlobalMirrorsBtn')?.addEventListener('click', () => testMirrors('globalMirrorsList'));
+document.getElementById('testLocalMirrorsBtn')?.addEventListener('click', () => testMirrors('localMirrorsList'));
+
+document.getElementById('saveGlobalMirrorsBtn')?.addEventListener('click', async () => {
+    if (state.currentUserEmail !== ADMIN_EMAIL) return alert("Only the administrator can save global mirrors.");
+    
+    const container = document.getElementById('globalMirrorsList');
+    const inputs = container.querySelectorAll('input');
+    const newMirrors = Array.from(inputs).map(i => i.value.trim()).filter(Boolean);
+    
+    if (await saveGlobalConfigToDb(newMirrors)) {
+        state.globalMirrors = newMirrors;
+        alert("Global mirrors updated successfully.");
+    } else {
+        alert("Failed to update global mirrors. Check your Firebase permissions.");
+    }
+});
+
+// ─────────────────────────────────────────────────────────────
+// Grid offset controls
+// ─────────────────────────────────────────────────────────────
 function updateGridOffsetUI() {
     const isOwner = state.currentUserId && state.currentUserId === state.currentWorkspaceOwnerId;
     const btn = document.getElementById('openGridOffsetBtn');
@@ -987,6 +1130,37 @@ document.querySelectorAll('.section-header').forEach(header => {
 });
 
 window.addEventListener('stateUpdated', () => { updateVoronoiPendingUI(); });
+
+// ─────────────────────────────────────────────────────────────
+// BOOTSTRAP
+// ─────────────────────────────────────────────────────────────
+window.saveState = saveState;
+window.loadWorkspaceList = loadWorkspaceList;
+
+initAuth();
+
+fetchGlobalConfig().then(() => {
+    console.log("Global mirrors loaded from Firebase.");
+});
+
+setBusyLabel('grid', "Loading population data");
+loadPopulationGrid().then(async () => {
+    setBusyLabel('grid', null);
+    await backfillPopulationFromJSON();
+}).catch((e) => {
+    console.error("Population grid load failed:", e);
+    setBusyLabel('grid', null);
+    showPopulationErrorBanner();
+});
+
+setBusyLabel('baseline', "Loading baseline data");
+loadBaselineGrid().then(() => {
+    setBusyLabel('baseline', null);
+    drawAllRoutes();
+}).catch((e) => {
+    console.warn("Baseline load failed:", e);
+    setBusyLabel('baseline', null);
+});
 
 updateUI();
 updateVoronoiPendingUI();
