@@ -1,4 +1,4 @@
-import { state } from './state.js';
+import { state, POI_CATEGORIES } from './state.js';
 import { getDistance } from './geo.js';
 import { tripLengthMultiplier } from './utils.js';
 import { saveState } from './firebase.js';
@@ -29,18 +29,34 @@ function computePlaceSignature() {
     return `minKm=${minKm}|${hash}`;
 }
 
-export function computeRawODSignature() {
-    const placeSig = computePlaceSignature();
-    const b0 = state.sliders?.b0 ?? 1.5;
-    const b1 = state.sliders?.b1 ?? 1.0;
-    const b2 = state.sliders?.b2 ?? 1.3;
-    const fullKm = state.tripPenalty?.fullKm ?? 1.0;
+// v2.3.5b: single source of truth for cache-invalidating model parameters.
+// Every parameter that affects computeRawOD() OR computeRouteOD() must be
+// encoded here. When v2.4.0 adds state.period (or any period-specific
+// weight asymmetry), it goes here and nowhere else.
+//
+// History: this replaces three separate ad-hoc hashes that drifted apart
+// in v2.3.4 (missed factory/park/culture/transport). The invariant is now:
+// if it's not in this string, it doesn't invalidate the cache — and if it
+// changes the model, it MUST be in this string.
+export function modelParamsFingerprint() {
     const w = state.weights || {};
     const c = state.modelConstants || { speedKmH: 18, waitTimeMin: 1.5, gravityScale: 0.01 };
-    // v2.3.5: hash all eight real category keys in fixed order. Legacy 'food'/'massive' removed.
-    const weightsHash = `${w.office ?? 3.5},${w.retail ?? 2.0},${w.factory ?? 2.0},${w.health ?? 3.0},${w.edu ?? 4.0},${w.park ?? 1.0},${w.culture ?? 2.0},${w.transport ?? 5.0}`;
-    const constantsHash = `${c.speedKmH},${c.waitTimeMin},${c.gravityScale}`;
-    return `${placeSig}|b0=${b0}|b1=${b1}|b2=${b2}|fullKm=${fullKm}|w=${weightsHash}|c=${constantsHash}`;
+    const s = state.sliders || { b0: 1.5, b1: 1.0, b2: 1.3 };
+    const tp = state.tripPenalty || { minKm: 0.4, fullKm: 1.0 };
+    const period = state.period || 'daily';
+
+    const weightParts = [];
+    for (const cat of POI_CATEGORIES) weightParts.push(w[cat] ?? 0);
+
+    return `period=${period}`
+         + `|b0=${s.b0}|b1=${s.b1}|b2=${s.b2}`
+         + `|minKm=${tp.minKm}|fullKm=${tp.fullKm}`
+         + `|w=${weightParts.join(',')}`
+         + `|c=${c.speedKmH},${c.waitTimeMin},${c.gravityScale}`;
+}
+
+export function computeRawODSignature() {
+    return `${computePlaceSignature()}|${modelParamsFingerprint()}`;
 }
 
 function computeCentroid(memberIds) {
