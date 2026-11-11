@@ -1,21 +1,15 @@
 import { state, stopPoiCount, copyPoiFields, zeroPoiFields } from './state.js';
+import { map } from './leaflet.js';
 import { computeRouteOD, bumpStopVersion, invalidateSegmentsForStop, recalculateModel, bumpSegmentCacheVersion } from './math.js';
 import { fetchStopData } from './api.js';
 import { getDistance } from './geo.js';
-import { populationGrid } from './grid.js';
-import { baselineGrid } from './baseline.js';
-import { saveState } from './firebase.js';
+import { drawPopulationGrid, drawBaselineGrid } from './overlays.js';
 import { getBaselineData } from './baseline.js';
 
-export const map = L.map('map').setView([54.735, 55.958], 12);
-L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap contributors' }).addTo(map);
+export { map };
 
 export const globalMarkerLayer = L.layerGroup().addTo(map); 
 export const catchmentLayer = L.layerGroup().addTo(map);
-let populationLayer = null;
-let populationDataUrl = null;
-let baselineLayer = null;
-let baselineDataUrl = null;
 
 let drawingLayer = L.layerGroup().addTo(map);
 let drawingMarkers = [];
@@ -117,90 +111,6 @@ function renderPopupData(s) {
         html += `<div style="color:#fd7e14; font-size:10px; margin-top:2px;">⏳ Place refinement pending</div>`;
     }
     return html;
-}
-
-export function drawPopulationGrid() {
-    if (!populationGrid) return;
-    if (state.showPopulationGrid || state._previewGridOffset) {
-        if (!populationDataUrl) {
-            const { meta, data } = populationGrid;
-            const canvas = document.createElement('canvas');
-            canvas.width = meta.width; canvas.height = meta.height;
-            const ctx = canvas.getContext('2d');
-            const imgData = ctx.createImageData(meta.width, meta.height);
-            for (let i = 0; i < data.length; i++) {
-                const val = data[i]; const idx = i * 4;
-                if (val > 0) {
-                    imgData.data[idx] = 255;
-                    imgData.data[idx+1] = Math.max(0, 100 - val);
-                    imgData.data[idx+2] = 0;
-                    imgData.data[idx+3] = 150;
-                }
-            }
-            ctx.putImageData(imgData, 0, 0);
-            populationDataUrl = canvas.toDataURL();
-        }
-        
-        if (populationLayer && map.hasLayer(populationLayer)) map.removeLayer(populationLayer);
-        
-        const bounds = [[populationGrid.meta.south, populationGrid.meta.west], [populationGrid.meta.north, populationGrid.meta.east]];
-        populationLayer = L.imageOverlay(populationDataUrl, bounds, { className: 'population-overlay' });
-        
-        const offX = state._previewGridOffset ? state._previewGridOffset.x : (state.populationGridOffset?.x || 0);
-        const offY = state._previewGridOffset ? state._previewGridOffset.y : (state.populationGridOffset?.y || 0);
-        populationLayer.setBounds([
-            [populationGrid.meta.south + offY, populationGrid.meta.west + offX],
-            [populationGrid.meta.north + offY, populationGrid.meta.east + offX]
-        ]);
-        if (!map.hasLayer(populationLayer)) populationLayer.addTo(map);
-    } else {
-        if (populationLayer && map.hasLayer(populationLayer)) map.removeLayer(populationLayer);
-    }
-}
-
-export function drawBaselineGrid() {
-    if (!baselineGrid) return;
-    if (state.showBaselineGrid || state._previewBaselineOffset) {
-        if (!baselineDataUrl) {
-            const { meta, data } = baselineGrid;
-            const canvas = document.createElement('canvas');
-            canvas.width = meta.width; canvas.height = meta.height;
-            const ctx = canvas.getContext('2d');
-            const imgData = ctx.createImageData(meta.width, meta.height);
-
-            for (let r = 0; r < meta.height; r++) {
-                const actualRow = meta.height - 1 - r;
-                for (let c = 0; c < meta.width; c++) {
-                    const idx = (r * meta.width + c) * 9;
-                    const pois = data[idx] + data[idx+1] + data[idx+2] + data[idx+3] + data[idx+4] + data[idx+5] + data[idx+6] + data[idx+7];
-                    
-                    if (pois > 0) {
-                        const pxIdx = (actualRow * meta.width + c) * 4;
-                        imgData.data[pxIdx] = 128; // R
-                        imgData.data[pxIdx+1] = 0; // G
-                        imgData.data[pxIdx+2] = 128; // B
-                        imgData.data[pxIdx+3] = Math.min(255, 60 + (pois * 15));
-                    }
-                }
-            }
-            ctx.putImageData(imgData, 0, 0);
-            baselineDataUrl = canvas.toDataURL();
-        }
-
-        if (baselineLayer && map.hasLayer(baselineLayer)) map.removeLayer(baselineLayer);
-        
-        const offX = state._previewBaselineOffset ? state._previewBaselineOffset.x : (state.baselineGridOffset?.x || 0);
-        const offY = state._previewBaselineOffset ? state._previewBaselineOffset.y : (state.baselineGridOffset?.y || 0);
-
-        const bounds = [
-            [baselineGrid.meta.south + offY, baselineGrid.meta.west + offX], 
-            [baselineGrid.meta.north + offY, baselineGrid.meta.east + offX]
-        ];
-        baselineLayer = L.imageOverlay(baselineDataUrl, bounds, { className: 'population-overlay' });
-        if (!map.hasLayer(baselineLayer)) baselineLayer.addTo(map);
-    } else {
-        if (baselineLayer && map.hasLayer(baselineLayer)) map.removeLayer(baselineLayer);
-    }
 }
 
 export function drawAllRoutes() {
@@ -311,7 +221,7 @@ export function drawAllRoutes() {
                         bumpStopVersion(id);
                         invalidateSegmentsForStop(id);
                         drawAllRoutes();
-                        window.saveState();
+                        window.saveState?.();
                         if (window.scheduleVoronoiRecompute) window.scheduleVoronoiRecompute();
                         if (!stop.isWaypoint) { 
                             state.pendingFetches++;
@@ -327,7 +237,7 @@ export function drawAllRoutes() {
                                     copyPoiFields(s2, result);
                                     s2.poisSource = result.poisSource;
                                     s2.residentialRatio = result.residentialRatio;
-                                    bumpStopVersion(id); drawAllRoutes(); recalculateModel(); window.saveState();
+                                    bumpStopVersion(id); drawAllRoutes(); recalculateModel(); window.saveState?.();
                                 } catch (err) { console.error("Drag POI fetch failed:", err); }
                                 finally {
                                     state.pendingFetches--;
@@ -446,6 +356,7 @@ export function drawAllRoutes() {
     }
 }
 
+// ── Drawing editor (unchanged from v2.3.5b) ──
 function renderDrawingUI() {
     drawingLayer.clearLayers();
     drawingMarkers = [];
@@ -623,10 +534,10 @@ window.commitSegmentDraw = function() {
     bumpSegmentCacheVersion();
     drawAllRoutes();
     recalculateModel();
-    saveState();
+    window.saveState?.();
     
     if (state.activeRouteName && state.activeOperatorName) {
-        window.updateRoutePaths();
+        window.updateRoutePaths?.();
     }
 };
 
@@ -692,9 +603,9 @@ map.on('click', async (e) => {
     if (state.activeRouteName) {
         const activeRoute = state.operators[state.activeOperatorName].routes[state.activeRouteName];
         activeRoute.stopRefs.push({ id: newId, isEndStop: false }); 
-        window.saveState(); 
-        drawAllRoutes(); window.updateRoutePaths();
-    } else { window.saveState(); drawAllRoutes(); }
+        window.saveState?.(); 
+        drawAllRoutes(); window.updateRoutePaths?.();
+    } else { window.saveState?.(); drawAllRoutes(); }
     if (window.updateRetryButton) window.updateRetryButton();
     if (!makeWaypoint && window.scheduleVoronoiRecompute) window.scheduleVoronoiRecompute();
     if (makeWaypoint) return;
@@ -712,7 +623,7 @@ map.on('click', async (e) => {
             copyPoiFields(stopRef, result);
             stopRef.poisSource = result.poisSource;
             stopRef.residentialRatio = result.residentialRatio;
-            bumpStopVersion(newId); drawAllRoutes(); recalculateModel(); window.saveState();
+            bumpStopVersion(newId); drawAllRoutes(); recalculateModel(); window.saveState?.();
         } catch (err) { console.error("Background POI fetch failed:", err); }
         finally {
             state.pendingFetches--;
