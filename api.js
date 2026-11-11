@@ -4,6 +4,19 @@ import { getRawJSONPopulation, isPopulationGridFailed, populationGrid } from './
 import { getBaselineData, isBaselineGridLoaded } from './baseline.js';
 import { fetchOverpassBatch, fetchOverpassWithRetry, combineSignals } from './overpass.js';
 
+// v2.3.2: Centralized geometry retrieval.
+// Priority: override -> cache -> null (caller falls back to OSRM).
+export function getSegmentGeometry(prevId, nextId) {
+    const key = `${prevId}||${nextId}`;
+    if (state.segmentOverrides && state.segmentOverrides[key]) {
+        return state.segmentOverrides[key].path;
+    }
+    if (state.segmentCache && state.segmentCache[key]) {
+        return state.segmentCache[key];
+    }
+    return null;
+}
+
 // v2.3.3: Hash fallback scaled down to realistic numbers (no more 20K shocks).
 function hash01(lat, lon) {
     const s = Math.sin(lat * 12.9898 + lon * 78.233) * 43758.5453;
