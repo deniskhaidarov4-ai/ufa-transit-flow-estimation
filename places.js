@@ -36,8 +36,10 @@ export function computeRawODSignature() {
     const b2 = state.sliders?.b2 ?? 1.3;
     const fullKm = state.tripPenalty?.fullKm ?? 1.0;
     const w = state.weights || {};
+    const c = state.modelConstants || { speedKmH: 18, waitTimeMin: 1.5, gravityScale: 0.01 };
     const weightsHash = `${w.edu ?? 4},${w.health ?? 3},${w.retail ?? 2},${w.food ?? 1},${w.office ?? 3.5},${w.massive ?? 10}`;
-    return `${placeSig}|b0=${b0}|b1=${b1}|b2=${b2}|fullKm=${fullKm}|w=${weightsHash}`;
+    const constantsHash = `${c.speedKmH},${c.waitTimeMin},${c.gravityScale}`;
+    return `${placeSig}|b0=${b0}|b1=${b1}|b2=${b2}|fullKm=${fullKm}|w=${weightsHash}|c=${constantsHash}`;
 }
 
 function computeCentroid(memberIds) {
@@ -169,6 +171,10 @@ export function computeRawOD() {
     const b0 = state.sliders?.b0 ?? 1.5;
     const b1 = state.sliders?.b1 ?? 1.0;
     const b2 = state.sliders?.b2 ?? 1.3;
+    
+    const speed = state.modelConstants?.speedKmH ?? 18.0;
+    const wait = state.modelConstants?.waitTimeMin ?? 1.5;
+    const scale = state.modelConstants?.gravityScale ?? 0.01;
 
     for (let i = 0; i < n; i++) {
         for (let j = 0; j < n; j++) {
@@ -176,10 +182,10 @@ export function computeRawOD() {
             const A = places[i]; const B = places[j];
             const massFactor = Math.pow((A.population * B.pois) + (B.population * A.pois), b1);
             const straightDist = getDistance(A.centroid.lat, A.centroid.lon, B.centroid.lat, B.centroid.lon);
-            const time = (straightDist / 18.0) * 60.0 + 1.5;
+            const time = (straightDist / speed) * 60.0 + wait;
             const timePenalty = Math.pow(time, b2);
             if (timePenalty <= 0) continue;
-            const rawFlow = Math.max(0, (massFactor / timePenalty) * b0 * 0.01);
+            const rawFlow = (massFactor / timePenalty) * b0 * scale;
             const multiplier = tripLengthMultiplier(straightDist);
             const flow = Math.floor(rawFlow * multiplier);
             if (flow > 0) {
