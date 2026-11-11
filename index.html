@@ -21,7 +21,6 @@
         </div>
     </div>
 
-    <!-- v2.3.2.5 Path Selection Modal -->
     <div id="pathSelectionModal" class="modal-overlay">
         <div class="modal-content" style="width: 420px;">
             <h3>🔀 Select Connection Path</h3>
@@ -151,12 +150,14 @@
             <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
             <h4 style="margin: 0; font-size: 14px; color: #495057;">🏢 Attraction Weights</h4>
             <div class="weight-grid">
-                <span>🎓 Education</span><input type="number" id="w_edu" value="4.0" step="0.5" min="0">
+                <span>🏢 Office</span><input type="number" id="w_office" value="3.5" step="0.5" min="0">
+                <span>🛍️ Retail & Food</span><input type="number" id="w_retail" value="2.0" step="0.5" min="0">
+                <span>🏭 Factory</span><input type="number" id="w_factory" value="2.0" step="0.5" min="0">
                 <span>🏥 Health</span><input type="number" id="w_health" value="3.0" step="0.5" min="0">
-                <span>🛍️ Retail</span><input type="number" id="w_retail" value="2.0" step="0.5" min="0">
-                <span>🍽️ Food/Leisure</span><input type="number" id="w_food" value="1.0" step="0.5" min="0">
-                <span>🏢 Employment</span><input type="number" id="w_office" value="3.5" step="0.5" min="0">
-                <span>🏛️ Massive Attractor Multiplier</span><input type="number" id="w_massive" value="10" step="1" min="1">
+                <span>🎓 Education</span><input type="number" id="w_edu" value="4.0" step="0.5" min="0">
+                <span>🌳 Park</span><input type="number" id="w_park" value="1.0" step="0.5" min="0">
+                <span>🎭 Culture & Stadiums</span><input type="number" id="w_culture" value="2.0" step="0.5" min="0">
+                <span>🚉 Transport Hubs</span><input type="number" id="w_transport" value="5.0" step="0.5" min="0">
             </div>
 
             <div class="modal-actions">
@@ -315,7 +316,6 @@
     <div id="map"></div>
     <div id="busyIndicator" class="busy-indicator">⟳ Recalculating…</div>
 
-    <!-- v2.3.2.1 Floating Drawing Widget -->
     <div id="drawingWidget">
         <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #dee2e6; padding-bottom: 8px;">
             <strong id="dwTitle" style="font-size: 14px; color: #212529;">Stop A ➡️ Stop B</strong>
