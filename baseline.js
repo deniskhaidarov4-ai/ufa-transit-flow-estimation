@@ -1,10 +1,11 @@
-// baseline.js — v2.3.3.5: Aligned with separate baselineGridOffset.
+// baseline.js — v2.3.5: defensive gridSize unit detection.
 import { getDistance } from './geo.js';
 import { state } from './state.js';
 
 export let baselineGrid = null;
 let _baselineGridPromise = null;
 let _baselineGridFailed = false;
+let _gridSizeWarned = false;
 
 export function loadBaselineGrid() {
     if (_baselineGridPromise) return _baselineGridPromise;
@@ -36,10 +37,37 @@ export function loadBaselineGrid() {
 export function isBaselineGridLoaded() { return baselineGrid !== null; }
 export function isBaselineGridFailed() { return _baselineGridFailed; }
 
+// v2.3.5: gridSize unit is defensive. Heuristic:
+//   missing           → use bbox/width fallback (current behavior)
+//   < 1               → treat as degrees-per-cell
+//   >= 1              → treat as meters-per-cell, convert to degrees
+// If generate_baseline.py changes schema, this will warn on first read instead of silently
+// scrambling every baseline lookup.
+function resolveGridStep(meta, adjLat) {
+    const { north, south, west, east, width, height, gridSize } = meta;
+    if (gridSize === undefined || gridSize === null) {
+        return {
+            dx: (east - west) / width,
+            dy: (north - south) / height
+        };
+    }
+    if (gridSize < 1) {
+        return { dx: gridSize, dy: gridSize };
+    }
+    if (!_gridSizeWarned) {
+        console.warn(`baseline.js: meta.gridSize=${gridSize} interpreted as METERS. If generate_baseline.py intended degrees, fix the schema — every baseline lookup is currently scaled by 1/111320.`);
+        _gridSizeWarned = true;
+    }
+    return {
+        dx: gridSize / (111320 * Math.max(0.1, Math.cos(adjLat * Math.PI / 180))),
+        dy: gridSize / 111320
+    };
+}
+
 export function getBaselineData(lat, lon) {
     if (!baselineGrid) return null;
     const { meta, data } = baselineGrid;
-    const { north, south, west, east, width, height, gridSize } = meta;
+    const { north, south, west, east, width, height } = meta;
 
     const offX = state.baselineGridOffset?.x || 0;
     const offY = state.baselineGridOffset?.y || 0;
@@ -48,8 +76,7 @@ export function getBaselineData(lat, lon) {
 
     if (adjLat > north || adjLat < south || adjLon < west || adjLon > east) return null;
     
-    const dx = gridSize || ((east - west) / width);
-    const dy = gridSize || ((north - south) / height);
+    const { dx, dy } = resolveGridStep(meta, adjLat);
     
     const latRad = 400 / 111320;
     const lonRad = 400 / (111320 * Math.max(0.1, Math.cos(adjLat * Math.PI / 180)));
