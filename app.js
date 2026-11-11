@@ -886,6 +886,26 @@ document.getElementById('tp_fullKm')?.addEventListener('change', (e) => {
     bumpModelVersion(); drawAllRoutes(); recalculateModel(); saveState();
 });
 
+// NEW: Model Constants UI Listeners
+document.getElementById('model_speed')?.addEventListener('change', (e) => {
+    const v = parseFloat(e.target.value);
+    if (isNaN(v) || v <= 0) { e.target.value = state.modelConstants.speedKmH; return; }
+    state.modelConstants.speedKmH = v;
+    bumpModelVersion(); drawAllRoutes(); recalculateModel(); saveState();
+});
+document.getElementById('model_wait')?.addEventListener('change', (e) => {
+    const v = parseFloat(e.target.value);
+    if (isNaN(v) || v < 0) { e.target.value = state.modelConstants.waitTimeMin; return; }
+    state.modelConstants.waitTimeMin = v;
+    bumpModelVersion(); drawAllRoutes(); recalculateModel(); saveState();
+});
+document.getElementById('model_scale')?.addEventListener('change', (e) => {
+    const v = parseFloat(e.target.value);
+    if (isNaN(v) || v <= 0) { e.target.value = state.modelConstants.gravityScale; return; }
+    state.modelConstants.gravityScale = v;
+    bumpModelVersion(); drawAllRoutes(); recalculateModel(); saveState();
+});
+
 const weightIds = ['w_edu', 'w_health', 'w_retail', 'w_food', 'w_office', 'w_massive'];
 const weightKeys = ['edu', 'health', 'retail', 'food', 'office', 'massive'];
 weightIds.forEach((id, i) => {
