@@ -1,5 +1,6 @@
 import { state } from './state.js';
-import { saveState, db, buildWorkspacePayload } from './firebase.js';
+import { saveState, db, buildWorkspacePayload, migrateStopDatabase } from './firebase.js';
+import { syncSlidersToDOM } from './ui.js';
 import { doc, getDoc, setDoc, deleteDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 function generateId() {
@@ -173,31 +174,16 @@ window.importWorkspace = function(e) {
             if (!parsed.stopDatabase || !parsed.operators) throw new Error("Invalid workspace JSON format.");
             if (!confirm("This will overwrite your current workspace with the file data. Proceed?")) return;
             
-            state.stopDatabase = parsed.stopDatabase;
-            
-            for (let id in state.stopDatabase) {
-                let s = state.stopDatabase[id];
-                if (s.pois !== undefined) {
-                    s.pois_office = 0; s.pois_retail = s.pois; s.pois_factory = 0; s.pois_health = 0; s.pois_edu = 0; s.pois_park = 0; s.pois_culture = 0; s.pois_transport = 0;
-                    delete s.pois;
-                }
-                if (s.pois_massive !== undefined || s.pois_food !== undefined) {
-                    s.pois_office = s.pois_office || 0;
-                    s.pois_retail = (s.pois_retail || 0) + (s.pois_food || 0);
-                    s.pois_factory = s.pois_factory || 0;
-                    s.pois_health = s.pois_health || 0;
-                    s.pois_edu = s.pois_edu || 0;
-                    s.pois_park = s.pois_park || 0;
-                    s.pois_culture = s.pois_culture || 0;
-                    s.pois_transport = s.pois_transport || 0;
-                    const massive = s.pois_massive || 0;
-                    if (massive > 0) {
-                        s.pois_edu += Math.ceil(massive / 2);
-                        s.pois_health += Math.floor(massive / 2);
-                    }
-                    delete s.pois_massive;
-                    delete s.pois_food;
-                }
+            // v2.3.5: use the same centralized migration as hydration, so imports and cloud loads
+            // are identical. Legacy POI shapes are zeroed and marked 'migrated' for retry.
+            const rawStops = (parsed.stopDatabase && typeof parsed.stopDatabase === 'object') ? parsed.stopDatabase : {};
+            const migrationResult = migrateStopDatabase(rawStops);
+            state.stopDatabase = rawStops;
+            if (migrationResult.corrupted > 0) {
+                console.warn(`Import: removed ${migrationResult.corrupted} corrupted stop(s).`);
+            }
+            if (migrationResult.migrated > 0) {
+                console.log(`Import: migrated ${migrationResult.migrated} stop(s) to 8-category schema (poisSource='migrated').`);
             }
 
             state.operators = parsed.operators;
@@ -210,6 +196,13 @@ window.importWorkspace = function(e) {
             state.populationGridOffset = parsed.populationGridOffset || { x: 0, y: 0 };
             state.baselineGridOffset = parsed.baselineGridOffset || { x: 0, y: 0 };
             state.showBaselineGrid = parsed.showBaselineGrid || false;
+
+            // v2.3.5: restore the UI state fields that were previously dropped on import.
+            state.isWorkspaceLocked = !!parsed.isWorkspaceLocked;
+            state.globalColorMode = parsed.globalColorMode || 'flow';
+            state.showCatchment = !!parsed.showCatchment;
+            state.showPopulationGrid = !!parsed.showPopulationGrid;
+            state.inventoryMode = !!parsed.inventoryMode;
             
             if (parsed.activeRouteName) state.activeRouteName = parsed.activeRouteName;
             if (parsed.activeOperatorName) state.activeOperatorName = parsed.activeOperatorName;
@@ -249,6 +242,7 @@ window.importWorkspace = function(e) {
 
             saveState(true);
             window.updateUI();
+            syncSlidersToDOM();
             if (window.updateVoronoiPendingUI) window.updateVoronoiPendingUI();
             let anyPending = false;
             for (const id in state.stopDatabase) {
