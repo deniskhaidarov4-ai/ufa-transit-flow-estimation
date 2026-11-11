@@ -17,7 +17,7 @@ function blankWorkspacePayload(name, currentUserEmail) {
         },
         stopDatabase: {},
         segmentCache: {},
-        segmentOverrides: {}, // v2.3.2
+        segmentOverrides: {},
         inventoryMode: false,
         showPopulationGrid: false,
         populationGridOffset: { x: 0, y: 0 },
@@ -171,10 +171,20 @@ window.importWorkspace = function(e) {
             if (!confirm("This will overwrite your current workspace with the file data. Proceed?")) return;
             
             state.stopDatabase = parsed.stopDatabase;
+            
+            // Migration for old stops
+            for (let id in state.stopDatabase) {
+                let s = state.stopDatabase[id];
+                if (s.pois !== undefined) {
+                    s.pois_edu = 0; s.pois_health = 0; s.pois_retail = s.pois; s.pois_food = 0; s.pois_office = 0; s.pois_massive = 0;
+                    delete s.pois;
+                }
+            }
+
             state.operators = parsed.operators;
             state.nextStopId = parsed.nextStopId || 1;
             state.segmentCache = parsed.segmentCache || {};
-            state.segmentOverrides = parsed.segmentOverrides || {}; // v2.3.2
+            state.segmentOverrides = parsed.segmentOverrides || {};
             state.sliders = parsed.sliders || { b0: 1.5, b1: 1.0, b2: 1.3 };
             state.tripPenalty = parsed.tripPenalty || { minKm: 0.4, fullKm: 1.0 };
             state.populationGridOffset = parsed.populationGridOffset || { x: 0, y: 0 };
