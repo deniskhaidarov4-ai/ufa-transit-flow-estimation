@@ -1,4 +1,4 @@
-// network.js — v2.3.6: path healing, segment refresh, OSM retry, and population
+// network.js — v2.4.0: path healing, segment refresh, OSM retry, and population
 // backfill extracted from app.js. All four pipelines share the pendingFetches +
 // setBusyLabel pattern.
 
@@ -7,6 +7,7 @@ import { fetchRoadPath, fetchStopDataBatch } from './api.js';
 import { bumpStopVersion, bumpModelVersion, getAffectedSegmentKeys, invalidateSegmentsForStop, bumpSegmentCacheVersion, recalculateModel } from './math.js';
 import { drawAllRoutes } from './map.js';
 import { getRawJSONPopulation, isPopulationGridLoaded } from './grid.js';
+import { getBaselineData, getEffectivePopulation } from './baseline.js';
 import { setBusyLabel } from './busy.js';
 
 // ── Path healing ──
@@ -101,11 +102,10 @@ export async function refreshAffectedSegments(stopId) {
 }
 
 // ── Population backfill ──
-function showPopulationErrorBanner() {
+export function showPopulationErrorBanner() {
     const banner = document.getElementById('populationErrorBanner');
     if (banner) banner.style.display = 'block';
 }
-export { showPopulationErrorBanner };
 
 let isBackfillingJSON = false;
 let backfillJSONQueued = false;
@@ -120,15 +120,39 @@ export async function backfillPopulationFromJSON() {
             const s = state.stopDatabase[id];
             if (!s || s.isWaypoint) continue;
             if (isNaN(s.lat) || isNaN(s.lon)) continue;
-            const rawPop = getRawJSONPopulation(s.lat, s.lon);
-            if (rawPop === null) continue;
-            const newPop = (s.residentialRatio !== null && s.residentialRatio !== undefined) ? Math.floor(rawPop * s.residentialRatio) : rawPop;
-            if (s.population !== newPop || s.rawPopulation !== rawPop || s.populationSource !== 'json') {
-                s.rawPopulation = rawPop;
-                s.population = newPop; 
-                s.populationSource = 'json'; 
-                s.populationSourceReason = null;
-                bumpStopVersion(id); updated++;
+            
+            const bl = getBaselineData(s.lat, s.lon);
+            if (bl) {
+                if (s.population !== bl.effectivePopulation || s.rawPopulation !== bl.rawPopulation || s.poisSource !== 'baseline') {
+                    s.rawPopulation = bl.rawPopulation;
+                    s.population = bl.effectivePopulation;
+                    s.pois_office = bl.pois_office;
+                    s.pois_retail = bl.pois_retail;
+                    s.pois_factory = bl.pois_factory;
+                    s.pois_health = bl.pois_health;
+                    s.pois_edu = bl.pois_edu;
+                    s.pois_park = bl.pois_park;
+                    s.pois_culture = bl.pois_culture;
+                    s.pois_transport = bl.pois_transport;
+                    s.residentialRatio = bl.residentialRatio;
+                    s.poisSource = 'baseline';
+                    s.populationSource = 'json';
+                    s.populationSourceReason = null;
+                    bumpStopVersion(id); updated++;
+                }
+            } else {
+                const rawPop = getRawJSONPopulation(s.lat, s.lon);
+                if (rawPop === null) continue;
+                const effPop = getEffectivePopulation(s.lat, s.lon);
+                const newPop = effPop !== null ? effPop : rawPop;
+                
+                if (s.population !== newPop || s.rawPopulation !== rawPop || s.populationSource !== 'json') {
+                    s.rawPopulation = rawPop;
+                    s.population = newPop; 
+                    s.populationSource = 'json'; 
+                    s.populationSourceReason = null;
+                    bumpStopVersion(id); updated++;
+                }
             }
         }
         if (updated > 0) { bumpModelVersion(); recalculateModel(); window.saveState?.(); }
@@ -148,6 +172,7 @@ export function countMissingOsmStops() {
         if (!s || s.isWaypoint) continue;
         if (isNaN(s.lat) || isNaN(s.lon)) continue;
         if (s.poisSource === 'osm') continue;
+        if (s.poisSource === 'baseline') continue;
         count++;
     }
     return count;
@@ -160,7 +185,7 @@ export async function retryMissingOsmData() {
         const s = state.stopDatabase[id];
         if (!s || s.isWaypoint) continue;
         if (isNaN(s.lat) || isNaN(s.lon)) continue;
-        if (s.poisSource === 'osm') continue;
+        if (s.poisSource === 'osm' || s.poisSource === 'baseline') continue;
         missing.push({ id, lat: s.lat, lon: s.lon });
     }
     if (missing.length === 0) return;
