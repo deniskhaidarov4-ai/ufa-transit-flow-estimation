@@ -1,9 +1,8 @@
 // allocation.js — v2.3.5: leg-time constants now read from state.modelConstants.
-import { state } from './state.js';
+import { state, getWeightedPoiMass } from './state.js';
 import { getRoadDistance } from './geo.js';
 import { computePlaces, computeRawOD, computeRawODSignature } from './places.js';
 import { getSegmentGeometry } from './api.js';
-import { getWeightedPoiMass } from './api.js';
 
 export function getValidSegments(routeStopRefs) {
     if (!Array.isArray(routeStopRefs)) return [];
