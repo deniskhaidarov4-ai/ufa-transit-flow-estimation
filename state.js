@@ -1,13 +1,7 @@
-// v2.3.5b: POI categories are now a single named constant. All 8-term
-// expressions across the codebase should iterate this list, not spell out
-// the fields by hand. Adding a 9th category is a one-line change.
+// v2.3.5b: POI categories are now a single named constant.
 export const POI_CATEGORIES = ['office', 'retail', 'factory', 'health', 'edu', 'park', 'culture', 'transport'];
 
-// v2.3.5b: workspace schema version. Bump when the persisted shape changes
-// in a way that requires distinguishing old workspaces from new ones.
-// v1 = pre-2.3.5b (no field). v2 = 8-category POI schema (current).
-// v3 = activeGridLayer replaces showPopulationGrid/showBaselineGrid.
-// v4 = Baseline effective population & POI grids.
+// v1 = pre-2.3.5b. v2 = 8-category POI schema. v3 = activeGridLayer. v4 = Baseline effective population & POI grids.
 export const SCHEMA_VERSION = 4;
 
 export const state = {
@@ -25,7 +19,7 @@ export const state = {
     isWorkspaceLocked: false,
     globalColorMode: 'flow',
     showCatchment: false,
-    activeGridLayer: 'none', // 'none', 'pop', 'poi_total', 'poi_office', etc., 'poi_residential'
+    activeGridLayer: 'none',
     populationGridOffset: { x: 0, y: 0 },
     baselineGridOffset: { x: 0, y: 0 },
     _previewGridOffset: null,
@@ -47,6 +41,7 @@ export const state = {
     tripPenalty: { minKm: 0.4, fullKm: 1.0 },
     modelConstants: { speedKmH: 18.0, waitTimeMin: 1.5, gravityScale: 0.01 },
     weights: { office: 3.5, retail: 2.0, factory: 2.0, health: 3.0, edu: 4.0, park: 1.0, culture: 2.0, transport: 5.0 },
+    ghostPopScale: 200,
     modelVersion: 1,
     routeODCache: {},
     segmentCache: {},
@@ -75,12 +70,11 @@ export const state = {
 // POI field helpers.
 // ─────────────────────────────────────────────────────────────
 
-export function stopPoiMass(stop, weights) {
+export function getAttractionMass(stop) {
     if (!stop) return 0;
-    const w = weights || state.weights || {};
     let total = 0;
     for (const cat of POI_CATEGORIES) {
-        total += (stop['pois_' + cat] || 0) * (w[cat] || 0);
+        total += (stop['pois_attraction_' + cat] || 0);
     }
     return total;
 }
@@ -94,15 +88,14 @@ export function stopPoiCount(stop) {
     return n;
 }
 
-export function getWeightedPoiMass(s) {
-    return stopPoiMass(s);
-}
-
 export function copyPoiFields(dest, source) {
     if (!dest || !source) return;
     for (const cat of POI_CATEGORIES) {
         const v = source['pois_' + cat];
         dest['pois_' + cat] = (v !== undefined && v !== null) ? v : 0;
+        
+        const va = source['pois_attraction_' + cat];
+        dest['pois_attraction_' + cat] = (va !== undefined && va !== null) ? va : 0;
     }
 }
 
@@ -110,6 +103,7 @@ export function zeroPoiFields(stop) {
     if (!stop) return;
     for (const cat of POI_CATEGORIES) {
         stop['pois_' + cat] = 0;
+        stop['pois_attraction_' + cat] = 0;
     }
 }
 
