@@ -1,5 +1,4 @@
-// allocation.js — v2.3.5: leg-time constants now read from state.modelConstants.
-import { state, getWeightedPoiMass } from './state.js';
+import { state, getAttractionMass } from './state.js';
 import { getRoadDistance } from './geo.js';
 import { computePlaces, computeRawOD, computeRawODSignature } from './places.js';
 import { getSegmentGeometry } from './api.js';
@@ -174,8 +173,8 @@ function pairWeight(so, sd) {
     if (!a || !b) return 0;
     const popA = a.exclusivePopulation !== undefined ? a.exclusivePopulation : (a.population || 0);
     const popB = b.exclusivePopulation !== undefined ? b.exclusivePopulation : (b.population || 0);
-    const massA = getWeightedPoiMass(a);
-    const massB = getWeightedPoiMass(b);
+    const massA = getAttractionMass(a);
+    const massB = getAttractionMass(b);
     return (popA * massB) + (popB * massA);
 }
 
@@ -214,7 +213,6 @@ function computeAllAllocations() {
     const rawByCell = {};
     const floatLegBoardings = {};
 
-    // v2.3.5: read leg-time constants from state so calibration actually affects route choice.
     const speedKmH = state.modelConstants?.speedKmH ?? 18.0;
     const waitTimeMin = state.modelConstants?.waitTimeMin ?? 1.5;
 
