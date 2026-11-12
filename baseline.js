@@ -60,7 +60,7 @@ function resolveGridStep(meta, adjLat) {
 
 function getNeighborPoiProportions(colB, rowFromNorthB) {
     if (!baselineGrid) return null;
-    const { width, height, data } = baselineGrid.meta ? baselineGrid : { width: 0, height: 0, data: [] };
+    const { width, height, data } = baselineGrid;
     const radii = [1, 2];
     for (const r of radii) {
         let totalPois = 0;
@@ -90,10 +90,6 @@ export function computeEffectiveGrids() {
     
     const metaP = populationGrid.meta;
     const metaB = baselineGrid.meta;
-    
-    if (metaP.north !== metaB.north || metaP.south !== metaB.south || metaP.west !== metaB.west || metaP.east !== metaB.east) {
-        console.warn("Bounding boxes do not match! Proportional mapping may be inaccurate.");
-    }
 
     const lenP = metaP.width * metaP.height;
     const lenB = metaB.width * metaB.height;
@@ -106,7 +102,7 @@ export function computeEffectiveGrids() {
         for (let c = 0; c < metaP.width; c++) {
             const idxP = r * metaP.width + c;
             const rawPop = populationGrid.data[idxP] || 0;
-            if (rawPop <= 0) continue;
+            if (rawPop <= 0 || rawPop === Infinity || isNaN(rawPop)) continue;
 
             const colB = Math.min(metaB.width - 1, Math.floor((c / metaP.width) * metaB.width));
             const rowFromNorthB = Math.min(metaB.height - 1, Math.floor((r / metaP.height) * metaB.height));
@@ -114,7 +110,7 @@ export function computeEffectiveGrids() {
             const idxB = actualRowB * metaB.width + colB;
 
             const resShare = baselineGrid.data[idxB * 9 + 8];
-            const effPop = rawPop * resShare;
+            const effPop = rawPop * (resShare || 0);
             
             effectivePopGrid[idxP] = effPop;
             ghostPopB[idxB] += (rawPop - effPop);
@@ -142,7 +138,8 @@ export function computeEffectiveGrids() {
             const idxB = actualRowB * metaB.width + c;
             const pxIdxB = r * metaB.width + c;
             
-            const ghost = ghostPopB[idxB];
+            // Cap ghost pop per cell to prevent runaway inflation
+            const ghost = Math.min(ghostPopB[idxB], 50000); 
             if (ghost <= 0) continue;
 
             let totalLocal = 0;
@@ -184,10 +181,15 @@ export function getEffectivePopulation(lat, lon) {
     const dy = (north - south) / height;
     const latRad = 400 / 111320;
     const lonRad = 400 / (111320 * Math.max(0.1, Math.cos(adjLat * Math.PI / 180)));
-    const minRow = Math.max(0, Math.floor((north - (adjLat + latRad)) / dy));
-    const maxRow = Math.min(height - 1, Math.ceil((north - (adjLat - latRad)) / dy));
-    const minCol = Math.max(0, Math.floor(((adjLon - lonRad) - west) / dx));
-    const maxCol = Math.min(width - 1, Math.ceil(((adjLon + lonRad) - west) / dx));
+    
+    let minRow = Math.max(0, Math.floor((north - (adjLat + latRad)) / dy));
+    let maxRow = Math.min(height - 1, Math.ceil((north - (adjLat - latRad)) / dy));
+    let minCol = Math.max(0, Math.floor(((adjLon - lonRad) - west) / dx));
+    let maxCol = Math.min(width - 1, Math.ceil(((adjLon + lonRad) - west) / dx));
+
+    // Safeguard against runaway loops
+    if (maxRow - minRow > 50) maxRow = minRow + 50;
+    if (maxCol - minCol > 50) maxCol = minCol + 50;
     
     let total = 0;
     for (let r = minRow; r <= maxRow; r++) {
@@ -220,10 +222,14 @@ export function getBaselineData(lat, lon) {
     const latRad = 400 / 111320;
     const lonRad = 400 / (111320 * Math.max(0.1, Math.cos(adjLat * Math.PI / 180)));
     
-    const minRow = Math.max(0, Math.floor((north - (adjLat + latRad)) / dy));
-    const maxRow = Math.min(height - 1, Math.ceil((north - (adjLat - latRad)) / dy));
-    const minCol = Math.max(0, Math.floor(((adjLon - lonRad) - west) / dx));
-    const maxCol = Math.min(width - 1, Math.ceil(((adjLon + lonRad) - west) / dx));
+    let minRow = Math.max(0, Math.floor((north - (adjLat + latRad)) / dy));
+    let maxRow = Math.min(height - 1, Math.ceil((north - (adjLat - latRad)) / dy));
+    let minCol = Math.max(0, Math.floor(((adjLon - lonRad) - west) / dx));
+    let maxCol = Math.min(width - 1, Math.ceil(((adjLon + lonRad) - west) / dx));
+
+    // Safeguard against runaway loops
+    if (maxRow - minRow > 50) maxRow = minRow + 50;
+    if (maxCol - minCol > 50) maxCol = minCol + 50;
     
     let office = 0, retail = 0, factory = 0, health = 0, edu = 0, park = 0, culture = 0, transport = 0;
     let resShareSum = 0;
