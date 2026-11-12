@@ -4,7 +4,7 @@ import { drawAllRoutes } from './map.js';
 import { recalculateModel, solveBeta0, bumpModelVersion } from './math.js';
 import { getNetworkSummary, getProposedMaximalDemand } from './allocation.js';
 import { loadPopulationGrid } from './grid.js';
-import { loadBaselineGrid } from './baseline.js';
+import { loadBaselineGrid, computeEffectiveGrids } from './baseline.js';
 import { initAuth, saveState, loadWorkspaceList } from './firebase.js';
 import { updateUI, syncSlidersToDOM, populateGlobalCalibration, updateCalibSummary, toggleSection } from './ui.js';
 import { openMatrixModal } from './matrix.js';
@@ -32,16 +32,7 @@ window.canEditActiveRoute = function() {
 window.getProposedMaximalDemand = getProposedMaximalDemand;
 window._getNetworkSummary = getNetworkSummary;
 
-// ── Grid Layer Modal ──
-document.getElementById('openGridLayerModalBtn')?.addEventListener('click', () => {
-    document.getElementById('gridLayerSelect').value = state.activeGridLayer || 'none';
-    document.getElementById('gridLayerModal').classList.add('show');
-});
-
-document.getElementById('closeGridLayerBtn')?.addEventListener('click', () => {
-    document.getElementById('gridLayerModal').classList.remove('show');
-});
-
+// ── Grid Layer Dropdown ──
 document.getElementById('gridLayerSelect')?.addEventListener('change', (e) => {
     state.activeGridLayer = e.target.value;
     drawAllRoutes(); 
@@ -471,23 +462,17 @@ import('./firebase.js').then(({ fetchGlobalConfig }) => {
     });
 });
 
-window.setBusyLabel('grid', "Loading population data");
-loadPopulationGrid().then(async () => {
+window.setBusyLabel('grid', "Loading grids");
+Promise.all([loadPopulationGrid(), loadBaselineGrid()]).then(async () => {
     window.setBusyLabel('grid', null);
+    computeEffectiveGrids();
     await backfillPopulationFromJSON();
+    drawAllRoutes();
+    window.updateUI();
 }).catch((e) => {
-    console.error("Population grid load failed:", e);
+    console.error("Grid load failed:", e);
     window.setBusyLabel('grid', null);
     showPopulationErrorBanner();
-});
-
-window.setBusyLabel('baseline', "Loading baseline data");
-loadBaselineGrid().then(() => {
-    window.setBusyLabel('baseline', null);
-    drawAllRoutes();
-}).catch((e) => {
-    console.warn("Baseline load failed:", e);
-    window.setBusyLabel('baseline', null);
 });
 
 updateUI();
