@@ -1,16 +1,16 @@
-// baseline.js — v2.3.6: Added effective POI caching and neighbor logic.
+// baseline.js — v2.4.0: Pre-computes effective population and POI grids.
 import { getDistance } from './geo.js';
 import { state, POI_CATEGORIES } from './state.js';
-import { getRawJSONPopulation } from './grid.js';
+import { populationGrid, getRawJSONPopulation } from './grid.js';
 
 export let baselineGrid = null;
+export let effectivePopGrid = null; // 4000x1405
+export let effectivePoiGrid = null; // 1101x671x9
+
 let _baselineGridPromise = null;
 let _baselineGridFailed = false;
 let _gridSizeWarned = false;
-
-// Cache for the map heatmap so we don't recalculate 738k cells on every frame
-let _effectiveGridCache = null;
-let _effectiveGridSig = null;
+let _gridsComputed = false;
 
 export function loadBaselineGrid() {
     if (_baselineGridPromise) return _baselineGridPromise;
@@ -58,9 +58,154 @@ function resolveGridStep(meta, adjLat) {
     };
 }
 
-export function getBaselineData(lat, lon) {
+function getNeighborPoiProportions(colB, rowFromNorthB) {
     if (!baselineGrid) return null;
-    const { meta, data } = baselineGrid;
+    const { width, height, data } = baselineGrid.meta ? baselineGrid : { width: 0, height: 0, data: [] };
+    const radii = [1, 2];
+    for (const r of radii) {
+        let totalPois = 0;
+        const sums = { office: 0, retail: 0, factory: 0, health: 0, edu: 0, park: 0, culture: 0, transport: 0 };
+        for (let dr = -r; dr <= r; dr++) {
+            for (let dc = -r; dc <= r; dc++) {
+                if (dr === 0 && dc === 0) continue;
+                const c = colB + dc;
+                const row = rowFromNorthB + dr;
+                if (c < 0 || c >= width || row < 0 || row >= height) continue;
+                const actualRow = height - 1 - row;
+                const idx = (actualRow * width + c) * 9;
+                for (let k = 0; k < 8; k++) {
+                    sums[POI_CATEGORIES[k]] += data[idx + k];
+                    totalPois += data[idx + k];
+                }
+            }
+        }
+        if (totalPois > 0) return { sums, totalPois };
+    }
+    return null;
+}
+
+export function computeEffectiveGrids() {
+    if (_gridsComputed) return;
+    if (!populationGrid || !baselineGrid) return;
+    
+    const metaP = populationGrid.meta;
+    const metaB = baselineGrid.meta;
+    
+    if (metaP.north !== metaB.north || metaP.south !== metaB.south || metaP.west !== metaB.west || metaP.east !== metaB.east) {
+        console.warn("Bounding boxes do not match! Proportional mapping may be inaccurate.");
+    }
+
+    const lenP = metaP.width * metaP.height;
+    const lenB = metaB.width * metaB.height;
+
+    effectivePopGrid = new Float32Array(lenP);
+    const ghostPopB = new Float32Array(lenB);
+    
+    // 1. Distribute GHSL pop into OSM cells and calculate effective pop
+    for (let r = 0; r < metaP.height; r++) {
+        for (let c = 0; c < metaP.width; c++) {
+            const idxP = r * metaP.width + c;
+            const rawPop = populationGrid.data[idxP] || 0;
+            if (rawPop <= 0) continue;
+
+            const colB = Math.min(metaB.width - 1, Math.floor((c / metaP.width) * metaB.width));
+            const rowFromNorthB = Math.min(metaB.height - 1, Math.floor((r / metaP.height) * metaB.height));
+            const actualRowB = metaB.height - 1 - rowFromNorthB;
+            const idxB = actualRowB * metaB.width + colB;
+
+            const resShare = baselineGrid.data[idxB * 9 + 8];
+            const effPop = rawPop * resShare;
+            
+            effectivePopGrid[idxP] = effPop;
+            ghostPopB[idxB] += (rawPop - effPop);
+        }
+    }
+
+    // 2. Distribute ghost pop into POIs (top-down array)
+    effectivePoiGrid = new Float32Array(lenB * 9);
+    
+    // Initialize with original baseline data (which is bottom-up)
+    for (let r = 0; r < metaB.height; r++) {
+        for (let c = 0; c < metaB.width; c++) {
+            const actualRow = metaB.height - 1 - r;
+            const idx = (actualRow * metaB.width + c) * 9;
+            const pxIdx = (r * metaB.width + c) * 9;
+            for (let k = 0; k < 9; k++) {
+                effectivePoiGrid[pxIdx + k] = baselineGrid.data[idx + k];
+            }
+        }
+    }
+
+    for (let r = 0; r < metaB.height; r++) {
+        for (let c = 0; c < metaB.width; c++) {
+            const actualRowB = metaB.height - 1 - r;
+            const idxB = actualRowB * metaB.width + c;
+            const pxIdxB = r * metaB.width + c;
+            
+            const ghost = ghostPopB[idxB];
+            if (ghost <= 0) continue;
+
+            let totalLocal = 0;
+            for (let k = 0; k < 8; k++) totalLocal += baselineGrid.data[idxB * 9 + k];
+
+            if (totalLocal > 0) {
+                for (let k = 0; k < 8; k++) {
+                    effectivePoiGrid[pxIdxB * 9 + k] += ghost * (baselineGrid.data[idxB * 9 + k] / totalLocal);
+                }
+            } else {
+                const neighbors = getNeighborPoiProportions(c, r);
+                if (neighbors) {
+                    for (let k = 0; k < 8; k++) {
+                        effectivePoiGrid[pxIdxB * 9 + k] += ghost * (neighbors.sums[POI_CATEGORIES[k]] / neighbors.totalPois);
+                    }
+                }
+            }
+        }
+    }
+    
+    _gridsComputed = true;
+    console.log("Effective grids computed.");
+    window.dispatchEvent(new Event('effectiveGridsReady'));
+}
+
+export function getEffectivePopulation(lat, lon) {
+    if (!populationGrid || !effectivePopGrid) return null;
+    const { meta } = populationGrid;
+    const { north, south, west, east, width, height } = meta;
+    
+    const offX = state.populationGridOffset?.x || 0;
+    const offY = state.populationGridOffset?.y || 0;
+    const adjLat = lat - offY;
+    const adjLon = lon - offX;
+
+    if (adjLat > north || adjLat < south || adjLon < west || adjLon > east) return null;
+    
+    const dx = (east - west) / width;
+    const dy = (north - south) / height;
+    const latRad = 400 / 111320;
+    const lonRad = 400 / (111320 * Math.max(0.1, Math.cos(adjLat * Math.PI / 180)));
+    const minRow = Math.max(0, Math.floor((north - (adjLat + latRad)) / dy));
+    const maxRow = Math.min(height - 1, Math.ceil((north - (adjLat - latRad)) / dy));
+    const minCol = Math.max(0, Math.floor(((adjLon - lonRad) - west) / dx));
+    const maxCol = Math.min(width - 1, Math.ceil(((adjLon + lonRad) - west) / dx));
+    
+    let total = 0;
+    for (let r = minRow; r <= maxRow; r++) {
+        const pLat = north - (r + 0.5) * dy;
+        for (let c = minCol; c <= maxCol; c++) {
+            const pLon = west + (c + 0.5) * dx;
+            if (getDistance(adjLat, adjLon, pLat, pLon) * 1000 <= 400) {
+                const idx = r * width + c;
+                total += effectivePopGrid[idx];
+            }
+        }
+    }
+    return Math.floor(total);
+}
+
+export function getBaselineData(lat, lon) {
+    if (!baselineGrid || !effectivePoiGrid) return null;
+    const { meta } = baselineGrid;
     const { north, south, west, east, width, height } = meta;
 
     const offX = state.baselineGridOffset?.x || 0;
@@ -86,20 +231,19 @@ export function getBaselineData(lat, lon) {
 
     for (let r = minRow; r <= maxRow; r++) {
         const pLat = north - (r + 0.5) * dy;
-        const actualRow = height - 1 - r;
         for (let c = minCol; c <= maxCol; c++) {
             const pLon = west + (c + 0.5) * dx;
             if (getDistance(adjLat, adjLon, pLat, pLon) * 1000 <= 400) {
-                const idx = (actualRow * width + c) * 9;
-                office += data[idx + 0];
-                retail += data[idx + 1];
-                factory += data[idx + 2];
-                health += data[idx + 3];
-                edu += data[idx + 4];
-                park += data[idx + 5];
-                culture += data[idx + 6];
-                transport += data[idx + 7];
-                resShareSum += data[idx + 8];
+                const idx = (r * width + c) * 9; // top-down
+                office += effectivePoiGrid[idx + 0];
+                retail += effectivePoiGrid[idx + 1];
+                factory += effectivePoiGrid[idx + 2];
+                health += effectivePoiGrid[idx + 3];
+                edu += effectivePoiGrid[idx + 4];
+                park += effectivePoiGrid[idx + 5];
+                culture += effectivePoiGrid[idx + 6];
+                transport += effectivePoiGrid[idx + 7];
+                resShareSum += effectivePoiGrid[idx + 8];
                 cellCount++;
             }
         }
@@ -107,131 +251,15 @@ export function getBaselineData(lat, lon) {
 
     if (cellCount === 0) return null;
 
+    const effPop = getEffectivePopulation(lat, lon);
+    const rawPop = getRawJSONPopulation(lat, lon);
+
     return {
         pois_office: office, pois_retail: retail, pois_factory: factory,
         pois_health: health, pois_edu: edu, pois_park: park,
         pois_culture: culture, pois_transport: transport,
-        residentialRatio: resShareSum / cellCount
+        residentialRatio: resShareSum / cellCount,
+        effectivePopulation: effPop !== null ? effPop : 0,
+        rawPopulation: rawPop !== null ? rawPop : 0
     };
-}
-
-export function getNeighborPoiWeights(lat, lon) {
-    if (!baselineGrid) return null;
-    const { meta, data } = baselineGrid;
-    const { north, south, west, east, width, height } = meta;
-    
-    const offX = state.baselineGridOffset?.x || 0;
-    const offY = state.baselineGridOffset?.y || 0;
-    const adjLat = lat - offY;
-    const adjLon = lon - offX;
-    
-    const { dx, dy } = resolveGridStep(meta, adjLat);
-    
-    const col = Math.floor((adjLon - west) / dx);
-    const rowFromNorth = Math.floor((north - adjLat) / dy);
-    
-    const sums = { office: 0, retail: 0, factory: 0, health: 0, edu: 0, park: 0, culture: 0, transport: 0 };
-    let validNeighbors = 0;
-
-    for (let r = rowFromNorth - 1; r <= rowFromNorth + 1; r++) {
-        for (let c = col - 1; c <= col + 1; c++) {
-            if (r === rowFromNorth && c === col) continue;
-            if (r < 0 || r >= height || c < 0 || c >= width) continue;
-            
-            const actualRow = height - 1 - r;
-            const idx = (actualRow * width + c) * 9;
-            
-            let cellTotal = 0;
-            for (let i = 0; i < 8; i++) {
-                sums[POI_CATEGORIES[i]] += data[idx + i];
-                cellTotal += data[idx + i];
-            }
-            if (cellTotal > 0) validNeighbors++;
-        }
-    }
-
-    if (validNeighbors === 0) return null;
-    return sums;
-}
-
-// v2.3.6: Centralized logic for redistributing GHSL noise into POIs.
-export function getEffectivePois(lat, lon, rawPop, rawPois, residentialRatio) {
-    const lostPop = Math.max(0, rawPop * (1 - (residentialRatio || 0)));
-    if (lostPop <= 0) return { ...rawPois };
-
-    const effective = { ...rawPois };
-    let totalPois = 0;
-    for (const cat of POI_CATEGORIES) totalPois += (effective['pois_' + cat] || 0);
-
-    if (totalPois > 0) {
-        for (const cat of POI_CATEGORIES) {
-            effective['pois_' + cat] += lostPop * ((effective['pois_' + cat] || 0) / totalPois);
-        }
-    } else {
-        const neighbors = getNeighborPoiWeights(lat, lon);
-        if (neighbors) {
-            let neighborTotal = 0;
-            for (const cat of POI_CATEGORIES) neighborTotal += neighbors[cat];
-            
-            if (neighborTotal > 0) {
-                for (const cat of POI_CATEGORIES) {
-                    effective['pois_' + cat] += lostPop * (neighbors[cat] / neighborTotal);
-                }
-            } else {
-                effective.pois_office += lostPop; // fallback
-            }
-        } else {
-            effective.pois_office += lostPop; // fallback
-        }
-    }
-    return effective;
-}
-
-// v2.3.6: Pre-calculates the whole grid for the heatmap so the UI doesn't freeze.
-export function getEffectiveGridCache() {
-    if (!baselineGrid) return null;
-    const { meta, data } = baselineGrid;
-    
-    // Signature to detect if weights or offsets changed
-    const sig = JSON.stringify(state.weights) + 
-                (state.baselineGridOffset?.x || 0) + "_" + (state.baselineGridOffset?.y || 0) + "_" +
-                (state.populationGridOffset?.x || 0) + "_" + (state.populationGridOffset?.y || 0);
-    
-    if (_effectiveGridSig === sig && _effectiveGridCache) return _effectiveGridCache;
-
-    console.log("Calculating effective grid cache...");
-    const result = new Float32Array(meta.width * meta.height * 9);
-    
-    for (let r = 0; r < meta.height; r++) {
-        const actualRow = meta.height - 1 - r;
-        for (let c = 0; c < meta.width; c++) {
-            const idx = (r * meta.width + c) * 9;
-            const pxIdx = (actualRow * meta.width + c) * 9;
-            
-            // Reconstruct lat/lon for this cell
-            const lat = meta.south + (r + 0.5) * ((meta.north - meta.south) / meta.height);
-            const lon = meta.west + (c + 0.5) * ((meta.east - meta.west) / meta.width);
-            
-            const rawPop = getRawJSONPopulation(lat, lon) || 0;
-            const rawRatio = data[idx + 8];
-            
-            const rawPois = {
-                pois_office: data[idx+0], pois_retail: data[idx+1], pois_factory: data[idx+2],
-                pois_health: data[idx+3], pois_edu: data[idx+4], pois_park: data[idx+5],
-                pois_culture: data[idx+6], pois_transport: data[idx+7]
-            };
-            
-            const eff = getEffectivePois(lat, lon, rawPop, rawPois, rawRatio);
-            
-            for (let i = 0; i < 8; i++) {
-                result[pxIdx + i] = eff['pois_' + POI_CATEGORIES[i]];
-            }
-            result[pxIdx + 8] = rawRatio;
-        }
-    }
-    
-    _effectiveGridCache = result;
-    _effectiveGridSig = sig;
-    console.log("Effective grid cache ready.");
-    return result;
 }
