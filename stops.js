@@ -4,7 +4,6 @@ import { recalculateModel, bumpStopVersion, invalidateSegmentsForStop, bumpSegme
 import { fetchStopData } from './api.js';
 import { saveState } from './firebase.js';
 
-// v2.3.2.5: Finds all unique sequences of waypoints that connect stop A to stop B.
 function findPathsBetween(fromId, toId) {
     const fromStop = state.stopDatabase[fromId];
     const toStop = state.stopDatabase[toId];
@@ -125,8 +124,6 @@ window.toggleStopType = function(stopId) {
     delete s.exclusivePopulation;
     bumpStopVersion(stopId);
     if (!s.isWaypoint) { 
-        // v2.3.5b: helpers prevent the schema-drift bug that wrote to the dead
-        // `s.pois` field and left the 8 categories stale after waypoint→stop.
         s.population = null;
         s.populationSource = null;
         s.populationSourceReason = null;
@@ -154,22 +151,18 @@ window.addStopToActiveRoute = function(stopId) {
     const activeRoute = state.operators[state.activeOperatorName].routes[state.activeRouteName]; 
     if (activeRoute.stopRefs.length > 0 && activeRoute.stopRefs[activeRoute.stopRefs.length - 1].id === stopId) return; 
 
-    // v2.3.2.5: Evaluate connecting waypoints
     if (activeRoute.stopRefs.length > 0) {
         const prevId = activeRoute.stopRefs[activeRoute.stopRefs.length - 1].id;
         const paths = findPathsBetween(prevId, stopId);
 
         if (paths.length === 0) {
-            // Direct connection
             activeRoute.stopRefs.push({ id: stopId, isEndStop: false });
             saveState(); drawAllRoutes(); recalculateModel(); window.updateRoutePaths(); map.closePopup();
         } else if (paths.length === 1) {
-            // Unambiguous auto-insert
             for (const wId of paths[0]) activeRoute.stopRefs.push({ id: wId, isEndStop: false });
             activeRoute.stopRefs.push({ id: stopId, isEndStop: false });
             saveState(); drawAllRoutes(); recalculateModel(); window.updateRoutePaths(); map.closePopup();
         } else {
-            // Ambiguous: Open modal
             state._pendingStopAdd = { fromId: prevId, toId: stopId, options: paths };
             window.openPathSelectionModal(prevId, stopId, paths);
         }
@@ -189,7 +182,6 @@ window.confirmAddStopWithWaypoints = function(selectedPathIndex) {
             activeRoute.stopRefs.push({ id: wId, isEndStop: false });
         }
     }
-    // If selectedPathIndex is -1, it's a direct connection (no waypoints)
 
     activeRoute.stopRefs.push({ id: pending.toId, isEndStop: false });
     
