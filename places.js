@@ -1,8 +1,7 @@
-import { state, POI_CATEGORIES } from './state.js';
+import { state, POI_CATEGORIES, getWeightedPoiMass } from './state.js';
 import { getDistance } from './geo.js';
 import { tripLengthMultiplier } from './utils.js';
 import { saveState } from './firebase.js';
-import { getWeightedPoiMass } from './api.js';
 
 function compareStopIds(a, b) {
     const na = parseInt(a.replace(/^stop_/, ''), 10);
@@ -143,7 +142,7 @@ export function computePlaces() {
             const mass = getWeightedPoiMass(s);
             if (mass > maxPoisMass) maxPoisMass = mass;
             
-            if (s.poisSource === 'estimate' || s.poisSource === 'baseline' || s.poisSource === 'migrated' || s.exclusivePopulation === undefined) hasEstimatedData = true;
+            if (s.poisSource === 'estimate' || s.poisSource === 'migrated' || s.exclusivePopulation === undefined) hasEstimatedData = true;
             if (naivePop > highestPop) { highestPop = naivePop; highestPopMember = s; }
         }
 
