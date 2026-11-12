@@ -62,6 +62,7 @@ export function buildWorkspacePayload() {
         segmentOverrides: state.segmentOverrides || {},
         ownerId: state.currentWorkspaceOwnerId,
         weights: state.weights || { office: 3.5, retail: 2.0, factory: 2.0, health: 3.0, edu: 4.0, park: 1.0, culture: 2.0, transport: 5.0 },
+        ghostPopScale: state.ghostPopScale,
         sliders: state.sliders,
         tripPenalty: state.tripPenalty,
         modelConstants: state.modelConstants,
