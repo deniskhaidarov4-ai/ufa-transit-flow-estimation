@@ -204,4 +204,203 @@
             <h3>🌐 Network Demand</h3>
             <p style="margin: 0; font-size: 13px; color: #495057;">Place-level raw OD view, independent of routes.</p>
             <div id="networkDemandSummary" style="font-size: 13px; color: #495057; padding: 8px; background: #f8f9fa; border-radius: 6px; border: 1px solid #dee2e6;"></div>
-            <div id="
+            <div id="networkDemandContainer" class="matrix-container"></div>
+            <div id="networkDemandFooter" style="font-size: 11px; color: #6c757d; margin-top: 6px;"></div>
+            <div class="modal-actions">
+                <button class="cancel-btn" id="closeNetworkDemandBtn">Close</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="networkSettingsModal" class="modal-overlay">
+        <div class="modal-content" style="width: 480px; max-height: 90vh; overflow-y: auto;">
+            <h3>🌐 Network Settings (Overpass Mirrors)</h3>
+            <p style="margin: 0; font-size: 13px; color: #495057;">If the app cannot fetch OSM data, test the mirrors below. You can add your own custom Overpass endpoints to bypass local network blocks.</p>
+            
+            <div style="margin-top: 15px;">
+                <h4 style="margin: 0 0 5px 0; font-size: 14px;">Global Mirrors (Synced)</h4>
+                <div id="globalMirrorsList" style="display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px;"></div>
+                <div style="display: flex; gap: 5px;">
+                    <button class="action-btn secondary" id="testGlobalMirrorsBtn" style="font-size: 12px; padding: 6px; flex: 1;">Test Global Mirrors</button>
+                    <button class="action-btn" id="saveGlobalMirrorsBtn" style="font-size: 12px; padding: 6px; flex: 1; display: none; background: #198754;">Save to Firebase</button>
+                </div>
+            </div>
+
+            <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 10px 0;">
+
+            <div>
+                <h4 style="margin: 0 0 5px 0; font-size: 14px;">Local Overrides (Your Device)</h4>
+                <div id="localMirrorsList" style="display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px;"></div>
+                <div style="display: flex; gap: 5px;">
+                    <input type="text" id="newMirrorInput" placeholder="https://my-custom-overpass.com/api/interpreter" style="flex-grow: 1; padding: 6px; font-size: 12px; border: 1px solid #ced4da; border-radius: 4px;">
+                    <button class="action-btn" id="addMirrorBtn" style="font-size: 12px; padding: 6px 10px;">Add</button>
+                </div>
+                <div style="display: flex; gap: 5px; margin-top: 8px;">
+                    <button class="action-btn secondary" id="testLocalMirrorsBtn" style="font-size: 12px; padding: 6px; flex: 1;">Test Local Mirrors</button>
+                    <button class="action-btn secondary" id="saveLocalMirrorsBtn" style="font-size: 12px; padding: 6px; flex: 1;">Save Local Overrides</button>
+                </div>
+            </div>
+            
+            <div class="modal-actions" style="margin-top: 15px;">
+                <button class="cancel-btn" id="closeNetworkSettingsBtn" style="width: 100%;">Close</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="sidebar">
+        <div id="userStatusBar" style="display: none;">
+            <span>☁️ Cloud Synced</span>
+            <div style="display: flex; gap: 5px;">
+                <button id="globalLockBtn" title="Lock Entire Workspace">🔓 Lock All</button>
+                <button id="shareBtn" title="Copy Share Link">🔗 Share</button>
+                <button id="inviteBtn" title="Invite Editor">👥 Invite</button>
+                <button id="logoutBtn">Log Out</button>
+            </div>
+        </div>
+
+        <div id="shareStatusBanner"></div>
+        <div id="populationErrorBanner" class="error-banner" style="display:none;">⚠️ Population data failed to load. Showing placeholder estimates — do not rely on these numbers.</div>
+        
+        <div id="voronoiPendingBanner" style="display:none; background: #fff3cd; color: #664d03; padding: 8px 10px; border-radius: 6px; font-size: 12px; font-weight: bold; border-left: 4px solid #ffc107; margin-bottom: 8px;">
+            ⏳ <span id="voronoiPendingText">0</span> stop(s) pending place refinement
+        </div>
+
+        <div class="workspace-selector">
+            <span style="font-weight: bold;">Workspace:</span>
+            <select id="workspaceSelect"></select>
+            <button id="renameWorkspaceBtn" class="action-btn secondary" title="Rename workspace">✏️</button>
+            <button id="forkWorkspaceBtn" class="action-btn secondary" title="Fork current workspace into a new one">📋</button>
+            <button id="newWorkspaceBtn" class="action-btn" title="Create blank workspace">➕</button>
+            <button id="deleteWorkspaceBtn" class="action-btn secondary" title="Delete current workspace">🗑️</button>
+            <div style="display: flex; gap: 5px; width: 100%; margin-top: 5px;">
+                <button id="exportWorkspaceBtn" class="action-btn secondary" style="flex: 1;" title="Download Backup JSON">⬇️ Export</button>
+                <button id="importWorkspaceBtn" class="action-btn secondary" style="flex: 1;" title="Upload Backup JSON">⬆️ Import</button>
+                <input type="file" id="importFileInput" accept=".json" style="display: none;">
+            </div>
+            <div class="advanced-toggle" id="toggleAdvancedBtn">Advanced / Paste ID</div>
+            <div id="advancedInputBlock" class="advanced-input">
+                <div id="currentWorkspaceIdDisplay" style="font-size: 11px; padding: 6px 8px; background: #fff; border: 1px solid #ced4da; border-radius: 4px; margin-bottom: 6px; word-break: break-all; font-family: monospace; cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: 4px;" title="Click to copy">
+                    <span id="wsIdText" style="flex: 1; overflow: hidden; text-overflow: ellipsis;">—</span>
+                    <span id="wsIdCopyHint" style="display: none; color: #198754; font-family: inherit;">✅</span>
+                </div>
+                <input type="text" id="workspaceIdInput" placeholder="Paste Workspace ID here">
+                <button id="loadWorkspaceBtn" class="action-btn" style="width: 100%; margin-top: 5px;">Load ID</button>
+            </div>
+        </div>
+
+        <div class="global-settings">
+            <div>
+                <span>Color Mode:</span>
+                <select id="colorModeSelect">
+                    <option value="flow">Load Flow</option>
+                    <option value="route">Route Identity</option>
+                </select>
+            </div>
+            <label class="checkbox-group"><input type="checkbox" id="catchmentToggle"> Show 400m Catchments</label>
+            <label class="checkbox-group"><input type="checkbox" id="inventoryToggle"> Show Full Stop Inventory</label>
+            
+            <div style="display: flex; align-items: center; gap: 5px; width: 100%; margin-top: 5px;">
+                <span>Grid Layer:</span>
+                <select id="gridLayerSelect" style="flex-grow: 1; padding: 4px; font-size: 12px;">
+                    <option value="none">None</option>
+                    <option value="pop">GHSL Population</option>
+                    <option value="poi_total">Total POI Attraction</option>
+                    <option value="poi_office">Office Attraction</option>
+                    <option value="poi_retail">Retail Attraction</option>
+                    <option value="poi_factory">Factory Attraction</option>
+                    <option value="poi_health">Health Attraction</option>
+                    <option value="poi_edu">Education Attraction</option>
+                    <option value="poi_park">Park Attraction</option>
+                    <option value="poi_culture">Culture Attraction</option>
+                    <option value="poi_transport">Transport Attraction</option>
+                    <option value="poi_residential">Residential Share</option>
+                </select>
+            </div>
+            <button id="openGridOffsetBtn" class="action-btn secondary" style="display: none; width: 100%; font-size: 12px; padding: 6px; margin-top: 5px;">📐 Align Grid</button>
+            <button id="openNetworkSettingsBtn" class="action-btn secondary" style="width: 100%; font-size: 12px; padding: 6px; margin-top: 5px;">🌐 Network Settings</button>
+        </div>
+
+        <div class="control-group">
+            <div class="route-selector">
+                <select id="routeSelect"></select>
+                <button id="deselectRouteBtn" class="action-btn secondary" title="Deselect Route">✖</button>
+                <button id="newRouteBtn" class="action-btn">➕</button>
+            </div>
+            <div style="display: flex; gap: 5px; margin-bottom: 5px;">
+                <button id="newOperatorBtn" class="action-btn secondary" style="width: 100%;">➕ Add New Operator</button>
+            </div>
+            <label style="font-size: 12px; text-transform: uppercase; color: #6c757d; margin-top: 5px;">Operators & Routes</label>
+            <div id="visibilityTree" class="tree-container"></div>
+        </div>
+
+        <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
+        <button id="addStopToggle" class="add-stop-btn">👆 Add Stop / Waypoint Mode: OFF</button>
+        <button id="retryMissingOsmBtn" class="action-btn warning" style="display: none; width: 100%; margin-top: 5px;">🔄 Retry Missing OSM Data</button>
+
+        <div style="display: flex; gap: 10px; margin-top: 5px;">
+            <button id="openCalibrationBtn" class="action-btn secondary" style="flex-grow: 1; padding: 10px;">⚖️ Calibrate Model</button>
+            <button id="openGlobalCalibrationBtn" class="action-btn secondary" style="flex-grow: 1; padding: 10px;">🌍 Ridership Calibration</button>
+        </div>
+        <button id="openNetworkDemandBtn" class="action-btn secondary" style="width: 100%; margin-top: 5px; padding: 10px;">🌐 Network Demand</button>
+
+        <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
+
+        <div class="section-header" data-target="activeRouteSection">
+            <h2 id="activeRouteHeader">📊 Active Route: None</h2>
+            <span id="activeRouteIcon">▼</span>
+        </div>
+        <div id="activeRouteSection" class="section-content">
+            <div id="noRouteMessage" class="hint" style="display: none;">No route selected. Select a route from the list above to view insights.</div>
+            <div id="routeInsights" style="display: flex; flex-direction: column; gap: 10px;">
+                <div class="metrics-grid">
+                    <div class="metric-card">
+                        <div id="totalRidershipLabel" class="metric-label">Total Daily Boardings</div>
+                        <div id="totalRidership" class="metric-value">0</div>
+                        <div id="boardingsSplit" class="balance-line"></div>
+                    </div>
+                    <div class="metric-card">
+                        <div class="metric-label">Total Distance</div>
+                        <div id="totalDistance" class="metric-value">0.0 km</div>
+                    </div>
+                </div>
+                <div style="display: flex; gap: 5px;">
+                    <button style="width: 100%; background: #0d6efd; padding: 6px;" id="openOverlapBtn">🔍 Compare Catchments</button>
+                    <button style="width: 100%; background: #6c757d; padding: 6px;" id="openMatrixBtn">🔢 View O-D Matrix</button>
+                </div>
+                <div id="segmentsLegToggle" class="leg-toggle"></div>
+                <table id="segmentsTable">
+                    <thead><tr><th style="width: 24px;"></th><th>Segment Load</th><th>Km</th><th>Flow</th></tr></thead>
+                    <tbody></tbody>
+                </table>
+                <div id="manageStopsContainer" style="margin-top: 10px;">
+                    <label style="font-size: 12px; text-transform: uppercase; color: #6c757d; font-weight: 600;">Manage Stops</label>
+                    <div id="manageStopsList"></div>
+                </div>
+                <button id="clearBtn" style="background: #6c757d; margin-top: 10px; display: none;">🧹 Clear Current Route</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="map"></div>
+    <div id="busyIndicator" class="busy-indicator">⟳ Recalculating…</div>
+
+    <div id="drawingWidget">
+        <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #dee2e6; padding-bottom: 8px;">
+            <strong id="dwTitle" style="font-size: 14px; color: #212529;">Stop A ➡️ Stop B</strong>
+            <button id="dwCancelTop" style="background: none; border: none; font-size: 16px; cursor: pointer; color: #dc3545; padding: 0;">✖</button>
+        </div>
+        <div id="dwVertexList" style="max-height: 150px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px;"></div>
+        <div style="display: flex; gap: 6px; margin-top: 4px;">
+            <button id="dwUndoBtn" class="action-btn secondary" style="flex: 1; padding: 6px; font-size: 12px;">↩️ Undo</button>
+            <button id="dwResetBtn" class="action-btn warning" style="flex: 1; padding: 6px; font-size: 12px;">🔄 OSRM</button>
+        </div>
+        <div style="display: flex; gap: 6px; margin-top: 4px;">
+            <button id="dwCancelBtn" class="cancel-btn" style="flex: 1; padding: 6px; font-size: 12px;">Cancel</button>
+            <button id="dwSaveBtn" class="confirm-btn" style="flex: 1; padding: 6px; font-size: 12px;">✅ Save</button>
+        </div>
+    </div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script type="module" src="app.js"></script>
+</body>
+</html>
