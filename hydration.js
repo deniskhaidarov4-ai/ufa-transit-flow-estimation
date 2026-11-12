@@ -1,11 +1,6 @@
-// hydration.js — v2.3.6: workspace payload → state hydration, extracted from firebase.js.
-// setupRealtimeListener (in firebase.js) parses the snapshot, calls
-// applyHydratedWorkspace, then does the UI updates itself.
-
 import { state, SCHEMA_VERSION, POI_CATEGORIES, zeroPoiFields } from './state.js';
 import { solveBeta0 } from './math.js';
 
-// v2.3.5b: centralized stop-database migration. Used by both hydration and import.
 export function migrateStopDatabase(stops) {
     let corrupted = 0;
     let migrated = 0;
@@ -43,6 +38,7 @@ export function migrateStopDatabase(stops) {
 
         for (const cat of POI_CATEGORIES) {
             s['pois_' + cat] = parseInt(s['pois_' + cat]) || 0;
+            s['pois_attraction_' + cat] = parseFloat(s['pois_attraction_' + cat]) || 0;
         }
 
         if (s.exclusivePopulation !== undefined && typeof s.exclusivePopulation !== 'number') {
@@ -79,10 +75,7 @@ export function runBeta0MigrationIfNeeded() {
     setTimeout(() => window.saveState?.(true), 100);
 }
 
-// Applies the parsed workspace payload to state. Returns flags for the caller
-// (setupRealtimeListener) to decide whether to persist immediately.
 export function applyHydratedWorkspace(parsed) {
-    // Operator stopIds → stopRefs migration
     if (parsed.operators) {
         for (let op in parsed.operators) {
             if (!parsed.operators[op].routes) parsed.operators[op].routes = {};
@@ -105,7 +98,6 @@ export function applyHydratedWorkspace(parsed) {
 
     const migrationResult = migrateStopDatabase(state.stopDatabase);
 
-    // Segment cache (pathFromPrev → segmentCache) migration
     state.segmentCache = parsed.segmentCache || {};
     state.segmentOverrides = parsed.segmentOverrides || {};
     let migratedPaths = false;
@@ -176,6 +168,7 @@ export function applyHydratedWorkspace(parsed) {
     } else {
         state.weights = { office: 3.5, retail: 2.0, factory: 2.0, health: 3.0, edu: 4.0, park: 1.0, culture: 2.0, transport: 5.0 };
     }
+    state.ghostPopScale = typeof parsed.ghostPopScale === 'number' ? parsed.ghostPopScale : 200;
     state.placeNameOverrides = (parsed.placeNameOverrides && typeof parsed.placeNameOverrides === 'object') ? parsed.placeNameOverrides : {};
     state.allocationSensitivity = typeof parsed.allocationSensitivity === 'number' ? parsed.allocationSensitivity : 5;
     state._migratedBeta0_2_3_1 = !!parsed._migratedBeta0_2_3_1;
