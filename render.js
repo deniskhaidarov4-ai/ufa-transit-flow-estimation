@@ -3,7 +3,7 @@
 // calls window.* handlers (set up by stops.js, map.js, app.js) and Sortable
 // (loaded via CDN), but has no direct dependency on map.js or firebase.js.
 
-import { state } from './state.js';
+import { state, stopPoiCount } from './state.js';
 import { computeRouteOD, getProposedMaximalDemand } from './allocation.js';
 import { legLabel } from './utils.js';
 
@@ -41,7 +41,7 @@ export function recalculateModel() {
         const canEdit = window.canEditActiveRoute();
         const routeCategory = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.category || 'current';
 
-        const manageStopsSig = routeStopRefs.map(r => `${r.id}:${r.isEndStop ? 1 : 0}:${state.stopDatabase[r.id]?.name || ''}:${state.stopDatabase[r.id]?.isWaypoint ? 1 : 0}:${state.stopDatabase[r.id]?.population || 0}:${state.stopDatabase[r.id]?.pois || 0}`).join('|') + `_${canEdit}`;
+        const manageStopsSig = routeStopRefs.map(r => `${r.id}:${r.isEndStop ? 1 : 0}:${state.stopDatabase[r.id]?.name || ''}:${state.stopDatabase[r.id]?.isWaypoint ? 1 : 0}:${state.stopDatabase[r.id]?.population || 0}:${stopPoiCount(state.stopDatabase[r.id])}`).join('|') + `_${canEdit}`;
 
         if (routeStopRefs.length === 0) {
             if (manageContainer) manageContainer.style.display = "none";
@@ -81,7 +81,7 @@ export function recalculateModel() {
                                     <span class="stop-name" ${canEdit ? `title="Rename" style="cursor:pointer;"` : ""}>${s.name || 'Stop'} ${s.isWaypoint ? '(Waypoint)' : ''}</span>
                                     ${endStopBadge}
                                 </span>
-                                ${!s.isWaypoint ? `<small style="color:#6c757d; font-size:11px;">(Pop: ${s.population || 0} | POI: ${s.pois || 0})</small>` : ''}
+                                ${!s.isWaypoint ? `<small style="color:#6c757d; font-size:11px;">(Pop: ${s.population || 0} | POI: ${stopPoiCount(s)})</small>` : ''}
                             </div>
                             ${jumpActions}
                             ${actions}
