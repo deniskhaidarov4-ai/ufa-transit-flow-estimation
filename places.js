@@ -35,9 +35,13 @@ export function modelParamsFingerprint() {
     const tp = state.tripPenalty || { minKm: 0.4, fullKm: 1.0 };
     const period = state.period || 'daily';
 
+    const weightParts = [];
+    for (const cat of POI_CATEGORIES) weightParts.push(w[cat] ?? 0);
+
     return `period=${period}`
          + `|b0=${s.b0}|b1=${s.b1}|b2=${s.b2}`
          + `|minKm=${tp.minKm}|fullKm=${tp.fullKm}`
+         + `|w=${weightParts.join(',')}`
          + `|c=${c.speedKmH},${c.waitTimeMin},${c.gravityScale}`;
 }
 
