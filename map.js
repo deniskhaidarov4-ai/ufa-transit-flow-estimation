@@ -1,10 +1,10 @@
-import { state, POI_CATEGORIES, stopPoiCount, copyPoiFields, zeroPoiFields } from './state.js';
+import { state, POI_CATEGORIES, stopPoiCount, getAttractionMass, copyPoiFields, zeroPoiFields } from './state.js';
 import { map } from './leaflet.js';
 import { computeRouteOD, bumpStopVersion, invalidateSegmentsForStop, recalculateModel, bumpSegmentCacheVersion } from './math.js';
 import { fetchStopData } from './api.js';
 import { getDistance } from './geo.js';
 import { populationGrid } from './grid.js';
-import { baselineGrid, effectivePoiGrid } from './baseline.js';
+import { baselineGrid, rawPoiGrid, attractionPoiGrid } from './baseline.js';
 
 export { map };
 
@@ -108,10 +108,12 @@ function renderPopupData(s) {
         html += `<span style="color:#dc3545;">Pop:</span> ${(s.population || 0).toLocaleString()}<br>`;
     }
 
+    let rawCount = stopPoiCount(s);
+    let attrCount = getAttractionMass(s);
+
     let poisStr = 'Pending';
     if (s.poisSource === 'baseline' || s.poisSource === 'osm') {
-        const total = stopPoiCount(s);
-        poisStr = `<span style="color:#0d6efd; font-weight:bold;">${total.toLocaleString()} effective</span>`;
+        poisStr = `<span style="color:#0d6efd; font-weight:bold;">${rawCount.toLocaleString()}</span> (Raw) / <span style="color:#0d6efd; font-weight:bold;">${attrCount.toLocaleString(undefined, {maximumFractionDigits: 1})}</span> (Attraction)`;
     } else if (s.poisSource === 'migrated') {
         poisStr = `<span style="color:#fd7e14; font-weight:bold;">Migrated</span>`;
     } else if (s.poisSource === 'estimate') {
@@ -135,9 +137,6 @@ export function drawActiveGridLayer() {
     if (state.activeGridLayer === 'none') {
         activeGridDataUrl = null;
         currentRenderedLayer = null;
-        if (activeGridLayerInstance) {
-            activeGridLayerInstance = null;
-        }
         legendControl.update("", "", 0, 0);
         return;
     }
@@ -172,34 +171,34 @@ export function drawActiveGridLayer() {
         bounds = [[meta.south, meta.west], [meta.north, meta.east]];
         legendTitle = "Population"; legendColor = "linear-gradient(to right, #ff6400, #ff0000)";
     } else {
-        if (!baselineGrid || !effectivePoiGrid) return;
+        if (!baselineGrid || !rawPoiGrid || !attractionPoiGrid) return;
         meta = baselineGrid.meta;
         if (needsRedraw) {
-            const data = effectivePoiGrid;
-            if (!data) return;
             const canvas = document.createElement('canvas');
             canvas.width = meta.width; canvas.height = meta.height;
             const ctx = canvas.getContext('2d');
             const imgData = ctx.createImageData(meta.width, meta.height);
 
             for (let i = 0; i < meta.width * meta.height; i++) {
-                const idx = i * 9;
                 const pxIdx = i * 4;
                 let cellValue = 0;
                 let red = 128, green = 0, blue = 128;
 
                 if (layerType === 'poi_residential') {
-                    cellValue = data[idx + 8];
+                    const actualRow = meta.height - 1 - Math.floor(i / meta.width);
+                    const c = i % meta.width;
+                    const idxB = (actualRow * meta.width + c) * 9;
+                    cellValue = baselineGrid.data[idxB + 8];
                     red = Math.floor(255 * (1 - cellValue));
                     green = Math.floor(255 * cellValue);
                     blue = 0;
                 } else {
                     if (layerType === 'poi_total') {
-                        for (let j = 0; j < 8; j++) cellValue += data[idx + j];
+                        for (let j = 0; j < 8; j++) cellValue += attractionPoiGrid[i * 8 + j];
                     } else {
                         const cat = layerType.replace('poi_', '');
                         const catIdx = POI_CATEGORIES.indexOf(cat);
-                        cellValue = data[idx + (catIdx >= 0 ? catIdx : 0)];
+                        cellValue = attractionPoiGrid[i * 8 + (catIdx >= 0 ? catIdx : 0)];
                     }
                 }
 
@@ -223,7 +222,7 @@ export function drawActiveGridLayer() {
             legendTitle = "Residential Share"; legendColor = "linear-gradient(to right, #ff0000, #00ff00)";
             maxVal = 1;
         } else {
-            legendTitle = layerType === 'poi_total' ? "Total Effective POIs" : `Effective ${layerType.replace('poi_', '').toUpperCase()}`;
+            legendTitle = layerType === 'poi_total' ? "Total POI Attraction" : `POI Attraction: ${layerType.replace('poi_', '').toUpperCase()}`;
             legendColor = "linear-gradient(to right, #800080, #ff00ff)";
         }
     }
@@ -482,7 +481,7 @@ export function drawAllRoutes() {
     }
 }
 
-// ── Drawing editor (unchanged) ──
+// ── Drawing editor ──
 function renderDrawingUI() {
     drawingLayer.clearLayers();
     drawingMarkers = [];
