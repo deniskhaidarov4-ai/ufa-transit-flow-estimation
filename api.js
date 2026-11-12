@@ -1,7 +1,7 @@
 import { state, stopPoiMass } from './state.js';
 import { getDistance } from './geo.js';
 import { getRawJSONPopulation, isPopulationGridFailed, populationGrid } from './grid.js';
-import { getBaselineData, getEffectivePois } from './baseline.js';
+import { getBaselineData, getEffectivePopulation } from './baseline.js';
 import { fetchOverpassBatch, fetchOverpassWithRetry, combineSignals } from './overpass.js';
 
 export function getSegmentGeometry(prevId, nextId) {
@@ -24,10 +24,6 @@ function estimatePopulation(lat, lon) {
     const d = getDistance(lat, lon, 54.735, 55.958);
     const base = d < 2 ? 1200 : d < 5 ? 800 : d < 10 ? 400 : 100;
     return Math.max(50, base + Math.floor(hash01(lat, lon) * 200) - 100);
-}
-
-export function getWeightedPoiMass(s) {
-    return stopPoiMass(s);
 }
 
 function parseStopOSMData(osmElements) {
@@ -65,15 +61,47 @@ function parseStopOSMData(osmElements) {
 }
 
 export async function fetchStopDataBatch(stops, onProgress, onResult, abortSignal) {
-    const osmDataList = await fetchOverpassBatch(stops, onProgress, abortSignal);
+    const outsideBboxIndices = [];
     const results = new Array(stops.length).fill(null);
 
     for (let i = 0; i < stops.length; i++) {
-        const hadOsm = osmDataList[i] !== null;
+        const s = stops[i];
+        const bl = getBaselineData(s.lat, s.lon);
+        if (bl) {
+            const result = {
+                rawPopulation: bl.rawPopulation,
+                population: bl.effectivePopulation,
+                populationSource: 'json',
+                populationSourceReason: null,
+                pois_office: bl.pois_office,
+                pois_retail: bl.pois_retail,
+                pois_factory: bl.pois_factory,
+                pois_health: bl.pois_health,
+                pois_edu: bl.pois_edu,
+                pois_park: bl.pois_park,
+                pois_culture: bl.pois_culture,
+                pois_transport: bl.pois_transport,
+                poisSource: 'baseline',
+                residentialRatio: bl.residentialRatio
+            };
+            results[i] = result;
+            if (onResult) onResult(i, result);
+        } else {
+            outsideBboxIndices.push(i);
+        }
+    }
+
+    if (outsideBboxIndices.length === 0) return results;
+
+    const outsideStops = outsideBboxIndices.map(i => stops[i]);
+    const osmDataList = await fetchOverpassBatch(outsideStops, onProgress, abortSignal);
+
+    for (let k = 0; k < outsideBboxIndices.length; k++) {
+        const i = outsideBboxIndices[k];
+        const s = stops[i];
+        const hadOsm = osmDataList[k] !== null;
         if (abortSignal?.aborted && !hadOsm) break;
 
-        const s = stops[i];
-        
         let rawPopulation = getRawJSONPopulation(s.lat, s.lon);
         let populationSource = 'json';
         if (rawPopulation === null) {
@@ -81,41 +109,22 @@ export async function fetchStopDataBatch(stops, onProgress, onResult, abortSigna
             populationSource = 'estimate';
         }
 
-        const osmData = osmDataList[i];
+        const osmData = osmDataList[k];
         let parsed = parseStopOSMData(osmData?.elements);
-        
-        if (parsed.poisSource !== 'osm') {
-            const baseline = getBaselineData(s.lat, s.lon);
-            if (baseline) {
-                parsed = { ...baseline, poisSource: 'baseline' };
-            } else {
-                parsed.poisSource = 'estimate';
-            }
-        }
 
         let population = rawPopulation;
         let residentialRatio = parsed.residentialRatio;
-        
         if (residentialRatio !== null && populationSource === 'json') {
             population = Math.floor(population * residentialRatio);
         }
-
-        const rawPois = {
-            pois_office: parsed.pois_office, pois_retail: parsed.pois_retail,
-            pois_factory: parsed.pois_factory, pois_health: parsed.pois_health,
-            pois_edu: parsed.pois_edu, pois_park: parsed.pois_park,
-            pois_culture: parsed.pois_culture, pois_transport: parsed.pois_transport
-        };
-        
-        const effPois = getEffectivePois(s.lat, s.lon, rawPopulation, rawPois, residentialRatio);
 
         const result = {
             rawPopulation,
             population,
             populationSource,
             populationSourceReason: null,
-            ...effPois,
-            poisSource: parsed.poisSource,
+            ...parsed,
+            poisSource: parsed.poisSource || 'estimate',
             residentialRatio
         };
         results[i] = result;
