@@ -144,7 +144,8 @@ export function computeEffectiveGrids() {
                 const cat = POI_CATEGORIES[k];
                 const raw = baselineGrid.data[idxB * 9 + k];
                 rawPoiGrid[pxIdxB * 8 + k] = raw;
-                weighted[k] = raw * (weights[cat] || 0);
+                const w = weights[cat] !== undefined && weights[cat] !== null ? weights[cat] : 1.0;
+                weighted[k] = raw * w;
                 totalLocalWeighted += weighted[k];
             }
 
@@ -160,6 +161,11 @@ export function computeEffectiveGrids() {
                     for (let k = 0; k < 8; k++) {
                         const cat = POI_CATEGORIES[k];
                         attractionPoiGrid[pxIdxB * 8 + k] = scaledGhost * (neighbors.sums[cat] / neighbors.totalWeighted);
+                    }
+                } else {
+                    // Fallback: if all weights are 0 or no POIs, just add raw + equal ghost
+                    for (let k = 0; k < 8; k++) {
+                        attractionPoiGrid[pxIdxB * 8 + k] = rawPoiGrid[pxIdxB * 8 + k] + (scaledGhost / 8);
                     }
                 }
             }
