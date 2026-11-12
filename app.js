@@ -438,6 +438,15 @@ document.getElementById('model_scale')?.addEventListener('change', (e) => {
     bumpModelVersion(); drawAllRoutes(); recalculateModel(); saveState();
 });
 
+document.getElementById('model_ghostScale')?.addEventListener('change', (e) => {
+    const v = parseFloat(e.target.value);
+    if (isNaN(v) || v <= 0) { e.target.value = state.ghostPopScale; return; }
+    state.ghostPopScale = v;
+    computeEffectiveGrids();
+    backfillPopulationFromJSON();
+    saveState();
+});
+
 const weightIds = ['w_office', 'w_retail', 'w_factory', 'w_health', 'w_edu', 'w_park', 'w_culture', 'w_transport'];
 const weightKeys = ['office', 'retail', 'factory', 'health', 'edu', 'park', 'culture', 'transport'];
 weightIds.forEach((id, i) => {
@@ -445,7 +454,9 @@ weightIds.forEach((id, i) => {
         const v = parseFloat(e.target.value);
         if (isNaN(v)) { e.target.value = state.weights[weightKeys[i]]; return; }
         state.weights[weightKeys[i]] = v;
-        saveState(); recalculateModel();
+        computeEffectiveGrids();
+        backfillPopulationFromJSON();
+        saveState(); 
     });
 });
 
