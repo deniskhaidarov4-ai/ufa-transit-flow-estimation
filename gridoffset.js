@@ -90,29 +90,18 @@ window.applyGridOffset = async function() {
         updateVoronoiPendingUI();
         await cancelVoronoiAndWait();
         await runVoronoiRecompute();
+    }
+
+    if (popChanged || baselineChanged) {
         let updated = 0;
         for (let id in state.stopDatabase) {
             const s = state.stopDatabase[id];
             if (!s || s.isWaypoint || isNaN(s.lat) || isNaN(s.lon)) continue;
-            const rawPop = getRawJSONPopulation(s.lat, s.lon);
-            if (rawPop !== null) {
-                s.populationSource = "json"; s.populationSourceReason = null;
-                s.rawPopulation = rawPop;
-                s.population = (s.residentialRatio !== null && s.residentialRatio !== undefined) ? Math.floor(rawPop * s.residentialRatio) : rawPop;
-                bumpStopVersion(id); updated++;
-            }
-        }
-        if (updated > 0) { bumpModelVersion(); recalculateModel(); }
-    }
-
-    if (baselineChanged) {
-        setBusyLabel('baseline_refresh', 'Refreshing baseline POIs');
-        let updated = 0;
-        for (let id in state.stopDatabase) {
-            const s = state.stopDatabase[id];
-            if (!s || s.isWaypoint || s.poisSource !== 'baseline') continue;
             const bl = getBaselineData(s.lat, s.lon);
             if (bl) {
+                s.populationSource = "json"; s.populationSourceReason = null;
+                s.rawPopulation = bl.rawPopulation;
+                s.population = bl.effectivePopulation;
                 s.pois_office = bl.pois_office;
                 s.pois_retail = bl.pois_retail;
                 s.pois_factory = bl.pois_factory;
@@ -122,11 +111,11 @@ window.applyGridOffset = async function() {
                 s.pois_culture = bl.pois_culture;
                 s.pois_transport = bl.pois_transport;
                 s.residentialRatio = bl.residentialRatio;
+                s.poisSource = 'baseline';
                 bumpStopVersion(id);
                 updated++;
             }
         }
-        setBusyLabel('baseline_refresh', null);
         if (updated > 0) { bumpModelVersion(); recalculateModel(); }
     }
 
