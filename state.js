@@ -7,7 +7,8 @@ export const POI_CATEGORIES = ['office', 'retail', 'factory', 'health', 'edu', '
 // in a way that requires distinguishing old workspaces from new ones.
 // v1 = pre-2.3.5b (no field). v2 = 8-category POI schema (current).
 // v3 = activeGridLayer replaces showPopulationGrid/showBaselineGrid.
-export const SCHEMA_VERSION = 3;
+// v4 = Baseline effective population & POI grids.
+export const SCHEMA_VERSION = 4;
 
 export const state = {
     currentUserId: null,
@@ -91,6 +92,10 @@ export function stopPoiCount(stop) {
         n += (stop['pois_' + cat] || 0);
     }
     return n;
+}
+
+export function getWeightedPoiMass(s) {
+    return stopPoiMass(s);
 }
 
 export function copyPoiFields(dest, source) {
