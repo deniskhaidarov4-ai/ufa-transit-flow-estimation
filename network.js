@@ -1,13 +1,9 @@
-// network.js — v2.4.0: path healing, segment refresh, OSM retry, and population
-// backfill extracted from app.js. All four pipelines share the pendingFetches +
-// setBusyLabel pattern.
-
-import { state } from './state.js';
+import { state, POI_CATEGORIES } from './state.js';
 import { fetchRoadPath, fetchStopDataBatch } from './api.js';
 import { bumpStopVersion, bumpModelVersion, getAffectedSegmentKeys, invalidateSegmentsForStop, bumpSegmentCacheVersion, recalculateModel } from './math.js';
 import { drawAllRoutes } from './map.js';
 import { getRawJSONPopulation, isPopulationGridLoaded } from './grid.js';
-import { getBaselineData, getEffectivePopulation } from './baseline.js';
+import { getBaselineData } from './baseline.js';
 import { setBusyLabel } from './busy.js';
 
 // ── Path healing ──
@@ -126,15 +122,11 @@ export async function backfillPopulationFromJSON() {
                 if (s.population !== bl.effectivePopulation || s.rawPopulation !== bl.rawPopulation || s.poisSource !== 'baseline') {
                     s.rawPopulation = bl.rawPopulation;
                     s.population = bl.effectivePopulation;
-                    s.pois_office = bl.pois_office;
-                    s.pois_retail = bl.pois_retail;
-                    s.pois_factory = bl.pois_factory;
-                    s.pois_health = bl.pois_health;
-                    s.pois_edu = bl.pois_edu;
-                    s.pois_park = bl.pois_park;
-                    s.pois_culture = bl.pois_culture;
-                    s.pois_transport = bl.pois_transport;
                     s.residentialRatio = bl.residentialRatio;
+                    for (const cat of POI_CATEGORIES) {
+                        s['pois_' + cat] = bl['pois_' + cat];
+                        s['pois_attraction_' + cat] = bl['pois_attraction_' + cat];
+                    }
                     s.poisSource = 'baseline';
                     s.populationSource = 'json';
                     s.populationSourceReason = null;
@@ -207,11 +199,12 @@ export async function retryMissingOsmData() {
             s.rawPopulation = r.rawPopulation;
             s.population = r.population;
             s.populationSource = r.populationSource;
-            s.pois_office = r.pois_office; s.pois_retail = r.pois_retail; s.pois_factory = r.pois_factory;
-            s.pois_health = r.pois_health; s.pois_edu = r.pois_edu; s.pois_park = r.pois_park;
-            s.pois_culture = r.pois_culture; s.pois_transport = r.pois_transport;
-            s.poisSource = r.poisSource;
             s.residentialRatio = r.residentialRatio;
+            for (const cat of POI_CATEGORIES) {
+                s['pois_' + cat] = r['pois_' + cat];
+                s['pois_attraction_' + cat] = r['pois_attraction_' + cat];
+            }
+            s.poisSource = r.poisSource;
             bumpStopVersion(id); updated++;
         }
     };
@@ -247,7 +240,6 @@ export function updateRetryButton(done, total) {
     else { btn.style.display = 'block'; btn.disabled = false; btn.innerText = `🔄 Retry Missing OSM Data (${count})`; }
 }
 
-// ── Retry button wiring ──
 document.getElementById('retryMissingOsmBtn')?.addEventListener('click', async () => {
     if (isRetryingOsm) { if (retryAbortController) retryAbortController.abort(); return; }
     await retryMissingOsmData();
