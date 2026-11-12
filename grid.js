@@ -1,21 +1,6 @@
-// grid.js — GHSL population grid loader and lookups.
-// Extracted from api.js. Owns the populationGrid live binding and the
-// 400 m catchment sampling that feeds fetchStopData().
-// Grid overlay repaint on reload is handled by app.js:
-// backfillPopulationFromJSON() calls drawAllRoutes() after the grid load
-// resolves, so drawPopulationGrid() sees a populated populationGrid
-// binding on first paint.
-// (The pre-2.1.4 comment claiming the reload-repaint race was still open
-// was stale — the fix landed in 2.1.4's backfill scheduling. Removed in
-// 2.3.0. No behavioural change.)
-
 import { state } from './state.js';
 import { getDistance } from './geo.js';
 
-// ─────────────────────────────────────────────────────────────
-// Population grid (local JSON, lazy-loaded at bootstrap)
-// meta.north / meta.west are the OUTER EDGES of pixel (0,0).
-// ─────────────────────────────────────────────────────────────
 export let populationGrid = null;
 let _populationGridPromise = null;
 let _populationGridFailed = false;
@@ -54,7 +39,6 @@ export function getRawJSONPopulation(lat, lon) {
     const { meta, data } = populationGrid;
     const { north, south, west, east, width, height } = meta;
     
-    // Always use the real offset for the math. The preview is just visual.
     const offX = state.populationGridOffset?.x || 0;
     const offY = state.populationGridOffset?.y || 0;
     const adjLat = lat - offY;
