@@ -3,7 +3,7 @@ import { fetchRoadPath, fetchStopDataBatch } from './api.js';
 import { bumpStopVersion, bumpModelVersion, getAffectedSegmentKeys, invalidateSegmentsForStop, bumpSegmentCacheVersion, recalculateModel } from './math.js';
 import { drawAllRoutes } from './map.js';
 import { getRawJSONPopulation, isPopulationGridLoaded } from './grid.js';
-import { getBaselineData } from './baseline.js';
+import { getBaselineData, getEffectivePopulation } from './baseline.js';
 import { setBusyLabel } from './busy.js';
 
 // ── Path healing ──
@@ -119,19 +119,18 @@ export async function backfillPopulationFromJSON() {
             
             const bl = getBaselineData(s.lat, s.lon);
             if (bl) {
-                if (s.population !== bl.effectivePopulation || s.rawPopulation !== bl.rawPopulation || s.poisSource !== 'baseline') {
-                    s.rawPopulation = bl.rawPopulation;
-                    s.population = bl.effectivePopulation;
-                    s.residentialRatio = bl.residentialRatio;
-                    for (const cat of POI_CATEGORIES) {
-                        s['pois_' + cat] = bl['pois_' + cat];
-                        s['pois_attraction_' + cat] = bl['pois_attraction_' + cat];
-                    }
-                    s.poisSource = 'baseline';
-                    s.populationSource = 'json';
-                    s.populationSourceReason = null;
-                    bumpStopVersion(id); updated++;
+                // Force update to ensure stop object gets the new raw/attraction split
+                s.rawPopulation = bl.rawPopulation;
+                s.population = bl.effectivePopulation;
+                s.residentialRatio = bl.residentialRatio;
+                for (const cat of POI_CATEGORIES) {
+                    s['pois_' + cat] = bl['pois_' + cat];
+                    s['pois_attraction_' + cat] = bl['pois_attraction_' + cat];
                 }
+                s.poisSource = 'baseline';
+                s.populationSource = 'json';
+                s.populationSourceReason = null;
+                bumpStopVersion(id); updated++;
             } else {
                 const rawPop = getRawJSONPopulation(s.lat, s.lon);
                 if (rawPop === null) continue;
