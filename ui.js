@@ -146,6 +146,8 @@ export function syncSlidersToDOM() {
     if (document.getElementById('model_speed')) document.getElementById('model_speed').value = state.modelConstants.speedKmH;
     if (document.getElementById('model_wait')) document.getElementById('model_wait').value = state.modelConstants.waitTimeMin;
     if (document.getElementById('model_scale')) document.getElementById('model_scale').value = state.modelConstants.gravityScale;
+    
+    if (document.getElementById('model_ghostScale')) document.getElementById('model_ghostScale').value = state.ghostPopScale;
 
     const weightIds = ['w_office', 'w_retail', 'w_factory', 'w_health', 'w_edu', 'w_park', 'w_culture', 'w_transport'];
     const weightKeys = ['office', 'retail', 'factory', 'health', 'edu', 'park', 'culture', 'transport'];
