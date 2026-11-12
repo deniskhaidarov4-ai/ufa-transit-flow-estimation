@@ -1,4 +1,4 @@
-import { state, POI_CATEGORIES, getWeightedPoiMass } from './state.js';
+import { state, POI_CATEGORIES, getAttractionMass } from './state.js';
 import { getDistance } from './geo.js';
 import { tripLengthMultiplier } from './utils.js';
 import { saveState } from './firebase.js';
@@ -22,21 +22,12 @@ function computePlaceSignature() {
         const lat = parseFloat(s.lat);
         const lon = parseFloat(s.lon);
         if (isNaN(lat) || isNaN(lon)) continue;
-        const mass = getWeightedPoiMass(s);
+        const mass = getAttractionMass(s);
         hash += `${id}:${lat.toFixed(6)}:${lon.toFixed(6)}:${s.dataVersion || 0}:${mass.toFixed(2)}|`;
     }
     return `minKm=${minKm}|${hash}`;
 }
 
-// v2.3.5b: single source of truth for cache-invalidating model parameters.
-// Every parameter that affects computeRawOD() OR computeRouteOD() must be
-// encoded here. When v2.4.0 adds state.period (or any period-specific
-// weight asymmetry), it goes here and nowhere else.
-//
-// History: this replaces three separate ad-hoc hashes that drifted apart
-// in v2.3.4 (missed factory/park/culture/transport). The invariant is now:
-// if it's not in this string, it doesn't invalidate the cache — and if it
-// changes the model, it MUST be in this string.
 export function modelParamsFingerprint() {
     const w = state.weights || {};
     const c = state.modelConstants || { speedKmH: 18, waitTimeMin: 1.5, gravityScale: 0.01 };
@@ -44,13 +35,9 @@ export function modelParamsFingerprint() {
     const tp = state.tripPenalty || { minKm: 0.4, fullKm: 1.0 };
     const period = state.period || 'daily';
 
-    const weightParts = [];
-    for (const cat of POI_CATEGORIES) weightParts.push(w[cat] ?? 0);
-
     return `period=${period}`
          + `|b0=${s.b0}|b1=${s.b1}|b2=${s.b2}`
          + `|minKm=${tp.minKm}|fullKm=${tp.fullKm}`
-         + `|w=${weightParts.join(',')}`
          + `|c=${c.speedKmH},${c.waitTimeMin},${c.gravityScale}`;
 }
 
@@ -139,7 +126,7 @@ export function computePlaces() {
             }
             if (naivePop > maxNaivePop) maxNaivePop = naivePop;
             
-            const mass = getWeightedPoiMass(s);
+            const mass = getAttractionMass(s);
             if (mass > maxPoisMass) maxPoisMass = mass;
             
             if (s.poisSource === 'estimate' || s.poisSource === 'migrated' || s.exclusivePopulation === undefined) hasEstimatedData = true;
