@@ -165,6 +165,12 @@ export function applyHydratedWorkspace(parsed) {
             culture: wn(parsed.weights.culture, 2.0), 
             transport: wn(parsed.weights.transport, 5.0)
         };
+        // Prevent all-zero weights
+        let sum = 0;
+        for (const k in state.weights) sum += state.weights[k];
+        if (sum === 0) {
+            state.weights = { office: 3.5, retail: 2.0, factory: 2.0, health: 3.0, edu: 4.0, park: 1.0, culture: 2.0, transport: 5.0 };
+        }
     } else {
         state.weights = { office: 3.5, retail: 2.0, factory: 2.0, health: 3.0, edu: 4.0, park: 1.0, culture: 2.0, transport: 5.0 };
     }
