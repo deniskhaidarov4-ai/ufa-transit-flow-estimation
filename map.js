@@ -4,7 +4,7 @@ import { computeRouteOD, bumpStopVersion, invalidateSegmentsForStop, recalculate
 import { fetchStopData } from './api.js';
 import { getDistance } from './geo.js';
 import { populationGrid } from './grid.js';
-import { baselineGrid, getBaselineData, getEffectivePois, getEffectiveGridCache } from './baseline.js';
+import { baselineGrid, effectivePoiGrid } from './baseline.js';
 
 export { map };
 
@@ -108,31 +108,18 @@ function renderPopupData(s) {
         html += `<span style="color:#dc3545;">Pop:</span> ${(s.population || 0).toLocaleString()}<br>`;
     }
 
-    let osmPois = 'Pending';
-    if (s.poisSource === 'osm') {
+    let poisStr = 'Pending';
+    if (s.poisSource === 'baseline' || s.poisSource === 'osm') {
         const total = stopPoiCount(s);
-        osmPois = `<span style="color:#0d6efd; font-weight:bold;">${total.toLocaleString()} effective</span>`;
-    } else if (s.poisSource === 'baseline') {
-        osmPois = `<span style="color:#6c757d;">Offline</span>`;
+        poisStr = `<span style="color:#0d6efd; font-weight:bold;">${total.toLocaleString()} effective</span>`;
     } else if (s.poisSource === 'migrated') {
-        osmPois = `<span style="color:#fd7e14; font-weight:bold;">Migrated</span>`;
+        poisStr = `<span style="color:#fd7e14; font-weight:bold;">Migrated</span>`;
     } else if (s.poisSource === 'estimate') {
-        osmPois = `<span style="color:#dc3545;">Estimate</span>`;
-    }
-    
-    let blPois = '<span style="color:#adb5bd;">Unavailable</span>';
-    if (window.baselineGrid) {
-        const bl = getBaselineData(s.lat, s.lon);
-        if (bl) {
-            const blTotal = stopPoiCount(bl);
-            const blResStr = bl.residentialRatio !== null ? ` (${Math.round(bl.residentialRatio * 100)}% Res)` : '';
-            blPois = `<span style="color:#495057; font-weight:bold;">${blTotal.toLocaleString()} total${blResStr}</span>`;
-        }
+        poisStr = `<span style="color:#dc3545;">Estimate</span>`;
     }
 
     html += `<div style="font-size:11px; margin-top:6px; line-height:1.4; background:#f8f9fa; padding:6px; border-radius:4px; border:1px solid #dee2e6;">`;
-    html += `<div>POIs (OSM): ${osmPois}</div>`;
-    html += `<div>POIs (Baseline): ${blPois}</div>`;
+    html += `<div>POIs: ${poisStr}</div>`;
     html += `</div>`;
 
     if (!s.isWaypoint && s.exclusivePopulation === undefined) {
@@ -146,6 +133,11 @@ export function drawActiveGridLayer() {
         map.removeLayer(activeGridLayerInstance);
     }
     if (state.activeGridLayer === 'none') {
+        activeGridDataUrl = null;
+        currentRenderedLayer = null;
+        if (activeGridLayerInstance) {
+            activeGridLayerInstance = null;
+        }
         legendControl.update("", "", 0, 0);
         return;
     }
@@ -180,10 +172,10 @@ export function drawActiveGridLayer() {
         bounds = [[meta.south, meta.west], [meta.north, meta.east]];
         legendTitle = "Population"; legendColor = "linear-gradient(to right, #ff6400, #ff0000)";
     } else {
-        if (!baselineGrid) return;
+        if (!baselineGrid || !effectivePoiGrid) return;
         meta = baselineGrid.meta;
         if (needsRedraw) {
-            const data = getEffectiveGridCache(); // Pre-calculated!
+            const data = effectivePoiGrid;
             if (!data) return;
             const canvas = document.createElement('canvas');
             canvas.width = meta.width; canvas.height = meta.height;
@@ -225,7 +217,6 @@ export function drawActiveGridLayer() {
             currentRenderedLayer = layerType;
         }
         
-        // The cache is already aligned with south/north (we flipped it in the builder)
         bounds = [[meta.south, meta.west], [meta.north, meta.east]];
         
         if (layerType === 'poi_residential') {
