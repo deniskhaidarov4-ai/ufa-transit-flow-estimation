@@ -34,6 +34,7 @@ function blankWorkspacePayload(name, currentUserEmail) {
         tripPenalty: { minKm: 0.4, fullKm: 1.0 },
         modelConstants: { speedKmH: 18.0, waitTimeMin: 1.5, gravityScale: 0.01 },
         weights: { office: 3.5, retail: 2.0, factory: 2.0, health: 3.0, edu: 4.0, park: 1.0, culture: 2.0, transport: 5.0 },
+        ghostPopScale: 200,
         placeNameOverrides: {},
         allocationSensitivity: 5,
         _migratedBeta0_2_3_1: false
@@ -222,6 +223,7 @@ window.importWorkspace = function(e) {
             state.placeNameOverrides = (parsed.placeNameOverrides && typeof parsed.placeNameOverrides === 'object') ? parsed.placeNameOverrides : {};
             state.allocationSensitivity = typeof parsed.allocationSensitivity === 'number' ? parsed.allocationSensitivity : 5;
             state._migratedBeta0_2_3_1 = !!parsed._migratedBeta0_2_3_1;
+            state.ghostPopScale = typeof parsed.ghostPopScale === 'number' ? parsed.ghostPopScale : 200;
             
             if (parsed.weights) {
                 const wn = (v, d) => {
