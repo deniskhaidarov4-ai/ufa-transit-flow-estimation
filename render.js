@@ -1,9 +1,4 @@
-// render.js — v2.3.6: DOM rendering for the segments table and manage-stops list.
-// Extracted from math.js so that math.js stays pure model code. This module
-// calls window.* handlers (set up by stops.js, map.js, app.js) and Sortable
-// (loaded via CDN), but has no direct dependency on map.js or firebase.js.
-
-import { state, stopPoiCount } from './state.js';
+import { state, stopPoiCount, getAttractionMass } from './state.js';
 import { computeRouteOD, getProposedMaximalDemand } from './allocation.js';
 import { legLabel } from './utils.js';
 
@@ -72,6 +67,9 @@ export function recalculateModel() {
                              <button class="quick-jump-btn jump-bottom" title="Move to Bottom">⬇️ Bot</button>
                            </div>` : "";
 
+                    const raw = stopPoiCount(s);
+                    const attr = getAttractionMass(s);
+
                     rows.push(`
                         <div class="stop-list-item" data-id="${ref.id}">
                             <div class="drag-handle" ${canEdit ? '' : 'style="display:none;"'}>⋮⋮</div>
@@ -81,7 +79,7 @@ export function recalculateModel() {
                                     <span class="stop-name" ${canEdit ? `title="Rename" style="cursor:pointer;"` : ""}>${s.name || 'Stop'} ${s.isWaypoint ? '(Waypoint)' : ''}</span>
                                     ${endStopBadge}
                                 </span>
-                                ${!s.isWaypoint ? `<small style="color:#6c757d; font-size:11px;">(Pop: ${s.population || 0} | POI: ${stopPoiCount(s)})</small>` : ''}
+                                ${!s.isWaypoint ? `<small style="color:#6c757d; font-size:11px;">(Pop: ${s.population || 0} | POI: ${raw} / ${attr.toLocaleString(undefined, {maximumFractionDigits: 1})})</small>` : ''}
                             </div>
                             ${jumpActions}
                             ${actions}
