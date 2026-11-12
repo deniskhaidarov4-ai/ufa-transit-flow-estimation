@@ -76,34 +76,6 @@
         </div>
     </div>
 
-    <div id="gridLayerModal" class="modal-overlay">
-        <div class="modal-content draggable-modal" id="gridLayerModalContent" style="width: 340px;">
-            <h3 class="drag-handle">🗺️ Grid Layers</h3>
-            <p style="margin: 0; font-size: 13px; color: #495057;">Select a data grid to visualize.</p>
-            
-            <div style="margin-top: 8px;">
-                <select id="gridLayerSelect" style="width: 100%; padding: 8px; border-radius: 4px; border: 1px solid #ced4da;">
-                    <option value="none">None</option>
-                    <option value="pop">GHSL Population</option>
-                    <option value="poi_total">Total Effective POIs</option>
-                    <option value="poi_office">Office</option>
-                    <option value="poi_retail">Retail</option>
-                    <option value="poi_factory">Factory</option>
-                    <option value="poi_health">Health</option>
-                    <option value="poi_edu">Education</option>
-                    <option value="poi_park">Park</option>
-                    <option value="poi_culture">Culture</option>
-                    <option value="poi_transport">Transport</option>
-                    <option value="poi_residential">Residential Share</option>
-                </select>
-            </div>
-
-            <div class="modal-actions" style="margin-top: 15px;">
-                <button class="confirm-btn" id="closeGridLayerBtn" style="width: 100%;">Done</button>
-            </div>
-        </div>
-    </div>
-
     <div id="routeSettingsModal" class="modal-overlay">
         <div class="modal-content">
             <h3>⚙️ Route Settings</h3>
@@ -320,7 +292,23 @@
             <label class="checkbox-group"><input type="checkbox" id="catchmentToggle"> Show 400m Catchments</label>
             <label class="checkbox-group"><input type="checkbox" id="inventoryToggle"> Show Full Stop Inventory</label>
             
-            <button id="openGridLayerModalBtn" class="action-btn secondary" style="width: 100%; font-size: 12px; padding: 6px; margin-top: 5px;">🗺️ Grid Layers</button>
+            <div>
+                <span>Grid Layer:</span>
+                <select id="gridLayerSelect">
+                    <option value="none">None</option>
+                    <option value="pop">GHSL Population</option>
+                    <option value="poi_total">Total Effective POIs</option>
+                    <option value="poi_office">Office</option>
+                    <option value="poi_retail">Retail</option>
+                    <option value="poi_factory">Factory</option>
+                    <option value="poi_health">Health</option>
+                    <option value="poi_edu">Education</option>
+                    <option value="poi_park">Park</option>
+                    <option value="poi_culture">Culture</option>
+                    <option value="poi_transport">Transport</option>
+                    <option value="poi_residential">Residential Share</option>
+                </select>
+            </div>
             <button id="openGridOffsetBtn" class="action-btn secondary" style="display: none; width: 100%; font-size: 12px; padding: 6px; margin-top: 5px;">📐 Align Grid</button>
             <button id="openNetworkSettingsBtn" class="action-btn secondary" style="width: 100%; font-size: 12px; padding: 6px; margin-top: 5px;">🌐 Network Settings</button>
         </div>
