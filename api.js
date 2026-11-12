@@ -1,8 +1,8 @@
-import { state, stopPoiMass } from './state.js';
+import { state, POI_CATEGORIES } from './state.js';
 import { getDistance } from './geo.js';
-import { getRawJSONPopulation, isPopulationGridFailed, populationGrid } from './grid.js';
+import { getRawJSONPopulation } from './grid.js';
 import { getBaselineData, getEffectivePopulation } from './baseline.js';
-import { fetchOverpassBatch, fetchOverpassWithRetry, combineSignals } from './overpass.js';
+import { fetchOverpassBatch } from './overpass.js';
 
 export function getSegmentGeometry(prevId, nextId) {
     const key = `${prevId}||${nextId}`;
@@ -28,11 +28,11 @@ function estimatePopulation(lat, lon) {
 
 function parseStopOSMData(osmElements) {
     if (!osmElements) {
-        return { pois_office: 0, pois_retail: 0, pois_factory: 0, pois_health: 0, pois_edu: 0, pois_park: 0, pois_culture: 0, pois_transport: 0, poisSource: 'estimate', residentialRatio: null };
+        return { poisSource: 'estimate', residentialRatio: null };
     }
     let totalBuildings = 0;
     let residentialBuildings = 0;
-    let pois_office = 0, pois_retail = 0, pois_factory = 0, pois_health = 0, pois_edu = 0, pois_park = 0, pois_culture = 0, pois_transport = 0;
+    const rawPois = { office: 0, retail: 0, factory: 0, health: 0, edu: 0, park: 0, culture: 0, transport: 0 };
 
     osmElements.forEach(el => {
         const tags = el.tags || {};
@@ -44,20 +44,20 @@ function parseStopOSMData(osmElements) {
         }
         
         if (tags.shop || tags.amenity || tags.office || tags.tourism || tags.leisure || tags.landuse) {
-            if (tags.amenity === 'university' || tags.amenity === 'college' || tags.amenity === 'school') { pois_edu++; }
-            else if (tags.amenity === 'hospital' || tags.amenity === 'clinic' || tags.amenity === 'pharmacy' || tags.healthcare) { pois_health++; }
-            else if (tags.shop || tags.amenity === 'restaurant' || tags.amenity === 'cafe' || tags.amenity === 'bar' || tags.amenity === 'fast_food') { pois_retail++; }
-            else if (tags.office || tags.amenity === 'bank' || tags.amenity === 'post_office') { pois_office++; }
-            else if (tags.man_made === 'works' || tags.landuse === 'industrial' || tags.building === 'industrial') { pois_factory++; }
-            else if (tags.leisure === 'park' || tags.landuse === 'recreation_ground') { pois_park++; }
-            else if (tags.amenity === 'theatre' || tags.amenity === 'cinema' || tags.amenity === 'stadium' || tags.leisure === 'sports_centre') { pois_culture++; }
-            else if (tags.railway === 'station' || tags.aeroway === 'aerodrome' || tags.amenity === 'bus_station') { pois_transport++; }
+            if (tags.amenity === 'university' || tags.amenity === 'college' || tags.amenity === 'school') { rawPois.edu++; }
+            else if (tags.amenity === 'hospital' || tags.amenity === 'clinic' || tags.amenity === 'pharmacy' || tags.healthcare) { rawPois.health++; }
+            else if (tags.shop || tags.amenity === 'restaurant' || tags.amenity === 'cafe' || tags.amenity === 'bar' || tags.amenity === 'fast_food') { rawPois.retail++; }
+            else if (tags.office || tags.amenity === 'bank' || tags.amenity === 'post_office') { rawPois.office++; }
+            else if (tags.man_made === 'works' || tags.landuse === 'industrial' || tags.building === 'industrial') { rawPois.factory++; }
+            else if (tags.leisure === 'park' || tags.landuse === 'recreation_ground') { rawPois.park++; }
+            else if (tags.amenity === 'theatre' || tags.amenity === 'cinema' || tags.amenity === 'stadium' || tags.leisure === 'sports_centre') { rawPois.culture++; }
+            else if (tags.railway === 'station' || tags.aeroway === 'aerodrome' || tags.amenity === 'bus_station') { rawPois.transport++; }
         }
     });
 
     let residentialRatio = null;
     if (totalBuildings > 0) residentialRatio = residentialBuildings / totalBuildings;
-    return { pois_office, pois_retail, pois_factory, pois_health, pois_edu, pois_park, pois_culture, pois_transport, poisSource: 'osm', residentialRatio };
+    return { rawPois, poisSource: 'osm', residentialRatio };
 }
 
 export async function fetchStopDataBatch(stops, onProgress, onResult, abortSignal) {
@@ -73,17 +73,13 @@ export async function fetchStopDataBatch(stops, onProgress, onResult, abortSigna
                 population: bl.effectivePopulation,
                 populationSource: 'json',
                 populationSourceReason: null,
-                pois_office: bl.pois_office,
-                pois_retail: bl.pois_retail,
-                pois_factory: bl.pois_factory,
-                pois_health: bl.pois_health,
-                pois_edu: bl.pois_edu,
-                pois_park: bl.pois_park,
-                pois_culture: bl.pois_culture,
-                pois_transport: bl.pois_transport,
                 poisSource: 'baseline',
                 residentialRatio: bl.residentialRatio
             };
+            for (const cat of POI_CATEGORIES) {
+                result['pois_' + cat] = bl['pois_' + cat];
+                result['pois_attraction_' + cat] = bl['pois_attraction_' + cat];
+            }
             results[i] = result;
             if (onResult) onResult(i, result);
         } else {
@@ -123,10 +119,17 @@ export async function fetchStopDataBatch(stops, onProgress, onResult, abortSigna
             population,
             populationSource,
             populationSourceReason: null,
-            ...parsed,
             poisSource: parsed.poisSource || 'estimate',
             residentialRatio
         };
+        
+        for (const cat of POI_CATEGORIES) {
+            const raw = parsed.rawPois ? (parsed.rawPois[cat] || 0) : 0;
+            result['pois_' + cat] = raw;
+            // Attraction for Overpass just uses raw * weight
+            result['pois_attraction_' + cat] = raw * (state.weights[cat] || 0);
+        }
+
         results[i] = result;
         if (onResult) onResult(i, result);
     }
