@@ -61,8 +61,10 @@ function resolveGridStep(meta, adjLat) {
 
 function getNeighborWeightedProportions(colB, rowFromNorthB) {
     if (!baselineGrid) return null;
-    const { width, height, data } = baselineGrid;
-    const weights = state.weights;
+    const { width, height } = baselineGrid.meta;
+    const data = baselineGrid.data;
+    const weights = state.weights || { office: 3.5, retail: 2.0, factory: 2.0, health: 3.0, edu: 4.0, park: 1.0, culture: 2.0, transport: 5.0 };
+    
     const radii = [1, 2];
     for (const r of radii) {
         let totalWeighted = 0;
@@ -118,7 +120,7 @@ export function computeEffectiveGrids() {
             const idxB = actualRowB * metaB.width + colB;
 
             const resShare = baselineGrid.data[idxB * 9 + 8];
-            const effPop = rawPop * resShare;
+            const effPop = rawPop * (resShare || 0);
             
             effectivePopGrid[idxP] = effPop;
             ghostPopB[idxB] += (rawPop - effPop);
@@ -126,6 +128,8 @@ export function computeEffectiveGrids() {
     }
 
     // 2. Distribute ghost pop into POIs and build attraction grid
+    const weights = state.weights || { office: 3.5, retail: 2.0, factory: 2.0, health: 3.0, edu: 4.0, park: 1.0, culture: 2.0, transport: 5.0 };
+    
     for (let r = 0; r < metaB.height; r++) {
         for (let c = 0; c < metaB.width; c++) {
             const actualRowB = metaB.height - 1 - r;
@@ -140,11 +144,11 @@ export function computeEffectiveGrids() {
                 const cat = POI_CATEGORIES[k];
                 const raw = baselineGrid.data[idxB * 9 + k];
                 rawPoiGrid[pxIdxB * 8 + k] = raw;
-                weighted[k] = raw * (state.weights[cat] || 0);
+                weighted[k] = raw * (weights[cat] || 0);
                 totalLocalWeighted += weighted[k];
             }
 
-            const scaledGhost = ghost / state.ghostPopScale;
+            const scaledGhost = ghost / (state.ghostPopScale || 200);
 
             if (totalLocalWeighted > 0) {
                 for (let k = 0; k < 8; k++) {
@@ -254,7 +258,6 @@ export function getBaselineData(lat, lon) {
         residentialRatio: null
     };
     
-    // Match the UI ratio exactly to the math
     if (result.rawPopulation > 0) {
         result.residentialRatio = result.effectivePopulation / result.rawPopulation;
     } else {
