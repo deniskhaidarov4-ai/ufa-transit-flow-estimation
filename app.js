@@ -46,6 +46,9 @@ const triggerGridUpdate = () => {
 // ── Grid Layer Dropdown ──
 document.getElementById('gridLayerSelect')?.addEventListener('change', (e) => {
     state.activeGridLayer = e.target.value;
+    if (state.interactionMode === 'inspectGrid' && state.activeGridLayer === 'none') {
+        window.setInteractionMode('default');
+    }
     drawAllRoutes(); 
     saveState();
 });
@@ -292,7 +295,7 @@ document.getElementById('calibResetBtn')?.addEventListener('click', () => {
 
 // ── Standard UI event handlers ──
 document.getElementById('workspaceSelect')?.addEventListener('change', (e) => { const id = e.target.value; if (!id) return; localStorage.setItem('myWorkspaceId', id); window.location.href = `${window.location.pathname}?workspace=${id}`; });
-document.getElementById('addStopToggle')?.addEventListener('click', window.toggleAddMode);
+
 document.getElementById('routeSelect')?.addEventListener('change', (e) => { 
     if (state.isViewingShared) return; 
     if (!e.target.value) { state.activeOperatorName = null; state.activeRouteName = null; saveState(); window.updateUI(); }
