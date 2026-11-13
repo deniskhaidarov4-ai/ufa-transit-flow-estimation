@@ -191,7 +191,8 @@ function computeAllocationSig() {
     parts.sort();
     const sens = state.allocationSensitivity ?? 5;
     const seg = state.segmentCacheVersion || 0;
-    return `${rawSig}|${parts.join('$')}|${sens}|${seg}`;
+    const mv = state.modelVersion || 0;   // v2.3.11.1 (A11) — makes bumpModelVersion meaningful
+    return `${rawSig}|${parts.join('$')}|${sens}|${seg}|${mv}`;
 }
 
 function computeAllAllocations() {
