@@ -1,4 +1,8 @@
-// baseline.js — v2.3.11: Geographic alignment for effective grids via Web Mercator.
+// baseline.js — v2.3.11.1: Grid alignment for effective grids via Web Mercator.
+// Row indexing convention matches grid.js and geo.js (see geo.js block comment).
+// v2.3.11.1: removed unused resolveGridStep (was never called).
+// v2.3.11.1: computeEffectiveGrids bumps state.gridsVersion so the map overlay
+//            can invalidate its cached canvas when attraction/ghost grids change (BUG-3).
 import { getDistance, getMercatorY } from './geo.js';
 import { state, POI_CATEGORIES } from './state.js';
 import { populationGrid, getRawJSONPopulation } from './grid.js';
@@ -10,7 +14,6 @@ export let attractionPoiGrid = null; // 1101x671x8 (OSM grid, top-down)
 
 let _baselineGridPromise = null;
 let _baselineGridFailed = false;
-let _gridSizeWarned = false;
 let _gridsSig = null;
 
 export function loadBaselineGrid() {
@@ -42,22 +45,6 @@ export function loadBaselineGrid() {
 
 export function isBaselineGridLoaded() { return baselineGrid !== null; }
 export function isBaselineGridFailed() { return _baselineGridFailed; }
-
-export function resolveGridStep(meta, adjLat) {
-    const { north, south, west, east, width, height, gridSize } = meta;
-    if (gridSize === undefined || gridSize === null) {
-        return { dx: (east - west) / width, dy: (north - south) / height };
-    }
-    if (gridSize < 1) return { dx: gridSize, dy: gridSize };
-    if (!_gridSizeWarned) {
-        console.warn(`baseline.js: meta.gridSize=${gridSize} interpreted as METERS.`);
-        _gridSizeWarned = true;
-    }
-    return {
-        dx: gridSize / (111320 * Math.max(0.1, Math.cos(adjLat * Math.PI / 180))),
-        dy: gridSize / 111320
-    };
-}
 
 function getNeighborWeightedProportions(colB, rowFromNorthB) {
     if (!baselineGrid) return null;
@@ -193,7 +180,8 @@ export function computeEffectiveGrids() {
     }
     
     _gridsSig = sig;
-    console.log("Effective grids computed.");
+    state.gridsVersion = (state.gridsVersion || 0) + 1;   // v2.3.11.1 — invalidate map overlay cache
+    console.log("Effective grids computed (v" + state.gridsVersion + ").");
 }
 
 export function getEffectivePopulation(lat, lon) {
