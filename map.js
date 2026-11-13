@@ -180,9 +180,10 @@ export function drawActiveGridLayer() {
                     const c = i % meta.width;
                     const idxB = (actualRow * meta.width + c) * 9;
                     cellValue = Number(baselineGrid.data[idxB + 8] || 0);
+                    // Pure Blue Gradient: 0% is dark blue, 100% is bright blue
                     red = 0;
-                    green = Math.floor(50 + cellValue * 205);
-                    blue = Math.floor(50 + cellValue * 150);
+                    green = 0;
+                    blue = Math.floor(100 + cellValue * 155);
                 } else {
                     if (layerType === 'poi_total') {
                         for (let j = 0; j < 8; j++) cellValue += attractionPoiGrid[i * 8 + j];
@@ -372,11 +373,14 @@ export function drawAllRoutes() {
                 marker.on('popupopen', () => { 
                     popupCatchmentLayer.clearLayers();
                     if (!s.isWaypoint && !isNaN(s.lat) && !isNaN(s.lon)) {
-                        let circleColor = "#343a40"; // Default neutral
-                        if (state.activeOperatorName && state.activeRouteName) {
-                            circleColor = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.color || "#0d6efd";
-                        }
-                        L.circle([s.lat, s.lon], { radius: 400, color: circleColor, fillColor: circleColor, fillOpacity: 0.15, weight: 2, dashArray: '4, 4' }).addTo(popupCatchmentLayer);
+                        L.circle([s.lat, s.lon], { 
+                            radius: 400, 
+                            color: "#343a40", 
+                            fillColor: "#ffffff", 
+                            fillOpacity: 0.15, 
+                            weight: 2, 
+                            dashArray: '4, 4' 
+                        }).addTo(popupCatchmentLayer);
                     }
                     const popupEl = marker.getPopup()?.getElement(); 
                     if (!popupEl) return;
