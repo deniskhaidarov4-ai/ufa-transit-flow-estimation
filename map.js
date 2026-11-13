@@ -490,17 +490,18 @@ function openGridInspector(latlng) {
         isPop = false;
     }
 
-    const adjLat = latlng.lat - offY;
-    const adjLon = latlng.lng - offX;
-    
-    if (adjLat > meta.north || adjLat < meta.south || adjLon < meta.west || adjLon > meta.east) return;
+    // Use Web Mercator projection (Leaflet's native CRS) to perfectly match the visual canvas
+    const nw = map.project(L.latLng(meta.north + offY, meta.west + offX));
+    const se = map.project(L.latLng(meta.south + offY, meta.east + offX));
+    const pt = map.project(latlng);
 
-    // Use pure bounding-box math to perfectly match the visual canvas
-    const dx = (meta.east - meta.west) / meta.width;
-    const dy = (meta.north - meta.south) / meta.height;
+    if (pt.x < nw.x || pt.x > se.x || pt.y < nw.y || pt.y > se.y) return;
+
+    const dx = (se.x - nw.x) / meta.width;
+    const dy = (se.y - nw.y) / meta.height;
     
-    const col = Math.floor((adjLon - meta.west) / dx);
-    const rowFromNorth = Math.floor((meta.north - adjLat) / dy);
+    const col = Math.floor((pt.x - nw.x) / dx);
+    const rowFromNorth = Math.floor((pt.y - nw.y) / dy);
 
     if (col < 0 || col >= meta.width || rowFromNorth < 0 || rowFromNorth >= meta.height) return;
 
@@ -510,14 +511,21 @@ function openGridInspector(latlng) {
     if (isPop) {
         let val = Number(grid.data[rowFromNorth * meta.width + col] || 0);
         
-        // Residential density adjustment
+        // Residential density adjustment using projected coordinates
         if (baselineGrid) {
             const bMeta = baselineGrid.meta;
-            if (adjLat <= bMeta.north && adjLat >= bMeta.south && adjLon >= bMeta.west && adjLon <= bMeta.east) {
-                const bDx = (bMeta.east - bMeta.west) / bMeta.width;
-                const bDy = (bMeta.north - bMeta.south) / bMeta.height;
-                const bCol = Math.floor((adjLon - bMeta.west) / bDx);
-                const bRowFromNorth = Math.floor((bMeta.north - adjLat) / bDy);
+            const bOffX = state.baselineGridOffset?.x || 0;
+            const bOffY = state.baselineGridOffset?.y || 0;
+            
+            const bNw = map.project(L.latLng(bMeta.north + bOffY, bMeta.west + bOffX));
+            const bSe = map.project(L.latLng(bMeta.south + bOffY, bMeta.east + bOffX));
+            
+            if (pt.x >= bNw.x && pt.x <= bSe.x && pt.y >= bNw.y && pt.y <= bSe.y) {
+                const bDx = (bSe.x - bNw.x) / bMeta.width;
+                const bDy = (bSe.y - bNw.y) / bMeta.height;
+                const bCol = Math.floor((pt.x - bNw.x) / bDx);
+                const bRowFromNorth = Math.floor((pt.y - bNw.y) / bDy);
+                
                 if (bCol >= 0 && bCol < bMeta.width && bRowFromNorth >= 0 && bRowFromNorth < bMeta.height) {
                     const bActualRow = bMeta.height - 1 - bRowFromNorth;
                     const resShare = Number(baselineGrid.data[(bActualRow * bMeta.width + bCol) * 9 + 8] || 0);
