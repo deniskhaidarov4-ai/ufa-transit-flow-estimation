@@ -1,5 +1,5 @@
 import { state } from './state.js';
-import { getDistance } from './geo.js';
+import { getDistance, getMercatorY } from './geo.js';
 
 export let populationGrid = null;
 let _populationGridPromise = null;
@@ -45,19 +45,27 @@ export function getRawJSONPopulation(lat, lon) {
     const adjLon = lon - offX;
 
     if (adjLat > north || adjLat < south || adjLon < west || adjLon > east) return null;
-    const dx = (east - west) / width;
-    const dy = (north - south) / height;
+    
+    const yTop = getMercatorY(north);
+    const yBottom = getMercatorY(south);
+    const yDelta = yTop - yBottom;
+    
     const latRad = 400 / 111320;
     const lonRad = 400 / (111320 * Math.max(0.1, Math.cos(adjLat * Math.PI / 180)));
-    const minRow = Math.max(0, Math.floor((north - (adjLat + latRad)) / dy));
-    const maxRow = Math.min(height - 1, Math.ceil((north - (adjLat - latRad)) / dy));
-    const minCol = Math.max(0, Math.floor(((adjLon - lonRad) - west) / dx));
-    const maxCol = Math.min(width - 1, Math.ceil(((adjLon + lonRad) - west) / dx));
+    
+    const yMax = getMercatorY(adjLat + latRad);
+    const yMin = getMercatorY(adjLat - latRad);
+    
+    let minRow = Math.max(0, Math.floor((yTop - yMax) / yDelta * height));
+    let maxRow = Math.min(height - 1, Math.ceil((yTop - yMin) / yDelta * height));
+    let minCol = Math.max(0, Math.floor(((adjLon - lonRad) - west) / (east - west) * width));
+    let maxCol = Math.min(width - 1, Math.ceil(((adjLon + lonRad) - west) / (east - west) * width));
+
     let total = 0;
     for (let r = minRow; r <= maxRow; r++) {
-        const pLat = north - (r + 0.5) * dy;
+        const pLat = north - (r + 0.5) * ((north - south) / height);
         for (let c = minCol; c <= maxCol; c++) {
-            const pLon = west + (c + 0.5) * dx;
+            const pLon = west + (c + 0.5) * ((east - west) / width);
             if (getDistance(adjLat, adjLon, pLat, pLon) * 1000 <= 400) {
                 const v = data[r * width + c];
                 if (typeof v === 'number' && v > 0) total += v;
