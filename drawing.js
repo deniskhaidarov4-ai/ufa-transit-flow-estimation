@@ -1,18 +1,17 @@
-// drawing.js — v2.3.11.1 (new file — D1)
+// drawing.js — v2.3.11.1 (rewritten to match the manual segment editor spec).
 //
-// Manual segment drawing editor. Provides:
-//   - startSegmentDraw(key)       — enter drawing mode for a segment
-//   - commitSegmentDraw()         — save the drawn path as a segmentOverride
-//   - cancelSegmentDraw()         — abandon drawing and clean up
-//   - renderDrawingUI()           — refresh the widget + map overlay
-//   - undoDrawingVertex()         — called from app.js's dwUndoBtn handler
-//
-// The drawing loop:
-//   1. User enters drawing mode (via review-edit, edit button, or line contextmenu).
-//   2. Vertices are drawn on the map (draggable). Clicks on empty map insert a
-//      new vertex before the last one (see map.js click handler).
-//   3. Save writes { path: [[lat,lon],...] } into state.segmentOverrides[key].
-//   4. Cancel discards the in-memory drawing state without touching overrides.
+// Behavior summary:
+//   - Endpoints are RED, draggable. For regular stops, dragging moves
+//     trajectoryLat/Lon (marker stays put). For waypoints, dragging moves
+//     lat/lon (marker follows).
+//   - Interior vertices are BLUE, freely draggable, purely geometric.
+//   - Polyline is GREEN, solid.
+//   - Click on empty map inserts a new blue vertex just before the final red one.
+//   - Backspace = undo, Enter = save, Esc = cancel.
+//   - On Save: trajectory changes cascade to any other manual segment
+//     connected to the same stop; adjacent automatic segments get their
+//     OSRM cache invalidated so updateRoutePaths() refetches.
+//   - Reset to OSRM (🔄): removes override + trajectory offsets + refetches.
 
 import { state } from './state.js';
 import { map } from './leaflet.js';
@@ -21,16 +20,22 @@ import { bumpSegmentCacheVersion, recalculateModel } from './math.js';
 import { drawAllRoutes } from './map.js';
 import { saveState } from './firebase.js';
 
-// ── Overlay layer (markers + polyline) ──
 const drawingLayer = L.layerGroup().addTo(map);
 let _vertexMarkers = [];
 let _previewPolyline = null;
 let _vertexSortable = null;
-
-// Generation counter so stale OSRM fetches don't clobber a newer drawing session.
 let _drawingGeneration = 0;
 
-const vertexIcon = L.divIcon({
+// Red endpoint icon (draggable)
+const endpointIcon = L.divIcon({
+    className: 'drawing-endpoint-marker',
+    html: '<div style="width:14px;height:14px;background:#dc3545;border:2px solid #ffffff;border-radius:50%;box-shadow:0 1px 4px rgba(0,0,0,0.5);"></div>',
+    iconSize: [18, 18],
+    iconAnchor: [9, 9]
+});
+
+// Blue interior vertex icon
+const interiorIcon = L.divIcon({
     className: 'drawing-vertex-marker',
     html: '<div style="width:12px;height:12px;background:#0d6efd;border:2px solid #ffffff;border-radius:50%;box-shadow:0 1px 3px rgba(0,0,0,0.4);"></div>',
     iconSize: [16, 16],
@@ -45,20 +50,35 @@ function getStopLabelsFromKey(key) {
 }
 
 function ensureWidgetVisible() {
-    const widget = document.getElementById('drawingWidget');
-    if (widget) widget.style.display = 'flex';
+    const w = document.getElementById('drawingWidget');
+    if (w) w.style.display = 'flex';
 }
 
 function hideWidget() {
-    const widget = document.getElementById('drawingWidget');
-    if (widget) widget.style.display = 'none';
+    const w = document.getElementById('drawingWidget');
+    if (w) w.style.display = 'none';
 }
 
-// ── Map overlay (markers + polyline) ──
+// ── Get effective visual endpoint for a stop ──
+// Uses trajectoryLat/Lon when present, falling back to lat/lon.
+function getStopVisualPos(stop) {
+    if (!stop) return null;
+    const lat = stop.trajectoryLat !== undefined ? stop.trajectoryLat : parseFloat(stop.lat);
+    const lng = stop.trajectoryLon !== undefined ? stop.trajectoryLon : parseFloat(stop.lon);
+    if (isNaN(lat) || isNaN(lng)) return null;
+    return { lat, lng };
+}
+
+// ── Overlay (markers + green polyline) ──
 function clearOverlay() {
     drawingLayer.clearLayers();
     _vertexMarkers = [];
     _previewPolyline = null;
+}
+
+function updatePolyline() {
+    if (!_previewPolyline) return;
+    _previewPolyline.setLatLngs(state.drawingVertices.map(p => [p.lat, p.lng]));
 }
 
 function drawOverlay() {
@@ -67,37 +87,34 @@ function drawOverlay() {
     const verts = state.drawingVertices;
     if (!Array.isArray(verts) || verts.length < 2) return;
 
-    // Polyline through all vertices
     _previewPolyline = L.polyline(
         verts.map(v => [v.lat, v.lng]),
-        { color: '#0d6efd', weight: 4, dashArray: '6, 4', opacity: 0.9 }
+        { color: '#198754', weight: 4, opacity: 0.95 }   // green, solid
     ).addTo(drawingLayer);
 
-    // Vertex markers. First and last are locked to their stops (not draggable);
-    // interior vertices are draggable.
     const lastIdx = verts.length - 1;
     verts.forEach((v, idx) => {
         const isEndpoint = (idx === 0 || idx === lastIdx);
         const marker = L.marker([v.lat, v.lng], {
-            icon: vertexIcon,
-            draggable: !isEndpoint,
-            zIndexOffset: 1000
+            icon: isEndpoint ? endpointIcon : interiorIcon,
+            draggable: true,
+            zIndexOffset: isEndpoint ? 1100 : 1000
         }).addTo(drawingLayer);
-        if (!isEndpoint) {
-            marker.on('dragend', (e) => {
-                const ll = e.target.getLatLng();
-                state.drawingVertices[idx] = { lat: ll.lat, lng: ll.lng };
-                if (_previewPolyline) {
-                    _previewPolyline.setLatLngs(state.drawingVertices.map(p => [p.lat, p.lng]));
-                }
-                renderDrawingUI();   // also refreshes lat/lon labels in the list
-            });
-        }
+
+        marker.on('drag', (e) => {
+            const ll = e.target.getLatLng();
+            state.drawingVertices[idx] = { lat: ll.lat, lng: ll.lng };
+            updatePolyline();
+        });
+        marker.on('dragend', () => {
+            renderVertexList();
+        });
+
         _vertexMarkers.push(marker);
     });
 }
 
-// ── Vertex list (draggable via Sortable) ──
+// ── Vertex list ──
 function renderVertexList() {
     const listEl = document.getElementById('dwVertexList');
     if (!listEl) return;
@@ -107,9 +124,9 @@ function renderVertexList() {
 
     const items = verts.map((v, idx) => {
         let label;
-        if (idx === 0) label = `Start · ${s1?.name || 'from stop'}`;
-        else if (idx === lastIdx) label = `End · ${s2?.name || 'to stop'}`;
-        else label = `Via ${idx}`;
+        if (idx === 0) label = `🛑 Start · ${s1?.name || 'from stop'}`;
+        else if (idx === lastIdx) label = `🛑 End · ${s2?.name || 'to stop'}`;
+        else label = `🔵 Vertex ${idx}`;
         const deleteBtn = (idx === 0 || idx === lastIdx)
             ? ''
             : `<span class="delete-link vertex-delete" data-idx="${idx}" style="color:#dc3545; cursor:pointer; font-weight:bold; font-size:11px;" title="Remove vertex">✖</span>`;
@@ -121,7 +138,6 @@ function renderVertexList() {
     });
     listEl.innerHTML = items.join('');
 
-    // Rebind delete buttons
     listEl.querySelectorAll('.vertex-delete').forEach(el => {
         el.addEventListener('click', (e) => {
             e.stopPropagation();
@@ -132,8 +148,6 @@ function renderVertexList() {
         });
     });
 
-    // Init Sortable (drag-to-reorder). Endpoints must stay at ends —
-    // Sortable will still allow reordering, so we validate in onEnd.
     if (typeof Sortable !== 'undefined') {
         if (_vertexSortable) _vertexSortable.destroy();
         _vertexSortable = new Sortable(listEl, {
@@ -142,10 +156,9 @@ function renderVertexList() {
             onEnd: (e) => {
                 const { oldIndex, newIndex } = e;
                 if (oldIndex === newIndex) return;
-                const lastIdx = state.drawingVertices.length - 1;
-                // Block moving endpoints
-                if (oldIndex === 0 || oldIndex === lastIdx || newIndex === 0 || newIndex === lastIdx) {
-                    renderDrawingUI();
+                const lastI = state.drawingVertices.length - 1;
+                if (oldIndex === 0 || oldIndex === lastI || newIndex === 0 || newIndex === lastI) {
+                    renderDrawingUI();   // reject endpoint moves
                     return;
                 }
                 const moved = state.drawingVertices.splice(oldIndex, 1)[0];
@@ -156,23 +169,45 @@ function renderVertexList() {
     }
 }
 
-// ── Public: render the whole UI ──
+// ── Public: render ──
 export function renderDrawingUI() {
     if (!state.drawingMode) { hideWidget(); clearOverlay(); return; }
     ensureWidgetVisible();
-
     const { s1, s2 } = getStopLabelsFromKey(state.drawingSegmentKey);
     const titleEl = document.getElementById('dwTitle');
     if (titleEl) {
-        titleEl.innerText = `${s1?.name || state.drawingSegmentKey?.split('||')[0] || '?'} ➡️ ${s2?.name || state.drawingSegmentKey?.split('||')[1] || '?'}`;
+        titleEl.innerText = `${s1?.name || '?'} ➡️ ${s2?.name || '?'}`;
     }
-
     renderVertexList();
     drawOverlay();
 }
 window.renderDrawingUI = renderDrawingUI;
 
-// ── Public: start drawing a segment ──
+// ── Keyboard bindings ──
+function _onKeyDown(e) {
+    if (!state.drawingMode) return;
+    // Don't hijack input fields
+    const t = e.target;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
+
+    if (e.key === 'Escape') {
+        e.preventDefault();
+        window.cancelSegmentDraw();
+    } else if (e.key === 'Enter') {
+        e.preventDefault();
+        window.commitSegmentDraw();
+    } else if (e.key === 'Backspace') {
+        e.preventDefault();
+        // Remove last interior vertex (never remove endpoints)
+        if (state.drawingVertices.length > 2) {
+            state.drawingVertices.splice(state.drawingVertices.length - 2, 1);
+            renderDrawingUI();
+        }
+    }
+}
+window.addEventListener('keydown', _onKeyDown);
+
+// ── Public: start drawing ──
 window.startSegmentDraw = function(key) {
     if (!key || typeof key !== 'string' || key.split('||').length !== 2) {
         console.error("startSegmentDraw: invalid key", key);
@@ -183,10 +218,7 @@ window.startSegmentDraw = function(key) {
         return;
     }
     const { fromId, toId, s1, s2 } = getStopLabelsFromKey(key);
-    if (!s1 || !s2) {
-        alert("Cannot find the stops for this segment.");
-        return;
-    }
+    if (!s1 || !s2) { alert("Cannot find the stops for this segment."); return; }
 
     // Cancel any in-progress drawing
     if (state.drawingMode) {
@@ -199,7 +231,7 @@ window.startSegmentDraw = function(key) {
     state.drawingMode = true;
     state.drawingSegmentKey = key;
 
-    // Load initial path: user override > OSRM cache > straight line + async fetch
+    // Load initial path: override > cache > visual-pos straight line + async OSRM
     const override = state.segmentOverrides?.[key]?.path;
     const cached = state.segmentCache?.[key];
     let initialPath = null;
@@ -209,29 +241,72 @@ window.startSegmentDraw = function(key) {
     if (initialPath) {
         state.drawingVertices = initialPath.map(([lat, lng]) => ({ lat, lng }));
     } else {
+        const p1 = getStopVisualPos(s1);
+        const p2 = getStopVisualPos(s2);
         state.drawingVertices = [
-            { lat: parseFloat(s1.lat), lng: parseFloat(s1.lon) },
-            { lat: parseFloat(s2.lat), lng: parseFloat(s2.lon) }
+            p1 ? { lat: p1.lat, lng: p1.lng } : { lat: parseFloat(s1.lat), lng: parseFloat(s1.lon) },
+            p2 ? { lat: p2.lat, lng: p2.lng } : { lat: parseFloat(s2.lat), lng: parseFloat(s2.lon) }
         ];
-        // Async OSRM fetch — replace the straight line when available
         fetchRoadPath(
-            { lat: parseFloat(s1.lat), lon: parseFloat(s1.lon) },
-            { lat: parseFloat(s2.lat), lon: parseFloat(s2.lon) }
+            { lat: state.drawingVertices[0].lat, lon: state.drawingVertices[0].lng },
+            { lat: state.drawingVertices[state.drawingVertices.length - 1].lat, lon: state.drawingVertices[state.drawingVertices.length - 1].lng }
         ).then(path => {
-            if (myGen !== _drawingGeneration) return;      // cancelled/replaced
-            if (!state.drawingMode) return;                // exited drawing
+            if (myGen !== _drawingGeneration) return;
+            if (!state.drawingMode) return;
             if (!Array.isArray(path) || path.length < 2) return;
             state.drawingVertices = path.map(([lat, lng]) => ({ lat, lng }));
             renderDrawingUI();
-        }).catch(() => { /* offline or OSRM down — keep the straight line */ });
+        }).catch(() => { /* keep the straight line */ });
     }
 
     const mapContainer = document.getElementById('map');
     if (mapContainer) mapContainer.style.cursor = 'crosshair';
-
     renderDrawingUI();
     map.closePopup();
 };
+
+// ── Cascade: update other segment overrides that connect to a moved stop ──
+function cascadeOverrideEndpoints(stopId, newPos) {
+    if (!stopId || !newPos) return;
+    for (const otherKey in state.segmentOverrides) {
+        const ovr = state.segmentOverrides[otherKey];
+        if (!ovr || !Array.isArray(ovr.path) || ovr.path.length < 2) continue;
+        const [fromId, toId] = otherKey.split('||');
+        if (fromId === stopId) {
+            ovr.path[0] = [newPos.lat, newPos.lng];
+        }
+        if (toId === stopId) {
+            ovr.path[ovr.path.length - 1] = [newPos.lat, newPos.lng];
+        }
+    }
+}
+
+// ── Cascade: invalidate adjacent automatic segment caches for OSRM refetch ──
+function invalidateAdjacentAutomaticSegments(stopId) {
+    if (!stopId) return;
+    let invalidated = 0;
+    for (const op in state.operators) {
+        for (const rte in state.operators[op].routes) {
+            const refs = state.operators[op].routes[rte].stopRefs || [];
+            for (let i = 0; i < refs.length; i++) {
+                if (refs[i].id !== stopId) continue;
+                if (i > 0) {
+                    const k = `${refs[i-1].id}||${stopId}`;
+                    if (!state.segmentOverrides[k] && state.segmentCache[k]) {
+                        delete state.segmentCache[k]; invalidated++;
+                    }
+                }
+                if (i < refs.length - 1) {
+                    const k = `${stopId}||${refs[i+1].id}`;
+                    if (!state.segmentOverrides[k] && state.segmentCache[k]) {
+                        delete state.segmentCache[k]; invalidated++;
+                    }
+                }
+            }
+        }
+    }
+    if (invalidated > 0) bumpSegmentCacheVersion();
+}
 
 // ── Public: save drawing ──
 window.commitSegmentDraw = function() {
@@ -243,26 +318,71 @@ window.commitSegmentDraw = function() {
         return;
     }
 
+    const { fromId, toId, s1, s2 } = getStopLabelsFromKey(key);
+    if (!s1 || !s2) { window.cancelSegmentDraw(); return; }
+
+    const firstV = state.drawingVertices[0];
+    const lastV = state.drawingVertices[state.drawingVertices.length - 1];
+
+    // ── Endpoint trajectory handling ──
+    // Compare drawn endpoint against current effective visual position; if
+    // the user moved it, we apply the new endpoint to the stop itself.
+    const s1Visual = getStopVisualPos(s1);
+    const s2Visual = getStopVisualPos(s2);
+    const s1Moved = !s1Visual || Math.abs(s1Visual.lat - firstV.lat) > 1e-7 || Math.abs(s1Visual.lng - firstV.lng) > 1e-7;
+    const s2Moved = !s2Visual || Math.abs(s2Visual.lat - lastV.lat) > 1e-7 || Math.abs(s2Visual.lng - lastV.lng) > 1e-7;
+
+    if (s1Moved) {
+        if (s1.isWaypoint) {
+            // Waypoints are geometric — move the physical stop
+            s1.lat = firstV.lat;
+            s1.lon = firstV.lng;
+        } else {
+            // Regular stops — move the trajectory only
+            s1.trajectoryLat = firstV.lat;
+            s1.trajectoryLon = firstV.lng;
+        }
+        cascadeOverrideEndpoints(fromId, { lat: firstV.lat, lng: firstV.lng });
+    }
+    if (s2Moved) {
+        if (s2.isWaypoint) {
+            s2.lat = lastV.lat;
+            s2.lon = lastV.lng;
+        } else {
+            s2.trajectoryLat = lastV.lat;
+            s2.trajectoryLon = lastV.lng;
+        }
+        cascadeOverrideEndpoints(toId, { lat: lastV.lat, lng: lastV.lng });
+    }
+
+    // ── Save the override ──
     const path = state.drawingVertices.map(v => [v.lat, v.lng]);
     state.segmentOverrides[key] = {
         path,
         needsReview: false,
         reviewReason: null
     };
-    // Clear the OSRM cache for this segment — the manual path takes over.
-    // updateRoutePaths() will re-fetch if the user later resets to OSRM.
     if (state.segmentCache[key]) delete state.segmentCache[key];
+
+    // ── Invalidate adjacent automatic segments (OSRM refetch on next tick) ──
+    if (s1Moved) invalidateAdjacentAutomaticSegments(fromId);
+    if (s2Moved) invalidateAdjacentAutomaticSegments(toId);
     bumpSegmentCacheVersion();
 
     window.cancelSegmentDraw();
     drawAllRoutes();
     recalculateModel();
     saveState();
+
+    // Trigger OSRM refetch for any invalidated adjacent segments.
+    if (s1Moved || s2Moved) {
+        if (window.updateRoutePaths) window.updateRoutePaths();
+    }
 };
 
-// ── Public: cancel drawing ──
+// ── Public: cancel ──
 window.cancelSegmentDraw = function() {
-    _drawingGeneration++;   // invalidate any pending OSRM fetches
+    _drawingGeneration++;
     state.drawingMode = false;
     state.drawingSegmentKey = null;
     state.drawingVertices = [];
@@ -273,9 +393,7 @@ window.cancelSegmentDraw = function() {
     if (_vertexSortable) { _vertexSortable.destroy(); _vertexSortable = null; }
 };
 
-// ── Public: undo (called from app.js's dwUndoBtn handler) ──
-// The dwUndoBtn handler already splices state.drawingVertices; this
-// hook just refreshes the UI.
+// ── Public: undo helper (called from app.js dwUndoBtn handler too) ──
 window.undoDrawingVertex = function() {
     renderDrawingUI();
 };
