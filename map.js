@@ -27,30 +27,6 @@ function formatNumberAbbrev(num) {
     return Math.round(num).toString();
 }
 
-// ── Leaflet Legend Control ──
-let legendControl = L.control({ position: 'bottomright' });
-legendControl.onAdd = function() {
-    this._div = L.DomUtil.create('div', 'info legend');
-    this._div.style.cssText = 'background: white; padding: 10px; border-radius: 6px; box-shadow: 0 1px 5px rgba(0,0,0,0.4); display: none; font-size: 12px; z-index: 1000;';
-    return this._div;
-};
-legendControl.update = function(title, color, min, max) {
-    if (state.activeGridLayer === 'none' || !this._div) {
-        if (this._div) this._div.style.display = 'none';
-        return;
-    }
-    this._div.style.display = 'block';
-    this._div.innerHTML = `
-        <div style="font-weight: bold; margin-bottom: 4px;">${title}</div>
-        <div style="display: flex; align-items: center; gap: 6px;">
-            <span>${min}</span>
-            <div style="width: 100px; height: 12px; background: ${color}; border-radius: 2px; border: 1px solid #ccc;"></div>
-            <span>${max}</span>
-        </div>
-    `;
-};
-legendControl.addTo(map);
-
 const busSvg = `<svg viewBox="0 0 24 24" width="24" height="24" fill="#0d6efd" stroke="#ffffff" stroke-width="1.5" stroke-linejoin="round"><path d="M4 16c0 .88.39 1.67 1 2.22V20c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1h8v1c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1.78c.61-.55 1-1.34 1-2.22V6c0-3.5-3.58-4-8-4s-8 .5-8 4v10zm3.5 1c-.83 0-1.5-.67-1.5-1.5S6.67 14 7.5 14s1.5.67 1.5 1.5S8.33 17 7.5 17zm9 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm1.5-6H6V6h12v5z"/></svg>`;
 const tramSvg = `<svg viewBox="0 0 24 24" width="24" height="24" fill="#0d6efd" stroke="#ffffff" stroke-width="1.5" stroke-linejoin="round"><path d="M19 16.94V8.5c0-2.79-2.61-3.4-6.01-3.49l.76-1.51H17V2H7v1.5h4.75l-.76 1.52C7.86 5.11 5 5.73 5 8.5v8.44c0 1.45 1.19 2.66 2.59 2.97L6 21.5v.5h2.23l2-2H14l2 2h2v-.5L16.5 20h-.08c1.4-.31 2.58-1.52 2.58-2.97zm-7-3.94c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm-4.5-6h9v4h-9v-4zm-1.5 9.88c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm9 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5z"/></svg>`;
 
@@ -147,22 +123,22 @@ export function drawActiveGridLayer() {
     if (activeGridLayerInstance && map.hasLayer(activeGridLayerInstance)) {
         map.removeLayer(activeGridLayerInstance);
     }
+    
+    const tooltip = document.getElementById('gridHoverTooltip');
+    if (tooltip) tooltip.style.display = 'none';
+
     if (state.activeGridLayer === 'none') {
         activeGridDataUrl = null;
         currentRenderedLayer = null;
-        legendControl.update("", "", 0, 0);
         return;
     }
 
     const layerType = state.activeGridLayer;
-    let meta, bounds, dataUrl, legendTitle, legendColor, maxVal = 0;
+    let meta, bounds;
     let needsRedraw = (currentRenderedLayer !== layerType) || !activeGridDataUrl;
 
     if (layerType === 'pop') {
-        if (!populationGrid) {
-            legendControl.update("Population", "linear-gradient(to right, #ff6400, #ff0000)", "⟳ Loading...", "");
-            return;
-        }
+        if (!populationGrid) return;
         meta = populationGrid.meta;
         if (needsRedraw) {
             const { data } = populationGrid;
@@ -172,7 +148,6 @@ export function drawActiveGridLayer() {
             const imgData = ctx.createImageData(meta.width, meta.height);
             for (let i = 0; i < data.length; i++) {
                 const val = data[i]; const idx = i * 4;
-                if (val > maxVal) maxVal = val;
                 if (val > 0) {
                     imgData.data[idx] = 255;
                     imgData.data[idx+1] = Math.max(0, 100 - val);
@@ -185,12 +160,8 @@ export function drawActiveGridLayer() {
             currentRenderedLayer = 'pop';
         }
         bounds = [[meta.south, meta.west], [meta.north, meta.east]];
-        legendTitle = "Population"; legendColor = "linear-gradient(to right, #ff6400, #ff0000)";
     } else {
-        if (!baselineGrid || !rawPoiGrid || !attractionPoiGrid) {
-            legendControl.update("POI Data", "linear-gradient(to right, #800080, #ff00ff)", "⟳ Loading...", "");
-            return;
-        }
+        if (!baselineGrid || !rawPoiGrid || !attractionPoiGrid) return;
         meta = baselineGrid.meta;
         if (needsRedraw) {
             const canvas = document.createElement('canvas');
@@ -207,7 +178,7 @@ export function drawActiveGridLayer() {
                     const actualRow = meta.height - 1 - Math.floor(i / meta.width);
                     const c = i % meta.width;
                     const idxB = (actualRow * meta.width + c) * 9;
-                    cellValue = baselineGrid.data[idxB + 8];
+                    cellValue = baselineGrid.data[idxB + 8] || 0;
                     // Teal gradient: 0% -> dark teal (0, 50, 50), 100% -> cyan (0, 255, 200)
                     red = 0;
                     green = Math.floor(50 + cellValue * 205);
@@ -220,11 +191,9 @@ export function drawActiveGridLayer() {
                     } else {
                         const cat = layerType.replace('poi_', '');
                         const catIdx = POI_CATEGORIES.indexOf(cat);
-                        cellValue = attractionPoiGrid[i * 8 + (catIdx >= 0 ? catIdx : 0)];
+                        cellValue = attractionPoiGrid[i * 8 + (catIdx >= 0 ? catIdx : 0)] || 0;
                     }
                 }
-
-                if (cellValue > maxVal) maxVal = cellValue;
 
                 if (cellValue > 0) {
                     imgData.data[pxIdx] = red;
@@ -239,16 +208,6 @@ export function drawActiveGridLayer() {
         }
         
         bounds = [[meta.south, meta.west], [meta.north, meta.east]];
-        
-        if (layerType === 'poi_residential') {
-            legendTitle = "Residential Share"; legendColor = "linear-gradient(to right, rgb(0, 50, 50), rgb(0, 255, 200))";
-            maxVal = 1;
-        } else if (layerType === 'poi_total_raw') {
-            legendTitle = "Total POI Raw Count"; legendColor = "linear-gradient(to right, #000080, #00bfff)";
-        } else {
-            legendTitle = layerType === 'poi_total' ? "Total POI Attraction" : `POI Attraction: ${layerType.replace('poi_', '').toUpperCase()}`;
-            legendColor = "linear-gradient(to right, #800080, #ff00ff)";
-        }
     }
 
     const isPop = layerType === 'pop';
@@ -259,16 +218,6 @@ export function drawActiveGridLayer() {
         [meta.south + offY, meta.west + offX],
         [meta.north + offY, meta.east + offX]
     ], { className: 'population-overlay' }).addTo(map);
-
-    if (maxVal === 0) {
-        legendControl.update(legendTitle, legendColor, "No data", "");
-    } else {
-        if (layerType === 'poi_residential') {
-            legendControl.update(legendTitle, legendColor, "0%", "100%");
-        } else {
-            legendControl.update(legendTitle, legendColor, "0", formatNumberAbbrev(maxVal));
-        }
-    }
 }
 
 export function drawAllRoutes() {
@@ -516,13 +465,14 @@ export function drawAllRoutes() {
 // ── Hover Tooltip ──
 let tooltipRAF = null;
 map.on('mousemove', (e) => {
-    if (state.activeGridLayer === 'none' || !activeGridLayerInstance) return;
+    if (state.activeGridLayer === 'none') return;
+    
     if (tooltipRAF) cancelAnimationFrame(tooltipRAF);
     tooltipRAF = requestAnimationFrame(() => {
         const tooltip = document.getElementById('gridHoverTooltip');
         if (!tooltip) return;
         
-        let grid, meta, offX, offY, isPop, val;
+        let grid, meta, offX, offY, isPop;
         if (state.activeGridLayer === 'pop') {
             if (!populationGrid) return;
             grid = populationGrid; meta = grid.meta;
@@ -553,35 +503,56 @@ map.on('mousemove', (e) => {
             return;
         }
 
+        let displayStr = '';
         if (isPop) {
-            val = grid.data[rowFromNorth * meta.width + col] || 0;
+            let val = grid.data[rowFromNorth * meta.width + col] || 0;
+            
+            // Adjust by residential share from baselineGrid if available
+            if (baselineGrid) {
+                const bMeta = baselineGrid.meta;
+                if (adjLat <= bMeta.north && adjLat >= bMeta.south && adjLon >= bMeta.west && adjLon <= bMeta.east) {
+                    const bDx = (bMeta.east - bMeta.west) / bMeta.width;
+                    const bDy = (bMeta.north - bMeta.south) / bMeta.height;
+                    const bCol = Math.floor((adjLon - bMeta.west) / bDx);
+                    const bRowFromNorth = Math.floor((bMeta.north - adjLat) / bDy);
+                    if (bCol >= 0 && bCol < bMeta.width && bRowFromNorth >= 0 && bRowFromNorth < bMeta.height) {
+                        const bActualRow = bMeta.height - 1 - bRowFromNorth;
+                        const resShare = baselineGrid.data[(bActualRow * bMeta.width + bCol) * 9 + 8] || 0;
+                        if (resShare > 0.01) val = val / resShare;
+                    }
+                }
+            }
+            
+            const density = Math.round(val * 100);
+            displayStr = `${density.toLocaleString()} /km²`;
         } else {
             const idx = rowFromNorth * meta.width + col;
             if (state.activeGridLayer === 'poi_residential') {
                 const actualRow = meta.height - 1 - rowFromNorth;
-                val = grid.data[(actualRow * meta.width + col) * 9 + 8] || 0;
-                val = (val * 100).toFixed(0) + '%';
+                const flatIdx = (actualRow * meta.width + col) * 9 + 8;
+                let rawVal = flatIdx >= 0 && flatIdx < grid.data.length ? grid.data[flatIdx] : 0;
+                if (typeof rawVal !== 'number') rawVal = 0;
+                
+                displayStr = (rawVal * 100).toFixed(1) + '%';
+                if (displayStr === '0.0%') displayStr = '0%';
             } else if (state.activeGridLayer === 'poi_total_raw') {
                 let sum = 0;
                 for(let k=0; k<8; k++) sum += rawPoiGrid[idx * 8 + k] || 0;
-                val = sum;
+                displayStr = formatNumberAbbrev(sum);
             } else if (state.activeGridLayer === 'poi_total') {
                 let sum = 0;
                 for(let k=0; k<8; k++) sum += attractionPoiGrid[idx * 8 + k] || 0;
-                val = sum;
+                displayStr = formatNumberAbbrev(sum);
             } else {
                 const cat = state.activeGridLayer.replace('poi_', '');
                 const catIdx = POI_CATEGORIES.indexOf(cat);
-                val = attractionPoiGrid[idx * 8 + (catIdx >= 0 ? catIdx : 0)] || 0;
+                const val = attractionPoiGrid[idx * 8 + (catIdx >= 0 ? catIdx : 0)] || 0;
+                displayStr = formatNumberAbbrev(val);
             }
         }
 
         tooltip.style.display = 'block';
-        tooltip.innerText = typeof val === 'number' ? formatNumberAbbrev(val) : val;
-        
-        const containerPoint = map.latLngToContainerPoint(e.latlng);
-        tooltip.style.left = (containerPoint.x + 15) + 'px';
-        tooltip.style.top = (containerPoint.y + 15) + 'px';
+        tooltip.innerText = displayStr;
     });
 });
 
