@@ -1,4 +1,4 @@
-// baseline.js — v2.3.10: Grid math fix, 3x3 search, rural fake POI removal.
+// baseline.js — v2.3.11: Geographic alignment for effective grids.
 import { getDistance } from './geo.js';
 import { state, POI_CATEGORIES } from './state.js';
 import { populationGrid, getRawJSONPopulation } from './grid.js';
@@ -94,7 +94,8 @@ function getNeighborWeightedProportions(colB, rowFromNorthB) {
 export function computeEffectiveGrids() {
     if (!populationGrid || !baselineGrid) return;
     
-    const sig = JSON.stringify(state.weights) + "|" + state.ghostPopScale;
+    const sig = JSON.stringify(state.weights) + "|" + state.ghostPopScale + "|" + 
+                JSON.stringify(state.populationGridOffset) + "|" + JSON.stringify(state.baselineGridOffset);
     if (_gridsSig === sig) return;
 
     const metaP = populationGrid.meta;
@@ -108,23 +109,46 @@ export function computeEffectiveGrids() {
     attractionPoiGrid = new Float32Array(lenB * 8);
     const ghostPopB = new Float32Array(lenB);
     
-    // 1. Distribute GHSL pop into OSM cells and calculate effective pop
+    const popOffX = state.populationGridOffset?.x || 0;
+    const popOffY = state.populationGridOffset?.y || 0;
+    const baseOffX = state.baselineGridOffset?.x || 0;
+    const baseOffY = state.baselineGridOffset?.y || 0;
+
+    // 1. Distribute GHSL pop into OSM cells geographically
+    const dxP = (metaP.east - metaP.west) / metaP.width;
+    const dyP = (metaP.north - metaP.south) / metaP.height;
+    const dxB = (metaB.east - metaB.west) / metaB.width;
+    const dyB = (metaB.north - metaB.south) / metaB.height;
+
     for (let r = 0; r < metaP.height; r++) {
         for (let c = 0; c < metaP.width; c++) {
             const idxP = r * metaP.width + c;
             const rawPop = Number(populationGrid.data[idxP] || 0);
             if (rawPop <= 0) continue;
 
-            const colB = Math.min(metaB.width - 1, Math.floor((c / metaP.width) * metaB.width));
-            const rowFromNorthB = Math.min(metaB.height - 1, Math.floor((r / metaP.height) * metaB.height));
-            const actualRowB = metaB.height - 1 - rowFromNorthB;
-            const idxB = actualRowB * metaB.width + colB;
+            // Calculate true geographic center of the GHSL cell
+            const cellLat = metaP.north - (r + 0.5) * dyP;
+            const cellLon = metaP.west + (c + 0.5) * dxP;
+            const trueLat = cellLat + popOffY;
+            const trueLon = cellLon + popOffX;
 
-            const resShare = Number(baselineGrid.data[idxB * 9 + 8] || 0);
-            const effPop = rawPop * resShare;
-            
-            effectivePopGrid[idxP] = effPop;
-            ghostPopB[idxB] += (rawPop - effPop);
+            // Map to OSM grid using baseline offset
+            const adjLatB = trueLat - baseOffY;
+            const adjLonB = trueLon - baseOffX;
+
+            let colB = Math.floor((adjLonB - metaB.west) / dxB);
+            let rowFromNorthB = Math.floor((metaB.north - adjLatB) / dyB);
+
+            if (colB >= 0 && colB < metaB.width && rowFromNorthB >= 0 && rowFromNorthB < metaB.height) {
+                const actualRowB = metaB.height - 1 - rowFromNorthB;
+                const idxB = actualRowB * metaB.width + colB;
+
+                const resShare = Number(baselineGrid.data[idxB * 9 + 8] || 0);
+                const effPop = rawPop * resShare;
+                
+                effectivePopGrid[idxP] = effPop;
+                ghostPopB[idxB] += (rawPop - effPop);
+            }
         }
     }
 
