@@ -4,7 +4,7 @@ import { computeRouteOD, bumpStopVersion, invalidateSegmentsForStop, recalculate
 import { fetchStopData } from './api.js';
 import { getDistance } from './geo.js';
 import { populationGrid } from './grid.js';
-import { baselineGrid, rawPoiGrid, attractionPoiGrid, resolveGridStep } from './baseline.js';
+import { baselineGrid, rawPoiGrid, attractionPoiGrid } from './baseline.js';
 
 export { map };
 
@@ -372,7 +372,11 @@ export function drawAllRoutes() {
                 marker.on('popupopen', () => { 
                     popupCatchmentLayer.clearLayers();
                     if (!s.isWaypoint && !isNaN(s.lat) && !isNaN(s.lon)) {
-                        L.circle([s.lat, s.lon], { radius: 400, color: '#0d6efd', fillColor: '#0d6efd', fillOpacity: 0.15, weight: 2, dashArray: '4, 4' }).addTo(popupCatchmentLayer);
+                        let circleColor = "#343a40"; // Default neutral
+                        if (state.activeOperatorName && state.activeRouteName) {
+                            circleColor = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.color || "#0d6efd";
+                        }
+                        L.circle([s.lat, s.lon], { radius: 400, color: circleColor, fillColor: circleColor, fillOpacity: 0.15, weight: 2, dashArray: '4, 4' }).addTo(popupCatchmentLayer);
                     }
                     const popupEl = marker.getPopup()?.getElement(); 
                     if (!popupEl) return;
@@ -491,25 +495,29 @@ function openGridInspector(latlng) {
     
     if (adjLat > meta.north || adjLat < meta.south || adjLon < meta.west || adjLon > meta.east) return;
 
-    const { dx, dy } = resolveGridStep(meta, adjLat);
+    // Use pure bounding-box math to perfectly match the visual canvas
+    const dx = (meta.east - meta.west) / meta.width;
+    const dy = (meta.north - meta.south) / meta.height;
     
     const col = Math.floor((adjLon - meta.west) / dx);
     const rowFromNorth = Math.floor((meta.north - adjLat) / dy);
 
     if (col < 0 || col >= meta.width || rowFromNorth < 0 || rowFromNorth >= meta.height) return;
 
-    let html = `<div style="font-size:12px; min-width:180px;">`;
+    let html = `<div style="font-size:13px; min-width:150px;">`;
     const layerName = document.getElementById('gridLayerSelect').options[document.getElementById('gridLayerSelect').selectedIndex].text;
 
     if (isPop) {
         let val = Number(grid.data[rowFromNorth * meta.width + col] || 0);
         
+        // Residential density adjustment
         if (baselineGrid) {
             const bMeta = baselineGrid.meta;
             if (adjLat <= bMeta.north && adjLat >= bMeta.south && adjLon >= bMeta.west && adjLon <= bMeta.east) {
-                const bDxDy = resolveGridStep(bMeta, adjLat);
-                const bCol = Math.floor((adjLon - bMeta.west) / bDxDy.dx);
-                const bRowFromNorth = Math.floor((bMeta.north - adjLat) / bDxDy.dy);
+                const bDx = (bMeta.east - bMeta.west) / bMeta.width;
+                const bDy = (bMeta.north - bMeta.south) / bMeta.height;
+                const bCol = Math.floor((adjLon - bMeta.west) / bDx);
+                const bRowFromNorth = Math.floor((bMeta.north - adjLat) / bDy);
                 if (bCol >= 0 && bCol < bMeta.width && bRowFromNorth >= 0 && bRowFromNorth < bMeta.height) {
                     const bActualRow = bMeta.height - 1 - bRowFromNorth;
                     const resShare = Number(baselineGrid.data[(bActualRow * bMeta.width + bCol) * 9 + 8] || 0);
@@ -519,30 +527,27 @@ function openGridInspector(latlng) {
         }
         
         const density = Math.round(val * 100);
-        html += `<b>${layerName}</b><br>Density: <b>${density.toLocaleString()} /km²</b><br><small style="color:#6c757d;">Raw: ${Number(grid.data[rowFromNorth * meta.width + col] || 0).toLocaleString()}</small>`;
+        html += `<b>${layerName}</b><br><span style="font-size:16px;">${density.toLocaleString()} /km²</span>`;
     } else {
         const idx = rowFromNorth * meta.width + col;
         if (state.activeGridLayer === 'poi_residential') {
             const actualRow = meta.height - 1 - rowFromNorth;
             const flatIdx = (actualRow * meta.width + col) * 9 + 8;
             let rawVal = Number(grid.data[flatIdx] || 0);
-            html += `<b>${layerName}</b><br>Share: <b>${(rawVal * 100).toFixed(1)}%</b>`;
+            html += `<b>${layerName}</b><br><span style="font-size:16px;">${(rawVal * 100).toFixed(1)}%</span>`;
+        } else if (state.activeGridLayer === 'poi_total_raw') {
+            let sum = 0;
+            for(let k=0; k<8; k++) sum += rawPoiGrid[idx * 8 + k] || 0;
+            html += `<b>${layerName}</b><br><span style="font-size:16px;">${Math.round(sum).toLocaleString()}</span>`;
+        } else if (state.activeGridLayer === 'poi_total') {
+            let sum = 0;
+            for(let k=0; k<8; k++) sum += attractionPoiGrid[idx * 8 + k] || 0;
+            html += `<b>${layerName}</b><br><span style="font-size:16px;">${sum.toLocaleString(undefined, {maximumFractionDigits: 1})}</span>`;
         } else {
-            // POI Layer
-            html += `<b>${layerName}</b><br><hr style="margin:4px 0; border:0; border-top:1px solid #dee2e6;"><table style="width:100%; font-size:11px; border-collapse:collapse;">
-                <tr style="background:#f8f9fa; text-align:left;"><th>Cat</th><th style="text-align:right;">Raw</th><th style="text-align:right;">Attr</th></tr>`;
-            let totalRaw = 0, totalAttr = 0;
-            for (let k=0; k<8; k++) {
-                const cat = POI_CATEGORIES[k];
-                const raw = Number(rawPoiGrid[idx * 8 + k] || 0);
-                const attr = Number(attractionPoiGrid[idx * 8 + k] || 0);
-                totalRaw += raw; totalAttr += attr;
-                if (raw > 0 || attr > 0) {
-                    const catName = cat.charAt(0).toUpperCase() + cat.slice(1);
-                    html += `<tr><td>${catName}</td><td style="text-align:right;">${raw}</td><td style="text-align:right;">${formatNumberAbbrev(attr)}</td></tr>`;
-                }
-            }
-            html += `<tr style="font-weight:bold; border-top:1px solid #dee2e6;"><td>Total</td><td style="text-align:right;">${totalRaw}</td><td style="text-align:right;">${formatNumberAbbrev(totalAttr)}</td></tr></table>`;
+            const cat = state.activeGridLayer.replace('poi_', '');
+            const catIdx = POI_CATEGORIES.indexOf(cat);
+            const val = attractionPoiGrid[idx * 8 + (catIdx >= 0 ? catIdx : 0)] || 0;
+            html += `<b>${layerName}</b><br><span style="font-size:16px;">${val.toLocaleString(undefined, {maximumFractionDigits: 1})}</span>`;
         }
     }
     html += `</div>`;
