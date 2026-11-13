@@ -42,6 +42,7 @@ export const state = {
     modelConstants: { speedKmH: 18.0, waitTimeMin: 1.5, gravityScale: 0.01 },
     weights: { office: 3.5, retail: 2.0, factory: 2.0, health: 3.0, edu: 4.0, park: 1.0, culture: 2.0, transport: 5.0 },
     ghostPopScale: 200,
+    modelVersion: 1, // Restored for voronoi.js compatibility
     segmentCache: {},
     segmentOverrides: {},
     segmentCacheVersion: 0,
