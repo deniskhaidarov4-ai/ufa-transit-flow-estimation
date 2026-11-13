@@ -2,7 +2,7 @@ import { state, POI_CATEGORIES, stopPoiCount, getAttractionMass, copyPoiFields, 
 import { map } from './leaflet.js';
 import { computeRouteOD, bumpStopVersion, invalidateSegmentsForStop, recalculateModel, bumpSegmentCacheVersion } from './math.js';
 import { fetchStopData } from './api.js';
-import { getDistance } from './geo.js';
+import { getDistance, getCellIndexAt } from './geo.js';
 import { populationGrid } from './grid.js';
 import { baselineGrid, rawPoiGrid, attractionPoiGrid } from './baseline.js';
 
@@ -19,13 +19,31 @@ let previewPolyline = null;
 let activeGridLayerInstance = null;
 let activeGridDataUrl = null;
 let currentRenderedLayer = null;
+let currentRenderedVersion = -1;   // v2.3.11.1 — invalidates on state.gridsVersion bump
 
-// ── Number Formatting ──
-function formatNumberAbbrev(num) {
-    if (typeof num !== 'number' || isNaN(num)) return '0';
-    if (num >= 1e6) return (num / 1e6).toFixed(1).replace(/\.0$/, '') + 'M';
-    if (num >= 1e3) return (num / 1e3).toFixed(1).replace(/\.0$/, '') + 'k';
-    return Math.round(num).toString();
+// ─────────────────────────────────────────────────────────────
+// Log-scale helper (v2.3.11.1, A6).
+// Maps unbounded values into [0, 1] via log compression so low-
+// density cells remain distinguishable from high-density cells.
+// `refMax` is the value that reaches norm=1.0; values above are
+// clamped. For bounded [0,1] inputs (residential share), callers
+// pre-multiply by 100 to reuse this helper.
+// ─────────────────────────────────────────────────────────────
+function logNormalize(val, refMax) {
+    if (val <= 0) return 0;
+    const den = Math.log1p(refMax);
+    return Math.min(1, Math.log1p(val) / den);
+}
+
+// ── Grid Inspector feedback (v2.3.11.1, A10) ──
+function showInspectorHint() {
+    if (document.getElementById('_inspectorHint')) return;
+    const hint = document.createElement('div');
+    hint.id = '_inspectorHint';
+    hint.style.cssText = 'position: fixed; top: 80px; left: 50%; transform: translateX(-50%); background: #fff3cd; color: #664d03; padding: 10px 18px; border-radius: 6px; font-size: 13px; font-weight: bold; box-shadow: 0 2px 10px rgba(0,0,0,0.25); z-index: 5000; border-left: 4px solid #ffc107;';
+    hint.innerText = '🔍 Select a grid layer first (Grid Layer dropdown in sidebar)';
+    document.body.appendChild(hint);
+    setTimeout(() => { const el = document.getElementById('_inspectorHint'); if (el) el.remove(); }, 3000);
 }
 
 const busSvg = `<svg viewBox="0 0 24 24" width="24" height="24" fill="#0d6efd" stroke="#ffffff" stroke-width="1.5" stroke-linejoin="round"><path d="M4 16c0 .88.39 1.67 1 2.22V20c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1h8v1c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1.78c.61-.55 1-1.34 1-2.22V6c0-3.5-3.58-4-8-4s-8 .5-8 4v10zm3.5 1c-.83 0-1.5-.67-1.5-1.5S6.67 14 7.5 14s1.5.67 1.5 1.5S8.33 17 7.5 17zm9 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm1.5-6H6V6h12v5z"/></svg>`;
@@ -122,6 +140,15 @@ function renderPopupData(s) {
     return html;
 }
 
+// ─────────────────────────────────────────────────────────────
+// Grid overlay rendering (v2.3.11.1)
+//
+// A6: all layers use log-scaled gradients so low-density cells
+// remain distinguishable from high-density ones.
+// BUG-3: `state.gridsVersion` invalidates the cached canvas when
+// `computeEffectiveGrids` bumps it (weight/ghostPopScale/offset
+// changes), so the visual overlay stays in sync with the inspector.
+// ─────────────────────────────────────────────────────────────
 export function drawActiveGridLayer() {
     if (activeGridLayerInstance && map.hasLayer(activeGridLayerInstance)) {
         map.removeLayer(activeGridLayerInstance);
@@ -130,12 +157,16 @@ export function drawActiveGridLayer() {
     if (state.activeGridLayer === 'none') {
         activeGridDataUrl = null;
         currentRenderedLayer = null;
+        currentRenderedVersion = -1;
         return;
     }
 
     const layerType = state.activeGridLayer;
+    const currentVersion = state.gridsVersion || 0;
     let meta, bounds;
-    let needsRedraw = (currentRenderedLayer !== layerType) || !activeGridDataUrl;
+    let needsRedraw = (currentRenderedLayer !== layerType) || 
+                      !activeGridDataUrl || 
+                      (currentRenderedVersion !== currentVersion);
 
     if (layerType === 'pop') {
         if (!populationGrid) return;
@@ -146,19 +177,21 @@ export function drawActiveGridLayer() {
             canvas.width = meta.width; canvas.height = meta.height;
             const ctx = canvas.getContext('2d');
             const imgData = ctx.createImageData(meta.width, meta.height);
+            const REF_POP_MAX = 500;
             for (let i = 0; i < data.length; i++) {
                 const val = Number(data[i] || 0);
+                if (val <= 0) continue;
+                const norm = logNormalize(val, REF_POP_MAX);
                 const idx = i * 4;
-                if (val > 0) {
-                    imgData.data[idx] = 255;
-                    imgData.data[idx+1] = Math.max(0, 100 - val);
-                    imgData.data[idx+2] = 0;
-                    imgData.data[idx+3] = 150;
-                }
+                imgData.data[idx]     = 255;
+                imgData.data[idx + 1] = Math.round(180 * (1 - norm));
+                imgData.data[idx + 2] = 0;
+                imgData.data[idx + 3] = Math.round(30 + norm * 225);
             }
             ctx.putImageData(imgData, 0, 0);
             activeGridDataUrl = canvas.toDataURL();
             currentRenderedLayer = 'pop';
+            currentRenderedVersion = currentVersion;
         }
         bounds = [[meta.south, meta.west], [meta.north, meta.east]];
     } else {
@@ -173,39 +206,47 @@ export function drawActiveGridLayer() {
             for (let i = 0; i < meta.width * meta.height; i++) {
                 const pxIdx = i * 4;
                 let cellValue = 0;
-                let red = 128, green = 0, blue = 128; // Default purple
+                let refMax = 100;
 
                 if (layerType === 'poi_residential') {
+                    // Bounded [0,1] — multiply by 100 to reuse logNormalize.
                     const actualRow = meta.height - 1 - Math.floor(i / meta.width);
                     const c = i % meta.width;
                     const idxB = (actualRow * meta.width + c) * 9;
-                    cellValue = Number(baselineGrid.data[idxB + 8] || 0);
-                    // Pure Blue Gradient: 0% is dark blue, 100% is bright blue
-                    red = 0;
-                    green = 0;
-                    blue = Math.floor(100 + cellValue * 155);
-                } else {
-                    if (layerType === 'poi_total') {
-                        for (let j = 0; j < 8; j++) cellValue += attractionPoiGrid[i * 8 + j];
-                    } else if (layerType === 'poi_total_raw') {
-                        for (let j = 0; j < 8; j++) cellValue += rawPoiGrid[i * 8 + j];
-                    } else {
-                        const cat = layerType.replace('poi_', '');
-                        const catIdx = POI_CATEGORIES.indexOf(cat);
-                        cellValue = attractionPoiGrid[i * 8 + (catIdx >= 0 ? catIdx : 0)] || 0;
-                    }
+                    const share = Number(baselineGrid.data[idxB + 8] || 0);
+                    if (share <= 0) continue;
+                    const norm = logNormalize(share * 100, 100);
+                    imgData.data[pxIdx]     = 0;
+                    imgData.data[pxIdx + 1] = 0;
+                    imgData.data[pxIdx + 2] = Math.round(100 + norm * 155);
+                    imgData.data[pxIdx + 3] = Math.round(50 + norm * 205);
+                    continue;
                 }
 
-                if (cellValue > 0) {
-                    imgData.data[pxIdx] = red;
-                    imgData.data[pxIdx+1] = green;
-                    imgData.data[pxIdx+2] = blue;
-                    imgData.data[pxIdx+3] = Math.min(255, 50 + (cellValue * 20));
+                if (layerType === 'poi_total') {
+                    for (let j = 0; j < 8; j++) cellValue += attractionPoiGrid[i * 8 + j];
+                    refMax = 500;
+                } else if (layerType === 'poi_total_raw') {
+                    for (let j = 0; j < 8; j++) cellValue += rawPoiGrid[i * 8 + j];
+                    refMax = 50;
+                } else {
+                    const cat = layerType.replace('poi_', '');
+                    const catIdx = POI_CATEGORIES.indexOf(cat);
+                    cellValue = attractionPoiGrid[i * 8 + (catIdx >= 0 ? catIdx : 0)] || 0;
+                    refMax = 100;
                 }
+
+                if (cellValue <= 0) continue;
+                const norm = logNormalize(cellValue, refMax);
+                imgData.data[pxIdx]     = 128;
+                imgData.data[pxIdx + 1] = 0;
+                imgData.data[pxIdx + 2] = 128;
+                imgData.data[pxIdx + 3] = Math.round(30 + norm * 225);
             }
             ctx.putImageData(imgData, 0, 0);
             activeGridDataUrl = canvas.toDataURL();
             currentRenderedLayer = layerType;
+            currentRenderedVersion = currentVersion;
         }
         
         bounds = [[meta.south, meta.west], [meta.north, meta.east]];
@@ -326,6 +367,8 @@ export function drawAllRoutes() {
 
                         delete stop.exclusivePopulation;
                         bumpStopVersion(id);
+                        // v2.3.11.1 (A8) — capture version for stale-fetch guard.
+                        const expectedVersion = state.stopDatabase[id]?.dataVersion;
                         invalidateSegmentsForStop(id);
                         drawAllRoutes();
                         window.saveState?.();
@@ -338,6 +381,10 @@ export function drawAllRoutes() {
                                     const result = await fetchStopData(newLatLng.lat, newLatLng.lng); 
                                     const s2 = state.stopDatabase[id];
                                     if (!s2) return;
+                                    // v2.3.11.1 (A8) — if the stop changed again while we
+                                    // were fetching (another drag, toggle, etc.), discard
+                                    // this result to avoid overwriting newer data.
+                                    if (s2.dataVersion !== expectedVersion) return;
                                     s2.rawPopulation = result.rawPopulation;
                                     s2.population = result.population;
                                     s2.populationSource = result.populationSource;
@@ -477,9 +524,22 @@ export function drawAllRoutes() {
     }
 }
 
-// ── Grid Inspector ──
+// ─────────────────────────────────────────────────────────────
+// Grid Inspector (v2.3.11.1)
+//
+// C2: uses getCellIndexAt from geo.js so the inspector and the
+// accessors share one row/col convention.
+// BUG-4: density formula is raw × residentialShare × 100, matching
+// the "residential-adjusted population density" that the calibration
+// workflow actually wants to see. Previously the code was raw ÷ resShare
+// with a threshold branch — the opposite of the stated intent.
+// A10: defensive toast if user somehow enters inspect mode with no layer.
+// ─────────────────────────────────────────────────────────────
 function openGridInspector(latlng) {
-    if (state.activeGridLayer === 'none') return;
+    if (state.activeGridLayer === 'none') {
+        showInspectorHint();
+        return;
+    }
     
     let grid, meta, offX, offY, isPop;
     if (state.activeGridLayer === 'pop') {
@@ -494,71 +554,51 @@ function openGridInspector(latlng) {
         isPop = false;
     }
 
-    // Use Web Mercator projection (Leaflet's native CRS) to perfectly match the visual canvas
-    const nw = map.project(L.latLng(meta.north + offY, meta.west + offX));
-    const se = map.project(L.latLng(meta.south + offY, meta.east + offX));
-    const pt = map.project(latlng);
-
-    if (pt.x < nw.x || pt.x > se.x || pt.y < nw.y || pt.y > se.y) return;
-
-    const dx = (se.x - nw.x) / meta.width;
-    const dy = (se.y - nw.y) / meta.height;
-    
-    const col = Math.floor((pt.x - nw.x) / dx);
-    const rowFromNorth = Math.floor((pt.y - nw.y) / dy);
-
-    if (col < 0 || col >= meta.width || rowFromNorth < 0 || rowFromNorth >= meta.height) return;
+    const cell = getCellIndexAt(latlng.lat, latlng.lng, meta, { x: offX, y: offY });
+    if (!cell) return;
 
     let html = `<div style="font-size:13px; min-width:150px;">`;
     const layerName = document.getElementById('gridLayerSelect').options[document.getElementById('gridLayerSelect').selectedIndex].text;
 
     if (isPop) {
-        let val = Number(grid.data[rowFromNorth * meta.width + col] || 0);
+        const rawVal = Number(grid.data[cell.idx] || 0);
         
-        // Residential density adjustment using projected coordinates
+        // Look up residential share from the baseline grid at the same click point.
+        // BUG-4: density = raw × resShare × 100 (people per km² of residential footprint).
+        let resShare = null;
         if (baselineGrid) {
             const bMeta = baselineGrid.meta;
             const bOffX = state.baselineGridOffset?.x || 0;
             const bOffY = state.baselineGridOffset?.y || 0;
-            
-            const bNw = map.project(L.latLng(bMeta.north + bOffY, bMeta.west + bOffX));
-            const bSe = map.project(L.latLng(bMeta.south + bOffY, bMeta.east + bOffX));
-            
-            if (pt.x >= bNw.x && pt.x <= bSe.x && pt.y >= bNw.y && pt.y <= bSe.y) {
-                const bDx = (bSe.x - bNw.x) / bMeta.width;
-                const bDy = (bSe.y - bNw.y) / bMeta.height;
-                const bCol = Math.floor((pt.x - bNw.x) / bDx);
-                const bRowFromNorth = Math.floor((pt.y - bNw.y) / bDy);
-                
-                if (bCol >= 0 && bCol < bMeta.width && bRowFromNorth >= 0 && bRowFromNorth < bMeta.height) {
-                    const bActualRow = bMeta.height - 1 - bRowFromNorth;
-                    const resShare = Number(baselineGrid.data[(bActualRow * bMeta.width + bCol) * 9 + 8] || 0);
-                    if (resShare > 0.01) val = val / resShare;
-                }
+            const bCell = getCellIndexAt(latlng.lat, latlng.lng, bMeta, { x: bOffX, y: bOffY });
+            if (bCell) {
+                const bActualRow = bMeta.height - 1 - bCell.row;
+                resShare = Number(baselineGrid.data[(bActualRow * bMeta.width + bCell.col) * 9 + 8] || 0);
             }
         }
-        
-        const density = Math.round(val * 100);
+
+        const density = resShare !== null ? Math.round(rawVal * resShare * 100) : Math.round(rawVal * 100);
+        const label = resShare !== null ? 'Residential-adjusted population density' : 'Population density (baseline unavailable)';
         html += `<b>${layerName}</b><br><span style="font-size:16px;">${density.toLocaleString()} /km²</span>`;
+        html += `<div style="font-size:10px; color:#6c757d; margin-top:2px;">${label}${resShare !== null ? ` (raw ${rawVal.toLocaleString()} × ${(resShare * 100).toFixed(0)}% res)` : ''}</div>`;
     } else {
-        const idx = rowFromNorth * meta.width + col;
         if (state.activeGridLayer === 'poi_residential') {
-            const actualRow = meta.height - 1 - rowFromNorth;
-            const flatIdx = (actualRow * meta.width + col) * 9 + 8;
+            const actualRow = meta.height - 1 - cell.row;
+            const flatIdx = (actualRow * meta.width + cell.col) * 9 + 8;
             let rawVal = Number(grid.data[flatIdx] || 0);
             html += `<b>${layerName}</b><br><span style="font-size:16px;">${(rawVal * 100).toFixed(1)}%</span>`;
         } else if (state.activeGridLayer === 'poi_total_raw') {
             let sum = 0;
-            for(let k=0; k<8; k++) sum += rawPoiGrid[idx * 8 + k] || 0;
+            for(let k=0; k<8; k++) sum += rawPoiGrid[cell.idx * 8 + k] || 0;
             html += `<b>${layerName}</b><br><span style="font-size:16px;">${Math.round(sum).toLocaleString()}</span>`;
         } else if (state.activeGridLayer === 'poi_total') {
             let sum = 0;
-            for(let k=0; k<8; k++) sum += attractionPoiGrid[idx * 8 + k] || 0;
+            for(let k=0; k<8; k++) sum += attractionPoiGrid[cell.idx * 8 + k] || 0;
             html += `<b>${layerName}</b><br><span style="font-size:16px;">${sum.toLocaleString(undefined, {maximumFractionDigits: 1})}</span>`;
         } else {
             const cat = state.activeGridLayer.replace('poi_', '');
             const catIdx = POI_CATEGORIES.indexOf(cat);
-            const val = attractionPoiGrid[idx * 8 + (catIdx >= 0 ? catIdx : 0)] || 0;
+            const val = attractionPoiGrid[cell.idx * 8 + (catIdx >= 0 ? catIdx : 0)] || 0;
             html += `<b>${layerName}</b><br><span style="font-size:16px;">${val.toLocaleString(undefined, {maximumFractionDigits: 1})}</span>`;
         }
     }
@@ -573,7 +613,7 @@ function openGridInspector(latlng) {
 map.on('click', async (e) => {
     if (state.drawingMode) {
         state.drawingVertices.splice(state.drawingVertices.length - 1, 0, { lat: e.latlng.lat, lng: e.latlng.lng });
-        renderDrawingUI();
+        if (window.renderDrawingUI) window.renderDrawingUI();
         return;
     }
     
