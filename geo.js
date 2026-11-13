@@ -12,3 +12,8 @@ export function getRoadDistance(path, s1, s2) {
     if (!path || path.length < 2) return getDistance(s1.lat, s1.lon, s2.lat, s2.lon);
     let total = 0; for (let i = 0; i < path.length - 1; i++) { total += getDistance(path[i][0], path[i][1], path[i+1][0], path[i+1][1]); } return total;
 }
+
+// Web Mercator Y projection (matches Leaflet's EPSG:3857 coordinate system)
+export function getMercatorY(lat) {
+    return Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360));
+}
