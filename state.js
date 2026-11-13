@@ -1,4 +1,4 @@
-// v2.3.5b: POI categories are now a single named constant.
+// v2.3.10: Grid features, teal residential, tooltip, dead code cleanup.
 export const POI_CATEGORIES = ['office', 'retail', 'factory', 'health', 'edu', 'park', 'culture', 'transport'];
 
 // v1 = pre-2.3.5b. v2 = 8-category POI schema. v3 = activeGridLayer. v4 = Baseline effective population & POI grids.
@@ -42,8 +42,6 @@ export const state = {
     modelConstants: { speedKmH: 18.0, waitTimeMin: 1.5, gravityScale: 0.01 },
     weights: { office: 3.5, retail: 2.0, factory: 2.0, health: 3.0, edu: 4.0, park: 1.0, culture: 2.0, transport: 5.0 },
     ghostPopScale: 200,
-    modelVersion: 1,
-    routeODCache: {},
     segmentCache: {},
     segmentOverrides: {},
     segmentCacheVersion: 0,
