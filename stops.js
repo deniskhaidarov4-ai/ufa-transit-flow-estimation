@@ -36,12 +36,37 @@ function findPathsBetween(fromId, toId) {
     return Array.from(uniquePaths.values());
 }
 
+// v2.3.11.1 (A10): small toast helper for interaction-mode feedback.
+function showModeToast(text) {
+    const existing = document.getElementById('_modeToast');
+    if (existing) existing.remove();
+    const toast = document.createElement('div');
+    toast.id = '_modeToast';
+    toast.style.cssText = 'position: fixed; top: 80px; left: 50%; transform: translateX(-50%); background: #e7f1ff; color: #0d6efd; padding: 10px 18px; border-radius: 6px; font-size: 13px; font-weight: bold; box-shadow: 0 2px 10px rgba(0,0,0,0.2); z-index: 5000; border-left: 4px solid #0d6efd;';
+    toast.innerText = text;
+    document.body.appendChild(toast);
+    setTimeout(() => { const el = document.getElementById('_modeToast'); if (el) el.remove(); }, 3000);
+}
+
 window.setInteractionMode = function(mode) {
     if (mode === 'addStop') {
         if (!state.activeRouteName && !state.inventoryMode) return alert("Select a route first, or enable inventory mode.");
         if (!window.canEditWorkspace()) return alert("Locked.");
         if (state.activeRouteName && !window.canEditActiveRoute()) return alert("Locked.");
     }
+
+    // v2.3.11.1 (A10): when entering inspectGrid with no layer selected,
+    // auto-select Population as a sensible default and notify the user.
+    // Without this, clicks are silently swallowed by openGridInspector.
+    if (mode === 'inspectGrid' && state.activeGridLayer === 'none') {
+        state.activeGridLayer = 'pop';
+        const select = document.getElementById('gridLayerSelect');
+        if (select) select.value = 'pop';
+        drawAllRoutes();
+        saveState();
+        showModeToast("🔍 Inspect Grid — auto-selected Population layer");
+    }
+
     state.interactionMode = mode;
     
     document.querySelectorAll('.mode-btn').forEach(b => b.classList.remove('active'));
@@ -121,6 +146,9 @@ window.toggleStopType = function(stopId) {
     s.isWaypoint = !s.isWaypoint; 
     delete s.exclusivePopulation;
     bumpStopVersion(stopId);
+    // v2.3.11.1 (A8): capture version after the bump; discard fetch results
+    // if another operation supersedes them (rapid toggle, drag, etc.).
+    const expectedVersion = s.dataVersion;
     if (!s.isWaypoint) { 
         s.population = null;
         s.populationSource = null;
@@ -128,13 +156,15 @@ window.toggleStopType = function(stopId) {
         s.poisSource = null;
         zeroPoiFields(s);
         fetchStopData(s.lat, s.lon).then(result => { 
-            s.rawPopulation = result.rawPopulation;
-            s.population = result.population;
-            s.populationSource = result.populationSource;
-            s.populationSourceReason = result.populationSourceReason;
-            copyPoiFields(s, result);
-            s.poisSource = result.poisSource;
-            s.residentialRatio = result.residentialRatio;
+            const s2 = state.stopDatabase[stopId];
+            if (!s2 || s2.dataVersion !== expectedVersion) return;  // stale
+            s2.rawPopulation = result.rawPopulation;
+            s2.population = result.population;
+            s2.populationSource = result.populationSource;
+            s2.populationSourceReason = result.populationSourceReason;
+            copyPoiFields(s2, result);
+            s2.poisSource = result.poisSource;
+            s2.residentialRatio = result.residentialRatio;
             bumpStopVersion(stopId); drawAllRoutes(); recalculateModel(); saveState();
         }).catch(err => console.error("toggleStopType fetchStopData failed:", err));
     } 
@@ -161,7 +191,10 @@ window.addStopToActiveRoute = function(stopId) {
             activeRoute.stopRefs.push({ id: stopId, isEndStop: false });
             saveState(); drawAllRoutes(); recalculateModel(); window.updateRoutePaths(); map.closePopup();
         } else {
-            state._pendingStopAdd = { fromId: prevId, toId: stopId, options: paths };
+            // v2.3.11.1 (A2): capture target operator/route so we can validate
+            // at confirm time. Guards against another tab hydrating and
+            // replacing state.operators while the modal is open.
+            state._pendingStopAdd = { op: state.activeOperatorName, rte: state.activeRouteName, fromId: prevId, toId: stopId, options: paths };
             window.openPathSelectionModal(prevId, stopId, paths);
         }
     } else {
@@ -173,15 +206,26 @@ window.addStopToActiveRoute = function(stopId) {
 window.confirmAddStopWithWaypoints = function(selectedPathIndex) {
     const pending = state._pendingStopAdd;
     if (!pending) return;
-    const activeRoute = state.operators[state.activeOperatorName].routes[state.activeRouteName];
-    
+
+    // v2.3.11.1 (A2): validate the target route still exists before applying.
+    // A multi-tab edit or a workspace switch could have removed it while the
+    // modal was open.
+    const targetRoute = state.operators[pending.op]?.routes?.[pending.rte];
+    if (!targetRoute) {
+        state._pendingStopAdd = null;
+        const psm = document.getElementById('pathSelectionModal');
+        if (psm) psm.classList.remove('show');
+        alert("The target route no longer exists. Please try again.");
+        return;
+    }
+
     if (selectedPathIndex >= 0 && selectedPathIndex < pending.options.length) {
         for (const wId of pending.options[selectedPathIndex]) {
-            activeRoute.stopRefs.push({ id: wId, isEndStop: false });
+            targetRoute.stopRefs.push({ id: wId, isEndStop: false });
         }
     }
 
-    activeRoute.stopRefs.push({ id: pending.toId, isEndStop: false });
+    targetRoute.stopRefs.push({ id: pending.toId, isEndStop: false });
     
     state._pendingStopAdd = null;
     document.getElementById('pathSelectionModal').classList.remove('show');
