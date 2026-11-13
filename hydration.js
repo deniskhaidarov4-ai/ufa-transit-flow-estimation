@@ -12,7 +12,10 @@ export function migrateStopDatabase(stops) {
 
         s.lat = parseFloat(s.lat);
         s.lon = parseFloat(s.lon);
-        s.rawPopulation = parseInt(s.rawPopulation) || s.population || 0;
+        
+        const parsedRaw = parseInt(s.rawPopulation);
+        s.rawPopulation = isNaN(parsedRaw) ? (parseInt(s.population) || 0) : parsedRaw;
+        
         s.population = parseInt(s.population) || 0;
         s.residentialRatio = s.residentialRatio !== undefined ? s.residentialRatio : null;
         s.dataVersion = 0;
@@ -179,7 +182,6 @@ export function applyHydratedWorkspace(parsed) {
     state.allocationSensitivity = typeof parsed.allocationSensitivity === 'number' ? parsed.allocationSensitivity : 5;
     state._migratedBeta0_2_3_1 = !!parsed._migratedBeta0_2_3_1;
 
-    state.routeODCache = {};
     state.allocatedCache = { sig: null, perRoute: {}, summary: null };
     state.placeCache = { result: null, sig: null };
     state.rawODCache = { result: null, sig: null };
