@@ -1,4 +1,5 @@
-// v2.3.10: Grid features, teal residential, click inspector, 3-way mode toggle.
+// v2.3.11.1: added state.gridsVersion for overlay cache invalidation (BUG-3).
+// Removed dead isAddMode reference in ui.js (not here — state never had the field).
 export const POI_CATEGORIES = ['office', 'retail', 'factory', 'health', 'edu', 'park', 'culture', 'transport'];
 
 // v1 = pre-2.3.5b. v2 = 8-category POI schema. v3 = activeGridLayer. v4 = Baseline effective population & POI grids.
@@ -43,6 +44,7 @@ export const state = {
     weights: { office: 3.5, retail: 2.0, factory: 2.0, health: 3.0, edu: 4.0, park: 1.0, culture: 2.0, transport: 5.0 },
     ghostPopScale: 200,
     modelVersion: 1,
+    gridsVersion: 0,          // v2.3.11.1 — bumped by computeEffectiveGrids, read by drawActiveGridLayer
     segmentCache: {},
     segmentOverrides: {},
     segmentCacheVersion: 0,
