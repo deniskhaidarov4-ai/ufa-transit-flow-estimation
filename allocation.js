@@ -178,11 +178,7 @@ function pairWeight(so, sd) {
     return (popA * massB) + (popB * massA);
 }
 
-let _sigCacheValue = null;
-let _sigCacheActive = false;
-
 function computeAllocationSig() {
-    if (_sigCacheActive) return _sigCacheValue;
     const rawSig = computeRawODSignature();
     const parts = [];
     for (const op in state.operators) {
@@ -195,11 +191,7 @@ function computeAllocationSig() {
     parts.sort();
     const sens = state.allocationSensitivity ?? 5;
     const seg = state.segmentCacheVersion || 0;
-    const sig = `${rawSig}|${parts.join('$')}|${sens}|${seg}`;
-    _sigCacheValue = sig;
-    _sigCacheActive = true;
-    Promise.resolve().then(() => { _sigCacheActive = false; });
-    return sig;
+    return `${rawSig}|${parts.join('$')}|${sens}|${seg}`;
 }
 
 function computeAllAllocations() {
