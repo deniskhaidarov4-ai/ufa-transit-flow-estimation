@@ -1,7 +1,7 @@
 import { state } from './state.js';
 import './busy.js';
 import { drawAllRoutes } from './map.js';
-import { recalculateModel, solveBeta0, bumpModelVersion } from './math.js';
+import { recalculateModel, solveBeta0 } from './math.js';
 import { getNetworkSummary, getProposedMaximalDemand } from './allocation.js';
 import { loadPopulationGrid } from './grid.js';
 import { loadBaselineGrid, computeEffectiveGrids } from './baseline.js';
@@ -31,6 +31,17 @@ window.canEditActiveRoute = function() {
 };
 window.getProposedMaximalDemand = getProposedMaximalDemand;
 window._getNetworkSummary = getNetworkSummary;
+
+// ── Debounce for grid computation ──
+let gridDebounceTimer = null;
+const triggerGridUpdate = () => {
+    if (gridDebounceTimer) clearTimeout(gridDebounceTimer);
+    gridDebounceTimer = setTimeout(() => {
+        computeEffectiveGrids();
+        backfillPopulationFromJSON();
+        saveState();
+    }, 250);
+};
 
 // ── Grid Layer Dropdown ──
 document.getElementById('gridLayerSelect')?.addEventListener('change', (e) => {
@@ -235,7 +246,7 @@ function openGlobalCalibrationModal() {
 function closeGlobalCalibrationModal() {
     if (calibPreviewActive) {
         state.sliders.b0 = calibOpenB0;
-        bumpModelVersion(); drawAllRoutes(); recalculateModel(); syncSlidersToDOM();
+        drawAllRoutes(); recalculateModel(); syncSlidersToDOM();
     }
     calibPreviewActive = false;
     document.getElementById('globalCalibrationModal').classList.remove('show');
@@ -251,7 +262,7 @@ document.getElementById('calibPreviewBtn')?.addEventListener('click', () => {
     const clamped = Math.max(0.1, Math.min(10, result.solved));
     state.sliders.b0 = clamped;
     calibPreviewActive = true;
-    bumpModelVersion(); drawAllRoutes(); recalculateModel(); syncSlidersToDOM();
+    drawAllRoutes(); recalculateModel(); syncSlidersToDOM();
     updateCalibSummary(result);
 });
 
@@ -262,14 +273,14 @@ document.getElementById('calibrateWorkspaceBtn')?.addEventListener('click', () =
     const clamped = Math.max(0.1, Math.min(10, result.solved));
     state.sliders.b0 = clamped;
     calibPreviewActive = false;
-    bumpModelVersion(); drawAllRoutes(); recalculateModel(); syncSlidersToDOM(); saveState();
+    drawAllRoutes(); recalculateModel(); syncSlidersToDOM(); saveState();
     document.getElementById('globalCalibrationModal').classList.remove('show');
 });
 
 document.getElementById('calibResetBtn')?.addEventListener('click', () => {
     state.sliders.b0 = calibOpenB0;
     calibPreviewActive = false;
-    bumpModelVersion(); drawAllRoutes(); recalculateModel(); syncSlidersToDOM();
+    drawAllRoutes(); recalculateModel(); syncSlidersToDOM();
     for (let op in state.operators) {
         for (let rte in state.operators[op].routes) {
             const r = state.operators[op].routes[rte];
@@ -391,7 +402,7 @@ const sliderBounds = {
         e.target.value = clamped;
         if (state.sliders[id] === clamped) return;
         state.sliders[id] = clamped;
-        bumpModelVersion(); drawAllRoutes(); recalculateModel(); saveState();
+        drawAllRoutes(); recalculateModel(); saveState();
     });
 });
 
@@ -410,41 +421,39 @@ document.getElementById('tp_minKm')?.addEventListener('change', (e) => {
     if (isNaN(v) || v < 0) { e.target.value = state.tripPenalty.minKm; return; }
     if (v >= state.tripPenalty.fullKm) { e.target.value = state.tripPenalty.minKm; return; }
     state.tripPenalty.minKm = v;
-    bumpModelVersion(); drawAllRoutes(); recalculateModel(); saveState();
+    drawAllRoutes(); recalculateModel(); saveState();
 });
 document.getElementById('tp_fullKm')?.addEventListener('change', (e) => {
     const v = parseFloat(e.target.value);
     if (isNaN(v) || v <= state.tripPenalty.minKm) { e.target.value = state.tripPenalty.fullKm; return; }
     state.tripPenalty.fullKm = v;
-    bumpModelVersion(); drawAllRoutes(); recalculateModel(); saveState();
+    drawAllRoutes(); recalculateModel(); saveState();
 });
 
 document.getElementById('model_speed')?.addEventListener('change', (e) => {
     const v = parseFloat(e.target.value);
     if (isNaN(v) || v <= 0) { e.target.value = state.modelConstants.speedKmH; return; }
     state.modelConstants.speedKmH = v;
-    bumpModelVersion(); drawAllRoutes(); recalculateModel(); saveState();
+    drawAllRoutes(); recalculateModel(); saveState();
 });
 document.getElementById('model_wait')?.addEventListener('change', (e) => {
     const v = parseFloat(e.target.value);
     if (isNaN(v) || v < 0) { e.target.value = state.modelConstants.waitTimeMin; return; }
     state.modelConstants.waitTimeMin = v;
-    bumpModelVersion(); drawAllRoutes(); recalculateModel(); saveState();
+    drawAllRoutes(); recalculateModel(); saveState();
 });
 document.getElementById('model_scale')?.addEventListener('change', (e) => {
     const v = parseFloat(e.target.value);
     if (isNaN(v) || v <= 0) { e.target.value = state.modelConstants.gravityScale; return; }
     state.modelConstants.gravityScale = v;
-    bumpModelVersion(); drawAllRoutes(); recalculateModel(); saveState();
+    drawAllRoutes(); recalculateModel(); saveState();
 });
 
 document.getElementById('model_ghostScale')?.addEventListener('change', (e) => {
     const v = parseFloat(e.target.value);
     if (isNaN(v) || v <= 0) { e.target.value = state.ghostPopScale; return; }
     state.ghostPopScale = v;
-    computeEffectiveGrids();
-    backfillPopulationFromJSON();
-    saveState();
+    triggerGridUpdate();
 });
 
 const weightIds = ['w_office', 'w_retail', 'w_factory', 'w_health', 'w_edu', 'w_park', 'w_culture', 'w_transport'];
@@ -454,9 +463,7 @@ weightIds.forEach((id, i) => {
         const v = parseFloat(e.target.value);
         if (isNaN(v)) { e.target.value = state.weights[weightKeys[i]]; return; }
         state.weights[weightKeys[i]] = v;
-        computeEffectiveGrids();
-        backfillPopulationFromJSON();
-        saveState(); 
+        triggerGridUpdate();
     });
 });
 
@@ -466,6 +473,11 @@ document.querySelectorAll('.section-header').forEach(header => {
 
 // ── Bootstrap ──
 initAuth();
+
+try {
+    const stored = localStorage.getItem('ufa_local_mirrors');
+    if (stored) state.localMirrors = JSON.parse(stored);
+} catch (e) {}
 
 import('./firebase.js').then(({ fetchGlobalConfig }) => {
     fetchGlobalConfig().then(() => {
