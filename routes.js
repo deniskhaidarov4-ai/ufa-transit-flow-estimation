@@ -91,7 +91,6 @@ window.deleteRoute = function(op, rte) {
         if (map.hasLayer(state.routeLayerGroups[layerKey])) map.removeLayer(state.routeLayerGroups[layerKey]);
         delete state.routeLayerGroups[layerKey];
     }
-    delete state.routeODCache[layerKey];
 
     delete state.operators[op].routes[rte];
 
@@ -204,7 +203,6 @@ window.deleteOperator = function(op) {
             if (map.hasLayer(state.routeLayerGroups[key])) map.removeLayer(state.routeLayerGroups[key]);
             delete state.routeLayerGroups[key];
         }
-        delete state.routeODCache[key];
     }
 
     if (state.activeOperatorName === op) {
