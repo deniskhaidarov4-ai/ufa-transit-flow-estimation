@@ -1,6 +1,6 @@
 import { state } from './state.js';
 import './busy.js';
-import { drawAllRoutes } from './map.js';
+import { map, drawAllRoutes } from './map.js';
 import { recalculateModel, solveBeta0 } from './math.js';
 import { getNetworkSummary, getProposedMaximalDemand } from './allocation.js';
 import { loadPopulationGrid } from './grid.js';
@@ -34,16 +34,17 @@ window.getProposedMaximalDemand = getProposedMaximalDemand;
 window._getNetworkSummary = getNetworkSummary;
 
 // ── Debounce for grid computation ──
-// v2.3.11.1 (A12): await backfillPopulationFromJSON() before saveState
-// so the persisted payload always reflects the freshly computed grids
-// for every stop. Previously saveState() raced the async backfill and
-// could persist a mixture of old/new values.
+// v2.3.11.1 hotfix: added drawAllRoutes() after recompute so the grid
+// overlay picks up the new gridsVersion. Without it the colors stay
+// frozen at the pre-change values even though the inspector reads
+// the fresh arrays. (BUG-3 completion)
 let gridDebounceTimer = null;
 const triggerGridUpdate = () => {
     if (gridDebounceTimer) clearTimeout(gridDebounceTimer);
     gridDebounceTimer = setTimeout(async () => {
         computeEffectiveGrids();
         await backfillPopulationFromJSON();
+        drawAllRoutes();          // <-- NEW: forces drawActiveGridLayer to see the bumped version
         saveState();
     }, 250);
 };
@@ -120,8 +121,9 @@ document.getElementById('dwSaveBtn')?.addEventListener('click', window.commitSeg
 
 document.getElementById('dwUndoBtn')?.addEventListener('click', () => {
     if (state.drawingVertices.length > 2) {
+        // Endpoints stay; remove the last interior vertex
         state.drawingVertices.splice(state.drawingVertices.length - 2, 1);
-        if (window.undoDrawingVertex) window.undoDrawingVertex();
+        if (window.renderDrawingUI) window.renderDrawingUI();
     }
 });
 
@@ -378,14 +380,12 @@ document.getElementById('applyRouteSettingsBtn')?.addEventListener('click', () =
     route.category = newCategory; route.color = newColor;
 
     // v2.3.11.1 (A1) — Migrate route layer key on rename/operator change.
-    // Without this, the old layer group keeps stale polylines on the map
-    // and the new key's group is never added, so the route becomes
-    // invisible until the user reselects it (or hydration runs).
+    // v2.3.11.1 hotfix: `map` is now imported at top of file (was missing,
+    // causing this handler to throw ReferenceError).
     const oldKey = `${op}||${rte}`;
     const newKey = `${newOperator}||${newName}`;
     if (oldKey !== newKey && state.routeLayerGroups[oldKey]) {
         const oldGroup = state.routeLayerGroups[oldKey];
-        // Remove old group's polylines from the map and drop the group.
         if (map.hasLayer(oldGroup)) map.removeLayer(oldGroup);
         try { oldGroup.clearLayers(); } catch (_) {}
         delete state.routeLayerGroups[oldKey];
@@ -404,7 +404,6 @@ document.getElementById('applyRouteSettingsBtn')?.addEventListener('click', () =
     }
 
     saveState(); window.updateUI();
-    // Ensure the new layer group is on the map after the rename.
     import('./map.js').then(m => { m.updateAllLayerVisibilities(); m.drawAllRoutes(); });
     document.getElementById('routeSettingsModal').classList.remove('show');
     window.currentSettingsContext = null;
@@ -511,14 +510,6 @@ import('./firebase.js').then(({ fetchGlobalConfig }) => {
     });
 });
 
-// ─────────────────────────────────────────────────────────────
-// Grid bootstrap (v2.3.11.1, A4)
-//
-// Uses Promise.allSettled so a partial load (one grid succeeds,
-// one fails) still renders stops, routes, and the sidebar UI in
-// degraded mode. Previously a single missing grid blocked the
-// entire startup chain.
-// ─────────────────────────────────────────────────────────────
 window.setBusyLabel('grid', "Loading grids");
 Promise.allSettled([loadPopulationGrid(), loadBaselineGrid()]).then(async (results) => {
     window.setBusyLabel('grid', null);
@@ -544,8 +535,5 @@ Promise.allSettled([loadPopulationGrid(), loadBaselineGrid()]).then(async (resul
     showPopulationErrorBanner();
 });
 
-// Initial render (before auth, before grids). The promise callback
-// above will render again once grid data is available. Both are
-// intentional — see BUG-9 comment in the 2.3.11.1 release notes.
 updateUI();
 import('./voronoi.js').then(({ updateVoronoiPendingUI }) => updateVoronoiPendingUI());
