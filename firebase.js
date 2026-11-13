@@ -86,15 +86,23 @@ export async function saveState(force = false) {
         if (!proceed) return;
     }
 
-    const payload = buildWorkspacePayload();
-    localStorage.setItem('backup_' + state.activeWorkspaceId, JSON.stringify(payload));
+    // v2.3.11.1 hotfix — CRITICAL: serialize the payload SYNCHRONOUSLY.
+    // buildWorkspacePayload() returns references to live state objects
+    // (state.weights, state.operators, state.stopDatabase). If a Firebase
+    // snapshot fires during the 1s debounce window and applyHydratedWorkspace
+    // reassigns state.weights to a new object (e.g., from another tab or a
+    // delayed hydration callback), the in-flight write would serialize the
+    // NEW weights instead of the ones the user actually set. Capturing the
+    // JSON string here locks the write to the state at saveState() call time.
+    const payloadStr = JSON.stringify(buildWorkspacePayload());
+    localStorage.setItem('backup_' + state.activeWorkspaceId, payloadStr);
 
     state._isSavingDebounced = true;
     clearTimeout(window.saveTimeout);
     window.saveTimeout = setTimeout(async () => {
         try { 
             await setDoc(doc(db, "workspaces", state.activeWorkspaceId), { 
-                data: JSON.stringify(payload), 
+                data: payloadStr,
                 ownerId: state.currentWorkspaceOwnerId, 
                 editors: state.currentWorkspaceEditors 
             }); 
@@ -153,11 +161,6 @@ export function setupRealtimeListener() {
 
             const result = applyHydratedWorkspace(parsed);
 
-            // v2.3.11.1 (BUG-2): recompute effective grids now that weights,
-            // ghostPopScale, and grid offsets have been restored from the
-            // workspace payload. The initial app.js bootstrap computes grids
-            // with defaults; without this call, the map, inspector, and
-            // backfill all reflect stale values on first paint.
             try { computeEffectiveGrids(); } catch (e) { console.warn("Post-hydration computeEffectiveGrids failed:", e); }
 
             if (result.hasCorruptedStops || result.migratedPaths || result.migratedCount > 0) {
@@ -193,11 +196,6 @@ export function setupRealtimeListener() {
             }, 2000);
         } catch (e) {
             console.error("Hydration failed:", e);
-            // v2.3.11.1 (BUG-9): restore isHydrated so saveState isn't
-            // silently blocked. The banner tells the user to recover via
-            // Import Backup; if they ignore it and hit Save, they'll write
-            // their current in-memory state to the cloud — which is their
-            // responsibility at that point, and better than being stuck.
             state.isHydrated = true;
             const banner = document.getElementById('populationErrorBanner');
             if (banner) {
