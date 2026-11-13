@@ -1,10 +1,10 @@
-// gridoffset.js — v2.3.10: Grid alignment modal.
+// gridoffset.js — v2.3.11: Grid alignment modal.
 import { state, POI_CATEGORIES } from './state.js';
 import { drawAllRoutes } from './map.js';
 import { bumpStopVersion, recalculateModel } from './math.js';
 import { cancelVoronoiAndWait, runVoronoiRecompute, updateVoronoiPendingUI } from './voronoi.js';
 import { getRawJSONPopulation } from './grid.js';
-import { getBaselineData } from './baseline.js';
+import { getBaselineData, computeEffectiveGrids } from './baseline.js';
 import { setBusyLabel } from './busy.js';
 
 function updateGridOffsetUI() {
@@ -83,13 +83,16 @@ window.applyGridOffset = async function() {
     state._previewGridOffset = null;
     state._previewBaselineOffset = null;
 
-    if (popChanged) {
-        updateVoronoiPendingUI();
-        await cancelVoronoiAndWait();
-        await runVoronoiRecompute();
-    }
-
     if (popChanged || baselineChanged) {
+        // Recalculate the underlying effective grids with the new offsets BEFORE updating stops
+        computeEffectiveGrids();
+        
+        if (popChanged) {
+            updateVoronoiPendingUI();
+            await cancelVoronoiAndWait();
+            await runVoronoiRecompute();
+        }
+
         let updated = 0;
         for (let id in state.stopDatabase) {
             const s = state.stopDatabase[id];
