@@ -8,6 +8,11 @@ export { computeRouteOD, getValidSegments, computeLegs, getProposedMaximalDemand
 export { legLabel, tripLengthMultiplier } from './utils.js';
 export { recalculateModel } from './render.js';
 
+// Restored for voronoi.js compatibility
+export function bumpModelVersion() {
+    state.modelVersion = (state.modelVersion || 0) + 1;
+}
+
 export function bumpStopVersion(stopId) {
     const s = state.stopDatabase[stopId];
     if (s) s.dataVersion = (s.dataVersion || 0) + 1;
