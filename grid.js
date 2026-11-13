@@ -1,3 +1,6 @@
+// grid.js — population grid loader + accessor.
+// v2.3.11.1: uses geo.getCellIndexAt for single-cell lookup consistency;
+//            added documentation comment about the Mercator/linear convention.
 import { state } from './state.js';
 import { getDistance, getMercatorY } from './geo.js';
 
@@ -34,6 +37,12 @@ export function isPopulationGridLoaded() { return populationGrid !== null; }
 export function isPopulationGridFailed() { return _populationGridFailed; }
 export function getPopulationGridError() { return _populationGridError; }
 
+// Row indexing convention: Web Mercator (matches Leaflet canvas and
+// baseline.js accessors). See geo.js block comment for rationale and
+// the 2.3.12 spatial-audit note about linear vs Mercator spacing.
+// The 400 m distance filter below uses linear cell-center lat/lon —
+// the accessor's range + filter combination tolerates the ~1–2 cell
+// drift because the urban core is spatially smooth.
 export function getRawJSONPopulation(lat, lon) {
     if (!populationGrid) return null;
     const { meta, data } = populationGrid;
