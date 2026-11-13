@@ -1,6 +1,6 @@
 import { state, POI_CATEGORIES } from './state.js';
 import { fetchRoadPath, fetchStopDataBatch } from './api.js';
-import { bumpStopVersion, bumpModelVersion, getAffectedSegmentKeys, invalidateSegmentsForStop, bumpSegmentCacheVersion, recalculateModel } from './math.js';
+import { bumpStopVersion, getAffectedSegmentKeys, invalidateSegmentsForStop, bumpSegmentCacheVersion, recalculateModel } from './math.js';
 import { drawAllRoutes } from './map.js';
 import { getRawJSONPopulation, isPopulationGridLoaded } from './grid.js';
 import { getBaselineData, getEffectivePopulation } from './baseline.js';
@@ -146,7 +146,7 @@ export async function backfillPopulationFromJSON() {
                 }
             }
         }
-        if (updated > 0) { bumpModelVersion(); recalculateModel(); window.saveState?.(); }
+        if (updated > 0) { recalculateModel(); window.saveState?.(); }
     } finally { isBackfillingJSON = false; }
     drawAllRoutes(); updateRetryButton();
     if (backfillJSONQueued) { backfillJSONQueued = false; await backfillPopulationFromJSON(); }
@@ -216,7 +216,7 @@ export async function retryMissingOsmData() {
         }, processResult, controller.signal);
     } catch (e) { if (e.name !== 'AbortError') console.error("Retry error:", e); }
     finally {
-        if (updated > 0) { bumpModelVersion(); drawAllRoutes(); recalculateModel(); window.saveState?.(); }
+        if (updated > 0) { drawAllRoutes(); recalculateModel(); window.saveState?.(); }
         state.pendingFetches--; isRetryingOsm = false;
         retryAbortController = null;
         setBusyLabel('retry', null);
