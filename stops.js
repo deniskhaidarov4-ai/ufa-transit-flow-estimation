@@ -36,23 +36,21 @@ function findPathsBetween(fromId, toId) {
     return Array.from(uniquePaths.values());
 }
 
-window.toggleAddMode = function() {
-    if (state.isAddMode) {
-        state.isAddMode = false;
-        const btn = document.getElementById('addStopToggle');
-        btn.classList.remove('active');
-        btn.innerText = "👆 Add Stop Mode: OFF";
-        map.getContainer().style.cursor = '';
-        return;
+window.setInteractionMode = function(mode) {
+    if (mode === 'addStop') {
+        if (!state.activeRouteName && !state.inventoryMode) return alert("Select a route first, or enable inventory mode.");
+        if (!window.canEditWorkspace()) return alert("Locked.");
+        if (state.activeRouteName && !window.canEditActiveRoute()) return alert("Locked.");
     }
-    if (!state.activeRouteName && !state.inventoryMode) return alert("Select a route first, or enable inventory mode.");
-    if (!window.canEditWorkspace()) return alert("Locked.");
-    if (state.activeRouteName && !window.canEditActiveRoute()) return alert("Locked.");
-    state.isAddMode = true;
-    const btn = document.getElementById('addStopToggle');
-    btn.classList.add('active');
-    btn.innerText = state.activeRouteName ? "👆 Add Stop Mode: ON" : "👆 Add Inventory Stop Mode: ON";
-    map.getContainer().style.cursor = 'crosshair';
+    state.interactionMode = mode;
+    
+    document.querySelectorAll('.mode-btn').forEach(b => b.classList.remove('active'));
+    document.getElementById(`mode_${mode}`)?.classList.add('active');
+    
+    const mapContainer = document.getElementById('map');
+    if (mode === 'addStop') mapContainer.style.cursor = 'crosshair';
+    else if (mode === 'inspectGrid') mapContainer.style.cursor = 'default';
+    else mapContainer.style.cursor = '';
 };
 
 window.moveStopInRoute = function(index, direction) { 
