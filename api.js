@@ -26,6 +26,12 @@ function estimatePopulation(lat, lon) {
     return Math.max(50, base + Math.floor(hash01(lat, lon) * 200) - 100);
 }
 
+// v2.3.11.1 (A13): Multi-label classification — mirrors classify_poi in
+// generate_osm_baseline.py (Python has authority). Previously this was an
+// else-if chain (single-label), which produced discontinuous attraction
+// mass at the bbox boundary between baseline-processed and Overpass-fallback
+// stops. Now an element contributes to ALL matching categories, matching
+// the Python pipeline.
 function parseStopOSMData(osmElements) {
     if (!osmElements) {
         return { poisSource: 'estimate', residentialRatio: null };
@@ -36,23 +42,39 @@ function parseStopOSMData(osmElements) {
 
     osmElements.forEach(el => {
         const tags = el.tags || {};
+
+        // Residential building counting (matches Python RESIDENTIAL_TAGS handling)
         if (tags.building) {
             totalBuildings++;
             if (['residential', 'apartments', 'house', 'dormitory'].includes(tags.building)) {
                 residentialBuildings++;
             }
         }
-        
-        if (tags.shop || tags.amenity || tags.office || tags.tourism || tags.leisure || tags.landuse) {
-            if (tags.amenity === 'university' || tags.amenity === 'college' || tags.amenity === 'school') { rawPois.edu++; }
-            else if (tags.amenity === 'hospital' || tags.amenity === 'clinic' || tags.amenity === 'pharmacy' || tags.healthcare) { rawPois.health++; }
-            else if (tags.shop || tags.amenity === 'restaurant' || tags.amenity === 'cafe' || tags.amenity === 'bar' || tags.amenity === 'fast_food') { rawPois.retail++; }
-            else if (tags.office || tags.amenity === 'bank' || tags.amenity === 'post_office') { rawPois.office++; }
-            else if (tags.man_made === 'works' || tags.landuse === 'industrial' || tags.building === 'industrial') { rawPois.factory++; }
-            else if (tags.leisure === 'park' || tags.landuse === 'recreation_ground') { rawPois.park++; }
-            else if (tags.amenity === 'theatre' || tags.amenity === 'cinema' || tags.amenity === 'stadium' || tags.leisure === 'sports_centre') { rawPois.culture++; }
-            else if (tags.railway === 'station' || tags.aeroway === 'aerodrome' || tags.amenity === 'bus_station') { rawPois.transport++; }
-        }
+
+        // Multi-label classification (Python: generate_osm_baseline.py → classify_poi)
+        const amenity = tags.amenity;
+        const shop = tags.shop;
+        const office = tags.office;
+        const tourism = tags.tourism;
+        const leisure = tags.leisure;
+        const landuse = tags.landuse;
+        const man_made = tags.man_made;
+        const aeroway = tags.aeroway;
+        const healthcare = tags.healthcare;
+        const building = tags.building;
+
+        const categories = new Set();
+
+        if (amenity === 'university' || amenity === 'college') categories.add('edu');
+        if (amenity === 'hospital' || amenity === 'clinic' || amenity === 'doctors' || amenity === 'dentist' || healthcare) categories.add('health');
+        if (shop || amenity === 'restaurant' || amenity === 'cafe' || amenity === 'bar' || amenity === 'fast_food' || amenity === 'marketplace' || amenity === 'pharmacy') categories.add('retail');
+        if (office || amenity === 'bank' || amenity === 'post_office' || amenity === 'company' || amenity === 'government') categories.add('office');
+        if (man_made === 'works' || landuse === 'industrial' || building === 'industrial') categories.add('factory');
+        if (leisure === 'park' || leisure === 'garden' || leisure === 'playground' || landuse === 'recreation_ground') categories.add('park');
+        if (amenity === 'theatre' || amenity === 'cinema' || amenity === 'stadium' || amenity === 'place_of_worship' || amenity === 'library' || leisure === 'sports_centre' || tourism === 'museum') categories.add('culture');
+        if (amenity === 'bus_station' || aeroway === 'terminal' || building === 'train_station') categories.add('transport');
+
+        for (const cat of categories) rawPois[cat]++;
     });
 
     let residentialRatio = null;
@@ -96,7 +118,13 @@ export async function fetchStopDataBatch(stops, onProgress, onResult, abortSigna
         const i = outsideBboxIndices[k];
         const s = stops[i];
         const hadOsm = osmDataList[k] !== null;
-        if (abortSignal?.aborted && !hadOsm) break;
+
+        // v2.3.11.1 (A7): use `continue` rather than `break` so cached
+        // Overpass results for later stops are still applied. Previously
+        // an abort silently discarded every stop after the first uncached
+        // one, even if those stops had already been returned by
+        // fetchOverpassBatch from its cache.
+        if (abortSignal?.aborted && !hadOsm) continue;
 
         let rawPopulation = getRawJSONPopulation(s.lat, s.lon);
         let populationSource = 'json';
@@ -126,7 +154,9 @@ export async function fetchStopDataBatch(stops, onProgress, onResult, abortSigna
         for (const cat of POI_CATEGORIES) {
             const raw = parsed.rawPois ? (parsed.rawPois[cat] || 0) : 0;
             result['pois_' + cat] = raw;
-            // Attraction for Overpass just uses raw * weight
+            // Attraction for Overpass uses raw * weight (no ghost-pop distribution —
+            // ghost pop is a baseline-only concept; documented in handoff as known
+            // asymmetry for out-of-bbox stops. Not a bug for 2.3.11.1 scope.)
             result['pois_attraction_' + cat] = raw * (state.weights[cat] || 0);
         }
 
