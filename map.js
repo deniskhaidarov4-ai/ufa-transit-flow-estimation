@@ -19,7 +19,15 @@ let activeGridLayerInstance = null;
 let activeGridDataUrl = null;
 let currentRenderedLayer = null;
 
-// Leaflet Legend Control
+// ── Number Formatting ──
+function formatNumberAbbrev(num) {
+    if (typeof num !== 'number' || isNaN(num)) return '0';
+    if (num >= 1e6) return (num / 1e6).toFixed(1).replace(/\.0$/, '') + 'M';
+    if (num >= 1e3) return (num / 1e3).toFixed(1).replace(/\.0$/, '') + 'k';
+    return Math.round(num).toString();
+}
+
+// ── Leaflet Legend Control ──
 let legendControl = L.control({ position: 'bottomright' });
 legendControl.onAdd = function() {
     this._div = L.DomUtil.create('div', 'info legend');
@@ -103,6 +111,11 @@ function renderPopupData(s) {
         if (s.residentialRatio !== null && s.residentialRatio !== undefined) {
             popStr += ` → ${(s.population || 0).toLocaleString()} (${Math.round(s.residentialRatio * 100)}% Res)`;
         }
+        if (s.populationSource) {
+            const color = s.populationSource === 'json' ? '#198754' : (s.populationSource === 'osm' ? '#0d6efd' : '#dc3545');
+            let reason = s.populationSourceReason ? ` (${s.populationSourceReason})` : '';
+            popStr += `<br><span style="font-size:11px;">Src: <span style="color:${color}; font-weight:bold;">${s.populationSource}${reason}</span></span>`;
+        }
         html += `${popStr}<br>`;
     } else {
         html += `<span style="color:#dc3545;">Pop:</span> ${(s.population || 0).toLocaleString()}<br>`;
@@ -146,7 +159,10 @@ export function drawActiveGridLayer() {
     let needsRedraw = (currentRenderedLayer !== layerType) || !activeGridDataUrl;
 
     if (layerType === 'pop') {
-        if (!populationGrid) return;
+        if (!populationGrid) {
+            legendControl.update("Population", "linear-gradient(to right, #ff6400, #ff0000)", "⟳ Loading...", "");
+            return;
+        }
         meta = populationGrid.meta;
         if (needsRedraw) {
             const { data } = populationGrid;
@@ -171,7 +187,10 @@ export function drawActiveGridLayer() {
         bounds = [[meta.south, meta.west], [meta.north, meta.east]];
         legendTitle = "Population"; legendColor = "linear-gradient(to right, #ff6400, #ff0000)";
     } else {
-        if (!baselineGrid || !rawPoiGrid || !attractionPoiGrid) return;
+        if (!baselineGrid || !rawPoiGrid || !attractionPoiGrid) {
+            legendControl.update("POI Data", "linear-gradient(to right, #800080, #ff00ff)", "⟳ Loading...", "");
+            return;
+        }
         meta = baselineGrid.meta;
         if (needsRedraw) {
             const canvas = document.createElement('canvas');
@@ -182,19 +201,22 @@ export function drawActiveGridLayer() {
             for (let i = 0; i < meta.width * meta.height; i++) {
                 const pxIdx = i * 4;
                 let cellValue = 0;
-                let red = 128, green = 0, blue = 128;
+                let red = 128, green = 0, blue = 128; // Default purple
 
                 if (layerType === 'poi_residential') {
                     const actualRow = meta.height - 1 - Math.floor(i / meta.width);
                     const c = i % meta.width;
                     const idxB = (actualRow * meta.width + c) * 9;
                     cellValue = baselineGrid.data[idxB + 8];
-                    red = Math.floor(255 * (1 - cellValue));
-                    green = Math.floor(255 * cellValue);
-                    blue = 0;
+                    // Teal gradient: 0% -> dark teal (0, 50, 50), 100% -> cyan (0, 255, 200)
+                    red = 0;
+                    green = Math.floor(50 + cellValue * 205);
+                    blue = Math.floor(50 + cellValue * 150);
                 } else {
                     if (layerType === 'poi_total') {
                         for (let j = 0; j < 8; j++) cellValue += attractionPoiGrid[i * 8 + j];
+                    } else if (layerType === 'poi_total_raw') {
+                        for (let j = 0; j < 8; j++) cellValue += rawPoiGrid[i * 8 + j];
                     } else {
                         const cat = layerType.replace('poi_', '');
                         const catIdx = POI_CATEGORIES.indexOf(cat);
@@ -219,8 +241,10 @@ export function drawActiveGridLayer() {
         bounds = [[meta.south, meta.west], [meta.north, meta.east]];
         
         if (layerType === 'poi_residential') {
-            legendTitle = "Residential Share"; legendColor = "linear-gradient(to right, #ff0000, #00ff00)";
+            legendTitle = "Residential Share"; legendColor = "linear-gradient(to right, rgb(0, 50, 50), rgb(0, 255, 200))";
             maxVal = 1;
+        } else if (layerType === 'poi_total_raw') {
+            legendTitle = "Total POI Raw Count"; legendColor = "linear-gradient(to right, #000080, #00bfff)";
         } else {
             legendTitle = layerType === 'poi_total' ? "Total POI Attraction" : `POI Attraction: ${layerType.replace('poi_', '').toUpperCase()}`;
             legendColor = "linear-gradient(to right, #800080, #ff00ff)";
@@ -228,15 +252,23 @@ export function drawActiveGridLayer() {
     }
 
     const isPop = layerType === 'pop';
-    const offX = isPop ? (state.populationGridOffset?.x || 0) : (state.baselineGridOffset?.x || 0);
-    const offY = isPop ? (state.populationGridOffset?.y || 0) : (state.baselineGridOffset?.y || 0);
+    const offX = isPop ? (state._previewGridOffset ? state._previewGridOffset.x : (state.populationGridOffset?.x || 0)) : (state._previewBaselineOffset ? state._previewBaselineOffset.x : (state.baselineGridOffset?.x || 0));
+    const offY = isPop ? (state._previewGridOffset ? state._previewGridOffset.y : (state.populationGridOffset?.y || 0)) : (state._previewBaselineOffset ? state._previewBaselineOffset.y : (state.baselineGridOffset?.y || 0));
     
     activeGridLayerInstance = L.imageOverlay(activeGridDataUrl, [
         [meta.south + offY, meta.west + offX],
         [meta.north + offY, meta.east + offX]
     ], { className: 'population-overlay' }).addTo(map);
 
-    legendControl.update(legendTitle, legendColor, 0, Math.round(maxVal));
+    if (maxVal === 0) {
+        legendControl.update(legendTitle, legendColor, "No data", "");
+    } else {
+        if (layerType === 'poi_residential') {
+            legendControl.update(legendTitle, legendColor, "0%", "100%");
+        } else {
+            legendControl.update(legendTitle, legendColor, "0", formatNumberAbbrev(maxVal));
+        }
+    }
 }
 
 export function drawAllRoutes() {
@@ -480,6 +512,83 @@ export function drawAllRoutes() {
         }
     }
 }
+
+// ── Hover Tooltip ──
+let tooltipRAF = null;
+map.on('mousemove', (e) => {
+    if (state.activeGridLayer === 'none' || !activeGridLayerInstance) return;
+    if (tooltipRAF) cancelAnimationFrame(tooltipRAF);
+    tooltipRAF = requestAnimationFrame(() => {
+        const tooltip = document.getElementById('gridHoverTooltip');
+        if (!tooltip) return;
+        
+        let grid, meta, offX, offY, isPop, val;
+        if (state.activeGridLayer === 'pop') {
+            if (!populationGrid) return;
+            grid = populationGrid; meta = grid.meta;
+            offX = state.populationGridOffset?.x || 0; offY = state.populationGridOffset?.y || 0;
+            isPop = true;
+        } else {
+            if (!baselineGrid) return;
+            grid = baselineGrid; meta = grid.meta;
+            offX = state.baselineGridOffset?.x || 0; offY = state.baselineGridOffset?.y || 0;
+            isPop = false;
+        }
+
+        const adjLat = e.latlng.lat - offY;
+        const adjLon = e.latlng.lng - offX;
+        if (adjLat > meta.north || adjLat < meta.south || adjLon < meta.west || adjLon > meta.east) {
+            tooltip.style.display = 'none';
+            return;
+        }
+
+        const dx = (meta.east - meta.west) / meta.width;
+        const dy = (meta.north - meta.south) / meta.height;
+        
+        const col = Math.floor((adjLon - meta.west) / dx);
+        const rowFromNorth = Math.floor((meta.north - adjLat) / dy);
+
+        if (col < 0 || col >= meta.width || rowFromNorth < 0 || rowFromNorth >= meta.height) {
+            tooltip.style.display = 'none';
+            return;
+        }
+
+        if (isPop) {
+            val = grid.data[rowFromNorth * meta.width + col] || 0;
+        } else {
+            const idx = rowFromNorth * meta.width + col;
+            if (state.activeGridLayer === 'poi_residential') {
+                const actualRow = meta.height - 1 - rowFromNorth;
+                val = grid.data[(actualRow * meta.width + col) * 9 + 8] || 0;
+                val = (val * 100).toFixed(0) + '%';
+            } else if (state.activeGridLayer === 'poi_total_raw') {
+                let sum = 0;
+                for(let k=0; k<8; k++) sum += rawPoiGrid[idx * 8 + k] || 0;
+                val = sum;
+            } else if (state.activeGridLayer === 'poi_total') {
+                let sum = 0;
+                for(let k=0; k<8; k++) sum += attractionPoiGrid[idx * 8 + k] || 0;
+                val = sum;
+            } else {
+                const cat = state.activeGridLayer.replace('poi_', '');
+                const catIdx = POI_CATEGORIES.indexOf(cat);
+                val = attractionPoiGrid[idx * 8 + (catIdx >= 0 ? catIdx : 0)] || 0;
+            }
+        }
+
+        tooltip.style.display = 'block';
+        tooltip.innerText = typeof val === 'number' ? formatNumberAbbrev(val) : val;
+        
+        const containerPoint = map.latLngToContainerPoint(e.latlng);
+        tooltip.style.left = (containerPoint.x + 15) + 'px';
+        tooltip.style.top = (containerPoint.y + 15) + 'px';
+    });
+});
+
+map.on('mouseout', () => {
+    const tooltip = document.getElementById('gridHoverTooltip');
+    if (tooltip) tooltip.style.display = 'none';
+});
 
 // ── Drawing editor ──
 function renderDrawingUI() {
