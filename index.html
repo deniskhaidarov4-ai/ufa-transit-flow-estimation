@@ -303,17 +303,26 @@
                 <span>Grid Layer:</span>
                 <select id="gridLayerSelect" style="flex-grow: 1; padding: 4px; font-size: 12px;">
                     <option value="none">None</option>
-                    <option value="pop">GHSL Population</option>
-                    <option value="poi_total">Total POI Attraction</option>
-                    <option value="poi_office">Office Attraction</option>
-                    <option value="poi_retail">Retail Attraction</option>
-                    <option value="poi_factory">Factory Attraction</option>
-                    <option value="poi_health">Health Attraction</option>
-                    <option value="poi_edu">Education Attraction</option>
-                    <option value="poi_park">Park Attraction</option>
-                    <option value="poi_culture">Culture Attraction</option>
-                    <option value="poi_transport">Transport Attraction</option>
-                    <option value="poi_residential">Residential Share</option>
+                    <optgroup label="Population">
+                        <option value="pop">GHSL Population</option>
+                    </optgroup>
+                    <optgroup label="Total POI">
+                        <option value="poi_total">Total POI Attraction</option>
+                        <option value="poi_total_raw">Total POI Raw Count</option>
+                    </optgroup>
+                    <optgroup label="Category Attraction">
+                        <option value="poi_office">Office Attraction</option>
+                        <option value="poi_retail">Retail Attraction</option>
+                        <option value="poi_factory">Factory Attraction</option>
+                        <option value="poi_health">Health Attraction</option>
+                        <option value="poi_edu">Education Attraction</option>
+                        <option value="poi_park">Park Attraction</option>
+                        <option value="poi_culture">Culture Attraction</option>
+                        <option value="poi_transport">Transport Attraction</option>
+                    </optgroup>
+                    <optgroup label="Land Use">
+                        <option value="poi_residential">Residential Share</option>
+                    </optgroup>
                 </select>
             </div>
             <button id="openGridOffsetBtn" class="action-btn secondary" style="display: none; width: 100%; font-size: 12px; padding: 6px; margin-top: 5px;">📐 Align Grid</button>
@@ -382,6 +391,7 @@
     </div>
 
     <div id="map"></div>
+    <div id="gridHoverTooltip"></div>
     <div id="busyIndicator" class="busy-indicator">⟳ Recalculating…</div>
 
     <div id="drawingWidget">
