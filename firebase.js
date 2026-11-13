@@ -1,6 +1,7 @@
 import { state, SCHEMA_VERSION, POI_CATEGORIES, zeroPoiFields } from './state.js';
 import { initLayerGroups, updateAllLayerVisibilities } from './map.js';
 import { applyHydratedWorkspace, migrateStopDatabase, runBeta0MigrationIfNeeded } from './hydration.js';
+import { computeEffectiveGrids } from './baseline.js';
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut, setPersistence, browserLocalPersistence } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
@@ -152,6 +153,13 @@ export function setupRealtimeListener() {
 
             const result = applyHydratedWorkspace(parsed);
 
+            // v2.3.11.1 (BUG-2): recompute effective grids now that weights,
+            // ghostPopScale, and grid offsets have been restored from the
+            // workspace payload. The initial app.js bootstrap computes grids
+            // with defaults; without this call, the map, inspector, and
+            // backfill all reflect stale values on first paint.
+            try { computeEffectiveGrids(); } catch (e) { console.warn("Post-hydration computeEffectiveGrids failed:", e); }
+
             if (result.hasCorruptedStops || result.migratedPaths || result.migratedCount > 0) {
                 if (result.hasCorruptedStops) console.warn(`Cleaned corrupted stops from memory. Saving to DB...`);
                 if (result.migratedCount > 0) console.log(`Migrated ${result.migratedCount} stop(s) to 8-category schema. Saving to DB...`);
@@ -185,6 +193,12 @@ export function setupRealtimeListener() {
             }, 2000);
         } catch (e) {
             console.error("Hydration failed:", e);
+            // v2.3.11.1 (BUG-9): restore isHydrated so saveState isn't
+            // silently blocked. The banner tells the user to recover via
+            // Import Backup; if they ignore it and hit Save, they'll write
+            // their current in-memory state to the cloud — which is their
+            // responsibility at that point, and better than being stuck.
+            state.isHydrated = true;
             const banner = document.getElementById('populationErrorBanner');
             if (banner) {
                 banner.innerText = "⚠️ Workspace data could not be parsed. Use Import Backup to restore from local JSON, or contact the workspace owner.";
