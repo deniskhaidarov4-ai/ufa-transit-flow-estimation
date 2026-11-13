@@ -186,11 +186,13 @@ export function populateGlobalCalibration() {
             row.appendChild(nameEl); row.appendChild(inputEl); row.appendChild(metaEl);
             container.appendChild(row);
 
+            let calibTimer = null;
             inputEl.addEventListener('input', () => {
                 const v = parseFloat(inputEl.value);
                 route.annualRidership = isNaN(v) || v < 0 ? 0 : v;
                 updateCalibRowMeta(op, rte, metaEl);
-                updateCalibSummary();
+                if (calibTimer) clearTimeout(calibTimer);
+                calibTimer = setTimeout(updateCalibSummary, 300);
             });
             updateCalibRowMeta(op, rte, metaEl);
         }
