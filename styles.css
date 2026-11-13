@@ -178,21 +178,21 @@ th { background: #f1f3f5; font-weight: 600; color: #495057; }
 .mirror-row .status-dot.error { background: #dc3545; }
 @keyframes pulse { 0% { opacity: 1; } 50% { opacity: 0.4; } 100% { opacity: 1; } }
 
-/* v2.3.10: Grid Hover Tooltip & Legend Spacing */
+/* v2.3.10: Grid Hover Tooltip */
 #gridHoverTooltip {
     display: none;
     position: absolute;
+    bottom: 60px; 
+    right: 20px;
     background: rgba(33, 37, 41, 0.9);
     color: white;
-    padding: 4px 8px;
-    border-radius: 4px;
-    font-size: 12px;
+    padding: 8px 12px;
+    border-radius: 6px;
+    font-size: 14px;
     font-weight: bold;
     pointer-events: none;
     z-index: 2000;
     box-shadow: 0 2px 5px rgba(0,0,0,0.3);
     white-space: nowrap;
-}
-.leaflet-bottom.leaflet-right {
-    margin-bottom: 50px; /* Move above busy indicator */
+    text-align: center;
 }
