@@ -1,4 +1,4 @@
-// v2.3.10: Grid features, teal residential, tooltip, dead code cleanup.
+// v2.3.10: Grid features, teal residential, click inspector, 3-way mode toggle.
 export const POI_CATEGORIES = ['office', 'retail', 'factory', 'health', 'edu', 'park', 'culture', 'transport'];
 
 // v1 = pre-2.3.5b. v2 = 8-category POI schema. v3 = activeGridLayer. v4 = Baseline effective population & POI grids.
@@ -26,7 +26,7 @@ export const state = {
     _previewBaselineOffset: null,
     _alignTarget: 'pop',
     inventoryMode: false,
-    isAddMode: false, 
+    interactionMode: 'default', // 'default' | 'addStop' | 'inspectGrid'
     routeLayerGroups: {},  
     allMyWorkspaces: [],
     currentWorkspaceOwnerId: null,
@@ -42,7 +42,7 @@ export const state = {
     modelConstants: { speedKmH: 18.0, waitTimeMin: 1.5, gravityScale: 0.01 },
     weights: { office: 3.5, retail: 2.0, factory: 2.0, health: 3.0, edu: 4.0, park: 1.0, culture: 2.0, transport: 5.0 },
     ghostPopScale: 200,
-    modelVersion: 1, // Restored for voronoi.js compatibility
+    modelVersion: 1,
     segmentCache: {},
     segmentOverrides: {},
     segmentCacheVersion: 0,
