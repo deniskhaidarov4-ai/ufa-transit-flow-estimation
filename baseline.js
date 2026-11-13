@@ -1,5 +1,5 @@
-// baseline.js — v2.3.11: Geographic alignment for effective grids.
-import { getDistance } from './geo.js';
+// baseline.js — v2.3.11: Geographic alignment for effective grids via Web Mercator.
+import { getDistance, getMercatorY } from './geo.js';
 import { state, POI_CATEGORIES } from './state.js';
 import { populationGrid, getRawJSONPopulation } from './grid.js';
 
@@ -65,7 +65,6 @@ function getNeighborWeightedProportions(colB, rowFromNorthB) {
     const data = baselineGrid.data;
     const weights = state.weights || { office: 3.5, retail: 2.0, factory: 2.0, health: 3.0, edu: 4.0, park: 1.0, culture: 2.0, transport: 5.0 };
     
-    // 3x3 search only (radii = [1])
     const radii = [1];
     for (const r of radii) {
         let totalWeighted = 0;
@@ -114,30 +113,27 @@ export function computeEffectiveGrids() {
     const baseOffX = state.baselineGridOffset?.x || 0;
     const baseOffY = state.baselineGridOffset?.y || 0;
 
-    // 1. Distribute GHSL pop into OSM cells geographically
-    const dxP = (metaP.east - metaP.west) / metaP.width;
-    const dyP = (metaP.north - metaP.south) / metaP.height;
-    const dxB = (metaB.east - metaB.west) / metaB.width;
-    const dyB = (metaB.north - metaB.south) / metaB.height;
+    const yTopB = getMercatorY(metaB.north + baseOffY);
+    const yBotB = getMercatorY(metaB.south + baseOffY);
+    const yDeltaB = yTopB - yBotB;
 
+    // 1. Distribute GHSL pop into OSM cells geographically
     for (let r = 0; r < metaP.height; r++) {
         for (let c = 0; c < metaP.width; c++) {
             const idxP = r * metaP.width + c;
             const rawPop = Number(populationGrid.data[idxP] || 0);
             if (rawPop <= 0) continue;
 
-            // Calculate true geographic center of the GHSL cell
-            const cellLat = metaP.north - (r + 0.5) * dyP;
-            const cellLon = metaP.west + (c + 0.5) * dxP;
+            const cellLat = metaP.north - (r + 0.5) * ((metaP.north - metaP.south) / metaP.height);
+            const cellLon = metaP.west + (c + 0.5) * ((metaP.east - metaP.west) / metaP.width);
+            
             const trueLat = cellLat + popOffY;
             const trueLon = cellLon + popOffX;
 
-            // Map to OSM grid using baseline offset
-            const adjLatB = trueLat - baseOffY;
-            const adjLonB = trueLon - baseOffX;
-
-            let colB = Math.floor((adjLonB - metaB.west) / dxB);
-            let rowFromNorthB = Math.floor((metaB.north - adjLatB) / dyB);
+            const yPoint = getMercatorY(trueLat);
+            
+            let rowFromNorthB = Math.floor((yTopB - yPoint) / yDeltaB * metaB.height);
+            let colB = Math.floor((trueLon - (metaB.west + baseOffX)) / (metaB.east - metaB.west) * metaB.width);
 
             if (colB >= 0 && colB < metaB.width && rowFromNorthB >= 0 && rowFromNorthB < metaB.height) {
                 const actualRowB = metaB.height - 1 - rowFromNorthB;
@@ -188,7 +184,6 @@ export function computeEffectiveGrids() {
                         attractionPoiGrid[pxIdxB * 8 + k] = scaledGhost * (neighbors.sums[cat] / neighbors.totalWeighted);
                     }
                 } else {
-                    // Fallback: if 3x3 search misses all POIs, drop the ghost pop entirely to avoid fake POIs in rural areas.
                     for (let k = 0; k < 8; k++) {
                         attractionPoiGrid[pxIdxB * 8 + k] = rawPoiGrid[pxIdxB * 8 + k];
                     }
@@ -213,20 +208,26 @@ export function getEffectivePopulation(lat, lon) {
 
     if (adjLat > north || adjLat < south || adjLon < west || adjLon > east) return null;
     
-    const { dx, dy } = resolveGridStep(meta, adjLat);
+    const yTop = getMercatorY(north);
+    const yBottom = getMercatorY(south);
+    const yDelta = yTop - yBottom;
+    
     const latRad = 400 / 111320;
     const lonRad = 400 / (111320 * Math.max(0.1, Math.cos(adjLat * Math.PI / 180)));
     
-    let minRow = Math.max(0, Math.floor((north - (adjLat + latRad)) / dy));
-    let maxRow = Math.min(height - 1, Math.ceil((north - (adjLat - latRad)) / dy));
-    let minCol = Math.max(0, Math.floor(((adjLon - lonRad) - west) / dx));
-    let maxCol = Math.min(width - 1, Math.ceil(((adjLon + lonRad) - west) / dx));
+    const yMax = getMercatorY(adjLat + latRad);
+    const yMin = getMercatorY(adjLat - latRad);
+
+    let minRow = Math.max(0, Math.floor((yTop - yMax) / yDelta * height));
+    let maxRow = Math.min(height - 1, Math.ceil((yTop - yMin) / yDelta * height));
+    let minCol = Math.max(0, Math.floor(((adjLon - lonRad) - west) / (east - west) * width));
+    let maxCol = Math.min(width - 1, Math.ceil(((adjLon + lonRad) - west) / (east - west) * width));
 
     let total = 0;
     for (let r = minRow; r <= maxRow; r++) {
-        const pLat = north - (r + 0.5) * dy;
+        const pLat = north - (r + 0.5) * ((north - south) / height);
         for (let c = minCol; c <= maxCol; c++) {
-            const pLon = west + (c + 0.5) * dx;
+            const pLon = west + (c + 0.5) * ((east - west) / width);
             if (getDistance(adjLat, adjLon, pLat, pLon) * 1000 <= 400) {
                 total += effectivePopGrid[r * width + c];
             }
@@ -247,24 +248,29 @@ export function getBaselineData(lat, lon) {
 
     if (adjLat > north || adjLat < south || adjLon < west || adjLon > east) return null;
     
-    const { dx, dy } = resolveGridStep(meta, adjLat);
+    const yTop = getMercatorY(north);
+    const yBottom = getMercatorY(south);
+    const yDelta = yTop - yBottom;
     
     const latRad = 400 / 111320;
     const lonRad = 400 / (111320 * Math.max(0.1, Math.cos(adjLat * Math.PI / 180)));
     
-    let minRow = Math.max(0, Math.floor((north - (adjLat + latRad)) / dy));
-    let maxRow = Math.min(height - 1, Math.ceil((north - (adjLat - latRad)) / dy));
-    let minCol = Math.max(0, Math.floor(((adjLon - lonRad) - west) / dx));
-    let maxCol = Math.min(width - 1, Math.ceil(((adjLon + lonRad) - west) / dx));
+    const yMax = getMercatorY(adjLat + latRad);
+    const yMin = getMercatorY(adjLat - latRad);
+
+    let minRow = Math.max(0, Math.floor((yTop - yMax) / yDelta * height));
+    let maxRow = Math.min(height - 1, Math.ceil((yTop - yMin) / yDelta * height));
+    let minCol = Math.max(0, Math.floor(((adjLon - lonRad) - west) / (east - west) * width));
+    let maxCol = Math.min(width - 1, Math.ceil(((adjLon + lonRad) - west) / (east - west) * width));
     
     const raw = { office: 0, retail: 0, factory: 0, health: 0, edu: 0, park: 0, culture: 0, transport: 0 };
     const attr = { office: 0, retail: 0, factory: 0, health: 0, edu: 0, park: 0, culture: 0, transport: 0 };
     let cellCount = 0;
 
     for (let r = minRow; r <= maxRow; r++) {
-        const pLat = north - (r + 0.5) * dy;
+        const pLat = north - (r + 0.5) * ((north - south) / height);
         for (let c = minCol; c <= maxCol; c++) {
-            const pLon = west + (c + 0.5) * dx;
+            const pLon = west + (c + 0.5) * ((east - west) / width);
             if (getDistance(adjLat, adjLon, pLat, pLon) * 1000 <= 400) {
                 const idx = (r * width + c);
                 for (let k = 0; k < 8; k++) {
