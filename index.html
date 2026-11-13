@@ -343,7 +343,14 @@
         </div>
 
         <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
-        <button id="addStopToggle" class="add-stop-btn">👆 Add Stop / Waypoint Mode: OFF</button>
+        
+        <!-- 3-Way Mode Toggle -->
+        <div class="mode-toggle-container">
+            <button id="mode_default" class="mode-btn active" onclick="window.setInteractionMode('default')">🖱️ Default</button>
+            <button id="mode_addStop" class="mode-btn" onclick="window.setInteractionMode('addStop')">📍 Add Stop</button>
+            <button id="mode_inspectGrid" class="mode-btn" onclick="window.setInteractionMode('inspectGrid')">🔍 Inspect Grid</button>
+        </div>
+
         <button id="retryMissingOsmBtn" class="action-btn warning" style="display: none; width: 100%; margin-top: 5px;">🔄 Retry Missing OSM Data</button>
 
         <div style="display: flex; gap: 10px; margin-top: 5px;">
@@ -391,7 +398,6 @@
     </div>
 
     <div id="map"></div>
-    <div id="gridHoverTooltip"></div>
     <div id="busyIndicator" class="busy-indicator">⟳ Recalculating…</div>
 
     <div id="drawingWidget">
