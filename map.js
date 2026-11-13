@@ -4,12 +4,13 @@ import { computeRouteOD, bumpStopVersion, invalidateSegmentsForStop, recalculate
 import { fetchStopData } from './api.js';
 import { getDistance } from './geo.js';
 import { populationGrid } from './grid.js';
-import { baselineGrid, rawPoiGrid, attractionPoiGrid } from './baseline.js';
+import { baselineGrid, rawPoiGrid, attractionPoiGrid, resolveGridStep } from './baseline.js';
 
 export { map };
 
 export const globalMarkerLayer = L.layerGroup().addTo(map); 
 export const catchmentLayer = L.layerGroup().addTo(map);
+export const popupCatchmentLayer = L.layerGroup().addTo(map);
 
 let drawingLayer = L.layerGroup().addTo(map);
 let drawingMarkers = [];
@@ -62,7 +63,9 @@ export function updateAllLayerVisibilities() {
             else if (!isVisible && map.hasLayer(state.routeLayerGroups[key])) map.removeLayer(state.routeLayerGroups[key]);
         }
     }
-    if (!map.hasLayer(globalMarkerLayer)) map.addLayer(globalMarkerLayer); if (!map.hasLayer(catchmentLayer)) map.addLayer(catchmentLayer);
+    if (!map.hasLayer(globalMarkerLayer)) map.addLayer(globalMarkerLayer); 
+    if (!map.hasLayer(catchmentLayer)) map.addLayer(catchmentLayer);
+    if (!map.hasLayer(popupCatchmentLayer)) map.addLayer(popupCatchmentLayer);
 }
 
 function computeVisibleStopIds() {
@@ -124,9 +127,6 @@ export function drawActiveGridLayer() {
         map.removeLayer(activeGridLayerInstance);
     }
     
-    const tooltip = document.getElementById('gridHoverTooltip');
-    if (tooltip) tooltip.style.display = 'none';
-
     if (state.activeGridLayer === 'none') {
         activeGridDataUrl = null;
         currentRenderedLayer = null;
@@ -147,7 +147,8 @@ export function drawActiveGridLayer() {
             const ctx = canvas.getContext('2d');
             const imgData = ctx.createImageData(meta.width, meta.height);
             for (let i = 0; i < data.length; i++) {
-                const val = data[i]; const idx = i * 4;
+                const val = Number(data[i] || 0);
+                const idx = i * 4;
                 if (val > 0) {
                     imgData.data[idx] = 255;
                     imgData.data[idx+1] = Math.max(0, 100 - val);
@@ -178,8 +179,7 @@ export function drawActiveGridLayer() {
                     const actualRow = meta.height - 1 - Math.floor(i / meta.width);
                     const c = i % meta.width;
                     const idxB = (actualRow * meta.width + c) * 9;
-                    cellValue = baselineGrid.data[idxB + 8] || 0;
-                    // Teal gradient: 0% -> dark teal (0, 50, 50), 100% -> cyan (0, 255, 200)
+                    cellValue = Number(baselineGrid.data[idxB + 8] || 0);
                     red = 0;
                     green = Math.floor(50 + cellValue * 205);
                     blue = Math.floor(50 + cellValue * 150);
@@ -221,7 +221,7 @@ export function drawActiveGridLayer() {
 }
 
 export function drawAllRoutes() {
-    globalMarkerLayer.clearLayers(); catchmentLayer.clearLayers(); 
+    globalMarkerLayer.clearLayers(); catchmentLayer.clearLayers(); popupCatchmentLayer.clearLayers();
     drawActiveGridLayer();
     
     const canEditGlobally = !state.isViewingShared && !state.isWorkspaceLocked;
@@ -370,6 +370,10 @@ export function drawAllRoutes() {
                 }
                 marker.bindPopup(popupHTML);
                 marker.on('popupopen', () => { 
+                    popupCatchmentLayer.clearLayers();
+                    if (!s.isWaypoint && !isNaN(s.lat) && !isNaN(s.lon)) {
+                        L.circle([s.lat, s.lon], { radius: 400, color: '#0d6efd', fillColor: '#0d6efd', fillOpacity: 0.15, weight: 2, dashArray: '4, 4' }).addTo(popupCatchmentLayer);
+                    }
                     const popupEl = marker.getPopup()?.getElement(); 
                     if (!popupEl) return;
                     popupEl.querySelector('.toggle-stop-mode-btn')?.addEventListener('click', () => window.toggleStopMode(id)); 
@@ -378,6 +382,9 @@ export function drawAllRoutes() {
                     popupEl.querySelector('.remove-stop-btn')?.addEventListener('click', () => window.removeStopFromRoute(id)); 
                     popupEl.querySelector('.delete-stop-btn')?.addEventListener('click', () => window.deleteStopGlobally(id)); 
                     popupEl.querySelector('.add-stop-btn')?.addEventListener('click', () => window.addStopToActiveRoute(id)); 
+                });
+                marker.on('popupclose', () => {
+                    popupCatchmentLayer.clearLayers();
                 });
             } catch (err) { console.error("Error drawing marker:", id, err); }
         }
@@ -462,314 +469,89 @@ export function drawAllRoutes() {
     }
 }
 
-// ── Hover Tooltip ──
-let tooltipRAF = null;
-map.on('mousemove', (e) => {
+// ── Grid Inspector ──
+function openGridInspector(latlng) {
     if (state.activeGridLayer === 'none') return;
     
-    if (tooltipRAF) cancelAnimationFrame(tooltipRAF);
-    tooltipRAF = requestAnimationFrame(() => {
-        const tooltip = document.getElementById('gridHoverTooltip');
-        if (!tooltip) return;
+    let grid, meta, offX, offY, isPop;
+    if (state.activeGridLayer === 'pop') {
+        if (!populationGrid) return;
+        grid = populationGrid; meta = grid.meta;
+        offX = state.populationGridOffset?.x || 0; offY = state.populationGridOffset?.y || 0;
+        isPop = true;
+    } else {
+        if (!baselineGrid) return;
+        grid = baselineGrid; meta = grid.meta;
+        offX = state.baselineGridOffset?.x || 0; offY = state.baselineGridOffset?.y || 0;
+        isPop = false;
+    }
+
+    const adjLat = latlng.lat - offY;
+    const adjLon = latlng.lng - offX;
+    
+    if (adjLat > meta.north || adjLat < meta.south || adjLon < meta.west || adjLon > meta.east) return;
+
+    const { dx, dy } = resolveGridStep(meta, adjLat);
+    
+    const col = Math.floor((adjLon - meta.west) / dx);
+    const rowFromNorth = Math.floor((meta.north - adjLat) / dy);
+
+    if (col < 0 || col >= meta.width || rowFromNorth < 0 || rowFromNorth >= meta.height) return;
+
+    let html = `<div style="font-size:12px; min-width:180px;">`;
+    const layerName = document.getElementById('gridLayerSelect').options[document.getElementById('gridLayerSelect').selectedIndex].text;
+
+    if (isPop) {
+        let val = Number(grid.data[rowFromNorth * meta.width + col] || 0);
         
-        let grid, meta, offX, offY, isPop;
-        if (state.activeGridLayer === 'pop') {
-            if (!populationGrid) return;
-            grid = populationGrid; meta = grid.meta;
-            offX = state.populationGridOffset?.x || 0; offY = state.populationGridOffset?.y || 0;
-            isPop = true;
-        } else {
-            if (!baselineGrid) return;
-            grid = baselineGrid; meta = grid.meta;
-            offX = state.baselineGridOffset?.x || 0; offY = state.baselineGridOffset?.y || 0;
-            isPop = false;
-        }
-
-        const adjLat = e.latlng.lat - offY;
-        const adjLon = e.latlng.lng - offX;
-        if (adjLat > meta.north || adjLat < meta.south || adjLon < meta.west || adjLon > meta.east) {
-            tooltip.style.display = 'none';
-            return;
-        }
-
-        const dx = (meta.east - meta.west) / meta.width;
-        const dy = (meta.north - meta.south) / meta.height;
-        
-        const col = Math.floor((adjLon - meta.west) / dx);
-        const rowFromNorth = Math.floor((meta.north - adjLat) / dy);
-
-        if (col < 0 || col >= meta.width || rowFromNorth < 0 || rowFromNorth >= meta.height) {
-            tooltip.style.display = 'none';
-            return;
-        }
-
-        let displayStr = '';
-        if (isPop) {
-            let val = grid.data[rowFromNorth * meta.width + col] || 0;
-            
-            // Adjust by residential share from baselineGrid if available
-            if (baselineGrid) {
-                const bMeta = baselineGrid.meta;
-                if (adjLat <= bMeta.north && adjLat >= bMeta.south && adjLon >= bMeta.west && adjLon <= bMeta.east) {
-                    const bDx = (bMeta.east - bMeta.west) / bMeta.width;
-                    const bDy = (bMeta.north - bMeta.south) / bMeta.height;
-                    const bCol = Math.floor((adjLon - bMeta.west) / bDx);
-                    const bRowFromNorth = Math.floor((bMeta.north - adjLat) / bDy);
-                    if (bCol >= 0 && bCol < bMeta.width && bRowFromNorth >= 0 && bRowFromNorth < bMeta.height) {
-                        const bActualRow = bMeta.height - 1 - bRowFromNorth;
-                        const resShare = baselineGrid.data[(bActualRow * bMeta.width + bCol) * 9 + 8] || 0;
-                        if (resShare > 0.01) val = val / resShare;
-                    }
+        if (baselineGrid) {
+            const bMeta = baselineGrid.meta;
+            if (adjLat <= bMeta.north && adjLat >= bMeta.south && adjLon >= bMeta.west && adjLon <= bMeta.east) {
+                const bDxDy = resolveGridStep(bMeta, adjLat);
+                const bCol = Math.floor((adjLon - bMeta.west) / bDxDy.dx);
+                const bRowFromNorth = Math.floor((bMeta.north - adjLat) / bDxDy.dy);
+                if (bCol >= 0 && bCol < bMeta.width && bRowFromNorth >= 0 && bRowFromNorth < bMeta.height) {
+                    const bActualRow = bMeta.height - 1 - bRowFromNorth;
+                    const resShare = Number(baselineGrid.data[(bActualRow * bMeta.width + bCol) * 9 + 8] || 0);
+                    if (resShare > 0.01) val = val / resShare;
                 }
             }
-            
-            const density = Math.round(val * 100);
-            displayStr = `${density.toLocaleString()} /km²`;
-        } else {
-            const idx = rowFromNorth * meta.width + col;
-            if (state.activeGridLayer === 'poi_residential') {
-                const actualRow = meta.height - 1 - rowFromNorth;
-                const flatIdx = (actualRow * meta.width + col) * 9 + 8;
-                let rawVal = flatIdx >= 0 && flatIdx < grid.data.length ? grid.data[flatIdx] : 0;
-                if (typeof rawVal !== 'number') rawVal = 0;
-                
-                displayStr = (rawVal * 100).toFixed(1) + '%';
-                if (displayStr === '0.0%') displayStr = '0%';
-            } else if (state.activeGridLayer === 'poi_total_raw') {
-                let sum = 0;
-                for(let k=0; k<8; k++) sum += rawPoiGrid[idx * 8 + k] || 0;
-                displayStr = formatNumberAbbrev(sum);
-            } else if (state.activeGridLayer === 'poi_total') {
-                let sum = 0;
-                for(let k=0; k<8; k++) sum += attractionPoiGrid[idx * 8 + k] || 0;
-                displayStr = formatNumberAbbrev(sum);
-            } else {
-                const cat = state.activeGridLayer.replace('poi_', '');
-                const catIdx = POI_CATEGORIES.indexOf(cat);
-                const val = attractionPoiGrid[idx * 8 + (catIdx >= 0 ? catIdx : 0)] || 0;
-                displayStr = formatNumberAbbrev(val);
-            }
         }
-
-        tooltip.style.display = 'block';
-        tooltip.innerText = displayStr;
-    });
-});
-
-map.on('mouseout', () => {
-    const tooltip = document.getElementById('gridHoverTooltip');
-    if (tooltip) tooltip.style.display = 'none';
-});
-
-// ── Drawing editor ──
-function renderDrawingUI() {
-    drawingLayer.clearLayers();
-    drawingMarkers = [];
-    
-    const key = state.drawingSegmentKey;
-    if (!key) return;
-    const parts = key.split('||');
-    const s1 = state.stopDatabase[parts[0]];
-    const s2 = state.stopDatabase[parts[1]];
-
-    document.getElementById('dwTitle').innerText = `${s1.name} ➡️ ${s2.name}`;
-    const list = document.getElementById('dwVertexList');
-    list.innerHTML = '';
-
-    state.drawingVertices.forEach((v, i) => {
-        const isStart = i === 0;
-        const isEnd = i === state.drawingVertices.length - 1;
         
-        const color = (isStart || isEnd) ? '#dc3545' : '#0d6efd';
-        const icon = L.divIcon({
-            className: 'drawing-vertex-icon',
-            html: `<div style="width:12px; height:12px; border-radius:50%; background:${color}; border:2px solid white; box-shadow:0 0 4px rgba(0,0,0,0.5);"></div>`,
-            iconSize: [12, 12],
-            iconAnchor: [6, 6]
-        });
-
-        const marker = L.marker([v.lat, v.lng], { icon: icon, draggable: true }).addTo(drawingLayer);
-        
-        marker.on('drag', function(e) {
-            const newLatLng = e.target.getLatLng();
-            state.drawingVertices[i] = { lat: newLatLng.lat, lng: newLatLng.lng };
-            updateDrawingPolyline();
-        });
-
-        drawingMarkers.push(marker);
-
-        const li = document.createElement('div');
-        li.className = 'dw-list-item';
-        li.innerHTML = `<span>${isStart || isEnd ? '🛑 ' : '• '} Vertex ${i + 1}</span>`;
-        list.appendChild(li);
-    });
-
-    if (window.dwSortable) window.dwSortable.destroy();
-    window.dwSortable = new Sortable(list, {
-        animation: 150,
-        onEnd: function(evt) {
-            const item = state.drawingVertices.splice(evt.oldIndex, 1)[0];
-            state.drawingVertices.splice(evt.newIndex, 0, item);
-            renderDrawingUI();
-        }
-    });
-
-    updateDrawingPolyline();
-}
-
-function updateDrawingPolyline() {
-    if (previewPolyline) map.removeLayer(previewPolyline);
-    const latlngs = state.drawingVertices.map(v => [v.lat, v.lng]);
-    if (latlngs.length >= 2) {
-        previewPolyline = L.polyline(latlngs, { color: '#198754', weight: 5, opacity: 0.8 }).addTo(map);
-    }
-}
-
-window.startSegmentDraw = function(key) {
-    if (!window.canEditActiveRoute()) return;
-    state.drawingMode = true;
-    state.drawingSegmentKey = key;
-    const parts = key.split('||');
-    const s1 = state.stopDatabase[parts[0]];
-    const s2 = state.stopDatabase[parts[1]];
-    
-    if (state.segmentOverrides[key] && state.segmentOverrides[key].path) {
-        state.drawingVertices = state.segmentOverrides[key].path.map(pt => ({ lat: pt[0], lng: pt[1] }));
+        const density = Math.round(val * 100);
+        html += `<b>${layerName}</b><br>Density: <b>${density.toLocaleString()} /km²</b><br><small style="color:#6c757d;">Raw: ${Number(grid.data[rowFromNorth * meta.width + col] || 0).toLocaleString()}</small>`;
     } else {
-        const v1 = { lat: s1.trajectoryLat !== undefined ? s1.trajectoryLat : s1.lat, lng: s1.trajectoryLon !== undefined ? s1.trajectoryLon : s1.lon };
-        const v2 = { lat: s2.trajectoryLat !== undefined ? s2.trajectoryLat : s2.lat, lng: s2.trajectoryLon !== undefined ? s2.trajectoryLon : s2.lon };
-        state.drawingVertices = [v1, v2];
-    }
-    
-    document.getElementById('drawingWidget').style.display = 'flex';
-    map.getContainer().style.cursor = 'crosshair';
-    renderDrawingUI();
-};
-
-window.cancelSegmentDraw = function() {
-    state.drawingMode = false;
-    state.drawingSegmentKey = null;
-    state.drawingVertices = [];
-    document.getElementById('drawingWidget').style.display = 'none';
-    map.getContainer().style.cursor = '';
-    drawingLayer.clearLayers();
-    if (previewPolyline) { map.removeLayer(previewPolyline); previewPolyline = null; }
-};
-
-window.commitSegmentDraw = function() {
-    if (state.drawingVertices.length < 2) return alert("Need at least 2 vertices.");
-    const key = state.drawingSegmentKey;
-    if (!key) return;
-    
-    const parts = key.split('||');
-    const s1 = state.stopDatabase[parts[0]];
-    const s2 = state.stopDatabase[parts[1]];
-
-    const startV = state.drawingVertices[0];
-    const endV = state.drawingVertices[state.drawingVertices.length - 1];
-
-    const s1Moved = Math.abs(startV.lat - s1.lat) > 1e-6 || Math.abs(startV.lng - s1.lon) > 1e-6;
-    const s2Moved = Math.abs(endV.lat - s2.lat) > 1e-6 || Math.abs(endV.lng - s2.lon) > 1e-6;
-
-    if (s1Moved) {
-        if (s1.isWaypoint) {
-            s1.lat = startV.lat;
-            s1.lon = startV.lng;
-            delete s1.trajectoryLat;
-            delete s1.trajectoryLon;
-            bumpStopVersion(s1.id);
-            for (const k in state.segmentCache) {
-                if (k.startsWith(s1.id + '||') || k.endsWith('||' + s1.id)) delete state.segmentCache[k];
-            }
+        const idx = rowFromNorth * meta.width + col;
+        if (state.activeGridLayer === 'poi_residential') {
+            const actualRow = meta.height - 1 - rowFromNorth;
+            const flatIdx = (actualRow * meta.width + col) * 9 + 8;
+            let rawVal = Number(grid.data[flatIdx] || 0);
+            html += `<b>${layerName}</b><br>Share: <b>${(rawVal * 100).toFixed(1)}%</b>`;
         } else {
-            s1.trajectoryLat = startV.lat;
-            s1.trajectoryLon = startV.lng;
-        }
-    } else {
-        delete s1.trajectoryLat;
-        delete s1.trajectoryLon;
-    }
-
-    if (s2Moved) {
-        if (s2.isWaypoint) {
-            s2.lat = endV.lat;
-            s2.lon = endV.lng;
-            delete s2.trajectoryLat;
-            delete s2.trajectoryLon;
-            bumpStopVersion(s2.id);
-            for (const k in state.segmentCache) {
-                if (k.startsWith(s2.id + '||') || k.endsWith('||' + s2.id)) delete state.segmentCache[k];
+            // POI Layer
+            html += `<b>${layerName}</b><br><hr style="margin:4px 0; border:0; border-top:1px solid #dee2e6;"><table style="width:100%; font-size:11px; border-collapse:collapse;">
+                <tr style="background:#f8f9fa; text-align:left;"><th>Cat</th><th style="text-align:right;">Raw</th><th style="text-align:right;">Attr</th></tr>`;
+            let totalRaw = 0, totalAttr = 0;
+            for (let k=0; k<8; k++) {
+                const cat = POI_CATEGORIES[k];
+                const raw = Number(rawPoiGrid[idx * 8 + k] || 0);
+                const attr = Number(attractionPoiGrid[idx * 8 + k] || 0);
+                totalRaw += raw; totalAttr += attr;
+                if (raw > 0 || attr > 0) {
+                    const catName = cat.charAt(0).toUpperCase() + cat.slice(1);
+                    html += `<tr><td>${catName}</td><td style="text-align:right;">${raw}</td><td style="text-align:right;">${formatNumberAbbrev(attr)}</td></tr>`;
+                }
             }
-        } else {
-            s2.trajectoryLat = endV.lat;
-            s2.trajectoryLon = endV.lng;
-        }
-    } else {
-        delete s2.trajectoryLat;
-        delete s2.trajectoryLon;
-    }
-
-    for (const k in state.segmentOverrides) {
-        if (k === key) continue; 
-        const partsK = k.split('||');
-        const coord1 = [s1.trajectoryLat || s1.lat, s1.trajectoryLon || s1.lon];
-        const coord2 = [s2.trajectoryLat || s2.lat, s2.trajectoryLon || s2.lon];
-
-        if (partsK[0] === s1.id) state.segmentOverrides[k].path[0] = coord1;
-        if (partsK[1] === s1.id) {
-            const p = state.segmentOverrides[k].path;
-            p[p.length - 1] = coord1;
-        }
-        if (partsK[0] === s2.id) state.segmentOverrides[k].path[0] = coord2;
-        if (partsK[1] === s2.id) {
-            const p = state.segmentOverrides[k].path;
-            p[p.length - 1] = coord2;
+            html += `<tr style="font-weight:bold; border-top:1px solid #dee2e6;"><td>Total</td><td style="text-align:right;">${totalRaw}</td><td style="text-align:right;">${formatNumberAbbrev(totalAttr)}</td></tr></table>`;
         }
     }
+    html += `</div>`;
 
-    const finalPath = state.drawingVertices.map(v => [v.lat, v.lng]);
-    
-    state.segmentOverrides[key] = {
-        path: finalPath,
-        drawnAt: Date.now(),
-        needsReview: false
-    };
-    
-    window.cancelSegmentDraw();
-    bumpSegmentCacheVersion();
-    drawAllRoutes();
-    recalculateModel();
-    window.saveState?.();
-    
-    if (state.activeRouteName && state.activeOperatorName) {
-        window.updateRoutePaths?.();
-    }
-};
-
-window.addEventListener('keydown', (e) => {
-    if (!state.drawingMode) return;
-    if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        window.cancelSegmentDraw();
-    } else if (e.key === 'Backspace') {
-        e.preventDefault();
-        if (state.drawingVertices.length > 2) {
-            state.drawingVertices.splice(state.drawingVertices.length - 2, 1);
-            renderDrawingUI();
-        }
-    } else if (e.key === 'Enter') {
-        e.preventDefault();
-        window.commitSegmentDraw();
-    }
-});
-
-window.undoDrawingVertex = function() {
-    if (state.drawingVertices.length > 2) {
-        state.drawingVertices.splice(state.drawingVertices.length - 2, 1);
-        renderDrawingUI();
-    }
-};
+    L.popup()
+        .setLatLng(latlng)
+        .setContent(html)
+        .openOn(map);
+}
 
 map.on('click', async (e) => {
     if (state.drawingMode) {
@@ -778,7 +560,12 @@ map.on('click', async (e) => {
         return;
     }
     
-    if (!state.isAddMode || !state.isFirebaseReady) return; 
+    if (state.interactionMode === 'inspectGrid') {
+        openGridInspector(e.latlng);
+        return;
+    }
+
+    if (state.interactionMode !== 'addStop' || !state.isFirebaseReady) return; 
     if (!window.canEditWorkspace()) return;
     if (!state.activeRouteName && !state.inventoryMode) return;
 
