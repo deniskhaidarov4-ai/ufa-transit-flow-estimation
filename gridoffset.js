@@ -1,8 +1,7 @@
-// gridoffset.js — v2.3.6: Grid alignment modal extracted from app.js.
-
-import { state } from './state.js';
+// gridoffset.js — v2.3.10: Grid alignment modal.
+import { state, POI_CATEGORIES } from './state.js';
 import { drawAllRoutes } from './map.js';
-import { bumpModelVersion, bumpStopVersion, recalculateModel } from './math.js';
+import { bumpStopVersion, recalculateModel } from './math.js';
 import { cancelVoronoiAndWait, runVoronoiRecompute, updateVoronoiPendingUI } from './voronoi.js';
 import { getRawJSONPopulation } from './grid.js';
 import { getBaselineData } from './baseline.js';
@@ -30,10 +29,8 @@ window.openGridOffsetModal = function() {
     state._previewGridOffset = { ...state.populationGridOffset };
     state._previewBaselineOffset = { ...state.baselineGridOffset };
     
-    state.showPopulationGrid = true;
-    state.showBaselineGrid = true;
-    document.getElementById('populationGridToggle').checked = true;
-    document.getElementById('baselineGridToggle').checked = true;
+    state.activeGridLayer = 'pop';
+    if (document.getElementById('gridLayerSelect')) document.getElementById('gridLayerSelect').value = 'pop';
     
     updateGridOffsetUI(); drawAllRoutes();
     document.getElementById('gridOffsetModal').classList.add('show');
@@ -102,21 +99,17 @@ window.applyGridOffset = async function() {
                 s.populationSource = "json"; s.populationSourceReason = null;
                 s.rawPopulation = bl.rawPopulation;
                 s.population = bl.effectivePopulation;
-                s.pois_office = bl.pois_office;
-                s.pois_retail = bl.pois_retail;
-                s.pois_factory = bl.pois_factory;
-                s.pois_health = bl.pois_health;
-                s.pois_edu = bl.pois_edu;
-                s.pois_park = bl.pois_park;
-                s.pois_culture = bl.pois_culture;
-                s.pois_transport = bl.pois_transport;
+                for (const cat of POI_CATEGORIES) {
+                    s['pois_' + cat] = bl['pois_' + cat];
+                    s['pois_attraction_' + cat] = bl['pois_attraction_' + cat];
+                }
                 s.residentialRatio = bl.residentialRatio;
                 s.poisSource = 'baseline';
                 bumpStopVersion(id);
                 updated++;
             }
         }
-        if (updated > 0) { bumpModelVersion(); recalculateModel(); }
+        if (updated > 0) { recalculateModel(); }
     }
 
     drawAllRoutes(); window.saveState?.();
@@ -137,7 +130,10 @@ document.getElementById('resetGridOffsetBtn')?.addEventListener('click', window.
 
 document.getElementById('gridOffsetTarget')?.addEventListener('change', (e) => {
     state._alignTarget = e.target.value;
+    state.activeGridLayer = state._alignTarget === 'pop' ? 'pop' : 'poi_total';
+    if (document.getElementById('gridLayerSelect')) document.getElementById('gridLayerSelect').value = state.activeGridLayer;
     updateGridOffsetUI();
+    drawAllRoutes();
 });
 
 document.getElementById('grid_offset_x')?.addEventListener('change', (e) => {
