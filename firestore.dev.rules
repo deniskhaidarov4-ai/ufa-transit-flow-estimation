@@ -37,9 +37,8 @@
 // product decision (shared links, workspace dropdown), not an oversight — but be
 // aware it means any account can read every workspace's full contents.
 //
-// TODO before applying: replace ADMIN_EMAIL_PLACEHOLDER with your real account
-// email. Until then nobody can write config/global — which fails safe (mirrors
-// simply stay unset), not open.
+// TODO before applying: ADMIN_EMAIL is set to the project owner account.
+// Only that address can write config/global.
 
 rules_version = '2';
 service cloud.firestore {
@@ -88,7 +87,7 @@ service cloud.firestore {
 
     match /config/{docId} {
       allow read: if signedIn();
-      allow write: if signedIn() && emailOf() == "ADMIN_EMAIL_PLACEHOLDER";
+      allow write: if signedIn() && emailOf() == "deniskhaidarov4@gmail.com";
     }
   }
 }
