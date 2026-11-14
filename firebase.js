@@ -13,24 +13,28 @@
 import * as cloud from './firebase.cloud.js';
 import * as local from './firebase.local.js';
 import { isDevHost, wantsCloudOverride, USE_LOCAL_BACKEND } from './backendHost.js';
+import { selectedProjectName } from './firebaseProject.js';
 
 export const backendName = USE_LOCAL_BACKEND ? 'local' : 'cloud';
+export const firebaseProjectName = USE_LOCAL_BACKEND ? null : selectedProjectName();
 
 const pick = () => (USE_LOCAL_BACKEND ? local : cloud);
 
-console.log(`[backend] ${backendName}${USE_LOCAL_BACKEND ? ' — TEST MODE, cloud sync disabled' : ''}`);
+console.log(`[backend] ${backendName}` + (USE_LOCAL_BACKEND
+    ? ' — TEST MODE, cloud sync disabled'
+    : ` — Firebase project: ${firebaseProjectName}`));
 
-// A dev host can force the cloud backend with ?cloud=1. Until Job 2 points
-// that at a separate Firebase project, it means PRODUCTION — so say it where
-// it cannot be missed, on the banner that is already reserved for warnings.
+// A dev host can force the cloud backend with ?cloud=1. Since v2.3.11.5 that
+// resolves to the DEV Firebase project, never production — but say so anyway,
+// because on this path changes are real (to the dev database).
 if (isDevHost() && wantsCloudOverride()) {
     const el = document.getElementById('devModeBanner');
     if (el) {
         el.style.display = 'block';
-        el.style.background = '#8a2b00';
-        el.textContent = '⚠️ ?cloud=1 — connected to the PRODUCTION Firebase project. Changes here are REAL.';
+        el.style.background = '#14532d';
+        el.textContent = `🧪 ?cloud=1 — DEV Firebase project (${firebaseProjectName}). Real auth and Firestore, isolated from production.`;
     }
-    console.warn('[backend] ?cloud=1 on a dev host: writes go to the PRODUCTION Firebase project.');
+    console.warn(`[backend] ?cloud=1 on a dev host: using the DEV Firebase project (${firebaseProjectName}).`);
 }
 
 export const auth = pick().auth;

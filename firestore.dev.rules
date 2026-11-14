@@ -1,0 +1,94 @@
+// firestore.dev.rules — proposed rules for the DEV project only.
+//
+// Derived from production (see firestore.rules), with the four defects found on
+// 2026-02-10 fixed, plus two hardening changes. Apply to
+// `ufa-transit-estimator-dev` first and validate there; production is untouched
+// until a separate, deliberate deploy.
+//
+// WHAT CHANGED, AND WHY
+//
+// 1. Fixed privilege escalation. Production checked
+//    `request.auth.uid in request.resource.data.editors` — the INCOMING document,
+//    which the writer controls. Any signed-in user could send editors:[own uid]
+//    and overwrite any workspace, including ownerId. Now editor checks read
+//    `resource.data` (the stored document) only. Ownership is immutable.
+//
+// 2. Fixed editors vs emails. The app stores editor identities as EMAILS — see
+//    firebase.cloud.js:229, where("editors", "array-contains", currentUserEmail).
+//    Production compared them to uid, which can never match, so invited editors
+//    could never save. Now compared to request.auth.token.email.
+//
+// 3. Added delete. Production had no `allow delete`, so workspace.js:95
+//    deleteWorkspace() always failed. Owner-only.
+//
+// 4. Added the config collection. Production matched only /workspaces, so
+//    fetchGlobalConfig() (firebase.cloud.js:36) was silently denied and global
+//    mirrors never loaded. Read for signed-in users; write for ADMIN_EMAIL.
+//
+// HARDENING (not bug fixes)
+//
+// 5. Only the owner may change the editors list. Otherwise an editor could invite
+//    others, or add an accomplice, and quietly widen access to a shared workspace.
+//
+// 6. A new workspace must be created with an empty editors list, so nobody can be
+//    pre-seeded as an editor of a workspace they never joined.
+//
+// NOTE: `allow read` stays open to all signed-in users. That is a deliberate
+// product decision (shared links, workspace dropdown), not an oversight — but be
+// aware it means any account can read every workspace's full contents.
+//
+// TODO before applying: replace ADMIN_EMAIL_PLACEHOLDER with your real account
+// email. Until then nobody can write config/global — which fails safe (mirrors
+// simply stay unset), not open.
+
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function emailOf() {
+      return request.auth.token.email;
+    }
+
+    function isOwner(existing) {
+      return signedIn() && request.auth.uid == existing.ownerId;
+    }
+
+    // Checks the STORED document, never the incoming one. `is list` guards the
+    // `in` operator, which raises an error on a non-list and would otherwise
+    // surface as a confusing permission-denied.
+    function isEditor(existing) {
+      return signedIn()
+        && existing.editors is list
+        && emailOf() != null
+        && emailOf() in existing.editors;
+    }
+
+    match /workspaces/{workspaceId} {
+
+      // Unchanged from production: shared links and the dropdown need this.
+      allow read: if signedIn();
+
+      allow create: if signedIn()
+        && request.auth.uid == request.resource.data.ownerId
+        && request.resource.data.editors == [];
+
+      // Ownership can never be transferred by an update, and only the owner may
+      // edit the editors list. Everything else follows from the existing document.
+      allow update: if (isOwner(resource.data) || isEditor(resource.data))
+        && request.resource.data.ownerId == resource.data.ownerId
+        && (isOwner(resource.data)
+            || request.resource.data.editors == resource.data.editors);
+
+      allow delete: if isOwner(resource.data);
+    }
+
+    match /config/{docId} {
+      allow read: if signedIn();
+      allow write: if signedIn() && emailOf() == "ADMIN_EMAIL_PLACEHOLDER";
+    }
+  }
+}

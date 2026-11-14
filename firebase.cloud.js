@@ -8,14 +8,26 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/fireba
 import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut, setPersistence, browserLocalPersistence } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { getFirestore, doc, setDoc, getDoc, getDocs, collection, query, where, updateDoc, onSnapshot, deleteDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
-const firebaseConfig = {
-    apiKey: "AIzaSyAU-yVukYVcHxFEqW_QDYKta_pAQ514J-k", authDomain: "ufa-transit-estimator.firebaseapp.com", projectId: "ufa-transit-estimator", storageBucket: "ufa-transit-estimator.firebasestorage.app", messagingSenderId: "927384310047", appId: "1:927384310047:web:ed259e7a8d86787194e02a"
-};
+// v2.3.11.5: config moved to firebaseProject.js and selected by hostname, so a
+// dev host talks to the dev project and only the production host talks to prod.
+import { selectedFirebaseConfig, selectedProjectName } from './firebaseProject.js';
+const firebaseConfig = selectedFirebaseConfig();
+if (!USE_LOCAL_BACKEND) {
+    console.log(`[firebase] project selected: ${selectedProjectName()} (${firebaseConfig.projectId})`);
+}
 
 // v2.3.11.5 dev seam. When the local backend is selected we must NOT
 // initialize Firebase at all — no connection, no writes, nothing. The rule
 // comes from backendHost.js so this can never drift from firebase.js's
 // choice of backend.
+// Expose the choice for diagnostics: it must never be ambiguous which project a
+// session is writing to.
+window.__firebaseInfo = {
+    backend: USE_LOCAL_BACKEND ? 'local' : 'cloud',
+    project: USE_LOCAL_BACKEND ? null : selectedProjectName(),
+    projectId: USE_LOCAL_BACKEND ? null : firebaseConfig.projectId
+};
+
 const app = USE_LOCAL_BACKEND ? null : initializeApp(firebaseConfig);
 export const auth = USE_LOCAL_BACKEND ? null : getAuth(app);
 export const db = USE_LOCAL_BACKEND ? null : getFirestore(app);
