@@ -19,6 +19,11 @@ setPersistence(auth, browserLocalPersistence).catch((error) => { console.error(e
 
 export { migrateStopDatabase };
 
+// v2.3.11.1.4 (C6) — generation guard for async post-hydration work.
+// A second snapshot firing while the first is computing invalidates the
+// first's pending UI updates.
+let _hydrationGeneration = 0;
+
 export async function fetchGlobalConfig() {
     try {
         const docSnap = await getDoc(doc(db, "config", "global"));
@@ -86,14 +91,6 @@ export async function saveState(force = false) {
         if (!proceed) return;
     }
 
-    // v2.3.11.1 hotfix — CRITICAL: serialize the payload SYNCHRONOUSLY.
-    // buildWorkspacePayload() returns references to live state objects
-    // (state.weights, state.operators, state.stopDatabase). If a Firebase
-    // snapshot fires during the 1s debounce window and applyHydratedWorkspace
-    // reassigns state.weights to a new object (e.g., from another tab or a
-    // delayed hydration callback), the in-flight write would serialize the
-    // NEW weights instead of the ones the user actually set. Capturing the
-    // JSON string here locks the write to the state at saveState() call time.
     const payloadStr = JSON.stringify(buildWorkspacePayload());
     localStorage.setItem('backup_' + state.activeWorkspaceId, payloadStr);
 
@@ -160,40 +157,51 @@ export function setupRealtimeListener() {
             }
 
             const result = applyHydratedWorkspace(parsed);
+            // applyHydratedWorkspace set isHydrated = true; grids are still
+            // stale until the async compute finishes, so re-block here.
+            state.isHydrated = false;
 
-            try { computeEffectiveGrids(); } catch (e) { console.warn("Post-hydration computeEffectiveGrids failed:", e); }
+            const myGen = ++_hydrationGeneration;
+            (async () => {
+                try {
+                    try { await computeEffectiveGrids(); } catch (e) { console.warn("Post-hydration computeEffectiveGrids failed:", e); }
+                    if (myGen !== _hydrationGeneration) return;
 
-            if (result.hasCorruptedStops || result.migratedPaths || result.migratedCount > 0) {
-                if (result.hasCorruptedStops) console.warn(`Cleaned corrupted stops from memory. Saving to DB...`);
-                if (result.migratedCount > 0) console.log(`Migrated ${result.migratedCount} stop(s) to 8-category schema. Saving to DB...`);
-                saveState();
-            }
+                    if (result.hasCorruptedStops || result.migratedPaths || result.migratedCount > 0) {
+                        if (result.hasCorruptedStops) console.warn(`Cleaned corrupted stops from memory. Saving to DB...`);
+                        if (result.migratedCount > 0) console.log(`Migrated ${result.migratedCount} stop(s) to 8-category schema. Saving to DB...`);
+                        saveState();
+                    }
 
-            initLayerGroups(); 
-            window.updateUI(); 
-            updateAllLayerVisibilities();
-            window.dispatchEvent(new Event('stateUpdated'));
+                    initLayerGroups(); 
+                    window.updateUI(); 
+                    updateAllLayerVisibilities();
+                    window.dispatchEvent(new Event('stateUpdated'));
 
-            setTimeout(() => {
-                if (state.activeRouteName && state.activeOperatorName) window.updateRoutePaths?.();
-            }, 500);
-            setTimeout(() => {
-                window.backfillPopulationFromJSON?.();
-            }, 150);
-            setTimeout(() => { runBeta0MigrationIfNeeded(); }, 1500);
+                    setTimeout(() => {
+                        if (state.activeRouteName && state.activeOperatorName) window.updateRoutePaths?.();
+                    }, 500);
+                    setTimeout(() => {
+                        window.backfillPopulationFromJSON?.();
+                    }, 150);
+                    setTimeout(() => { runBeta0MigrationIfNeeded(); }, 1500);
 
-            setTimeout(() => {
-                let anyPending = false;
-                for (const id in state.stopDatabase) {
-                    const s = state.stopDatabase[id];
-                    if (s && !s.isWaypoint && s.exclusivePopulation === undefined) { anyPending = true; break; }
+                    setTimeout(() => {
+                        let anyPending = false;
+                        for (const id in state.stopDatabase) {
+                            const s = state.stopDatabase[id];
+                            if (s && !s.isWaypoint && s.exclusivePopulation === undefined) { anyPending = true; break; }
+                        }
+                        if (anyPending && window.scheduleVoronoiRecompute) {
+                            window.scheduleVoronoiRecompute();
+                        } else if (window.updateVoronoiPendingUI) {
+                            window.updateVoronoiPendingUI();
+                        }
+                    }, 2000);
+                } finally {
+                    if (myGen === _hydrationGeneration) state.isHydrated = true;
                 }
-                if (anyPending && window.scheduleVoronoiRecompute) {
-                    window.scheduleVoronoiRecompute();
-                } else if (window.updateVoronoiPendingUI) {
-                    window.updateVoronoiPendingUI();
-                }
-            }, 2000);
+            })();
         } catch (e) {
             console.error("Hydration failed:", e);
             state.isHydrated = true;
