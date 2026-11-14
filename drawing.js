@@ -1,17 +1,23 @@
-// drawing.js — v2.3.11.1.1 (spec-matching manual segment editor)
+// drawing.js — v2.3.11.1.2 (Fix B: cross-route segment propagation)
 //
 // Behavior:
 //   - On first edit (no override): start with JUST the two red endpoints.
-//     Do NOT load OSRM cache, do NOT fetch OSRM. Per user spec.
+//     Do NOT load OSRM cache, do NOT fetch OSRM.
 //   - If an override exists: load the saved vertices.
-//   - Red endpoints are draggable; drag moves trajectoryLat/Lon (regular
-//     stops) or lat/lon (waypoints), cascaded to other manual segments.
+//   - Red endpoints: draggable. Drag moves trajectoryLat/Lon (regular stops)
+//     or lat/lon (waypoints), cascaded to other overrides touching the stop.
 //   - Blue interior vertices: freely draggable, geometric only.
 //   - Green solid polyline.
 //   - Click empty map: add blue vertex before the last red.
 //   - Backspace: undo last blue. Enter: save. Esc: cancel.
-//   - Save: writes override, invalidates adjacent automatic segment caches
-//     if endpoints moved, calls window.updateRoutePaths() unconditionally.
+//   - Save writes override. Then:
+//       * Adjacent AUTOMATIC segments (no override) in ALL routes are
+//         invalidated (cache deleted) so their new endpoints are picked up.
+//       * Affected routes — collected from those invalidations plus the
+//         active route — are refetched via window.updateRoutePaths(op, rte).
+//         This propagates shared-waypoint edits to every route that shares
+//         the segment, including routes where the segment appears under the
+//         same fromId||toId key.
 //   - Reset (dwResetBtn in app.js): deletes override + trajectory + refetches.
 
 import { state } from './state.js';
@@ -193,18 +199,6 @@ function _onKeyDown(e) {
 }
 window.addEventListener('keydown', _onKeyDown);
 
-// ─────────────────────────────────────────────────────────────
-// startSegmentDraw — v2.3.11.1.1
-//
-// Spec: "When a segment is first edited - it must have no vertices
-// other than the red start and end points. All the intermediate
-// vertices fetched from OSRM must be rearranged anyway, so it's
-// easier to drop them completely on the first edit."
-//
-// So: load override if present; otherwise start with 2 endpoints only.
-// Do NOT load segmentCache. Do NOT fetch OSRM. The user shapes the
-// path themselves from a clean slate.
-// ─────────────────────────────────────────────────────────────
 window.startSegmentDraw = function(key) {
     if (!key || typeof key !== 'string' || key.split('||').length !== 2) {
         console.error("startSegmentDraw: invalid key", key);
@@ -229,11 +223,8 @@ window.startSegmentDraw = function(key) {
 
     const override = state.segmentOverrides?.[key]?.path;
     if (Array.isArray(override) && override.length >= 2) {
-        // Existing manual override — load its vertices so the user can
-        // tweak one point rather than redraw from scratch (matches spec §6).
         state.drawingVertices = override.map(([lat, lng]) => ({ lat, lng }));
     } else {
-        // First edit — two red endpoints only. No OSRM cache, no OSRM fetch.
         const p1 = getStopVisualPos(s1) || { lat: parseFloat(s1.lat), lng: parseFloat(s1.lon) };
         const p2 = getStopVisualPos(s2) || { lat: parseFloat(s2.lat), lng: parseFloat(s2.lon) };
         state.drawingVertices = [
@@ -248,6 +239,8 @@ window.startSegmentDraw = function(key) {
     map.closePopup();
 };
 
+// Cascades a moved endpoint position to all OTHER overrides touching the stop.
+// (Current segment's override is set by commitSegmentDraw after this runs.)
 function cascadeOverrideEndpoints(stopId, newPos) {
     if (!stopId || !newPos) return;
     for (const otherKey in state.segmentOverrides) {
@@ -263,30 +256,38 @@ function cascadeOverrideEndpoints(stopId, newPos) {
     }
 }
 
+// v2.3.11.1.2 (Fix B): returns the set of `op||rte` keys that had adjacent
+// automatic caches deleted. Callers refetch each affected route so that
+// shared-waypoint edits propagate to every route the stop appears in.
+// The bump of state.segmentCacheVersion is done once by the caller (below)
+// rather than here, so callers that check the return value can decide
+// whether a bump is even needed.
 function invalidateAdjacentAutomaticSegments(stopId) {
-    if (!stopId) return;
-    let invalidated = 0;
+    const affectedRoutes = new Set();
+    if (!stopId) return affectedRoutes;
     for (const op in state.operators) {
         for (const rte in state.operators[op].routes) {
             const refs = state.operators[op].routes[rte].stopRefs || [];
             for (let i = 0; i < refs.length; i++) {
                 if (refs[i].id !== stopId) continue;
+                let touched = false;
                 if (i > 0) {
                     const k = `${refs[i-1].id}||${stopId}`;
                     if (!state.segmentOverrides[k] && state.segmentCache[k]) {
-                        delete state.segmentCache[k]; invalidated++;
+                        delete state.segmentCache[k]; touched = true;
                     }
                 }
                 if (i < refs.length - 1) {
                     const k = `${stopId}||${refs[i+1].id}`;
                     if (!state.segmentOverrides[k] && state.segmentCache[k]) {
-                        delete state.segmentCache[k]; invalidated++;
+                        delete state.segmentCache[k]; touched = true;
                     }
                 }
+                if (touched) affectedRoutes.add(`${op}||${rte}`);
             }
         }
     }
-    if (invalidated > 0) bumpSegmentCacheVersion();
+    return affectedRoutes;
 }
 
 window.commitSegmentDraw = function() {
@@ -301,10 +302,6 @@ window.commitSegmentDraw = function() {
     const { fromId, toId, s1, s2 } = getStopLabelsFromKey(key);
     if (!s1 || !s2) { window.cancelSegmentDraw(); return; }
 
-    // Safety: 2-endpoint save with no prior override means overwriting the
-    // OSRM path with a straight line. Warn before that happens. (The user
-    // can still save if they truly want a straight line — the 🔄 OSRM
-    // button can restore the road path later.)
     const hadPriorOverride = !!state.segmentOverrides[key];
     if (state.drawingVertices.length === 2 && !hadPriorOverride) {
         if (!confirm("You haven't added any intermediate vertices.\n\nSaving will draw a straight line between the two endpoints, replacing the current road path.\n\nContinue?")) {
@@ -320,6 +317,7 @@ window.commitSegmentDraw = function() {
     const s1Moved = !s1Visual || Math.abs(s1Visual.lat - firstV.lat) > 1e-7 || Math.abs(s1Visual.lng - firstV.lng) > 1e-7;
     const s2Moved = !s2Visual || Math.abs(s2Visual.lat - lastV.lat) > 1e-7 || Math.abs(s2Visual.lng - lastV.lng) > 1e-7;
 
+    // 1. Apply moved endpoints to the stops, cascade to other overrides
     if (s1Moved) {
         if (s1.isWaypoint) {
             s1.lat = firstV.lat; s1.lon = firstV.lng;
@@ -337,6 +335,7 @@ window.commitSegmentDraw = function() {
         cascadeOverrideEndpoints(toId, { lat: lastV.lat, lng: lastV.lng });
     }
 
+    // 2. Save the override for this segment
     const path = state.drawingVertices.map(v => [v.lat, v.lng]);
     state.segmentOverrides[key] = {
         path,
@@ -345,19 +344,39 @@ window.commitSegmentDraw = function() {
     };
     if (state.segmentCache[key]) delete state.segmentCache[key];
 
-    if (s1Moved) invalidateAdjacentAutomaticSegments(fromId);
-    if (s2Moved) invalidateAdjacentAutomaticSegments(toId);
-    bumpSegmentCacheVersion();
+    // 3. Invalidate adjacent automatic segments across ALL routes.
+    //    Collect the set of affected routes for cross-route propagation.
+    const affectedRoutes = new Set();
+    if (s1Moved) invalidateAdjacentAutomaticSegments(fromId).forEach(r => affectedRoutes.add(r));
+    if (s2Moved) invalidateAdjacentAutomaticSegments(toId).forEach(r => affectedRoutes.add(r));
 
+    // 4. If endpoints moved, bump cache version and ensure active route
+    //    is in the refetch set so its own rendering heals even if no
+    //    adjacent caches existed to invalidate (e.g., trajectory-only move).
+    if (s1Moved || s2Moved) {
+        bumpSegmentCacheVersion();
+        if (state.activeOperatorName && state.activeRouteName) {
+            affectedRoutes.add(`${state.activeOperatorName}||${state.activeRouteName}`);
+        }
+    }
+
+    // 5. Close the editor and redraw everything
     window.cancelSegmentDraw();
     drawAllRoutes();
     recalculateModel();
     saveState();
 
-    // Per spec §5: "the app will automatically trigger a fresh OSRM fetch
-    // for any adjacent automatic segments." Call unconditionally — it's
-    // a no-op if nothing was invalidated.
-    if (window.updateRoutePaths) window.updateRoutePaths();
+    // 6. Refetch all affected routes.
+    //    Each call queues via network.updateRoutePaths' FIFO queue, so the
+    //    active route plus all shared routes heal sequentially with respect
+    //    to OSRM rate limiting. Straight-line renders during the ~1-3s
+    //    refetch are the standard pattern for this codebase.
+    for (const routeKey of affectedRoutes) {
+        const [op, rte] = routeKey.split('||');
+        if (op && rte && window.updateRoutePaths) {
+            window.updateRoutePaths(op, rte);
+        }
+    }
 };
 
 window.cancelSegmentDraw = function() {
