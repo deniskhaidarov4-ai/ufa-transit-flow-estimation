@@ -1,0 +1,10 @@
+{
+ "sampleCount": 96,
+ "popDigest": "0bca3fbd",
+ "baseDigest": "8d266744",
+ "popSum": 8896,
+ "popNonZero": 11,
+ "baseRawSum": 8896,
+ "baseEffSum": 4257,
+ "note": "Captured 2026-02-10 from the 2.3.11.4 baseline, pre-C2. 96-point lattice across the real bbox (12 cols x 8 rows, 0.37 nudge). Compare path fails loudly if any sampled accessor value moves."
+}

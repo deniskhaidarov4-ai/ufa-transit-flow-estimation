@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Tier 1 — local logic tests</title>
+<style>
+    body { font: 13px/1.5 -apple-system, Segoe UI, sans-serif; margin: 0; padding: 20px; background: #12141a; color: #d8dde6; }
+    h1 { font-size: 16px; margin: 0 0 4px; }
+    .sub { color: #8b95a5; margin-bottom: 16px; }
+    .summary { padding: 10px 14px; border-radius: 6px; margin-bottom: 16px; font-weight: 600; }
+    .ok { background: #10331f; color: #6ee7a8; border: 1px solid #1e6b43; }
+    .bad { background: #3a1418; color: #ff9b9b; border: 1px solid #7a2630; }
+    .wait { background: #2a2a16; color: #e8d98a; border: 1px solid #6b6326; }
+    table { border-collapse: collapse; width: 100%; }
+    td, th { text-align: left; padding: 4px 8px; border-bottom: 1px solid #23262f; vertical-align: top; }
+    th { color: #8b95a5; font-weight: 500; font-size: 11px; text-transform: uppercase; }
+    .pass { color: #6ee7a8; }
+    .fail { color: #ff9b9b; font-weight: 600; }
+    code { color: #9ecbff; font-size: 12px; }
+</style>
+</head>
+<body>
+<h1>Tier 1 — pure-logic tests</h1>
+<div class="sub">Runs <code>geo.js</code>, the population accessor, and the baseline accessor in the real browser.
+Compare against a stored golden snapshot to catch unintended drift.</div>
+<div id="summary" class="summary wait">Loading grids…</div>
+<table><thead><tr><th>Suite</th><th>Check</th><th>Result</th></tr></thead><tbody id="rows"></tbody></table>
+
+<script type="module">
+import { getMercatorY, getCellRowFloat, getCellColFloat, getCellIndexAt, getDistance } from './geo.js';
+import { loadPopulationGrid, getRawJSONPopulation } from './grid.js';
+import { loadBaselineGrid, computeEffectiveGrids, getBaselineData } from './baseline.js';
+import { state } from './state.js';
+
+const CAPTURE = new URLSearchParams(location.search).has('capture');
+const rows = document.getElementById('rows');
+const summary = document.getElementById('summary');
+let pass = 0, fail = 0;
+const failures = [];
+
+function check(suite, name, fn) {
+    try {
+        const detail = fn();
+        pass++;
+        rows.insertAdjacentHTML('beforeend',
+            `<tr><td>${suite}</td><td>${name}</td><td class="pass">pass${detail ? ' — ' + detail : ''}</td></tr>`);
+    } catch (e) {
+        fail++;
+        failures.push(`${suite} / ${name}: ${e.message}`);
+        rows.insertAdjacentHTML('beforeend',
+            `<tr><td>${suite}</td><td>${name}</td><td class="fail">FAIL — ${e.message}</td></tr>`);
+    }
+}
+const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
+const close = (a, b, eps = 1e-9) => Math.abs(a - b) <= eps;
+
+// Stable 32-bit FNV-1a digest, so a golden snapshot stays tiny and diffable
+// while still failing loudly if any single sampled value moves.
+function digest(str) {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < str.length; i++) {
+        h ^= str.charCodeAt(i);
+        h = Math.imul(h, 0x01000193) >>> 0;
+    }
+    return h.toString(16).padStart(8, '0');
+}
+
+// Fixed synthetic metadata: identical shape to the real grids, so geo.js is
+// exercised without depending on either JSON file.
+const META = { north: 55.4012, south: 54.1960, west: 54.4106, east: 57.8418, width: 4000, height: 1405 };
+
+// Deterministic sample: an 8×12 lattice across the bbox, plus nudge offsets so
+// cell boundaries are exercised rather than landing on exact centres.
+function samplePoints(meta, cols = 12, rowsN = 8, nudge = 0.37) {
+    const pts = [];
+    for (let r = 0; r < rowsN; r++) {
+        for (let c = 0; c < cols; c++) {
+            const fy = (r + nudge) / rowsN;
+            const fx = (c + nudge) / cols;
+            pts.push({
+                lat: meta.north - fy * (meta.north - meta.south),
+                lon: meta.west + fx * (meta.east - meta.west)
+            });
+        }
+    }
+    return pts;
+}
+
+// ── Suite: geo.js ────────────────────────────────────────────────
+check('geo', 'getMercatorY increases northwards', () => {
+    const cold = getMercatorY(54.2), warm = getMercatorY(55.4);
+    assert(warm > cold, `expected Y(55.4) > Y(54.2), got ${warm} vs ${cold}`);
+    return `${cold.toFixed(5)} < ${warm.toFixed(5)}`;
+});
+
+check('geo', 'row float 0 at north edge, height at south edge', () => {
+    const rn = getCellRowFloat(META.north, META), rs = getCellRowFloat(META.south, META);
+    assert(close(rn, 0, 1e-6), `north row = ${rn}, expected 0`);
+    assert(close(rs, META.height, 1e-6), `south row = ${rs}, expected ${META.height}`);
+    return `0 → ${META.height}`;
+});
+
+check('geo', 'col float 0 at west edge, width at east edge', () => {
+    const cw = getCellColFloat(META.west, META), ce = getCellColFloat(META.east, META);
+    assert(close(cw, 0, 1e-6), `west col = ${cw}`);
+    assert(close(ce, META.width, 1e-6), `east col = ${ce}`);
+    return `0 → ${META.width}`;
+});
+
+check('geo', 'getCellIndexAt returns null outside the bbox', () => {
+    const outside = [
+        [55.9, 56.0, 'north of bbox'], [53.5, 56.0, 'south of bbox'],
+        [55.0, 54.0, 'west of bbox'], [55.0, 58.5, 'east of bbox']
+    ];
+    for (const [lat, lon, why] of outside) {
+        assert(getCellIndexAt(lat, lon, META) === null, `${why} should be null`);
+    }
+    return '4/4 rejected';
+});
+
+check('geo', 'idx === row * width + col for every sample point', () => {
+    for (const { lat, lon } of samplePoints(META)) {
+        const c = getCellIndexAt(lat, lon, META);
+        assert(c !== null, `in-bbox point ${lat},${lon} returned null`);
+        assert(c.idx === c.row * META.width + c.col, `idx mismatch at ${lat},${lon}`);
+        assert(c.row >= 0 && c.row < META.height && c.col >= 0 && c.col < META.width, `out of range at ${lat},${lon}`);
+    }
+    return '96 points';
+});
+
+check('geo', 'offset shifts the lookup by the given vector', () => {
+    const { lat, lon } = { lat: 54.75, lon: 55.97 };
+    const base = getCellIndexAt(lat, lon, META);
+    const shifted = getCellIndexAt(lat + 0.01, lon + 0.01, META, { x: 0.01, y: 0.01 });
+    assert(base && shifted, 'lookup returned null');
+    assert(base.idx === shifted.idx, `offset should cancel the shift: ${base.idx} vs ${shifted.idx}`);
+    return 'invariant holds';
+});
+
+check('geo', 'getDistance is symmetric and zero at a point', () => {
+    const a = [54.75, 55.97], b = [54.80, 56.02];
+    const d1 = getDistance(a[0], a[1], b[0], b[1]), d2 = getDistance(b[0], b[1], a[0], a[1]);
+    assert(close(d1, 0, 1e-12) === false, 'distance to distinct point is 0');
+    assert(close(d1, d2, 1e-12), `asymmetric: ${d1} vs ${d2}`);
+    assert(close(getDistance(a[0], a[1], a[0], a[1]), 0, 1e-12), 'distance to itself not 0');
+    return `${d1.toFixed(3)} km`;
+});
+
+// ── Suites that need the real data ───────────────────────────────
+let gridOk = false;
+
+async function accessorSuites() {
+    const popJson = await loadPopulationGrid();
+    const realMeta = popJson.meta;
+    gridOk = true;
+
+    check('population grid', 'loads with consistent meta', () => {
+        assert(popJson.data.length === realMeta.width * realMeta.height, 'data length mismatch');
+        return `${realMeta.width}×${realMeta.height}, ${popJson.data.length} cells`;
+    });
+
+    check('population grid', 'getRawJSONPopulation is null outside bbox', () => {
+        assert(getRawJSONPopulation(50.0, 56.0) === null, 'far-north point should be null');
+        return 'rejected';
+    });
+
+    check('population grid', 'getRawJSONPopulation is deterministic', () => {
+        const p = { lat: 54.75, lon: 55.97 };
+        const a = getRawJSONPopulation(p.lat, p.lon), b = getRawJSONPopulation(p.lat, p.lon);
+        assert(a === b, `non-deterministic: ${a} vs ${b}`);
+        return `value ${a}`;
+    });
+
+    // Golden snapshot across the real bbox.
+    const sample = samplePoints(realMeta, 12, 8);
+    const popVals = sample.map(p => getRawJSONPopulation(p.lat, p.lon));
+
+    let baselineVals = null;
+    let baselineNote = '';
+    try {
+        await loadBaselineGrid();
+        await computeEffectiveGrids();
+        baselineVals = sample.map(p => {
+            const b = getBaselineData(p.lat, p.lon);
+            if (!b) return null;
+            const attraction = ['office','retail','factory','health','edu','park','culture','transport']
+                .reduce((s, c) => s + (b['pois_attraction_' + c] || 0), 0);
+            return {
+                rawPopulation: b.rawPopulation,
+                effectivePopulation: b.effectivePopulation,
+                residentialRatio: b.residentialRatio,
+                attraction
+            };
+        });
+    } catch (e) {
+        baselineNote = 'baseline unavailable: ' + e.message;
+    }
+
+    // Full values stay available for diagnosis; the stored golden is a digest
+    // plus coarse sums, so it stays small, reviewable in a diff, and immune to
+    // float formatting churn.
+    const goldenNow = {
+        sampleCount: sample.length,
+        popDigest: digest(popVals.join(',')),
+        baseDigest: baselineVals
+            ? digest(baselineVals.map(v => v ? [v.rawPopulation, v.effectivePopulation, v.residentialRatio, v.attraction].join(':') : 'null').join('|'))
+            : null,
+        popSum: popVals.reduce((a, b) => a + (b || 0), 0),
+        popNonZero: popVals.filter(v => v).length,
+        baseRawSum: baselineVals ? baselineVals.reduce((a, v) => a + (v?.rawPopulation || 0), 0) : null,
+        baseEffSum: baselineVals ? baselineVals.reduce((a, v) => a + (v?.effectivePopulation || 0), 0) : null,
+        note: baselineNote
+    };
+    window.__CAPTURE = { sample, popVals, baselineVals, note: baselineNote };
+    window.__GOLDEN = goldenNow;
+
+    if (CAPTURE) {
+        // Try the dev server's capture endpoint (dev/serve.py); fall back to
+        // exposing window.__GOLDEN for manual persistence.
+        try {
+            const resp = await fetch('__capture/golden-accessors', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(goldenNow)
+            });
+            if (!resp.ok) throw new Error(`capture endpoint returned ${resp.status}`);
+            window.__RESULT = { mode: 'capture', written: 'server', golden: goldenNow };
+            finish(`Golden captured: ${sample.length} points → dev/golden-accessors.json.`);
+        } catch (e) {
+            window.__RESULT = { mode: 'capture', written: 'manual', golden: goldenNow, reason: e.message };
+            summary.className = 'summary wait';
+            summary.textContent = `Golden computed (no capture endpoint on this server). Copy window.__GOLDEN to dev/golden-accessors.json.`;
+        }
+        return;
+    }
+
+    // Compare against golden, if one is present.
+    let golden = null;
+    try {
+        const resp = await fetch('dev/golden-accessors.json', { cache: 'no-store' });
+        if (resp.ok) golden = await resp.json();
+    } catch (e) { /* no golden yet */ }
+
+    if (!golden) {
+        window.__RESULT = { mode: 'no-golden', pass, fail, failures };
+        summary.className = 'summary wait';
+        summary.textContent = `No golden snapshot found. ${pass} checks passed. Run with ?capture=1 to produce one.`;
+        return;
+    }
+
+    check('golden', 'population accessor matches stored snapshot', () => {
+        assert(golden.sampleCount === goldenNow.sampleCount,
+            `sample size drift: golden ${golden.sampleCount}, now ${goldenNow.sampleCount}`);
+        assert(golden.popDigest === goldenNow.popDigest,
+            `population values changed — sum ${golden.popSum} → ${goldenNow.popSum}, non-zero ${golden.popNonZero} → ${goldenNow.popNonZero}. Run ?capture=1 and diff window.__CAPTURE.popVals against the golden sample to locate it.`);
+        return `${goldenNow.popDigest} over ${goldenNow.sampleCount} points, sum ${goldenNow.popSum}`;
+    });
+
+    if (golden.baseDigest && baselineVals) {
+        check('golden', 'baseline accessor matches stored snapshot', () => {
+            assert(golden.baseDigest === goldenNow.baseDigest,
+                `baseline values changed — raw pop ${golden.baseRawSum} → ${goldenNow.baseRawSum}, effective pop ${golden.baseEffSum} → ${goldenNow.baseEffSum}`);
+            return `${goldenNow.baseDigest}, raw ${goldenNow.baseRawSum}, effective ${goldenNow.baseEffSum}`;
+        });
+    } else if (golden.baseDigest && !baselineVals) {
+        check('golden', 'baseline accessor available', () => { throw new Error('golden has baseline values but the baseline grid failed to load here'); });
+    }
+
+    window.__RESULT = { mode: 'compare', pass, fail, failures };
+    finish(`${pass} passed, ${fail} failed${fail ? ' — see failures above' : ''}.`);
+}
+
+function finish(msg) {
+    summary.className = 'summary ' + (fail ? 'bad' : 'ok');
+    summary.textContent = msg;
+}
+
+accessorSuites().catch(e => {
+    fail++;
+    failures.push('harness: ' + e.message);
+    summary.className = 'summary bad';
+    summary.textContent = 'Harness error: ' + e.message;
+    window.__RESULT = { mode: 'error', pass, fail, failures, error: e.message };
+});
+</script>
+</body>
+</html>

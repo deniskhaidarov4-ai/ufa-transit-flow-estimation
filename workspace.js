@@ -1,9 +1,8 @@
 import { state, SCHEMA_VERSION } from './state.js';
-import { saveState, db, buildWorkspacePayload, migrateStopDatabase } from './firebase.js';
+import { saveState, buildWorkspacePayload, migrateStopDatabase, getWorkspaceDoc, setWorkspaceDoc, deleteWorkspaceDoc } from './firebase.js';
 import { syncSlidersToDOM } from './ui.js';
 import { map, updateAllLayerVisibilities, drawAllRoutes } from './map.js';
 import { computeEffectiveGrids } from './baseline.js';
-import { doc, getDoc, setDoc, deleteDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 function generateId() {
     return 'ws_' + Math.random().toString(36).substr(2, 9) + Date.now().toString(36);
@@ -45,7 +44,7 @@ function blankWorkspacePayload(name, currentUserEmail) {
 
 async function createBlankWorkspaceInDb(name) {
     const newId = generateId();
-    await setDoc(doc(db, "workspaces", newId), {
+    await setWorkspaceDoc(newId, {
         ownerId: state.currentUserId,
         editors: [],
         data: JSON.stringify(blankWorkspacePayload(name, state.currentUserEmail))
@@ -65,7 +64,7 @@ window.forkWorkspace = async function() {
         const payload = buildWorkspacePayload();
         payload.workspaceName = newName;
         const newId = generateId();
-        await setDoc(doc(db, "workspaces", newId), { ownerId: state.currentUserId, editors: [], data: JSON.stringify(payload) });
+        await setWorkspaceDoc(newId, { ownerId: state.currentUserId, editors: [], data: JSON.stringify(payload) });
         localStorage.setItem('myWorkspaceId', newId);
         window.location.href = `${window.location.pathname}?workspace=${newId}`;
     } catch(e) { console.error(e); alert("Fork failed: " + e.message); }
@@ -93,7 +92,7 @@ window.deleteWorkspace = async function() {
     if (!confirm(`Delete workspace "${current.name}"? This cannot be undone.`)) return;
     const deletedId = state.activeWorkspaceId;
     try {
-        await deleteDoc(doc(db, "workspaces", deletedId));
+        await deleteWorkspaceDoc(deletedId);
         localStorage.removeItem('backup_' + deletedId);
     } catch(e) { console.error(e); return alert("Delete failed: " + e.message); }
     state.allMyWorkspaces = state.allMyWorkspaces.filter(w => w.id !== deletedId);
@@ -137,8 +136,7 @@ window.loadWorkspaceById = async function() {
     const id = input.value.trim();
     if (!id) return alert("Paste a workspace ID first.");
     try {
-        const docRef = doc(db, "workspaces", id);
-        const docSnap = await getDoc(docRef);
+        const docSnap = await getWorkspaceDoc(id);
         if (!docSnap.exists()) return alert("Workspace not found.");
         localStorage.setItem('myWorkspaceId', id);
         window.location.href = `${window.location.pathname}?workspace=${id}`;
