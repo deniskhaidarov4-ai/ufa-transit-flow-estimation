@@ -4,7 +4,10 @@ import { state } from './state.js';
 import { fetchGlobalConfig, saveGlobalConfigToDb } from './firebase.js';
 import { DEFAULT_MIRRORS } from './overpass.js';
 
-const ADMIN_EMAIL = "admin@example.com"; // REPLACE WITH YOUR EMAIL
+// v2.3.11.5: must match the email in firestore rules' config/global clause
+// (`emailOf() == "deniskhaidarov4@gmail.com"`), or the admin UI shows Save and
+// then the write is denied by the rules.
+const ADMIN_EMAIL = "deniskhaidarov4@gmail.com";
 
 function renderMirrorList(containerId, mirrors, isLocal) {
     const container = document.getElementById(containerId);

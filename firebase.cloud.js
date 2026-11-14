@@ -142,11 +142,20 @@ export function setupRealtimeListener() {
                 if (!ignoreFlag) {
                     const localBackup = localStorage.getItem('backup_' + state.activeWorkspaceId);
                     if (localBackup) {
-                        if (confirm("⚠️ The cloud workspace is empty, but a local backup was found. Restore it?\n\n(Click Cancel to ignore this backup permanently for this workspace.)")) {
-                            parsed = JSON.parse(localBackup);
-                            setTimeout(() => saveState(true), 500);
-                        } else {
-                            localStorage.setItem('ignore_backup_' + state.activeWorkspaceId, 'true');
+                        // v2.3.11.5: only offer a restore when the backup actually holds
+                        // stops. A zero-stop workspace is legitimate (just created, not
+                        // imported yet) and every save writes a backup, so an
+                        // unconditional prompt fired on every reload of an empty one.
+                        let backupStopCount = 0;
+                        try { backupStopCount = Object.keys(JSON.parse(localBackup).stopDatabase || {}).length; }
+                        catch (e) { backupStopCount = 0; }
+                        if (backupStopCount > 0) {
+                            if (confirm("⚠️ The cloud workspace is empty, but a local backup was found. Restore it?\n\n(Click Cancel to ignore this backup permanently for this workspace.)")) {
+                                parsed = JSON.parse(localBackup);
+                                setTimeout(() => saveState(true), 500);
+                            } else {
+                                localStorage.setItem('ignore_backup_' + state.activeWorkspaceId, 'true');
+                            }
                         }
                     }
                 }
