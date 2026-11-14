@@ -113,19 +113,53 @@ export function showPopulationErrorBanner() {
 let isBackfillingJSON = false;
 let backfillJSONQueued = false;
 
+// v2.3.11.1.3 (C5): conservative diff-update backfill.
+//
+// For each stop, compare current state against fresh getBaselineData()
+// output. Strict equality on every field — no epsilon, no assumptions.
+// getBaselineData() is deterministic (same lat/lon + same grids + same
+// offsets → bit-identical output), so if all 21 fields match, the stop
+// genuinely has not changed and no write is needed.
+//
+// Skipping the write also skips bumpStopVersion(id), which means
+// dataVersion stays put, which means the downstream caches (places, rawOD,
+// allocation) do NOT invalidate. That downstream recompute is where most
+// of the user-visible lag on weight changes actually lives — the field
+// writes themselves are cheap. So the diff has outsize impact on
+// perceived speed.
+//
+// When in doubt → write. All comparisons are ===. No fuzzy matching.
 export async function backfillPopulationFromJSON() {
     if (!isPopulationGridLoaded()) return;
     if (isBackfillingJSON) { backfillJSONQueued = true; return; }
     isBackfillingJSON = true;
     let updated = 0;
+    let scanned = 0;
     try {
         for (let id in state.stopDatabase) {
             const s = state.stopDatabase[id];
             if (!s || s.isWaypoint) continue;
             if (isNaN(s.lat) || isNaN(s.lon)) continue;
-            
+            scanned++;
+
             const bl = getBaselineData(s.lat, s.lon);
             if (bl) {
+                // Strict equality on all 21 tracked fields. If everything matches,
+                // the stop is truly unchanged — skip write + version bump.
+                const changed =
+                    s.rawPopulation !== bl.rawPopulation ||
+                    s.population !== bl.effectivePopulation ||
+                    s.residentialRatio !== bl.residentialRatio ||
+                    s.poisSource !== 'baseline' ||
+                    s.populationSource !== 'json' ||
+                    s.populationSourceReason !== null ||
+                    POI_CATEGORIES.some(cat =>
+                        s['pois_' + cat] !== bl['pois_' + cat] ||
+                        s['pois_attraction_' + cat] !== bl['pois_attraction_' + cat]
+                    );
+
+                if (!changed) continue;
+
                 s.rawPopulation = bl.rawPopulation;
                 s.population = bl.effectivePopulation;
                 s.residentialRatio = bl.residentialRatio;
@@ -138,21 +172,30 @@ export async function backfillPopulationFromJSON() {
                 s.populationSourceReason = null;
                 bumpStopVersion(id); updated++;
             } else {
+                // Out-of-baseline-bounds path (raw JSON only). Same strict
+                // equality: only write if something actually differs.
                 const rawPop = getRawJSONPopulation(s.lat, s.lon);
                 if (rawPop === null) continue;
                 const effPop = getEffectivePopulation(s.lat, s.lon);
                 const newPop = effPop !== null ? effPop : rawPop;
-                
-                if (s.population !== newPop || s.rawPopulation !== rawPop || s.populationSource !== 'json') {
-                    s.rawPopulation = rawPop;
-                    s.population = newPop; 
-                    s.populationSource = 'json'; 
-                    s.populationSourceReason = null;
-                    bumpStopVersion(id); updated++;
-                }
+
+                const changed =
+                    s.rawPopulation !== rawPop ||
+                    s.population !== newPop ||
+                    s.populationSource !== 'json' ||
+                    s.populationSourceReason !== null;
+
+                if (!changed) continue;
+
+                s.rawPopulation = rawPop;
+                s.population = newPop;
+                s.populationSource = 'json';
+                s.populationSourceReason = null;
+                bumpStopVersion(id); updated++;
             }
         }
         if (updated > 0) { recalculateModel(); window.saveState?.(); }
+        console.log(`[Backfill] ${scanned} scanned, ${updated} updated, ${scanned - updated} unchanged`);
     } finally { isBackfillingJSON = false; }
     drawAllRoutes(); updateRetryButton();
     if (backfillJSONQueued) { backfillJSONQueued = false; await backfillPopulationFromJSON(); }
