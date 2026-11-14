@@ -1,4 +1,4 @@
-// gridoffset.js — v2.3.11: Grid alignment modal.
+// gridoffset.js — v2.3.11.1.4: async computeEffectiveGrids.
 import { state, POI_CATEGORIES } from './state.js';
 import { drawAllRoutes } from './map.js';
 import { bumpStopVersion, recalculateModel } from './math.js';
@@ -84,8 +84,7 @@ window.applyGridOffset = async function() {
     state._previewBaselineOffset = null;
 
     if (popChanged || baselineChanged) {
-        // Recalculate the underlying effective grids with the new offsets BEFORE updating stops
-        computeEffectiveGrids();
+        await computeEffectiveGrids();
         
         if (popChanged) {
             updateVoronoiPendingUI();
