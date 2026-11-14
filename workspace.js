@@ -171,10 +171,6 @@ window.importWorkspace = function(e) {
     const file = e.target.files[0];
     if (!file) return;
 
-    // v2.3.11.1 (A5): guard against imports on read-only or locked workspaces.
-    // Without this, editors of a locked workspace could bypass the lock via
-    // saveState(force=true), and viewers could overwrite their in-memory
-    // state only to find the save rejected.
     if (state.isViewingShared) { alert("Read-only view. Import is disabled."); e.target.value = ''; return; }
     if (state.isWorkspaceLocked) { alert("Workspace is locked. Unlock it first."); e.target.value = ''; return; }
 
@@ -200,11 +196,6 @@ window.importWorkspace = function(e) {
                 console.log(`Import: migrated ${migrationResult.migrated} stop(s) to 8-category schema (poisSource='migrated').`);
             }
 
-            // v2.3.11.1 (import cleanup): drop stale route layer groups and any
-            // leftover map state from the previous workspace. Without this,
-            // routes that existed only in the old workspace keep their old
-            // polylines on the map because drawAllRoutes only clears layers
-            // for keys that still exist in state.operators.
             for (const key in state.routeLayerGroups) {
                 const group = state.routeLayerGroups[key];
                 if (group && map.hasLayer(group)) map.removeLayer(group);
@@ -232,13 +223,8 @@ window.importWorkspace = function(e) {
             state.inventoryMode = !!parsed.inventoryMode;
             state.activeGridLayer = parsed.activeGridLayer || 'none';
             
-            // v2.3.11.1 (A3): reset active route/operator to null if the
-            // imported payload has no active route — otherwise the previous
-            // workspace's active route persists and subsequent render calls
-            // dereference a non-existent route.
             state.activeRouteName = parsed.activeRouteName || null;
             state.activeOperatorName = parsed.activeOperatorName || null;
-            // If only one of the pair is set, try to reconcile (matches hydration.js behavior)
             if (state.activeRouteName && !state.activeOperatorName) {
                 for (const op in state.operators) {
                     if (state.operators[op]?.routes?.[state.activeRouteName]) { state.activeOperatorName = op; break; }
@@ -255,9 +241,6 @@ window.importWorkspace = function(e) {
             state._legToggleSig = null;
             state._expandedSegments = new Set();
             state.isHydrated = true;
-            // v2.3.11.1 (BUG-7): keep the cloud-stop count in sync so the
-            // "empty local vs non-empty cloud" safety prompt doesn't misfire
-            // (or fail to fire) on the next save.
             state._cloudStopCount = Object.keys(state.stopDatabase).length;
 
             state.placeNameOverrides = (parsed.placeNameOverrides && typeof parsed.placeNameOverrides === 'object') ? parsed.placeNameOverrides : {};
@@ -283,11 +266,7 @@ window.importWorkspace = function(e) {
                 };
             }
 
-            // v2.3.11.1: recompute effective grids with the imported weights /
-            // ghostPopScale / offsets. Without this, the attraction grids still
-            // reflect the previous workspace's parameters, so the inspector
-            // and any subsequent backfill would read stale values.
-            try { computeEffectiveGrids(); } catch (err) { console.warn("Post-import computeEffectiveGrids failed:", err); }
+            try { await computeEffectiveGrids(); } catch (err) { console.warn("Post-import computeEffectiveGrids failed:", err); }
 
             saveState(true);
             window.updateUI();
