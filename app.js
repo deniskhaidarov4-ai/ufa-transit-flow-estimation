@@ -34,17 +34,15 @@ window.getProposedMaximalDemand = getProposedMaximalDemand;
 window._getNetworkSummary = getNetworkSummary;
 
 // ── Debounce for grid computation ──
-// v2.3.11.1 hotfix: added drawAllRoutes() after recompute so the grid
-// overlay picks up the new gridsVersion. Without it the colors stay
-// frozen at the pre-change values even though the inspector reads
-// the fresh arrays. (BUG-3 completion)
+// v2.3.11.1.4 (C6): computeEffectiveGrids is async now. Await before backfill,
+// drawAllRoutes, and saveState so no consumer reads stale grids.
 let gridDebounceTimer = null;
 const triggerGridUpdate = () => {
     if (gridDebounceTimer) clearTimeout(gridDebounceTimer);
     gridDebounceTimer = setTimeout(async () => {
-        computeEffectiveGrids();
+        await computeEffectiveGrids();
         await backfillPopulationFromJSON();
-        drawAllRoutes();          // <-- NEW: forces drawActiveGridLayer to see the bumped version
+        drawAllRoutes();
         saveState();
     }, 250);
 };
@@ -121,7 +119,6 @@ document.getElementById('dwSaveBtn')?.addEventListener('click', window.commitSeg
 
 document.getElementById('dwUndoBtn')?.addEventListener('click', () => {
     if (state.drawingVertices.length > 2) {
-        // Endpoints stay; remove the last interior vertex
         state.drawingVertices.splice(state.drawingVertices.length - 2, 1);
         if (window.renderDrawingUI) window.renderDrawingUI();
     }
@@ -379,9 +376,6 @@ document.getElementById('applyRouteSettingsBtn')?.addEventListener('click', () =
     const route = state.operators[op].routes[rte];
     route.category = newCategory; route.color = newColor;
 
-    // v2.3.11.1 (A1) — Migrate route layer key on rename/operator change.
-    // v2.3.11.1 hotfix: `map` is now imported at top of file (was missing,
-    // causing this handler to throw ReferenceError).
     const oldKey = `${op}||${rte}`;
     const newKey = `${newOperator}||${newName}`;
     if (oldKey !== newKey && state.routeLayerGroups[oldKey]) {
@@ -517,7 +511,7 @@ Promise.allSettled([loadPopulationGrid(), loadBaselineGrid()]).then(async (resul
     const baselineOk = results[1].status === 'fulfilled';
     try {
         if (popOk && baselineOk) {
-            computeEffectiveGrids();
+            await computeEffectiveGrids();
             await backfillPopulationFromJSON();
         } else {
             console.warn("Partial grid load — running in degraded mode:", { popOk, baselineOk });
