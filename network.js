@@ -8,7 +8,7 @@ import { setBusyLabel } from './busy.js';
 
 // ── Path healing ──
 let isUpdatingPaths = false;
-let pendingUpdateRoute = null;
+const pendingRouteQueue = [];   // v2.3.11.1.2 — FIFO queue for multi-route refetch
 
 async function doUpdateRoutePaths(op, rte) {
     const route = state.operators[op]?.routes?.[rte];
@@ -32,19 +32,26 @@ async function doUpdateRoutePaths(op, rte) {
     }
 }
 
-export async function updateRoutePaths() {
-    const op = state.activeOperatorName;
-    const rte = state.activeRouteName;
+// v2.3.11.1.2 (Fix B): updateRoutePaths now accepts (op, rte) so callers
+// can refetch non-active routes after a shared-waypoint edit. No-arg calls
+// default to the active route (unchanged behavior). Concurrent calls are
+// queued FIFO instead of overwriting a single pending slot.
+export async function updateRoutePaths(op, rte) {
+    if (op === undefined) op = state.activeOperatorName;
+    if (rte === undefined) rte = state.activeRouteName;
     if (!op || !rte) return;
-    if (isUpdatingPaths) { pendingUpdateRoute = { op, rte }; return; }
+    if (isUpdatingPaths) {
+        pendingRouteQueue.push({ op, rte });
+        return;
+    }
     isUpdatingPaths = true;
     state.pendingFetches++;
     setBusyLabel('road', "Fetching road path");
     try {
         await doUpdateRoutePaths(op, rte);
-        while (pendingUpdateRoute) {
-            const pending = pendingUpdateRoute; pendingUpdateRoute = null;
-            await doUpdateRoutePaths(pending.op, pending.rte);
+        while (pendingRouteQueue.length > 0) {
+            const next = pendingRouteQueue.shift();
+            await doUpdateRoutePaths(next.op, next.rte);
         }
     } finally {
         state.pendingFetches--; setBusyLabel('road', null); isUpdatingPaths = false;
@@ -119,7 +126,6 @@ export async function backfillPopulationFromJSON() {
             
             const bl = getBaselineData(s.lat, s.lon);
             if (bl) {
-                // Force update to ensure stop object gets the new raw/attraction split
                 s.rawPopulation = bl.rawPopulation;
                 s.population = bl.effectivePopulation;
                 s.residentialRatio = bl.residentialRatio;
