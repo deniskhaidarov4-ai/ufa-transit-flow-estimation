@@ -27,7 +27,8 @@ Compare against a stored golden snapshot to catch unintended drift.</div>
 <table><thead><tr><th>Suite</th><th>Check</th><th>Result</th></tr></thead><tbody id="rows"></tbody></table>
 
 <script type="module">
-import { getMercatorY, getCellRowFloat, getCellColFloat, getCellIndexAt, getDistance } from './geo.js';
+import { getMercatorY, getCellRowFloat, getCellColFloat, getCellIndexAt, getDistance,
+         getDataRowForCanvasRow, getCanvasRowForDataRow } from './geo.js';
 import { loadPopulationGrid, getRawJSONPopulation } from './grid.js';
 import { loadBaselineGrid, computeEffectiveGrids, getBaselineData } from './baseline.js';
 import { state } from './state.js';
@@ -173,6 +174,41 @@ check('geo', 'Mercator-vs-linear row drift is measured', () => {
     assert(maxDrift <= 8, `row drift ${maxDrift.toFixed(2)} cells exceeds the audited band`);
     const baselineCells = maxDrift * 671 / META.height;
     return `${maxDrift.toFixed(2)} population cells (${baselineCells.toFixed(2)} baseline) at lat ${maxLat.toFixed(4)}`;
+});
+
+// The overlay is painted in projected space but the arrays are linear in
+// latitude. These two checks are the gate on the resampling that fixes it: if
+// either drifts, every heatmap band is drawn at the wrong latitude again.
+check('warp', 'canvas row paints the data row at its own latitude', () => {
+    let worst = 0, worstLat = null;
+    for (const { lat } of samplePoints(META)) {
+        const canvasRow = getCellRowFloat(lat, META);
+        const painted = getDataRowForCanvasRow(canvasRow, META);
+        const truth = (META.north - lat) / (META.north - META.south) * META.height;
+        const err = Math.abs(painted - truth);
+        if (err > worst) { worst = err; worstLat = lat; }
+    }
+    assert(worst < 1.5, `resampled row is ${worst.toFixed(2)} cells from the true row`);
+    return `max ${worst.toFixed(2)} cells at lat ${worstLat.toFixed(4)}`;
+});
+
+check('warp', 'data row and canvas row are inverses', () => {
+    let worst = 0;
+    for (let row = 0; row < META.height; row += 97) {
+        const canvasRow = getCanvasRowForDataRow(row, META);
+        const back = getDataRowForCanvasRow(canvasRow, META);
+        worst = Math.max(worst, Math.abs(back - row));
+    }
+    assert(worst < 1.5, `round trip drifted ${worst.toFixed(2)} cells`);
+    return `max ${worst.toFixed(2)} cells over ${Math.ceil(META.height / 97)} rows`;
+});
+
+check('warp', 'bbox edges stay pinned after resampling', () => {
+    const north = getDataRowForCanvasRow(0, META);
+    const south = getDataRowForCanvasRow(META.height - 1, META);
+    assert(north < 1, `north edge moved to row ${north.toFixed(2)}`);
+    assert(south > META.height - 2, `south edge moved to row ${south.toFixed(2)}`);
+    return `rows ${north.toFixed(2)} … ${south.toFixed(2)} of ${META.height}`;
 });
 
 check('allocation', 'logit route shares partition each OD pair', () => {

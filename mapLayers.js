@@ -6,7 +6,7 @@ import { state, POI_CATEGORIES, stopPoiCount, getAttractionMass, copyPoiFields, 
 import { map } from './leaflet.js';
 import { computeRouteOD, bumpStopVersion, invalidateSegmentsForStop, recalculateModel, bumpSegmentCacheVersion } from './math.js';
 import { fetchStopData } from './api.js';
-import { getDistance } from './geo.js';
+import { getDistance, getDataRowForCanvasRow, getCanvasRowForDataRow } from './geo.js';
 import { populationGrid } from './grid.js';
 import { baselineGrid, rawPoiGrid, attractionPoiGrid } from './baseline.js';
 import { computeDemandZones } from './demandzones.js';
@@ -191,7 +191,12 @@ function drawDemandZoneLayer(layerType) {
             const color = TRIP_COLORS[tripBin(value, thresholds)];
             const r0 = zone.cells.row0, r1 = zone.cells.row1;
             const c0 = zone.cells.col0, c1 = zone.cells.col1;
-            for (let row = r0; row <= r1; row++) {
+            // Zones are expressed in data rows; the canvas is drawn in projected
+            // space. The row mapping is monotonic, so a contiguous data row range
+            // stays contiguous on the canvas.
+            const outStart = Math.max(0, Math.floor(getCanvasRowForDataRow(r0, meta)));
+            const outEnd = Math.min(meta.height - 1, Math.ceil(getCanvasRowForDataRow(r1 + 1, meta)) - 1);
+            for (let row = outStart; row <= outEnd; row++) {
                 const base = row * meta.width;
                 for (let col = c0; col <= c1; col++) {
                     const idx = (base + col) * 4;
@@ -359,15 +364,23 @@ export function drawActiveGridLayer() {
             const ctx = canvas.getContext('2d');
             const imgData = ctx.createImageData(meta.width, meta.height);
             const REF_POP_MAX = 500;
-            for (let i = 0; i < data.length; i++) {
-                const val = Number(data[i] || 0);
-                if (val <= 0) continue;
-                const norm = logNormalize(val, REF_POP_MAX);
-                const idx = i * 4;
-                imgData.data[idx]     = 255;
-                imgData.data[idx + 1] = Math.round(180 * (1 - norm));
-                imgData.data[idx + 2] = 0;
-                imgData.data[idx + 3] = Math.round(30 + norm * 225);
+            // Row resampling: the array is linear in latitude but Leaflet draws
+            // the canvas in projected space, so canvas row r must show the data
+            // row whose true latitude equals where r lands. See geo.js.
+            for (let row = 0; row < meta.height; row++) {
+                const srcRow = Math.min(meta.height - 1, Math.max(0, Math.floor(getDataRowForCanvasRow(row, meta))));
+                const srcBase = srcRow * meta.width;
+                const dstBase = row * meta.width;
+                for (let col = 0; col < meta.width; col++) {
+                    const val = Number(data[srcBase + col] || 0);
+                    if (val <= 0) continue;
+                    const norm = logNormalize(val, REF_POP_MAX);
+                    const idx = (dstBase + col) * 4;
+                    imgData.data[idx]     = 255;
+                    imgData.data[idx + 1] = Math.round(180 * (1 - norm));
+                    imgData.data[idx + 2] = 0;
+                    imgData.data[idx + 3] = Math.round(30 + norm * 225);
+                }
             }
             ctx.putImageData(imgData, 0, 0);
             activeGridDataUrl = canvas.toDataURL();
@@ -384,45 +397,55 @@ export function drawActiveGridLayer() {
             const ctx = canvas.getContext('2d');
             const imgData = ctx.createImageData(meta.width, meta.height);
 
-            for (let i = 0; i < meta.width * meta.height; i++) {
-                const pxIdx = i * 4;
+            for (let row = 0; row < meta.height; row++) {
+                const srcRow = Math.min(meta.height - 1, Math.max(0, Math.floor(getDataRowForCanvasRow(row, meta))));
+                const srcBase = srcRow * meta.width;
+                const dstBase = row * meta.width;
+                for (let col = 0; col < meta.width; col++) {
+                const i = srcBase + col;
+                const pxIdx = (dstBase + col) * 4;
                 let cellValue = 0;
                 let refMax = 100;
 
-                if (layerType === 'poi_residential') {
-                    // Bounded [0,1] — multiply by 100 to reuse logNormalize.
-                    const actualRow = meta.height - 1 - Math.floor(i / meta.width);
-                    const c = i % meta.width;
-                    const idxB = (actualRow * meta.width + c) * 9;
-                    const share = Number(baselineGrid.data[idxB + 8] || 0);
-                    if (share <= 0) continue;
-                    const norm = logNormalize(share * 100, 100);
-                    imgData.data[pxIdx]     = 0;
+                    if (layerType === 'poi_residential') {
+                        // Bounded [0,1] — multiply by 100 to reuse logNormalize.
+                        // NOTE: keeps the existing vertical flip. It is inconsistent
+                        // with every other baseline read (which is unflipped); see
+                        // AGENTS.md open questions. Preserved, not fixed, so this
+                        // change stays limited to the projection.
+                        const actualRow = meta.height - 1 - srcRow;
+                        const c = i % meta.width;
+                        const idxB = (actualRow * meta.width + c) * 9;
+                        const share = Number(baselineGrid.data[idxB + 8] || 0);
+                        if (share <= 0) continue;
+                        const norm = logNormalize(share * 100, 100);
+                        imgData.data[pxIdx]     = 0;
+                        imgData.data[pxIdx + 1] = 0;
+                        imgData.data[pxIdx + 2] = Math.round(100 + norm * 155);
+                        imgData.data[pxIdx + 3] = Math.round(50 + norm * 205);
+                        continue;
+                    }
+
+                    if (layerType === 'poi_total') {
+                        for (let j = 0; j < 8; j++) cellValue += attractionPoiGrid[i * 8 + j];
+                        refMax = 500;
+                    } else if (layerType === 'poi_total_raw') {
+                        for (let j = 0; j < 8; j++) cellValue += rawPoiGrid[i * 8 + j];
+                        refMax = 50;
+                    } else {
+                        const cat = layerType.replace('poi_', '');
+                        const catIdx = POI_CATEGORIES.indexOf(cat);
+                        cellValue = attractionPoiGrid[i * 8 + (catIdx >= 0 ? catIdx : 0)] || 0;
+                        refMax = 100;
+                    }
+
+                    if (cellValue <= 0) continue;
+                    const norm = logNormalize(cellValue, refMax);
+                    imgData.data[pxIdx]     = 128;
                     imgData.data[pxIdx + 1] = 0;
-                    imgData.data[pxIdx + 2] = Math.round(100 + norm * 155);
-                    imgData.data[pxIdx + 3] = Math.round(50 + norm * 205);
-                    continue;
+                    imgData.data[pxIdx + 2] = 128;
+                    imgData.data[pxIdx + 3] = Math.round(30 + norm * 225);
                 }
-
-                if (layerType === 'poi_total') {
-                    for (let j = 0; j < 8; j++) cellValue += attractionPoiGrid[i * 8 + j];
-                    refMax = 500;
-                } else if (layerType === 'poi_total_raw') {
-                    for (let j = 0; j < 8; j++) cellValue += rawPoiGrid[i * 8 + j];
-                    refMax = 50;
-                } else {
-                    const cat = layerType.replace('poi_', '');
-                    const catIdx = POI_CATEGORIES.indexOf(cat);
-                    cellValue = attractionPoiGrid[i * 8 + (catIdx >= 0 ? catIdx : 0)] || 0;
-                    refMax = 100;
-                }
-
-                if (cellValue <= 0) continue;
-                const norm = logNormalize(cellValue, refMax);
-                imgData.data[pxIdx]     = 128;
-                imgData.data[pxIdx + 1] = 0;
-                imgData.data[pxIdx + 2] = 128;
-                imgData.data[pxIdx + 3] = Math.round(30 + norm * 225);
             }
             ctx.putImageData(imgData, 0, 0);
             activeGridDataUrl = canvas.toDataURL();

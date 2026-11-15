@@ -133,3 +133,45 @@ export function forEachCellWithin400m(lat, lon, meta, offset = { x: 0, y: 0 }, c
     }
     return true;
 }
+// ─────────────────────────────────────────────────────────────────
+// Canvas resampling (drawing a latitude-linear array onto Leaflet)
+//
+// The JSON arrays are spaced linearly in latitude, but `L.imageOverlay`
+// stretches the painted canvas uniformly in PROJECTED space. Painting canvas
+// row r from data row r therefore draws every band at the wrong latitude —
+// measured at 2.48 baseline cells (~0.5 km) mid-bbox, which is larger than a
+// 400 m zone tier.
+//
+// These two functions convert between the two row spaces. They are inverses of
+// each other, and the round trip is asserted in the Tier 1 harness.
+//
+//   getDataRowForCanvasRow(r)   which data row to paint at canvas row r
+//   getCanvasRowForDataRow(r)   which canvas row a data row lands on
+// ─────────────────────────────────────────────────────────────────
+
+/** Inverse of getMercatorY. */
+export function getLatFromMercatorY(y) {
+    return (2 * Math.atan(Math.exp(y)) - Math.PI / 2) * 180 / Math.PI;
+}
+
+/**
+ * Data row whose true latitude matches where canvas row `canvasRow` will be
+ * drawn. Returns a fractional row; floor it before use.
+ */
+export function getDataRowForCanvasRow(canvasRow, meta) {
+    const yTop = getMercatorY(meta.north);
+    const yBot = getMercatorY(meta.south);
+    const frac = (canvasRow + 0.5) / meta.height;
+    const lat = getLatFromMercatorY(yTop + frac * (yBot - yTop));
+    return getCellRowFloatLinear(lat, meta);
+}
+
+/**
+ * Canvas row that data row `dataRow` will be drawn on. Fractional; the caller
+ * decides how to round. Used by the demand zone painter, whose rectangles are
+ * expressed in data rows.
+ */
+export function getCanvasRowForDataRow(dataRow, meta) {
+    const lat = meta.north - (dataRow + 0.5) * ((meta.north - meta.south) / meta.height);
+    return getCellRowFloat(lat, meta);
+}

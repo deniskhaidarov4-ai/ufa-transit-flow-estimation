@@ -7,7 +7,7 @@
 
 import { state, POI_CATEGORIES } from './state.js';
 import { map } from './leaflet.js';
-import { getCellIndexAt } from './geo.js';
+import { getCellIndexAtLinear } from './geo.js';
 import { populationGrid } from './grid.js';
 import { baselineGrid, rawPoiGrid, attractionPoiGrid } from './baseline.js';
 import { computeDemandZones } from './demandzones.js';
@@ -47,7 +47,7 @@ export function openDemandZoneInspector(latlng) {
     const bMeta = baselineGrid.meta;
     const bOffX = state.baselineGridOffset?.x || 0;
     const bOffY = state.baselineGridOffset?.y || 0;
-    const cell = getCellIndexAt(latlng.lat, latlng.lng, bMeta, { x: bOffX, y: bOffY });
+    const cell = getCellIndexAtLinear(latlng.lat, latlng.lng, bMeta, { x: bOffX, y: bOffY });
     const zone = cell ? zones.zones.find(z =>
         cell.row >= z.cells.row0 && cell.row <= z.cells.row1 &&
         cell.col >= z.cells.col0 && cell.col <= z.cells.col1) : null;
@@ -109,7 +109,7 @@ export function openGridInspector(latlng) {
         isPop = false;
     }
 
-    const cell = getCellIndexAt(latlng.lat, latlng.lng, meta, { x: offX, y: offY });
+    const cell = getCellIndexAtLinear(latlng.lat, latlng.lng, meta, { x: offX, y: offY });
     if (!cell) return;
 
     let html = `<div style="font-size:13px; min-width:150px;">`;
@@ -125,7 +125,7 @@ export function openGridInspector(latlng) {
             const bMeta = baselineGrid.meta;
             const bOffX = state.baselineGridOffset?.x || 0;
             const bOffY = state.baselineGridOffset?.y || 0;
-            const bCell = getCellIndexAt(latlng.lat, latlng.lng, bMeta, { x: bOffX, y: bOffY });
+            const bCell = getCellIndexAtLinear(latlng.lat, latlng.lng, bMeta, { x: bOffX, y: bOffY });
             if (bCell) {
                 const bActualRow = bMeta.height - 1 - bCell.row;
                 resShare = Number(baselineGrid.data[(bActualRow * bMeta.width + bCell.col) * 9 + 8] || 0);
