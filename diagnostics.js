@@ -1,0 +1,499 @@
+// diagnostics.js — read-only demand diagnostics ladder (v2.3.12 recon aid).
+//
+// Measures what the existing model computes at each rung, without changing
+// any model logic:
+//   coverage potential  -> current POP×POI gravity figure (computeRawOD)
+//   covered / unserved  -> network summary (getNetworkSummary)
+//   assigned boardings  -> per-route allocation (computeRouteOD)
+//   observed boardings  -> annualRidership / 365
+//   anchor              -> control population × transit trips/resident/day
+//
+// Coverage is an index, not person-trips. The ratios are diagnostic only.
+// No state is written and no schema is touched.
+
+import { state } from './state.js';
+import { computePlaces, computeRawOD } from './places.js';
+import { computeRouteOD, getNetworkSummary } from './allocation.js';
+import { computeDemandZones, isDemandZoneReady } from './demandzones.js';
+import {
+    getDemandPlaceOD,
+    getDemandRate,
+    getDemandWiringSettings,
+    isDemandModelEnabled,
+    setDemandModelEnabled,
+    setDemandRate,
+    setMaxAccessWalkKm
+} from './demandwiring.js';
+import { setBusyLabel } from './busy.js';
+
+const DEFAULT_RATES = { low: 1.5, central: 2.0, high: 2.5 };
+
+let _snapshot = null;
+let _diagPopAuto = true;
+
+function $(id) { return document.getElementById(id); }
+
+function fmt(n, digits = 0) {
+    const v = Number(n);
+    if (!isFinite(v)) return '—';
+    return v.toLocaleString(undefined, {
+        minimumFractionDigits: digits,
+        maximumFractionDigits: digits
+    });
+}
+
+function fmtRatio(numerator, denominator) {
+    const d = Number(denominator);
+    if (!isFinite(d) || d <= 0) return '—';
+    const r = Number(numerator) / d;
+    if (!isFinite(r)) return '—';
+    return (Math.abs(r) >= 100 ? Math.round(r).toLocaleString() : r.toFixed(2)) + '×';
+}
+
+function esc(value) {
+    return String(value == null ? '' : value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+}
+
+function routeLabel(op, rte) {
+    return `${op || 'Operator'} / ${rte || 'Route'}`;
+}
+
+function buildSnapshot() {
+    const places = computePlaces();
+    const { matrix: rawOD, totalTrips } = computeRawOD();
+    const summary = getNetworkSummary();
+
+    const modelPopulation = places.reduce((sum, p) => sum + (Number(p.population) || 0), 0);
+
+    const rows = [];
+    let assignedTotal = 0;
+    let observedTotal = 0;
+    let routeCoverageTotal = 0;
+    let routeCoverageCurrent = 0;
+    let currentRoutes = 0;
+    let observedRoutes = 0;
+
+    for (const op in state.operators) {
+        const routes = state.operators[op]?.routes || {};
+        for (const rte in routes) {
+            const route = routes[rte];
+            const category = route.category || 'current';
+            const od = computeRouteOD(op, rte);
+
+            const servedPairs = od?.servedPlacePairs instanceof Set ? od.servedPlacePairs : new Set();
+            let coverage = 0;
+            for (const pk of servedPairs) {
+                const [o, d] = pk.split('||');
+                coverage += rawOD[o]?.[d] || 0;
+            }
+
+            const annual = parseFloat(route.annualRidership) || 0;
+            const observed = annual > 0 ? annual / 365 : 0;
+            const assigned = Number(od?.totalBoardingsFloat) || 0;
+
+            rows.push({
+                op,
+                rte,
+                category,
+                pairs: servedPairs.size,
+                coverage,
+                assigned,
+                observed,
+                hasObserved: annual > 0
+            });
+
+            routeCoverageTotal += coverage;
+            if (category === 'current') {
+                currentRoutes++;
+                routeCoverageCurrent += coverage;
+                assignedTotal += assigned;
+                if (annual > 0) {
+                    observedRoutes++;
+                    observedTotal += observed;
+                }
+            }
+        }
+    }
+
+    rows.sort((a, b) => {
+        if (a.category !== b.category) return a.category === 'current' ? -1 : 1;
+        return routeLabel(a.op, a.rte).localeCompare(routeLabel(b.op, b.rte));
+    });
+
+    let zoneLayer = null;
+    if (isDemandZoneReady()) {
+        try {
+            zoneLayer = computeDemandZones();
+        } catch (e) {
+            console.error('Demand zone derivation failed:', e);
+            zoneLayer = { ready: false, reason: e?.message || String(e) };
+        }
+    } else {
+        zoneLayer = { ready: false, reason: 'Grids are still loading or have not been computed.' };
+    }
+
+    let demandLayer = null;
+    if (isDemandModelEnabled()) {
+        try {
+            demandLayer = getDemandPlaceOD({ places });
+        } catch (e) {
+            console.error('Demand wiring failed:', e);
+            demandLayer = { ready: false, reason: e?.message || String(e) };
+        }
+    }
+
+    return {
+        places,
+        modelPopulation,
+        totalTrips,
+        summary,
+        rows,
+        currentRoutes,
+        observedRoutes,
+        assignedTotal,
+        observedTotal,
+        routeCoverageTotal,
+        routeCoverageCurrent,
+        zoneLayer,
+        zoneControlPopulation: zoneLayer?.ready ? zoneLayer.controlPopulation : null,
+        demandLayer
+    };
+}
+
+function readControls(snapshot) {
+    const readNumber = (id, fallback) => {
+        const raw = $(id)?.value;
+        if (raw == null || String(raw).trim() === '') return fallback;
+        const v = Number(raw);
+        return isFinite(v) && v >= 0 ? v : fallback;
+    };
+
+    const fallbackPop = (isDemandModelEnabled() && snapshot.zoneControlPopulation != null)
+        ? snapshot.zoneControlPopulation
+        : snapshot.modelPopulation;
+    const pop = readNumber('diagPop', fallbackPop);
+    const rLow = readNumber('diagRateLow', DEFAULT_RATES.low);
+    const rCentral = readNumber('diagRateCentral', DEFAULT_RATES.central);
+    const rHigh = readNumber('diagRateHigh', DEFAULT_RATES.high);
+
+    return {
+        controlPopulation: pop,
+        low: rLow,
+        central: rCentral,
+        high: rHigh,
+        anchorLow: pop * rLow,
+        anchorCentral: pop * rCentral,
+        anchorHigh: pop * rHigh
+    };
+}
+
+function zonePanelHtml(zoneLayer) {
+    if (!zoneLayer) return '';
+    if (!zoneLayer.ready) {
+        return `<div class="diag-note">Demand zones: not available — ${esc(zoneLayer.reason || 'grids not ready')}.</div>`;
+    }
+    const t = zoneLayer.tierCounts || [0, 0, 0, 0];
+    const rate = getDemandRate();
+    const tripProduction = (zoneLayer.controlPopulation || 0) * rate;
+    const tripDensity = zoneLayer.totalAreaKm2 > 0 ? tripProduction / zoneLayer.totalAreaKm2 : 0;
+    const budgetText = zoneLayer.budgetMet
+        ? `within the ${fmt(zoneLayer.targetMin)}–${fmt(zoneLayer.targetMax)} target`
+        : `outside the ${fmt(zoneLayer.targetMin)}–${fmt(zoneLayer.targetMax)} target`;
+    return `
+        <div class="diag-note diag-zone-panel">
+            <b>Demand zones (derived block layer).</b>
+            ${fmt(zoneLayer.zoneCount)} active zones, ${fmt(zoneLayer.controlPopulation)} control population,
+            ${budgetText}. Active area ${fmt(zoneLayer.totalAreaKm2, 1)} km²;
+            density ${fmt(zoneLayer.populationDensity)} residents/km²,
+            ${fmt(zoneLayer.poiDensity, 1)} POI/km²,
+            ${fmt(zoneLayer.attractionDensity, 1)} attraction/km².
+            Daily production at the current rate (origins only): ${fmt(tripProduction)} one-way trips
+            (${fmt(tripDensity)}/km²).
+            Tier mix: 3.2 km ${fmt(t[0])}, 1.6 km ${fmt(t[1])},
+            800 m ${fmt(t[2])}, 400 m ${fmt(t[3])}.
+            Zones are read-only and derived from the 200 m baseline grid; route edits do not move them.
+        </div>
+    `;
+}
+
+function demandPanelHtml(layer) {
+    if (!isDemandModelEnabled()) {
+        return `<div class="diag-note diag-demand-panel"><b>Active assignment: coverage potential (legacy comparison).</b>
+            This path is retained for developer comparison and coverage analysis, not as a demand model.
+            Load the app with <code>?legacy=1</code> to force it, or tick “Demand allocation” to return to the primary model.</div>`;
+    }
+    if (!layer) return '<div class="diag-note diag-demand-panel">Demand model enabled; no wiring result yet.</div>';
+    if (!layer.ready) {
+        return `<div class="diag-note diag-demand-panel"><b>Demand model enabled but unavailable.</b>
+            ${esc(layer.reason || 'unknown reason')} — allocation falls back to coverage.</div>`;
+    }
+    const st = layer.stats || {};
+    return `<div class="diag-note diag-demand-panel">
+        <b>Active assignment: demand model (beta).</b>
+        Rate ${esc(fmt(layer.rate, 1))} one-way trips/resident/day; access ≤ ${esc(fmt(layer.maxAccessWalkKm, 1))} km.
+        Allocated ${esc(fmt(st.allocatedOneWayTrips))} one-way trips;
+        excluded ${esc(fmt(st.excludedOneWayTrips))} (access / same place / short trip);
+        control ${esc(fmt(st.controlOneWayTrips))}.
+        Short trips kept as walk/other: ${esc(fmt(st.shortTripExcludedOneWayTrips || 0))};
+        same-place pairs kept as walk/other: ${esc(fmt(st.samePlaceExcludedOneWayTrips || 0))}.
+        ${esc(fmt(st.multiAccessZones || 0))} zones use more than one access place
+        (${esc(fmt(st.accessCandidateTotal || 0))} candidate links).
+        Zones with no place access: ${esc(fmt(st.originNoAccess))} origin zones
+        (${esc(fmt(st.originPopulationNoAccess))} residents), ${esc(fmt(st.destinationNoAccess))} destination zones.
+        Place-pair matrix sum: ${esc(fmt(st.matrixSum))}.
+        Return legs are handled by the existing route-leg logic; access exclusions are reported separately from unserved place pairs.
+    </div>`;
+}
+
+function render() {
+    if (!_snapshot) return;
+    const s = _snapshot;
+    const summary = s.summary || {};
+    const demandOn = isDemandModelEnabled();
+
+    if (_diagPopAuto && $('diagPop')) {
+        const autoPop = (demandOn && s.zoneControlPopulation != null)
+            ? s.zoneControlPopulation
+            : s.modelPopulation;
+        $('diagPop').value = String(Math.round(autoPop));
+    }
+    const c = readControls(s);
+
+    const netEl = $('diagNetwork');
+    const routesEl = $('diagRoutes');
+    const statusEl = $('diagStatus');
+    if (!netEl || !routesEl) return;
+
+    if (!s.rows.some(row => row.pairs > 0 || row.coverage > 0 || row.assigned > 0)) {
+        netEl.innerHTML = '<div class="diag-note">No routes with stops yet — the ladder needs at least one route with stops and place pairs.</div>' + zonePanelHtml(s.zoneLayer) + demandPanelHtml(s.demandLayer);
+        routesEl.innerHTML = '';
+        if (statusEl) statusEl.textContent = '';
+        return;
+    }
+
+    const coverageAll = Number(s.totalTrips) || 0;
+    const covered = Number(summary.totalServed) || 0;
+    const unserved = Number(summary.totalUnserved) || 0;
+    const assigned = s.assignedTotal;
+    const observed = s.observedTotal;
+    const routeCoverage = s.routeCoverageTotal;
+    const routeCoverageCurrent = s.routeCoverageCurrent;
+
+    const unservedNote = demandOn
+        ? `${fmt(summary.unservedNoRoute || 0)} no route in either direction; ${fmt(summary.unservedOneWay || 0)} one direction only`
+        : 'no current route on the pair';
+
+    const cards = [
+        ['Model population', fmt(s.modelPopulation), `${s.places.length} place${s.places.length === 1 ? '' : 's'} (sum of place.population)`],
+        ['Control population', fmt(c.controlPopulation), demandOn ? 'derived demand-zone residents' : 'used for the anchor'],
+        ['Coverage potential', fmt(coverageAll), 'POP × POI index — not person-trips'],
+        [demandOn ? 'Covered demand' : 'Covered by current routes', fmt(covered), `${fmt(summary.servedPairs || 0)} place pairs`],
+        [demandOn ? 'Unserved demand' : 'Unserved potential', fmt(unserved), unservedNote],
+        ['Assigned boardings', fmt(assigned), `${s.currentRoutes} current route${s.currentRoutes === 1 ? '' : 's'}`],
+        ['Observed daily boardings', fmt(observed), `${s.observedRoutes} route${s.observedRoutes === 1 ? '' : 's'} with annual data`],
+        ['Anchor (central)', fmt(c.anchorCentral), `${fmt(c.controlPopulation)} × ${fmt(c.central, 1)} trips/resident/day`]
+    ];
+
+    const cardHtml = cards.map(([label, value, sub]) => `
+        <div class="diag-card">
+            <div class="diag-card-label">${esc(label)}</div>
+            <div class="diag-card-value">${esc(value)}</div>
+            <div class="diag-card-sub">${esc(sub)}</div>
+        </div>
+    `).join('');
+
+    const ratioRows = [
+        ['Coverage potential ÷ anchor (central)', coverageAll, c.anchorCentral, 'coverage is an index; ratio is diagnostic only'],
+        ['Covered potential ÷ anchor (central)', covered, c.anchorCentral, 'covered place-pair potential'],
+        ['Assigned boardings ÷ anchor (central)', assigned, c.anchorCentral, 'allocation output ÷ population × rate'],
+        ['Observed boardings ÷ anchor (central)', observed, c.anchorCentral, 'annual ridership ÷ 365 vs anchor'],
+        ['Assigned ÷ observed', assigned, observed, 'model output vs known current ridership'],
+        ['Assigned ÷ ' + (demandOn ? 'covered demand' : 'covered potential'), assigned, covered, demandOn ? 'should be 1.00 when every covered trip is assigned' : 'how much of covered potential becomes boardings'],
+        ['Σ current-route coverage ÷ network covered potential', routeCoverageCurrent, demandOn ? coverageAll : covered, demandOn ? 'coverage overlap is non-additive; shown against total coverage' : 'above 1 means current-route coverages overlap (non-additive)']
+    ];
+
+    const ratioHtml = ratioRows.map(([label, num, den, note]) => `
+        <tr>
+            <td>${esc(label)}</td>
+            <td class="diag-num">${esc(fmtRatio(num, den))}</td>
+            <td class="diag-muted">${esc(note)}</td>
+        </tr>
+    `).join('');
+
+    netEl.innerHTML = `
+        <div class="diag-cards">${cardHtml}</div>
+        <table class="diag-table">
+            <thead><tr><th>Ladder ratio</th><th>Value</th><th>Reading</th></tr></thead>
+            <tbody>${ratioHtml}</tbody>
+        </table>
+        ${zonePanelHtml(s.zoneLayer)}
+        ${demandPanelHtml(s.demandLayer)}
+        <div class="diag-note">
+            Anchor band: low ${esc(fmt(c.anchorLow))} / central ${esc(fmt(c.anchorCentral))} / high ${esc(fmt(c.anchorHigh))}
+            (${esc(fmt(c.low, 1))} / ${esc(fmt(c.central, 1))} / ${esc(fmt(c.high, 1))} trips per resident per day).
+            Rates are placeholders until a sourced trip-rate band is entered.
+        </div>
+    `;
+
+    const routeRows = s.rows.map(row => {
+        const isCurrent = row.category === 'current';
+        const assignedText = isCurrent ? fmt(row.assigned) : '—';
+        const observedText = isCurrent && row.hasObserved ? fmt(row.observed) : '—';
+        const aOverO = isCurrent && row.hasObserved ? fmtRatio(row.assigned, row.observed) : '—';
+        const aOverC = isCurrent ? fmtRatio(row.assigned, row.coverage) : '—';
+        return `
+            <tr>
+                <td>${esc(row.op)}</td>
+                <td>${esc(row.rte)}</td>
+                <td>${isCurrent ? 'current' : 'proposed (design)'}</td>
+                <td class="diag-num">${fmt(row.pairs)}</td>
+                <td class="diag-num">${fmt(row.coverage)}</td>
+                <td class="diag-num">${assignedText}</td>
+                <td class="diag-num">${observedText}</td>
+                <td class="diag-num">${aOverO}</td>
+                <td class="diag-num">${aOverC}</td>
+            </tr>
+        `;
+    }).join('');
+
+    routesEl.innerHTML = `
+        <h4 class="diag-heading">Per-route ladder</h4>
+        <div class="diag-table-wrap">
+            <table class="diag-table diag-route-table">
+                <thead>
+                    <tr>
+                        <th>Operator</th>
+                        <th>Route</th>
+                        <th>Type</th>
+                        <th>Pairs</th>
+                        <th>Coverage</th>
+                        <th>Assigned</th>
+                        <th>Observed/day</th>
+                        <th>A ÷ O</th>
+                        <th>A ÷ C</th>
+                    </tr>
+                </thead>
+                <tbody>${routeRows}</tbody>
+                <tfoot>
+                    <tr>
+                        <td colspan="4">Σ current-route coverage (non-additive)</td>
+                        <td class="diag-num">${fmt(routeCoverageCurrent)}</td>
+                        <td class="diag-num">${fmt(assigned)}</td>
+                        <td class="diag-num">${fmt(observed)}</td>
+                        <td class="diag-num">${fmtRatio(assigned, observed)}</td>
+                        <td class="diag-num">${fmtRatio(assigned, routeCoverageCurrent)}</td>
+                    </tr>
+                </tfoot>
+            </table>
+        </div>
+        <div class="diag-note">
+            <b>Coverage</b> is the current POP × POI gravity potential for the place pairs a route serves.
+            It is not a person-trip count, and per-route coverages overlap, so the Σ row is larger than the
+            network covered potential. <b>Assigned</b> is the route's share of the allocated demand.
+            <b>Observed/day</b> is annual ridership ÷ 365. Proposed routes are outside allocation by design,
+            so they show coverage only.
+            ${routeCoverage > routeCoverageCurrent ? `<br>All-route Σ coverage (including proposed): <b>${esc(fmt(routeCoverage))}</b>.` : ''}
+        </div>
+    `;
+
+    if (statusEl) statusEl.textContent = '';
+}
+
+function recompute() {
+    applyDemandControls({ redraw: false });
+    const statusEl = $('diagStatus');
+    if (statusEl) statusEl.textContent = 'Computing ladder…';
+    const netEl = $('diagNetwork');
+    const routesEl = $('diagRoutes');
+    if (netEl) netEl.innerHTML = '';
+    if (routesEl) routesEl.innerHTML = '';
+    setBusyLabel('diagnostics', 'Computing demand ladder');
+    // Let the modal paint before the synchronous model pass.
+    setTimeout(() => {
+        try {
+            _snapshot = buildSnapshot();
+            render();
+        } catch (e) {
+            console.error('Diagnostics failed:', e);
+            if (statusEl) statusEl.textContent = 'Diagnostics failed: ' + (e?.message || e);
+        } finally {
+            setBusyLabel('diagnostics', null);
+        }
+    }, 30);
+}
+
+export function openDiagnosticsModal() {
+    const modal = $('diagnosticsModal');
+    if (!modal) return;
+
+    // Default the controls on open; keep them on explicit Refresh.
+    try {
+        const places = computePlaces();
+        const modelPopulation = places.reduce((sum, p) => sum + (Number(p.population) || 0), 0);
+        if ($('diagPop')) $('diagPop').value = String(Math.round(modelPopulation));
+    } catch (e) {
+        console.error('Diagnostics could not read places for the population default:', e);
+    }
+    if ($('diagRateLow')) $('diagRateLow').value = String(DEFAULT_RATES.low);
+    if ($('diagRateCentral')) $('diagRateCentral').value = String(DEFAULT_RATES.central);
+    if ($('diagRateHigh')) $('diagRateHigh').value = String(DEFAULT_RATES.high);
+
+    _diagPopAuto = true;
+    const demand = getDemandWiringSettings();
+    if ($('diagDemandEnabled')) $('diagDemandEnabled').checked = !!demand.enabled;
+    if ($('diagDemandRate')) $('diagDemandRate').value = String(demand.rate);
+    if ($('diagDemandWalk')) $('diagDemandWalk').value = String(demand.maxAccessWalkKm);
+
+    modal.classList.add('show');
+    recompute();
+}
+
+function applyDemandControls({ redraw = true, refresh = false } = {}) {
+    const enabled = !!$('diagDemandEnabled')?.checked;
+    const rate = Number($('diagDemandRate')?.value);
+    const walk = Number($('diagDemandWalk')?.value);
+    const wasEnabled = isDemandModelEnabled();
+
+    setDemandModelEnabled(enabled);
+    if (wasEnabled !== enabled) _diagPopAuto = true;
+    if (Number.isFinite(rate) && rate > 0) setDemandRate(rate);
+    if (Number.isFinite(walk) && walk > 0) setMaxAccessWalkKm(walk);
+
+    if (redraw) {
+        try {
+            window.recalculateModel?.();
+            window.drawAllRoutes?.();
+        } catch (e) {
+            console.warn('Demand toggle redraw failed:', e);
+        }
+    }
+    if (refresh) recompute();
+}
+
+function closeDiagnosticsModal() {
+    $('diagnosticsModal')?.classList.remove('show');
+}
+
+function onControlChange() {
+    // Anchor-only changes do not require recomputing the model.
+    if (_snapshot) render();
+}
+
+$('openDiagnosticsBtn')?.addEventListener('click', openDiagnosticsModal);
+$('closeDiagnosticsBtn')?.addEventListener('click', closeDiagnosticsModal);
+$('diagRefreshBtn')?.addEventListener('click', recompute);
+['diagRateLow', 'diagRateCentral', 'diagRateHigh'].forEach(id => {
+    $(id)?.addEventListener('input', onControlChange);
+});
+$('diagDemandEnabled')?.addEventListener('change', () => applyDemandControls({ refresh: true }));
+$('diagPop')?.addEventListener('input', () => { _diagPopAuto = false; onControlChange(); });
+['diagDemandRate', 'diagDemandWalk'].forEach(id => {
+    $(id)?.addEventListener('change', () => applyDemandControls({ refresh: true }));
+});
+
+window.openDiagnosticsModal = openDiagnosticsModal;
+window._getDiagnosticsSnapshot = () => buildSnapshot();

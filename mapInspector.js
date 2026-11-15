@@ -1,0 +1,162 @@
+// mapInspector.js — grid and demand-zone inspector popups (C4).
+//
+// Formatting and data lookup live here so mapLayers.js stays rendering-only
+// and mapInteraction.js stays event wiring. The map inspector keeps the
+// Mercator cell lookup to match the stretched Leaflet imageOverlay; data
+// accessors use the linear convention in geo.js.
+
+import { state, POI_CATEGORIES } from './state.js';
+import { map } from './leaflet.js';
+import { getCellIndexAt } from './geo.js';
+import { populationGrid } from './grid.js';
+import { baselineGrid, rawPoiGrid, attractionPoiGrid } from './baseline.js';
+import { computeDemandZones } from './demandzones.js';
+import { getDemandRate, getDemandPlaceOD, isDemandModelEnabled } from './demandwiring.js';
+import { computePlaces } from './places.js';
+import { isDemandLayer, isPopulationLayer, gridLayerLabel } from './layerKeys.js';
+
+// ── Grid Inspector feedback (v2.3.11.1, A10) ──
+function showInspectorHint() {
+    if (document.getElementById('_inspectorHint')) return;
+    const hint = document.createElement('div');
+    hint.id = '_inspectorHint';
+    hint.style.cssText = 'position: fixed; top: 80px; left: 50%; transform: translateX(-50%); background: #fff3cd; color: #664d03; padding: 10px 18px; border-radius: 6px; font-size: 13px; font-weight: bold; box-shadow: 0 2px 10px rgba(0,0,0,0.25); z-index: 5000; border-left: 4px solid #ffc107;';
+    hint.innerText = '🔍 Select a grid layer first (Grid Layer dropdown in sidebar)';
+    document.body.appendChild(hint);
+    setTimeout(() => { const el = document.getElementById('_inspectorHint'); if (el) el.remove(); }, 3000);
+}
+
+// ─────────────────────────────────────────────────────────────
+// Grid Inspector (v2.3.11.1)
+//
+// C4: the inspector uses the Mercator cell lookup so a click maps to the
+// pixel actually drawn by the Leaflet imageOverlay. Data accessors use the
+// linear row convention separately; the two conventions intentionally differ.
+// BUG-4: density formula is raw × residentialShare × 100, matching
+// the "residential-adjusted population density" that the calibration
+// workflow actually wants to see. Previously the code was raw ÷ resShare
+// with a threshold branch — the opposite of the stated intent.
+// A10: defensive toast if user somehow enters inspect mode with no layer.
+// ─────────────────────────────────────────────────────────────
+export function openDemandZoneInspector(latlng) {
+    const zones = computeDemandZones();
+    if (!zones.ready || !baselineGrid) {
+        L.popup().setLatLng(latlng).setContent('<b>Demand zones</b><br>Grids or zone layer not ready.').openOn(map);
+        return;
+    }
+    const bMeta = baselineGrid.meta;
+    const bOffX = state.baselineGridOffset?.x || 0;
+    const bOffY = state.baselineGridOffset?.y || 0;
+    const cell = getCellIndexAt(latlng.lat, latlng.lng, bMeta, { x: bOffX, y: bOffY });
+    const zone = cell ? zones.zones.find(z =>
+        cell.row >= z.cells.row0 && cell.row <= z.cells.row1 &&
+        cell.col >= z.cells.col0 && cell.col <= z.cells.col1) : null;
+    if (!zone) {
+        L.popup().setLatLng(latlng).setContent('<b>No active demand zone</b><br>No population or POI in this cell.').openOn(map);
+        return;
+    }
+    const density = zone.areaKm2 > 0 ? zone.population / zone.areaKm2 : 0;
+    const attrDensity = zone.areaKm2 > 0 ? zone.attractionMass / zone.areaKm2 : 0;
+    const zoneIndex = zones.zones.indexOf(zone);
+    const wiring = isDemandModelEnabled()
+        ? getDemandPlaceOD({ places: computePlaces() })
+        : null;
+    const productionOneWay = zone.population * getDemandRate();
+    const attractionOneWay = wiring?.ready
+        ? 2 * (Number(wiring.zoneAttractionTours?.[zoneIndex]) || 0)
+        : 0;
+    const trips = productionOneWay + attractionOneWay;
+    const tripDensity = zone.areaKm2 > 0 ? trips / zone.areaKm2 : 0;
+    const html = `<div style="font-size:13px; min-width:190px;">
+        <b>Demand zone ${zone.id}</b><br>
+        <span style="font-size:16px;">${Math.round(zone.population).toLocaleString()} residents</span>
+        <div style="font-size:11px; color:#6c757d; margin-top:2px;">
+            ${Math.round(density).toLocaleString()} residents/km² · ${zone.sizeM / 1000} km tier<br>
+            ${Math.round(trips).toLocaleString()} one-way trip ends · ${Math.round(tripDensity).toLocaleString()} trip ends/km²<br>
+            ${Math.round(productionOneWay).toLocaleString()} origin + ${Math.round(attractionOneWay).toLocaleString()} destination<br>
+            <span style="color:#6c757d;font-size:10px;">A tour = outbound + return, so one attracted tour contributes one arrival and one return departure here.</span><br>
+            ${Math.round(zone.poiCount).toLocaleString()} POI · ${zone.attractionMass.toLocaleString(undefined, {maximumFractionDigits: 1})} attraction<br>
+            ${zone.areaKm2.toFixed(2)} km² · ${Math.round(attrDensity).toLocaleString()} attraction/km²
+        </div>
+    </div>`;
+    L.popup().setLatLng(latlng).setContent(html).openOn(map);
+}
+
+export function openGridInspector(latlng) {
+    if (state.activeGridLayer === 'none') {
+        showInspectorHint();
+        return;
+    }
+    if (isDemandLayer(state.activeGridLayer)) {
+        openDemandZoneInspector(latlng);
+        return;
+    }
+
+    let grid, meta, offX, offY, isPop;
+    if (isPopulationLayer(state.activeGridLayer)) {
+        if (!populationGrid) return;
+        grid = populationGrid; meta = grid.meta;
+        offX = state.populationGridOffset?.x || 0; offY = state.populationGridOffset?.y || 0;
+        isPop = true;
+    } else {
+        if (!baselineGrid) return;
+        grid = baselineGrid; meta = grid.meta;
+        offX = state.baselineGridOffset?.x || 0; offY = state.baselineGridOffset?.y || 0;
+        isPop = false;
+    }
+
+    const cell = getCellIndexAt(latlng.lat, latlng.lng, meta, { x: offX, y: offY });
+    if (!cell) return;
+
+    let html = `<div style="font-size:13px; min-width:150px;">`;
+    const layerName = gridLayerLabel(state.activeGridLayer);
+
+    if (isPop) {
+        const rawVal = Number(grid.data[cell.idx] || 0);
+
+        // Look up residential share from the baseline grid at the same click point.
+        // BUG-4: density = raw × resShare × 100 (people per km² of residential footprint).
+        let resShare = null;
+        if (baselineGrid) {
+            const bMeta = baselineGrid.meta;
+            const bOffX = state.baselineGridOffset?.x || 0;
+            const bOffY = state.baselineGridOffset?.y || 0;
+            const bCell = getCellIndexAt(latlng.lat, latlng.lng, bMeta, { x: bOffX, y: bOffY });
+            if (bCell) {
+                const bActualRow = bMeta.height - 1 - bCell.row;
+                resShare = Number(baselineGrid.data[(bActualRow * bMeta.width + bCell.col) * 9 + 8] || 0);
+            }
+        }
+
+        const density = resShare !== null ? Math.round(rawVal * resShare * 100) : Math.round(rawVal * 100);
+        const label = resShare !== null ? 'Residential-adjusted population density' : 'Population density (baseline unavailable)';
+        html += `<b>${layerName}</b><br><span style="font-size:16px;">${density.toLocaleString()} /km²</span>`;
+        html += `<div style="font-size:10px; color:#6c757d; margin-top:2px;">${label}${resShare !== null ? ` (raw ${rawVal.toLocaleString()} × ${(resShare * 100).toFixed(0)}% res)` : ''}</div>`;
+    } else {
+        if (state.activeGridLayer === 'poi_residential') {
+            const actualRow = meta.height - 1 - cell.row;
+            const flatIdx = (actualRow * meta.width + cell.col) * 9 + 8;
+            let rawVal = Number(grid.data[flatIdx] || 0);
+            html += `<b>${layerName}</b><br><span style="font-size:16px;">${(rawVal * 100).toFixed(1)}%</span>`;
+        } else if (state.activeGridLayer === 'poi_total_raw') {
+            let sum = 0;
+            for(let k=0; k<8; k++) sum += rawPoiGrid[cell.idx * 8 + k] || 0;
+            html += `<b>${layerName}</b><br><span style="font-size:16px;">${Math.round(sum).toLocaleString()}</span>`;
+        } else if (state.activeGridLayer === 'poi_total') {
+            let sum = 0;
+            for(let k=0; k<8; k++) sum += attractionPoiGrid[cell.idx * 8 + k] || 0;
+            html += `<b>${layerName}</b><br><span style="font-size:16px;">${sum.toLocaleString(undefined, {maximumFractionDigits: 1})}</span>`;
+        } else {
+            const cat = state.activeGridLayer.replace('poi_', '');
+            const catIdx = POI_CATEGORIES.indexOf(cat);
+            const val = attractionPoiGrid[cell.idx * 8 + (catIdx >= 0 ? catIdx : 0)] || 0;
+            html += `<b>${layerName}</b><br><span style="font-size:16px;">${val.toLocaleString(undefined, {maximumFractionDigits: 1})}</span>`;
+        }
+    }
+    html += `</div>`;
+
+    L.popup()
+        .setLatLng(latlng)
+        .setContent(html)
+        .openOn(map);
+}

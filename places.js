@@ -208,10 +208,10 @@ export function computeRawOD() {
     return result;
 }
 
-function renderNetworkDemand() {
-    const container = document.getElementById('networkDemandContainer');
-    const summaryEl = document.getElementById('networkDemandSummary');
-    const footerEl = document.getElementById('networkDemandFooter');
+function renderCoveragePotential() {
+    const container = document.getElementById('coveragePotentialContainer');
+    const summaryEl = document.getElementById('coveragePotentialSummary');
+    const footerEl = document.getElementById('coveragePotentialFooter');
     if (!container) return;
 
     const { matrix, places, totalTrips } = computeRawOD();
@@ -226,7 +226,7 @@ function renderNetworkDemand() {
 
     if (rowPlaces.length === 0) {
         container.innerHTML = '<div class="hint">No non-zero place pairs to display.</div>';
-        if (summaryEl) summaryEl.innerHTML = `<b>Total raw demand:</b> 0 trips across 0 places.`;
+        if (summaryEl) summaryEl.innerHTML = `<b>Total coverage potential:</b> 0 index units across 0 places.`;
         if (footerEl) footerEl.innerHTML = '';
         return;
     }
@@ -259,17 +259,10 @@ function renderNetworkDemand() {
     container.innerHTML = parts.join('');
 
     if (summaryEl) {
-        let extra = '';
-        if (window._getNetworkSummary) {
-            try {
-                const sum = window._getNetworkSummary();
-                if (sum) {
-                    const servedPct = sum.totalRawAll > 0 ? Math.round(sum.totalServed / sum.totalRawAll * 100) : 0;
-                    extra = `<div style="margin-top: 6px; font-size: 12px; color: #495057;">Of ${sum.totalRawAll.toLocaleString()} total demand across ${sum.servedPairs} served place pairs: ${sum.totalServed.toLocaleString()} served by current routes (${servedPct}%), ${sum.totalUnserved.toLocaleString()} unserved.</div>`;
-                }
-            } catch (e) { /* ignore */ }
-        }
-        summaryEl.innerHTML = `<b>Total raw demand:</b> ${totalTrips.toLocaleString()} trips across ${rowPlaces.length} place${rowPlaces.length === 1 ? '' : 's'}.${extra}`;
+        summaryEl.innerHTML = `<b>Total coverage potential:</b> ${totalTrips.toLocaleString()} index units across ${rowPlaces.length} place${rowPlaces.length === 1 ? '' : 's'}.`
+            + `<div style="margin-top: 6px; font-size: 12px; color: #856404; background: #fff3cd; padding: 6px 8px; border-radius: 4px;">`
+            + `This is a POP × POI accessibility index, not person-trips and not ridership. `
+            + `The demand model is the primary allocation; this view is retained for coverage analysis and legacy comparison.</div>`;
     }
     if (footerEl) footerEl.innerHTML = '* includes stops with estimated, baseline, or migrated place data.';
 
@@ -286,15 +279,17 @@ function renderNetworkDemand() {
             const key = place.memberStopIds.slice().sort(compareStopIds).join('|');
             state.placeNameOverrides[key] = trimmed;
             saveState();
-            renderNetworkDemand();
+            renderCoveragePotential();
         });
     });
 }
 
-export function openNetworkDemandModal() {
-    renderNetworkDemand();
-    document.getElementById('networkDemandModal').classList.add('show');
+export function openCoveragePotentialModal() {
+    renderCoveragePotential();
+    document.getElementById('coveragePotentialModal').classList.add('show');
 }
-window.openNetworkDemandModal = openNetworkDemandModal;
+window.openCoveragePotentialModal = openCoveragePotentialModal;
+// Backwards-compatible alias for older bookmarks/console snippets.
+window.openNetworkDemandModal = openCoveragePotentialModal;
 window.computePlaces = computePlaces;
 window.computeRawOD = computeRawOD;

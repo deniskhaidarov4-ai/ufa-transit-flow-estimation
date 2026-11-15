@@ -1,4 +1,5 @@
 import { state } from './state.js';
+import { getInteractionMode, onInteractionModeChange } from './interactionMode.js';
 import './busy.js';
 import { map, drawAllRoutes } from './map.js';
 import { recalculateModel, solveBeta0 } from './math.js';
@@ -8,7 +9,8 @@ import { loadBaselineGrid, computeEffectiveGrids } from './baseline.js';
 import { initAuth, saveState, loadWorkspaceList } from './firebase.js';
 import { updateUI, syncSlidersToDOM, populateGlobalCalibration, updateCalibSummary, toggleSection } from './ui.js';
 import { openMatrixModal } from './matrix.js';
-import { openNetworkDemandModal } from './places.js';
+import { openCoveragePotentialModal } from './places.js';
+import './diagnostics.js';
 import { backfillPopulationFromJSON, showPopulationErrorBanner } from './network.js';
 import './voronoi.js';
 import './network.js';
@@ -21,6 +23,19 @@ import './drawing.js';
 
 window.saveState = saveState;
 window.loadWorkspaceList = loadWorkspaceList;
+
+// C7/A10: interaction-mode subscriber. Entering inspect mode with no grid
+// layer selects Population and tells the user why; the mode store owns this,
+// not the map click handler.
+onInteractionModeChange((mode) => {
+    if (mode !== 'inspectGrid' || state.activeGridLayer !== 'none') return;
+    state.activeGridLayer = 'pop';
+    const select = document.getElementById('gridLayerSelect');
+    if (select) select.value = 'pop';
+    drawAllRoutes();
+    saveState();
+    window.showModeToast?.('🔍 Inspect Grid — auto-selected Population layer');
+});
 window.canEditWorkspace = function() {
     if (state.isViewingShared) return false;
     if (state.isWorkspaceLocked) return false;
@@ -50,7 +65,7 @@ const triggerGridUpdate = () => {
 // ── Grid Layer Dropdown ──
 document.getElementById('gridLayerSelect')?.addEventListener('change', (e) => {
     state.activeGridLayer = e.target.value;
-    if (state.interactionMode === 'inspectGrid' && state.activeGridLayer === 'none') {
+    if (getInteractionMode() === 'inspectGrid' && state.activeGridLayer === 'none') {
         window.setInteractionMode('default');
     }
     drawAllRoutes(); 
@@ -319,9 +334,9 @@ document.getElementById('openCalibrationBtn')?.addEventListener('click', () => {
     document.getElementById('calibrationModal').classList.add('show');
 });
 document.getElementById('closeCalibrationBtn')?.addEventListener('click', () => { document.getElementById('calibrationModal').classList.remove('show'); });
-document.getElementById('openNetworkDemandBtn')?.addEventListener('click', openNetworkDemandModal);
-document.getElementById('closeNetworkDemandBtn')?.addEventListener('click', () => {
-    document.getElementById('networkDemandModal').classList.remove('show');
+document.getElementById('openCoveragePotentialBtn')?.addEventListener('click', openCoveragePotentialModal);
+document.getElementById('closeCoveragePotentialBtn')?.addEventListener('click', () => {
+    document.getElementById('coveragePotentialModal').classList.remove('show');
 });
 document.getElementById('renameWorkspaceBtn')?.addEventListener('click', window.renameWorkspace);
 document.getElementById('forkWorkspaceBtn')?.addEventListener('click', window.forkWorkspace);
@@ -340,6 +355,12 @@ document.getElementById('runOverlapAnalysisBtn')?.addEventListener('click', wind
 document.getElementById('openMatrixBtn')?.addEventListener('click', openMatrixModal);
 document.getElementById('closeMatrixModalBtn')?.addEventListener('click', () => {
     document.getElementById('matrixModal').classList.remove('show');
+});
+document.getElementById('matrixModal')?.addEventListener('click', (e) => {
+    if (e.target.id === 'matrixModal') e.currentTarget.classList.remove('show');
+});
+document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') document.getElementById('matrixModal')?.classList.remove('show');
 });
 document.getElementById('globalLockBtn')?.addEventListener('click', () => {
     if (state.isViewingShared) return;
@@ -530,4 +551,6 @@ Promise.allSettled([loadPopulationGrid(), loadBaselineGrid()]).then(async (resul
 });
 
 updateUI();
+window.recalculateModel = recalculateModel;
+window.drawAllRoutes = drawAllRoutes;
 import('./voronoi.js').then(({ updateVoronoiPendingUI }) => updateVoronoiPendingUI());

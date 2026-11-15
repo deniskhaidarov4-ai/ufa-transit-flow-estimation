@@ -2,6 +2,8 @@ import { state, getAttractionMass } from './state.js';
 import { getRoadDistance } from './geo.js';
 import { computePlaces, computeRawOD, computeRawODSignature } from './places.js';
 import { getSegmentGeometry } from './api.js';
+import { getDemandPlaceOD, getDemandWiringSignature, isDemandModelEnabled } from './demandwiring.js';
+import { logitShares, proportionalShares } from './allocationMath.js';
 
 export function getValidSegments(routeStopRefs) {
     if (!Array.isArray(routeStopRefs)) return [];
@@ -180,6 +182,7 @@ function pairWeight(so, sd) {
 
 function computeAllocationSig() {
     const rawSig = computeRawODSignature();
+    const demandSig = getDemandWiringSignature(computePlaces());
     const parts = [];
     for (const op in state.operators) {
         for (const rte in state.operators[op].routes) {
@@ -192,12 +195,26 @@ function computeAllocationSig() {
     const sens = state.allocationSensitivity ?? 5;
     const seg = state.segmentCacheVersion || 0;
     const mv = state.modelVersion || 0;   // v2.3.11.1 (A11) — makes bumpModelVersion meaningful
-    return `${rawSig}|${parts.join('$')}|${sens}|${seg}|${mv}`;
+    return `${rawSig}|${parts.join('$')}|${sens}|${seg}|${mv}|demand=${demandSig}`;
+}
+
+function getActiveDemandMatrix(places) {
+    const raw = computeRawOD();
+    if (!isDemandModelEnabled()) {
+        return { matrix: raw.matrix, source: 'coverage' };
+    }
+    const demand = getDemandPlaceOD({ places });
+    if (!demand.ready) {
+        console.warn('[Demand] enabled but unavailable; falling back to coverage:', demand.reason);
+        return { matrix: raw.matrix, source: 'coverage-fallback', demand };
+    }
+    return { matrix: demand.matrix, source: 'demand', demand };
 }
 
 function computeAllAllocations() {
     const places = computePlaces();
-    const { matrix: rawOD } = computeRawOD();
+    const active = getActiveDemandMatrix(places);
+    const demandOD = active.matrix;
     const placeOfStop = buildPlaceOfStop(places);
 
     const routeStructs = {};
@@ -261,26 +278,16 @@ function computeAllAllocations() {
                 } else if (route.category === 'proposed') {
                     for (const pk in pairsByPlacePair) {
                         const [oPlace, dPlace] = pk.split('||');
-                        const raw = rawOD[oPlace]?.[dPlace] || 0;
+                        const raw = demandOD[oPlace]?.[dPlace] || 0;
                         if (raw <= 0) continue;
                         const pairs = pairsByPlacePair[pk];
-                        const weights = pairs.map(p => pairWeight(p.so, p.sd));
-                        const totalWeight = weights.reduce((a, b) => a + b, 0);
+                        const shares = proportionalShares(pairs.map(p => pairWeight(p.so, p.sd)));
 
                         floatLegBoardings[routeKey][leg.legIndex] = (floatLegBoardings[routeKey][leg.legIndex] || 0) + raw;
 
-                        if (totalWeight <= 0) {
-                            const n = pairs.length;
-                            for (const p of pairs) {
-                                const ck = `${p.so}||${p.sd}`;
-                                rawByCell[routeKey][ck] = (rawByCell[routeKey][ck] || 0) + raw / n;
-                            }
-                        } else {
-                            for (let i = 0; i < pairs.length; i++) {
-                                const w = weights[i] / totalWeight;
-                                const ck = `${pairs[i].so}||${pairs[i].sd}`;
-                                rawByCell[routeKey][ck] = (rawByCell[routeKey][ck] || 0) + raw * w;
-                            }
+                        for (let i = 0; i < pairs.length; i++) {
+                            const ck = `${pairs[i].so}||${pairs[i].sd}`;
+                            rawByCell[routeKey][ck] = (rawByCell[routeKey][ck] || 0) + raw * shares[i];
                         }
                     }
                 }
@@ -293,46 +300,39 @@ function computeAllAllocations() {
     const beta = sensitivity * 0.03;
 
     let totalRawAll = 0, totalServed = 0, totalUnserved = 0;
+    let unservedNoRoute = 0, unservedOneWay = 0;
     const servedPairs = new Set();
 
-    for (const oPlace in rawOD) {
-        for (const dPlace in rawOD[oPlace]) {
-            const raw = rawOD[oPlace][dPlace];
+    for (const oPlace in demandOD) {
+        for (const dPlace in demandOD[oPlace]) {
+            const raw = demandOD[oPlace][dPlace];
             if (raw <= 0) continue;
             totalRawAll += raw;
             const pk = `${oPlace}||${dPlace}`;
             const competitors = pairCompetitors[pk] || [];
-            if (competitors.length === 0) { totalUnserved += raw; continue; }
+            if (competitors.length === 0) {
+                totalUnserved += raw;
+                const reverseRaw = demandOD[dPlace]?.[oPlace] || 0;
+                const reverseServed = reverseRaw > 0 && (pairCompetitors[`${dPlace}||${oPlace}`]?.length > 0);
+                if (reverseServed) unservedOneWay += raw;
+                else unservedNoRoute += raw;
+                continue;
+            }
 
-            const utils = competitors.map(c => -beta * c.T);
-            const maxU = Math.max(...utils);
-            let sumExp = 0;
-            const exps = utils.map(u => { const e = Math.exp(u - maxU); sumExp += e; return e; });
-            const probs = exps.map(e => e / sumExp);
+            const probs = logitShares(competitors.map(c => c.T), beta);
 
             for (let k = 0; k < competitors.length; k++) {
                 const c = competitors[k];
                 const routeShare = raw * probs[k];
                 const pairs = c.pairs;
-                const weights = pairs.map(p => pairWeight(p.so, p.sd));
-                const totalWeight = weights.reduce((a, b) => a + b, 0);
+                const shares = proportionalShares(pairs.map(p => pairWeight(p.so, p.sd)));
 
                 floatLegBoardings[c.routeKey][c.legIndex] = (floatLegBoardings[c.routeKey][c.legIndex] || 0) + routeShare;
 
-                if (totalWeight <= 0) {
-                    const n = pairs.length;
-                    for (const p of pairs) {
-                        const ck = `${p.so}||${p.sd}`;
-                        allocByCell[c.routeKey][ck] = (allocByCell[c.routeKey][ck] || 0) + routeShare / n;
-                        rawByCell[c.routeKey][ck] = (rawByCell[c.routeKey][ck] || 0) + raw / n;
-                    }
-                } else {
-                    for (let i = 0; i < pairs.length; i++) {
-                        const w = weights[i] / totalWeight;
-                        const ck = `${pairs[i].so}||${pairs[i].sd}`;
-                        allocByCell[c.routeKey][ck] = (allocByCell[c.routeKey][ck] || 0) + routeShare * w;
-                        rawByCell[c.routeKey][ck] = (rawByCell[c.routeKey][ck] || 0) + raw * w;
-                    }
+                for (let i = 0; i < pairs.length; i++) {
+                    const ck = `${pairs[i].so}||${pairs[i].sd}`;
+                    allocByCell[c.routeKey][ck] = (allocByCell[c.routeKey][ck] || 0) + routeShare * shares[i];
+                    rawByCell[c.routeKey][ck] = (rawByCell[c.routeKey][ck] || 0) + raw * shares[i];
                 }
             }
             servedPairs.add(pk);
@@ -431,7 +431,12 @@ function computeAllAllocations() {
 
     return {
         perRoute,
-        summary: { totalRawAll, totalServed, totalUnserved, servedPairs: servedPairs.size }
+        source: active.source,
+        summary: {
+            totalRawAll, totalServed, totalUnserved,
+            unservedNoRoute, unservedOneWay,
+            servedPairs: servedPairs.size
+        }
     };
 }
 
@@ -439,16 +444,25 @@ function getAllocationResult(op, rte) {
     const sig = computeAllocationSig();
     if (state.allocatedCache?.sig !== sig) {
         const result = computeAllAllocations();
-        state.allocatedCache = { sig, perRoute: result.perRoute, summary: result.summary };
+        state.allocatedCache = { sig, source: result.source, perRoute: result.perRoute, summary: result.summary };
     }
     return state.allocatedCache.perRoute[`${op}||${rte}`] || null;
+}
+
+export function getAllocationSource() {
+    const sig = computeAllocationSig();
+    if (state.allocatedCache?.sig !== sig) {
+        const result = computeAllAllocations();
+        state.allocatedCache = { sig, source: result.source, perRoute: result.perRoute, summary: result.summary };
+    }
+    return state.allocatedCache?.source || 'coverage';
 }
 
 export function getNetworkSummary() {
     const sig = computeAllocationSig();
     if (state.allocatedCache?.sig !== sig) {
         const result = computeAllAllocations();
-        state.allocatedCache = { sig, perRoute: result.perRoute, summary: result.summary };
+        state.allocatedCache = { sig, source: result.source, perRoute: result.perRoute, summary: result.summary };
     }
     return state.allocatedCache.summary;
 }
@@ -456,7 +470,7 @@ export function getNetworkSummary() {
 export function getProposedMaximalDemand(op, rte) {
     const base = getAllocationResult(op, rte);
     if (!base) return 0;
-    const { matrix: rawOD } = computeRawOD();
+    const { matrix: rawOD } = getActiveDemandMatrix(computePlaces());
     const pairs = new Set();
     for (const so in base.bestRaw) {
         const soPlace = base.placeOfStop[so];
@@ -491,7 +505,11 @@ export function computeRouteOD(op, rte, view = 'allocated') {
                 const raw = base.bestRaw[so]?.[sd] || 0;
                 const alloc = base.bestAlloc[so][sd];
                 if (!flowByOD[so]) flowByOD[so] = {};
-                flowByOD[so][sd] = raw > 0 ? Math.round((alloc / raw) * 100) : 0;
+                // A route's share of one OD cell cannot exceed 100%. Integer
+                // allocated/raw summaries are rounded independently, so a cell
+                // can otherwise display 101% from a sub-percent rounding gap.
+                const pct = raw > 0 ? Math.round((alloc / raw) * 100) : 0;
+                flowByOD[so][sd] = Math.min(100, Math.max(0, pct));
             }
         }
     }

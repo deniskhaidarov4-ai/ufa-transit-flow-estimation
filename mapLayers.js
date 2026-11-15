@@ -1,0 +1,661 @@
+// mapLayers.js — Leaflet rendering layer (C1).
+// Layer groups, grid/zone overlays, markers, catchments and route polylines.
+// Interaction lives in mapInteraction.js; inspector popups in mapInspector.js.
+
+import { state, POI_CATEGORIES, stopPoiCount, getAttractionMass, copyPoiFields, zeroPoiFields } from './state.js';
+import { map } from './leaflet.js';
+import { computeRouteOD, bumpStopVersion, invalidateSegmentsForStop, recalculateModel, bumpSegmentCacheVersion } from './math.js';
+import { fetchStopData } from './api.js';
+import { getDistance } from './geo.js';
+import { populationGrid } from './grid.js';
+import { baselineGrid, rawPoiGrid, attractionPoiGrid } from './baseline.js';
+import { computeDemandZones } from './demandzones.js';
+import { getDemandRate, getDemandPlaceOD, isDemandModelEnabled } from './demandwiring.js';
+import { computePlaces } from './places.js';
+import { routeLayerKey, isDemandLayer } from './layerKeys.js';
+
+export { map };
+
+export const globalMarkerLayer = L.layerGroup().addTo(map);
+export const catchmentLayer = L.layerGroup().addTo(map);
+export const popupCatchmentLayer = L.layerGroup().addTo(map);
+
+let drawingLayer = L.layerGroup().addTo(map);
+let drawingMarkers = [];
+let previewPolyline = null;
+
+let activeGridLayerInstance = null;
+let activeGridDataUrl = null;
+let currentRenderedLayer = null;
+let currentRenderedVersion = -1;   // v2.3.11.1 — invalidates on state.gridsVersion bump
+
+// ─────────────────────────────────────────────────────────────
+// Log-scale helper (v2.3.11.1, A6).
+// Maps unbounded values into [0, 1] via log compression so low-
+// density cells remain distinguishable from high-density cells.
+// `refMax` is the value that reaches norm=1.0; values above are
+// clamped. For bounded [0,1] inputs (residential share), callers
+// pre-multiply by 100 to reuse this helper.
+// ─────────────────────────────────────────────────────────────
+function logNormalize(val, refMax) {
+    if (val <= 0) return 0;
+    const den = Math.log1p(refMax);
+    return Math.min(1, Math.log1p(val) / den);
+}
+
+// ── Demand zone heatmaps (derived block layer) ──
+// Only the trip-production layer is exposed. Zones are non-overlapping, so
+// each active base cell receives exactly one value. Unlike the other grid
+// overlays (which use log1p compression), this layer uses five quantile bins
+// so the map shows real differences instead of a nearly uniform wash.
+function demandTripDensity(zone, index, wiring) {
+    if (!(zone.areaKm2 > 0)) return 0;
+    const productionOneWay = (Number(zone.population) || 0) * getDemandRate();
+    // A tour has an outbound and a return leg. Zone attraction is stored in
+    // tours, so each attracted tour contributes two one-way trip ends at the
+    // destination zone (outbound arrival + return departure).
+    const attractionOneWay = wiring?.ready
+        ? 2 * (Number(wiring.zoneAttractionTours?.[index]) || 0)
+        : 0;
+    return (productionOneWay + attractionOneWay) / zone.areaKm2;
+}
+
+const TRIP_COLORS = [
+    [255, 237, 160], // palest yellow
+    [254, 196, 79],
+    [253, 141, 60],
+    [240, 59, 32],
+    [189, 0, 38]     // darkest red
+];
+
+function quantileThresholds(values, bins = 5) {
+    if (!values.length) return [];
+    const sorted = values.slice().sort((a, b) => a - b);
+    const thresholds = [];
+    for (let i = 1; i < bins; i++) {
+        thresholds.push(sorted[Math.floor((i / bins) * (sorted.length - 1))]);
+    }
+    return thresholds;
+}
+
+function tripBin(value, thresholds) {
+    for (let i = 0; i < thresholds.length; i++) {
+        if (value <= thresholds[i]) return i;
+    }
+    return thresholds.length;
+}
+
+let demandLegendControl = null;
+
+function hideDemandLegend() {
+    if (demandLegendControl) {
+        map.removeControl(demandLegendControl);
+        demandLegendControl = null;
+    }
+}
+
+function showDemandLegend(thresholds) {
+    hideDemandLegend();
+    const fmt = v => Math.round(v).toLocaleString();
+    const labels = [];
+    for (let i = 0; i < TRIP_COLORS.length; i++) {
+        let range;
+        if (i === 0) range = `≤ ${fmt(thresholds[0] ?? 0)}`;
+        else if (i === TRIP_COLORS.length - 1) range = `> ${fmt(thresholds[thresholds.length - 1] ?? 0)}`;
+        else range = `${fmt(thresholds[i - 1])}–${fmt(thresholds[i])}`;
+        const c = TRIP_COLORS[i];
+        labels.push(`<div style="display:flex;align-items:center;gap:6px;margin-top:3px;">
+            <span style="display:inline-block;width:14px;height:10px;background:rgb(${c[0]},${c[1]},${c[2]});border:1px solid rgba(0,0,0,.2);"></span>
+            <span>${range}</span>
+        </div>`);
+    }
+    const div = L.DomUtil.create('div', 'demand-trip-legend');
+    div.style.cssText = 'background:rgba(255,255,255,.94);padding:8px 10px;border-radius:6px;box-shadow:0 1px 6px rgba(0,0,0,.25);font:11px/1.35 -apple-system,Segoe UI,sans-serif;color:#212529;';
+    div.innerHTML = `<b style="font-size:11px;">Trip density</b>
+        <div style="color:#6c757d;margin-bottom:3px;">one-way trip ends/km²/day · origin + destination</div>
+        ${labels.join('')}`;
+    demandLegendControl = L.control({ position: 'bottomleft' });
+    demandLegendControl.onAdd = () => div;
+    demandLegendControl.addTo(map);
+}
+
+function drawDemandZoneLayer(layerType) {
+    if (!baselineGrid) { hideDemandLegend(); return; }
+    const zones = computeDemandZones();
+    if (!zones.ready) { hideDemandLegend(); return; }
+
+    const wiring = isDemandModelEnabled()
+        ? getDemandPlaceOD({ places: computePlaces() })
+        : null;
+    const values = zones.zones
+        .map((zone, i) => demandTripDensity(zone, i, wiring))
+        .filter(v => v > 0);
+    const thresholds = quantileThresholds(values, TRIP_COLORS.length);
+    const version = `${zones.signature || 'zones'}|rate=${getDemandRate()}|w=${wiring?.signature || 'none'}`;
+    const needsRedraw = currentRenderedLayer !== layerType
+        || !activeGridDataUrl
+        || currentRenderedVersion !== version;
+
+    const meta = baselineGrid.meta;
+    if (needsRedraw) {
+        const canvas = document.createElement('canvas');
+        canvas.width = meta.width; canvas.height = meta.height;
+        const ctx = canvas.getContext('2d');
+        const imgData = ctx.createImageData(meta.width, meta.height);
+        for (let i = 0; i < zones.zones.length; i++) {
+            const zone = zones.zones[i];
+            const value = demandTripDensity(zone, i, wiring);
+            if (!(value > 0)) continue;
+            const color = TRIP_COLORS[tripBin(value, thresholds)];
+            const r0 = zone.cells.row0, r1 = zone.cells.row1;
+            const c0 = zone.cells.col0, c1 = zone.cells.col1;
+            for (let row = r0; row <= r1; row++) {
+                const base = row * meta.width;
+                for (let col = c0; col <= c1; col++) {
+                    const idx = (base + col) * 4;
+                    imgData.data[idx] = color[0];
+                    imgData.data[idx + 1] = color[1];
+                    imgData.data[idx + 2] = color[2];
+                    imgData.data[idx + 3] = 220;
+                }
+            }
+        }
+        ctx.putImageData(imgData, 0, 0);
+        activeGridDataUrl = canvas.toDataURL();
+        currentRenderedLayer = layerType;
+        currentRenderedVersion = version;
+    }
+
+    const offX = state._previewBaselineOffset ? state._previewBaselineOffset.x : (state.baselineGridOffset?.x || 0);
+    const offY = state._previewBaselineOffset ? state._previewBaselineOffset.y : (state.baselineGridOffset?.y || 0);
+    activeGridLayerInstance = L.imageOverlay(activeGridDataUrl, [
+        [meta.south + offY, meta.west + offX],
+        [meta.north + offY, meta.east + offX]
+    ], { className: 'population-overlay' }).addTo(map);
+    showDemandLegend(thresholds);
+}
+
+const busSvg = `<svg viewBox="0 0 24 24" width="24" height="24" fill="#0d6efd" stroke="#ffffff" stroke-width="1.5" stroke-linejoin="round"><path d="M4 16c0 .88.39 1.67 1 2.22V20c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1h8v1c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1.78c.61-.55 1-1.34 1-2.22V6c0-3.5-3.58-4-8-4s-8 .5-8 4v10zm3.5 1c-.83 0-1.5-.67-1.5-1.5S6.67 14 7.5 14s1.5.67 1.5 1.5S8.33 17 7.5 17zm9 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm1.5-6H6V6h12v5z"/></svg>`;
+const tramSvg = `<svg viewBox="0 0 24 24" width="24" height="24" fill="#0d6efd" stroke="#ffffff" stroke-width="1.5" stroke-linejoin="round"><path d="M19 16.94V8.5c0-2.79-2.61-3.4-6.01-3.49l.76-1.51H17V2H7v1.5h4.75l-.76 1.52C7.86 5.11 5 5.73 5 8.5v8.44c0 1.45 1.19 2.66 2.59 2.97L6 21.5v.5h2.23l2-2H14l2 2h2v-.5L16.5 20h-.08c1.4-.31 2.58-1.52 2.58-2.97zm-7-3.94c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm-4.5-6h9v4h-9v-4zm-1.5 9.88c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm9 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5z"/></svg>`;
+
+const busIcon = L.divIcon({ className: 'custom-stop-icon', html: busSvg, iconSize: [24, 24], iconAnchor: [12, 24], popupAnchor: [0, -24] });
+const tramIcon = L.divIcon({ className: 'custom-stop-icon', html: tramSvg, iconSize: [24, 24], iconAnchor: [12, 24], popupAnchor: [0, -24] });
+export const waypointIcon = L.divIcon({ className: 'custom-waypoint', html: '<div class="custom-waypoint-icon"></div>', iconSize: [12, 12], iconAnchor: [6, 6] });
+
+export function buildUsedStopIdSet() {
+    const ids = new Set();
+    for (let op in state.operators) {
+        const routes = state.operators[op].routes || {};
+        for (let rte in routes) {
+            const refs = routes[rte].stopRefs || [];
+            for (const r of refs) if (r && r.id) ids.add(r.id);
+        }
+    }
+    return ids;
+}
+
+export function initLayerGroups() {
+    for (let op in state.operators) {
+        const routes = state.operators[op].routes || {};
+        for (let rte in routes) { const key = routeLayerKey(op, rte); if (!state.routeLayerGroups[key]) state.routeLayerGroups[key] = L.layerGroup(); }
+    }
+}
+
+export function updateAllLayerVisibilities() {
+    for (let op in state.operators) {
+        const routes = state.operators[op].routes || {};
+        for (let rte in routes) {
+            const key = routeLayerKey(op, rte); const isVisible = state.operators[op].visible && state.operators[op].routes[rte].visible;
+            if (isVisible && !map.hasLayer(state.routeLayerGroups[key])) map.addLayer(state.routeLayerGroups[key]);
+            else if (!isVisible && map.hasLayer(state.routeLayerGroups[key])) map.removeLayer(state.routeLayerGroups[key]);
+        }
+    }
+    if (!map.hasLayer(globalMarkerLayer)) map.addLayer(globalMarkerLayer);
+    if (!map.hasLayer(catchmentLayer)) map.addLayer(catchmentLayer);
+    if (!map.hasLayer(popupCatchmentLayer)) map.addLayer(popupCatchmentLayer);
+}
+
+function computeVisibleStopIds() {
+    const ids = new Set();
+    for (let op in state.operators) {
+        if (!state.operators[op].visible) continue;
+        const routes = state.operators[op].routes || {};
+        for (let rte in routes) {
+            const route = routes[rte];
+            if (!route.visible) continue;
+            route.stopRefs.forEach(r => ids.add(r.id));
+        }
+    }
+    return ids;
+}
+
+function renderPopupData(s) {
+    let html = `<b>${s.name || 'Stop'}</b><br>`;
+
+    if (s.rawPopulation !== undefined) {
+        let popStr = `<span style="color:#198754;">Pop:</span> ${s.rawPopulation.toLocaleString()} (Raw)`;
+        if (s.residentialRatio !== null && s.residentialRatio !== undefined) {
+            popStr += ` → ${(s.population || 0).toLocaleString()} (${Math.round(s.residentialRatio * 100)}% Res)`;
+        }
+        if (s.populationSource) {
+            const color = s.populationSource === 'json' ? '#198754' : (s.populationSource === 'osm' ? '#0d6efd' : '#dc3545');
+            let reason = s.populationSourceReason ? ` (${s.populationSourceReason})` : '';
+            popStr += `<br><span style="font-size:11px;">Src: <span style="color:${color}; font-weight:bold;">${s.populationSource}${reason}</span></span>`;
+        }
+        html += `${popStr}<br>`;
+    } else {
+        html += `<span style="color:#dc3545;">Pop:</span> ${(s.population || 0).toLocaleString()}<br>`;
+    }
+
+    let rawCount = stopPoiCount(s);
+    let attrCount = getAttractionMass(s);
+
+    let poisStr = 'Pending';
+    if (s.poisSource === 'baseline' || s.poisSource === 'osm') {
+        poisStr = `<span style="color:#0d6efd; font-weight:bold;">${rawCount.toLocaleString()}</span> (Raw) / <span style="color:#0d6efd; font-weight:bold;">${attrCount.toLocaleString(undefined, {maximumFractionDigits: 1})}</span> (Attraction)`;
+    } else if (s.poisSource === 'migrated') {
+        poisStr = `<span style="color:#fd7e14; font-weight:bold;">Migrated</span>`;
+    } else if (s.poisSource === 'estimate') {
+        poisStr = `<span style="color:#dc3545;">Estimate</span>`;
+    }
+
+    html += `<div style="font-size:11px; margin-top:6px; line-height:1.4; background:#f8f9fa; padding:6px; border-radius:4px; border:1px solid #dee2e6;">`;
+    html += `<div>POIs: ${poisStr}</div>`;
+    html += `</div>`;
+
+    if (!s.isWaypoint && s.exclusivePopulation === undefined) {
+        html += `<div style="color:#fd7e14; font-size:10px; margin-top:2px;">⏳ Place refinement pending</div>`;
+    }
+    return html;
+}
+
+// ─────────────────────────────────────────────────────────────
+// Grid overlay rendering (v2.3.11.1)
+//
+// A6: all layers use log-scaled gradients so low-density cells
+// remain distinguishable from high-density ones.
+// BUG-3: `state.gridsVersion` invalidates the cached canvas when
+// `computeEffectiveGrids` bumps it (weight/ghostPopScale/offset
+// changes), so the visual overlay stays in sync with the inspector.
+// ─────────────────────────────────────────────────────────────
+export function drawActiveGridLayer() {
+    if (activeGridLayerInstance && map.hasLayer(activeGridLayerInstance)) {
+        map.removeLayer(activeGridLayerInstance);
+    }
+
+    if (state.activeGridLayer === 'none') {
+        activeGridDataUrl = null;
+        currentRenderedLayer = null;
+        currentRenderedVersion = -1;
+        hideDemandLegend();
+        return;
+    }
+
+    const layerType = state.activeGridLayer;
+    if (isDemandLayer(layerType)) {
+        if (layerType === 'demand_trip_density') drawDemandZoneLayer(layerType);
+        else hideDemandLegend();
+        return;
+    }
+    hideDemandLegend();
+    const currentVersion = state.gridsVersion || 0;
+    let meta, bounds;
+    let needsRedraw = (currentRenderedLayer !== layerType) ||
+                      !activeGridDataUrl ||
+                      (currentRenderedVersion !== currentVersion);
+
+    if (layerType === 'pop') {
+        if (!populationGrid) return;
+        meta = populationGrid.meta;
+        if (needsRedraw) {
+            const { data } = populationGrid;
+            const canvas = document.createElement('canvas');
+            canvas.width = meta.width; canvas.height = meta.height;
+            const ctx = canvas.getContext('2d');
+            const imgData = ctx.createImageData(meta.width, meta.height);
+            const REF_POP_MAX = 500;
+            for (let i = 0; i < data.length; i++) {
+                const val = Number(data[i] || 0);
+                if (val <= 0) continue;
+                const norm = logNormalize(val, REF_POP_MAX);
+                const idx = i * 4;
+                imgData.data[idx]     = 255;
+                imgData.data[idx + 1] = Math.round(180 * (1 - norm));
+                imgData.data[idx + 2] = 0;
+                imgData.data[idx + 3] = Math.round(30 + norm * 225);
+            }
+            ctx.putImageData(imgData, 0, 0);
+            activeGridDataUrl = canvas.toDataURL();
+            currentRenderedLayer = 'pop';
+            currentRenderedVersion = currentVersion;
+        }
+        bounds = [[meta.south, meta.west], [meta.north, meta.east]];
+    } else {
+        if (!baselineGrid || !rawPoiGrid || !attractionPoiGrid) return;
+        meta = baselineGrid.meta;
+        if (needsRedraw) {
+            const canvas = document.createElement('canvas');
+            canvas.width = meta.width; canvas.height = meta.height;
+            const ctx = canvas.getContext('2d');
+            const imgData = ctx.createImageData(meta.width, meta.height);
+
+            for (let i = 0; i < meta.width * meta.height; i++) {
+                const pxIdx = i * 4;
+                let cellValue = 0;
+                let refMax = 100;
+
+                if (layerType === 'poi_residential') {
+                    // Bounded [0,1] — multiply by 100 to reuse logNormalize.
+                    const actualRow = meta.height - 1 - Math.floor(i / meta.width);
+                    const c = i % meta.width;
+                    const idxB = (actualRow * meta.width + c) * 9;
+                    const share = Number(baselineGrid.data[idxB + 8] || 0);
+                    if (share <= 0) continue;
+                    const norm = logNormalize(share * 100, 100);
+                    imgData.data[pxIdx]     = 0;
+                    imgData.data[pxIdx + 1] = 0;
+                    imgData.data[pxIdx + 2] = Math.round(100 + norm * 155);
+                    imgData.data[pxIdx + 3] = Math.round(50 + norm * 205);
+                    continue;
+                }
+
+                if (layerType === 'poi_total') {
+                    for (let j = 0; j < 8; j++) cellValue += attractionPoiGrid[i * 8 + j];
+                    refMax = 500;
+                } else if (layerType === 'poi_total_raw') {
+                    for (let j = 0; j < 8; j++) cellValue += rawPoiGrid[i * 8 + j];
+                    refMax = 50;
+                } else {
+                    const cat = layerType.replace('poi_', '');
+                    const catIdx = POI_CATEGORIES.indexOf(cat);
+                    cellValue = attractionPoiGrid[i * 8 + (catIdx >= 0 ? catIdx : 0)] || 0;
+                    refMax = 100;
+                }
+
+                if (cellValue <= 0) continue;
+                const norm = logNormalize(cellValue, refMax);
+                imgData.data[pxIdx]     = 128;
+                imgData.data[pxIdx + 1] = 0;
+                imgData.data[pxIdx + 2] = 128;
+                imgData.data[pxIdx + 3] = Math.round(30 + norm * 225);
+            }
+            ctx.putImageData(imgData, 0, 0);
+            activeGridDataUrl = canvas.toDataURL();
+            currentRenderedLayer = layerType;
+            currentRenderedVersion = currentVersion;
+        }
+
+        bounds = [[meta.south, meta.west], [meta.north, meta.east]];
+    }
+
+    const isPop = layerType === 'pop';
+    const offX = isPop ? (state._previewGridOffset ? state._previewGridOffset.x : (state.populationGridOffset?.x || 0)) : (state._previewBaselineOffset ? state._previewBaselineOffset.x : (state.baselineGridOffset?.x || 0));
+    const offY = isPop ? (state._previewGridOffset ? state._previewGridOffset.y : (state.populationGridOffset?.y || 0)) : (state._previewBaselineOffset ? state._previewBaselineOffset.y : (state.baselineGridOffset?.y || 0));
+
+    activeGridLayerInstance = L.imageOverlay(activeGridDataUrl, [
+        [meta.south + offY, meta.west + offX],
+        [meta.north + offY, meta.east + offX]
+    ], { className: 'population-overlay' }).addTo(map);
+}
+
+export function drawAllRoutes() {
+    globalMarkerLayer.clearLayers(); catchmentLayer.clearLayers(); popupCatchmentLayer.clearLayers();
+    drawActiveGridLayer();
+
+    const canEditGlobally = !state.isViewingShared && !state.isWorkspaceLocked;
+    const canEditActive = window.canEditActiveRoute();
+    const visibleStopIds = computeVisibleStopIds();
+    const usedStopIds = buildUsedStopIdSet();
+
+    if (state.showCatchment) {
+        if (state.inventoryMode) {
+            const activeRefs = (state.activeOperatorName && state.activeRouteName)
+                ? (state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.stopRefs || [])
+                : [];
+            const activeIdSet = new Set(activeRefs.map(r => r.id));
+            const activeRouteColor = (state.activeOperatorName && state.activeRouteName)
+                ? (state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.color || "#0d6efd")
+                : "#ffffff";
+            for (let id in state.stopDatabase) {
+                const s = state.stopDatabase[id];
+                if (!s || s.isWaypoint || isNaN(s.lat) || isNaN(s.lon)) continue;
+                const isActive = activeIdSet.has(id);
+                L.circle([s.lat, s.lon], {
+                    radius: 400,
+                    color: isActive ? activeRouteColor : "#343a40",
+                    fillColor: isActive ? activeRouteColor : "#ffffff",
+                    fillOpacity: 0.15, weight: 2, dashArray: '4, 4'
+                }).addTo(catchmentLayer);
+            }
+        } else {
+            if (state.activeRouteName && state.activeOperatorName) {
+                const routeRefs = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.stopRefs;
+                if (routeRefs) {
+                    const routeColor = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.color || "#0d6efd";
+                    routeRefs.forEach(ref => {
+                        const s = state.stopDatabase[ref.id];
+                        if (s && !s.isWaypoint && !isNaN(s.lat) && !isNaN(s.lon)) {
+                            L.circle([s.lat, s.lon], { radius: 400, color: routeColor, fillColor: routeColor, fillOpacity: 0.15, weight: 2, dashArray: '4, 4' }).addTo(catchmentLayer);
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    const shouldRenderMarkers = state.inventoryMode || !!state.activeRouteName;
+    if (shouldRenderMarkers) {
+        const activeRefs = (state.activeOperatorName && state.activeRouteName)
+            ? (state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.stopRefs || [])
+            : [];
+        const firstStopId = activeRefs.length > 0 ? activeRefs[0].id : null;
+        const isRouteClosed = activeRefs.length >= 2 && activeRefs[0].id === activeRefs[activeRefs.length - 1].id;
+
+        for (let id in state.stopDatabase) {
+            try {
+                const s = state.stopDatabase[id];
+                if (isNaN(s.lat) || isNaN(s.lon)) continue;
+                const renderable = state.inventoryMode || visibleStopIds.has(id);
+                if (!renderable) continue;
+                let isUsedByActive = false;
+                if (state.activeRouteName && state.activeOperatorName) {
+                    isUsedByActive = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.stopRefs?.some(r => r.id === id) || false;
+                }
+                const orphan = !usedStopIds.has(id);
+                let marker;
+                if (s.isWaypoint) marker = L.marker([s.lat, s.lon], { icon: waypointIcon }).addTo(globalMarkerLayer);
+                else { const icon = s.stopType === "tram" ? tramIcon : busIcon; marker = L.marker([s.lat, s.lon], { icon: icon }).addTo(globalMarkerLayer); }
+
+                if (canEditGlobally) {
+                    if (marker.dragging) marker.dragging.enable();
+                    marker.on('dragend', function(e) {
+                        const newLatLng = e.target.getLatLng();
+                        const stop = state.stopDatabase[id];
+                        if (!stop) return;
+                        const oldLat = stop.lat, oldLon = stop.lon;
+                        stop.lat = newLatLng.lat; stop.lon = newLatLng.lng;
+
+                        const distMovedKm = getDistance(oldLat, oldLon, stop.lat, stop.lon);
+                        if (distMovedKm > 0.05) {
+                            for (const op in state.operators) {
+                                for (const rte in state.operators[op].routes) {
+                                    const refs = state.operators[op].routes[rte].stopRefs;
+                                    const idx = refs.findIndex(r => r.id === id);
+                                    if (idx > -1) {
+                                        if (idx > 0) {
+                                            const k = `${refs[idx-1].id}||${id}`;
+                                            if (state.segmentOverrides[k]) {
+                                                state.segmentOverrides[k].needsReview = true;
+                                                state.segmentOverrides[k].reviewReason = 'stop_moved';
+                                            }
+                                        }
+                                        if (idx < refs.length - 1) {
+                                            const k = `${id}||${refs[idx+1].id}`;
+                                            if (state.segmentOverrides[k]) {
+                                                state.segmentOverrides[k].needsReview = true;
+                                                state.segmentOverrides[k].reviewReason = 'stop_moved';
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        delete stop.exclusivePopulation;
+                        bumpStopVersion(id);
+                        // v2.3.11.1 (A8) — capture version for stale-fetch guard.
+                        const expectedVersion = state.stopDatabase[id]?.dataVersion;
+                        invalidateSegmentsForStop(id);
+                        drawAllRoutes();
+                        window.saveState?.();
+                        if (window.scheduleVoronoiRecompute) window.scheduleVoronoiRecompute();
+                        if (!stop.isWaypoint) {
+                            state.pendingFetches++;
+                            if (window.setBusyLabel) window.setBusyLabel('poi', "Fetching POI data");
+                            (async () => {
+                                try {
+                                    const result = await fetchStopData(newLatLng.lat, newLatLng.lng);
+                                    const s2 = state.stopDatabase[id];
+                                    if (!s2) return;
+                                    // v2.3.11.1 (A8) — if the stop changed again while we
+                                    // were fetching (another drag, toggle, etc.), discard
+                                    // this result to avoid overwriting newer data.
+                                    if (s2.dataVersion !== expectedVersion) return;
+                                    s2.rawPopulation = result.rawPopulation;
+                                    s2.population = result.population;
+                                    s2.populationSource = result.populationSource;
+                                    copyPoiFields(s2, result);
+                                    s2.poisSource = result.poisSource;
+                                    s2.residentialRatio = result.residentialRatio;
+                                    bumpStopVersion(id); drawAllRoutes(); recalculateModel(); window.saveState?.();
+                                } catch (err) { console.error("Drag POI fetch failed:", err); }
+                                finally {
+                                    state.pendingFetches--;
+                                    if (window.setBusyLabel) window.setBusyLabel('poi', null);
+                                    if (window.updateRetryButton) window.updateRetryButton();
+                                }
+                            })();
+                        }
+                        if (window.refreshAffectedSegments) window.refreshAffectedSegments(id);
+                    });
+                } else { if (marker.dragging) marker.dragging.disable(); }
+
+                let popupHTML = s.isWaypoint
+                    ? `<b>${s.name || 'Waypoint'}</b> (Waypoint)<br>`
+                    : renderPopupData(s);
+
+                if (canEditGlobally) {
+                    if (!s.isWaypoint && orphan) popupHTML += `<button class="popup-btn toggle-stop-mode-btn" data-id="${id}">${s.stopType === 'tram' ? '🚌 Make Bus' : '🚋 Make Tram'}</button>`;
+                    if (canEditActive && !s.isWaypoint && s.stopType !== 'tram' && firstStopId === id && activeRefs.length >= 2 && !isRouteClosed) popupHTML += `<button class="popup-btn success add-stop-btn" data-id="${id}">🏁 Finish the route</button>`;
+                    if (isUsedByActive && canEditActive) popupHTML += `<button class="popup-btn toggle-stop-type-btn" data-id="${id}">🔄 Make ${s.isWaypoint ? 'Stop' : 'Waypoint'}</button><button class="popup-btn danger remove-stop-btn" data-id="${id}">🗑️ Remove from Route</button>`;
+                    else if (!isUsedByActive && canEditActive && s.stopType !== 'tram') popupHTML += `<button class="popup-btn success add-stop-btn" data-id="${id}">🔗 Add to Active Route</button>`;
+                    popupHTML += `<button class="popup-btn rename-stop-btn" data-id="${id}">✏️ Rename</button>`;
+                    popupHTML += `<button class="popup-btn dark delete-stop-btn" data-id="${id}">💀 Delete Globally</button>`;
+                }
+                marker.bindPopup(popupHTML);
+                marker.on('popupopen', () => {
+                    popupCatchmentLayer.clearLayers();
+                    if (!s.isWaypoint && !isNaN(s.lat) && !isNaN(s.lon)) {
+                        L.circle([s.lat, s.lon], {
+                            radius: 400,
+                            color: "#343a40",
+                            fillColor: "#ffffff",
+                            fillOpacity: 0.15,
+                            weight: 2,
+                            dashArray: '4, 4'
+                        }).addTo(popupCatchmentLayer);
+                    }
+                    const popupEl = marker.getPopup()?.getElement();
+                    if (!popupEl) return;
+                    popupEl.querySelector('.toggle-stop-mode-btn')?.addEventListener('click', () => window.toggleStopMode(id));
+                    popupEl.querySelector('.toggle-stop-type-btn')?.addEventListener('click', () => window.toggleStopType(id));
+                    popupEl.querySelector('.rename-stop-btn')?.addEventListener('click', () => window.renameStop(id));
+                    popupEl.querySelector('.remove-stop-btn')?.addEventListener('click', () => window.removeStopFromRoute(id));
+                    popupEl.querySelector('.delete-stop-btn')?.addEventListener('click', () => window.deleteStopGlobally(id));
+                    popupEl.querySelector('.add-stop-btn')?.addEventListener('click', () => window.addStopToActiveRoute(id));
+                });
+                marker.on('popupclose', () => {
+                    popupCatchmentLayer.clearLayers();
+                });
+            } catch (err) { console.error("Error drawing marker:", id, err); }
+        }
+    }
+
+    for (let op in state.operators) {
+        const routes = state.operators[op].routes || {};
+        for (let rte in routes) {
+            try {
+                const key = routeLayerKey(op, rte);
+                if (!state.routeLayerGroups[key]) continue;
+                state.routeLayerGroups[key].clearLayers();
+                const isActive = (op === state.activeOperatorName && rte === state.activeRouteName);
+                const routeColor = routes[rte].color || "#0d6efd";
+                const isProposed = routes[rte].category === "proposed";
+                const weight = isActive ? 8 : 4;
+                const od = computeRouteOD(op, rte);
+                if (!od || od.segments.length === 0) continue;
+                for (let i = 0; i < od.segments.length; i++) {
+                    const seg = od.segments[i];
+                    const s1 = state.stopDatabase[seg.startId];
+                    const s2 = state.stopDatabase[seg.endId];
+                    if (!s1 || !s2) continue;
+                    let fullLatLngs = seg.path && seg.path.length > 0 ? seg.path : [[s1.lat, s1.lon], [s2.lat, s2.lon]];
+                    if (fullLatLngs.length < 2) continue;
+
+                    let lineColor, opacity, dashArray;
+                    if (state.globalColorMode === 'flow') {
+                        if (isProposed) {
+                            lineColor = '#6c757d';
+                            opacity = 0.4;
+                            dashArray = null;
+                        } else {
+                            const load = od.segmentLoads[i] || 0;
+                            lineColor = "#198754";
+                            if (load > 250) lineColor = "#fd7e14";
+                            if (load > 700) lineColor = "#dc3545";
+                            opacity = isActive ? 1.0 : 0.6;
+                            dashArray = null;
+                        }
+                    } else {
+                        lineColor = routeColor;
+                        opacity = isActive ? 1.0 : 0.6;
+                        dashArray = isProposed ? '12, 8' : null;
+                    }
+
+                    const line = L.polyline(fullLatLngs, { color: lineColor, weight, opacity, dashArray }).addTo(state.routeLayerGroups[key]);
+
+                    if (isActive) {
+                        line.bringToFront();
+                        line.on('contextmenu', function(e) {
+                            L.DomEvent.preventDefault(e);
+                            if (!window.canEditActiveRoute() || !seg.subSegments || seg.subSegments.length === 0) return;
+
+                            let closestSub = seg.subSegments[0];
+                            let minDist = Infinity;
+                            const clickLatLng = e.latlng;
+
+                            for (const sub of seg.subSegments) {
+                                for (let i = sub.startIdx; i <= sub.endIdx; i++) {
+                                    const pt = seg.path[i];
+                                    if (!pt) continue;
+                                    const d = map.distance(clickLatLng, L.latLng(pt[0], pt[1]));
+                                    if (d < minDist) {
+                                        minDist = d;
+                                        closestSub = sub;
+                                    }
+                                }
+                            }
+
+                            window.startSegmentDraw(closestSub.key);
+                        });
+                    }
+
+                    const segLoad = od.segmentLoads[i] || 0;
+                    if (seg.isTerminalWaypoint) line.bindTooltip(`${rte}: ${s1.name} ➡️ ${s2.name} (waypoint)`);
+                    else if (isProposed && state.globalColorMode === 'flow') line.bindTooltip(`${rte}: ${s1.name} ➡️ ${s2.name}<br>${seg.dist.toFixed(2)} km (proposed — no allocation)`);
+                    else line.bindTooltip(`${rte}: ${s1.name} ➡️ ${s2.name}<br>${seg.dist.toFixed(2)} km · ${segLoad.toLocaleString()} pax`);
+                }
+            } catch(e) { console.error("Line error", e); }
+        }
+    }
+}

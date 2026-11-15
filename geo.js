@@ -24,30 +24,39 @@ export function getMercatorY(lat) {
 }
 
 // ─────────────────────────────────────────────────────────────────
-// Grid cell lookup (v2.3.11.1)
+// Grid cell lookup
 //
-// Canonical convention used by grid.js, baseline.js, and map.js:
-//   row (from north) = (Y(north) − Y(lat)) / (Y(north) − Y(south)) * height
-//   col              = (lon − west) / (east − west) * width
+// Two row conventions coexist deliberately:
+//   data accessors: row = (north − lat) / (north − south) * height  [linear]
+//   map inspector:  row = (Y(north) − Y(lat)) / (Y(north) − Y(south)) * height
+//   col = (lon − west) / (east − west) * width
+//
+// The JSON arrays are linear in latitude. The map inspector keeps Mercator so a
+// click matches the stretched imageOverlay currently drawn by Leaflet.
 //
 // `meta` is expected to have: north, south, west, east, width, height.
 // Offsets follow the existing convention: pass the grid's offset
 // (state.populationGridOffset / state.baselineGridOffset) as `offset`.
 //
-// NOTE (2.3.12 spatial-audit): data arrays (ufa_population.json,
-// ufa_osm_baseline.json) are linear-degree spaced, but row indexing
-// here is Web Mercator to match Leaflet's canvas. The two conventions
-// drift by 1–2 cells at mid-bbox. Accepted as-is because the urban
-// core (calibration focus) is spatially smooth and Voronoi uses a
-// linear convention on its own (see geometry.js). If bbox expands
-// or rural stops become primary, revisit — likely by switching all
-// accessors to linear indexing.
+// History: the arrays are linearly spaced in latitude; earlier indexing
+// used Web Mercator to match Leaflet. At Ufa's latitude that shifted the
+// 400 m window by up to ~5 population cells (~0.5 km), so the data
+// accessors now use the linear row convention. The Mercator row fraction
+// remains available for projection diagnostics and the spatial audit.
 // ─────────────────────────────────────────────────────────────────
 
+// Mercator row fraction is retained for projection diagnostics and the
+// spatial audit. It is NOT the array row convention.
 export function getCellRowFloat(lat, meta) {
     const yTop = getMercatorY(meta.north);
     const yBot = getMercatorY(meta.south);
     return (yTop - getMercatorY(lat)) / (yTop - yBot) * meta.height;
+}
+
+// The JSON arrays are linearly spaced in latitude, so this is the row
+// convention used by every data accessor.
+export function getCellRowFloatLinear(lat, meta) {
+    return (meta.north - lat) / (meta.north - meta.south) * meta.height;
 }
 
 export function getCellColFloat(lon, meta) {
@@ -62,4 +71,65 @@ export function getCellIndexAt(lat, lon, meta, offset = { x: 0, y: 0 }) {
     const col = Math.floor(getCellColFloat(adjLon, meta));
     if (row < 0 || row >= meta.height || col < 0 || col >= meta.width) return null;
     return { row, col, idx: row * meta.width + col };
+}
+
+export function getCellIndexAtLinear(lat, lon, meta, offset = { x: 0, y: 0 }) {
+    const adjLat = lat - (offset.y || 0);
+    const adjLon = lon - (offset.x || 0);
+    if (adjLat > meta.north || adjLat < meta.south || adjLon < meta.west || adjLon > meta.east) return null;
+    const row = Math.floor(getCellRowFloatLinear(adjLat, meta));
+    const col = Math.floor(getCellColFloat(adjLon, meta));
+    if (row < 0 || row >= meta.height || col < 0 || col >= meta.width) return null;
+    return { row, col, idx: row * meta.width + col };
+}
+
+/**
+ * Iterate every grid cell whose centre lies within 400 m of a point.
+ *
+ * C2: this is the single accessor helper used by the population, effective-
+ * population and baseline accessors. The centre cell comes from
+ * getCellIndexAtLinear(), matching the linear row convention of the JSON
+ * arrays. Row/column bounds are symmetric offsets from that centre, and the
+ * 400 m geodesic filter removes corner cells.
+ *
+ * Returns false when the point is outside the grid or no centre cell exists.
+ */
+export function forEachCellWithin400m(lat, lon, meta, offset = { x: 0, y: 0 }, callback) {
+    const offX = offset.x || 0;
+    const offY = offset.y || 0;
+    const adjLat = lat - offY;
+    const adjLon = lon - offX;
+    if (adjLat > meta.north || adjLat < meta.south || adjLon < meta.west || adjLon > meta.east) return false;
+
+    const center = getCellIndexAtLinear(adjLat, adjLon, meta);
+    if (!center) return false;
+
+    const latRad = 400 / 111320;
+    const lonRad = 400 / (111320 * Math.max(0.1, Math.cos(adjLat * Math.PI / 180)));
+    const rowRad = latRad / ((meta.north - meta.south) / meta.height);
+    const colRad = lonRad / ((meta.east - meta.west) / meta.width);
+    const rowF = getCellRowFloatLinear(adjLat, meta);
+    const colF = getCellColFloat(adjLon, meta);
+
+    const minRow = Math.max(0, Math.floor(rowF - rowRad));
+    const maxRow = Math.min(meta.height - 1, Math.ceil(rowF + rowRad));
+    const minCol = Math.max(0, Math.floor(colF - colRad));
+    const maxCol = Math.min(meta.width - 1, Math.ceil(colF + colRad));
+
+    const rowFrom = minRow - center.row;
+    const rowTo = maxRow - center.row;
+    const colFrom = minCol - center.col;
+    const colTo = maxCol - center.col;
+    for (let dr = rowFrom; dr <= rowTo; dr++) {
+        const r = center.row + dr;
+        const pLat = meta.north - (r + 0.5) * ((meta.north - meta.south) / meta.height);
+        for (let dc = colFrom; dc <= colTo; dc++) {
+            const c = center.col + dc;
+            const pLon = meta.west + (c + 0.5) * ((meta.east - meta.west) / meta.width);
+            if (getDistance(adjLat, adjLon, pLat, pLon) * 1000 <= 400) {
+                callback({ row: r, col: c, idx: r * meta.width + c, lat: pLat, lon: pLon });
+            }
+        }
+    }
+    return true;
 }

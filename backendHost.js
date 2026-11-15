@@ -13,9 +13,16 @@ export const PRODUCTION_HOSTS = [
     "dhyder-ufa-transit-flow-estimation.static.hf.space"
 ];
 
-// Loopback addresses. 127.0.0.1 and [::1] are what `python -m http.server`
-// actually serves under; "localhost" covers manual typing and some browsers.
-const LOCAL_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
+// Loopback addresses. `python -m http.server` can be opened under any
+// 127.0.0.0/8 address, `0.0.0.0`, `[::1]`, or a `*.localhost` name. Treat all
+// of them as local so a fresh test origin does not silently fall through to
+// cloud auth. Production is checked first and always wins.
+function isLoopbackLikeHost(hostname) {
+    if (hostname === 'localhost' || hostname === '0.0.0.0') return true;
+    if (hostname === '::1' || hostname === '[::1]') return true;
+    if (hostname.endsWith('.localhost')) return true;
+    return /^127(?:\.\d{1,3}){3}$/.test(hostname);
+}
 
 // A second Space, e.g. dhyder-ufa-transit-flow-estimation-dev.static.hf.space.
 // Anchored and owner/name-specific, so an unrelated Space cannot match.
@@ -28,7 +35,7 @@ export function isProductionHost(hostname = location.hostname) {
 export function isDevHost(hostname = location.hostname) {
     // Production wins first, unconditionally.
     if (isProductionHost(hostname)) return false;
-    if (LOCAL_HOSTS.includes(hostname)) return true;
+    if (isLoopbackLikeHost(hostname)) return true;
     if (DEV_SPACE_PATTERN.test(hostname)) return true;
     // Escape hatch for a differently named Space, never for production.
     return new URLSearchParams(location.search).get('dev') === '1';

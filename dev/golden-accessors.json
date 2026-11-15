@@ -1,10 +1,10 @@
 {
  "sampleCount": 96,
- "popDigest": "0bca3fbd",
- "baseDigest": "8d266744",
- "popSum": 8896,
+ "popDigest": "120dccab",
+ "baseDigest": "ce8eb676",
+ "popSum": 16524,
  "popNonZero": 11,
- "baseRawSum": 8896,
- "baseEffSum": 4257,
- "note": "Captured 2026-02-10 from the 2.3.11.4 baseline, pre-C2. 96-point lattice across the real bbox (12 cols x 8 rows, 0.37 nudge). Compare path fails loudly if any sampled accessor value moves."
+ "baseRawSum": 16524,
+ "baseEffSum": 4080,
+ "note": "Captured 2026-02-11 after switching the three grid accessors to the linear latitude row convention. The previous Mercator snapshot (pop 0bca3fbd / base 8d266744) is superseded: it sampled a 400 m window shifted by up to ~5 population cells. 96-point lattice across the real bbox (12 cols x 8 rows, 0.37 nudge)."
 }

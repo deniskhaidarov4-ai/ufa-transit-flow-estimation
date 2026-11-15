@@ -9,7 +9,7 @@
 // implementation, preserved verbatim so behavior is identical when the
 // worker is unavailable.
 
-import { getDistance, getMercatorY } from './geo.js';
+import { forEachCellWithin400m } from './geo.js';
 import { state, POI_CATEGORIES } from './state.js';
 import { populationGrid, getRawJSONPopulation } from './grid.js';
 
@@ -131,9 +131,6 @@ function _computeEffectiveGridsSync() {
     const baseOffX = state.baselineGridOffset?.x || 0;
     const baseOffY = state.baselineGridOffset?.y || 0;
 
-    const yTopB = getMercatorY(metaB.north + baseOffY);
-    const yBotB = getMercatorY(metaB.south + baseOffY);
-    const yDeltaB = yTopB - yBotB;
 
     for (let r = 0; r < metaP.height; r++) {
         for (let c = 0; c < metaP.width; c++) {
@@ -146,9 +143,12 @@ function _computeEffectiveGridsSync() {
 
             const trueLat = cellLat + popOffY;
             const trueLon = cellLon + popOffX;
-            const yPoint = getMercatorY(trueLat);
 
-            const rowFromNorthB = Math.floor((yTopB - yPoint) / yDeltaB * metaB.height);
+            // Both source arrays are linearly spaced in latitude. Match the
+            // population cell to the baseline cell with the same convention.
+            const rowFromNorthB = Math.floor(
+                ((metaB.north + baseOffY) - trueLat) / (metaB.north - metaB.south) * metaB.height
+            );
             const colB = Math.floor((trueLon - (metaB.west + baseOffX)) / (metaB.east - metaB.west) * metaB.width);
 
             if (colB >= 0 && colB < metaB.width && rowFromNorthB >= 0 && rowFromNorthB < metaB.height) {
@@ -373,96 +373,38 @@ export async function computeEffectiveGrids() {
 }
 
 // ─────────────────────────────────────────────────────────────
-// Accessors (unchanged)
+// Accessors (linear latitude; shared 400 m ring helper)
 // ─────────────────────────────────────────────────────────────
 
 export function getEffectivePopulation(lat, lon) {
     if (!populationGrid || !effectivePopGrid) return null;
     const { meta } = populationGrid;
-    const { north, south, west, east, width, height } = meta;
-
-    const offX = state.populationGridOffset?.x || 0;
-    const offY = state.populationGridOffset?.y || 0;
-    const adjLat = lat - offY;
-    const adjLon = lon - offX;
-
-    if (adjLat > north || adjLat < south || adjLon < west || adjLon > east) return null;
-
-    const yTop = getMercatorY(north);
-    const yBottom = getMercatorY(south);
-    const yDelta = yTop - yBottom;
-
-    const latRad = 400 / 111320;
-    const lonRad = 400 / (111320 * Math.max(0.1, Math.cos(adjLat * Math.PI / 180)));
-
-    const yMax = getMercatorY(adjLat + latRad);
-    const yMin = getMercatorY(adjLat - latRad);
-
-    let minRow = Math.max(0, Math.floor((yTop - yMax) / yDelta * height));
-    let maxRow = Math.min(height - 1, Math.ceil((yTop - yMin) / yDelta * height));
-    let minCol = Math.max(0, Math.floor(((adjLon - lonRad) - west) / (east - west) * width));
-    let maxCol = Math.min(width - 1, Math.ceil(((adjLon + lonRad) - west) / (east - west) * width));
-
+    const offset = { x: state.populationGridOffset?.x || 0, y: state.populationGridOffset?.y || 0 };
     let total = 0;
-    for (let r = minRow; r <= maxRow; r++) {
-        const pLat = north - (r + 0.5) * ((north - south) / height);
-        for (let c = minCol; c <= maxCol; c++) {
-            const pLon = west + (c + 0.5) * ((east - west) / width);
-            if (getDistance(adjLat, adjLon, pLat, pLon) * 1000 <= 400) {
-                total += effectivePopGrid[r * width + c];
-            }
-        }
-    }
-    return Math.floor(total);
+    const found = forEachCellWithin400m(lat, lon, meta, offset, ({ idx }) => {
+        total += effectivePopGrid[idx];
+    });
+    return found ? Math.floor(total) : null;
 }
 
 export function getBaselineData(lat, lon) {
     if (!baselineGrid || !rawPoiGrid || !attractionPoiGrid) return null;
     const { meta } = baselineGrid;
-    const { north, south, west, east, width, height } = meta;
-
-    const offX = state.baselineGridOffset?.x || 0;
-    const offY = state.baselineGridOffset?.y || 0;
-    const adjLat = lat - offY;
-    const adjLon = lon - offX;
-
-    if (adjLat > north || adjLat < south || adjLon < west || adjLon > east) return null;
-
-    const yTop = getMercatorY(north);
-    const yBottom = getMercatorY(south);
-    const yDelta = yTop - yBottom;
-
-    const latRad = 400 / 111320;
-    const lonRad = 400 / (111320 * Math.max(0.1, Math.cos(adjLat * Math.PI / 180)));
-
-    const yMax = getMercatorY(adjLat + latRad);
-    const yMin = getMercatorY(adjLat - latRad);
-
-    let minRow = Math.max(0, Math.floor((yTop - yMax) / yDelta * height));
-    let maxRow = Math.min(height - 1, Math.ceil((yTop - yMin) / yDelta * height));
-    let minCol = Math.max(0, Math.floor(((adjLon - lonRad) - west) / (east - west) * width));
-    let maxCol = Math.min(width - 1, Math.ceil(((adjLon + lonRad) - west) / (east - west) * width));
+    const offset = { x: state.baselineGridOffset?.x || 0, y: state.baselineGridOffset?.y || 0 };
 
     const raw = { office: 0, retail: 0, factory: 0, health: 0, edu: 0, park: 0, culture: 0, transport: 0 };
     const attr = { office: 0, retail: 0, factory: 0, health: 0, edu: 0, park: 0, culture: 0, transport: 0 };
     let cellCount = 0;
 
-    for (let r = minRow; r <= maxRow; r++) {
-        const pLat = north - (r + 0.5) * ((north - south) / height);
-        for (let c = minCol; c <= maxCol; c++) {
-            const pLon = west + (c + 0.5) * ((east - west) / width);
-            if (getDistance(adjLat, adjLon, pLat, pLon) * 1000 <= 400) {
-                const idx = (r * width + c);
-                for (let k = 0; k < 8; k++) {
-                    raw[POI_CATEGORIES[k]] += Number(rawPoiGrid[idx * 8 + k] || 0);
-                    attr[POI_CATEGORIES[k]] += Number(attractionPoiGrid[idx * 8 + k] || 0);
-                }
-                cellCount++;
-            }
+    const found = forEachCellWithin400m(lat, lon, meta, offset, ({ idx }) => {
+        for (let k = 0; k < 8; k++) {
+            raw[POI_CATEGORIES[k]] += Number(rawPoiGrid[idx * 8 + k] || 0);
+            attr[POI_CATEGORIES[k]] += Number(attractionPoiGrid[idx * 8 + k] || 0);
         }
-    }
+        cellCount++;
+    });
 
-    if (cellCount === 0) return null;
+    if (!found || cellCount === 0) return null;
 
     const effPop = getEffectivePopulation(lat, lon);
     const rawPop = getRawJSONPopulation(lat, lon);

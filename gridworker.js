@@ -26,10 +26,6 @@ let weights = null;
 let ghostPopScale = 200;
 let popOffX = 0, popOffY = 0, baseOffX = 0, baseOffY = 0;
 
-function getMercatorY(lat) {
-    return Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360));
-}
-
 async function _init() {
     const popResp = await fetch('ufa_population.json');
     if (!popResp.ok) throw new Error(`population HTTP ${popResp.status}`);
@@ -85,10 +81,6 @@ function _runCompute() {
     const attractionPoiGrid = new Float32Array(lenB * 8);
     const ghostPopB = new Float32Array(lenB);
 
-    const yTopB = getMercatorY(baseMeta.north + baseOffY);
-    const yBotB = getMercatorY(baseMeta.south + baseOffY);
-    const yDeltaB = yTopB - yBotB;
-
     // Pass 1: distribute GHSL pop into OSM cells.
     const totalP = popMeta.width * popMeta.height;
     const progressEvery1 = Math.max(1, Math.floor(totalP / 20));
@@ -103,9 +95,11 @@ function _runCompute() {
             const cellLon = popMeta.west + (c + 0.5) * ((popMeta.east - popMeta.west) / popMeta.width);
             const trueLat = cellLat + popOffY;
             const trueLon = cellLon + popOffX;
-            const yPoint = getMercatorY(trueLat);
 
-            const rowFromNorthB = Math.floor((yTopB - yPoint) / yDeltaB * baseMeta.height);
+            // Linear latitude on both grids; see baseline.js.
+            const rowFromNorthB = Math.floor(
+                ((baseMeta.north + baseOffY) - trueLat) / (baseMeta.north - baseMeta.south) * baseMeta.height
+            );
             const colB = Math.floor((trueLon - (baseMeta.west + baseOffX)) / (baseMeta.east - baseMeta.west) * baseMeta.width);
 
             if (colB >= 0 && colB < baseMeta.width && rowFromNorthB >= 0 && rowFromNorthB < baseMeta.height) {

@@ -7,7 +7,7 @@
 //   (deferred to 2.3.2 as documented).
 
 import { state } from './state.js';
-import { computeRouteOD, getLegStopSequence } from './allocation.js';
+import { computeRouteOD, getLegStopSequence, getAllocationSource } from './allocation.js';
 import { legLabel } from './utils.js';
 
 const UNIVERSAL_ZERO_TOOLTIP = 'No boardings — same place, split across other stops, or no demand at this pair.';
@@ -61,7 +61,7 @@ function renderLegToggle(toggleEl, od, activeFilter) {
 function renderViewToggle(toggleEl, activeView) {
     if (!toggleEl) return;
     const views = [
-        { id: 'raw', label: 'Raw' },
+        { id: 'raw', label: 'Maximal' },
         { id: 'allocated', label: 'Allocated' },
         { id: 'share', label: 'Share' }
     ];
@@ -94,6 +94,15 @@ function renderCell(od, so, sd, sequences) {
 function renderMatrix() {
     const container = document.getElementById('matrixContainer');
     if (!container) return;
+
+    const source = getAllocationSource();
+    const sourceLabel = source === 'demand'
+        ? 'Demand model'
+        : source === 'coverage-fallback'
+            ? 'Coverage potential (fallback)'
+            : 'Coverage potential (legacy)';
+    const titleEl = document.getElementById('matrixTitle');
+    if (titleEl) titleEl.textContent = `🔢 O-D Trip Matrix — ${sourceLabel}`;
 
     const od = computeRouteOD(state.activeOperatorName, state.activeRouteName, state.matrixView);
     if (!od || od.orderedIds.length === 0) {
@@ -159,12 +168,15 @@ function renderMatrix() {
         }
     }
 
-    const viewLabel = state.matrixView === 'raw' ? 'Raw' : state.matrixView === 'share' ? 'Share (%)' : 'Allocated';
+    const viewLabel = state.matrixView === 'raw' ? 'Maximal' : state.matrixView === 'share' ? 'Share (%)' : 'Allocated';
     const legSuffix = filter === 'all' ? '' : ` · leg: ${legLabel(od.legs[filter])}`;
     
     let note = '';
     if (od.category === 'proposed') {
-        note = `<div style="margin-top: 6px; font-size: 12px; color: #856404; background: #fff3cd; padding: 6px 8px; border-radius: 4px;">Proposed routes do not participate in allocation (Policy A). See Raw view for demand potential.</div>`;
+        note = `<div style="margin-top: 6px; font-size: 12px; color: #856404; background: #fff3cd; padding: 6px 8px; border-radius: 4px;">Proposed routes do not participate in allocation (Policy A). See Maximal view for this route's ceiling without competition.</div>`;
+    }
+    if (state.matrixView === 'share') {
+        note += `<div style="margin-top: 6px; font-size: 11px; color: #6c757d;">Share is allocated ÷ maximal, capped at 100%; cells are rounded independently, so 100% is the maximum.</div>`;
     }
     
     parts.push(`<div style="margin-top: 10px; font-size: 11px; color: #6c757d;">Legend: <span style="color:#adb5bd;">—</span> out of span · <span style="color:#adb5bd;">0</span> in span, no demand · <span style="color:#0d6efd; font-weight:bold;">bold blue</span> = ${viewLabel}${legSuffix}</div>`);

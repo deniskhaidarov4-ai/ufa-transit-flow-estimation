@@ -3,6 +3,7 @@ import { map, drawAllRoutes, buildUsedStopIdSet } from './map.js';
 import { recalculateModel, bumpStopVersion, invalidateSegmentsForStop, bumpSegmentCacheVersion } from './math.js';
 import { fetchStopData } from './api.js';
 import { saveState } from './firebase.js';
+import { setInteractionModeState } from './interactionMode.js';
 
 function findPathsBetween(fromId, toId) {
     const fromStop = state.stopDatabase[fromId];
@@ -47,6 +48,7 @@ function showModeToast(text) {
     document.body.appendChild(toast);
     setTimeout(() => { const el = document.getElementById('_modeToast'); if (el) el.remove(); }, 3000);
 }
+window.showModeToast = showModeToast;
 
 window.setInteractionMode = function(mode) {
     if (mode === 'addStop') {
@@ -55,19 +57,8 @@ window.setInteractionMode = function(mode) {
         if (state.activeRouteName && !window.canEditActiveRoute()) return alert("Locked.");
     }
 
-    // v2.3.11.1 (A10): when entering inspectGrid with no layer selected,
-    // auto-select Population as a sensible default and notify the user.
-    // Without this, clicks are silently swallowed by openGridInspector.
-    if (mode === 'inspectGrid' && state.activeGridLayer === 'none') {
-        state.activeGridLayer = 'pop';
-        const select = document.getElementById('gridLayerSelect');
-        if (select) select.value = 'pop';
-        drawAllRoutes();
-        saveState();
-        showModeToast("🔍 Inspect Grid — auto-selected Population layer");
-    }
-
     state.interactionMode = mode;
+    setInteractionModeState(mode);
     
     document.querySelectorAll('.mode-btn').forEach(b => b.classList.remove('active'));
     document.getElementById(`mode_${mode}`)?.classList.add('active');

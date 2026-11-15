@@ -31,6 +31,11 @@ import { getMercatorY, getCellRowFloat, getCellColFloat, getCellIndexAt, getDist
 import { loadPopulationGrid, getRawJSONPopulation } from './grid.js';
 import { loadBaselineGrid, computeEffectiveGrids, getBaselineData } from './baseline.js';
 import { state } from './state.js';
+import { buildTourProductions, buildOriginTours, streamOriginTours, buildTourMatrix, tourMatrixToOneWay, sumMatrix, effectiveTripRate } from './demandmodel.js';
+import { buildDemandPlaceOD } from './demandwiring.js';
+import { routeLayerKey, isDemandLayer, isPopulationLayer, gridLayerLabel } from './layerKeys.js';
+import { getInteractionMode, setInteractionModeState, onInteractionModeChange } from './interactionMode.js';
+import { logitShares, proportionalShares } from './allocationMath.js';
 
 const CAPTURE = new URLSearchParams(location.search).has('capture');
 const rows = document.getElementById('rows');
@@ -53,6 +58,24 @@ function check(suite, name, fn) {
 }
 const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
 const close = (a, b, eps = 1e-9) => Math.abs(a - b) <= eps;
+
+// The demand chain has two partitions: demand-core tours, and wiring one-way
+// trips. Both must balance exactly; a lost or duplicated bucket should fail
+// here rather than only showing up as a mysterious baseline change.
+function assertWiringConservation(r) {
+    const s = r.summary || {};
+    const st = r.stats || {};
+    assert(close((s.totalAllocatedTours || 0) + (s.totalExcludedTours || 0), s.totalProductionTours || 0, 1e-6),
+        'demand core: allocated + excluded must equal production');
+    assert(close((st.matrixSum || 0) + (st.excludedOneWayTrips || 0), st.controlOneWayTrips || 0, 1e-6),
+        'wiring: matrix + excluded must equal control');
+    assert((st.samePlaceExcludedOneWayTrips || 0) + (st.shortTripExcludedOneWayTrips || 0) <= (st.excludedOneWayTrips || 0) + 1e-6,
+        'wiring: same-place and short-trip exclusions must be inside total excluded');
+    const attrSum = (r.zoneAttractionTours || []).reduce((a, b) => a + (Number(b) || 0), 0);
+    const prodSum = (r.zoneProductionTours || []).reduce((a, b) => a + (Number(b) || 0), 0);
+    assert(close(attrSum, s.totalAllocatedTours || 0, 1e-6), 'wiring: zone attraction tours must equal allocated tours');
+    assert(close(prodSum, s.totalProductionTours || 0, 1e-6), 'wiring: zone production tours must equal production');
+}
 
 // Stable 32-bit FNV-1a digest, so a golden snapshot stays tiny and diffable
 // while still failing loudly if any single sampled value moves.
@@ -137,6 +160,64 @@ check('geo', 'offset shifts the lookup by the given vector', () => {
     return 'invariant holds';
 });
 
+check('geo', 'Mercator-vs-linear row drift is measured', () => {
+    let maxDrift = 0;
+    let maxLat = null;
+    for (const { lat } of samplePoints(META)) {
+        const merc = getCellRowFloat(lat, META);
+        const linear = (META.north - lat) / (META.north - META.south) * META.height;
+        const drift = Math.abs(merc - linear);
+        if (drift > maxDrift) { maxDrift = drift; maxLat = lat; }
+    }
+    assert(maxDrift > 0, 'expected non-zero drift');
+    assert(maxDrift <= 8, `row drift ${maxDrift.toFixed(2)} cells exceeds the audited band`);
+    const baselineCells = maxDrift * 671 / META.height;
+    return `${maxDrift.toFixed(2)} population cells (${baselineCells.toFixed(2)} baseline) at lat ${maxLat.toFixed(4)}`;
+});
+
+check('allocation', 'logit route shares partition each OD pair', () => {
+    for (const costs of [[10], [10, 20], [5, 6, 30], [0, 0, 0]]) {
+        const shares = logitShares(costs, 0.15);
+        const sum = shares.reduce((a, b) => a + b, 0);
+        assert(shares.every(s => s >= 0 && s <= 1), `bad share in ${costs}`);
+        assert(close(sum, 1, 1e-12), `shares sum ${sum} for costs ${costs}`);
+    }
+    return 'costs → shares sum to 1';
+});
+
+check('allocation', 'stop-pair weights partition each route share', () => {
+    for (const weights of [[1], [1, 3], [0, 0, 0], [2.5, 2.5, 5]]) {
+        const shares = proportionalShares(weights);
+        const sum = shares.reduce((a, b) => a + b, 0);
+        assert(close(sum, 1, 1e-12), `shares sum ${sum} for weights ${weights}`);
+        assert(shares.every(s => s >= 0 && s <= 1), `bad share in ${weights}`);
+    }
+    return 'weights → shares sum to 1';
+});
+
+check('layer keys', 'route and grid layer keys are stable', () => {
+    assert(routeLayerKey('op1', '39') === 'op1||39', 'route key changed');
+    assert(isDemandLayer('demand_trip_density'), 'demand family not detected');
+    assert(isPopulationLayer('pop'), 'population family not detected');
+    assert(!isDemandLayer('poi_total'), 'POI layer misclassified as demand');
+    assert(gridLayerLabel('demand_trip_density').startsWith('Trip density'), 'grid label missing');
+    return 'route + grid helpers';
+});
+
+check('interaction mode', 'store notifies subscribers and updates state', () => {
+    const seen = [];
+    const off = onInteractionModeChange(mode => seen.push(mode));
+    setInteractionModeState('inspectGrid');
+    setInteractionModeState('inspectGrid');
+    setInteractionModeState('default');
+    off();
+    setInteractionModeState('addStop');
+    assert(getInteractionMode() === 'addStop', `mode ${getInteractionMode()}, expected addStop`);
+    assert(seen.join(',') === 'inspectGrid,default', `notifications ${seen.join(',')}`);
+    setInteractionModeState('default');
+    return 'deduped notifications';
+});
+
 check('geo', 'getDistance is symmetric and zero at a point', () => {
     const a = [54.75, 55.97], b = [54.80, 56.02];
     const d1 = getDistance(a[0], a[1], b[0], b[1]), d2 = getDistance(b[0], b[1], a[0], a[1]);
@@ -144,6 +225,152 @@ check('geo', 'getDistance is symmetric and zero at a point', () => {
     assert(close(d1, d2, 1e-12), `asymmetric: ${d1} vs ${d2}`);
     assert(close(getDistance(a[0], a[1], a[0], a[1]), 0, 1e-12), 'distance to itself not 0');
     return `${d1.toFixed(3)} km`;
+});
+
+// ── Suite: demand model (pure, no grids) ─────────────────────────
+const DEMAND_ZONES = [
+    { id: 'a', population: 1000, attractionMass: 100, centroid: { lat: 54.70, lon: 55.90 } },
+    { id: 'b', population: 2000, attractionMass: 200, centroid: { lat: 54.74, lon: 55.97 } },
+    { id: 'c', population: 500, attractionMass: 50, centroid: { lat: 54.78, lon: 56.02 } }
+];
+
+check('demand model', 'Option B rate is all-purpose × share', () => {
+    assert(close(effectiveTripRate({ allPurposeTrips: 4, transitShare: 0.5 }), 2, 1e-12), '4 × 0.5 should be 2');
+    assert(effectiveTripRate({ allPurposeTrips: 4, transitShare: 1.2 }) === null, 'share > 1 must be rejected');
+    return '2.0 trips/resident/day';
+});
+
+check('demand model', 'tour productions are population × rate / 2', () => {
+    const productions = buildTourProductions(DEMAND_ZONES, 2.0);
+    const tours = productions.reduce((s, p) => s + p.tours, 0);
+    assert(close(tours, 3500, 1e-9), `expected 3500 tours, got ${tours}`);
+    assert(close(tours * 2, 7000, 1e-9), 'one-way total should be 7000');
+    return '3,500 tours / 7,000 one-way trips';
+});
+
+check('demand model', 'matrix rows conserve origin tours', () => {
+    const { matrix, summary } = buildTourMatrix(DEMAND_ZONES, { rate: 2.0 });
+    for (let i = 0; i < matrix.length; i++) {
+        const rowSum = matrix[i].reduce((s, v) => s + v, 0);
+        const expected = DEMAND_ZONES[i].population;
+        assert(close(rowSum, expected, 1e-7), `row ${i}: ${rowSum} != ${expected}`);
+    }
+    const oneWay = sumMatrix(tourMatrixToOneWay(matrix));
+    assert(close(oneWay, 7000, 1e-6), `one-way total ${oneWay} != 7000`);
+    assert(close(summary.totalProductionTours, 3500, 1e-9), 'production summary mismatch');
+    return '3 rows, 7,000 one-way';
+});
+
+check('demand model', 'eligibility excludes without renormalising', () => {
+    const origin = DEMAND_ZONES[0];
+    const result = buildOriginTours(origin, DEMAND_ZONES, {
+        rate: 2.0,
+        eligible: (o, d) => d.id !== 'c'
+    });
+    assert(close(result.allocatedTours + result.excludedTours, result.productionTours, 1e-9),
+        'allocated + excluded must equal production');
+    assert(result.excludedTours > 0, 'excluded destination should carry tours');
+    assert(result.allocatedTours < result.productionTours, 'eligible set must not be renormalised to the full production');
+    return `${result.allocatedTours.toFixed(1)} transit / ${result.excludedTours.toFixed(1)} walk-other`;
+});
+
+check('demand wiring', 'zone tours become two directed place legs', () => {
+    const zones = {
+        ready: true,
+        signature: 'test-zones',
+        zones: [
+            { id: 'z1', population: 1000, attractionMass: 100, centroid: { lat: 54.70, lon: 55.90 } },
+            { id: 'z2', population: 2000, attractionMass: 200, centroid: { lat: 54.74, lon: 55.97 } }
+        ]
+    };
+    const places = [
+        { id: 'p1', centroid: { lat: 54.7001, lon: 55.9001 } },
+        { id: 'p2', centroid: { lat: 54.7401, lon: 55.9701 } }
+    ];
+    const r = buildDemandPlaceOD({ places, zones, rate: 2.0, maxAccessWalkKm: 1.0 });
+    assert(r.ready, r.reason || 'wiring not ready');
+    assert(close(r.matrix.p1.p2, 3000, 1e-6), `p1→p2 = ${r.matrix.p1.p2}, expected 3000`);
+    assert(close(r.matrix.p2.p1, 3000, 1e-6), `p2→p1 = ${r.matrix.p2.p1}, expected 3000`);
+    assert(close(r.stats.matrixSum, 6000, 1e-6), `matrix sum ${r.stats.matrixSum}, expected 6000`);
+    assert(close(r.stats.controlOneWayTrips, 6000, 1e-6), 'control total should be 6000');
+    return '6,000 one-way legs';
+});
+
+check('demand wiring', 'multi-stop access spreads tours across candidate places', () => {
+    const zones = {
+        ready: true,
+        signature: 'test-multi-access',
+        zones: [
+            { id: 'z1', population: 1000, attractionMass: 0, centroid: { lat: 54.7000, lon: 55.9000 } },
+            { id: 'z2', population: 0, attractionMass: 100, centroid: { lat: 54.7400, lon: 55.9700 } }
+        ]
+    };
+    const places = [
+        { id: 'p1', centroid: { lat: 54.7001, lon: 55.9001 } },
+        { id: 'p2', centroid: { lat: 54.7045, lon: 55.9001 } },
+        { id: 'p3', centroid: { lat: 54.7401, lon: 55.9701 } }
+    ];
+    const r = buildDemandPlaceOD({ places, zones, rate: 2.0, maxAccessWalkKm: 1.0 });
+    assert(r.ready, r.reason || 'wiring not ready');
+    assert(r.stats.multiAccessZones >= 1, 'expected at least one multi-access zone');
+    assert(close(r.stats.matrixSum, 2000, 1e-6), `matrix sum ${r.stats.matrixSum}, expected 2000`);
+    assertWiringConservation(r);
+    assert((r.matrix.p1?.p3 || 0) > 0, 'p1→p3 should be served');
+    assert((r.matrix.p2?.p3 || 0) > 0, 'p2→p3 should be served');
+    assert((r.matrix.p3?.p1 || 0) > 0, 'p3→p1 should be served');
+    assert((r.matrix.p3?.p2 || 0) > 0, 'p3→p2 should be served');
+    return `p1 ${r.matrix.p1.p3.toFixed(1)}, p2 ${r.matrix.p2.p3.toFixed(1)}`;
+});
+
+check('demand wiring', 'attraction-end access also spreads tours across places', () => {
+    const zones = {
+        ready: true,
+        signature: 'test-attraction-access',
+        zones: [
+            { id: 'z1', population: 1000, attractionMass: 0, centroid: { lat: 54.7000, lon: 55.9000 } },
+            { id: 'z2', population: 0, attractionMass: 100, centroid: { lat: 54.7400, lon: 55.9700 } }
+        ]
+    };
+    const places = [
+        { id: 'p1', centroid: { lat: 54.7001, lon: 55.9001 } },
+        { id: 'p2', centroid: { lat: 54.7045, lon: 55.9001 } },
+        { id: 'p3', centroid: { lat: 54.7401, lon: 55.9701 } },
+        { id: 'p4', centroid: { lat: 54.7445, lon: 55.9701 } }
+    ];
+    const r = buildDemandPlaceOD({ places, zones, rate: 2.0, maxAccessWalkKm: 1.0 });
+    assert(r.ready, r.reason || 'wiring not ready');
+    assert(r.stats.multiAccessZones >= 2, 'both zones should have multiple access places');
+    assert(close(r.stats.matrixSum, 2000, 1e-6), `matrix sum ${r.stats.matrixSum}, expected 2000`);
+    assertWiringConservation(r);
+    assert((r.matrix.p1?.p3 || 0) > 0, 'p1→p3 should be served');
+    assert((r.matrix.p1?.p4 || 0) > 0, 'p1→p4 should be served');
+    assert((r.matrix.p2?.p3 || 0) > 0, 'p2→p3 should be served');
+    assert((r.matrix.p2?.p4 || 0) > 0, 'p2→p4 should be served');
+    assert((r.matrix.p3?.p4 || 0) === 0 && (r.matrix.p4?.p3 || 0) === 0,
+        'same-zone places should not create an intra-zone pair');
+    return `p3 ${(r.matrix.p1.p3 + r.matrix.p2.p3).toFixed(1)}, p4 ${(r.matrix.p1.p4 + r.matrix.p2.p4).toFixed(1)}`;
+});
+
+check('demand wiring', 'short trips below the access ramp become walk/other', () => {
+    const zones = {
+        ready: true,
+        signature: 'test-short-trip',
+        zones: [
+            { id: 'z1', population: 1000, attractionMass: 0, centroid: { lat: 54.7000, lon: 55.9000 } },
+            { id: 'z2', population: 0, attractionMass: 100, centroid: { lat: 54.7018, lon: 55.9000 } }
+        ]
+    };
+    const places = [
+        { id: 'p1', centroid: { lat: 54.7001, lon: 55.9001 } },
+        { id: 'p2', centroid: { lat: 54.7019, lon: 55.9001 } }
+    ];
+    const r = buildDemandPlaceOD({ places, zones, rate: 2.0, maxAccessWalkKm: 0.05 });
+    assert(r.ready, r.reason || 'wiring not ready');
+    assert(close(r.stats.matrixSum, 0, 1e-6), `matrix sum ${r.stats.matrixSum}, expected 0`);
+    assert(close(r.stats.shortTripExcludedOneWayTrips, 2000, 1e-6), `short-trip excluded ${r.stats.shortTripExcludedOneWayTrips}, expected 2000`);
+    assert(close(r.stats.excludedOneWayTrips, 2000, 1e-6), `excluded ${r.stats.excludedOneWayTrips}, expected 2000`);
+    assertWiringConservation(r);
+    return '2,000 one-way trips kept as walk/other';
 });
 
 // ── Suites that need the real data ───────────────────────────────
