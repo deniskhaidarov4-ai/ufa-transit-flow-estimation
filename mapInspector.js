@@ -66,14 +66,18 @@ export function openDemandZoneInspector(latlng) {
         ? 2 * (Number(wiring.zoneAttractionTours?.[zoneIndex]) || 0)
         : 0;
     const trips = productionOneWay + attractionOneWay;
-    const tripDensity = zone.areaKm2 > 0 ? trips / zone.areaKm2 : 0;
-    const html = `<div style="font-size:13px; min-width:190px;">
+    const area = zone.areaKm2 > 0 ? zone.areaKm2 : 0;
+    const originDensity = area > 0 ? productionOneWay / area : 0;
+    const destinationDensity = area > 0 ? attractionOneWay / area : 0;
+    const tripDensity = area > 0 ? trips / area : 0;
+    const html = `<div style="font-size:13px; min-width:210px;">
         <b>Demand zone ${zone.id}</b><br>
         <span style="font-size:16px;">${Math.round(zone.population).toLocaleString()} residents</span>
         <div style="font-size:11px; color:#6c757d; margin-top:2px;">
             ${Math.round(density).toLocaleString()} residents/km² · ${zone.sizeM / 1000} km tier<br>
-            ${Math.round(trips).toLocaleString()} one-way trip ends · ${Math.round(tripDensity).toLocaleString()} trip ends/km²<br>
-            ${Math.round(productionOneWay).toLocaleString()} origin + ${Math.round(attractionOneWay).toLocaleString()} destination<br>
+            <b>Origins:</b> ${Math.round(productionOneWay).toLocaleString()} trip ends · ${Math.round(originDensity).toLocaleString()}/km²<br>
+            <b>Destinations:</b> ${Math.round(attractionOneWay).toLocaleString()} trip ends · ${Math.round(destinationDensity).toLocaleString()}/km²<br>
+            <b>Total:</b> ${Math.round(trips).toLocaleString()} trip ends · ${Math.round(tripDensity).toLocaleString()}/km²<br>
             <span style="color:#6c757d;font-size:10px;">A tour = outbound + return, so one attracted tour contributes one arrival and one return departure here.</span><br>
             ${Math.round(zone.poiCount).toLocaleString()} POI · ${zone.attractionMass.toLocaleString(undefined, {maximumFractionDigits: 1})} attraction<br>
             ${zone.areaKm2.toFixed(2)} km² · ${Math.round(attrDensity).toLocaleString()} attraction/km²

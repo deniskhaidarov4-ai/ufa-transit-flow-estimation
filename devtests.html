@@ -197,10 +197,14 @@ check('allocation', 'stop-pair weights partition each route share', () => {
 
 check('layer keys', 'route and grid layer keys are stable', () => {
     assert(routeLayerKey('op1', '39') === 'op1||39', 'route key changed');
-    assert(isDemandLayer('demand_trip_density'), 'demand family not detected');
+    for (const layer of ['demand_trip_origin', 'demand_trip_destination', 'demand_trip_density']) {
+        assert(isDemandLayer(layer), `demand family not detected: ${layer}`);
+    }
     assert(isPopulationLayer('pop'), 'population family not detected');
     assert(!isDemandLayer('poi_total'), 'POI layer misclassified as demand');
-    assert(gridLayerLabel('demand_trip_density').startsWith('Trip density'), 'grid label missing');
+    assert(gridLayerLabel('demand_trip_origin').startsWith('Trip origins'), 'origin grid label missing');
+    assert(gridLayerLabel('demand_trip_destination').startsWith('Trip destinations'), 'destination grid label missing');
+    assert(gridLayerLabel('demand_trip_density').startsWith('Trip density'), 'total grid label missing');
     return 'route + grid helpers';
 });
 

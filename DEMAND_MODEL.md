@@ -171,29 +171,35 @@ Block-layer metrics available without recomputing the demand model:
 - Demand diagnostics add access metrics: zones with no access, multi-access zones,
   candidate links, and short-trip exclusions.
 
-One raster heatmap uses the zone layer directly, on the 200 m baseline canvas:
-**Trip density (origins + destinations, one-way trip ends/km²)**.
-For each zone:
+Three raster views use the zone layer directly, on the 200 m baseline canvas:
+**trip origins**, **trip destinations**, and **total trip density**. For each zone:
 
 ```text
-production_one_way = population × rate
-attraction_one_way = 2 × zoneAttractionTours
-trip_end_density   = (production_one_way + attraction_one_way) / area
+production_one_way  = population × rate
+attraction_one_way  = 2 × zoneAttractionTours
+total_one_way       = production_one_way + attraction_one_way
+
+origin_density      = production_one_way / area
+destination_density = attraction_one_way / area
+total_density       = total_one_way / area
 ```
 
-A tour has an outbound and a return leg, so an attracted tour contributes two one-way
-trip ends at the destination zone (arrival and return departure). This is why an
-industrial zone with POIs but no residents is colored: it has zero production but
-non-zero attracted trips. `zoneAttractionTours` is accumulated from the demand core per
-destination zone, so the layer is model demand, not raw POI mass.
+“Origin” here means the **home/production end** of a tour, and “destination” means the
+**non-home/attraction end**. They are not directional inbound/outbound counts. A tour
+touches each end twice: the home end has the outbound departure and return arrival, and
+the attraction end has the outbound arrival and return departure. That is why one
+attracted tour contributes `2 ×` one-way trip ends at the destination zone. This is why
+an industrial zone with POIs but no residents is colored on the destination and total
+views: it has zero production but non-zero attracted trips. `zoneAttractionTours` is
+accumulated from the demand core per destination zone, so these are model demand, not raw
+POI mass.
 
-The resident- and attraction-only options were removed after testing; this single layer
-answers the origin-or-destination question directly. Other grid overlays use log1p
-compression, which made most zones look alike. This layer instead uses five **quantile
-bins** (20th/40th/60th/80th percentiles) with a pale-yellow to dark-red ramp and a fixed
-legend. The grid inspector reports the zone record, including origin trip ends,
-destination trip ends, total one-way trip ends and trip-end density; it never falls
-through to the raw baseline-cell inspector.
+The three layers are separate grid-layer options. Each uses its own five **quantile
+bins** (20th/40th/60th/80th percentiles) with a pale-yellow to dark-red ramp and a layer-
+specific legend. The grid inspector always reports all three: origin trip ends, destination
+trip ends, total one-way trip ends, and their densities. It never falls through to the raw
+baseline-cell inspector. The origin view does not need the streamed demand matrix; the
+destination and total views do, for zone attraction.
 
 ### Overrides and caching
 

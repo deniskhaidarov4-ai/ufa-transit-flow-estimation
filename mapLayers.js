@@ -44,12 +44,34 @@ function logNormalize(val, refMax) {
 }
 
 // ── Demand zone heatmaps (derived block layer) ──
-// Only the trip-production layer is exposed. Zones are non-overlapping, so
-// each active base cell receives exactly one value. Unlike the other grid
-// overlays (which use log1p compression), this layer uses five quantile bins
-// so the map shows real differences instead of a nearly uniform wash.
-function demandTripDensity(zone, index, wiring) {
-    if (!(zone.areaKm2 > 0)) return 0;
+// Three views of the same zone demand: production (origins), attraction
+// (destinations), and their sum. Zones are non-overlapping, so each active
+// base cell receives exactly one value. Unlike the other grid overlays (which
+// use log1p compression), these layers use five quantile bins so the map shows
+// real differences instead of a nearly uniform wash.
+const DEMAND_LAYER_META = Object.freeze({
+    demand_trip_origin: {
+        metric: 'origin',
+        title: 'Trip origins',
+        subtitle: 'one-way trips produced/km²/day'
+    },
+    demand_trip_destination: {
+        metric: 'destination',
+        title: 'Trip destinations',
+        subtitle: 'one-way trips attracted/km²/day'
+    },
+    demand_trip_density: {
+        metric: 'total',
+        title: 'Trip density — total',
+        subtitle: 'one-way trip ends/km²/day · origin + destination'
+    }
+});
+
+function demandLayerMeta(layerType) {
+    return DEMAND_LAYER_META[layerType] || DEMAND_LAYER_META.demand_trip_density;
+}
+
+function demandZoneAmounts(zone, index, wiring) {
     const productionOneWay = (Number(zone.population) || 0) * getDemandRate();
     // A tour has an outbound and a return leg. Zone attraction is stored in
     // tours, so each attracted tour contributes two one-way trip ends at the
@@ -57,7 +79,22 @@ function demandTripDensity(zone, index, wiring) {
     const attractionOneWay = wiring?.ready
         ? 2 * (Number(wiring.zoneAttractionTours?.[index]) || 0)
         : 0;
-    return (productionOneWay + attractionOneWay) / zone.areaKm2;
+    return {
+        productionOneWay,
+        attractionOneWay,
+        totalOneWay: productionOneWay + attractionOneWay
+    };
+}
+
+function demandTripDensity(zone, index, wiring, metric = 'total') {
+    if (!(zone.areaKm2 > 0)) return 0;
+    const amounts = demandZoneAmounts(zone, index, wiring);
+    const amount = metric === 'origin'
+        ? amounts.productionOneWay
+        : metric === 'destination'
+            ? amounts.attractionOneWay
+            : amounts.totalOneWay;
+    return amount / zone.areaKm2;
 }
 
 const TRIP_COLORS = [
@@ -94,8 +131,9 @@ function hideDemandLegend() {
     }
 }
 
-function showDemandLegend(thresholds) {
+function showDemandLegend(thresholds, layerType) {
     hideDemandLegend();
+    const meta = demandLayerMeta(layerType);
     const fmt = v => Math.round(v).toLocaleString();
     const labels = [];
     for (let i = 0; i < TRIP_COLORS.length; i++) {
@@ -111,8 +149,8 @@ function showDemandLegend(thresholds) {
     }
     const div = L.DomUtil.create('div', 'demand-trip-legend');
     div.style.cssText = 'background:rgba(255,255,255,.94);padding:8px 10px;border-radius:6px;box-shadow:0 1px 6px rgba(0,0,0,.25);font:11px/1.35 -apple-system,Segoe UI,sans-serif;color:#212529;';
-    div.innerHTML = `<b style="font-size:11px;">Trip density</b>
-        <div style="color:#6c757d;margin-bottom:3px;">one-way trip ends/km²/day · origin + destination</div>
+    div.innerHTML = `<b style="font-size:11px;">${meta.title}</b>
+        <div style="color:#6c757d;margin-bottom:3px;">${meta.subtitle}</div>
         ${labels.join('')}`;
     demandLegendControl = L.control({ position: 'bottomleft' });
     demandLegendControl.onAdd = () => div;
@@ -124,14 +162,18 @@ function drawDemandZoneLayer(layerType) {
     const zones = computeDemandZones();
     if (!zones.ready) { hideDemandLegend(); return; }
 
-    const wiring = isDemandModelEnabled()
+    const layerMeta = demandLayerMeta(layerType);
+    // Origin production is available from population × rate alone. The
+    // destination and total views need the streamed demand matrix for zone
+    // attraction, so avoid that work when only origins are selected.
+    const wiring = layerMeta.metric !== 'origin' && isDemandModelEnabled()
         ? getDemandPlaceOD({ places: computePlaces() })
         : null;
     const values = zones.zones
-        .map((zone, i) => demandTripDensity(zone, i, wiring))
+        .map((zone, i) => demandTripDensity(zone, i, wiring, layerMeta.metric))
         .filter(v => v > 0);
     const thresholds = quantileThresholds(values, TRIP_COLORS.length);
-    const version = `${zones.signature || 'zones'}|rate=${getDemandRate()}|w=${wiring?.signature || 'none'}`;
+    const version = `${zones.signature || 'zones'}|layer=${layerType}|rate=${getDemandRate()}|w=${wiring?.signature || 'none'}`;
     const needsRedraw = currentRenderedLayer !== layerType
         || !activeGridDataUrl
         || currentRenderedVersion !== version;
@@ -144,7 +186,7 @@ function drawDemandZoneLayer(layerType) {
         const imgData = ctx.createImageData(meta.width, meta.height);
         for (let i = 0; i < zones.zones.length; i++) {
             const zone = zones.zones[i];
-            const value = demandTripDensity(zone, i, wiring);
+            const value = demandTripDensity(zone, i, wiring, layerMeta.metric);
             if (!(value > 0)) continue;
             const color = TRIP_COLORS[tripBin(value, thresholds)];
             const r0 = zone.cells.row0, r1 = zone.cells.row1;
@@ -172,7 +214,7 @@ function drawDemandZoneLayer(layerType) {
         [meta.south + offY, meta.west + offX],
         [meta.north + offY, meta.east + offX]
     ], { className: 'population-overlay' }).addTo(map);
-    showDemandLegend(thresholds);
+    showDemandLegend(thresholds, layerType);
 }
 
 const busSvg = `<svg viewBox="0 0 24 24" width="24" height="24" fill="#0d6efd" stroke="#ffffff" stroke-width="1.5" stroke-linejoin="round"><path d="M4 16c0 .88.39 1.67 1 2.22V20c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1h8v1c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1.78c.61-.55 1-1.34 1-2.22V6c0-3.5-3.58-4-8-4s-8 .5-8 4v10zm3.5 1c-.83 0-1.5-.67-1.5-1.5S6.67 14 7.5 14s1.5.67 1.5 1.5S8.33 17 7.5 17zm9 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm1.5-6H6V6h12v5z"/></svg>`;
@@ -293,7 +335,7 @@ export function drawActiveGridLayer() {
 
     const layerType = state.activeGridLayer;
     if (isDemandLayer(layerType)) {
-        if (layerType === 'demand_trip_density') drawDemandZoneLayer(layerType);
+        if (DEMAND_LAYER_META[layerType]) drawDemandZoneLayer(layerType);
         else hideDemandLegend();
         return;
     }

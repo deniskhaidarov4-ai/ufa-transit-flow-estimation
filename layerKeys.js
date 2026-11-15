@@ -23,7 +23,9 @@ const GRID_LABELS = Object.freeze({
     poi_total: 'Total POI Attraction',
     poi_total_raw: 'Total POI Raw Count',
     poi_residential: 'Residential Share',
-    demand_trip_density: 'Trip density (origins + destinations, trips/km²)'
+    demand_trip_origin: 'Trip origins (production, trips/km²)',
+    demand_trip_destination: 'Trip destinations (attraction, trips/km²)',
+    demand_trip_density: 'Trip density (total, origins + destinations, trips/km²)'
 });
 
 export function gridLayerLabel(layer) {
