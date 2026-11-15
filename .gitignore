@@ -14,3 +14,7 @@ ROADMAP.md
 # Python bytecode from dev/ tooling
 __pycache__/
 *.pyc
+
+# Workspace exports produced by the Export button (workspace_<name>_<date>.json).
+# These are user data, not source: this repository is a public Space.
+workspace_*.json
