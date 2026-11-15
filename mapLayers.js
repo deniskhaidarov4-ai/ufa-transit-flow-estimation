@@ -214,6 +214,9 @@ function drawDemandZoneLayer(layerType) {
         [meta.south + offY, meta.west + offX],
         [meta.north + offY, meta.east + offX]
     ], { className: 'population-overlay' }).addTo(map);
+    // Smoke suite (AGENTS.md §7 check 2) asserts on this line for the demand
+    // views too, so a weight or rate change is observable here as well.
+    if (needsRedraw) console.log(`[Grid overlay] Redrew ${layerType} (${version})`);
     showDemandLegend(thresholds, layerType);
 }
 
@@ -438,6 +441,10 @@ export function drawActiveGridLayer() {
         [meta.south + offY, meta.west + offX],
         [meta.north + offY, meta.east + offX]
     ], { className: 'population-overlay' }).addTo(map);
+    // Restored after the map.js split: the smoke suite's "weight change repaints
+    // the active layer" check asserts on this message, and nothing else reports
+    // that a repaint happened. Logged only on a real repaint, not on re-add.
+    if (needsRedraw) console.log(`[Grid overlay] Redrew ${layerType} (v${currentVersion})`);
 }
 
 export function drawAllRoutes() {
