@@ -2,8 +2,16 @@
 
 Status: demand model is the primary allocation; the old coverage path is a developer
 comparison behind `?legacy=1`. Return legs use the existing two-leg route structure.
-Code-side work is committed as `596d5bf` and pushed to the dev Space; access choice and
-calibration remain pending, and production promotion is a separate step.
+Access choice and calibration remain pending — calibration is deliberately last, because it
+needs the full network loaded first (~100 routes, ~1400 stops).
+
+Released as **v2.3.12** (which also carries the 2.3.11.6 structural work) and deployed to
+production on 2026-02-11. Two conventions are now consistent end to end: the grid arrays
+are linear in latitude, every accessor reads them that way, the zone layer is built in that
+convention, and overlays are resampled to the projection when painted, so a band is drawn at
+the latitude it describes. Workspace offsets remain available but should only be used for
+genuine source-grid misregistration.
+
 Scope: `ufa/` only. No Python pipeline changes. No `SCHEMA_VERSION` change until a
 persisted field is actually needed.
 
