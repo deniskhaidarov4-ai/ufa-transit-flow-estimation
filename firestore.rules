@@ -1,41 +1,79 @@
-// firestore.rules — committed 2026-02-10.
+// firestore.rules — production rules for project ufa-transit-estimator.
 //
-// Source: production Firebase console (project ufa-transit-estimator). This file
-// is the versioned record; until now the rules existed only in the console, which
-// meant no diff, no review, and no way to copy them to a second project reliably.
+// STATUS: current. These are the rules production actually runs. They are the
+// fixed set derived from firestore.dev.rules and published to production on
+// 2026-02-11, after being validated behaviourally in the dev project.
 //
 // Apply with either:
 //   firebase deploy --only firestore:rules          (with firebase-tools)
 //   or paste into the console's Rules tab.
 //
-// REVIEW NOTES (2026-02-10) — see AGENTS.md "Firestore rules" for detail:
-//   • no `allow delete` → workspace.js deleteWorkspace() cannot succeed
-//   • `config/global` is unmatched → fetchGlobalConfig() is silently denied
-//   • editors are stored as EMAILS by the app, but matched against uid here
-//   • the `request.resource.data.editors` clause lets any signed-in user
-//     overwrite any workspace (privilege escalation)
-// These are recorded, not fixed. Changing production rules is a separate,
-// deliberate decision.
+// HISTORY — the four defects these replaced. Recorded because the previous
+// version of this file contained them, so they could be reintroduced by anyone
+// who mistook that version for a safe baseline:
+//   • no `allow delete` → workspace.js deleteWorkspace() could not succeed
+//   • `config/global` was unmatched → fetchGlobalConfig() was silently denied
+//   • editors were stored as EMAILS by the app but matched against uid, so
+//     invited editors could never save
+//   • `request.auth.uid in request.resource.data.editors` read the INCOMING
+//     document, letting any signed-in user seize any workspace
+//
+// One deliberate, still-open choice: `allow read` on /workspaces is open to all
+// signed-in users. Shared links and the workspace dropdown need it. See
+// ROADMAP.md "Open questions".
+//
+// After publishing rules, the admin must perform one real write (save global
+// mirrors). Denial tests cannot prove the admin is allowed — a ruleset that
+// locked out every account would pass them all.
 
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Rules for the workspaces collection
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function emailOf() {
+      return request.auth.token.email;
+    }
+
+    function isOwner(existing) {
+      return signedIn() && request.auth.uid == existing.ownerId;
+    }
+
+    // Checks the STORED document, never the incoming one. `is list` guards the
+    // `in` operator, which raises an error on a non-list and would otherwise
+    // surface as a confusing permission-denied.
+    function isEditor(existing) {
+      return signedIn()
+        && existing.editors is list
+        && emailOf() != null
+        && emailOf() in existing.editors;
+    }
+
     match /workspaces/{workspaceId} {
 
-      // 1. Allow any logged-in user to READ (needed for the dropdown list and shared links)
-      allow read: if request.auth != null;
+      // Unchanged from production: shared links and the dropdown need this.
+      allow read: if signedIn();
 
-      // 2. Allow a user to CREATE a workspace only if they are the owner
-      allow create: if request.auth != null && request.auth.uid == request.resource.data.ownerId;
+      allow create: if signedIn()
+        && request.auth.uid == request.resource.data.ownerId
+        && request.resource.data.editors == [];
 
-      // 3. Allow UPDATE if the user is the owner OR an invited editor
-      // This allows the owner to save changes, and editors to save too
-      allow update: if request.auth != null && (
-        request.auth.uid == resource.data.ownerId ||
-        (resource.data.editors != null && request.auth.uid in resource.data.editors) ||
-        (resource.data.editors != null && request.auth.uid in request.resource.data.editors)
-      );
+      // Ownership can never be transferred by an update, and only the owner may
+      // edit the editors list. Everything else follows from the existing document.
+      allow update: if (isOwner(resource.data) || isEditor(resource.data))
+        && request.resource.data.ownerId == resource.data.ownerId
+        && (isOwner(resource.data)
+            || request.resource.data.editors == resource.data.editors);
+
+      allow delete: if isOwner(resource.data);
+    }
+
+    match /config/{docId} {
+      allow read: if signedIn();
+      allow write: if signedIn() && emailOf() == "deniskhaidarov4@gmail.com";
     }
   }
 }

@@ -6,24 +6,45 @@ via the public web API key, then drives Firestore over REST and checks each rule
 outcome. Read-only with respect to application code; it only writes documents it
 creates itself, all prefixed `rules-test-`.
 
+    export UFA_TEST_PASSWORD='<the test accounts' password>'
     python dev/rules-test.py
 
 Exit code 0 = every expectation met.
 
+The password is supplied by environment variable rather than stored here: this
+file is published in a public Space repository, and a hardcoded password would
+hand out a working login to the dev project. Anyone signed in there can read
+every dev workspace, because `allow read` on /workspaces is (deliberately) open
+to all signed-in users.
+
 Why REST and not the UI: this tests the rules directly, without a browser
 session, and can assert exact status codes (200 allowed, 403 denied).
+
+Known blind spot, found 2026-02-11: these checks prove a NON-admin is refused,
+but nothing here proves the ADMIN is allowed. A ruleset that locked out every
+account would still pass. After publishing rules, the admin must attempt one
+real write (save global mirrors in the app).
 """
 
 import json
+import os
 import sys
 import urllib.error
 import urllib.request
 
-API_KEY = "AIzaSyA8Z5pf1rR0XY-6khQiM2X5FTGfYD6wSVQ"
+API_KEY = "AIzaSyA8Z5pf1rR0XY-6khQiM2X5FTGfYD6wSVQ"  # public by design; identifies, never authorises
 PROJECT = "ufa-transit-estimator-dev"
 DOCS = f"https://firestore.googleapis.com/v1/projects/{PROJECT}/databases/(default)/documents"
 IDENTITY = "https://identitytoolkit.googleapis.com/v1/accounts"
-PASSWORD = "Rules-Test-1234!"
+
+PASSWORD = os.environ.get("UFA_TEST_PASSWORD")
+if not PASSWORD:
+    sys.exit(
+        "UFA_TEST_PASSWORD is not set.\n"
+        "The three rules-test accounts' password is deliberately not stored in this\n"
+        "file because it is published in a public repository. Set it first:\n"
+        "    export UFA_TEST_PASSWORD='...'"
+    )
 
 OWNER_EMAIL = "rules-test-owner@example.com"
 EDITOR_EMAIL = "rules-test-editor@example.com"
