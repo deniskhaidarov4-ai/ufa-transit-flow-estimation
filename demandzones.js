@@ -15,11 +15,14 @@
 // model weights cannot move the zone layer.
 
 import { state, POI_CATEGORIES } from './state.js';
-import { getMercatorY } from './geo.js';
 import { populationGrid } from './grid.js';
 import { baselineGrid, effectivePopGrid, rawPoiGrid, attractionPoiGrid } from './baseline.js';
+import { getCellRowFloatLinear } from './geo.js';
 
-export const DEMAND_ZONE_VERSION = 1;
+// 2: latitude -> baseline row is now linear, not Mercator. Zones moved
+// north by ~2.5 baseline cells; the bump invalidates zone caches built the
+// old way.
+export const DEMAND_ZONE_VERSION = 2;
 
 export const ZONE_TIERS = [
     { tier: 0, sizeM: 3200, cells: 16 },
@@ -34,6 +37,18 @@ const TARGET_MIN = 2000;
 const TARGET_MAX = 4000;
 
 let _cache = { sig: null, result: null };
+
+/**
+ * Baseline array row for a true latitude, honouring the workspace offset.
+ *
+ * Exported as a single source of truth: this conversion was previously inline
+ * and went through Web Mercator while every other accessor uses linear
+ * latitude, which pushed every demand zone ~2.5 baseline cells (~500 m) south.
+ * Tier 1 asserts it agrees with getCellIndexAtLinear().
+ */
+export function baselineRowForLatitude(trueLat, meta, offsetY = 0) {
+    return Math.floor(getCellRowFloatLinear(trueLat - offsetY, meta));
+}
 
 function zoneSignature() {
     const po = state.populationGridOffset || { x: 0, y: 0 };
@@ -92,19 +107,21 @@ function aggregateBaseGrids() {
     const baseOffX = state.baselineGridOffset?.x || 0;
     const baseOffY = state.baselineGridOffset?.y || 0;
 
-    const yTopB = getMercatorY(mb.north + baseOffY);
-    const yBotB = getMercatorY(mb.south + baseOffY);
-    const yDeltaB = yTopB - yBotB;
-
     const dLatP = (mp.north - mp.south) / Hp;
     const dLonP = (mp.east - mp.west) / Wp;
 
-    // Precompute mappings: Hp + Wp entries instead of 5.6M mercator calls.
+    // Precompute mappings: Hp + Wp entries instead of 5.6M lookups.
+    //
+    // Latitude -> baseline row is LINEAR, matching every other accessor. This
+    // block used to convert through Web Mercator, and demandzones.js was the
+    // last place that did: the arrays are linear in latitude, so the Mercator
+    // conversion moved every zone about 2.5 baseline cells (~500 m) south of
+    // where it belonged. Painting was fixed separately; content has to match.
     const rowMap = new Int32Array(Hp);
     const colMap = new Int32Array(Wp);
     for (let r = 0; r < Hp; r++) {
         const trueLat = (mp.north - (r + 0.5) * dLatP) + popOffY;
-        rowMap[r] = Math.floor((yTopB - getMercatorY(trueLat)) / yDeltaB * Hb);
+        rowMap[r] = baselineRowForLatitude(trueLat, mb, baseOffY);
     }
     for (let c = 0; c < Wp; c++) {
         const trueLon = (mp.west + (c + 0.5) * dLonP) + popOffX;

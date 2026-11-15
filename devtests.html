@@ -27,7 +27,7 @@ Compare against a stored golden snapshot to catch unintended drift.</div>
 <table><thead><tr><th>Suite</th><th>Check</th><th>Result</th></tr></thead><tbody id="rows"></tbody></table>
 
 <script type="module">
-import { getMercatorY, getCellRowFloat, getCellColFloat, getCellIndexAt, getDistance,
+import { getMercatorY, getCellRowFloat, getCellColFloat, getCellIndexAt, getCellIndexAtLinear, getDistance,
          getDataRowForCanvasRow, getCanvasRowForDataRow } from './geo.js';
 import { loadPopulationGrid, getRawJSONPopulation } from './grid.js';
 import { loadBaselineGrid, computeEffectiveGrids, getBaselineData } from './baseline.js';
@@ -36,6 +36,7 @@ import { buildTourProductions, buildOriginTours, streamOriginTours, buildTourMat
 import { buildDemandPlaceOD } from './demandwiring.js';
 import { routeLayerKey, isDemandLayer, isPopulationLayer, gridLayerLabel } from './layerKeys.js';
 import { getInteractionMode, setInteractionModeState, onInteractionModeChange } from './interactionMode.js';
+import { baselineRowForLatitude } from './demandzones.js';
 import { logitShares, proportionalShares } from './allocationMath.js';
 
 const CAPTURE = new URLSearchParams(location.search).has('capture');
@@ -209,6 +210,26 @@ check('warp', 'bbox edges stay pinned after resampling', () => {
     assert(north < 1, `north edge moved to row ${north.toFixed(2)}`);
     assert(south > META.height - 2, `south edge moved to row ${south.toFixed(2)}`);
     return `rows ${north.toFixed(2)} … ${south.toFixed(2)} of ${META.height}`;
+});
+
+// Demand zones are built by mapping population rows onto baseline rows. That
+// conversion used to go through Mercator while every accessor is linear, which
+// put every zone ~500 m south. This pins the two together with the offsets in
+// play, including a non-zero one.
+check('demand zones', 'zone rows match the baseline accessor', () => {
+    const B = { north: META.north, south: META.south, west: META.west, east: META.east, width: 1101, height: 671 };
+    let worst = 0, worstAt = null;
+    for (const offsetY of [0, -0.004, 0.006]) {
+        for (const { lat, lon } of samplePoints(B)) {
+            const built = baselineRowForLatitude(lat, B, offsetY);
+            const cell = getCellIndexAtLinear(lat, lon, B, { x: 0, y: offsetY });
+            if (!cell) continue;
+            const err = Math.abs(built - cell.row);
+            if (err > worst) { worst = err; worstAt = `${lat.toFixed(4)}/${offsetY}`; }
+        }
+    }
+    assert(worst === 0, `zone row is ${worst} rows from the accessor at ${worstAt}`);
+    return `exact match over ${3 * 96} samples, offsets 0 / −0.004 / +0.006`;
 });
 
 check('allocation', 'logit route shares partition each OD pair', () => {
