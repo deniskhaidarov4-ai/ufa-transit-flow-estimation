@@ -2,7 +2,8 @@
 
 Status: demand model is the primary allocation; the old coverage path is a developer
 comparison behind `?legacy=1`. Return legs use the existing two-leg route structure.
-Access choice and calibration pending.
+Code-side work is committed as `596d5bf` and pushed to the dev Space; access choice and
+calibration remain pending, and production promotion is a separate step.
 Scope: `ufa/` only. No Python pipeline changes. No `SCHEMA_VERSION` change until a
 persisted field is actually needed.
 
@@ -30,6 +31,18 @@ Every output must belong to exactly one rung. Coverage is never called demand.
 
 Rungs 1–5 are modelled. Rung 6 is calibration/validation. Rung 0b is the existing model
 and remains available as a clearly labelled accessibility output.
+
+### Scope of the counted trips
+
+The model targets **periodic, predictable person-trips**, not every movement a person
+makes. Two consequences matter for interpretation:
+
+- A multi-purpose chain is collapsed to a home-based tour: `work → shop → home` is
+  treated as `work → home`.
+- Outpatient-origin trips are out of scope and must not become productions.
+
+The first implementation has no trip-purpose segment, so this is a scope rule for the
+rate and calibration, not an implemented per-trip filter.
 
 ---
 
@@ -83,8 +96,9 @@ not demand zones. Adding a route must not change the demand geography.
 ### Base data
 
 - Effective residential population: aggregate `effectivePopGrid` (population-grid
-  resolution) into 200 m baseline cells, using the same Mercator/offset mapping as
-  `baseline.js`.
+  resolution) into 200 m baseline cells, using the same **linear latitude** row mapping
+  and workspace offsets as `baseline.js`. The map inspector's Mercator indexing is a
+  display convention only and is not used for demand data.
 - Attraction **activity for geometry**: raw POI count from `rawPoiGrid`, so changing POI
   weights or `ghostPopScale` cannot move the zone geography. Weighted attraction mass
   from `attractionPoiGrid` is stored on each zone for the demand model, not used to choose
