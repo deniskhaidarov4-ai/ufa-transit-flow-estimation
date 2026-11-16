@@ -20,6 +20,7 @@ import { initLayerGroups, updateAllLayerVisibilities } from './map.js';
 import { applyHydratedWorkspace, migrateStopDatabase, runBeta0MigrationIfNeeded } from './hydration.js';
 import { computeEffectiveGrids } from './baseline.js';
 import { buildWorkspacePayload } from './workspacePayload.js';
+import { encodeWorkspaceData, decodeWorkspaceData, byteLength } from './workspaceCodec.js';
 
 export { migrateStopDatabase, buildWorkspacePayload };
 
@@ -120,6 +121,7 @@ function waitForGrids(timeoutMs = 20000) {
 }
 
 let _hydrationGeneration = 0;
+let _saveSeq = 0;
 
 async function hydrateFromStore() {
     const snap = await getWorkspaceDoc(WS_ID);
@@ -129,11 +131,15 @@ async function hydrateFromStore() {
     state.isHydrated = false;
 
     let parsed;
+    let decodeMs = 0;
     try {
-        parsed = JSON.parse(snap.data().data);
+        const decodeStarted = performance.now();
+        parsed = await decodeWorkspaceData(snap.data().data);
+        decodeMs = performance.now() - decodeStarted;
     } catch (e) {
-        console.error('[dev] workspace payload could not be parsed', e);
+        console.error('[dev] workspace payload could not be decoded', e);
         state.isHydrated = true;
+        banner(BANNER_TEXT + '  ·  workspace could not be decoded: ' + e.message);
         return;
     }
 
@@ -165,6 +171,13 @@ async function hydrateFromStore() {
         setTimeout(() => { runBeta0MigrationIfNeeded(); }, 1500);
 
         console.log(`[dev] hydrated "${parsed.workspaceName || 'workspace'}" — ${Object.keys(parsed.stopDatabase || {}).length} stops`);
+        window.__hydrationTimings = {
+            decodeMs,
+            totalToUsableMs: performance.now(),
+            stops: Object.keys(state.stopDatabase).length,
+            routes: Object.values(state.operators || {}).reduce((n, op) => n + Object.keys(op.routes || {}).length, 0),
+            backend: 'local'
+        };
     } finally {
         if (myGen === _hydrationGeneration) state.isHydrated = true;
     }
@@ -190,7 +203,7 @@ export async function loadWorkspaceList() {
     }
 
     let name = 'Local Dev Workspace';
-    try { name = JSON.parse(store[WS_ID].data).workspaceName || name; } catch (e) {}
+    try { name = (await decodeWorkspaceData(store[WS_ID].data)).workspaceName || name; } catch (e) {}
 
     state.allMyWorkspaces = [{ id: WS_ID, name, role: 'owner' }];
     state.activeWorkspaceId = WS_ID;
@@ -224,11 +237,30 @@ export async function saveState(force = false) {
 
     // Same synchronous-serialization invariant as the cloud backend.
     const payloadStr = JSON.stringify(buildWorkspacePayload());
-    localStorage.setItem(KEY_BACKUP, payloadStr);
+    const schemaVersion = SCHEMA_VERSION;
+    const seq = ++_saveSeq;
 
     state._isSavingDebounced = true;
     clearTimeout(window.saveTimeout);
+
+    let envelope;
+    try {
+        envelope = await encodeWorkspaceData(payloadStr, schemaVersion);
+    } catch (e) {
+        console.error('[dev] save aborted: encoding failed', e);
+        state._isSavingDebounced = false;
+        return;
+    }
+    if (seq !== _saveSeq) return;
+
+    try {
+        localStorage.setItem(KEY_BACKUP, envelope);
+    } catch (e) {
+        console.warn('[dev] backup could not be written (quota?)', e);
+    }
+
     window.saveTimeout = setTimeout(async () => {
+        if (seq !== _saveSeq) return;
         try {
             // Keep the stored name in step with a rename.
             const store = readStore();
@@ -236,15 +268,18 @@ export async function saveState(force = false) {
             store[WS_ID] = {
                 ownerId: DEV_USER,
                 editors: [],
-                data: payloadStr
+                data: envelope
             };
             writeStore(store);
             state._cloudStopCount = Object.keys(state.stopDatabase).length;
-            banner(BANNER_TEXT + '  ·  saved ' + new Date().toLocaleTimeString());
+            banner(BANNER_TEXT + '  ·  saved ' + new Date().toLocaleTimeString() + '  ·  ' + (byteLength(envelope) / 1024).toFixed(0) + ' KiB');
             setTimeout(() => banner(BANNER_TEXT), 1200);
             if (!existing) console.warn('[dev] saved into a workspace that had vanished; recreated it');
         } catch (e) {
             console.error('[dev] save failed', e);
+            if (/quota/i.test(e.name + ' ' + e.message)) {
+                banner('⚠️ TEST MODE save failed: localStorage quota exceeded. Export the workspace to JSON to avoid losing it.');
+            }
         } finally {
             setTimeout(() => { state._isSavingDebounced = false; }, 2000);
         }

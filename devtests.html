@@ -38,6 +38,7 @@ import { routeLayerKey, isDemandLayer, isPopulationLayer, gridLayerLabel } from 
 import { getInteractionMode, setInteractionModeState, onInteractionModeChange } from './interactionMode.js';
 import { baselineRowForLatitude } from './demandzones.js';
 import { logitShares, proportionalShares } from './allocationMath.js';
+import { encodeWorkspaceData, decodeWorkspaceData, sha256Hex, byteLength } from './workspaceCodec.js';
 
 const CAPTURE = new URLSearchParams(location.search).has('capture');
 const rows = document.getElementById('rows');
@@ -60,6 +61,21 @@ function check(suite, name, fn) {
 }
 const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
 const close = (a, b, eps = 1e-9) => Math.abs(a - b) <= eps;
+
+// Async variant for the storage codec (gzip via CompressionStream).
+async function checkAsync(suite, name, fn) {
+    try {
+        const detail = await fn();
+        pass++;
+        rows.insertAdjacentHTML('beforeend',
+            `<tr><td>${suite}</td><td>${name}</td><td class="pass">pass${detail ? ' — ' + detail : ''}</td></tr>`);
+    } catch (e) {
+        fail++;
+        failures.push(`${suite} / ${name}: ${e.message}`);
+        rows.insertAdjacentHTML('beforeend',
+            `<tr><td>${suite}</td><td>${name}</td><td class="fail">FAIL — ${e.message}</td></tr>`);
+    }
+}
 
 // The demand chain has two partitions: demand-core tours, and wiring one-way
 // trips. Both must balance exactly; a lost or duplicated bucket should fail
@@ -434,6 +450,57 @@ check('demand wiring', 'short trips below the access ramp become walk/other', ()
     return '2,000 one-way trips kept as walk/other';
 });
 
+// ── Storage codec (2.3.13) ──────────────────────────────────────
+// The cloud workspace is one document. These checks are the gate on the
+// envelope that lets a 3 MB workspace fit: encode -> decode must be exact,
+// the digest must reject tampering, and legacy plain payloads must still load.
+async function codecSuites() {
+    const sample = {
+        schemaVersion: 5,
+        workspaceName: 'Кодек — проверка ✓',
+        stopDatabase: {
+            stop_1: { id: 'stop_1', lat: 54.79599686345044, lon: 56.07609629631043, population: 966, pois_office: 1, empty: null },
+            stop_2: { id: 'stop_2', lat: 54.75000000000001, lon: 56.00000000000002, population: 0, pois_office: 0, empty: null }
+        },
+        segmentCache: { 'stop_1||stop_2': [[54.795996, 56.076096], [54.79, 56.07], [54.750000, 56.000000]] },
+        sliders: { b0: 1.5, b1: 1.0, b2: 1.3 },
+        flags: [true, false],
+        nested: { a: [{ b: 1 }, { c: 2 }] }
+    };
+    const json = JSON.stringify(sample);
+
+    await checkAsync('workspace codec', 'gzip envelope round-trips byte-identically', async () => {
+        const envelope = await encodeWorkspaceData(json, 5);
+        const meta = JSON.parse(envelope);
+        assert(meta.encoding === 'gzip+base64', `unexpected encoding ${meta.encoding}`);
+        const decoded = await decodeWorkspaceData(envelope);
+        assert(JSON.stringify(decoded) === json, 'decoded payload differs from the encoded payload');
+        const expectedDigest = await sha256Hex(json);
+        if (expectedDigest) assert(meta.sha256 === expectedDigest, 'envelope digest does not match the payload');
+        return `${json.length} → ${byteLength(envelope)} chars, digest ${expectedDigest ? expectedDigest.slice(0, 12) : 'unavailable'}`;
+    });
+
+    await checkAsync('workspace codec', 'tampered gzip envelope is rejected, not loaded', async () => {
+        const envelope = await encodeWorkspaceData(json, 5);
+        const meta = JSON.parse(envelope);
+        const idx = Math.floor(meta.payload.length * 0.5);
+        const ch = meta.payload[idx];
+        meta.payload = meta.payload.slice(0, idx) + (ch === 'A' ? 'B' : 'A') + meta.payload.slice(idx + 1);
+        let threw = null;
+        try { await decodeWorkspaceData(JSON.stringify(meta)); } catch (e) { threw = e; }
+        assert(threw, 'tampered envelope was accepted');
+        assert(threw.message, 'tampered envelope was rejected without a reason');
+        return 'rejected — ' + threw.message.slice(0, 42);
+    });
+
+    await checkAsync('workspace codec', 'legacy plain payload still decodes', async () => {
+        const decoded = await decodeWorkspaceData(json);
+        assert(decoded.schemaVersion === 4 || decoded.schemaVersion === 5, 'legacy payload lost its schema version');
+        assert(JSON.stringify(decoded) === json, 'legacy payload did not round-trip');
+        return 'plain JSON path preserved';
+    });
+}
+
 // ── Suites that need the real data ───────────────────────────────
 let gridOk = false;
 
@@ -553,6 +620,8 @@ async function accessorSuites() {
     } else if (golden.baseDigest && !baselineVals) {
         check('golden', 'baseline accessor available', () => { throw new Error('golden has baseline values but the baseline grid failed to load here'); });
     }
+
+    await codecSuites();
 
     window.__RESULT = { mode: 'compare', pass, fail, failures };
     finish(`${pass} passed, ${fail} failed${fail ? ' — see failures above' : ''}.`);

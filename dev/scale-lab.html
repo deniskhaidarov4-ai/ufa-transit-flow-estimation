@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>2.3.13 — scale measurement lab</title>
+<style>
+  body { font: 13px/1.5 -apple-system, Segoe UI, sans-serif; margin: 0; padding: 24px; background: #12141a; color: #d8dde6; }
+  h1 { font-size: 17px; margin: 0 0 4px; }
+  .sub { color: #8b95a5; margin-bottom: 18px; }
+  table { border-collapse: collapse; width: 100%; max-width: 900px; margin-bottom: 18px; }
+  td, th { text-align: left; padding: 5px 10px; border-bottom: 1px solid #23262f; }
+  th { color: #8b95a5; font-size: 11px; text-transform: uppercase; font-weight: 500; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .ok { color: #6ee7a8; } .bad { color: #ff9b9b; font-weight: 600; }
+  code { color: #9ecbff; }
+  pre { background: #1a1d26; padding: 10px; border-radius: 6px; overflow: auto; }
+</style>
+</head>
+<body>
+<h1>2.3.13 — scale measurement lab</h1>
+<div class="sub">Dev tooling. Loads <code>dev/workspace_synthetic_1400_100.json</code> and measures payload,
+compression, and <code>localStorage</code> behaviour in this browser. Nothing is written to any workspace.</div>
+<table><thead><tr><th>Measurement</th><th>Value</th><th>Notes</th></tr></thead><tbody id="rows"></tbody></table>
+<pre id="out">loading…</pre>
+<script type="module">
+const rows = document.getElementById('rows');
+const out = document.getElementById('out');
+const result = {};
+function row(name, value, note = '') {
+  rows.insertAdjacentHTML('beforeend', `<tr><td>${name}</td><td class="num">${value}</td><td>${note}</td></tr>`);
+}
+async function timeIt(fn, repeats = 3) {
+  let best = Infinity, last;
+  for (let i = 0; i < repeats; i++) {
+    const t0 = performance.now();
+    last = await fn();
+    best = Math.min(best, performance.now() - t0);
+  }
+  return { ms: best, value: last };
+}
+async function gzip(bytes) {
+  const cs = new CompressionStream('gzip');
+  const stream = new Blob([bytes]).stream().pipeThrough(cs);
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+function toB64(bytes) {
+  let s = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    s += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(s);
+}
+function fromB64(str) {
+  const bin = atob(str);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+async function gunzip(bytes) {
+  const ds = new DecompressionStream('gzip');
+  const stream = new Blob([bytes]).stream().pipeThrough(ds);
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+const fmt = n => n.toLocaleString('en-US');
+const kib = n => (n / 1024).toFixed(1) + ' KiB';
+const mib = n => (n / 1048576).toFixed(2) + ' MiB';
+
+try {
+  const tFetch = performance.now();
+  const resp = await fetch('workspace_synthetic_1400_100.json', { cache: 'no-store' });
+  const text = await resp.text();
+  if (!resp.ok) throw new Error(`fetch ${resp.status}`);
+  const fetchMs = performance.now() - tFetch;
+  result.fileBytes = new TextEncoder().encode(text).length;
+  row('File fetched', `${fmt(result.fileBytes)} B`, `${mib(result.fileBytes)} · ${kib(result.fileBytes)} · ${fetchMs.toFixed(0)} ms over HTTP`);
+
+  const parsed = JSON.parse(text);
+  const stops = Object.keys(parsed.stopDatabase).length;
+  let routes = 0;
+  for (const op of Object.values(parsed.operators)) routes += Object.keys(op.routes).length;
+  const segments = Object.keys(parsed.segmentCache).length;
+  row('Contents', `${stops} stops`, `${routes} routes · ${segments} cached segments · ${fmt(Object.values(parsed.segmentCache).reduce((s, v) => s + v.length, 0))} vertices`);
+
+  const tParse = await timeIt(() => JSON.parse(text));
+  result.parseMs = tParse.ms;
+  row('JSON.parse', `${tParse.ms.toFixed(1)} ms`, 'best of 3');
+  const tStringify = await timeIt(() => JSON.stringify(parsed));
+  const json = tStringify.value;
+  result.stringifyMs = tStringify.ms;
+  const rawBytes = new TextEncoder().encode(json);
+  result.rawBytes = rawBytes.length;
+  row('JSON.stringify', `${tStringify.ms.toFixed(1)} ms`, `${fmt(rawBytes.length)} B · ${mib(rawBytes.length)}`);
+
+  const tGzip = await timeIt(() => gzip(rawBytes));
+  const gz = tGzip.value;
+  result.gzipBytes = gz.length;
+  result.gzipMs = tGzip.ms;
+  row('gzip', `${tGzip.ms.toFixed(1)} ms`, `${fmt(gz.length)} B · ${mib(gz.length)} · ${(rawBytes.length / gz.length).toFixed(2)}× smaller`);
+
+  const tB64 = await timeIt(() => toB64(gz));
+  const b64 = tB64.value;
+  result.b64Bytes = b64.length;
+  result.b64Ms = tB64.ms;
+  row('gzip + base64', `${tB64.ms.toFixed(1)} ms`, `${fmt(b64.length)} B · ${mib(b64.length)} · ${(b64.length / 1048576 * 100).toFixed(0)}% of the 1 MiB Firestore limit`);
+
+  const tDecode = await timeIt(async () => {
+    const bytes = await gunzip(fromB64(b64));
+    return new TextDecoder().decode(bytes);
+  });
+  result.roundTripEqual = tDecode.value === json;
+  result.decodeMs = tDecode.ms;
+  row('gzip + base64 decode', `${tDecode.ms.toFixed(1)} ms`, `${result.roundTripEqual ? '<span class="ok">byte-identical round trip</span>' : '<span class="bad">MISMATCH</span>'}`);
+
+  result.parseAndDecodeMs = tParse.ms + tDecode.ms;
+  row('Cold decode path (total)', `${(tParse.ms + tDecode.ms).toFixed(1)} ms`,
+      'parse raw JSON vs gzip+base64 decode + parse');
+
+  // localStorage: the real quota risk is workspace + rolling backup.
+  const KEY_WS = '__scale_lab_ws';
+  const KEY_BAK = '__scale_lab_backup';
+  const clear = () => { localStorage.removeItem(KEY_WS); localStorage.removeItem(KEY_BAK); };
+  clear();
+
+  function tryStore(label, values) {
+    const t0 = performance.now();
+    try {
+      for (const [k, v] of values) localStorage.setItem(k, v);
+      x: {
+        const ws = localStorage.getItem(KEY_WS);
+        const bak = localStorage.getItem(KEY_BAK);
+        if (values[0][1] !== ws || values[1][1] !== bak) throw new Error('readback mismatch');
+      }
+      const ms = performance.now() - t0;
+      clear();
+      return { ok: true, ms, why: '', readbackOk: true };
+    } catch (e) {
+      clear();
+      return { ok: false, ms: performance.now() - t0, why: e.name + ': ' + e.message };
+    }
+  }
+
+  const rawStore = tryStore('raw', [[KEY_WS, JSON.stringify({ ownerId: 'x', editors: [], data: json }) ], [KEY_BAK, json]]);
+  result.localRaw = rawStore;
+  const rawChars = (JSON.stringify({ ownerId: 'x', editors: [], data: json }).length + json.length);
+  row('localStorage, raw (workspace + backup)',
+      rawStore.ok ? `<span class="ok">survived</span> ${rawStore.ms.toFixed(0)} ms` : `<span class="bad">QUOTA FAIL</span>`,
+      rawStore.ok ? `${fmt(rawChars)} chars stored, readback ${rawStore.readbackOk ? 'identical' : 'MISMATCH'}` : rawStore.why);
+
+  const cStore = tryStore('compressed', [[KEY_WS, JSON.stringify({ ownerId: 'x', editors: [], data: b64 })], [KEY_BAK, b64]]);
+  result.localCompressed = cStore;
+  const cChars = (JSON.stringify({ ownerId: 'x', editors: [], data: b64 }).length + b64.length);
+  row('localStorage, gzip+base64 (workspace + backup)',
+      cStore.ok ? `<span class="ok">survived</span> ${cStore.ms.toFixed(0)} ms` : `<span class="bad">QUOTA FAIL</span>`,
+      cStore.ok ? `${fmt(cChars)} chars stored, readback ${cStore.readbackOk ? 'identical' : 'MISMATCH'}` : cStore.why);
+
+  // Find the actual per-origin ceiling by doubling a throwaway key.
+  const probeKey = '__scale_lab_probe';
+  let lo = 0, hi = 32 * 1024 * 1024;
+  for (let i = 0; i < 26; i++) {
+    const mid = Math.floor((lo + hi) / 2);
+    try {
+      localStorage.setItem(probeKey, 'x'.repeat(mid));
+      lo = mid;
+      localStorage.removeItem(probeKey);
+    } catch (e) { hi = mid; }
+    if (hi - lo <= 1024) break;
+  }
+  result.quotaChars = lo;
+  let estimate = null;
+  try { estimate = await navigator.storage.estimate(); } catch (e) {}
+  row('localStorage ceiling (probe)', `${fmt(lo)} chars`, `≈ ${mib(lo * 2)} as UTF-16 · navigator.storage.estimate ${estimate ? mib(estimate.quota) + ' origin quota' : 'unavailable'}`);
+  row('Existing localStorage usage', `${fmt(JSON.stringify(localStorage).length)} B`, 'this origin, after cleanup');
+  window.__LAB = result;
+  out.textContent = JSON.stringify(result, null, 2);
+  console.log('[scale-lab]', result);
+} catch (e) {
+  out.textContent = 'ERROR: ' + e.stack;
+  window.__LAB = { error: e.message };
+}
+</script>
+</body>
+</html>

@@ -55,6 +55,29 @@ export function migrateStopDatabase(stops) {
     return { corrupted, migrated };
 }
 
+// ─────────────────────────────────────────────────────────────
+// Schema migrations.
+//
+// Hard invariant: a persisted shape change gets a migration here. v5 did not
+// change any field the app reads — it changed the storage envelope (plain JSON
+// -> gzip+base64 in workspaceCodec.js), which is decoded before this function
+// runs. The entry is still explicit so the version history stays honest and a
+// future v5 -> v6 shape change has an obvious place to live.
+const PAYLOAD_MIGRATIONS = {
+    4: (payload) => payload
+};
+
+export function migrateWorkspacePayload(parsed) {
+    if (!parsed || typeof parsed !== 'object') return parsed;
+    let version = Number(parsed.schemaVersion) || 1;
+    while (version < SCHEMA_VERSION && PAYLOAD_MIGRATIONS[version]) {
+        parsed = PAYLOAD_MIGRATIONS[version](parsed) || parsed;
+        version += 1;
+    }
+    parsed.schemaVersion = Math.max(version, Number(parsed.schemaVersion) || 1);
+    return parsed;
+}
+
 export function runBeta0MigrationIfNeeded() {
     if (state._migratedBeta0_2_3_1) return;
     let hasRidership = false;
@@ -79,6 +102,7 @@ export function runBeta0MigrationIfNeeded() {
 }
 
 export function applyHydratedWorkspace(parsed) {
+    parsed = migrateWorkspacePayload(parsed);
     if (parsed.operators) {
         for (let op in parsed.operators) {
             if (!parsed.operators[op].routes) parsed.operators[op].routes = {};

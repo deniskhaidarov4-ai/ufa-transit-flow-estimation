@@ -3,6 +3,7 @@ import { USE_LOCAL_BACKEND } from './backendHost.js';
 import { initLayerGroups, updateAllLayerVisibilities } from './map.js';
 import { applyHydratedWorkspace, migrateStopDatabase, runBeta0MigrationIfNeeded } from './hydration.js';
 import { computeEffectiveGrids } from './baseline.js';
+import { encodeWorkspaceData, decodeWorkspaceData, byteLength, FIRESTORE_DOC_LIMIT } from './workspaceCodec.js';
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut, setPersistence, browserLocalPersistence } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
@@ -74,6 +75,13 @@ export async function saveGlobalConfigToDb(mirrors) {
 import { buildWorkspacePayload } from './workspacePayload.js';
 export { buildWorkspacePayload };
 
+// v2.3.13: saves are still serialized synchronously, then compressed and
+// written. The sequence guard is the debounce: rapid saves each capture their
+// own synchronous snapshot, but only the newest envelope may reach Firestore.
+// Otherwise a slow earlier encode could overwrite a newer state.
+let _saveSeq = 0;
+let _storageWarningShown = false;
+
 export async function saveState(force = false) {
     if (state.isViewingShared || !state.isFirebaseReady || !state.activeWorkspaceId) return;
     if (!force && !window.canEditWorkspace()) return;
@@ -87,27 +95,60 @@ export async function saveState(force = false) {
         if (!proceed) return;
     }
 
+    // Hard invariant 3: serialize the captured state synchronously. Only the
+    // transform below is async.
     const payloadStr = JSON.stringify(buildWorkspacePayload());
-    localStorage.setItem('backup_' + state.activeWorkspaceId, payloadStr);
+    const schemaVersion = SCHEMA_VERSION;
+    const seq = ++_saveSeq;
 
     state._isSavingDebounced = true;
     clearTimeout(window.saveTimeout);
+
+    let envelope;
+    try {
+        envelope = await encodeWorkspaceData(payloadStr, schemaVersion);
+    } catch (e) {
+        console.error('Save aborted: workspace encoding failed.', e);
+        state._isSavingDebounced = false;
+        return;
+    }
+    if (seq !== _saveSeq) return;
+
+    try {
+        localStorage.setItem('backup_' + state.activeWorkspaceId, envelope);
+    } catch (e) {
+        // The rolling local backup is a convenience; Firestore is the source
+        // of truth. Say so rather than failing the save.
+        console.warn('Local backup could not be written (quota?):', e);
+    }
+
     window.saveTimeout = setTimeout(async () => {
+        if (seq !== _saveSeq) return;
         try { 
             await setDoc(doc(db, "workspaces", state.activeWorkspaceId), { 
-                data: payloadStr,
+                data: envelope,
                 ownerId: state.currentWorkspaceOwnerId, 
                 editors: state.currentWorkspaceEditors 
             }); 
             state._cloudStopCount = Object.keys(state.stopDatabase).length;
-        } catch (e) { console.error(e); }
+            const bytes = byteLength(envelope);
+            if (bytes > 900000) {
+                console.warn(`[save] workspace document is ${(bytes / FIRESTORE_DOC_LIMIT * 100).toFixed(1)}% of the 1 MiB Firestore limit (${bytes} bytes). Split it or trim segmentCache before adding much more.`);
+            }
+        } catch (e) {
+            console.error(e);
+            if (!_storageWarningShown && /maximum|too large|1048576/i.test(String(e && e.message))) {
+                _storageWarningShown = true;
+                alert('Save failed: this workspace is larger than Firestore allows in one document.\n\n' + e.message + '\n\nNothing was overwritten. Export the workspace to JSON before continuing.');
+            }
+        }
         finally { setTimeout(() => { state._isSavingDebounced = false; }, 2000); }
     }, 1000);
 }
 
 export function setupRealtimeListener() {
     if (state.activeUnsubscribe) state.activeUnsubscribe();
-    state.activeUnsubscribe = onSnapshot(doc(db, "workspaces", state.activeWorkspaceId), (docSnap) => {
+    state.activeUnsubscribe = onSnapshot(doc(db, "workspaces", state.activeWorkspaceId), async (docSnap) => {
         if (state.isSavingLocally) return;
         if (!docSnap.exists()) return;
         try {
@@ -130,7 +171,9 @@ export function setupRealtimeListener() {
                 banner.style.display = 'block'; banner.className = ''; banner.innerText = "👁️ Read-Only View"; 
             }
             
-            let parsed = JSON.parse(docData.data);
+            const decodeStarted = performance.now();
+            let parsed = await decodeWorkspaceData(docData.data);
+            const decodeMs = performance.now() - decodeStarted;
 
             const incomingSchema = parsed.schemaVersion || 1;
             if (incomingSchema > SCHEMA_VERSION) {
@@ -146,12 +189,15 @@ export function setupRealtimeListener() {
                         // stops. A zero-stop workspace is legitimate (just created, not
                         // imported yet) and every save writes a backup, so an
                         // unconditional prompt fired on every reload of an empty one.
-                        let backupStopCount = 0;
-                        try { backupStopCount = Object.keys(JSON.parse(localBackup).stopDatabase || {}).length; }
-                        catch (e) { backupStopCount = 0; }
+                        let backupParsed = null;
+                        try { backupParsed = await decodeWorkspaceData(localBackup); }
+                        catch (e) { backupParsed = null; }
+                        const backupStopCount = backupParsed
+                            ? Object.keys(backupParsed.stopDatabase || {}).length
+                            : 0;
                         if (backupStopCount > 0) {
                             if (confirm("⚠️ The cloud workspace is empty, but a local backup was found. Restore it?\n\n(Click Cancel to ignore this backup permanently for this workspace.)")) {
-                                parsed = JSON.parse(localBackup);
+                                parsed = backupParsed;
                                 setTimeout(() => saveState(true), 500);
                             } else {
                                 localStorage.setItem('ignore_backup_' + state.activeWorkspaceId, 'true');
@@ -182,6 +228,12 @@ export function setupRealtimeListener() {
                     window.updateUI(); 
                     updateAllLayerVisibilities();
                     window.dispatchEvent(new Event('stateUpdated'));
+                    window.__hydrationTimings = {
+                        decodeMs,
+                        totalToUsableMs: performance.now(),
+                        stops: Object.keys(state.stopDatabase).length,
+                        routes: Object.values(state.operators || {}).reduce((n, op) => n + Object.keys(op.routes || {}).length, 0)
+                    };
 
                     setTimeout(() => {
                         if (state.activeRouteName && state.activeOperatorName) window.updateRoutePaths?.();
@@ -212,7 +264,7 @@ export function setupRealtimeListener() {
             state.isHydrated = true;
             const banner = document.getElementById('populationErrorBanner');
             if (banner) {
-                banner.innerText = "⚠️ Workspace data could not be parsed. Use Import Backup to restore from local JSON, or contact the workspace owner.";
+                banner.innerText = "⚠️ Workspace data could not be loaded: " + e.message + " Use Import Backup to restore from local JSON, or contact the workspace owner.";
                 banner.style.display = 'block';
             }
         }
@@ -250,9 +302,21 @@ export async function loadWorkspaceList() {
         const qEditor = query(collection(db, "workspaces"), where("editors", "array-contains", state.currentUserEmail));
         const snapEditor = await getDocs(qEditor);
         
+        async function workspaceNameOf(dataStr) {
+            try {
+                const parsed = await decodeWorkspaceData(dataStr);
+                return parsed.workspaceName || "Untitled";
+            } catch (e) { return "Untitled"; }
+        }
+
         state.allMyWorkspaces = [];
-        snapOwn.forEach(doc => { const data = doc.data(); let wsName = "Untitled"; try { const parsed = JSON.parse(data.data); if (parsed.workspaceName) wsName = parsed.workspaceName; } catch(e) {} state.allMyWorkspaces.push({ id: doc.id, name: wsName, role: 'owner' }); });
-        snapEditor.forEach(doc => { const data = doc.data(); let wsName = "Untitled"; try { const parsed = JSON.parse(data.data); if (parsed.workspaceName) wsName = parsed.workspaceName; } catch(e) {} if (!state.allMyWorkspaces.find(w => w.id === doc.id)) state.allMyWorkspaces.push({ id: doc.id, name: wsName + " (Shared)", role: 'editor' }); });
+        for (const d of snapOwn.docs) {
+            state.allMyWorkspaces.push({ id: d.id, name: await workspaceNameOf(d.data().data), role: 'owner' });
+        }
+        for (const d of snapEditor.docs) {
+            if (state.allMyWorkspaces.find(w => w.id === d.id)) continue;
+            state.allMyWorkspaces.push({ id: d.id, name: (await workspaceNameOf(d.data().data)) + " (Shared)", role: 'editor' });
+        }
 
         const urlParams = new URLSearchParams(window.location.search); 
         const workspaceUrlId = urlParams.get('workspace');
@@ -267,9 +331,8 @@ export async function loadWorkspaceList() {
                 const d = snap.data();
                 if (d.ownerId) continue;
                 await updateDoc(doc(db, "workspaces", cid), { ownerId: state.currentUserId });
-                let wsName = "Recovered Workspace";
-                try { const parsed = JSON.parse(d.data); if (parsed.workspaceName) wsName = parsed.workspaceName + " (Recovered)"; } catch(e) {}
-                state.allMyWorkspaces.push({ id: cid, name: wsName, role: 'owner' });
+                const wsName = await workspaceNameOf(d.data);
+                state.allMyWorkspaces.push({ id: cid, name: wsName + " (Recovered)", role: 'owner' });
                 knownIds.add(cid);
                 console.log("Recovered orphaned workspace:", cid);
             } catch (e) { console.warn("Recovery attempt failed for", cid, e); }
@@ -278,7 +341,8 @@ export async function loadWorkspaceList() {
         if (state.allMyWorkspaces.length === 0 && !workspaceUrlId) {
             const newId = 'ws_' + Math.random().toString(36).substr(2, 9) + Date.now().toString(36);
             const defaultOperators = { "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, creator: state.currentUserEmail || "", category: "current", color: "#0d6efd", annualRidership: 0 } } } };
-            await setDoc(doc(db, "workspaces", newId), { ownerId: state.currentUserId, editors: [], data: JSON.stringify({ schemaVersion: SCHEMA_VERSION, workspaceName: "My First Workspace", operators: defaultOperators, stopDatabase: {}, segmentCache: {}, inventoryMode: false }) });
+            const initialData = JSON.stringify({ schemaVersion: SCHEMA_VERSION, workspaceName: "My First Workspace", operators: defaultOperators, stopDatabase: {}, segmentCache: {}, inventoryMode: false });
+            await setDoc(doc(db, "workspaces", newId), { ownerId: state.currentUserId, editors: [], data: await encodeWorkspaceData(initialData, SCHEMA_VERSION) });
             state.allMyWorkspaces.push({ id: newId, name: "My First Workspace", role: 'owner' });
         }
 

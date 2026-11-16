@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>2.3.13 — save / reload round trip</title>
+<base href="/">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<style>
+  body { font: 13px/1.5 -apple-system, Segoe UI, sans-serif; margin: 0; padding: 24px; background: #12141a; color: #d8dde6; }
+  h1 { font-size: 16px; margin: 0 0 6px; }
+  .sub { color: #8b95a5; margin-bottom: 16px; }
+  table { border-collapse: collapse; width: 100%; max-width: 900px; }
+  td, th { text-align: left; padding: 5px 10px; border-bottom: 1px solid #23262f; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  th { color: #8b95a5; font-size: 11px; text-transform: uppercase; }
+  pre { background: #1a1d26; padding: 10px; border-radius: 6px; overflow: auto; }
+  .ok { color: #6ee7a8; } .bad { color: #ff9b9b; font-weight: 600; }
+</style>
+</head>
+<body>
+<h1>2.3.13 — save / reload round trip through the real backend</h1>
+<div class="sub">Dev tooling. Hydrates the synthetic 1,400-stop workspace, calls the app's own
+<code>saveState</code> (TEST MODE local backend), waits for the debounced write, reads the stored
+envelope back through <code>getWorkspaceDoc</code>, decodes it, and compares sha256.</div>
+<table><thead><tr><th>Step</th><th>Value</th><th>Detail</th></tr></thead><tbody id="rows"></tbody></table>
+<pre id="out">working…</pre>
+<div id="map" style="width:1px;height:1px;position:absolute;left:-9999px"></div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script type="module">
+import { state } from '../state.js';
+import { applyHydratedWorkspace } from '../hydration.js';
+import { saveState, getWorkspaceDoc } from '../firebase.local.js';
+import { buildWorkspacePayload } from '../workspacePayload.js';
+import { decodeWorkspaceData, sha256Hex, byteLength } from '../workspaceCodec.js';
+
+const rows = document.getElementById('rows');
+const out = document.getElementById('out');
+const result = {};
+const add = (name, value, detail = '') => rows.insertAdjacentHTML('beforeend',
+  `<tr><td>${name}</td><td class="num">${value}</td><td>${detail}</td></tr>`);
+
+try {
+  window.canEditWorkspace = () => true;
+  state.currentUserId = 'dev-local';
+  state.currentUserEmail = 'dev@localhost';
+  state.isFirebaseReady = true;
+  state.activeWorkspaceId = 'ws_local';
+  state.isViewingShared = false;
+  state.isWorkspaceLocked = false;
+
+  const text = await (await fetch('dev/workspace_synthetic_1400_100.json', { cache: 'no-store' })).text();
+  // Clear the dev store so the poll below can only see the write we trigger.
+  localStorage.removeItem('dev_workspaces');
+  localStorage.removeItem('dev_backup');
+  localStorage.setItem('myWorkspaceId', 'ws_local');
+  const parsed = JSON.parse(text);
+  applyHydratedWorkspace(parsed);
+  let routes = 0;
+  for (const op of Object.values(state.operators)) routes += Object.keys(op.routes).length;
+  add('hydrated', `${Object.keys(state.stopDatabase).length} stops`, `${routes} routes, ${Object.keys(state.segmentCache).length} segments`);
+
+  // The payload the app would save, captured before the save call.
+  const expectedJson = JSON.stringify(buildWorkspacePayload());
+  const expectedHash = await sha256Hex(expectedJson);
+
+  const t0 = performance.now();
+  await saveState(true);
+  // saveState resolves before its 1 s debounce; wait for the write.
+  let stored = null;
+  for (let i = 0; i < 60; i++) {
+    await new Promise(r => setTimeout(r, 100));
+    const snap = await getWorkspaceDoc('ws_local');
+    stored = snap.exists() ? snap.data().data : null;
+    if (stored) break;
+  }
+  const saveWallMs = performance.now() - t0;
+  if (!stored) throw new Error('nothing was stored');
+  add('saveState -> stored', `${saveWallMs.toFixed(0)} ms`, `includes the 1,000 ms debounce; envelope ${byteLength(stored).toLocaleString()} B`);
+
+  // Give the debounced write its full window, then read what actually landed.
+  await new Promise(r => setTimeout(r, 1200));
+  const snap2 = await getWorkspaceDoc('ws_local');
+  const envelope = snap2.data().data;
+  result.storedBytes = byteLength(envelope);
+  add('stored document field', `${result.storedBytes.toLocaleString()} B`, `${(result.storedBytes / 1048576 * 100).toFixed(1)}% of the 1 MiB Firestore limit`);
+
+  const decoded = await decodeWorkspaceData(envelope);
+  const reopenedJson = JSON.stringify(decoded);
+  const reopenedHash = await sha256Hex(reopenedJson);
+  result.expectedHash = expectedHash;
+  result.reopenedHash = reopenedHash;
+  result.hashEqual = !!expectedHash && expectedHash === reopenedHash;
+  result.byteIdentical = reopenedJson === expectedJson;
+  add('save -> read -> decode', result.hashEqual ? '<span class="ok">hash equal</span>' : '<span class="bad">HASH MISMATCH</span>',
+    `${result.byteIdentical ? 'byte-identical payload' : 'payload differs'} · ${(expectedHash || '').slice(0, 16)}`);
+
+  // Reload path: hydrate from the stored envelope alone.
+  const replay = JSON.parse(JSON.stringify(decoded));
+  for (const id of Object.keys(state.stopDatabase)) delete state.stopDatabase[id];
+  state.stopDatabase = {};
+  state.operators = {};
+  state.segmentCache = {};
+  applyHydratedWorkspace(replay);
+  const reloadJson = JSON.stringify(buildWorkspacePayload());
+  const reloadHash = await sha256Hex(reloadJson);
+  result.hydrateFromStoredHashEqual = reloadHash === expectedHash;
+  add('stored -> hydrate -> payload', result.hydrateFromStoredHashEqual ? '<span class="ok">hash equal</span>' : '<span class="bad">HASH MISMATCH</span>',
+    `${Object.keys(state.stopDatabase).length} stops, ${Object.keys(state.segmentCache).length} segments`);
+
+  window.__ROUNDTRIP = result;
+  out.textContent = JSON.stringify(result, null, 2);
+  console.log('[roundtrip]', result);
+} catch (e) {
+  out.textContent = 'ERROR: ' + e.stack;
+  window.__ROUNDTRIP = { error: e.message, stack: e.stack };
+}
+</script>
+</body>
+</html>

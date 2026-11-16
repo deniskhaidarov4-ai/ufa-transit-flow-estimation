@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>2.3.13 — seed local workspace</title>
+<style>
+  body { font: 13px/1.5 -apple-system, Segoe UI, sans-serif; margin: 0; padding: 24px; background: #12141a; color: #d8dde6; }
+  h1 { font-size: 16px; margin: 0 0 6px; }
+  .sub { color: #8b95a5; margin-bottom: 16px; }
+  pre { background: #1a1d26; padding: 10px; border-radius: 6px; white-space: pre-wrap; }
+  a { color: #9ecbff; }
+</style>
+</head>
+<body>
+<h1>Seed the TEST MODE workspace with the synthetic full-size dataset</h1>
+<div class="sub">Dev tooling. Writes the generated workspace into this origin's <code>localStorage</code>
+in the same envelope shape the app now saves. Open this page, then <a href="/index.html">index.html</a>.
+Nothing reaches Firebase.</div>
+<pre id="out">working…</pre>
+<script type="module">
+import { encodeWorkspaceData } from '../workspaceCodec.js';
+const out = document.getElementById('out');
+const WS_ID = 'ws_local';
+try {
+  const params = new URLSearchParams(location.search);
+  const file = params.get('file') || 'workspace_synthetic_1400_100.json';
+  const t0 = performance.now();
+  const text = await (await fetch(file, { cache: 'no-store' })).text();
+  const fetchMs = performance.now() - t0;
+
+  const t1 = performance.now();
+  const payload = JSON.parse(text);
+  const stops = Object.keys(payload.stopDatabase).length;
+  let routes = 0;
+  for (const op of Object.values(payload.operators)) routes += Object.keys(op.routes).length;
+
+  const t2 = performance.now();
+  const envelope = await encodeWorkspaceData(text, payload.schemaVersion || 5);
+  const encodeMs = performance.now() - t2;
+
+  const store = {};
+  store[WS_ID] = { ownerId: 'dev-local', editors: [], data: envelope };
+  localStorage.setItem('dev_workspaces', JSON.stringify(store));
+  localStorage.setItem('dev_backup', envelope);
+  localStorage.setItem('myWorkspaceId', WS_ID);
+  localStorage.removeItem('ignore_backup_' + WS_ID);
+
+  const result = {
+    jsonBytes: new TextEncoder().encode(text).length,
+    envelopeBytes: new TextEncoder().encode(envelope).length,
+    stops, routes,
+    fetchMs: +fetchMs.toFixed(1),
+    encodeMs: +encodeMs.toFixed(1),
+    storedKeys: [WS_ID, 'dev_backup']
+  };
+  window.__SEED = result;
+  out.textContent = JSON.stringify(result, null, 2) + '\n\nNow open /index.html — it will decode this envelope.';
+} catch (e) {
+  out.textContent = 'ERROR: ' + e.stack;
+  window.__SEED = { error: e.message };
+}
+</script>
+</body>
+</html>

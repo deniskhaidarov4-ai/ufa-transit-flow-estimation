@@ -1,5 +1,7 @@
 import { state, SCHEMA_VERSION } from './state.js';
 import { saveState, buildWorkspacePayload, migrateStopDatabase, getWorkspaceDoc, setWorkspaceDoc, deleteWorkspaceDoc } from './firebase.js';
+import { migrateWorkspacePayload } from './hydration.js';
+import { encodeWorkspaceData } from './workspaceCodec.js';
 import { syncSlidersToDOM } from './ui.js';
 import { map, updateAllLayerVisibilities, drawAllRoutes } from './map.js';
 import { computeEffectiveGrids } from './baseline.js';
@@ -44,10 +46,11 @@ function blankWorkspacePayload(name, currentUserEmail) {
 
 async function createBlankWorkspaceInDb(name) {
     const newId = generateId();
+    const payload = blankWorkspacePayload(name, state.currentUserEmail);
     await setWorkspaceDoc(newId, {
         ownerId: state.currentUserId,
         editors: [],
-        data: JSON.stringify(blankWorkspacePayload(name, state.currentUserEmail))
+        data: await encodeWorkspaceData(JSON.stringify(payload), SCHEMA_VERSION)
     });
     return newId;
 }
@@ -64,7 +67,7 @@ window.forkWorkspace = async function() {
         const payload = buildWorkspacePayload();
         payload.workspaceName = newName;
         const newId = generateId();
-        await setWorkspaceDoc(newId, { ownerId: state.currentUserId, editors: [], data: JSON.stringify(payload) });
+        await setWorkspaceDoc(newId, { ownerId: state.currentUserId, editors: [], data: await encodeWorkspaceData(JSON.stringify(payload), SCHEMA_VERSION) });
         localStorage.setItem('myWorkspaceId', newId);
         window.location.href = `${window.location.pathname}?workspace=${newId}`;
     } catch(e) { console.error(e); alert("Fork failed: " + e.message); }
@@ -175,7 +178,7 @@ window.importWorkspace = function(e) {
     const reader = new FileReader();
     reader.onload = async (event) => {
         try {
-            const parsed = JSON.parse(event.target.result);
+            const parsed = migrateWorkspacePayload(JSON.parse(event.target.result));
             if (!parsed.stopDatabase || !parsed.operators) throw new Error("Invalid workspace JSON format.");
             if (!confirm("This will overwrite your current workspace with the file data. Proceed?")) return;
 

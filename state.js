@@ -3,7 +3,8 @@
 export const POI_CATEGORIES = ['office', 'retail', 'factory', 'health', 'edu', 'park', 'culture', 'transport'];
 
 // v1 = pre-2.3.5b. v2 = 8-category POI schema. v3 = activeGridLayer. v4 = Baseline effective population & POI grids.
-export const SCHEMA_VERSION = 4;
+// v5 = compressed workspace storage envelope (workspaceCodec.js). The inner persisted state shape is unchanged; hydration.js records the migration.
+export const SCHEMA_VERSION = 5;
 
 export const state = {
     currentUserId: null,
