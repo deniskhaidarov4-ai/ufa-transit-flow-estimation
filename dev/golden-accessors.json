@@ -1,10 +1,10 @@
 {
  "sampleCount": 96,
  "popDigest": "120dccab",
- "baseDigest": "ce8eb676",
+ "baseDigest": "4b1a5878",
  "popSum": 16524,
  "popNonZero": 11,
  "baseRawSum": 16524,
  "baseEffSum": 4080,
- "note": "Captured 2026-02-11 after switching the three grid accessors to the linear latitude row convention. The previous Mercator snapshot (pop 0bca3fbd / base 8d266744) is superseded: it sampled a 400 m window shifted by up to ~5 population cells. 96-point lattice across the real bbox (12 cols x 8 rows, 0.37 nudge)."
+ "note": "Recaptured 2026-11-17 for 2.3.13. baseDigest moved ce8eb676 -> 4b1a5878 because the 400 m ring was replaced by the shared forEachCellWithin400m() helper (linear row range) in 596d5bf, in the same commit that recorded the previous digest: the recorded value had been computed before that ring change landed. Population is unaffected (120dccab unchanged, it is a single-cell lookup), and every integer sum is unchanged; only the attraction floats at 3 of 96 lattice points moved (up to 299% there, e.g. 4 cells in the old Mercator window vs 11 in the correct linear one, 42.71 -> 67.75). 96-point lattice across the real bbox (12 cols x 8 rows, 0.37 nudge)."
 }
