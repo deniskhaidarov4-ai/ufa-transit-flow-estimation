@@ -1,13 +1,14 @@
 // mapInspector.js — grid and demand-zone inspector popups (C4).
 //
 // Formatting and data lookup live here so mapLayers.js stays rendering-only
-// and mapInteraction.js stays event wiring. The map inspector keeps the
-// Mercator cell lookup to match the stretched Leaflet imageOverlay; data
-// accessors use the linear convention in geo.js.
+// and mapInteraction.js stays event wiring. The inspector resolves a click
+// through geo.getPaintedCellIndexAt — the same canvas pixel the overlay
+// actually painted — and draws that cell's outline so the reported cell is
+// visible, not just described.
 
 import { state, POI_CATEGORIES } from './state.js';
 import { map } from './leaflet.js';
-import { getPaintedCellIndexAt } from './geo.js';
+import { getPaintedCellIndexAt, getMercatorY, getLatFromMercatorY } from './geo.js';
 import { populationGrid } from './grid.js';
 import { baselineGrid, rawPoiGrid, attractionPoiGrid } from './baseline.js';
 import { computeDemandZones } from './demandzones.js';
@@ -37,6 +38,37 @@ function showInspectorHint() {
 // the "residential-adjusted population density" that the calibration
 // workflow actually wants to see. Previously the code was raw ÷ resShare
 // with a threshold branch — the opposite of the stated intent.
+// ── Inspector cell outline ──────────────────────────────────
+// The popup says "painted cell row 386, col 508"; the outline shows WHERE that
+// cell is, so a click near a boundary is checkable at a glance instead of
+// guessed. The rectangle is the exact projected footprint of the painted
+// canvas pixel: same corner math as the L.imageOverlay, so it can never
+// disagree with the picture.
+let _cellOutline = null;
+
+function showCellOutline(cell, meta, offX, offY) {
+    if (!cell || cell.canvasRow === undefined) return;
+    const yTop = getMercatorY(meta.north + (offY || 0));
+    const yBot = getMercatorY(meta.south + (offY || 0));
+    const span = yTop - yBot;
+    const latTop = getLatFromMercatorY(yTop - (cell.canvasRow / meta.height) * span);
+    const latBot = getLatFromMercatorY(yTop - ((cell.canvasRow + 1) / meta.height) * span);
+    const dLon = (meta.east - meta.west) / meta.width;
+    const lonL = meta.west + (offX || 0) + cell.col * dLon;
+    const lonR = meta.west + (offX || 0) + (cell.col + 1) * dLon;
+    hideCellOutline();
+    _cellOutline = L.rectangle([[latBot, lonL], [latTop, lonR]], {
+        color: '#0d6efd', weight: 2, fill: false, interactive: false,
+        className: 'inspector-cell-outline', dashArray: '4 3'
+    }).addTo(map);
+}
+
+function hideCellOutline() {
+    if (_cellOutline) { try { map.removeLayer(_cellOutline); } catch (_) {} _cellOutline = null; }
+}
+
+map.on('popupclose', hideCellOutline);
+
 // A10: defensive toast if user somehow enters inspect mode with no layer.
 // ─────────────────────────────────────────────────────────────
 export function openDemandZoneInspector(latlng) {
@@ -49,6 +81,7 @@ export function openDemandZoneInspector(latlng) {
     const bOffX = state.baselineGridOffset?.x || 0;
     const bOffY = state.baselineGridOffset?.y || 0;
     const cell = getPaintedCellIndexAt(latlng.lat, latlng.lng, bMeta, { x: bOffX, y: bOffY });
+    showCellOutline(cell, bMeta, bOffX, bOffY);
     const zone = cell ? zones.zones.find(z =>
         cell.row >= z.cells.row0 && cell.row <= z.cells.row1 &&
         cell.col >= z.cells.col0 && cell.col <= z.cells.col1) : null;
@@ -114,6 +147,7 @@ export function openGridInspector(latlng) {
 
     const cell = getPaintedCellIndexAt(latlng.lat, latlng.lng, meta, { x: offX, y: offY });
     if (!cell) return;
+    showCellOutline(cell, meta, offX, offY);
 
     let html = `<div style="font-size:13px; min-width:150px;">`;
     const layerName = gridLayerLabel(state.activeGridLayer);

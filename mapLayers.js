@@ -12,6 +12,7 @@ import { populationGrid } from './grid.js';
 import { baselineGrid, rawPoiGrid, attractionPoiGrid } from './baseline.js';
 import { computeDemandZones } from './demandzones.js';
 import { getDemandRate, getDemandPlaceOD, isDemandModelEnabled } from './demandwiring.js';
+import { TRIP_COLORS, demandBinThresholds, tripBin } from './demandBins.js';
 import { computePlaces } from './places.js';
 import { routeLayerKey, isDemandLayer } from './layerKeys.js';
 
@@ -100,31 +101,6 @@ function demandTripDensity(zone, index, wiring, metric = 'total') {
     return amount / zone.areaKm2;
 }
 
-const TRIP_COLORS = [
-    [255, 237, 160], // palest yellow
-    [254, 196, 79],
-    [253, 141, 60],
-    [240, 59, 32],
-    [189, 0, 38]     // darkest red
-];
-
-function quantileThresholds(values, bins = 5) {
-    if (!values.length) return [];
-    const sorted = values.slice().sort((a, b) => a - b);
-    const thresholds = [];
-    for (let i = 1; i < bins; i++) {
-        thresholds.push(sorted[Math.floor((i / bins) * (sorted.length - 1))]);
-    }
-    return thresholds;
-}
-
-function tripBin(value, thresholds) {
-    for (let i = 0; i < thresholds.length; i++) {
-        if (value <= thresholds[i]) return i;
-    }
-    return thresholds.length;
-}
-
 let demandLegendControl = null;
 
 function hideDemandLegend() {
@@ -175,7 +151,7 @@ function drawDemandZoneLayer(layerType) {
     const values = zones.zones
         .map((zone, i) => demandTripDensity(zone, i, wiring, layerMeta.metric))
         .filter(v => v > 0);
-    const thresholds = quantileThresholds(values, TRIP_COLORS.length);
+    const thresholds = demandBinThresholds(values, TRIP_COLORS.length);
     const version = `${zones.signature || 'zones'}|layer=${layerType}|rate=${getDemandRate()}|w=${wiring?.signature || 'none'}`;
     const needsRedraw = currentRenderedLayer !== layerType
         || !activeGridDataUrl

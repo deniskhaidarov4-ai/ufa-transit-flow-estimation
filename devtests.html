@@ -43,6 +43,7 @@ import { buildDemandPlaceOD } from './demandwiring.js';
 import { routeLayerKey, isDemandLayer, isPopulationLayer, gridLayerLabel } from './layerKeys.js';
 import { getInteractionMode, setInteractionModeState, onInteractionModeChange } from './interactionMode.js';
 import { baselineRowForLatitude } from './demandzones.js';
+import { demandBinThresholds, tripBin } from './demandBins.js';
 import { logitShares, proportionalShares } from './allocationMath.js';
 import { encodeWorkspaceData, decodeWorkspaceData, encodeWorkspaceForStorage, decodeChunkedWorkspace, isChunkedManifest, sha256Hex, byteLength, describeStorageUsage, FIRESTORE_DOC_LIMIT, FIRESTORE_SAFE_BYTES, SHARD_THRESHOLD_BYTES, DEFAULT_CHUNK_CHARS } from './workspaceCodec.js';
 import { escapeHtml } from './utils.js';
@@ -261,6 +262,49 @@ check('demand zones', 'zone rows match the baseline accessor', () => {
     }
     assert(worst === 0, `zone row is ${worst} rows from the accessor at ${worstAt}`);
     return `exact match over ${3 * 96} samples, offsets 0 / −0.004 / +0.006`;
+});
+
+// The demand heatmaps bin a heavy-tailed density (measured on the 126-stop
+// workspace: median 42, q90 4,108, max 98,736 trips/km²/day). Plain quantiles
+// put the whole top quintile — a 100× range — in one colour, which is why the
+// destinations layer read as a uniform wash. These checks pin the
+// concentration-weighted schedule and the flat-distribution fallback.
+check('demand bins', 'concentration edges split the tail, not the top quintile', () => {
+    // Reproduce the measured shape: half the zones pale, a heavy tail above.
+    const values = [];
+    for (let i = 0; i < 100; i++) values.push(1 + Math.floor(40 * Math.random()));   // bottom half: 1–40
+    for (let i = 0; i < 25; i++) values.push(40 + Math.floor(480 * Math.random()));  // q50–q75: 40–520
+    for (let i = 0; i < 15; i++) values.push(520 + Math.floor(3600 * Math.random())); // q75–q90
+    for (let i = 0; i < 7; i++) values.push(4100 + Math.floor(11000 * Math.random())); // q90–q97
+    for (let i = 0; i < 3; i++) values.push(15000 + Math.floor(84000 * Math.random())); // tail
+    const t = demandBinThresholds(values, 5);
+    assert(t.length === 4, `expected 4 edges, got ${t.length}`);
+    assert(t.every((v, i) => i === 0 || v > t[i - 1]), 'edges are not strictly increasing');
+    // The median edge must sit in the pale band (≤ ~60), not at the top quintile.
+    assert(t[0] <= 60, `median edge ${t[0]} is not in the lower half of the range`);
+    // The top bin must now hold only the extreme tail, not 20% of the zones.
+    const topBinShare = values.filter(v => v > t[3]).length / values.length;
+    assert(topBinShare <= 0.05, `top bin holds ${(topBinShare * 100).toFixed(0)}% of zones, expected ≤5%`);
+    // And every value lands in a valid bin (0..4).
+    for (const v of values) {
+        const b = tripBin(v, t);
+        assert(b >= 0 && b <= 4, `value ${v} binned to ${b}`);
+    }
+    return `edges ${t.map(x => Math.round(x)).join(' / ')} · top bin ${(topBinShare * 100).toFixed(0)}% of zones`;
+});
+
+check('demand bins', 'a flat distribution still bins without empty colours', () => {
+    const flat = [5, 5, 5, 7, 7, 7, 9, 9, 9, 12, 12, 12];
+    const t = demandBinThresholds(flat, 5);
+    assert(t.length >= 1, 'flat distribution produced no edges');
+    assert(t.every((v, i) => i === 0 || v > t[i - 1]), 'flat edges are not strictly increasing');
+    for (const v of flat) {
+        const b = tripBin(v, t);
+        assert(b >= 0 && b < 5, `flat value ${v} binned out of range: ${b}`);
+    }
+    assert(tripBin(1e9, t) === t.length, 'values above every edge must reach the top bin');
+    assert(tripBin(0, t) === 0, 'values below every edge must land in bin 0');
+    return `${t.length} usable edges from a nearly flat sample`;
 });
 
 check('allocation', 'logit route shares partition each OD pair', () => {
