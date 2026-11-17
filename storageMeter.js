@@ -13,14 +13,16 @@
 import { describeStorageUsage } from './workspaceCodec.js';
 
 /**
- * Paint the meter. `bytes` is the stored envelope size (byteLength of the
- * `data` string), `source` is a short word for the tooltip: "saved",
- * "loaded", "local backup"…
+ * Paint the meter. `bytes` is the total stored size (envelope, or manifest plus
+ * all chunk parts), `source` is a short word for the tooltip: "saved",
+ * "loaded", "local backup"…, and `opts` is `{ mode: 'single'|'chunks', chunks }`
+ * so a chunked workspace is never reported as "over the limit" — for chunks the
+ * cap is per document, not per workspace.
  */
-export function updateStorageMeter(bytes, source = '') {
+export function updateStorageMeter(bytes, source = '', opts = {}) {
     const el = document.getElementById('storageMeter');
     if (!el) return null;
-    const usage = describeStorageUsage(bytes);
+    const usage = describeStorageUsage(bytes, opts);
 
     const text = document.getElementById('smText');
     const fill = document.getElementById('smFill');

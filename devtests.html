@@ -25,6 +25,12 @@
 Compare against a stored golden snapshot to catch unintended drift.</div>
 <div id="summary" class="summary wait">Loading grids…</div>
 <table><thead><tr><th>Suite</th><th>Check</th><th>Result</th></tr></thead><tbody id="rows"></tbody></table>
+<!-- Same ids as the product sidebar, hidden: lets the meter paint path be checked,
+     not just the pure describeStorageUsage() result. -->
+<div id="storageMeter" class="storage-meter" style="display:none" data-level="ok">
+  <div class="sm-head"><span>Workspace size</span><span id="smText">—</span></div>
+  <div class="sm-track"><div id="smFill" class="sm-fill" data-level="ok" style="width:0%"></div></div>
+</div>
 
 <script type="module">
 import { getMercatorY, getCellRowFloat, getCellColFloat, getCellIndexAt, getCellIndexAtLinear, getDistance,
@@ -40,6 +46,7 @@ import { baselineRowForLatitude } from './demandzones.js';
 import { logitShares, proportionalShares } from './allocationMath.js';
 import { encodeWorkspaceData, decodeWorkspaceData, encodeWorkspaceForStorage, decodeChunkedWorkspace, isChunkedManifest, sha256Hex, byteLength, describeStorageUsage, FIRESTORE_DOC_LIMIT, FIRESTORE_SAFE_BYTES, SHARD_THRESHOLD_BYTES, DEFAULT_CHUNK_CHARS } from './workspaceCodec.js';
 import { escapeHtml } from './utils.js';
+import { updateStorageMeter } from './storageMeter.js';
 
 const CAPTURE = new URLSearchParams(location.search).has('capture');
 const rows = document.getElementById('rows');
@@ -544,6 +551,37 @@ async function codecSuites() {
         assert(over.remaining < 0, 'remaining must go negative past the limit');
         assert(describeStorageUsage(0).level === 'ok' && describeStorageUsage(0).percent === 0, 'zero bytes is not ok');
         return `560 KB ok · ${(FIRESTORE_SAFE_BYTES / 1024).toFixed(0)} KB+ warn · 1 MiB+ over`;
+    });
+
+    check('storage meter', 'the paint path shows chunks, not a percentage', () => {
+        const usage = updateStorageMeter(1400000, 'saved', { mode: 'chunks', chunks: 3 });
+        const text = document.getElementById('smText').textContent;
+        const fill = document.getElementById('smFill');
+        const meter = document.getElementById('storageMeter');
+        assert(usage && usage.mode === 'chunks', 'updateStorageMeter did not report chunk mode');
+        assert(/chunk/.test(text), `sidebar text does not mention chunks: ${text}`);
+        assert(parseFloat(fill.style.width) <= 100, `bar width ${fill.style.width} exceeds 100%`);
+        assert(meter.dataset.level === 'ok', `meter level ${meter.dataset.level} for a healthy chunked workspace`);
+        assert(meter.style.display === '', 'meter stayed hidden after a real value arrived');
+        assert(/per document/i.test(meter.title), 'tooltip does not explain the per-document cap');
+        return text;
+    });
+
+    // A chunked workspace is bigger than one document BY DESIGN, and the save
+    // succeeds. Reporting that as "over the limit" was the bug this guards.
+    check('storage meter', 'chunked usage is never reported as over the limit', () => {
+        const big = describeStorageUsage(2 * 1048576, { mode: 'chunks', chunks: 4 });
+        const many = describeStorageUsage(150 * 600000, { mode: 'chunks', chunks: 150 });
+        assert(big.mode === 'chunks', `mode not honoured: ${big.mode}`);
+        assert(big.level === 'ok', `2 MiB in 4 chunks reported ${big.level}`);
+        assert(big.label.includes('chunk'), `label does not mention chunks: ${big.label}`);
+        assert(!big.label.includes('% of 1 MiB'), 'chunked label still quotes the single-document percentage');
+        assert(big.percent < 100, `typical chunk fill ${big.percent}% should be under 100`);
+        assert(/per document/i.test(big.detail), 'detail does not explain the per-document cap');
+        assert(many.level === 'warn', `150 chunks should warn about load cost, got ${many.level}`);
+        assert(describeStorageUsage(800000, { mode: 'chunks', chunks: 1 }).percent < 100,
+            'a single chunk slightly over 700 KB must not read as 100% of the cap');
+        return `${big.label} ok · ${many.chunks} chunks warn`;
     });
 
     // ── Chunked storage (2.3.13.1) ──────────────────────────────

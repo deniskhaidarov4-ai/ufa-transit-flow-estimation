@@ -207,7 +207,10 @@ async function hydrateFromStore() {
             storedBytes = byteLength(docData.data);
         }
         decodeMs = performance.now() - decodeStarted;
-        updateStorageMeter(storedBytes, 'loaded (TEST MODE)');
+        updateStorageMeter(storedBytes, 'loaded (TEST MODE)', {
+            mode: isChunkedManifest(docData.manifest) ? 'chunks' : 'single',
+            chunks: docData.manifest ? docData.manifest.chunkCount : 0
+        });
     } catch (e) {
         console.error('[dev] workspace payload could not be decoded', e);
         state.isHydrated = true;
@@ -350,7 +353,10 @@ export async function saveState(force = false) {
             });
             state._cloudStopCount = Object.keys(state.stopDatabase).length;
             const savedBytes = encoded.bytes;
-            updateStorageMeter(savedBytes, 'saved (TEST MODE)');
+            updateStorageMeter(savedBytes, 'saved (TEST MODE)', {
+                mode: encoded.mode === 'chunks' ? 'chunks' : 'single',
+                chunks: encoded.parts ? encoded.parts.length : 0
+            });
             banner(BANNER_TEXT + '  ·  saved ' + new Date().toLocaleTimeString() + '  ·  ' + (savedBytes / 1024).toFixed(0) + ' KiB');
             setTimeout(() => banner(BANNER_TEXT), 1200);
             if (!existing) console.warn('[dev] saved into a workspace that had vanished; recreated it');

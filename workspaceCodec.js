@@ -37,6 +37,9 @@ export const CHUNKED_ENCODING = 'gzip+base64+chunks';
 // the surrounding fields cannot tip a chunk over the cap.
 export const DEFAULT_CHUNK_CHARS = 600000;
 
+// Same number in KB, for the meter's tooltip. Kept derived so the two cannot drift.
+export const FIRESTORE_CHUNK_KB = Math.round(DEFAULT_CHUNK_CHARS / 1024);
+
 // Shard above this. 700 KB is ~67% of the document cap: below it a single
 // document is simpler, atomic and one read. Measured capacity for a single
 // document is ~2,550 stops, so this trips at ~1,750 stops.
@@ -293,14 +296,47 @@ export async function decodeWorkspaceData(raw) {
 /**
  * Turn a byte count into what the sidebar shows.
  *
- * The number that matters is the Firestore document cap, not the payload size:
- * the stored value is one string field in one document. Thresholds are the same
- * ones the save path warns on, so the UI and the console never disagree.
+ * Two storage shapes, two meanings, and the meter must not confuse them
+ * (2.3.13.2):
+ *
+ * - `mode: 'single'` (default): the whole workspace is ONE Firestore document,
+ *   so the 1 MiB cap is a real wall. Below 700 KB it is not even close; past
+ *   900 KB it is one bad edit away from failing.
+ * - `mode: 'chunks'`: the cap applies PER DOCUMENT, not per workspace, so a
+ *   large total is normal and nothing can "overflow". The bar then shows how
+ *   full a typical chunk is, and the only warning left is load cost (every
+ *   load reads 1 + N documents).
+ *
+ * Anything that reports "over the limit" while a save is actually succeeding
+ * is worse than no meter at all, which is why this distinction lives here and
+ * not in the paint code.
  *
  * Pure — no DOM. `storageMeter.js` renders the result.
  */
-export function describeStorageUsage(bytes) {
+export function describeStorageUsage(bytes, opts = {}) {
     const safeBytes = Math.max(0, Math.round(bytes || 0));
+    const mode = opts.mode === 'chunks' ? 'chunks' : 'single';
+    const chunks = Math.max(0, Math.round(opts.chunks || 0));
+
+    if (mode === 'chunks') {
+        // Bar = how full a typical part is, not how close the total is to a cap
+        // that no longer applies.
+        const perChunk = chunks > 0 ? safeBytes / chunks : safeBytes;
+        const percent = perChunk / FIRESTORE_DOC_LIMIT * 100;
+        const level = chunks > 100 ? 'warn' : 'ok';
+        const mb = safeBytes / 1048576;
+        const label = `${mb < 10 ? mb.toFixed(1) : mb.toFixed(0)} MB · ${chunks} chunk${chunks === 1 ? '' : 's'}`;
+        let detail = `${safeBytes.toLocaleString()} B across ${chunks + 1} documents (1 manifest + ${chunks} chunks of ~${FIRESTORE_CHUNK_KB} KB). `
+            + `The 1 MiB cap applies per document, so there is no workspace size limit at this scale; each load reads ${chunks + 1}.`;
+        if (level === 'warn') {
+            detail += ` Past 100 chunks a load reads over a hundred documents — trim segmentCache before adding much more.`;
+        }
+        return {
+            bytes: safeBytes, mode, chunks, percent, level, label, detail,
+            remaining: chunks > 0 ? perChunk * chunks : 0
+        };
+    }
+
     const percent = safeBytes / FIRESTORE_DOC_LIMIT * 100;
     let level = 'ok';
     if (safeBytes >= FIRESTORE_DOC_LIMIT) level = 'over';
@@ -312,13 +348,13 @@ export function describeStorageUsage(bytes) {
     const remaining = FIRESTORE_DOC_LIMIT - safeBytes;
     let detail;
     if (level === 'over') {
-        detail = `${safeBytes.toLocaleString()} B — ${(-remaining).toLocaleString()} B over the 1 MiB Firestore document limit. Saving to the cloud will fail; export a JSON backup before adding more.`;
+        detail = `${safeBytes.toLocaleString()} B — ${(-remaining).toLocaleString()} B over the 1 MiB Firestore document limit. This workspace cannot be stored as one document; it will be split into chunks on the next save (over ${SHARD_THRESHOLD_BYTES.toLocaleString()} B).`;
     } else if (level === 'warn') {
-        detail = `${safeBytes.toLocaleString()} B — ${remaining.toLocaleString()} B left before the 1 MiB Firestore document limit. Past ~900 KB a workspace is one bad edit away from not saving.`;
+        detail = `${safeBytes.toLocaleString()} B — ${remaining.toLocaleString()} B left before the 1 MiB Firestore document limit. At ${SHARD_THRESHOLD_BYTES.toLocaleString()} B the workspace is split into chunks instead, so this is a warning about the single-document path, not a hard stop.`;
     } else {
-        detail = `${safeBytes.toLocaleString()} B of the 1 MiB Firestore document limit; ${remaining.toLocaleString()} B (${(100 - percent).toFixed(0)}%) left. Measured headroom at the current network density is about 2,550 stops.`;
+        detail = `${safeBytes.toLocaleString()} B of the 1 MiB Firestore document limit; ${remaining.toLocaleString()} B (${(100 - percent).toFixed(0)}%) left. Above ${SHARD_THRESHOLD_BYTES.toLocaleString()} B it is stored as chunks, so this is headroom on the one-document path, not a ceiling.`;
     }
-    return { bytes: safeBytes, percent, level, label, detail, remaining };
+    return { bytes: safeBytes, mode, chunks: 0, percent, level, label, detail, remaining };
 }
 
 // Diagnostics: what a stored envelope costs before it reaches Firestore.

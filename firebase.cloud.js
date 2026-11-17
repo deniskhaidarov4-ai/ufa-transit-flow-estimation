@@ -140,7 +140,10 @@ export async function saveState(force = false) {
                 name: workspaceName
             });
             state._cloudStopCount = Object.keys(state.stopDatabase).length;
-            updateStorageMeter(encoded.bytes, 'saved');
+            updateStorageMeter(encoded.bytes, 'saved', {
+                mode: encoded.mode === 'chunks' ? 'chunks' : 'single',
+                chunks: encoded.parts ? encoded.parts.length : 0
+            });
             if (encoded.mode === 'chunks') {
                 console.log(`[save] workspace stored in ${encoded.parts.length} chunks (${encoded.bytes} B total); single-document limit is ${FIRESTORE_DOC_LIMIT} B.`);
             } else if (encoded.bytes > SHARD_THRESHOLD_BYTES * 0.9) {
@@ -198,7 +201,10 @@ export function setupRealtimeListener() {
             }
             const decodeMs = performance.now() - decodeStarted;
             // Show what this workspace costs before it is edited again.
-            updateStorageMeter(storedBytes, 'loaded');
+            updateStorageMeter(storedBytes, 'loaded', {
+                mode: isChunkedManifest(docData.manifest) ? 'chunks' : 'single',
+                chunks: docData.manifest ? docData.manifest.chunkCount : 0
+            });
 
             const incomingSchema = parsed.schemaVersion || 1;
             if (incomingSchema > SCHEMA_VERSION) {
