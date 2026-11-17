@@ -262,6 +262,38 @@ Mass elasticity `b1` is optional and defaults to 1.0. Do not add a separate `b0`
 factor: the trip rate is the level anchor. One global calibration factor may be introduced
 later, clearly separated from the rate.
 
+### Attraction mass: residential and non-residential people
+
+`A_j` is not a raw POI count. Each cell's people are split by GHSL residential share: the
+residential part becomes effective population (the origin side), and the **non-residential
+part — "ghost population" — becomes destination attraction**, because a person present at a
+workplace or a market is a plausible trip end, not a trip origin. Ghost mass is spread over a
+cell's POI categories in proportion to that cell's weighted POI mix, then divided by a
+*ghost-population-to-attraction-unit* scale that says how many non-residential people count as
+one unit of attraction:
+
+```text
+attraction_k = w_k · poi_k + (ghost / scale) · (w_k · poi_k / Σ_m w_m · poi_m)
+```
+
+`w_k` are the eight POI category weights; `scale` is currently **one global number**
+(default 200). This is a known limitation and is being fixed in 2.4.0: **`scale` becomes
+per-category** — eight divisors, one for each of office, retail, factory, health, edu, park,
+culture, transport — because a non-residential person implies different attraction depending
+on the kind of destination they are standing in, and a single divisor can only ever fit one of
+the eight. Until that lands, read every attraction figure as assuming one conversion rate for
+all destination types.
+
+Two cautions for anyone touching this:
+- The computation exists **twice** — `baseline.js` (main thread) and `gridworker.js` (worker).
+  They must stay numerically identical; the grid signature includes the scale precisely so a
+  stale worker result cannot be reused. Change one, change the other, and check the signature
+  covers the new fields.
+- Because ghost mass is already distributed by the weighted mix, a per-category divisor and a
+  POI weight both push the same quantity. Decide explicitly whether the divisors subsume part
+  of the weights' role; if both are free, the model has two knobs for one effect and neither is
+  identifiable from any data the department can obtain.
+
 ### Eligibility and conservation
 
 The all-purpose total splits into transit and non-transit:
@@ -339,6 +371,8 @@ the whole run.
 | `maxAccessCandidates` | `4` | places per zone at each end; placeholder |
 | `accessDecayKm` | `0.5` | exponential access weight; placeholder |
 | `waitTimeMin` | `1.5` | existing constant until headways exist |
+| `weights` | office 3.5, retail 2.0, factory 2.0, health 3.0, edu 4.0, park 1.0, culture 2.0, transport 5.0 | eight POI weights; hand-set, uncalibrated |
+| `ghostPopScale` | `200` | **one global divisor, to become eight in 2.4.0** — non-residential people per unit of attraction, per category once the schema bump lands |
 | `shortTripMinKm` / `fullKm` | `0.4` / `1.0` | existing ramp |
 | `zoneBudget` | 2,000–4,000 | active zones |
 
