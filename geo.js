@@ -197,3 +197,23 @@ export function getCanvasRowForDataRow(dataRow, meta) {
     const lat = meta.north - (dataRow + 0.5) * ((meta.north - meta.south) / meta.height);
     return getCellRowFloat(lat, meta);
 }
+
+/**
+ * True area of one grid cell, in km².
+ *
+ * Cell shape is NOT square in general: the population grid uses uniform
+ * degree steps, so at Ufa's latitude its cells are 55 m (E–W) × 95.5 m
+ * (N–S). Any /km² display must divide by this, not by an assumed
+ * 100 m × 100 m. The E–W extent uses the geodesic metre-per-degree at the
+ * grid's centre latitude, which is what the pipelines themselves did when
+ * they chose their column counts (baseline: cos-corrected to 200 m; the
+ * population grid left uncorrected at 55 m).
+ */
+export function cellAreaKm2(meta) {
+    const dLat = (meta.north - meta.south) / meta.height;
+    const dLon = (meta.east - meta.west) / meta.width;
+    const centreLat = (meta.north + meta.south) / 2;
+    const metresNS = dLat * 111320;
+    const metresEW = dLon * 111320 * Math.cos(centreLat * Math.PI / 180);
+    return metresNS * metresEW / 1e6;
+}

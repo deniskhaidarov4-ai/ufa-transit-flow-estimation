@@ -8,7 +8,7 @@
 
 import { state, POI_CATEGORIES } from './state.js';
 import { map } from './leaflet.js';
-import { getPaintedCellIndexAt, getMercatorY, getLatFromMercatorY } from './geo.js';
+import { getPaintedCellIndexAt, getMercatorY, getLatFromMercatorY, cellAreaKm2 } from './geo.js';
 import { populationGrid } from './grid.js';
 import { baselineGrid, rawPoiGrid, attractionPoiGrid } from './baseline.js';
 import { computeDemandZones } from './demandzones.js';
@@ -34,10 +34,13 @@ function showInspectorHint() {
 // painted, then to that pixel's source data row. The canvas is painted in
 // projected space with row resampling; using the raw linear row here would
 // sometimes return the neighbouring cell near a pixel boundary.
-// BUG-4: density formula is raw × residentialShare × 100, matching
+// BUG-4: density formula is raw × residentialShare ÷ cellAreaKm2, matching
 // the "residential-adjusted population density" that the calibration
 // workflow actually wants to see. Previously the code was raw ÷ resShare
-// with a threshold branch — the opposite of the stated intent.
+// with a threshold branch — the opposite of the stated intent. The area is
+// the grid's TRUE cell area (55 × 95.5 m for the population grid at Ufa's
+// latitude), not the ×100 shortcut of a 100 m square cell; the shortcut
+// understated every /km² value by ~1.9×.
 // ── Inspector cell outline ──────────────────────────────────
 // The popup says "painted cell row 386, col 508"; the outline shows WHERE that
 // cell is, so a click near a boundary is checkable at a glance instead of
@@ -174,7 +177,15 @@ export function openGridInspector(latlng) {
             }
         }
 
-        const density = resShare !== null ? Math.round(rawVal * resShare * 100) : Math.round(rawVal * 100);
+        // Population density uses the TRUE cell area, not an assumed
+        // 100 m × 100 m. The population grid's cells are 55 × 95.5 m at Ufa's
+        // latitude (uniform degree steps), so the old hardcoded ×100 factor
+        // understated every /km² value by ~1.9×. People counts were never
+        // affected — they are people per cell regardless of shape.
+        const popCellKm2 = cellAreaKm2(grid.meta);
+        const density = resShare !== null
+            ? Math.round(rawVal * resShare / popCellKm2)
+            : Math.round(rawVal / popCellKm2);
         const label = resShare !== null ? 'Residential-adjusted population density' : 'Population density (baseline unavailable)';
         html += `<b>${layerName}</b><br><span style="font-size:16px;">${density.toLocaleString()} /km²</span>`;
         html += `<div style="font-size:10px; color:#6c757d; margin-top:2px;">${label}${resShare !== null ? ` (raw ${rawVal.toLocaleString()} × ${(resShare * 100).toFixed(0)}% res)` : ''}</div>`;

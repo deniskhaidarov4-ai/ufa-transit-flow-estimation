@@ -34,7 +34,7 @@ Compare against a stored golden snapshot to catch unintended drift.</div>
 
 <script type="module">
 import { getMercatorY, getCellRowFloat, getCellColFloat, getCellIndexAt, getCellIndexAtLinear, getDistance,
-         getDataRowForCanvasRow, getCanvasRowForDataRow, getPaintedCellIndexAt } from './geo.js';
+         getDataRowForCanvasRow, getCanvasRowForDataRow, getPaintedCellIndexAt, cellAreaKm2 } from './geo.js';
 import { loadPopulationGrid, getRawJSONPopulation } from './grid.js';
 import { loadBaselineGrid, computeEffectiveGrids, getBaselineData } from './baseline.js';
 import { state } from './state.js';
@@ -726,6 +726,28 @@ async function accessorSuites() {
     check('population grid', 'loads with consistent meta', () => {
         assert(popJson.data.length === realMeta.width * realMeta.height, 'data length mismatch');
         return `${realMeta.width}×${realMeta.height}, ${popJson.data.length} cells`;
+    });
+
+    // Cell geometry, pinned to the real files. The population grid uses
+    // uniform DEGREE steps, so its cells are NOT square: at Ufa's latitude
+    // they are ~55 m (E–W) × ~95.5 m (N–S), area ~0.00525 km². Any /km²
+    // display must divide by that, not by an assumed 100 m square (the old
+    // ×100 shortcut understated density ~1.9×). The baseline grid was built
+    // cos-corrected, so its cells ARE ~200 m squares — assert that too, so
+    // demandzones' BASE_CELL_KM2 = 0.04 stays honest.
+    check('grid geometry', 'cell areas match the real grids', () => {
+        const popArea = cellAreaKm2(realMeta);
+        assert(popArea > 0.004 && popArea < 0.007, `population cell area ${popArea.toFixed(5)} km² outside 55×95 m range`);
+        const bMeta = { north: 55.401219326715875, south: 54.19600608382534, west: 54.41060338492061, east: 57.841815464324284, width: 1101, height: 671 };
+        const bArea = cellAreaKm2(bMeta);
+        assert(Math.abs(bArea - 0.04) < 0.002, `baseline cell area ${bArea.toFixed(4)} km² is not ~200 m square`);
+        // Non-squareness is asserted, not just tolerated: the E–W and N–S
+        // extents must differ the way uniform degrees imply.
+        const dLatM = (realMeta.north - realMeta.south) / realMeta.height * 111320;
+        const centreLat = (realMeta.north + realMeta.south) / 2;
+        const dLonM = (realMeta.east - realMeta.west) / realMeta.width * 111320 * Math.cos(centreLat * Math.PI / 180);
+        assert(Math.abs(dLatM / dLonM - 1.74) < 0.1, `population cells are ${dLonM.toFixed(0)}×${dLatM.toFixed(0)} m, expected ~55×95`);
+        return `population cell ${dLonM.toFixed(0)}×${dLatM.toFixed(0)} m (${popArea.toFixed(4)} km²) · baseline ${(bArea * 100).toFixed(1)} hundredths`;
     });
 
     check('population grid', 'getRawJSONPopulation is null outside bbox', () => {
