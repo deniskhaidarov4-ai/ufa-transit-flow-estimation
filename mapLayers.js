@@ -3,6 +3,7 @@
 // Interaction lives in mapInteraction.js; inspector popups in mapInspector.js.
 
 import { state, POI_CATEGORIES, stopPoiCount, getAttractionMass, copyPoiFields, zeroPoiFields } from './state.js';
+import { escapeHtml } from './utils.js';
 import { map } from './leaflet.js';
 import { computeRouteOD, bumpStopVersion, invalidateSegmentsForStop, recalculateModel, bumpSegmentCacheVersion } from './math.js';
 import { fetchStopData } from './api.js';
@@ -76,8 +77,10 @@ function demandZoneAmounts(zone, index, wiring) {
     // A tour has an outbound and a return leg. Zone attraction is stored in
     // tours, so each attracted tour contributes two one-way trip ends at the
     // destination zone (outbound arrival + return departure).
+    const attractionTours = wiring?.zoneAttractionToursAll
+        ?? wiring?.zoneAttractionTours;
     const attractionOneWay = wiring?.ready
-        ? 2 * (Number(wiring.zoneAttractionTours?.[index]) || 0)
+        ? 2 * (Number(attractionTours?.[index]) || 0)
         : 0;
     return {
         productionOneWay,
@@ -280,7 +283,7 @@ function computeVisibleStopIds() {
 }
 
 function renderPopupData(s) {
-    let html = `<b>${s.name || 'Stop'}</b><br>`;
+    let html = `<b>${escapeHtml(s.name || 'Stop')}</b><br>`;
 
     if (s.rawPopulation !== undefined) {
         let popStr = `<span style="color:#198754;">Pop:</span> ${s.rawPopulation.toLocaleString()} (Raw)`;
@@ -613,7 +616,7 @@ export function drawAllRoutes() {
                 } else { if (marker.dragging) marker.dragging.disable(); }
 
                 let popupHTML = s.isWaypoint
-                    ? `<b>${s.name || 'Waypoint'}</b> (Waypoint)<br>`
+                    ? `<b>${escapeHtml(s.name || 'Waypoint')}</b> (Waypoint)<br>`
                     : renderPopupData(s);
 
                 if (canEditGlobally) {
@@ -723,9 +726,9 @@ export function drawAllRoutes() {
                     }
 
                     const segLoad = od.segmentLoads[i] || 0;
-                    if (seg.isTerminalWaypoint) line.bindTooltip(`${rte}: ${s1.name} ➡️ ${s2.name} (waypoint)`);
-                    else if (isProposed && state.globalColorMode === 'flow') line.bindTooltip(`${rte}: ${s1.name} ➡️ ${s2.name}<br>${seg.dist.toFixed(2)} km (proposed — no allocation)`);
-                    else line.bindTooltip(`${rte}: ${s1.name} ➡️ ${s2.name}<br>${seg.dist.toFixed(2)} km · ${segLoad.toLocaleString()} pax`);
+                    if (seg.isTerminalWaypoint) line.bindTooltip(`${escapeHtml(rte)}: ${escapeHtml(s1.name)} ➡️ ${escapeHtml(s2.name)} (waypoint)`);
+                    else if (isProposed && state.globalColorMode === 'flow') line.bindTooltip(`${escapeHtml(rte)}: ${escapeHtml(s1.name)} ➡️ ${escapeHtml(s2.name)}<br>${seg.dist.toFixed(2)} km (proposed — no allocation)`);
+                    else line.bindTooltip(`${escapeHtml(rte)}: ${escapeHtml(s1.name)} ➡️ ${escapeHtml(s2.name)}<br>${seg.dist.toFixed(2)} km · ${segLoad.toLocaleString()} pax`);
                 }
             } catch(e) { console.error("Line error", e); }
         }

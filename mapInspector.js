@@ -7,7 +7,7 @@
 
 import { state, POI_CATEGORIES } from './state.js';
 import { map } from './leaflet.js';
-import { getCellIndexAtLinear } from './geo.js';
+import { getPaintedCellIndexAt } from './geo.js';
 import { populationGrid } from './grid.js';
 import { baselineGrid, rawPoiGrid, attractionPoiGrid } from './baseline.js';
 import { computeDemandZones } from './demandzones.js';
@@ -29,9 +29,10 @@ function showInspectorHint() {
 // ─────────────────────────────────────────────────────────────
 // Grid Inspector (v2.3.11.1)
 //
-// C4: the inspector uses the Mercator cell lookup so a click maps to the
-// pixel actually drawn by the Leaflet imageOverlay. Data accessors use the
-// linear row convention separately; the two conventions intentionally differ.
+// C4: the inspector resolves a click through the canvas pixel that was
+// painted, then to that pixel's source data row. The canvas is painted in
+// projected space with row resampling; using the raw linear row here would
+// sometimes return the neighbouring cell near a pixel boundary.
 // BUG-4: density formula is raw × residentialShare × 100, matching
 // the "residential-adjusted population density" that the calibration
 // workflow actually wants to see. Previously the code was raw ÷ resShare
@@ -47,7 +48,7 @@ export function openDemandZoneInspector(latlng) {
     const bMeta = baselineGrid.meta;
     const bOffX = state.baselineGridOffset?.x || 0;
     const bOffY = state.baselineGridOffset?.y || 0;
-    const cell = getCellIndexAtLinear(latlng.lat, latlng.lng, bMeta, { x: bOffX, y: bOffY });
+    const cell = getPaintedCellIndexAt(latlng.lat, latlng.lng, bMeta, { x: bOffX, y: bOffY });
     const zone = cell ? zones.zones.find(z =>
         cell.row >= z.cells.row0 && cell.row <= z.cells.row1 &&
         cell.col >= z.cells.col0 && cell.col <= z.cells.col1) : null;
@@ -62,8 +63,10 @@ export function openDemandZoneInspector(latlng) {
         ? getDemandPlaceOD({ places: computePlaces() })
         : null;
     const productionOneWay = zone.population * getDemandRate();
+    const attractionTours = wiring?.zoneAttractionToursAll
+        ?? wiring?.zoneAttractionTours;
     const attractionOneWay = wiring?.ready
-        ? 2 * (Number(wiring.zoneAttractionTours?.[zoneIndex]) || 0)
+        ? 2 * (Number(attractionTours?.[zoneIndex]) || 0)
         : 0;
     const trips = productionOneWay + attractionOneWay;
     const area = zone.areaKm2 > 0 ? zone.areaKm2 : 0;
@@ -109,7 +112,7 @@ export function openGridInspector(latlng) {
         isPop = false;
     }
 
-    const cell = getCellIndexAtLinear(latlng.lat, latlng.lng, meta, { x: offX, y: offY });
+    const cell = getPaintedCellIndexAt(latlng.lat, latlng.lng, meta, { x: offX, y: offY });
     if (!cell) return;
 
     let html = `<div style="font-size:13px; min-width:150px;">`;
@@ -125,7 +128,7 @@ export function openGridInspector(latlng) {
             const bMeta = baselineGrid.meta;
             const bOffX = state.baselineGridOffset?.x || 0;
             const bOffY = state.baselineGridOffset?.y || 0;
-            const bCell = getCellIndexAtLinear(latlng.lat, latlng.lng, bMeta, { x: bOffX, y: bOffY });
+            const bCell = getPaintedCellIndexAt(latlng.lat, latlng.lng, bMeta, { x: bOffX, y: bOffY });
             if (bCell) {
                 const bActualRow = bMeta.height - 1 - bCell.row;
                 resShare = Number(baselineGrid.data[(bActualRow * bMeta.width + bCell.col) * 9 + 8] || 0);
@@ -157,6 +160,7 @@ export function openGridInspector(latlng) {
             html += `<b>${layerName}</b><br><span style="font-size:16px;">${val.toLocaleString(undefined, {maximumFractionDigits: 1})}</span>`;
         }
     }
+    html += `<div style="font-size:9px;color:#6c757d;margin-top:3px;">painted cell row ${cell.row}, col ${cell.col}</div>`;
     html += `</div>`;
 
     L.popup()

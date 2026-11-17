@@ -84,6 +84,28 @@ export function getCellIndexAtLinear(lat, lon, meta, offset = { x: 0, y: 0 }) {
 }
 
 /**
+ * The data cell that was actually painted under a click.
+ *
+ * The canvas is drawn in Leaflet's projected space, one output pixel per
+ * source column, but rows are resampled through getDataRowForCanvasRow().
+ * A click must therefore be resolved through the same canvas pixel first.
+ * Using getCellIndexAtLinear() directly is correct for data access, but near a
+ * canvas-pixel boundary it can return the neighbouring row instead of the
+ * colour the user is looking at.
+ */
+export function getPaintedCellIndexAt(lat, lon, meta, offset = { x: 0, y: 0 }) {
+    const adjLat = lat - (offset.y || 0);
+    const adjLon = lon - (offset.x || 0);
+    if (adjLat > meta.north || adjLat < meta.south || adjLon < meta.west || adjLon > meta.east) return null;
+    const canvasRow = Math.floor(getCellRowFloat(adjLat, meta));
+    const col = Math.floor(getCellColFloat(adjLon, meta));
+    if (canvasRow < 0 || canvasRow >= meta.height || col < 0 || col >= meta.width) return null;
+    const row = Math.min(meta.height - 1, Math.max(0,
+        Math.floor(getDataRowForCanvasRow(canvasRow, meta))));
+    return { row, col, idx: row * meta.width + col, canvasRow };
+}
+
+/**
  * Iterate every grid cell whose centre lies within 400 m of a point.
  *
  * C2: this is the single accessor helper used by the population, effective-

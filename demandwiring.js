@@ -187,6 +187,7 @@ export function buildDemandPlaceOD({ places, zones, rate = _rate, maxAccessWalkK
     const placeById = new Map();
     for (const p of placeList) placeById.set(p.id, p);
     const attractionToursByZone = new Float64Array(list.length);
+    const eligibleAttractionToursByZone = new Float64Array(list.length);
     let shortTripExcludedTours = 0;
     let samePlaceExcludedTours = 0;
 
@@ -226,13 +227,19 @@ export function buildDemandPlaceOD({ places, zones, rate = _rate, maxAccessWalkK
         // First spread each destination zone's tours across that zone's
         // attraction-end access places. This is independent of the origin, so
         // the result collapses to at most one bucket per destination place.
+        // Latent attraction: every destination that received a share before
+        // the access/mode filter. This is the demand-zone destination layer.
+        for (const d of (originResult.allDestinations || originResult.destinations)) {
+            const j = indexById.get(d.zoneId);
+            if (j != null) attractionToursByZone[j] += d.tours;
+        }
+
         const byDestPlace = {};
         for (const d of originResult.destinations) {
             const j = indexById.get(d.zoneId);
             if (j == null) continue;
-            // Zone-level attraction demand, in tours. The heatmap converts
-            // this to one-way trip ends (outbound + return) below.
-            attractionToursByZone[j] += d.tours;
+            // Accessible attraction, used for the place-pair matrix.
+            eligibleAttractionToursByZone[j] += d.tours;
             const destinations = access[j];
             for (const destCandidate of destinations) {
                 byDestPlace[destCandidate.placeId] =
@@ -284,7 +291,8 @@ export function buildDemandPlaceOD({ places, zones, rate = _rate, maxAccessWalkK
         mapping,
         access,
         summary,
-        zoneAttractionTours: Array.from(attractionToursByZone),
+        zoneAttractionTours: Array.from(eligibleAttractionToursByZone),
+        zoneAttractionToursAll: Array.from(attractionToursByZone),
         zoneProductionTours: list.map(z => (Number(z.population) || 0) * rate / 2),
         signature: wireSignature(placeList, zones),
         stats: {

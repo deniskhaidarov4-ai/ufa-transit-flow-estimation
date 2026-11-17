@@ -1,6 +1,6 @@
 import { state, stopPoiCount, getAttractionMass } from './state.js';
 import { computeRouteOD, getProposedMaximalDemand } from './allocation.js';
-import { legLabel } from './utils.js';
+import { legLabel, escapeHtml } from './utils.js';
 
 export function recalculateModel() {
     try {
@@ -76,7 +76,7 @@ export function recalculateModel() {
                             <div class="pos-number" title="Edit Position">${i + 1}</div>
                             <div class="stop-info">
                                 <span>
-                                    <span class="stop-name" ${canEdit ? `title="Rename" style="cursor:pointer;"` : ""}>${s.name || 'Stop'} ${s.isWaypoint ? '(Waypoint)' : ''}</span>
+                                    <span class="stop-name" ${canEdit ? `title="Rename" style="cursor:pointer;"` : ""}>${escapeHtml(s.name || 'Stop')} ${s.isWaypoint ? '(Waypoint)' : ''}</span>
                                     ${endStopBadge}
                                 </span>
                                 ${!s.isWaypoint ? `<small style="color:#6c757d; font-size:11px;">(Pop: ${s.population || 0} | POI: ${raw} / ${attr.toLocaleString(undefined, {maximumFractionDigits: 1})})</small>` : ''}
@@ -191,7 +191,7 @@ export function recalculateModel() {
             const isExpanded = state._expandedSegments.has(segIdx);
             const chevron = seg.subSegments && seg.subSegments.length > 0 ? `<span class="seg-chevron ${isExpanded ? 'open' : ''}" data-idx="${segIdx}">▶</span>` : '';
             
-            rows.push(`<tr><td>${chevron} ${hasWarn ? '⚠️' : ''}</td><td>${s1.name || 'Stop'} ➡️ ${s2.name || 'Stop'}</td><td>${seg.dist.toFixed(2)}</td><td style="font-weight:bold; color:${color};">${load.toLocaleString()}</td></tr>`);
+            rows.push(`<tr><td>${chevron} ${hasWarn ? '⚠️' : ''}</td><td>${escapeHtml(s1.name || 'Stop')} ➡️ ${escapeHtml(s2.name || 'Stop')}</td><td>${seg.dist.toFixed(2)}</td><td style="font-weight:bold; color:${color};">${load.toLocaleString()}</td></tr>`);
 
             if (isExpanded && seg.subSegments) {
                 seg.subSegments.forEach(sub => {
@@ -203,7 +203,7 @@ export function recalculateModel() {
                     rows.push(`
                         <tr class="sub-seg-row"><td colspan="4">
                             <div class="sub-seg-content">
-                                <span>↳ ${ss1?.name || '?'} ➡️ ${ss2?.name || '?'} (${sub.dist.toFixed(2)} km)${isOverridden}${warnIcon}</span>
+                                <span>↳ ${escapeHtml(ss1?.name || '?')} ➡️ ${escapeHtml(ss2?.name || '?')} (${sub.dist.toFixed(2)} km)${isOverridden}${warnIcon}</span>
                                 <button class="sub-seg-edit-btn" data-key="${sub.key}" data-from="${sub.fromId}" data-to="${sub.toId}" title="Edit Path">✏️</button>
                             </div>
                         </td></tr>

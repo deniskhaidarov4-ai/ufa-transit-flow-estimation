@@ -1,6 +1,6 @@
 import { state, POI_CATEGORIES, getAttractionMass } from './state.js';
 import { getDistance } from './geo.js';
-import { tripLengthMultiplier } from './utils.js';
+import { tripLengthMultiplier, escapeHtml } from './utils.js';
 import { saveState } from './firebase.js';
 
 function compareStopIds(a, b) {
@@ -237,13 +237,13 @@ function renderCoveragePotential() {
     const parts = ['<table class="matrix-table"><thead><tr><th>O \\ D</th>'];
     for (const p of rowPlaces) {
         const starred = p.hasEstimatedData ? ' *' : '';
-        parts.push(`<th data-place-id="${p.id}" style="cursor:pointer;" title="Click to rename">${nameCache[p.id]}${starred}</th>`);
+        parts.push(`<th data-place-id="${p.id}" style="cursor:pointer;" title="Click to rename">${escapeHtml(nameCache[p.id])}${starred}</th>`);
     }
     parts.push('</tr></thead><tbody>');
 
     for (const oP of rowPlaces) {
         const oStarred = oP.hasEstimatedData ? ' *' : '';
-        parts.push(`<tr><td>${nameCache[oP.id]}${oStarred}</td>`);
+        parts.push(`<tr><td>${escapeHtml(nameCache[oP.id])}${oStarred}</td>`);
         for (const dP of rowPlaces) {
             if (oP.id === dP.id) {
                 parts.push('<td class="matrix-cell-zero">—</td>');

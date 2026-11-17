@@ -142,7 +142,8 @@ export function buildOriginTours(origin, zones, options = {}) {
             productionTours: 0,
             allocatedTours: 0,
             excludedTours: 0,
-            destinations: []
+            destinations: [],
+            allDestinations: []
         };
     }
 
@@ -180,7 +181,8 @@ export function buildOriginTours(origin, zones, options = {}) {
             productionTours,
             allocatedTours: 0,
             excludedTours: productionTours,
-            destinations: []
+            destinations: [],
+            allDestinations: []
         };
     }
 
@@ -204,7 +206,11 @@ export function buildOriginTours(origin, zones, options = {}) {
         productionTours,
         allocatedTours,
         excludedTours,
-        destinations
+        destinations,
+        // Every destination that received a share before the access/mode
+        // filter. The demand heatmap uses this for latent attraction; the
+        // assignment still uses `destinations` only.
+        allDestinations: weighted
     };
 }
 

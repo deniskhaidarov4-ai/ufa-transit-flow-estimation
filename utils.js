@@ -20,3 +20,18 @@ export function legLabel(leg) {
     const en = state.stopDatabase[leg.endId]?.name || leg.endId;
     return `${sn} → ${en}`;
 }
+
+// HTML escape for any user- or data-supplied text that goes into innerHTML.
+// Stop names are the reason this exists: today every stop is named "Stop N",
+// but real OSM names arrive with &, <, quotes and «guillemets». Unescaped,
+// those break the layout at best and inject markup at worst (a shared
+// workspace is other people's input). Escape at the interpolation site, not
+// at the model layer: names in `state` stay the literal text the user typed.
+export function escapeHtml(value) {
+    return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}

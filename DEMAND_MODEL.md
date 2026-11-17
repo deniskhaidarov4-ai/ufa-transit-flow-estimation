@@ -184,7 +184,7 @@ Three raster views use the zone layer directly, on the 200 m baseline canvas:
 
 ```text
 production_one_way  = population × rate
-attraction_one_way  = 2 × zoneAttractionTours
+attraction_one_way  = 2 × zoneAttractionToursAll
 total_one_way       = production_one_way + attraction_one_way
 
 origin_density      = production_one_way / area
@@ -198,9 +198,14 @@ touches each end twice: the home end has the outbound departure and return arriv
 the attraction end has the outbound arrival and return departure. That is why one
 attracted tour contributes `2 ×` one-way trip ends at the destination zone. This is why
 an industrial zone with POIs but no residents is colored on the destination and total
-views: it has zero production but non-zero attracted trips. `zoneAttractionTours` is
-accumulated from the demand core per destination zone, so these are model demand, not raw
-POI mass.
+views: it has zero production but non-zero attracted trips.
+
+The heatmap is **latent demand**, before the access/mode filter: origins use all
+production, and destinations use `zoneAttractionToursAll`, which accumulates every
+destination that received a tour share. `zoneAttractionTours` is the eligible subset used
+by the place-pair matrix and by diagnostics. A destination with no accessible place is
+therefore visible on the demand layer but contributes no assigned matrix flow; the matrix
+and assignment account for that separately. These are model demand, not raw POI mass.
 
 The three layers are separate grid-layer options. Each uses its own five **quantile
 bins** (20th/40th/60th/80th percentiles) with a pale-yellow to dark-red ramp and a layer-
