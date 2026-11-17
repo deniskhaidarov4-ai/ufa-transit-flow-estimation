@@ -22,6 +22,16 @@ export const globalMarkerLayer = L.layerGroup().addTo(map);
 export const catchmentLayer = L.layerGroup().addTo(map);
 export const popupCatchmentLayer = L.layerGroup().addTo(map);
 
+// Bulk inventory markers and catchments draw on ONE canvas instead of one DOM
+// node each. A divIcon marker is an element with inline SVG plus drag and
+// popup machinery; at the 2,400-stop scale that is thousands of layout nodes
+// and every pan reflows them, which is where the map's lag came from. Canvas
+// shapes are repaint-only, so panning stays smooth. Route stops and waypoints
+// keep their draggable divIcons regardless of count.
+const CANVAS_MARKER_LIMIT = 300;
+const inventoryRenderer = L.canvas({ padding: 0.5 });
+const inventoryMarkerLayer = L.layerGroup().addTo(map);
+
 let drawingLayer = L.layerGroup().addTo(map);
 let drawingMarkers = [];
 let previewPolyline = null;
@@ -451,6 +461,7 @@ export function drawActiveGridLayer() {
 
 export function drawAllRoutes() {
     globalMarkerLayer.clearLayers(); catchmentLayer.clearLayers(); popupCatchmentLayer.clearLayers();
+    inventoryMarkerLayer.clearLayers();
     drawActiveGridLayer();
 
     const canEditGlobally = !state.isViewingShared && !state.isWorkspaceLocked;
@@ -475,7 +486,8 @@ export function drawAllRoutes() {
                     radius: 400,
                     color: isActive ? activeRouteColor : "#343a40",
                     fillColor: isActive ? activeRouteColor : "#ffffff",
-                    fillOpacity: 0.15, weight: 2, dashArray: '4, 4'
+                    fillOpacity: 0.15, weight: 2, dashArray: '4, 4',
+                    renderer: inventoryRenderer
                 }).addTo(catchmentLayer);
             }
         } else {
@@ -495,6 +507,7 @@ export function drawAllRoutes() {
     }
 
     const shouldRenderMarkers = state.inventoryMode || !!state.activeRouteName;
+    const bulkInventory = state.inventoryMode && Object.keys(state.stopDatabase).length > CANVAS_MARKER_LIMIT;
     if (shouldRenderMarkers) {
         const activeRefs = (state.activeOperatorName && state.activeRouteName)
             ? (state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.stopRefs || [])
@@ -515,6 +528,16 @@ export function drawAllRoutes() {
                 const orphan = !usedStopIds.has(id);
                 let marker;
                 if (s.isWaypoint) marker = L.marker([s.lat, s.lon], { icon: waypointIcon }).addTo(globalMarkerLayer);
+                else if (bulkInventory && !isUsedByActive) {
+                    // Bulk path: a canvas dot instead of a DOM+SVG marker. Not
+                    // draggable (route stops keep their draggable icons), but it
+                    // opens the same popup with the same actions.
+                    marker = L.circleMarker([s.lat, s.lon], {
+                        radius: 7, color: '#ffffff', weight: 2,
+                        fillColor: '#0d6efd', fillOpacity: 1,
+                        renderer: inventoryRenderer
+                    }).addTo(inventoryMarkerLayer);
+                }
                 else { const icon = s.stopType === "tram" ? tramIcon : busIcon; marker = L.marker([s.lat, s.lon], { icon: icon }).addTo(globalMarkerLayer); }
 
                 if (canEditGlobally) {
