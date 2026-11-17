@@ -1,9 +1,18 @@
-// firestore.dev.rules — proposed rules for the DEV project only.
+// firestore.dev.rules — the DEV project's copy of the ruleset.
 //
-// Derived from production (see firestore.rules), with the four defects found on
-// 2026-02-10 fixed, plus two hardening changes. Apply to
-// `ufa-transit-estimator-dev` first and validate there; production is untouched
-// until a separate, deliberate deploy.
+// STATUS: current, PUBLISHED to `ufa-transit-estimator-dev`, and behaviourally
+// IDENTICAL to firestore.rules (the production file) — the two differ only in
+// comments. Production ran the fixed set WITHOUT the 2.3.13.1 chunk rules until
+// 2026-02-11; the owner has since published this same set there, so both projects
+// now enforce one policy. Keep the files in step: a change to one must be made to
+// the other, or the dev Space stops being a truthful rehearsal of production.
+//
+// This file is kept separately rather than deleted so the dev project can still be
+// targeted deliberately (different project = different rules deploy) and so the
+// reasoning below survives.
+//
+// Derived from the pre-2026-02-11 production set, with the four defects found on
+// 2026-02-10 fixed, plus two hardening changes, plus the 2.3.13.1 chunk rules.
 //
 // WHAT CHANGED, AND WHY
 //

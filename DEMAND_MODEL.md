@@ -105,8 +105,24 @@ not demand zones. Adding a route must not change the demand geography.
 
 - Effective residential population: aggregate `effectivePopGrid` (population-grid
   resolution) into 200 m baseline cells, using the same **linear latitude** row mapping
-  and workspace offsets as `baseline.js`. The map inspector's Mercator indexing is a
-  display convention only and is not used for demand data.
+  and workspace offsets as `baseline.js`. Click resolution in the map inspector goes through
+  the **painted pixel** (`geo.getPaintedCellIndexAt`) and then to that pixel's source row, so
+  what you click, what is drawn and what the model reads are the same cell — projected space
+  is a display convention only and no demand data is read from it.
+- **Grid geometry is not square, and nothing may assume it is.** The population grid uses
+  uniform degree steps without a latitude correction, so its cells are **55.0 × 95.5 m**
+  (0.00526 km²) — not 100 m squares. The baseline grid *was* corrected when it was built and
+  its cells are ~200 m squares (0.04 km²), which is what makes `BASE_CELL_KM2` honest.
+  Consequences that are already handled and must stay handled: population values are **people
+  per cell**, so every count-based calculation (stop 400 m rings, zones, voronoi, the demand
+  model) is shape-free; any people-per-km² figure must divide by `geo.cellAreaKm2(meta)` for
+  the grid it came from, never by a constant; and area weights must only be used with the
+  baseline grid's own area. A single harness check pins both areas, so a regression to square
+  assumptions fails loudly.
+- The 400 m catchment is a **distance** rule: `forEachCellWithin400m` sizes its window from
+  the grid's real spacing and admits each cell by true geodesic distance. On the real
+  population grid that yields ±4 rows (382 m) and ±7 columns (385 m) — deliberately
+  anisotropic, because the cells are. Do not "simplify" it into a square window.
 - Attraction **activity for geometry**: raw POI count from `rawPoiGrid`, so changing POI
   weights or `ghostPopScale` cannot move the zone geography. Weighted attraction mass
   from `attractionPoiGrid` is stored on each zone for the demand model, not used to choose

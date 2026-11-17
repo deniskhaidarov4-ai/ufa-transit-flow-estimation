@@ -1,8 +1,17 @@
 // firestore.rules — production rules for project ufa-transit-estimator.
 //
-// STATUS: current. These are the rules production actually runs. They are the
-// fixed set derived from firestore.dev.rules and published to production on
-// 2026-02-11, after being validated behaviourally in the dev project.
+// STATUS: current, PUBLISHED. These are the rules production actually runs, as
+// published by the project owner on 2026-02-11. They are behaviourally IDENTICAL
+// to firestore.dev.rules (the only differences between the two files are
+// comments — verified by diffing the files with comments stripped), so dev and
+// production now enforce the same policy, including the 2.3.13.1 chunk rules.
+// Before this, production ran the fixed set WITHOUT the chunk rules.
+//
+// HOW THE CHUNK RULES GOT HERE: written into both files with the 2.3.13 storage
+// work, exercised in the dev project via dev/rules-test.py's six chunk cases and
+// one real sharded save/reload, then the same set published to production. What
+// remains unproven in production is only the first real sharded save there — a
+// wrong get() path would fail loudly with permission-denied, not silently.
 //
 // Apply with either:
 //   firebase deploy --only firestore:rules          (with firebase-tools)
@@ -25,6 +34,10 @@
 // After publishing rules, the admin must perform one real write (save global
 // mirrors). Denial tests cannot prove the admin is allowed — a ruleset that
 // locked out every account would pass them all.
+//
+// Editing this file does NOT change what runs. Rules live in the Firebase
+// console; a Space push redeploys the static site only. Any change here must be
+// pasted into the console, and both files must be kept in step.
 
 rules_version = '2';
 service cloud.firestore {
