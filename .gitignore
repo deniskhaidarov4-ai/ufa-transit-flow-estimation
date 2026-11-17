@@ -18,3 +18,9 @@ __pycache__/
 # Workspace exports produced by the Export button (workspace_<name>_<date>.json).
 # These are user data, not source: this repository is a public Space.
 workspace_*.json
+
+# Scratch artifacts from audit and measurement sessions: generated fixtures, dumped
+# DOM snapshots, throwaway browser profiles. Never source, never to be published.
+dev-fixture.json
+dev/_audit_*
+dev/*.tmp
