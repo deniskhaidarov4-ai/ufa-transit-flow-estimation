@@ -34,6 +34,13 @@ import { getNetworkSummary, computeRouteOD } from '../allocation.js';
 import { buildWorkspacePayload } from '../workspacePayload.js';
 import { encodeWorkspaceData, decodeWorkspaceData, sha256Hex, byteLength } from '../workspaceCodec.js';
 
+// `?sync=1` forces the synchronous grid path. Headless Chrome with
+// --virtual-time-budget never schedules gridworker.js, so the worker build
+// reports nothing at all; the sync fallback is the same maths on one thread.
+// Numbers from this mode are upper bounds, not the app's timings.
+const QUERY = new URLSearchParams(location.search);
+if (QUERY.has('sync')) { window.Worker = undefined; console.log('[bench] worker disabled (sync grid path)'); }
+
 const rows = document.getElementById('rows');
 const out = document.getElementById('out');
 const result = {};
@@ -41,11 +48,14 @@ const add = (name, ms, detail) => rows.insertAdjacentHTML('beforeend',
   `<tr><td>${name}</td><td class="num">${ms.toFixed(1)} ms</td><td>${detail || ''}</td></tr>`);
 
 try {
+  // `?file=` benchmarks another generated workspace, e.g.
+  // dev/scale-bench.html?file=dev/workspace_synthetic_3200_229_named_unique.json
+  const file = new URLSearchParams(location.search).get('file') || 'dev/workspace_synthetic_1400_100.json';
   const tFetch = performance.now();
-  const text = await (await fetch('dev/workspace_synthetic_1400_100.json', { cache: 'no-store' })).text();
+  const text = await (await fetch(file, { cache: 'no-store' })).text();
   const fetchMs = performance.now() - tFetch;
   result.fetchMs = fetchMs;
-  add('fetch 3.1 MB JSON over HTTP', fetchMs, `${(new TextEncoder().encode(text).length / 1048576).toFixed(2)} MiB`);
+  add('fetch JSON over HTTP', fetchMs, `${(new TextEncoder().encode(text).length / 1048576).toFixed(2)} MiB — ${file.split('/').pop()}`);
 
   const tParse = performance.now();
   const parsed = JSON.parse(text);

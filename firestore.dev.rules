@@ -83,6 +83,27 @@ service cloud.firestore {
             || request.resource.data.editors == resource.data.editors);
 
       allow delete: if isOwner(resource.data);
+
+      // 2.3.13.1: chunked workspaces. A chunk is meaningless without its
+      // parent's manifest, so every chunk permission is derived from the
+      // PARENT document, read server-side with get(). Without that get(), a
+      // signed-in stranger could write into any workspace's chunks.
+      //
+      // Read is open to signed-in users for the same reason the workspace
+      // document is: shared links. Write and delete need owner or editor.
+      match /chunks/{chunkId} {
+        allow read: if signedIn();
+
+        allow create, update: if signedIn()
+          && (request.auth.uid == get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId
+              || (emailOf() != null
+                  && emailOf() in get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.editors));
+
+        allow delete: if signedIn()
+          && (request.auth.uid == get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId
+              || (emailOf() != null
+                  && emailOf() in get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.editors));
+      }
     }
 
     match /config/{docId} {

@@ -322,6 +322,10 @@
                 <button id="importWorkspaceBtn" class="action-btn secondary" style="flex: 1;" title="Upload Backup JSON">⬆️ Import</button>
                 <input type="file" id="importFileInput" accept=".json" style="display: none;">
             </div>
+            <div id="storageMeter" class="storage-meter" style="display: none;" data-level="ok">
+                <div class="sm-head"><span>Workspace size</span><span id="smText">—</span></div>
+                <div class="sm-track"><div id="smFill" class="sm-fill" data-level="ok" style="width: 0%;"></div></div>
+            </div>
             <div class="advanced-toggle" id="toggleAdvancedBtn">Advanced / Paste ID</div>
             <div id="advancedInputBlock" class="advanced-input">
                 <div id="currentWorkspaceIdDisplay" style="font-size: 11px; padding: 6px 8px; background: #fff; border: 1px solid #ced4da; border-radius: 4px; margin-bottom: 6px; word-break: break-all; font-family: monospace; cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: 4px;" title="Click to copy">

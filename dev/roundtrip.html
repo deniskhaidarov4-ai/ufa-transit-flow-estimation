@@ -29,9 +29,9 @@ envelope back through <code>getWorkspaceDoc</code>, decodes it, and compares sha
 <script type="module">
 import { state } from '../state.js';
 import { applyHydratedWorkspace } from '../hydration.js';
-import { saveState, getWorkspaceDoc } from '../firebase.local.js';
+import { saveState, getWorkspaceDoc, readChunkParts } from '../firebase.local.js';
 import { buildWorkspacePayload } from '../workspacePayload.js';
-import { decodeWorkspaceData, sha256Hex, byteLength } from '../workspaceCodec.js';
+import { decodeWorkspaceData, decodeChunkedWorkspace, isChunkedManifest, chunkedStoredBytes, sha256Hex, byteLength } from '../workspaceCodec.js';
 
 const rows = document.getElementById('rows');
 const out = document.getElementById('out');
@@ -48,7 +48,10 @@ try {
   state.isViewingShared = false;
   state.isWorkspaceLocked = false;
 
-  const text = await (await fetch('dev/workspace_synthetic_1400_100.json', { cache: 'no-store' })).text();
+  // `?file=` selects another generated workspace, e.g. the Cyrillic-name
+  // variant: dev/roundtrip.html?file=dev/workspace_synthetic_1400_100_named.json
+  const file = new URLSearchParams(location.search).get('file') || 'dev/workspace_synthetic_1400_100.json';
+  const text = await (await fetch(file, { cache: 'no-store' })).text();
   // Clear the dev store so the poll below can only see the write we trigger.
   localStorage.removeItem('dev_workspaces');
   localStorage.removeItem('dev_backup');
@@ -58,33 +61,41 @@ try {
   let routes = 0;
   for (const op of Object.values(state.operators)) routes += Object.keys(op.routes).length;
   add('hydrated', `${Object.keys(state.stopDatabase).length} stops`, `${routes} routes, ${Object.keys(state.segmentCache).length} segments`);
+  add('fixture', file.split('/').pop(), `${byteLength(text).toLocaleString()} B JSON`);
 
   // The payload the app would save, captured before the save call.
   const expectedJson = JSON.stringify(buildWorkspacePayload());
   const expectedHash = await sha256Hex(expectedJson);
+  add('app payload', `${byteLength(expectedJson).toLocaleString()} B`, `JSON as saveState serializes it (${(byteLength(expectedJson) / 1048576).toFixed(2)} MiB)`);
 
   const t0 = performance.now();
   await saveState(true);
   // saveState resolves before its 1 s debounce; wait for the write.
-  let stored = null;
   for (let i = 0; i < 60; i++) {
     await new Promise(r => setTimeout(r, 100));
     const snap = await getWorkspaceDoc('ws_local');
-    stored = snap.exists() ? snap.data().data : null;
-    if (stored) break;
+    if (snap.exists() && (snap.data().data || snap.data().manifest)) break;
   }
   const saveWallMs = performance.now() - t0;
-  if (!stored) throw new Error('nothing was stored');
-  add('saveState -> stored', `${saveWallMs.toFixed(0)} ms`, `includes the 1,000 ms debounce; envelope ${byteLength(stored).toLocaleString()} B`);
+  add('saveState -> stored', `${saveWallMs.toFixed(0)} ms`, 'includes the 1,000 ms debounce');
 
   // Give the debounced write its full window, then read what actually landed.
   await new Promise(r => setTimeout(r, 1200));
-  const snap2 = await getWorkspaceDoc('ws_local');
-  const envelope = snap2.data().data;
-  result.storedBytes = byteLength(envelope);
-  add('stored document field', `${result.storedBytes.toLocaleString()} B`, `${(result.storedBytes / 1048576 * 100).toFixed(1)}% of the 1 MiB Firestore limit`);
+  const doc = (await getWorkspaceDoc('ws_local')).data();
 
-  const decoded = await decodeWorkspaceData(envelope);
+  // Either shape is valid: one `data` envelope, or a manifest plus chunk keys.
+  let decoded;
+  if (isChunkedManifest(doc.manifest)) {
+    const parts = readChunkParts('ws_local', doc.manifest.chunkCount);
+    result.storedBytes = chunkedStoredBytes(doc.manifest, parts);
+    add('stored', `${result.storedBytes.toLocaleString()} B`, `${parts.length} chunks (manifest + ${parts.length} parts), limit is per document`);
+    decoded = await decodeChunkedWorkspace(doc.manifest, parts);
+  } else {
+    if (!doc.data) throw new Error('nothing was stored');
+    result.storedBytes = byteLength(doc.data);
+    add('stored document field', `${result.storedBytes.toLocaleString()} B`, `${(result.storedBytes / 1048576 * 100).toFixed(1)}% of the 1 MiB Firestore limit`);
+    decoded = await decodeWorkspaceData(doc.data);
+  }
   const reopenedJson = JSON.stringify(decoded);
   const reopenedHash = await sha256Hex(reopenedJson);
   result.expectedHash = expectedHash;

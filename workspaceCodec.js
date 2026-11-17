@@ -27,6 +27,21 @@
 export const WORKSPACE_ENCODING = 'gzip+base64';
 export const IDENTITY_ENCODING = 'identity';
 
+// 2.3.13.1: a workspace can also be split across `workspaces/{id}/chunks/{seq}`.
+// The manifest lives on the workspace document and is the only thing that says
+// how many parts there are, so a reader never has to guess.
+export const CHUNKED_ENCODING = 'gzip+base64+chunks';
+
+// Base64 characters per chunk. 600,000 chars is a ~450 KB binary part; the
+// manifest adds ~200 B. Kept well under 1 MiB so Firestore's own overhead and
+// the surrounding fields cannot tip a chunk over the cap.
+export const DEFAULT_CHUNK_CHARS = 600000;
+
+// Shard above this. 700 KB is ~67% of the document cap: below it a single
+// document is simpler, atomic and one read. Measured capacity for a single
+// document is ~2,550 stops, so this trips at ~1,750 stops.
+export const SHARD_THRESHOLD_BYTES = 700000;
+
 // Firestore's hard per-document cap. Keep a margin: the document also carries
 // ownerId/editors, and Firestore counts field names and its own overhead.
 export const FIRESTORE_DOC_LIMIT = 1048576;
@@ -93,26 +108,132 @@ export function isWorkspaceEnvelope(raw) {
  * Callers must JSON.stringify synchronously at save time (hard invariant 3);
  * this function only transforms that captured string.
  */
-export async function encodeWorkspaceData(payloadStr, schemaVersion) {
+/**
+ * Encode once, and decide how it will be stored.
+ *
+ * Returns one of two shapes, both carrying the same sha256 of the same payload:
+ *
+ *   { mode: 'single',  envelope, bytes }
+ *   { mode: 'chunks',  envelope, manifest, parts, bytes }
+ *
+ * `envelope` is always the complete single-document string, so the localStorage
+ * backup, the harness and the legacy read path keep working unchanged. `parts`
+ * is that same base64 body sliced on 4-character boundaries, which is why
+ * reassembly is a plain concatenation and no per-part framing is needed.
+ *
+ * Chunking only kicks in when the single envelope would not fit comfortably in
+ * a Firestore document (SHARD_THRESHOLD_BYTES). Below that there is nothing to
+ * gain: one document is atomic, one read, no new path.
+ */
+export async function encodeWorkspaceForStorage(payloadStr, schemaVersion, opts = {}) {
+    const threshold = opts.shardThreshold ?? SHARD_THRESHOLD_BYTES;
+    const chunkChars = Math.max(4, (opts.chunkChars ?? DEFAULT_CHUNK_CHARS) - (opts.chunkChars ?? DEFAULT_CHUNK_CHARS) % 4);
     const sha256 = await sha256Hex(payloadStr);
+    const rawBytes = byteLength(payloadStr);
+
     if (!hasCompression) {
         console.warn('[workspaceCodec] CompressionStream unavailable — storing the payload uncompressed. Large workspaces may exceed the Firestore document limit.');
-        return JSON.stringify({
+        const envelope = JSON.stringify({
             schemaVersion,
             encoding: IDENTITY_ENCODING,
             sha256,
-            rawBytes: byteLength(payloadStr),
+            rawBytes,
             payload: payloadStr
         });
+        return { mode: 'single', envelope, bytes: byteLength(envelope), sha256, rawBytes, compression: false };
     }
-    const gz = await gzip(utf8Bytes(payloadStr));
-    return JSON.stringify({
+
+    const b64 = toBase64(await gzip(utf8Bytes(payloadStr)));
+    const envelope = JSON.stringify({
         schemaVersion,
         encoding: WORKSPACE_ENCODING,
         sha256,
-        rawBytes: byteLength(payloadStr),
-        payload: toBase64(gz)
+        rawBytes,
+        payload: b64
     });
+    const bytes = byteLength(envelope);
+    if (bytes <= threshold) {
+        return { mode: 'single', envelope, bytes, sha256, rawBytes, compression: true };
+    }
+
+    const parts = [];
+    for (let i = 0, seq = 0; i < b64.length; i += chunkChars, seq++) {
+        parts.push({ seq, part: b64.slice(i, i + chunkChars) });
+    }
+    const manifest = {
+        schemaVersion,
+        encoding: CHUNKED_ENCODING,
+        sha256,
+        rawBytes,
+        totalChars: b64.length,
+        chunkCount: parts.length,
+        chunkChars
+    };
+    return {
+        mode: 'chunks',
+        envelope,
+        manifest,
+        parts,
+        bytes: chunkedStoredBytes(manifest, parts),
+        sha256,
+        rawBytes,
+        compression: true
+    };
+}
+
+/** Bytes actually stored: the manifest document plus every chunk part. */
+export function chunkedStoredBytes(manifest, parts) {
+    return byteLength(JSON.stringify(manifest))
+        + parts.reduce((n, p) => n + byteLength(p.part || ''), 0);
+}
+
+/** True if a Firestore workspace document holds a chunk manifest. */
+export function isChunkedManifest(obj) {
+    return !!obj && typeof obj === 'object' && obj.encoding === CHUNKED_ENCODING;
+}
+
+/**
+ * Decode a chunked workspace: manifest + parts (any order, `seq` decides).
+ *
+ * Fails loudly on a missing part, a duplicate/extra sequence number, or a
+ * sha256 mismatch, because silently hydrating a half-reassembled workspace is
+ * how the next autosave overwrites the real one.
+ */
+export async function decodeChunkedWorkspace(manifest, parts) {
+    if (!isChunkedManifest(manifest)) {
+        throw new Error('Stored workspace is not a chunk manifest.');
+    }
+    const expected = Number(manifest.chunkCount);
+    if (!Number.isInteger(expected) || expected < 1) {
+        throw new Error('Chunk manifest has no usable chunkCount.');
+    }
+    const list = (parts || []).map(p => ({ seq: Number(p.seq), part: String(p.part ?? '') }));
+    if (list.length !== expected) {
+        throw new Error(`Workspace is missing chunks: manifest says ${expected}, found ${list.length}. Nothing was loaded.`);
+    }
+    list.sort((a, b) => a.seq - b.seq);
+    for (let i = 0; i < list.length; i++) {
+        if (list[i].seq !== i) throw new Error(`Workspace chunks are not contiguous: expected ${i}, got ${list[i].seq}. Nothing was loaded.`);
+    }
+    if (!hasDecompression) throw new Error('This browser cannot decompress a gzip workspace (DecompressionStream unavailable).');
+    const payloadStr = new TextDecoder().decode(await gunzip(fromBase64(list.map(p => p.part).join(''))));
+    if (manifest.sha256) {
+        const actual = await sha256Hex(payloadStr);
+        if (actual && actual !== manifest.sha256) {
+            throw new Error('Workspace payload failed its integrity check (sha256 mismatch). Nothing was loaded.');
+        }
+    }
+    const inner = JSON.parse(payloadStr);
+    if (!inner || typeof inner !== 'object' || Array.isArray(inner)) {
+        throw new Error('Workspace payload is not a JSON object.');
+    }
+    return inner;
+}
+
+/** Single-document envelope string (legacy callers, the local backup, tests). */
+export async function encodeWorkspaceData(payloadStr, schemaVersion) {
+    const result = await encodeWorkspaceForStorage(payloadStr, schemaVersion, { shardThreshold: Infinity });
+    return result.envelope;
 }
 
 /**
@@ -167,6 +288,37 @@ export async function decodeWorkspaceData(raw) {
         throw new Error('Workspace payload is not a JSON object.');
     }
     return inner;
+}
+
+/**
+ * Turn a byte count into what the sidebar shows.
+ *
+ * The number that matters is the Firestore document cap, not the payload size:
+ * the stored value is one string field in one document. Thresholds are the same
+ * ones the save path warns on, so the UI and the console never disagree.
+ *
+ * Pure — no DOM. `storageMeter.js` renders the result.
+ */
+export function describeStorageUsage(bytes) {
+    const safeBytes = Math.max(0, Math.round(bytes || 0));
+    const percent = safeBytes / FIRESTORE_DOC_LIMIT * 100;
+    let level = 'ok';
+    if (safeBytes >= FIRESTORE_DOC_LIMIT) level = 'over';
+    else if (safeBytes > FIRESTORE_SAFE_BYTES) level = 'warn';
+
+    const kb = safeBytes / 1024;
+    const label = `${kb < 100 ? kb.toFixed(1) : kb.toFixed(0)} KB · ${percent.toFixed(0)}% of 1 MiB`;
+
+    const remaining = FIRESTORE_DOC_LIMIT - safeBytes;
+    let detail;
+    if (level === 'over') {
+        detail = `${safeBytes.toLocaleString()} B — ${(-remaining).toLocaleString()} B over the 1 MiB Firestore document limit. Saving to the cloud will fail; export a JSON backup before adding more.`;
+    } else if (level === 'warn') {
+        detail = `${safeBytes.toLocaleString()} B — ${remaining.toLocaleString()} B left before the 1 MiB Firestore document limit. Past ~900 KB a workspace is one bad edit away from not saving.`;
+    } else {
+        detail = `${safeBytes.toLocaleString()} B of the 1 MiB Firestore document limit; ${remaining.toLocaleString()} B (${(100 - percent).toFixed(0)}%) left. Measured headroom at the current network density is about 2,550 stops.`;
+    }
+    return { bytes: safeBytes, percent, level, label, detail, remaining };
 }
 
 // Diagnostics: what a stored envelope costs before it reaches Firestore.

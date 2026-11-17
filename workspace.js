@@ -1,5 +1,5 @@
 import { state, SCHEMA_VERSION } from './state.js';
-import { saveState, buildWorkspacePayload, migrateStopDatabase, getWorkspaceDoc, setWorkspaceDoc, deleteWorkspaceDoc } from './firebase.js';
+import { saveState, buildWorkspacePayload, migrateStopDatabase, getWorkspaceDoc, setWorkspaceDoc, deleteWorkspaceDoc, writeWorkspacePayload } from './firebase.js';
 import { migrateWorkspacePayload } from './hydration.js';
 import { encodeWorkspaceData } from './workspaceCodec.js';
 import { syncSlidersToDOM } from './ui.js';
@@ -50,6 +50,7 @@ async function createBlankWorkspaceInDb(name) {
     await setWorkspaceDoc(newId, {
         ownerId: state.currentUserId,
         editors: [],
+        name,
         data: await encodeWorkspaceData(JSON.stringify(payload), SCHEMA_VERSION)
     });
     return newId;
@@ -67,7 +68,11 @@ window.forkWorkspace = async function() {
         const payload = buildWorkspacePayload();
         payload.workspaceName = newName;
         const newId = generateId();
-        await setWorkspaceDoc(newId, { ownerId: state.currentUserId, editors: [], data: await encodeWorkspaceData(JSON.stringify(payload), SCHEMA_VERSION) });
+        // Same storage rule as a normal save: a fork of a big workspace must
+        // not be the one write that hits the 1 MiB document cap.
+        await writeWorkspacePayload(newId, JSON.stringify(payload), {
+            ownerId: state.currentUserId, editors: [], name: newName
+        });
         localStorage.setItem('myWorkspaceId', newId);
         window.location.href = `${window.location.pathname}?workspace=${newId}`;
     } catch(e) { console.error(e); alert("Fork failed: " + e.message); }

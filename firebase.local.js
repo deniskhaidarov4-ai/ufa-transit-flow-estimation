@@ -20,7 +20,11 @@ import { initLayerGroups, updateAllLayerVisibilities } from './map.js';
 import { applyHydratedWorkspace, migrateStopDatabase, runBeta0MigrationIfNeeded } from './hydration.js';
 import { computeEffectiveGrids } from './baseline.js';
 import { buildWorkspacePayload } from './workspacePayload.js';
-import { encodeWorkspaceData, decodeWorkspaceData, byteLength } from './workspaceCodec.js';
+import {
+    encodeWorkspaceData, decodeWorkspaceData, encodeWorkspaceForStorage,
+    decodeChunkedWorkspace, isChunkedManifest, chunkedStoredBytes, byteLength
+} from './workspaceCodec.js';
+import { updateStorageMeter } from './storageMeter.js';
 
 export { migrateStopDatabase, buildWorkspacePayload };
 
@@ -59,6 +63,64 @@ export async function deleteWorkspaceDoc(id) {
     const store = readStore();
     delete store[id];
     writeStore(store);
+    removeChunkKeys(id, 0);
+}
+
+// ── chunk sharding (2.3.13.1) ────────────────────────────────────
+// A mirror of the cloud layout, one localStorage key per "document":
+//   dev_workspaces[id] = { ownerId, editors, name, manifest | data }
+//   dev_chunk_<id>_<seq> = base64 part
+// The point is that the app runs the same split/reassembly path in TEST MODE
+// that it runs in the cloud, so the path is exercised without credentials.
+const CHUNK_PREFIX = 'dev_chunk_';
+
+function chunkKey(id, seq) { return `${CHUNK_PREFIX}${id}_${seq}`; }
+
+export function readChunkParts(id, count) {
+    const parts = [];
+    for (let seq = 0; seq < count; seq++) {
+        const part = localStorage.getItem(chunkKey(id, seq));
+        if (part !== null) parts.push({ seq, part });
+    }
+    return parts;
+}
+
+function removeChunkKeys(id, fromSeq) {
+    let removed = 0;
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+        const key = localStorage.key(i);
+        if (!key || !key.startsWith(`${CHUNK_PREFIX}${id}_`)) continue;
+        const seq = Number(key.slice(`${CHUNK_PREFIX}${id}_`.length));
+        if (Number.isFinite(seq) && seq >= fromSeq) { localStorage.removeItem(key); removed++; }
+    }
+    return removed;
+}
+
+export async function writeWorkspaceRecord(id, encoded, meta) {
+    const store = readStore();
+    const previousChunks = store[id]?.manifest?.chunkCount || 0;
+
+    if (encoded.mode !== 'chunks') {
+        store[id] = { ...meta, data: encoded.envelope };
+        writeStore(store);
+        if (previousChunks > 0) removeChunkKeys(id, 0);
+        return { mode: 'single' };
+    }
+
+    const manifestKey = `${CHUNK_PREFIX}${id}_manifest`;
+    // Keep the old manifest readable until the new parts are all in place.
+    localStorage.removeItem(manifestKey);
+    for (const { seq, part } of encoded.parts) localStorage.setItem(chunkKey(id, seq), part);
+    store[id] = { ...meta, manifest: encoded.manifest };
+    writeStore(store);
+    if (previousChunks > encoded.parts.length) removeChunkKeys(id, encoded.parts.length);
+    return { mode: 'chunks', chunkCount: encoded.parts.length };
+}
+
+export async function writeWorkspacePayload(id, payloadStr, meta) {
+    const encoded = await encodeWorkspaceForStorage(payloadStr, SCHEMA_VERSION);
+    await writeWorkspaceRecord(id, encoded, meta);
+    return encoded;
 }
 
 // ── global config (Overpass mirrors) ────────────────────────────
@@ -134,8 +196,18 @@ async function hydrateFromStore() {
     let decodeMs = 0;
     try {
         const decodeStarted = performance.now();
-        parsed = await decodeWorkspaceData(snap.data().data);
+        const docData = snap.data();
+        let storedBytes;
+        if (isChunkedManifest(docData.manifest)) {
+            const parts = readChunkParts(WS_ID, docData.manifest.chunkCount);
+            parsed = await decodeChunkedWorkspace(docData.manifest, parts);
+            storedBytes = chunkedStoredBytes(docData.manifest, parts);
+        } else {
+            parsed = await decodeWorkspaceData(docData.data);
+            storedBytes = byteLength(docData.data);
+        }
         decodeMs = performance.now() - decodeStarted;
+        updateStorageMeter(storedBytes, 'loaded (TEST MODE)');
     } catch (e) {
         console.error('[dev] workspace payload could not be decoded', e);
         state.isHydrated = true;
@@ -203,7 +275,11 @@ export async function loadWorkspaceList() {
     }
 
     let name = 'Local Dev Workspace';
-    try { name = (await decodeWorkspaceData(store[WS_ID].data)).workspaceName || name; } catch (e) {}
+    if (typeof store[WS_ID].name === 'string' && store[WS_ID].name) {
+        name = store[WS_ID].name;
+    } else if (!isChunkedManifest(store[WS_ID].manifest)) {
+        try { name = (await decodeWorkspaceData(store[WS_ID].data)).workspaceName || name; } catch (e) {}
+    }
 
     state.allMyWorkspaces = [{ id: WS_ID, name, role: 'owner' }];
     state.activeWorkspaceId = WS_ID;
@@ -236,22 +312,24 @@ export async function saveState(force = false) {
     if (!state.isHydrated) { console.warn('[dev] Save blocked: workspace is not hydrated yet.'); return; }
 
     // Same synchronous-serialization invariant as the cloud backend.
-    const payloadStr = JSON.stringify(buildWorkspacePayload());
+    const payload = buildWorkspacePayload();
+    const payloadStr = JSON.stringify(payload);
     const schemaVersion = SCHEMA_VERSION;
     const seq = ++_saveSeq;
 
     state._isSavingDebounced = true;
     clearTimeout(window.saveTimeout);
 
-    let envelope;
+    let encoded;
     try {
-        envelope = await encodeWorkspaceData(payloadStr, schemaVersion);
+        encoded = await encodeWorkspaceForStorage(payloadStr, schemaVersion);
     } catch (e) {
         console.error('[dev] save aborted: encoding failed', e);
         state._isSavingDebounced = false;
         return;
     }
     if (seq !== _saveSeq) return;
+    const envelope = encoded.envelope;
 
     try {
         localStorage.setItem(KEY_BACKUP, envelope);
@@ -265,14 +343,15 @@ export async function saveState(force = false) {
             // Keep the stored name in step with a rename.
             const store = readStore();
             const existing = store[WS_ID];
-            store[WS_ID] = {
+            await writeWorkspaceRecord(WS_ID, encoded, {
                 ownerId: DEV_USER,
                 editors: [],
-                data: envelope
-            };
-            writeStore(store);
+                name: payload.workspaceName || 'Local Dev Workspace'
+            });
             state._cloudStopCount = Object.keys(state.stopDatabase).length;
-            banner(BANNER_TEXT + '  ·  saved ' + new Date().toLocaleTimeString() + '  ·  ' + (byteLength(envelope) / 1024).toFixed(0) + ' KiB');
+            const savedBytes = encoded.bytes;
+            updateStorageMeter(savedBytes, 'saved (TEST MODE)');
+            banner(BANNER_TEXT + '  ·  saved ' + new Date().toLocaleTimeString() + '  ·  ' + (savedBytes / 1024).toFixed(0) + ' KiB');
             setTimeout(() => banner(BANNER_TEXT), 1200);
             if (!existing) console.warn('[dev] saved into a workspace that had vanished; recreated it');
         } catch (e) {
@@ -307,14 +386,19 @@ window.__devReset = async function () {
     localStorage.removeItem(KEY_WS);
     localStorage.removeItem(KEY_BACKUP);
     localStorage.removeItem('myWorkspaceId');
-    console.log('[dev] workspace store cleared — reloading');
+    removeChunkKeys(WS_ID, 0);
+    console.log('[dev] workspace store cleared (including chunks) — reloading');
     location.reload();
 };
 
+// Returns the PAYLOAD (what dev-fixture.json wants), not the stored envelope:
+// the payload is shape-independent, so this works whether the workspace is one
+// document or a manifest plus chunks. Before 2.3.13.1 it returned the raw
+// `data` field, which a chunked workspace does not have — it produced "null".
 window.__devExport = function () {
-    const raw = readStore()[WS_ID]?.data || 'null';
-    console.log('[dev] current stored payload:');
-    return raw;
+    const payload = JSON.stringify(buildWorkspacePayload());
+    console.log('[dev] current payload (paste into dev-fixture.json):');
+    return payload;
 };
 
 window.__devStatus = function () {

@@ -51,3 +51,5 @@ export function migrateStopDatabase(dbData) { return pick().migrateStopDatabase(
 export function getWorkspaceDoc(id) { return pick().getWorkspaceDoc(id); }
 export function setWorkspaceDoc(id, data) { return pick().setWorkspaceDoc(id, data); }
 export function deleteWorkspaceDoc(id) { return pick().deleteWorkspaceDoc(id); }
+export function writeWorkspacePayload(id, payloadStr, meta) { return pick().writeWorkspacePayload(id, payloadStr, meta); }
+export function writeWorkspaceRecord(id, encoded, meta) { return pick().writeWorkspaceRecord(id, encoded, meta); }

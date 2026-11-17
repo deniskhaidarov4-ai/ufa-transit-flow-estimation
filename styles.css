@@ -204,3 +204,39 @@ th { background: #f1f3f5; font-weight: 600; color: #495057; }
 .mirror-row .status-dot.success { background: #198754; }
 .mirror-row .status-dot.error { background: #dc3545; }
 @keyframes pulse { 0% { opacity: 1; } 50% { opacity: 0.4; } 100% { opacity: 1; } }
+/* ── Workspace size meter (2.3.13) ───────────────────────────────
+   The stored payload against the 1 MiB Firestore document cap.
+   Colors are the same three states as describeStorageUsage(). */
+.storage-meter {
+    margin: 6px 0 2px;
+    padding: 6px 8px;
+    border: 1px solid #dee2e6;
+    border-radius: 6px;
+    background: #fff;
+    font-size: 11px;
+}
+.storage-meter .sm-head {
+    display: flex;
+    justify-content: space-between;
+    gap: 6px;
+    color: #495057;
+    font-weight: bold;
+    margin-bottom: 5px;
+}
+.storage-meter .sm-track {
+    height: 5px;
+    border-radius: 3px;
+    background: #e9ecef;
+    overflow: hidden;
+}
+.storage-meter .sm-fill {
+    height: 100%;
+    width: 0;
+    border-radius: 3px;
+    background: #198754;
+    transition: width 0.25s ease, background-color 0.25s ease;
+}
+.storage-meter .sm-fill[data-level="warn"] { background: #fd7e14; }
+.storage-meter .sm-fill[data-level="over"] { background: #dc3545; }
+.storage-meter[data-level="warn"] { border-color: #ffd8a8; }
+.storage-meter[data-level="over"] { border-color: #f1aeb5; background: #fff5f5; }

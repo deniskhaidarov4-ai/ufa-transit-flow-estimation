@@ -3,11 +3,16 @@ import { USE_LOCAL_BACKEND } from './backendHost.js';
 import { initLayerGroups, updateAllLayerVisibilities } from './map.js';
 import { applyHydratedWorkspace, migrateStopDatabase, runBeta0MigrationIfNeeded } from './hydration.js';
 import { computeEffectiveGrids } from './baseline.js';
-import { encodeWorkspaceData, decodeWorkspaceData, byteLength, FIRESTORE_DOC_LIMIT } from './workspaceCodec.js';
+import {
+    encodeWorkspaceData, decodeWorkspaceData, encodeWorkspaceForStorage,
+    decodeChunkedWorkspace, isChunkedManifest, chunkedStoredBytes,
+    byteLength, FIRESTORE_DOC_LIMIT, SHARD_THRESHOLD_BYTES
+} from './workspaceCodec.js';
+import { updateStorageMeter } from './storageMeter.js';
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut, setPersistence, browserLocalPersistence } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { getFirestore, doc, setDoc, getDoc, getDocs, collection, query, where, updateDoc, onSnapshot, deleteDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { getFirestore, doc, setDoc, getDoc, getDocs, collection, query, where, updateDoc, onSnapshot, deleteDoc, writeBatch } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 // v2.3.11.5: config moved to firebaseProject.js and selected by hostname, so a
 // dev host talks to the dev project and only the production host talks to prod.
@@ -97,16 +102,18 @@ export async function saveState(force = false) {
 
     // Hard invariant 3: serialize the captured state synchronously. Only the
     // transform below is async.
-    const payloadStr = JSON.stringify(buildWorkspacePayload());
+    const payload = buildWorkspacePayload();
+    const payloadStr = JSON.stringify(payload);
     const schemaVersion = SCHEMA_VERSION;
+    const workspaceName = payload.workspaceName || 'Workspace';
     const seq = ++_saveSeq;
 
     state._isSavingDebounced = true;
     clearTimeout(window.saveTimeout);
 
-    let envelope;
+    let encoded;
     try {
-        envelope = await encodeWorkspaceData(payloadStr, schemaVersion);
+        encoded = await encodeWorkspaceForStorage(payloadStr, schemaVersion);
     } catch (e) {
         console.error('Save aborted: workspace encoding failed.', e);
         state._isSavingDebounced = false;
@@ -115,7 +122,9 @@ export async function saveState(force = false) {
     if (seq !== _saveSeq) return;
 
     try {
-        localStorage.setItem('backup_' + state.activeWorkspaceId, envelope);
+        // The rolling local backup stays a single envelope: it is local, it is
+        // disposable, and one key is easier to restore than N.
+        localStorage.setItem('backup_' + state.activeWorkspaceId, encoded.envelope);
     } catch (e) {
         // The rolling local backup is a convenience; Firestore is the source
         // of truth. Say so rather than failing the save.
@@ -125,15 +134,17 @@ export async function saveState(force = false) {
     window.saveTimeout = setTimeout(async () => {
         if (seq !== _saveSeq) return;
         try { 
-            await setDoc(doc(db, "workspaces", state.activeWorkspaceId), { 
-                data: envelope,
-                ownerId: state.currentWorkspaceOwnerId, 
-                editors: state.currentWorkspaceEditors 
-            }); 
+            await writeWorkspaceRecord(state.activeWorkspaceId, encoded, {
+                ownerId: state.currentWorkspaceOwnerId,
+                editors: state.currentWorkspaceEditors,
+                name: workspaceName
+            });
             state._cloudStopCount = Object.keys(state.stopDatabase).length;
-            const bytes = byteLength(envelope);
-            if (bytes > 900000) {
-                console.warn(`[save] workspace document is ${(bytes / FIRESTORE_DOC_LIMIT * 100).toFixed(1)}% of the 1 MiB Firestore limit (${bytes} bytes). Split it or trim segmentCache before adding much more.`);
+            updateStorageMeter(encoded.bytes, 'saved');
+            if (encoded.mode === 'chunks') {
+                console.log(`[save] workspace stored in ${encoded.parts.length} chunks (${encoded.bytes} B total); single-document limit is ${FIRESTORE_DOC_LIMIT} B.`);
+            } else if (encoded.bytes > SHARD_THRESHOLD_BYTES * 0.9) {
+                console.warn(`[save] workspace document is ${(encoded.bytes / FIRESTORE_DOC_LIMIT * 100).toFixed(1)}% of the 1 MiB limit (${encoded.bytes} B); it will be sharded at ${SHARD_THRESHOLD_BYTES} B.`);
             }
         } catch (e) {
             console.error(e);
@@ -172,8 +183,22 @@ export function setupRealtimeListener() {
             }
             
             const decodeStarted = performance.now();
-            let parsed = await decodeWorkspaceData(docData.data);
+            let parsed;
+            let storedBytes;
+            if (isChunkedManifest(docData.manifest)) {
+                const partsSnap = await getDocs(collection(db, 'workspaces', state.activeWorkspaceId, 'chunks'));
+                const parts = partsSnap.docs.map(d => ({ seq: d.data().seq ?? Number(d.id), part: d.data().part }));
+                parsed = await decodeChunkedWorkspace(docData.manifest, parts);
+                storedBytes = chunkedStoredBytes(docData.manifest, parts);
+                state._chunkCount = docData.manifest.chunkCount;
+            } else {
+                parsed = await decodeWorkspaceData(docData.data);
+                storedBytes = byteLength(docData.data);
+                state._chunkCount = 0;
+            }
             const decodeMs = performance.now() - decodeStarted;
+            // Show what this workspace costs before it is edited again.
+            updateStorageMeter(storedBytes, 'loaded');
 
             const incomingSchema = parsed.schemaVersion || 1;
             if (incomingSchema > SCHEMA_VERSION) {
@@ -302,20 +327,26 @@ export async function loadWorkspaceList() {
         const qEditor = query(collection(db, "workspaces"), where("editors", "array-contains", state.currentUserEmail));
         const snapEditor = await getDocs(qEditor);
         
-        async function workspaceNameOf(dataStr) {
+        // The dropdown must not read chunks just to show a name. New saves
+        // carry `name` on the document; older workspaces fall back to decoding
+        // the single envelope, and a chunked workspace without a name shows
+        // "Untitled" rather than pulling every chunk.
+        async function workspaceNameOf(docData) {
+            if (docData && typeof docData.name === 'string' && docData.name) return docData.name;
+            if (docData && isChunkedManifest(docData.manifest)) return "Untitled";
             try {
-                const parsed = await decodeWorkspaceData(dataStr);
+                const parsed = await decodeWorkspaceData(docData && docData.data);
                 return parsed.workspaceName || "Untitled";
             } catch (e) { return "Untitled"; }
         }
 
         state.allMyWorkspaces = [];
         for (const d of snapOwn.docs) {
-            state.allMyWorkspaces.push({ id: d.id, name: await workspaceNameOf(d.data().data), role: 'owner' });
+            state.allMyWorkspaces.push({ id: d.id, name: await workspaceNameOf(d.data()), role: 'owner' });
         }
         for (const d of snapEditor.docs) {
             if (state.allMyWorkspaces.find(w => w.id === d.id)) continue;
-            state.allMyWorkspaces.push({ id: d.id, name: (await workspaceNameOf(d.data().data)) + " (Shared)", role: 'editor' });
+            state.allMyWorkspaces.push({ id: d.id, name: (await workspaceNameOf(d.data())) + " (Shared)", role: 'editor' });
         }
 
         const urlParams = new URLSearchParams(window.location.search); 
@@ -331,7 +362,7 @@ export async function loadWorkspaceList() {
                 const d = snap.data();
                 if (d.ownerId) continue;
                 await updateDoc(doc(db, "workspaces", cid), { ownerId: state.currentUserId });
-                const wsName = await workspaceNameOf(d.data);
+                const wsName = await workspaceNameOf(d);
                 state.allMyWorkspaces.push({ id: cid, name: wsName + " (Recovered)", role: 'owner' });
                 knownIds.add(cid);
                 console.log("Recovered orphaned workspace:", cid);
@@ -342,7 +373,7 @@ export async function loadWorkspaceList() {
             const newId = 'ws_' + Math.random().toString(36).substr(2, 9) + Date.now().toString(36);
             const defaultOperators = { "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, creator: state.currentUserEmail || "", category: "current", color: "#0d6efd", annualRidership: 0 } } } };
             const initialData = JSON.stringify({ schemaVersion: SCHEMA_VERSION, workspaceName: "My First Workspace", operators: defaultOperators, stopDatabase: {}, segmentCache: {}, inventoryMode: false });
-            await setDoc(doc(db, "workspaces", newId), { ownerId: state.currentUserId, editors: [], data: await encodeWorkspaceData(initialData, SCHEMA_VERSION) });
+            await setDoc(doc(db, "workspaces", newId), { ownerId: state.currentUserId, editors: [], name: "My First Workspace", data: await encodeWorkspaceData(initialData, SCHEMA_VERSION) });
             state.allMyWorkspaces.push({ id: newId, name: "My First Workspace", role: 'owner' });
         }
 
@@ -379,6 +410,90 @@ export function setWorkspaceDoc(id, data) {
     return setDoc(doc(db, "workspaces", id), data);
 }
 
-export function deleteWorkspaceDoc(id) {
+// ─────────────────────────────────────────────────────────────────
+// 2.3.13.1 — one document, or a manifest plus chunks.
+//
+// A workspace document used to hold the whole payload. Past ~2,550 stops that
+// document cannot be written (1 MiB cap), so a large workspace is now split:
+//
+//   workspaces/{id}                 { ownerId, editors, name, manifest }
+//   workspaces/{id}/chunks/{seq}    { seq, part }
+//
+// The manifest carries sha256, chunkCount and the sizes; it is the only thing
+// a reader trusts. Chunks are written with the manifest in ONE atomic batch, so
+// a reader never sees a new manifest with old chunks. Past the batch op limit
+// (500) chunks go first and the manifest last, which has the same property: the
+// old manifest keeps pointing at a complete old set until the new one lands.
+//
+// Chunk ids are dense integers. When a workspace shrinks past a chunk boundary,
+// the now-unused tail is deleted after the commit (best effort: it is garbage,
+// not data).
+// ─────────────────────────────────────────────────────────────────
+const CHUNK_BATCH_LIMIT = 400;
+
+async function deleteChunksFrom(id, firstSeq) {
+    if (!Number.isInteger(firstSeq) || firstSeq < 0) return 0;
+    const snap = await getDocs(collection(db, 'workspaces', id, 'chunks'));
+    let deleted = 0;
+    for (const d of snap.docs) {
+        const seq = Number(d.data()?.seq ?? d.id);
+        if (Number.isFinite(seq) && seq >= firstSeq) { await deleteDoc(d.ref); deleted++; }
+    }
+    return deleted;
+}
+
+/**
+ * Persist an encoded workspace. `encoded` comes from
+ * encodeWorkspaceForStorage() so the same bytes, hash and split are used by
+ * every backend and by the harness.
+ */
+export async function writeWorkspaceRecord(id, encoded, meta) {
+    const docRef = doc(db, 'workspaces', id);
+    const previousChunks = state._chunkCount || 0;
+
+    if (encoded.mode !== 'chunks') {
+        await setDoc(docRef, { ...meta, data: encoded.envelope });
+        state._chunkCount = 0;
+        if (previousChunks > 0) {
+            try { await deleteChunksFrom(id, 0); }
+            catch (e) { console.warn('[save] stale chunk cleanup failed (harmless):', e); }
+        }
+        return { mode: 'single' };
+    }
+
+    if (encoded.parts.length + 1 > CHUNK_BATCH_LIMIT) {
+        for (const { seq, part } of encoded.parts) {
+            await setDoc(doc(db, 'workspaces', id, 'chunks', String(seq)), { seq, part });
+        }
+        await setDoc(docRef, { ...meta, manifest: encoded.manifest });
+    } else {
+        const batch = writeBatch(db);
+        for (const { seq, part } of encoded.parts) {
+            batch.set(doc(db, 'workspaces', id, 'chunks', String(seq)), { seq, part });
+        }
+        batch.set(docRef, { ...meta, manifest: encoded.manifest });
+        await batch.commit();
+    }
+
+    state._chunkCount = encoded.parts.length;
+    if (previousChunks > encoded.parts.length) {
+        try { await deleteChunksFrom(id, encoded.parts.length); }
+        catch (e) { console.warn('[save] stale chunk cleanup failed (harmless):', e); }
+    }
+    return { mode: 'chunks', chunkCount: encoded.parts.length };
+}
+
+/** Serialize + store in one call. Used by fork and workspace creation. */
+export async function writeWorkspacePayload(id, payloadStr, meta) {
+    const encoded = await encodeWorkspaceForStorage(payloadStr, SCHEMA_VERSION);
+    await writeWorkspaceRecord(id, encoded, meta);
+    return encoded;
+}
+
+export async function deleteWorkspaceDoc(id) {
+    // Firestore does not cascade. Drop the chunks first: a half-deleted
+    // workspace that still has a readable manifest is worse than none.
+    try { await deleteChunksFrom(id, 0); }
+    catch (e) { console.warn('Chunk cleanup before delete failed:', e); }
     return deleteDoc(doc(db, "workspaces", id));
 }

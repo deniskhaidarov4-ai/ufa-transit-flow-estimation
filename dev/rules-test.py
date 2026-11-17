@@ -166,9 +166,36 @@ def main():
                      {"fields": {"overpassMirrors": {"arrayValue": {"values": []}}}}, outsider_token)
     check("non-admin cannot write config/global", {403}, status)
 
-    # 11. Owner deletes their own workspace. Production had no delete rule at all.
+    # 11. Chunked workspaces (2.3.13.1). A chunk carries no permissions of its
+    #     own: everything is derived from the PARENT document with get(). These
+    #     four checks are what make that rule worth having.
+    chunk_url = f"{DOCS}/workspaces/{doc_id}/chunks/0"
+    chunk_fields = {"fields": {"seq": {"integerValue": "0"},
+                               "part": {"stringValue": "H4sIAAAA"}}}
+    status, _ = call(f"{DOCS}/workspaces/{doc_id}/chunks?documentId=0", "POST",
+                     chunk_fields, owner_token)
+    check("owner writes a chunk", {200}, status)
+
+    status, _ = call(chunk_url, "PATCH", chunk_fields, editor_token)
+    check("invited editor writes a chunk", {200}, status)
+
+    status, _ = call(chunk_url, token=outsider_token)
+    check("signed-in read of a chunk allowed", {200}, status)
+
+    status, _ = call(chunk_url, "PATCH", chunk_fields, outsider_token)
+    check("outsider cannot write a chunk", {403}, status)
+
+    status, _ = call(chunk_url, "DELETE", token=outsider_token)
+    check("outsider cannot delete a chunk", {403}, status)
+
+    # 12. Owner deletes their own workspace. Production had no delete rule at all.
     status, _ = call(url, "DELETE", token=owner_token)
     check("owner deletes own workspace", {200}, status)
+
+    # 13. A chunk whose parent is gone is unreadable-by-write: the rules' get()
+    #     finds nothing, so nobody can write into an orphaned workspace id.
+    status, _ = call(chunk_url, "PATCH", chunk_fields, owner_token)
+    check("cannot write a chunk under a deleted workspace", {403}, status)
 
     passed = sum(results)
     total = len(results)
