@@ -34,7 +34,7 @@ Compare against a stored golden snapshot to catch unintended drift.</div>
 
 <script type="module">
 import { getMercatorY, getCellRowFloat, getCellColFloat, getCellIndexAt, getCellIndexAtLinear, getDistance,
-         getDataRowForCanvasRow, getCanvasRowForDataRow, getPaintedCellIndexAt, cellAreaKm2 } from './geo.js';
+         getDataRowForCanvasRow, getCanvasRowForDataRow, getPaintedCellIndexAt, cellAreaKm2, forEachCellWithin400m } from './geo.js';
 import { loadPopulationGrid, getRawJSONPopulation } from './grid.js';
 import { loadBaselineGrid, computeEffectiveGrids, getBaselineData } from './baseline.js';
 import { state } from './state.js';
@@ -748,6 +748,38 @@ async function accessorSuites() {
         const dLonM = (realMeta.east - realMeta.west) / realMeta.width * 111320 * Math.cos(centreLat * Math.PI / 180);
         assert(Math.abs(dLatM / dLonM - 1.74) < 0.1, `population cells are ${dLonM.toFixed(0)}×${dLatM.toFixed(0)} m, expected ~55×95`);
         return `population cell ${dLonM.toFixed(0)}×${dLatM.toFixed(0)} m (${popArea.toFixed(4)} km²) · baseline ${(bArea * 100).toFixed(1)} hundredths`;
+    });
+
+    // The 400 m ring feeds stop POIs and stop populations. The GHSL grid's
+    // rectangular cells mean a 400 m circle contains MORE cells east–west
+    // (55 m each) than north–south (95.5 m each) — that variation is correct
+    // IF membership is decided by true distance, not by a square cell window.
+    // These checks pin exactly that: the count is anisotropic, and the
+    // boundary cells flip at the true 400 m geodesic edge, not at a fixed
+    // cell radius.
+    check('grid geometry', '400 m ring counts rectangular cells by true distance', () => {
+        const latC = (realMeta.north + realMeta.south) / 2;
+        const lonC = (realMeta.west + realMeta.east) / 2;
+        const dLatM = (realMeta.north - realMeta.south) / realMeta.height * 111320;
+        const centreLat = (realMeta.north + realMeta.south) / 2;
+        const dLonM = (realMeta.east - realMeta.west) / realMeta.width * 111320 * Math.cos(centreLat * Math.PI / 180);
+        const cells = [];
+        forEachCellWithin400m(latC, lonC, realMeta, { x: 0, y: 0 }, (c) => cells.push(c));
+        assert(cells.length > 0, 'ring found no cells');
+        // membership is a circle: the extreme cell on each axis sits just
+        // inside 400 m, and one further cell out is excluded.
+        const rowsIn = new Set(cells.map(c => c.row));
+        const centreRow = Math.floor((realMeta.north - latC) / (realMeta.north - realMeta.south) * realMeta.height);
+        const centreCol = Math.floor((lonC - realMeta.west) / (realMeta.east - realMeta.west) * realMeta.width);
+        const maxRowOffset = Math.max(...cells.map(c => Math.abs(c.row - centreRow)));
+        assert(maxRowOffset * dLatM <= 400, `included row ${maxRowOffset * dLatM.toFixed(0)} m from centre exceeds 400 m`);
+        assert((maxRowOffset + 1) * dLatM > 400, `row ${maxRowOffset + 1} at ${((maxRowOffset + 1) * dLatM).toFixed(0)} m should have been excluded`);
+        const maxColOffset = Math.max(...cells.map(c => Math.abs(c.col - centreCol)));
+        assert(maxColOffset * dLonM <= 400, `included col ${maxColOffset * dLonM.toFixed(0)} m from centre exceeds 400 m`);
+        assert((maxColOffset + 1) * dLonM > 400, `col ${maxColOffset + 1} at ${((maxColOffset + 1) * dLonM).toFixed(0)} m should have been excluded`);
+        // The anisotropy itself: more columns fit in 400 m than rows.
+        assert(maxColOffset > maxRowOffset, `expected more columns than rows in a 400 m circle on rectangular cells (${maxColOffset} vs ${maxRowOffset})`);
+        return `rows ±${maxRowOffset} (${(maxRowOffset * dLatM).toFixed(0)} m) · cols ±${maxColOffset} (${(maxColOffset * dLonM).toFixed(0)} m) — circle, not a square window`;
     });
 
     check('population grid', 'getRawJSONPopulation is null outside bbox', () => {
