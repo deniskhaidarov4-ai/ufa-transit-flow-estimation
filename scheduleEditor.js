@@ -222,22 +222,23 @@ export function openScheduleEditor(preselect) {
 // standing time — a circular route has none, and the panel says so instead of showing empty fields.
 function dwellTable(entry, dwell) {
     const nameOf = (stopId) => (state.stopDatabase && state.stopDatabase[stopId] && state.stopDatabase[stopId].name) || stopId;
-    const marked = stopsMarkedAsEnd(entry.route);
 
     if (!dwell.hasEndStops) {
         return `
             <div class="editor-col-title" style="margin-top:10px;">Time standing at end stops</div>
             <div class="hint small">
-                ${marked.length
-                    ? 'This route has end stops marked, but all of them sit at the first or last stop — the ends of the shift, not of a run — so none adds standing time. A turnaround at the end of a shift is part of shift planning (2.5.0).'
-                    : 'This route has <b>no end stops marked</b> — as a circular route would not — so no standing time is added. Mark a stop with 🛑 in the stop list of the route if the bus really does wait there.'}
+                This route has <b>no end stops marked</b> — as a circular route would not — so there is
+                nowhere to stand and no time is added. Mark a stop with 🛑 in the stop list of the route
+                if the bus really does wait there.
             </div>`;
     }
 
     const rows = dwell.rows.map(row => `
         <tr class="${row.entered ? 'row-manual' : ''}">
-            <td>${escapeHtml(nameOf(row.stopId))}${row.visit > 1 ? ` <span class="dim">(visit ${row.visit} in the lap)</span>` : ''}</td>
-            <td><span class="dim">waiting to work onwards</span></td>
+            <td>${escapeHtml(nameOf(row.stopId))}</td>
+            <td class="hint small">${row.appliedCount === 0
+                ? 'not reached again after departure, so this time is not added'
+                : `applied ${row.appliedCount === 1 ? 'once' : row.appliedCount + ' times'} per run`}</td>
             <td>
                 <input type="number" min="0" max="${MAX_DWELL_MINUTES}" step="1" style="width:74px;"
                        value="${row.entered ? row.minutes : ''}"
@@ -250,16 +251,16 @@ function dwellTable(entry, dwell) {
     return `
         <div class="editor-col-title" style="margin-top:10px;">Time standing at end stops</div>
         <div class="hint small">
-            These are the stops marked 🛑 in the route's stop list that the vehicle reaches
-            <b>during</b> a run. Standing time there lengthens the cycle, so it raises the fleet a
-            frequency needs — how the time is spent does not matter.
-            The first and last stops are the ends of the <b>shift</b>, not of a run, so they are not
-            counted here: one is before the bus starts working, the other after it finishes.
+            One row per end stop — the stops marked 🛑 in the route stop list, which are also where the
+            route splits into legs. Time there lengthens the cycle, so it raises the fleet a frequency
+            needs; how the time is spent does not matter.
+            Time <b>before the shift starts</b> is not counted, so arriving at the stop the run begins
+            from adds nothing — A&hellip;B&hellip;A therefore applies A once, when it comes back.
             Blank means the department default of ${DEFAULT_DWELL_MINUTES} min.
-            This route adds <b>${dwell.totalMinutes} min</b> per cycle across ${dwell.pauseCount} pause${dwell.pauseCount === 1 ? '' : 's'}.
+            This route adds <b>${dwell.totalMinutes} min</b> per cycle over ${dwell.pauseCount} pause${dwell.pauseCount === 1 ? '' : 's'}.
         </div>
         <table class="block-table">
-            <thead><tr><th>End stop</th><th>When</th><th>Standing (min)</th></tr></thead>
+            <thead><tr><th>End stop</th><th>Applies</th><th>Standing (min)</th></tr></thead>
             <tbody>${rows}</tbody>
         </table>
         <div class="editor-btn-row">

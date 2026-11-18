@@ -24,7 +24,7 @@ import {
     normalizeTargetLevel
 } from './operatingModel.js';
 import { normalizeSegmentTimes } from './segmentTimes.js';
-import { normalizeStopDwell, pausingEndStopIds } from './stopDwell.js';
+import { normalizeStopDwell, endStopIds } from './stopDwell.js';
 
 // Each entry migrates a payload FROM the numbered version TO the next one.
 //
@@ -159,20 +159,18 @@ function migrateLayoversToStopDwell(payload) {
             ? payload.operators[opKey].routes[name]
             : null;
         if (!route) continue;
-        // Only the end stops the vehicle actually pauses at: the first and last stops are the ends
-        // of the SHIFT, so a figure attached there would never be counted (2026-02-19).
-        const endStops = pausingEndStopIds(route);
+        // Every end stop, in travel order — one field each, as the owner specified.
+        const endStops = endStopIds(route);
         if (!endStops.length) continue;
         const next = { ...(route.stopDwell || {}) };
-        // The old pair meant "at the near end" and "at the far end" of a two-direction service.
-        // Under the corrected model the near end is where a shift STARTS, which the cycle no longer
-        // counts, so only the far-end figure has a home: it goes on the last end stop the vehicle
-        // pauses at. If there is none, the figure is dropped rather than parked somewhere it would
-        // never be counted.
-        const far = Number(pair.end);
+        // The old pair meant "at the near end" and "at the far end". Both have a home: the near end
+        // is the stop the run starts from, which the vehicle reaches again on its way back, and the
+        // far end is the last end stop of the list.
         const near = Number(pair.start);
-        const value = Number.isFinite(far) ? far : (Number.isFinite(near) ? near : null);
-        if (value !== null) next[endStops[endStops.length - 1]] = value;
+        const far = Number(pair.end);
+        if (Number.isFinite(near)) next[endStops[0]] = near;
+        if (endStops.length > 1 && Number.isFinite(far)) next[endStops[endStops.length - 1]] = far;
+        else if (endStops.length === 1 && Number.isFinite(far) && !Number.isFinite(near)) next[endStops[0]] = far;
         route.stopDwell = normalizeStopDwell(next);
         if (!Object.keys(route.stopDwell).length) delete route.stopDwell;
     }

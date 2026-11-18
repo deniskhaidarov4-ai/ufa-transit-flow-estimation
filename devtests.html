@@ -79,7 +79,7 @@ import { simulationMinute, setSimulationMinute, onSimulationMinute,
          clampSimulationMinute, DEFAULT_SIMULATION_MINUTE } from './simulationClock.js';
 import { busesAt, busesForRoute, visibleRoutes } from './simulationBuses.js';
 import { buildRouteProfile } from './routeProfile.js';
-import { endStopOccurrences, dwellForStop, setStopDwell, routeDwell, describeDwell,
+import { endStopOccurrences, endStopIds, dwellForStop, setStopDwell, routeDwell, describeDwell,
          normalizeStopDwell, MAX_DWELL_MINUTES, DEFAULT_DWELL_MINUTES } from './stopDwell.js';
 
 const CAPTURE = new URLSearchParams(location.search).has('capture');
@@ -1313,10 +1313,10 @@ check('schema v10', 'standing time moves onto the end stops, and nothing else mo
     // The old pair is gone; the figures now sit on the end stops that caused them.
     assert(!('layovers' in after), 'the anonymous per-route pair must not survive');
     const route = after.operators.op.routes['39'];
-    // In A-B-A only B is a pause, so only the far-end figure has a home. The near-end figure
-    // described standing before the shift started, which the cycle no longer counts.
-    assert(JSON.stringify(route.stopDwell) === '{"s2":11}',
-        `the old far-end figure must be carried onto the stop that pauses: ${JSON.stringify(route.stopDwell)}`);
+    // Both old figures have a home: the near-end one on the stop the run starts from, the far-end
+    // one on the far terminus.
+    assert(JSON.stringify(route.stopDwell) === '{"s1":7,"s2":11}',
+        `both figures must be carried across: ${JSON.stringify(route.stopDwell)}`);
 
     // Everything else is byte-identical apart from the fields the step is allowed to touch.
     for (const key of Object.keys(before)) {
@@ -1444,40 +1444,43 @@ check('bus movement', 'per-link times decide when a bus reaches each stop', () =
     return '30 min + 5 min links: stops at 07:00, 07:30, 07:35';
 });
 
-check('bus movement', 'standing time counts the pauses DURING a run, not the ends of a shift', () => {
-    // Owner, 2026-02-19: "For A-B-A we don't need two turnaround at A! We don't take into account
-    // time before start of the shift and after it. But the last turnaround of the shift will be
-    // taken into account once we get to shifts."
-    //
-    // So the first and last stops of the list are the ends of the SHIFT: one is before the bus
-    // starts working, the other after it has finished. Only what happens in between is a pause.
+check('bus movement', 'one field per end stop, and each time applies once per run', () => {
+    // Owner, 2026-02-19: "If we have A-B-A — we need two fields! Number of fields is equal to the
+    // number of end-stops, full stop! It's just that we apply A's layover time only after leg B-A,
+    // i.e. once!"
     const roundTrip = {
         stopRefs: [
-            { id: 'a', isEndStop: true },   // start of the shift: not a pause
-            { id: 'b', isEndStop: true },   // waiting to work onwards: a pause
-            { id: 'a', isEndStop: true }    // end of the shift: not a pause
+            { id: 'a', isEndStop: true },
+            { id: 'b', isEndStop: true },
+            { id: 'a', isEndStop: true }
         ]
     };
+
+    // Two FIELDS: one per end stop, not one per visit.
+    assert(endStopIds(roundTrip).join(',') === 'a,b', `fields: ${endStopIds(roundTrip).join(',')}`);
+
+    // Two PAUSES: at B after the first leg, at A after the second. The arrival at A at the very
+    // start is before the shift begins, so it is not a pause.
     const occurrences = endStopOccurrences(roundTrip);
-    assert(occurrences.length === 1, `A-B-A has ONE pause, at B: got ${JSON.stringify(occurrences)}`);
-    assert(occurrences[0].stopId === 'b', `the pause must be at B, got ${occurrences[0].stopId}`);
+    assert(occurrences.length === 2, `A-B-A pauses twice, got ${JSON.stringify(occurrences.map(o => o.stopId))}`);
+    assert(occurrences.map(o => o.stopId).join(',') === 'b,a', occurrences.map(o => o.stopId).join(','));
 
     const dwell = routeDwell(roundTrip);
-    assert(dwell.totalMinutes === DEFAULT_DWELL_MINUTES,
-        `A-B-A adds one turnaround, got ${dwell.totalMinutes}`);
-    assert(dwell.pauseCount === 1, `one pause, got ${dwell.pauseCount}`);
+    assert(dwell.endStopCount === 2, `two fields, got ${dwell.endStopCount}`);
+    assert(dwell.pauseCount === 2, `two pauses, got ${dwell.pauseCount}`);
+    assert(dwell.totalMinutes === DEFAULT_DWELL_MINUTES * 2,
+        `A and B each apply once: expected 10, got ${dwell.totalMinutes}`);
+    assert(dwell.rows.every(r => r.appliedCount === 1),
+        `each end stop applies once: ${JSON.stringify(dwell.rows.map(r => r.appliedCount))}`);
 
-    // A route whose only marked stop is at the end (a one-way run) has no pause at all: the shift
-    // simply ends there.
-    const oneWay = { stopRefs: [{ id: 'a', isEndStop: true }, { id: 'b', isEndStop: true }] };
-    assert(endStopOccurrences(oneWay).length === 0, 'a one-way run has no pause inside it');
-    assert(routeDwell(oneWay).totalMinutes === 0, 'so it adds no standing time');
-
-    // A circular route with no markers adds nothing at all, and says so.
+    // A circular route has no end stops: no fields, no pauses, no time.
     const circular = { stopRefs: [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'a' }] };
-    assert(routeDwell(circular).hasEndStops === false, 'a circular route has no end stops');
+    assert(endStopIds(circular).length === 0, 'a circular route has no fields');
+    assert(routeDwell(circular).totalMinutes === 0, 'and adds no standing time');
+    assert(routeDwell(circular).hasEndStops === false, 'and says so');
 
-    // A loop with two intermediate termini: both pause, and the closing stop does not.
+    // A loop with two intermediate termini: two fields, two pauses, and the closing stop is the
+    // start stop of the next lap, so it is not counted before the shift begins.
     const loop = {
         stopRefs: [
             { id: 'a', isEndStop: true },
@@ -1488,20 +1491,28 @@ check('bus movement', 'standing time counts the pauses DURING a run, not the end
         ]
     };
     const loopDwell = routeDwell(loop);
-    assert(loopDwell.pauseCount === 2, `two intermediate pauses, got ${loopDwell.pauseCount}`);
-    assert(loopDwell.rows.map(r => r.stopId).join(',') === 'b,c', loopDwell.rows.map(r => r.stopId).join(','));
+    assert(loopDwell.endStopCount === 3, `three end stops, got ${loopDwell.endStopCount}`);
+    assert(loopDwell.rows.map(r => `${r.stopId}:${r.appliedCount}`).join(',') === 'a:1,b:1,c:1',
+        JSON.stringify(loopDwell.rows.map(r => `${r.stopId}:${r.appliedCount}`)));
+    assert(loopDwell.totalMinutes === DEFAULT_DWELL_MINUTES * 3, `three stoppages, got ${loopDwell.totalMinutes}`);
 
-    return 'first and last are the shift boundaries; only intermediate end stops pause';
+    // An end stop the run never comes back to still earns its field, but adds nothing — and the
+    // panel is expected to say that rather than show a field that silently does nothing.
+    const oneWay = { stopRefs: [{ id: 'a', isEndStop: true }, { id: 'b' }] };
+    const oneWayDwell = routeDwell(oneWay);
+    assert(oneWayDwell.endStopCount === 1, 'one end stop, one field');
+    assert(oneWayDwell.unusedCount === 1, 'and it is reported as unused');
+    assert(oneWayDwell.totalMinutes === 0, 'because the run departs from there and never returns');
+
+    return 'A-B-A: two fields, two pauses, A applies once after leg B-A';
 });
 
 check('bus movement', 'each end stop can have its own time, and a blank means the default', () => {
-    // Two intermediate pauses, so the total is 10 and zeroing one takes it to 5.
+    // A-B-A: two stops, each applying once, so 10 in total and zeroing B takes it to 5.
     let route = {
         stopRefs: [
             { id: 'a', isEndStop: true },
             { id: 'b', isEndStop: true },
-            { id: 'c', isEndStop: true },
-            { id: 'd' },
             { id: 'a', isEndStop: true }
         ]
     };

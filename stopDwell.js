@@ -51,45 +51,41 @@ export function normalizeStopDwell(raw) {
     return out;
 }
 
-// Every place the vehicle PAUSES during a run: a marked end stop that the vehicle reaches BETWEEN
-// its first and last stop.
+// The FIELDS: one per end stop, however many times the run reaches it.
 //
-// Owner, 2026-02-19: *"For A-B-A we don't need two turnaround at A! We don't take into account time
-// before start of the shift and after it. But the last turnaround of the shift will be taken into
-// account once we get to shifts."*
-//
-// So the ends of the STOP LIST are the ends of the SHIFT, and standing there is not part of the
-// cycle:
-//
-//   - before the first departure the bus is not yet working, so nothing is added;
-//   - after the final arrival the shift is over, and that turnaround belongs to shift planning
-//     (2.5.0), not to the fleet this timetable needs.
-//
-// What remains is exactly what happens *during* a run: arriving at an intermediate terminus and
-// waiting to work onwards. For A...B...A that is one pause, at B — not two at A, which was the
-// double count the owner caught.
-export function endStopOccurrences(route) {
+// Owner, 2026-02-19: *"If we have A-B-A — we need two fields! Number of fields is equal to the
+// number of end-stops, full stop! It's just that we apply A's layover time only after leg B-A, i.e.
+// once!"* So the panel is a list of the route's end stops, and the count of fields is the count of
+// stops — not the count of visits.
+export function endStopIds(route) {
     const refs = Array.isArray(route && route.stopRefs) ? route.stopRefs : [];
-    const lastIndex = refs.length - 1;
+    const seen = new Set();
     const out = [];
-    refs.forEach((ref, index) => {
-        if (!ref || !ref.id || !ref.isEndStop) return;
-        // The first stop is where the run begins and the last is where it ends: neither is a pause
-        // inside the run.
-        if (index === 0 || index === lastIndex) return;
-        out.push({ stopId: ref.id, index });
-    });
+    for (const ref of refs) {
+        if (!ref || !ref.id || !ref.isEndStop) continue;
+        if (seen.has(ref.id)) continue;
+        seen.add(ref.id);
+        out.push(ref.id);
+    }
     return out;
 }
 
-// The end stops that actually add time, deduplicated in travel order.
-export function pausingEndStopIds(route) {
-    const seen = new Set();
-    return endStopOccurrences(route).map(o => o.stopId).filter(id => {
-        if (seen.has(id)) return false;
-        seen.add(id);
-        return true;
+// The PAUSES: where that time is actually spent during a run.
+//
+// Owner: *"we don't take into account time before start of the shift"* — so arriving at the stop
+// the route STARTS from is not a pause: the vehicle is already standing there when its shift begins,
+// and the time until its first departure is the headway, not a turnaround. Every other end stop the
+// run reaches is a pause, including the last one: for A-B-A that is B after the first leg and A
+// after the second, which is exactly "A's layover applies once, after leg B-A".
+export function endStopOccurrences(route) {
+    const refs = Array.isArray(route && route.stopRefs) ? route.stopRefs : [];
+    const out = [];
+    refs.forEach((ref, index) => {
+        if (!ref || !ref.id || !ref.isEndStop) return;
+        if (index === 0) return; // before the shift starts, not a turnaround
+        out.push({ stopId: ref.id, index });
     });
+    return out;
 }
 
 export function stopsMarkedAsEnd(route) {
@@ -119,32 +115,36 @@ export function setStopDwell(route, stopId, minutes) {
     return normalizeStopDwell(next);
 }
 
-// The whole picture for one route, in the order the vehicle meets the pauses.
+// The whole picture: one ROW per end stop (the fields the planner sees), and the number of times
+// each of those times is actually applied during one run.
 export function routeDwell(route) {
+    const fields = endStopIds(route);
     const occurrences = endStopOccurrences(route);
-    const seen = new Map();
-    const rows = occurrences.map((occurrence, order) => {
-        // The same stop can be reached twice in a lap (A...B...A with A also marked): one figure,
-        // but it pauses twice, so the total must count it twice.
-        const visit = (seen.get(occurrence.stopId) || 0) + 1;
-        seen.set(occurrence.stopId, visit);
-        return {
-            stopId: occurrence.stopId,
-            index: occurrence.index,
-            order,
-            visit,
-            minutes: dwellForStop(route, occurrence.stopId),
-            entered: isDwellEntered(route, occurrence.stopId)
-        };
-    });
-    const totalMinutes = rows.reduce((sum, row) => sum + row.minutes, 0);
+
+    const applied = new Map();
+    for (const occurrence of occurrences) {
+        applied.set(occurrence.stopId, (applied.get(occurrence.stopId) || 0) + 1);
+    }
+
+    const rows = fields.map(stopId => ({
+        stopId,
+        minutes: dwellForStop(route, stopId),
+        entered: isDwellEntered(route, stopId),
+        appliedCount: applied.get(stopId) || 0
+    }));
+
+    const totalMinutes = rows.reduce((sum, row) => sum + row.minutes * row.appliedCount, 0);
+
     return {
         rows,
         totalMinutes,
-        endStopCount: seen.size,
-        pauseCount: rows.length,
-        hasEndStops: occurrences.length > 0,
-        anyEntered: rows.some(r => r.entered)
+        endStopCount: fields.length,
+        pauseCount: occurrences.length,
+        hasEndStops: fields.length > 0,
+        anyEntered: rows.some(r => r.entered),
+        // Every end stop earns its field, but one that the run never returns to after departing
+        // adds nothing. Worth saying out loud rather than showing a field that does nothing.
+        unusedCount: rows.filter(r => r.appliedCount === 0).length
     };
 }
 
@@ -156,21 +156,18 @@ export function dwellMinutes(route) {
 export function describeDwell(route) {
     const dwell = routeDwell(route);
     if (!dwell.hasEndStops) {
-        return {
-            ...dwell,
-            label: 'no end stops, so no standing time is added',
-            provenance: 'none'
-        };
+        return { ...dwell, label: 'no end stops, so no standing time is added', provenance: 'none' };
     }
-    const parts = dwell.rows.map(row => `${row.minutes} min`);
-    const uniq = new Set(dwell.rows.map(r => r.minutes));
-    const label = uniq.size === 1
-        ? `${dwell.rows[0].minutes} min at ${dwell.pauseCount === 1 ? 'the end stop' : `each of ${dwell.pauseCount} end-stop visits`}`
-        : `${dwell.totalMinutes} min across ${dwell.pauseCount} end-stop visits`;
+    if (!dwell.pauseCount) {
+        return { ...dwell, label: 'no pause during the run, so no standing time is added', provenance: 'none' };
+    }
+    const each = new Set(dwell.rows.map(r => r.minutes));
+    const label = each.size === 1
+        ? `${dwell.rows[0].minutes} min at each end stop`
+        : `${dwell.totalMinutes} min across the route's end stops`;
     return {
         ...dwell,
         label,
-        parts,
         provenance: dwell.anyEntered ? 'entered' : 'default',
         isDefault: !dwell.anyEntered
     };
