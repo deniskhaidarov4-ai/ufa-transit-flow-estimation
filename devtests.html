@@ -38,7 +38,7 @@ import { getMercatorY, getCellRowFloat, getCellColFloat, getCellIndexAt, getCell
 import { loadPopulationGrid, getRawJSONPopulation } from './grid.js';
 import { loadBaselineGrid, computeEffectiveGrids, getBaselineData } from './baseline.js';
 import { state, SCHEMA_VERSION, POI_CATEGORIES, DEFAULT_GHOST_POP_SCALE, defaultGhostPopScale, normalizeGhostPopScale, ghostScaleFor, ghostScaleSignature } from './state.js';
-import { migrateWorkspacePayload } from './workspaceMigrations.js';
+import { migrateWorkspacePayload, migrationVersions } from './workspaceMigrations.js';
 import { localAttraction, neighbourAttraction } from './attractionMath.js';
 import { buildTourProductions, buildOriginTours, streamOriginTours, buildTourMatrix, tourMatrixToOneWay, sumMatrix, effectiveTripRate } from './demandmodel.js';
 import { buildDemandPlaceOD } from './demandwiring.js';
@@ -65,6 +65,14 @@ import { DEFAULT_PATTERN_ID, defaultPattern, defaultDayType, defaultOperatingMod
          resolveService, resolvePatternFor, resolveBlocks, normalizeTargetLevel,
          findVehicle, findPattern } from './operatingModel.js';
 import { buildWorkspacePayload } from './workspacePayload.js';
+import { openPulseEditor } from './pulseEditor.js';
+import { openVehicleEditor } from './vehicleEditor.js';
+import { hasSaveHandler } from './persistence.js';
+import { buildRoutePath, positionAtKm, tripMinutes, busStateAt, busesOnRoute,
+         stopArrivalMinutes, previewSummary, peakConcurrency, routeMinutes, progressAtMinute } from './busKinematics.js';
+import { normalizeSegmentTimes, segmentMinutes, setSegmentTime, segmentKey, countOverrides } from './segmentTimes.js';
+import { busCircleStyle, busColourForLevel, BUS_COLOURS, busLegend } from './busStyle.js';
+import { baselineCellKey, parseCellKey, cellCentre } from './cellAddress.js';
 
 const CAPTURE = new URLSearchParams(location.search).has('capture');
 const rows = document.getElementById('rows');
@@ -857,7 +865,9 @@ check('operating model', 'route service resolves day type first, then base', () 
 });
 
 check('schema v7', 'an old workspace migrates additively, with every existing field intact', () => {
-    assert(SCHEMA_VERSION === 7, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 7`);
+    // >= rather than ===: later versions must not force an edit here, but the v7 shape must
+    // still exist all the way forward.
+    assert(SCHEMA_VERSION >= 7, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 7 or later`);
     const before = {
         schemaVersion: 4,
         workspaceName: 'baseline',
@@ -872,7 +882,7 @@ check('schema v7', 'an old workspace migrates additively, with every existing fi
         segmentCache: { 's1|s2': 1200 }
     };
     const after = migrateWorkspacePayload(JSON.parse(JSON.stringify(before)));
-    assert(after.schemaVersion === 7, `schemaVersion ${after.schemaVersion}`);
+    assert(after.schemaVersion >= 7, `schemaVersion ${after.schemaVersion}`);
     // Everything the old payload had must survive untouched. This is the whole
     // backwards-compatibility promise: if any of these moved, every stored workspace
     // would change its numbers on load.
@@ -933,7 +943,7 @@ check('schema v7', 'per-route service is normalised on load and dropped when emp
 
 check('schema v7', 'a saved workspace round-trips through the migration unchanged', () => {
     const payload = buildWorkspacePayload();
-    assert(payload.schemaVersion === 7, `payload schemaVersion ${payload.schemaVersion}`);
+    assert(payload.schemaVersion >= 7, `payload schemaVersion ${payload.schemaVersion}`);
     assert(Array.isArray(payload.patterns) && payload.patterns.length >= 1, 'payload must carry the pattern library');
     assert(typeof payload.defaultPatternId === 'string' && payload.defaultPatternId.length > 0, 'payload must carry the default pattern');
     assert(Array.isArray(payload.dayTypes) && payload.dayTypes.length >= 1, 'payload must carry day types');
@@ -945,6 +955,422 @@ check('schema v7', 'a saved workspace round-trips through the migration unchange
     }
     assert(JSON.stringify(migrated.ghostPopScale) === JSON.stringify(payload.ghostPopScale), 'ghostPopScale changed on round trip');
     return 'save -> migrate is a no-op';
+});
+
+// ── 2.4 editors ──────────────────────────────────────────────
+// The gate for 2.4.1 is that the editors round-trip and that a planner CANNOT save a day
+// that does not add up. These checks drive the real modal, not a copy of its logic.
+// They mutate `state`, so everything they touch is snapshotted and restored.
+
+check('editors', 'the editors load without Leaflet or Firebase', () => {
+    // Regression guard: importing firebase.js from an editor pulls map.js -> leaflet.js,
+    // which needs a global L and a live #map. This page has neither, so if an editor ever
+    // starts importing firebase.js again, this suite fails to load instead of the failure
+    // showing up as "the modal does not open" in production.
+    assert(typeof openPulseEditor === 'function', 'pulse editor did not load');
+    assert(typeof openVehicleEditor === 'function', 'vehicle editor did not load');
+    assert(hasSaveHandler() === false, 'this page must not have a save handler registered');
+    return 'no map, no network, no Firebase';
+});
+
+check('editors', 'an unbalanced day is refused, with the amount named', () => {
+    const snapshot = {
+        patterns: state.patterns, defaultPatternId: state.defaultPatternId,
+        dayTypes: state.dayTypes, activeDayTypeId: state.activeDayTypeId,
+        vehicleLibrary: state.vehicleLibrary
+    };
+    try {
+        state.patterns = [{ id: 'flat', name: 'Flat day', cellOverrides: {},
+            profiles: { office: { out: [{ from: 420, to: 600, share: 0.5 }] } },
+            provenance: { source: null, date: null, placeholder: true } }];
+        state.defaultPatternId = 'flat';
+        state.dayTypes = [{ id: 'default', name: 'Default day', categoryEnabled: {}, categoryPattern: {},
+            defaultPatternId: null, provenance: { source: null, date: null, placeholder: true } }];
+        state.activeDayTypeId = 'default';
+
+        openPulseEditor();
+        const saveBtn = document.querySelector('#pulseEditorModal .editor-save');
+        const banner = document.querySelector('#pulseEditorModal .editor-banner');
+        assert(saveBtn, 'the editor did not render a Save button');
+        assert(saveBtn.disabled === true, 'Save must be disabled while the day does not add up');
+        assert(banner && banner.classList.contains('bad'), 'no refusal banner was shown');
+        const message = banner.textContent.replace(/\s+/g, ' ');
+        assert(/unallocated/i.test(message), `banner did not mention unallocated trips: ${message}`);
+        assert(/50\.0%/.test(message), `banner did not name the amount: ${message}`);
+
+        // Fill the block to 100% and the refusal must lift.
+        const shareInput = document.querySelector('#pulseEditorModal [data-field="block"][data-prop="share"]');
+        shareInput.value = '100';
+        shareInput.dispatchEvent(new Event('change', { bubbles: true }));
+        assert(document.querySelector('#pulseEditorModal .editor-save').disabled === false,
+            'Save stayed disabled after the day was completed');
+
+        document.querySelector('#pulseEditorModal .editor-save').click();
+        assert(!document.querySelector('#pulseEditorModal'), 'the editor did not close on save');
+        assert(state.patterns[0].profiles.office.out[0].share === 1,
+            'the completed profile was not committed');
+        return 'refused at 50%, accepted at 100%';
+    } finally {
+        document.querySelectorAll('.editor-overlay').forEach(n => n.remove());
+        Object.assign(state, snapshot);
+    }
+});
+
+check('editors', 'editing a draft does not touch state until Save', () => {
+    const original = [{ id: 'flat', name: 'Flat day', cellOverrides: {}, profiles: {},
+        provenance: { source: null, date: null, placeholder: true } }];
+    state.patterns = JSON.parse(JSON.stringify(original));
+    state.defaultPatternId = 'flat';
+    try {
+        openPulseEditor();
+        // Draw a flat day in the DRAFT.
+        document.querySelector('#pulseEditorModal [data-act="flat-day"]').click();
+        assert(JSON.stringify(state.patterns) === JSON.stringify(original),
+            'the draft leaked into state before Save');
+        // Cancel instead of saving: state must still be untouched.
+        document.querySelector('#pulseEditorModal .editor-cancel').click();
+        assert(JSON.stringify(state.patterns) === JSON.stringify(original),
+            'Cancel changed state');
+        assert(!document.querySelector('#pulseEditorModal'), 'Cancel did not close the editor');
+        return 'draft isolated; Cancel is free';
+    } finally {
+        document.querySelectorAll('.editor-overlay').forEach(n => n.remove());
+    }
+});
+
+check('editors', 'a vehicle with no capacity cannot be saved', () => {
+    const snapshot = state.vehicleLibrary;
+    state.vehicleLibrary = [];
+    try {
+        openVehicleEditor();
+        document.querySelector('#vehicleEditorModal [data-act="add-vehicle"]').click();
+        const banner = document.querySelector('#vehicleEditorModal .editor-banner');
+        assert(banner && banner.classList.contains('bad'), 'an empty vehicle was accepted');
+        assert(document.querySelector('#vehicleEditorModal .editor-save').disabled === true,
+            'Save must be disabled for a vehicle that carries nobody');
+
+        const seated = document.querySelector('#vehicleEditorModal [data-field="seated"]');
+        seated.value = '30';
+        seated.dispatchEvent(new Event('input', { bubbles: true }));
+        const cap = document.querySelector('#vehicleEditorModal [data-field="capacity"]');
+        cap.value = '66';
+        cap.dispatchEvent(new Event('input', { bubbles: true }));
+        assert(document.querySelector('#vehicleEditorModal .editor-save').disabled === false,
+            'a complete vehicle was still refused');
+
+        document.querySelector('#vehicleEditorModal .editor-save').click();
+        const saved = state.vehicleLibrary[0];
+        assert(saved && saved.seated === 30 && saved.capacity === 66, 'vehicle not committed');
+        assert(!('standing' in saved) && !('total' in saved) && !('standingAreaM2' in saved),
+            `derived fields must not be persisted, got ${Object.keys(saved).join(',')}`);
+        return 'refused empty, accepted 30 seats / 66 capacity';
+    } finally {
+        document.querySelectorAll('.editor-overlay').forEach(n => n.remove());
+        state.vehicleLibrary = snapshot;
+    }
+});
+
+// ── Bus movement ────────────────────────────────────────────
+// The preview is schedule QA (D13): a departure time and a speed give a position and
+// nothing else. These checks pin the kinematics so a moving dot can never silently mean
+// something different from what the timetable says.
+
+check('bus movement', 'a route becomes a measured polyline', () => {
+    const stops = {
+        s1: { lat: 54.70, lon: 55.95 },
+        s2: { lat: 54.80, lon: 55.95 },
+        s3: { lat: 54.90, lon: 55.95 }
+    };
+    const path = buildRoutePath(['s1', 's2', 's3'], id => stops[id] || null, () => null);
+    assert(path.points.length === 3, `${path.points.length} points`);
+    assert(path.stopOffsets.length === 3, `${path.stopOffsets.length} stop offsets`);
+    assert(path.stopOffsets[0].km === 0, 'the first stop must be at zero distance');
+    assert(close(path.stopOffsets[2].km, path.totalKm, 1e-9), 'the last stop must be at the end');
+    // 0.20 degrees of latitude is ~22.2 km; a degree of latitude is ~111 km.
+    assert(path.totalKm > 22 && path.totalKm < 22.5, `total ${path.totalKm.toFixed(2)} km`);
+    // No road geometry was supplied, so both segments are straight lines and must say so.
+    assert(path.straightSegments === 2 && path.segments === 2, `straight ${path.straightSegments}/${path.segments}`);
+
+    // A single stop is not a route.
+    const tiny = buildRoutePath(['s1'], id => stops[id] || null, () => null);
+    assert(tiny.points.length === 0 && tiny.totalKm === 0, 'one stop must not produce a path');
+    return `${path.totalKm.toFixed(2)} km, 2 of 2 segments straight`;
+});
+
+check('bus movement', 'a bus is where the timetable and the speed put it', () => {
+    const stops = { s1: { lat: 54.70, lon: 55.95 }, s2: { lat: 54.90, lon: 55.95 } };
+    const path = buildRoutePath(['s1', 's2'], id => stops[id] || null, () => null);
+    const travel = tripMinutes(path.totalKm, 18);
+    assert(travel > 70 && travel < 76, `one-way trip ${travel.toFixed(1)} min at 18 km/h`);
+
+    // Not departed yet.
+    assert(busStateAt(420, path, 18, 400) === null, 'a bus before its departure time must not exist');
+    // Just departed: at the first stop.
+    const atStart = busStateAt(420, path, 18, 420);
+    assert(atStart && close(atStart.km, 0, 1e-9) && atStart.progress === 0, 'a bus at departure must be at the start');
+    // One hour later it has covered 18 km of a ~22 km route.
+    const enRoute = busStateAt(420, path, 18, 480);
+    assert(enRoute && close(enRoute.km, 18, 0.05), `km after 60 min was ${enRoute && enRoute.km}`);
+    assert(enRoute.progress > 0.7 && enRoute.progress < 0.9, `progress ${enRoute.progress}`);
+    // Position must be between the two stops, monotonically north of the first.
+    assert(enRoute.lat > 54.70 && enRoute.lat < 54.90, `latitude ${enRoute.lat}`);
+    // After arriving it is gone.
+    assert(busStateAt(420, path, 18, 420 + travel + 1) === null, 'a bus must disappear once it arrives');
+
+    // Positions are interpolated along the line, not clamped to the ends.
+    const quarter = positionAtKm(path, path.totalKm * 0.25);
+    assert(quarter.lat > 54.70 && quarter.lat < 54.90, 'a quarter of the way must not snap to a stop');
+    assert(positionAtKm(path, path.totalKm * 2).beyondEnd === true, 'past the end must be reported');
+    return `${travel.toFixed(0)} min end to end at 18 km/h`;
+});
+
+check('bus movement', 'only buses actually on the road are drawn', () => {
+    const stops = { s1: { lat: 54.70, lon: 55.95 }, s2: { lat: 54.85, lon: 55.95 } };
+    const path = buildRoutePath(['s1', 's2'], id => stops[id] || null, () => null);
+    const travel = tripMinutes(path.totalKm, 18);
+
+    const departures = [420, 450, 480];
+    const at431 = busesOnRoute(departures, path, 18, 431);
+    assert(at431.length === 1 && at431[0].departureMinute === 420, `got ${JSON.stringify(at431.map(b => b.departureMinute))}`);
+    const at481 = busesOnRoute(departures, path, 18, 481);
+    assert(at481.length === 2, `two buses should be running at 08:01, got ${at481.length}`);
+    const atNight = busesOnRoute(departures, path, 18, 60);
+    assert(atNight.length === 0, 'no buses before service starts');
+    const afterAll = busesOnRoute(departures, path, 18, 480 + Math.ceil(travel) + 5);
+    assert(afterAll.length === 0, 'no buses once the last has arrived');
+
+    // Fleet demand: a vehicle is needed for every trip-length you want to keep running.
+    const every10 = [];
+    for (let m = 420; m <= 540; m += 10) every10.push(m);
+    const needed = peakConcurrency(every10, path, 18);
+    assert(needed >= 5 && needed <= 7, `a 10-min headway over a ${travel.toFixed(0)}-min trip needs ~${needed} vehicles`);
+    return `${travel.toFixed(0)} min trip, ${needed} vehicles at a 10-min headway`;
+});
+
+check('bus movement', 'stop arrival times follow from the schedule', () => {
+    const stops = { s1: { lat: 54.70, lon: 55.95 }, s2: { lat: 54.80, lon: 55.95 }, s3: { lat: 54.90, lon: 55.95 } };
+    const path = buildRoutePath(['s1', 's2', 's3'], id => stops[id] || null, () => null);
+    const arrivals = stopArrivalMinutes(420, path, 18);
+    assert(arrivals.length === 3, `${arrivals.length} arrivals`);
+    assert(arrivals[0].minute === 420, 'the first stop is passed at departure');
+    assert(arrivals[1].minute > arrivals[0].minute, 'arrival times must increase');
+    assert(arrivals[2].minute > arrivals[1].minute, 'arrival times must increase');
+    assert(close(arrivals[2].minute - 420, tripMinutes(path.totalKm, 18), 1e-6),
+        'the last arrival must equal departure plus trip time');
+
+    const summary = previewSummary(path, [420, 435, 450], 18);
+    assert(summary.departures === 3, 'summary departures');
+    assert(summary.straightSegments === 2, 'summary must report straight segments');
+    assert(summary.assumptions.some(a => /constant speed/i.test(a)), 'the speed assumption must be stated');
+    return 'monotonic arrivals; assumptions stated';
+});
+
+check('schema v8', 'per-segment times migrate additively, and every earlier field survives', () => {
+    assert(SCHEMA_VERSION === 8, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 8`);
+    // The migration table must have no holes: 4 -> 5 -> 6 -> 7 -> 8.
+    assert(JSON.stringify(migrationVersions()) === '[4,5,6,7]', `migrations ${JSON.stringify(migrationVersions())}`);
+
+    const before = {
+        schemaVersion: 7,
+        workspaceName: 'baseline',
+        // Already the v7 shape: eight divisors, not a scalar. (A scalar at v7 would be a
+        // malformed payload, and the unconditional normaliser repairs it — which is a
+        // different, separately tested behaviour.)
+        ghostPopScale: { office: 110, retail: 110, factory: 110, health: 110, edu: 110, park: 110, culture: 110, transport: 110 },
+        stopDatabase: { s1: { lat: 54.7, lon: 55.9, name: 'A' }, s2: { lat: 54.8, lon: 56.0, name: 'B' } },
+        operators: { op: { routes: { '39': { stopRefs: [{ id: 's1' }, { id: 's2' }] } } } },
+        weights: { office: 3.5 },
+        // Built with the real normalisers so the fixture is already canonical: this check is
+        // about the v8 step not disturbing them, not about normalisation.
+        patterns: defaultOperatingModel().patterns,
+        defaultPatternId: defaultOperatingModel().defaultPatternId,
+        dayTypes: defaultOperatingModel().dayTypes,
+        activeDayTypeId: defaultOperatingModel().activeDayTypeId,
+        vehicleLibrary: [normalizeVehicle({ id: 'veh1', name: 'Bus', seated: 30, capacity: 66 })]
+    };
+    const after = migrateWorkspacePayload(JSON.parse(JSON.stringify(before)));
+    assert(after.schemaVersion === 8, `schemaVersion ${after.schemaVersion}`);
+    // No override means derive from length and speed, which is what every link did before.
+    assert(JSON.stringify(after.segmentTimes) === '{}', JSON.stringify(after.segmentTimes));
+    for (const key of Object.keys(before)) {
+        if (key === 'schemaVersion') continue;
+        assert(JSON.stringify(after[key]) === JSON.stringify(before[key]), `${key} moved during the v8 migration`);
+    }
+
+    // A payload already at the current version can still arrive with junk in the field.
+    const junk = migrateWorkspacePayload({ schemaVersion: 7, segmentTimes: { 'a||a': 5, 'x||y': 0, 'p||q': '12' }, operators: {} });
+    assert(junk.segmentTimes['p||q'] === 12, `kept ${JSON.stringify(junk.segmentTimes)}`);
+    assert(!('a||a' in junk.segmentTimes), 'a self-link must be dropped');
+    assert(!('x||y' in junk.segmentTimes), 'a zero-minute link must be dropped');
+
+    const twice = migrateWorkspacePayload(JSON.parse(JSON.stringify(after)));
+    assert(JSON.stringify(twice) === JSON.stringify(after), 'a second v8 migration must change nothing');
+    return 'v7 -> v8: one empty map, every original field byte-identical';
+});
+
+// ── Per-segment travel times ─────────────────────────────────
+// A link's time is typed once and shared by every route over it (owner, 2026-02-19). The
+// derived value is never stored, so a speed change still takes effect.
+
+check('segment times', 'overrides are keyed by stop pair and never overwrite the default', () => {
+    const overrides = {};
+    // No override: the caller's derived value is used, and the source says so.
+    const derived = segmentMinutes(overrides, 'a', 'b', 4);
+    assert(derived.minutes === 4 && derived.source === 'derived', JSON.stringify(derived));
+
+    setSegmentTime(overrides, 'a', 'b', 9);
+    const manual = segmentMinutes(overrides, 'a', 'b', 4);
+    assert(manual.minutes === 9 && manual.source === 'manual', JSON.stringify(manual));
+    // The reverse direction is a different key, so a one-way slow street stays one-way.
+    assert(segmentMinutes(overrides, 'b', 'a', 4).source === 'derived', 'the reverse link must not inherit');
+    // Same pair on another route reads the same override: that IS the propagation.
+    assert(segmentMinutes(overrides, 'a', 'b', 99).minutes === 9, 'a second route over the link must inherit');
+
+    // Clearing goes back to derived rather than storing a zero.
+    setSegmentTime(overrides, 'a', 'b', null);
+    assert(!('a||b' in overrides), 'clearing must remove the key');
+    assert(segmentMinutes(overrides, 'a', 'b', 4).minutes === 4, 'cleared link must fall back to the default');
+    return 'per stop pair, per direction, shared across routes';
+});
+
+check('segment times', 'junk is normalised away and normalising is idempotent', () => {
+    const junk = { 'a||b': '7.5', 'c||c': 3, 'nonsense': 4, 'd||e': -1, 'f||g': 0, 'h||i': 9999, 'j||k': 'abc' };
+    const clean = normalizeSegmentTimes(junk);
+    assert(clean['a||b'] === 7.5, `a||b ${clean['a||b']}`);
+    assert(!('c||c' in clean), 'a link from a stop to itself must be dropped');
+    assert(!('nonsense' in clean), 'a key without a separator must be dropped');
+    assert(!('d||e' in clean) && !('f||g' in clean), 'zero and negative times must be dropped');
+    assert(clean['h||i'] === 240, `an absurd time must be clamped, got ${clean['h||i']}`);
+    assert(!('j||k' in clean), 'a non-numeric time must be dropped');
+    assert(JSON.stringify(normalizeSegmentTimes(clean)) === JSON.stringify(clean), 'normalising must be idempotent');
+    assert(JSON.stringify(normalizeSegmentTimes(null)) === '{}', 'null must give an empty map');
+    assert(countOverrides(clean, [{ fromStopId: 'a', toStopId: 'b' }, { fromStopId: 'b', toStopId: 'a' }]).manual === 1,
+        'counting must only count links that carry a typed time');
+    assert(segmentKey('a', 'b') === 'a||b', 'segment key format');
+    return 'dropped self-links, junk keys, zero/negative; clamped 9999 to 240';
+});
+
+check('bus movement', 'per-link times decide when a bus reaches each stop', () => {
+    const stops = { s1: { lat: 54.70, lon: 55.95 }, s2: { lat: 54.80, lon: 55.95 }, s3: { lat: 54.90, lon: 55.95 } };
+    // Two links, deliberately very different: 30 minutes then 5.
+    const perLink = { 's1||s2': 30, 's2||s3': 5 };
+    const path = buildRoutePath(
+        ['s1', 's2', 's3'],
+        id => stops[id] || null,
+        () => null,
+        (fromId, toId, km) => segmentMinutes(perLink, fromId, toId, (km / 18) * 60)
+    );
+    assert(close(path.totalMinutes, 35, 1e-9), `total ${path.totalMinutes}`);
+    assert(path.links[0].source === 'manual' && path.links[1].source === 'manual', 'sources must be manual');
+    assert(close(routeMinutes(path, 18), 35, 1e-9), 'routeMinutes must prefer the per-link sum');
+
+    // Arrival times follow from the links, not from a global speed.
+    const arrivals = stopArrivalMinutes(420, path, 18);
+    assert(arrivals.length === 3, `${arrivals.length} arrivals`);
+    assert(arrivals[0].minute === 420, 'first stop at departure');
+    assert(close(arrivals[1].minute, 450, 1e-9), `second stop at ${arrivals[1].minute}, expected 450`);
+    assert(close(arrivals[2].minute, 455, 1e-9), `third stop at ${arrivals[2].minute}, expected 455`);
+
+    // The slow link really holds the bus: 25 minutes in it has not passed stop 2 yet.
+    const stillSlow = busStateAt(420, path, 18, 445);
+    assert(stillSlow && stillSlow.km < path.links[0].km, 'the bus must still be inside the slow link');
+    // Five minutes later it is in the fast link, past stop 2.
+    const past = busStateAt(420, path, 18, 452);
+    assert(past && past.km > path.links[0].km, 'the bus must be past the second stop');
+    assert(busStateAt(420, path, 18, 456) === null, 'a bus must be gone once the trip time is up');
+
+    // Progress is by TIME, not by distance. Both links here are the same length, but 30 of the
+    // 35 minutes are spent on the first one: 86% of the time covers only half the route.
+    const atThirty = progressAtMinute(path, 30);
+    assert(atThirty && close(atThirty.km, path.links[0].km, 1e-6),
+        `at 30 min the bus must be exactly at the second stop, got ${atThirty && atThirty.km}`);
+    assert(atThirty.km < path.totalKm * 0.6,
+        '86% of the elapsed time covered only about half the distance — that is what a slow link means');
+    const halfFast = progressAtMinute(path, 32.5);
+    assert(halfFast && close(halfFast.km, path.links[0].km + path.links[1].km * 0.5, 1e-6),
+        "half of the fast link's time must be half of its distance");
+    return '30 min + 5 min links: stops at 07:00, 07:30, 07:35';
+});
+
+// ── How a bus is drawn ──────────────────────────────────────
+check('bus circles', 'the fill follows the department load level', () => {
+    // Owner's scheme: 1–3 green, 4 amber, 5 red; unknown drawn hollow, never green.
+    for (const level of [1, 2, 3]) {
+        assert(busColourForLevel(level) === BUS_COLOURS.low, `level ${level} must be green`);
+        assert(busCircleStyle(level).fillOpacity > 0.5, `level ${level} must be filled`);
+    }
+    assert(busColourForLevel(4) === BUS_COLOURS.high, 'level 4 must be amber');
+    assert(busColourForLevel(5) === BUS_COLOURS.full, 'level 5 must be red');
+    // "5+" is carried as level 5 with the pass-up flag, so it is red too.
+    assert(busColourForLevel(5) === BUS_COLOURS.full, '5+ must be red');
+
+    const unknown = busCircleStyle(null);
+    assert(unknown.fillColor === '#ffffff' && unknown.fillOpacity < 1, 'an unknown load must be hollow');
+    assert(unknown.color === BUS_COLOURS.unknown, 'an unknown load must be grey, never green');
+    assert(busColourForLevel(null) !== BUS_COLOURS.low && busColourForLevel(0) !== BUS_COLOURS.low,
+        'no load must never be drawn as "seats available"');
+    assert(busLegend().length === 4, 'the legend must explain all four appearances');
+    return 'green 1–3, amber 4, red 5, hollow when unknown';
+});
+
+// ── Per-place timing ────────────────────────────────────────
+// A place is addressed by the model's OWN cell key, so an override typed in the editor is found
+// again by the demand model. If these two ever disagree, overrides are accepted and silently
+// never applied — the failure mode with no symptom.
+
+check('place timing', 'a place is addressed exactly the way the demand model addresses it', () => {
+    const meta = { north: 55.0, south: 54.0, west: 55.0, east: 56.0, width: 4453, height: 5566 };
+    const lat = 54.7352, lon = 55.9581;
+    const key = baselineCellKey(lat, lon, meta);
+    const reference = getCellIndexAtLinear(lat, lon, meta);
+    assert(reference, 'the reference accessor rejected the test point');
+    assert(key === `${reference.row},${reference.col}`,
+        `cell key ${key} must equal row ${reference.row}, col ${reference.col}`);
+
+    const parsed = parseCellKey(key);
+    assert(parsed && parsed.row === reference.row && parsed.col === reference.col, 'parseCellKey must invert the key');
+
+    // The centre of a cell must map back to that same cell, or "which cell is this?" is off by one.
+    const centre = cellCentre(key, meta);
+    assert(baselineCellKey(centre.lat, centre.lon, meta) === key, 'a cell centre must round-trip');
+
+    // Outside the grid there is no cell, and returning a key there would create an override
+    // that can never match a POI.
+    assert(baselineCellKey(70, 10, meta) === null, 'a point outside the grid must give null');
+    assert(baselineCellKey(lat, lon, null) === null, 'no grid meta must give null');
+
+    // The workspace grid offset must be applied the same way the demand accessors apply it.
+    const offset = { x: 0.01, y: 0.002 };
+    const keyWithOffset = baselineCellKey(lat, lon, meta, offset);
+    const referenceWithOffset = getCellIndexAtLinear(lat, lon, meta, offset);
+    assert(keyWithOffset === `${referenceWithOffset.row},${referenceWithOffset.col}`,
+        'the grid offset must be honoured identically');
+
+    assert(parseCellKey('x,y') === null && parseCellKey('12') === null, 'junk keys must be rejected');
+    assert(parseCellKey('-1,4') === null && parseCellKey('1.5,2') === null, 'non-integer or negative rows must be rejected');
+    return `same cell as the demand code (${key})`;
+});
+
+check('place timing', 'a place override applies to that place and nowhere else', () => {
+    const pattern = {
+        id: 'p', name: 'Commuter',
+        profiles: { office: { out: [{ from: 420, to: 600, share: 1 }] } },
+        cellOverrides: { '12,34': { office: { out: [{ from: 600, to: 660, share: 1 }] } } }
+    };
+    // At the overridden place: the place's blocks.
+    const atPlace = resolvePatternBlocks(pattern, '12,34', 'office', 'out').blocks;
+    assert(atPlace.length === 1 && atPlace[0].from === 600, JSON.stringify(atPlace));
+    // At any other place: the pattern's blocks.
+    const elsewhere = resolvePatternBlocks(pattern, '5,5', 'office', 'out').blocks;
+    assert(elsewhere.length === 1 && elsewhere[0].from === 420, JSON.stringify(elsewhere));
+    // At the overridden place but a category it does not override: the pattern's blocks.
+    const otherCategory = resolvePatternBlocks(pattern, '12,34', 'retail', 'out').blocks;
+    assert(otherCategory[0].from === 420, 'a place override must not leak across categories');
+    // And with no pattern profile either: the flat default.
+    const bare = { id: 'q', name: 'Empty', profiles: {}, cellOverrides: {} };
+    const flat = resolvePatternBlocks(bare, '9,9', 'edu', 'in').blocks;
+    assert(flat[0].from === 420 && flat[0].to === 1380, JSON.stringify(flat));
+    return 'place override > pattern default > flat, per category and direction';
 });
 
 check('layer keys', 'route and grid layer keys are stable', () => {

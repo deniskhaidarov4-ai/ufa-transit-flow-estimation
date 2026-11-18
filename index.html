@@ -421,6 +421,19 @@
         <button id="openCoveragePotentialBtn" class="action-btn secondary" style="width: 100%; margin-top: 5px; padding: 10px;">🗺️ Coverage Potential</button>
         <button id="openDiagnosticsBtn" class="action-btn secondary" style="width: 100%; margin-top: 5px; padding: 10px;">🧭 Demand Diagnostics</button>
 
+        <!-- 2.4 operating model. These describe WHEN trips happen and WHAT runs, not how
+             many people there are: nothing here changes a demand number until 2.4.2. -->
+        <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
+        <label style="font-size: 12px; text-transform: uppercase; color: #6c757d;">Operating model</label>
+        <div style="display: flex; gap: 10px; margin-top: 5px;">
+            <button id="openPulseEditorBtn" class="action-btn secondary" style="flex:1; padding: 10px;" title="When each category's trips happen through the day">🕗 Trip timing</button>
+            <button id="openDayTypeEditorBtn" class="action-btn secondary" style="flex:1; padding: 10px;" title="Which categories run on a day, and which pattern each uses">📅 Days</button>
+        </div>
+        <div style="display: flex; gap: 10px; margin-top: 5px;">
+            <button id="openVehicleEditorBtn" class="action-btn secondary" style="flex:1; padding: 10px;" title="Seats and capacity of each vehicle">🚌 Vehicles</button>
+            <button id="openScheduleEditorBtn" class="action-btn secondary" style="flex:1; padding: 10px;" title="Frequency and span for each route">🕐 Route service</button>
+        </div>
+
         <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
 
         <div class="section-header" data-target="activeRouteSection">

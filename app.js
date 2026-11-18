@@ -20,6 +20,17 @@ import './routes.js';
 import './stops.js';
 import './workspace.js';
 import './drawing.js';
+// 2.4 operating model editors. Each is a self-contained modal that edits a DRAFT and
+// commits through normalizeOperatingModel, so an editor bug cannot half-change a workspace.
+import { openPulseEditor } from './pulseEditor.js';
+import { openDayTypeEditor } from './dayTypeEditor.js';
+import { openVehicleEditor } from './vehicleEditor.js';
+import { openScheduleEditor } from './scheduleEditor.js';
+import { registerSaveState } from './persistence.js';
+
+// The editors save through this seam rather than importing firebase.js themselves: that
+// chain reaches map.js -> leaflet.js and needs a live map, which a modal does not.
+registerSaveState(saveState);
 
 window.saveState = saveState;
 window.loadWorkspaceList = loadWorkspaceList;
@@ -334,6 +345,13 @@ document.getElementById('openCalibrationBtn')?.addEventListener('click', () => {
     document.getElementById('calibrationModal').classList.add('show');
 });
 document.getElementById('closeCalibrationBtn')?.addEventListener('click', () => { document.getElementById('calibrationModal').classList.remove('show'); });
+// 2.4 operating model. Nothing here changes a demand number yet (2.4.2 does that), so these
+// buttons are safe to use on a live workspace: they describe the day and the fleet, and the
+// model keeps computing exactly what it computed before.
+document.getElementById('openPulseEditorBtn')?.addEventListener('click', openPulseEditor);
+document.getElementById('openDayTypeEditorBtn')?.addEventListener('click', openDayTypeEditor);
+document.getElementById('openVehicleEditorBtn')?.addEventListener('click', openVehicleEditor);
+document.getElementById('openScheduleEditorBtn')?.addEventListener('click', () => openScheduleEditor());
 document.getElementById('openCoveragePotentialBtn')?.addEventListener('click', openCoveragePotentialModal);
 document.getElementById('closeCoveragePotentialBtn')?.addEventListener('click', () => {
     document.getElementById('coveragePotentialModal').classList.remove('show');

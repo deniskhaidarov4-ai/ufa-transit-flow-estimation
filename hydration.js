@@ -204,6 +204,9 @@ export function applyHydratedWorkspace(parsed) {
     state.dayTypes = operating.dayTypes;
     state.activeDayTypeId = operating.activeDayTypeId;
     state.vehicleLibrary = operating.vehicleLibrary;
+    // v8: travel-time overrides. Already normalised by the migration, but defaulted here so a
+    // payload that skips the migration still yields an object rather than undefined.
+    state.segmentTimes = (parsed.segmentTimes && typeof parsed.segmentTimes === 'object') ? parsed.segmentTimes : {};
     state.placeNameOverrides = (parsed.placeNameOverrides && typeof parsed.placeNameOverrides === 'object') ? parsed.placeNameOverrides : {};
     state.allocationSensitivity = typeof parsed.allocationSensitivity === 'number' ? parsed.allocationSensitivity : 5;
     state._migratedBeta0_2_3_1 = !!parsed._migratedBeta0_2_3_1;

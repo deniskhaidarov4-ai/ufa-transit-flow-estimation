@@ -1,0 +1,225 @@
+// busPreview.js — does the timetable actually move buses sensibly?
+//
+// This is SCHEDULE QA, not a result (AGENTS.md §8d D13). A dot says "a vehicle is here at this
+// minute"; it never says how many people are on it. Boardings, loads and unmet demand are
+// derived from demand in 2.4.3, and conflating the two is how an animation gets mistaken for a
+// finding.
+//
+// What it exists to catch: a headway shorter than the trip time (so buses pile up), a span
+// longer than the operating day, a timetable with a huge gap in the middle, a route whose
+// geometry is not actually connected, and — since per-segment times exist — a link typed as
+// taking forty minutes by mistake. Those are entry mistakes, and they are cheapest to find the
+// moment the schedule is typed.
+//
+// Travel time comes from routeProfile: a typed per-link time where the planner set one, and
+// otherwise length ÷ speed. So a slow junction slows the bus here exactly as it will in the
+// model, and the same typed value applies on every other route over that link.
+
+import { state } from './state.js';
+import { busesOnRoute, previewSummary, routeMinutes } from './busKinematics.js';
+import { buildRouteProfile } from './routeProfile.js';
+import { serviceStats, normalizeService, expandDepartures } from './serviceSchedule.js';
+import { minutesToTime } from './demandProfiles.js';
+import { escapeHtml } from './utils.js';
+
+function routeOf(opKey, routeKey) {
+    return (state.operators?.[opKey]?.routes || {})[routeKey] || null;
+}
+
+// Fit the polyline into a view box, keeping the aspect ratio honest so a north-south route does
+// not look the same length as an east-west one.
+function projector(path, width, height, pad) {
+    const pts = path.points;
+    let minLat = Infinity, maxLat = -Infinity, minLon = Infinity, maxLon = -Infinity;
+    for (const [lat, lon] of pts) {
+        minLat = Math.min(minLat, lat); maxLat = Math.max(maxLat, lat);
+        minLon = Math.min(minLon, lon); maxLon = Math.max(maxLon, lon);
+    }
+    const latMid = (minLat + maxLat) / 2;
+    const scaleLon = Math.cos(latMid * Math.PI / 180);
+    const spanX = Math.max(1e-9, (maxLon - minLon) * scaleLon);
+    const spanY = Math.max(1e-9, maxLat - minLat);
+    const k = Math.min((width - pad * 2) / spanX, (height - pad * 2) / spanY);
+    const offsetX = (width - spanX * k) / 2;
+    const offsetY = (height - spanY * k) / 2;
+    return function project(lat, lon) {
+        return {
+            x: offsetX + (lon - minLon) * scaleLon * k,
+            y: height - (offsetY + (lat - minLat) * k)
+        };
+    };
+}
+
+export function openBusPreview({ opKey, routeKey, service }) {
+    const route = routeOf(opKey, routeKey);
+    if (!route) { alert('That route no longer exists.'); return; }
+
+    const stopIds = (Array.isArray(route.stopRefs) ? route.stopRefs : []).map(r => r && r.id).filter(Boolean);
+    if (stopIds.length < 2) {
+        alert('This route has fewer than two stops, so there is no path to drive.');
+        return;
+    }
+
+    const profile = buildRouteProfile(route);
+    const path = profile.path;
+    const speed = profile.speedKmH;
+    const svc = normalizeService(service);
+    const stats = serviceStats(svc);
+    const summary = previewSummary(path, stats.departures, speed);
+    // NOT svc.departures: that array is only populated in timetable mode. A headway service is
+    // expanded into departures by expandDepartures(), and using the raw array meant a headway
+    // route drew no buses at all — which looked exactly like "this route has no service".
+    const departures = expandDepartures(svc).out;
+
+    const WIDTH = 760, HEIGHT = 420, PAD = 26;
+    const project = path.points.length ? projector(path, WIDTH, HEIGHT, PAD) : null;
+    const polyline = project
+        ? path.points.map(([lat, lon]) => { const p = project(lat, lon); return `${p.x.toFixed(1)},${p.y.toFixed(1)}`; }).join(' ')
+        : '';
+
+    const stopDots = project ? stopIds.map((id) => {
+        const stop = state.stopDatabase[id];
+        if (!stop) return '';
+        const p = project(stop.lat, stop.lon);
+        return `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3" class="bp-stop"><title>${escapeHtml(stop.name || id)}</title></circle>`;
+    }).join('') : '';
+
+    const overlay = document.createElement('div');
+    overlay.className = 'modal-overlay show editor-overlay';
+    overlay.id = 'busPreviewModal';
+    overlay.innerHTML = `
+    <div class="modal-content draggable-modal" style="width:820px;max-width:96vw;max-height:94vh;display:flex;flex-direction:column;">
+        <h3 style="margin-bottom:2px;">🚌 Vehicle movement — ${escapeHtml(routeKey)}</h3>
+        <div class="hint" style="margin:0 0 8px;">
+            Schedule check only. These are real vehicle positions from the timetable; nothing here says how full a bus is.
+        </div>
+
+        <div class="bp-stage" style="position:relative;background:#0f1116;border-radius:8px;overflow:hidden;">
+            <svg viewBox="0 0 ${WIDTH} ${HEIGHT}" width="100%" height="auto" style="display:block;">
+                <polyline points="${polyline}" fill="none" stroke="#3b6ea5" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+                ${stopDots}
+                <g id="bpBuses"></g>
+            </svg>
+            <div id="bpClock" class="bp-clock">--:--</div>
+        </div>
+
+        <div class="editor-btn-row" style="margin-top:8px;">
+            <button class="mini-btn" id="bpPlay">▶️ Play</button>
+            <button class="mini-btn" id="bpDawn">Go to first departure</button>
+            <input type="range" id="bpSlider" min="0" max="1439" step="1" value="${Math.round(stats.span[0])}" style="flex:1;">
+            <span id="bpTimeLabel" class="hint" style="min-width:52px;">--:--</span>
+        </div>
+
+        <div class="stat-strip">
+            <div class="stat"><span>Route length</span><strong>${summary.totalKm.toFixed(2)} km</strong></div>
+            <div class="stat"><span>One-way trip</span><strong>${summary.tripMinutes == null ? '—' : summary.tripMinutes.toFixed(0) + ' min'}</strong></div>
+            <div class="stat"><span>Departures</span><strong>${summary.departures}</strong></div>
+            <div class="stat"><span>Vehicles at busiest minute</span><strong>${summary.concurrentAtPeak}</strong></div>
+        </div>
+
+        <div class="hint small">
+            ${summary.usesPerLinkTimes
+                ? `Travel time uses your per-segment times on <b>${summary.manualLinks} of ${summary.segments}</b> links; the rest are length ÷ speed.`
+                : 'No per-segment times are set, so every link uses length ÷ speed.'}
+            Speed ${summary.speedKmH} km/h ${profile.speedSourced ? '(set on this route)' : '(global model constant — this route has no speed of its own)'}.
+            Assumptions: ${escapeHtml(summary.assumptions.join('; '))}.
+            ${summary.straightSegments ? `<b>${summary.straightSegments} of ${summary.segments} segments have no road geometry and are drawn straight.</b>` : ''}
+            ${summary.concurrentAtPeak > 1 ? `With a ${stats.spanHours.toFixed(1)} h span and ${summary.tripMinutes.toFixed(0)} min trips, ${summary.concurrentAtPeak} vehicles are on the road at once — that is the fleet you need for this frequency.` : ''}
+        </div>
+
+        <div class="modal-actions" style="margin-top:8px;display:flex;gap:6px;">
+            <button class="mini-btn" id="bpOnMap" style="flex:1;">🗺️ Show these on the map</button>
+            <button class="confirm-btn" id="bpClose" style="flex:1;">Done</button>
+        </div>
+    </div>`;
+
+    const slider = overlay.querySelector('#bpSlider');
+    const clock = overlay.querySelector('#bpClock');
+    const timeLabel = overlay.querySelector('#bpTimeLabel');
+    const busesGroup = overlay.querySelector('#bpBuses');
+    const playBtn = overlay.querySelector('#bpPlay');
+    const mapBtn = overlay.querySelector('#bpOnMap');
+
+    let timer = null;
+    let onMap = false;
+    let mapApi = null;
+
+    function currentBuses(minute) {
+        // Positions come straight from the kinematics module: the UI does no arithmetic of its
+        // own, so what is drawn is exactly what the model would use.
+        return busesOnRoute(departures, path, speed, minute);
+    }
+
+    async function pushToMap(minute) {
+        if (!onMap) return;
+        try {
+            if (!mapApi) mapApi = await import('./busLayer.js');
+            mapApi.showBusesOnMap(currentBuses(minute), { levelOf: () => null });
+        } catch (e) {
+            console.warn('[preview] map layer unavailable', e);
+        }
+    }
+
+    function paint(minute) {
+        timeLabel.textContent = minutesToTime(minute);
+        clock.textContent = minutesToTime(minute);
+        const buses = currentBuses(minute);
+        busesGroup.innerHTML = buses.map(bus => {
+            const p = project(bus.lat, bus.lon);
+            return `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="6" class="bp-bus">
+                        <title>Departed ${minutesToTime(bus.departureMinute)}, ${bus.km.toFixed(1)} km along</title>
+                    </circle>`;
+        }).join('') || '';
+        if (!buses.length) {
+            busesGroup.innerHTML = `<text x="${WIDTH / 2}" y="${HEIGHT - 12}" text-anchor="middle" class="bp-empty">no vehicle on the road at ${minutesToTime(minute)}</text>`;
+        }
+        pushToMap(minute);
+    }
+
+    function stopPlay() {
+        if (timer) { clearInterval(timer); timer = null; }
+        playBtn.textContent = '▶️ Play';
+    }
+
+    slider.addEventListener('input', () => { stopPlay(); paint(Number(slider.value)); });
+
+    playBtn.addEventListener('click', () => {
+        if (timer) { stopPlay(); return; }
+        playBtn.textContent = '⏸ Pause';
+        let minute = Number(slider.value);
+        timer = setInterval(() => {
+            minute += 1;
+            if (minute > 1439) { minute = 0; }
+            slider.value = String(minute);
+            paint(minute);
+        }, 40);
+    });
+
+    mapBtn.addEventListener('click', async () => {
+        onMap = !onMap;
+        mapBtn.textContent = onMap ? '🗺️ Hide from the map' : '🗺️ Show these on the map';
+        if (onMap) {
+            await pushToMap(Number(slider.value));
+        } else if (mapApi) {
+            mapApi.clearBusLayer();
+        }
+    });
+
+    overlay.querySelector('#bpDawn').addEventListener('click', () => {
+        const first = departures.length ? departures[0] : 0;
+        slider.value = String(Math.max(0, first - 1));
+        paint(Number(slider.value));
+    });
+
+    const close = () => {
+        stopPlay();
+        // Never leave orphant circles on the map after the preview is closed.
+        if (mapApi) mapApi.hideBusLayer();
+        overlay.remove();
+    };
+    overlay.querySelector('#bpClose').addEventListener('click', close);
+    overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
+
+    document.body.appendChild(overlay);
+    paint(Number(slider.value));
+}

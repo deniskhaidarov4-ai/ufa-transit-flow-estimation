@@ -23,6 +23,7 @@ import {
     normalizeRouteService,
     normalizeTargetLevel
 } from './operatingModel.js';
+import { normalizeSegmentTimes } from './segmentTimes.js';
 
 // Each entry migrates a payload FROM the numbered version TO the next one.
 //
@@ -55,6 +56,12 @@ const PAYLOAD_MIGRATIONS = {
         payload.dayTypes = model.dayTypes;
         payload.activeDayTypeId = model.activeDayTypeId;
         payload.vehicleLibrary = model.vehicleLibrary;
+        return payload;
+    },
+    // v7 -> v8: per-segment travel times. Absent means "derive from distance ÷ speed",
+    // which is exactly what the previous version did, so this cannot move a bus.
+    7: (payload) => {
+        payload.segmentTimes = normalizeSegmentTimes(payload.segmentTimes);
         return payload;
     }
 };
@@ -111,6 +118,9 @@ export function migrateWorkspacePayload(parsed) {
     parsed.dayTypes = model.dayTypes;
     parsed.activeDayTypeId = model.activeDayTypeId;
     parsed.vehicleLibrary = model.vehicleLibrary;
+    // v8: normalised unconditionally as well, for the same reason as everything above — a
+    // payload already at the current version can still arrive with junk in this field.
+    parsed.segmentTimes = normalizeSegmentTimes(parsed.segmentTimes);
     normalizeRouteOperatingFields(parsed);
     return parsed;
 }

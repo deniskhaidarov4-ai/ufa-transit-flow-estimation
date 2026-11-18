@@ -17,7 +17,11 @@ export { POI_CATEGORIES };
 //      overrides, plus a vehicle library and per-route service. All ADDITIVE and inert — nothing in the
 //      model reads it yet (2.4.1 is the data model only), so an old workspace loads with identical
 //      numbers. Migration and normalisers live in workspaceMigrations.js / operatingModel.js.
-export const SCHEMA_VERSION = 7;
+// v8 = per-segment travel time overrides, keyed by stop pair so a slow junction typed once on one
+//      route applies to every route that uses the same link (owner, 2026-02-19). Additive: absent
+//      means "derive from length ÷ speed", which is what every workspace did before, so an old
+//      workspace loads and moves its buses exactly as it did.
+export const SCHEMA_VERSION = 8;
 
 // v6: how many non-residential people one unit of building of a given category
 // accounts for. Eight divisors, not one: a person in a factory catchment implies a
@@ -133,6 +137,12 @@ export const state = {
     // Vehicles: seats + the department's capacity estimate. Standing room is derived
     // (capacity − seats); the 3 pax/m² figure is an editor tooltip, not a stored field.
     vehicleLibrary: _operatingModelDefaults.vehicleLibrary,
+    // v8: per-link travel time overrides, in MINUTES, keyed "fromStopId||toStopId".
+    // Shared across routes on purpose: a segment is the same piece of road whichever route
+    // runs over it, so a slow junction typed once applies everywhere it appears. Absent =
+    // derive from the link length and the speed. Never written with a derived value — that
+    // would freeze today's speed into the data and stop a speed change from taking effect.
+    segmentTimes: {},
     modelVersion: 1,
     gridsVersion: 0,          // v2.3.11.1 — bumped by computeEffectiveGrids, read by drawActiveGridLayer
     segmentCache: {},
