@@ -21,7 +21,7 @@ export { POI_CATEGORIES };
 //      route applies to every route that uses the same link (owner, 2026-02-19). Additive: absent
 //      means "derive from length ÷ speed", which is what every workspace did before, so an old
 //      workspace loads and moves its buses exactly as it did.
-export const SCHEMA_VERSION = 9;
+export const SCHEMA_VERSION = 10;
 
 // v6: how many non-residential people one unit of building of a given category
 // accounts for. Eight divisors, not one: a person in a factory catchment implies a
@@ -143,11 +143,10 @@ export const state = {
     // derive from the link length and the speed. Never written with a derived value — that
     // would freeze today's speed into the data and stop a speed change from taking effect.
     segmentTimes: {},
-    // v9: turnaround time at each terminus, in MINUTES, keyed by route id: { start, end }.
-    // Part of the duty cycle, so it changes how many buses a frequency needs. Defaults to 0 and
-    // is a PLACEHOLDER — we have no recovery-time figure from the department, and inventing one
-    // would inflate every fleet number in the tool.
-    layovers: {},
+    // v10: standing time lives on the ROUTE, keyed by END STOP id — `route.stopDwell` — because an
+    // end stop is the thing that causes a pause (it is also where allocation.js splits the route
+    // into legs). v9's per-route { start, end } pair was replaced by it: it could not express a
+    // route with one end stop, and it could not express a circular route with none.
     // The sidebar's simulation clock, in minutes past midnight. VIEW STATE: never persisted, never
     // read by the demand chain, which is why it needed no schema bump.
     simulationMinute: 480,

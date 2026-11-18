@@ -16,7 +16,7 @@
 import { state } from './state.js';
 import { normalizeService, serviceStats, validateService, expectedWaitMinutes, MIN_HEADWAY_MIN, expandDepartures } from './serviceSchedule.js';
 import { routeFleet } from './busKinematics.js';
-import { layoverFor, enteredLayover, setLayover, MAX_LAYOVER_MINUTES, DEFAULT_LAYOVER_MINUTES, describeLayover } from './layovers.js';
+import { routeDwell, describeDwell, setStopDwell, DEFAULT_DWELL_MINUTES, MAX_DWELL_MINUTES, stopsMarkedAsEnd } from './stopDwell.js';
 import { SLOT_MINUTES, timeToMinutes, minutesToTime, DEFAULT_FLAT_WINDOW } from './demandProfiles.js';
 import { findVehicle, normalizeTargetLevel, resolveService } from './operatingModel.js';
 import { segmentRows, applySegmentTime, routesSharingLink } from './routeProfile.js';
@@ -77,7 +77,6 @@ export function openScheduleEditor(preselect) {
         const resolved = resolveService(entry.route, state.activeDayTypeId);
         draft.routeState[key] = {
             targetLevel: normalizeTargetLevel(entry.route.targetLevel),
-            layover: enteredLayover(state.layovers[key]),
             // departuresReturn is DEPRECATED and no longer read or written: a route's stop list
             // already contains the way back, so a second departure list invented one.
             service: clone(resolved.spec || blankService())
@@ -123,13 +122,8 @@ export function openScheduleEditor(preselect) {
                     : { base: spec, byDayType: {} };
                 if (draftEntry.targetLevel == null) delete route.targetLevel;
                 else route.targetLevel = draftEntry.targetLevel;
-                // Turnaround is part of the route's operating character, so it is saved with the
-                // service. Only written when the planner actually set a figure; an unset layover
-                // leaves no key behind rather than a zero that looks like a decision.
-                if (draftEntry.layover) {
-                    state.layovers = setLayover(state.layovers, key, draftEntry.layover.start, 'start');
-                    state.layovers = setLayover(state.layovers, key, draftEntry.layover.end, 'end');
-                }
+                // Standing time is written straight onto the route by the field handler, because it
+                // belongs to an END STOP rather than to this dialog's draft (like segment times).
             }
             saveWorkspace();
             return null;
@@ -165,12 +159,9 @@ export function openScheduleEditor(preselect) {
         } else if (act === 'preview') {
             const entry = draft.routes.find(r => `${r.opKey}||${r.routeKey}` === draft.selectedKey);
             openBusPreview({ opKey: entry.opKey, routeKey: entry.routeKey, service: clone(current.service) });
-        } else if (act === 'same-layover') {
-            const value = current.layover.start == null ? DEFAULT_LAYOVER_MINUTES : current.layover.start;
-            current.layover = { start: value, end: value };
-            ui.refresh();
-        } else if (act === 'clear-layover') {
-            current.layover = { start: null, end: null };
+        } else if (act === 'clear-dwell') {
+            const entry = draft.routes.find(r => `${r.opKey}||${r.routeKey}` === draft.selectedKey);
+            if (entry) entry.route.stopDwell = {};
             ui.refresh();
         } else if (act === 'reset-segment') {
             const entry = draft.routes.find(r => `${r.opKey}||${r.routeKey}` === draft.selectedKey);
@@ -204,14 +195,13 @@ export function openScheduleEditor(preselect) {
                 const minutes = timeToMinutes(event.target.value);
                 if (Number.isFinite(minutes)) band[prop] = minutes;
             }
-        } else if (field === 'layover-start' || field === 'layover-end') {
-            const at = field === 'layover-start' ? 'start' : 'end';
+        } else if (field === 'stop-dwell') {
+            // Stored on the ROUTE, against the end stop that causes the pause. Blank means "use the
+            // department default", which is NOT the same as an entered 0.
             const raw = String(event.target.value == null ? '' : event.target.value).trim();
-            // Blank means "use the department default", which is NOT the same as an entered 0.
-            const n = raw === ''
-                ? null
-                : Math.max(0, Math.min(MAX_LAYOVER_MINUTES, Math.round(Number(raw) || 0)));
-            current.layover = { ...current.layover, [at]: n };
+            const entry = draft.routes.find(r => `${r.opKey}||${r.routeKey}` === draft.selectedKey);
+            if (!entry) return;
+            entry.route.stopDwell = setStopDwell(entry.route, event.target.dataset.stop, raw === '' ? null : raw);
         } else if (field === 'timetable') {
             svc.departures = parseTimes(event.target.value);
         } else if (field === 'segment-time') {
@@ -228,6 +218,53 @@ export function openScheduleEditor(preselect) {
     return ui;
 }
 
+// The route's own end stops, with the time the vehicle stands at each. No end stops means no
+// standing time — a circular route has none, and the panel says so instead of showing empty fields.
+function dwellTable(entry, dwell) {
+    const nameOf = (stopId) => (state.stopDatabase && state.stopDatabase[stopId] && state.stopDatabase[stopId].name) || stopId;
+    const marked = stopsMarkedAsEnd(entry.route);
+
+    if (!dwell.hasEndStops) {
+        return `
+            <div class="editor-col-title" style="margin-top:10px;">Time standing at end stops</div>
+            <div class="hint small">
+                ${marked.length
+                    ? 'This route has end stops marked, but none of them is a place where the vehicle waits (the last stop of a one-way run ends the shift, so standing there is not part of the cycle).'
+                    : 'This route has <b>no end stops marked</b> — as a circular route would not — so no standing time is added. Mark a stop with 🛑 in the stop list of the route if the bus really does wait there.'}
+            </div>`;
+    }
+
+    const rows = dwell.rows.map(row => `
+        <tr class="${row.entered ? 'row-manual' : ''}">
+            <td>${escapeHtml(nameOf(row.stopId))}${row.visit > 1 ? ` <span class="dim">(visit ${row.visit} in the lap)</span>` : ''}</td>
+            <td>${row.isFinal ? '<span class="dim">turns for the next run</span>' : '<span class="dim">before working on</span>'}</td>
+            <td>
+                <input type="number" min="0" max="${MAX_DWELL_MINUTES}" step="1" style="width:74px;"
+                       value="${row.entered ? row.minutes : ''}"
+                       placeholder="${DEFAULT_DWELL_MINUTES}"
+                       data-field="stop-dwell" data-stop="${escapeHtml(row.stopId)}"
+                       title="How long the vehicle stands here">
+            </td>
+        </tr>`).join('');
+
+    return `
+        <div class="editor-col-title" style="margin-top:10px;">Time standing at end stops</div>
+        <div class="hint small">
+            The route's end stops are the stops marked 🛑 in its stop list, and they are also where the
+            route splits into legs. Time spent standing here lengthens the cycle, so it raises the fleet
+            a frequency needs — how the time is spent does not matter.
+            Blank means the department default of ${DEFAULT_DWELL_MINUTES} min.
+            This route adds <b>${dwell.totalMinutes} min</b> per cycle across ${dwell.pauseCount} pause${dwell.pauseCount === 1 ? '' : 's'}.
+        </div>
+        <table class="block-table">
+            <thead><tr><th>End stop</th><th>When</th><th>Standing (min)</th></tr></thead>
+            <tbody>${rows}</tbody>
+        </table>
+        <div class="editor-btn-row">
+            <button class="mini-btn" data-act="clear-dwell" title="Back to the ${DEFAULT_DWELL_MINUTES} minute default">reset all</button>
+        </div>`;
+}
+
 function renderSchedule(draft) {
     const entry = draft.routes.find(r => `${r.opKey}||${r.routeKey}` === draft.selectedKey);
     const current = draft.routeState[draft.selectedKey];
@@ -241,11 +278,10 @@ function renderSchedule(draft) {
     // own vehicles at the same time. Layover is 0 here because the department has not given a
     // recovery time; the preview lets it be set.
     const expanded = expandDepartures(svc);
-    // One lap of the route per run. The stop list already contains the way back where there is one,
-    // so there is no second direction to count (owner, 2026-02-19).
-    const fleet = routeFleet(expanded.out, [], profile.path, profile.speedKmH,
-        layoverFor({ [draft.selectedKey]: current.layover }, draft.selectedKey));
-    const layoverNote = describeLayover({ [draft.selectedKey]: current.layover }, draft.selectedKey);
+    // One lap of the route per run, plus the time the vehicle stands at its END STOPS — the points
+    // the planner marked with 🛑, which are also where the route splits into legs.
+    const dwell = describeDwell(entry.route);
+    const fleet = routeFleet(expanded.out, profile.path, profile.speedKmH, dwell.totalMinutes);
     const travelMinutes = profile.path.totalMinutes;
     const linkCount = profile.links.length;
     const sharing = profile.links.map(l => routesSharingLink(l.fromStopId, l.toStopId, draft.selectedKey));
@@ -324,22 +360,7 @@ function renderSchedule(draft) {
                 <input type="time" step="900" value="${minutesToTime(svc.span[1])}" data-field="span-to">
             </div>
 
-            <div class="editor-btn-row">
-                <label class="field-label">Turnaround at each end</label>
-                <input type="number" min="0" max="${MAX_LAYOVER_MINUTES}" step="1" style="width:70px;"
-                       value="${current.layover.start == null ? '' : current.layover.start}" placeholder="${DEFAULT_LAYOVER_MINUTES}" data-field="layover-start"
-                       title="Recovery time at the first stop before the bus returns"> min out,
-                <input type="number" min="0" max="${MAX_LAYOVER_MINUTES}" step="1" style="width:70px;"
-                       value="${current.layover.end == null ? '' : current.layover.end}" placeholder="${DEFAULT_LAYOVER_MINUTES}" data-field="layover-end"
-                       title="Recovery time at the far terminus"> min back
-                <button class="mini-btn" data-act="same-layover" title="Use the outbound figure at both ends">= both</button>
-                <button class="mini-btn" data-act="clear-layover" title="Back to the ${DEFAULT_LAYOVER_MINUTES} minute default">reset</button>
-            </div>
-            <div class="hint small">
-                Time a bus stands at a terminus before working the other way — how it is spent does not matter.
-                It lengthens the cycle, so it raises the fleet a frequency needs. Blank means the department
-                default of ${DEFAULT_LAYOVER_MINUTES} min per end; this route is using
-                <b>${layoverNote.label}</b>${layoverNote.isDefault ? ' <span class="dim">(default, not entered for this route)</span>' : ''}. 
+            ${dwellTable(entry, dwell)}
             </div>
 
             ${svc.mode === 'headway' ? `
@@ -399,6 +420,7 @@ function renderSchedule(draft) {
                 ${fleet.cycleMinutes == null ? '—' : fleet.cycleMinutes.toFixed(0) + ' min'} (out, turn around, back, turn around).
                 That is the minimum — a real fleet also needs spares and maintenance, which this does not count.
                 A one-directional run is a standalone shift, so a vehicle simply finishes at the end of its run: how it comes back is a matter for shift planning, not for this count.
+                A full cycle is the lap plus <b>${fleet.standingMinutes} min</b> of standing at end stops.
             </div>
             <div class="hint small">
                 Average wait is computed from the departures themselves: for perfectly regular service it is half the

@@ -18,7 +18,7 @@
 import { state } from './state.js';
 import { busesOnRoute, previewSummary, routeMinutes, routeFleet } from './busKinematics.js';
 import { busesForRoute } from './simulationBuses.js';
-import { layoverFor, describeLayover } from './layovers.js';
+import { describeDwell } from './stopDwell.js';
 import { setSimulationMinute } from './simulationClock.js';
 import { buildRouteProfile } from './routeProfile.js';
 import { serviceStats, normalizeService, expandDepartures } from './serviceSchedule.js';
@@ -81,12 +81,12 @@ export function openBusPreview({ opKey, routeKey, service }) {
     // their own vehicles at the same time. Counting one direction only would roughly halve it.
     // Turnaround comes from the route's own figures (set in the route service editor), not from a
     // number typed here: one home for a data point, or the preview and the saved data disagree.
-    const serviceKey = `${opKey}||${routeKey}`;
-    const layover = layoverFor(state.layovers, serviceKey);
-    const layoverNote = describeLayover({ [serviceKey]: layover }, serviceKey);
+    // Standing time comes from the route's own END STOPS (stopDwell.js): the points marked 🛑,
+    // which are also where the route splits into legs. A circular route has none and adds nothing.
+    const dwell = describeDwell(route);
     function fleetNow() {
         // One lap of the route per run: the stop list already includes the way back.
-        return routeFleet(departures, [], path, speed, layover);
+        return routeFleet(departures, path, speed, dwell.totalMinutes);
     }
 
 
@@ -139,10 +139,10 @@ export function openBusPreview({ opKey, routeKey, service }) {
         </div>
 
         <div class="hint small">
-            Turnaround: <b>${escapeHtml(layoverNote.label)}</b>${layoverNote.isDefault
+            Standing time: <b>${escapeHtml(dwell.label)}</b>${dwell.isDefault && dwell.hasEndStops
                 ? ' (the department default — this route has no figure of its own)'
-                : ''}. Set it in the route service editor: it is part of the route's data, so this screen
-            only reports it.
+                : ''}. It comes from the route's end stops, set in the route service editor, so this
+            screen only reports it.
         </div>
 
         <div class="hint small">
@@ -226,15 +226,15 @@ export function openBusPreview({ opKey, routeKey, service }) {
             if (!fleet.vehicles) {
                 noteEl.textContent = 'No departures to count.';
             } else {
-                const turn = fleet.layover.start + fleet.layover.end;
+                const turn = fleet.standingMinutes;
                 const turnNote = turn > 0
-                    ? `, each kept ${fleet.layover.start} min at one end and ${fleet.layover.end} min at the other`
-                    : ', with no turnaround time entered';
+                    ? `, plus ${turn} min standing at end stops`
+                    : ', with no standing time at end stops';
                 const runBreakdown = `${fleet.runs} runs of the route`;
                 noteEl.innerHTML =
                     `<b>${fleet.vehicles} buses</b> is the minimum that can run this timetable: ${runBreakdown} ` +
                     `of ${fleet.tripMinutes.toFixed(0)} min each${turnNote}. ` +
-                    (fleet.cycleMinutes != null ? `A full cycle is ${fleet.cycleMinutes.toFixed(0)} min. ` : '') +
+                    (fleet.cycleMinutes != null ? `A full cycle is ${fleet.cycleMinutes.toFixed(0)} min: the lap plus the standing time. ` : '') +
                     `That is the smallest fleet where no run ever starts before the bus that would serve it is free. ` +
                     `A real fleet needs more for spares and maintenance, which this does not model.` +
                     (expanded.assumedReturn ? ' Incoming times are assumed to mirror outgoing, so the return runs are counted as if they were real.' : '');

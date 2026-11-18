@@ -24,7 +24,7 @@ import {
     normalizeTargetLevel
 } from './operatingModel.js';
 import { normalizeSegmentTimes } from './segmentTimes.js';
-import { normalizeLayovers } from './layovers.js';
+import { normalizeStopDwell } from './stopDwell.js';
 
 // Each entry migrates a payload FROM the numbered version TO the next one.
 //
@@ -65,10 +65,20 @@ const PAYLOAD_MIGRATIONS = {
         payload.segmentTimes = normalizeSegmentTimes(payload.segmentTimes);
         return payload;
     },
-    // v8 -> v9: turnaround time at each terminus. Absent means 0, which is what the previous
-    // version assumed (a bus turns around instantly), so no fleet number can move on migration.
+    // v8 -> v9: turnaround time at each terminus. Superseded by the v9 -> v10 step below, and kept
+    // so an older payload still walks the whole history rather than jumping.
     8: (payload) => {
-        payload.layovers = normalizeLayovers(payload.layovers);
+        payload.layovers = (payload.layovers && typeof payload.layovers === 'object') ? payload.layovers : {};
+        return payload;
+    },
+    // v9 -> v10: standing time moves from an anonymous per-route { start, end } pair onto the END
+    // STOPS the route already marks with 🛑. Where an old figure can be attributed — the route is
+    // found and its end stops are known — it is carried across; the rest is dropped rather than
+    // left in a shape nothing reads. Nothing here touches the demand chain.
+    9: (payload) => {
+        payload.layovers = (payload.layovers && typeof payload.layovers === 'object') ? payload.layovers : {};
+        migrateLayoversToStopDwell(payload);
+        delete payload.layovers;
         return payload;
     }
 };
@@ -128,11 +138,59 @@ export function migrateWorkspacePayload(parsed) {
     // v8: normalised unconditionally as well, for the same reason as everything above — a
     // payload already at the current version can still arrive with junk in this field.
     parsed.segmentTimes = normalizeSegmentTimes(parsed.segmentTimes);
-    // v9: normalised unconditionally too, for the same reason — a payload already at the current
-    // version can still arrive with junk (or a stale route id) in this field.
-    parsed.layovers = normalizeLayovers(parsed.layovers);
+    // v10: standing time is normalised unconditionally, for the same reason as everything above — a
+    // payload already at the current version can still arrive with junk in a route's stopDwell.
+    normalizeRouteStopDwell(parsed);
     normalizeRouteOperatingFields(parsed);
     return parsed;
+}
+
+// Carry v9's per-route { start, end } onto the route's own end stops. The old pair meant "at the
+// first end" and "at the far end", which are the first and last marked end stops of the stop list.
+// A route with a single end stop takes the first figure; a route with none (a circular route) keeps
+// nothing, because it has nowhere to stand.
+function migrateLayoversToStopDwell(payload) {
+    const layovers = payload.layovers || {};
+    for (const routeKey of Object.keys(layovers)) {
+        const pair = layovers[routeKey];
+        if (!pair || typeof pair !== 'object') continue;
+        const [opKey, name] = String(routeKey).split('||');
+        const route = payload.operators && payload.operators[opKey] && payload.operators[opKey].routes
+            ? payload.operators[opKey].routes[name]
+            : null;
+        if (!route) continue;
+        // Unique, in the order the vehicle meets them: a there-and-back route names its first end
+        // stop twice, and mapping the old "far end" figure onto it would overwrite the near one.
+        const seen = new Set();
+        const endStops = (Array.isArray(route.stopRefs) ? route.stopRefs : [])
+            .filter(ref => ref && ref.id && ref.isEndStop)
+            .map(ref => ref.id)
+            .filter(id => { if (seen.has(id)) return false; seen.add(id); return true; });
+        if (!endStops.length) continue;
+        const next = { ...(route.stopDwell || {}) };
+        const first = Number(pair.start);
+        const last = Number(pair.end);
+        if (Number.isFinite(first)) next[endStops[0]] = first;
+        if (endStops.length > 1 && Number.isFinite(last)) next[endStops[endStops.length - 1]] = last;
+        route.stopDwell = normalizeStopDwell(next);
+        if (!Object.keys(route.stopDwell).length) delete route.stopDwell;
+    }
+}
+
+// Every route's standing time, on every load path. Runs for a payload already at the current
+// version too, because junk does not need a version number to arrive.
+function normalizeRouteStopDwell(payload) {
+    for (const opKey of Object.keys((payload && payload.operators) || {})) {
+        const routes = payload.operators[opKey].routes || {};
+        for (const routeKey of Object.keys(routes)) {
+            const route = routes[routeKey];
+            if (!route || typeof route !== 'object') continue;
+            if (route.stopDwell == null) continue;
+            const clean = normalizeStopDwell(route.stopDwell);
+            if (Object.keys(clean).length) route.stopDwell = clean;
+            else delete route.stopDwell;
+        }
+    }
 }
 
 // Exposed for the harness so it can assert the version history has no holes.

@@ -70,7 +70,7 @@ import { openVehicleEditor } from './vehicleEditor.js';
 import { hasSaveHandler } from './persistence.js';
 import { buildRoutePath, positionAtKm, tripMinutes, busStateAt, busesOnRoute,
          stopArrivalMinutes, previewSummary, peakConcurrency, routeMinutes, progressAtMinute,
-         fleetRequirement, routeFleet } from './busKinematics.js';
+         routeFleet } from './busKinematics.js';
 import { normalizeSegmentTimes, segmentMinutes, setSegmentTime, segmentKey, countOverrides,
          roundSegmentMinutes, MIN_SEGMENT_MINUTES, MAX_SEGMENT_MINUTES } from './segmentTimes.js';
 import { busCircleStyle, busColourForLevel, BUS_COLOURS, busLegend } from './busStyle.js';
@@ -79,8 +79,8 @@ import { simulationMinute, setSimulationMinute, onSimulationMinute,
          clampSimulationMinute, DEFAULT_SIMULATION_MINUTE } from './simulationClock.js';
 import { busesAt, busesForRoute, visibleRoutes } from './simulationBuses.js';
 import { buildRouteProfile } from './routeProfile.js';
-import { enteredLayover, normalizeLayovers, layoverFor, setLayover, describeLayover,
-         MAX_LAYOVER_MINUTES, DEFAULT_LAYOVER_MINUTES } from './layovers.js';
+import { endStopOccurrences, dwellForStop, setStopDwell, routeDwell, describeDwell,
+         normalizeStopDwell, MAX_DWELL_MINUTES, DEFAULT_DWELL_MINUTES } from './stopDwell.js';
 
 const CAPTURE = new URLSearchParams(location.search).has('capture');
 const rows = document.getElementById('rows');
@@ -1234,8 +1234,14 @@ check('bus movement', 'stop arrival times follow from the schedule', () => {
 
 check('schema v8', 'per-segment times migrate additively, and every earlier field survives', () => {
     assert(SCHEMA_VERSION >= 8, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 8 or later`);
-    // The migration table must have no holes: 4 -> 5 -> 6 -> 7 -> 8 -> 9.
-    assert(JSON.stringify(migrationVersions()) === '[4,5,6,7,8]', `migrations ${JSON.stringify(migrationVersions())}`);
+    // The migration table must have no holes, whatever the current version is.
+    const versions = migrationVersions();
+    assert(versions[0] === 4, `the history must start at 4, got ${versions[0]}`);
+    assert(versions[versions.length - 1] === SCHEMA_VERSION - 1,
+        `the last step must bring a payload to ${SCHEMA_VERSION}, got ${versions[versions.length - 1]}`);
+    for (let i = 1; i < versions.length; i++) {
+        assert(versions[i] === versions[i - 1] + 1, `gap in the migration history at ${versions[i]}`);
+    }
 
     const before = {
         schemaVersion: 7,
@@ -1275,16 +1281,26 @@ check('schema v8', 'per-segment times migrate additively, and every earlier fiel
     return 'v7 -> v8: one empty map, every original field byte-identical';
 });
 
-check('schema v9', 'turnaround migrates additively and nothing else moves', () => {
-    assert(SCHEMA_VERSION === 9, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 9`);
+check('schema v10', 'standing time moves onto the end stops, and nothing else moves', () => {
+    assert(SCHEMA_VERSION === 10, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 10`);
+    assert(JSON.stringify(migrationVersions()) === '[4,5,6,7,8,9]', `migrations ${JSON.stringify(migrationVersions())}`);
 
     const before = {
-        schemaVersion: 8,
+        schemaVersion: 9,
         workspaceName: 'baseline',
         ghostPopScale: { office: 110, retail: 110, factory: 110, health: 110, edu: 110, park: 110, culture: 110, transport: 110 },
         stopDatabase: { s1: { lat: 54.7, lon: 55.9, name: 'A' }, s2: { lat: 54.8, lon: 56.0, name: 'B' } },
-        operators: { op: { routes: { '39': { stopRefs: [{ id: 's1' }, { id: 's2' }] } } } },
+        // A there-and-back route with both ends marked, exactly as the planner marks them.
+        operators: {
+            op: {
+                routes: {
+                    '39': { stopRefs: [{ id: 's1', isEndStop: true }, { id: 's2', isEndStop: true }, { id: 's1', isEndStop: true }] }
+                }
+            }
+        },
         segmentTimes: { 's1||s2': 12 },
+        // v9's anonymous pair, which v10 has to place on the route's own end stops.
+        layovers: { 'op||39': { start: 7, end: 11 } },
         patterns: defaultOperatingModel().patterns,
         defaultPatternId: defaultOperatingModel().defaultPatternId,
         dayTypes: defaultOperatingModel().dayTypes,
@@ -1292,30 +1308,48 @@ check('schema v9', 'turnaround migrates additively and nothing else moves', () =
         vehicleLibrary: [normalizeVehicle({ id: 'veh1', name: 'Bus', seated: 30, capacity: 66 })]
     };
     const after = migrateWorkspacePayload(JSON.parse(JSON.stringify(before)));
-    assert(after.schemaVersion === 9, `schemaVersion ${after.schemaVersion}`);
-    // The migration adds an EMPTY map and no per-route data: "not entered" is what it writes, and
-    // the department's 5-minute default is applied when the figure is read, never stored (A8).
-    assert(JSON.stringify(after.layovers) === '{}', JSON.stringify(after.layovers));
+    assert(after.schemaVersion === 10, `schemaVersion ${after.schemaVersion}`);
+
+    // The old pair is gone; the figures now sit on the end stops that caused them.
+    assert(!('layovers' in after), 'the anonymous per-route pair must not survive');
+    const route = after.operators.op.routes['39'];
+    assert(JSON.stringify(route.stopDwell) === '{"s1":7,"s2":11}',
+        `the old pair must be carried onto the end stops: ${JSON.stringify(route.stopDwell)}`);
+
+    // Everything else is byte-identical apart from the fields the step is allowed to touch.
     for (const key of Object.keys(before)) {
-        if (key === 'schemaVersion') continue;
-        assert(JSON.stringify(after[key]) === JSON.stringify(before[key]), `${key} moved during the v9 migration`);
+        if (key === 'schemaVersion' || key === 'layovers' || key === 'operators') continue;
+        assert(JSON.stringify(after[key]) === JSON.stringify(before[key]), `${key} moved during the v10 migration`);
+    }
+    // Within a route, only stopDwell may have changed.
+    const beforeRoute = before.operators.op.routes['39'];
+    for (const key of Object.keys(beforeRoute)) {
+        assert(JSON.stringify(route[key]) === JSON.stringify(beforeRoute[key]), `route.${key} moved during the v10 migration`);
     }
 
-    // Junk and stale route ids are cleaned, and a route cleared to zero leaves no key behind.
-    const junk = migrateWorkspacePayload({
-        schemaVersion: 8,
-        layovers: { 'op||39': 10, 'op||gone': null, 'op||junk': 'later', '': 5, 'op||zero': 0 },
-        operators: {}
+    // A route with no end stops (a circular one) has nowhere to stand, so the old figure is
+    // dropped rather than attached to an arbitrary stop.
+    const circular = migrateWorkspacePayload({
+        schemaVersion: 9,
+        layovers: { 'op||c': { start: 7, end: 11 } },
+        operators: { op: { routes: { c: { stopRefs: [{ id: 'a' }, { id: 'b' }, { id: 'a' }] } } } }
     });
-    assert(junk.layovers['op||39'].start === 10, JSON.stringify(junk.layovers));
-    assert(!('op||gone' in junk.layovers), 'an unset route must not keep a row');
-    assert(!('op||junk' in junk.layovers), 'text is not a turnaround');
-    assert(!('' in junk.layovers), 'an empty key is not a route');
-    assert(junk.layovers['op||zero'].start === 0, 'an entered zero is a statement and must survive');
+    assert(!('stopDwell' in circular.operators.op.routes.c),
+        'a route with no end stops must not acquire one');
+
+    // Junk in a route's own map is cleaned on any load, at any version.
+    const junk = migrateWorkspacePayload({
+        schemaVersion: 10,
+        operators: { op: { routes: { r: { stopRefs: [{ id: 'a' }], stopDwell: { a: 10, b: 'later', '': 5, c: 9999 } } } } }
+    });
+    assert(junk.operators.op.routes.r.stopDwell.a === 10, JSON.stringify(junk.operators.op.routes.r.stopDwell));
+    assert(!('b' in junk.operators.op.routes.r.stopDwell), 'text is not a duration');
+    assert(!('' in junk.operators.op.routes.r.stopDwell), 'an empty stop id is not a stop');
+    assert(junk.operators.op.routes.r.stopDwell.c === MAX_DWELL_MINUTES, 'a typo is clamped');
 
     const twice = migrateWorkspacePayload(JSON.parse(JSON.stringify(after)));
-    assert(JSON.stringify(twice) === JSON.stringify(after), 'a second v9 migration must change nothing');
-    return 'v8 -> v9: one empty map; every original field byte-identical';
+    assert(JSON.stringify(twice) === JSON.stringify(after), 'a second v10 migration must change nothing');
+    return 'v9 -> v10: the pair becomes per-end-stop minutes; every original field byte-identical';
 });
 
 // ── Per-segment travel times ─────────────────────────────────
@@ -1408,80 +1442,104 @@ check('bus movement', 'per-link times decide when a bus reaches each stop', () =
     return '30 min + 5 min links: stops at 07:00, 07:30, 07:35';
 });
 
-check('bus movement', 'the fleet a timetable needs counts both directions', () => {
-    const stops = { s1: { lat: 54.70, lon: 55.95 }, s2: { lat: 54.85, lon: 55.95 } };
-    const path = buildRoutePath(['s1', 's2'], id => stops[id] || null, () => null);
-    const travel = routeMinutes(path, 18);
+check('bus movement', 'standing time is attached to the route end stops, and nothing else', () => {
+    // A there-and-back route the way the department lists it: out to B, back to A. Both ends are
+    // marked as end stops with the red marker, which is also where allocation.js splits the route
+    // into legs.
+    const roundTrip = {
+        stopRefs: [
+            { id: 'a', isEndStop: true },
+            { id: 'b', isEndStop: true },
+            { id: 'a', isEndStop: true }
+        ]
+    };
+    const occurrences = endStopOccurrences(roundTrip);
+    assert(occurrences.length === 3, `every marked end stop is a pause, got ${occurrences.length}`);
+    assert(occurrences.map(o => o.stopId).join(',') === 'a,b,a', occurrences.map(o => o.stopId).join(','));
+    assert(occurrences.filter(o => o.isFinal).length === 1, 'exactly one pause is the final arrival');
 
-    // One run: one bus, for exactly the trip time.
-    const one = fleetRequirement([420], path, 18, 0);
-    assert(one.vehicles === 1 && one.runs === 1, JSON.stringify(one));
-    assert(close(one.tripMinutes, travel, 1e-9), 'a run lasts one trip');
-    assert(close(one.busHours, travel / 60, 1e-9), 'one run is one trip of bus-hours');
-    assert(close(one.busKm, path.totalKm, 1e-9), 'one run is one route length of bus-km');
+    // The total counts a stop once per visit, because the vehicle really does stop twice at A.
+    const dwell = routeDwell(roundTrip);
+    assert(dwell.totalMinutes === DEFAULT_DWELL_MINUTES * 3,
+        `3 pauses at 5 min is 15, got ${dwell.totalMinutes}`);
+    assert(dwell.pauseCount === 3 && dwell.endStopCount === 2,
+        JSON.stringify({ pauses: dwell.pauseCount, stops: dwell.endStopCount }));
+    assert(dwell.rows.filter(r => r.stopId === 'a').map(r => r.visit).join(',') === '1,2',
+        'the second visit to the same stop must be counted again');
 
-    // Out and back at the same moment need two buses, not one. This is the correction: counting
-    // one direction only would report half the fleet.
-    const bothWays = fleetRequirement([420, 420], path, 18, 0);
-    assert(bothWays.vehicles === 2, `out and back at 07:00 need 2 buses, got ${bothWays.vehicles}`);
-    assert(close(bothWays.busKm, path.totalKm * 2, 1e-9), 'two runs are two route lengths');
+    // A circular route has no end stops, so it adds nothing at all: the case an anonymous
+    // "each end" pair could not express.
+    const circular = { stopRefs: [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'a' }] };
+    assert(endStopOccurrences(circular).length === 0, 'a circular route has no pauses');
+    assert(routeDwell(circular).totalMinutes === 0, 'a circular route must add no standing time');
+    assert(routeDwell(circular).hasEndStops === false, 'and must say it has no end stops');
 
-    // Two runs closer together than one trip cannot share a bus; further apart, they can.
-    const overlapping = fleetRequirement([420, 460], path, 18, 0);
-    assert(overlapping.vehicles === 2,
-        `runs 40 min apart with a ${travel.toFixed(0)} min trip need 2 buses, got ${overlapping.vehicles}`);
-    const spaced = fleetRequirement([420, 420 + Math.ceil(travel) + 1], path, 18, 0);
-    assert(spaced.vehicles === 1,
-        `runs further apart than one trip can share a bus, got ${spaced.vehicles}`);
+    // A single end stop: one pause per lap.
+    const single = { stopRefs: [{ id: 'a' }, { id: 'b', isEndStop: true }, { id: 'a' }] };
+    const singleDwell = routeDwell(single);
+    assert(singleDwell.pauseCount === 1 && singleDwell.totalMinutes === DEFAULT_DWELL_MINUTES,
+        `one end stop, one pause: ${JSON.stringify(singleDwell.rows)}`);
 
-    // Layover keeps a bus busy after it arrives, so it can raise the fleet without adding runs.
-    const tight = fleetRequirement([420, 480], path, 18, 0);
-    const relaxed = fleetRequirement([420, 480], path, 18, travel);
-    assert(tight.vehicles === 1, `runs ${60} min apart with a ${travel.toFixed(0)} min trip share one bus, got ${tight.vehicles}`);
-    assert(relaxed.vehicles === 2, 'a full layover forces a second bus');
-    assert(relaxed.occupyMinutes === travel * 2, 'occupancy must include the layover');
+    // An end stop at the very end of a route that does NOT close ends the shift, so standing there
+    // is not part of the cycle.
+    const oneWay = { stopRefs: [{ id: 'a' }, { id: 'b', isEndStop: true }] };
+    assert(endStopOccurrences(oneWay).length === 0,
+        'the last stop of a one-way run ends the shift, so it is not a cycle pause');
 
-    // The minimum fleet is the largest number of runs in progress at once.
-    const every10 = [];
-    for (let m = 420; m <= 540; m += 10) every10.push(m);
-    const out = fleetRequirement(every10, path, 18, 0);
-    assert(out.vehicles === peakConcurrency(every10, path, 18),
-        `one direction: ${out.vehicles} vs ${peakConcurrency(every10, path, 18)}`);
-    const doubling = fleetRequirement([...every10, ...every10], path, 18, 0);
-    assert(doubling.vehicles === out.vehicles * 2,
-        `the same runs in both directions need twice the fleet, got ${doubling.vehicles} vs ${out.vehicles}`);
-
-    // Nothing to run, nothing needed — and no NaN leaking into a panel.
-    const none = fleetRequirement([], path, 18, 0);
-    assert(none.vehicles === 0 && none.busHours === 0 && none.busKm === 0, JSON.stringify(none));
-    return `${out.vehicles} buses each way, ${doubling.vehicles} for both`;
+    return 'each end-stop marker is a pause, counted once per visit; circular routes add none';
 });
 
-check('bus movement', 'turnaround at each end lengthens the cycle and can raise the fleet', () => {
+check('bus movement', 'each end stop can have its own time, and a blank means the default', () => {
+    let route = { stopRefs: [{ id: 'a', isEndStop: true }, { id: 'b', isEndStop: true }, { id: 'a', isEndStop: true }] };
+    assert(dwellForStop(route, 'a') === DEFAULT_DWELL_MINUTES, 'an unentered stop uses the department default');
+    assert(describeDwell(route).isDefault === true, 'and is marked as the default');
+
+    // An entered 0 is a statement ("leaves again immediately") and must survive.
+    route = { ...route, stopDwell: setStopDwell(route, 'b', 0) };
+    assert(dwellForStop(route, 'b') === 0, 'an entered 0 must be kept');
+    assert(routeDwell(route).totalMinutes === DEFAULT_DWELL_MINUTES * 2, 'and must lower the total');
+    assert(describeDwell(route).provenance === 'entered', 'one entered figure makes the route entered');
+
+    // Clearing the field goes back to the default rather than to zero.
+    route = { ...route, stopDwell: setStopDwell(route, 'b', null) };
+    assert(dwellForStop(route, 'b') === DEFAULT_DWELL_MINUTES, 'clearing restores the default');
+    assert(!('b' in (route.stopDwell || {})), 'and leaves no entry behind');
+
+    // Junk, negatives and typos must not become a fleet number nobody can explain.
+    assert(normalizeStopDwell({ a: -5 }).a === 0, 'a negative standing time is 0');
+    assert(!('b' in normalizeStopDwell({ b: 'later' })), 'text is not a duration');
+    assert(normalizeStopDwell({ c: 9999 }).c === MAX_DWELL_MINUTES, 'a typo is clamped');
+    assert(normalizeStopDwell({ d: 7.6 }).d === 8, 'minutes are whole');
+    assert(JSON.stringify(normalizeStopDwell({ '': 5, x: 5 })) === '{"x":5}', 'an empty stop id is not a stop');
+    return 'per stop; entered 0 kept; blank restores the default';
+});
+
+check('bus movement', 'the cycle is one lap plus standing time, never two laps', () => {
+    // Regression: while the code still believed in a separate "return direction", the cycle was
+    // 2 x travel + both ends. A lap already includes the way back, so that doubled the cycle and
+    // inflated the fleet by about half.
     const stops = { s1: { lat: 54.70, lon: 55.95 }, s2: { lat: 54.85, lon: 55.95 } };
-    const path = buildRoutePath(['s1', 's2'], id => stops[id] || null, () => null);
-    const travel = routeMinutes(path, 18);
+    const path = buildRoutePath(['s1', 's2', 's1'], id => stops[id] || null, () => null);
+    const lap = routeMinutes(path, 18);
+    assert(lap > 0, 'the lap must take time');
 
-    // Out and back, 10 minutes apart, no turnaround: one bus can do it if it comes back in time.
-    const plain = routeFleet([420], [420 + Math.ceil(travel) + 2], path, 18, { start: 0, end: 0 });
-    assert(plain.vehicles === 1, `a bus that gets back in time is enough, got ${plain.vehicles}`);
-    assert(close(plain.cycleMinutes, travel * 2, 1e-9), 'a cycle with no turnaround is two trips');
+    const none = routeFleet([420], path, 18, 0);
+    assert(close(none.cycleMinutes, lap, 1e-9),
+        `with no standing time the cycle is exactly the lap: ${none.cycleMinutes} vs ${lap}`);
 
-    // The same service with a turnaround needs a second bus, because the bus is still standing.
-    const turned = routeFleet([420], [420 + Math.ceil(travel) + 2], path, 18, { start: 30, end: 30 });
-    assert(turned.vehicles === 2,
-        `a 30 min turnaround must force a second bus, got ${turned.vehicles}`);
-    assert(close(turned.cycleMinutes, travel * 2 + 60, 1e-9), 'a cycle is two trips plus both turnarounds');
+    const ten = routeFleet([420], path, 18, 10);
+    assert(close(ten.cycleMinutes, lap + 10, 1e-9),
+        `standing time is added once, not per leg: ${ten.cycleMinutes} vs ${lap + 10}`);
+    assert(ten.cycleMinutes < lap * 2, 'a single lap must never be doubled');
 
-    // The two ends are separate figures: a long turnaround at one end is not a long one at both.
-    const oneEnd = routeFleet([420], [420 + Math.ceil(travel) + 2], path, 18, { start: 0, end: 120 });
-    assert(oneEnd.layover.start === 0 && oneEnd.layover.end === 120, JSON.stringify(oneEnd.layover));
-    assert(close(oneEnd.cycleMinutes, travel * 2 + 120, 1e-9), 'only the entered end counts');
-
-    // Same timetable, and both directions reported separately so the fleet can be explained.
-    assert(turned.outRuns === 1 && turned.returnRuns === 1, JSON.stringify(turned));
-    assert(close(turned.busKm, path.totalKm * 2, 1e-9), 'two runs are two route lengths');
-    return `cycle ${travel.toFixed(0)}*2 + 60; 1 bus without turnaround, 2 with`;
+    for (const headway of [10, 20, 30]) {
+        const runs = [];
+        for (let m = 360; m < 360 + (lap + 10) * 2; m += headway) runs.push(m);
+        const fleet = routeFleet(runs, path, 18, 10);
+        assert(fleet.vehicles === Math.ceil((lap + 10) / headway),
+            `headway ${headway}: ${fleet.vehicles} vs ${Math.ceil((lap + 10) / headway)}`);
+    }
+    return `lap ${lap.toFixed(0)} min; cycle = lap + standing; matches ceil(cycle / headway)`;
 });
 
 check('bus movement', 'buses needed is the cycle divided by the headway', () => {
@@ -1491,73 +1549,19 @@ check('bus movement', 'buses needed is the cycle divided by the headway', () => 
     const stops = { s1: { lat: 54.70, lon: 55.95 }, s2: { lat: 54.85, lon: 55.95 } };
     const path = buildRoutePath(['s1', 's2'], id => stops[id] || null, () => null);
     const travel = routeMinutes(path, 18);
-    const lay = { start: 5, end: 5 };
-    const cycle = travel * 2 + lay.start + lay.end;
+    // One lap -- the stop list already includes the way back -- plus 10 minutes of standing time.
+    const cycle = travel + 10;
 
     for (const headway of [10, 15, 20, 30, 60]) {
-        // A full day at this headway, both directions, in step.
-        const out = [], back = [];
-        for (let m = 360; m < 360 + cycle * 3; m += headway) { out.push(m); back.push(m + 1); }
-        const fleet = routeFleet(out, back, path, 18, lay);
+        const runs = [];
+        for (let m = 360; m < 360 + cycle * 3; m += headway) runs.push(m);
+        const fleet = routeFleet(runs, path, 18, 10);
         const byFormula = Math.ceil(cycle / headway);
         assert(close(fleet.cycleMinutes, cycle, 1e-9), `cycle ${fleet.cycleMinutes} vs ${cycle}`);
         assert(fleet.vehicles === byFormula,
             `headway ${headway}: interval method says ${fleet.vehicles}, cycle/headway says ${byFormula}`);
     }
-
-    // A turnaround of 5 minutes an end is 10 minutes on the cycle, so it changes the fleet exactly
-    // when it pushes the cycle past a multiple of the headway.
-    const noLay = routeFleet([420], [421], path, 18, { start: 0, end: 0 });
-    const withLay = routeFleet([420], [421], path, 18, { start: 5, end: 5 });
-    assert(close(withLay.cycleMinutes - noLay.cycleMinutes, 10, 1e-9), 'the default adds 10 minutes to a cycle');
-    return `cycle = 2 x ${travel.toFixed(0)} + 10; matches ceil(cycle / headway) at 5 headways`;
-});
-
-check('bus movement', 'turnaround defaults to 5 minutes an end and is stored per route', () => {
-    assert(DEFAULT_LAYOVER_MINUTES === 5, `the department default is 5, got ${DEFAULT_LAYOVER_MINUTES}`);
-    // A route nobody has touched uses the department figure at both ends.
-    const untouched = layoverFor({}, 'op||r1');
-    assert(untouched.start === 5 && untouched.end === 5, JSON.stringify(untouched));
-    assert(describeLayover({}, 'op||r1').isDefault === true, 'an untouched route must be marked as the default');
-
-    // Written down the way people write it: one number, a pair, or an object.
-    assert(JSON.stringify(enteredLayover(10)) === '{"start":10,"end":10}', 'a bare number is both ends');
-    const pair = enteredLayover([5, 20]);
-    assert(pair.start === 5 && pair.end === 20, JSON.stringify(pair));
-    assert(enteredLayover(null).start === null, 'absent must be null (not entered), not 0');
-    assert(enteredLayover('').start === null, 'a blank field must be not entered');
-
-    // An entered zero is kept: "leaves again immediately" is a statement, and dropping it would
-    // silently restore the 5 minute default.
-    let map = setLayover({}, 'op||r1', 0, 'both');
-    assert(layoverFor(map, 'op||r1').start === 0, 'an entered 0 must survive');
-    assert(normalizeLayovers(map)['op||r1'].start === 0, 'and must survive normalisation');
-
-    // Junk and typos must not become a fleet number nobody can explain.
-    assert(enteredLayover(-30).start === 0, 'a negative turnaround is 0');
-    assert(enteredLayover('abc').start === null, 'text is not entered');
-    assert(enteredLayover(100000).start === MAX_LAYOVER_MINUTES, 'a typo must be clamped');
-    assert(enteredLayover(7.6).start === 8, 'minutes are whole');
-
-    // Setting, clearing one end, and clearing the route.
-    map = setLayover({}, 'op||r1', { start: 12, end: 0 });
-    assert(map['op||r1'].start === 12 && map['op||r1'].end === 0, JSON.stringify(map));
-    map = setLayover(map, 'op||r1', null, 'end');
-    assert(!('end' in map['op||r1']), 'clearing an end falls back to the default');
-    assert(layoverFor(map, 'op||r1').end === 5, 'and the effective value is the default again');
-    map = setLayover(map, 'op||r1', null, 'start');
-    assert(!('op||r1' in map), 'a fully cleared route must leave no key behind');
-
-    // A workspace cannot accumulate rows for routes that no longer exist or that were never set.
-    const cleaned = normalizeLayovers({ 'op||r1': 15, 'op||gone': null, '': 9, 'op||junk': 'x' });
-    assert(Object.keys(cleaned).length === 1 && cleaned['op||r1'].start === 15, JSON.stringify(cleaned));
-
-    // Two different figures must be reported as two, not averaged into one.
-    const split = describeLayover({ 'op||r1': { start: 5, end: 25 } }, 'op||r1');
-    assert(split.minutes === 30, `total ${split.minutes}`);
-    assert(/first end/.test(split.label) && /far end/.test(split.label), split.label);
-    assert(split.provenance === 'entered', 'a route with its own figures is not the default');
-    return 'default 5 min an end; entered 0 kept; absent is not zero';
+    return `cycle = lap ${travel.toFixed(0)} + 10 min standing; matches ceil(cycle / headway) at 5 headways`;
 });
 
 // ── The simulation clock and the buses it shows ──────────────

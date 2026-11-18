@@ -9,7 +9,6 @@
 import { state, SCHEMA_VERSION, normalizeGhostPopScale } from './state.js';
 import { normalizeOperatingModel } from './operatingModel.js';
 import { normalizeSegmentTimes } from './segmentTimes.js';
-import { normalizeLayovers } from './layovers.js';
 
 export function buildWorkspacePayload() {
     // v7: persisted through the same normalisers the load path uses, so a saved
@@ -54,9 +53,6 @@ export function buildWorkspacePayload() {
         // v8: per-segment travel times, always persisted normalised so a saved workspace can
         // never carry a junk key or a zero-minute link that a reload would have to repair.
         segmentTimes: normalizeSegmentTimes(state.segmentTimes),
-        // v9: turnaround at each terminus, always persisted normalised so a cleared route cannot
-        // leave a zero-minute row behind that looks like an entered figure.
-        layovers: normalizeLayovers(state.layovers),
         sliders: state.sliders,
         tripPenalty: state.tripPenalty,
         modelConstants: state.modelConstants,
