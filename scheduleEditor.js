@@ -228,8 +228,9 @@ function dwellTable(entry, dwell) {
             <div class="editor-col-title" style="margin-top:10px;">Time standing at end stops</div>
             <div class="hint small">
                 This route has <b>no end stops marked</b> — as a circular route would not — so there is
-                nowhere to stand and no time is added. Mark a stop with 🛑 in the stop list of the route
-                if the bus really does wait there.
+                nowhere the run pauses and no time is added here. Mark a stop with 🛑 in the route stop
+                list if the bus really does wait there. Driver breaks and lunch breaks on such a route
+                are part of <b>shift planning</b>, not of the cycle a frequency needs.
             </div>`;
     }
 
