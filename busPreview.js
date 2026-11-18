@@ -141,8 +141,8 @@ export function openBusPreview({ opKey, routeKey, service }) {
         <div class="hint small">
             Standing time: <b>${escapeHtml(dwell.label)}</b>${dwell.isDefault && dwell.hasEndStops
                 ? ' (the department default — this route has no figure of its own)'
-                : ''}. It comes from the route's end stops, set in the route service editor, so this
-            screen only reports it.
+                : ''}. It comes from the route's end stops <b>during</b> a run, set in the route
+            service editor; the first and last stops are the ends of the shift and are not counted here.
         </div>
 
         <div class="hint small">

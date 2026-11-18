@@ -229,7 +229,7 @@ function dwellTable(entry, dwell) {
             <div class="editor-col-title" style="margin-top:10px;">Time standing at end stops</div>
             <div class="hint small">
                 ${marked.length
-                    ? 'This route has end stops marked, but none of them is a place where the vehicle waits (the last stop of a one-way run ends the shift, so standing there is not part of the cycle).'
+                    ? 'This route has end stops marked, but all of them sit at the first or last stop — the ends of the shift, not of a run — so none adds standing time. A turnaround at the end of a shift is part of shift planning (2.5.0).'
                     : 'This route has <b>no end stops marked</b> — as a circular route would not — so no standing time is added. Mark a stop with 🛑 in the stop list of the route if the bus really does wait there.'}
             </div>`;
     }
@@ -237,7 +237,7 @@ function dwellTable(entry, dwell) {
     const rows = dwell.rows.map(row => `
         <tr class="${row.entered ? 'row-manual' : ''}">
             <td>${escapeHtml(nameOf(row.stopId))}${row.visit > 1 ? ` <span class="dim">(visit ${row.visit} in the lap)</span>` : ''}</td>
-            <td>${row.isFinal ? '<span class="dim">turns for the next run</span>' : '<span class="dim">before working on</span>'}</td>
+            <td><span class="dim">waiting to work onwards</span></td>
             <td>
                 <input type="number" min="0" max="${MAX_DWELL_MINUTES}" step="1" style="width:74px;"
                        value="${row.entered ? row.minutes : ''}"
@@ -250,9 +250,11 @@ function dwellTable(entry, dwell) {
     return `
         <div class="editor-col-title" style="margin-top:10px;">Time standing at end stops</div>
         <div class="hint small">
-            The route's end stops are the stops marked 🛑 in its stop list, and they are also where the
-            route splits into legs. Time spent standing here lengthens the cycle, so it raises the fleet
-            a frequency needs — how the time is spent does not matter.
+            These are the stops marked 🛑 in the route's stop list that the vehicle reaches
+            <b>during</b> a run. Standing time there lengthens the cycle, so it raises the fleet a
+            frequency needs — how the time is spent does not matter.
+            The first and last stops are the ends of the <b>shift</b>, not of a run, so they are not
+            counted here: one is before the bus starts working, the other after it finishes.
             Blank means the department default of ${DEFAULT_DWELL_MINUTES} min.
             This route adds <b>${dwell.totalMinutes} min</b> per cycle across ${dwell.pauseCount} pause${dwell.pauseCount === 1 ? '' : 's'}.
         </div>

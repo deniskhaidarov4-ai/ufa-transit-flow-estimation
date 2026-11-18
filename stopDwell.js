@@ -51,23 +51,45 @@ export function normalizeStopDwell(raw) {
     return out;
 }
 
-// Every place the vehicle actually pauses: each occurrence of a marked end stop.
+// Every place the vehicle PAUSES during a run: a marked end stop that the vehicle reaches BETWEEN
+// its first and last stop.
 //
-// The last stop of a route that does NOT close on itself is excluded: the run finishes there and the
-// vehicle's shift is over, so standing time is not part of the cycle. On a closed list the final
-// arrival IS the turnaround before the next departure, so it counts.
+// Owner, 2026-02-19: *"For A-B-A we don't need two turnaround at A! We don't take into account time
+// before start of the shift and after it. But the last turnaround of the shift will be taken into
+// account once we get to shifts."*
+//
+// So the ends of the STOP LIST are the ends of the SHIFT, and standing there is not part of the
+// cycle:
+//
+//   - before the first departure the bus is not yet working, so nothing is added;
+//   - after the final arrival the shift is over, and that turnaround belongs to shift planning
+//     (2.5.0), not to the fleet this timetable needs.
+//
+// What remains is exactly what happens *during* a run: arriving at an intermediate terminus and
+// waiting to work onwards. For A...B...A that is one pause, at B — not two at A, which was the
+// double count the owner caught.
 export function endStopOccurrences(route) {
     const refs = Array.isArray(route && route.stopRefs) ? route.stopRefs : [];
-    const ids = refs.map(r => r && r.id).filter(Boolean);
-    const closes = ids.length > 1 && ids[0] === ids[ids.length - 1];
+    const lastIndex = refs.length - 1;
     const out = [];
     refs.forEach((ref, index) => {
         if (!ref || !ref.id || !ref.isEndStop) return;
-        const isLast = index === refs.length - 1;
-        if (isLast && !closes) return;
-        out.push({ stopId: ref.id, index, isFinal: isLast });
+        // The first stop is where the run begins and the last is where it ends: neither is a pause
+        // inside the run.
+        if (index === 0 || index === lastIndex) return;
+        out.push({ stopId: ref.id, index });
     });
     return out;
+}
+
+// The end stops that actually add time, deduplicated in travel order.
+export function pausingEndStopIds(route) {
+    const seen = new Set();
+    return endStopOccurrences(route).map(o => o.stopId).filter(id => {
+        if (seen.has(id)) return false;
+        seen.add(id);
+        return true;
+    });
 }
 
 export function stopsMarkedAsEnd(route) {
@@ -111,7 +133,6 @@ export function routeDwell(route) {
             index: occurrence.index,
             order,
             visit,
-            isFinal: occurrence.isFinal,
             minutes: dwellForStop(route, occurrence.stopId),
             entered: isDwellEntered(route, occurrence.stopId)
         };
