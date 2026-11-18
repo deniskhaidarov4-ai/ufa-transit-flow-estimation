@@ -54,9 +54,6 @@ function describe(result, minute) {
     if (result.withoutService.length) {
         parts.push(`No service set for ${escapeHtml(result.withoutService.join(', '))}, so those routes show nothing.`);
     }
-    if (result.shapeProblems && result.shapeProblems.length) {
-        parts.push(`<b class="bad">${escapeHtml(result.shapeProblems.join('; '))}</b>.`);
-    }
     parts.push('<span class="dim">A circle is a vehicle, not a load: how full it is comes from demand, which this does not model yet.</span>');
     return parts.join(' ');
 }
@@ -66,7 +63,7 @@ export function refreshSimulation() {
     const minute = simulationMinute();
 
     if (!enabled) {
-        lastResult = { buses: [], drawn: [], withoutService: [], shapeProblems: [], routeCount: 0 };
+        lastResult = { buses: [], drawn: [], withoutService: [], routeCount: 0 };
         if (summary) summary.innerHTML = 'Off. The map shows routes, not vehicles.';
         return;
     }

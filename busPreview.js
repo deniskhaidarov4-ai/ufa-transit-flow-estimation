@@ -20,7 +20,6 @@ import { busesOnRoute, previewSummary, routeMinutes, routeFleet } from './busKin
 import { busesForRoute } from './simulationBuses.js';
 import { layoverFor, describeLayover } from './layovers.js';
 import { setSimulationMinute } from './simulationClock.js';
-import { describeRouteShape, drawsReturnLeg } from './routeShape.js';
 import { buildRouteProfile } from './routeProfile.js';
 import { serviceStats, normalizeService, expandDepartures } from './serviceSchedule.js';
 import { minutesToTime } from './demandProfiles.js';
@@ -74,12 +73,9 @@ export function openBusPreview({ opKey, routeKey, service }) {
     // expanded into departures by expandDepartures(), and using the raw array meant a headway
     // route drew no buses at all — which looked exactly like "this route has no service".
     const expanded = expandDepartures(svc);
+    // ONE departure list. The route's stop list already contains the way back where there is one,
+    // so there is no second direction to expand and nothing to mirror (owner, 2026-02-19).
     const departures = expanded.out;
-    // A return leg exists only if the route says it does. Previously this was `expanded.ret`,
-    // which mirrors the outgoing times when the planner leaves them blank — so the picture showed
-    // vehicles that no data described.
-    const shape = describeRouteShape(route);
-    const returnDepartures = drawsReturnLeg(route) ? expanded.ret : [];
 
     // Fleet over BOTH directions: a bus that runs out must come back, so the return trips need
     // their own vehicles at the same time. Counting one direction only would roughly halve it.
@@ -89,7 +85,8 @@ export function openBusPreview({ opKey, routeKey, service }) {
     const layover = layoverFor(state.layovers, serviceKey);
     const layoverNote = describeLayover({ [serviceKey]: layover }, serviceKey);
     function fleetNow() {
-        return routeFleet(departures, returnDepartures, path, speed, layover);
+        // One lap of the route per run: the stop list already includes the way back.
+        return routeFleet(departures, [], path, speed, layover);
     }
 
 
@@ -130,13 +127,6 @@ export function openBusPreview({ opKey, routeKey, service }) {
             <button class="mini-btn" id="bpDawn">Go to first departure</button>
             <input type="range" id="bpSlider" min="0" max="1439" step="1" value="${Math.round(stats.span[0])}" style="flex:1;">
             <span id="bpTimeLabel" class="hint" style="min-width:52px;">--:--</span>
-        </div>
-
-        <div class="hint small" style="margin-bottom:6px;">
-            <b>${escapeHtml(shape.label)}</b>${shape.inferred ? ' <span class="dim">(worked out from the stops)</span>' : ''} —
-            ${escapeHtml(shape.note)}
-            ${shape.problem ? `<b class="bad">${escapeHtml(shape.problem)}</b>` : ''}
-            ${drawsReturnLeg(route) ? '' : '<b>No return vehicles are drawn, because this route has no return leg.</b>'}
         </div>
 
         <div class="stat-strip">
@@ -240,9 +230,7 @@ export function openBusPreview({ opKey, routeKey, service }) {
                 const turnNote = turn > 0
                     ? `, each kept ${fleet.layover.start} min at one end and ${fleet.layover.end} min at the other`
                     : ', with no turnaround time entered';
-                const runBreakdown = drawsReturnLeg(route)
-                    ? `${fleet.runs} runs (${departures.length} out, ${returnDepartures.length} back)`
-                    : `${fleet.runs} runs (${departures.length}, one direction)`;
+                const runBreakdown = `${fleet.runs} runs of the route`;
                 noteEl.innerHTML =
                     `<b>${fleet.vehicles} buses</b> is the minimum that can run this timetable: ${runBreakdown} ` +
                     `of ${fleet.tripMinutes.toFixed(0)} min each${turnNote}. ` +

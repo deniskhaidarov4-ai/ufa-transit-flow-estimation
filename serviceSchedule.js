@@ -124,10 +124,15 @@ function departuresFromHeadway(service) {
 export function expandDepartures(service) {
     const svc = normalizeService(service);
     const out = svc.mode === 'timetable' ? svc.departures : departuresFromHeadway(svc);
-    const ret = svc.mode === 'timetable'
-        ? (svc.departuresReturn.length ? svc.departuresReturn : out)
-        : out;
-    return { out, ret, assumedReturn: ret === out || svc.departuresReturn.length === 0 };
+    // ONE list of departures from the FIRST stop. A route's stop list already contains the way back
+    // where there is one, so there is no second direction to expand (owner, 2026-02-19: "buses must
+    // simply follow the stops of the route, there's no such thing as mirroring that you need to
+    // draw"). A loop worked both ways is two routes.
+    //
+    // `ret` is still returned, but it is the SAME list and `assumedReturn` says so, so a caller that
+    // plots a "return direction" can see it was never separate data. Drawing it as a second set of
+    // vehicles was the mistake: it put invented buses on the map.
+    return { out, ret: out, assumedReturn: true };
 }
 
 // E[wait] = Σ gap² / (2 × span) over gaps that tile the span. For perfectly regular
