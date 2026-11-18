@@ -25,7 +25,7 @@ import {
     normalizeBlocks, validateBlocks, blocksToSlots, flatBlocks, minutesToTime,
     resolvePatternBlocks
 } from './demandProfiles.js';
-import { cellKeyForStop, cellLabel } from './placeCells.js';
+import { cellKeyForStop, cellLabel, baselineGridMeta } from './placeCells.js';
 import {
     DEFAULT_PATTERN_ID, defaultPattern, defaultDayType, normalizeOperatingModel
 } from './operatingModel.js';
@@ -117,6 +117,56 @@ function collectProblems(draft) {
     return problems;
 }
 
+// One entry per PLACE, not per stop: two stops inside the same 200 m cell are the same place as
+// far as timing is concerned, so listing both would offer a choice that does not exist. Sorted by
+// name so the list can be scanned, and each entry says which routes call there, because a planner
+// thinks in routes rather than in stop ids.
+function placePickerOptions(draft) {
+    const byCell = new Map();
+    for (const [id, stop] of Object.entries(state.stopDatabase || {})) {
+        const key = cellKeyForStop(id);
+        if (!key) continue;
+        if (!byCell.has(key)) byCell.set(key, []);
+        byCell.get(key).push({ id, name: stop.name || id });
+    }
+    const routeNames = new Map();
+    for (const opKey of Object.keys(state.operators || {})) {
+        for (const [routeKey, route] of Object.entries(state.operators[opKey].routes || {})) {
+            for (const ref of (route.stopRefs || [])) {
+                if (!ref || !ref.id) continue;
+                const key = cellKeyForStop(ref.id);
+                if (!key) continue;
+                if (!routeNames.has(key)) routeNames.set(key, new Set());
+                routeNames.get(key).add(routeKey);
+            }
+        }
+    }
+    const selected = draft.selectedCellKey;
+    const rows = [...byCell.entries()].map(([key, stops]) => {
+        const names = [...new Set(stops.map(s => s.name))].sort();
+        const routes = [...(routeNames.get(key) || [])].sort();
+        const label = names.join(' / ') || key;
+        const extra = [];
+        if (routes.length) extra.push(routes.join(', '));
+        if (stops.length > 1) extra.push(`${stops.length} stops in one cell`);
+        if (key === selected) extra.push('already selected');
+        return { key, label, text: extra.length ? `${label} — ${extra.join(' · ')}` : label };
+    }).sort((a, b) => a.label.localeCompare(b.label));
+    return rows.map(row => `<option value="${escapeHtml(row.key)}">${escapeHtml(row.text)}</option>`).join('');
+}
+
+// Why the list is empty, in words. An empty dropdown with no explanation is the worst outcome:
+// the planner concludes the feature is broken rather than that the grid is still loading.
+function placePickerProblem() {
+    if (!Object.keys(state.stopDatabase || {}).length) return 'No stops exist yet, so there is no place to list.';
+    if (!baselineGridMeta()) return 'The demand grid has not loaded yet, so places cannot be located. Timing for all places still works.';
+    return 'No stop falls inside the demand grid, so none can be given its own timing.';
+}
+
+function stopNameOf(id) {
+    return (state.stopDatabase && state.stopDatabase[id] && state.stopDatabase[id].name) || id || 'Unnamed stop';
+}
+
 export function openPulseEditor() {
     const draft = {
         patterns: clone(state.patterns && state.patterns.length ? state.patterns : [defaultPattern()]),
@@ -184,28 +234,22 @@ function handleClick(draft, data, ui) {
         return;
     }
     if (act === 'add-place') {
-        const name = prompt('Which place? Type a stop name:');
-        if (!name) return;
-        const wanted = name.trim().toLowerCase();
-        const stops = Object.entries(state.stopDatabase || {});
-        const exact = stops.find(([, stop]) => String(stop.name || '').toLowerCase() === wanted);
-        const partial = exact || stops.find(([, stop]) => String(stop.name || '').toLowerCase().includes(wanted));
-        if (!partial) {
-            alert('No stop matches that name.');
-            return;
-        }
-        const key = cellKeyForStop(partial[0]);
-        if (!key) {
-            alert(`"${partial[1].name || partial[0]}" is outside the demand grid, so it has no cell to override.`);
-            return;
-        }
-        // Two stops in one 200 m cell are the same place as far as timing is concerned.
-        const sharing = stops.filter(([id, stop]) => id !== partial[0] && cellKeyForStop(id) === key)
-            .map(([, stop]) => stop.name);
-        if (sharing.length) {
-            alert(`${partial[1].name || partial[0]} shares its cell with ${sharing.join(', ')}, so the timing applies to them too.`);
-        }
+        // No typing: a place is CHOSEN from the stops that exist (owner, 2026-02-19: "Text input
+        // field might cause mistakes"). A typed name could be a near-miss of a real stop, and the
+        // override would then be filed against a place nobody meant.
+        const pick = ui.body.querySelector('[data-field="place-picker"]');
+        const key = pick ? pick.value : '';
+        if (!key) { ui.refresh(); return; }
+        // The picker offers one entry per grid cell, so a cell holding several stops is already
+        // presented as one place and cannot be double-counted here.
+        const sharing = Object.entries(state.stopDatabase || {})
+            .filter(([id]) => cellKeyForStop(id) === key)
+            .map(([, stop]) => stop.name || '');
+        draft.pickNotice = sharing.length > 1
+            ? `${cellLabel(key)} covers ${sharing.join(', ')}, so this timing applies to all of them.`
+            : '';
         draft.selectedCellKey = key;
+        draft.pickQuery = '';
         ui.refresh();
         return;
     }
@@ -475,9 +519,18 @@ function renderEditor(draft, refresh) {
                         ? `<option value="${escapeHtml(draft.selectedCellKey)}" selected>${escapeHtml(cellLabel(draft.selectedCellKey))} (no override yet)</option>`
                         : ''}
                 </select>
-                <button class="mini-btn" data-act="add-place" title="Give one place its own timing">＋ place</button>
                 ${draft.selectedCellKey ? `<button class="mini-btn danger" data-act="clear-place" title="Drop this place's override">✕</button>` : ''}
             </div>
+            <div class="place-bar">
+                <label class="field-label">Add a place</label>
+                <select data-field="place-picker" style="flex:1;" title="Choose the stop whose timing you want to set">
+                    <option value="">— choose a stop —</option>
+                    ${placePickerOptions(draft)}
+                </select>
+                <button class="mini-btn" data-act="add-place" title="Give the chosen place its own timing">＋</button>
+                ${placePickerOptions(draft) ? '' : `<span class="hint small">${escapeHtml(placePickerProblem())}</span>`}
+            </div>
+            ${draft.pickNotice ? `<div class="hint small">${escapeHtml(draft.pickNotice)}</div>` : ''}
 
             ${draft.selectedCellKey ? `
                 <div class="hint small">
@@ -495,6 +548,11 @@ function renderEditor(draft, refresh) {
                 </div>` : ''}
 
             <div class="hint small">Outgoing and incoming are separate days: each must add up to 100% on its own.</div>
+            <div class="hint small">
+                A pattern is WHEN trips happen. Whether a kind of place generates any trips at all on a
+                given day — offices closed on a Sunday — is set in <b>📅 Days</b>. The same pattern can be
+                used by a day where a kind of place is shut, and then it simply does not run.
+            </div>
 
             <div class="day-strip-wrap">${dayStrip(slots)}</div>
             <div class="day-strip-scale"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span></div>

@@ -12,7 +12,17 @@ import { state } from './state.js';
 import { baselineGrid } from './baseline.js';
 import { baselineCellKey } from './cellAddress.js';
 
+// The grid metadata places are addressed with: normally the loaded baseline grid. The override
+// exists so a test can place stops on a known grid without loading six million numbers first —
+// the app never sets it, so production always reads the real thing.
+let _metaOverride = null;
+
+export function overrideBaselineGridMeta(meta) {
+    _metaOverride = meta || null;
+}
+
 export function baselineGridMeta() {
+    if (_metaOverride) return _metaOverride;
     return (baselineGrid && baselineGrid.meta) ? baselineGrid.meta : null;
 }
 

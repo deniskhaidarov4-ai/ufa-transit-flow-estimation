@@ -211,15 +211,19 @@ function renderDayTypes(draft) {
         return `
         <tr class="${enabled ? '' : 'row-off'}">
             <td>${POI_CATEGORY_LABELS[cat].emoji} ${escapeHtml(POI_CATEGORY_LABELS[cat].label)}</td>
-            <td style="text-align:center;">
+            <td style="text-align:center;" title="${enabled ? 'Generates trips on this day' : 'Closed on this day: no trips'}">
                 <input type="checkbox" data-field="enabled" data-cat="${cat}" ${enabled ? 'checked' : ''}>
             </td>
             <td>
-                <select data-field="pattern" data-cat="${cat}">${patternOptions(draft, assigned || '')}</select>
+                <select data-field="pattern" data-cat="${cat}" ${enabled ? '' : 'disabled'}>${patternOptions(draft, assigned || '')}</select>
             </td>
-            <td class="hint small">${enabled ? `${escapeHtml(resolved.pattern ? resolved.pattern.name : '—')} <span class="dim">(${source})</span>` : 'switched off'}</td>
+            <td class="hint small">${enabled
+                ? `${escapeHtml(resolved.pattern ? resolved.pattern.name : '—')} <span class="dim">(${source})</span>`
+                : '<b>closed — no trips</b>'}</td>
         </tr>`;
     }).join('');
+
+    const openCount = POI_CATEGORIES.filter(cat => !(dt.categoryEnabled && dt.categoryEnabled[cat] === false)).length;
 
     const others = draft.dayTypes.filter(d => d.id !== dt.id)
         .map(d => `<option value="${escapeHtml(d.id)}" ${d.id === draft.copySourceId ? 'selected' : ''}>${escapeHtml(d.name)}</option>`).join('');
@@ -243,9 +247,15 @@ function renderDayTypes(draft) {
         </aside>
 
         <section class="editor-col-right">
-            <div class="editor-col-title">Categories on ${escapeHtml(dt.name)}</div>
+            <div class="editor-col-title">Which kinds of place generate trips on ${escapeHtml(dt.name)}</div>
+            <div class="hint small">
+                Untick a kind of place and it produces <b>no trips at all</b> that day — offices and
+                education shut on a Sunday is exactly this. It is a property of the DAY, not of the
+                timing, so the same pattern can still be used by a day where they are open.
+                <b>${openCount} of ${POI_CATEGORIES.length}</b> types generate trips on ${escapeHtml(dt.name)}.
+            </div>
             <table class="block-table">
-                <thead><tr><th>Category</th><th>Runs</th><th>Pattern</th><th>Timing used</th></tr></thead>
+                <thead><tr><th>Kind of place</th><th>Generates trips</th><th>Timing pattern</th><th>What it uses</th></tr></thead>
                 <tbody>${rows}</tbody>
             </table>
 

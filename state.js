@@ -148,6 +148,9 @@ export const state = {
     // is a PLACEHOLDER — we have no recovery-time figure from the department, and inventing one
     // would inflate every fleet number in the tool.
     layovers: {},
+    // The sidebar's simulation clock, in minutes past midnight. VIEW STATE: never persisted, never
+    // read by the demand chain, which is why it needed no schema bump.
+    simulationMinute: 480,
     modelVersion: 1,
     gridsVersion: 0,          // v2.3.11.1 — bumped by computeEffectiveGrids, read by drawActiveGridLayer
     segmentCache: {},

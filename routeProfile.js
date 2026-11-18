@@ -8,13 +8,17 @@
 //   1. the planner's typed time for this exact stop pair (shared by every route over it)
 //   2. otherwise the link length ÷ the route's speed, or ÷ the global speed if the route has none
 //
+// Every link time is rounded to WHOLE MINUTES by roundSegmentMinutes(), typed or derived, so the
+// column a planner reads, the sum in the total, and the time the bus actually takes are the same
+// numbers. A 200 m link is one minute rather than 0.67 — a link cannot take no time.
+//
 // Nothing derived is ever written back into state.segmentTimes: a stored derivation would
 // freeze today's speed into the data and make a later speed change silently do nothing.
 
 import { state } from './state.js';
 import { buildRoutePath } from './busKinematics.js';
 import { getSegmentGeometry } from './api.js';
-import { segmentMinutes, countOverrides, setSegmentTime } from './segmentTimes.js';
+import { segmentMinutes, countOverrides, setSegmentTime, roundSegmentMinutes } from './segmentTimes.js';
 import { getDistance } from './geo.js';
 
 // The speed to fall back on for links without a typed time. Per-route speed ships EMPTY by
@@ -50,12 +54,12 @@ export function buildRouteProfile(route) {
         (a, b) => getSegmentGeometry(a, b),
         // The default for each link is length ÷ speed, computed here because this is the only
         // layer that knows both the geometry and the speed.
-        (fromId, toId, km) => segmentMinutes(overrides, fromId, toId, (km / speedKmH) * 60)
+        (fromId, toId, km) => segmentMinutes(overrides, fromId, toId, roundSegmentMinutes((km / speedKmH) * 60))
     );
 
     const links = path.links.map(link => ({
         ...link,
-        derivedMinutes: speedKmH > 0 ? (link.km / speedKmH) * 60 : 0,
+        derivedMinutes: speedKmH > 0 ? roundSegmentMinutes((link.km / speedKmH) * 60) : 0,
         isManual: link.source === 'manual'
     }));
 

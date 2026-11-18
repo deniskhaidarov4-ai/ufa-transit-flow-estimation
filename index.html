@@ -436,6 +436,18 @@
 
         <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
 
+        <!-- The clock the map's vehicles obey. Every route switched on answers the same minute,
+             which is what "synchronise the routes" means: a network, not one route at a time. -->
+        <label style="font-size: 12px; text-transform: uppercase; color: #6c757d;">Simulation time</label>
+        <div id="simulationPanel" style="margin-top: 5px; display: flex; flex-direction: column; gap: 5px;">
+            <div style="display: flex; gap: 5px; align-items: center;">
+                <input type="time" id="simulationTimeInput" step="300" value="08:00" style="flex: 1; padding: 4px;">
+                <button id="simulationStepBtn" class="action-btn secondary" style="flex: 0 0 auto; padding: 6px 10px;" title="Step forward 5 minutes">+5</button>
+                <button id="simulationBusesToggle" class="action-btn secondary" style="flex: 0 0 auto; padding: 6px 10px;" title="Show the vehicles of every route switched on, at this time">🚌 Vehicles: off</button>
+            </div>
+            <div id="simulationSummary" class="hint small">Off. The map shows routes, not vehicles.</div>
+        </div>
+
         <div class="section-header" data-target="activeRouteSection">
             <h2 id="activeRouteHeader">📊 Active Route: None</h2>
             <span id="activeRouteIcon">▼</span>

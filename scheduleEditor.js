@@ -282,11 +282,11 @@ function renderSchedule(draft) {
         <tr class="${row.isManual ? 'row-manual' : ''}">
             <td>${escapeHtml(row.fromName)} → ${escapeHtml(row.toName)}${row.straight ? ' <span class="dim">(straight)</span>' : ''}</td>
             <td>${row.km.toFixed(2)} km</td>
-            <td class="dim">${row.derivedMinutes.toFixed(1)} min</td>
+            <td class="dim">${row.derivedMinutes} min</td>
             <td>
-                <input type="number" min="0.1" max="240" step="0.5" style="width:76px;"
+                <input type="number" min="1" max="240" step="1" style="width:76px;"
                        value="${row.manualMinutes == null ? '' : row.manualMinutes}"
-                       placeholder="${row.derivedMinutes.toFixed(1)}"
+                       placeholder="${row.derivedMinutes}"
                        data-field="segment-time" data-from="${escapeHtml(row.fromStopId)}" data-to="${escapeHtml(row.toStopId)}"
                        title="Leave empty to derive from length ÷ speed">
             </td>
@@ -379,7 +379,7 @@ function renderSchedule(draft) {
                 ${sharedLinks ? `<span class="dim">${sharedLinks} link(s) are also used by other routes.</span>` : ''}
             </div>
             <table class="block-table">
-                <thead><tr><th>Segment</th><th>Length</th><th>From speed</th><th>Your time</th><th></th><th>Shared with</th></tr></thead>
+                <thead><tr><th>Segment</th><th>Length</th><th>From speed</th><th>Your time (min)</th><th></th><th>Shared with</th></tr></thead>
                 <tbody>${segmentTableRows || '<tr><td colspan="6" class="hint">This route has no segments yet.</td></tr>'}</tbody>
             </table>
 

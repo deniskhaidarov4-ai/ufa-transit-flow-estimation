@@ -26,6 +26,7 @@ import { openPulseEditor } from './pulseEditor.js';
 import { openDayTypeEditor } from './dayTypeEditor.js';
 import { openVehicleEditor } from './vehicleEditor.js';
 import { openScheduleEditor } from './scheduleEditor.js';
+import { initSimulationPanel } from './simulationPanel.js';
 import { registerSaveState } from './persistence.js';
 
 // The editors save through this seam rather than importing firebase.js themselves: that
@@ -352,6 +353,9 @@ document.getElementById('openPulseEditorBtn')?.addEventListener('click', openPul
 document.getElementById('openDayTypeEditorBtn')?.addEventListener('click', openDayTypeEditor);
 document.getElementById('openVehicleEditorBtn')?.addEventListener('click', openVehicleEditor);
 document.getElementById('openScheduleEditorBtn')?.addEventListener('click', () => openScheduleEditor());
+// The sidebar clock and the vehicles it draws. Created here, after the map exists, because it
+// needs Leaflet — which it loads lazily so the editors stay map-free.
+initSimulationPanel();
 document.getElementById('openCoveragePotentialBtn')?.addEventListener('click', openCoveragePotentialModal);
 document.getElementById('closeCoveragePotentialBtn')?.addEventListener('click', () => {
     document.getElementById('coveragePotentialModal').classList.remove('show');

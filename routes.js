@@ -18,6 +18,9 @@ window.toggleOperatorVisibility = (op, isVisible) => {
     updateAllLayerVisibilities(); 
     drawAllRoutes(); 
     saveState(); 
+    // The vehicles on the map follow the routes that are switched on, so the picture cannot go
+    // stale the moment a route is hidden.
+    if (window.refreshSimulationBuses) window.refreshSimulationBuses();
 };
 
 window.toggleRouteVisibility = (op, rte, isVisible) => { 
@@ -25,6 +28,7 @@ window.toggleRouteVisibility = (op, rte, isVisible) => {
     updateAllLayerVisibilities(); 
     drawAllRoutes(); 
     saveState(); 
+    if (window.refreshSimulationBuses) window.refreshSimulationBuses();
 };
 
 window.toggleRouteCategory = (op, rte) => { 

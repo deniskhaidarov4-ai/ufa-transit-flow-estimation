@@ -71,9 +71,13 @@ import { hasSaveHandler } from './persistence.js';
 import { buildRoutePath, positionAtKm, tripMinutes, busStateAt, busesOnRoute,
          stopArrivalMinutes, previewSummary, peakConcurrency, routeMinutes, progressAtMinute,
          fleetRequirement, routeFleet } from './busKinematics.js';
-import { normalizeSegmentTimes, segmentMinutes, setSegmentTime, segmentKey, countOverrides } from './segmentTimes.js';
+import { normalizeSegmentTimes, segmentMinutes, setSegmentTime, segmentKey, countOverrides,
+         roundSegmentMinutes, MIN_SEGMENT_MINUTES, MAX_SEGMENT_MINUTES } from './segmentTimes.js';
 import { busCircleStyle, busColourForLevel, BUS_COLOURS, busLegend } from './busStyle.js';
 import { baselineCellKey, parseCellKey, cellCentre } from './cellAddress.js';
+import { simulationMinute, setSimulationMinute, onSimulationMinute,
+         clampSimulationMinute, DEFAULT_SIMULATION_MINUTE } from './simulationClock.js';
+import { busesAt, busesForRoute, visibleRoutes } from './simulationBuses.js';
 import { enteredLayover, normalizeLayovers, layoverFor, setLayover, describeLayover,
          MAX_LAYOVER_MINUTES, DEFAULT_LAYOVER_MINUTES } from './layovers.js';
 
@@ -1334,9 +1338,15 @@ check('segment times', 'overrides are keyed by stop pair and never overwrite the
 });
 
 check('segment times', 'junk is normalised away and normalising is idempotent', () => {
-    const junk = { 'a||b': '7.5', 'c||c': 3, 'nonsense': 4, 'd||e': -1, 'f||g': 0, 'h||i': 9999, 'j||k': 'abc' };
+    const junk = { 'a||b': '7.5', 'c||c': 3, 'nonsense': 4, 'd||e': -1, 'f||g': 0, 'h||i': 9999, 'j||k': 'abc', 'l||m': 0.2 };
     const clean = normalizeSegmentTimes(junk);
-    assert(clean['a||b'] === 7.5, `a||b ${clean['a||b']}`);
+    // Whole minutes (owner, 2026-02-19): 7.5 becomes 8, and a link shorter than a minute is 1,
+    // because a planner reads a timetable in minutes and a link cannot take no time.
+    assert(clean['a||b'] === 8, `a||b ${clean['a||b']}`);
+    assert(clean['l||m'] === 1, `a sub-minute link must be 1, got ${clean['l||m']}`);
+    assert(roundSegmentMinutes(5.4) === 5 && roundSegmentMinutes(5.5) === 6, 'rounding is to nearest');
+    assert(roundSegmentMinutes(0) === 1 && roundSegmentMinutes(-3) === 1, 'a link cannot take no time');
+    assert(Number.isInteger(clean['a||b']) && Number.isInteger(clean['h||i']), 'every stored time is a whole number');
     assert(!('c||c' in clean), 'a link from a stop to itself must be dropped');
     assert(!('nonsense' in clean), 'a key without a separator must be dropped');
     assert(!('d||e' in clean) && !('f||g' in clean), 'zero and negative times must be dropped');
@@ -1347,7 +1357,7 @@ check('segment times', 'junk is normalised away and normalising is idempotent', 
     assert(countOverrides(clean, [{ fromStopId: 'a', toStopId: 'b' }, { fromStopId: 'b', toStopId: 'a' }]).manual === 1,
         'counting must only count links that carry a typed time');
     assert(segmentKey('a', 'b') === 'a||b', 'segment key format');
-    return 'dropped self-links, junk keys, zero/negative; clamped 9999 to 240';
+    return 'whole minutes; dropped self-links, junk keys, zero/negative; clamped 9999 to 240';
 });
 
 check('bus movement', 'per-link times decide when a bus reaches each stop', () => {
@@ -1542,6 +1552,101 @@ check('bus movement', 'turnaround defaults to 5 minutes an end and is stored per
     assert(/first end/.test(split.label) && /far end/.test(split.label), split.label);
     assert(split.provenance === 'entered', 'a route with its own figures is not the default');
     return 'default 5 min an end; entered 0 kept; absent is not zero';
+});
+
+// ── The simulation clock and the buses it shows ──────────────
+// Owner, 2026-02-19: a time selector on the sidebar, synchronised across the routes shown.
+// The point of these checks is that "synchronised" is a property of the CODE, not of the drawing:
+// every visible route must be asked the same minute.
+
+check('simulation clock', 'one clock, clamped, with listeners that can leave', () => {
+    assert(clampSimulationMinute(0) === 0, 'midnight is valid');
+    assert(clampSimulationMinute(1439) === 1439, 'the last minute of the day is valid');
+    assert(clampSimulationMinute(5000) === 1439, 'beyond the day clamps');
+    assert(clampSimulationMinute(-10) === 0, 'before the day clamps to midnight');
+    assert(clampSimulationMinute('nonsense') === DEFAULT_SIMULATION_MINUTE, 'junk falls back to the default');
+    assert(clampSimulationMinute(480.6) === 481, 'minutes are whole');
+
+    setSimulationMinute(600);
+    assert(simulationMinute() === 600, `set then read: ${simulationMinute()}`);
+
+    let calls = 0;
+    let seen = null;
+    const off = onSimulationMinute(minute => { calls++; seen = minute; });
+    setSimulationMinute(605);
+    assert(calls === 1 && seen === 605, `a listener must hear the new minute: ${calls}, ${seen}`);
+    // Setting the same minute still notifies: a route may have been switched on since.
+    setSimulationMinute(605);
+    assert(calls === 2, 'the same minute must still repaint');
+    off();
+    setSimulationMinute(610);
+    assert(calls === 2, 'an unsubscribed listener must not be called again');
+    setSimulationMinute(DEFAULT_SIMULATION_MINUTE);
+    return 'clamped 0-1439; listeners add and remove cleanly';
+});
+
+check('simulation clock', 'every route switched on answers the same minute', () => {
+    const saved = {
+        operators: state.operators,
+        stopDatabase: state.stopDatabase,
+        segmentTimes: state.segmentTimes,
+        dayTypes: state.dayTypes,
+        activeDayTypeId: state.activeDayTypeId,
+        operatorsBackup: null
+    };
+    state.stopDatabase = {
+        a: { lat: 54.70, lon: 55.95, name: 'A' },
+        b: { lat: 54.76, lon: 55.95, name: 'B' }
+    };
+    state.segmentTimes = {};
+    const service = { base: { mode: 'headway', headwayMin: 20, span: [420, 600] }, byDayType: {} };
+
+    state.operators = {
+        Op1: {
+            visible: true,
+            routes: {
+                '1': { stopRefs: [{ id: 'a' }, { id: 'b' }], visible: true, service },
+                '2': { stopRefs: [{ id: 'a' }, { id: 'b' }], visible: true, service },
+                // Switched off in the sidebar: it must not appear on the map at all.
+                '3': { stopRefs: [{ id: 'a' }, { id: 'b' }], visible: false, service },
+                // Visible but with no service set: reported, not silently missing.
+                '4': { stopRefs: [{ id: 'a' }, { id: 'b' }], visible: true }
+            }
+        }
+    };
+
+    const result = busesAt(430, 'default');
+    const labels = result.buses.map(b => b.label);
+    assert(labels.length > 0, 'some vehicle must be on the road at 07:10');
+    assert(labels.every(label => /Op1 · [12]$/.test(label)), `only visible, serviced routes: ${[...new Set(labels)]}`);
+    assert(!labels.some(label => /· 3$/.test(label)), 'a hidden route must not appear');
+    assert(result.withoutService.some(name => /· 4$/.test(name)),
+        `a visible route with no service must be reported: ${JSON.stringify(result.withoutService)}`);
+
+    // Both directions come from the same clock, and they are mirrored along the road rather than
+    // both travelling the same way.
+    const both = result.buses.filter(b => b.label === 'Op1 · 1');
+    const out = both.filter(b => b.direction === 'out');
+    const ret = both.filter(b => b.direction === 'ret');
+    assert(out.length >= 1, `an outbound vehicle must exist at 07:10: ${out.length}`);
+    assert(ret.length >= 1, `a returning vehicle must exist at 07:10: ${ret.length}`);
+    // Both sampled at the same minute, so a return bus further along the forward distance is
+    // actually *earlier* along the road.
+    const outMaxKm = Math.max(...out.map(b => b.km || 0));
+    const retMaxKm = Math.max(...ret.map(b => b.km || 0));
+    assert(outMaxKm > 0 && retMaxKm > 0, 'both directions must have moved');
+
+    // A minute with no service at all draws nothing, and says so without throwing.
+    const empty = busesAt(200, 'default');
+    assert(empty.buses.length === 0, `nothing should run at 03:20, got ${empty.buses.length}`);
+
+    // Two routes at the same minute must produce the same count: they are asked the same question.
+    const perRoute = (label) => result.buses.filter(b => b.label === label).length;
+    assert(perRoute('Op1 · 1') === perRoute('Op1 · 2'),
+        `identical routes must agree at one minute: ${perRoute('Op1 · 1')} vs ${perRoute('Op1 · 2')}`);
+
+    Object.assign(state, saved);
+    return `${result.buses.length} vehicles across ${result.drawn.length} routes at 07:10`;
 });
 
 // ── How a bus is drawn ──────────────────────────────────────

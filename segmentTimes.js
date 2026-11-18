@@ -19,9 +19,21 @@
 // and normal in the other. A reverse link with no override simply gets the default.
 
 export const SEGMENT_TIME_KEY_SEPARATOR = '||';
-// Guards against a typo turning into a bus that takes 11 hours or 0 minutes over a link.
-export const MIN_SEGMENT_MINUTES = 0.1;
+// WHOLE MINUTES (owner, 2026-02-19: "Can we round segment times to whole minutes?"). A planner
+// reads a timetable in minutes, never in 3.7, and half-minute precision on a link is false
+// precision: the length is measured from road geometry and the speed is a global assumption, so
+// the second decimal place was never real. A link therefore takes at least one whole minute.
+export const MIN_SEGMENT_MINUTES = 1;
 export const MAX_SEGMENT_MINUTES = 240;
+
+// The one rounding used everywhere a link time is produced, derived or typed. Kept here so the
+// editor, the preview and the model cannot round differently — a link shown as 6 min and used as
+// 5.4 min is exactly the kind of disagreement nobody can debug later.
+export function roundSegmentMinutes(value) {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n <= 0) return MIN_SEGMENT_MINUTES;
+    return Math.min(MAX_SEGMENT_MINUTES, Math.max(MIN_SEGMENT_MINUTES, Math.round(n)));
+}
 
 export function segmentKey(fromStopId, toStopId) {
     if (!fromStopId || !toStopId) return null;
@@ -41,7 +53,7 @@ export function splitSegmentKey(key) {
 function cleanMinutes(value) {
     const n = Number(value);
     if (!Number.isFinite(n) || n <= 0) return null;
-    return Math.min(MAX_SEGMENT_MINUTES, Math.max(MIN_SEGMENT_MINUTES, Math.round(n * 100) / 100));
+    return roundSegmentMinutes(n);
 }
 
 // Total, idempotent normaliser: unknown keys, junk values and self-links are dropped rather

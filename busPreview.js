@@ -18,6 +18,7 @@
 import { state } from './state.js';
 import { busesOnRoute, previewSummary, routeMinutes, routeFleet } from './busKinematics.js';
 import { layoverFor, describeLayover } from './layovers.js';
+import { setSimulationMinute } from './simulationClock.js';
 import { buildRouteProfile } from './routeProfile.js';
 import { serviceStats, normalizeService, expandDepartures } from './serviceSchedule.js';
 import { minutesToTime } from './demandProfiles.js';
@@ -165,7 +166,6 @@ export function openBusPreview({ opKey, routeKey, service }) {
 
     let timer = null;
     let onMap = false;
-    let mapApi = null;
 
     function currentBuses(minute) {
         // Positions come straight from the kinematics module: the UI does no arithmetic of its
@@ -173,17 +173,23 @@ export function openBusPreview({ opKey, routeKey, service }) {
         return busesOnRoute(departures, path, speed, minute);
     }
 
-    async function pushToMap(minute) {
+    // "Show on the map" now drives the SIDEBAR CLOCK rather than drawing privately. One clock,
+    // every visible route answering it, no group of circles that only this dialog can clear. The
+    // sidebar panel does the drawing and the focusing, which is also what fixed the old bug where
+    // a second route appeared to do nothing because its circles were drawn off-screen.
+    let lastPushed = null;
+    function pushToMap(minute) {
         if (!onMap) return;
-        try {
-            if (!mapApi) mapApi = await import('./busLayer.js');
-            mapApi.showBusesOnMap(currentBuses(minute), { levelOf: () => null });
-        } catch (e) {
-            console.warn('[preview] map layer unavailable', e);
-        }
+        // While playing, drive the clock every five simulated minutes rather than every frame:
+        // the whole network is redrawn each time, and a 40 ms loop would swamp the map.
+        const bucket = Math.floor(minute / 5) * 5;
+        if (bucket === lastPushed) return;
+        lastPushed = bucket;
+        setSimulationMinute(minute);
     }
 
     function paint(minute) {
+        if (onMap) pushToMap(minute);
         timeLabel.textContent = minutesToTime(minute);
         clock.textContent = minutesToTime(minute);
         const buses = currentBuses(minute);
@@ -247,13 +253,13 @@ export function openBusPreview({ opKey, routeKey, service }) {
         }, 40);
     });
 
-    mapBtn.addEventListener('click', async () => {
+    mapBtn.addEventListener('click', () => {
         onMap = !onMap;
-        mapBtn.textContent = onMap ? '🗺️ Hide from the map' : '🗺️ Show these on the map';
+        mapBtn.textContent = onMap ? '🗺️ Following this time on the map' : '🗺️ Show these on the map';
         if (onMap) {
-            await pushToMap(Number(slider.value));
-        } else if (mapApi) {
-            mapApi.clearBusLayer();
+            if (window.setSimulationBusesEnabled) window.setSimulationBusesEnabled(true);
+            lastPushed = null;
+            pushToMap(Number(slider.value));
         }
     });
 
@@ -265,8 +271,8 @@ export function openBusPreview({ opKey, routeKey, service }) {
 
     const close = () => {
         stopPlay();
-        // Never leave orphant circles on the map after the preview is closed.
-        if (mapApi) mapApi.hideBusLayer();
+        // The circles belong to the sidebar clock, not to this dialog, so closing this must NOT
+        // sweep the map: the planner may have switched vehicles on deliberately.
         overlay.remove();
     };
     overlay.querySelector('#bpClose').addEventListener('click', close);
