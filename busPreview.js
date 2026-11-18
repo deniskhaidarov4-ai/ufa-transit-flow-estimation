@@ -17,8 +17,10 @@
 
 import { state } from './state.js';
 import { busesOnRoute, previewSummary, routeMinutes, routeFleet } from './busKinematics.js';
+import { busesForRoute } from './simulationBuses.js';
 import { layoverFor, describeLayover } from './layovers.js';
 import { setSimulationMinute } from './simulationClock.js';
+import { describeRouteShape, drawsReturnLeg } from './routeShape.js';
 import { buildRouteProfile } from './routeProfile.js';
 import { serviceStats, normalizeService, expandDepartures } from './serviceSchedule.js';
 import { minutesToTime } from './demandProfiles.js';
@@ -73,7 +75,11 @@ export function openBusPreview({ opKey, routeKey, service }) {
     // route drew no buses at all — which looked exactly like "this route has no service".
     const expanded = expandDepartures(svc);
     const departures = expanded.out;
-    const returnDepartures = expanded.ret;
+    // A return leg exists only if the route says it does. Previously this was `expanded.ret`,
+    // which mirrors the outgoing times when the planner leaves them blank — so the picture showed
+    // vehicles that no data described.
+    const shape = describeRouteShape(route);
+    const returnDepartures = drawsReturnLeg(route) ? expanded.ret : [];
 
     // Fleet over BOTH directions: a bus that runs out must come back, so the return trips need
     // their own vehicles at the same time. Counting one direction only would roughly halve it.
@@ -85,6 +91,7 @@ export function openBusPreview({ opKey, routeKey, service }) {
     function fleetNow() {
         return routeFleet(departures, returnDepartures, path, speed, layover);
     }
+
 
     const WIDTH = 760, HEIGHT = 420, PAD = 26;
     const project = path.points.length ? projector(path, WIDTH, HEIGHT, PAD) : null;
@@ -123,6 +130,13 @@ export function openBusPreview({ opKey, routeKey, service }) {
             <button class="mini-btn" id="bpDawn">Go to first departure</button>
             <input type="range" id="bpSlider" min="0" max="1439" step="1" value="${Math.round(stats.span[0])}" style="flex:1;">
             <span id="bpTimeLabel" class="hint" style="min-width:52px;">--:--</span>
+        </div>
+
+        <div class="hint small" style="margin-bottom:6px;">
+            <b>${escapeHtml(shape.label)}</b>${shape.inferred ? ' <span class="dim">(worked out from the stops)</span>' : ''} —
+            ${escapeHtml(shape.note)}
+            ${shape.problem ? `<b class="bad">${escapeHtml(shape.problem)}</b>` : ''}
+            ${drawsReturnLeg(route) ? '' : '<b>No return vehicles are drawn, because this route has no return leg.</b>'}
         </div>
 
         <div class="stat-strip">
@@ -168,9 +182,8 @@ export function openBusPreview({ opKey, routeKey, service }) {
     let onMap = false;
 
     function currentBuses(minute) {
-        // Positions come straight from the kinematics module: the UI does no arithmetic of its
-        // own, so what is drawn is exactly what the model would use.
-        return busesOnRoute(departures, path, speed, minute);
+        // Same function the map uses, so the dialog and the network picture cannot disagree.
+        return busesForRoute(route, svc, minute);
     }
 
     // "Show on the map" now drives the SIDEBAR CLOCK rather than drawing privately. One clock,
@@ -227,9 +240,12 @@ export function openBusPreview({ opKey, routeKey, service }) {
                 const turnNote = turn > 0
                     ? `, each kept ${fleet.layover.start} min at one end and ${fleet.layover.end} min at the other`
                     : ', with no turnaround time entered';
+                const runBreakdown = drawsReturnLeg(route)
+                    ? `${fleet.runs} runs (${departures.length} out, ${returnDepartures.length} back)`
+                    : `${fleet.runs} runs (${departures.length}, one direction)`;
                 noteEl.innerHTML =
-                    `<b>${fleet.vehicles} buses</b> is the minimum that can run this timetable: ${fleet.runs} runs ` +
-                    `(${departures.length} out, ${returnDepartures.length} back) of ${fleet.tripMinutes.toFixed(0)} min each${turnNote}. ` +
+                    `<b>${fleet.vehicles} buses</b> is the minimum that can run this timetable: ${runBreakdown} ` +
+                    `of ${fleet.tripMinutes.toFixed(0)} min each${turnNote}. ` +
                     (fleet.cycleMinutes != null ? `A full cycle is ${fleet.cycleMinutes.toFixed(0)} min. ` : '') +
                     `That is the smallest fleet where no run ever starts before the bus that would serve it is free. ` +
                     `A real fleet needs more for spares and maintenance, which this does not model.` +

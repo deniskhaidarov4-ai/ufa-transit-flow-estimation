@@ -78,6 +78,8 @@ import { baselineCellKey, parseCellKey, cellCentre } from './cellAddress.js';
 import { simulationMinute, setSimulationMinute, onSimulationMinute,
          clampSimulationMinute, DEFAULT_SIMULATION_MINUTE } from './simulationClock.js';
 import { busesAt, busesForRoute, visibleRoutes } from './simulationBuses.js';
+import { routeShape, drawsReturnLeg, stopListCloses, normalizeRouteShape,
+         describeRouteShape, ROUTE_SHAPES } from './routeShape.js';
 import { enteredLayover, normalizeLayovers, layoverFor, setLayover, describeLayover,
          MAX_LAYOVER_MINUTES, DEFAULT_LAYOVER_MINUTES } from './layovers.js';
 
@@ -1623,18 +1625,24 @@ check('simulation clock', 'every route switched on answers the same minute', () 
     assert(result.withoutService.some(name => /· 4$/.test(name)),
         `a visible route with no service must be reported: ${JSON.stringify(result.withoutService)}`);
 
-    // Both directions come from the same clock, and they are mirrored along the road rather than
-    // both travelling the same way.
+    // These routes have no declared return leg, so they must show outgoing vehicles ONLY. A
+    // returning vehicle here was the invented bus the owner asked about.
     const both = result.buses.filter(b => b.label === 'Op1 · 1');
     const out = both.filter(b => b.direction === 'out');
     const ret = both.filter(b => b.direction === 'ret');
     assert(out.length >= 1, `an outbound vehicle must exist at 07:10: ${out.length}`);
-    assert(ret.length >= 1, `a returning vehicle must exist at 07:10: ${ret.length}`);
-    // Both sampled at the same minute, so a return bus further along the forward distance is
-    // actually *earlier* along the road.
-    const outMaxKm = Math.max(...out.map(b => b.km || 0));
-    const retMaxKm = Math.max(...ret.map(b => b.km || 0));
-    assert(outMaxKm > 0 && retMaxKm > 0, 'both directions must have moved');
+    assert(ret.length === 0, `no return vehicles without a declared return leg, got ${ret.length}`);
+    assert(out.every(b => b.km > 0), 'outbound vehicles must have moved');
+
+    // Declared as there and back, the same route does show both legs at the same minute.
+    state.operators.Op1.routes['5'] = {
+        stopRefs: [{ id: 'a' }, { id: 'b' }], visible: true, shape: 'return', service
+    };
+    const withReturn = busesAt(430, 'default');
+    const five = withReturn.buses.filter(b => b.label === 'Op1 · 5');
+    assert(five.some(b => b.direction === 'out') && five.some(b => b.direction === 'ret'),
+        `a declared return leg must be drawn: ${JSON.stringify(five.map(b => b.direction))}`);
+    delete state.operators.Op1.routes['5'];
 
     // A minute with no service at all draws nothing, and says so without throwing.
     const empty = busesAt(200, 'default');
@@ -1647,6 +1655,82 @@ check('simulation clock', 'every route switched on answers the same minute', () 
 
     Object.assign(state, saved);
     return `${result.buses.length} vehicles across ${result.drawn.length} routes at 07:10`;
+});
+
+// ── Route shape: does a return leg exist at all? ─────────────
+// Owner, 2026-02-19: "our routes are either closed loops or they are one-directional. Where do the
+// return trips render from? Which data?" The answer was "no data", so a return leg is now a
+// declared property of the route, never an assumption.
+
+check('route shape', 'a loop is recognised from the stops, and everything else defaults to one way', () => {
+    // A loop closes on itself. This is the same signal matrix.js uses, so the two agree.
+    const loop = { stopRefs: [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'a' }] };
+    assert(stopListCloses(loop) === true, 'a route ending where it starts is closed');
+    assert(routeShape(loop) === 'loop', `inferred ${routeShape(loop)}`);
+    assert(describeRouteShape(loop).inferred === true, 'and it says the shape was worked out, not chosen');
+
+    // A route that does not close is one-directional by default. Defaulting the other way would
+    // draw a return leg nobody asked for.
+    const oneway = { stopRefs: [{ id: 'a' }, { id: 'b' }] };
+    assert(stopListCloses(oneway) === false, 'this route does not close');
+    assert(routeShape(oneway) === 'oneway', `default ${routeShape(oneway)}`);
+
+    // An explicit choice always wins, including "there and back", which is never inferred.
+    assert(routeShape({ ...oneway, shape: 'return' }) === 'return', 'an explicit return leg is honoured');
+    assert(routeShape({ ...loop, shape: 'oneway' }) === 'oneway', 'a loop can be overridden');
+    assert(drawsReturnLeg({ ...oneway, shape: 'return' }) === true, 'only a declared return route draws a return leg');
+    assert(drawsReturnLeg(oneway) === false, 'a one-way route must not draw one');
+    assert(drawsReturnLeg(loop) === false, 'a loop must not draw one either: the bus carries on round');
+
+    assert(normalizeRouteShape(' Loop ') === 'loop', 'shapes are normalised');
+    assert(normalizeRouteShape('circular') === null, 'an unknown shape is rejected, not guessed');
+    assert(JSON.stringify(ROUTE_SHAPES) === '["loop","oneway","return"]', 'three shapes and no more');
+
+    // A loop whose stops do not close is reported: a vehicle wrapping from the end back to the
+    // start would teleport across the city.
+    const brokenLoop = { stopRefs: [{ id: 'a' }, { id: 'b' }], shape: 'loop' };
+    assert(describeRouteShape(brokenLoop).problem !== null, 'a loop that does not close must be reported');
+    return 'loop inferred from the stops; one way by default; return never inferred';
+});
+
+check('route shape', 'the drawing follows the shape: no invented return vehicles', () => {
+    const saved = { operators: state.operators, stopDatabase: state.stopDatabase, segmentTimes: state.segmentTimes };
+    // A loop: four corners coming back to the start.
+    state.stopDatabase = {
+        a: { lat: 54.70, lon: 55.95, name: 'A' },
+        b: { lat: 54.76, lon: 55.95, name: 'B' },
+        c: { lat: 54.76, lon: 55.99, name: 'C' },
+        d: { lat: 54.70, lon: 55.99, name: 'D' }
+    };
+    state.segmentTimes = {};
+    const service = { mode: 'headway', headwayMin: 10, span: [420, 600], departuresReturn: [] };
+
+    const loopRoute = { stopRefs: [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }, { id: 'a' }] };
+    const onewayRoute = { stopRefs: [{ id: 'a' }, { id: 'b' }, { id: 'c' }], shape: 'oneway' };
+    const returnRoute = { stopRefs: [{ id: 'a' }, { id: 'b' }, { id: 'c' }], shape: 'return' };
+
+    // A loop keeps going round: at a minute long after one lap, the bus that left at 07:00 is
+    // still on the road on a later lap. A one-way bus has finished and gone.
+    const loopLate = busesForRoute(loopRoute, { ...service, span: [420, 1440] }, 600);
+    const onewayLate = busesForRoute(onewayRoute, { ...service, span: [420, 1440] }, 600);
+    assert(loopLate.some(b => b.direction === 'loop' && b.lap > 1),
+        `a loop bus must still be circulating on a later lap: ${JSON.stringify(loopLate.map(b => b.lap))}`);
+    assert(!onewayLate.some(b => b.direction === 'ret'), 'a one-way route must never draw a return vehicle');
+    assert(onewayLate.every(b => b.direction === 'out'), 'a one-way route draws outgoing vehicles only');
+
+    // The same minute on a declared there-and-back route draws both legs, and the return leg is
+    // mirrored along the road rather than driving the same way.
+    const bothWays = busesForRoute(returnRoute, { ...service, span: [420, 1440] }, 440);
+    const outBuses = bothWays.filter(b => b.direction === 'out');
+    const retBuses = bothWays.filter(b => b.direction === 'ret');
+    assert(outBuses.length > 0 && retBuses.length > 0, `both legs expected: ${bothWays.length}`);
+
+    // A loop must never produce a mirrored copy of itself: that was the invented bus.
+    const loopBuses = busesForRoute(loopRoute, { ...service, span: [420, 1440] }, 440);
+    assert(!loopBuses.some(b => b.direction === 'ret'), 'a loop must not mirror its own departures');
+
+    Object.assign(state, saved);
+    return `loop: ${loopLate.length} circulating; one way: outgoing only; return: both legs`;
 });
 
 // ── How a bus is drawn ──────────────────────────────────────

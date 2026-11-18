@@ -16,6 +16,7 @@
 import { state } from './state.js';
 import { normalizeService, serviceStats, validateService, expectedWaitMinutes, MIN_HEADWAY_MIN, expandDepartures } from './serviceSchedule.js';
 import { routeFleet } from './busKinematics.js';
+import { routeShape, describeRouteShape, drawsReturnLeg, shapeIsInferred, ROUTE_SHAPES, ROUTE_SHAPE_LABELS, ROUTE_SHAPE_NOTES, normalizeRouteShape, stopListCloses } from './routeShape.js';
 import { layoverFor, enteredLayover, setLayover, MAX_LAYOVER_MINUTES, DEFAULT_LAYOVER_MINUTES, describeLayover } from './layovers.js';
 import { SLOT_MINUTES, timeToMinutes, minutesToTime, DEFAULT_FLAT_WINDOW } from './demandProfiles.js';
 import { findVehicle, normalizeTargetLevel, resolveService } from './operatingModel.js';
@@ -79,6 +80,7 @@ export function openScheduleEditor(preselect) {
             service: clone(resolved.spec || blankService()),
             targetLevel: normalizeTargetLevel(entry.route.targetLevel),
             layover: enteredLayover(state.layovers[key]),
+            shape: routeShape(entry.route),
             returnText: timesToText(resolved.spec ? resolved.spec.departuresReturn : [])
         };
     }
@@ -128,6 +130,11 @@ export function openScheduleEditor(preselect) {
                 // Turnaround is part of the route's operating character, so it is saved with the
                 // service. Only written when the planner actually set a figure; an unset layover
                 // leaves no key behind rather than a zero that looks like a decision.
+                // The shape decides whether a return leg is drawn and counted at all, so it is
+                // saved with the service rather than inferred on every screen.
+                const shape = normalizeRouteShape(draftEntry.shape);
+                if (shape) route.shape = shape;
+                else delete route.shape;
                 if (draftEntry.layover) {
                     state.layovers = setLayover(state.layovers, key, draftEntry.layover.start, 'start');
                     state.layovers = setLayover(state.layovers, key, draftEntry.layover.end, 'end');
@@ -206,6 +213,8 @@ export function openScheduleEditor(preselect) {
                 const minutes = timeToMinutes(event.target.value);
                 if (Number.isFinite(minutes)) band[prop] = minutes;
             }
+        } else if (field === 'route-shape') {
+            current.shape = normalizeRouteShape(event.target.value) || 'oneway';
         } else if (field === 'layover-start' || field === 'layover-end') {
             const at = field === 'layover-start' ? 'start' : 'end';
             const raw = String(event.target.value == null ? '' : event.target.value).trim();
@@ -245,7 +254,9 @@ function renderSchedule(draft) {
     // own vehicles at the same time. Layover is 0 here because the department has not given a
     // recovery time; the preview lets it be set.
     const expanded = expandDepartures(svc);
-    const fleet = routeFleet(expanded.out, expanded.ret, profile.path, profile.speedKmH,
+    const shapeInfo = describeRouteShape({ ...entry.route, shape: current.shape });
+    const hasReturnLeg = drawsReturnLeg({ shape: current.shape });
+    const fleet = routeFleet(expanded.out, hasReturnLeg ? expanded.ret : [], profile.path, profile.speedKmH,
         layoverFor({ [draft.selectedKey]: current.layover }, draft.selectedKey));
     const layoverNote = describeLayover({ [draft.selectedKey]: current.layover }, draft.selectedKey);
     const travelMinutes = profile.path.totalMinutes;
@@ -303,6 +314,19 @@ function renderSchedule(draft) {
 
         <section class="editor-col-right">
             <div class="editor-col-title">${escapeHtml(entry.routeKey)} — <span class="dim">${escapeHtml(entry.opKey)}</span></div>
+
+            <div class="editor-btn-row">
+                <label class="field-label">Route shape</label>
+                <select data-field="route-shape" style="flex:1;">
+                    ${ROUTE_SHAPES.map(value => `<option value="${value}" ${current.shape === value ? 'selected' : ''}>${escapeHtml(ROUTE_SHAPE_LABELS[value])}</option>`).join('')}
+                </select>
+            </div>
+            <div class="hint small">
+                ${escapeHtml(ROUTE_SHAPE_NOTES[current.shape])}
+                ${shapeIsInferred({ ...entry.route, shape: undefined }) && current.shape === routeShape(entry.route)
+                    ? '<span class="dim">(worked out from the stops: this route ends where it starts.)</span>' : ''}
+                ${shapeInfo.problem ? `<b class="bad">${escapeHtml(shapeInfo.problem)}</b>` : ''}
+            </div>
 
             <div class="tab-strip">
                 <button class="dir-tab ${svc.mode === 'headway' ? 'active' : ''}" data-act="set-mode" data-mode="headway">🔄 Simple circulation / headway</button>
@@ -364,9 +388,16 @@ function renderSchedule(draft) {
                 <div class="editor-col-title" style="margin-top:10px;">Departure times from the first stop (outgoing)</div>
                 <textarea data-field="timetable" rows="3" style="width:100%;font-family:monospace;"
                           placeholder="07:00 07:15 07:30 07:45">${escapeHtml(timesToText(svc.departures))}</textarea>
-                <div class="editor-col-title" style="margin-top:10px;">Departure times from the far terminus (incoming) — leave blank to mirror outgoing</div>
-                <textarea data-field="timetable-return" rows="3" style="width:100%;font-family:monospace;"
-                          placeholder="leave blank to use the same times back">${escapeHtml(current.returnText || '')}</textarea>
+                ${hasReturnLeg ? `
+                    <div class="editor-col-title" style="margin-top:10px;">Departure times from the far terminus (coming back) — leave blank to use the same times</div>
+                    <textarea data-field="timetable-return" rows="3" style="width:100%;font-family:monospace;"
+                              placeholder="leave blank to use the same times back">${escapeHtml(current.returnText || '')}</textarea>
+                ` : `
+                    <div class="hint small" style="margin-top:10px;">
+                        This route has no return leg, so there are no return times to enter. Change the route shape
+                        above if the vehicle really does come back along the same road.
+                    </div>
+                `}
                 ${departurePreview ? `<div class="hint small">First departures: ${escapeHtml(departurePreview)} …</div>` : ''}
             `}
 
@@ -393,10 +424,11 @@ function renderSchedule(draft) {
                 <div class="stat"><span>Full cycle</span><strong>${fleet.cycleMinutes == null ? '—' : fleet.cycleMinutes.toFixed(0) + ' min'}</strong></div>
             </div>
             <div class="hint small">
-                Buses needed counts the out <b>and</b> back runs: ${fleet.runs} runs of ${fleet.tripMinutes == null ? '—' : fleet.tripMinutes.toFixed(0) + ' min'} each need
+                Buses needed counts the runs this route actually has — ${hasReturnLeg ? 'out <b>and</b> back' : '<b>one direction only</b>, because this route has no return leg'} — ${fleet.runs} runs of ${fleet.tripMinutes == null ? '—' : fleet.tripMinutes.toFixed(0) + ' min'} each need
                 ${fleet.vehicles} vehicles, because a bus that has gone out must come back. A full cycle is
                 ${fleet.cycleMinutes == null ? '—' : fleet.cycleMinutes.toFixed(0) + ' min'} (out, turn around, back, turn around).
                 That is the minimum — a real fleet also needs spares and maintenance, which this does not count.
+                ${hasReturnLeg ? '' : 'How the vehicles get back to the first stop at all (a different route, or running empty) is not modelled, so this counts only the vehicles actually running the service.'}
             </div>
             <div class="hint small">
                 Average wait is computed from the departures themselves: for perfectly regular service it is half the
