@@ -10,7 +10,8 @@
 // worker is unavailable.
 
 import { forEachCellWithin400m } from './geo.js';
-import { state, POI_CATEGORIES } from './state.js';
+import { state, POI_CATEGORIES, ghostScaleFor, ghostScaleSignature } from './state.js';
+import { localAttraction, neighbourAttraction } from './attractionMath.js';
 import { populationGrid, getRawJSONPopulation } from './grid.js';
 
 export let baselineGrid = null;
@@ -71,6 +72,20 @@ export function isBaselineGridFailed() { return _baselineGridFailed; }
 
 // ─────────────────────────────────────────────────────────────
 // Sync fallback (identical to the pre-C6 computeEffectiveGrids body)
+//
+// PARITY WITH gridworker.js — do not remove the Math.fround() calls below.
+// The worker converts the baseline JSON to Float32Array, so it reads every
+// baseline column at 32-bit precision. The residential-share column (index 8)
+// is fractional, so that rounding is visible downstream: reading the plain JSON
+// array here at full float64 made this fallback disagree with the worker in the
+// last digits. Measured 2026-02-18: 2 of the 96 golden samples differ, max
+// delta 3.9e-8 in attraction. This fallback computed 4b1a5878; the worker path
+// — which is what production and every normal browser runs — computes
+// ce8eb676. Math.fround() is exactly the Float32 rounding the worker applies,
+// and is a no-op for the integer POI counts, so both paths become bit-identical.
+// The Tier 1 golden check is therefore the cross-path parity pin: it must pass
+// on the worker path AND on this fallback. A number in this file that the worker
+// does not also produce is a bug, not a rounding preference.
 // ─────────────────────────────────────────────────────────────
 
 function getNeighborWeightedProportions(colB, rowFromNorthB) {
@@ -93,7 +108,8 @@ function getNeighborWeightedProportions(colB, rowFromNorthB) {
                 const idx = (actualRow * width + c) * 9;
                 for (let k = 0; k < 8; k++) {
                     const cat = POI_CATEGORIES[k];
-                    const w = Number(data[idx + k] || 0) * (weights[cat] || 0);
+                    // Math.fround: match the worker's Float32Array reads (see header note).
+                    const w = Math.fround(Number(data[idx + k] || 0)) * (weights[cat] || 0);
                     sums[cat] += w;
                     totalWeighted += w;
                 }
@@ -109,7 +125,7 @@ function _computeSig() {
     const wParts = Object.keys(w).sort().map(k => `${k}=${w[k]}`).join(',');
     const popOff = state.populationGridOffset || { x: 0, y: 0 };
     const baseOff = state.baselineGridOffset || { x: 0, y: 0 };
-    return `${wParts}|gps=${state.ghostPopScale != null ? state.ghostPopScale : 200}|po=${popOff.x},${popOff.y}|bo=${baseOff.x},${baseOff.y}`;
+    return `${wParts}|gps=${ghostScaleSignature(state.ghostPopScale)}|po=${popOff.x},${popOff.y}|bo=${baseOff.x},${baseOff.y}`;
 }
 
 function _computeEffectiveGridsSync() {
@@ -155,7 +171,8 @@ function _computeEffectiveGridsSync() {
                 const actualRowB = metaB.height - 1 - rowFromNorthB;
                 const idxB = actualRowB * metaB.width + colB;
 
-                const resShare = Number(baselineGrid.data[idxB * 9 + 8] || 0);
+                // Math.fround: the worker reads this column from a Float32Array (see header note).
+                const resShare = Math.fround(Number(baselineGrid.data[idxB * 9 + 8] || 0));
                 const effPop = rawPop * resShare;
 
                 effectivePopGrid[idxP] = effPop;
@@ -165,6 +182,9 @@ function _computeEffectiveGridsSync() {
     }
 
     const weights = state.weights || { office: 3.5, retail: 2.0, factory: 2.0, health: 3.0, edu: 4.0, park: 1.0, culture: 2.0, transport: 5.0 };
+    // v6: one ghost divisor per category, resolved once outside the 738k-cell loop.
+    // ghostScaleFor() tolerates a pre-v6 scalar, so this can never divide by NaN.
+    const ghostScales = POI_CATEGORIES.map(ghostScaleFor);
 
     for (let r = 0; r < metaB.height; r++) {
         for (let c = 0; c < metaB.width; c++) {
@@ -178,25 +198,23 @@ function _computeEffectiveGridsSync() {
 
             for (let k = 0; k < 8; k++) {
                 const cat = POI_CATEGORIES[k];
-                const raw = Number(baselineGrid.data[idxB * 9 + k] || 0);
+                const raw = Math.fround(Number(baselineGrid.data[idxB * 9 + k] || 0));
                 rawPoiGrid[pxIdxB * 8 + k] = raw;
                 const w = weights[cat] !== undefined && weights[cat] !== null ? weights[cat] : 1.0;
                 weighted[k] = raw * w;
                 totalLocalWeighted += weighted[k];
             }
 
-            const scaledGhost = ghost / (state.ghostPopScale || 200);
-
             if (totalLocalWeighted > 0) {
                 for (let k = 0; k < 8; k++) {
-                    attractionPoiGrid[pxIdxB * 8 + k] = weighted[k] + (scaledGhost * (weighted[k] / totalLocalWeighted));
+                    attractionPoiGrid[pxIdxB * 8 + k] = localAttraction(weighted[k], totalLocalWeighted, ghost, ghostScales[k]);
                 }
             } else {
                 const neighbors = getNeighborWeightedProportions(c, r);
                 if (neighbors) {
                     for (let k = 0; k < 8; k++) {
                         const cat = POI_CATEGORIES[k];
-                        attractionPoiGrid[pxIdxB * 8 + k] = scaledGhost * (neighbors.sums[cat] / neighbors.totalWeighted);
+                        attractionPoiGrid[pxIdxB * 8 + k] = neighbourAttraction(ghost, ghostScales[k], neighbors.sums[cat], neighbors.totalWeighted);
                     }
                 } else {
                     for (let k = 0; k < 8; k++) {

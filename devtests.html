@@ -37,7 +37,9 @@ import { getMercatorY, getCellRowFloat, getCellColFloat, getCellIndexAt, getCell
          getDataRowForCanvasRow, getCanvasRowForDataRow, getPaintedCellIndexAt, cellAreaKm2, forEachCellWithin400m } from './geo.js';
 import { loadPopulationGrid, getRawJSONPopulation } from './grid.js';
 import { loadBaselineGrid, computeEffectiveGrids, getBaselineData } from './baseline.js';
-import { state } from './state.js';
+import { state, SCHEMA_VERSION, POI_CATEGORIES, DEFAULT_GHOST_POP_SCALE, defaultGhostPopScale, normalizeGhostPopScale, ghostScaleFor, ghostScaleSignature } from './state.js';
+import { migrateWorkspacePayload } from './workspaceMigrations.js';
+import { localAttraction, neighbourAttraction } from './attractionMath.js';
 import { buildTourProductions, buildOriginTours, streamOriginTours, buildTourMatrix, tourMatrixToOneWay, sumMatrix, effectiveTripRate } from './demandmodel.js';
 import { buildDemandPlaceOD } from './demandwiring.js';
 import { routeLayerKey, isDemandLayer, isPopulationLayer, gridLayerLabel } from './layerKeys.js';
@@ -48,6 +50,21 @@ import { logitShares, proportionalShares } from './allocationMath.js';
 import { encodeWorkspaceData, decodeWorkspaceData, encodeWorkspaceForStorage, decodeChunkedWorkspace, isChunkedManifest, sha256Hex, byteLength, describeStorageUsage, FIRESTORE_DOC_LIMIT, FIRESTORE_SAFE_BYTES, SHARD_THRESHOLD_BYTES, DEFAULT_CHUNK_CHARS } from './workspaceCodec.js';
 import { escapeHtml } from './utils.js';
 import { updateStorageMeter } from './storageMeter.js';
+import { vehicleCapacities, levelBands, assessLoad, loadLevel, maxReachableLevel,
+         parseObservedLevel, formatLevel, levelBandWidths, estimateCapacity,
+         ESTIMATE_PAX_PER_M2 } from './demandLevels.js';
+import { SLOT_MINUTES, SLOTS_PER_DAY, DEFAULT_FLAT_WINDOW, MAX_BLOCKS_PER_DIRECTION,
+         timeToMinutes, minutesToTime, snapMinutes, slotOf, flatBlocks, normalizeBlocks,
+         validateBlocks, validateProfileDirections, blocksToSlots, blockBoundaries,
+         resolvePatternBlocks, shareWithinWindow } from './demandProfiles.js';
+import { SERVICE_MODES, MIN_HEADWAY_MIN, headwayService, normalizeService, expandDepartures,
+         expectedWaitMinutes, serviceStats, validateService, roundTripService } from './serviceSchedule.js';
+import { DEFAULT_PATTERN_ID, defaultPattern, defaultDayType, defaultOperatingModel,
+         normalizeVehicle, normalizeVehicleLibrary, isUsableVehicle, validateVehicle,
+         normalizeDayType, isCategoryEnabled, normalizeOperatingModel, normalizeRouteService,
+         resolveService, resolvePatternFor, resolveBlocks, normalizeTargetLevel,
+         findVehicle, findPattern } from './operatingModel.js';
+import { buildWorkspacePayload } from './workspacePayload.js';
 
 const CAPTURE = new URLSearchParams(location.search).has('capture');
 const rows = document.getElementById('rows');
@@ -325,6 +342,609 @@ check('allocation', 'stop-pair weights partition each route share', () => {
         assert(shares.every(s => s >= 0 && s <= 1), `bad share in ${weights}`);
     }
     return 'weights → shares sum to 1';
+});
+
+// ── Schema v6: per-category ghost/attraction scale ───────────────
+// The migration gate is that a workspace saved before v6 loads and produces
+// identical numbers. With eight equal divisors the formula must be bit-identical
+// to the single global divisor it replaced, so these checks compare against the
+// v5 expression literally rather than within a tolerance.
+
+check('schema v6', 'a stored v5 scalar migrates to eight identical divisors', () => {
+    // Deliberately >= rather than ===: later versions must not force an edit here, but
+    // the v6 shape must still exist all the way forward.
+    assert(SCHEMA_VERSION >= 6, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 6 or later`);
+    for (const stored of [200, 137.5, '250']) {
+        const s = normalizeGhostPopScale(stored);
+        assert(Object.keys(s).length === 8, `expected 8 keys, got ${Object.keys(s).length}`);
+        for (const cat of POI_CATEGORIES) {
+            assert(s[cat] === Number(stored), `${cat} = ${s[cat]}, expected ${Number(stored)}`);
+        }
+    }
+    return 'v5 scalar 200 → 8 × 200';
+});
+
+check('schema v6', 'the migrated scalar reproduces the pre-v6 attraction exactly', () => {
+    // Pre-v6: scaledGhost = ghost / 200, then weighted + scaledGhost * (weighted / total).
+    const cases = [
+        [10.5, 63.7, 1234.56],
+        [1, 1, 0],
+        [0, 1, 999.9],
+        [24.5, 175.25, 15.00625],
+        [3.3333333, 11.111111, 77777.7]
+    ];
+    for (const [weightedK, total, ghost] of cases) {
+        const v5Expression = weightedK + (ghost / DEFAULT_GHOST_POP_SCALE) * (weightedK / total);
+        const next = localAttraction(weightedK, total, ghost, DEFAULT_GHOST_POP_SCALE);
+        assert(next === v5Expression, `local branch differs from the v5 expression: ${next} vs ${v5Expression}`);
+    }
+    for (const [ghost, sumK, total] of [[1234.56, 7, 28], [0, 3, 9], [999.9, 1, 1]]) {
+        const oldNeighbour = (ghost / DEFAULT_GHOST_POP_SCALE) * (sumK / total);
+        const next = neighbourAttraction(ghost, DEFAULT_GHOST_POP_SCALE, sumK, total);
+        assert(next === oldNeighbour, `neighbour branch differs: ${next} vs ${oldNeighbour}`);
+    }
+    return 'bit-identical to the single-divisor formula on 8 cases';
+});
+
+check('schema v6', "changing one category's divisor moves that category only", () => {
+    const weighted = [10, 20, 5, 7, 3, 2, 4, 6];
+    const total = weighted.reduce((a, b) => a + b, 0);
+    const ghost = 1234.56;
+    const uniform = POI_CATEGORIES.map(() => DEFAULT_GHOST_POP_SCALE);
+    const changed = POI_CATEGORIES.map((cat, k) => (k === 0 ? 100 : DEFAULT_GHOST_POP_SCALE));
+    const base = weighted.map((w, k) => localAttraction(w, total, ghost, uniform[k]));
+    const next = weighted.map((w, k) => localAttraction(w, total, ghost, changed[k]));
+    assert(next[0] !== base[0], 'office attraction did not move when its divisor changed');
+    for (let k = 1; k < 8; k++) {
+        assert(next[k] === base[k], `${POI_CATEGORIES[k]} moved but its divisor did not change`);
+    }
+    // The divisor is people-per-building-unit, so a SMALLER divisor means each unit
+    // of building accounts for fewer people and therefore yields MORE attraction.
+    assert(next[0] > base[0], 'a smaller divisor must raise attraction, not lower it');
+    return `office ${base[0].toFixed(2)} → ${next[0].toFixed(2)}, other 7 unchanged`;
+});
+
+check('schema v6', 'a partial or junk scale never yields an undefined divisor', () => {
+    const partial = normalizeGhostPopScale({ office: 50 });
+    assert(partial.office === 50, `office ${partial.office}, expected 50`);
+    for (const cat of POI_CATEGORIES) {
+        if (cat === 'office') continue;
+        assert(partial[cat] === DEFAULT_GHOST_POP_SCALE, `${cat} ${partial[cat]}, expected the default`);
+    }
+    for (const junk of [null, undefined, 'junk', 0, -5, NaN, {}, true]) {
+        const s = normalizeGhostPopScale(junk);
+        for (const cat of POI_CATEGORIES) {
+            assert(Number.isFinite(s[cat]) && s[cat] > 0, `${cat} not finite-positive for ${String(junk)}`);
+        }
+    }
+    // A missing divisor would divide by undefined → NaN attraction → persisted poison.
+    const scratch = Object.assign({}, state.ghostPopScale);
+    delete scratch.edu;
+    state.ghostPopScale = scratch;
+    try {
+        assert(ghostScaleFor('edu') === DEFAULT_GHOST_POP_SCALE, 'missing key did not fall back to the default');
+    } finally {
+        state.ghostPopScale = normalizeGhostPopScale(scratch);
+    }
+    return 'partial → defaults, junk → defaults, missing key → default';
+});
+
+check('schema v6', 'every one of the eight divisors is covered by the cache signature', () => {
+    const base = defaultGhostPopScale();
+    const baseSig = ghostScaleSignature(base);
+    const seen = new Set([baseSig]);
+    for (const cat of POI_CATEGORIES) {
+        const bumped = Object.assign({}, base, { [cat]: base[cat] + 50 });
+        const sig = ghostScaleSignature(bumped);
+        assert(sig !== baseSig, `changing ${cat} did not change the signature — a stale grid would be reused`);
+        seen.add(sig);
+    }
+    assert(seen.size === 9, `expected 9 distinct signatures, got ${seen.size}`);
+    return '8 single-category edits → 8 distinct signatures';
+});
+
+check('schema v6', 'a v5 payload migrates to eight divisors and nothing else moves', () => {
+    const before = {
+        schemaVersion: 5,
+        workspaceName: 'w',
+        ghostPopScale: 110,
+        stopDatabase: { s1: { lat: 54.7, lon: 55.9 } },
+        operators: { op: { routes: {} } },
+        weights: { office: 3.5 }
+    };
+    const after = migrateWorkspacePayload(JSON.parse(JSON.stringify(before)));
+    assert(after.schemaVersion >= 6, `schemaVersion ${after.schemaVersion}`);
+    for (const cat of POI_CATEGORIES) {
+        assert(after.ghostPopScale[cat] === 110, `${cat} ${after.ghostPopScale[cat]} != stored 110`);
+    }
+    // Nothing else may move: a migration that shifts unrelated fields is a silent
+    // change to every stored workspace on load.
+    assert(after.workspaceName === 'w', 'workspaceName changed');
+    assert(after.weights.office === 3.5, 'weights changed');
+    assert(after.stopDatabase.s1.lat === 54.7, 'stop data changed');
+    assert(JSON.stringify(after.operators) === JSON.stringify(before.operators), 'operators changed');
+    return 'v5 scalar 110 → 8 × 110, all other fields untouched';
+});
+
+check('schema v6', 'migration is idempotent and repairs a v6 payload with a missing key', () => {
+    const once = migrateWorkspacePayload({ schemaVersion: 5, ghostPopScale: 110 });
+    const twice = migrateWorkspacePayload(JSON.parse(JSON.stringify(once)));
+    assert(JSON.stringify(twice.ghostPopScale) === JSON.stringify(once.ghostPopScale), 'second migration drifted');
+    const broken = JSON.parse(JSON.stringify(once));
+    delete broken.ghostPopScale.edu;
+    const repaired = migrateWorkspacePayload(broken);
+    assert(repaired.ghostPopScale.edu === DEFAULT_GHOST_POP_SCALE, `edu ${repaired.ghostPopScale.edu}`);
+    for (const cat of POI_CATEGORIES) {
+        assert(Number.isFinite(repaired.ghostPopScale[cat]) && repaired.ghostPopScale[cat] > 0, `${cat} not repaired`);
+    }
+    return 'stable on re-run; a current-version payload with a missing key is repaired';
+});
+
+// ── Schema v7: the 2.4 operating model ────────────────────────
+// 2.4.1 ships the DATA MODEL only. Nothing in the demand chain or the allocation
+// reads day types, vehicles or service yet, so these checks are about shape,
+// round-trip and the migration's one promise: an old workspace loads with every
+// field it had still intact, so its numbers cannot move.
+
+check('demand levels', 'the department scale partitions vehicle capacity with no gap', () => {
+    // Stored shape is seats + the department's capacity estimate (owner, 2026-02-19).
+    const bus = { seated: 30, capacity: 66 };
+    const caps = vehicleCapacities(bus);
+    assert(caps.standing === 36, `standing ${caps.standing}, expected capacity - seats`);
+    assert(caps.total === 66, `total ${caps.total}`);
+    const bands = levelBands(bus);
+    assert(bands.length === 5, `${bands.length} bands`);
+    assert(bands[0].min === 0, `first band starts ${bands[0].min}`);
+    assert(bands[4].max === caps.total, `last band ends ${bands[4].max}`);
+    for (let i = 1; i < bands.length; i++) {
+        assert(bands[i].min === bands[i - 1].max, `gap between level ${i} and ${i + 1}`);
+    }
+    // Level 3 ends at the seats, level 4 at seats plus half the standing space: the
+    // department's own reading of "full seated" and "full standing".
+    assert(bands[2].max === 30, `level 3 ends at ${bands[2].max}, expected the seat count`);
+    assert(bands[3].max === 48, `level 4 ends at ${bands[3].max}, expected 30 + 18`);
+    const cases = [[0, 1], [10, 1], [20, 2], [30, 3], [40, 4], [48, 4], [60, 5], [66, 5]];
+    for (const [load, want] of cases) {
+        assert(loadLevel(load, bus) === want, `load ${load} -> level ${loadLevel(load, bus)}, expected ${want}`);
+    }
+    const over = assessLoad(70, bus);
+    assert(over.level === 5 && over.overCapacity, 'over-capacity load must be level 5 and flagged');
+    assert(assessLoad(66, bus).atCapacity && !assessLoad(66, bus).overCapacity, 'a full bus is at capacity, not over');
+    return 'seats 30 + capacity 66 = 36 standing, five contiguous bands';
+});
+
+check('demand levels', 'a vehicle with no standing room cannot reach level 4', () => {
+    const tram = { seated: 40, capacity: 40 };
+    assert(maxReachableLevel(tram) === 3, `maxReachableLevel ${maxReachableLevel(tram)}`);
+    assert(loadLevel(40, tram) === 3, `full -> ${loadLevel(40, tram)}`);
+    assert(loadLevel(55, tram) === 3, `overloaded -> ${loadLevel(55, tram)}`);
+    assert(assessLoad(55, tram).overCapacity, 'overload must still be flagged');
+    assert(levelBandWidths(tram).slice(3).every(b => b.width === 0), 'levels 4 and 5 must be unreachable');
+    return 'caps at level 3, overload still flagged';
+});
+
+check('demand levels', '5+ parses as a service outcome, not as a level', () => {
+    const passUp = parseObservedLevel('5+');
+    assert(passUp.passUp === true && passUp.level === 5, '5+ must carry the pass-up flag at level 5');
+    assert(parseObservedLevel('4').level === 4 && parseObservedLevel('4').passUp === false, '4 must be plain level 4');
+    assert(parseObservedLevel('6').level === null, '6 is not on the department scale');
+    assert(parseObservedLevel('').level === null, 'an empty entry is not a level');
+    assert(formatLevel(5, true) === '5+', 'formatLevel must round-trip 5+');
+    // The whole point of keeping them apart: a bus that is full and boarded everybody
+    // is level 5, and only unmet demand makes it 5+.
+    assert(levelBandWidths({ seated: 30, capacity: 66 }).reduce((s, b) => s + b.width, 0) === 66, 'widths must sum to capacity');
+    return '5+ distinguishable from level 5';
+});
+
+check('demand profiles', 'the day is 96 slots and blocks snap to them', () => {
+    assert(SLOT_MINUTES === 15 && SLOTS_PER_DAY === 96, `${SLOT_MINUTES} min / ${SLOTS_PER_DAY} slots`);
+    assert(timeToMinutes('07:30') === 450, 'timeToMinutes(07:30)');
+    assert(minutesToTime(450) === '07:30', 'minutesToTime(450)');
+    assert(timeToMinutes('24:00') === 1440, '24:00 must be a legal end of day');
+    assert(Number.isNaN(timeToMinutes('24:30')), '24:30 must be rejected');
+    assert(snapMinutes(8 * 60 + 53) === 9 * 60, '08:53 must snap forward to 09:00');
+    assert(snapMinutes(8 * 60 + 52) === 8 * 60 + 45, '08:52 must snap back to 08:45');
+    assert(slotOf(7 * 60) === 28, `slotOf(07:00) = ${slotOf(7 * 60)}`);
+    assert(slotOf(23 * 60 + 59) === 95, `slotOf(23:59) = ${slotOf(23 * 60 + 59)}`);
+    const snapped = normalizeBlocks([{ from: 7 * 60 + 7, to: 8 * 60 + 52, share: 1 }]);
+    assert(snapped.blocks[0].from % SLOT_MINUTES === 0 && snapped.blocks[0].to % SLOT_MINUTES === 0,
+        'stored blocks must already be on the grid, so the editor shows what is computed');
+    return '15 min grid, entry snapping visible';
+});
+
+check('demand profiles', 'flat is one block over an explicit window, and that is not cosmetic', () => {
+    assert(DEFAULT_FLAT_WINDOW[0] === 7 * 60 && DEFAULT_FLAT_WINDOW[1] === 23 * 60, 'default flat window moved');
+    const slots = blocksToSlots(flatBlocks());
+    let sum = 0;
+    for (const v of slots) sum += v;
+    assert(close(sum, 1, 1e-12), `profile sums to ${sum}`);
+    assert(slots[0] === 0 && slots[27] === 0 && slots[92] === 0, 'nothing outside the window');
+    assert(close(slots[28], 1 / 64, 1e-12), `inside should be uniform 1/64, got ${slots[28]}`);
+    // 16 hours of flat is 6.25% of the day in the 08:00 hour, not 4.17%: the reason the
+    // window is a real parameter and not a display detail.
+    assert(close(shareWithinWindow(flatBlocks(), 8 * 60, 9 * 60), 0.0625, 1e-12),
+        `08:00-09:00 share ${shareWithinWindow(flatBlocks(), 8 * 60, 9 * 60)}`);
+    const peak = [{ from: 450, to: 540, share: 0.6 }, { from: 540, to: 1380, share: 0.4 }];
+    assert(close(shareWithinWindow(peak, 450, 540), 0.6, 1e-12), 'a drawn peak must carry its stated share');
+    assert(JSON.stringify(blockBoundaries(flatBlocks())) === '[28,92]', `boundaries ${JSON.stringify(blockBoundaries(flatBlocks()))}`);
+    return 'flat 07:00-23:00 = 1/64 per slot, 6.25% in the peak hour';
+});
+
+check('demand profiles', 'an unbalanced profile is refused with a number, never rescaled', () => {
+    // Owner, 2026-02-19: do not silently fix it. Rescaling would invent trips the planner
+    // never assigned; doing nothing would silently delete them. So: refuse the save and say
+    // how much is left over.
+    const short = [{ from: 420, to: 600, share: 0.5 }, { from: 600, to: 900, share: 0.4 }];
+    const kept = normalizeBlocks(short);
+    assert(!('rescaled' in kept), 'normalising must not offer to rescale at all');
+    assert(close(kept.shareTotal, 0.9, 1e-12), `shareTotal ${kept.shareTotal} — shares must be kept as drawn`);
+    assert(close(kept.unallocated, 0.1, 1e-12), `unallocated ${kept.unallocated}`);
+    assert(kept.sharesBalanced === false, 'an unbalanced profile must report itself unbalanced');
+    const refused = validateBlocks(short);
+    assert(refused.ok === false, 'an unbalanced profile must be refused');
+    assert(refused.errors.some(e => e.includes('10.0%') && e.includes('unallocated')),
+        `the banner must name the amount, got: ${JSON.stringify(refused.errors)}`);
+    // Over-allocating is the opposite error and must not read as the same thing.
+    const over = validateBlocks([{ from: 420, to: 600, share: 0.7 }, { from: 600, to: 900, share: 0.5 }]);
+    assert(over.ok === false && over.errors.some(e => e.includes('too much')), `over-allocation: ${JSON.stringify(over.errors)}`);
+
+    const overlap = normalizeBlocks([{ from: 420, to: 600, share: 0.5 }, { from: 540, to: 700, share: 0.5 }]);
+    assert(overlap.clipped >= 1, 'overlap must be clipped, not summed');
+    assert(overlap.blocks[1].from >= overlap.blocks[0].to, 'clipped blocks must not overlap');
+    assert(validateBlocks([{ from: 420, to: 600, share: 0.5 }, { from: 540, to: 700, share: 0.5 }]).ok === false,
+        'overlapping blocks must be refused, so the clip never has to happen to real edits');
+    // Empty is legal and means "no trips"; undefined means "inherit" and is handled
+    // by resolvePatternBlocks. Conflating the two would silently switch categories on.
+    const empty = normalizeBlocks([]);
+    assert(empty.blocks.length === 0 && empty.shareTotal === 0, 'an empty profile must stay empty');
+    assert(validateBlocks([]).ok && validateBlocks([]).empty, 'empty must validate as legal-but-empty');
+    assert(validateBlocks([{ from: 420, to: 430, share: 1 }]).ok === false, 'a sub-slot block must be rejected');
+    assert(validateBlocks(flatBlocks()).ok === true, 'a flat day must validate clean');
+    assert(validateBlocks(new Array(MAX_BLOCKS_PER_DIRECTION + 1).fill({ from: 0, to: 15, share: 1 })).ok === false,
+        'more than the block cap must be rejected');
+    return `90% assigned is refused: ${refused.errors[0]}`;
+});
+
+check('demand profiles', 'outgoing and incoming are separate 100% distributions', () => {
+    // "We must be able to put both incoming and outgoing trips distributions" (owner,
+    // 2026-02-19). Each direction totals 100% on its own: the morning commute has no
+    // return trips inside it, and an 08:00 outbound peak says nothing about the evening.
+    const complete = {
+        out: [{ from: 450, to: 540, share: 0.7 }, { from: 540, to: 1380, share: 0.3 }],
+        in: [{ from: 960, to: 1140, share: 0.6 }, { from: 1140, to: 1380, share: 0.4 }]
+    };
+    const result = validateProfileDirections(complete);
+    assert(result.out.ok && result.in.ok, `a complete profile must pass: ${JSON.stringify(result)}`);
+
+    // An outbound peak with nothing drawn for the return is a real planner mistake, and it
+    // must be reported per direction rather than as one lump sum.
+    const oneSided = { out: complete.out };
+    const partial = validateProfileDirections(oneSided);
+    assert(partial.out.ok === true, 'the drawn direction must pass');
+    assert(partial.in.missing === true, 'the undrawn direction must report as not set, not as zero');
+
+    const half = validateProfileDirections({ out: complete.out, in: [{ from: 960, to: 1140, share: 0.5 }] });
+    assert(half.out.ok === true && half.in.ok === false, 'a short return direction must be refused on its own');
+    assert(half.in.errors.some(e => e.includes('50.0%')), `return direction must name its own shortfall: ${JSON.stringify(half.in.errors)}`);
+
+    // And the two directions must survive normalisation independently.
+    const pattern = { id: 'p', profiles: { office: { out: complete.out, in: complete.in } } };
+    const out = resolvePatternBlocks(pattern, null, 'office', 'out').blocks;
+    const back = resolvePatternBlocks(pattern, null, 'office', 'in').blocks;
+    assert(out[0].from === 450 && back[0].from === 960, 'each direction must keep its own timing');
+    assert(out.reduce((s, b) => s + b.share, 0) === 1 && back.reduce((s, b) => s + b.share, 0) === 1,
+        'each direction must total 100% by itself');
+    return 'per-direction totals, per-direction refusal';
+});
+
+check('demand profiles', 'inheritance is cell, then pattern, then default flat', () => {
+    const peak = [{ from: 450, to: 540, share: 1 }];
+    const patternOnly = { id: 'p1', profiles: { office: { out: peak } } };
+    const withCell = { ...patternOnly, cellOverrides: { '12,34': { office: { out: [{ from: 540, to: 600, share: 1 }] } } } };
+    assert(JSON.stringify(resolvePatternBlocks(patternOnly, '9,9', 'office', 'out').blocks) === JSON.stringify(normalizeBlocks(peak).blocks),
+        'a cell with no override must inherit the pattern\u2019s profile');
+    assert(JSON.stringify(resolvePatternBlocks(withCell, '12,34', 'office', 'out').blocks) === JSON.stringify(normalizeBlocks([{ from: 540, to: 600, share: 1 }]).blocks),
+        'a cell override must win over the pattern profile');
+    assert(JSON.stringify(resolvePatternBlocks(withCell, '1,1', 'office', 'out').blocks) === JSON.stringify(normalizeBlocks(peak).blocks),
+        'another cell must still inherit');
+    assert(JSON.stringify(resolvePatternBlocks(withCell, '12,34', 'office', 'in').blocks) === JSON.stringify(normalizeBlocks(flatBlocks()).blocks),
+        'directions must inherit independently');
+    assert(JSON.stringify(resolvePatternBlocks({}, null, 'office', 'out').blocks) === JSON.stringify(normalizeBlocks(flatBlocks()).blocks),
+        'no profile at all must resolve to the flat default, never to undefined');
+    assert(isCategoryEnabled({}, 'edu') === true, 'categories are on by default');
+    assert(isCategoryEnabled({ categoryEnabled: { edu: false } }, 'edu') === false, 'a disabled category must be reported off');
+    return 'cell > pattern > flat, per direction';
+});
+
+check('service', 'all three service modes expand to one departure list', () => {
+    assert(SERVICE_MODES.length === 2, `modes: ${SERVICE_MODES.join(',')}`);
+    const h8 = headwayService(8, [7 * 60, 23 * 60], 'veh1');
+    const stats = serviceStats(h8);
+    assert(stats.departures === 120, `8 min over 16h gave ${stats.departures} departures`);
+    assert(close(stats.meanHeadway, 8, 1e-9), `mean headway ${stats.meanHeadway}`);
+    assert(close(stats.spanHours, 16, 1e-12), `span ${stats.spanHours}h`);
+
+    const tt = normalizeService({ mode: 'timetable', departures: ['07:30', '07:00', '07:00', 460], vehicleId: 'veh1' });
+    assert(JSON.stringify(tt.departures) === '[420,450,460]', `timetable ${JSON.stringify(tt.departures)}`);
+    assert(tt.assumedReturn === true, 'a missing return list must be labelled assumed');
+    assert(JSON.stringify(expandDepartures(tt).ret) === JSON.stringify(expandDepartures(tt).out), 'assumed return must mirror out');
+
+    const asym = normalizeService({ mode: 'timetable', departures: [420, 450], departuresReturn: [430, 500], vehicleId: 'v' });
+    assert(JSON.stringify(expandDepartures(asym).ret) === '[430,500]', 'an explicit return list must be respected');
+    assert(asym.assumedReturn === false, 'an explicit return list must not be labelled assumed');
+
+    const bands = normalizeService({ mode: 'headway', vehicleId: 'v', headwayBands: [
+        { from: 420, to: 540, headwayMin: 6 }, { from: 540, to: 1020, headwayMin: 15 }, { from: 1020, to: 1140, headwayMin: 6 }
+    ] });
+    assert(JSON.stringify(bands.span) === '[420,1140]', `band span ${JSON.stringify(bands.span)}`);
+    assert(serviceStats(bands).departures === 20 + 32 + 20, `band departures ${serviceStats(bands).departures}`);
+    assert(serviceStats(bands).expectedWaitOut < 10, 'a peak band must bring the average wait below 10 min');
+    return 'headway 120 departures, timetable sorted, bands merged';
+});
+
+check('service', 'waiting time is computed from the departures, not assumed', () => {
+    assert(close(expectedWaitMinutes([0, 30], [0, 60]), 15, 1e-12),
+        `E[wait] for 2 departures over 60 min = ${expectedWaitMinutes([0, 30], [0, 60])}`);
+    assert(expectedWaitMinutes([], [0, 60]) === null, 'no departures must give no wait, not zero');
+    assert(close(serviceStats(headwayService(8, [0, 480], 'v')).expectedWaitOut, 4, 0.05),
+        'a regular 8-minute headway must give ~4 minutes');
+    // The reason to compute it rather than halve a headway: equal departure counts can
+    // hide very different service.
+    const regular = expectedWaitMinutes([0, 10, 20, 30, 40, 50], [0, 60]);
+    const bunched = expectedWaitMinutes([0, 5, 10, 15, 20, 50], [0, 60]);
+    assert(bunched > regular + 1, `bunched ${bunched} must wait longer than regular ${regular}`);
+    return `regular ${regular.toFixed(1)} min vs bunched ${bunched.toFixed(1)} min`;
+});
+
+check('service', 'validation catches what the editor must block', () => {
+    assert(validateService({ mode: 'headway', headwayMin: 10 }).ok === false, 'a service with no vehicle must be rejected');
+    assert(validateService(headwayService(10, DEFAULT_FLAT_WINDOW, 'veh1')).ok === true, 'a complete service must validate');
+    assert(validateService({ mode: 'timetable', vehicleId: 'v', departures: [] }).ok === false, 'an empty timetable must be rejected');
+    assert(validateService({ mode: 'nonsense', vehicleId: 'v' }).ok === false, 'an unknown mode must be rejected');
+    assert(normalizeService({ mode: 'headway', headwayMin: 0 }).headwayMin >= MIN_HEADWAY_MIN, 'a zero headway must be clamped');
+    assert(normalizeService({ mode: 'headway', headwayMin: 0.1, vehicleId: 'v' }).departures !== undefined, 'normalising must not throw');
+    const rt = roundTripService(headwayService(12, [420, 1380], 'veh1'));
+    assert(JSON.stringify(normalizeService(rt)) === JSON.stringify(normalizeService(rt)), 'round trip must be stable');
+    return 'no vehicle, no departures, unknown mode, zero headway all caught';
+});
+
+check('operating model', 'vehicles store seats and capacity, and derive the rest', () => {
+    const veh = normalizeVehicle({ seated: 30, capacity: 66 });
+    // Stored record holds exactly what was entered, and nothing derived: a stored
+    // derivation is a second copy that eventually disagrees with its source.
+    assert(JSON.stringify(Object.keys(veh).sort()) === JSON.stringify(['capacity', 'id', 'name', 'note', 'seated']),
+        `persisted fields are ${Object.keys(veh).sort().join(',')}`);
+    const derived = vehicleCapacities(veh);
+    assert(derived.standing === 36 && derived.total === 66, `derived ${derived.standing}/${derived.total}`);
+    // The stored shape is seats + capacity. A standing FLOOR AREA is not a stored field, and
+    // the 3 pax/m² rule is an editor tooltip only (owner, 2026-02-19).
+    assert(!('standingAreaM2' in veh), 'a standing area must not be persisted');
+    assert(!('paxPerM2' in veh), 'a standing density must not be persisted');
+    assert(normalizeVehicle({ seated: 30, capacity: 66, total: 999 }).total === undefined,
+        'a stored total must not survive into the record');
+    // A capacity below the seat count is a contradiction, not a rounding: treat it as
+    // seats-only rather than producing negative standing room, and keep the typed value so
+    // the error is still visible on the next load.
+    const contradictory = normalizeVehicle({ seated: 40, capacity: 30 });
+    const contradicted = vehicleCapacities(contradictory);
+    assert(contradicted.total === 40 && contradicted.standing === 0,
+        `capacity below seats produced ${contradicted.total}/${contradicted.standing}`);
+    assert(contradictory.capacity === 30, 'the typed capacity must survive normalisation');
+    assert(validateVehicle(contradictory).ok === false, 'capacity below seats must be reported');
+    assert(validateVehicle(normalizeVehicle({ seated: 30, capacity: 0 })).ok === false, 'a missing capacity must be reported');
+    assert(validateVehicle(veh).ok === true, 'a complete vehicle must validate');
+    assert(isUsableVehicle(veh) === true && isUsableVehicle({ seated: 0, capacity: 0 }) === false,
+        'a vehicle that carries nobody must be reported unusable');
+    // The tooltip helper: from a floor area, suggest a capacity to TYPE IN. Never stored.
+    const est = estimateCapacity(30, 12);
+    assert(est.capacity === 30 + 12 * ESTIMATE_PAX_PER_M2, `estimate ${est.capacity}`);
+    const lib = normalizeVehicleLibrary([{ id: 'veh1', name: 'A', seated: 30, capacity: 66 }, { id: 'veh1', name: 'B', seated: 40, capacity: 55 }]);
+    assert(lib.length === 2 && lib[0].id !== lib[1].id, `duplicate ids not repaired: ${JSON.stringify(lib.map(v => v.id))}`);
+    assert(findVehicle(lib, lib[1].id) === lib[1], 'findVehicle must find by id');
+    assert(findVehicle(lib, 'nope') === null, 'findVehicle must return null, not undefined');
+    return `seats + capacity stored; 30 seats + 12 m² would suggest ${est.capacity}`;
+});
+
+check('operating model', 'a day type is switches and references, not a timetable', () => {
+    const model = defaultOperatingModel();
+    assert(model.dayTypes.length === 1, 'a default model must have one day type');
+    assert(model.activeDayTypeId === model.dayTypes[0].id, 'the default day type must be active');
+    assert(model.patterns.length === 1 && model.patterns[0].id === DEFAULT_PATTERN_ID,
+        'a default model must have the flat pattern');
+    assert(model.defaultPatternId === DEFAULT_PATTERN_ID, 'the flat pattern must be the default');
+    assert(model.vehicleLibrary.length === 0, 'a default model must have no vehicles');
+    // "Day types only indicate which categories of POIs are active or which
+    // trip-generation pattern is active for them" (owner, 2026-02-19). So a day type must
+    // carry no blocks, no weights and no scales — which also means loading one can never
+    // overwrite tuning (D4).
+    for (const key of ['weights', 'ghostPopScale', 'allocationSensitivity', 'categoryProfiles', 'cellOverrides']) {
+        assert(!(key in model.dayTypes[0]), `a day type must not carry ${key}`);
+    }
+    assert(JSON.stringify(model.dayTypes[0].categoryEnabled) === '{}', 'a default day type runs every category');
+    assert(JSON.stringify(model.dayTypes[0].categoryPattern) === '{}', 'a default day type sets no patterns');
+    assert(model.dayTypes[0].provenance.placeholder === true, 'an unmarked day type must be a placeholder');
+
+    const dt = normalizeDayType({ id: 'x', name: 'Term time',
+        categoryEnabled: { edu: false, bogus: false },
+        categoryPattern: { office: 'pat2', bogus: 'pat9' },
+        provenance: { source: 'dept pdf' } });
+    assert(dt.categoryEnabled.edu === false, 'a disabled category must survive');
+    assert(!('bogus' in dt.categoryEnabled), 'unknown categories must be dropped');
+    assert(dt.categoryPattern.office === 'pat2', 'a pattern reference must survive');
+    assert(!('bogus' in dt.categoryPattern), 'a reference to an unknown category must be dropped');
+    assert(dt.provenance.placeholder === false && dt.provenance.source === 'dept pdf',
+        'a stated source must not be stamped a placeholder');
+    assert(normalizeDayType({ id: 'y' }).provenance.placeholder === true, 'unsourced and unmarked must be a placeholder');
+    assert(normalizeDayType({ id: 'z', provenance: { placeholder: false } }).provenance.placeholder === false,
+        'an explicit flag must beat the default');
+    assert(JSON.stringify(normalizeDayType(normalizeDayType(dt))) === JSON.stringify(normalizeDayType(dt)),
+        'normalising a day type must be idempotent');
+    return 'switches + references only, provenance defaulted to placeholder';
+});
+
+check('operating model', 'patterns are a shared library with one default', () => {
+    const peak = [{ from: 450, to: 540, share: 1 }];
+    const model = normalizeOperatingModel({
+        patterns: [
+            { id: 'flat', name: 'Flat day' },
+            { id: 'commuter', name: 'Weekday commuter', profiles: { office: { out: peak } } }
+        ],
+        defaultPatternId: 'flat',
+        dayTypes: [
+            { id: 'monday', name: 'Monday', categoryPattern: { office: 'commuter' } },
+            { id: 'tuesday', name: 'Tuesday', categoryPattern: { office: 'commuter' } },
+            { id: 'sunday', name: 'Sunday', defaultPatternId: 'flat' }
+        ],
+        activeDayTypeId: 'monday'
+    });
+    assert(model.patterns.length === 2, 'both patterns must survive');
+    const [monday, tuesday, sunday] = model.dayTypes;
+
+    const officeMonday = resolvePatternFor(model, monday, 'office');
+    assert(officeMonday.id === 'commuter' && officeMonday.source === 'category',
+        `monday office -> ${officeMonday.id}/${officeMonday.source}`);
+    const retailMonday = resolvePatternFor(model, monday, 'retail');
+    assert(retailMonday.id === 'flat' && retailMonday.source === 'default',
+        `monday retail -> ${retailMonday.id}/${retailMonday.source}`);
+
+    // One pattern object shared by two day types, so tuning it once moves both. This is
+    // exactly why patterns are a library and not inline copies per day type.
+    assert(resolvePatternFor(model, monday, 'office').pattern === resolvePatternFor(model, tuesday, 'office').pattern,
+        'two day types naming the same pattern must share one object');
+
+    // A day type may set its own default, so "Sunday means the Sunday pattern everywhere"
+    // is one setting rather than eight.
+    const sundayRetail = resolvePatternFor(model, sunday, 'retail');
+    assert(sundayRetail.id === 'flat' && sundayRetail.source === 'dayTypeDefault',
+        `sunday retail -> ${sundayRetail.id}/${sundayRetail.source}`);
+
+    // And the whole chain, end to end: which pattern, then that pattern's blocks.
+    assert(JSON.stringify(resolveBlocks(model, monday, null, 'office', 'out').blocks) === JSON.stringify(normalizeBlocks(peak).blocks),
+        'monday office must resolve through the commuter pattern');
+    assert(JSON.stringify(resolveBlocks(model, monday, null, 'retail', 'out').blocks) === JSON.stringify(normalizeBlocks(flatBlocks()).blocks),
+        'monday retail must fall back to the flat default');
+
+    // Dangling references are repaired rather than silently resolving to a different
+    // profile than the planner chose.
+    const repaired = normalizeOperatingModel({ patterns: [{ id: 'flat' }], defaultPatternId: 'gone',
+        dayTypes: [{ id: 'd', categoryPattern: { office: 'gone' }, defaultPatternId: 'gone' }] });
+    assert(repaired.defaultPatternId === 'flat', 'a dangling default pattern must be repaired');
+    assert(!('office' in repaired.dayTypes[0].categoryPattern), 'a dangling pattern reference must be dropped');
+    assert(repaired.dayTypes[0].defaultPatternId === null, 'a dangling day-type default must be dropped');
+    const emptyLib = normalizeOperatingModel({ patterns: [] });
+    assert(emptyLib.patterns.length === 1 && emptyLib.patterns[0].id === DEFAULT_PATTERN_ID,
+        'an empty pattern library must be re-created');
+    assert(findPattern(emptyLib, DEFAULT_PATTERN_ID) !== null, 'findPattern must find the default');
+    return 'shared library, category > day-type default > workspace default';
+});
+
+check('operating model', 'route service resolves day type first, then base', () => {
+    const base = { mode: 'headway', headwayMin: 10, vehicleId: 'veh1' };
+    const route = { service: { base } };
+    assert(resolveService(route, 'default').source === 'base', 'base must be used when no override exists');
+    const withOverride = { service: { base, byDayType: { sunday: { mode: 'headway', headwayMin: 30, vehicleId: 'veh1' } } } };
+    const sunday = resolveService(withOverride, 'sunday');
+    assert(sunday.source === 'dayType' && sunday.spec.headwayMin === 30, `sunday resolved to ${JSON.stringify(sunday)}`);
+    assert(resolveService(withOverride, 'default').spec.headwayMin === 10, 'other day types must fall back to base');
+    assert(normalizeRouteService({ mode: 'headway', headwayMin: 12 }).base.headwayMin === 12, 'a bare spec must be accepted as base');
+    assert(resolveService({}, 'default').source === 'none', 'a route with no service must resolve to none');
+    assert(resolveService({ service: null }, 'default').source === 'none', 'a null service must resolve to none');
+    assert(normalizeTargetLevel(4) === 4, 'targetLevel 4');
+    assert(normalizeTargetLevel(9) === null && normalizeTargetLevel('x') === null, 'an out-of-range targetLevel must be unset');
+    const orphan = normalizeOperatingModel({ dayTypes: [{ id: 'a' }, { id: 'b' }], activeDayTypeId: 'missing' });
+    assert(orphan.activeDayTypeId === 'a', `an unknown active day type must fall back to the first, got ${orphan.activeDayTypeId}`);
+    return 'dayType override > base > none; dangling active id repaired';
+});
+
+check('schema v7', 'an old workspace migrates additively, with every existing field intact', () => {
+    assert(SCHEMA_VERSION === 7, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 7`);
+    const before = {
+        schemaVersion: 4,
+        workspaceName: 'baseline',
+        ghostPopScale: 110,
+        stopDatabase: { s1: { lat: 54.7, lon: 55.9, name: 'A' }, s2: { lat: 54.8, lon: 56.0, name: 'B' } },
+        nextStopId: 3,
+        operators: { op: { visible: true, routes: { '39': { stopRefs: [{ stopId: 's1', seq: 1 }], visible: true, annualRidership: 0 } } } },
+        weights: { office: 3.5, retail: 2.0 },
+        sliders: { b0: 1.5, b1: 1.0, b2: 1.3 },
+        modelConstants: { speedKmH: 18.0, waitTimeMin: 1.5, gravityScale: 0.01 },
+        allocationSensitivity: 5,
+        segmentCache: { 's1|s2': 1200 }
+    };
+    const after = migrateWorkspacePayload(JSON.parse(JSON.stringify(before)));
+    assert(after.schemaVersion === 7, `schemaVersion ${after.schemaVersion}`);
+    // Everything the old payload had must survive untouched. This is the whole
+    // backwards-compatibility promise: if any of these moved, every stored workspace
+    // would change its numbers on load.
+    for (const key of Object.keys(before)) {
+        if (key === 'schemaVersion') continue;
+        if (key === 'ghostPopScale') {
+            assert(POI_CATEGORIES.every(c => after.ghostPopScale[c] === 110), `ghostPopScale ${JSON.stringify(after.ghostPopScale)}`);
+            continue;
+        }
+        assert(JSON.stringify(after[key]) === JSON.stringify(before[key]), `${key} moved during migration`);
+    }
+    assert(after.patterns.length === 1 && after.patterns[0].id === DEFAULT_PATTERN_ID, 'the flat pattern must be added');
+    assert(after.defaultPatternId === DEFAULT_PATTERN_ID, `defaultPatternId ${after.defaultPatternId}`);
+    assert(after.dayTypes.length === 1 && after.dayTypes[0].id === 'default', 'a default day type must be added');
+    assert(after.activeDayTypeId === 'default', `activeDayTypeId ${after.activeDayTypeId}`);
+    assert(Array.isArray(after.vehicleLibrary) && after.vehicleLibrary.length === 0, 'an empty vehicle library must be added');
+    // No per-route key may be invented: an untouched workspace gains three small
+    // top-level fields and nothing else.
+    const route = after.operators.op.routes['39'];
+    assert(!('service' in route) && !('targetLevel' in route), 'no per-route service may be invented');
+    return 'v4 -> v7: 5 additive fields, every original field byte-identical';
+});
+
+check('schema v7', 'the migration is idempotent and repairs a current-version payload', () => {
+    const once = migrateWorkspacePayload({ schemaVersion: 4, ghostPopScale: 110 });
+    const twice = migrateWorkspacePayload(JSON.parse(JSON.stringify(once)));
+    assert(JSON.stringify(twice) === JSON.stringify(once), 'a second migration must change nothing');
+    // The v6 lesson: the version step never runs for a payload already at the current
+    // version, so an empty or malformed field must be repaired unconditionally.
+    const damaged = migrateWorkspacePayload({ schemaVersion: 7, patterns: [], dayTypes: [], activeDayTypeId: 'nope', vehicleLibrary: 5, operators: {} });
+    assert(damaged.patterns.length === 1, 'an empty pattern library must be repaired');
+    assert(damaged.defaultPatternId === damaged.patterns[0].id, 'a missing default pattern must be repaired');
+    assert(damaged.dayTypes.length === 1, 'an empty dayTypes must be repaired');
+    assert(damaged.activeDayTypeId === damaged.dayTypes[0].id, 'a dangling activeDayTypeId must be repaired');
+    assert(Array.isArray(damaged.vehicleLibrary), 'a non-array vehicleLibrary must be repaired');
+    const junk = migrateWorkspacePayload({ schemaVersion: 7, ghostPopScale: 'x', dayTypes: 'nonsense', operators: {} });
+    assert(POI_CATEGORIES.every(c => Number.isFinite(junk.ghostPopScale[c]) && junk.ghostPopScale[c] > 0), 'junk scale must be repaired');
+    assert(junk.dayTypes.length === 1, 'junk dayTypes must be repaired');
+    assert(migrateWorkspacePayload(null) === null, 'null must pass through, not throw');
+    return 'stable on re-run; junk at the current version is repaired';
+});
+
+check('schema v7', 'per-route service is normalised on load and dropped when empty', () => {
+    const after = migrateWorkspacePayload({ schemaVersion: 7, operators: { op: { routes: {
+        r1: { service: { mode: 'headway', headwayMin: 0 } },
+        r2: { service: null },
+        r3: { targetLevel: 42 },
+        r4: { service: { base: { mode: 'timetable', departures: ['07:00', '07:15'] } }, targetLevel: 3 }
+    } } } });
+    const routes = after.operators.op.routes;
+    assert(routes.r1.service.base.headwayMin >= MIN_HEADWAY_MIN, 'a zero headway must be clamped on load');
+    assert(!('service' in routes.r2), 'an empty service must be dropped, not stored as null');
+    assert(!('targetLevel' in routes.r3), 'an out-of-range targetLevel must be dropped');
+    assert(routes.r4.targetLevel === 3, 'a valid targetLevel must survive');
+    assert(JSON.stringify(routes.r4.service.base.departures) === '[420,435]', `departures ${JSON.stringify(routes.r4.service.base.departures)}`);
+    return 'clamped, dropped when empty, valid kept';
+});
+
+check('schema v7', 'a saved workspace round-trips through the migration unchanged', () => {
+    const payload = buildWorkspacePayload();
+    assert(payload.schemaVersion === 7, `payload schemaVersion ${payload.schemaVersion}`);
+    assert(Array.isArray(payload.patterns) && payload.patterns.length >= 1, 'payload must carry the pattern library');
+    assert(typeof payload.defaultPatternId === 'string' && payload.defaultPatternId.length > 0, 'payload must carry the default pattern');
+    assert(Array.isArray(payload.dayTypes) && payload.dayTypes.length >= 1, 'payload must carry day types');
+    assert(typeof payload.activeDayTypeId === 'string' && payload.activeDayTypeId.length > 0, 'payload must carry the active day type');
+    assert(Array.isArray(payload.vehicleLibrary), 'payload must carry a vehicle library');
+    const migrated = migrateWorkspacePayload(JSON.parse(JSON.stringify(payload)));
+    for (const key of ['patterns', 'defaultPatternId', 'dayTypes', 'activeDayTypeId', 'vehicleLibrary']) {
+        assert(JSON.stringify(migrated[key]) === JSON.stringify(payload[key]), `${key} changed when saved then loaded`);
+    }
+    assert(JSON.stringify(migrated.ghostPopScale) === JSON.stringify(payload.ghostPopScale), 'ghostPopScale changed on round trip');
+    return 'save -> migrate is a no-op';
 });
 
 check('layer keys', 'route and grid layer keys are stable', () => {

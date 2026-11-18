@@ -10,6 +10,7 @@
 //   OUT: { type: 'init_ack' } | { type: 'init_error', error }
 //
 //   IN:  { type: 'compute', weights, ghostPopScale, popOffX, popOffY, baseOffX, baseOffY }
+//        ghostPopScale is the v6 eight-key object (a v5 scalar is still accepted).
 //   OUT: { type: 'progress', pct }
 //        { type: 'done', effectivePopGrid, rawPoiGrid, attractionPoiGrid }
 //        { type: 'error', error }
@@ -23,8 +24,26 @@ let popData = null;
 let baseMeta = null;
 let baseData = null;
 let weights = null;
-let ghostPopScale = 200;
+// v6: one ghost divisor per category, index-aligned with POI_CATEGORIES.
+let ghostScales = new Array(POI_CATEGORIES.length).fill(200);
 let popOffX = 0, popOffY = 0, baseOffX = 0, baseOffY = 0;
+
+// Mirrors state.normalizeGhostPopScale(). This worker has no imports by design
+// (classic worker, broad browser compatibility), so the behaviour is duplicated:
+// always produce 8 finite positive divisors from a v5 scalar or a v6 object.
+function _normalizeScales(raw) {
+    const out = new Array(POI_CATEGORIES.length).fill(200);
+    if (raw && typeof raw === 'object') {
+        for (let k = 0; k < POI_CATEGORIES.length; k++) {
+            const v = Number(raw[POI_CATEGORIES[k]]);
+            if (Number.isFinite(v) && v > 0) out[k] = v;
+        }
+    } else {
+        const v = Number(raw);
+        if (Number.isFinite(v) && v > 0) out.fill(v);
+    }
+    return out;
+}
 
 async function _init() {
     const popResp = await fetch('ufa_population.json');
@@ -141,18 +160,16 @@ function _runCompute() {
                 totalLocalWeighted += weighted[k];
             }
 
-            const scaledGhost = ghost / (ghostPopScale || 200);
-
             if (totalLocalWeighted > 0) {
                 for (let k = 0; k < 8; k++) {
-                    attractionPoiGrid[pxIdxB * 8 + k] = weighted[k] + (scaledGhost * (weighted[k] / totalLocalWeighted));
+                    attractionPoiGrid[pxIdxB * 8 + k] = weighted[k] + (ghost / ghostScales[k]) * (weighted[k] / totalLocalWeighted);
                 }
             } else {
                 const neighbors = getNeighborWeightedProportions(c, r);
                 if (neighbors) {
                     for (let k = 0; k < 8; k++) {
                         const cat = POI_CATEGORIES[k];
-                        attractionPoiGrid[pxIdxB * 8 + k] = scaledGhost * (neighbors.sums[cat] / neighbors.totalWeighted);
+                        attractionPoiGrid[pxIdxB * 8 + k] = (ghost / ghostScales[k]) * (neighbors.sums[cat] / neighbors.totalWeighted);
                     }
                 } else {
                     for (let k = 0; k < 8; k++) {
@@ -192,7 +209,7 @@ self.onmessage = async (e) => {
     }
     if (msg.type === 'compute') {
         weights = msg.weights || {};
-        ghostPopScale = msg.ghostPopScale != null ? msg.ghostPopScale : 200;
+        ghostScales = _normalizeScales(msg.ghostPopScale);
         popOffX = msg.popOffX || 0;
         popOffY = msg.popOffY || 0;
         baseOffX = msg.baseOffX || 0;

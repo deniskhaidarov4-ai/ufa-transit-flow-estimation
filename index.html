@@ -175,9 +175,16 @@
             <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
             <h4 style="margin: 0; font-size: 14px; color: #495057;">👻 Ghost Population to Attraction Scale</h4>
             <div class="weight-grid">
-                <span>Ghost Pop / Attraction Unit</span><input type="number" id="model_ghostScale" value="200" step="50" min="1">
+                <span>🏢 Office</span><input type="number" id="gs_office" value="200" step="50" min="1">
+                <span>🛍️ Retail & Food</span><input type="number" id="gs_retail" value="200" step="50" min="1">
+                <span>🏭 Factory</span><input type="number" id="gs_factory" value="200" step="50" min="1">
+                <span>🏥 Health</span><input type="number" id="gs_health" value="200" step="50" min="1">
+                <span>🎓 Education</span><input type="number" id="gs_edu" value="200" step="50" min="1">
+                <span>🌳 Park</span><input type="number" id="gs_park" value="200" step="50" min="1">
+                <span>🎭 Culture & Stadiums</span><input type="number" id="gs_culture" value="200" step="50" min="1">
+                <span>🚉 Transport Hubs</span><input type="number" id="gs_transport" value="200" step="50" min="1">
             </div>
-            <div class="hint" style="font-size: 11px; padding: 8px;">How many "ghost" people equal 1 unit of POI attraction.</div>
+            <div class="hint" style="font-size: 11px; padding: 8px;">How many non-residential ("ghost") people one unit of building of each category accounts for, i.e. how much destination attraction survives. Separate from the category weights above: those say how much building one OSM POI represents, these say how many people a unit of that building accounts for. Higher = that category attracts less. <b>Placeholder values (200) — not sourced.</b></div>
 
             <div class="modal-actions">
                 <button class="confirm-btn" id="closeCalibrationBtn" style="width: 100%;">Done</button>

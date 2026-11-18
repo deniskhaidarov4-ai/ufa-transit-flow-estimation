@@ -1,0 +1,121 @@
+// workspaceMigrations.js — persisted-payload migrations, as pure data transforms.
+//
+// Extracted from hydration.js in v6. The migrations are pure functions of a parsed
+// payload, but hydration.js imports math.js (for the β0 auto-solve), which pulls in
+// map.js -> leaflet.js and therefore requires a live Leaflet map. That made the
+// migration gate impossible to test in the Tier 1 harness, which is a page with no
+// map. A migration is the one thing in this project that MUST be tested, because a
+// silent shift here changes every stored workspace on load. So it lives here.
+//
+// Hard invariant (AGENTS.md §2): anything touching persisted `state` shape needs a
+// SCHEMA_VERSION bump and a migration in BOTH the load path (hydration.js) and the
+// import path (workspace.js). Both go through this module.
+//
+// Two guarantees this module makes, and Tier 1 asserts:
+//   1. Migrating is IDEMPOTENT — running it twice changes nothing further.
+//   2. Migrating never moves a model number. v5 -> v6 was arithmetic-identical by
+//      construction (a scalar became eight copies of itself); v6 -> v7 is additive and
+//      inert (nothing in the model reads the new fields yet).
+
+import { SCHEMA_VERSION, normalizeGhostPopScale } from './state.js';
+import {
+    normalizeOperatingModel,
+    normalizeRouteService,
+    normalizeTargetLevel
+} from './operatingModel.js';
+
+// Each entry migrates a payload FROM the numbered version TO the next one.
+//
+// v5 did not change any field the app reads — it changed the storage envelope
+// (plain JSON -> gzip+base64 in workspaceCodec.js), which is decoded before this
+// runs. The entry is kept so the version history stays honest.
+//
+// v6 IS a real shape change: `ghostPopScale` was one global divisor and is now one
+// divisor per POI category. A stored scalar becomes eight copies of itself, which
+// is arithmetically identical to the pre-v6 formula (asserted bit-for-bit in
+// Tier 1), so a workspace saved before the change loads and produces the same
+// numbers. That equivalence is the acceptance gate for the migration.
+//
+// v7 adds the 2.4 operating model: day types, vehicle library, per-route service and
+// target level. Every part is additive and nothing in the demand model or allocation
+// reads it yet, so the migration cannot change a number. Per-route service is only
+// normalised where it already exists — a workspace that never used the feature gains
+// three small top-level fields and no per-route data, which keeps the
+// backwards-compatibility proof exact rather than approximate.
+const PAYLOAD_MIGRATIONS = {
+    4: (payload) => payload,
+    5: (payload) => {
+        payload.ghostPopScale = normalizeGhostPopScale(payload.ghostPopScale);
+        return payload;
+    },
+    6: (payload) => {
+        const model = normalizeOperatingModel(payload);
+        payload.patterns = model.patterns;
+        payload.defaultPatternId = model.defaultPatternId;
+        payload.dayTypes = model.dayTypes;
+        payload.activeDayTypeId = model.activeDayTypeId;
+        payload.vehicleLibrary = model.vehicleLibrary;
+        return payload;
+    }
+};
+
+// Routes carry the operating model opt-in. Kept out of the version step so it also
+// repairs a payload that is already at the current version (hand-edited import,
+// interrupted write, a field dropped by a future exporter).
+function normalizeRouteOperatingFields(payload) {
+    const operators = payload && payload.operators;
+    if (!operators || typeof operators !== 'object') return;
+    for (const opKey of Object.keys(operators)) {
+        const routes = operators[opKey] && operators[opKey].routes;
+        if (!routes || typeof routes !== 'object') continue;
+        for (const routeKey of Object.keys(routes)) {
+            const route = routes[routeKey];
+            if (!route || typeof route !== 'object') continue;
+
+            if ('service' in route) {
+                const normalised = normalizeRouteService(route.service);
+                // Drop an empty service rather than persisting a null: an absent key is
+                // what "no service described yet" looks like, and it keeps the payload
+                // identical to an untouched workspace.
+                if (normalised) route.service = normalised;
+                else delete route.service;
+            }
+            if ('targetLevel' in route) {
+                const level = normalizeTargetLevel(route.targetLevel);
+                if (level == null) delete route.targetLevel;
+                else route.targetLevel = level;
+            }
+        }
+    }
+}
+
+export function migrateWorkspacePayload(parsed) {
+    if (!parsed || typeof parsed !== 'object') return parsed;
+    let version = Number(parsed.schemaVersion) || 1;
+    while (version < SCHEMA_VERSION && PAYLOAD_MIGRATIONS[version]) {
+        parsed = PAYLOAD_MIGRATIONS[version](parsed) || parsed;
+        version += 1;
+    }
+    parsed.schemaVersion = Math.max(version, Number(parsed.schemaVersion) || 1);
+
+    // Normalise UNCONDITIONALLY, not only on the version step. A payload already at the
+    // current version can still arrive with a missing, partial or malformed field, and
+    // the migration loop above never runs for it. An undefined divisor divides by
+    // undefined and turns attraction into NaN; a malformed day type would break the
+    // editors. Doing it here gives all load paths the guarantee instead of each call
+    // site having to remember (this was a real bug in v6 — see the decision log).
+    parsed.ghostPopScale = normalizeGhostPopScale(parsed.ghostPopScale);
+    const model = normalizeOperatingModel(parsed);
+    parsed.patterns = model.patterns;
+    parsed.defaultPatternId = model.defaultPatternId;
+    parsed.dayTypes = model.dayTypes;
+    parsed.activeDayTypeId = model.activeDayTypeId;
+    parsed.vehicleLibrary = model.vehicleLibrary;
+    normalizeRouteOperatingFields(parsed);
+    return parsed;
+}
+
+// Exposed for the harness so it can assert the version history has no holes.
+export function migrationVersions() {
+    return Object.keys(PAYLOAD_MIGRATIONS).map(Number).sort((a, b) => a - b);
+}

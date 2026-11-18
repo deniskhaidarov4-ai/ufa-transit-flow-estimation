@@ -14,7 +14,7 @@
 // counts (not weighted attraction mass) are used for geometry, so changing
 // model weights cannot move the zone layer.
 
-import { state, POI_CATEGORIES } from './state.js';
+import { state, POI_CATEGORIES, ghostScaleSignature } from './state.js';
 import { populationGrid } from './grid.js';
 import { baselineGrid, effectivePopGrid, rawPoiGrid, attractionPoiGrid } from './baseline.js';
 import { getCellRowFloatLinear } from './geo.js';
@@ -50,6 +50,10 @@ export function baselineRowForLatitude(trueLat, meta, offsetY = 0) {
     return Math.floor(getCellRowFloatLinear(trueLat - offsetY, meta));
 }
 
+// v6: the scale part of the signature is now all eight divisors (was one scalar).
+// DEMAND_ZONE_VERSION is deliberately NOT bumped: with eight equal divisors the
+// zone output is bit-identical to v5, and the signature format change below already
+// guarantees a stale zone cache cannot be reused after a per-category edit.
 function zoneSignature() {
     const po = state.populationGridOffset || { x: 0, y: 0 };
     const bo = state.baselineGridOffset || { x: 0, y: 0 };
@@ -58,7 +62,7 @@ function zoneSignature() {
     return `v${DEMAND_ZONE_VERSION}`
         + `|gv=${state.gridsVersion || 0}`
         + `|po=${po.x},${po.y}|bo=${bo.x},${bo.y}`
-        + `|gps=${state.ghostPopScale ?? 200}`
+        + `|gps=${ghostScaleSignature(state.ghostPopScale)}`
         + `|w=${weightParts}`;
 }
 

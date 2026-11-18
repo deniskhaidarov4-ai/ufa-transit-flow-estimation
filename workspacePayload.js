@@ -6,9 +6,21 @@
 // field here adds it to every backend at once.
 //
 // Pure function of `state` — no Firebase, no DOM, no side effects.
-import { state, SCHEMA_VERSION } from './state.js';
+import { state, SCHEMA_VERSION, normalizeGhostPopScale } from './state.js';
+import { normalizeOperatingModel } from './operatingModel.js';
 
 export function buildWorkspacePayload() {
+    // v7: persisted through the same normalisers the load path uses, so a saved
+    // workspace is always in the shape the migration would have produced. Round-trip is
+    // therefore a no-op, and a bug in an editor cannot write a shape that only shows up
+    // as a broken load later.
+    const operating = normalizeOperatingModel({
+        patterns: state.patterns,
+        defaultPatternId: state.defaultPatternId,
+        dayTypes: state.dayTypes,
+        activeDayTypeId: state.activeDayTypeId,
+        vehicleLibrary: state.vehicleLibrary
+    });
     return {
         schemaVersion: SCHEMA_VERSION,
         workspaceName: (state.allMyWorkspaces.find(w => w.id === state.activeWorkspaceId) || {}).name || "Workspace",
@@ -28,7 +40,15 @@ export function buildWorkspacePayload() {
         segmentOverrides: state.segmentOverrides || {},
         ownerId: state.currentWorkspaceOwnerId,
         weights: state.weights || { office: 3.5, retail: 2.0, factory: 2.0, health: 3.0, edu: 4.0, park: 1.0, culture: 2.0, transport: 5.0 },
-        ghostPopScale: state.ghostPopScale,
+        // v6: always persisted normalized, so a workspace can never be saved with a
+        // scalar or a partial object that a later load would have to guess about.
+        ghostPopScale: normalizeGhostPopScale(state.ghostPopScale),
+        // v7 operating model. Inert until 2.4.2 — see workspaceMigrations.js.
+        patterns: operating.patterns,
+        defaultPatternId: operating.defaultPatternId,
+        dayTypes: operating.dayTypes,
+        activeDayTypeId: operating.activeDayTypeId,
+        vehicleLibrary: operating.vehicleLibrary,
         sliders: state.sliders,
         tripPenalty: state.tripPenalty,
         modelConstants: state.modelConstants,

@@ -1,4 +1,5 @@
-import { state, SCHEMA_VERSION } from './state.js';
+import { state, SCHEMA_VERSION, defaultGhostPopScale, normalizeGhostPopScale } from './state.js';
+import { defaultOperatingModel } from './operatingModel.js';
 import { saveState, buildWorkspacePayload, migrateStopDatabase, getWorkspaceDoc, setWorkspaceDoc, deleteWorkspaceDoc, writeWorkspacePayload } from './firebase.js';
 import { migrateWorkspacePayload } from './hydration.js';
 import { encodeWorkspaceData } from './workspaceCodec.js';
@@ -11,6 +12,7 @@ function generateId() {
 }
 
 function blankWorkspacePayload(name, currentUserEmail) {
+    const blankOperatingModel = defaultOperatingModel();
     return {
         schemaVersion: SCHEMA_VERSION,
         workspaceName: name,
@@ -37,7 +39,16 @@ function blankWorkspacePayload(name, currentUserEmail) {
         tripPenalty: { minKm: 0.4, fullKm: 1.0 },
         modelConstants: { speedKmH: 18.0, waitTimeMin: 1.5, gravityScale: 0.01 },
         weights: { office: 3.5, retail: 2.0, factory: 2.0, health: 3.0, edu: 4.0, park: 1.0, culture: 2.0, transport: 5.0 },
-        ghostPopScale: 200,
+        ghostPopScale: defaultGhostPopScale(),
+        // v7 operating model: a blank workspace has one default pattern (a flat
+        // 07:00–23:00 day, i.e. exactly the pre-2.4 model) and one default day type that
+        // runs every category off it, plus no vehicles until the department enters its
+        // fleet. Named explicitly rather than spread, so the persisted keys are greppable.
+        patterns: blankOperatingModel.patterns,
+        defaultPatternId: blankOperatingModel.defaultPatternId,
+        dayTypes: blankOperatingModel.dayTypes,
+        activeDayTypeId: blankOperatingModel.activeDayTypeId,
+        vehicleLibrary: blankOperatingModel.vehicleLibrary,
         placeNameOverrides: {},
         allocationSensitivity: 5,
         _migratedBeta0_2_3_1: false
@@ -252,7 +263,7 @@ window.importWorkspace = function(e) {
             state.placeNameOverrides = (parsed.placeNameOverrides && typeof parsed.placeNameOverrides === 'object') ? parsed.placeNameOverrides : {};
             state.allocationSensitivity = typeof parsed.allocationSensitivity === 'number' ? parsed.allocationSensitivity : 5;
             state._migratedBeta0_2_3_1 = !!parsed._migratedBeta0_2_3_1;
-            state.ghostPopScale = typeof parsed.ghostPopScale === 'number' ? parsed.ghostPopScale : 200;
+            state.ghostPopScale = normalizeGhostPopScale(parsed.ghostPopScale);
             
             if (parsed.weights) {
                 const wn = (v, d) => {

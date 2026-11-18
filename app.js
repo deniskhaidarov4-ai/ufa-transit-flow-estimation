@@ -1,4 +1,4 @@
-import { state } from './state.js';
+import { state, normalizeGhostPopScale } from './state.js';
 import { getInteractionMode, onInteractionModeChange } from './interactionMode.js';
 import './busy.js';
 import { map, drawAllRoutes } from './map.js';
@@ -489,11 +489,18 @@ document.getElementById('model_scale')?.addEventListener('change', (e) => {
     drawAllRoutes(); recalculateModel(); saveState();
 });
 
-document.getElementById('model_ghostScale')?.addEventListener('change', (e) => {
-    const v = parseFloat(e.target.value);
-    if (isNaN(v) || v <= 0) { e.target.value = state.ghostPopScale; return; }
-    state.ghostPopScale = v;
-    triggerGridUpdate();
+// v6: eight per-category ghost/attraction divisors (was one global input).
+// Each edit bumps the grid signature, so computeEffectiveGrids recomputes and the
+// overlay/zone caches invalidate — a per-category edit must not reuse a stale grid.
+const ghostScaleKeys = ['office', 'retail', 'factory', 'health', 'edu', 'park', 'culture', 'transport'];
+ghostScaleKeys.forEach((key) => {
+    document.getElementById('gs_' + key)?.addEventListener('change', (e) => {
+        state.ghostPopScale = normalizeGhostPopScale(state.ghostPopScale);
+        const v = parseFloat(e.target.value);
+        if (isNaN(v) || v <= 0) { e.target.value = state.ghostPopScale[key]; return; }
+        state.ghostPopScale[key] = v;
+        triggerGridUpdate();
+    });
 });
 
 const weightIds = ['w_office', 'w_retail', 'w_factory', 'w_health', 'w_edu', 'w_park', 'w_culture', 'w_transport'];

@@ -1,4 +1,4 @@
-import { state, SCHEMA_VERSION, POI_CATEGORIES, zeroPoiFields } from './state.js';
+import { state, POI_CATEGORIES, zeroPoiFields, normalizeGhostPopScale } from './state.js';
 import { solveBeta0 } from './math.js';
 
 export function migrateStopDatabase(stops) {
@@ -56,27 +56,20 @@ export function migrateStopDatabase(stops) {
 }
 
 // ─────────────────────────────────────────────────────────────
-// Schema migrations.
+// Schema migrations live in workspaceMigrations.js.
 //
-// Hard invariant: a persisted shape change gets a migration here. v5 did not
-// change any field the app reads — it changed the storage envelope (plain JSON
-// -> gzip+base64 in workspaceCodec.js), which is decoded before this function
-// runs. The entry is still explicit so the version history stays honest and a
-// future v5 -> v6 shape change has an obvious place to live.
-const PAYLOAD_MIGRATIONS = {
-    4: (payload) => payload
-};
-
-export function migrateWorkspacePayload(parsed) {
-    if (!parsed || typeof parsed !== 'object') return parsed;
-    let version = Number(parsed.schemaVersion) || 1;
-    while (version < SCHEMA_VERSION && PAYLOAD_MIGRATIONS[version]) {
-        parsed = PAYLOAD_MIGRATIONS[version](parsed) || parsed;
-        version += 1;
-    }
-    parsed.schemaVersion = Math.max(version, Number(parsed.schemaVersion) || 1);
-    return parsed;
-}
+// They were moved out in v6 because they are pure data transforms, while this
+// module imports math.js -> map.js -> leaflet.js and therefore needs a live map.
+// The Tier 1 harness has no map, so the migration gate could not be tested while
+// the code lived here — and a silent shift in a migration changes every stored
+// workspace on load, which is the one thing that must never go untested.
+//
+// Re-exported so existing importers (workspace.js) keep working unchanged.
+// The import is separate from the re-export on purpose: `export ... from` does NOT
+// create a local binding, and this module calls the migration itself at line ~94.
+import { migrateWorkspacePayload } from './workspaceMigrations.js';
+import { normalizeOperatingModel } from './operatingModel.js';
+export { migrateWorkspacePayload };
 
 export function runBeta0MigrationIfNeeded() {
     if (state._migratedBeta0_2_3_1) return;
@@ -200,7 +193,17 @@ export function applyHydratedWorkspace(parsed) {
     } else {
         state.weights = { office: 3.5, retail: 2.0, factory: 2.0, health: 3.0, edu: 4.0, park: 1.0, culture: 2.0, transport: 5.0 };
     }
-    state.ghostPopScale = typeof parsed.ghostPopScale === 'number' ? parsed.ghostPopScale : 200;
+    state.ghostPopScale = normalizeGhostPopScale(parsed.ghostPopScale);
+    // v7 operating model. Normalised here as well as in the migration, because this
+    // function is also the path for a payload that was already at the current version
+    // (and for a payload handed in by the import path). Same guarantee either way:
+    // whatever arrives, `state.patterns` and `state.dayTypes` are usable lists after this.
+    const operating = normalizeOperatingModel(parsed);
+    state.patterns = operating.patterns;
+    state.defaultPatternId = operating.defaultPatternId;
+    state.dayTypes = operating.dayTypes;
+    state.activeDayTypeId = operating.activeDayTypeId;
+    state.vehicleLibrary = operating.vehicleLibrary;
     state.placeNameOverrides = (parsed.placeNameOverrides && typeof parsed.placeNameOverrides === 'object') ? parsed.placeNameOverrides : {};
     state.allocationSensitivity = typeof parsed.allocationSensitivity === 'number' ? parsed.allocationSensitivity : 5;
     state._migratedBeta0_2_3_1 = !!parsed._migratedBeta0_2_3_1;

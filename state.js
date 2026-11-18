@@ -1,10 +1,83 @@
 // v2.3.11.1: added state.gridsVersion for overlay cache invalidation (BUG-3).
 // Removed dead isAddMode reference in ui.js (not here — state never had the field).
-export const POI_CATEGORIES = ['office', 'retail', 'factory', 'health', 'edu', 'park', 'culture', 'transport'];
+//
+// POI_CATEGORIES now lives in poiCategories.js so pure modules can use it without
+// importing this hub (which imports them for its defaults — see that file's header).
+// Re-exported here so every existing importer is unaffected.
+import { POI_CATEGORIES } from './poiCategories.js';
+import { defaultOperatingModel } from './operatingModel.js';
+export { POI_CATEGORIES };
 
 // v1 = pre-2.3.5b. v2 = 8-category POI schema. v3 = activeGridLayer. v4 = Baseline effective population & POI grids.
 // v5 = compressed workspace storage envelope (workspaceCodec.js). The inner persisted state shape is unchanged; hydration.js records the migration.
-export const SCHEMA_VERSION = 5;
+// v6 = per-category ghost/attraction scale: `ghostPopScale` became a scalar -> eight-key object, one
+//      divisor per POI category. Persisted shape change, so the version moves; the migration is in
+//      hydration.js (load) and workspace.js (import/blank), and is arithmetic-identical for old data.
+// v7 = 2.4 operating model: day types (presets) with per-category block profiles and per-cell timing
+//      overrides, plus a vehicle library and per-route service. All ADDITIVE and inert — nothing in the
+//      model reads it yet (2.4.1 is the data model only), so an old workspace loads with identical
+//      numbers. Migration and normalisers live in workspaceMigrations.js / operatingModel.js.
+export const SCHEMA_VERSION = 7;
+
+// v6: how many non-residential people one unit of building of a given category
+// accounts for. Eight divisors, not one: a person in a factory catchment implies a
+// different amount of destination attraction than the same person in an office
+// quarter, and one global number can only ever fit one of the eight.
+export const DEFAULT_GHOST_POP_SCALE = 200;
+
+export function defaultGhostPopScale() {
+    const scales = {};
+    for (const cat of POI_CATEGORIES) scales[cat] = DEFAULT_GHOST_POP_SCALE;
+    return scales;
+}
+
+// Accepts a v5 scalar, a v6 object, or junk, and ALWAYS returns an object holding
+// all eight keys as finite positive numbers. Never leaves a key undefined: a missing
+// divisor divides by undefined and turns attraction into NaN, which would then be
+// persisted and poison every later load. A scalar becomes eight copies of itself,
+// which is exactly the pre-v6 arithmetic, so an old workspace loads unchanged.
+export function normalizeGhostPopScale(raw) {
+    const out = defaultGhostPopScale();
+    if (raw && typeof raw === 'object') {
+        for (const cat of POI_CATEGORIES) {
+            const v = Number(raw[cat]);
+            if (Number.isFinite(v) && v > 0) out[cat] = v;
+        }
+        return out;
+    }
+    const v = Number(raw);
+    if (Number.isFinite(v) && v > 0) {
+        for (const cat of POI_CATEGORIES) out[cat] = v;
+    }
+    return out;
+}
+
+// Read one category's divisor. Tolerates a scalar (pre-v6 state that slipped past
+// migration) so a read can never produce NaN.
+export function ghostScaleFor(category) {
+    const raw = state.ghostPopScale;
+    if (raw && typeof raw === 'object') {
+        const v = Number(raw[category]);
+        if (Number.isFinite(v) && v > 0) return v;
+    } else {
+        const v = Number(raw);
+        if (Number.isFinite(v) && v > 0) return v;
+    }
+    return DEFAULT_GHOST_POP_SCALE;
+}
+
+// Stable, order-independent rendering of all eight divisors. Shared by the grid
+// signature (baseline.js) and the demand-zone signature (demandzones.js) so both
+// caches invalidate on exactly the same condition — a stale grid reused after a
+// scale change is the failure this exists to prevent.
+export function ghostScaleSignature(raw) {
+    const scales = normalizeGhostPopScale(raw);
+    return POI_CATEGORIES.map(cat => `${cat}=${scales[cat]}`).join(',');
+}
+
+// v7 defaults, materialised once so the state literal stays readable. A fresh object
+// per app instance; nothing shares these references with a loaded workspace.
+const _operatingModelDefaults = defaultOperatingModel();
 
 export const state = {
     currentUserId: null,
@@ -44,7 +117,22 @@ export const state = {
     tripPenalty: { minKm: 0.4, fullKm: 1.0 },
     modelConstants: { speedKmH: 18.0, waitTimeMin: 1.5, gravityScale: 0.01 },
     weights: { office: 3.5, retail: 2.0, factory: 2.0, health: 3.0, edu: 4.0, park: 1.0, culture: 2.0, transport: 5.0 },
-    ghostPopScale: 200,
+    // v6: eight divisors, one per POI category (was a single global 200 before v6).
+    // Read through ghostScaleFor(); write through normalizeGhostPopScale() on load.
+    ghostPopScale: defaultGhostPopScale(),
+    // v7 operating model (2.4). Inert until 2.4.2: nothing in the demand model or the
+    // allocation reads these yet, which is what makes the v7 migration arithmetic-neutral.
+    // A day type is an OVERLAY of switches (owner, 2026-02-19): which categories run, and
+    // which PATTERN each uses. It holds no blocks, no weights and no scales, so loading one
+    // can never overwrite tuning (§8d D4). The blocks live in the shared pattern library,
+    // so two day types using one pattern genuinely share it.
+    patterns: _operatingModelDefaults.patterns,
+    defaultPatternId: _operatingModelDefaults.defaultPatternId,
+    dayTypes: _operatingModelDefaults.dayTypes,
+    activeDayTypeId: _operatingModelDefaults.activeDayTypeId,
+    // Vehicles: seats + the department's capacity estimate. Standing room is derived
+    // (capacity − seats); the 3 pax/m² figure is an editor tooltip, not a stored field.
+    vehicleLibrary: _operatingModelDefaults.vehicleLibrary,
     modelVersion: 1,
     gridsVersion: 0,          // v2.3.11.1 — bumped by computeEffectiveGrids, read by drawActiveGridLayer
     segmentCache: {},
@@ -64,6 +152,8 @@ export const state = {
     drawingSegmentKey: null,
     drawingVertices: [],
     _pendingStopAdd: null,
+    // v7: which day type is active. Superseded in 2.4.2 by a period derived from the
+    // day type's blocks; `period` stays 'daily' and inert until then.
     period: 'daily',
     globalMirrors: [],
     localMirrors: []

@@ -243,6 +243,19 @@ destination and total views do, for zone attraction.
 
 ## 4. Demand model
 
+> **2.4 direction — approved, NOT yet implemented. Do not implement it from this section.**
+> Today only residential population *produces* trips; every other land use is a passive magnet,
+> and the single trip-rate anchor below is the whole day, undifferentiated.
+> The owner approved an upgrade in which **every place type both produces and attracts trips
+> through the day**, each with a pulse-shaped time profile (max 8 outgoing / 8 incoming), with
+> the ability to stagger individual cells (one university releases at 8:00, another at 8:50) and
+> to save whole day types as presets. That makes AM/PM *mirrored but not identical* by
+> construction, instead of being imposed by hand.
+> Locked decisions and the compute reasons: **AGENTS.md §8d D1–D4, D7, D10**; delivery order:
+> **ROADMAP Part 2, "2.4 delivery plan"** (2.4.1 = the data model, 2.4.2 = the behaviour).
+> **The gate on that work is conservation: switching time profiles on must not change the day's
+> total.** Read the text below as the model *as implemented today*.
+
 Production-constrained gravity with home-based tours, single “all purposes” segment for
 the first implementation.
 
@@ -268,31 +281,43 @@ later, clearly separated from the rate.
 residential part becomes effective population (the origin side), and the **non-residential
 part — "ghost population" — becomes destination attraction**, because a person present at a
 workplace or a market is a plausible trip end, not a trip origin. Ghost mass is spread over a
-cell's POI categories in proportion to that cell's weighted POI mix, then divided by a
-*ghost-population-to-attraction-unit* scale that says how many non-residential people count as
-one unit of attraction:
+cell's POI categories in proportion to that cell's **building units** (the weighted POI mix),
+then each category's share is divided by that category's own divisor:
 
 ```text
-attraction_k = w_k · poi_k + (ghost / scale) · (w_k · poi_k / Σ_m w_m · poi_m)
+attraction_k = w_k · poi_k + (ghost · (w_k · poi_k / Σ_m w_m · poi_m)) / scale_k
 ```
 
-`w_k` are the eight POI category weights; `scale` is currently **one global number**
-(default 200). This is a known limitation and is being fixed in 2.4.0: **`scale` becomes
-per-category** — eight divisors, one for each of office, retail, factory, health, edu, park,
-culture, transport — because a non-residential person implies different attraction depending
-on the kind of destination they are standing in, and a single divisor can only ever fit one of
-the eight. Until that lands, read every attraction figure as assuming one conversion rate for
-all destination types.
+The two parameter groups are different quantities and both stay free (owner, 2026-02-18):
+
+- `w_k` — the eight **category weights**: how many units of **building** one OSM POI of that
+  category represents. It exists because OSM does not distinguish a kiosk from a hypermarket or
+  a college from a university, so the raw count under-describes building volume.
+- `scale_k` — the eight **ghost scales**: how many non-residential people one unit of building
+  of that category accounts for (equivalently, the trips it generates). Dividing people by it
+  yields equivalent building units, which is the same unit as the first term.
+
+Because the two act on different inputs (POI counts vs people) they are not two knobs for one
+effect, and neither has to be frozen. Both are user-facing; calibration is phase 4+, not part
+of 2.4 (the department wants a tool it can tune itself).
+
+Ghost mass is apportioned **before** the per-category division, by building units, so a cell
+that is pure offices converts all of its ghost mass at the office rate and a mixed cell
+interpolates. Before v6 there was one global divisor (default 200, one workspace stored 110);
+with eight *equal* divisors the v6 formula is bit-identical to the old one, which is what makes
+the v5 → v6 migration arithmetic-neutral.
 
 Two cautions for anyone touching this:
-- The computation exists **twice** — `baseline.js` (main thread) and `gridworker.js` (worker).
-  They must stay numerically identical; the grid signature includes the scale precisely so a
-  stale worker result cannot be reused. Change one, change the other, and check the signature
-  covers the new fields.
-- Because ghost mass is already distributed by the weighted mix, a per-category divisor and a
-  POI weight both push the same quantity. Decide explicitly whether the divisors subsume part
-  of the weights' role; if both are free, the model has two knobs for one effect and neither is
-  identifiable from any data the department can obtain.
+- The computation exists **twice** — `attractionMath.js` (used by `baseline.js`, main thread) and
+  `gridworker.js` (the worker, which cannot import because it is deliberately a classic worker).
+  They must stay numerically identical, down to the `Math.fround()` rounding of the
+  residential-share column; the Tier 1 golden is what pins them together (invariant 13). The
+  grid signature and the zone signature both include all eight divisors via one shared
+  `ghostScaleSignature()`, so a divisor change cannot reuse a stale grid or stale zones.
+- Do not re-introduce a second, independent way to apportion ghost mass. The weighted mix is
+  the apportionment; the divisor is the conversion. Splitting one of them differently (e.g. by
+  unweighted POI counts) silently changes every attraction figure and breaks the v6 migration
+  equivalence above.
 
 ### Eligibility and conservation
 
@@ -371,8 +396,8 @@ the whole run.
 | `maxAccessCandidates` | `4` | places per zone at each end; placeholder |
 | `accessDecayKm` | `0.5` | exponential access weight; placeholder |
 | `waitTimeMin` | `1.5` | existing constant until headways exist |
-| `weights` | office 3.5, retail 2.0, factory 2.0, health 3.0, edu 4.0, park 1.0, culture 2.0, transport 5.0 | eight POI weights; hand-set, uncalibrated |
-| `ghostPopScale` | `200` | **one global divisor, to become eight in 2.4.0** — non-residential people per unit of attraction, per category once the schema bump lands |
+| `weights` | office 3.5, retail 2.0, factory 2.0, health 3.0, edu 4.0, park 1.0, culture 2.0, transport 5.0 | eight POI weights = building units per OSM POI; hand-set, uncalibrated |
+| `ghostPopScale` | 8 × `200` | **v6: eight divisors, one per POI category.** Non-residential people per building unit of that category. Persisted; migrated from the pre-v6 scalar. Placeholder values, unsourced |
 | `shortTripMinKm` / `fullKm` | `0.4` / `1.0` | existing ramp |
 | `zoneBudget` | 2,000–4,000 | active zones |
 
@@ -383,11 +408,15 @@ add a field only when a reader and writer exist.
 
 ## 6. Schema and migration
 
-- First slices keep the new configuration in a module constant / in-memory toggle. Do not
-  persist it yet, so `SCHEMA_VERSION` stays 4.
-- When persistence is required, add one additive `demandModel` object and bump to v5 with
-  a tolerant migration: missing fields take defaults, unknown fields are preserved.
-- Zone overrides are persisted separately, keyed by stable zone IDs.
+- First slices keep the new configuration in a module constant / in-memory toggle.
+- **v6 (2026-02-18) landed the per-category ghost scale.** `ghostPopScale` is a persisted
+  eight-key object; the v5 → v6 migration is in `workspaceMigrations.js` (pure, imported by both
+  `hydration.js` and `workspace.js`) and turns a stored scalar into eight copies of itself, so
+  an old workspace loads and produces identical numbers. `migrateWorkspacePayload()` normalises
+  the field unconditionally, so a current-version payload with a missing key is repaired rather
+  than producing a NaN divisor. `SCHEMA_VERSION = 6`.
+- When further persistence is required, add fields to the same payload and bump again with a
+  tolerant migration: missing fields take defaults, unknown fields are preserved.
 
 ---
 

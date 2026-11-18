@@ -147,7 +147,16 @@ export function syncSlidersToDOM() {
     if (document.getElementById('model_wait')) document.getElementById('model_wait').value = state.modelConstants.waitTimeMin;
     if (document.getElementById('model_scale')) document.getElementById('model_scale').value = state.modelConstants.gravityScale;
     
-    if (document.getElementById('model_ghostScale')) document.getElementById('model_ghostScale').value = state.ghostPopScale;
+    // v6: eight per-category ghost/attraction divisors.
+    const ghostScaleKeys = ['office', 'retail', 'factory', 'health', 'edu', 'park', 'culture', 'transport'];
+    ghostScaleKeys.forEach((key) => {
+        const el = document.getElementById('gs_' + key);
+        if (!el) return;
+        const v = (state.ghostPopScale && typeof state.ghostPopScale === 'object')
+            ? state.ghostPopScale[key]
+            : state.ghostPopScale;
+        if (v !== undefined && v !== null) el.value = v;
+    });
 
     const weightIds = ['w_office', 'w_retail', 'w_factory', 'w_health', 'w_edu', 'w_park', 'w_culture', 'w_transport'];
     const weightKeys = ['office', 'retail', 'factory', 'health', 'edu', 'park', 'culture', 'transport'];
