@@ -73,7 +73,7 @@ import { buildRoutePath, positionAtKm, tripMinutes, busStateAt, busesOnRoute,
          routeFleet } from './busKinematics.js';
 import { normalizeSegmentTimes, segmentMinutes, setSegmentTime, segmentKey, countOverrides,
          roundSegmentMinutes, MIN_SEGMENT_MINUTES, MAX_SEGMENT_MINUTES } from './segmentTimes.js';
-import { busCircleStyle, busColourForLevel, BUS_COLOURS, busLegend } from './busStyle.js';
+import { busCircleStyle, busColourForLevel, BUS_COLOURS, busLegend, BUS_RADIUS, STOP_RADIUS, WAYPOINT_RADIUS } from './busStyle.js';
 import { baselineCellKey, parseCellKey, cellCentre } from './cellAddress.js';
 import { simulationMinute, setSimulationMinute, onSimulationMinute,
          clampSimulationMinute, DEFAULT_SIMULATION_MINUTE } from './simulationClock.js';
@@ -1459,11 +1459,13 @@ check('bus movement', 'one field per end stop, and each time applies once per ru
     // Two FIELDS: one per end stop, not one per visit.
     assert(endStopIds(roundTrip).join(',') === 'a,b', `fields: ${endStopIds(roundTrip).join(',')}`);
 
-    // Two PAUSES: at B after the first leg, at A after the second. The arrival at A at the very
-    // start is before the shift begins, so it is not a pause.
+    // Two PAUSES, one at each end stop. Owner, 2026-02-19: "We need to take into account time of
+    // both end-stops once. Now it ignores the first one." The departure stop counts too, so the
+    // pauses are listed in travel order starting from the stop the run leaves from.
     const occurrences = endStopOccurrences(roundTrip);
     assert(occurrences.length === 2, `A-B-A pauses twice, got ${JSON.stringify(occurrences.map(o => o.stopId))}`);
-    assert(occurrences.map(o => o.stopId).join(',') === 'b,a', occurrences.map(o => o.stopId).join(','));
+    assert(occurrences.map(o => o.stopId).join(',') === 'a,b', occurrences.map(o => o.stopId).join(',')-
+        ' — the starting end stop must be counted, not skipped');
 
     const dwell = routeDwell(roundTrip);
     assert(dwell.endStopCount === 2, `two fields, got ${dwell.endStopCount}`);
@@ -1496,15 +1498,39 @@ check('bus movement', 'one field per end stop, and each time applies once per ru
         JSON.stringify(loopDwell.rows.map(r => `${r.stopId}:${r.appliedCount}`)));
     assert(loopDwell.totalMinutes === DEFAULT_DWELL_MINUTES * 3, `three stoppages, got ${loopDwell.totalMinutes}`);
 
-    // An end stop the run never comes back to still earns its field, but adds nothing — and the
-    // panel is expected to say that rather than show a field that silently does nothing.
-    const oneWay = { stopRefs: [{ id: 'a', isEndStop: true }, { id: 'b' }] };
+    // A one-way list (Stop 1 … Stop 46): BOTH marked ends cost their time once. This is the case
+    // the owner caught — the departure stop used to be dropped, so a Stop 1 … Stop 46 route paid for
+    // Stop 46 only and understated its cycle by one pause, and therefore its fleet.
+    const oneWay = {
+        stopRefs: [
+            { id: 'a', isEndStop: true },
+            { id: 'b' },
+            { id: 'c' }
+        ]
+    };
     const oneWayDwell = routeDwell(oneWay);
     assert(oneWayDwell.endStopCount === 1, 'one end stop, one field');
-    assert(oneWayDwell.unusedCount === 1, 'and it is reported as unused');
-    assert(oneWayDwell.totalMinutes === 0, 'because the run departs from there and never returns');
+    assert(oneWayDwell.pauseCount === 1, `the departure stop still costs its time, got ${oneWayDwell.pauseCount} pauses`);
+    assert(oneWayDwell.totalMinutes === DEFAULT_DWELL_MINUTES,
+        `expected ${DEFAULT_DWELL_MINUTES} min at the departure stop, got ${oneWayDwell.totalMinutes}`);
 
-    return 'A-B-A: two fields, two pauses, A applies once after leg B-A';
+    // Both ends of a one-way route, which is the department's shape: two fields, two pauses, both
+    // counted. Stop 1 is not ignored.
+    const bothEnds = {
+        stopRefs: [
+            { id: 'first', isEndStop: true },
+            { id: 'mid' },
+            { id: 'last', isEndStop: true }
+        ]
+    };
+    const bothEndsDwell = routeDwell(bothEnds);
+    assert(bothEndsDwell.pauseCount === 2, `both ends pause once, got ${bothEndsDwell.pauseCount}`);
+    assert(bothEndsDwell.rows.map(r => `${r.stopId}:${r.appliedCount}`).join(',') === 'first:1,last:1',
+        JSON.stringify(bothEndsDwell.rows.map(r => `${r.stopId}:${r.appliedCount}`)));
+    assert(bothEndsDwell.totalMinutes === DEFAULT_DWELL_MINUTES * 2,
+        `both ends counted: expected 10, got ${bothEndsDwell.totalMinutes}`);
+
+    return 'A-B-A and Stop1..Stop46: every end stop applies once, departure stop included';
 });
 
 check('bus movement', 'each end stop can have its own time, and a blank means the default', () => {
@@ -1790,7 +1816,15 @@ check('bus circles', 'the fill follows the department load level', () => {
     assert(busColourForLevel(null) !== BUS_COLOURS.low && busColourForLevel(0) !== BUS_COLOURS.low,
         'no load must never be drawn as "seats available"');
     assert(busLegend().length === 4, 'the legend must explain all four appearances');
-    return 'green 1–3, amber 4, red 5, hollow when unknown';
+
+    // A bus must be findable among stops. Owner, 2026-02-19: "can we make bus markers larger than
+    // waypoints? Now they look identical." They were: a bus was radius 7, exactly a bulk stop dot.
+    assert(busCircleStyle(3).radius === BUS_RADIUS, 'a loaded bus uses BUS_RADIUS');
+    assert(unknown.radius === BUS_RADIUS, 'an unknown-load bus is the same size as any other bus');
+    assert(BUS_RADIUS > STOP_RADIUS, `a bus (${BUS_RADIUS}) must be larger than a stop dot (${STOP_RADIUS})`);
+    assert(BUS_RADIUS > WAYPOINT_RADIUS, `a bus (${BUS_RADIUS}) must be larger than a waypoint (${WAYPOINT_RADIUS})`);
+    assert(BUS_RADIUS >= STOP_RADIUS * 1.4, 'the difference must be visible, not a pixel');
+    return 'green 1–3, amber 4, red 5, hollow when unknown; bus larger than stops and waypoints';
 });
 
 // ── Per-place timing ────────────────────────────────────────

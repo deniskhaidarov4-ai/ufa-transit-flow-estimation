@@ -533,7 +533,7 @@ export function drawAllRoutes() {
                     // draggable (route stops keep their draggable icons), but it
                     // opens the same popup with the same actions.
                     marker = L.circleMarker([s.lat, s.lon], {
-                        radius: 7, color: '#ffffff', weight: 2,
+                        radius: 7, color: '#ffffff', weight: 2,   // = busStyle.STOP_RADIUS
                         fillColor: '#0d6efd', fillOpacity: 1,
                         renderer: inventoryRenderer
                     }).addTo(inventoryMarkerLayer);

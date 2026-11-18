@@ -10,15 +10,23 @@
 // exactly those points. So an end stop is not "the end of the route" — it is a place where the
 // vehicle stops being one service and starts being the next. That is precisely where time is spent.
 //
-// So dwell is attached to the marked END STOP OCCURRENCES, which gives all three cases for free:
+// So dwell is attached to the marked END STOPS, one figure each, and every one of those figures is
+// spent once per run:
 //
 //   no end stops (a circular route)  -> no dwell at all, and the editor shows no fields
-//   one end stop                     -> one pause per lap
-//   two or more end stops            -> one pause at each, per lap
+//   one end stop                     -> one pause per run
+//   two or more end stops            -> one pause at each, per run
 //
-// A route whose list closes (A…B…A) has B in the middle: B is the far terminus, the bus stands
-// there, and comes home. That pause was previously entered as an anonymous "min back" and is now
-// attached to the stop that actually causes it — which is also the stop the department marked.
+// Owner, 2026-02-19, second correction: *"We need to take into account time of both end-stops once.
+// Now it ignores the first one."* The earlier version excluded the stop the run DEPARTS from, on the
+// reasoning that the wait before the first departure is the headway rather than a turnaround. That
+// was wrong for a cycle: the bus stands at its starting terminus before it leaves again on the next
+// run, and a frequency has to pay for that standing time. Excluding it understated the cycle — and
+// so understated the fleet — on every route whose stop list does not close back on its own start.
+//
+// A route whose list closes (A…B…A) is unaffected in total: A was already counted once, on the way
+// back. What changes is the one-way list (Stop 1 … Stop 46), where Stop 1's figure is now counted
+// instead of being silently discarded.
 //
 // The default is the department's 5 minutes. It is applied when a stop has no figure of its own and
 // is NEVER written into the workspace (A8), so changing the default later changes every stop that
@@ -70,19 +78,22 @@ export function endStopIds(route) {
     return out;
 }
 
-// The PAUSES: where that time is actually spent during a run.
+// The PAUSES: where that time is actually spent during a run — once at every end stop.
 //
-// Owner: *"we don't take into account time before start of the shift"* — so arriving at the stop
-// the route STARTS from is not a pause: the vehicle is already standing there when its shift begins,
-// and the time until its first departure is the headway, not a turnaround. Every other end stop the
-// run reaches is a pause, including the last one: for A-B-A that is B after the first leg and A
-// after the second, which is exactly "A's layover applies once, after leg B-A".
+// Owner, 2026-02-19, second correction: *"We need to take into account time of both end-stops
+// once. Now it ignores the first one."* So the departure stop is included: the vehicle stands there
+// before its next run, and the cycle a frequency needs has to contain that standing time. Every end
+// stop therefore contributes exactly one pause, whatever the list does around it — the stop a closed
+// list returns to is not counted twice, and the stop a one-way list starts from is no longer
+// dropped.
 export function endStopOccurrences(route) {
     const refs = Array.isArray(route && route.stopRefs) ? route.stopRefs : [];
+    const seen = new Set();
     const out = [];
     refs.forEach((ref, index) => {
         if (!ref || !ref.id || !ref.isEndStop) return;
-        if (index === 0) return; // before the shift starts, not a turnaround
+        if (seen.has(ref.id)) return;
+        seen.add(ref.id);
         out.push({ stopId: ref.id, index });
     });
     return out;
@@ -120,17 +131,16 @@ export function setStopDwell(route, stopId, minutes) {
 export function routeDwell(route) {
     const fields = endStopIds(route);
     const occurrences = endStopOccurrences(route);
-
-    const applied = new Map();
+    const pauses = new Map();
     for (const occurrence of occurrences) {
-        applied.set(occurrence.stopId, (applied.get(occurrence.stopId) || 0) + 1);
+        pauses.set(occurrence.stopId, (pauses.get(occurrence.stopId) || 0) + 1);
     }
 
     const rows = fields.map(stopId => ({
         stopId,
         minutes: dwellForStop(route, stopId),
         entered: isDwellEntered(route, stopId),
-        appliedCount: applied.get(stopId) || 0
+        appliedCount: pauses.get(stopId) || 0
     }));
 
     const totalMinutes = rows.reduce((sum, row) => sum + row.minutes * row.appliedCount, 0);
@@ -141,10 +151,7 @@ export function routeDwell(route) {
         endStopCount: fields.length,
         pauseCount: occurrences.length,
         hasEndStops: fields.length > 0,
-        anyEntered: rows.some(r => r.entered),
-        // Every end stop earns its field, but one that the run never returns to after departing
-        // adds nothing. Worth saying out loud rather than showing a field that does nothing.
-        unusedCount: rows.filter(r => r.appliedCount === 0).length
+        anyEntered: rows.some(r => r.entered)
     };
 }
 

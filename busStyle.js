@@ -25,13 +25,23 @@ export function busColourForLevel(level) {
     return BUS_COLOURS.low;
 }
 
+// A bus has to be findable on a map that is already full of stops. Owner, 2026-02-19: *"can we make
+// bus markers larger than waypoints? Now they look identical."*
+//
+// They WERE identical: a bus was radius 7, the same as a bulk inventory stop dot, and bigger than a
+// 12 px waypoint icon only by accident. Fixing the number in one place, with the comparison written
+// down, stops the next styling pass quietly shrinking it back.
+export const BUS_RADIUS = 11;   // px, radius — 22 px across
+export const STOP_RADIUS = 7;   // px, radius — bulk inventory stop dot in mapLayers.js
+export const WAYPOINT_RADIUS = 6; // px, radius — 12 px waypoint divIcon in mapLayers.js
+
 // Leaflet circleMarker options. Unknown = hollow, so "no data" cannot look like "plenty of room".
 export function busCircleStyle(level) {
     const n = Number(level);
     if (!Number.isFinite(n) || n <= 0) {
-        return { radius: 7, color: BUS_COLOURS.unknown, weight: 2, fillColor: '#ffffff', fillOpacity: 0.9 };
+        return { radius: BUS_RADIUS, color: BUS_COLOURS.unknown, weight: 2.5, fillColor: '#ffffff', fillOpacity: 0.95 };
     }
-    return { radius: 7, color: '#212529', weight: 1.5, fillColor: busColourForLevel(n), fillOpacity: 0.95 };
+    return { radius: BUS_RADIUS, color: '#212529', weight: 2, fillColor: busColourForLevel(n), fillOpacity: 0.95 };
 }
 
 export function formatMinute(minute) {

@@ -237,9 +237,7 @@ function dwellTable(entry, dwell) {
     const rows = dwell.rows.map(row => `
         <tr class="${row.entered ? 'row-manual' : ''}">
             <td>${escapeHtml(nameOf(row.stopId))}</td>
-            <td class="hint small">${row.appliedCount === 0
-                ? 'not reached again after departure, so this time is not added'
-                : `applied ${row.appliedCount === 1 ? 'once' : row.appliedCount + ' times'} per run`}</td>
+            <td class="hint small">applied ${row.appliedCount === 1 ? 'once' : row.appliedCount + ' times'} per run</td>
             <td>
                 <input type="number" min="0" max="${MAX_DWELL_MINUTES}" step="1" style="width:74px;"
                        value="${row.entered ? row.minutes : ''}"
@@ -253,10 +251,10 @@ function dwellTable(entry, dwell) {
         <div class="editor-col-title" style="margin-top:10px;">Time standing at end stops</div>
         <div class="hint small">
             One row per end stop — the stops marked 🛑 in the route stop list, which are also where the
-            route splits into legs. Time there lengthens the cycle, so it raises the fleet a frequency
-            needs; how the time is spent does not matter.
-            Time <b>before the shift starts</b> is not counted, so arriving at the stop the run begins
-            from adds nothing — A&hellip;B&hellip;A therefore applies A once, when it comes back.
+            route splits into legs. Every one of them is counted <b>once per run</b>, including the one
+            the run starts from: the bus stands there before it leaves again, and a frequency has to pay
+            for that. Time there lengthens the cycle, so it raises the fleet a frequency needs; how the
+            time is spent does not matter.
             Blank means the department default of ${DEFAULT_DWELL_MINUTES} min.
             This route adds <b>${dwell.totalMinutes} min</b> per cycle over ${dwell.pauseCount} pause${dwell.pauseCount === 1 ? '' : 's'}.
         </div>
