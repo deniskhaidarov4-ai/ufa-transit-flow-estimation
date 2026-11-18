@@ -116,8 +116,6 @@ function renderVehicles(draft) {
     const rows = draft.vehicles.map((v, i) => {
         const caps = vehicleCapacities(v);
         const bands = levelBands(v);
-        const level4From = bands[3].min;
-        const level5From = bands[4].min;
         const unknown = v.capacity <= 0;
         return `
         <tr class="${unknown ? 'row-warn' : ''}">
@@ -129,7 +127,9 @@ function renderVehicles(draft) {
             </td>
             <td>${unknown ? '<span class="bad">not set</span>' : caps.standing}</td>
             <td>${unknown ? '—' : `${caps.total}`}</td>
-            <td class="hint small">${unknown ? 'cannot exceed level 3' : `4 at ${level4From}, 5 at ${level5From}`}</td>
+            <td class="hint small">${unknown
+                ? 'no capacity set'
+                : bands.map(b => `${b.level} to ${Math.round(b.max)}`).join(' · ')}</td>
             <td>
                 <input type="number" min="0" step="0.5" value="${draft.estimates[v.id] || ''}" placeholder="m²"
                        data-field="estimate-area" data-index="${i}" style="width:60px;"

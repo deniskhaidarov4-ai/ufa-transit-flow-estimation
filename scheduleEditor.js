@@ -14,7 +14,9 @@
 // and a vehicle is not yet a result: unmet demand arrives in 2.4.3.
 
 import { state } from './state.js';
-import { normalizeService, serviceStats, validateService, expectedWaitMinutes, MIN_HEADWAY_MIN } from './serviceSchedule.js';
+import { normalizeService, serviceStats, validateService, expectedWaitMinutes, MIN_HEADWAY_MIN, expandDepartures } from './serviceSchedule.js';
+import { routeFleet } from './busKinematics.js';
+import { layoverFor, enteredLayover, setLayover, MAX_LAYOVER_MINUTES, DEFAULT_LAYOVER_MINUTES, describeLayover } from './layovers.js';
 import { SLOT_MINUTES, timeToMinutes, minutesToTime, DEFAULT_FLAT_WINDOW } from './demandProfiles.js';
 import { findVehicle, normalizeTargetLevel, resolveService } from './operatingModel.js';
 import { segmentRows, applySegmentTime, routesSharingLink } from './routeProfile.js';
@@ -76,6 +78,7 @@ export function openScheduleEditor(preselect) {
         draft.routeState[key] = {
             service: clone(resolved.spec || blankService()),
             targetLevel: normalizeTargetLevel(entry.route.targetLevel),
+            layover: enteredLayover(state.layovers[key]),
             returnText: timesToText(resolved.spec ? resolved.spec.departuresReturn : [])
         };
     }
@@ -122,6 +125,13 @@ export function openScheduleEditor(preselect) {
                     : { base: spec, byDayType: {} };
                 if (draftEntry.targetLevel == null) delete route.targetLevel;
                 else route.targetLevel = draftEntry.targetLevel;
+                // Turnaround is part of the route's operating character, so it is saved with the
+                // service. Only written when the planner actually set a figure; an unset layover
+                // leaves no key behind rather than a zero that looks like a decision.
+                if (draftEntry.layover) {
+                    state.layovers = setLayover(state.layovers, key, draftEntry.layover.start, 'start');
+                    state.layovers = setLayover(state.layovers, key, draftEntry.layover.end, 'end');
+                }
             }
             saveWorkspace();
             return null;
@@ -157,6 +167,13 @@ export function openScheduleEditor(preselect) {
         } else if (act === 'preview') {
             const entry = draft.routes.find(r => `${r.opKey}||${r.routeKey}` === draft.selectedKey);
             openBusPreview({ opKey: entry.opKey, routeKey: entry.routeKey, service: clone(current.service) });
+        } else if (act === 'same-layover') {
+            const value = current.layover.start == null ? DEFAULT_LAYOVER_MINUTES : current.layover.start;
+            current.layover = { start: value, end: value };
+            ui.refresh();
+        } else if (act === 'clear-layover') {
+            current.layover = { start: null, end: null };
+            ui.refresh();
         } else if (act === 'reset-segment') {
             const entry = draft.routes.find(r => `${r.opKey}||${r.routeKey}` === draft.selectedKey);
             applySegmentTime(entry.route, target.dataset.from, target.dataset.to, null);
@@ -189,6 +206,14 @@ export function openScheduleEditor(preselect) {
                 const minutes = timeToMinutes(event.target.value);
                 if (Number.isFinite(minutes)) band[prop] = minutes;
             }
+        } else if (field === 'layover-start' || field === 'layover-end') {
+            const at = field === 'layover-start' ? 'start' : 'end';
+            const raw = String(event.target.value == null ? '' : event.target.value).trim();
+            // Blank means "use the department default", which is NOT the same as an entered 0.
+            const n = raw === ''
+                ? null
+                : Math.max(0, Math.min(MAX_LAYOVER_MINUTES, Math.round(Number(raw) || 0)));
+            current.layover = { ...current.layover, [at]: n };
         } else if (field === 'timetable') {
             svc.departures = parseTimes(event.target.value);
         } else if (field === 'timetable-return') {
@@ -216,6 +241,13 @@ function renderSchedule(draft) {
 
     // Travel time per link, from routeProfile so the editor and the preview cannot disagree.
     const { profile, rows: segmentRowsData } = segmentRows(entry.route);
+    // Buses needed for this frequency, counted over BOTH directions: the return runs need their
+    // own vehicles at the same time. Layover is 0 here because the department has not given a
+    // recovery time; the preview lets it be set.
+    const expanded = expandDepartures(svc);
+    const fleet = routeFleet(expanded.out, expanded.ret, profile.path, profile.speedKmH,
+        layoverFor({ [draft.selectedKey]: current.layover }, draft.selectedKey));
+    const layoverNote = describeLayover({ [draft.selectedKey]: current.layover }, draft.selectedKey);
     const travelMinutes = profile.path.totalMinutes;
     const linkCount = profile.links.length;
     const sharing = profile.links.map(l => routesSharingLink(l.fromStopId, l.toStopId, draft.selectedKey));
@@ -294,6 +326,24 @@ function renderSchedule(draft) {
                 <input type="time" step="900" value="${minutesToTime(svc.span[1])}" data-field="span-to">
             </div>
 
+            <div class="editor-btn-row">
+                <label class="field-label">Turnaround at each end</label>
+                <input type="number" min="0" max="${MAX_LAYOVER_MINUTES}" step="1" style="width:70px;"
+                       value="${current.layover.start == null ? '' : current.layover.start}" placeholder="${DEFAULT_LAYOVER_MINUTES}" data-field="layover-start"
+                       title="Recovery time at the first stop before the bus returns"> min out,
+                <input type="number" min="0" max="${MAX_LAYOVER_MINUTES}" step="1" style="width:70px;"
+                       value="${current.layover.end == null ? '' : current.layover.end}" placeholder="${DEFAULT_LAYOVER_MINUTES}" data-field="layover-end"
+                       title="Recovery time at the far terminus"> min back
+                <button class="mini-btn" data-act="same-layover" title="Use the outbound figure at both ends">= both</button>
+                <button class="mini-btn" data-act="clear-layover" title="Back to the ${DEFAULT_LAYOVER_MINUTES} minute default">reset</button>
+            </div>
+            <div class="hint small">
+                Time a bus stands at a terminus before working the other way — how it is spent does not matter.
+                It lengthens the cycle, so it raises the fleet a frequency needs. Blank means the department
+                default of ${DEFAULT_LAYOVER_MINUTES} min per end; this route is using
+                <b>${layoverNote.label}</b>${layoverNote.isDefault ? ' <span class="dim">(default, not entered for this route)</span>' : ''}. 
+            </div>
+
             ${svc.mode === 'headway' ? `
                 <div class="editor-btn-row">
                     <label class="field-label">Every</label>
@@ -339,6 +389,14 @@ function renderSchedule(draft) {
                 <div class="stat"><span>Average wait</span><strong>${wait == null ? '—' : wait.toFixed(1) + ' min'}</strong></div>
                 <div class="stat"><span>Worst gap</span><strong>${stats.maxGap == null ? '—' : stats.maxGap + ' min'}</strong></div>
                 <div class="stat"><span>Span</span><strong>${stats.spanHours.toFixed(1)} h</strong></div>
+                <div class="stat" title="Minimum fleet for both directions, including turnaround"><span>Buses needed</span><strong>${fleet.vehicles || '—'}</strong></div>
+                <div class="stat"><span>Full cycle</span><strong>${fleet.cycleMinutes == null ? '—' : fleet.cycleMinutes.toFixed(0) + ' min'}</strong></div>
+            </div>
+            <div class="hint small">
+                Buses needed counts the out <b>and</b> back runs: ${fleet.runs} runs of ${fleet.tripMinutes == null ? '—' : fleet.tripMinutes.toFixed(0) + ' min'} each need
+                ${fleet.vehicles} vehicles, because a bus that has gone out must come back. A full cycle is
+                ${fleet.cycleMinutes == null ? '—' : fleet.cycleMinutes.toFixed(0) + ' min'} (out, turn around, back, turn around).
+                That is the minimum — a real fleet also needs spares and maintenance, which this does not count.
             </div>
             <div class="hint small">
                 Average wait is computed from the departures themselves: for perfectly regular service it is half the

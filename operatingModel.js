@@ -278,7 +278,11 @@ export function validateVehicle(vehicle) {
     const caps = vehicleCapacities(vehicle);
     if (caps.seated <= 0 && caps.total <= 0) errors.push('a vehicle must carry somebody');
     if (caps.capacityMissing) errors.push('capacity is empty, so the vehicle would never show a load above level 3');
-    if (caps.capacityBelowSeats) errors.push(`capacity ${caps.capacity} is below the seat count ${caps.seated}`);
+    // Total capacity below the seat count is impossible, not merely unusual: there cannot be
+    // fewer places than seats. Equal is fine (a seats-only vehicle).
+    if (caps.capacityBelowSeats) {
+        errors.push(`total capacity ${caps.typedCapacity} is below the ${caps.seated} seats — capacity can be equal to or above the seat count, never below`);
+    }
     return { ok: errors.length === 0, errors };
 }
 

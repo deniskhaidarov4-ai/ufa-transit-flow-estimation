@@ -24,6 +24,7 @@ import {
     normalizeTargetLevel
 } from './operatingModel.js';
 import { normalizeSegmentTimes } from './segmentTimes.js';
+import { normalizeLayovers } from './layovers.js';
 
 // Each entry migrates a payload FROM the numbered version TO the next one.
 //
@@ -62,6 +63,12 @@ const PAYLOAD_MIGRATIONS = {
     // which is exactly what the previous version did, so this cannot move a bus.
     7: (payload) => {
         payload.segmentTimes = normalizeSegmentTimes(payload.segmentTimes);
+        return payload;
+    },
+    // v8 -> v9: turnaround time at each terminus. Absent means 0, which is what the previous
+    // version assumed (a bus turns around instantly), so no fleet number can move on migration.
+    8: (payload) => {
+        payload.layovers = normalizeLayovers(payload.layovers);
         return payload;
     }
 };
@@ -121,6 +128,9 @@ export function migrateWorkspacePayload(parsed) {
     // v8: normalised unconditionally as well, for the same reason as everything above — a
     // payload already at the current version can still arrive with junk in this field.
     parsed.segmentTimes = normalizeSegmentTimes(parsed.segmentTimes);
+    // v9: normalised unconditionally too, for the same reason — a payload already at the current
+    // version can still arrive with junk (or a stale route id) in this field.
+    parsed.layovers = normalizeLayovers(parsed.layovers);
     normalizeRouteOperatingFields(parsed);
     return parsed;
 }

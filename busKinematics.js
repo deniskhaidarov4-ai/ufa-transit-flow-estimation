@@ -296,3 +296,112 @@ export function peakConcurrency(departures, path, speedKmH) {
     }
     return best;
 }
+
+// The minimum number of resources that can cover a set of intervals, and the moment it peaks.
+// Each interval occupies one vehicle from its start until it finishes; a vehicle cannot begin a
+// second interval before it is free. For intervals this is exact, not an approximation: the
+// answer is the largest number in progress at the same moment.
+function minFleet(intervals) {
+    if (!intervals.length) return { vehicles: 0, peakMinute: null };
+    let vehicles = 0;
+    let peakMinute = null;
+    for (const iv of intervals) {
+        const inProgress = intervals.filter(other => other.start <= iv.start && iv.start < other.end).length;
+        if (inProgress > vehicles) { vehicles = inProgress; peakMinute = iv.start; }
+    }
+    return { vehicles, peakMinute };
+}
+
+// ── Fleet requirement ───────────────────────────────────────────
+// How many buses a service actually needs (owner asked, 2026-02-19).
+//
+// The minimum number of vehicles equals the largest number of RUNS that are in progress at the
+// same moment: each run occupies one bus from its departure until it finishes (plus layover), and
+// a bus cannot start a second run before it has finished its first. That is a standard interval
+// result, not an approximation — and it is why the answer depends on the whole timetable, not on
+// the headway alone.
+//
+// BOTH DIRECTIONS ARE COUNTED. Previous versions only counted the outbound list, which is barely
+// half the answer for a route that runs out and back: the return trips need their own buses at the
+// same time. A layover is added per run, because a bus that arrives and leaves again immediately
+// is a timetable, not an operation — we default it to 0 only because the department has not given
+// us a recovery time yet, and the caller states whichever value is used.
+// `runs` is a list of departure minutes across all directions.
+export function fleetRequirement(runs, path, speedKmH, layoverMin = 0) {
+    const travel = routeMinutes(path, speedKmH);
+    const list = Array.isArray(runs)
+        ? runs.filter(m => Number.isFinite(m)).sort((a, b) => a - b)
+        : [];
+    if (travel == null || !(travel > 0) || !list.length) {
+        return {
+            vehicles: 0, runs: 0, tripMinutes: travel,
+            layoverMinutes: Math.max(0, Number(layoverMin) || 0),
+            occupyMinutes: travel, busMinutes: 0, busHours: 0, busKm: 0, peakMinute: null
+        };
+    }
+    const layover = Math.max(0, Number(layoverMin) || 0);
+    const occupy = travel + layover;
+
+    const { vehicles, peakMinute } = minFleet(list.map(d => ({ start: d, end: d + occupy })));
+
+    return {
+        // The minimum fleet. A real fleet also has spares and maintenance, which we do not model.
+        vehicles,
+        runs: list.length,
+        tripMinutes: travel,
+        layoverMinutes: layover,
+        occupyMinutes: occupy,
+        peakMinute,
+        // What the service costs to run: the two numbers a transport department budgets with.
+        busMinutes: travel * list.length,
+        busHours: (travel * list.length) / 60,
+        busKm: (path ? path.totalKm : 0) * list.length
+    };
+}
+
+// The fleet for a route with its OWN turnaround time at each end (routes carry these now).
+// An outbound run keeps its bus until it has arrived at the far terminus AND finished the layover
+// there; a return run does the same at the near end. That asymmetry is why the two figures are
+// stored separately: a terminal with facilities and a kerbside stand are not the same place.
+//
+// A full cycle therefore lasts 2 x trip + both layovers, which is the number a scheduler works
+// with, so it is returned rather than left for the caller to add up.
+export function routeFleet(outRuns, returnRuns, path, speedKmH, layover = null) {
+    const travel = routeMinutes(path, speedKmH);
+    const lo = {
+        start: Math.max(0, Number(layover && layover.start) || 0),
+        end: Math.max(0, Number(layover && layover.end) || 0)
+    };
+    const out = (Array.isArray(outRuns) ? outRuns : []).filter(m => Number.isFinite(m));
+    const back = (Array.isArray(returnRuns) ? returnRuns : []).filter(m => Number.isFinite(m));
+    const cycleMinutes = travel == null ? null : travel * 2 + lo.start + lo.end;
+    const runs = out.length + back.length;
+
+    if (travel == null || !(travel > 0) || !runs) {
+        return {
+            vehicles: 0, runs, outRuns: out.length, returnRuns: back.length,
+            tripMinutes: travel, layover: lo, cycleMinutes,
+            peakMinute: null, busMinutes: 0, busHours: 0, busKm: 0
+        };
+    }
+
+    const intervals = [
+        ...out.map(d => ({ start: d, end: d + travel + lo.end })),
+        ...back.map(d => ({ start: d, end: d + travel + lo.start }))
+    ];
+    const { vehicles, peakMinute } = minFleet(intervals);
+
+    return {
+        vehicles,
+        runs,
+        outRuns: out.length,
+        returnRuns: back.length,
+        tripMinutes: travel,
+        layover: lo,
+        cycleMinutes,
+        peakMinute,
+        busMinutes: travel * runs,
+        busHours: (travel * runs) / 60,
+        busKm: (path ? path.totalKm : 0) * runs
+    };
+}

@@ -21,7 +21,7 @@ export { POI_CATEGORIES };
 //      route applies to every route that uses the same link (owner, 2026-02-19). Additive: absent
 //      means "derive from length ÷ speed", which is what every workspace did before, so an old
 //      workspace loads and moves its buses exactly as it did.
-export const SCHEMA_VERSION = 8;
+export const SCHEMA_VERSION = 9;
 
 // v6: how many non-residential people one unit of building of a given category
 // accounts for. Eight divisors, not one: a person in a factory catchment implies a
@@ -143,6 +143,11 @@ export const state = {
     // derive from the link length and the speed. Never written with a derived value — that
     // would freeze today's speed into the data and stop a speed change from taking effect.
     segmentTimes: {},
+    // v9: turnaround time at each terminus, in MINUTES, keyed by route id: { start, end }.
+    // Part of the duty cycle, so it changes how many buses a frequency needs. Defaults to 0 and
+    // is a PLACEHOLDER — we have no recovery-time figure from the department, and inventing one
+    // would inflate every fleet number in the tool.
+    layovers: {},
     modelVersion: 1,
     gridsVersion: 0,          // v2.3.11.1 — bumped by computeEffectiveGrids, read by drawActiveGridLayer
     segmentCache: {},

@@ -16,7 +16,8 @@
 // model, and the same typed value applies on every other route over that link.
 
 import { state } from './state.js';
-import { busesOnRoute, previewSummary, routeMinutes } from './busKinematics.js';
+import { busesOnRoute, previewSummary, routeMinutes, routeFleet } from './busKinematics.js';
+import { layoverFor, describeLayover } from './layovers.js';
 import { buildRouteProfile } from './routeProfile.js';
 import { serviceStats, normalizeService, expandDepartures } from './serviceSchedule.js';
 import { minutesToTime } from './demandProfiles.js';
@@ -69,7 +70,20 @@ export function openBusPreview({ opKey, routeKey, service }) {
     // NOT svc.departures: that array is only populated in timetable mode. A headway service is
     // expanded into departures by expandDepartures(), and using the raw array meant a headway
     // route drew no buses at all — which looked exactly like "this route has no service".
-    const departures = expandDepartures(svc).out;
+    const expanded = expandDepartures(svc);
+    const departures = expanded.out;
+    const returnDepartures = expanded.ret;
+
+    // Fleet over BOTH directions: a bus that runs out must come back, so the return trips need
+    // their own vehicles at the same time. Counting one direction only would roughly halve it.
+    // Turnaround comes from the route's own figures (set in the route service editor), not from a
+    // number typed here: one home for a data point, or the preview and the saved data disagree.
+    const serviceKey = `${opKey}||${routeKey}`;
+    const layover = layoverFor(state.layovers, serviceKey);
+    const layoverNote = describeLayover({ [serviceKey]: layover }, serviceKey);
+    function fleetNow() {
+        return routeFleet(departures, returnDepartures, path, speed, layover);
+    }
 
     const WIDTH = 760, HEIGHT = 420, PAD = 26;
     const project = path.points.length ? projector(path, WIDTH, HEIGHT, PAD) : null;
@@ -113,8 +127,17 @@ export function openBusPreview({ opKey, routeKey, service }) {
         <div class="stat-strip">
             <div class="stat"><span>Route length</span><strong>${summary.totalKm.toFixed(2)} km</strong></div>
             <div class="stat"><span>One-way trip</span><strong>${summary.tripMinutes == null ? '—' : summary.tripMinutes.toFixed(0) + ' min'}</strong></div>
-            <div class="stat"><span>Departures</span><strong>${summary.departures}</strong></div>
-            <div class="stat"><span>Vehicles at busiest minute</span><strong>${summary.concurrentAtPeak}</strong></div>
+            <div class="stat"><span>Departures each way</span><strong>${summary.departures}</strong></div>
+            <div class="stat"><span>Buses needed</span><strong id="bpFleet">—</strong></div>
+            <div class="stat"><span>Bus-hours / day</span><strong id="bpBusHours">—</strong></div>
+            <div class="stat"><span>Bus-km / day</span><strong id="bpBusKm">—</strong></div>
+        </div>
+
+        <div class="hint small">
+            Turnaround: <b>${escapeHtml(layoverNote.label)}</b>${layoverNote.isDefault
+                ? ' (the department default — this route has no figure of its own)'
+                : ''}. Set it in the route service editor: it is part of the route's data, so this screen
+            only reports it.
         </div>
 
         <div class="hint small">
@@ -124,7 +147,7 @@ export function openBusPreview({ opKey, routeKey, service }) {
             Speed ${summary.speedKmH} km/h ${profile.speedSourced ? '(set on this route)' : '(global model constant — this route has no speed of its own)'}.
             Assumptions: ${escapeHtml(summary.assumptions.join('; '))}.
             ${summary.straightSegments ? `<b>${summary.straightSegments} of ${summary.segments} segments have no road geometry and are drawn straight.</b>` : ''}
-            ${summary.concurrentAtPeak > 1 ? `With a ${stats.spanHours.toFixed(1)} h span and ${summary.tripMinutes.toFixed(0)} min trips, ${summary.concurrentAtPeak} vehicles are on the road at once — that is the fleet you need for this frequency.` : ''}
+            <div id="bpFleetNote" class="hint small"></div>
         </div>
 
         <div class="modal-actions" style="margin-top:8px;display:flex;gap:6px;">
@@ -181,7 +204,36 @@ export function openBusPreview({ opKey, routeKey, service }) {
         playBtn.textContent = '▶️ Play';
     }
 
+    function paintFleet() {
+        const fleet = fleetNow();
+        const fleetEl = overlay.querySelector('#bpFleet');
+        const hoursEl = overlay.querySelector('#bpBusHours');
+        const kmEl = overlay.querySelector('#bpBusKm');
+        const noteEl = overlay.querySelector('#bpFleetNote');
+        if (fleetEl) fleetEl.textContent = fleet.vehicles ? String(fleet.vehicles) : '—';
+        if (hoursEl) hoursEl.textContent = fleet.busHours ? fleet.busHours.toFixed(1) + ' h' : '—';
+        if (kmEl) kmEl.textContent = fleet.busKm ? Math.round(fleet.busKm).toLocaleString() + ' km' : '—';
+        if (noteEl) {
+            if (!fleet.vehicles) {
+                noteEl.textContent = 'No departures to count.';
+            } else {
+                const turn = fleet.layover.start + fleet.layover.end;
+                const turnNote = turn > 0
+                    ? `, each kept ${fleet.layover.start} min at one end and ${fleet.layover.end} min at the other`
+                    : ', with no turnaround time entered';
+                noteEl.innerHTML =
+                    `<b>${fleet.vehicles} buses</b> is the minimum that can run this timetable: ${fleet.runs} runs ` +
+                    `(${departures.length} out, ${returnDepartures.length} back) of ${fleet.tripMinutes.toFixed(0)} min each${turnNote}. ` +
+                    (fleet.cycleMinutes != null ? `A full cycle is ${fleet.cycleMinutes.toFixed(0)} min. ` : '') +
+                    `That is the smallest fleet where no run ever starts before the bus that would serve it is free. ` +
+                    `A real fleet needs more for spares and maintenance, which this does not model.` +
+                    (expanded.assumedReturn ? ' Incoming times are assumed to mirror outgoing, so the return runs are counted as if they were real.' : '');
+            }
+        }
+    }
+
     slider.addEventListener('input', () => { stopPlay(); paint(Number(slider.value)); });
+
 
     playBtn.addEventListener('click', () => {
         if (timer) { stopPlay(); return; }
@@ -222,4 +274,5 @@ export function openBusPreview({ opKey, routeKey, service }) {
 
     document.body.appendChild(overlay);
     paint(Number(slider.value));
+    paintFleet();
 }

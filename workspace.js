@@ -52,6 +52,7 @@ function blankWorkspacePayload(name, currentUserEmail) {
         // v8: no per-segment times until somebody types one; every link derives from its
         // length and the speed, which is the pre-2.4 behaviour.
         segmentTimes: {},
+        layovers: {},
         placeNameOverrides: {},
         allocationSensitivity: 5,
         _migratedBeta0_2_3_1: false
