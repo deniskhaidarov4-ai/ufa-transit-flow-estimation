@@ -10,6 +10,7 @@ Thumbs.db
 # Session notes — local only, never published to the public Space repo
 AGENTS.md
 ROADMAP.md
+HANDOFF-*.md
 
 # Python bytecode from dev/ tooling
 __pycache__/
