@@ -15,6 +15,8 @@ import { computeDemandZones } from './demandzones.js';
 import { getDemandRate, getDemandPlaceOD, isDemandModelEnabled } from './demandwiring.js';
 import { computePlaces } from './places.js';
 import { isDemandLayer, isPopulationLayer, gridLayerLabel } from './layerKeys.js';
+import { selectPartners, cellSkew, placeCentroids, partnerEntries, flowThresholds, flowColor, pairDirectionalArrows } from './desireLines.js';
+import { drawDesireLines, clearDesireLines } from './desireLayer.js';
 
 // ── Grid Inspector feedback (v2.3.11.1, A10) ──
 function showInspectorHint() {
@@ -110,6 +112,9 @@ export function openDemandZoneInspector(latlng) {
         ? 2 * (Number(attractionTours?.[zoneIndex]) || 0)
         : 0;
     const trips = productionOneWay + attractionOneWay;
+    // Which way this cell leans. Reported because a residential block and an office block
+    // are both "demand" on a heatmap, and only this tells them apart.
+    const skew = cellSkew(productionOneWay, attractionOneWay);
     const area = zone.areaKm2 > 0 ? zone.areaKm2 : 0;
     const originDensity = area > 0 ? productionOneWay / area : 0;
     const destinationDensity = area > 0 ? attractionOneWay / area : 0;
@@ -126,8 +131,70 @@ export function openDemandZoneInspector(latlng) {
             ${Math.round(zone.poiCount).toLocaleString()} POI · ${zone.attractionMass.toLocaleString(undefined, {maximumFractionDigits: 1})} attraction<br>
             ${zone.areaKm2.toFixed(2)} km² · ${Math.round(attrDensity).toLocaleString()} attraction/km²
         </div>
+        <div style="margin-top:6px;padding-top:5px;border-top:1px solid #e9ecef;">
+            <b>This cell:</b> ${skew.label}
+            <div style="margin-top:3px;display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
+                <span style="font-size:10px;color:#6c757d;">Lines to cells carrying</span>
+                <button class="mini-btn" data-desire="0.5" style="padding:1px 6px;" ${wiring?.ready ? '' : 'disabled'}>50%</button>
+                <button class="mini-btn" data-desire="0.8" style="padding:1px 6px;" ${wiring?.ready ? '' : 'disabled'}>80%</button>
+                <button class="mini-btn" data-desire="clear" style="padding:1px 6px;" ${wiring?.ready ? '' : 'disabled'}>✕</button>
+            </div>
+            <div data-desire-note style="font-size:9px;color:#6c757d;margin-top:2px;">arrowheads point to the destination side · none means the pair is evenly matched</div>
+        </div>
     </div>`;
     L.popup().setLatLng(latlng).setContent(html).openOn(map);
+
+    // One of the few popups with actions: attach after openOn, when the element exists.
+    const popupEl = map.getContainer().querySelector('.leaflet-popup-content');
+    if (popupEl && wiring?.ready) {
+        const centroids = placeCentroids(wiring);
+        const entries = partnerEntries(wiring, zoneIndex, centroids);
+        // Same ramp and banding idea as the heatmaps, over every pair flow in the matrix,
+        // so a dark line means the same thing whichever cell it is drawn from.
+        const thresholds = flowThresholds(wiring);
+
+        // A partner PLACE's character comes from the zone it primarily serves, so both ends
+        // of the arrow comparison are in the same unit (tour ends).
+        const placeToZone = new Map();
+        (wiring.mapping || []).forEach((placeId, index) => {
+            if (placeId && !placeToZone.has(placeId)) placeToZone.set(placeId, index);
+        });
+        const partnerSkew = new Map();
+        for (const entry of entries) {
+            const index = placeToZone.get(entry.id);
+            if (index == null) continue;
+            partnerSkew.set(entry.id, cellSkew(
+                (wiring.zoneProductionTours || [])[index],
+                (wiring.zoneAttractionToursAll || [])[index]
+            ));
+        }
+
+        popupEl.querySelectorAll('[data-desire]').forEach(btn => {
+            btn.addEventListener('click', (ev) => {
+                ev.preventDefault();
+                if (btn.dataset.desire === 'clear') { clearDesireLines(); return; }
+                const selection = selectPartners(entries, Number(btn.dataset.desire));
+                const decorated = selection.partners.map(p => {
+                    const other = partnerSkew.get(p.id);
+                    const arrow = other
+                        ? pairDirectionalArrows(skew.originShare, other.originShare)
+                        : { arrows: 0, direction: 'none' };
+                    return Object.assign({}, p, {
+                        color: flowColor(p.value, thresholds),
+                        arrows: arrow.arrows,
+                        direction: arrow.direction
+                    });
+                });
+                drawDesireLines({ from: zone.centroid, partners: decorated });
+                const note = popupEl.querySelector('[data-desire-note]');
+                if (note) {
+                    note.textContent = selection.considered
+                        ? `${selection.partners.length} of ${selection.considered} partner cells = ${(selection.covered * 100).toFixed(0)}% of this cell's flows`
+                        : 'no partner flows to draw';
+                }
+            });
+        });
+    }
 }
 
 export function openGridInspector(latlng) {

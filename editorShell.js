@@ -56,7 +56,54 @@ export function openEditor({
 
     let dirty = false;
 
+    // A refresh replaces body.innerHTML, which destroys the input the planner is typing in
+    // and throws the cursor away after one keystroke (reported on the Vehicles modal, owner
+    // 2026-02-19: "don't let us put more than a single digit at a time"). Capture the caret,
+    // re-render, put it back. Central on purpose: every editor that refreshes live would
+    // otherwise need its own copy of this, and one of them would get it wrong.
+    function captureFocus() {
+        const el = document.activeElement;
+        if (!el || !body.contains(el)) return null;
+        const snap = {
+            field: el.dataset ? (el.dataset.field ?? null) : null,
+            index: el.dataset ? (el.dataset.index ?? null) : null,
+            id: el.id || null
+        };
+        try {
+            snap.start = el.selectionStart;
+            snap.end = el.selectionEnd;
+            snap.direction = el.selectionDirection;
+        } catch (e) {
+            // <input type="number"> throws on the selection API in some browsers.
+        }
+        return snap;
+    }
+
+    function restoreFocus(snap) {
+        if (!snap) return;
+        let el = null;
+        if (snap.field != null && snap.index != null) {
+            el = body.querySelector(`[data-field="${snap.field}"][data-index="${snap.index}"]`);
+        } else if (snap.id) {
+            el = body.querySelector(`#${snap.id}`);
+        }
+        if (!el) return;
+        try { el.focus({ preventScroll: true }); } catch (e) { try { el.focus(); } catch (e2) { return; } }
+        if (Number.isFinite(snap.start) && Number.isFinite(snap.end)) {
+            try {
+                el.setSelectionRange(snap.start, snap.end, snap.direction || 'none');
+                return;
+            } catch (e) {
+                // A number field carries no selection range — fall through.
+            }
+        }
+        // Re-assigning the value puts the caret at the END, so the next digit appends
+        // instead of landing in front of the one just typed. This is the Vehicles fix.
+        try { el.value = el.value; } catch (e) { /* nothing else to do */ }
+    }
+
     function refresh() {
+        const focusSnap = captureFocus();
         body.innerHTML = render(draft, refresh);
         const problems = (validate ? validate(draft) : []) || [];
         if (problems.length) {
@@ -76,6 +123,7 @@ export function openEditor({
             saveBtn.style.opacity = '1';
             saveBtn.textContent = saveLabel;
         }
+        restoreFocus(focusSnap);
         // Save is also the "there is a problem" affordance when something is wrong but the
         // editor wants to explain rather than block; not used by 2.4.1 editors, kept simple.
     }

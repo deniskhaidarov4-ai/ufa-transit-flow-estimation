@@ -45,8 +45,9 @@ import { buildDemandPlaceOD } from './demandwiring.js';
 import { routeLayerKey, isDemandLayer, isPopulationLayer, gridLayerLabel } from './layerKeys.js';
 import { getInteractionMode, setInteractionModeState, onInteractionModeChange } from './interactionMode.js';
 import { baselineRowForLatitude } from './demandzones.js';
-import { demandBinThresholds, tripBin } from './demandBins.js';
-import { logitShares, proportionalShares } from './allocationMath.js';
+import { demandBinThresholds, tripBin, TRIP_COLORS } from './demandBins.js';
+import { logitShares, proportionalShares, timePenalisedShares } from './allocationMath.js';
+import { selectPartners, cellSkew, pairDirectionalArrows, flowColor, MAX_PAIR_ARROWS } from './desireLines.js';
 import { encodeWorkspaceData, decodeWorkspaceData, encodeWorkspaceForStorage, decodeChunkedWorkspace, isChunkedManifest, sha256Hex, byteLength, describeStorageUsage, FIRESTORE_DOC_LIMIT, FIRESTORE_SAFE_BYTES, SHARD_THRESHOLD_BYTES, DEFAULT_CHUNK_CHARS } from './workspaceCodec.js';
 import { escapeHtml } from './utils.js';
 import { updateStorageMeter } from './storageMeter.js';
@@ -340,6 +341,33 @@ check('demand bins', 'a flat distribution still bins without empty colours', () 
     return `${t.length} usable edges from a nearly flat sample`;
 });
 
+check('demand bins', 'seven classes split the tail into equal-ratio bands', () => {
+    // Owner, 2026-02-19: high-value zones had no contrast, worst of all on total trip
+    // density. The tail above the top decile is now four classes of equal RATIO instead of
+    // one class covering everything above q97 — a class that spans an order of magnitude
+    // in value on this data.
+    const values = [];
+    for (let i = 0; i < 100; i++) values.push(1 + (40 * i) / 100);
+    for (let i = 0; i < 25; i++) values.push(40 + (480 * i) / 25);
+    for (let i = 0; i < 15; i++) values.push(520 + (3600 * i) / 15);
+    for (let i = 0; i < 7; i++) values.push(4100 + (11000 * i) / 7);
+    for (let i = 0; i < 3; i++) values.push(15000 + (84000 * i) / 3);
+    const t = demandBinThresholds(values, 7);
+    assert(t.length === 6, `expected 6 edges, got ${t.length}`);
+    assert(t.every((v, i) => i === 0 || v > t[i - 1]), 'edges are not strictly increasing');
+    const ratioA = t[4] / t[3];
+    const ratioB = t[5] / t[4];
+    assert(close(ratioA, ratioB, 1e-6), `tail classes are not equal-ratio: ${ratioA} vs ${ratioB}`);
+    assert(ratioA > 1, 'the tail must widen monotonically');
+    const topShare = values.filter(v => v > t[5]).length / values.length;
+    assert(topShare <= 0.05, `the top class holds ${(topShare * 100).toFixed(0)}% of zones`);
+    for (const v of values) {
+        const b = tripBin(v, t);
+        assert(b >= 0 && b <= 6, `value ${v} binned to ${b}`);
+    }
+    return `${ratioA.toFixed(2)}× tail steps · top class ${(topShare * 100).toFixed(0)}% of zones`;
+});
+
 check('allocation', 'logit route shares partition each OD pair', () => {
     for (const costs of [[10], [10, 20], [5, 6, 30], [0, 0, 0]]) {
         const shares = logitShares(costs, 0.15);
@@ -358,6 +386,104 @@ check('allocation', 'stop-pair weights partition each route share', () => {
         assert(shares.every(s => s >= 0 && s <= 1), `bad share in ${weights}`);
     }
     return 'weights → shares sum to 1';
+});
+
+check('allocation', 'a slower stop variant of the same place earns less ridership', () => {
+    // The spoon/lasso route: one place served TWICE inside one leg — B1 ten minutes away and
+    // B2 the far side of the loop. These variants used to be weighted by population ×
+    // attraction alone, so the detour earned the same ridership as the short ride, while the
+    // route itself was priced at its FASTEST variant by the place-pair logit. The disutility
+    // is the EXCESS over the fastest variant, which is what makes equal times an exact no-op.
+    const w = [2000000, 2000000];
+    const equal = timePenalisedShares(w, [12, 12], 0.15);
+    const plain = proportionalShares(w);
+    assert(equal.every((s, i) => s === plain[i]), 'equal ride times must move nothing at all');
+
+    const spoon = timePenalisedShares(w, [10, 185], 0.15);
+    assert(close(spoon.reduce((a, b) => a + b, 0), 1, 1e-12), 'shares must still partition the pair');
+    assert(spoon[0] > 0.999999 && spoon[1] < 1e-6,
+        `the far variant kept ${(spoon[1] * 100).toFixed(4)}% of the pair`);
+
+    const mild = timePenalisedShares(w, [10, 30], 0.15);
+    assert(close(mild[1], 0.0474, 1e-3),
+        `30 min against 10 min should keep about 4.7%, got ${(mild[1] * 100).toFixed(2)}%`);
+
+    assert(timePenalisedShares([5], [40], 0.15).length === 1, 'a single variant is not a choice');
+    // Zero weights must collapse onto the FASTEST variant, never spread evenly over the pair.
+    const zero = timePenalisedShares([0, 0], [40, 10], 0.15);
+    assert(zero[1] === 1 && zero[0] === 0,
+        `zero weights collapsed to ${zero.join('/')} instead of the fastest variant`);
+    return `10 vs 185 min → ${(spoon[0] * 100).toFixed(2)}% / ${(spoon[1] * 100).toFixed(4)}%`;
+});
+
+check('desire lines', 'cumulative coverage selects the cells that carry the share', () => {
+    // Owner's rule: draw the partners that together carry 50% or 80% of the cell's flows,
+    // not the top N. The partner that CROSSES the threshold is included, so the drawn set
+    // always covers at least the share asked for.
+    const entries = [
+        { id: 'a', value: 40 }, { id: 'b', value: 30 }, { id: 'c', value: 20 },
+        { id: 'd', value: 6 }, { id: 'e', value: 4 }
+    ];
+    const half = selectPartners(entries, 0.5);
+    assert(half.partners.length === 2, `50% took ${half.partners.length} partners`);
+    assert(half.covered >= 0.5, `50% covered only ${half.covered}`);
+    assert(half.partners[0].id === 'a' && half.partners[1].id === 'b', 'partners are not ranked by flow');
+
+    const eighty = selectPartners(entries, 0.8);
+    assert(eighty.partners.length === 3, `80% took ${eighty.partners.length} partners`);
+    assert(eighty.covered >= 0.8 && eighty.covered < 0.95, `80% covered ${eighty.covered}`);
+
+    const capped = selectPartners(entries, 0.99, 2);
+    assert(capped.partners.length === 2 && capped.reached === false && capped.capped === true,
+        'a capped selection must report that it did not reach the threshold');
+
+    const none = selectPartners([], 0.5);
+    assert(none.partners.length === 0 && none.reached === false, 'empty input must not report coverage');
+    return `50% → ${half.partners.length} partners (${(half.covered * 100).toFixed(0)}%), 80% → ${eighty.partners.length} (${(eighty.covered * 100).toFixed(0)}%)`;
+});
+
+check('desire lines', 'a cell reads as an origin, a destination, or neither', () => {
+    assert(cellSkew(800, 200).kind === 'origin', 'a production-heavy cell must read as an origin');
+    assert(cellSkew(200, 800).kind === 'destination', 'an attraction-heavy cell must read as a destination');
+    assert(cellSkew(510, 490).kind === 'balanced', 'an even cell must read as balanced');
+    assert(cellSkew(0, 0).kind === 'unknown', 'a cell with no trips must not be classified');
+    const lean = cellSkew(800, 200);
+    assert(close(lean.originShare, 0.8, 1e-12), 'the origin share is wrong');
+    assert(lean.label.includes('ORIGIN'), 'the label must say which way the cell leans');
+    return `800/200 → ${lean.kind} (${(lean.originShare * 100).toFixed(0)}% origins)`;
+});
+
+check('desire lines', 'arrowheads count the origin/destination dichotomy of a pair', () => {
+    // An indicator of CHARACTER, not of flow asymmetry: the pair flow is symmetric today.
+    // A residential cell against an office cell points one way, an evenly matched pair
+    // carries none, and more arrowheads mean a stronger gap.
+    const even = pairDirectionalArrows(0.5, 0.5);
+    assert(even.arrows === 0 && even.direction === 'none', 'an evenly matched pair must carry no arrowheads');
+    const near = pairDirectionalArrows(0.5, 0.62);
+    assert(near.arrows === 0, `a pair inside the tolerance must carry no arrowheads, got ${near.arrows}`);
+    const mild = pairDirectionalArrows(0.62, 0.30);
+    assert(mild.arrows === 1 && mild.direction === 'self-to-partner',
+        `expected one arrow towards the partner, got ${JSON.stringify(mild)}`);
+    const strong = pairDirectionalArrows(0.95, 0.05);
+    assert(strong.arrows === MAX_PAIR_ARROWS, `the widest gap must carry ${MAX_PAIR_ARROWS} arrowheads, got ${strong.arrows}`);
+    const reversed = pairDirectionalArrows(0.05, 0.95);
+    assert(reversed.direction === 'partner-to-self', 'the direction must reverse with the gap');
+    assert(strong.arrows > mild.arrows, 'a wider gap must mean more arrowheads');
+    return `gap 0.32 → ${mild.arrows} arrow, gap 0.90 → ${strong.arrows}, even → 0`;
+});
+
+check('desire lines', 'line colour follows the heatmap ramp', () => {
+    const values = [];
+    for (let i = 1; i <= 40; i++) values.push(i * i);   // a heavy tail, like pair flows
+    const thresholds = demandBinThresholds(values, TRIP_COLORS.length);
+    const small = flowColor(1, thresholds);
+    const large = flowColor(1600, thresholds);
+    assert(Array.isArray(small) && small.length === 3, 'a colour must be an rgb triple');
+    assert(small.join() !== large.join(), 'a tiny and a huge flow must not share a colour');
+    const bins = [1, 10, 100, 400, 1600].map(v => tripBin(v, thresholds));
+    assert(bins.every((b, i) => i === 0 || b >= bins[i - 1]), 'the ramp must not run backwards');
+    assert(bins[bins.length - 1] === TRIP_COLORS.length - 1, 'the largest flow must reach the darkest class');
+    return `1 → rgb(${small.join(',')}) · 1600 → rgb(${large.join(',')})`;
 });
 
 // ── Schema v6: per-category ghost/attraction scale ───────────────
@@ -1131,6 +1257,40 @@ check('editors', 'a vehicle with no capacity cannot be saved', () => {
         assert(!('standing' in saved) && !('total' in saved) && !('standingAreaM2' in saved),
             `derived fields must not be persisted, got ${Object.keys(saved).join(',')}`);
         return 'refused empty, accepted 30 seats / 66 capacity';
+    } finally {
+        document.querySelectorAll('.editor-overlay').forEach(n => n.remove());
+        state.vehicleLibrary = snapshot;
+    }
+});
+
+check('editors', 'typing a multi-digit number does not lose the field', () => {
+    // Owner, 2026-02-19: the Vehicles modal dropped the cursor after every single digit,
+    // because each keystroke re-rendered the whole body and destroyed the input element.
+    // The editor shell now restores focus and caret after a refresh.
+    const snapshot = state.vehicleLibrary;
+    state.vehicleLibrary = [];
+    try {
+        openVehicleEditor();
+        document.querySelector('#vehicleEditorModal [data-act="add-vehicle"]').click();
+        const sel = `#vehicleEditorModal [data-field="capacity"][data-index="0"]`;
+        const first = document.querySelector(sel);
+        assert(!!first, 'the capacity field is missing');
+        first.focus();
+        assert(document.activeElement === first,
+            'this environment refused focus(), so the check cannot run here');
+        first.value = '6';
+        first.dispatchEvent(new Event('input', { bubbles: true }));
+        const second = document.querySelector(sel);
+        assert(second !== first, 'the body was not re-rendered, so this check proves nothing');
+        assert(second.value === '6', `the first digit was lost (value ${second.value})`);
+        assert(document.activeElement === second,
+            'the cursor was thrown out of the field by the re-render');
+        second.value = '66';
+        second.dispatchEvent(new Event('input', { bubbles: true }));
+        const third = document.querySelector(sel);
+        assert(third.value === '66', `the number was lost after two digits (value ${third.value})`);
+        assert(document.activeElement === third, 'focus was lost on the second digit');
+        return '6 → 66 with the field still focused';
     } finally {
         document.querySelectorAll('.editor-overlay').forEach(n => n.remove());
         state.vehicleLibrary = snapshot;

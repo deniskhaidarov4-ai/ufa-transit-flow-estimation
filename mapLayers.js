@@ -13,6 +13,7 @@ import { baselineGrid, rawPoiGrid, attractionPoiGrid } from './baseline.js';
 import { computeDemandZones } from './demandzones.js';
 import { getDemandRate, getDemandPlaceOD, isDemandModelEnabled } from './demandwiring.js';
 import { TRIP_COLORS, demandBinThresholds, tripBin } from './demandBins.js';
+import { clearDesireLines } from './desireLayer.js';
 import { computePlaces } from './places.js';
 import { routeLayerKey, isDemandLayer } from './layerKeys.js';
 
@@ -125,11 +126,14 @@ function showDemandLegend(thresholds, layerType) {
     const meta = demandLayerMeta(layerType);
     const fmt = v => Math.round(v).toLocaleString();
     const labels = [];
+    // A degenerate sample can yield fewer edges than colours - 1, so index defensively:
+    // an out-of-range read would print "NaN" in the legend of an otherwise fine layer.
+    const edge = (k) => thresholds[Math.max(0, Math.min(k, thresholds.length - 1))] ?? 0;
     for (let i = 0; i < TRIP_COLORS.length; i++) {
         let range;
-        if (i === 0) range = `≤ ${fmt(thresholds[0] ?? 0)}`;
-        else if (i === TRIP_COLORS.length - 1) range = `> ${fmt(thresholds[thresholds.length - 1] ?? 0)}`;
-        else range = `${fmt(thresholds[i - 1])}–${fmt(thresholds[i])}`;
+        if (i === 0) range = `≤ ${fmt(edge(0))}`;
+        else if (i === TRIP_COLORS.length - 1) range = `> ${fmt(edge(thresholds.length - 1))}`;
+        else range = `${fmt(edge(i - 1))}–${fmt(edge(i))}`;
         const c = TRIP_COLORS[i];
         labels.push(`<div style="display:flex;align-items:center;gap:6px;margin-top:3px;">
             <span style="display:inline-block;width:14px;height:10px;background:rgb(${c[0]},${c[1]},${c[2]});border:1px solid rgba(0,0,0,.2);"></span>
@@ -254,20 +258,6 @@ export function updateAllLayerVisibilities() {
     if (!map.hasLayer(popupCatchmentLayer)) map.addLayer(popupCatchmentLayer);
 }
 
-function computeVisibleStopIds() {
-    const ids = new Set();
-    for (let op in state.operators) {
-        if (!state.operators[op].visible) continue;
-        const routes = state.operators[op].routes || {};
-        for (let rte in routes) {
-            const route = routes[rte];
-            if (!route.visible) continue;
-            route.stopRefs.forEach(r => ids.add(r.id));
-        }
-    }
-    return ids;
-}
-
 function renderPopupData(s) {
     let html = `<b>${escapeHtml(s.name || 'Stop')}</b><br>`;
 
@@ -318,6 +308,9 @@ function renderPopupData(s) {
 // changes), so the visual overlay stays in sync with the inspector.
 // ─────────────────────────────────────────────────────────────
 export function drawActiveGridLayer() {
+    // Desire lines describe the layer the planner was looking at. Any layer change
+    // invalidates them, and a line left sitting on a different layer would be a lie.
+    clearDesireLines();
     if (activeGridLayerInstance && map.hasLayer(activeGridLayerInstance)) {
         map.removeLayer(activeGridLayerInstance);
     }
@@ -466,7 +459,6 @@ export function drawAllRoutes() {
 
     const canEditGlobally = !state.isViewingShared && !state.isWorkspaceLocked;
     const canEditActive = window.canEditActiveRoute();
-    const visibleStopIds = computeVisibleStopIds();
     const usedStopIds = buildUsedStopIdSet();
 
     if (state.showCatchment) {
@@ -514,12 +506,21 @@ export function drawAllRoutes() {
             : [];
         const firstStopId = activeRefs.length > 0 ? activeRefs[0].id : null;
         const isRouteClosed = activeRefs.length >= 2 && activeRefs[0].id === activeRefs[activeRefs.length - 1].id;
+        // With inventory mode OFF the map shows the ACTIVE ROUTE's stops and nothing else,
+        // and shows none when no route is active (owner, 2026-02-19). The previous rule was
+        // the union of every VISIBLE route's stops, so in a normal workspace — where every
+        // stop belongs to some visible route — the inventory toggle appeared to add and
+        // remove only the handful of orphan stops, which is not what it is for. Inventory
+        // mode is now the only way to see the rest of the network, and that is its job.
+        // Trade-off, accepted: with inventory off a stop of a neighbouring route can no
+        // longer be dragged without selecting that route first.
+        const activeStopIdSet = new Set(activeRefs.map(r => r && r.id).filter(Boolean));
 
         for (let id in state.stopDatabase) {
             try {
                 const s = state.stopDatabase[id];
                 if (isNaN(s.lat) || isNaN(s.lon)) continue;
-                const renderable = state.inventoryMode || visibleStopIds.has(id);
+                const renderable = state.inventoryMode || activeStopIdSet.has(id);
                 if (!renderable) continue;
                 let isUsedByActive = false;
                 if (state.activeRouteName && state.activeOperatorName) {

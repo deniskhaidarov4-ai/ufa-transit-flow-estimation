@@ -3,7 +3,7 @@ import { getRoadDistance } from './geo.js';
 import { computePlaces, computeRawOD, computeRawODSignature } from './places.js';
 import { getSegmentGeometry } from './api.js';
 import { getDemandPlaceOD, getDemandWiringSignature, isDemandModelEnabled } from './demandwiring.js';
-import { logitShares, proportionalShares } from './allocationMath.js';
+import { logitShares, timePenalisedShares } from './allocationMath.js';
 
 export function getValidSegments(routeStopRefs) {
     if (!Array.isArray(routeStopRefs)) return [];
@@ -217,6 +217,14 @@ function computeAllAllocations() {
     const demandOD = active.matrix;
     const placeOfStop = buildPlaceOfStop(places);
 
+    // Value of time. ONE declaration, used by two decisions: which ROUTE a passenger takes
+    // (the place-pair logit) and which STOP of a place they use when one route serves that
+    // place more than once inside a leg (timePenalisedShares). A minute must cost the same
+    // in both, or the model can prefer a route for being fast and then put its passengers
+    // on that route's slow variant — which is exactly the spoon-route defect.
+    const sensitivity = state.allocationSensitivity ?? 5;
+    const beta = sensitivity * 0.03;
+
     const routeStructs = {};
     const pairCompetitors = {};
     const allocByCell = {};
@@ -281,7 +289,11 @@ function computeAllAllocations() {
                         const raw = demandOD[oPlace]?.[dPlace] || 0;
                         if (raw <= 0) continue;
                         const pairs = pairsByPlacePair[pk];
-                        const shares = proportionalShares(pairs.map(p => pairWeight(p.so, p.sd)));
+                        const shares = timePenalisedShares(
+                            pairs.map(p => pairWeight(p.so, p.sd)),
+                            pairs.map(p => p.T),
+                            beta
+                        );
 
                         floatLegBoardings[routeKey][leg.legIndex] = (floatLegBoardings[routeKey][leg.legIndex] || 0) + raw;
 
@@ -295,9 +307,6 @@ function computeAllAllocations() {
             routeStructs[routeKey] = { legs, segments, category: route.category };
         }
     }
-
-    const sensitivity = state.allocationSensitivity ?? 5;
-    const beta = sensitivity * 0.03;
 
     let totalRawAll = 0, totalServed = 0, totalUnserved = 0;
     let unservedNoRoute = 0, unservedOneWay = 0;
@@ -325,7 +334,11 @@ function computeAllAllocations() {
                 const c = competitors[k];
                 const routeShare = raw * probs[k];
                 const pairs = c.pairs;
-                const shares = proportionalShares(pairs.map(p => pairWeight(p.so, p.sd)));
+                const shares = timePenalisedShares(
+                    pairs.map(p => pairWeight(p.so, p.sd)),
+                    pairs.map(p => p.T),
+                    beta
+                );
 
                 floatLegBoardings[c.routeKey][c.legIndex] = (floatLegBoardings[c.routeKey][c.legIndex] || 0) + routeShare;
 
