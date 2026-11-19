@@ -58,6 +58,7 @@ import { SLOT_MINUTES, SLOTS_PER_DAY, DEFAULT_FLAT_WINDOW, MAX_BLOCKS_PER_DIRECT
          timeToMinutes, minutesToTime, snapMinutes, slotOf, flatBlocks, normalizeBlocks,
          validateBlocks, validateProfileDirections, blocksToSlots, blockBoundaries,
          resolvePatternBlocks, shareWithinWindow } from './demandProfiles.js';
+import { classifyRoute, legBoundaries, placeRuns } from './routeShape.js';
 import { DEFAULT_PERIODS, normalizePeriods, validatePeriods, periodSlots, periodSlotMap,
          periodSharesFromSlots, periodLength } from './periods.js';
 import { flatPeriodShares, mixShares, departureSlotShares, journeyShiftSlots } from './demandPeriods.js';
@@ -904,6 +905,82 @@ check('demand profiles', 'inheritance is cell, then pattern, then default flat',
     assert(isCategoryEnabled({}, 'edu') === true, 'categories are on by default');
     assert(isCategoryEnabled({ categoryEnabled: { edu: false } }, 'edu') === false, 'a disabled category must be reported off');
     return 'cell > pattern > flat, per direction';
+});
+
+check('route shape', 'a route is classified by how its places repeat, not by how it is flagged', () => {
+    // Routes never repeat a STOP but do repeat a PLACE (owner, 2026-02-19), so the place is the
+    // signal and what lies between the visits is the question. The cut below is provisional and
+    // labelled as such; these four cases are the shapes it must tell apart.
+    const at = (lat, lon) => ({ lat, lon });
+
+    // (1) A plain line: nothing repeats, nothing to derive.
+    {
+        const stopById = { s0: at(54.700, 55.900), s1: at(54.710, 55.900), s2: at(54.720, 55.900) };
+        const refs = [{ id: 's0' }, { id: 's1' }, { id: 's2' }];
+        const placeOfStop = { s0: 'p0', s1: 'p1', s2: 'p2' };
+        const r = classifyRoute(refs, { placeOfStop, stopById });
+        assert(r.shape === 'linear' && r.boundaryIndex === null, `line classified as ${r.shape}`);
+        assert(legBoundaries(refs, { placeOfStop, stopById }).source === 'none', 'a line with no flags needs no boundary');
+    }
+
+    // (2) Out and back down one corridor: the return platforms sit beside the outbound ones, so the
+    // far end IS a boundary — a passenger boards their own side of the street, never riding to the
+    // terminal and back to a place they already passed.
+    {
+        const stopById = {
+            a0: at(54.700, 55.900), a1: at(54.710, 55.900), a2: at(54.720, 55.900), a3: at(54.730, 55.903),
+            b2: at(54.720, 55.9002), b1: at(54.710, 55.9002), b0: at(54.700, 55.9002)
+        };
+        const refs = ['a0', 'a1', 'a2', 'a3', 'b2', 'b1', 'b0'].map(id => ({ id }));
+        const placeOfStop = { a0: 'p0', a1: 'p1', a2: 'p2', a3: 'p3', b2: 'p2', b1: 'p1', b0: 'p0' };
+        const r = classifyRoute(refs, { placeOfStop, stopById });
+        assert(r.shape === 'out-and-back', `a retraced corridor classified as ${r.shape} (share ${r.metrics.retracedStopShare.toFixed(2)})`);
+        assert(r.boundaryIndex === 3, `the far end is index 3, got ${r.boundaryIndex}`);
+        assert(legBoundaries(refs, { placeOfStop, stopById }).source === 'derived', 'a retraced corridor earns a derived boundary');
+    }
+
+    // (3) The owner's own case: A-B1-B2-C-D-E-B3-A. Place B is passed twice but the ground between
+    // the visits is NEW, so the bus never turned round: C->B3 and C->A are real service, D is only
+    // the widest point. Cutting the leg there would delete trips, not tidy them up.
+    {
+        const stopById = {
+            a: at(54.7000, 55.9000), b1: at(54.7020, 55.9000), b2: at(54.7020, 55.9004),
+            c: at(54.7040, 55.9000), d: at(54.7060, 55.9000), e: at(54.7050, 55.9020),
+            b3: at(54.7020, 55.9003), back: at(54.7000, 55.9000)
+        };
+        const refs = ['a', 'b1', 'b2', 'c', 'd', 'e', 'b3', 'back'].map(id => ({ id }));
+        const placeOfStop = { a: 'pA', b1: 'pB', b2: 'pB', c: 'pC', d: 'pD', e: 'pE', b3: 'pB', back: 'pA' };
+        const runs = placeRuns(refs, placeOfStop);
+        assert(runs.filter(r => r.placeId === 'pB').length === 2,
+            `place B must be two runs (before C, after E), got ${JSON.stringify(runs.filter(r => r.placeId === 'pB'))}`);
+        const r = classifyRoute(refs, { placeOfStop, stopById });
+        assert(r.shape === 'loop', `the owner's loop classified as ${r.shape}`);
+        assert(r.boundaryIndex === null, 'a one-way loop must NOT get a boundary - C->B3 is real service');
+        assert(r.repeated.includes('pB') && r.repeated.includes('pA'), `repeated places ${JSON.stringify(r.repeated)}`);
+    }
+
+    // (4) A ring that never repeats a place: circular, and deliberately no boundary.
+    {
+        const stopById = {
+            r0: at(54.700, 55.900), r1: at(54.706, 55.900), r2: at(54.709, 55.904),
+            r3: at(54.703, 55.906), r4: at(54.7005, 55.901)
+        };
+        const refs = ['r0', 'r1', 'r2', 'r3', 'r4'].map(id => ({ id }));
+        const placeOfStop = { r0: 'q0', r1: 'q1', r2: 'q2', r3: 'q3', r4: 'q4' };
+        const r = classifyRoute(refs, { placeOfStop, stopById });
+        assert(r.shape === 'circular' && r.boundaryIndex === null, `a ring classified as ${r.shape}`);
+    }
+
+    // (5) Explicit always wins: two flags are taken as they are, and one flag on a loop is not
+    // overridden by a derived boundary.
+    {
+        const stopById = { s0: at(54.700, 55.900), s1: at(54.710, 55.900), s2: at(54.720, 55.900) };
+        const refs = [{ id: 's0', isEndStop: true }, { id: 's1' }, { id: 's2', isEndStop: true }];
+        const placeOfStop = { s0: 'p0', s1: 'p1', s2: 'p2' };
+        const r = legBoundaries(refs, { placeOfStop, stopById });
+        assert(r.source === 'explicit' && JSON.stringify(r.indices) === '[0,2]', `explicit boundaries ${JSON.stringify(r)}`);
+    }
+    return 'line, retraced corridor (boundary at the far end), one-way loop (no boundary), ring (no boundary)';
 });
 
 check('service', 'all three service modes expand to one departure list', () => {
