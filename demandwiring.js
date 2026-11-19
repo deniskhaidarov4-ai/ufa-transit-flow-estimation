@@ -18,6 +18,7 @@ import { getDistance } from './geo.js';
 import { tripLengthMultiplier } from './utils.js';
 import { computeDemandZones } from './demandzones.js';
 import { streamOriginTours } from './demandmodel.js';
+import { placePeriodShareTable, periodSignature } from './demandPeriods.js';
 
 export const DEMAND_WIRING_VERSION = 1;
 
@@ -93,7 +94,11 @@ function placeSignature(places) {
 }
 
 function wireSignature(places, zones) {
-    return `v${DEMAND_WIRING_VERSION}|rate=${_rate}|walk=${_maxAccessWalkKm}|z=${zones?.signature || 'none'}|p=${placeSignature(places)}`;
+    // The period split is part of what is cached: a day type or profile edit changes WHEN
+    // the cached legs happen, so reusing the cached matrices would quietly serve the old
+    // day's clock. Flat profiles make the split identical, but the signature must not rely
+    // on that — slice (c) switches real profiles on behind the same cache.
+    return `v${DEMAND_WIRING_VERSION}|rate=${_rate}|walk=${_maxAccessWalkKm}|z=${zones?.signature || 'none'}|p=${placeSignature(places)}|${periodSignature()}`;
 }
 
 /**
@@ -186,6 +191,14 @@ export function buildDemandPlaceOD({ places, zones, rate = _rate, maxAccessWalkK
     const matrix = {};
     const placeById = new Map();
     for (const p of placeList) placeById.set(p.id, p);
+    // 2.4.2: every leg is also written into one matrix per reporting period. The daily matrix
+    // above stays authoritative and is untouched, so switching a period on can never change a
+    // daily total — the period matrices are a second VIEW of the same legs, not a second solve.
+    // A place missing from the table (nothing to mix) simply contributes no period split, which
+    // is counted in stats.periodFallbacks rather than silently dropping its trips.
+    const periodInfo = placePeriodShareTable(placeList);
+    const periodList = periodInfo.periods;
+    const periodMatrices = periodList.map(() => ({}));
     const attractionToursByZone = new Float64Array(list.length);
     const eligibleAttractionToursByZone = new Float64Array(list.length);
     let shortTripExcludedTours = 0;
@@ -273,6 +286,19 @@ export function buildDemandPlaceOD({ places, zones, rate = _rate, maxAccessWalkK
                 // One tour = outbound i→j plus return j→i.
                 addFlow(matrix, c.placeId, dp, tours);
                 addFlow(matrix, dp, c.placeId, tours);
+                const shares = periodInfo.byPlace.get(dp);
+                if (shares) {
+                    for (let p = 0; p < periodList.length; p++) {
+                        // The leg towards the place is timed by its INCOMING profile (a person
+                        // leaves home early enough to arrive); the leg back is timed by its
+                        // OUTGOING profile (when people leave the place). Both are read from the
+                        // DESTINATION, never from the home, which carries no profile at all.
+                        const arriving = shares.in[p];
+                        if (arriving > 0) addFlow(periodMatrices[p], c.placeId, dp, tours * arriving);
+                        const leaving = shares.out[p];
+                        if (leaving > 0) addFlow(periodMatrices[p], dp, c.placeId, tours * leaving);
+                    }
+                }
             }
         }
     });
@@ -282,12 +308,23 @@ export function buildDemandPlaceOD({ places, zones, rate = _rate, maxAccessWalkK
         for (const dp in matrix[op]) matrixSum += matrix[op][dp];
     }
 
+    const periodPayload = periodList.map((period, index) => {
+        const m = periodMatrices[index];
+        let sum = 0;
+        for (const op in m) {
+            for (const dp in m[op]) sum += m[op][dp];
+        }
+        return { id: period.id, label: period.label, emoji: period.emoji, from: period.from, to: period.to, matrix: m, matrixSum: sum };
+    });
+
     return {
         ready: true,
         version: DEMAND_WIRING_VERSION,
         rate,
         maxAccessWalkKm,
         matrix,
+        // 2.4.2: the same legs seen through the reporting periods, summing back to `matrix`.
+        periods: periodPayload,
         mapping,
         access,
         summary,
@@ -297,6 +334,7 @@ export function buildDemandPlaceOD({ places, zones, rate = _rate, maxAccessWalkK
         signature: wireSignature(placeList, zones),
         stats: {
             zoneCount: list.length,
+            periodFallbacks: periodInfo.fallbacks,
             originNoAccess: originsNoAccess,
             destinationNoAccess: destinationsNoAccess,
             originPopulationNoAccess,

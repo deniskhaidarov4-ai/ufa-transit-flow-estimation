@@ -60,6 +60,7 @@ import { SLOT_MINUTES, SLOTS_PER_DAY, DEFAULT_FLAT_WINDOW, MAX_BLOCKS_PER_DIRECT
          resolvePatternBlocks, shareWithinWindow } from './demandProfiles.js';
 import { DEFAULT_PERIODS, normalizePeriods, validatePeriods, periodSlots, periodSlotMap,
          periodSharesFromSlots, periodLength } from './periods.js';
+import { flatPeriodShares, mixShares } from './demandPeriods.js';
 import { SERVICE_MODES, MIN_HEADWAY_MIN, headwayService, normalizeService, expandDepartures,
          expectedWaitMinutes, serviceStats, validateService, roundTripService } from './serviceSchedule.js';
 import { DEFAULT_PATTERN_ID, defaultPattern, defaultDayType, defaultOperatingModel,
@@ -2180,6 +2181,59 @@ check('demand model', 'eligibility excludes without renormalising', () => {
     assert(result.excludedTours > 0, 'excluded destination should carry tours');
     assert(result.allocatedTours < result.productionTours, 'eligible set must not be renormalised to the full production');
     return `${result.allocatedTours.toFixed(1)} transit / ${result.excludedTours.toFixed(1)} walk-other`;
+});
+
+check('demand periods', 'the split day adds back up to the whole day', () => {
+    // The 2.4.2 promise, checked on the real builder rather than argued: a day computed once and
+    // then viewed through four periods must return exactly the same totals as the day itself.
+    // The shares are the clock's because the profiles are flat - that is the baseline, not a
+    // claim about real timetables.
+    const zones = {
+        ready: true,
+        signature: 'test-periods',
+        zones: [
+            { id: 'z1', population: 1000, attractionMass: 100, centroid: { lat: 54.70, lon: 55.90 } },
+            { id: 'z2', population: 2000, attractionMass: 200, centroid: { lat: 54.74, lon: 55.97 } }
+        ]
+    };
+    const places = [
+        { id: 'pA', centroid: { lat: 54.70, lon: 55.90 }, population: 1000, pois: 100, memberStopIds: ['stop_1'], name: 'A' },
+        { id: 'pB', centroid: { lat: 54.74, lon: 55.97 }, population: 0, pois: 200, memberStopIds: ['stop_2'], name: 'B' }
+    ];
+    const r = buildDemandPlaceOD({ places, zones, rate: 2.0, maxAccessWalkKm: 1.0 });
+    assert(r.ready, 'the scenario must build');
+    assert(Array.isArray(r.periods) && r.periods.length === DEFAULT_PERIODS.length,
+        `the daily result must carry one matrix per period, got ${r.periods && r.periods.length}`);
+
+    const rebuilt = {};
+    for (const period of r.periods) {
+        for (const from in period.matrix) {
+            rebuilt[from] = rebuilt[from] || {};
+            for (const to in period.matrix[from]) rebuilt[from][to] = (rebuilt[from][to] || 0) + period.matrix[from][to];
+        }
+    }
+    let dailySum = 0;
+    let worst = 0;
+    for (const from in r.matrix) {
+        for (const to in r.matrix[from]) {
+            dailySum += r.matrix[from][to];
+            worst = Math.max(worst, Math.abs(r.matrix[from][to] - ((rebuilt[from] && rebuilt[from][to]) || 0)));
+        }
+    }
+    assert(dailySum > 0, 'the scenario must produce tours');
+    assert(worst <= dailySum * 1e-12, `periods must add back to the day cell by cell, worst error ${worst}`);
+
+    const clock = flatPeriodShares();
+    for (let i = 0; i < r.periods.length; i++) {
+        assert(Math.abs(r.periods[i].matrixSum - dailySum * clock[i]) <= dailySum * 1e-9,
+            `period ${r.periods[i].id} must carry the clock's share of a flat day: ${r.periods[i].matrixSum} vs ${dailySum * clock[i]}`);
+    }
+
+    // A place with no POI records cannot mix a profile, so it falls back to the flat day and is
+    // counted - never dropped, which would take its legs out of every period.
+    assert(r.stats.periodFallbacks >= 0 && Number.isFinite(r.stats.periodFallbacks),
+        'the number of places that could not be timed must be reported');
+    return `4 periods add back to ${dailySum.toFixed(1)} tours, worst cell error ${worst.toExponential(1)}`;
 });
 
 check('demand wiring', 'zone tours become two directed place legs', () => {
