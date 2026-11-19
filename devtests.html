@@ -58,6 +58,8 @@ import { SLOT_MINUTES, SLOTS_PER_DAY, DEFAULT_FLAT_WINDOW, MAX_BLOCKS_PER_DIRECT
          timeToMinutes, minutesToTime, snapMinutes, slotOf, flatBlocks, normalizeBlocks,
          validateBlocks, validateProfileDirections, blocksToSlots, blockBoundaries,
          resolvePatternBlocks, shareWithinWindow } from './demandProfiles.js';
+import { DEFAULT_PERIODS, normalizePeriods, validatePeriods, periodSlots, periodSlotMap,
+         periodSharesFromSlots, periodLength } from './periods.js';
 import { SERVICE_MODES, MIN_HEADWAY_MIN, headwayService, normalizeService, expandDepartures,
          expectedWaitMinutes, serviceStats, validateService, roundTripService } from './serviceSchedule.js';
 import { DEFAULT_PATTERN_ID, defaultPattern, defaultDayType, defaultOperatingModel,
@@ -805,6 +807,50 @@ check('demand profiles', 'an unbalanced profile is refused with a number, never 
     assert(reordered.blocks[0].from === 420 && reordered.blocks[1].from === 900,
         'blocks must come back in time order, so the editor table and the model cannot disagree');
     return `90% assigned is refused: ${refused.errors[0]}`;
+});
+
+check('demand periods', 'the clock is split once, with nothing lost and nothing counted twice', () => {
+    // 2.4.2's gate rests on this: periods are a PARTITION of the 96 slots, so turning them
+    // on cannot change a daily total. If this ever fails, every per-period figure downstream
+    // is suspect. The night window wraps past midnight, which is the case most likely to be
+    // hand-waved, so the slot list is checked explicitly.
+    const valid = validatePeriods(DEFAULT_PERIODS);
+    assert(valid.ok, `default periods must tile the day: ${JSON.stringify(valid.errors)}`);
+    assert(DEFAULT_PERIODS.length === 4, 'four placeholder periods, as agreed');
+    assert(periodLength(19 * 60, 7 * 60) === 12 * 60, 'a window past midnight must measure forward round the clock');
+    const night = periodSlots(DEFAULT_PERIODS[3]);
+    assert(night.length === 48 && night[0] === 76 && night[night.length - 1] === 27,
+        `night must run 19:00 to 07:00 across midnight, got ${night[0]}..${night[night.length - 1]} (${night.length} slots)`);
+    const map = periodSlotMap(DEFAULT_PERIODS);
+    assert(map[28] === 0 && map[40] === 1 && map[64] === 2 && map[76] === 3 && map[27] === 3 && map[0] === 3,
+        'each slot must resolve to exactly the period that owns it');
+
+    // A gap is refused rather than absorbed, because trips in the gap would leave the day.
+    const gapped = validatePeriods([{ id: 'a', from: 7 * 60, to: 12 * 60 }, { id: 'b', from: 13 * 60, to: 23 * 60 }]);
+    assert(gapped.ok === false && gapped.errors.some(e => e.includes('not covered')),
+        `a set that does not cover the clock must be refused: ${JSON.stringify(gapped.errors)}`);
+    const doubled = validatePeriods([{ id: 'a', from: 7 * 60, to: 15 * 60 }, { id: 'b', from: 14 * 60, to: 23 * 60 }]);
+    assert(doubled.ok === false && doubled.errors.some(e => e.includes('more than one period')),
+        'overlapping periods must be refused, or the day would be counted twice');
+
+    // The honest baseline: a flat 07:00-23:00 day splits by clock length, not by a shape we
+    // invented. 64 covered slots -> 12/24/12 in the peaks and daytime, and the remaining 16
+    // fall after 19:00. A quarter of a flat day is "night" precisely BECAUSE it is flat, which
+    // is the thing the profiles have to improve on.
+    const flat = periodSharesFromSlots(blocksToSlots(flatBlocks()), DEFAULT_PERIODS);
+    const got = Array.from(flat.shares).map(v => Math.round(v * 1e6) / 1e6);
+    assert(Math.abs(got[0] - 0.1875) < 1e-9, `flat day: morning share ${got[0]}, expected 0.1875`);
+    assert(Math.abs(got[1] - 0.375) < 1e-9, `flat day: daytime share ${got[1]}, expected 0.375`);
+    assert(Math.abs(got[2] - 0.1875) < 1e-9, `flat day: evening share ${got[2]}, expected 0.1875`);
+    assert(Math.abs(got[3] - 0.25) < 1e-9, `flat day: night share ${got[3]}, expected 0.25`);
+    assert(Math.abs(got.reduce((a, b) => a + b, 0) - 1) < 1e-9, 'period shares must add up to the whole day');
+
+    // An empty or undescribed direction has no trips at all, so every period is zero — not
+    // an even spread, which would invent demand for a place that is shut.
+    const shut = periodSharesFromSlots(blocksToSlots([]), DEFAULT_PERIODS);
+    assert(Array.from(shut.shares).every(v => v === 0), 'a direction with no blocks must not put trips in any period');
+    assert(normalizePeriods([]).length === 4, 'asking for no periods means the placeholders, not an empty clock');
+    return `flat day 18.75% / 37.5% / 18.75% / 25%; night window ${night.length} slots across midnight`;
 });
 
 check('demand profiles', 'outgoing and incoming are separate 100% distributions', () => {
