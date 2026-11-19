@@ -7,7 +7,10 @@
 Thumbs.db
 .DS_Store
 
-# Session notes — local only, never published to the public Space repo
+# Session notes — local only, never published to the public Space repo.
+# AGENTS.md and ROADMAP.md are the documents; task chats must not create handoff files
+# (owner's rule, see AGENTS.md protocol block). The HANDOFF-* line remains only as a guard
+# so a file from an older session can never reach a public Space.
 AGENTS.md
 ROADMAP.md
 HANDOFF-*.md
@@ -24,4 +27,5 @@ workspace_*.json
 # DOM snapshots, throwaway browser profiles. Never source, never to be published.
 dev-fixture.json
 dev/_audit_*
+dev/_measure_*
 dev/*.tmp
