@@ -395,6 +395,12 @@ function handleChange(draft, element, ui) {
             const [h, m] = String(element.value).split(':').map(Number);
             if (!Number.isFinite(h)) return;
             block[element.dataset.prop] = h * 60 + (Number.isFinite(m) ? m : 0);
+            // Owner, 2026-02-19: "could blocks be automatically arranged chronologically by
+            // their starting time?" They are a partition of the clock, so the table order and the
+            // model order have to be the same order or the table reads as if blocks could overlap.
+            // Re-sorted on COMMIT only (a change event, not per keystroke) so a row cannot jump out
+            // from under the pointer while a time is still being picked.
+            list.sort((a, b) => a.from - b.from || a.to - b.to);
         }
         ensureProfileEntry(draft, draft.selectedPatternId, draft.selectedCellKey, draft.selectedCategory, draft.selectedDirection, list);
         ui.refresh();
@@ -558,10 +564,17 @@ function renderEditor(draft, refresh) {
             <div class="day-strip-scale"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span></div>
 
             ${drawn ? `
-            <table class="block-table">
+            <table class="block-table" title="Blocks are listed in time order and cannot overlap.">
                 <thead><tr><th>#</th><th>From</th><th>To</th><th>Share of the day</th><th></th></tr></thead>
                 <tbody>${blockRows}</tbody>
-            </table>` : ''}
+            </table>
+            <div class="hint small">
+                Blocks are always listed in <b>time order by their start</b>, and they cannot overlap:
+                together they cut the day into consecutive stretches that add up to 100%. For a place with
+                steady demand plus a one-off event, give the event window a <b>single</b> block whose share
+                is the steady rate <b>plus</b> the event — two blocks covering the same hour are refused,
+                because the day would then add up to more than 100%.
+            </div>` : ''}
 
             ${totalLine}
 

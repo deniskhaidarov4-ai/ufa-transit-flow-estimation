@@ -445,7 +445,8 @@ them.
   800 m **774** / 400 m **2,825**. Budget met.
 - Effective-grid computation: ~2.2 s; zone derivation after grids: ~117 ms (one local run).
 - Test-sample regression baseline (linear accessors): **captured** from
-  `workspace_Baseline_model_2026-11-14.json` (schema 4): 126 stops, 7 routes
+  `workspace_Baseline_model_2026-11-14.json` (schema 4; since replaced by
+  `workspace_Baseline_model_2026-11-19.json`): 126 stops, 7 routes
   (2 current, 5 proposed), model population **2,934,794**, coverage potential
   **48,256,224**, covered **21,290,931**, unserved **26,965,293**, 1,738 served place pairs,
   assigned **21,290,931**, observed **0**. Current routes: `39` coverage 13,958,907 /

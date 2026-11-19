@@ -798,6 +798,12 @@ check('demand profiles', 'an unbalanced profile is refused with a number, never 
     assert(validateBlocks(flatBlocks()).ok === true, 'a flat day must validate clean');
     assert(validateBlocks(new Array(MAX_BLOCKS_PER_DIRECTION + 1).fill({ from: 0, to: 15, share: 1 })).ok === false,
         'more than the block cap must be rejected');
+    // The editor re-sorts on commit so the table cannot show one order while the model uses
+    // another (owner, 2026-02-19: blocks should be "arranged chronologically by their starting
+    // time"). The guarantee lives in normalizeBlocks; the editor relies on it.
+    const reordered = normalizeBlocks([{ from: 900, to: 960, share: 0.2 }, { from: 420, to: 600, share: 0.8 }]);
+    assert(reordered.blocks[0].from === 420 && reordered.blocks[1].from === 900,
+        'blocks must come back in time order, so the editor table and the model cannot disagree');
     return `90% assigned is refused: ${refused.errors[0]}`;
 });
 
