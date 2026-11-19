@@ -80,7 +80,15 @@ const PAYLOAD_MIGRATIONS = {
         migrateLayoversToStopDwell(payload);
         delete payload.layovers;
         return payload;
-    }
+    },
+    // v10 -> v11: fleet-derived service ("we have N buses, so what headway does that mean").
+    // 'fleet' is a new way to DESCRIBE the same departure list, not a new kind of number, so no
+    // stored figure changes: a route that never uses the mode comes out of
+    // normalizeRouteOperatingFields below with `fleetSize: null` and its mode, headway and
+    // timetable untouched. That normaliser runs for EVERY payload whatever its version, which is
+    // why this step is a pass-through — the real work is not version-specific. Nothing in the
+    // demand chain reads a service, so this cannot move a model figure.
+    10: (payload) => payload
 };
 
 // Routes carry the operating model opt-in. Kept out of the version step so it also

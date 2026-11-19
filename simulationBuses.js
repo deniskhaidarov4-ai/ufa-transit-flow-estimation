@@ -33,6 +33,7 @@ import { state } from './state.js';
 import { resolveService } from './operatingModel.js';
 import { buildRouteProfile } from './routeProfile.js';
 import { expandDepartures } from './serviceSchedule.js';
+import { describeDwell } from './stopDwell.js';
 import { busesOnRoute } from './busKinematics.js';
 
 // Every route currently switched on in the sidebar, with its resolved service. Kept as its own
@@ -51,6 +52,18 @@ export function visibleRoutes(dayTypeId) {
     return out;
 }
 
+// One lap plus the standing time at the ends — what 'fleet' mode divides by the bus count, and the
+// same figure the fleet arithmetic uses. Without it a fleet-described route would expand to no
+// departures and the map would look as if the route had no service at all.
+function cycleMinutesFor(route, path) {
+    if (!path || !Number.isFinite(path.totalMinutes)) return null;
+    try {
+        return path.totalMinutes + (Number(describeDwell(route).totalMinutes) || 0);
+    } catch (e) {
+        return path.totalMinutes;
+    }
+}
+
 // Buses for one route at one minute. One departure, one traversal of the stop list; the vehicle is
 // drawn wherever it has got to, and not at all once it has arrived.
 export function busesForRoute(route, serviceSpec, minute) {
@@ -59,7 +72,7 @@ export function busesForRoute(route, serviceSpec, minute) {
     const path = profile.path;
     if (!path || !(path.totalKm > 0)) return [];
 
-    const expanded = expandDepartures(serviceSpec);
+    const expanded = expandDepartures(serviceSpec, { cycleMinutes: cycleMinutesFor(route, path) });
     return busesOnRoute(expanded.out || [], path, profile.speedKmH, minute)
         .map(bus => ({ ...bus, direction: 'out' }));
 }

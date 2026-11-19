@@ -21,7 +21,7 @@ export { POI_CATEGORIES };
 //      route applies to every route that uses the same link (owner, 2026-02-19). Additive: absent
 //      means "derive from length ÷ speed", which is what every workspace did before, so an old
 //      workspace loads and moves its buses exactly as it did.
-export const SCHEMA_VERSION = 10;
+export const SCHEMA_VERSION = 11;
 
 // v6: how many non-residential people one unit of building of a given category
 // accounts for. Eight divisors, not one: a person in a factory catchment implies a

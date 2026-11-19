@@ -67,12 +67,16 @@ export function openBusPreview({ opKey, routeKey, service }) {
     const path = profile.path;
     const speed = profile.speedKmH;
     const svc = normalizeService(service);
-    const stats = serviceStats(svc);
+    // The cycle is what 'fleet' mode needs to turn a bus count into a frequency, and it is the same
+    // figure the fleet arithmetic below uses, so it is computed once, from the route itself.
+    const dwell = describeDwell(route);
+    const cycleMinutes = path && Number.isFinite(path.totalMinutes) ? path.totalMinutes + dwell.totalMinutes : null;
+    const stats = serviceStats(svc, { cycleMinutes });
     const summary = previewSummary(path, stats.departures, speed);
     // NOT svc.departures: that array is only populated in timetable mode. A headway service is
     // expanded into departures by expandDepartures(), and using the raw array meant a headway
     // route drew no buses at all — which looked exactly like "this route has no service".
-    const expanded = expandDepartures(svc);
+    const expanded = expandDepartures(svc, { cycleMinutes });
     // ONE departure list. The route's stop list already contains the way back where there is one,
     // so there is no second direction to expand and nothing to mirror (owner, 2026-02-19).
     const departures = expanded.out;
@@ -83,7 +87,7 @@ export function openBusPreview({ opKey, routeKey, service }) {
     // number typed here: one home for a data point, or the preview and the saved data disagree.
     // Standing time comes from the route's own END STOPS (stopDwell.js): the points marked 🛑,
     // which are also where the route splits into legs. A circular route has none and adds nothing.
-    const dwell = describeDwell(route);
+    // (`dwell` itself is computed above, because 'fleet' mode needs the cycle before expanding.)
     function fleetNow() {
         // One lap of the route per run: the stop list already includes the way back.
         return routeFleet(departures, path, speed, dwell.totalMinutes);

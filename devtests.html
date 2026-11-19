@@ -62,7 +62,8 @@ import { DEFAULT_PERIODS, normalizePeriods, validatePeriods, periodSlots, period
          periodSharesFromSlots, periodLength } from './periods.js';
 import { flatPeriodShares, mixShares, departureSlotShares, journeyShiftSlots } from './demandPeriods.js';
 import { SERVICE_MODES, MIN_HEADWAY_MIN, headwayService, normalizeService, expandDepartures,
-         expectedWaitMinutes, serviceStats, validateService, roundTripService } from './serviceSchedule.js';
+         expectedWaitMinutes, serviceStats, validateService, roundTripService,
+         fleetService, fleetHeadwayMinutes } from './serviceSchedule.js';
 import { DEFAULT_PATTERN_ID, defaultPattern, defaultDayType, defaultOperatingModel,
          normalizeVehicle, normalizeVehicleLibrary, isUsableVehicle, validateVehicle,
          normalizeDayType, isCategoryEnabled, normalizeOperatingModel, normalizeRouteService,
@@ -906,7 +907,7 @@ check('demand profiles', 'inheritance is cell, then pattern, then default flat',
 });
 
 check('service', 'all three service modes expand to one departure list', () => {
-    assert(SERVICE_MODES.length === 2, `modes: ${SERVICE_MODES.join(',')}`);
+    assert(SERVICE_MODES.length === 3, `modes: ${SERVICE_MODES.join(',')}`);
     const h8 = headwayService(8, [7 * 60, 23 * 60], 'veh1');
     const stats = serviceStats(h8);
     assert(stats.departures === 120, `8 min over 16h gave ${stats.departures} departures`);
@@ -934,6 +935,39 @@ check('service', 'all three service modes expand to one departure list', () => {
     assert(serviceStats(bands).departures === 20 + 32 + 20, `band departures ${serviceStats(bands).departures}`);
     assert(serviceStats(bands).expectedWaitOut < 10, 'a peak band must bring the average wait below 10 min');
     return 'headway 120 departures, timetable sorted, bands merged';
+});
+
+check('service', 'fleet-derived headway: the buses are the input, the frequency is the answer', () => {
+    // "We don't have a target headway, but we have N buses on this route" (owner, 2026-02-19).
+    const cycle = 64;   // one lap plus the standing time at the ends
+    const fleet = fleetService(4, [7 * 60, 23 * 60], 'veh1');
+    assert(fleetHeadwayMinutes(4, cycle) === 16, `4 buses on a ${cycle}-min cycle must mean every 16 min`);
+    assert(fleetHeadwayMinutes(1, cycle) === 64, 'one bus means the whole cycle is the headway');
+    assert(fleetHeadwayMinutes(0, cycle) === null, 'no buses means no frequency, not a zero-minute headway');
+    assert(fleetService(3).fleetSize === 3, 'the bus count is stored exactly as given');
+    assert(fleetService(3.7).fleetSize === 3, 'half a bus is not a bus: the count is floored');
+
+    const stats = serviceStats(fleet, { cycleMinutes: cycle });
+    assert(stats.departures === 60, `16 min over 16 h gave ${stats.departures} departures`);
+    assert(close(stats.meanHeadway, 16, 1e-9), `derived mean headway ${stats.meanHeadway}`);
+    assert(validateService(fleet, { cycleMinutes: cycle }).ok === true, '4 buses on a 64-minute cycle is a workable service');
+
+    // Without a cycle there is no frequency to derive, and inventing one would be a fabricated
+    // number: the expansion must come back empty AND say why.
+    const noCycle = expandDepartures(fleet);
+    assert(noCycle.out.length === 0 && noCycle.needsCycle === true, 'fleet mode without a cycle must say so, not guess');
+    assert(validateService(fleet).ok === false, 'fleet mode without a cycle must fail validation');
+
+    // More buses than the cycle can absorb is an impossible frequency, refused rather than silently
+    // producing a departure every 0.9 minutes.
+    const bad = validateService(fleetService(70, [7 * 60, 23 * 60], 'veh1'), { cycleMinutes: cycle });
+    assert(bad.ok === false && bad.errors.some(e => e.includes('faster than')), `too many buses: ${JSON.stringify(bad.errors)}`);
+
+    // A fractional headway must not drift: 64/3 = 21.33 min, and the closing minute of the span is
+    // not a departure (in floating point the 45th lands a hair under 1380 and would sneak in).
+    const three = serviceStats(fleetService(3, [7 * 60, 23 * 60], 'veh1'), { cycleMinutes: cycle });
+    assert(three.departures === 45, `64/3 min over 16 h gave ${three.departures} departures`);
+    return '4 buses -> every 16 min, 60 departures; 3 buses -> 45 and no drift';
 });
 
 check('service', 'waiting time is computed from the departures, not assumed', () => {
@@ -1494,9 +1528,39 @@ check('schema v8', 'per-segment times migrate additively, and every earlier fiel
     return 'v7 -> v8: one empty map, every original field byte-identical';
 });
 
+check('schema v11', 'fleet-derived service is additive: a stored service gains only a bus count', () => {
+    // The gate for every bump: a workspace saved before the change must load and expand to exactly
+    // the same departures. 'fleet' is another way to DESCRIBE a service, not a new kind of number.
+    const before = {
+        schemaVersion: 10,
+        workspaceName: 'baseline',
+        stopDatabase: { s1: { lat: 54.7, lon: 55.9, name: 'A' }, s2: { lat: 54.8, lon: 56.0, name: 'B' } },
+        operators: {
+            op: {
+                routes: {
+                    '39': {
+                        stopRefs: [{ id: 's1', isEndStop: true }, { id: 's2', isEndStop: true }],
+                        service: { base: { mode: 'headway', headwayMin: 12, span: [420, 1380], vehicleId: 'veh1' } }
+                    }
+                }
+            }
+        }
+    };
+    const after = migrateWorkspacePayload(JSON.parse(JSON.stringify(before)));
+    const svc = after.operators.op.routes['39'].service.base;
+    assert(svc.mode === 'headway' && svc.headwayMin === 12, `the described service must be unchanged: ${JSON.stringify(svc)}`);
+    assert(svc.fleetSize === null, 'a route that never used the fleet mode gains a null bus count, not a number');
+    const expanded = JSON.stringify(expandDepartures(svc).out);
+    const reference = JSON.stringify(expandDepartures({ mode: 'headway', headwayMin: 12, span: [420, 1380] }).out);
+    assert(expanded === reference, 'the departure list must be byte-identical after the migration');
+    const twice = migrateWorkspacePayload(JSON.parse(JSON.stringify(after)));
+    assert(JSON.stringify(twice) === JSON.stringify(after), 'a second v11 pass must change nothing');
+    return 'v10 -> v11: one null field per service, departures byte-identical';
+});
+
 check('schema v10', 'standing time moves onto the end stops, and nothing else moves', () => {
-    assert(SCHEMA_VERSION === 10, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 10`);
-    assert(JSON.stringify(migrationVersions()) === '[4,5,6,7,8,9]', `migrations ${JSON.stringify(migrationVersions())}`);
+    assert(SCHEMA_VERSION === 11, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 11`);
+    assert(JSON.stringify(migrationVersions()) === '[4,5,6,7,8,9,10]', `migrations ${JSON.stringify(migrationVersions())}`);
 
     const before = {
         schemaVersion: 9,
@@ -1521,7 +1585,7 @@ check('schema v10', 'standing time moves onto the end stops, and nothing else mo
         vehicleLibrary: [normalizeVehicle({ id: 'veh1', name: 'Bus', seated: 30, capacity: 66 })]
     };
     const after = migrateWorkspacePayload(JSON.parse(JSON.stringify(before)));
-    assert(after.schemaVersion === 10, `schemaVersion ${after.schemaVersion}`);
+    assert(after.schemaVersion === SCHEMA_VERSION, `schemaVersion ${after.schemaVersion}`);
 
     // The old pair is gone; the figures now sit on the end stops that caused them.
     assert(!('layovers' in after), 'the anonymous per-route pair must not survive');

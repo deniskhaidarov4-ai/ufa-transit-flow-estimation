@@ -25,7 +25,7 @@
 
 import { timeToMinutes, snapMinutes, MINUTES_PER_DAY, DEFAULT_FLAT_WINDOW } from './demandProfiles.js';
 
-export const SERVICE_MODES = ['headway', 'timetable'];
+export const SERVICE_MODES = ['headway', 'timetable', 'fleet'];
 export const DEFAULT_SERVICE_SPAN = [DEFAULT_FLAT_WINDOW[0], DEFAULT_FLAT_WINDOW[1]];
 // A guard against a mistyped headway ("0.01 min") generating an absurd departure list.
 export const MAX_DEPARTURES_PER_DIRECTION = 2000;
@@ -69,6 +69,14 @@ export function normalizeService(raw) {
         ? Number(svc.headwayMin)
         : 15;
 
+    // 'fleet' mode: no target headway, just how many buses the depot can give this route. The
+    // headway is then whatever those buses can sustain, which is cycle time / buses — see
+    // fleetHeadwayMinutes. Kept as the raw count so a travel-time edit re-derives the frequency
+    // instead of leaving a stale one behind.
+    const fleetSize = Number.isFinite(Number(svc.fleetSize)) && Number(svc.fleetSize) >= 1
+        ? Math.floor(Number(svc.fleetSize))
+        : null;
+
     // Band headways: each band is [from, to) with its own headway. Bands, when present,
     // define the service span, so a contradictory span cannot survive normalisation.
     const bands = [];
@@ -94,6 +102,7 @@ export function normalizeService(raw) {
         vehicleId: (typeof svc.vehicleId === 'string' && svc.vehicleId) ? svc.vehicleId : null,
         span,
         headwayMin,
+        fleetSize,
         headwayBands: bands,
         departures,
         departuresReturn: rawReturn,
@@ -101,6 +110,34 @@ export function normalizeService(raw) {
         // mirror the outbound list. The UI must show this rather than imply measurement.
         assumedReturn: rawReturn.length === 0
     };
+}
+
+// The headway a given fleet can sustain: the cycle is one lap out and back plus the standing time
+// at the ends, and every extra bus cuts the gap. Deliberately NOT a target — the department says
+// how many buses it has, and the tool works out what that means rather than the reverse.
+export function fleetHeadwayMinutes(fleetSize, cycleMinutes) {
+    const buses = Number(fleetSize);
+    const cycle = Number(cycleMinutes);
+    if (!(buses >= 1) || !(cycle > 0)) return null;
+    return cycle / buses;
+}
+
+function departuresFromFleet(service, cycleMinutes) {
+    const headway = fleetHeadwayMinutes(service.fleetSize, cycleMinutes);
+    if (headway == null) return [];
+    const { span } = service;
+    const out = [];
+    // k * headway rather than repeated addition, so a fractional headway cannot drift
+    // (17.5 minutes repeated 40 times is not the same as 40 x 17.5).
+    for (let k = 0; out.length < MAX_DEPARTURES_PER_DIRECTION; k++) {
+        const minute = span[0] + k * headway;
+        // The epsilon matters: 960 min ÷ (64/3) is exactly 45 departures, but in floating point the
+        // 45th lands at 1379.9999999999998 and would squeeze in a 46th departure at the closing
+        // minute. A span boundary is not a departure.
+        if (minute >= span[1] - 1e-9) break;
+        out.push(Math.round(minute));
+    }
+    return normalizeDepartureList(out);
 }
 
 function departuresFromHeadway(service) {
@@ -121,9 +158,11 @@ function departuresFromHeadway(service) {
 }
 
 // The single expansion every downstream number is computed from.
-export function expandDepartures(service) {
+export function expandDepartures(service, context = {}) {
     const svc = normalizeService(service);
-    const out = svc.mode === 'timetable' ? svc.departures : departuresFromHeadway(svc);
+    const out = svc.mode === 'timetable'
+        ? svc.departures
+        : (svc.mode === 'fleet' ? departuresFromFleet(svc, context.cycleMinutes) : departuresFromHeadway(svc));
     // ONE list of departures from the FIRST stop. A route's stop list already contains the way back
     // where there is one, so there is no second direction to expand (owner, 2026-02-19: "buses must
     // simply follow the stops of the route, there's no such thing as mirroring that you need to
@@ -132,7 +171,7 @@ export function expandDepartures(service) {
     // `ret` is still returned, but it is the SAME list and `assumedReturn` says so, so a caller that
     // plots a "return direction" can see it was never separate data. Drawing it as a second set of
     // vehicles was the mistake: it put invented buses on the map.
-    return { out, ret: out, assumedReturn: true };
+    return { out, ret: out, assumedReturn: true, needsCycle: svc.mode === 'fleet' && !(Number(context.cycleMinutes) > 0) };
 }
 
 // E[wait] = Σ gap² / (2 × span) over gaps that tile the span. For perfectly regular
@@ -173,9 +212,9 @@ function gapStats(departures, span) {
     };
 }
 
-export function serviceStats(service) {
+export function serviceStats(service, context = {}) {
     const svc = normalizeService(service);
-    const { out, ret, assumedReturn } = expandDepartures(svc);
+    const { out, ret, assumedReturn } = expandDepartures(svc, context);
     const outGaps = gapStats(out, svc.span);
     const retGaps = gapStats(ret, svc.span);
     const spanMinutes = Math.max(0, svc.span[1] - svc.span[0]);
@@ -196,7 +235,7 @@ export function serviceStats(service) {
     };
 }
 
-export function validateService(service) {
+export function validateService(service, context = {}) {
     const errors = [];
     const svc = normalizeService(service);
     if (!SERVICE_MODES.includes((service && service.mode) || 'headway')) {
@@ -215,24 +254,48 @@ export function validateService(service) {
     if (svc.mode === 'timetable' && svc.departures.length === 0) {
         errors.push('timetable mode has no departures');
     }
+    if (svc.mode === 'fleet') {
+        // Fleet-derived service is a promise that the depots can be trusted: the headway is not a
+        // target, it is the consequence of the cycle time and the buses given. Say so when either
+        // is missing rather than inventing a frequency.
+        const cycle = Number(context.cycleMinutes);
+        if (!svc.fleetSize) {
+            errors.push('fleet mode needs the number of buses assigned to the route');
+        } else if (!(cycle > 0)) {
+            errors.push('fleet mode needs the route\u2019s cycle time (travel out, turn around, travel back)');
+        } else {
+            const headway = fleetHeadwayMinutes(svc.fleetSize, cycle);
+            if (headway < MIN_HEADWAY_MIN) {
+                errors.push(`${svc.fleetSize} buses on a ${Math.round(cycle)}-minute cycle means a headway of ${headway.toFixed(1)} min, faster than the ${MIN_HEADWAY_MIN}-minute floor`);
+            }
+            if (svc.span[1] > svc.span[0] && headway > 0 && (svc.span[1] - svc.span[0]) / headway > MAX_DEPARTURES_PER_DIRECTION) {
+                errors.push(`${svc.fleetSize} buses would run more than ${MAX_DEPARTURES_PER_DIRECTION} departures in this span`);
+            }
+        }
+    }
     if (svc.departuresReturn.length && svc.departuresReturn.length !== svc.departures.length) {
         // Not an error, but worth reporting: asymmetric service is how many networks
         // actually run, so accept it and let the reader see the numbers.
     }
     if (!svc.vehicleId) errors.push('no vehicle assigned');
-    return { ok: errors.length === 0, errors, stats: serviceStats(svc) };
+    return { ok: errors.length === 0, errors, stats: serviceStats(svc, context) };
 }
 
 // Round-trip helper for the editors: take whatever the UI produced, normalise, and
 // give back exactly what will be persisted.
-export function roundTripService(service) {
+export function roundTripService(service, context = {}) {
     const svc = normalizeService(service);
-    return { ...svc, stats: serviceStats(svc) };
+    return { ...svc, stats: serviceStats(svc, context) };
 }
 
 // Convenience for the editors and tests: a simple circulation service.
 export function headwayService(headwayMin, span = DEFAULT_SERVICE_SPAN, vehicleId = null) {
     return normalizeService({ mode: 'headway', headwayMin, span, vehicleId });
+}
+
+// Convenience for the editors and tests: as many buses as the depot has, headway derived.
+export function fleetService(fleetSize, span = DEFAULT_SERVICE_SPAN, vehicleId = null) {
+    return normalizeService({ mode: 'fleet', fleetSize, span, vehicleId });
 }
 
 // Departures snapped to whole minutes within a span, for tests and previews.

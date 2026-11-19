@@ -14,7 +14,7 @@
 // and a vehicle is not yet a result: unmet demand arrives in 2.4.3.
 
 import { state } from './state.js';
-import { normalizeService, serviceStats, validateService, expectedWaitMinutes, MIN_HEADWAY_MIN, expandDepartures } from './serviceSchedule.js';
+import { normalizeService, serviceStats, validateService, expectedWaitMinutes, MIN_HEADWAY_MIN, expandDepartures, fleetHeadwayMinutes } from './serviceSchedule.js';
 import { routeFleet } from './busKinematics.js';
 import { routeDwell, describeDwell, setStopDwell, DEFAULT_DWELL_MINUTES, MAX_DWELL_MINUTES, stopsMarkedAsEnd } from './stopDwell.js';
 import { SLOT_MINUTES, timeToMinutes, minutesToTime, DEFAULT_FLAT_WINDOW } from './demandProfiles.js';
@@ -94,7 +94,7 @@ export function openScheduleEditor(preselect) {
             const problems = [];
             const current = d.routeState[d.selectedKey];
             if (!current) return problems;
-            const result = validateService(current.service);
+            const result = validateService(current.service, { cycleMinutes: cycleFor(d.routes.find(r => `${r.opKey}||${r.routeKey}` === d.selectedKey)?.route) });
             for (const err of result.errors) problems.push(err);
             if (current.service.vehicleId && !findVehicle(state.vehicleLibrary, current.service.vehicleId)) {
                 problems.push('The selected vehicle no longer exists. Add it in the vehicles editor.');
@@ -186,6 +186,11 @@ export function openScheduleEditor(preselect) {
             svc.span = field === 'span-from' ? [minutes, svc.span[1]] : [svc.span[0], minutes];
         } else if (field === 'headway') {
             svc.headwayMin = Math.max(MIN_HEADWAY_MIN, Number(event.target.value) || MIN_HEADWAY_MIN);
+        } else if (field === 'fleet-size') {
+            // The fleet is stored as entered. The headway is NOT stored: it is derived from the cycle
+            // every time it is needed, so a travel-time edit cannot leave a stale frequency behind.
+            const buses = Number(event.target.value);
+            svc.fleetSize = Number.isFinite(buses) && buses >= 1 ? Math.floor(buses) : null;
         } else if (field === 'band') {
             const band = svc.headwayBands[Number(event.target.dataset.index)];
             if (!band) return;
@@ -267,23 +272,38 @@ function dwellTable(entry, dwell) {
         </div>`;
 }
 
+// One lap plus the standing time at the ends — the cycle that both the fleet arithmetic and 'fleet'
+// mode's derived headway use. Returns null when the route has no usable path, so the editor can say
+// "needs a cycle time" instead of inventing one.
+function cycleFor(route) {
+    if (!route) return null;
+    try {
+        const { profile } = segmentRows(route);
+        const minutes = profile && profile.path ? Number(profile.path.totalMinutes) : NaN;
+        if (!Number.isFinite(minutes)) return null;
+        return minutes + (Number(describeDwell(route).totalMinutes) || 0);
+    } catch (e) {
+        return null;
+    }
+}
+
 function renderSchedule(draft) {
     const entry = draft.routes.find(r => `${r.opKey}||${r.routeKey}` === draft.selectedKey);
     const current = draft.routeState[draft.selectedKey];
     const svc = current.service;
-    const stats = serviceStats(svc);
     const vehicles = state.vehicleLibrary || [];
 
     // Travel time per link, from routeProfile so the editor and the preview cannot disagree.
     const { profile, rows: segmentRowsData } = segmentRows(entry.route);
-    // Buses needed for this frequency, counted over BOTH directions: the return runs need their
-    // own vehicles at the same time. Layover is 0 here because the department has not given a
-    // recovery time; the preview lets it be set.
-    const expanded = expandDepartures(svc);
-    // One lap of the route per run, plus the time the vehicle stands at its END STOPS — the points
-    // the planner marked with 🛑, which are also where the route splits into legs.
+    // Cycle = one lap plus the standing time at the ends, which is exactly what the fleet arithmetic
+    // below uses. Computed BEFORE the departures, because 'fleet' mode derives its headway from it:
+    // there the fleet is the input and the frequency is the answer.
+    const cycleMinutes = cycleFor(entry.route);
     const dwell = describeDwell(entry.route);
+    const stats = serviceStats(svc, { cycleMinutes });
+    const expanded = expandDepartures(svc, { cycleMinutes });
     const fleet = routeFleet(expanded.out, profile.path, profile.speedKmH, dwell.totalMinutes);
+    const derivedHeadway = fleetHeadwayMinutes(svc.fleetSize, cycleMinutes);
     const travelMinutes = profile.path.totalMinutes;
     const linkCount = profile.links.length;
     const sharing = profile.links.map(l => routesSharingLink(l.fromStopId, l.toStopId, draft.selectedKey));
@@ -343,6 +363,7 @@ function renderSchedule(draft) {
             <div class="tab-strip">
                 <button class="dir-tab ${svc.mode === 'headway' ? 'active' : ''}" data-act="set-mode" data-mode="headway">🔄 Simple circulation / headway</button>
                 <button class="dir-tab ${svc.mode === 'timetable' ? 'active' : ''}" data-act="set-mode" data-mode="timetable">📋 Full timetable</button>
+                <button class="dir-tab ${svc.mode === 'fleet' ? 'active' : ''}" data-act="set-mode" data-mode="fleet">🚌 Fleet-derived</button>
             </div>
 
             <div class="editor-btn-row" style="margin-top:8px;">
@@ -380,6 +401,19 @@ function renderSchedule(draft) {
                 <div class="editor-btn-row">
                     <button class="mini-btn" data-act="add-band">＋ Add band</button>
                     ${(svc.headwayBands || []).length ? '<button class="mini-btn danger" data-act="clear-bands">Clear bands</button>' : ''}
+                </div>
+            ` : svc.mode === 'fleet' ? `
+                <div class="editor-btn-row">
+                    <label class="field-label">Buses on this route</label>
+                    <input type="number" min="1" step="1" value="${svc.fleetSize == null ? '' : svc.fleetSize}" data-field="fleet-size" style="width:80px;">
+                    <span>${derivedHeadway == null ? '— needs the cycle time' : `&rArr; every ${derivedHeadway.toFixed(1)} min`}</span>
+                </div>
+                <div class="hint small">
+                    Here the fleet is the input and the frequency is the answer. One bus out and back takes
+                    <b>${cycleMinutes == null ? '—' : Math.round(cycleMinutes) + ' min'}</b> including the standing time at the ends, so
+                    <b>${svc.fleetSize ? `${svc.fleetSize} bus${svc.fleetSize === 1 ? '' : 'es'}` : 'N buses'}</b> can leave every
+                    <b>${derivedHeadway == null ? '—' : derivedHeadway.toFixed(1) + ' min'}</b>. Change a link time or a terminus dwell and this
+                    number follows; it is never typed in. Use this when you know the buses and the depot cannot promise a frequency.
                 </div>
             ` : `
                 <div class="editor-col-title" style="margin-top:10px;">Departure times from the first stop</div>
