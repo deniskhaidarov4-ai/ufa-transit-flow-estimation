@@ -74,10 +74,26 @@ function showCellOutline(cell, meta, offX, offY) {
 }
 
 function hideCellOutline() {
-    if (_cellOutline) { try { map.removeLayer(_cellOutline); } catch (_) {} _cellOutline = null; }
+    if (_cellOutline) { try { map.removeLayer(_cellOutline); } catch (_) {}
+        _cellOutline = null; }
 }
 
-map.on('popupclose', hideCellOutline);
+// ── Desire lines outlive the popup they were asked for ─────────────
+// Owner, 2026-02-19: lines must not stay on the map after the cell's popup is closed, and opening a
+// different cell must not leave them pointing at the previous one. The middle ground the owner also
+// allowed is kept: the chosen percentile PERSISTS, so opening another cell redraws its own lines at
+// the same share instead of making the planner click again. Close → lines gone; another cell → lines
+// redrawn from that cell; ✕ → share forgotten.
+let activeDesireShare = null;
+
+function clearDesireForClosedPopup() {
+    hideCellOutline();
+    // The share survives; only the drawing goes. A popup that closes because another one opened is
+    // followed immediately by that popup's own draw, so the lines reappear from the new cell.
+    clearDesireLines();
+}
+
+map.on('popupclose', clearDesireForClosedPopup);
 
 // A10: defensive toast if user somehow enters inspect mode with no layer.
 // ─────────────────────────────────────────────────────────────
@@ -169,31 +185,49 @@ export function openDemandZoneInspector(latlng) {
             ));
         }
 
+        // One function for both triggers: the buttons, and a cell opened while a share is active.
+        const drawForShare = (share, isAuto = false) => {
+            const selection = selectPartners(entries, Number(share));
+            const decorated = selection.partners.map(p => {
+                const other = partnerSkew.get(p.id);
+                const arrow = other
+                    ? pairDirectionalArrows(skew.originShare, other.originShare)
+                    : { arrows: 0, direction: 'none' };
+                return Object.assign({}, p, {
+                    color: flowColor(p.value, thresholds),
+                    arrows: arrow.arrows,
+                    direction: arrow.direction
+                });
+            });
+            drawDesireLines({ from: zone.centroid, partners: decorated });
+            const note = popupEl.querySelector('[data-desire-note]');
+            if (note) {
+                const head = isAuto ? `redrawn at the ${(Number(share) * 100).toFixed(0)}% you picked · ` : '';
+                note.textContent = head + (selection.considered
+                    ? `${selection.partners.length} of ${selection.considered} partner cells = ${(selection.covered * 100).toFixed(0)}% of this cell's flows`
+                    : 'no partner flows to draw');
+            }
+        };
+
         popupEl.querySelectorAll('[data-desire]').forEach(btn => {
             btn.addEventListener('click', (ev) => {
                 ev.preventDefault();
-                if (btn.dataset.desire === 'clear') { clearDesireLines(); return; }
-                const selection = selectPartners(entries, Number(btn.dataset.desire));
-                const decorated = selection.partners.map(p => {
-                    const other = partnerSkew.get(p.id);
-                    const arrow = other
-                        ? pairDirectionalArrows(skew.originShare, other.originShare)
-                        : { arrows: 0, direction: 'none' };
-                    return Object.assign({}, p, {
-                        color: flowColor(p.value, thresholds),
-                        arrows: arrow.arrows,
-                        direction: arrow.direction
-                    });
-                });
-                drawDesireLines({ from: zone.centroid, partners: decorated });
-                const note = popupEl.querySelector('[data-desire-note]');
-                if (note) {
-                    note.textContent = selection.considered
-                        ? `${selection.partners.length} of ${selection.considered} partner cells = ${(selection.covered * 100).toFixed(0)}% of this cell's flows`
-                        : 'no partner flows to draw';
+                if (btn.dataset.desire === 'clear') {
+                    // ✕ forgets the share, so the NEXT cell opens with no lines at all.
+                    activeDesireShare = null;
+                    clearDesireLines();
+                    const note = popupEl.querySelector('[data-desire-note]');
+                    if (note) note.textContent = 'lines cleared';
+                    return;
                 }
+                activeDesireShare = Number(btn.dataset.desire);
+                drawForShare(activeDesireShare);
             });
         });
+
+        // A cell opened while a share is active redraws from ITSELF. This runs after `openOn`, so the
+        // closing popup has already cleared the old lines and the new set is drawn on top of nothing.
+        if (activeDesireShare != null) drawForShare(activeDesireShare, true);
     }
 }
 

@@ -40,6 +40,7 @@ import { POI_CATEGORIES } from './poiCategories.js';
 import { DEFAULT_FLAT_WINDOW, PROFILE_DIRECTIONS, normalizeBlocks, resolvePatternBlocks } from './demandProfiles.js';
 import { normalizeService, SERVICE_MODES } from './serviceSchedule.js';
 import { vehicleCapacities, ESTIMATE_PAX_PER_M2 } from './demandLevels.js';
+import { normalizeSegmentTimes } from './segmentTimes.js';
 
 // The built-in pattern. Empty profiles resolve to a flat 07:00–23:00 day
 // (demandProfiles.resolvePatternBlocks), so the default pattern describes exactly the
@@ -385,6 +386,29 @@ export function normalizeOperatingModel(raw) {
 export function findDayType(model, id) {
     const list = Array.isArray(model && model.dayTypes) ? model.dayTypes : [];
     return list.find(d => d.id === id) || list[0] || null;
+}
+
+// ── Applying a persisted payload to live state ───────────────────
+// ONE function for every path that turns a stored payload into live state: the cold load
+// (hydration.js) and the import button (workspace.js). It exists because they drifted: hydration
+// restored the operating model and the import path's hand-written field list did not, so exporting
+// a workspace and importing it back silently dropped the vehicle library, the pattern library, the
+// day types and the per-segment travel times. Duplicating an assignment list is how that happens,
+// so the list lives in exactly one place now.
+//
+// `target` is passed in rather than imported: a pure module never imports `state.js` (§8e A1).
+export function applyPersistedOperatingModel(target, payload) {
+    const src = (payload && typeof payload === 'object') ? payload : {};
+    const model = normalizeOperatingModel(src);
+    target.patterns = model.patterns;
+    target.defaultPatternId = model.defaultPatternId;
+    target.dayTypes = model.dayTypes;
+    target.activeDayTypeId = model.activeDayTypeId;
+    target.vehicleLibrary = model.vehicleLibrary;
+    // v8: travel-time overrides. Normalised on the way in so a payload that skipped the migration
+    // still yields an object rather than undefined.
+    target.segmentTimes = normalizeSegmentTimes(src.segmentTimes);
+    return model;
 }
 
 export { normalizeService, SERVICE_MODES, DEFAULT_FLAT_WINDOW, ESTIMATE_PAX_PER_M2, resolvePatternBlocks };

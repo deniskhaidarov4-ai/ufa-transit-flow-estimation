@@ -1,5 +1,5 @@
 import { state, SCHEMA_VERSION, defaultGhostPopScale, normalizeGhostPopScale } from './state.js';
-import { defaultOperatingModel } from './operatingModel.js';
+import { defaultOperatingModel, applyPersistedOperatingModel } from './operatingModel.js';
 import { saveState, buildWorkspacePayload, migrateStopDatabase, getWorkspaceDoc, setWorkspaceDoc, deleteWorkspaceDoc, writeWorkspacePayload } from './firebase.js';
 import { migrateWorkspacePayload } from './hydration.js';
 import { encodeWorkspaceData } from './workspaceCodec.js';
@@ -267,6 +267,11 @@ window.importWorkspace = function(e) {
             state.allocationSensitivity = typeof parsed.allocationSensitivity === 'number' ? parsed.allocationSensitivity : 5;
             state._migratedBeta0_2_3_1 = !!parsed._migratedBeta0_2_3_1;
             state.ghostPopScale = normalizeGhostPopScale(parsed.ghostPopScale);
+            // The operating model and the travel times used to be left out of this list entirely, so
+            // an export/import round trip silently reset the vehicle library, the pattern library, the
+            // day types and every per-segment time. The list now lives in ONE place, shared with the
+            // cold-load path (hydration.js), so the two cannot drift again.
+            applyPersistedOperatingModel(state, parsed);
             
             if (parsed.weights) {
                 const wn = (v, d) => {

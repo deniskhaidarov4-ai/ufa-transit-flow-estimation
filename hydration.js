@@ -68,7 +68,7 @@ export function migrateStopDatabase(stops) {
 // The import is separate from the re-export on purpose: `export ... from` does NOT
 // create a local binding, and this module calls the migration itself at line ~94.
 import { migrateWorkspacePayload } from './workspaceMigrations.js';
-import { normalizeOperatingModel } from './operatingModel.js';
+import { applyPersistedOperatingModel } from './operatingModel.js';
 export { migrateWorkspacePayload };
 
 export function runBeta0MigrationIfNeeded() {
@@ -194,19 +194,9 @@ export function applyHydratedWorkspace(parsed) {
         state.weights = { office: 3.5, retail: 2.0, factory: 2.0, health: 3.0, edu: 4.0, park: 1.0, culture: 2.0, transport: 5.0 };
     }
     state.ghostPopScale = normalizeGhostPopScale(parsed.ghostPopScale);
-    // v7 operating model. Normalised here as well as in the migration, because this
-    // function is also the path for a payload that was already at the current version
-    // (and for a payload handed in by the import path). Same guarantee either way:
-    // whatever arrives, `state.patterns` and `state.dayTypes` are usable lists after this.
-    const operating = normalizeOperatingModel(parsed);
-    state.patterns = operating.patterns;
-    state.defaultPatternId = operating.defaultPatternId;
-    state.dayTypes = operating.dayTypes;
-    state.activeDayTypeId = operating.activeDayTypeId;
-    state.vehicleLibrary = operating.vehicleLibrary;
-    // v8: travel-time overrides. Already normalised by the migration, but defaulted here so a
-    // payload that skips the migration still yields an object rather than undefined.
-    state.segmentTimes = (parsed.segmentTimes && typeof parsed.segmentTimes === 'object') ? parsed.segmentTimes : {};
+    // v7 operating model + v8 travel times, applied through the one shared function so this path
+    // and the import button cannot drift apart again (they did: import dropped the vehicle library).
+    applyPersistedOperatingModel(state, parsed);
     state.placeNameOverrides = (parsed.placeNameOverrides && typeof parsed.placeNameOverrides === 'object') ? parsed.placeNameOverrides : {};
     state.allocationSensitivity = typeof parsed.allocationSensitivity === 'number' ? parsed.allocationSensitivity : 5;
     state._migratedBeta0_2_3_1 = !!parsed._migratedBeta0_2_3_1;

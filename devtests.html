@@ -69,7 +69,7 @@ import { DEFAULT_PATTERN_ID, defaultPattern, defaultDayType, defaultOperatingMod
          normalizeVehicle, normalizeVehicleLibrary, isUsableVehicle, validateVehicle,
          normalizeDayType, isCategoryEnabled, normalizeOperatingModel, normalizeRouteService,
          resolveService, resolvePatternFor, resolveBlocks, normalizeTargetLevel,
-         findVehicle, findPattern } from './operatingModel.js';
+         findVehicle, findPattern, applyPersistedOperatingModel } from './operatingModel.js';
 import { buildWorkspacePayload } from './workspacePayload.js';
 import { openPulseEditor } from './pulseEditor.js';
 import { openVehicleEditor } from './vehicleEditor.js';
@@ -2907,6 +2907,78 @@ function finish(msg) {
     summary.className = 'summary ' + (fail ? 'bad' : 'ok');
     summary.textContent = msg;
 }
+
+// ── The export → import contract ──────────────────────────────────
+// Found in the field: the vehicle dictionary did not survive an export/import round trip. The
+// payload always contained it; the import button restored twenty fields by hand and never restored
+// the operating model, so the dictionary, the pattern library, the day types and every segment time
+// were silently reset to defaults. `applyPersistedOperatingModel` is now the single list both the
+// load path and the import path use, and these checks pin the contract end to end.
+check('export/import', 'the vehicle dictionary survives a round trip through the saved payload', () => {
+    const saved = {
+        vehicles: state.vehicleLibrary,
+        patterns: state.patterns,
+        dayTypes: state.dayTypes,
+        activeDayTypeId: state.activeDayTypeId,
+        segmentTimes: state.segmentTimes
+    };
+    try {
+        state.vehicleLibrary = [
+            normalizeVehicle({ id: 'veh_bus', name: 'Big bus', seated: 30, standingAreaM2: 20 }),
+            normalizeVehicle({ id: 'veh_small', name: 'Minibus', seated: 13, standingAreaM2: 3 })
+        ];
+        // whole minutes by owner rule, and a half minute rounds up — see segmentTimes.js
+        state.segmentTimes = { 'a||b': 6 };
+        const payload = JSON.parse(JSON.stringify(buildWorkspacePayload()));
+
+        // The export side must actually carry them, or nothing downstream can restore them.
+        assert(Array.isArray(payload.vehicleLibrary) && payload.vehicleLibrary.length === 2,
+            `exported payload carries ${payload.vehicleLibrary?.length} vehicles, expected 2`);
+        assert(payload.segmentTimes && payload.segmentTimes['a||b'] === 6,
+            'exported payload dropped the segment times');
+
+        // The import side: apply the payload to an empty target, the way a fresh load would.
+        const target = {};
+        applyPersistedOperatingModel(target, payload);
+        assert(target.vehicleLibrary.length === 2, `import restored ${target.vehicleLibrary?.length} vehicles`);
+        assert(target.vehicleLibrary[0].name === 'Big bus' && target.vehicleLibrary[1].name === 'Minibus',
+            'the vehicles came back in the wrong order or with the wrong names');
+        assert(target.vehicleLibrary[0].seated === 30, `seats came back as ${target.vehicleLibrary[0].seated}`);
+        assert(target.segmentTimes['a||b'] === 6, `segment time came back as ${target.segmentTimes['a||b']}`);
+        assert(target.patterns.length === payload.patterns.length, 'the pattern library did not come back');
+        assert(Array.isArray(target.dayTypes) && target.dayTypes.length >= 1, 'the day types did not come back');
+        assert(target.activeDayTypeId, 'the active day type was left undefined');
+    } finally {
+        state.vehicleLibrary = saved.vehicles;
+        state.patterns = saved.patterns;
+        state.dayTypes = saved.dayTypes;
+        state.activeDayTypeId = saved.activeDayTypeId;
+        state.segmentTimes = saved.segmentTimes;
+    }
+});
+
+check('export/import', 'a file written before the operating model existed still imports cleanly', () => {
+    // An old export has no patterns, no day types, no vehicles, no segment times. Import must not
+    // throw and must not leave `undefined` where the editors expect a list.
+    const target = {};
+    applyPersistedOperatingModel(target, { schemaVersion: 4, stopDatabase: {}, operators: {} });
+    assert(Array.isArray(target.patterns) && target.patterns.length >= 1, 'no pattern library for an old file');
+    assert(Array.isArray(target.dayTypes) && target.dayTypes.length >= 1, 'no day types for an old file');
+    assert(Array.isArray(target.vehicleLibrary) && target.vehicleLibrary.length === 0, 'vehicles should start empty, not undefined');
+    assert(target.segmentTimes && typeof target.segmentTimes === 'object', 'segment times should be an object');
+    assert(typeof target.activeDayTypeId === 'string' && target.activeDayTypeId.length > 0, 'no active day type');
+});
+
+check('export/import', 'the load path and the import path restore the same fields', () => {
+    // The bug was two hand-maintained lists. The guard: the shared function must set every one of
+    // the operating-model fields, so a future field added to one path cannot be missing from the other.
+    const target = {};
+    applyPersistedOperatingModel(target, JSON.parse(JSON.stringify(buildWorkspacePayload())));
+    for (const key of ['patterns', 'defaultPatternId', 'dayTypes', 'activeDayTypeId', 'vehicleLibrary', 'segmentTimes']) {
+        assert(key in target, `shared restore left "${key}" unset`);
+        assert(target[key] !== undefined, `shared restore left "${key}" undefined`);
+    }
+});
 
 accessorSuites().catch(e => {
     fail++;
