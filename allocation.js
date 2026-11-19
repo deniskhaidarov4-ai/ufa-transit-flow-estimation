@@ -198,7 +198,11 @@ function computeAllocationSig() {
     return `${rawSig}|${parts.join('$')}|${sens}|${seg}|${mv}|demand=${demandSig}`;
 }
 
-function getActiveDemandMatrix(places) {
+function getActiveDemandMatrix(places, matrixOverride) {
+    // 2.4.2: a period is the SAME day seen through one window, so the solver is handed that
+    // window's matrix instead of re-deciding anything. Passing a matrix must not touch the
+    // daily path at all, which is why the override is checked before the enable flag.
+    if (matrixOverride) return { matrix: matrixOverride, source: 'demand-period' };
     const raw = computeRawOD();
     if (!isDemandModelEnabled()) {
         return { matrix: raw.matrix, source: 'coverage' };
@@ -211,9 +215,9 @@ function getActiveDemandMatrix(places) {
     return { matrix: demand.matrix, source: 'demand', demand };
 }
 
-function computeAllAllocations() {
+export function computeAllAllocations(matrixOverride = null) {
     const places = computePlaces();
-    const active = getActiveDemandMatrix(places);
+    const active = getActiveDemandMatrix(places, matrixOverride);
     const demandOD = active.matrix;
     const placeOfStop = buildPlaceOfStop(places);
 
@@ -480,6 +484,76 @@ export function getNetworkSummary() {
     return state.allocatedCache.summary;
 }
 
+const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+
+function sumBoardingsFloat(perRoute) {
+    let total = 0;
+    for (const key in perRoute) total += perRoute[key].totalBoardingsFloat || 0;
+    return total;
+}
+
+let _periodAllocCache = { sig: null, result: null };
+
+/**
+ * The day's route loads seen through each reporting period.
+ *
+ * The solver is volume-linear: which route and which stop variant a passenger uses depends on
+ * journey times and place weights, never on how many people are travelling. So a period is the
+ * same solve with a different volume matrix, and running it once per period is the honest way to
+ * measure what periods cost before optimising anything — that cost is one of the 2.4.2 gates.
+ *
+ * Reports float boardings, not rounded ones: rounding happens per leg per period, so four rounded
+ * numbers cannot add up to the rounded daily number. Use `boardingsFloat` to check conservation
+ * and `routes[key].boardings` (the integer the readouts show) for display.
+ */
+export function getPeriodAllocations({ force = false } = {}) {
+    if (!isDemandModelEnabled()) return { ready: false, reason: 'Demand model is disabled.' };
+    const places = computePlaces();
+    const demand = getDemandPlaceOD({ places });
+    if (!demand.ready || !Array.isArray(demand.periods) || demand.periods.length === 0) {
+        return { ready: false, reason: demand.reason || 'No period split available.' };
+    }
+    const sig = `${computeAllocationSig()}|periods=${demand.periods.map(p => p.id).join(',')}`;
+    if (!force && _periodAllocCache.sig === sig) return _periodAllocCache.result;
+
+    const dailyStart = nowMs();
+    const daily = computeAllAllocations();
+    const dailyMs = nowMs() - dailyStart;
+    const dailyFloat = sumBoardingsFloat(daily.perRoute);
+
+    const periods = demand.periods.map(period => {
+        const start = nowMs();
+        const result = computeAllAllocations(period.matrix);
+        const ms = nowMs() - start;
+        const routes = {};
+        for (const key in result.perRoute) {
+            const entry = result.perRoute[key];
+            routes[key] = { boardings: entry.totalBoardings, boardingsFloat: entry.totalBoardingsFloat };
+        }
+        return {
+            id: period.id,
+            label: period.label,
+            matrixSum: period.matrixSum,
+            boardingsFloat: sumBoardingsFloat(result.perRoute),
+            summary: result.summary,
+            routes,
+            ms
+        };
+    });
+
+    const periodMs = periods.reduce((total, p) => total + p.ms, 0);
+    const result = {
+        ready: true,
+        dailyFloat,
+        dailyMs,
+        periodMs,
+        costRatio: dailyMs > 0 ? periodMs / dailyMs : null,
+        periods
+    };
+    _periodAllocCache = { sig, result };
+    return result;
+}
+
 export function getProposedMaximalDemand(op, rte) {
     const base = getAllocationResult(op, rte);
     if (!base) return 0;
@@ -546,3 +620,8 @@ export function computeRouteOD(op, rte, view = 'allocated') {
 }
 
 export { computeLegs };
+
+if (typeof window !== 'undefined') {
+    // Read by the period selector and by cost measurement; the daily readouts never need it.
+    window.getPeriodAllocations = getPeriodAllocations;
+}
