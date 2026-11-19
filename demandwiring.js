@@ -18,7 +18,7 @@ import { getDistance } from './geo.js';
 import { tripLengthMultiplier } from './utils.js';
 import { computeDemandZones } from './demandzones.js';
 import { streamOriginTours } from './demandmodel.js';
-import { placePeriodShareTable, periodSignature } from './demandPeriods.js';
+import { placePeriodShareTable, periodSignature, journeyShiftSlots, departureSlotShares } from './demandPeriods.js';
 
 export const DEMAND_WIRING_VERSION = 1;
 
@@ -277,7 +277,7 @@ export function buildDemandPlaceOD({ places, zones, rate = _rate, maxAccessWalkK
             }
             for (const c of valid) {
                 const candidateTours = toursAtDest * (c.weight / weightSum);
-                const { ramp } = pairRamp(c.place, destPlace);
+                const { km, ramp } = pairRamp(c.place, destPlace);
                 // Short-trip ramp is applied at the access-place level, never to
                 // zone centroids. Tours below the ramp are walk/other, not transit.
                 const tours = candidateTours * ramp;
@@ -288,12 +288,19 @@ export function buildDemandPlaceOD({ places, zones, rate = _rate, maxAccessWalkK
                 addFlow(matrix, dp, c.placeId, tours);
                 const shares = periodInfo.byPlace.get(dp);
                 if (shares) {
+                    // The journey time moves the DEPARTURE earlier, because the destination's
+                    // incoming profile says when people must BE there, not when they leave home
+                    // (owner, 2026-02-19). Each pair has its own journey, so a distant origin
+                    // leaves earlier and the network's peak spreads instead of spiking.
+                    const shift = journeyShiftSlots(km);
+                    const departing = shift > 0
+                        ? departureSlotShares(dp, shares.inSlots, shift, periodList)
+                        : shares.in;
                     for (let p = 0; p < periodList.length; p++) {
-                        // The leg towards the place is timed by its INCOMING profile (a person
-                        // leaves home early enough to arrive); the leg back is timed by its
-                        // OUTGOING profile (when people leave the place). Both are read from the
-                        // DESTINATION, never from the home, which carries no profile at all.
-                        const arriving = shares.in[p];
+                        // The leg towards the place is timed by its incoming profile, shifted back
+                        // by the journey; the leg back is timed by its outgoing profile, unshifted,
+                        // because that leg starts when the place releases people.
+                        const arriving = departing[p];
                         if (arriving > 0) addFlow(periodMatrices[p], c.placeId, dp, tours * arriving);
                         const leaving = shares.out[p];
                         if (leaving > 0) addFlow(periodMatrices[p], dp, c.placeId, tours * leaving);

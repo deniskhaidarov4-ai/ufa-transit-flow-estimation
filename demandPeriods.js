@@ -22,7 +22,7 @@
 // (a closed office) simply contributes no weight.
 import { state, POI_CATEGORIES } from './state.js';
 import { isCategoryEnabled, resolveBlocks } from './operatingModel.js';
-import { blocksToSlots, flatBlocks } from './demandProfiles.js';
+import { blocksToSlots, flatBlocks, SLOT_MINUTES, SLOTS_PER_DAY } from './demandProfiles.js';
 import { DEFAULT_PERIODS, normalizePeriods, validatePeriods, periodSharesFromSlots } from './periods.js';
 
 // Weighted mixture of share vectors. Returns null when there is nothing to mix, so the
@@ -62,16 +62,64 @@ function patternModel() {
     return { patterns: Array.isArray(state.patterns) ? state.patterns : [], defaultPatternId: state.defaultPatternId };
 }
 
-// { shares, source } for one category and one direction on the active day.
-function categoryShares(category, direction, periods, dayType) {
-    if (!isCategoryEnabled(dayType, category)) return { shares: null, source: 'off' };
+// { shares, source } for one category and one direction on the active day, at SLOT
+// resolution (96 values summing to 1): the departure shift needs to move trips by a number
+// of slots, which a period-level share cannot express.
+function categorySlots(category, direction, dayType) {
+    if (!isCategoryEnabled(dayType, category)) return { slots: null, source: 'off' };
     const blocks = resolveBlocks(patternModel(), dayType, null, category, direction);
     const slots = blocksToSlots(blocks);
-    const { shares, total } = periodSharesFromSlots(slots, periods);
-    // total is the share actually present in the profile; zero means this direction makes
-    // no trips at all, which is legal but leaves nothing to distribute.
-    if (!(total > 0)) return { shares: null, source: 'empty' };
-    return { shares, source: 'profile' };
+    let total = 0;
+    for (let i = 0; i < SLOTS_PER_DAY; i++) total += slots[i];
+    // A direction with no trips at all is legal but leaves nothing to distribute.
+    if (!(total > 0)) return { slots: null, source: 'empty' };
+    if (Math.abs(total - 1) > 1e-9) for (let i = 0; i < SLOTS_PER_DAY; i++) slots[i] /= total;
+    return { slots, source: 'profile' };
+}
+
+/**
+ * How many slots earlier a departure leaves because the destination must be reached later.
+ *
+ * Owner, 2026-02-19: "a passenger leaves their home with time of travel taken in advance ...
+ * time of leaving home must be taken with consideration of time spent on the way (including
+ * waiting for the bus)". So the shift is the journey itself: riding time from the model's own
+ * average speed over the pair's distance, plus the model's wait constant. It is deliberately
+ * read from `modelConstants`, not invented here, so that when 2.4.3 derives real waits from
+ * headways this function improves without being touched.
+ */
+export function journeyShiftSlots(km) {
+    const c = state.modelConstants || {};
+    const speed = Number(c.speedKmH) > 0 ? Number(c.speedKmH) : 18;
+    const wait = Math.max(0, Number(c.waitTimeMin) || 0);
+    const distance = Math.max(0, Number(km) || 0);
+    const minutes = (distance / speed) * 60 + wait;
+    return Math.max(0, Math.round(minutes / SLOT_MINUTES));
+}
+
+// Departure distributions, cached per (place, shift) for the life of one build.
+let _shiftCache = new Map();
+
+/**
+ * The distribution of DEPARTURES implied by an arrival distribution.
+ *
+ * Every arrival slot s departs at s - shift. Slots that would fall before midnight fold into
+ * the first slot instead of being discarded: a trip cannot leave before the day starts, but it
+ * must not leave the day's total either, so folding keeps the vector summing to 1.
+ */
+export function departureSlotShares(placeId, arrivalSlots, shiftSlots, periods) {
+    const shift = Math.max(0, Math.round(Number(shiftSlots) || 0));
+    const key = `${placeId}|${shift}`;
+    if (_shiftCache.has(key)) return _shiftCache.get(key);
+    const shifted = new Float64Array(SLOTS_PER_DAY);
+    for (let s = 0; s < SLOTS_PER_DAY; s++) {
+        const value = Number(arrivalSlots && arrivalSlots[s]) || 0;
+        if (value === 0) continue;
+        const target = s - shift;
+        shifted[target < 0 ? 0 : target] += value;
+    }
+    const { shares } = periodSharesFromSlots(shifted, periods);
+    _shiftCache.set(key, shares);
+    return shares;
 }
 
 /**
@@ -88,7 +136,6 @@ function categoryShares(category, direction, periods, dayType) {
  */
 export function placePeriodShareTable(places, options = {}) {
     const periods = usablePeriods(options.periods);
-    const count = periods.length;
     const dayType = options.dayType !== undefined ? options.dayType : activeDayType();
     const byPlace = new Map();
     const cache = new Map();
@@ -96,15 +143,16 @@ export function placePeriodShareTable(places, options = {}) {
     // every category switched off for the day) falls back to the flat day and is COUNTED, rather
     // than being silently absent — an absent place would drop its legs out of every period and
     // the periods would no longer add back to the day, which is the one thing 2.4.2 must not do.
-    const flat = periodSharesFromSlots(blocksToSlots(flatBlocks()), periods).shares;
+    const flatSlots = blocksToSlots(flatBlocks());
+    _shiftCache = new Map();
     let fallbacks = 0;
 
     const vectorFor = (category, direction) => {
         const key = `${category}|${direction}`;
         if (cache.has(key)) return cache.get(key);
-        const result = categoryShares(category, direction, periods, dayType);
-        cache.set(key, result.shares);
-        return result.shares;
+        const result = categorySlots(category, direction, dayType);
+        cache.set(key, result.slots);
+        return result.slots;
     };
 
     for (const place of places || []) {
@@ -126,14 +174,26 @@ export function placePeriodShareTable(places, options = {}) {
                 if (shares && shares.some(v => v > 0)) entries[direction].push({ shares, weight });
             }
         }
-        const inVector = mixShares(entries.in, count);
-        const outVector = mixShares(entries.out, count);
-        if (!inVector || !outVector) {
+        const inSlots = mixShares(entries.in, SLOTS_PER_DAY);
+        const outSlots = mixShares(entries.out, SLOTS_PER_DAY);
+        if (!inSlots || !outSlots) {
             fallbacks++;
-            byPlace.set(place.id, { in: flat, out: flat, fallback: true });
+            byPlace.set(place.id, {
+                inSlots: flatSlots,
+                outSlots: flatSlots,
+                in: periodSharesFromSlots(flatSlots, periods).shares,
+                out: periodSharesFromSlots(flatSlots, periods).shares,
+                fallback: true
+            });
             continue;
         }
-        byPlace.set(place.id, { in: inVector, out: outVector, fallback: false });
+        byPlace.set(place.id, {
+            inSlots,
+            outSlots,
+            in: periodSharesFromSlots(inSlots, periods).shares,
+            out: periodSharesFromSlots(outSlots, periods).shares,
+            fallback: false
+        });
     }
 
     return { periods, byPlace, fallbacks };

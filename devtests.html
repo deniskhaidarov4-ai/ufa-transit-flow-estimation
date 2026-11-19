@@ -60,7 +60,7 @@ import { SLOT_MINUTES, SLOTS_PER_DAY, DEFAULT_FLAT_WINDOW, MAX_BLOCKS_PER_DIRECT
          resolvePatternBlocks, shareWithinWindow } from './demandProfiles.js';
 import { DEFAULT_PERIODS, normalizePeriods, validatePeriods, periodSlots, periodSlotMap,
          periodSharesFromSlots, periodLength } from './periods.js';
-import { flatPeriodShares, mixShares } from './demandPeriods.js';
+import { flatPeriodShares, mixShares, departureSlotShares, journeyShiftSlots } from './demandPeriods.js';
 import { SERVICE_MODES, MIN_HEADWAY_MIN, headwayService, normalizeService, expandDepartures,
          expectedWaitMinutes, serviceStats, validateService, roundTripService } from './serviceSchedule.js';
 import { DEFAULT_PATTERN_ID, defaultPattern, defaultDayType, defaultOperatingModel,
@@ -2224,16 +2224,57 @@ check('demand periods', 'the split day adds back up to the whole day', () => {
     assert(worst <= dailySum * 1e-12, `periods must add back to the day cell by cell, worst error ${worst}`);
 
     const clock = flatPeriodShares();
-    for (let i = 0; i < r.periods.length; i++) {
-        assert(Math.abs(r.periods[i].matrixSum - dailySum * clock[i]) <= dailySum * 1e-9,
-            `period ${r.periods[i].id} must carry the clock's share of a flat day: ${r.periods[i].matrixSum} vs ${dailySum * clock[i]}`);
+    // The clock's shares are what a ZERO journey produces; the shift is what makes a peak
+    // spread, so the clock equality is asserted on the shift itself rather than on the built
+    // matrices. Shifting must never change the total, only which period a trip lands in.
+    const flatSlots = blocksToSlots(flatBlocks());
+    const noShift = departureSlotShares('probe-zero', flatSlots, 0, DEFAULT_PERIODS);
+    for (let i = 0; i < DEFAULT_PERIODS.length; i++) {
+        assert(Math.abs(noShift[i] - clock[i]) < 1e-9, `a zero journey must reproduce the clock in period ${i}`);
     }
+    const shifted = departureSlotShares('probe-four', flatSlots, 4, DEFAULT_PERIODS);
+    // A UNIFORM day cannot be reshaped by a journey at period resolution: every period is full at
+    // every quarter hour, so mass leaving the front of a period is replaced from behind it. Pinned
+    // because it is the reason the shift is invisible today and will only show once a profile is
+    // not flat — which is the data the department still owes us, not something to invent.
+    for (let i = 0; i < DEFAULT_PERIODS.length; i++) {
+        assert(Math.abs(shifted[i] - clock[i]) < 1e-9, `a uniform day cannot be reshaped by a journey in period ${i}`);
+    }
+    // A concentrated window just behind a boundary DOES move, and must move into the night: a peak
+    // of arrivals at 07:00-08:00 with a one-hour ride leaves at 06:00-07:00.
+    const peakSlots = new Float64Array(SLOTS_PER_DAY);
+    for (let s = 28; s < 32; s++) peakSlots[s] = 0.25;
+    const peakShifted = departureSlotShares('probe-peak', peakSlots, 4, DEFAULT_PERIODS);
+    assert(peakShifted[0] < 1e-12 && peakShifted[3] > 0.999,
+        `a 07:00-08:00 arrival peak with a one-hour ride must leave in the night, got am ${peakShifted[0]} night ${peakShifted[3]}`);
+    assert(Math.abs(Array.from(peakShifted).reduce((a, b) => a + b, 0) - 1) < 1e-9,
+        'shifting a concentrated peak must not lose or invent trips');
+    assert(journeyShiftSlots(0) === 0, 'a journey with no distance is only the wait');
+    assert(journeyShiftSlots(18) === 4, `18 km at the model speed plus the wait is 4 slots, got ${journeyShiftSlots(18)}`);
+
+    // The mixture is how a place holding two kinds of activity gets one timing. It is pure
+    // arithmetic, so it can be pinned without inventing a city: 3 parts morning to 1 part
+    // evening must be 3/4 of the morning vector plus 1/4 of the evening one.
+    const morningOnly = new Float64Array([0.5, 0.5, 0, 0]);
+    const eveningOnly = new Float64Array([0, 0, 0.25, 0.75]);
+    const mixedVectors = mixShares([{ shares: morningOnly, weight: 3 }, { shares: eveningOnly, weight: 1 }], 4);
+    const expectMix = [0.375, 0.375, 0.0625, 0.1875];
+    for (let i = 0; i < 4; i++) {
+        assert(Math.abs(mixedVectors[i] - expectMix[i]) < 1e-12,
+            `a 3:1 mixture must weight the vectors 3:1 at ${i}, got ${mixedVectors[i]}`);
+    }
+    assert(mixShares([{ shares: morningOnly, weight: 0 }], 4) === null,
+        'a mixture with no positive weight must say so, so the caller falls back instead of getting zeros');
+
+    const periodTotal = r.periods.reduce((a, p) => a + p.matrixSum, 0);
+    assert(Math.abs(periodTotal - dailySum) <= dailySum * 1e-12,
+        `the periods must add up to the day in total too: ${periodTotal} vs ${dailySum}`);
 
     // A place with no POI records cannot mix a profile, so it falls back to the flat day and is
     // counted - never dropped, which would take its legs out of every period.
     assert(r.stats.periodFallbacks >= 0 && Number.isFinite(r.stats.periodFallbacks),
         'the number of places that could not be timed must be reported');
-    return `4 periods add back to ${dailySum.toFixed(1)} tours, worst cell error ${worst.toExponential(1)}`;
+    return `4 periods add back to ${dailySum.toFixed(1)} tours, worst cell error ${worst.toExponential(1)}; an 07:00-08:00 peak with a one-hour ride leaves in the night (${peakShifted[3].toFixed(3)}), a uniform day cannot be reshaped`;
 });
 
 check('demand wiring', 'zone tours become two directed place legs', () => {
