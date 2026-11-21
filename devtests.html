@@ -32,7 +32,58 @@ Compare against a stored golden snapshot to catch unintended drift.</div>
   <div class="sm-track"><div id="smFill" class="sm-fill" data-level="ok" style="width:0%"></div></div>
 </div>
 
+<script>
+// Classic script, BEFORE the module, on purpose.
+//
+// A module-level listener never sees a link-time failure: if an import does not resolve, the module
+// body never executes, so its handlers are never installed and the page sits on whatever the static
+// HTML says — "Loading grids…" forever, with no clue. This trap is installed first, in the capture
+// phase, so it catches script errors, link errors and unhandled rejections alike.
+(function () {
+    var boot = window.__harnessBoot = { stage: 'module has not started', started: Date.now() };
+    var shown = false;
+
+    function paint(kind, text, detail) {
+        var el = document.getElementById('summary');
+        if (!el) return;
+        el.className = 'summary ' + kind;
+        el.textContent = text;
+        if (detail) {
+            var pre = document.createElement('pre');
+            pre.style.cssText = 'margin:8px 0 0;font-size:11px;white-space:pre-wrap;font-weight:400;';
+            pre.textContent = detail;
+            el.appendChild(pre);
+        }
+        shown = true;
+    }
+
+    function report(label, err) {
+        var detail = err && (err.stack || err.message) ? (err.stack || err.message) : String(err || '');
+        paint('bad', 'Harness stopped before it could run: ' + label + ' (' + boot.stage + ')', detail);
+        window.__RESULT = window.__RESULT || { mode: 'boot-error', stage: boot.stage, error: label, detail: detail };
+    }
+
+    window.addEventListener('error', function (e) {
+        // A failed <script> tag reports on the element, not as an ErrorEvent.
+        var where = e.target && e.target.tagName === 'SCRIPT' ? ('script failed to load: ' + (e.target.src || 'inline')) : (e.message || 'error');
+        report(where, e.error || (e.filename ? (e.filename + ':' + e.lineno) : null));
+    }, true);
+    window.addEventListener('unhandledrejection', function (e) {
+        report('unhandled promise rejection', e.reason);
+    });
+
+    // A watchdog, because "stuck" and "slow" must not look the same.
+    setInterval(function () {
+        if (shown || window.__RESULT) return;
+        var secs = Math.round((Date.now() - boot.started) / 1000);
+        paint('wait', 'Still working: ' + boot.stage + ' — ' + secs + 's elapsed.',
+            'If this does not move, the browser console (F12 → Console) and the Network tab will say why.');
+    }, 5000);
+})();
+</script>
+
 <script type="module">
+window.__harnessBoot && (window.__harnessBoot.stage = 'imports done');
 import { getMercatorY, getCellRowFloat, getCellColFloat, getCellIndexAt, getCellIndexAtLinear, getDistance,
          getDataRowForCanvasRow, getCanvasRowForDataRow, getPaintedCellIndexAt, cellAreaKm2, forEachCellWithin400m } from './geo.js';
 import { loadPopulationGrid, getRawJSONPopulation } from './grid.js';
@@ -3044,7 +3095,9 @@ async function codecSuites() {
 let gridOk = false;
 
 async function accessorSuites() {
+    if (window.__harnessBoot) window.__harnessBoot.stage = 'loading ufa_population.json (11 MB)';
     const popJson = await loadPopulationGrid();
+    if (window.__harnessBoot) window.__harnessBoot.stage = 'population grid parsed';
     const realMeta = popJson.meta;
     gridOk = true;
 
@@ -3126,7 +3179,9 @@ async function accessorSuites() {
     let baselineVals = null;
     let baselineNote = '';
     try {
+        if (window.__harnessBoot) window.__harnessBoot.stage = 'loading ufa_osm_baseline.json (13 MB)';
         await loadBaselineGrid();
+        if (window.__harnessBoot) window.__harnessBoot.stage = 'computing effective grids';
         await computeEffectiveGrids();
         baselineVals = sample.map(p => {
             const b = getBaselineData(p.lat, p.lon);
