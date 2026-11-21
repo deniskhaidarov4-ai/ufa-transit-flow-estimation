@@ -10,11 +10,10 @@
 //
 // Two honest limits, stated here because they shape what the map can say:
 //
-// 1. Every journey in the model today is a round trip with both legs placed at once, so
-//    the place-pair matrix is symmetric: a partner sends exactly what it receives. The
-//    ranking is therefore the same on the origins and destinations layers. The layers
-//    differ in what the inspected CELL is, which is what cellSkew() reports, and they
-//    begin to differ per partner once 2.4.2 puts the two legs in different periods.
+// 1. partnerEntries() below reads the two-leg matrix, which is symmetric: a partner sends
+//    exactly what it receives. That is why the partner view does NOT use it — see the
+//    "partner view" section, which reads the production-directed tour matrix so the origins
+//    and destinations layers can disagree about a partner, as they must.
 // 2. Lines end at partner PLACE centroids, because a place is the unit the model actually
 //    solves. Drawing them to zone polygons would imply a zone-to-zone matrix that does not
 //    exist.
@@ -156,6 +155,189 @@ export function pairDirectionalArrows(originShareSelf, originSharePartner, toler
         arrows: 1 + Math.round(normalized * (MAX_PAIR_ARROWS - 1)),
         direction: delta > 0 ? 'self-to-partner' : 'partner-to-self',
         strength: Math.abs(delta)
+    };
+}
+
+// ── The partner view ────────────────────────────────────────────────────────────────
+//
+// Inspecting cell A asks three different questions, and they have three different answers
+// because a tour is not symmetric: A's residents going OUT to B is a different quantity from
+// B's residents coming IN to A. The leg matrix cannot tell them apart — it holds both legs of
+// every tour, so a cell and its partner always appear to send each other exactly the same
+// amount, and every partner would be painted "balanced". These functions read the
+// PRODUCTION-DIRECTED tour matrix instead (demandwiring.tourMatrix).
+//
+//   origins       where A's residents travel:  tour[A][B]
+//   destinations  whose residents travel TO A: tour[B][A]
+//   total         both, split into the pair's direction:
+//                   green  = A's trips go there   (A produces, B attracts)
+//                   red    = they come from there (B produces, A attracts)
+//                   yellow = the pair is balanced
+//
+// Hue carries the MEANING (which question, which direction); saturation carries MAGNITUDE
+// (the partner's share of this cell's flows). Both are needed: a partner with a tiny share is
+// dim, not absent, so the shape of the cell's world stays visible while its main partners stand out.
+
+export const PARTNER_LAYERS = ['origins', 'destinations', 'total'];
+
+export const PARTNER_HUES = {
+    origins: '#1c7ed6',      // cooler: what leaves this cell
+    destinations: '#f76707', // warmer: what arrives at this cell
+    produces: '#2f9e44',     // in the total layer: this cell produces, the partner attracts
+    attracts: '#e03131',     // the partner produces, this cell attracts
+    balanced: '#f0b429'
+};
+
+// Saturation floor: the dimmest partner stays visible against water and parks.
+export const PARTNER_MIN_TINT = 0.18;
+
+function hexToRgb(hex) {
+    const h = String(hex || '').replace('#', '');
+    if (h.length !== 6) return [108, 117, 125];
+    return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+}
+
+/** Blend a colour towards white. ratio 0 = white, 1 = the colour itself. */
+export function tintColour(hex, ratio) {
+    const rgb = hexToRgb(hex);
+    const t = Math.max(0, Math.min(1, Number(ratio) || 0));
+    return rgb.map(c => Math.round(255 - (255 - c) * t));
+}
+
+/**
+ * The colour for one partner, in one layer.
+ * `share` is the partner's share of what the layer ranks; `maxShare` is the largest share in
+ * the drawn set, so the brightest line on the map is always a full-strength colour.
+ */
+export function partnerTint({ layer = 'total', kind = 'balanced', share = 0, maxShare = 0 } = {}) {
+    const scale = maxShare > 0 ? Math.min(1, Math.max(0, Number(share) / maxShare)) : 0;
+    const ratio = PARTNER_MIN_TINT + (1 - PARTNER_MIN_TINT) * scale;
+    if (layer === 'origins') return tintColour(PARTNER_HUES.origins, ratio);
+    if (layer === 'destinations') return tintColour(PARTNER_HUES.destinations, ratio);
+    const hue = kind === 'origin' ? PARTNER_HUES.produces
+        : kind === 'destination' ? PARTNER_HUES.attracts
+            : PARTNER_HUES.balanced;
+    return tintColour(hue, ratio);
+}
+
+/**
+ * Origin→destination tours and their transpose, cached by the wiring signature.
+ * Returns { out, inbound, ready } where both are Map<placeId, Map<placeId, tours>>.
+ * `ready` is false when the wiring predates the tour matrix, in which case callers must fall
+ * back to the leg matrix and say so rather than pretend the direction is known.
+ */
+let _tourCache = { sig: null, value: null };
+
+/**
+ * Directed flows for the partner view.
+ *
+ * For the whole day the source is the TOUR matrix: one entry per journey, in the direction its
+ * residents travel. For a single reporting period the source is that period's LEG matrix, which is
+ * a different and equally honest object — inside a window a leg's direction IS the traveller's
+ * direction, because the outbound leg of a tour and its return can land in different windows. Both
+ * are read the same way: [from][to] is people leaving `from`, and `inbound` is the transpose.
+ */
+export function tourFlows(wiring, periodId = null) {
+    const sig = `${(wiring && wiring.signature) || 'none'}|${periodId || 'daily'}`;
+    if (_tourCache.sig === sig) return _tourCache.value;
+    let source = wiring && wiring.tourMatrix;
+    let kind = 'tours';
+    if (periodId && periodId !== 'daily') {
+        const period = ((wiring && wiring.periods) || []).find(p => p && p.id === periodId);
+        source = period ? period.matrix : null;
+        kind = 'legs';
+    }
+    if (!source) {
+        const value = { out: new Map(), inbound: new Map(), ready: false, kind };
+        _tourCache = { sig, value };
+        return value;
+    }
+    const out = new Map();
+    const inbound = new Map();
+    for (const from in source) {
+        const row = source[from] || {};
+        let outRow = out.get(from);
+        if (!outRow) { outRow = new Map(); out.set(from, outRow); }
+        for (const to in row) {
+            const value = Number(row[to]);
+            if (!(value > 0)) continue;
+            outRow.set(to, (outRow.get(to) || 0) + value);
+            let inRow = inbound.get(to);
+            if (!inRow) { inRow = new Map(); inbound.set(to, inRow); }
+            inRow.set(from, (inRow.get(from) || 0) + value);
+        }
+    }
+    const value = { out, inbound, ready: true, kind };
+    _tourCache = { sig, value };
+    return value;
+}
+
+/**
+ * Partner entries for one inspected zone, in one layer.
+ * Same aggregation as partnerEntries() — a zone uses several access places, weighted by how
+ * strongly it uses each — but the two directions are kept apart instead of summed.
+ * Each entry carries { id, outbound, inbound, total, value, lat, lon }, where `value` is what
+ * the layer ranks and what selectPartners() consumes.
+ */
+export function directedPartnerEntries(wiring, zoneIndex, centroids, layer = 'total') {
+    const own = (wiring && wiring.access && wiring.access[zoneIndex]) || [];
+    if (!own.length) return [];
+    const flows = tourFlows(wiring);
+    const cents = centroids || placeCentroids(wiring);
+    const ownIds = new Set(own.map(c => c && c.placeId).filter(Boolean));
+    const totals = new Map();
+
+    for (const candidate of own) {
+        if (!candidate || !candidate.placeId) continue;
+        const weight = Number.isFinite(Number(candidate.weight)) ? Number(candidate.weight) : 0;
+        if (!(weight > 0)) continue;
+        const rowOut = flows.out.get(candidate.placeId) || new Map();
+        const rowIn = flows.inbound.get(candidate.placeId) || new Map();
+        const partners = new Set([...rowOut.keys(), ...rowIn.keys()]);
+        for (const partnerId of partners) {
+            if (ownIds.has(partnerId)) continue;
+            const outbound = rowOut.get(partnerId) || 0;
+            const inbound = rowIn.get(partnerId) || 0;
+            if (!(outbound > 0) && !(inbound > 0)) continue;
+            const entry = totals.get(partnerId) || { outbound: 0, inbound: 0 };
+            entry.outbound += outbound * weight;
+            entry.inbound += inbound * weight;
+            totals.set(partnerId, entry);
+        }
+    }
+
+    const entries = [];
+    for (const [id, entry] of totals) {
+        const centroid = cents.get(id);
+        if (!centroid) continue;
+        const total = entry.outbound + entry.inbound;
+        const value = layer === 'origins' ? entry.outbound
+            : layer === 'destinations' ? entry.inbound
+                : total;
+        if (!(value > 0)) continue;
+        entries.push({
+            id,
+            outbound: entry.outbound,
+            inbound: entry.inbound,
+            total,
+            value,
+            lat: centroid.lat,
+            lon: centroid.lon
+        });
+    }
+    return entries;
+}
+
+/** Which way a partner pair leans, and the line colour that says it. */
+export function partnerDirection(outbound, inbound, share, maxShare) {
+    const skew = cellSkew(outbound, inbound);
+    return {
+        kind: skew.kind,
+        originShare: skew.originShare,
+        label: skew.kind === 'origin' ? 'this cell produces for it'
+            : skew.kind === 'destination' ? 'this cell attracts its residents'
+                : 'balanced pair',
+        color: partnerTint({ layer: 'total', kind: skew.kind, share, maxShare })
     };
 }
 

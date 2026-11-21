@@ -201,6 +201,12 @@ export function buildDemandPlaceOD({ places, zones, rate = _rate, maxAccessWalkK
     }
 
     const matrix = {};
+    // The PRODUCTION-DIRECTED tour matrix: one entry per tour, in the direction its residents
+    // travel (origin place -> destination place). `matrix` above is the LEG matrix and cannot
+    // stand in for it: it receives both legs of every tour, so it is symmetric by construction
+    // (matrix[A][B] === matrix[B][A]) and every pair would look like a balanced partnership.
+    // The partner view needs the asymmetry, so keep it here; the allocation keeps using `matrix`.
+    const tourMatrix = {};
     const placeById = new Map();
     for (const p of placeList) placeById.set(p.id, p);
     // 2.4.2: every leg is also written into one matrix per reporting period. The daily matrix
@@ -298,6 +304,8 @@ export function buildDemandPlaceOD({ places, zones, rate = _rate, maxAccessWalkK
                 // One tour = outbound i→j plus return j→i.
                 addFlow(matrix, c.placeId, dp, tours);
                 addFlow(matrix, dp, c.placeId, tours);
+                // The tour itself, counted once, in its own direction.
+                addFlow(tourMatrix, c.placeId, dp, tours);
                 const shares = periodInfo.byPlace.get(dp);
                 if (shares) {
                     // The journey time moves the DEPARTURE earlier, because the destination's
@@ -342,6 +350,9 @@ export function buildDemandPlaceOD({ places, zones, rate = _rate, maxAccessWalkK
         rate,
         maxAccessWalkKm,
         matrix,
+        // One entry per tour, origin place -> destination place. Read by the partner view; never
+        // by the allocation, which needs the two-leg matrix.
+        tourMatrix,
         // 2.4.2: the same legs seen through the reporting periods, summing back to `matrix`.
         periods: periodPayload,
         mapping,

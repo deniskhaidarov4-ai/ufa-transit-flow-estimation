@@ -87,8 +87,12 @@ export function drawDesireLines({ from, partners = [] } = {}) {
             opacity: 0.85,
             lineCap: 'round'
         }).bindTooltip(
-            `${Math.round(Number(partner.value) || 0).toLocaleString()} one-way trips/day`
-            + ` · ${((Number(partner.share) || 0) * 100).toFixed(1)}% of this cell's flows`,
+            // The partner view supplies its own wording, because the three layers count three
+            // different things and a generic "one-way trips" would be wrong in two of them.
+            partner.tooltip || (
+                `${Math.round(Number(partner.value) || 0).toLocaleString()} one-way trips/day`
+                + ` · ${((Number(partner.share) || 0) * 100).toFixed(1)}% of this cell's flows`
+            ),
             { sticky: true }
         ).addTo(group);
 

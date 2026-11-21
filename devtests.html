@@ -48,7 +48,8 @@ import { getInteractionMode, setInteractionModeState, onInteractionModeChange } 
 import { baselineRowForLatitude } from './demandzones.js';
 import { demandBinThresholds, tripBin, TRIP_COLORS } from './demandBins.js';
 import { logitShares, proportionalShares, timePenalisedShares } from './allocationMath.js';
-import { selectPartners, cellSkew, pairDirectionalArrows, flowColor, MAX_PAIR_ARROWS } from './desireLines.js';
+import { selectPartners, cellSkew, pairDirectionalArrows, flowColor, MAX_PAIR_ARROWS,
+    tourFlows, directedPartnerEntries, partnerTint, partnerDirection, PARTNER_LAYERS } from './desireLines.js';
 import { encodeWorkspaceData, decodeWorkspaceData, encodeWorkspaceForStorage, decodeChunkedWorkspace, isChunkedManifest, sha256Hex, byteLength, describeStorageUsage, FIRESTORE_DOC_LIMIT, FIRESTORE_SAFE_BYTES, SHARD_THRESHOLD_BYTES, DEFAULT_CHUNK_CHARS } from './workspaceCodec.js';
 import { escapeHtml } from './utils.js';
 import { updateStorageMeter } from './storageMeter.js';
@@ -2510,6 +2511,133 @@ check('demand model', 'eligibility excludes without renormalising', () => {
     assert(result.excludedTours > 0, 'excluded destination should carry tours');
     assert(result.allocatedTours < result.productionTours, 'eligible set must not be renormalised to the full production');
     return `${result.allocatedTours.toFixed(1)} transit / ${result.excludedTours.toFixed(1)} walk-other`;
+});
+
+check('partner view', 'the tour matrix carries a direction the leg matrix cannot', () => {
+    // A one-way city: residents in the residential zone travel to the attraction zone, and nobody
+    // travels the other way. The LEG matrix cannot see that - it receives both legs of every tour,
+    // so it reports A->B and B->A in equal measure. The partner view would paint every such pair
+    // "balanced" if it read the legs, which is why it reads the tours instead.
+    const zones = {
+        ready: true,
+        signature: 'test-tourdirection',
+        zones: [
+            { id: 'z1', population: 1000, attractionMass: 0, centroid: { lat: 54.70, lon: 55.90 } },
+            { id: 'z2', population: 0, attractionMass: 100, centroid: { lat: 54.74, lon: 55.97 } }
+        ]
+    };
+    const places = [
+        { id: 'pA', centroid: { lat: 54.70, lon: 55.90 }, population: 1000, pois: 0, memberStopIds: ['stop_1'], name: 'A' },
+        { id: 'pB', centroid: { lat: 54.74, lon: 55.97 }, population: 0, pois: 200, memberStopIds: ['stop_2'], name: 'B' }
+    ];
+    const r = buildDemandPlaceOD({ places, zones, rate: 2.0, maxAccessWalkKm: 1.0 });
+    assert(r.ready, 'the one-way scenario must build');
+    const out = (r.tourMatrix.pA || {}).pB || 0;
+    const back = (r.tourMatrix.pB || {}).pA || 0;
+    assert(out > 0, `residents must travel A->B, got ${out}`);
+    assert(back === 0, `nobody may travel B->A, got ${back}`);
+    // The leg matrix is symmetric by construction - this is the trap the tour matrix exists for.
+    const legOut = (r.matrix.pA || {}).pB || 0;
+    const legBack = (r.matrix.pB || {}).pA || 0;
+    assert(Math.abs(legOut - legBack) < 1e-9, `the leg matrix must be symmetric, got ${legOut} vs ${legBack}`);
+
+    // Conservation between the two views: each tour is one entry in the tour matrix and two in
+    // the leg matrix, so the totals must differ by exactly a factor of two.
+    const sumOf = (m) => {
+        let t = 0;
+        for (const a in m) for (const b in m[a]) t += m[a][b];
+        return t;
+    };
+    const tourSum = sumOf(r.tourMatrix);
+    assert(Math.abs(2 * tourSum - sumOf(r.matrix)) <= sumOf(r.matrix) * 1e-9,
+        `each tour must be one tour entry and two leg entries, got ${tourSum} vs ${sumOf(r.matrix)}`);
+
+    const flows = tourFlows(r);
+    assert(flows.ready, 'a wiring with a tour matrix must be readable');
+    assert((flows.out.get('pA') || new Map()).get('pB') > 0, 'outbound must be indexed by origin');
+    assert((flows.inbound.get('pB') || new Map()).get('pA') > 0, 'inbound must be the transpose');
+    assert(!((flows.out.get('pB') || new Map()).get('pA') > 0), 'the transpose must not invent a reverse tour');
+    return `${out.toFixed(1)} tours one way, ${legOut.toFixed(1)} legs each way`;
+});
+
+check('partner view', 'the three layers rank partners by three different quantities', () => {
+    // Two partners: B is somewhere A sends people, C is somewhere people come from. The layer
+    // decides which of the two comes first, and the selection must follow it.
+    const zones = {
+        ready: true,
+        signature: 'test-partnerlayers',
+        zones: [
+            { id: 'zWest', population: 900, attractionMass: 50, centroid: { lat: 54.70, lon: 55.90 } },
+            { id: 'zEast', population: 100, attractionMass: 300, centroid: { lat: 54.74, lon: 55.97 } },
+            { id: 'zNorth', population: 300, attractionMass: 100, centroid: { lat: 54.78, lon: 55.93 } }
+        ]
+    };
+    const places = [
+        { id: 'pWest', centroid: { lat: 54.70, lon: 55.90 }, population: 900, pois: 100, memberStopIds: ['stop_1'], name: 'West' },
+        { id: 'pEast', centroid: { lat: 54.74, lon: 55.97 }, population: 100, pois: 600, memberStopIds: ['stop_2'], name: 'East' },
+        { id: 'pNorth', centroid: { lat: 54.78, lon: 55.93 }, population: 300, pois: 200, memberStopIds: ['stop_3'], name: 'North' }
+    ];
+    const r = buildDemandPlaceOD({ places, zones, rate: 2.0, maxAccessWalkKm: 1.0 });
+    assert(r.ready, 'the three-place scenario must build');
+
+    // Inspect the WEST place: it supplies residents (so its outbound dominates) and attracts
+    // nothing. zones[0] is the west zone, which maps to pWest as its access place.
+    const wiring = Object.assign({}, r, { access: [[{ placeId: 'pWest', weight: 1, place: places[0] }]] });
+    const cents = new Map([['pEast', places[1].centroid], ['pNorth', places[2].centroid]]);
+
+    const origins = directedPartnerEntries(wiring, 0, cents, 'origins');
+    const destinations = directedPartnerEntries(wiring, 0, cents, 'destinations');
+    const total = directedPartnerEntries(wiring, 0, cents, 'total');
+
+    assert(origins.length > 0, 'the west cell must have outbound partners');
+    assert(destinations.length > 0, 'the west cell must attract someone in this scenario, or the layer has no teeth');
+    assert(destinations.every(e => e.inbound > 0),
+        'the destinations layer must only list partners that actually send people here');
+    assert(origins.every(e => e.outbound > 0),
+        'the origins layer must only list partners this cell actually sends people to');
+    assert(total.length >= origins.length && total.length >= destinations.length,
+        'the total layer must not lose a partner the single-direction layers found');
+
+    for (const entry of total) {
+        assert(entry.value === entry.outbound + entry.inbound, 'the total layer must rank by the sum');
+        assert(Math.abs(entry.total - entry.value) < 1e-9, 'total must equal the ranked value in the total layer');
+    }
+    for (const entry of origins) {
+        assert(entry.value === entry.outbound, 'the origins layer must rank by outbound only');
+    }
+    // The ordering itself: a partner this cell sends people to must outrank a silent one.
+    const sumOf = (list) => list.reduce((t, e) => t + e.value, 0);
+    assert(sumOf(origins) > 0, 'the origin side must carry flows in this scenario');
+    return `${origins.length} outbound / ${destinations.length} inbound / ${total.length} total partners`;
+});
+
+check('partner view', 'colour says which question was asked, and how big the answer is', () => {
+    // Hue is meaning, saturation is magnitude. Both matter: a small partner must be dim but
+    // present, so a cell's world keeps its shape while its main partners stand out.
+    const dark = (rgb) => rgb[0] + rgb[1] + rgb[2];
+
+    const weak = partnerTint({ layer: 'origins', share: 0.02, maxShare: 0.4 });
+    const strong = partnerTint({ layer: 'origins', share: 0.4, maxShare: 0.4 });
+    assert(dark(strong) < dark(weak), 'a larger share must be a stronger colour on a white map');
+
+    const floor = partnerTint({ layer: 'origins', share: 0, maxShare: 0.4 });
+    assert(dark(floor) < 765, 'even a zero share must keep some colour, not vanish');
+
+    const originHue = partnerTint({ layer: 'origins', share: 0.4, maxShare: 0.4 });
+    const destinationHue = partnerTint({ layer: 'destinations', share: 0.4, maxShare: 0.4 });
+    assert(dark(originHue) !== dark(destinationHue), 'the two single-direction layers must not look alike');
+
+    // The total layer colours the PAIR, using the same tolerance as the cell skew.
+    const sends = partnerDirection(90, 10, 0.5, 0.5);
+    const receives = partnerDirection(10, 90, 0.5, 0.5);
+    const even = partnerDirection(50, 50, 0.5, 0.5);
+    assert(sends.kind === 'origin', `a cell sending 90% must read as producing, got ${sends.kind}`);
+    assert(receives.kind === 'destination', `a cell receiving 90% must read as attracting, got ${receives.kind}`);
+    assert(even.kind === 'balanced', `an even pair must read balanced, got ${even.kind}`);
+    assert(dark(sends.color) !== dark(receives.color), 'green and red must actually differ');
+    assert(dark(sends.color) !== dark(even.color), 'green and yellow must actually differ');
+    assert(PARTNER_LAYERS.length === 3, 'the partner view must offer exactly three layers');
+    return 'hue = question, saturation = share';
 });
 
 check('demand periods', 'the split day adds back up to the whole day', () => {

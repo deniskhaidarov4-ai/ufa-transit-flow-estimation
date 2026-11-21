@@ -7,6 +7,7 @@ import { logitShares, timePenalisedShares } from './allocationMath.js';
 import { resolveService } from './operatingModel.js';
 import { expandDepartures, waitPenaltyMinutes } from './serviceSchedule.js';
 import { MINUTES_PER_DAY } from './demandProfiles.js';
+import { DEFAULT_PERIODS } from './periods.js';
 import { normalizeFareCollection, dwellMapFromFlows } from './dwellModel.js';
 
 export function getValidSegments(routeStopRefs) {
@@ -255,6 +256,69 @@ function departuresInWindow(departures, window) {
     return count;
 }
 
+// ── Which slice of the day the app is showing ────────────────────────────────────────
+//
+// The day is still computed once; a period is a WINDOW onto it. Selecting one hands the solver
+// that window's matrix and that window's clock, so the same code produces the morning peak, the
+// evening peak and the whole day. Nothing is scaled and nothing is recomputed from scratch, which
+// is why selecting a period cannot move the daily total: the daily solve never sees the selection.
+//
+// 'daily' is the default and means exactly what it did before 2.4.2 shipped.
+
+export function periodWindows() {
+    const list = Array.isArray(state.periods) && state.periods.length ? state.periods : DEFAULT_PERIODS;
+    return list.map(period => {
+        const from = Number(period.from);
+        const to = Number(period.to);
+        const lengthMin = Number.isFinite(from) && Number.isFinite(to)
+            ? (((to - from) % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY || MINUTES_PER_DAY
+            : MINUTES_PER_DAY;
+        return { id: period.id, label: period.label, emoji: period.emoji, from, to, lengthMin };
+    });
+}
+
+export function activePeriodId() {
+    const id = state.period || 'daily';
+    if (id === 'daily') return 'daily';
+    return periodWindows().some(p => p.id === id) ? id : 'daily';
+}
+
+/**
+ * The selected period's matrix and clock, or null for the whole day.
+ * Reads the wiring's per-period matrices, which are written at the leg emission site and are NOT
+ * scaled copies of the day (the two legs of a tour land in different windows when the profiles
+ * differ, and each leg moves earlier by its own journey time).
+ */
+export function selectedPeriodSolve() {
+    const id = activePeriodId();
+    if (id === 'daily') return null;
+    if (!isDemandModelEnabled()) return null;
+    const demand = getDemandPlaceOD({ places: computePlaces() });
+    if (!demand.ready || !Array.isArray(demand.periods)) return null;
+    const period = demand.periods.find(p => p.id === id);
+    if (!period) return null;
+    const window = periodWindows().find(p => p.id === id);
+    return {
+        id,
+        label: period.label,
+        matrix: period.matrix,
+        matrixSum: period.matrixSum,
+        waitWindow: window && Number.isFinite(window.from)
+            ? { startMin: window.from, lengthMin: window.lengthMin }
+            : null
+    };
+}
+
+/** Select the slice of the day the readouts describe. 'daily' restores the whole day. */
+export function setPeriod(id) {
+    const next = !id || String(id) === 'daily' ? 'daily' : String(id);
+    if (state.period === next) return state.period;
+    state.period = next;
+    state.allocatedCache = null;
+    _periodAllocCache = { sig: null, result: null };
+    return state.period;
+}
+
 export function computeAllAllocations(matrixOverride = null, options = {}) {
     // Two passes, and the reason is the model, not convenience: dwell depends on how many people
     // board, and boarding depends on journey times, which now include dwell. Pass one solves with
@@ -262,6 +326,19 @@ export function computeAllAllocations(matrixOverride = null, options = {}) {
     // pass one's own stop counts. One refinement, not an iteration: the feedback (more riders ->
     // longer dwell -> fewer riders) is self-limiting, and pretending it converges by looping would
     // hide a non-convergence nobody measured.
+    // A period is applied here, once, so every caller that asks for "the allocation" gets the
+    // slice the app is showing. An explicit matrix always wins, and `ignorePeriod` is for the
+    // callers that must always describe the whole day (the period report itself).
+    if (!matrixOverride && !options.ignorePeriod) {
+        const selected = selectedPeriodSolve();
+        if (selected) {
+            matrixOverride = selected.matrix;
+            if (!options.waitWindow && selected.waitWindow) {
+                options = { ...options, waitWindow: selected.waitWindow };
+            }
+        }
+    }
+
     if (options.skipDwell) {
         const single = solveAllocations(matrixOverride, options);
         return { ...single, dwell: { applied: false, reason: 'skipped' } };
@@ -728,7 +805,7 @@ export function computeCoverageCapture({ waitWindow = null, periods = false } = 
     if (!periods) return { ready: true, daily };
 
     const windows = [];
-    for (const period of (Array.isArray(state.periods) ? state.periods : [])) {
+    for (const period of periodWindows()) {
         const from = Number(period.from);
         const to = Number(period.to);
         if (!Number.isFinite(from) || !Number.isFinite(to)) continue;
@@ -770,7 +847,9 @@ export function getPeriodAllocations({ force = false } = {}) {
     if (!force && _periodAllocCache.sig === sig) return _periodAllocCache.result;
 
     const dailyStart = nowMs();
-    const daily = computeAllAllocations();
+    // Always the whole day, whatever the selector shows: this report exists to prove that the
+    // periods add back up to it, and a period-shaped "daily" would make that proof vacuous.
+    const daily = computeAllAllocations(null, { ignorePeriod: true });
     const dailyMs = nowMs() - dailyStart;
     const dailyFloat = sumBoardingsFloat(daily.perRoute);
 
@@ -891,6 +970,9 @@ export { computeLegs };
 
 if (typeof window !== 'undefined') {
     window.getCoverageCapture = computeCoverageCapture;
+    window.setPeriod = setPeriod;
+    window.activePeriodId = activePeriodId;
+    window.periodWindows = periodWindows;
     // Read by the period selector and by cost measurement; the daily readouts never need it.
     window.getPeriodAllocations = getPeriodAllocations;
 }

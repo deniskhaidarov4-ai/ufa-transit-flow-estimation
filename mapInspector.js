@@ -14,8 +14,10 @@ import { baselineGrid, rawPoiGrid, attractionPoiGrid } from './baseline.js';
 import { computeDemandZones } from './demandzones.js';
 import { getDemandRate, getDemandPlaceOD, isDemandModelEnabled } from './demandwiring.js';
 import { computePlaces } from './places.js';
+import { activePeriodId } from './allocation.js';
 import { isDemandLayer, isPopulationLayer, gridLayerLabel } from './layerKeys.js';
-import { selectPartners, cellSkew, placeCentroids, partnerEntries, flowThresholds, flowColor, pairDirectionalArrows } from './desireLines.js';
+import { selectPartners, cellSkew, placeCentroids, partnerEntries, flowThresholds, flowColor, pairDirectionalArrows,
+    directedPartnerEntries, partnerTint, partnerDirection, tourFlows } from './desireLines.js';
 import { drawDesireLines, clearDesireLines } from './desireLayer.js';
 
 // ── Grid Inspector feedback (v2.3.11.1, A10) ──
@@ -85,6 +87,9 @@ function hideCellOutline() {
 // the same share instead of making the planner click again. Close → lines gone; another cell → lines
 // redrawn from that cell; ✕ → share forgotten.
 let activeDesireShare = null;
+// Which of the three questions the partner view is answering. Defaults to 'total' (the
+// green/red/yellow one), which is the only layer that uses the tour matrix's direction.
+let activePartnerLayer = 'total';
 
 function clearDesireForClosedPopup() {
     hideCellOutline();
@@ -150,12 +155,19 @@ export function openDemandZoneInspector(latlng) {
         <div style="margin-top:6px;padding-top:5px;border-top:1px solid #e9ecef;">
             <b>This cell:</b> ${skew.label}
             <div style="margin-top:3px;display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
-                <span style="font-size:10px;color:#6c757d;">Lines to cells carrying</span>
-                <button class="mini-btn" data-desire="0.5" style="padding:1px 6px;" ${wiring?.ready ? '' : 'disabled'}>50%</button>
-                <button class="mini-btn" data-desire="0.8" style="padding:1px 6px;" ${wiring?.ready ? '' : 'disabled'}>80%</button>
+                <span style="font-size:10px;color:#6c757d;">Partners:</span>
+                <button class="mini-btn" data-layer="origins" style="padding:1px 6px;" ${wiring?.ready ? '' : 'disabled'}>Where they go</button>
+                <button class="mini-btn" data-layer="destinations" style="padding:1px 6px;" ${wiring?.ready ? '' : 'disabled'}>Who comes here</button>
+                <button class="mini-btn" data-layer="total" style="padding:1px 6px;" ${wiring?.ready ? '' : 'disabled'}>Both</button>
                 <button class="mini-btn" data-desire="clear" style="padding:1px 6px;" ${wiring?.ready ? '' : 'disabled'}>✕</button>
             </div>
-            <div data-desire-note style="font-size:9px;color:#6c757d;margin-top:2px;">arrowheads point to the destination side · none means the pair is evenly matched</div>
+            <div style="margin-top:3px;display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
+                <span style="font-size:10px;color:#6c757d;">and show the ones carrying</span>
+                <button class="mini-btn" data-desire="0.5" style="padding:1px 6px;" ${wiring?.ready ? '' : 'disabled'}>50%</button>
+                <button class="mini-btn" data-desire="0.8" style="padding:1px 6px;" ${wiring?.ready ? '' : 'disabled'}>80%</button>
+            </div>
+            <div data-partner-kind style="font-size:9px;color:#6c757d;margin-top:3px;"></div>
+            <div data-desire-note style="font-size:9px;color:#6c757d;margin-top:2px;">no lines drawn · pick a share</div>
         </div>
     </div>`;
     L.popup().setLatLng(latlng).setContent(html).openOn(map);
@@ -164,7 +176,6 @@ export function openDemandZoneInspector(latlng) {
     const popupEl = map.getContainer().querySelector('.leaflet-popup-content');
     if (popupEl && wiring?.ready) {
         const centroids = placeCentroids(wiring);
-        const entries = partnerEntries(wiring, zoneIndex, centroids);
         // Same ramp and banding idea as the heatmaps, over every pair flow in the matrix,
         // so a dark line means the same thing whichever cell it is drawn from.
         const thresholds = flowThresholds(wiring);
@@ -175,8 +186,23 @@ export function openDemandZoneInspector(latlng) {
         (wiring.mapping || []).forEach((placeId, index) => {
             if (placeId && !placeToZone.has(placeId)) placeToZone.set(placeId, index);
         });
+
+        // The partner view reads the PRODUCTION-DIRECTED tour matrix: what this cell's residents
+        // do to a partner is a different quantity from what the partner's residents do here. When
+        // the wiring predates that matrix there is nothing honest to show, so fall back to the leg
+        // matrix and say in the legend that the direction is unknown.
+        // The selected window, not always the whole day: inside a period the directional flows
+        // come from that period's leg matrix, where a leg's direction is the traveller's direction.
+        const periodId = activePeriodId();
+        const flows = tourFlows(wiring, periodId);
+        const directed = flows.ready;
+        const windowWord = flows.kind === 'legs' ? 'in this window' : 'per day';
+        const entriesFor = (layer) => (directed
+            ? directedPartnerEntries(wiring, zoneIndex, centroids, layer)
+            : partnerEntries(wiring, zoneIndex, centroids));
+
         const partnerSkew = new Map();
-        for (const entry of entries) {
+        for (const entry of entriesFor('total')) {
             const index = placeToZone.get(entry.id);
             if (index == null) continue;
             partnerSkew.set(entry.id, cellSkew(
@@ -185,10 +211,54 @@ export function openDemandZoneInspector(latlng) {
             ));
         }
 
-        // One function for both triggers: the buttons, and a cell opened while a share is active.
-        const drawForShare = (share, isAuto = false) => {
+        const layerLegend = (layer, selection) => {
+            if (!directed) return 'direction unknown · drawn from the two-leg matrix';
+            if (layer === 'origins') return 'blue = where this cell\'s residents travel · stronger colour = larger share';
+            if (layer === 'destinations') return 'orange = whose residents travel here · stronger colour = larger share';
+            const kinds = selection.partners.reduce((acc, p) => {
+                acc[p.kind] = (acc[p.kind] || 0) + 1;
+                return acc;
+            }, {});
+            return `green = this cell sends there (${kinds.origin || 0})`
+                + ` · red = they send here (${kinds.destination || 0})`
+                + ` · yellow = balanced (${kinds.balanced || 0})`;
+        };
+
+        // One function for every trigger: the layer buttons, the share buttons, and a cell
+        // opened while both are already active.
+        const draw = (share, layer, isAuto = false) => {
+            const entries = entriesFor(layer);
             const selection = selectPartners(entries, Number(share));
+            const maxShare = selection.partners.reduce((m, p) => Math.max(m, p.share || 0), 0);
             const decorated = selection.partners.map(p => {
+                if (directed && layer === 'total') {
+                    const dir = partnerDirection(p.outbound, p.inbound, p.share, maxShare);
+                    const other = partnerSkew.get(p.id);
+                    const arrow = other
+                        ? pairDirectionalArrows(skew.originShare, other.originShare)
+                        : { arrows: 0, direction: 'none' };
+                    return Object.assign({}, p, {
+                        color: dir.color,
+                        kind: dir.kind,
+                        arrows: arrow.arrows,
+                        direction: arrow.direction,
+                        tooltip: `${Math.round(p.total).toLocaleString()} ${flows.kind === 'legs' ? 'trips' : 'tours'} ${windowWord}`
+                            + ` · out ${Math.round(p.outbound).toLocaleString()}`
+                            + ` / in ${Math.round(p.inbound).toLocaleString()}`
+                            + ` · ${((p.share || 0) * 100).toFixed(1)}% of this cell's flows · ${dir.label}`
+                    });
+                }
+                if (directed) {
+                    const fromHere = layer === 'origins';
+                    return Object.assign({}, p, {
+                        color: partnerTint({ layer, share: p.share, maxShare }),
+                        arrows: 0,
+                        tooltip: `${Math.round(p.value).toLocaleString()} ${windowWord} `
+                            + (fromHere ? 'from this cell' : 'into this cell')
+                            + ` · ${((p.share || 0) * 100).toFixed(1)}% of its `
+                            + (fromHere ? 'outgoing' : 'incoming') + ` ${flows.kind === 'legs' ? 'trips' : 'tours'}`
+                    });
+                }
                 const other = partnerSkew.get(p.id);
                 const arrow = other
                     ? pairDirectionalArrows(skew.originShare, other.originShare)
@@ -200,9 +270,18 @@ export function openDemandZoneInspector(latlng) {
                 });
             });
             drawDesireLines({ from: zone.centroid, partners: decorated });
+
+            popupEl.querySelectorAll('[data-layer]').forEach(b => {
+                const on = b.dataset.layer === layer;
+                b.style.fontWeight = on ? '700' : '400';
+                b.style.borderColor = on ? '#495057' : '';
+                b.style.background = on ? '#e9ecef' : '';
+            });
+            const kindEl = popupEl.querySelector('[data-partner-kind]');
+            if (kindEl) kindEl.textContent = layerLegend(layer, selection);
             const note = popupEl.querySelector('[data-desire-note]');
             if (note) {
-                const head = isAuto ? `redrawn at the ${(Number(share) * 100).toFixed(0)}% you picked · ` : '';
+                const head = isAuto ? `redrawn at ${(Number(share) * 100).toFixed(0)}% · ` : '';
                 note.textContent = head + (selection.considered
                     ? `${selection.partners.length} of ${selection.considered} partner cells = ${(selection.covered * 100).toFixed(0)}% of this cell's flows`
                     : 'no partner flows to draw');
@@ -221,13 +300,32 @@ export function openDemandZoneInspector(latlng) {
                     return;
                 }
                 activeDesireShare = Number(btn.dataset.desire);
-                drawForShare(activeDesireShare);
+                draw(activeDesireShare, activePartnerLayer);
             });
+        });
+
+        // Switching the layer keeps the share you picked: both questions are asked of the same
+        // inspected cell, so re-picking the coverage every time would be busywork.
+        popupEl.querySelectorAll('[data-layer]').forEach(btn => {
+            btn.addEventListener('click', (ev) => {
+                ev.preventDefault();
+                activePartnerLayer = btn.dataset.layer;
+                if (activeDesireShare == null) activeDesireShare = 0.5;
+                draw(activeDesireShare, activePartnerLayer);
+            });
+        });
+
+        // Show which question is selected before anything is drawn, so the popup never opens
+        // looking like none of its buttons are active.
+        popupEl.querySelectorAll('[data-layer]').forEach(b => {
+            const on = b.dataset.layer === activePartnerLayer;
+            b.style.fontWeight = on ? '700' : '400';
+            b.style.background = on ? '#e9ecef' : '';
         });
 
         // A cell opened while a share is active redraws from ITSELF. This runs after `openOn`, so the
         // closing popup has already cleared the old lines and the new set is drawn on top of nothing.
-        if (activeDesireShare != null) drawForShare(activeDesireShare, true);
+        if (activeDesireShare != null) draw(activeDesireShare, activePartnerLayer, true);
     }
 }
 

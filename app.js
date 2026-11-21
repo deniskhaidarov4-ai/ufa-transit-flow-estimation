@@ -27,6 +27,7 @@ import { openDayTypeEditor } from './dayTypeEditor.js';
 import { openVehicleEditor } from './vehicleEditor.js';
 import { openScheduleEditor } from './scheduleEditor.js';
 import { initSimulationPanel } from './simulationPanel.js';
+import { initPeriodSelector } from './periodSelector.js';
 import { registerSaveState } from './persistence.js';
 
 // The editors save through this seam rather than importing firebase.js themselves: that
@@ -580,6 +581,7 @@ Promise.allSettled([loadPopulationGrid(), loadBaselineGrid()]).then(async (resul
 });
 
 updateUI();
+try { initPeriodSelector(); } catch (e) { console.error('Period selector failed to start:', e); }
 window.recalculateModel = recalculateModel;
 window.drawAllRoutes = drawAllRoutes;
 import('./voronoi.js').then(({ updateVoronoiPendingUI }) => updateVoronoiPendingUI());
