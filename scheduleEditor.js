@@ -24,6 +24,7 @@ import { openEditor } from './editorShell.js';
 import { escapeHtml } from './utils.js';
 import { saveWorkspace } from './persistence.js';
 import { openBusPreview } from './busPreview.js';
+import { FARE_COLLECTION_MODES, FARE_COLLECTION_LABELS, FARE_COLLECTION_HINTS, normalizeFareCollection } from './dwellModel.js';
 
 function clone(value) { return JSON.parse(JSON.stringify(value)); }
 
@@ -77,6 +78,9 @@ export function openScheduleEditor(preselect) {
         const resolved = resolveService(entry.route, state.activeDayTypeId);
         draft.routeState[key] = {
             targetLevel: normalizeTargetLevel(entry.route.targetLevel),
+            // v12, per route: the fare system decides how many seconds a passenger costs at the door.
+            // Inert for now — it is the answer this slice needs before dwell can reach a journey time.
+            fareCollection: normalizeFareCollection(entry.route.fareCollection),
             // departuresReturn is DEPRECATED and no longer read or written: a route's stop list
             // already contains the way back, so a second departure list invented one.
             service: clone(resolved.spec || blankService())
@@ -122,6 +126,8 @@ export function openScheduleEditor(preselect) {
                     : { base: spec, byDayType: {} };
                 if (draftEntry.targetLevel == null) delete route.targetLevel;
                 else route.targetLevel = draftEntry.targetLevel;
+                // v12: fare collection belongs to the ROUTE (different routes, different practice).
+                route.fareCollection = normalizeFareCollection(draftEntry.fareCollection);
                 // Standing time is written straight onto the route by the field handler, because it
                 // belongs to an END STOP rather than to this dialog's draft (like segment times).
             }
@@ -180,6 +186,8 @@ export function openScheduleEditor(preselect) {
             svc.vehicleId = event.target.value || null;
         } else if (field === 'target-level') {
             current.targetLevel = normalizeTargetLevel(event.target.value);
+        } else if (field === 'fare-collection') {
+            current.fareCollection = normalizeFareCollection(event.target.value);
         } else if (field === 'span-from' || field === 'span-to') {
             const minutes = timeToMinutes(event.target.value);
             if (!Number.isFinite(minutes)) return;
@@ -375,6 +383,14 @@ function renderSchedule(draft) {
                     ${[1, 2, 3, 4, 5].map(l => `<option value="${l}" ${current.targetLevel === l ? 'selected' : ''}>level ${l}</option>`).join('')}
                 </select>
             </div>
+
+            <div class="editor-btn-row">
+                <label class="field-label">Fare collection</label>
+                <select data-field="fare-collection" style="flex:2;">
+                    ${FARE_COLLECTION_MODES.map(m => `<option value="${m}" ${current.fareCollection === m ? 'selected' : ''}>${FARE_COLLECTION_LABELS[m]}</option>`).join('')}
+                </select>
+            </div>
+            <div class="hint small" style="margin:-4px 0 6px;">${FARE_COLLECTION_HINTS[current.fareCollection]}</div>
 
             <div class="editor-btn-row">
                 <label class="field-label">Service from</label>

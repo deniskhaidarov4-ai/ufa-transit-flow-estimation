@@ -1,4 +1,5 @@
 import { state, POI_CATEGORIES, zeroPoiFields, normalizeGhostPopScale } from './state.js';
+import { normalizeFareCollection } from './dwellModel.js';
 import { solveBeta0 } from './math.js';
 
 export function migrateStopDatabase(stops) {
@@ -107,6 +108,10 @@ export function applyHydratedWorkspace(parsed) {
                 } else if (route.stopRefs && Array.isArray(route.stopRefs)) {
                     route.stopRefs = route.stopRefs.map(ref => (typeof ref === 'string' ? { id: ref, isEndStop: false } : ref));
                 } else { route.stopRefs = []; }
+                // v12: fare collection per route. Materialised here (not only in the migration) so a
+                // hand-written import, an interrupted write or a payload from a future exporter also
+                // lands on a legal value. Inert until dwell reaches journey times.
+                route.fareCollection = normalizeFareCollection(route.fareCollection);
                 delete route.locked; delete route.actualRidership;
                 if (route.annualRidership === undefined) route.annualRidership = 0;
             }

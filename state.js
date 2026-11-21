@@ -21,7 +21,15 @@ export { POI_CATEGORIES };
 //      route applies to every route that uses the same link (owner, 2026-02-19). Additive: absent
 //      means "derive from length ÷ speed", which is what every workspace did before, so an old
 //      workspace loads and moves its buses exactly as it did.
-export const SCHEMA_VERSION = 11;
+// v10 = standing time moved onto the route's own end stops (one field per end, applied once per run).
+// v11 = fleet-derived service: the depot states its bus count and the headway is cycle ÷ buses,
+//      derived on every read and never stored (owner, 2026-02-19). Additive: a service with
+//      `fleetSize: null` behaves exactly as before, and the departure list is byte-identical.
+// v12 = fare collection per route: 'exit' (default), 'entry' or 'moving', which decides how many
+//      seconds a passenger costs at the door (dwellModel.js). Additive and inert until dwell is
+//      wired into journey times: a workspace that never had the field loads with 'exit' on every
+//      route and keeps every number.
+export const SCHEMA_VERSION = 12;
 
 // v6: how many non-residential people one unit of building of a given category
 // accounts for. Eight divisors, not one: a person in a factory catchment implies a

@@ -39,6 +39,7 @@ import { loadPopulationGrid, getRawJSONPopulation } from './grid.js';
 import { loadBaselineGrid, computeEffectiveGrids, getBaselineData } from './baseline.js';
 import { state, SCHEMA_VERSION, POI_CATEGORIES, DEFAULT_GHOST_POP_SCALE, defaultGhostPopScale, normalizeGhostPopScale, ghostScaleFor, ghostScaleSignature } from './state.js';
 import { migrateWorkspacePayload, migrationVersions } from './workspaceMigrations.js';
+import { FARE_COLLECTION_MODES, DEFAULT_FARE_COLLECTION, normalizeFareCollection, fareSeconds, dwellSeconds, dwellMinutesPerRun, perRunCounts } from './dwellModel.js';
 import { localAttraction, neighbourAttraction } from './attractionMath.js';
 import { buildTourProductions, buildOriginTours, streamOriginTours, buildTourMatrix, tourMatrixToOneWay, sumMatrix, effectiveTripRate } from './demandmodel.js';
 import { buildDemandPlaceOD } from './demandwiring.js';
@@ -93,6 +94,23 @@ const rows = document.getElementById('rows');
 const summary = document.getElementById('summary');
 let pass = 0, fail = 0;
 const failures = [];
+
+// v12 adds `fareCollection` to EVERY route, deliberately and additively. The older migration gates
+// promise that nothing an old payload already had may move, and that promise still holds — so they
+// compare against the payload with the one new field removed, rather than being weakened or deleted.
+// The field's own presence and default are asserted in the 'schema v12' check.
+function withoutFareCollection(operators) {
+    const copy = JSON.parse(JSON.stringify(operators || {}));
+    for (const opKey of Object.keys(copy)) {
+        const routes = copy[opKey] && copy[opKey].routes;
+        if (!routes || typeof routes !== 'object') continue;
+        for (const routeKey of Object.keys(routes)) {
+            const route = routes[routeKey];
+            if (route && typeof route === 'object') delete route.fareCollection;
+        }
+    }
+    return copy;
+}
 
 function check(suite, name, fn) {
     try {
@@ -1249,6 +1267,11 @@ check('schema v7', 'an old workspace migrates additively, with every existing fi
             assert(POI_CATEGORIES.every(c => after.ghostPopScale[c] === 110), `ghostPopScale ${JSON.stringify(after.ghostPopScale)}`);
             continue;
         }
+        if (key === 'operators') {
+            assert(JSON.stringify(withoutFareCollection(after.operators)) === JSON.stringify(before.operators),
+                'operators moved during migration (beyond the v12 fare field)');
+            continue;
+        }
         assert(JSON.stringify(after[key]) === JSON.stringify(before[key]), `${key} moved during migration`);
     }
     assert(after.patterns.length === 1 && after.patterns[0].id === DEFAULT_PATTERN_ID, 'the flat pattern must be added');
@@ -1591,6 +1614,11 @@ check('schema v8', 'per-segment times migrate additively, and every earlier fiel
     assert(JSON.stringify(after.segmentTimes) === '{}', JSON.stringify(after.segmentTimes));
     for (const key of Object.keys(before)) {
         if (key === 'schemaVersion') continue;
+        if (key === 'operators') {
+            assert(JSON.stringify(withoutFareCollection(after.operators)) === JSON.stringify(before.operators),
+                'operators moved during the v8 migration (beyond the v12 fare field)');
+            continue;
+        }
         assert(JSON.stringify(after[key]) === JSON.stringify(before[key]), `${key} moved during the v8 migration`);
     }
 
@@ -1636,8 +1664,8 @@ check('schema v11', 'fleet-derived service is additive: a stored service gains o
 });
 
 check('schema v10', 'standing time moves onto the end stops, and nothing else moves', () => {
-    assert(SCHEMA_VERSION === 11, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 11`);
-    assert(JSON.stringify(migrationVersions()) === '[4,5,6,7,8,9,10]', `migrations ${JSON.stringify(migrationVersions())}`);
+    assert(SCHEMA_VERSION === 12, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 12`);
+    assert(JSON.stringify(migrationVersions()) === '[4,5,6,7,8,9,10,11]', `migrations ${JSON.stringify(migrationVersions())}`);
 
     const before = {
         schemaVersion: 9,
@@ -1706,6 +1734,74 @@ check('schema v10', 'standing time moves onto the end stops, and nothing else mo
     const twice = migrateWorkspacePayload(JSON.parse(JSON.stringify(after)));
     assert(JSON.stringify(twice) === JSON.stringify(after), 'a second v10 migration must change nothing');
     return 'v9 -> v10: the pair becomes per-end-stop minutes; every original field byte-identical';
+});
+
+// ── Dwell: what a stop costs at the door ─────────────────────
+// Owner's spec (2026-02-19): dwell = boarding seconds + alighting seconds, decided by how fares
+// are collected, and it is per RUN — a quiet end stop is quick, a busy one is not. The counts here
+// are the ones the allocation already produces per stop; only the division by departures is new.
+check('dwell model', 'fare collection decides the seconds, and a run is not a day', () => {
+    assert(DEFAULT_FARE_COLLECTION === 'exit', `default ${DEFAULT_FARE_COLLECTION}`);
+    assert(fareSeconds('exit').board === 2 && fareSeconds('exit').alight === 5, 'on exit: 2 s on, 5 s off');
+    assert(fareSeconds('entry').board === 5 && fareSeconds('entry').alight === 2, 'on entry reverses them');
+    assert(fareSeconds('moving').board === 2 && fareSeconds('moving').alight === 2, 'on the move: 2 s both ways');
+    assert(normalizeFareCollection('ENTRY') === 'entry', 'case and padding tolerated');
+    assert(normalizeFareCollection('free-for-all') === 'exit', 'junk falls back to the default');
+
+    // An even stop moves the same total seconds whichever way the fare is collected: 11 on and
+    // 11 off is 11*2 + 11*5 = 77 s either way round.
+    assert(dwellSeconds(11, 11, 'exit') === 77, `seconds ${dwellSeconds(11, 11, 'exit')}`);
+    assert(dwellSeconds(11, 11, 'entry') === 77, `seconds ${dwellSeconds(11, 11, 'entry')}`);
+
+    // A LOPSIDED stop does not: 20 on and 2 off is 50 s collected on exit, 104 s on entry. This is
+    // the whole reason the setting exists.
+    assert(dwellSeconds(20, 2, 'exit') === 50, `exit ${dwellSeconds(20, 2, 'exit')}`);
+    assert(dwellSeconds(20, 2, 'entry') === 104, `entry ${dwellSeconds(20, 2, 'entry')}`);
+
+    // Per run, not per day: 200 on and 180 off over 18 departures is 11.1 and 10 a run, i.e.
+    // 72.2 s. The same day over 9 departures is twice that — frequency lowers dwell per run.
+    const perRun = dwellMinutesPerRun({ boardings: 200, alightings: 180, mode: 'exit', departures: 18 });
+    assert(Math.abs(perRun - (200 / 18 * 2 + 180 / 18 * 5) / 60) < 1e-9, `minutes ${perRun}`);
+    const scarce = dwellMinutesPerRun({ boardings: 200, alightings: 180, mode: 'exit', departures: 9 });
+    assert(Math.abs(scarce - 2 * perRun) < 1e-9, `half the buses must double it, got ${scarce}`);
+    assert(dwellMinutesPerRun({ boardings: 200, alightings: 180, mode: 'exit', departures: 0 }) === null,
+        'no departures is no riders per run, never a guessed dwell');
+    const counts = perRunCounts(200, 180, 20);
+    assert(Math.abs(counts.boardings - 10) < 1e-9 && Math.abs(counts.alightings - 9) < 1e-9, JSON.stringify(counts));
+    assert(FARE_COLLECTION_MODES.length === 3, 'three settings');
+    return 'on exit 2/5, on entry 5/2, on the move 2/2; per run, so frequency lowers dwell';
+});
+
+check('schema v12', 'every route gains a fare collection setting, and nothing else moves', () => {
+    const before = {
+        schemaVersion: 11,
+        workspaceName: 'baseline',
+        stopDatabase: { s1: { lat: 54.7, lon: 55.9, name: 'A' }, s2: { lat: 54.8, lon: 56.0, name: 'B' } },
+        operators: {
+            op: {
+                routes: {
+                    // No setting yet: the default must appear, and it is the slow-alighting case.
+                    plain: { stopRefs: [{ id: 's1', isEndStop: true }, { id: 's2', isEndStop: true }], service: { base: { mode: 'headway', headwayMin: 12, span: [420, 1380] } } },
+                    // A legal value already chosen by the planner must survive the bump untouched.
+                    chosen: { stopRefs: [{ id: 's1' }, { id: 's2' }], fareCollection: 'entry' },
+                    // Junk is repaired, not preserved.
+                    junk: { stopRefs: [{ id: 's1' }], fareCollection: 'yes please' }
+                }
+            }
+        }
+    };
+    const after = migrateWorkspacePayload(JSON.parse(JSON.stringify(before)));
+    assert(after.schemaVersion === 12, `schemaVersion ${after.schemaVersion}`);
+    assert(after.operators.op.routes.plain.fareCollection === 'exit', 'absent must default to exit');
+    assert(after.operators.op.routes.chosen.fareCollection === 'entry', 'a legal value must survive');
+    assert(after.operators.op.routes.junk.fareCollection === 'exit', 'junk must be repaired');
+    // The bump must not disturb the schedule the route already runs.
+    const expanded = JSON.stringify(expandDepartures(after.operators.op.routes.plain.service.base).out);
+    const reference = JSON.stringify(expandDepartures({ mode: 'headway', headwayMin: 12, span: [420, 1380] }).out);
+    assert(expanded === reference, 'the departure list must be byte-identical after the bump');
+    const twice = migrateWorkspacePayload(JSON.parse(JSON.stringify(after)));
+    assert(JSON.stringify(twice) === JSON.stringify(after), 'a second v12 pass must change nothing');
+    return 'v11 -> v12: fare collection on every route, defaulting to exit; departures byte-identical';
 });
 
 // ── Per-segment travel times ─────────────────────────────────

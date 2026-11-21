@@ -24,6 +24,7 @@ import {
     normalizeTargetLevel
 } from './operatingModel.js';
 import { normalizeSegmentTimes } from './segmentTimes.js';
+import { normalizeFareCollection } from './dwellModel.js';
 import { normalizeStopDwell, endStopIds } from './stopDwell.js';
 
 // Each entry migrates a payload FROM the numbered version TO the next one.
@@ -88,7 +89,12 @@ const PAYLOAD_MIGRATIONS = {
     // timetable untouched. That normaliser runs for EVERY payload whatever its version, which is
     // why this step is a pass-through — the real work is not version-specific. Nothing in the
     // demand chain reads a service, so this cannot move a model figure.
-    10: (payload) => payload
+    10: (payload) => payload,
+    // v11 -> v12: `fareCollection` per route (dwellModel.js). Pass-through for the same reason as
+    // the step above: the field is materialised by `normalizeRouteOperatingFields`, which runs for
+    // every payload whatever its version, so the real work is not version-specific. Nothing reads
+    // it yet — dwell only reaches a journey time when that slice lands.
+    11: (payload) => payload
 };
 
 // Routes carry the operating model opt-in. Kept out of the version step so it also
@@ -117,6 +123,10 @@ function normalizeRouteOperatingFields(payload) {
                 if (level == null) delete route.targetLevel;
                 else route.targetLevel = level;
             }
+            // v12: fare collection per route. Written for EVERY payload whatever its version (the
+            // same unconditional-repair rule as the fields above), so a hand-edited import or a
+            // payload from a future exporter still lands on a legal value.
+            route.fareCollection = normalizeFareCollection(route.fareCollection);
         }
     }
 }
