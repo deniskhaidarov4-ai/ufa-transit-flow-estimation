@@ -77,6 +77,40 @@ export function dwellMinutesPerRun({ boardings, alightings, mode, departures } =
 }
 
 /**
+ * Turn one route's stop counts into per-stop dwell minutes.
+ *
+ * Pure, so the allocation and the harness cannot disagree about the arithmetic. Keys are
+ * `routeKey|legIndex|stopId` because a place may appear on both legs of a route and the two calls
+ * are different calls at different stops.
+ *
+ * Returns null when the route has no runs to divide by — the caller then keeps the flat constant
+ * rather than inventing a dwell, which is the same rule as everywhere else in this model.
+ */
+export function dwellMapFromFlows({ boardAt = {}, alightAt = {}, routeKey, mode, runs } = {}) {
+    if (!(Number(runs) > 0)) return null;
+    const prefix = `${routeKey}|`;
+    const map = {};
+    let stops = 0;
+    let sum = 0;
+    let max = 0;
+    for (const key of Object.keys(boardAt)) {
+        if (!key.startsWith(prefix)) continue;
+        const minutes = dwellMinutesPerRun({
+            boardings: boardAt[key] || 0,
+            alightings: alightAt[key] || 0,
+            mode,
+            departures: runs
+        });
+        if (minutes == null) continue;
+        map[key] = minutes;
+        stops += 1;
+        sum += minutes;
+        if (minutes > max) max = minutes;
+    }
+    return { map, stops, meanMinutes: stops ? sum / stops : 0, maxMinutes: max };
+}
+
+/**
  * Split a period's boardings and alightings over the departures that serve that period.
  * Kept separate from dwellMinutesPerRun so the "which departures count" question is answered
  * once, in the open, at the call site that knows the route.

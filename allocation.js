@@ -7,6 +7,7 @@ import { logitShares, timePenalisedShares } from './allocationMath.js';
 import { resolveService } from './operatingModel.js';
 import { expandDepartures, waitPenaltyMinutes } from './serviceSchedule.js';
 import { MINUTES_PER_DAY } from './demandProfiles.js';
+import { normalizeFareCollection, dwellMapFromFlows } from './dwellModel.js';
 
 export function getValidSegments(routeStopRefs) {
     if (!Array.isArray(routeStopRefs)) return [];
@@ -225,7 +226,116 @@ function getActiveDemandMatrix(places, matrixOverride) {
     return { matrix: demand.matrix, source: 'demand', demand };
 }
 
+// A stop's boardings and alightings for one leg. Keyed the same way the dwell map is.
+function addStopFlow(boardAt, alightAt, routeKey, legIndex, so, sd, flow) {
+    if (!(flow > 0)) return;
+    const bKey = `${routeKey}|${legIndex}|${so}`;
+    const aKey = `${routeKey}|${legIndex}|${sd}`;
+    boardAt[bKey] = (boardAt[bKey] || 0) + flow;
+    alightAt[aKey] = (alightAt[aKey] || 0) + flow;
+}
+
+// How many departures actually run inside a window — the divide-by for "per run". Handles a window
+// that wraps midnight (the night period does): a departure counts if it is inside, however the
+// window is arranged on the clock.
+function departuresInWindow(departures, window) {
+    const list = Array.isArray(departures) ? departures : [];
+    const start = Number(window && window.startMin);
+    const length = Number(window && window.lengthMin);
+    if (!Number.isFinite(start) || !(length > 0)) return list.length;
+    if (length >= MINUTES_PER_DAY) return list.length;
+    const end = start + length;
+    let count = 0;
+    for (const d of list) {
+        const minute = Number(d);
+        if (!Number.isFinite(minute)) continue;
+        const shifted = minute < start ? minute + MINUTES_PER_DAY : minute;
+        if (shifted >= start && shifted < end) count += 1;
+    }
+    return count;
+}
+
 export function computeAllAllocations(matrixOverride = null, options = {}) {
+    // Two passes, and the reason is the model, not convenience: dwell depends on how many people
+    // board, and boarding depends on journey times, which now include dwell. Pass one solves with
+    // the flat per-hop constant the model used before, pass two re-solves with dwell computed from
+    // pass one's own stop counts. One refinement, not an iteration: the feedback (more riders ->
+    // longer dwell -> fewer riders) is self-limiting, and pretending it converges by looping would
+    // hide a non-convergence nobody measured.
+    if (options.skipDwell) {
+        const single = solveAllocations(matrixOverride, options);
+        return { ...single, dwell: { applied: false, reason: 'skipped' } };
+    }
+
+    const first = solveAllocations(matrixOverride, options);
+    const built = buildDwellMap(first, options);
+    if (!built.map) return { ...first, dwell: built.report };
+
+    const second = solveAllocations(matrixOverride, { ...options, dwellMap: built.map });
+    return { ...second, dwell: built.report };
+}
+
+/**
+ * Turn pass one's stop counts into per-stop dwell minutes.
+ *
+ * Per RUN, not per period: the divide-by is the departures that actually run in the window, which
+ * is why a higher frequency automatically reduces dwell per departure. A route with no described
+ * service keeps the flat constant and is counted, for the same reason waiting falls back there —
+ * an undescribed proposal must not be punished for a missing field.
+ */
+export function buildDwellMap(first, options = {}) {
+    const flows = first.stopFlows;
+    if (!flows) return { map: null, report: { applied: false, reason: 'no stop flows' } };
+
+    const map = {};
+    const perRoute = {};
+    let fallbacks = 0;
+
+    for (const op in state.operators) {
+        for (const rte in state.operators[op].routes) {
+            const route = state.operators[op].routes[rte];
+            const routeKey = `${op}||${rte}`;
+            const spec = resolveService(route, state.activeDayTypeId).spec;
+            const runs = flows.runsInWindow ? flows.runsInWindow[routeKey] : null;
+            if (!spec || !(runs > 0)) { fallbacks += 1; continue; }
+
+            const mode = normalizeFareCollection(route.fareCollection);
+            // The arithmetic lives in dwellModel.js so the harness pins the same function the
+            // solver uses; this function only gathers the route's service and fare mode.
+            const built = dwellMapFromFlows({
+                boardAt: flows.boardAt,
+                alightAt: flows.alightAt,
+                routeKey,
+                mode,
+                runs
+            });
+            if (!built) { fallbacks += 1; continue; }
+            Object.assign(map, built.map);
+            perRoute[routeKey] = {
+                mode,
+                runs,
+                stops: built.stops,
+                meanMinutes: built.meanMinutes,
+                maxMinutes: built.maxMinutes
+            };
+        }
+    }
+
+    const stops = Object.keys(map).length;
+    if (!stops) return { map: null, report: { applied: false, reason: 'no stop had a countable flow', fallbacks } };
+    return {
+        map,
+        report: {
+            applied: true,
+            passes: 2,
+            stops,
+            fallbacks,
+            perRoute
+        }
+    };
+}
+
+function solveAllocations(matrixOverride = null, options = {}) {
     const places = computePlaces();
     const active = getActiveDemandMatrix(places, matrixOverride);
     const demandOD = active.matrix;
@@ -254,9 +364,20 @@ export function computeAllAllocations(matrixOverride = null, options = {}) {
     // differ, and a planner should be able to read the number the model charged.
     const waitPenalties = {};
     let waitFallbacks = 0;
+    // Per-stop boardings and alightings for THIS solve, keyed `routeKey|legIndex|stopId`. This is
+    // what dwell is built from: a stop nobody uses does not hold the bus up, and a stop where a
+    // full bus unloads does (owner, 2026-02-19). Collected here because the solver already walks
+    // every stop pair; asking again later would be the same work twice.
+    const boardAt = {};
+    const alightAt = {};
+    // Departures per route in the window being solved: dwell is per RUN, and this is the divisor.
+    const runsInWindow = {};
 
     const speedKmH = state.modelConstants?.speedKmH ?? 18.0;
     const waitTimeMin = state.modelConstants?.waitTimeMin ?? 1.5;
+    // Second pass: a map of computed per-stop dwell minutes. Absent on the first pass, where every
+    // hop keeps the flat constant, which is what the model did before dwell was modelled.
+    const dwellMap = options.dwellMap || null;
 
     for (const op in state.operators) {
         for (const rte in state.operators[op].routes) {
@@ -281,6 +402,7 @@ export function computeAllAllocations(matrixOverride = null, options = {}) {
                     };
                     waitPenalty = waitPenaltyMinutes(departureList.out, { ...window, beta });
                     waitState = Number.isFinite(waitPenalty) ? (waitWindow ? 'period' : 'day') : 'no-departures';
+                    runsInWindow[routeKey] = departuresInWindow(departureList.out, window);
                 }
             } else {
                 waitFallbacks++;
@@ -300,7 +422,14 @@ export function computeAllAllocations(matrixOverride = null, options = {}) {
                 tStart[stops[0]] = 0;
                 for (let i = 1; i < stops.length; i++) {
                     const seg = leg.segments[i - 1];
-                    tStart[stops[i]] = tStart[stops[i-1]] + (seg.dist / speedKmH) * 60.0 + waitTimeMin;
+                    // Dwell at the stop the bus is LEAVING: a passenger who boards there sits through
+                    // it, one who alights there does not. Absent a computed map this is the flat
+                    // per-hop constant, which is exactly what the model did before.
+                    const dwellKey = `${routeKey}|${leg.legIndex}|${stops[i - 1]}`;
+                    const dwellMin = dwellMap && Number.isFinite(dwellMap[dwellKey])
+                        ? dwellMap[dwellKey]
+                        : waitTimeMin;
+                    tStart[stops[i]] = tStart[stops[i-1]] + (seg.dist / speedKmH) * 60.0 + dwellMin;
                 }
                 const pairsByPlacePair = {};
                 for (let i = 0; i < stops.length; i++) {
@@ -349,6 +478,8 @@ export function computeAllAllocations(matrixOverride = null, options = {}) {
                         for (let i = 0; i < pairs.length; i++) {
                             const ck = `${pairs[i].so}||${pairs[i].sd}`;
                             rawByCell[routeKey][ck] = (rawByCell[routeKey][ck] || 0) + raw * shares[i];
+                            const flow = raw * shares[i];
+                            addStopFlow(boardAt, alightAt, routeKey, leg.legIndex, pairs[i].so, pairs[i].sd, flow);
                         }
                     }
                 }
@@ -401,8 +532,10 @@ export function computeAllAllocations(matrixOverride = null, options = {}) {
 
                 for (let i = 0; i < pairs.length; i++) {
                     const ck = `${pairs[i].so}||${pairs[i].sd}`;
-                    allocByCell[c.routeKey][ck] = (allocByCell[c.routeKey][ck] || 0) + routeShare * shares[i];
+                    const flow = routeShare * shares[i];
+                    allocByCell[c.routeKey][ck] = (allocByCell[c.routeKey][ck] || 0) + flow;
                     rawByCell[c.routeKey][ck] = (rawByCell[c.routeKey][ck] || 0) + raw * shares[i];
+                    addStopFlow(boardAt, alightAt, c.routeKey, c.legIndex, pairs[i].so, pairs[i].sd, flow);
                 }
             }
             servedPairs.add(pk);
@@ -511,7 +644,9 @@ export function computeAllAllocations(matrixOverride = null, options = {}) {
             window: waitWindow ? { ...waitWindow } : null,
             penalties: waitPenalties,
             fallbacks: waitFallbacks
-        }
+        },
+        // Feeds the dwell pass, and reported so the readout can show the busiest stop on a route.
+        stopFlows: { boardAt, alightAt, runsInWindow }
     };
 }
 
@@ -606,6 +741,7 @@ export function getPeriodAllocations({ force = false } = {}) {
             boardingsFloat: sumBoardingsFloat(result.perRoute),
             summary: result.summary,
             wait: result.wait,
+            dwell: result.dwell,
             routes,
             ms
         };
@@ -619,6 +755,7 @@ export function getPeriodAllocations({ force = false } = {}) {
         periodMs,
         costRatio: dailyMs > 0 ? periodMs / dailyMs : null,
         dailyWait: daily.wait,
+        dailyDwell: daily.dwell,
         periods
     };
     _periodAllocCache = { sig, result };

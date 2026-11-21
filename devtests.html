@@ -39,7 +39,7 @@ import { loadPopulationGrid, getRawJSONPopulation } from './grid.js';
 import { loadBaselineGrid, computeEffectiveGrids, getBaselineData } from './baseline.js';
 import { state, SCHEMA_VERSION, POI_CATEGORIES, DEFAULT_GHOST_POP_SCALE, defaultGhostPopScale, normalizeGhostPopScale, ghostScaleFor, ghostScaleSignature } from './state.js';
 import { migrateWorkspacePayload, migrationVersions } from './workspaceMigrations.js';
-import { FARE_COLLECTION_MODES, DEFAULT_FARE_COLLECTION, normalizeFareCollection, fareSeconds, dwellSeconds, dwellMinutesPerRun, perRunCounts } from './dwellModel.js';
+import { FARE_COLLECTION_MODES, DEFAULT_FARE_COLLECTION, normalizeFareCollection, fareSeconds, dwellSeconds, dwellMinutesPerRun, perRunCounts, dwellMapFromFlows } from './dwellModel.js';
 import { localAttraction, neighbourAttraction } from './attractionMath.js';
 import { buildTourProductions, buildOriginTours, streamOriginTours, buildTourMatrix, tourMatrixToOneWay, sumMatrix, effectiveTripRate } from './demandmodel.js';
 import { buildDemandPlaceOD } from './demandwiring.js';
@@ -460,6 +460,48 @@ check('period waiting', 'a headway becomes a choice weight, and it is not the me
     assert(waitPenaltyMinutes([], { startMin: 420, lengthMin: 180, beta }) === Infinity, 'no departures is no choice');
     return 'headway → weight; Jensen-shrunk penalty; late arrival waits for tomorrow';
 });
+
+// ── Dwell, from the riders at the stop ───────────────────────
+// Owner's spec: dwell is boarding + alighting time per stop, set by the fare system, and it is per
+// RUN. This pins the step between the solver's own stop counts and the minutes added to the journey.
+check('dwell', 'the stop counts become minutes, per run, and the fare system decides the split', () => {
+    // 300 boardings and 180 alightings at one stop over 64 runs of the day.
+    const flows = {
+        boardAt: { 'op||busy|0|A': 300 },
+        alightAt: { 'op||busy|0|A': 180 }
+    };
+    const built = dwellMapFromFlows({ ...flows, routeKey: 'op||busy', mode: 'exit', runs: 64 });
+    const busy = built.map['op||busy|0|A'];
+    // (300/64)*2 + (180/64)*5 = 9.375 + 14.0625 = 23.44 s = 0.39 min
+    const expected = ((300 / 64) * 2 + (180 / 64) * 5) / 60;
+    assert(Math.abs(busy - expected) < 1e-9, `busy dwell ${busy} vs ${expected}`);
+
+    // Collected on the move the same stop costs less: 2 s both ways.
+    const moving = dwellMapFromFlows({ ...flows, routeKey: 'op||busy', mode: 'moving', runs: 64 });
+    assert(moving.map['op||busy|0|A'] < busy, 'on-the-move dwell must be below on-exit');
+    assert(Math.abs(moving.map['op||busy|0|A'] - ((300 / 64) * 2 + (180 / 64) * 2) / 60) < 1e-9,
+        `moving ${moving.map['op||busy|0|A']}`);
+
+    // Frequency is the divisor: half the buses, twice the dwell per run.
+    const scarce = dwellMapFromFlows({ ...flows, routeKey: 'op||busy', mode: 'exit', runs: 32 });
+    assert(Math.abs(scarce.map['op||busy|0|A'] - 2 * busy) < 1e-9, `half the runs must double dwell`);
+
+    // A quiet stop on the same route is a separate, near-zero entry — not an average of the route.
+    const mixed = dwellMapFromFlows({
+        boardAt: { 'op||busy|0|A': 300, 'op||busy|0|Q': 1 },
+        alightAt: { 'op||busy|0|A': 180 },
+        routeKey: 'op||busy', mode: 'exit', runs: 64
+    });
+    assert(mixed.stops === 2, `stops ${mixed.stops}`);
+    assert(mixed.map['op||busy|0|Q'] > 0 && mixed.map['op||busy|0|Q'] < 0.05, 'a quiet stop must barely dwell');
+    assert(mixed.maxMinutes === busy, 'the busiest stop must be reported');
+
+    // No runs to divide by: decline rather than invent.
+    assert(dwellMapFromFlows({ ...flows, routeKey: 'op||busy', mode: 'exit', runs: 0 }) === null,
+        'no departures is no dwell per run');
+    return 'stop counts -> per-run dwell: 0.39 min busy, less when nobody pays at the door';
+});
+
 
 check('allocation', 'a slower stop variant of the same place earns less ridership', () => {
     // The spoon/lasso route: one place served TWICE inside one leg — B1 ten minutes away and
