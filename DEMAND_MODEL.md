@@ -1,9 +1,16 @@
 # Demand model — design and implementation note
 
-Status: demand model is the primary allocation; the old coverage path is a developer
-comparison behind `?legacy=1`. Return legs use the existing two-leg route structure.
-Access choice and calibration remain pending — calibration is deliberately last, because it
-needs the full network loaded first (~100 routes, ~1400 stops).
+Status: the demand model is the allocation — it is not an option any more, and the diagnostics
+panel no longer offers a checkbox that turns it off (unchecking it used to replace the whole
+allocation with coverage potential and keep the column headings). The legacy coverage path survives
+as a developer comparison behind `?legacy=1`. Return legs use the existing two-leg route structure.
+Access choice and calibration remain pending — calibration is deliberately last, because it needs
+the full network loaded first (~100 routes, ~1400 stops).
+
+**2.4.2 (built 2026-02-19, not yet released)** adds the reporting periods, waiting computed from
+each route's own departures, dwell derived from the riders at each stop, and per-route fare
+collection. It moves no daily total: see §10, which is the authoritative description of what the
+model does now. **Capacity and unmet demand are still absent** — this is 2.4.3.
 
 Released as **v2.3.12** (which also carries the 2.3.11.6 structural work) and deployed to
 production on 2026-02-11. Two conventions are now consistent end to end: the grid arrays
@@ -12,8 +19,7 @@ convention, and overlays are resampled to the projection when painted, so a band
 the latitude it describes. Workspace offsets remain available but should only be used for
 genuine source-grid misregistration.
 
-Scope: `ufa/` only. No Python pipeline changes. No `SCHEMA_VERSION` change until a
-persisted field is actually needed.
+Scope: `ufa/` only. No Python pipeline changes. `SCHEMA_VERSION` is **12** as of 2.4.2 (see §6).
 
 This note records the replacement for the current “population × POI coverage potential”
 quantity. It is deliberately explicit about units, because the current model presents an
@@ -29,6 +35,7 @@ Every output must belong to exactly one rung. Coverage is never called demand.
 |---|---|---|---|---|
 | 0a | Catchment coverage | residents / jobs / POIs within 400 m of a stop | people, POIs | no |
 | 0b | Accessibility index | current `computeRawOD` value, numerically unchanged | index (POP × POI × time⁻ᵇ²) | no — **coverage potential** |
+| 0c | Captured coverage | rung 0b × the route's own logit share of each pair — the only rung a timetable can move (§10.5) | index | no — still coverage, now priced against competitors |
 | 1 | Latent demand | control population × trip rate | one-way person-trips/day | yes |
 | 2 | Accessible demand | latent demand whose ends pass the access/mode filter | one-way person-trips/day | yes |
 | 3 | Assigned demand | accessible demand partitioned across competing routes | one-way person-trips/day | yes |
@@ -243,18 +250,15 @@ destination and total views do, for zone attraction.
 
 ## 4. Demand model
 
-> **2.4 direction — approved, NOT yet implemented. Do not implement it from this section.**
-> Today only residential population *produces* trips; every other land use is a passive magnet,
-> and the single trip-rate anchor below is the whole day, undifferentiated.
-> The owner approved an upgrade in which **every place type both produces and attracts trips
-> through the day**, each with a pulse-shaped time profile (max 8 outgoing / 8 incoming), with
-> the ability to stagger individual cells (one university releases at 8:00, another at 8:50) and
-> to save whole day types as presets. That makes AM/PM *mirrored but not identical* by
-> construction, instead of being imposed by hand.
+> **2.4 built, waiting only on the department's profiles.** The mechanism is in place: every place
+> type carries pulse-shaped **incoming and outgoing** profiles (max 8 blocks each), individual cells
+> can be staggered, and day types are saved as named presets — the data model since 2.4.1, the
+> behaviour since 2.4.2 (§10.1). What is still **flat** is the input: with no per-category profiles
+> entered, every place is a flat day, so the split reproduces the clock and AM/PM are mirrored.
+> Entering real profiles is what makes them differ, and it is external input, not code.
 > Locked decisions and the compute reasons: **AGENTS.md §8d D1–D4, D7, D10**; delivery order:
-> **ROADMAP Part 2, "2.4 delivery plan"** (2.4.1 = the data model, 2.4.2 = the behaviour).
-> **The gate on that work is conservation: switching time profiles on must not change the day's
-> total.** Read the text below as the model *as implemented today*.
+> **ROADMAP Part 2, "2.4 delivery plan"**. **The gate held: switching the profiles on moved no daily
+> total** (proven cell by cell, §10.7). Read the text below as the model *as implemented today*.
 
 Production-constrained gravity with home-based tours, single “all purposes” segment for
 the first implementation.
@@ -384,7 +388,7 @@ the whole run.
 
 | Name | Default | Notes |
 |---|---|---|
-| `demandEnabled` | `true` | primary allocation; `?legacy=1` or `?coverage=1` forces legacy coverage |
+| `demandEnabled` | `true` | primary allocation, **not a user-facing switch**; `?legacy=1` / `?coverage=1` force the legacy coverage comparison (developer path) |
 | `tripRateBasis` | `allPurposeXShare` | Option B |
 | `tripRate` | 1.5 / 2.0 / 2.5 | one-way transit linked trips/resident/day |
 | `allPurposeTrips` | `null` | sourced input |
@@ -395,7 +399,9 @@ the whole run.
 | `maxAccessWalkKm` | `1.0` | adjustable |
 | `maxAccessCandidates` | `4` | places per zone at each end; placeholder |
 | `accessDecayKm` | `0.5` | exponential access weight; placeholder |
-| `waitTimeMin` | `1.5` | existing constant until headways exist |
+| `waitTimeMin` | `1.5` | **access** wait only. Route waiting is no longer a constant: it is computed per route per window from the departure list (§10.2) |
+| `allocationSensitivity` | `5` | `beta = sensitivity × 0.03`; one value of time for route choice and stop-variant choice |
+| `fareCollection` | `exit` | per route: `exit` (2 s board / 5 s alight), `entry` (5/2), `moving` (2/2) — §10.3 |
 | `weights` | office 3.5, retail 2.0, factory 2.0, health 3.0, edu 4.0, park 1.0, culture 2.0, transport 5.0 | eight POI weights = building units per OSM POI; hand-set, uncalibrated |
 | `ghostPopScale` | 8 × `200` | **v6: eight divisors, one per POI category.** Non-residential people per building unit of that category. Persisted; migrated from the pre-v6 scalar. Placeholder values, unsourced |
 | `shortTripMinKm` / `fullKm` | `0.4` / `1.0` | existing ramp |
@@ -414,7 +420,15 @@ add a field only when a reader and writer exist.
   `hydration.js` and `workspace.js`) and turns a stored scalar into eight copies of itself, so
   an old workspace loads and produces identical numbers. `migrateWorkspacePayload()` normalises
   the field unconditionally, so a current-version payload with a missing key is repaired rather
-  than producing a NaN divisor. `SCHEMA_VERSION = 6`.
+  than producing a NaN divisor. (`SCHEMA_VERSION` became 6 at that point; it is 12 now.)
+- **v7 → v12 (2.4.1 → 2.4.2)**, one bump per added field group: pattern library and day types (v7),
+  timing overrides (v8), vehicle library (v9), segment times (v10), fleet-derived service
+  (`fleetSize`, v11), and **per-route fare collection (v12)**. Each is additive and tolerant: a
+  payload without the field takes the default, unknown fields are preserved, and the chain in
+  `workspaceMigrations.js` is `[4,5,6,7,8,9,10,11]` — the v11 step is a pass-through because the
+  real work happens in `normalizeRouteOperatingFields` / `hydration.js`.
+- **v12 is newer than the deployed production build.** A workspace exported from this branch cannot
+  be opened by `v2.4.1.3`; do not trade exports across the two before the release.
 - When further persistence is required, add fields to the same payload and bump again with a
   tolerant migration: missing fields take defaults, unknown fields are preserved.
 
@@ -481,6 +495,13 @@ them.
 - Adding a route cannot increase latent demand.
 - Coverage is labelled coverage everywhere; no UI string calls it demand or ridership.
 - Active zone count is in budget and the run completes without storing an OD matrix.
+- **The demand model cannot be switched off from the interface.** It is the allocation; the legacy
+  path is reachable only as `?legacy=1` or through `setDemandModelEnabled` in the console.
+- **A period adds back to the day** cell by cell, and the windows partition the clock with no gap.
+  A route with no reachable departure in a window leaves that window's choice set and is reported as
+  `unservedNoService` rather than silently vanishing.
+- **Waiting reallocates, it does not remove**: served + unserved is identical in every period, and the
+  per-route deltas sum to zero.
 - `devtests.html` remains green; add assertions for conservation and partition.
 
 ---
@@ -496,7 +517,119 @@ them.
    two-ended multi-stop access and short-trip ramp; return-stop data still pending.
 4. **Calibration** — global level factor and time elasticity on unsaturated routes;
    report ladder errors and the band.
-5. **Later** — access-aware route choice, capacity and unmet demand, scenarios,
-   periodization, polygon layers and grid data editor.
+5. **Periodization, waiting and dwell (2.4.2)** — implemented, see §10. Reporting periods, route
+   choice per period from each route's own departures, dwell from per-stop boardings, per-route fare
+   collection, the partner view. No daily total moves.
+6. **Later** — capacity and unmet demand per departure per stop (2.4.3, the next slice),
+   constrained reassignment (needs the choice-set question answered first), scenarios, polygon layers
+   and grid data editor.
 
 Slice 1 must land and be measured before slice 2 changes allocation.
+
+---
+
+## 10. What 2.4.2 added: periods, waiting, dwell
+
+Everything in this section runs on the same day. The day is built once and split; nothing is
+recomputed from a period, which is why **the daily total cannot move** and why the gate could be
+proven cell by cell rather than argued (worst error 0 in the node check, ≤1e-12 relative in the
+harness).
+
+### 10.1 Periods are a partition of the clock, not a scaling of the day
+
+`periods.js` defines the reporting windows and validates that they **partition** the 96
+fifteen-minute slots: every slot belongs to exactly one window, no gaps (a gap would silently drop
+trips from the day). The defaults — morning peak 07:00–10:00, daytime, evening peak 16:00–19:00,
+night 19:00–07:00 — are **placeholders for the department's own reporting windows** and move only
+when a person moves them. Deriving them from the timing profiles would make last month's morning
+peak and this month's a different quantity.
+
+`demandwiring.js` writes every leg into its period's matrix **at the leg emission site**: the leg
+*towards* a place is timed by that place's incoming profile, shifted earlier by the pair's own
+journey time; the leg *back* by its outgoing profile, unshifted. Homes carry no profile. Until real
+profiles exist every place is flat, so the split is the clock's 18.75 / 37.5 / 18.75 / 25 % — the
+mechanism is live and waiting for the external input.
+
+### 10.2 Waiting is exact, per route, per window
+
+A patient passenger who arrives uniformly across a window and takes the first bus has expected
+cost `E[exp(−β·wait)]`, not `exp(−β·mean wait)`. `waitWeight()` integrates between the departures
+that actually run in the window, and integrates **across the window boundary**: an arrival after
+the last bus of a period waits for the next departure, possibly tomorrow. `waitPenaltyMinutes()` is
+`−ln(weight)/β`, and is `Infinity` when no departure is reachable.
+
+Consequences, both deliberate:
+
+- **Route choice varies by period, destination choice does not.** A corridor can prefer one route in
+  the morning and another in the evening purely from their timetables.
+- **A route with no reachable departure leaves that period's choice set**, and its trips are counted
+  as `unservedNoService` — visible, not silently vanished.
+
+Measured on the real export: route 226 (3-minute headway) is priced at 2.03 / 2.05 min in the peaks
+against its own 2.59 daily mean; every route is priced at 11–13 min at night because service ends at
+21:15–23:00. Waiting **reallocates between routes and removes nothing** — served and unserved are
+identical in every period and the route deltas sum to zero.
+
+### 10.3 Dwell comes from the riders at each stop
+
+`dwellModel.js` is pure. Dwell is **per run, per stop**: boarding seconds plus alighting seconds for
+the people who actually use that stop, converted to minutes per run by dividing by the departures
+that run in the window — so a higher frequency shortens dwell automatically. Fare collection is per
+route (`exit` 2 s board / 5 s alight by default, `entry` 5/2, `moving` 2/2).
+
+`computeAllAllocations()` runs **two passes**: solve with the flat per-hop constant, collect per-stop
+boardings and alightings from that solution, convert them to minutes per run, then re-solve. One
+refinement pass, not an iteration: more riders → longer dwell → fewer riders is self-limiting, and
+looping would hide a non-convergence nobody measured. Dwell is charged at the stop the bus is
+*leaving*; alighting dwell at the destination is not charged, because those people are already off.
+Terminus dwell is **additive to the standing time** the operator entered, which is layover only.
+Feeding dwell back into the cycle and therefore the fleet headway is a later, measured step.
+
+### 10.4 Two matrices, and why the partner view needs the second one
+
+- `matrix` — the **leg** matrix. Each tour contributes both legs (`i→j` and `j→i`), so it is
+  symmetric by construction: `matrix[A][B] === matrix[B][A]` always. This is what allocation uses.
+- `tourMatrix` — one entry per tour, in the direction its residents travel. Not symmetric.
+
+A view built on the leg matrix paints every partner "balanced", because a partner literally sends
+exactly what it receives. The partner view therefore reads `tourMatrix`: green where the inspected
+cell sends people, red where they come from, yellow when the pair is within ±15 points of even. In a
+single reporting period it reads that period's **leg** matrix instead, which is correct and not a
+shortcut — inside a window a leg's direction *is* the traveller's direction, since a tour's outbound
+leg and its return can land in different windows. With flat profiles both legs land in the same
+window, so every pair really is even; the legend says so rather than presenting it as a finding.
+
+### 10.5 Three rungs, and the one a timetable can move
+
+| Rung | Quantity | Moves with headways / period / competitors? |
+|---|---|---|
+| Coverage potential (vacuum) | raw OD summed over the pairs a route serves, unshared | **no** — spatial only |
+| Captured coverage | that potential × the route's own logit share of each pair | **yes** — this is competition |
+| Riders | the demand model's output from the trip-rate band | yes |
+
+`computeCoverageCapture()` reports the middle rung by running the real solver on the coverage matrix
+whatever the app is assigning with. `potential − captured` is what competition took — to another
+route, or to nobody. The diagnostics ladder shows all three side by side. The former `A ÷ C` column
+divided riders by raw potential, i.e. two different units in one ratio, and is now riders ÷ captured.
+
+### 10.6 The period selector
+
+`state.period` (`'daily'` by default) selects the window the readouts describe.
+`computeAllAllocations()` applies it once, at the top, so route choice and dwell both use that
+window without any downstream code knowing a period exists. The daily path never sees the selection
+— `getPeriodAllocations()` asks for the day explicitly — so 2.4.2's gate holds by construction.
+`state.period` is deliberately **not persisted**: a reload returns to the whole day, which keeps the
+unchanged daily total the state you actually see. The selector prints the measured cost of the
+selected solve beside the daily one; the earlier 6.6× figure is superseded, because it was measured
+while every period was still a scaled copy of the same day.
+
+### 10.7 Verification of this section
+
+- `devtests.html` — **119 checks, 0 failed** (owner-run in a browser), including the golden accessor
+  checks: `popDigest 120dccab` / `baseDigest ce8eb676` unchanged.
+- `node dev/verify.mjs` — 67 modules link, 5 model invariants pass, including "the periods add back
+  up to the day" (worst cell error 0) and "the windows tile the clock".
+- Measured behaviour, stated with its scale: the per-period route shifts were measured on the
+  **coverage** matrix (shares and ordering transfer to ridership; absolute figures do not). A
+  rider-scale before/after for period route choice is still outstanding, and the captured-coverage
+  rung is the honest home for those numbers.
