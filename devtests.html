@@ -64,7 +64,7 @@ import { DEFAULT_PERIODS, normalizePeriods, validatePeriods, periodSlots, period
          periodSharesFromSlots, periodLength } from './periods.js';
 import { flatPeriodShares, mixShares, departureSlotShares, journeyShiftSlots } from './demandPeriods.js';
 import { SERVICE_MODES, MIN_HEADWAY_MIN, headwayService, normalizeService, expandDepartures,
-         expectedWaitMinutes, serviceStats, validateService, roundTripService,
+         expectedWaitMinutes, waitWeight, waitPenaltyMinutes, serviceStats, validateService, roundTripService,
          fleetService, fleetHeadwayMinutes } from './serviceSchedule.js';
 import { DEFAULT_PATTERN_ID, defaultPattern, defaultDayType, defaultOperatingModel,
          normalizeVehicle, normalizeVehicleLibrary, isUsableVehicle, validateVehicle,
@@ -409,6 +409,56 @@ check('allocation', 'stop-pair weights partition each route share', () => {
         assert(shares.every(s => s >= 0 && s <= 1), `bad share in ${weights}`);
     }
     return 'weights → shares sum to 1';
+});
+
+// ── Waiting, and the peaks it separates ──────────────────────
+// Owner's ruling (2026-02-19, §8d(4)): route choice varies by period, waiting comes from each
+// route's own departures inside that period, and a route with no departures leaves that period's
+// choice set. The wait is charged as its exact weight, E[exp(-beta*wait)], not as the mean wait:
+// exp is convex, so the mean would understate every infrequent route.
+check('period waiting', 'a headway becomes a choice weight, and it is not the mean wait', () => {
+    const beta = 0.15;
+    const regular = (headway) => {
+        const list = [];
+        for (let t = 420; t <= 1380; t += headway) list.push(t);
+        return list;
+    };
+    const ten = regular(10), twenty = regular(20);
+
+    // A perfectly regular 10-minute service: the weight is (1 - e^(-beta*h)) / (beta*h).
+    const w10 = waitWeight(ten, { startMin: 420, lengthMin: 960, beta });
+    const formula = (1 - Math.exp(-beta * 10)) / (beta * 10);
+    assert(Math.abs(w10 - formula) < 0.02, `weight ${w10} vs ${formula}`);
+
+    const p10 = waitPenaltyMinutes(ten, { startMin: 420, lengthMin: 960, beta });
+    const mean10 = expectedWaitMinutes(ten, [420, 1380]);
+    // Jensen: charging one number must cost LESS than the mean wait, or the bias is back.
+    assert(p10 < mean10, `the exact penalty ${p10} must sit below the mean wait ${mean10}`);
+    assert(Math.abs(p10 - -Math.log(w10) / beta) < 1e-12, 'the penalty must reproduce the weight exactly');
+
+    // Twice the headway is worse, but not twice as bad: the weight is (1 - e^(-beta*h))/(beta*h),
+    // so the penalty grows like ln(h)/beta, not h/beta. This is the quantity that separates peaks.
+    const p20 = waitPenaltyMinutes(twenty, { startMin: 420, lengthMin: 960, beta });
+    const formula20 = (1 - Math.exp(-beta * 20)) / (beta * 20);
+    assert(Math.abs(p20 - -Math.log(formula20) / beta) < 0.02, `20-min penalty ${p20}`);
+    assert(p20 > p10 * 1.5 && p20 < p10 * 2.0, `20-min penalty ${p20} against 10-min ${p10}`);
+
+    // Equal ride time: the frequent route wins. 20 minutes faster: the infrequent one wins.
+    assert(logitShares([60 + p10, 60 + p20], beta)[0] > 0.6, 'the frequent route must win on equal time');
+    assert(logitShares([60 + p10, 40 + p20], beta)[1] > 0.5, 'a 20-minute advantage must beat the wait');
+
+    // The last bus of a window is not free: arrivals after it wait for the next one, which may be
+    // tomorrow. Here service stops at 09:30 while the window runs to 10:00 — the 30 minutes of
+    // arrivals that miss it must be worth almost nothing, while the served part is kept.
+    const endsEarly = ten.filter(t => t <= 570);
+    const pTail = waitPenaltyMinutes(endsEarly, { startMin: 420, lengthMin: 180, beta });
+    const pFull = waitPenaltyMinutes(ten.filter(t => t <= 600), { startMin: 420, lengthMin: 180, beta });
+    assert(pTail > pFull, `a service that stops early must cost more: ${pTail} vs ${pFull}`);
+    assert(pTail < Infinity, 'the served part of the window must still be worth something');
+
+    // No departure that can be reached at all: not a tiny number, an absence.
+    assert(waitPenaltyMinutes([], { startMin: 420, lengthMin: 180, beta }) === Infinity, 'no departures is no choice');
+    return 'headway → weight; Jensen-shrunk penalty; late arrival waits for tomorrow';
 });
 
 check('allocation', 'a slower stop variant of the same place earns less ridership', () => {

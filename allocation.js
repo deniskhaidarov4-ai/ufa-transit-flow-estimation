@@ -4,6 +4,9 @@ import { computePlaces, computeRawOD, computeRawODSignature } from './places.js'
 import { getSegmentGeometry } from './api.js';
 import { getDemandPlaceOD, getDemandWiringSignature, isDemandModelEnabled } from './demandwiring.js';
 import { logitShares, timePenalisedShares } from './allocationMath.js';
+import { resolveService } from './operatingModel.js';
+import { expandDepartures, waitPenaltyMinutes } from './serviceSchedule.js';
+import { MINUTES_PER_DAY } from './demandProfiles.js';
 
 export function getValidSegments(routeStopRefs) {
     if (!Array.isArray(routeStopRefs)) return [];
@@ -188,7 +191,14 @@ function computeAllocationSig() {
         for (const rte in state.operators[op].routes) {
             const route = state.operators[op].routes[rte];
             const refsSig = route.stopRefs.map(r => `${r.id}:${r.isEndStop ? 1 : 0}`).join(',');
-            parts.push(`${op}||${rte}||${route.category || 'current'}||${refsSig}`);
+            // 2.4.2 (c): waiting now comes from the route's own departures, so a service edit changes
+            // the answer and MUST change the signature. Without this, editing a headway would silently
+            // serve the previous window's allocation from the cache.
+            const service = resolveService(route, state.activeDayTypeId).spec;
+            const serviceSig = service
+                ? `${service.mode}:${service.headwayMin}:${service.span[0]}-${service.span[1]}:${service.departures.length}:${service.fleetSize == null ? '-' : service.fleetSize}:${service.headwayBands.length}`
+                : 'none';
+            parts.push(`${op}||${rte}||${route.category || 'current'}||${refsSig}||${serviceSig}`);
         }
     }
     parts.sort();
@@ -215,7 +225,7 @@ function getActiveDemandMatrix(places, matrixOverride) {
     return { matrix: demand.matrix, source: 'demand', demand };
 }
 
-export function computeAllAllocations(matrixOverride = null) {
+export function computeAllAllocations(matrixOverride = null, options = {}) {
     const places = computePlaces();
     const active = getActiveDemandMatrix(places, matrixOverride);
     const demandOD = active.matrix;
@@ -229,11 +239,21 @@ export function computeAllAllocations(matrixOverride = null) {
     const sensitivity = state.allocationSensitivity ?? 5;
     const beta = sensitivity * 0.03;
 
+    // 2.4.2 (c), owner's ruling §8d(4): ROUTE choice varies by period, while destination choice
+    // stays fixed for the day. The window is the reporting period being solved (`options.waitWindow`),
+    // or null for the daily solve, where it is the route's own service span — the day is "arrivals
+    // spread across the time the bus actually runs", not "arrivals at 4 a.m.".
+    const waitWindow = options.waitWindow || null;
+
     const routeStructs = {};
     const pairCompetitors = {};
     const allocByCell = {};
     const rawByCell = {};
     const floatLegBoardings = {};
+    // Waiting, per route, for this window. Reported because it is the thing that makes the peaks
+    // differ, and a planner should be able to read the number the model charged.
+    const waitPenalties = {};
+    let waitFallbacks = 0;
 
     const speedKmH = state.modelConstants?.speedKmH ?? 18.0;
     const waitTimeMin = state.modelConstants?.waitTimeMin ?? 1.5;
@@ -242,6 +262,30 @@ export function computeAllAllocations(matrixOverride = null) {
         for (const rte in state.operators[op].routes) {
             const route = state.operators[op].routes[rte];
             const routeKey = `${op}||${rte}`;
+            // Waiting for THIS route in THIS window. A route the planner has not described (or a
+            // fleet route whose cycle cannot be derived yet) is not punished for it: it keeps the
+            // old behaviour and is counted, because dropping an undescribed proposal would delete
+            // its ridership for a data gap rather than for a service decision.
+            const serviceSpec = resolveService(route, state.activeDayTypeId).spec;
+            let waitPenalty = 0;
+            let waitState = 'no-service';
+            if (serviceSpec) {
+                const departureList = expandDepartures(serviceSpec, { cycleMinutes: options.cycleMinutes?.[routeKey] });
+                if (departureList.needsCycle) {
+                    waitState = 'no-cycle';
+                    waitFallbacks++;
+                } else {
+                    const window = waitWindow || {
+                        startMin: serviceSpec.span[0],
+                        lengthMin: Math.max(1, serviceSpec.span[1] - serviceSpec.span[0])
+                    };
+                    waitPenalty = waitPenaltyMinutes(departureList.out, { ...window, beta });
+                    waitState = Number.isFinite(waitPenalty) ? (waitWindow ? 'period' : 'day') : 'no-departures';
+                }
+            } else {
+                waitFallbacks++;
+            }
+            waitPenalties[routeKey] = { minutes: waitPenalty, state: waitState };
             const segments = getValidSegments(route.stopRefs);
             const legStops = getLegStopLists(segments);
 
@@ -284,6 +328,7 @@ export function computeAllAllocations(matrixOverride = null) {
                         pairCompetitors[pk].push({
                             routeKey, legIndex: leg.legIndex,
                             T: minT,
+                            waitPenalty,
                             pairs
                         });
                     }
@@ -313,7 +358,7 @@ export function computeAllAllocations(matrixOverride = null) {
     }
 
     let totalRawAll = 0, totalServed = 0, totalUnserved = 0;
-    let unservedNoRoute = 0, unservedOneWay = 0;
+    let unservedNoRoute = 0, unservedOneWay = 0, unservedNoService = 0;
     const servedPairs = new Set();
 
     for (const oPlace in demandOD) {
@@ -322,17 +367,25 @@ export function computeAllAllocations(matrixOverride = null) {
             if (raw <= 0) continue;
             totalRawAll += raw;
             const pk = `${oPlace}||${dPlace}`;
-            const competitors = pairCompetitors[pk] || [];
+            const allCompetitors = pairCompetitors[pk] || [];
+            // A route with no departures reachable in this window is not a choice in this window:
+            // its weight is zero, so the logit would give it nothing anyway. Dropping it explicitly
+            // keeps the arithmetic finite and makes "the bus does not run then" visible as unserved
+            // rather than as a very small number nobody can read.
+            const competitors = allCompetitors.filter(c => Number.isFinite(c.waitPenalty));
             if (competitors.length === 0) {
                 totalUnserved += raw;
-                const reverseRaw = demandOD[dPlace]?.[oPlace] || 0;
-                const reverseServed = reverseRaw > 0 && (pairCompetitors[`${dPlace}||${oPlace}`]?.length > 0);
-                if (reverseServed) unservedOneWay += raw;
-                else unservedNoRoute += raw;
+                if (allCompetitors.length) unservedNoService += raw;
+                else {
+                    const reverseRaw = demandOD[dPlace]?.[oPlace] || 0;
+                    const reverseServed = reverseRaw > 0 && (pairCompetitors[`${dPlace}||${oPlace}`]?.length > 0);
+                    if (reverseServed) unservedOneWay += raw;
+                    else unservedNoRoute += raw;
+                }
                 continue;
             }
 
-            const probs = logitShares(competitors.map(c => c.T), beta);
+            const probs = logitShares(competitors.map(c => c.T + c.waitPenalty), beta);
 
             for (let k = 0; k < competitors.length; k++) {
                 const c = competitors[k];
@@ -451,8 +504,13 @@ export function computeAllAllocations(matrixOverride = null) {
         source: active.source,
         summary: {
             totalRawAll, totalServed, totalUnserved,
-            unservedNoRoute, unservedOneWay,
+            unservedNoRoute, unservedOneWay, unservedNoService,
             servedPairs: servedPairs.size
+        },
+        wait: {
+            window: waitWindow ? { ...waitWindow } : null,
+            penalties: waitPenalties,
+            fallbacks: waitFallbacks
         }
     };
 }
@@ -523,7 +581,16 @@ export function getPeriodAllocations({ force = false } = {}) {
 
     const periods = demand.periods.map(period => {
         const start = nowMs();
-        const result = computeAllAllocations(period.matrix);
+        // The period's own clock window: this is what makes the peaks differ. Waiting is measured
+        // for arrivals spread across THIS window, from each route's own departures, so a corridor
+        // can prefer one route in the morning and another in the evening (owner's ruling, §8d(4)).
+        const fromMin = Number(period.from);
+        const toMin = Number(period.to);
+        const lengthMin = Number.isFinite(fromMin) && Number.isFinite(toMin)
+            ? (((toMin - fromMin) % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY || MINUTES_PER_DAY
+            : MINUTES_PER_DAY;
+        const waitWindow = Number.isFinite(fromMin) ? { startMin: fromMin, lengthMin } : null;
+        const result = computeAllAllocations(period.matrix, { waitWindow });
         const ms = nowMs() - start;
         const routes = {};
         for (const key in result.perRoute) {
@@ -533,9 +600,12 @@ export function getPeriodAllocations({ force = false } = {}) {
         return {
             id: period.id,
             label: period.label,
+            from: period.from,
+            to: period.to,
             matrixSum: period.matrixSum,
             boardingsFloat: sumBoardingsFloat(result.perRoute),
             summary: result.summary,
+            wait: result.wait,
             routes,
             ms
         };
@@ -548,6 +618,7 @@ export function getPeriodAllocations({ force = false } = {}) {
         dailyMs,
         periodMs,
         costRatio: dailyMs > 0 ? periodMs / dailyMs : null,
+        dailyWait: daily.wait,
         periods
     };
     _periodAllocCache = { sig, result };

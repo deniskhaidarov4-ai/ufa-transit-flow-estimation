@@ -196,6 +196,75 @@ export function expectedWaitMinutes(departures, span) {
     return sumSquares / (2 * spanLength);
 }
 
+// ── Waiting as a route-choice weight ─────────────────────────────
+//
+// The route logit weights a route by exp(-beta * T). Waiting is part of T for the passenger, but
+// it is a DISTRIBUTION, not a number: the same route is a 1-minute wait for one rider and an
+// 18-minute wait for the next. Averaging the wait and then exponentiating biases against
+// infrequent routes (exp is convex: E[share(w)] >= share(E[w])), which at the app's default
+// sensitivity costs a 20-minute route about six points of share against a 10-minute one.
+//
+// So what the logit needs is the WEIGHT ITSELF, E[exp(-beta * wait)]. It depends only on the
+// route's departures and the window being looked at — never on where the rider is going — so it
+// is ONE number per route per window, and no per-pair work appears anywhere.
+//
+// Waiting is allowed to cross the window boundary: the last arrivals of a period wait for the
+// first bus of the next one (or of the next day). Pretending otherwise would make the last
+// departure of a period free.
+export function waitWeight(departures, { startMin = 0, lengthMin = MINUTES_PER_DAY, beta = 0.15 } = {}) {
+    const span = Number(lengthMin);
+    const b = Number(beta);
+    if (!(span > 0) || !(b > 0)) return 0;
+    const list = (Array.isArray(departures) ? departures : [])
+        .map(Number)
+        .filter(d => Number.isFinite(d) && d >= 0)
+        .sort((x, y) => x - y);
+    if (!list.length) return 0;
+
+    const start = Number(startMin) || 0;
+    const end = start + span;
+    // Departures inside the window, plus a copy of every departure a day later, so an arrival after
+    // the last bus still finds one. A route that does not run at all after this window therefore
+    // scores a vanishing weight rather than an infinite one — the logit prices it out by itself.
+    const extended = [];
+    for (const d of list) if (d >= start) extended.push(d);
+    for (const d of list) extended.push(d + MINUTES_PER_DAY);
+    extended.sort((x, y) => x - y);
+
+    let total = 0;
+    let prev = start;
+    for (const d of extended) {
+        if (d <= start) continue;
+        const hi = Math.min(d, end);
+        if (hi > prev) {
+            // Arrivals t in [prev, hi] all wait for THIS departure: integral of exp(-b*(d-t)) dt.
+            total += (Math.exp(-b * (d - hi)) - Math.exp(-b * (d - prev))) / b;
+            prev = hi;
+        }
+        if (prev >= end) break;
+    }
+    const weight = total / span;
+    return weight > 0 ? Math.min(1, weight) : 0;
+}
+
+/**
+ * The minutes of wait that reproduce the exact weight inside an exp(-beta * T) logit.
+ *
+ * exp(-beta * (T + p)) = exp(-beta * T) * weight, so `p = -ln(weight) / beta`. It is always at
+ * least the mean wait (Jensen), which is the price of charging one number and the reason the
+ * number must not be the mean itself.
+ *
+ * Returns Infinity when the route has no departure that can be reached at all — the caller then
+ * drops it from that window's choice set, since a zero-frequency option is not a choice.
+ */
+export function waitPenaltyMinutes(departures, options = {}) {
+    const b = Number(options.beta);
+    if (!(b > 0)) return 0;
+    const weight = waitWeight(departures, options);
+    if (!(weight > 0)) return Infinity;
+    return -Math.log(weight) / b;
+}
+
 function gapStats(departures, span) {
     const list = Array.isArray(departures) ? departures.slice().sort((a, b) => a - b) : [];
     if (!list.length) return { maxGap: null, meanHeadway: null };
