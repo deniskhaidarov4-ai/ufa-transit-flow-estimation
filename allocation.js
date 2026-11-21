@@ -679,6 +679,66 @@ export function getNetworkSummary() {
 
 const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
+/**
+ * Coverage, captured by competition.
+ *
+ * Three quantities live in this tool and only one of them is a rider. This separates the other two,
+ * because calling both of them "boardings" is how a coverage figure got reported as ridership:
+ *
+ *   potential  the raw OD summed over the place pairs this route serves, UNSHARED — the route's
+ *              opportunity in a vacuum. Spatial information only: it must not move when headways,
+ *              the period or the competing routes change.
+ *   captured   that potential multiplied by the route's own share of each pair under the current
+ *              logit (journey times, dwell, waiting in this window). potential - captured is what
+ *              competition took: to another route, or to nobody. This is where a timetable earns or
+ *              loses its catchment.
+ *   riders     the demand model's output, from the trip-rate band. Not computed here.
+ *
+ * The shares behind `captured` are the same ones the rider assignment uses, so the two are directly
+ * comparable and the step between them is "how many people there actually are".
+ *
+ * Always runs on the COVERAGE matrix, whatever the app is assigning with, so the figures stay in the
+ * same unit as `potential`.
+ */
+export function computeCoverageCapture({ waitWindow = null, periods = false } = {}) {
+    const raw = computeRawOD();
+    if (!raw || !raw.matrix) return { ready: false, reason: 'no coverage matrix' };
+
+    const describe = (result) => {
+        const perRoute = {};
+        for (const key in result.perRoute) {
+            const entry = result.perRoute[key];
+            let potential = 0;
+            for (const pk of entry.servedPlacePairs || []) {
+                const [o, d] = pk.split('||');
+                potential += raw.matrix[o]?.[d] || 0;
+            }
+            const captured = entry.totalBoardingsFloat || 0;
+            perRoute[key] = {
+                potential,
+                captured,
+                lostToCompetition: Math.max(0, potential - captured),
+                share: potential > 0 ? captured / potential : null
+            };
+        }
+        return { perRoute, summary: result.summary, source: 'coverage' };
+    };
+
+    const daily = describe(computeAllAllocations(raw.matrix, { waitWindow }));
+    if (!periods) return { ready: true, daily };
+
+    const windows = [];
+    for (const period of (Array.isArray(state.periods) ? state.periods : [])) {
+        const from = Number(period.from);
+        const to = Number(period.to);
+        if (!Number.isFinite(from) || !Number.isFinite(to)) continue;
+        const lengthMin = (((to - from) % 1440) + 1440) % 1440 || 1440;
+        const result = computeAllAllocations(raw.matrix, { waitWindow: { startMin: from, lengthMin } });
+        windows.push({ id: period.id, label: period.label, window: { startMin: from, lengthMin }, ...describe(result) });
+    }
+    return { ready: true, daily, periods: windows };
+}
+
 function sumBoardingsFloat(perRoute) {
     let total = 0;
     for (const key in perRoute) total += perRoute[key].totalBoardingsFloat || 0;
@@ -830,6 +890,7 @@ export function computeRouteOD(op, rte, view = 'allocated') {
 export { computeLegs };
 
 if (typeof window !== 'undefined') {
+    window.getCoverageCapture = computeCoverageCapture;
     // Read by the period selector and by cost measurement; the daily readouts never need it.
     window.getPeriodAllocations = getPeriodAllocations;
 }

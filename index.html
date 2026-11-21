@@ -243,10 +243,10 @@
                 <label class="diag-field">Rate high
                     <input id="diagRateHigh" type="number" min="0" step="0.1">
                 </label>
-                <label class="diag-field" style="flex-direction: row; align-items: center; gap: 6px; text-transform: none;">
-                    <input id="diagDemandEnabled" type="checkbox" style="width: auto;">
-                    Demand allocation (primary; uncheck = legacy coverage comparison)
-                </label>
+                <div class="diag-field" style="flex-direction: row; align-items: center; gap: 6px; text-transform: none;">
+                    <b>Demand allocation:</b> always on. Coverage is reported beside it, never instead of it.
+                    The legacy comparison is a developer path only (<code>?legacy=1</code>).
+                </div>
                 <label class="diag-field">Demand rate
                     <input id="diagDemandRate" type="number" min="0.1" step="0.1">
                 </label>

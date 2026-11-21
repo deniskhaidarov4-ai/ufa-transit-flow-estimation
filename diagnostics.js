@@ -15,12 +15,12 @@ import { state } from './state.js';
 import { computePlaces, computeRawOD } from './places.js';
 import { computeRouteOD, getNetworkSummary } from './allocation.js';
 import { computeDemandZones, isDemandZoneReady } from './demandzones.js';
+import { computeCoverageCapture } from './allocation.js';
 import {
     getDemandPlaceOD,
     getDemandRate,
     getDemandWiringSettings,
     isDemandModelEnabled,
-    setDemandModelEnabled,
     setDemandRate,
     setMaxAccessWalkKm
 } from './demandwiring.js';
@@ -69,6 +69,16 @@ function buildSnapshot() {
 
     const modelPopulation = places.reduce((sum, p) => sum + (Number(p.population) || 0), 0);
 
+    // Captured coverage, per route, for the same window the allocation used. Computed once; a failure
+    // here must not take the ladder down, so it degrades to "no middle rung" rather than throwing.
+    let captureByRoute = {};
+    try {
+        const capture = computeCoverageCapture({});
+        if (capture && capture.ready && capture.daily) captureByRoute = capture.daily.perRoute;
+    } catch (e) {
+        console.warn('Coverage capture unavailable:', e);
+    }
+
     const rows = [];
     let assignedTotal = 0;
     let observedTotal = 0;
@@ -94,6 +104,9 @@ function buildSnapshot() {
             const annual = parseFloat(route.annualRidership) || 0;
             const observed = annual > 0 ? annual / 365 : 0;
             const assigned = Number(od?.totalBoardingsFloat) || 0;
+            // The middle rung of the ladder: what of this route's spatial opportunity it actually holds
+            // once the competing routes are priced in. Coverage itself never moves; this does.
+            const capture = captureByRoute[`${op}||${rte}`] || null;
 
             rows.push({
                 op,
@@ -101,6 +114,9 @@ function buildSnapshot() {
                 category,
                 pairs: servedPairs.size,
                 coverage,
+                captured: capture ? capture.captured : null,
+                capturedShare: capture ? capture.share : null,
+                lostToCompetition: capture ? capture.lostToCompetition : null,
                 assigned,
                 observed,
                 hasObserved: annual > 0
@@ -222,7 +238,8 @@ function zonePanelHtml(zoneLayer) {
 
 function demandPanelHtml(layer) {
     if (!isDemandModelEnabled()) {
-        return `<div class="diag-note diag-demand-panel"><b>Active assignment: coverage potential (legacy comparison).</b>
+        return `<div class="diag-note diag-demand-panel"><b>Active assignment: coverage potential (LEGACY DEVELOPER PATH).</b>
+            The demand model is off only because this page was opened with ?legacy=1 or ?coverage=1.
             This path is retained for developer comparison and coverage analysis, not as a demand model.
             Load the app with <code>?legacy=1</code> to force it, or tick “Demand allocation” to return to the primary model.</div>`;
     }
@@ -344,7 +361,9 @@ function render() {
         const assignedText = isCurrent ? fmt(row.assigned) : '—';
         const observedText = isCurrent && row.hasObserved ? fmt(row.observed) : '—';
         const aOverO = isCurrent && row.hasObserved ? fmtRatio(row.assigned, row.observed) : '—';
-        const aOverC = isCurrent ? fmtRatio(row.assigned, row.coverage) : '—';
+        // Riders per unit of CAPTURED coverage: the one ratio that compares like with like now that
+        // the middle rung exists. The old A ÷ C divided riders by raw potential and mixed two units.
+        const aOverC = isCurrent && row.captured ? fmtRatio(row.assigned, row.captured) : '—';
         return `
             <tr>
                 <td>${esc(row.op)}</td>
@@ -352,6 +371,8 @@ function render() {
                 <td>${isCurrent ? 'current' : 'proposed (design)'}</td>
                 <td class="diag-num">${fmt(row.pairs)}</td>
                 <td class="diag-num">${fmt(row.coverage)}</td>
+                <td class="diag-num">${row.captured == null ? '—' : fmt(row.captured)}</td>
+                <td class="diag-num">${row.capturedShare == null ? '—' : (row.capturedShare * 100).toFixed(1) + '%'}</td>
                 <td class="diag-num">${assignedText}</td>
                 <td class="diag-num">${observedText}</td>
                 <td class="diag-num">${aOverO}</td>
@@ -370,11 +391,13 @@ function render() {
                         <th>Route</th>
                         <th>Type</th>
                         <th>Pairs</th>
-                        <th>Coverage</th>
-                        <th>Assigned</th>
+                        <th>Coverage (vacuum)</th>
+                        <th>Captured (competition)</th>
+                        <th>Captured ÷ coverage</th>
+                        <th>Assigned (riders)</th>
                         <th>Observed/day</th>
-                        <th>A ÷ O</th>
-                        <th>A ÷ C</th>
+                        <th>Riders ÷ observed</th>
+                        <th>Riders ÷ captured</th>
                     </tr>
                 </thead>
                 <tbody>${routeRows}</tbody>
@@ -382,6 +405,8 @@ function render() {
                     <tr>
                         <td colspan="4">Σ current-route coverage (non-additive)</td>
                         <td class="diag-num">${fmt(routeCoverageCurrent)}</td>
+                        <td class="diag-num">${fmt(s.rows.filter(r => r.category === 'current' && r.captured != null).reduce((t, r) => t + r.captured, 0))}</td>
+                        <td class="diag-num">—</td>
                         <td class="diag-num">${fmt(assigned)}</td>
                         <td class="diag-num">${fmt(observed)}</td>
                         <td class="diag-num">${fmtRatio(assigned, observed)}</td>
@@ -391,9 +416,14 @@ function render() {
             </table>
         </div>
         <div class="diag-note">
-            <b>Coverage</b> is the current POP × POI gravity potential for the place pairs a route serves.
-            It is not a person-trip count, and per-route coverages overlap, so the Σ row is larger than the
-            network covered potential. <b>Assigned</b> is the route's share of the allocated demand.
+            <b>Coverage (vacuum)</b> is the POP × POI potential for the place pairs a route serves, with
+            nothing shared out: a spatial opportunity that does not move when headways, waiting or the
+            period change. Per-route coverages overlap, so the Σ row is larger than the network total.
+            <b>Captured</b> is that same potential multiplied by the route's own share once the competing
+            routes are priced in — the middle rung, and the only one a timetable can move. What it does not
+            capture either went to another route or to nobody. <b>Assigned (riders)</b> is the demand
+            model's output from the trip-rate band; the step from captured to assigned is how many people
+            there actually are.
             <b>Observed/day</b> is annual ridership ÷ 365. Proposed routes are outside allocation by design,
             so they show coverage only.
             ${routeCoverage > routeCoverageCurrent ? `<br>All-route Σ coverage (including proposed): <b>${esc(fmt(routeCoverage))}</b>.` : ''}
@@ -444,7 +474,6 @@ export function openDiagnosticsModal() {
 
     _diagPopAuto = true;
     const demand = getDemandWiringSettings();
-    if ($('diagDemandEnabled')) $('diagDemandEnabled').checked = !!demand.enabled;
     if ($('diagDemandRate')) $('diagDemandRate').value = String(demand.rate);
     if ($('diagDemandWalk')) $('diagDemandWalk').value = String(demand.maxAccessWalkKm);
 
@@ -453,13 +482,14 @@ export function openDiagnosticsModal() {
 }
 
 function applyDemandControls({ redraw = true, refresh = false } = {}) {
-    const enabled = !!$('diagDemandEnabled')?.checked;
     const rate = Number($('diagDemandRate')?.value);
     const walk = Number($('diagDemandWalk')?.value);
-    const wasEnabled = isDemandModelEnabled();
-
-    setDemandModelEnabled(enabled);
-    if (wasEnabled !== enabled) _diagPopAuto = true;
+    // The demand model is not a switch any more. Unchecking it used to replace the whole allocation
+    // with coverage potential — a different quantity wearing the same labels — and the panel then
+    // reported "ridership" that was not ridership. Coverage now has its own column and its own
+    // intermediate figure (captured), so there is nothing left for the checkbox to mean. The
+    // developer comparison stays reachable as ?legacy=1 and through setDemandModelEnabled in the
+    // console; it is not offered to the operator.
     if (Number.isFinite(rate) && rate > 0) setDemandRate(rate);
     if (Number.isFinite(walk) && walk > 0) setMaxAccessWalkKm(walk);
 
@@ -468,7 +498,7 @@ function applyDemandControls({ redraw = true, refresh = false } = {}) {
             window.recalculateModel?.();
             window.drawAllRoutes?.();
         } catch (e) {
-            console.warn('Demand toggle redraw failed:', e);
+            console.warn('Demand redraw failed:', e);
         }
     }
     if (refresh) recompute();
@@ -489,7 +519,6 @@ $('diagRefreshBtn')?.addEventListener('click', recompute);
 ['diagRateLow', 'diagRateCentral', 'diagRateHigh'].forEach(id => {
     $(id)?.addEventListener('input', onControlChange);
 });
-$('diagDemandEnabled')?.addEventListener('change', () => applyDemandControls({ refresh: true }));
 $('diagPop')?.addEventListener('input', () => { _diagPopAuto = false; onControlChange(); });
 ['diagDemandRate', 'diagDemandWalk'].forEach(id => {
     $(id)?.addEventListener('change', () => applyDemandControls({ refresh: true }));
