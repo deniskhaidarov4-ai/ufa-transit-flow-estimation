@@ -49,13 +49,21 @@ const server = createServer(async (req, res) => {
         const info = await stat(file);
         if (info.isDirectory()) throw new Error('directory');
         const body = await readFile(file);
-        res.writeHead(200, {
-            'Content-Type': TYPES[extname(file).toLowerCase()] || 'application/octet-stream',
+        const ext = extname(file).toLowerCase();
+        const headers = {
+            'Content-Type': TYPES[ext] || 'application/octet-stream',
             'Content-Length': body.length,
             'Cache-Control': 'no-store, must-revalidate',
             Pragma: 'no-cache',
             Expires: '0'
-        });
+        };
+        // no-store stops a NEW entry, but it cannot evict an entry some earlier server already
+        // created: the browser may never even ask for the file, and then the page runs yesterday's
+        // module while the file on disk is correct. That is not hypothetical — it cost a session
+        // (an export that WAS in the module reported as missing). A page load wipes the cache for
+        // this origin, so a reload cannot serve a module that predates the last edit.
+        if (ext === '.html') headers['Clear-Site-Data'] = '"cache"';
+        res.writeHead(200, headers);
         res.end(body);
     } catch {
         res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
