@@ -19,6 +19,7 @@ import { tripLengthMultiplier } from './utils.js';
 import { computeDemandZones } from './demandzones.js';
 import { streamOriginTours } from './demandmodel.js';
 import { placePeriodShareTable, periodSignature, journeyShiftSlots, departureSlotShares } from './demandPeriods.js';
+import { state } from './state.js';
 
 export const DEMAND_WIRING_VERSION = 1;
 
@@ -26,6 +27,17 @@ const DEFAULT_RATE = 2.0;
 const DEFAULT_MAX_ACCESS_KM = 1.0;
 const MAX_ACCESS_CANDIDATES = 4;
 const ACCESS_DECAY_KM = 0.5;
+// Travel Time Decay (the β2 slider). Read live rather than mirrored into module state, so the
+// slider cannot drift from what the solver uses; the cache signature below carries the value, so
+// a change invalidates the cached matrix on the next read. 1.3 is also `DEFAULT_ELASTICITY` in
+// demandmodel.js — the demand model used to hardcode that number and ignore the slider entirely,
+// which is why dragging β2 never moved a single desire line.
+export const DEFAULT_DECAY = 1.3;
+
+function decayExponent() {
+    const raw = Number(state?.sliders?.b2);
+    return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_DECAY;
+}
 
 function initialDemandEnabled() {
     if (typeof window === 'undefined' || !window.location) return false;
@@ -98,7 +110,7 @@ function wireSignature(places, zones) {
     // the cached legs happen, so reusing the cached matrices would quietly serve the old
     // day's clock. Flat profiles make the split identical, but the signature must not rely
     // on that — slice (c) switches real profiles on behind the same cache.
-    return `v${DEMAND_WIRING_VERSION}|rate=${_rate}|walk=${_maxAccessWalkKm}|z=${zones?.signature || 'none'}|p=${placeSignature(places)}|${periodSignature()}`;
+    return `v${DEMAND_WIRING_VERSION}|rate=${_rate}|e=${decayExponent()}|walk=${_maxAccessWalkKm}|z=${zones?.signature || 'none'}|p=${placeSignature(places)}|${periodSignature()}`;
 }
 
 /**
@@ -144,7 +156,7 @@ function addFlow(matrix, fromId, toId, tours) {
  * `zones` is the result object from computeDemandZones() (or a synthetic
  * equivalent with { ready, zones, signature }).
  */
-export function buildDemandPlaceOD({ places, zones, rate = _rate, maxAccessWalkKm = _maxAccessWalkKm, eligible } = {}) {
+export function buildDemandPlaceOD({ places, zones, rate = _rate, maxAccessWalkKm = _maxAccessWalkKm, elasticity = decayExponent(), eligible } = {}) {
     if (!zones?.ready || !Array.isArray(zones.zones)) {
         return { ready: false, reason: zones?.reason || 'Demand zones are not ready.' };
     }
@@ -233,7 +245,7 @@ export function buildDemandPlaceOD({ places, zones, rate = _rate, maxAccessWalkK
         return cached;
     };
 
-    const summary = streamOriginTours(list, { rate, eligible: eligibleFn }, (originResult, i) => {
+    const summary = streamOriginTours(list, { rate, elasticity, eligible: eligibleFn }, (originResult, i) => {
         const origins = access[i];
         if (!origins.length) return;
 
