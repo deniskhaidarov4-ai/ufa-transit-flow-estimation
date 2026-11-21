@@ -77,6 +77,11 @@ const DEMAND_LAYER_META = Object.freeze({
         metric: 'total',
         title: 'Trip density — total',
         subtitle: 'one-way trip ends/km²/day · origin + destination'
+    },
+    demand_partners: {
+        metric: 'total',
+        title: 'Tour partners',
+        subtitle: 'click a zone: where its residents go, and whose residents come here'
     }
 });
 

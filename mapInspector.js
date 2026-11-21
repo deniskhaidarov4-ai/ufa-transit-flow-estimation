@@ -140,6 +140,11 @@ export function openDemandZoneInspector(latlng) {
     const originDensity = area > 0 ? productionOneWay / area : 0;
     const destinationDensity = area > 0 ? attractionOneWay / area : 0;
     const tripDensity = area > 0 ? trips / area : 0;
+    // Two jobs, two layers. The three spatial demand layers answer "how much demand is here"; the
+    // partner layer answers "who is it traded with, and in which direction", which is a tour
+    // question and should not be answered by a heatmap's click. Keeping them apart also keeps the
+    // spatial layers honest: nothing on them draws lines that are not spatial.
+    const partnerMode = state.activeGridLayer === 'demand_partners';
     const html = `<div style="font-size:13px; min-width:210px;">
         <b>Demand zone ${zone.id}</b><br>
         <span style="font-size:16px;">${Math.round(zone.population).toLocaleString()} residents</span>
@@ -154,27 +159,28 @@ export function openDemandZoneInspector(latlng) {
         </div>
         <div style="margin-top:6px;padding-top:5px;border-top:1px solid #e9ecef;">
             <b>This cell:</b> ${skew.label}
-            <div style="margin-top:3px;display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
+            ${partnerMode ? '' : `<div style="font-size:9px;color:#6c757d;margin-top:3px;">Pick <b>Tour partners</b> in Grid Layer to see who this cell trades with.</div>`}
+            <div style="margin-top:3px;display:${partnerMode ? 'flex' : 'none'};gap:4px;align-items:center;flex-wrap:wrap;">
                 <span style="font-size:10px;color:#6c757d;">Partners:</span>
                 <button class="mini-btn" data-layer="origins" style="padding:1px 6px;" ${wiring?.ready ? '' : 'disabled'}>Where they go</button>
                 <button class="mini-btn" data-layer="destinations" style="padding:1px 6px;" ${wiring?.ready ? '' : 'disabled'}>Who comes here</button>
                 <button class="mini-btn" data-layer="total" style="padding:1px 6px;" ${wiring?.ready ? '' : 'disabled'}>Both</button>
                 <button class="mini-btn" data-desire="clear" style="padding:1px 6px;" ${wiring?.ready ? '' : 'disabled'}>✕</button>
             </div>
-            <div style="margin-top:3px;display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
+            <div style="margin-top:3px;display:${partnerMode ? 'flex' : 'none'};gap:4px;align-items:center;flex-wrap:wrap;">
                 <span style="font-size:10px;color:#6c757d;">and show the ones carrying</span>
                 <button class="mini-btn" data-desire="0.5" style="padding:1px 6px;" ${wiring?.ready ? '' : 'disabled'}>50%</button>
                 <button class="mini-btn" data-desire="0.8" style="padding:1px 6px;" ${wiring?.ready ? '' : 'disabled'}>80%</button>
             </div>
-            <div data-partner-kind style="font-size:9px;color:#6c757d;margin-top:3px;"></div>
-            <div data-desire-note style="font-size:9px;color:#6c757d;margin-top:2px;">no lines drawn · pick a share</div>
+            <div data-partner-kind style="font-size:9px;color:#6c757d;margin-top:3px;display:${partnerMode ? 'block' : 'none'};"></div>
+            <div data-desire-note style="font-size:9px;color:#6c757d;margin-top:2px;display:${partnerMode ? 'block' : 'none'};">no lines drawn · pick a share</div>
         </div>
     </div>`;
     L.popup().setLatLng(latlng).setContent(html).openOn(map);
 
     // One of the few popups with actions: attach after openOn, when the element exists.
     const popupEl = map.getContainer().querySelector('.leaflet-popup-content');
-    if (popupEl && wiring?.ready) {
+    if (popupEl && wiring?.ready && partnerMode) {
         const centroids = placeCentroids(wiring);
         // Same ramp and banding idea as the heatmaps, over every pair flow in the matrix,
         // so a dark line means the same thing whichever cell it is drawn from.
@@ -219,9 +225,18 @@ export function openDemandZoneInspector(latlng) {
                 acc[p.kind] = (acc[p.kind] || 0) + 1;
                 return acc;
             }, {});
-            return `green = this cell sends there (${kinds.origin || 0})`
+            const legend = `green = this cell sends there (${kinds.origin || 0})`
                 + ` · red = they send here (${kinds.destination || 0})`
                 + ` · yellow = balanced (${kinds.balanced || 0})`;
+            // A window where EVERY pair is exactly even is not a finding, it is flat timing
+            // profiles: both legs of a tour land in the same window, so that window's legs carry
+            // each journey in both directions. Said out loud, because yellow everywhere would
+            // otherwise read as "this city is perfectly balanced".
+            const flat = flows.kind === 'legs' && selection.partners.length > 0
+                && selection.partners.every(p => Math.abs(p.outbound - p.inbound) <= 1e-9 * Math.max(1, p.total));
+            return legend + (flat
+                ? ' — every pair is even because the timing profiles are still flat: both legs of a tour land in this window, so the window cannot separate them'
+                : '');
         };
 
         // One function for every trigger: the layer buttons, the share buttons, and a cell

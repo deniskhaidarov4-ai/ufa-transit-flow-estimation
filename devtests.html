@@ -2432,7 +2432,7 @@ check('place timing', 'a place override applies to that place and nowhere else',
 
 check('layer keys', 'route and grid layer keys are stable', () => {
     assert(routeLayerKey('op1', '39') === 'op1||39', 'route key changed');
-    for (const layer of ['demand_trip_origin', 'demand_trip_destination', 'demand_trip_density']) {
+    for (const layer of ['demand_trip_origin', 'demand_trip_destination', 'demand_trip_density', 'demand_partners']) {
         assert(isDemandLayer(layer), `demand family not detected: ${layer}`);
     }
     assert(isPopulationLayer('pop'), 'population family not detected');
@@ -2440,6 +2440,7 @@ check('layer keys', 'route and grid layer keys are stable', () => {
     assert(gridLayerLabel('demand_trip_origin').startsWith('Trip origins'), 'origin grid label missing');
     assert(gridLayerLabel('demand_trip_destination').startsWith('Trip destinations'), 'destination grid label missing');
     assert(gridLayerLabel('demand_trip_density').startsWith('Trip density'), 'total grid label missing');
+    assert(gridLayerLabel('demand_partners').startsWith('Tour partners'), 'partner view label missing');
     return 'route + grid helpers';
 });
 
