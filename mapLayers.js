@@ -13,7 +13,7 @@ import { baselineGrid, rawPoiGrid, attractionPoiGrid } from './baseline.js';
 import { computeDemandZones } from './demandzones.js';
 import { getDemandRate, getDemandPlaceOD, isDemandModelEnabled } from './demandwiring.js';
 import { TRIP_COLORS, demandBinThresholds, tripBin } from './demandBins.js';
-import { clearDesireLines } from './desireLayer.js';
+import { partnerZoneFlows, partnerCellColour } from './desireLines.js';
 import { computePlaces } from './places.js';
 import { routeLayerKey, isDemandLayer } from './layerKeys.js';
 
@@ -155,6 +155,53 @@ function showDemandLegend(thresholds, layerType) {
     demandLegendControl.addTo(map);
 }
 
+// ── Partnership focus ────────────────────────────────────────────────────────────────
+//
+// Which zone the partners layer is describing. null = nothing selected, and the layer says so
+// instead of pretending to be a heatmap: every zone is painted a flat neutral, which is honest
+// ("pick one") rather than a colour that would have to mean something.
+let partnerFocusZoneId = null;
+
+export function getPartnerFocusZoneId() {
+    return partnerFocusZoneId;
+}
+
+/** Point the partners layer at one zone (or at nothing) and repaint it. */
+export function applyPartnerFocus(zoneId) {
+    const next = zoneId == null ? null : String(zoneId);
+    const changed = next !== partnerFocusZoneId;
+    partnerFocusZoneId = next;
+    if (changed && state.activeGridLayer === 'demand_partners') drawActiveGridLayer();
+    return partnerFocusZoneId;
+}
+
+// A colour that means "this zone is not part of the answer": light, unobtrusive, still there, so
+// the city keeps its shape while the partners stand out.
+const PARTNER_IDLE = [205, 205, 205, 38];
+const PARTNER_FOCUS = [73, 80, 87, 210];
+
+function showPartnerLegend({ focused, partners, total, strongest, kind }) {
+    hideDemandLegend();
+    const swatch = (rgb, label) => `<div style="display:flex;align-items:center;gap:6px;margin-top:3px;">
+        <span style="display:inline-block;width:14px;height:10px;background:rgb(${rgb[0]},${rgb[1]},${rgb[2]});border:1px solid rgba(0,0,0,.2);"></span>
+        <span>${label}</span></div>`;
+    const div = L.DomUtil.create('div', 'demand-trip-legend');
+    div.style.cssText = 'background:rgba(255,255,255,.95);padding:8px 10px;border-radius:6px;box-shadow:0 1px 6px rgba(0,0,0,.25);font:11px/1.35 -apple-system,Segoe UI,sans-serif;color:#212529;max-width:215px;';
+    div.innerHTML = focused
+        ? `<b style="font-size:11px;">Partnership with ${escapeHtml(focused)}</b>
+           <div style="color:#6c757d;margin-bottom:3px;">${kind === 'legs' ? 'trips in this window' : 'tours/day'} between the two zones</div>
+           ${swatch([47,158,68], 'this zone sends its residents there')}
+           ${swatch([224,49,49], 'their residents come here')}
+           ${swatch([240,180,41], 'both, in comparable numbers')}
+           <div style="color:#6c757d;margin-top:4px;">strong colour = larger share · ${partners} partner zone${partners === 1 ? '' : 's'} · ${Math.round(total).toLocaleString()} tours/day${strongest ? ` · largest ${Math.round(strongest).toLocaleString()}` : ''}</div>
+           <div style="color:#8a8f94;margin-top:2px;">click the zone again, or ✕ in its popup, to clear</div>`
+        : `<b style="font-size:11px;">Tour partners</b>
+           <div style="color:#6c757d;">click a zone to colour every other zone by how it trades with it</div>`;
+    demandLegendControl = L.control({ position: 'bottomleft' });
+    demandLegendControl.onAdd = () => div;
+    demandLegendControl.addTo(map);
+}
+
 function drawDemandZoneLayer(layerType) {
     if (!baselineGrid) { hideDemandLegend(); return; }
     const zones = computeDemandZones();
@@ -171,7 +218,31 @@ function drawDemandZoneLayer(layerType) {
         .map((zone, i) => demandTripDensity(zone, i, wiring, layerMeta.metric))
         .filter(v => v > 0);
     const thresholds = demandBinThresholds(values, TRIP_COLORS.length);
-    const version = `${zones.signature || 'zones'}|layer=${layerType}|rate=${getDemandRate()}|w=${wiring?.signature || 'none'}`;
+
+    // Partnership mode. The focus zone and its partner flows are resolved once, before painting,
+    // so the canvas loop stays a lookup.
+    const partnerMode = layerType === 'demand_partners';
+    let focusIndex = -1;
+    let partnership = null;
+    let partnerMaxShare = 0;
+    if (partnerMode) {
+        focusIndex = partnerFocusZoneId == null
+            ? -1
+            : zones.zones.findIndex(z => z.id === partnerFocusZoneId);
+        if (focusIndex >= 0 && wiring?.ready) {
+            // The partnership follows the reporting period the app is showing, like every other
+            // readout: within a window the legs are directional, so the colours stay meaningful.
+            const periodId = state.period && state.period !== 'daily' ? state.period : null;
+            partnership = partnerZoneFlows(wiring, focusIndex, periodId);
+            const total = partnership.total || 0;
+            for (const entry of partnership.flows.values()) {
+                const share = total > 0 ? (entry.out + entry.in) / total : 0;
+                if (share > partnerMaxShare) partnerMaxShare = share;
+            }
+        }
+    }
+
+    const version = `${zones.signature || 'zones'}|layer=${layerType}|rate=${getDemandRate()}|w=${wiring?.signature || 'none'}|focus=${partnerMode ? (partnerFocusZoneId ?? 'none') : '-'}|p=${state.period || 'daily'}`;
     const needsRedraw = currentRenderedLayer !== layerType
         || !activeGridDataUrl
         || currentRenderedVersion !== version;
@@ -184,9 +255,30 @@ function drawDemandZoneLayer(layerType) {
         const imgData = ctx.createImageData(meta.width, meta.height);
         for (let i = 0; i < zones.zones.length; i++) {
             const zone = zones.zones[i];
-            const value = demandTripDensity(zone, i, wiring, layerMeta.metric);
-            if (!(value > 0)) continue;
-            const color = TRIP_COLORS[tripBin(value, thresholds)];
+            let color;
+            let alpha = 220;
+            if (partnerMode) {
+                // Three cases, and each is a fact rather than a shade: the zone being inspected,
+                // a zone that trades with it, and a zone that does not.
+                if (i === focusIndex) {
+                    color = [PARTNER_FOCUS[0], PARTNER_FOCUS[1], PARTNER_FOCUS[2]];
+                    alpha = PARTNER_FOCUS[3];
+                } else if (partnership) {
+                    const flow = partnership.flows.get(i);
+                    if (!flow) continue;                       // untouched: left unpainted, the city shows through
+                    const share = partnership.total > 0 ? (flow.out + flow.in) / partnership.total : 0;
+                    const painted = partnerCellColour({ out: flow.out, in: flow.in, share, maxShare: partnerMaxShare });
+                    color = painted.rgb;
+                    alpha = painted.alpha;
+                } else {
+                    color = [PARTNER_IDLE[0], PARTNER_IDLE[1], PARTNER_IDLE[2]];
+                    alpha = PARTNER_IDLE[3];
+                }
+            } else {
+                const value = demandTripDensity(zone, i, wiring, layerMeta.metric);
+                if (!(value > 0)) continue;
+                color = TRIP_COLORS[tripBin(value, thresholds)];
+            }
             const r0 = zone.cells.row0, r1 = zone.cells.row1;
             const c0 = zone.cells.col0, c1 = zone.cells.col1;
             // Zones are expressed in data rows; the canvas is drawn in projected
@@ -201,7 +293,7 @@ function drawDemandZoneLayer(layerType) {
                     imgData.data[idx] = color[0];
                     imgData.data[idx + 1] = color[1];
                     imgData.data[idx + 2] = color[2];
-                    imgData.data[idx + 3] = 220;
+                    imgData.data[idx + 3] = alpha;
                 }
             }
         }
@@ -220,7 +312,17 @@ function drawDemandZoneLayer(layerType) {
     // Smoke suite (AGENTS.md §7 check 2) asserts on this line for the demand
     // views too, so a weight or rate change is observable here as well.
     if (needsRedraw) console.log(`[Grid overlay] Redrew ${layerType} (${version})`);
-    showDemandLegend(thresholds, layerType);
+    if (partnerMode) {
+        showPartnerLegend({
+            focused: focusIndex >= 0 ? zones.zones[focusIndex].id : null,
+            partners: partnership ? partnership.flows.size : 0,
+            total: partnership ? partnership.total : 0,
+            strongest: partnerMaxShare,
+            kind: partnership ? partnership.kind : 'tours'
+        });
+    } else {
+        showDemandLegend(thresholds, layerType);
+    }
 }
 
 const busSvg = `<svg viewBox="0 0 24 24" width="24" height="24" fill="#0d6efd" stroke="#ffffff" stroke-width="1.5" stroke-linejoin="round"><path d="M4 16c0 .88.39 1.67 1 2.22V20c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1h8v1c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1.78c.61-.55 1-1.34 1-2.22V6c0-3.5-3.58-4-8-4s-8 .5-8 4v10zm3.5 1c-.83 0-1.5-.67-1.5-1.5S6.67 14 7.5 14s1.5.67 1.5 1.5S8.33 17 7.5 17zm9 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm1.5-6H6V6h12v5z"/></svg>`;
@@ -313,9 +415,9 @@ function renderPopupData(s) {
 // changes), so the visual overlay stays in sync with the inspector.
 // ─────────────────────────────────────────────────────────────
 export function drawActiveGridLayer() {
-    // Desire lines describe the layer the planner was looking at. Any layer change
-    // invalidates them, and a line left sitting on a different layer would be a lie.
-    clearDesireLines();
+    // A partnership is a property of the layer it was chosen on: changing the layer drops it,
+    // because a green zone under "Trip origins" would be claiming something that layer never said.
+    if (state.activeGridLayer !== 'demand_partners') partnerFocusZoneId = null;
     if (activeGridLayerInstance && map.hasLayer(activeGridLayerInstance)) {
         map.removeLayer(activeGridLayerInstance);
     }

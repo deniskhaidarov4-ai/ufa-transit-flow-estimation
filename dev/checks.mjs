@@ -12,7 +12,7 @@
 import './env.mjs';                 // browser globals first: state.js assigns window.state
 import assert from 'node:assert/strict';
 import { buildDemandPlaceOD } from '../demandwiring.js';
-import { tourFlows, directedPartnerEntries, partnerDirection, partnerTint, PARTNER_LAYERS } from '../desireLines.js';
+import { tourFlows, partnerZoneFlows, partnerCellColour } from '../desireLines.js';
 import { periodWindows, activePeriodId } from '../allocation.js';
 import { DEFAULT_PERIODS } from '../periods.js';
 
@@ -60,60 +60,54 @@ check('tour matrix is directional where the leg matrix cannot be', () => {
     return `${out.toFixed(1)} tours one way, legs ${legOut.toFixed(1)} each way`;
 });
 
-check('the three layers rank partners by three different quantities', () => {
+check('partnership is aggregated to zones, and it is directional', () => {
+    // The painted view colours ZONES by their relationship with the inspected zone, so the flow has
+    // to survive the trip from places (what the model solves) to zones (what the map paints).
     const zones = {
-        ready: true, signature: 'n2', zones: [
-            zone('zW', 54.70, 55.90, 900, 50),
-            zone('zE', 54.74, 55.97, 100, 300),
-            zone('zN', 54.78, 55.93, 300, 100)
+        ready: true, signature: 'z1', zones: [
+            zone('zHome', 54.70, 55.90, 1000, 0),
+            zone('zWork', 54.74, 55.97, 0, 300),
+            zone('zOther', 54.78, 55.93, 200, 100)
         ]
     };
-    const places = [place('pW', 54.70, 55.90, 900, 100), place('pE', 54.74, 55.97, 100, 600), place('pN', 54.78, 55.93, 300, 200)];
-    const r = buildDemandPlaceOD({ places, zones, rate: 2.0, maxAccessWalkKm: 1.0 });
+    const places = [place('pH', 54.70, 55.90, 1000, 0), place('pW', 54.74, 55.97, 0, 600), place('pO', 54.78, 55.93, 200, 200)];
+    const r = buildDemandPlaceOD({ places, zones, rate: 2.0, maxAccessWalkKm: 1.5 });
     assert.ok(r.ready, 'scenario must build');
 
-    const wiring = Object.assign({}, r, { access: [[{ placeId: 'pW', weight: 1, place: places[0] }]] });
-    const cents = new Map([['pE', places[1].centroid], ['pN', places[2].centroid]]);
+    const result = partnerZoneFlows(r, 0);
+    assert.ok(result.ready, 'the home zone must have partners');
+    assert.ok(result.flows.size > 0, 'the home zone must trade with somebody');
+    assert.ok(!result.flows.has(0), 'the inspected zone is the reference, not its own partner');
+    const work = result.flows.get(1);
+    assert.ok(work && work.out > 0, 'residents must travel from the home zone to the work zone');
+    assert.ok(work.out > work.in, 'the home zone sends to work, it does not receive from it');
 
-    const origins = directedPartnerEntries(wiring, 0, cents, 'origins');
-    const destinations = directedPartnerEntries(wiring, 0, cents, 'destinations');
-    const total = directedPartnerEntries(wiring, 0, cents, 'total');
-
-    assert.ok(origins.length > 0, 'the cell must send people somewhere');
-    assert.ok(destinations.length > 0, 'the cell must attract someone, or this check has no teeth');
-    assert.ok(origins.every(e => e.outbound > 0), 'the origins layer lists only partners it sends to');
-    assert.ok(destinations.every(e => e.inbound > 0), 'the destinations layer lists only partners that send here');
-    for (const e of total) assert.equal(e.value, e.outbound + e.inbound, 'total ranks by the sum');
-    for (const e of origins) assert.equal(e.value, e.outbound, 'origins ranks by outbound only');
-    for (const e of destinations) assert.equal(e.value, e.inbound, 'destinations ranks by inbound only');
-
-    // The point of the whole exercise: the two single-direction layers must be able to disagree.
-    const topOrigin = origins.slice().sort((a, b) => b.value - a.value)[0].id;
-    const topDestination = destinations.slice().sort((a, b) => b.value - a.value)[0].id;
-    return `${origins.length} out / ${destinations.length} in / ${total.length} total · top out ${topOrigin}, top in ${topDestination}`;
+    // Conversation with the leg matrix: every tour is one tour entry, and the transport below uses
+    // the tour matrix, so the shares must be directional here even though `matrix` is symmetric.
+    const legOut = (r.matrix.pH || {}).pW || 0;
+    const legBack = (r.matrix.pW || {}).pH || 0;
+    assert.ok(Math.abs(legOut - legBack) < 1e-9, `the leg matrix stays symmetric, got ${legOut} vs ${legBack}`);
+    return `${result.flows.size} partner zones, home->work ${work.out.toFixed(0)} / back ${work.in.toFixed(0)}`;
 });
 
-check('colour says which question was asked, and how big the answer is', () => {
+check('the painted colour says the direction, and how much', () => {
     const dark = (rgb) => rgb[0] + rgb[1] + rgb[2];
-    const weak = partnerTint({ layer: 'origins', share: 0.02, maxShare: 0.4 });
-    const strong = partnerTint({ layer: 'origins', share: 0.4, maxShare: 0.4 });
-    assert.ok(dark(strong) < dark(weak), 'a bigger share must be a stronger colour on a white map');
-    assert.ok(dark(partnerTint({ layer: 'origins', share: 0, maxShare: 0.4 })) < 765, 'a zero share must not vanish');
 
-    const o = partnerTint({ layer: 'origins', share: 0.4, maxShare: 0.4 });
-    const d = partnerTint({ layer: 'destinations', share: 0.4, maxShare: 0.4 });
-    assert.notDeepEqual(o, d, 'the two single-direction layers must not look alike');
+    const weak = partnerCellColour({ out: 90, in: 10, share: 0.02, maxShare: 0.4 });
+    const strong = partnerCellColour({ out: 90, in: 10, share: 0.4, maxShare: 0.4 });
+    assert.ok(dark(strong.rgb) < dark(weak.rgb), 'a larger share must be a stronger colour on a white map');
+    assert.ok(strong.alpha > weak.alpha, 'alpha must carry the same reading as colour strength');
+    assert.ok(weak.alpha >= 70, 'even a tiny partner must stay visible, not vanish');
 
-    const sends = partnerDirection(90, 10, 0.5, 0.5);
-    const receives = partnerDirection(10, 90, 0.5, 0.5);
-    const even = partnerDirection(50, 50, 0.5, 0.5);
-    assert.equal(sends.kind, 'origin');
-    assert.equal(receives.kind, 'destination');
-    assert.equal(even.kind, 'balanced');
-    assert.notDeepEqual(sends.color, receives.color, 'green and red must differ');
-    assert.notDeepEqual(sends.color, even.color, 'green and yellow must differ');
-    assert.equal(PARTNER_LAYERS.length, 3);
-    return 'hue = question, saturation = share';
+    const sends = partnerCellColour({ out: 90, in: 10, share: 0.4, maxShare: 0.4 });
+    const receives = partnerCellColour({ out: 10, in: 90, share: 0.4, maxShare: 0.4 });
+    const even = partnerCellColour({ out: 50, in: 50, share: 0.4, maxShare: 0.4 });
+    assert.equal(sends.kind, 'origin', 'a zone this one sends to must read as green');
+    assert.equal(receives.kind, 'destination', 'a zone that sends here must read as red');
+    assert.equal(even.kind, 'balanced', 'an even pair must read as yellow');
+    assert.notDeepEqual(sends.rgb, receives.rgb, 'green and red must differ');
+    assert.notDeepEqual(sends.rgb, even.rgb, 'green and yellow must differ');
+    return 'hue = direction, strength = share';
 });
 
 check('the periods still add back up to the day', () => {

@@ -1,78 +1,33 @@
-// desireLines.js — which partner cells to draw a line to, and what the inspected cell's
-// one-way character is. Pure: no Leaflet, no state, no DOM, so Tier 1 can pin both rules
-// without booting a map.
+// desireLines.js — how two places relate, from the production-directed tour matrix.
 //
-// Owner's rule (2026-02-19): do not draw every partner — draw the ones that together
-// account for 50% or 80% of the traffic. So the selection is CUMULATIVE COVERAGE, not a
-// top-N: rank partners by flow, add until the running share reaches the threshold, and
-// include the partner that crosses it, so the drawn set always covers at least the share
-// asked for. Typically that is a handful of lines, which is the point.
+// This module used to draw desire LINES: polylines from the inspected cell to its partners, with
+// arrows for direction and a colour ramp for magnitude. That was the wrong instrument (owner,
+// 2026-02-19): the map already paints demand per zone, a partnership is the same kind of quantity,
+// and a line needs an arrow plus a legend to say which way a flow goes — while crossing the city in
+// spaghetti and only ever showing the top few partners.
 //
-// Two honest limits, stated here because they shape what the map can say:
+// So the partnership is PAINTED on the zones instead: pick a zone, and every other zone is coloured
+// by its relationship with it — green where this zone's residents travel, red where the partner's
+// residents come here, yellow where both happen in comparable quantity. Colour strength is the
+// partner's share of the inspected zone's trips. The drawing lives in mapLayers.js; what lives here
+// is the arithmetic and the choice of colour, both pure, so Tier 1 can pin them.
 //
-// 1. partnerEntries() below reads the two-leg matrix, which is symmetric: a partner sends
-//    exactly what it receives. That is why the partner view does NOT use it — see the
-//    "partner view" section, which reads the production-directed tour matrix so the origins
-//    and destinations layers can disagree about a partner, as they must.
-// 2. Lines end at partner PLACE centroids, because a place is the unit the model actually
-//    solves. Drawing them to zone polygons would imply a zone-to-zone matrix that does not
-//    exist.
+// Two facts this module exists to keep straight:
+//
+// 1. A tour is directional. `buildDemandPlaceOD` writes BOTH legs of every tour into the leg matrix,
+//    so that matrix is symmetric by construction and would describe every pair as perfectly
+//    balanced. The tour matrix has one entry per journey, in the direction its residents travel, and
+//    that is what a partnership is read from.
+// 2. Zones reach the network through several access places, each weighted. Flows are aggregated to
+//    zones with those same weights, so a zone is not represented by its primary place alone.
 
-import { TRIP_COLORS, demandBinThresholds, tripBin } from './demandBins.js';
-
-export const DESIRE_THRESHOLDS = [0.5, 0.8];
-export const MAX_DESIRE_LINES = 20;
-
-/**
- * Ranked cumulative-coverage selection.
- * entries: [{ id, value, ...extra }]
- * Returns { partners, total, covered, reached, capped, considered }.
- * `covered` is the share actually drawn, which is >= threshold when reached is true.
- */
-export function selectPartners(entries, threshold = 0.5, maxLines = MAX_DESIRE_LINES) {
-    const list = (Array.isArray(entries) ? entries : [])
-        .filter(e => e && Number(e.value) > 0)
-        .map(e => Object.assign({}, e, { value: Number(e.value) }))
-        .sort((a, b) => b.value - a.value || String(a.id).localeCompare(String(b.id)));
-
-    const total = list.reduce((sum, e) => sum + e.value, 0);
-    if (!(total > 0)) {
-        return { partners: [], total: 0, covered: 0, reached: false, capped: false, considered: 0 };
-    }
-
-    const wanted = Math.max(0, Math.min(1, Number(threshold)));
-    const limit = Math.max(1, Math.floor(Number(maxLines)) || MAX_DESIRE_LINES);
-    const partners = [];
-    let covered = 0;
-    let reached = false;
-
-    for (const entry of list) {
-        if (partners.length >= limit) break;
-        partners.push(Object.assign({}, entry, {
-            share: entry.value / total,
-            cumulative: (covered + entry.value) / total
-        }));
-        covered += entry.value;
-        if (covered / total >= wanted) { reached = true; break; }
-    }
-
-    return {
-        partners,
-        total,
-        covered: covered / total,
-        reached,
-        capped: partners.length >= limit && !reached,
-        considered: list.length
-    };
-}
-
-// A cell's one-way character, from the two quantities the model already reports for it:
-// the tour ends it produces and the tour ends it attracts. A production-constrained model
-// makes these equal in TOTAL across the city but never per cell — a residential block sends
-// far more than it receives, an office the reverse — which is what makes this a real signal
-// rather than a restatement of the network total.
 export const SKEW_TOLERANCE = 0.15; // ±15 points around even counts as balanced
 
+// A cell's one-way character, from the two quantities the model already reports for it: the tour
+// ends it produces and the tour ends it attracts. A production-constrained model makes these equal
+// in TOTAL across the city but never per cell — a residential block sends far more than it receives,
+// an office the reverse — which is what makes this a real signal rather than a restatement of the
+// network total.
 export function cellSkew(producedOneWay, attractedOneWay) {
     const p = Math.max(0, Number(producedOneWay) || 0);
     const a = Math.max(0, Number(attractedOneWay) || 0);
@@ -95,100 +50,18 @@ export function cellSkew(producedOneWay, attractedOneWay) {
     return { kind, originShare, destinationShare, label };
 }
 
-/**
- * Line colour: the same ramp and the same banding idea as the demand heatmaps, applied to
- * PAIR FLOWS instead of zone density. The thresholds are taken over every flow in the
- * matrix, not just the inspected cell's partners, so a dark line means the same thing on
- * every cell you click — a colour that is comparable is the whole point of having a scale.
- * Cached by the wiring signature so re-clicking never rescans the matrix.
- */
-let _flowBins = { sig: null, thresholds: [] };
-
-export function flowThresholds(wiring) {
-    const sig = (wiring && wiring.signature) || 'none';
-    if (_flowBins.sig === sig) return _flowBins.thresholds;
-    const values = [];
-    const matrix = (wiring && wiring.matrix) || {};
-    for (const from in matrix) {
-        const row = matrix[from] || {};
-        for (const to in row) {
-            const value = Number(row[to]);
-            if (value > 0) values.push(value);
-        }
-    }
-    const thresholds = values.length ? demandBinThresholds(values, TRIP_COLORS.length) : [];
-    _flowBins = { sig, thresholds };
-    return thresholds;
-}
-
-export function flowColor(value, thresholds) {
-    const list = Array.isArray(thresholds) ? thresholds : [];
-    const index = Math.max(0, Math.min(TRIP_COLORS.length - 1, tripBin(Number(value) || 0, list)));
-    return TRIP_COLORS[index];
-}
-
-/**
- * How many arrowheads a PAIR earns, and which end they point at.
- *
- * The inputs are each cell's origin share (cellSkew().originShare). The pair's dichotomy is
- * the difference between them: one cell mostly an origin, the other mostly a destination,
- * gives the residential→POI reading a direction. No arrowheads inside the tolerance — an
- * evenly matched pair says nothing — and one to three as the gap widens (owner, 2026-02-19).
- *
- * This is an indicator of CHARACTER, not of flow asymmetry: the pair flow itself is still
- * symmetric today because every tour is a round trip.
- */
-export const MAX_PAIR_ARROWS = 3;
-
-export function pairDirectionalArrows(originShareSelf, originSharePartner, tolerance = SKEW_TOLERANCE) {
-    const a = Number(originShareSelf);
-    const b = Number(originSharePartner);
-    if (!Number.isFinite(a) || !Number.isFinite(b)) {
-        return { arrows: 0, direction: 'none', strength: 0 };
-    }
-    const delta = a - b;
-    const tol = Math.max(0, Number(tolerance) || 0);
-    if (Math.abs(delta) <= tol) return { arrows: 0, direction: 'none', strength: Math.abs(delta) };
-    const span = Math.max(1e-9, 1 - tol);
-    const normalized = Math.max(0, Math.min(1, (Math.abs(delta) - tol) / span));
-    return {
-        arrows: 1 + Math.round(normalized * (MAX_PAIR_ARROWS - 1)),
-        direction: delta > 0 ? 'self-to-partner' : 'partner-to-self',
-        strength: Math.abs(delta)
-    };
-}
-
-// ── The partner view ────────────────────────────────────────────────────────────────
+// ── Colour ───────────────────────────────────────────────────────────────────────────
 //
-// Inspecting cell A asks three different questions, and they have three different answers
-// because a tour is not symmetric: A's residents going OUT to B is a different quantity from
-// B's residents coming IN to A. The leg matrix cannot tell them apart — it holds both legs of
-// every tour, so a cell and its partner always appear to send each other exactly the same
-// amount, and every partner would be painted "balanced". These functions read the
-// PRODUCTION-DIRECTED tour matrix instead (demandwiring.tourMatrix).
-//
-//   origins       where A's residents travel:  tour[A][B]
-//   destinations  whose residents travel TO A: tour[B][A]
-//   total         both, split into the pair's direction:
-//                   green  = A's trips go there   (A produces, B attracts)
-//                   red    = they come from there (B produces, A attracts)
-//                   yellow = the pair is balanced
-//
-// Hue carries the MEANING (which question, which direction); saturation carries MAGNITUDE
-// (the partner's share of this cell's flows). Both are needed: a partner with a tiny share is
-// dim, not absent, so the shape of the cell's world stays visible while its main partners stand out.
-
-export const PARTNER_LAYERS = ['origins', 'destinations', 'total'];
+// Hue carries the meaning, strength carries the magnitude. Both are needed: a partner with a tiny
+// share must be dim, not absent, so the city keeps its shape while the real partners stand out.
 
 export const PARTNER_HUES = {
-    origins: '#1c7ed6',      // cooler: what leaves this cell
-    destinations: '#f76707', // warmer: what arrives at this cell
-    produces: '#2f9e44',     // in the total layer: this cell produces, the partner attracts
-    attracts: '#e03131',     // the partner produces, this cell attracts
+    produces: '#2f9e44',     // this zone sends its residents there
+    attracts: '#e03131',     // their residents come here
     balanced: '#f0b429'
 };
 
-// Saturation floor: the dimmest partner stays visible against water and parks.
+// Saturation floor: the weakest partner stays visible against parks and water.
 export const PARTNER_MIN_TINT = 0.18;
 
 function hexToRgb(hex) {
@@ -205,38 +78,40 @@ export function tintColour(hex, ratio) {
 }
 
 /**
- * The colour for one partner, in one layer.
- * `share` is the partner's share of what the layer ranks; `maxShare` is the largest share in
- * the drawn set, so the brightest line on the map is always a full-strength colour.
+ * The colour for one partner zone.
+ * `share` is the partner's share of the inspected zone's trips; `maxShare` is the largest share in
+ * the painted set, so the strongest partner always reaches the full colour.
  */
-export function partnerTint({ layer = 'total', kind = 'balanced', share = 0, maxShare = 0 } = {}) {
+export function partnerCellColour({ out = 0, in: inbound = 0, share = 0, maxShare = 0 } = {}) {
+    const skew = cellSkew(out, inbound);
     const scale = maxShare > 0 ? Math.min(1, Math.max(0, Number(share) / maxShare)) : 0;
     const ratio = PARTNER_MIN_TINT + (1 - PARTNER_MIN_TINT) * scale;
-    if (layer === 'origins') return tintColour(PARTNER_HUES.origins, ratio);
-    if (layer === 'destinations') return tintColour(PARTNER_HUES.destinations, ratio);
-    const hue = kind === 'origin' ? PARTNER_HUES.produces
-        : kind === 'destination' ? PARTNER_HUES.attracts
+    const hue = skew.kind === 'origin' ? PARTNER_HUES.produces
+        : skew.kind === 'destination' ? PARTNER_HUES.attracts
             : PARTNER_HUES.balanced;
-    return tintColour(hue, ratio);
+    return {
+        rgb: tintColour(hue, ratio),
+        // Alpha reads the same as colour strength, so a partner with a tiny share stays present
+        // without competing with the ones that matter.
+        alpha: Math.round(70 + 165 * scale),
+        kind: skew.kind,
+        originShare: skew.originShare
+    };
 }
+
+// ── Flows ────────────────────────────────────────────────────────────────────────────
 
 /**
  * Origin→destination tours and their transpose, cached by the wiring signature.
- * Returns { out, inbound, ready } where both are Map<placeId, Map<placeId, tours>>.
- * `ready` is false when the wiring predates the tour matrix, in which case callers must fall
- * back to the leg matrix and say so rather than pretend the direction is known.
+ * Returns { out, inbound, ready, kind } where both are Map<placeId, Map<placeId, tours>>.
+ *
+ * For the whole day the source is the TOUR matrix. For a single reporting period it is that
+ * period's LEG matrix, which is correct rather than a shortcut: inside a window a leg's direction
+ * IS the traveller's direction, because a tour's outbound leg and its return can land in different
+ * windows. `kind` says which, so the caller can word the numbers honestly.
  */
 let _tourCache = { sig: null, value: null };
 
-/**
- * Directed flows for the partner view.
- *
- * For the whole day the source is the TOUR matrix: one entry per journey, in the direction its
- * residents travel. For a single reporting period the source is that period's LEG matrix, which is
- * a different and equally honest object — inside a window a leg's direction IS the traveller's
- * direction, because the outbound leg of a tour and its return can land in different windows. Both
- * are read the same way: [from][to] is people leaving `from`, and `inbound` is the transpose.
- */
 export function tourFlows(wiring, periodId = null) {
     const sig = `${(wiring && wiring.signature) || 'none'}|${periodId || 'daily'}`;
     if (_tourCache.sig === sig) return _tourCache.value;
@@ -272,122 +147,76 @@ export function tourFlows(wiring, periodId = null) {
     return value;
 }
 
-/**
- * Partner entries for one inspected zone, in one layer.
- * Same aggregation as partnerEntries() — a zone uses several access places, weighted by how
- * strongly it uses each — but the two directions are kept apart instead of summed.
- * Each entry carries { id, outbound, inbound, total, value, lat, lon }, where `value` is what
- * the layer ranks and what selectPartners() consumes.
- */
-export function directedPartnerEntries(wiring, zoneIndex, centroids, layer = 'total') {
-    const own = (wiring && wiring.access && wiring.access[zoneIndex]) || [];
-    if (!own.length) return [];
-    const flows = tourFlows(wiring);
-    const cents = centroids || placeCentroids(wiring);
-    const ownIds = new Set(own.map(c => c && c.placeId).filter(Boolean));
-    const totals = new Map();
+let _placeZoneCache = { sig: null, map: null };
 
-    for (const candidate of own) {
-        if (!candidate || !candidate.placeId) continue;
-        const weight = Number.isFinite(Number(candidate.weight)) ? Number(candidate.weight) : 0;
-        if (!(weight > 0)) continue;
-        const rowOut = flows.out.get(candidate.placeId) || new Map();
-        const rowIn = flows.inbound.get(candidate.placeId) || new Map();
-        const partners = new Set([...rowOut.keys(), ...rowIn.keys()]);
-        for (const partnerId of partners) {
-            if (ownIds.has(partnerId)) continue;
-            const outbound = rowOut.get(partnerId) || 0;
-            const inbound = rowIn.get(partnerId) || 0;
-            if (!(outbound > 0) && !(inbound > 0)) continue;
-            const entry = totals.get(partnerId) || { outbound: 0, inbound: 0 };
-            entry.outbound += outbound * weight;
-            entry.inbound += inbound * weight;
-            totals.set(partnerId, entry);
+/** placeId → [{ zoneIndex, weight }] over every zone that can reach it on foot. Cached per wiring. */
+function placeZones(wiring) {
+    const sig = (wiring && wiring.signature) || 'none';
+    if (_placeZoneCache.sig === sig) return _placeZoneCache.map;
+    const map = new Map();
+    const access = (wiring && wiring.access) || [];
+    for (let zoneIndex = 0; zoneIndex < access.length; zoneIndex++) {
+        for (const candidate of access[zoneIndex] || []) {
+            if (!candidate || !candidate.placeId) continue;
+            const weight = Number(candidate.weight);
+            if (!(weight > 0)) continue;
+            let list = map.get(candidate.placeId);
+            if (!list) { list = []; map.set(candidate.placeId, list); }
+            list.push({ zoneIndex, weight });
         }
     }
-
-    const entries = [];
-    for (const [id, entry] of totals) {
-        const centroid = cents.get(id);
-        if (!centroid) continue;
-        const total = entry.outbound + entry.inbound;
-        const value = layer === 'origins' ? entry.outbound
-            : layer === 'destinations' ? entry.inbound
-                : total;
-        if (!(value > 0)) continue;
-        entries.push({
-            id,
-            outbound: entry.outbound,
-            inbound: entry.inbound,
-            total,
-            value,
-            lat: centroid.lat,
-            lon: centroid.lon
-        });
-    }
-    return entries;
+    _placeZoneCache = { sig, map };
+    return map;
 }
 
-/** Which way a partner pair leans, and the line colour that says it. */
-export function partnerDirection(outbound, inbound, share, maxShare) {
-    const skew = cellSkew(outbound, inbound);
-    return {
-        kind: skew.kind,
-        originShare: skew.originShare,
-        label: skew.kind === 'origin' ? 'this cell produces for it'
-            : skew.kind === 'destination' ? 'this cell attracts its residents'
-                : 'balanced pair',
-        color: partnerTint({ layer: 'total', kind: skew.kind, share, maxShare })
-    };
-}
-
-// placeId → centroid, built from the wiring's own access lists. A place appears as an
-// access candidate for every zone it serves, so this needs no extra data source.
-export function placeCentroids(wiring) {
+/**
+ * Tours between one zone and every other zone, in both directions.
+ * Returns { flows: Map<zoneIndex, { out, in }>, total, ready, kind }.
+ * `out` is what this zone's residents do to the partner; `in` is what the partner's residents do
+ * here. The zone itself is excluded — it is the reference, not a partner.
+ */
+export function partnerZoneFlows(wiring, zoneIndex, periodId = null) {
+    const flows = tourFlows(wiring, periodId);
+    const access = (wiring && wiring.access) || [];
+    const own = access[zoneIndex] || [];
+    if (!flows.ready || !own.length) return { flows: new Map(), total: 0, ready: false, kind: flows.kind };
+    const toZones = placeZones(wiring);
     const out = new Map();
-    for (const list of (wiring && wiring.access) || []) {
-        for (const candidate of list || []) {
-            if (!candidate || !candidate.placeId) continue;
-            if (out.has(candidate.placeId)) continue;
-            const centroid = candidate.place && candidate.place.centroid;
-            if (centroid && Number.isFinite(centroid.lat) && Number.isFinite(centroid.lon)) {
-                out.set(candidate.placeId, centroid);
+    const inbound = new Map();
+
+    const add = (bag, index, value) => {
+        if (!(value > 0) || index === zoneIndex) return;
+        bag.set(index, (bag.get(index) || 0) + value);
+    };
+
+    for (const candidate of own) {
+        const weightSelf = Number(candidate.weight) || 0;
+        if (!(weightSelf > 0)) continue;
+        const rowOut = flows.out.get(candidate.placeId);
+        if (rowOut) {
+            for (const [placeId, tours] of rowOut) {
+                for (const target of toZones.get(placeId) || []) {
+                    add(out, target.zoneIndex, tours * weightSelf * target.weight);
+                }
+            }
+        }
+        const rowIn = flows.inbound.get(candidate.placeId);
+        if (rowIn) {
+            for (const [placeId, tours] of rowIn) {
+                for (const target of toZones.get(placeId) || []) {
+                    add(inbound, target.zoneIndex, tours * weightSelf * target.weight);
+                }
             }
         }
     }
-    return out;
-}
 
-/**
- * The flows leaving an inspected zone's access places, aggregated per partner place and
- * weighted by how strongly the zone actually uses each of its own access points.
- * Returns entries ready for selectPartners().
- */
-export function partnerEntries(wiring, zoneIndex, centroids) {
-    const own = (wiring && wiring.access && wiring.access[zoneIndex]) || [];
-    if (!own.length || !wiring.matrix) return [];
-    const cents = centroids || placeCentroids(wiring);
-    const ownIds = new Set(own.map(c => c && c.placeId).filter(Boolean));
-    const totals = new Map();
-
-    for (const candidate of own) {
-        if (!candidate || !candidate.placeId) continue;
-        const weight = Number.isFinite(Number(candidate.weight)) ? Number(candidate.weight) : 0;
-        if (!(weight > 0)) continue;
-        const row = wiring.matrix[candidate.placeId] || {};
-        for (const partnerId in row) {
-            if (ownIds.has(partnerId)) continue;
-            const value = Number(row[partnerId]) || 0;
-            if (!(value > 0)) continue;
-            totals.set(partnerId, (totals.get(partnerId) || 0) + value * weight);
-        }
+    const merged = new Map();
+    let total = 0;
+    for (const index of new Set([...out.keys(), ...inbound.keys()])) {
+        const o = out.get(index) || 0;
+        const i = inbound.get(index) || 0;
+        merged.set(index, { out: o, in: i });
+        total += o + i;
     }
-
-    const entries = [];
-    for (const [id, value] of totals) {
-        const centroid = cents.get(id);
-        if (!centroid) continue;
-        entries.push({ id, value, lat: centroid.lat, lon: centroid.lon });
-    }
-    return entries;
+    return { flows: merged, total, ready: true, kind: flows.kind };
 }

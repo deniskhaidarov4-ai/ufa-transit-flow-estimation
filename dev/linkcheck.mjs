@@ -22,7 +22,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 // silently skipped, so the report never implies more coverage than it has.
 const NEEDS_BROWSER = new Set([
     'leaflet.js', 'map.js', 'mapLayers.js', 'mapInspector.js', 'overlays.js', 'drawing.js',
-    'desireLayer.js', 'simulationBuses.js', 'matrix.js', 'heatmap.js', 'storage.js',
+    'simulationBuses.js', 'matrix.js', 'heatmap.js', 'storage.js',
     'voronoi.js', 'firebase.js', 'auth.js', 'persistence.js', 'busPreview.js'
 ]);
 
@@ -31,6 +31,36 @@ const NEEDS_BROWSER = new Set([
 const ORDER = readdirSync(ROOT)
     .filter(f => f.endsWith('.js'))
     .sort();
+
+// First: PARSE every module as ESM, including the browser-only ones this script cannot execute.
+// Skipping a module means its imports are untested, and an unparsed file is worse — a syntax error in
+// mapLayers.js would take the page down while this check reported nothing. vm.SourceTextModule parses
+// without evaluating, so it costs nothing and needs no DOM.
+const parseFailures = [];
+let parseChecked = 0;
+try {
+    const vm = await import('node:vm');
+    const { readFileSync } = await import('node:fs');
+    // SourceTextModule exists only behind a flag. Without it there is no parser to use, and a check
+    // that silently reports success while parsing nothing is worse than no check at all.
+    if (typeof vm.SourceTextModule !== 'function') throw new Error('SourceTextModule is not available');
+    for (const file of ORDER) {
+        try {
+            new vm.SourceTextModule(readFileSync(resolve(ROOT, file), 'utf8'), { identifier: file });
+            parseChecked++;
+        } catch (e) {
+            parseChecked++;
+            parseFailures.push({ file, error: `${e.name}: ${e.message}` });
+        }
+    }
+} catch (e) {
+    console.log(`  ! parse pass SKIPPED (${e.message}) — run through dev/verify.mjs, which enables it`);
+}
+if (parseFailures.length) {
+    for (const f of parseFailures) console.log(`  PARSE   ${f.file}
+          ${f.error}`);
+    console.log('');
+}
 
 const results = [];
 for (const file of ORDER) {
@@ -57,13 +87,22 @@ for (const r of results) {
 }
 
 console.log('');
-console.log(`${ok.length} linked · ${browser.length} browser-only · ${failed.length} broken`);
+const parseNote = parseChecked
+    ? `${parseChecked - parseFailures.length}/${parseChecked} parsed`
+    : `parse pass SKIPPED`;
+console.log(`${parseNote} · ${ok.length} linked · ${browser.length} browser-only · ${failed.length} broken`);
 if (asyncNoise.length) {
     console.log(`
 ${asyncNoise.length} background task(s) failed while loading (not a link failure):`);
     for (const e of asyncNoise.slice(0, 3)) console.log(`  ${e && e.message ? e.message : e}`);
 }
-if (failed.length) {
-    console.log('A module that cannot link will break the page on load, whatever the harness says.');
+if (failed.length || parseFailures.length) {
+    if (failed.length) console.log('A module that cannot link will break the page on load, whatever the harness says.');
+    if (parseFailures.length) console.log('A module that cannot even be parsed takes the page down silently.');
+    process.exitCode = 1;
+}
+if (!parseChecked) {
+    // A skipped check must never look like a passing one.
+    console.log('The parse pass did not run: syntax errors in browser-only modules would be invisible here.');
     process.exitCode = 1;
 }

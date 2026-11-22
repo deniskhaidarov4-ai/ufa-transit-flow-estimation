@@ -13,8 +13,16 @@
 //
 // Exit code 0 = both green.
 import { registerHooks } from 'node:module';
-import * as stub from './cdnstub.mjs';
+import { spawnSync } from 'node:child_process';
 
+// The parse pass needs vm.SourceTextModule, which lives behind a flag. Re-run self with it rather
+// than making the caller remember: one command has to be enough, or nobody runs the checks.
+if (!process.execArgv.includes('--experimental-vm-modules')) {
+    const run = spawnSync(process.execPath, ['--experimental-vm-modules', '--no-warnings', ...process.argv.slice(1)], { stdio: 'inherit' });
+    process.exit(run.status == null ? 1 : run.status);
+}
+
+const stub = await import('./cdnstub.mjs');
 registerHooks(stub);
 
 await import('./linkcheck.mjs');
