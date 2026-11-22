@@ -158,6 +158,19 @@
             <div class="hint" id="observedTripStatus" style="font-size: 11px; padding: 8px;"></div>
 
             <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
+            <h4 style="margin: 0; font-size: 14px; color: #495057;">🧭 Distance Decay</h4>
+            <div class="weight-grid">
+                <span>Form</span>
+                <select id="deterrenceForm" style="width: 100%; padding: 2px 4px;">
+                    <option value="power">Falls steadily with distance (current)</option>
+                    <option value="peaked">Rises to a preferred trip length, then falls</option>
+                </select>
+                <span>Peak (min)</span><input type="number" id="deterrencePeak" value="" step="1" min="0" placeholder="from the measured trip">
+                <span>Fall beyond peak (/min)</span><input type="number" id="deterrenceDecay" value="0.05" step="0.01" min="0.001">
+            </div>
+            <div class="hint" id="deterrenceStatus" style="font-size: 11px; padding: 8px;"></div>
+
+            <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
             <h4 style="margin: 0; font-size: 14px; color: #495057;">📐 Trip Length Penalty</h4>
             <div class="weight-grid">
                 <span>Min cutoff (km)</span><input type="number" id="tp_minKm" value="0.4" step="0.05" min="0">

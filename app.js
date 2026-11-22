@@ -542,11 +542,116 @@ document.getElementById('model_observedTripKm')?.addEventListener('change', (e) 
     state.modelConstants.observedTripKm = v;
     if (typeof window.setObservedTripKm === 'function') window.setObservedTripKm(v);
     refreshObservedTripStatus();
+    // The peaked form derives its peak from this anchor, so an edit here moves that form's numbers
+    // even though it cannot move the released ones.
+    if (typeof window.refreshDeterrenceUI === 'function') window.refreshDeterrenceUI();
     // No repaint and no recalculation: the value cannot move a number while the power form is in use,
     // and pretending to recompute would imply it had.
     saveState();
 });
 window.refreshObservedTripStatus = refreshObservedTripStatus;
+
+// ── Distance-decay form (2.4.4, under review) ──────────────────────────────────
+//
+// The switch the owner went looking for and could not find: until now the peaked form was
+// reachable only by typing window.setDeterrence(...) or hand-editing the URL, which is not a
+// control, it is a secret. It lives here, next to the trip-length anchor it reads, and it stays a
+// RUNTIME switch: nothing is written into the workspace, so an exported workspace cannot carry an
+// experiment to someone else's machine.
+//
+// The URL is kept in step on purpose. A link that says ?deterrence=peaked is how a comparison gets
+// shared, and a shared link that silently shows different numbers is the failure this project keeps
+// writing warnings about — so the same parameters are written back with replaceState (no history
+// entries, no reload) and the button that opens this panel is marked while a non-default form is on.
+function refreshDeterrenceUI() {
+    const el = document.getElementById('deterrenceStatus');
+    const formSel = document.getElementById('deterrenceForm');
+    const peakEl = document.getElementById('deterrencePeak');
+    const decayEl = document.getElementById('deterrenceDecay');
+    if (!formSel || typeof window.getDeterrence !== 'function') return;
+    const d = window.getDeterrence() || { form: 'power', source: 'default' };
+    const peaked = d.form === 'peaked';
+    formSel.value = peaked ? 'peaked' : 'power';
+    if (decayEl && document.activeElement !== decayEl) decayEl.value = d.decay ?? 0.05;
+    if (peakEl && document.activeElement !== peakEl) peakEl.value = peaked ? (d.peakMin ?? '') : '';
+    if (peakEl) peakEl.disabled = !peaked;
+    if (decayEl) decayEl.disabled = !peaked;
+
+    if (!el) return;
+    if (!peaked) {
+        el.innerHTML = '<b>Current behaviour.</b> Every destination is weighted by c<sup>&minus;'
+            + (Number(state?.sliders?.b2) > 0 ? Number(state.sliders.b2).toFixed(2) : '1.30')
+            + '</sup>, so the nearest destination is always the most attractive. This is the form the '
+            + 'department\'s numbers are computed with, and the only one that has been released.';
+    } else {
+        const source = d.source === 'observed'
+            ? 'from the trip length you measured'
+            : d.source === 'explicit' ? 'set by hand' : 'a PLACEHOLDER peak, because no trip length has been measured';
+        const peakText = Number(d.peakMin).toFixed(1);
+        const decayText = Number(d.decay ?? 0).toFixed(3);
+        el.innerHTML = '<b style="color:#b02a37;">Experimental form in use.</b> The peak is <b>'
+            + peakText + ' min</b> (' + source + '), falling at ' + decayText + ' per '
+            + 'minute beyond it. Every number on the map differs from the released ones. To share exactly this '
+            + 'comparison, share the address bar; to return, set the form back to "Falls steadily".';
+    }
+    // A closed panel must not hide the fact that a comparison is on screen.
+    const opener = document.getElementById('openCalibrationBtn');
+    if (opener) {
+        opener.textContent = peaked ? '⚖️ Calibrate Model (experimental decay)' : '⚖️ Calibrate Model';
+        opener.style.background = peaked ? '#b02a37' : '';
+        opener.style.color = peaked ? '#fff' : '';
+    }
+}
+
+function applyDeterrence(next) {
+    if (typeof window.setDeterrence !== 'function') return;
+    const resolved = window.setDeterrence(next);
+    // Write the form back into the URL so a reload and a copied link both mean what is on screen.
+    try {
+        const url = new URL(window.location.href);
+        if (resolved.form === 'peaked') {
+            url.searchParams.set('deterrence', 'peaked');
+            if (Number.isFinite(Number(resolved.peakMin))) url.searchParams.set('peak', String(resolved.peakMin));
+            else url.searchParams.delete('peak');
+            url.searchParams.set('decay', String(resolved.decay ?? 0.05));
+        } else {
+            url.searchParams.delete('deterrence');
+            url.searchParams.delete('peak');
+            url.searchParams.delete('decay');
+        }
+        window.history.replaceState(null, '', url.pathname + (url.search || '') + url.hash);
+    } catch (e) { /* file:// or a blocked history API: the switch still works, only the URL lags */ }
+    refreshDeterrenceUI();
+    drawAllRoutes(); recalculateModel();
+    // Deliberately no saveState(): the workspace must not learn about a form that has not been accepted.
+}
+
+document.getElementById('deterrenceForm')?.addEventListener('change', (e) => {
+    const form = e.target.value === 'peaked' ? 'peaked' : 'power';
+    const peak = parseFloat(document.getElementById('deterrencePeak')?.value);
+    const decay = parseFloat(document.getElementById('deterrenceDecay')?.value);
+    applyDeterrence({
+        form,
+        peakMin: Number.isFinite(peak) && peak > 0 ? peak : undefined,
+        decay: Number.isFinite(decay) && decay > 0 ? decay : undefined
+    });
+});
+['deterrencePeak', 'deterrenceDecay'].forEach((id) => {
+    document.getElementById(id)?.addEventListener('change', () => {
+        const form = document.getElementById('deterrenceForm')?.value === 'peaked' ? 'peaked' : 'power';
+        if (form !== 'peaked') return;
+        const peak = parseFloat(document.getElementById('deterrencePeak')?.value);
+        const decay = parseFloat(document.getElementById('deterrenceDecay')?.value);
+        applyDeterrence({
+            form, 
+            peakMin: Number.isFinite(peak) && peak > 0 ? peak : undefined,
+            decay: Number.isFinite(decay) && decay > 0 ? decay : undefined
+        });
+    });
+});
+window.refreshDeterrenceUI = refreshDeterrenceUI;
+// Run once at load: a ?deterrence=peaked link must announce itself immediately, not after a click.
+refreshDeterrenceUI();
 
 // v6: eight per-category ghost/attraction divisors (was one global input).
 // Each edit bumps the grid signature, so computeEffectiveGrids recomputes and the
