@@ -1,6 +1,7 @@
 import { state, stopPoiCount, getAttractionMass } from './state.js';
 import { computeRouteOD, getProposedMaximalDemand } from './allocation.js';
 import { buildRouteCapacity } from './routeCapacity.js';
+import { displayDeparture } from './capacityLoads.js';
 import { formatLevel } from './demandLevels.js';
 import { legLabel, escapeHtml } from './utils.js';
 
@@ -325,6 +326,13 @@ function displayCount(value) {
     return Number.isFinite(value) ? Math.round(value) : 0;
 }
 
+// The vehicle record assessLoad() needs, reduced from the report (capacity never below the seats,
+// so `capacity: total` reproduces the same standing room the report was built with).
+function vehicleForDisplay(report) {
+    if (!report || !report.vehicle) return null;
+    return { seated: report.vehicle.seated, capacity: report.vehicle.total };
+}
+
 function offBoardText(report) {
     if (!report.capacityKnown) return 'unknown';
     return countText(report.loads.totals.unmet);
@@ -365,34 +373,36 @@ function capacityBlockHtml(report, selectedMinute) {
         || loads.departures.reduce((best, d) => (!best || d.unmet > best.unmet || (d.unmet === best.unmet && d.peakLoad > best.peakLoad) ? d : best), null);
 
     const options = loads.departures.map(d => {
-        const level = d.level == null ? '' : ` · level ${formatLevel(d.level, d.passUp)}`;
-        return `<option value="${d.minute}" ${chosen && d.minute === chosen.minute ? 'selected' : ''}>${clockLabel(d.minute)} — ${countText(d.peakLoad)} on board${level}</option>`;
+        // The chooser and the table must show the same whole numbers, so both come from
+        // displayDeparture() — the row-coherent rendering of the same float report.
+        const shown = displayDeparture(d, vehicleForDisplay(report));
+        const level = shown.level == null ? '' : ` · level ${formatLevel(shown.level, d.passUp)}`;
+        return `<option value="${d.minute}" ${chosen && d.minute === chosen.minute ? 'selected' : ''}>${clockLabel(d.minute)} — ${countText(shown.peakLoad)} on board${level}</option>`;
     }).join('');
 
+    // Whole numbers that reconcile: In − Out is the change in On board, on every row. The report's
+    // floats are untouched; this is the printed form only (see displayDeparture).
+    const shownDeparture = chosen ? displayDeparture(chosen, vehicleForDisplay(report)) : null;
     let rows = '';
-    if (chosen) {
-        const multiLeg = chosen.legs.length > 1;
+    if (shownDeparture) {
+        const multiLeg = shownDeparture.legs.length > 1;
         const nm = (id) => state.stopDatabase?.[id]?.name || id || '?';
-        for (const leg of chosen.legs) {
+        for (const leg of shownDeparture.legs) {
             if (multiLeg) {
                 const first = leg.stops.length ? leg.stops[0].stopId : null;
                 const last = leg.stops.length ? leg.stops[leg.stops.length - 1].stopId : null;
                 rows += `<tr><td colspan="6" class="capacity-leg">${escapeHtml(nm(first))} → ${escapeHtml(nm(last))}</td></tr>`;
             }
             for (const stop of leg.stops) {
-                // A stop is shown when anything VISIBLE happened there. That includes a stop where
-                // the only event is people getting OFF: the end of a run is exactly where "Out"
-                // lives, and hiding it would hide the alighting half of the department's own
-                // observation. The test uses the displayed (rounded) count so the table never shows
-                // a row whose every column reads as a dash.
-                if (!(displayCount(stop.onboard) > 0 || displayCount(stop.boarded) > 0 ||
-                      displayCount(stop.alighted) > 0 || displayCount(stop.unmet) > 0)) continue;
+                // A stop is shown when anything visible happened there — including a stop whose only
+                // event is people getting OFF, which is where "Out" usually lives (end of a run).
+                if (!(stop.onboard > 0 || stop.in > 0 || stop.out > 0 || displayCount(stop.unmet) > 0)) continue;
                 const name = state.stopDatabase?.[stop.stopId]?.name || stop.stopId;
                 const levelText = stop.level == null ? '—' : formatLevel(stop.level, stop.passUp);
                 const levelClass = stop.passUp ? 'cap-level cap-level-top' : 'cap-level';
                 rows += `<tr><td>${escapeHtml(name)}</td>
-                    <td>${countOrDash(stop.boarded)}</td>
-                    <td>${countOrDash(stop.alighted)}</td>
+                    <td>${countOrDash(stop.in)}</td>
+                    <td>${countOrDash(stop.out)}</td>
                     <td>${countText(stop.onboard)}</td>
                     <td class="${levelClass}">${levelText}</td>
                     <td style="color:${displayCount(stop.unmet) > 0 ? '#dc3545' : '#6c757d'};">${countOrDash(stop.unmet)}</td></tr>`;
@@ -442,6 +452,7 @@ function capacityBlockHtml(report, selectedMinute) {
         </table>
         <div class="hint small" style="margin-top:2px;">
             <b>In</b> boarded here · <b>Out</b> alighted here · <b>On board</b> leaving this stop — one departure, at each stop.
+            Whole heads, rounded so the row adds up: <b>In − Out = the change in On board</b>.
         </div>
         <div class="hint small" style="margin-top:4px;">
             ${chosen && chosen.passUp

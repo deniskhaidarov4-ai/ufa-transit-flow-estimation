@@ -108,8 +108,8 @@ import { updateStorageMeter } from './storageMeter.js';
 import { vehicleCapacities, levelBands, assessLoad, loadLevel, maxReachableLevel,
          parseObservedLevel, formatLevel, levelBandWidths, estimateCapacity,
          capacityRuleHolds, levelLabels, isSeatsOnly, ESTIMATE_PAX_PER_M2 } from './demandLevels.js';
-import { perDepartureLoads, departureWeights, windowCapacity, ARRIVAL_ASSUMPTION,
-         LOWER_BOUND_NOTE } from './capacityLoads.js';
+import { perDepartureLoads, departureWeights, windowCapacity, displayDeparture,
+         ARRIVAL_ASSUMPTION, LOWER_BOUND_NOTE } from './capacityLoads.js';
 import { buildRouteCapacity } from './routeCapacity.js';
 import { SLOT_MINUTES, SLOTS_PER_DAY, DEFAULT_FLAT_WINDOW, MAX_BLOCKS_PER_DIRECTION,
          timeToMinutes, minutesToTime, snapMinutes, slotOf, flatBlocks, normalizeBlocks,
@@ -641,12 +641,53 @@ check('capacity', 'a window\'s riders become a head count per departure, and the
         'unmet demand and levels must be null, not zero, when capacity is unknown');
     assert(close(unknown.totals.peakLoad, 30, 1e-9), 'head counts are still the model\'s own without a vehicle');
 
+    // The PRINTED rows must add up. The report is floats; the table is whole heads, and a planner
+    // adds the row in front of them. Rounding In, Out and On board independently breaks
+    // `In - Out = change in On board` by one on about a third of rows — which is exactly what the
+    // owner spotted on route 39 ("Are you sure this thing calculates correctly?"). The floats were
+    // exact there (worst row error 1.4e-14); the display was not. displayDeparture() rounds the
+    // cumulative totals, so the identity holds on every row and no small event is swallowed.
+    const fractional = perDepartureLoads({
+        legs: [
+            { legIndex: 0, stops: ['A', 'B'], board: { A: 10.4, B: 10.4 }, alight: {} },
+            { legIndex: 1, stops: ['B', 'C'], board: {}, alight: { C: 20.8 } }
+        ],
+        departures: [15, 30, 45], window, vehicle: bus
+    });
+    let rowsChecked = 0;
+    for (const d of fractional.departures) {
+        const shown = displayDeparture(d, bus);
+        let onboard = 0;
+        let inSum = 0;
+        const floats = d.legs.flatMap(leg => leg.stops);
+        for (const leg of shown.legs) {
+            for (const stop of leg.stops) {
+                assert(Number.isInteger(stop.in) && Number.isInteger(stop.out) && Number.isInteger(stop.onboard),
+                    `whole heads: in ${stop.in}, out ${stop.out}, onboard ${stop.onboard}`);
+                assert(stop.in >= 0 && stop.out >= 0 && stop.onboard >= 0,
+                    `no negative count: in ${stop.in}, out ${stop.out}, onboard ${stop.onboard}`);
+                assert(stop.onboard === onboard + stop.in - stop.out,
+                    `row does not add up at ${stop.stopId}: ${onboard} + ${stop.in} - ${stop.out} != ${stop.onboard}`);
+                assert(stop.level === assessLoad(stop.onboard, bus).level,
+                    `the level must be the printed head count's level at ${stop.stopId}`);
+                onboard = stop.onboard;
+                inSum += stop.in;
+                rowsChecked++;
+            }
+        }
+        assert(onboard === 0, `everyone who boarded has got off by the end of the run: ${onboard}`);
+        // Summed over the run, the printed In counts equal the rounded float total: no rider vanishes.
+        const floatIn = floats.reduce((sum, stop) => sum + stop.boarded, 0);
+        assert(inSum === Math.round(floatIn), `printed in ${inSum} vs rounded total ${Math.round(floatIn)}`);
+    }
+    assert(rowsChecked === fractional.departures.length * 4, `checked ${rowsChecked} rows`);
+
     // Book capacity for the window: departures x what one vehicle carries.
     const places = windowCapacity(3, bus);
     assert(places.known && places.places === 120 && places.perRun === 40, JSON.stringify(places));
     assert(windowCapacity(0, bus).known === false, 'no departures is no book capacity');
     assert(ARRIVAL_ASSUMPTION && LOWER_BOUND_NOTE, 'the two caveats must exist to be shown');
-    return `90/30/0 then 120/60/60 (boarded/unmet/spilled); in/out per stop pinned; level 5 without pass-ups stays 5`;
+    return `90/30/0 then 120/60/60 (boarded/unmet/spilled); in/out per stop pinned; every printed row adds up; level 5 without pass-ups stays 5`;
 });
 
 check('capacity', 'the panel report takes capacity from the vehicle and the fleet from routeFleet', () => {

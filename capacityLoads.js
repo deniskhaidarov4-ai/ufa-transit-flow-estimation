@@ -247,3 +247,55 @@ export function windowCapacity(runs, vehicle) {
         places: caps.total > 0 ? caps.total * n : null
     };
 }
+
+/**
+ * The same departure as whole numbers that ADD UP.
+ *
+ * The report keeps floats — "floats for conservation, integers for display" — but three columns
+ * rounded INDEPENDENTLY do not satisfy `In − Out = the change in On board`, and a planner is entitled
+ * to add up the row they are reading. Owner, 2026-02-19: *"Are you sure this thing calculates
+ * correctly?"* about a table whose rows were each off by one for exactly this reason. The arithmetic
+ * was exact (the floats reconcile to ~1e-14); the display was not.
+ *
+ * So the DISPLAY sequence is rounded at the cumulative level: each printed In/Out is the difference
+ * between consecutive rounded totals. That makes every row reconcile exactly, cannot swallow a small
+ * event into its neighbour, and never produces a negative count (the cumulative totals are monotone).
+ * The level is then projected from the PRINTED head count through the same assessLoad(), so the band
+ * always belongs to the number beside it. Nothing here changes the report, any total, or the model.
+ */
+export function displayDeparture(departure, vehicle = null) {
+    const capacityKnown = vehicle ? vehicleCapacities(vehicle).total > 0 : false;
+    let cumIn = 0, cumOut = 0, prevIn = 0, prevOut = 0;
+    let peakLoad = 0;
+    const legs = [];
+    for (const leg of (departure && departure.legs) || []) {
+        const stops = [];
+        for (const stop of leg.stops || []) {
+            cumIn += Number(stop.boarded) || 0;
+            cumOut += Number(stop.alighted) || 0;
+            const roundedIn = Math.round(cumIn);
+            const roundedOut = Math.round(cumOut);
+            const onboard = roundedIn - roundedOut;
+            stops.push({
+                stopId: stop.stopId,
+                in: roundedIn - prevIn,
+                out: roundedOut - prevOut,
+                onboard,
+                level: capacityKnown ? assessLoad(onboard, vehicle).level : null,
+                // 5+ is about people left at the stop, not about the level: unmet demand decides it.
+                passUp: Boolean(capacityKnown && stop.unmet > 0),
+                unmet: Number(stop.unmet) || 0
+            });
+            prevIn = roundedIn;
+            prevOut = roundedOut;
+            if (onboard > peakLoad) peakLoad = onboard;
+        }
+        legs.push({ legIndex: leg.legIndex, stops });
+    }
+    return {
+        minute: departure ? departure.minute : null,
+        legs,
+        peakLoad,
+        level: capacityKnown ? assessLoad(peakLoad, vehicle).level : null
+    };
+}
