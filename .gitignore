@@ -28,6 +28,7 @@ workspace_*.json
 dev-fixture.json
 dev/_audit_*
 dev/_measure_*
+dev/_check_*
 # Throwaway Python used for one-off measurement sessions (balance, wait audits, a
 # second dev server). Never source; `git add -A` must not publish them.
 dev/_*.py
