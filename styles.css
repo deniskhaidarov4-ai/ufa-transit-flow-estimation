@@ -323,8 +323,10 @@ th { background: #f1f3f5; font-weight: 600; color: #495057; }
 .capacity-table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .capacity-table th { text-align: left; font-size: 10px; text-transform: uppercase; color: #6c757d; padding: 3px 5px; border-bottom: 1px solid #dee2e6; }
 .capacity-table td { padding: 3px 5px; border-bottom: 1px solid #f1f3f5; }
-.capacity-table td:nth-child(2), .capacity-table td:nth-child(3), .capacity-table td:nth-child(4) { text-align: right; }
-.capacity-table th:nth-child(2), .capacity-table th:nth-child(3), .capacity-table th:nth-child(4) { text-align: right; }
+/* Every column after the stop name is a number: right-align the lot, so adding a column cannot
+   leave one of them ragged (the In/Out columns were added in 2.4.3's follow-up). */
+.capacity-table td:nth-child(n+2) { text-align: right; }
+.capacity-table th:nth-child(n+2) { text-align: right; }
 .capacity-leg { font-size: 11px; font-weight: 700; color: #495057; background: #f8f9fa; }
 .cap-level { font-weight: 700; }
 .cap-level-top { color: #dc3545; }

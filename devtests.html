@@ -588,6 +588,20 @@ check('capacity', 'a window\'s riders become a head count per departure, and the
         `30 of 40 is level 4 at every departure: ${JSON.stringify(cosy.departures.map(d => [d.peakLoad, d.level]))}`);
     assert(cosy.departures.every(d => d.passUp === false), 'level 4 is crowded, not a pass-up');
 
+    // Every stop carries the two counts the panel now prints: who got ON there (In) and who got OFF
+    // (Out). They are the department's own observation grain — one bus, one stop — so they are pinned
+    // per stop, not only as window totals.
+    const stopAt = (result, minute, stopId) => result.departures
+        .find(d => d.minute === minute).legs[0].stops.find(s => s.stopId === stopId);
+    const cosyA = stopAt(cosy, 30, 'A');
+    const cosyC = stopAt(cosy, 30, 'C');
+    assert(close(cosyA.boarded, 30, 1e-9) && close(cosyA.alighted, 0, 1e-9),
+        `30 of the 120 board at A on this run: in ${cosyA.boarded}, out ${cosyA.alighted}`);
+    assert(close(cosyC.alighted, 30, 1e-9) && close(cosyC.boarded, 0, 1e-9),
+        `and the same 30 get off at C: in ${cosyC.boarded}, out ${cosyC.alighted}`);
+    assert(close(stopAt(cosy, 30, 'B').boarded, 0, 1e-9) && close(stopAt(cosy, 30, 'B').alighted, 0, 1e-9),
+        'a stop nobody uses must record no passengers either way');
+
     // Double the demand: each departure wants 60 at A for 40 places, so 20 are left at A every run.
     const crush = perDepartureLoads({
         legs: [{ legIndex: 0, stops: ['A', 'B', 'C'], board: { A: 240 }, alight: { C: 240 } }],
@@ -603,6 +617,13 @@ check('capacity', 'a window\'s riders become a head count per departure, and the
         `people are left where they could not board: ${JSON.stringify(crush.departures.map(d => d.worstUnmet))}`);
     assert(crush.totals.passUps === 3 && crush.totals.saturated === 3,
         `pass-ups ${crush.totals.passUps}, saturated ${crush.totals.saturated}`);
+    // In/Out under overload: 40 board and 20 are refused at A; the 40 who boarded all get off at C.
+    const crushA = stopAt(crush, 30, 'A');
+    const crushC = stopAt(crush, 30, 'C');
+    assert(close(crushA.boarded, 40, 1e-9) && close(crushA.unmet, 20, 1e-9),
+        `A: in ${crushA.boarded}, left ${crushA.unmet}`);
+    assert(close(crushC.alighted, 40, 1e-9), `C: out ${crushC.alighted}, expected the 40 who fitted`);
+    assert(crushC.alighted <= crushA.boarded, 'nobody can get off who never got on');
 
     // Level 5 and 5+ are different observations: a full bus that took everybody is 5; a full bus that
     // left somebody at the stop is 5+. This is the distinction gate (b) will be measured against.
@@ -625,7 +646,7 @@ check('capacity', 'a window\'s riders become a head count per departure, and the
     assert(places.known && places.places === 120 && places.perRun === 40, JSON.stringify(places));
     assert(windowCapacity(0, bus).known === false, 'no departures is no book capacity');
     assert(ARRIVAL_ASSUMPTION && LOWER_BOUND_NOTE, 'the two caveats must exist to be shown');
-    return `90/30/0 then 120/60/60 (boarded/unmet/spilled); level 5 without pass-ups stays 5`;
+    return `90/30/0 then 120/60/60 (boarded/unmet/spilled); in/out per stop pinned; level 5 without pass-ups stays 5`;
 });
 
 check('capacity', 'the panel report takes capacity from the vehicle and the fleet from routeFleet', () => {

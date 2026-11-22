@@ -314,6 +314,17 @@ function countText(value) {
     return Number.isFinite(value) ? Math.round(value).toLocaleString() : '—';
 }
 
+// A count too small to round to one person is shown as absent, not as "0": the table displays whole
+// heads, and a stop that reads "0 out" beside "— out" on the next line looks like two different
+// facts. The float stays in the report; only the display collapses.
+function countOrDash(value) {
+    return Number.isFinite(value) && Math.round(value) > 0 ? Math.round(value).toLocaleString() : '—';
+}
+
+function displayCount(value) {
+    return Number.isFinite(value) ? Math.round(value) : 0;
+}
+
 function offBoardText(report) {
     if (!report.capacityKnown) return 'unknown';
     return countText(report.loads.totals.unmet);
@@ -366,20 +377,29 @@ function capacityBlockHtml(report, selectedMinute) {
             if (multiLeg) {
                 const first = leg.stops.length ? leg.stops[0].stopId : null;
                 const last = leg.stops.length ? leg.stops[leg.stops.length - 1].stopId : null;
-                rows += `<tr><td colspan="4" class="capacity-leg">${escapeHtml(nm(first))} → ${escapeHtml(nm(last))}</td></tr>`;
+                rows += `<tr><td colspan="6" class="capacity-leg">${escapeHtml(nm(first))} → ${escapeHtml(nm(last))}</td></tr>`;
             }
             for (const stop of leg.stops) {
-                if (!(stop.onboard > 0 || stop.boarded > 0 || stop.unmet > 0)) continue;
+                // A stop is shown when anything VISIBLE happened there. That includes a stop where
+                // the only event is people getting OFF: the end of a run is exactly where "Out"
+                // lives, and hiding it would hide the alighting half of the department's own
+                // observation. The test uses the displayed (rounded) count so the table never shows
+                // a row whose every column reads as a dash.
+                if (!(displayCount(stop.onboard) > 0 || displayCount(stop.boarded) > 0 ||
+                      displayCount(stop.alighted) > 0 || displayCount(stop.unmet) > 0)) continue;
                 const name = state.stopDatabase?.[stop.stopId]?.name || stop.stopId;
                 const levelText = stop.level == null ? '—' : formatLevel(stop.level, stop.passUp);
                 const levelClass = stop.passUp ? 'cap-level cap-level-top' : 'cap-level';
-                rows += `<tr><td>${escapeHtml(name)}</td><td>${countText(stop.onboard)}</td>
+                rows += `<tr><td>${escapeHtml(name)}</td>
+                    <td>${countOrDash(stop.boarded)}</td>
+                    <td>${countOrDash(stop.alighted)}</td>
+                    <td>${countText(stop.onboard)}</td>
                     <td class="${levelClass}">${levelText}</td>
-                    <td style="color:${stop.unmet > 0 ? '#dc3545' : '#6c757d'};">${stop.unmet > 0 ? countText(stop.unmet) : '—'}</td></tr>`;
+                    <td style="color:${displayCount(stop.unmet) > 0 ? '#dc3545' : '#6c757d'};">${countOrDash(stop.unmet)}</td></tr>`;
             }
         }
     }
-    if (!rows) rows = `<tr><td colspan="4" class="hint">No boardings on the departures in this window.</td></tr>`;
+    if (!rows) rows = `<tr><td colspan="6" class="hint">No boardings on the departures in this window.</td></tr>`;
 
     const fleetLine = report.fleet && report.fleet.vehicles > 0
         ? `<b>${report.fleet.vehicles}</b> bus${report.fleet.vehicles === 1 ? '' : 'es'} needed (cycle ${countText(report.fleet.cycleMinutes)} min) · ${Number(report.fleet.busHours).toFixed(1)} bus-hours/day
@@ -412,9 +432,17 @@ function capacityBlockHtml(report, selectedMinute) {
             <select id="capacityDeparture">${options}</select>
         </div>
         <table class="capacity-table">
-            <thead><tr><th>Stop</th><th>On board</th><th>Level</th><th>Left behind</th></tr></thead>
+            <thead><tr><th>Stop</th>
+                <th title="People who got on at this stop on this departure">In</th>
+                <th title="People who got off at this stop on this departure">Out</th>
+                <th title="People on board when the bus leaves this stop">On board</th>
+                <th>Level</th>
+                <th title="People who wanted this bus and did not fit">Left behind</th></tr></thead>
             <tbody>${rows}</tbody>
         </table>
+        <div class="hint small" style="margin-top:2px;">
+            <b>In</b> boarded here · <b>Out</b> alighted here · <b>On board</b> leaving this stop — one departure, at each stop.
+        </div>
         <div class="hint small" style="margin-top:4px;">
             ${chosen && chosen.passUp
                 ? `The department writes <b>5+</b> for a bus that arrives full and leaves people at the stop; this departure carries unmet demand.`
