@@ -750,6 +750,26 @@ does not expect to measure it soon.** So:
   of this; the control exists now so the switch is visible, and the `Calibrate Model` button turns
   red while it is on.
 
+### 11.2b Attributing a place's tours to cells (fixed 2026-02-19)
+
+The partner view reads place-to-place tours and paints ZONES, so every flow has to be attributed to a
+zone inside its place. Two rules, both learned the hard way:
+
+- **Shares are partitions.** Within one place the zones' shares sum to 1. The access weight alone is
+  not a share: several cells around one stop all reach it "strongly", so summing access weights gave
+  every cell in a cluster the place's ENTIRE tour count - 3x on a three-cell fixture, ~7.6x on the real
+  workspace, which is why the legend printed 31,878 tours/day for a zone whose own figures imply
+  5,534.
+- **The split is directional.** A place's departures belong to its zones by `w x production`; its
+  arrivals by `w x attraction`. An outbound tour's far end must therefore be split by the destination
+  place's ARRIVALS, and an inbound tour's far end by the origin place's DEPARTURES - splitting both on
+  the same side sends tours to bedroom cells with no attraction.
+
+**Potential is not moved.** A cell's popup prints both: *potential* (residents x rate, plus attracted
+tours counted twice for the return) and *moved* (what the model actually allocates). Moved is smaller
+wherever attraction has no stop within the walk radius. Comparing one against the other - which the
+UI invited for two releases - is comparing two quantities that were never meant to be equal.
+
 ### 11.3 The finding that came out of it
 
 Allocated trips *fall* under the peaked form (818,916 -> 804,040) while walk-threshold exclusions
