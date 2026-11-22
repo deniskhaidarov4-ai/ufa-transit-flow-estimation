@@ -323,8 +323,8 @@ th { background: #f1f3f5; font-weight: 600; color: #495057; }
 .capacity-table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .capacity-table th { text-align: left; font-size: 10px; text-transform: uppercase; color: #6c757d; padding: 3px 5px; border-bottom: 1px solid #dee2e6; }
 .capacity-table td { padding: 3px 5px; border-bottom: 1px solid #f1f3f5; }
-/* Every column after the stop name is a number: right-align the lot, so adding a column cannot
-   leave one of them ragged (the In/Out columns were added in 2.4.3's follow-up). */
+/* Every COUNT column is right-aligned, so adding one cannot leave the others ragged (In/Out were
+   added in 2.4.3's follow-up). Time is column 2 and stays left-aligned: it is a clock, not a count. */
 .capacity-table td:nth-child(n+3) { text-align: right; }
 .capacity-table th:nth-child(n+3) { text-align: right; }
 .capacity-table .cap-time { white-space: nowrap; font-variant-numeric: tabular-nums; color: #495057; }

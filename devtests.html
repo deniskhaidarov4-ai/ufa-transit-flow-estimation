@@ -817,7 +817,10 @@ check('capacity', 'the panel report takes capacity from the vehicle and the flee
 // and are pinned here: the end stop that CLOSES one leg and OPENS the next is one place (one time),
 // and the time a bus waits there belongs to the stops AFTER it, not to the stop itself.
 check('clock', 'a run times each stop from its departure, and stands only where it turns round', () => {
-    // 10-minute links: a→b→c→b→a, with b the end stop (default 5-minute standing).
+    // 10-minute links: a→b→c→b→a. c is the turn point, so c is the end stop (default 5 minutes).
+    // The fixture marks the stop the legs actually break at: routeDwell() decides where a bus stands,
+    // and the earlier version of this check marked b while the boundary was c, so it passed only
+    // because dwellForStop() answers the 5-minute default for ANY stop id.
     const path = {
         links: [
             { toStopId: 'b', km: 3, minutes: 10 },
@@ -827,18 +830,35 @@ check('clock', 'a run times each stop from its departure, and stands only where 
         ],
         stopOffsets: [{ stopId: 'a', km: 0, minutes: 0 }]
     };
-    const route = { stopRefs: [{ id: 'a' }, { id: 'b', isEndStop: true }, { id: 'c' }, { id: 'b' }, { id: 'a' }] };
     const legs = [{ legIndex: 0, stops: ['a', 'b', 'c'] }, { legIndex: 1, stops: ['c', 'b', 'a'] }];
+    const route = { stopRefs: [{ id: 'a' }, { id: 'b' }, { id: 'c', isEndStop: true }, { id: 'b' }, { id: 'a' }] };
     const offsets = stopClockOffsets(route, path, 18, legs);
     assert(JSON.stringify(offsets) === JSON.stringify([[0, 10, 20], [20, 35, 45]]),
         `offsets per leg: ${JSON.stringify(offsets)}`);
-    // Same stop, one time: the leg-1 row for c repeats leg 0's c, and b's second visit includes the
-    // standing time but b's first visit does not.
+    // Same stop, one time: the leg-1 row for c repeats leg 0's c, and b's second visit is a full
+    // b→c→b plus the stand at c, so the pause appears after c and not before it.
     assert(offsets[1][0] === offsets[0][2], 'the stop that closes a leg and opens the next is one place');
     assert(offsets[1][1] - offsets[0][1] === 25, 'second visit to b = 10 + 10 + 5 minutes of standing');
+    // The clock and the cycle are one rule (E2/E5): the pause the clock inserts is exactly the
+    // standing time routeDwell() charges, and the lap is the path's own 40 minutes.
+    assert(routeDwell(route).totalMinutes === 5, 'one end stop, one 5-minute pause');
+    assert(offsets.flat()[offsets.flat().length - 1] - 40 === routeDwell(route).totalMinutes,
+        'the clock inserts the same standing time the cycle is built from');
+    // A leg boundary the route does not mark as an end stop is not a turn: no invented stand.
+    const unmarked = { stopRefs: [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'b' }, { id: 'a' }] };
+    assert(routeDwell(unmarked).totalMinutes === 0, 'no end stops, no standing in the cycle');
+    assert(JSON.stringify(stopClockOffsets(unmarked, path, 18, legs)) === JSON.stringify([[0, 10, 20], [20, 30, 40]]),
+        'a leg boundary that is not an end stop adds nothing');
+    // Standing at the stop the run DEPARTS from happens before t=0 (it is in the cycle, between
+    // runs), so it must not push every stop of this run later.
+    const originOnly = { stopRefs: [{ id: 'a', isEndStop: true }, { id: 'b' }, { id: 'c' }, { id: 'b' }, { id: 'a' }] };
+    const fromOrigin = stopClockOffsets(originOnly, path, 18, legs);
+    assert(routeDwell(originOnly).totalMinutes === 5, 'the origin stand is still part of the cycle');
+    assert(JSON.stringify(fromOrigin) === JSON.stringify([[0, 10, 20], [20, 30, 40]]),
+        'and it moves no stop inside the run: the run still ends at the lap');
     assert(stopClockOffsets(route, { links: [] }, 18, legs) === null,
         'a route with no timed path must have no clock, not a clock of 00:00');
-    return 'leg 1 runs 20 → 35 → 45: one time per place, standing counted once, after it';
+    return 'leg 1 runs 20 → 35 → 45: one time per place, standing where routeDwell charges it, after it';
 });
 
 // ── Dwell, from the riders at the stop ───────────────────────
