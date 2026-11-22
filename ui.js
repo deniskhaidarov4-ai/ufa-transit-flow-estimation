@@ -146,6 +146,8 @@ export function syncSlidersToDOM() {
     if (document.getElementById('model_speed')) document.getElementById('model_speed').value = state.modelConstants.speedKmH;
     if (document.getElementById('model_wait')) document.getElementById('model_wait').value = state.modelConstants.waitTimeMin;
     if (document.getElementById('model_scale')) document.getElementById('model_scale').value = state.modelConstants.gravityScale;
+    if (document.getElementById('model_observedTripKm')) document.getElementById('model_observedTripKm').value = state.modelConstants?.observedTripKm ?? '';
+    if (typeof window.refreshObservedTripStatus === 'function') window.refreshObservedTripStatus();
     
     // v6: eight per-category ghost/attraction divisors.
     const ghostScaleKeys = ['office', 'retail', 'factory', 'health', 'edu', 'park', 'culture', 'transport'];

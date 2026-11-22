@@ -94,7 +94,28 @@ const PAYLOAD_MIGRATIONS = {
     // the step above: the field is materialised by `normalizeRouteOperatingFields`, which runs for
     // every payload whatever its version, so the real work is not version-specific. Nothing reads
     // it yet — dwell only reaches a journey time when that slice lands.
-    11: (payload) => payload
+    11: (payload) => payload,
+    // v12 -> v13: the observed average bus trip length (modelConstants.observedTripKm). This is the
+    // step that makes the version history honest about a field that IS persisted. It does not need
+    // to be version-specific work — it normalises whatever the payload has — but it is written as a
+    // real migration rather than a pass-through so the record says what changed on disk: every
+    // workspace now carries the field, with `null` meaning "never measured".
+    //
+    // Inert by construction: nothing reads observedTripKm until the peaked distance-decay form is
+    // selected, and the shipped form is `power`. A workspace loaded through this step produces
+    // exactly the numbers it produced before it, which is the acceptance gate.
+    12: (payload) => {
+        if (!payload || typeof payload !== 'object') return payload;
+        const constants = payload.modelConstants && typeof payload.modelConstants === 'object'
+            ? payload.modelConstants
+            : {};
+        const raw = Number(constants.observedTripKm);
+        payload.modelConstants = {
+            ...constants,
+            observedTripKm: Number.isFinite(raw) && raw > 0 ? raw : null
+        };
+        return payload;
+    }
 };
 
 // Routes carry the operating model opt-in. Kept out of the version step so it also

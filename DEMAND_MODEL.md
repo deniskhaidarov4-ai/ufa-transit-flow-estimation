@@ -420,14 +420,17 @@ add a field only when a reader and writer exist.
   `hydration.js` and `workspace.js`) and turns a stored scalar into eight copies of itself, so
   an old workspace loads and produces identical numbers. `migrateWorkspacePayload()` normalises
   the field unconditionally, so a current-version payload with a missing key is repaired rather
-  than producing a NaN divisor. (`SCHEMA_VERSION` became 6 at that point; it is 12 now.)
-- **v7 → v12 (2.4.1 → 2.4.2)**, one bump per added field group: pattern library and day types (v7),
+  than producing a NaN divisor. (`SCHEMA_VERSION` became 6 at that point; it is 13 now.)
+- **v7 → v13 (2.4.1 → now)**, one bump per added field group: pattern library and day types (v7),
   timing overrides (v8), vehicle library (v9), segment times (v10), fleet-derived service
-  (`fleetSize`, v11), and **per-route fare collection (v12)**. Each is additive and tolerant: a
-  payload without the field takes the default, unknown fields are preserved, and the chain in
-  `workspaceMigrations.js` is `[4,5,6,7,8,9,10,11]` — the v11 step is a pass-through because the
-  real work happens in `normalizeRouteOperatingFields` / `hydration.js`.
-- **v12 is newer than the deployed production build.** A workspace exported from this branch cannot
+  (`fleetSize`, v11), per-route fare collection (v12), and **the observed trip length** (v13,
+  `modelConstants.observedTripKm`). Each is additive and tolerant: a payload without the field takes
+  the default, unknown fields are preserved, and the chain in `workspaceMigrations.js` is now
+  `[4,5,6,7,8,9,10,11,12]` — the v11 step is a pass-through because the real work happens in
+  `normalizeRouteOperatingFields` / `hydration.js`; v12 is the same shape of pass-through for fare
+  collection; **v13 is a real step** because the field is persisted and every workspace should now
+  carry it, with `null` meaning "never measured".
+- **v13 is newer than the deployed production build.** A workspace exported from this branch cannot
   be opened by `v2.4.1.3`; do not trade exports across the two before the release.
 - When further persistence is required, add fields to the same payload and bump again with a
   tolerant migration: missing fields take defaults, unknown fields are preserved.
@@ -695,6 +698,26 @@ length, from the department's own boarding data - *before* a comparison run, and
 repeated with shifted numbers until the map looks right. If the model's implied trip length disagrees
 with the observed one, the model is wrong; the answer is not to move the parameters.
 
+**Where that figure lives (schema v13).** The department does not have this measurement yet, and may
+never have it, so the figure has a home rather than a promise: **Model Settings -> "Observed Trip
+Length"**, persisted as `modelConstants.observedTripKm`, empty by default. Leaving it empty is a
+first-class state and the app says so out loud ("Not measured"). With a value entered, the peak of
+the peaked form is **derived** from it - `peakMin = km / speed × 60 + wait` - so nobody types a peak
+by hand, and `getDeterrence()` reports where the peak came from:
+
+| source | meaning |
+|---|---|
+| `default` | the shipped `power` form is in use; the anchor is irrelevant |
+| `observed` | the peak came from a measured trip length |
+| `explicit` | a measurement run overrode the anchor on purpose |
+| `assumed` | no measurement exists; the peak is a documented placeholder and is labelled as one |
+
+One measurement anchors one number: it fixes the peak and **not** the decay beyond it, which needs a
+second observation (for instance the share of trips longer than X km). `window.calibrationCheck()` in
+the console reports the observed figure, the model's implied board-to-board trip length and a verdict
+against a stated ±15% tolerance - a rule set in advance rather than a judgement made after seeing the
+numbers.
+
 **Measured, both forms, same population and rate:**
 
 | | power | peaked (20 min, 0.05) |
@@ -722,6 +745,23 @@ current routes cannot reach at all.** That is a network finding, not a modelling
 means the deterrence fix and the place-based destination set are complementary: the peaked form pushes
 demand toward real activity, and choosing among served places is what stops the far end of that push
 from being unserved attraction in an industrial zone with no stop.
+
+### 11.3a What this section does NOT license (owner's caveat, 2026-02-19)
+
+Read every figure above as a property of *this* build against *this* dataset, not as a statement about
+Ufa. The owner's ruling, recorded because it is easy to lose in a table of percentages:
+
+- **The route network is incomplete.** Four current routes are modelled. "The network cannot reach a
+  share of modelled attraction" means these four routes, today, not the city's network.
+- **The data are limited and incomplete in many ways** - population, POI mix, attraction weights. A
+  change in those inputs moves every number in 11.1-11.3, and the ordering of the two forms is not
+  guaranteed to survive it.
+- **No far-going conclusions.** The comparison establishes that the shape of distance decay is a real
+  lever that no coefficient can substitute for; it does not establish which form Ufa needs. That
+  question needs the observed trip length (§11.2) and, ideally, a complete route network.
+- **Calibration is deferred** until the app is finished. The switch stays experimental, `power` stays
+  the default, and nothing in this section should be quoted in a report about the city without the
+  three caveats above attached.
 
 Route-level ridership and the observed 1-5 load levels are the comparison still outstanding: toggle
 the switch, reopen the diagnostics, and read both columns against the field data. Nothing becomes the
@@ -753,14 +793,16 @@ of the same data is worth knowing about before anyone quotes it.
 
 ### 11.5 Verification of this section
 
-- `node dev/verify.mjs` - 80/80 modules parse, 69 link, 0 broken, **6/6 model invariants**, including
-  the deterrence check (default reproduces `c^-1.3` at six travel times, the peaked form peaks where
-  told, degenerate input falls back to the documented defaults, a bad travel time drops out).
-- `devtests.html` - **121 checks, 0 failed, run in a real browser** (the master chat had meanwhile
-  deleted three obsolete desire-line checks, 119 -> 116; five new ones bring it to 121). The five:
-  a place's role under both bases, every cell assigned to its nearest place with the totals closing,
-  tile shade variation, trade read from the day vs the window, and the deterrence forms with a
-  conserved control total.
+- `node dev/verify.mjs` - 81/81 modules parse, 70 link, 0 broken, **7/7 model invariants**, including
+  the deterrence check and the anchor check (measured -> `observed`, nothing measured -> `assumed`
+  with a real minute reported, explicit override -> `explicit`, cleared -> back to `power`).
+- `devtests.html` - **124 checks, 0 failed, run in a real browser**. The nine new ones: a place's role
+  under both bases, every cell assigned to its nearest place with the totals closing, tile shade
+  variation, trade read from the day vs the window, the deterrence forms with a conserved control
+  total, the anchor converting a measured distance to a travel time and refusing to invent one, the
+  calibration report separating agreement from a wrong shape from no measurement, **the v13 migration**
+  (field present, `null` by default, every other constant byte-identical, idempotent, junk repaired to
+  `null`), and the v7 compatibility check extended so the new field is the only permitted difference.
 - The Places layer was exercised on the real workspace in the browser, not just asserted: it reports
   **119 places covering 3,613 cells** (14 produce / 21 attract / 84 both by the model's trade), the
   markers appear and are clickable, and switching the layer away removes all 119 of them and nothing

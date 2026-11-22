@@ -512,6 +512,42 @@ document.getElementById('model_scale')?.addEventListener('change', (e) => {
     drawAllRoutes(); recalculateModel(); saveState();
 });
 
+// ── The one external anchor: observed average bus trip length ──
+// Empty is the resting state and must stay honest: it clears the field rather than inventing a
+// number, and the status line says "not measured" instead of showing a placeholder as if it were a
+// calibration. The value only affects the peaked distance-decay form, which is not the one in use.
+function refreshObservedTripStatus() {
+    const el = document.getElementById('observedTripStatus');
+    if (!el) return;
+    const km = Number(state.modelConstants?.observedTripKm);
+    const speed = Number(state.modelConstants?.speedKmH) || 18;
+    const wait = Number.isFinite(Number(state.modelConstants?.waitTimeMin)) ? Number(state.modelConstants.waitTimeMin) : 1.5;
+    if (!(Number.isFinite(km) && km > 0)) {
+        el.innerHTML = '<b>Not measured.</b> The peaked distance-decay form would use a placeholder peak; nothing in the model is anchored to an observation yet.';
+        return;
+    }
+    const minutes = (km / speed) * 60 + wait;
+    el.innerHTML = `<b>${km.toFixed(2)} km</b> ≈ <b>${minutes.toFixed(1)} min</b> at ${speed} km/h with ${wait} min wait. `
+        + 'The peaked form would peak here. Its decay beyond the peak stays an assumption — one measurement anchors one number.';
+}
+
+document.getElementById('model_observedTripKm')?.addEventListener('change', (e) => {
+    const raw = String(e.target.value || '').trim();
+    const v = raw === '' ? null : parseFloat(raw);
+    if (v !== null && (isNaN(v) || v <= 0)) {
+        e.target.value = state.modelConstants.observedTripKm ?? '';
+        refreshObservedTripStatus();
+        return;
+    }
+    state.modelConstants.observedTripKm = v;
+    if (typeof window.setObservedTripKm === 'function') window.setObservedTripKm(v);
+    refreshObservedTripStatus();
+    // No repaint and no recalculation: the value cannot move a number while the power form is in use,
+    // and pretending to recompute would imply it had.
+    saveState();
+});
+window.refreshObservedTripStatus = refreshObservedTripStatus;
+
 // v6: eight per-category ghost/attraction divisors (was one global input).
 // Each edit bumps the grid signature, so computeEffectiveGrids recomputes and the
 // overlay/zone caches invalidate — a per-category edit must not reuse a stale grid.

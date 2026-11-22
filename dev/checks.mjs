@@ -11,8 +11,9 @@
 
 import './env.mjs';                 // browser globals first: state.js assigns window.state
 import assert from 'node:assert/strict';
-import { buildDemandPlaceOD } from '../demandwiring.js';
+import { buildDemandPlaceOD, setDeterrence, getDeterrence, setObservedTripKm } from '../demandwiring.js';
 import { deterrenceWeight, resolveDeterrence, DEFAULT_DETERRENCE, SUPPORTED_DETERRENCE_FORMS } from '../demandmodel.js';
+import { anchorPeakMinutes, meanTourLengthKm, calibrationReport } from '../calibration.js';
 import { tourFlows, partnerZoneFlows, partnerCellColour } from '../desireLines.js';
 import { periodWindows, activePeriodId } from '../allocation.js';
 import { DEFAULT_PERIODS } from '../periods.js';
@@ -182,6 +183,48 @@ check('the deterrence forms, and the one that is switched on', () => {
     }
     assert.deepEqual(SUPPORTED_DETERRENCE_FORMS, ['power', 'peaked'], 'the list of forms is the switch surface');
     return 'power unchanged · peaked peaks at 20 min · done';
+});
+
+check('the calibration anchor is one observation, and it stays unmeasured until it exists', () => {
+    // A single external measurement can anchor the PEAK of the peaked form and nothing else. The
+    // check that matters most is the negative one: "not measured" must never become a number, because
+    // an app that anchors itself to a placeholder and then reports agreement is worse than one that
+    // says it has not been calibrated.
+    assert.equal(anchorPeakMinutes({ observedTripKm: null }), null, 'an unmeasured anchor must stay null');
+    assert.equal(anchorPeakMinutes({ observedTripKm: 0 }), null, 'zero is not a measurement');
+    assert.equal(anchorPeakMinutes({ observedTripKm: 'about six' }), null, 'text is not a measurement');
+    const minutes = anchorPeakMinutes({ observedTripKm: 5.4, speedKmH: 18, waitTimeMin: 1.5 });
+    assert.ok(Math.abs(minutes - 19.5) < 1e-9, `5.4 km at 18 km/h with 1.5 min wait is 19.5 min, got ${minutes}`);
+
+    // The implied length must be what the model does, not what it was told: two places 6 km apart.
+    const places = [
+        { id: 'a', centroid: { lat: 54.70, lon: 55.90 } },
+        { id: 'b', centroid: { lat: 54.70 + 6 / 111.32, lon: 55.90 } }
+    ];
+    const wiring = { ready: true, tourMatrix: { a: { b: 100 }, b: { a: 100 } } };
+    const implied = meanTourLengthKm(wiring, places);
+    assert.ok(Math.abs(implied.meanKm - 6) < 0.05, `implied length should be 6 km, got ${implied.meanKm}`);
+    assert.equal(calibrationReport({ wiring, places, observedTripKm: 6 }).verdict, 'agrees');
+    assert.equal(calibrationReport({ wiring, places, observedTripKm: 12 }).verdict, 'too short');
+    assert.equal(calibrationReport({ wiring, places, observedTripKm: 3 }).verdict, 'too long');
+    assert.equal(calibrationReport({ wiring, places, observedTripKm: null }).verdict, 'unmeasured');
+    assert.equal(meanTourLengthKm({ ready: true, tourMatrix: {} }, places).ready, false, 'an empty matrix reports nothing');
+
+    // Every deterrence readout must carry an actual peak, including the placeholder case: a report
+    // that says "peaked" without a minute is how a placeholder gets quoted as a calibration.
+    setObservedTripKm(null);
+    const assumed = setDeterrence({ form: 'peaked' });
+    assert.equal(assumed.source, 'assumed', 'with nothing measured the peak is assumed');
+    assert.ok(Number.isFinite(assumed.peakMin) && assumed.peakMin > 0, `an assumed peak must still report a minute, got ${assumed.peakMin}`);
+    setObservedTripKm(5.4);
+    const observed = getDeterrence();
+    assert.equal(observed.source, 'observed', 'a measurement must become the anchor');
+    assert.ok(Math.abs(observed.peakMin - 19.5) < 1e-9, `5.4 km at 18 km/h should anchor 19.5 min, got ${observed.peakMin}`);
+    const explicit = setDeterrence({ form: 'peaked', peakMin: 12 });
+    assert.equal(explicit.source, 'explicit', 'a measurement run must be able to override the anchor');
+    setObservedTripKm(null);
+    assert.equal(setDeterrence({ form: 'power' }).form, 'power', 'and the shipped form must come back');
+    return 'peak anchored by measurement only · 6 km implied checks out';
 });
 
 const failed = results.filter(r => !r.ok);

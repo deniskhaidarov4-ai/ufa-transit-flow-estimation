@@ -145,6 +145,19 @@
             </div>
 
             <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
+            <h4 style="margin: 0; font-size: 14px; color: #495057;">📏 Observed Trip Length (calibration anchor)</h4>
+            <div class="weight-grid">
+                <span>Avg bus trip (km)</span><input type="number" id="model_observedTripKm" value="" step="0.1" min="0" placeholder="not measured">
+            </div>
+            <div class="hint" id="observedTripHint" style="font-size: 11px; padding: 8px;">
+                Leave empty until the department measures it: the average distance a passenger actually
+                rides, boarding to alighting. When it is set, the peaked distance-decay form peaks at that
+                trip length instead of a placeholder, and the app can report whether its own implied trip
+                length agrees. It does not change anything while the current decay form is in use.
+            </div>
+            <div class="hint" id="observedTripStatus" style="font-size: 11px; padding: 8px;"></div>
+
+            <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
             <h4 style="margin: 0; font-size: 14px; color: #495057;">📐 Trip Length Penalty</h4>
             <div class="weight-grid">
                 <span>Min cutoff (km)</span><input type="number" id="tp_minKm" value="0.4" step="0.05" min="0">

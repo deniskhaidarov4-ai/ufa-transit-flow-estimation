@@ -25,11 +25,16 @@ export { POI_CATEGORIES };
 // v11 = fleet-derived service: the depot states its bus count and the headway is cycle ÷ buses,
 //      derived on every read and never stored (owner, 2026-02-19). Additive: a service with
 //      `fleetSize: null` behaves exactly as before, and the departure list is byte-identical.
+// v13 = the observed average bus trip length, the one external anchor the distance-decay shape has
+//      (modelConstants.observedTripKm). Additive and inert: null means "never measured", nothing in
+//      the model reads it, and the shipped `power` decay form ignores it entirely. It exists so the
+//      figure has a home if the department ever measures it, instead of a console variable that
+//      nobody writes down. See DEMAND_MODEL.md §11.2.
 // v12 = fare collection per route: 'exit' (default), 'entry' or 'moving', which decides how many
 //      seconds a passenger costs at the door (dwellModel.js). Additive and inert until dwell is
 //      wired into journey times: a workspace that never had the field loads with 'exit' on every
 //      route and keeps every number.
-export const SCHEMA_VERSION = 12;
+export const SCHEMA_VERSION = 13;
 
 // v6: how many non-residential people one unit of building of a given category
 // accounts for. Eight divisors, not one: a person in a factory catchment implies a
@@ -127,7 +132,7 @@ export const state = {
     _chunkCount: 0,  // stored chunk count of the loaded workspace (0 = single document)
     sliders: { b0: 1.5, b1: 1.0, b2: 1.3 },
     tripPenalty: { minKm: 0.4, fullKm: 1.0 },
-    modelConstants: { speedKmH: 18.0, waitTimeMin: 1.5, gravityScale: 0.01 },
+    modelConstants: { speedKmH: 18.0, waitTimeMin: 1.5, gravityScale: 0.01, observedTripKm: null },
     weights: { office: 3.5, retail: 2.0, factory: 2.0, health: 3.0, edu: 4.0, park: 1.0, culture: 2.0, transport: 5.0 },
     // v6: eight divisors, one per POI category (was a single global 200 before v6).
     // Read through ghostScaleFor(); write through normalizeGhostPopScale() on load.

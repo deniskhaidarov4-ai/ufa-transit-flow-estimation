@@ -101,6 +101,7 @@ import { demandBinThresholds, tripBin, TRIP_COLORS } from './demandBins.js';
 import { logitShares, proportionalShares, timePenalisedShares } from './allocationMath.js';
 import { cellSkew, tourFlows, partnerZoneFlows, partnerCellColour } from './desireLines.js';
 import { placeRole, placeTileColour, nearestPlaceIndex, buildPlacePartition, placeRoleCounts, placeTradeFlows, PLACE_ROLE_RGB, SKEW_TOLERANCE } from './placesLayer.js';
+import { anchorPeakMinutes, meanTourLengthKm, calibrationReport } from './calibration.js';
 import { encodeWorkspaceData, decodeWorkspaceData, encodeWorkspaceForStorage, decodeChunkedWorkspace, isChunkedManifest, sha256Hex, byteLength, describeStorageUsage, FIRESTORE_DOC_LIMIT, FIRESTORE_SAFE_BYTES, SHARD_THRESHOLD_BYTES, DEFAULT_CHUNK_CHARS } from './workspaceCodec.js';
 import { escapeHtml } from './utils.js';
 import { updateStorageMeter } from './storageMeter.js';
@@ -161,6 +162,15 @@ function withoutFareCollection(operators) {
             if (route && typeof route === 'object') delete route.fareCollection;
         }
     }
+    return copy;
+}
+
+// v13 added the calibration anchor to modelConstants. An old payload could not have carried it, so
+// the compatibility comparison strips it: the promise is that every field the old file HAD survives,
+// and that the new one appears with its documented empty value (null = never measured).
+function withoutObservedTripKm(constants) {
+    const copy = JSON.parse(JSON.stringify(constants || {}));
+    delete copy.observedTripKm;
     return copy;
 }
 
@@ -1363,6 +1373,11 @@ check('schema v7', 'an old workspace migrates additively, with every existing fi
                 'operators moved during migration (beyond the v12 fare field)');
             continue;
         }
+        if (key === 'modelConstants') {
+            assert(JSON.stringify(withoutObservedTripKm(after.modelConstants)) === JSON.stringify(before.modelConstants),
+                'modelConstants moved during migration (beyond the v13 anchor)');
+            continue;
+        }
         assert(JSON.stringify(after[key]) === JSON.stringify(before[key]), `${key} moved during migration`);
     }
     assert(after.patterns.length === 1 && after.patterns[0].id === DEFAULT_PATTERN_ID, 'the flat pattern must be added');
@@ -1755,8 +1770,8 @@ check('schema v11', 'fleet-derived service is additive: a stored service gains o
 });
 
 check('schema v10', 'standing time moves onto the end stops, and nothing else moves', () => {
-    assert(SCHEMA_VERSION === 12, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 12`);
-    assert(JSON.stringify(migrationVersions()) === '[4,5,6,7,8,9,10,11]', `migrations ${JSON.stringify(migrationVersions())}`);
+    assert(SCHEMA_VERSION === 13, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 13`);
+    assert(JSON.stringify(migrationVersions()) === '[4,5,6,7,8,9,10,11,12]', `migrations ${JSON.stringify(migrationVersions())}`);
 
     const before = {
         schemaVersion: 9,
@@ -1863,6 +1878,51 @@ check('dwell model', 'fare collection decides the seconds, and a run is not a da
     return 'on exit 2/5, on entry 5/2, on the move 2/2; per run, so frequency lowers dwell';
 });
 
+check('schema v13', 'the observed trip length gets a field, and no existing number moves', () => {
+    // The anchor only exists so a measured figure has a home. The gate is that adding it changes
+    // nothing: an old workspace must load with the field null, keep every other constant as it was,
+    // and be idempotent under a second pass. A workspace that already carries a measurement keeps it.
+    const before = {
+        schemaVersion: 12,
+        workspaceName: 'baseline',
+        modelConstants: { speedKmH: 17.5, waitTimeMin: 2, gravityScale: 0.02 },
+        sliders: { b0: 1.4, b1: 1.1, b2: 1.25 },
+        tripPenalty: { minKm: 0.3, fullKm: 1.0 },
+        stopDatabase: { s1: { lat: 54.7, lon: 55.9, name: 'A', population: 100 } },
+        operators: {}
+    };
+    const snapshot = JSON.stringify(before);
+    void snapshot;
+    const after = migrateWorkspacePayload(JSON.parse(JSON.stringify(before)));
+    assert(after.schemaVersion === SCHEMA_VERSION, `schemaVersion ${after.schemaVersion}`);
+    assert(after.modelConstants.observedTripKm === null, 'an unmeasured anchor must be null, not 0 and not undefined');
+    assert(after.modelConstants.speedKmH === 17.5 && after.modelConstants.waitTimeMin === 2 && after.modelConstants.gravityScale === 0.02,
+        'the existing travel-time constants must survive the bump untouched');
+    // Compare only what the OLD payload had: migration legitimately adds the v7 operating-model
+    // fields, and the promise here is narrower - every existing value survives and the new one is null.
+    for (const key of Object.keys(before)) {
+        if (key === 'schemaVersion') continue;
+        if (key === 'modelConstants') {
+            assert(JSON.stringify(withoutObservedTripKm(after.modelConstants)) === JSON.stringify(before.modelConstants),
+                'an existing travel-time constant moved during the bump');
+            continue;
+        }
+        assert(JSON.stringify(after[key]) === JSON.stringify(before[key]), `${key} moved during the bump`);
+    }
+    assert(JSON.stringify(Object.keys(after)).includes('observedTripKm') || after.modelConstants.observedTripKm === null,
+        'the anchor field must exist on the migrated payload');
+    assert(after.sliders.b2 === 1.25 && after.tripPenalty.minKm === 0.3, 'the model settings must not move');
+    const twice = migrateWorkspacePayload(JSON.parse(JSON.stringify(after)));
+    assert(JSON.stringify(twice) === JSON.stringify(after), 'a second pass must change nothing');
+
+    // A workspace that already has a measurement keeps it; junk is repaired to null, not to a number.
+    const measured = migrateWorkspacePayload({ schemaVersion: 12, modelConstants: { observedTripKm: 5.4 }, stopDatabase: {}, operators: {} });
+    assert(measured.modelConstants.observedTripKm === 5.4, 'a real measurement must survive');
+    const junk = migrateWorkspacePayload({ schemaVersion: 12, modelConstants: { observedTripKm: 'about six' }, stopDatabase: {}, operators: {} });
+    assert(junk.modelConstants.observedTripKm === null, 'junk must become null rather than a made-up number');
+    return 'v12 -> v13: observedTripKm on every workspace, defaulting to null; every other constant identical';
+});
+
 check('schema v12', 'every route gains a fare collection setting, and nothing else moves', () => {
     const before = {
         schemaVersion: 11,
@@ -1882,7 +1942,7 @@ check('schema v12', 'every route gains a fare collection setting, and nothing el
         }
     };
     const after = migrateWorkspacePayload(JSON.parse(JSON.stringify(before)));
-    assert(after.schemaVersion === 12, `schemaVersion ${after.schemaVersion}`);
+    assert(after.schemaVersion === SCHEMA_VERSION, `schemaVersion ${after.schemaVersion}`);
     assert(after.operators.op.routes.plain.fareCollection === 'exit', 'absent must default to exit');
     assert(after.operators.op.routes.chosen.fareCollection === 'entry', 'a legal value must survive');
     assert(after.operators.op.routes.junk.fareCollection === 'exit', 'junk must be repaired');
@@ -3438,6 +3498,48 @@ check('demand model', 'the deterrence form does not touch the day it is not usin
     assert(Math.abs(dayPower - dayPeaked) / dayPower < 1e-9,
         `the day must be conserved across forms: ${dayPower} vs ${dayPeaked}`);
     return `${Math.round(dayPower).toLocaleString()} tours either way · peak at 20 min`;
+});
+
+check('calibration', 'the anchor converts a measured distance to a travel time, and invents nothing', () => {
+    // One observation can anchor exactly one number. This is that number, and the important half of
+    // the test is that "not measured" stays not measured instead of quietly becoming a default.
+    assert(anchorPeakMinutes({ observedTripKm: 5.4, speedKmH: 18, waitTimeMin: 1.5 }) !== null, 'a measurement must anchor');
+    const a = anchorPeakMinutes({ observedTripKm: 5.4, speedKmH: 18, waitTimeMin: 1.5 });
+    assert(Math.abs(a - (5.4 / 18 * 60 + 1.5)) < 1e-9, `5.4 km at 18 km/h must be ${5.4 / 18 * 60 + 1.5} min, got ${a}`);
+    const slower = anchorPeakMinutes({ observedTripKm: 5.4, speedKmH: 12, waitTimeMin: 1.5 });
+    assert(slower > a, 'a slower network must put the same distance later in time');
+    for (const bad of [null, undefined, 0, -3, NaN, '']) {
+        assert(anchorPeakMinutes({ observedTripKm: bad }) === null,
+            `${JSON.stringify(bad)} must stay unmeasured rather than anchor the model to a made-up number`);
+    }
+    assert(anchorPeakMinutes({ observedTripKm: 5.4 }) > 0, 'missing speed must fall back to the documented default, not to zero');
+});
+
+check('calibration', 'the report separates agreement, a wrong shape, and no measurement at all', () => {
+    // Two places 6 km apart, 100 tours each way: the model's implied trip length is 6 km by
+    // construction, so any verdict other than "agrees against an observed 6" would be the bug.
+    const places = [
+        { id: 'a', centroid: { lat: 54.70, lon: 55.90 } },
+        { id: 'b', centroid: { lat: 54.70 + 6 / 111.32, lon: 55.90 } }
+    ];
+    const wiring = { ready: true, tourMatrix: { a: { b: 100 }, b: { a: 100 } } };
+    const implied = meanTourLengthKm(wiring, places);
+    assert(implied.ready && Math.abs(implied.meanKm - 6) < 0.05, `implied trip length should be 6 km, got ${implied.meanKm}`);
+
+    const agree = calibrationReport({ wiring, places, observedTripKm: 6, speedKmH: 18, waitTimeMin: 1.5 });
+    assert(agree.verdict === 'agrees', `6 km implied against 6 km observed must agree, got ${agree.verdict}`);
+    const tooShort = calibrationReport({ wiring, places, observedTripKm: 12, speedKmH: 18, waitTimeMin: 1.5 });
+    assert(tooShort.verdict === 'too short', `6 km implied against 12 km observed must read "too short", got ${tooShort.verdict}`);
+    const tooLong = calibrationReport({ wiring, places, observedTripKm: 3, speedKmH: 18, waitTimeMin: 1.5 });
+    assert(tooLong.verdict === 'too long', `6 km implied against 3 km observed must read "too long", got ${tooLong.verdict}`);
+    const unmeasured = calibrationReport({ wiring, places, observedTripKm: null });
+    assert(unmeasured.verdict === 'unmeasured' && unmeasured.differencePct === null,
+        'with nothing measured the report must say so, not score the model');
+    assert(calibrationReport({ wiring: { ready: false }, places, observedTripKm: 6 }).verdict === 'no model',
+        'with no model there is nothing to compare');
+    // An empty model must not divide by zero on its way to a verdict.
+    const empty = meanTourLengthKm({ ready: true, tourMatrix: {} }, places);
+    assert(empty.ready === false && empty.meanKm === 0 && empty.tours === 0, 'an empty matrix must report nothing, not NaN');
 });
 
 accessorSuites().catch(e => {

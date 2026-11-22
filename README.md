@@ -55,7 +55,7 @@ origins to the browser, with separate module caches.
 node dev/verify.mjs          # 67 modules link, 5 model invariants — no browser needed
 ```
 
-and, in the browser, `http://localhost:8352/devtests.html` — the full suite (121 checks),
+and, in the browser, `http://localhost:8352/devtests.html` — the full suite (124 checks),
 which is the authority for model behaviour. It also pins the golden accessor digests, so an
 unintended change in how the grids are read fails loudly.
 

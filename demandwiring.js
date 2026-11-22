@@ -17,8 +17,9 @@
 import { getDistance } from './geo.js';
 import { tripLengthMultiplier } from './utils.js';
 import { computeDemandZones } from './demandzones.js';
-import { streamOriginTours } from './demandmodel.js';
+import { streamOriginTours, DEFAULT_DETERRENCE } from './demandmodel.js';
 import { placePeriodShareTable, periodSignature, journeyShiftSlots, departureSlotShares } from './demandPeriods.js';
+import { anchorPeakMinutes } from './calibration.js';
 import { state } from './state.js';
 
 export const DEMAND_WIRING_VERSION = 1;
@@ -68,8 +69,58 @@ function initialDeterrence() {
     }
 }
 
+/**
+ * Turn a deterrence request into the configuration the core reads.
+ *
+ * Where the peak comes from, in order of authority:
+ *   1. an explicit `peakMin` in the request - for a measurement run, never for the app;
+ *   2. the OBSERVED average bus trip length (modelConstants.observedTripKm), converted to a travel
+ *      time with the model's own speed and wait. This is the only anchor that is evidence;
+ *   3. the documented placeholder (DEFAULT_DETERRENCE.peakMin), if nothing has been measured.
+ * The chosen source is carried on the result so every readout can say which one is in force instead
+ * of presenting a placeholder as a calibration.
+ */
+function anchoredDeterrence(request) {
+    const source = request && typeof request === 'object' ? request : {};
+    if (source.form !== 'peaked') return { form: 'power', source: 'default' };
+    const constants = state?.modelConstants || {};
+    const explicit = Number(source.peakMin);
+    if (Number.isFinite(explicit) && explicit > 0) {
+        const decay = Number(source.decay);
+        return {
+            form: 'peaked',
+            peakMin: explicit,
+            decay: Number.isFinite(decay) && decay > 0 ? decay : undefined,
+            source: 'explicit'
+        };
+    }
+    const observed = Number(constants.observedTripKm);
+    const anchored = Number.isFinite(observed) && observed > 0
+        ? anchorPeakMinutes({ observedTripKm: observed, speedKmH: constants.speedKmH, waitTimeMin: constants.waitTimeMin })
+        : null;
+    if (anchored != null) {
+        const decay = Number(source.decay);
+        return {
+            form: 'peaked',
+            peakMin: anchored,
+            decay: Number.isFinite(decay) && decay > 0 ? decay : undefined,
+            source: 'observed'
+        };
+    }
+    const decay = Number(source.decay);
+    // The placeholder is returned as a VALUE, not left implicit: a readout that says "peaked" without
+    // saying at which minute is how a placeholder ends up quoted as if it were a calibration.
+    return {
+        form: 'peaked',
+        peakMin: DEFAULT_DETERRENCE.peakMin,
+        decay: Number.isFinite(decay) && decay > 0 ? decay : undefined,
+        source: 'assumed'
+    };
+}
+
 export function getDeterrence() {
-    return { ..._deterrence };
+    // Resolved on read so a change to the observed trip length cannot leave a stale peak behind.
+    return { ...anchoredDeterrence(_deterrence) };
 }
 
 /** Switch the deterrence form. Invalid input falls back to the current form rather than guessing. */
@@ -82,16 +133,38 @@ export function setDeterrence(next) {
             decay: Number(next.decay) > 0 ? Number(next.decay) : undefined
         }
         : { form: 'power' };
-    const changed = deterrenceSignature(resolved) !== deterrenceSignature(_deterrence);
+    const changed = deterrenceSignature(resolved) !== deterrenceSignature(_deterrence)
+        || observedAnchorSignature() !== deterrenceSignature(anchoredDeterrence(resolved));
     _deterrence = resolved;
     if (changed) _cache = { sig: null, result: null };
     return getDeterrence();
 }
 
+/**
+ * Record (or clear) the OBSERVED average bus trip length - boarding to alighting - and drop anything
+ * cached against the previous anchor. Passing null, an empty string or a non-positive number clears
+ * it back to "never measured", which is the honest resting state: an unmeasured anchor must not
+ * linger as a number the app then reports as if it had been observed.
+ */
+export function setObservedTripKm(km) {
+    const n = Number(km);
+    const value = Number.isFinite(n) && n > 0 ? n : null;
+    if (!state.modelConstants) state.modelConstants = {};
+    const changed = (state.modelConstants.observedTripKm ?? null) !== value;
+    state.modelConstants.observedTripKm = value;
+    if (changed) _cache = { sig: null, result: null };
+    return getDeterrence();
+}
+
+/** The peak actually in force, including an anchor that arrived from the workspace rather than a call. */
+function observedAnchorSignature() {
+    return deterrenceSignature(anchoredDeterrence(_deterrence));
+}
+
 function deterrenceSignature(deterrence = _deterrence) {
-    return deterrence?.form === 'peaked'
-        ? `peaked:${deterrence.peakMin ?? 'default'}:${deterrence.decay ?? 'default'}`
-        : 'power';
+    if (deterrence?.form !== 'peaked') return 'power';
+    const peak = Number(deterrence.peakMin);
+    return `peaked:${Number.isFinite(peak) && peak > 0 ? peak.toFixed(4) : 'default'}:${deterrence.decay ?? 'default'}`;
 }
 
 function decayExponent() {
@@ -170,7 +243,7 @@ function wireSignature(places, zones) {
     // the cached legs happen, so reusing the cached matrices would quietly serve the old
     // day's clock. Flat profiles make the split identical, but the signature must not rely
     // on that — slice (c) switches real profiles on behind the same cache.
-    return `v${DEMAND_WIRING_VERSION}|rate=${_rate}|e=${decayExponent()}|walk=${_maxAccessWalkKm}|z=${zones?.signature || 'none'}|p=${placeSignature(places)}|${periodSignature()}|d=${deterrenceSignature()}`;
+    return `v${DEMAND_WIRING_VERSION}|rate=${_rate}|e=${decayExponent()}|walk=${_maxAccessWalkKm}|z=${zones?.signature || 'none'}|p=${placeSignature(places)}|${periodSignature()}|d=${observedAnchorSignature()}`;
 }
 
 /**
@@ -480,4 +553,5 @@ if (typeof window !== 'undefined') {
     window.getDemandPlaceOD = getDemandPlaceOD;
     window.setDeterrence = setDeterrence;
     window.getDeterrence = getDeterrence;
+    window.setObservedTripKm = setObservedTripKm;
 }
