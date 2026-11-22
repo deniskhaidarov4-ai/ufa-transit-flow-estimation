@@ -158,12 +158,16 @@ export function buildRouteCapacity(opKey, routeKey, od) {
         return { available: false, routeKey, reason: 'this route has no allocated segments in this window' };
     }
 
+    // Name the day type in the refusal. "No service described" beside an editor that is plainly
+    // filled in is otherwise impossible to diagnose: a service can exist for another day type (an
+    // override with no `base`), and the model only runs the active one.
+    const dayType = state.activeDayTypeId || 'default';
     const { spec, source } = resolveService(route, state.activeDayTypeId);
     if (!spec) {
         return {
             available: false, routeKey,
-            reason: 'no service described for this route, so it has no capacity',
-            fix: 'Describe a frequency or timetable in 🕐 Route service.'
+            reason: `no service described for this route on the active day type (${dayType}), so it has no capacity`,
+            fix: `Describe a frequency or timetable in 🕐 Route service, or give day type "${dayType}" a service.`
         };
     }
 
