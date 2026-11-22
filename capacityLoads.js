@@ -105,10 +105,14 @@ function legRows(leg) {
  *         order. A run walks every leg in sequence, so the load carries across an end stop.
  * `vehicle`: the route's assigned vehicle record, or null. Null means capacity is UNKNOWN, not zero:
  *         head counts are still reported, levels and unmet demand are not invented.
+ * `stopOffsets`: one array per leg of minutes FROM THE DEPARTURE to each stop of that leg
+ *         (routeCapacity.stopClockOffsets). Optional: without it every stop's `minute` is null, so a
+ *         route with no timed path shows no clock rather than a plausible-looking one. Schedule, not
+ *         demand — it changes no head count.
  *
  * Returns floats for conservation and never rounds: the display rounds, the arithmetic does not.
  */
-export function perDepartureLoads({ legs, departures, window, vehicle } = {}) {
+export function perDepartureLoads({ legs, departures, window, vehicle, stopOffsets } = {}) {
     const caps = vehicleCapacities(vehicle);
     const capacityKnown = caps.total > 0;
     const { entries, tailWeight } = departureWeights(departures, window);
@@ -148,9 +152,12 @@ export function perDepartureLoads({ legs, departures, window, vehicle } = {}) {
         let worstUnmet = null;
         const legRowsOut = [];
 
-        for (const leg of legsInOrder) {
+        for (let legPosition = 0; legPosition < legsInOrder.length; legPosition++) {
+            const leg = legsInOrder[legPosition];
+            const offsets = Array.isArray(stopOffsets) ? stopOffsets[legPosition] : null;
             const stopsOut = [];
-            for (const row of leg.rows) {
+            for (let stopPosition = 0; stopPosition < leg.rows.length; stopPosition++) {
+                const row = leg.rows[stopPosition];
                 const alight = Math.min(onboard, row.alight * entry.weight);
                 const arriving = onboard - alight;
                 const wants = row.board * entry.weight;
@@ -168,8 +175,12 @@ export function perDepartureLoads({ legs, departures, window, vehicle } = {}) {
                     worstUnmet = { stopId: row.stopId, count: refused };
                 }
 
+                const offset = Array.isArray(offsets) ? offsets[stopPosition] : null;
                 stopsOut.push({
                     stopId: row.stopId,
+                    // When the bus is at this stop: the departure minute plus the run's own running
+                    // time to here. Null when the route has no timed path (never a guess).
+                    minute: Number.isFinite(offset) ? entry.minute + offset : null,
                     alighted: alight,
                     arriving,
                     wanted: wants,
@@ -278,6 +289,7 @@ export function displayDeparture(departure, vehicle = null) {
             const onboard = roundedIn - roundedOut;
             stops.push({
                 stopId: stop.stopId,
+                minute: Number.isFinite(stop.minute) ? stop.minute : null,
                 in: roundedIn - prevIn,
                 out: roundedOut - prevOut,
                 onboard,

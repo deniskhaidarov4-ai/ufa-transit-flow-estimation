@@ -110,7 +110,7 @@ import { vehicleCapacities, levelBands, assessLoad, loadLevel, maxReachableLevel
          capacityRuleHolds, levelLabels, isSeatsOnly, ESTIMATE_PAX_PER_M2 } from './demandLevels.js';
 import { perDepartureLoads, departureWeights, windowCapacity, displayDeparture,
          ARRIVAL_ASSUMPTION, LOWER_BOUND_NOTE } from './capacityLoads.js';
-import { buildRouteCapacity } from './routeCapacity.js';
+import { buildRouteCapacity, stopClockOffsets } from './routeCapacity.js';
 import { SLOT_MINUTES, SLOTS_PER_DAY, DEFAULT_FLAT_WINDOW, MAX_BLOCKS_PER_DIRECTION,
          timeToMinutes, minutesToTime, snapMinutes, slotOf, flatBlocks, normalizeBlocks,
          validateBlocks, validateProfileDirections, blocksToSlots, blockBoundaries,
@@ -750,6 +750,19 @@ check('capacity', 'the panel report takes capacity from the vehicle and the flee
     state.period = 'daily';
     assert(buildRouteCapacity('Op', 'R', od).window.label === 'Whole day', 'daily must read Whole day');
 
+    // The clock on the row: a run leaves its first stop at the departure minute and reaches each later
+    // stop after the route's own per-link times, so this table, the service editor and the movement
+    // preview cannot disagree about when the fifth stop is reached.
+    const timed = report.loads.departures[0];
+    const timedFirst = timed.legs[0].stops[0];
+    const timedLast = timed.legs[timed.legs.length - 1].stops.slice(-1)[0];
+    assert(timedFirst.minute === timed.minute,
+        `the first stop is at the departure minute: ${timedFirst.minute} vs ${timed.minute}`);
+    assert(timedLast.minute > timedFirst.minute,
+        `the last stop must come later than the first: ${timedLast.minute} vs ${timedFirst.minute}`);
+    assert(displayDeparture(timed).legs[0].stops[0].minute === timedFirst.minute,
+        'the printed row must carry the same clock the report does');
+
     // No vehicle: capacity is UNKNOWN, and the report says so rather than reporting zero passengers.
     state.vehicleLibrary = [];
     const unknown = buildRouteCapacity('Op', 'R', od);
@@ -761,6 +774,37 @@ check('capacity', 'the panel report takes capacity from the vehicle and the flee
 
     Object.assign(state, saved);
     return `12 departures x 40 places = 480, ${Math.round(report.loads.totals.unmet)} left behind, fleet ${report.fleet.vehicles} = ceil(${report.fleet.cycleMinutes}/15)`;
+});
+
+// ── The clock along one run ──────────────────────────────────
+// Owner, 2026-02-20: *"Can we also see at what time the bus goes by the stop in the stop's row?"*
+// The time is schedule, not demand: departure minute + the links before the stop, from the same
+// per-link times the editor edits and the movement preview sweeps. Two things are easy to get wrong
+// and are pinned here: the end stop that CLOSES one leg and OPENS the next is one place (one time),
+// and the time a bus waits there belongs to the stops AFTER it, not to the stop itself.
+check('clock', 'a run times each stop from its departure, and stands only where it turns round', () => {
+    // 10-minute links: a→b→c→b→a, with b the end stop (default 5-minute standing).
+    const path = {
+        links: [
+            { toStopId: 'b', km: 3, minutes: 10 },
+            { toStopId: 'c', km: 3, minutes: 10 },
+            { toStopId: 'b', km: 3, minutes: 10 },
+            { toStopId: 'a', km: 3, minutes: 10 }
+        ],
+        stopOffsets: [{ stopId: 'a', km: 0, minutes: 0 }]
+    };
+    const route = { stopRefs: [{ id: 'a' }, { id: 'b', isEndStop: true }, { id: 'c' }, { id: 'b' }, { id: 'a' }] };
+    const legs = [{ legIndex: 0, stops: ['a', 'b', 'c'] }, { legIndex: 1, stops: ['c', 'b', 'a'] }];
+    const offsets = stopClockOffsets(route, path, 18, legs);
+    assert(JSON.stringify(offsets) === JSON.stringify([[0, 10, 20], [20, 35, 45]]),
+        `offsets per leg: ${JSON.stringify(offsets)}`);
+    // Same stop, one time: the leg-1 row for c repeats leg 0's c, and b's second visit includes the
+    // standing time but b's first visit does not.
+    assert(offsets[1][0] === offsets[0][2], 'the stop that closes a leg and opens the next is one place');
+    assert(offsets[1][1] - offsets[0][1] === 25, 'second visit to b = 10 + 10 + 5 minutes of standing');
+    assert(stopClockOffsets(route, { links: [] }, 18, legs) === null,
+        'a route with no timed path must have no clock, not a clock of 00:00');
+    return 'leg 1 runs 20 → 35 → 45: one time per place, standing counted once, after it';
 });
 
 // ── Dwell, from the riders at the stop ───────────────────────

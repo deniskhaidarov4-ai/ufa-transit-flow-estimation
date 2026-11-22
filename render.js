@@ -391,7 +391,7 @@ function capacityBlockHtml(report, selectedMinute) {
             if (multiLeg) {
                 const first = leg.stops.length ? leg.stops[0].stopId : null;
                 const last = leg.stops.length ? leg.stops[leg.stops.length - 1].stopId : null;
-                rows += `<tr><td colspan="6" class="capacity-leg">${escapeHtml(nm(first))} → ${escapeHtml(nm(last))}</td></tr>`;
+                rows += `<tr><td colspan="7" class="capacity-leg">${escapeHtml(nm(first))} → ${escapeHtml(nm(last))}</td></tr>`;
             }
             for (const stop of leg.stops) {
                 // A stop is shown when anything visible happened there — including a stop whose only
@@ -401,6 +401,7 @@ function capacityBlockHtml(report, selectedMinute) {
                 const levelText = stop.level == null ? '—' : formatLevel(stop.level, stop.passUp);
                 const levelClass = stop.passUp ? 'cap-level cap-level-top' : 'cap-level';
                 rows += `<tr><td>${escapeHtml(name)}</td>
+                    <td class="cap-time">${stop.minute == null ? '—' : clockLabel(stop.minute)}</td>
                     <td>${countOrDash(stop.in)}</td>
                     <td>${countOrDash(stop.out)}</td>
                     <td>${countText(stop.onboard)}</td>
@@ -409,7 +410,7 @@ function capacityBlockHtml(report, selectedMinute) {
             }
         }
     }
-    if (!rows) rows = `<tr><td colspan="6" class="hint">No boardings on the departures in this window.</td></tr>`;
+    if (!rows) rows = `<tr><td colspan="7" class="hint">No boardings on the departures in this window.</td></tr>`;
 
     const fleetLine = report.fleet && report.fleet.vehicles > 0
         ? `<b>${report.fleet.vehicles}</b> bus${report.fleet.vehicles === 1 ? '' : 'es'} needed (cycle ${countText(report.fleet.cycleMinutes)} min) · ${Number(report.fleet.busHours).toFixed(1)} bus-hours/day
@@ -443,6 +444,7 @@ function capacityBlockHtml(report, selectedMinute) {
         </div>
         <table class="capacity-table">
             <thead><tr><th>Stop</th>
+                <th title="When the bus is at this stop: the departure minute plus the route's own running time to here">Time</th>
                 <th title="People who got on at this stop on this departure">In</th>
                 <th title="People who got off at this stop on this departure">Out</th>
                 <th title="People on board when the bus leaves this stop">On board</th>
@@ -453,6 +455,12 @@ function capacityBlockHtml(report, selectedMinute) {
         <div class="hint small" style="margin-top:2px;">
             <b>In</b> boarded here · <b>Out</b> alighted here · <b>On board</b> leaving this stop — one departure, at each stop.
             Whole heads, rounded so the row adds up: <b>In − Out = the change in On board</b>.
+        </div>
+        <div class="hint small" style="margin-top:2px;">
+            <b>Time</b> is when the bus is at that stop: the departure minute plus the route's own per-link running
+            times. Because the bus stands at an end stop before it turns round, that pause is added to the stops
+            after it — the bus is <i>at</i> the end stop from its arrival and leaves after the wait. No dwell at
+            ordinary stops.
         </div>
         <div class="hint small" style="margin-top:4px;">
             ${chosen && chosen.passUp

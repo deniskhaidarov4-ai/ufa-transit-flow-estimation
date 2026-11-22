@@ -22,9 +22,9 @@
 import { state } from './state.js';
 import { findVehicle, resolveService } from './operatingModel.js';
 import { expandDepartures } from './serviceSchedule.js';
-import { routeDwell } from './stopDwell.js';
+import { routeDwell, dwellForStop } from './stopDwell.js';
 import { buildRouteProfile } from './routeProfile.js';
-import { routeFleet } from './busKinematics.js';
+import { routeFleet, stopArrivalMinutes } from './busKinematics.js';
 import { vehicleCapacities } from './demandLevels.js';
 import { DEFAULT_PERIODS } from './periods.js';
 import { perDepartureLoads, windowCapacity, ARRIVAL_ASSUMPTION, LOWER_BOUND_NOTE } from './capacityLoads.js';
@@ -47,6 +47,83 @@ function currentPeriodLabel() {
     const list = Array.isArray(state.periods) && state.periods.length ? state.periods : DEFAULT_PERIODS;
     const period = list.find(p => p && p.id === id);
     return period ? period.label : null;
+}
+
+/**
+ * When the bus is AT each stop of one run, as minute offsets from its departure.
+ *
+ * A run leaves its first stop at the departure minute and reaches each later stop after the links
+ * before it — routeProfile's own per-link times, the same figures the service editor and the
+ * movement preview use, so the three cannot disagree about when the fifth stop is reached. Where the
+ * bus STANDS between legs (an end stop) its dwell is added once, to the stops after it: the bus is at
+ * the end stop at T and leaves at T + dwell. The building block is busKinematics.stopArrivalMinutes,
+ * which is the one place that turns links into times; this function only aligns its result with the
+ * solver's legs (the end stop that closes one leg and opens the next is one place, so one time).
+ *
+ * Returns one array per leg, aligned to that leg's `stops`, or null when the route has no timed path:
+ * an untimed route gets an empty column, never a made-up clock.
+ */
+export function stopClockOffsets(route, path, speedKmH, legs) {
+    const arrivals = stopArrivalMinutes(0, path, speedKmH);
+    if (!arrivals.length) return null;
+    const list = Array.isArray(legs) ? legs : [];
+
+    // The run's stops in order, with the shared end stop counted once, and where it stands.
+    const sequence = [];
+    const standing = new Set();
+    list.forEach((leg, legIndex) => {
+        const stops = Array.isArray(leg && leg.stops) ? leg.stops : [];
+        for (const stopId of stops) {
+            if (!stopId) continue;
+            if (sequence[sequence.length - 1] !== stopId) sequence.push(stopId);
+        }
+        if (legIndex < list.length - 1) {
+            const at = sequence.lastIndexOf(stops[stops.length - 1]);
+            if (at >= 0) standing.add(at);
+        }
+    });
+
+    // Match the run's stops against the timed path in order (a waypoint the leg list skips is
+    // stepped over rather than shifting every later time).
+    const base = [];
+    let cursor = 0;
+    for (const stopId of sequence) {
+        let at = -1;
+        for (let k = cursor; k < arrivals.length; k++) {
+            if (arrivals[k].stopId === stopId) { at = k; break; }
+        }
+        base.push(at >= 0 ? arrivals[at].minute : null);
+        if (at >= 0) cursor = at + 1;
+    }
+
+    let added = 0;
+    const runMinutes = base.map((minutes, index) => {
+        const offset = minutes == null ? null : minutes + added;
+        if (standing.has(index)) {
+            const pause = dwellForStop(route, sequence[index]);
+            if (Number.isFinite(pause) && pause > 0) added += pause;
+        }
+        return offset;
+    });
+
+    const perLeg = [];
+    let position = 0;
+    for (const leg of list) {
+        const offsets = [];
+        for (const stopId of (leg && leg.stops) || []) {
+            if (!stopId) { offsets.push(null); continue; }
+            if (position < sequence.length && sequence[position] === stopId) {
+                offsets.push(runMinutes[position]);
+                position++;
+            } else if (position > 0 && sequence[position - 1] === stopId) {
+                offsets.push(runMinutes[position - 1]);
+            } else {
+                offsets.push(null);
+            }
+        }
+        perLeg.push(offsets);
+    }
+    return perLeg;
 }
 
 function describeWindow(window, periodLabel) {
@@ -130,7 +207,8 @@ export function buildRouteCapacity(opKey, routeKey, od) {
         alight: (od.stopAlightings && od.stopAlightings[leg.index]) || {}
     }));
 
-    const loads = perDepartureLoads({ legs, departures: inWindow, window, vehicle });
+    const stopOffsets = stopClockOffsets(route, path, profile.speedKmH, legs);
+    const loads = perDepartureLoads({ legs, departures: inWindow, window, vehicle, stopOffsets });
     const capacity = windowCapacity(loads.runs, vehicle);
     // The fleet is a DAILY figure, so it is the whole day's departures that are counted, through the
     // one interval method the editor and the preview use (AGENTS.md E2/E5).
