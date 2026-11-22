@@ -425,15 +425,10 @@ function capacityBlockHtml(report, selectedMinute) {
     </div>`;
 }
 
-function activePeriodLabel() {
-    // The label the panel shows for the window. The WINDOW itself comes from the solver's own
-    // record; this is only its name, so the two can never describe different slices of the day.
-    const id = state.period || 'daily';
-    if (id === 'daily') return null;
-    const period = periodWindows().find(p => p.id === id);
-    return period ? period.label : null;
-}
-
+// The window's LABEL is derived inside routeCapacity (from state.period); this module passes only
+// the route and the solved od. Keeping a second derivation here is how the panel came to print
+// "Whole day" over a peak window — the panel call forgot the argument, and a local helper (which
+// also read periodWindows() off the window global) was wired only to the console entry point.
 function renderCapacity(od) {
     const host = document.getElementById('routeCapacity');
     if (!host) return;
@@ -466,5 +461,5 @@ function renderCapacity(od) {
 //   getRouteCapacity('Башавтотранс', '39').loads.totals
 if (typeof window !== 'undefined') {
     window.getRouteCapacity = (opKey, routeKey) =>
-        buildRouteCapacity(opKey, routeKey, computeRouteOD(opKey, routeKey), activePeriodLabel());
+        buildRouteCapacity(opKey, routeKey, computeRouteOD(opKey, routeKey));
 }

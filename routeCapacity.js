@@ -26,6 +26,7 @@ import { routeDwell } from './stopDwell.js';
 import { buildRouteProfile } from './routeProfile.js';
 import { routeFleet } from './busKinematics.js';
 import { vehicleCapacities } from './demandLevels.js';
+import { DEFAULT_PERIODS } from './periods.js';
 import { perDepartureLoads, windowCapacity, ARRIVAL_ASSUMPTION, LOWER_BOUND_NOTE } from './capacityLoads.js';
 
 function clockLabel(minutes) {
@@ -35,6 +36,19 @@ function clockLabel(minutes) {
 
 // `periodLabel` is supplied by the caller that knows which window the app is showing (the panel),
 // so this module needs no opinion about periods and no import from the solver.
+// WHICH SLICE IS BEING SHOWN is `state.period`, not a property of the numbers: a route whose own
+// service span happens to equal the morning peak is still "Whole day" when the whole day is shown.
+// Derived HERE rather than passed by each caller, because the one caller that mattered (the panel)
+// forgot the argument and printed "Whole day 07:00–10:00" over a peak window. Read from periods.js,
+// not from allocation.js, so this module stays loadable without the solver (see the header).
+function currentPeriodLabel() {
+    const id = state.period || 'daily';
+    if (id === 'daily') return null;
+    const list = Array.isArray(state.periods) && state.periods.length ? state.periods : DEFAULT_PERIODS;
+    const period = list.find(p => p && p.id === id);
+    return period ? period.label : null;
+}
+
 function describeWindow(window, periodLabel) {
     const end = Number(window.startMin) + Number(window.lengthMin);
     if (periodLabel) {
@@ -60,7 +74,7 @@ function describeWindow(window, periodLabel) {
  * Always returns an object; `available: false` carries a reason a planner can act on, because a
  * missing vehicle or an undescribed service must never read as "no passengers" (a zero).
  */
-export function buildRouteCapacity(opKey, routeKey, od, periodLabel = null) {
+export function buildRouteCapacity(opKey, routeKey, od) {
     const route = state.operators?.[opKey]?.routes?.[routeKey] || null;
     if (!route) return { available: false, routeKey, reason: 'route not found' };
     if (!od || !Array.isArray(od.legs) || !od.legs.length) {
@@ -126,7 +140,7 @@ export function buildRouteCapacity(opKey, routeKey, od, periodLabel = null) {
     return {
         available: true,
         routeKey,
-        window: describeWindow(window, periodLabel),
+        window: describeWindow(window, currentPeriodLabel()),
         service: {
             mode: spec.mode,
             source,

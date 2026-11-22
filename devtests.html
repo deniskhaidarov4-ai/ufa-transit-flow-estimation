@@ -677,6 +677,16 @@ check('capacity', 'the panel report takes capacity from the vehicle and the flee
         `fleet ${report.fleet.vehicles} must equal ceil(cycle ${report.fleet.cycleMinutes} / 15)`);
     assert(report.window.label === 'Whole day' && report.window.clock === '07:00–10:00',
         `window ${report.window.label} ${report.window.clock}`);
+    // The label names the SLICE BEING SHOWN, not a property of the numbers: the same 3-hour window
+    // reads "Morning peak" when the selector is on the morning peak, and a route whose own service
+    // span happens to equal it still reads "Whole day" while the whole day is shown. The panel used
+    // to print "Whole day 07:00–10:00" because it forgot to pass this, so it is pinned from both sides.
+    state.period = 'am';
+    const peak = buildRouteCapacity('Op', 'R', od);
+    assert(peak.window.label === 'Morning peak', `period label ${peak.window.label}`);
+    assert(peak.window.clock === '07:00–10:00', `period clock must not move: ${peak.window.clock}`);
+    state.period = 'daily';
+    assert(buildRouteCapacity('Op', 'R', od).window.label === 'Whole day', 'daily must read Whole day');
 
     // No vehicle: capacity is UNKNOWN, and the report says so rather than reporting zero passengers.
     state.vehicleLibrary = [];
