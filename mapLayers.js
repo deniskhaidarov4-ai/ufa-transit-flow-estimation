@@ -7,7 +7,7 @@ import { escapeHtml } from './utils.js';
 import { map } from './leaflet.js';
 import { computeRouteOD, bumpStopVersion, invalidateSegmentsForStop, recalculateModel, bumpSegmentCacheVersion } from './math.js';
 import { fetchStopData } from './api.js';
-import { getDistance, getDataRowForCanvasRow, getCanvasRowForDataRow } from './geo.js';
+import { getDistance, getDataRowForCanvasRow, getCanvasRowForDataRow, getMercatorY, getLatFromMercatorY } from './geo.js';
 import { populationGrid } from './grid.js';
 import { baselineGrid, rawPoiGrid, attractionPoiGrid } from './baseline.js';
 import { computeDemandZones } from './demandzones.js';
@@ -261,10 +261,73 @@ function placeRows(places, partition, trade) {
     });
 }
 
+let placesBoundaryLayer = null;
+
 function clearPlacesLayer() {
     if (placesLayerGroup && map.hasLayer(placesLayerGroup)) map.removeLayer(placesLayerGroup);
     if (placesLayerGroup) placesLayerGroup.clearLayers();
     placesLayerGroup = null;
+    if (placesBoundaryLayer && map.hasLayer(placesBoundaryLayer)) map.removeLayer(placesBoundaryLayer);
+    placesBoundaryLayer = null;
+}
+
+/**
+ * Vector boundary of the place partition: every edge where the owning place changes, merged into
+ * runs, projected to lat/lon and handed to Leaflet as ONE multi-polyline.
+ *
+ * `owner` is the canvas-resolution ownership map the fill was painted from, so the line cannot drift
+ * from the colour. Canvas y maps to latitude through the mercator span the image overlay uses, and x
+ * maps linearly to longitude - the same conversion the inspector's cell outline uses, which is why
+ * the two agree pixel for pixel.
+ */
+function placeBoundaryPolyline(owner, meta, offX, offY) {
+    if (!owner || !owner.length) return null;
+    const width = meta.width;
+    const height = meta.height;
+    const yTop = getMercatorY(meta.north + (offY || 0));
+    const yBot = getMercatorY(meta.south + (offY || 0));
+    const span = yTop - yBot;
+    const latAt = (y) => getLatFromMercatorY(yTop - (y / height) * span);
+    const lonAt = (x) => meta.west + (offX || 0) + (x / width) * (meta.east - meta.west);
+    const at = (row, col) => (row < 0 || col < 0 || row >= height || col >= width) ? -1 : owner[row * width + col];
+    const segments = [];
+
+    // Horizontal edges: the boundary between row-1 and row for a whole run of columns.
+    for (let row = 0; row <= height; row++) {
+        let runStart = -1;
+        for (let col = 0; col <= width; col++) {
+            const differs = col < width && at(row - 1, col) !== at(row, col)
+                && (at(row - 1, col) >= 0 || at(row, col) >= 0);
+            if (differs && runStart < 0) runStart = col;
+            if (!differs && runStart >= 0) {
+                const y = latAt(row);
+                segments.push([[y, lonAt(runStart)], [y, lonAt(col)]]);
+                runStart = -1;
+            }
+        }
+    }
+    // Vertical edges: the boundary between col-1 and col for a whole run of rows.
+    for (let col = 0; col <= width; col++) {
+        let runStart = -1;
+        for (let row = 0; row <= height; row++) {
+            const differs = row < height && at(row, col - 1) !== at(row, col)
+                && (at(row, col - 1) >= 0 || at(row, col) >= 0);
+            if (differs && runStart < 0) runStart = row;
+            if (!differs && runStart >= 0) {
+                const x = lonAt(col);
+                segments.push([[latAt(runStart), x], [latAt(row), x]]);
+                runStart = -1;
+            }
+        }
+    }
+    if (!segments.length) return null;
+    return L.polyline(segments, {
+        color: '#37474f',
+        weight: 1,
+        opacity: 0.55,
+        interactive: false,
+        className: 'place-boundary'
+    });
 }
 
 function showPlacesLegend(rows, partition, tradeMode) {
@@ -287,7 +350,7 @@ function showPlacesLegend(rows, partition, tradeMode) {
         ${counts.neither ? swatch(PLACE_ROLE_RGB.neither, `grey — ${counts.neither} with no modelled trade`) : ''}
         <div style="color:#6c757d;margin-top:4px;">${basis}</div>
         <div style="color:#6c757d;margin-top:3px;">tile = the cells whose nearest place this is, by straight line; the model itself lets a cell use up to four places within 1 km</div>
-        <div style="color:#6c757d;margin-top:3px;"><b>a dark line is a boundary</b> — each outlined area is ONE place, so two places of the same colour are not one big one</div>
+        <div style="color:#6c757d;margin-top:3px;"><b>a thin line is a boundary</b> — each outlined area is ONE place, so two places of the same colour are not one big one</div>
         <div style="color:#8a8f94;margin-top:2px;">click a marker for the place's numbers</div>`;
     demandLegendControl = L.control({ position: 'bottomleft' });
     demandLegendControl.onAdd = () => div;
@@ -316,6 +379,17 @@ function drawPlacesLayer() {
     const trade = wiring?.ready ? placeTradeFlows(wiring, periodId) : new Map();
     const rows = placeRows(places, partition, trade);
     const tradeMode = trade.size > 0;
+    // Write the classification back onto the partition the inspector reads, so a tile and the popup
+    // it opens cannot disagree. They did: the fill used the model's trade, the popup recomputed the
+    // role from raw residents and attraction, and on real data that makes every place "both,
+    // comparable" - a red tile opening a purple popup. One classification, used by both.
+    for (const row of rows) {
+        const target = partition.rows[row.index];
+        if (!target) continue;
+        target.role = row.role;
+        target.out = row.out;
+        target.inbound = row.inbound;
+    }
 
     // Paint the partition: every cell takes the colour of the place nearest to it.
     const meta = baselineGrid.meta;
@@ -324,10 +398,10 @@ function drawPlacesLayer() {
     const ctx = canvas.getContext('2d');
     const imgData = ctx.createImageData(meta.width, meta.height);
     const colours = rows.map(r => placeTileColour(r.role, r.index));
-    // Which place owns each canvas pixel, kept alongside the colour so the boundary can be drawn
-    // from the same data the fill came from. Without an outline, two neighbouring places of the same
-    // ROLE are one continuous field of colour, and the map reads as a single place that is not one -
-    // the owner's complaint exactly. The role is the colour; the place is the boundary.
+    // Which place owns each canvas pixel. The boundary is drawn from this as VECTOR lines, not as
+    // raster pixels: a data pixel is 200 m, so stroking the raster gave 200 m thick, blocky edges that
+    // snapped to the cell grid - the owner spotted that immediately. The ownership map is still built
+    // here because the boundary has to follow the same partition the fill used.
     const owner = new Int16Array(meta.width * meta.height).fill(-1);
     for (let i = 0; i < zones.zones.length; i++) {
         const p = partition.assignment[i];
@@ -348,27 +422,6 @@ function drawPlacesLayer() {
             }
         }
     }
-    // Stroke every edge where the owning place changes. One data pixel wide: at the city view that
-    // is about one screen pixel, and it scales with the overlay rather than pretending to be a road.
-    const EDGE = [38, 42, 48, 225];
-    const paintEdge = (index) => {
-        const idx = index * 4;
-        imgData.data[idx] = EDGE[0];
-        imgData.data[idx + 1] = EDGE[1];
-        imgData.data[idx + 2] = EDGE[2];
-        imgData.data[idx + 3] = EDGE[3];
-    };
-    for (let row = 0; row < meta.height; row++) {
-        const base = row * meta.width;
-        for (let col = 0; col < meta.width; col++) {
-            const mine = owner[base + col];
-            if (mine < 0) continue;
-            const right = col + 1 < meta.width ? owner[base + col + 1] : -1;
-            const down = row + 1 < meta.height ? owner[base + meta.width + col] : -1;
-            if (right !== mine) paintEdge(base + col);
-            else if (down !== mine) paintEdge(base + meta.width + col);
-        }
-    }
     ctx.putImageData(imgData, 0, 0);
     const offX = state._previewBaselineOffset ? state._previewBaselineOffset.x : (state.baselineGridOffset?.x || 0);
     const offY = state._previewBaselineOffset ? state._previewBaselineOffset.y : (state.baselineGridOffset?.y || 0);
@@ -379,6 +432,12 @@ function drawPlacesLayer() {
         [meta.south + offY, meta.west + offX],
         [meta.north + offY, meta.east + offX]
     ], { className: 'population-overlay' }).addTo(map);
+
+    // The place boundary, as lines in geographic space rather than pixels in the data grid. A data
+    // pixel is ~200 m, so stroking the raster produced 200 m thick edges that snapped to the cell
+    // grid and read as a black mesh; a vector line is a constant width on screen at every zoom.
+    placesBoundaryLayer = placeBoundaryPolyline(owner, meta, offX, offY);
+    if (placesBoundaryLayer) placesBoundaryLayer.addTo(map);
 
     // Markers carry the numbers the paint cannot: how many stops, residents, attraction, and how
     // many cells this place would be responsible for.

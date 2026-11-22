@@ -198,6 +198,26 @@ export function buildPlacePartition(zones, places) {
     return { assignment, rows, totals };
 }
 
+let _partitionCache = { sig: null, value: null };
+
+/**
+ * The zone -> place partition, cached by the inputs it actually depends on.
+ *
+ * This exists so that anything needing a place NAME does not have to wait for the Places layer to
+ * paint: the painted-layer cache in mapLayers is empty until that layer is drawn, which is why the
+ * partner list fell back to `dz_21_33_3_6_2` while the owner was looking at the partner view. A name
+ * is a property of the geometry, not of which layer happens to be on screen.
+ */
+export function placePartitionFor(zones, places) {
+    const list = Array.isArray(zones) ? zones : (zones?.zones || []);
+    const sites = Array.isArray(places) ? places : [];
+    const sig = `${zones?.signature || 'zones'}|${sites.length}|${sites.map(p => p?.id).join(',')}`;
+    if (_partitionCache.sig === sig) return _partitionCache.value;
+    const value = buildPlacePartition(list, sites);
+    _partitionCache = { sig, value };
+    return value;
+}
+
 /** How many places fall in each role. Used by the legend so the counts cannot drift from the paint. */
 export function placeRoleCounts(rows) {
     const counts = { both: 0, produces: 0, attracts: 0, neither: 0 };

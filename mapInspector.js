@@ -18,7 +18,7 @@ import { activePeriodId } from './allocation.js';
 import { isDemandLayer, isPopulationLayer, isPlacesLayer, gridLayerLabel } from './layerKeys.js';
 import { cellSkew, partnerZoneFlows } from './desireLines.js';
 import { applyPartnerFocus, getPartnerFocusZoneId, getPlacesPartition } from './mapLayers.js';
-import { placeRole, placePopupHtml } from './placesLayer.js';
+import { placeRole, placePopupHtml, placePartitionFor } from './placesLayer.js';
 import { getPlaceName } from './places.js';
 import { escapeHtml } from './utils.js';
 
@@ -137,13 +137,18 @@ export function openDemandZoneInspector(latlng) {
     // numbers computed from different bases were being compared with each other, which is why the
     // legend and this popup could never agree no matter how the flow aggregation was fixed.
     const places = computePlaces();
-    const partition = getPlacesPartition();
+    // The name of a partner comes from the geometry, not from whichever layer happens to be painted.
+    const placesPartition = places.length ? placePartitionFor(zones.zones, places) : null;
+    const partition = getPlacesPartition() || placesPartition;
     let movedHtml = '';
+    let partnerSummaryHtml = '';
     let movedTours = null;
+    let movedResult = null;
     try {
         if (wiring?.ready) {
             const periodId = state.period && state.period !== 'daily' ? state.period : null;
             const moved = partnerZoneFlows(wiring, zoneIndex, periodId);
+            movedResult = moved;
             if (moved.ready && moved.flows.size) {
                 let outTours = 0, inTours = 0;
                 for (const flow of moved.flows.values()) { outTours += flow.out; inTours += flow.in; }
@@ -155,10 +160,15 @@ export function openDemandZoneInspector(latlng) {
                     + `<span style="color:#6c757d;font-size:10px;">the same figure the partner legend totals,`
                     + ` because it is the same function; less than the potential above wherever attraction`
                     + ` has no stop in reach.</span><br>`;
+                partnerSummaryHtml = buildPartnerSummaryHtml(moved, zones, places, placesPartition);
             }
         }
     } catch (e) {
+        // A popup that says nothing is worse than one that says it failed: the previous version left
+        // "working out its partners…" on screen forever, which reads as a hang rather than an error.
         console.warn('Moved totals failed:', e);
+        movedHtml = '<b style="color:#b02a37;">Partner flows could not be computed for this zone.</b><br>';
+        partnerSummaryHtml = '<span style="color:#b02a37;">Partner flows could not be computed for this zone.</span>';
     }
     const area = zone.areaKm2 > 0 ? zone.areaKm2 : 0;
     const originDensity = area > 0 ? productionOneWay / area : 0;
@@ -169,8 +179,11 @@ export function openDemandZoneInspector(latlng) {
     // question and should not be answered by a heatmap's click. Keeping them apart also keeps the
     // spatial layers honest: nothing on them draws lines that are not spatial.
     const partnerMode = state.activeGridLayer === 'demand_partners';
+    // The zone's address is `dz_21_33_3_7_0`, which tells nobody anything; the place it belongs to
+    // has a name taken from the stops it serves. The address stays beside it for matching an export.
+    const zoneHeading = partnerLabel(zoneIndex, zones, places, placesPartition);
     const html = `<div style="font-size:13px; min-width:210px;">
-        <b>Demand zone ${zone.id}</b><br>
+        <b>Demand zone · ${zoneHeading}</b><br>
         <span style="font-size:16px;">${Math.round(zone.population).toLocaleString()} residents</span>
         <div style="font-size:11px; color:#6c757d; margin-top:2px;">
             ${Math.round(density).toLocaleString()} residents/km² · ${zone.sizeM / 1000} km tier<br>
@@ -185,7 +198,7 @@ export function openDemandZoneInspector(latlng) {
         <div style="margin-top:6px;padding-top:5px;border-top:1px solid #e9ecef;">
             <b>This cell:</b> ${skew.label}
             ${partnerMode
-                ? `<div data-partner-summary style="font-size:10px;color:#495057;margin-top:3px;">working out its partners…</div>
+                ? `<div data-partner-summary style="font-size:10px;color:#495057;margin-top:3px;">${partnerSummaryHtml || 'no partner flows from this zone'}</div>
                    <div style="font-size:9px;color:#6c757d;margin-top:2px;">blue = its residents travel there · red = their residents come here · purple = both</div>
                    <div style="margin-top:4px;"><button class="mini-btn" data-partner="clear" style="padding:1px 6px;">✕ clear the colours</button></div>`
                 : `<div style="font-size:9px;color:#6c757d;margin-top:3px;">Pick <b>Tour partners</b> in Grid Layer to see how this zone trades with the rest of the city.</div>`}
@@ -206,49 +219,6 @@ export function openDemandZoneInspector(latlng) {
         if (already) {
             if (summary) summary.textContent = 'colours cleared — click the zone to show them again';
             if (clearBtn) clearBtn.style.display = 'none';
-        } else {
-            // The numbers behind the colours. The map answers "who", this answers "how much".
-            let text = 'no partner flows from this zone';
-            try {
-                const periodId = state.period && state.period !== 'daily' ? state.period : null;
-                const result = partnerZoneFlows(wiring, zoneIndex, periodId);
-                const unit = result.kind === 'legs' ? 'trips in this window' : 'tours/day';
-                if (result.ready && result.flows.size) {
-                    let out = 0, inbound = 0, best = 0, bestIndex = -1;
-                    for (const [index, flow] of result.flows) {
-                        out += flow.out;
-                        inbound += flow.in;
-                        if (flow.out + flow.in > best) { best = flow.out + flow.in; bestIndex = index; }
-                    }
-                    const unit = result.kind === 'legs' ? 'trips in this window' : 'tours/day';
-                    // Ranked, because "which cells are the most popular" is a question about ORDER,
-                    // and a colour ramp cannot answer it: two cells at 3% and 4% look alike. The map
-                    // stays the overview; this list is the ranking, and it is the same numbers the
-                    // colours are painted from, so the two cannot disagree.
-                    const ranked = [...result.flows.entries()]
-                        .sort((a, b) => (b[1].out + b[1].in) - (a[1].out + a[1].in))
-                        .slice(0, 5)
-                        .map(([index, flow]) => {
-                            const total = flow.out + flow.in;
-                            const pct = result.total > 0 ? (100 * total) / result.total : 0;
-                            return `<div style="display:flex;justify-content:space-between;gap:8px;">
-                                <span>${partnerLabel(index, zones, places, partition)}</span>
-                                <span><b>${Math.round(total).toLocaleString()}</b>
-                                <span style="color:#6c757d;"> ${pct.toFixed(1)}%</span></span></div>`;
-                        }).join('');
-                    const bestLabel = bestIndex >= 0 ? partnerLabel(bestIndex, zones, places, partition) : '';
-                    text = `${result.flows.size} partner zone${result.flows.size === 1 ? '' : 's'}`
-                        + ` · ${Math.round(result.total).toLocaleString()} ${unit} in total`
-                        + ` · ${Math.round(out).toLocaleString()} out, ${Math.round(inbound).toLocaleString()} in`
-                        + ` · busiest: <b>${bestLabel}</b> at ${Math.round(best).toLocaleString()}`;
-                    text += `<div style="margin-top:4px;color:#6c757d;">busiest partners</div>${ranked}`;
-                    text += `<div style="margin-top:3px;color:#6c757d;">a tour is two trip ends, so this total`
-                        + ` is half the trip ends above.</div>`;
-                }
-            } catch (e) {
-                console.warn('Partner summary failed:', e);
-            }
-            if (summary) summary.innerHTML = text;
         }
 
         if (clearBtn) {
@@ -267,6 +237,40 @@ export function openDemandZoneInspector(latlng) {
 // The marker popups describe a place. This answers the question the TILES ask: "which place does
 // this cell count towards, and which cell is it?" — which is the whole content of approach (2) in
 // one popup: the cell is no longer its own destination, it belongs to a place.
+/**
+ * The partner list under the colours, built from the same result the "Moved by the model" line uses.
+ * It is computed BEFORE the popup opens, on purpose: the earlier version filled it in after openOn
+ * and left "working out its partners…" on screen when that second pass did not run - a hang with no
+ * error in it. Two computations of the same thing also drifted apart; this one cannot.
+ */
+function buildPartnerSummaryHtml(moved, zones, places, partition) {
+    if (!moved?.ready || !moved.flows.size) return 'no partner flows from this zone';
+    const unit = moved.kind === 'legs' ? 'trips in this window' : 'tours/day';
+    let out = 0, inbound = 0, best = 0, bestIndex = -1;
+    for (const [index, flow] of moved.flows) {
+        const total = flow.out + flow.in;
+        out += flow.out;
+        inbound += flow.in;
+        if (total > best) { best = total; bestIndex = index; }
+    }
+    const ranked = [...moved.flows.entries()]
+        .sort((a, b) => (b[1].out + b[1].in) - (a[1].out + a[1].in))
+        .slice(0, 5)
+        .map(([index, flow]) => {
+            const total = flow.out + flow.in;
+            const pct = moved.total > 0 ? (100 * total) / moved.total : 0;
+            return `<div style="display:flex;justify-content:space-between;gap:8px;">
+                <span>${partnerLabel(index, zones, places, partition)}</span>
+                <span><b>${Math.round(total).toLocaleString()}</b>
+                <span style="color:#6c757d;"> ${pct.toFixed(1)}%</span></span></div>`;
+        }).join('');
+    const bestLabel = bestIndex >= 0 ? partnerLabel(bestIndex, zones, places, partition) : '';
+    return `${moved.flows.size} partner zone${moved.flows.size === 1 ? '' : 's'}`
+        + ` · ${Math.round(out).toLocaleString()} ${unit} out, ${Math.round(inbound).toLocaleString()} in`
+        + ` · busiest ${bestLabel} at ${Math.round(best).toLocaleString()}`
+        + `<div style="margin-top:4px;color:#6c757d;">busiest partners</div>${ranked}`;
+}
+
 /**
  * What to call a partner zone on screen. `dz_22_33_3_0` is the model's internal address and says
  * nothing to a planner, while the place it belongs to has a name taken from the stops it serves.
@@ -309,7 +313,10 @@ function openPlacesInspector(latlng) {
     }
     const row = partition.rows[placeIndex];
     const place = row.place;
-    const role = placeRole({ population: row.population, attraction: row.attraction });
+    // The tile's own role, not a second classification: the popup used to recompute the role from
+    // raw residents and attraction, which on real data makes every place "both, comparable" - so a
+    // red tile could open a purple popup. `row.role` is what the fill was painted from.
+    const role = row.role || placeRole({ population: row.population, attraction: row.attraction });
     const stopNames = (place.memberStopIds || [])
         .map(id => state.stopDatabase[id]?.name)
         .filter(Boolean);
@@ -321,6 +328,8 @@ function openPlacesInspector(latlng) {
         attraction: row.attraction,
         role,
         row,
+        out: row.out ?? null,
+        inbound: row.inbound ?? null,
         totals: partition.totals
     })).openOn(map);
 }
