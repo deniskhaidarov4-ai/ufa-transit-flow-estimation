@@ -750,9 +750,15 @@ Measured on the real workspace: **261 stops -> 119 places**; median 5 cells per 
 - `node dev/verify.mjs` - 80/80 modules parse, 69 link, 0 broken, **6/6 model invariants**, including
   the deterrence check (default reproduces `c^-1.3` at six travel times, the peaked form peaks where
   told, degenerate input falls back to the documented defaults, a bad travel time drops out).
-- `devtests.html` - four new checks (place role under both bases, cell-to-place assignment with the
-  totals closing, tile shade variation, trade read from the day vs the window) and one for the
-  deterrence forms and the conserved control total. **Expected 124, owner-run.**
+- `devtests.html` - **121 checks, 0 failed, run in a real browser** (the master chat had meanwhile
+  deleted three obsolete desire-line checks, 119 -> 116; five new ones bring it to 121). The five:
+  a place's role under both bases, every cell assigned to its nearest place with the totals closing,
+  tile shade variation, trade read from the day vs the window, and the deterrence forms with a
+  conserved control total.
+- The Places layer was exercised on the real workspace in the browser, not just asserted: it reports
+  **119 places covering 3,613 cells** (14 produce / 21 attract / 84 both by the model's trade), the
+  markers appear and are clickable, and switching the layer away removes all 119 of them and nothing
+  else.
 - All measurement lives in `dev/_measure_places.mjs`, `dev/_measure_deterrence.mjs` and
   `dev/_measure_excluded.mjs` (scratch, gitignored) so any of these numbers can be reproduced.
 - **Not covered:** route-level ridership under each form, and any comparison with observed boarding

@@ -3437,7 +3437,7 @@ check('demand model', 'the deterrence form does not touch the day it is not usin
     const dayPeaked = totals({ form: 'peaked', peakMin: 20, decay: 0.05 });
     assert(Math.abs(dayPower - dayPeaked) / dayPower < 1e-9,
         `the day must be conserved across forms: ${dayPower} vs ${dayPeaked}`);
-    return `${dayPower} tours either way · peak at 20 min`;
+    return `${Math.round(dayPower).toLocaleString()} tours either way · peak at 20 min`;
 });
 
 accessorSuites().catch(e => {
