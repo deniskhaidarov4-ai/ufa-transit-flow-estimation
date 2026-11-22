@@ -472,12 +472,21 @@ function solveAllocations(matrixOverride = null, options = {}) {
         for (const rte in state.operators[op].routes) {
             const route = state.operators[op].routes[rte];
             const routeKey = `${op}||${rte}`;
-            // Waiting for THIS route in THIS window. A route the planner has not described (or a
-            // fleet route whose cycle cannot be derived yet) is not punished for it: it keeps the
-            // old behaviour and is counted, because dropping an undescribed proposal would delete
-            // its ridership for a data gap rather than for a service decision.
+            // Waiting for THIS route in THIS window. A route with NO departures in the window is not
+            // a choice, so it drops out of the choice set (§8d(4), owner's ruling: "a route with no
+            // departures in that period drops out of the route choice set for that period — a
+            // zero-frequency option is not a choice"). That covers a route with no service described,
+            // a fleet route whose cycle cannot be derived, and a service that expands to nothing.
+            //
+            // It used to score 0 minutes instead: thought of as "not punishing a data gap", it made an
+            // undescribed route the FASTEST option in the network, so it out-competed every route with
+            // a real headway. On the baseline workspace route 3 (no service at all) captured 100% of
+            // its potential and 71,823 riders/day, while the capacity panel correctly said it had no
+            // service — the two screens contradicted each other and the diagnostics ladder could not
+            // reconcile them. Infinity puts those pairs where they belong: `unservedNoService`, which
+            // the diagnostics now reports by name.
             const serviceSpec = resolveService(route, state.activeDayTypeId).spec;
-            let waitPenalty = 0;
+            let waitPenalty = Infinity;
             let waitState = 'no-service';
             if (serviceSpec) {
                 const departureList = expandDepartures(serviceSpec, { cycleMinutes: options.cycleMinutes?.[routeKey] });
@@ -489,8 +498,9 @@ function solveAllocations(matrixOverride = null, options = {}) {
                         startMin: serviceSpec.span[0],
                         lengthMin: Math.max(1, serviceSpec.span[1] - serviceSpec.span[0])
                     };
-                    waitPenalty = waitPenaltyMinutes(departureList.out, { ...window, beta });
-                    waitState = Number.isFinite(waitPenalty) ? (waitWindow ? 'period' : 'day') : 'no-departures';
+                    const penalty = waitPenaltyMinutes(departureList.out, { ...window, beta });
+                    waitPenalty = Number.isFinite(penalty) ? penalty : Infinity;
+                    waitState = Number.isFinite(penalty) ? (waitWindow ? 'period' : 'day') : 'no-departures';
                     runsInWindow[routeKey] = departuresInWindow(departureList.out, window);
                     departureMinutesInWindow[routeKey] = departuresInWindowList(departureList.out, window);
                     windowUsed[routeKey] = { startMin: window.startMin, lengthMin: window.lengthMin };

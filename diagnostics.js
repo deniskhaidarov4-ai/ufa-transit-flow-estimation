@@ -13,7 +13,7 @@
 
 import { state } from './state.js';
 import { computePlaces, computeRawOD } from './places.js';
-import { computeRouteOD, getNetworkSummary } from './allocation.js';
+import { computeRouteOD, getNetworkSummary, getProposedMaximalDemand } from './allocation.js';
 import { computeDemandZones, isDemandZoneReady } from './demandzones.js';
 import { computeCoverageCapture } from './allocation.js';
 import {
@@ -101,6 +101,13 @@ function buildSnapshot() {
                 coverage += rawOD[o]?.[d] || 0;
             }
 
+            // The same pairs measured in the ACTIVE demand matrix — the figure the sidebar calls
+            // "Maximal daily demand" on a proposed route, and the demand-side twin of `coverage`.
+            // Without it the modal showed a proposed route's coverage in index units while the main
+            // screen showed its demand in trips, with nothing to connect the two.
+            let demand = 0;
+            try { demand = getProposedMaximalDemand(op, rte); } catch (e) { demand = 0; }
+
             const annual = parseFloat(route.annualRidership) || 0;
             const observed = annual > 0 ? annual / 365 : 0;
             const assigned = Number(od?.totalBoardingsFloat) || 0;
@@ -114,6 +121,7 @@ function buildSnapshot() {
                 category,
                 pairs: servedPairs.size,
                 coverage,
+                demand,
                 captured: capture ? capture.captured : null,
                 capturedShare: capture ? capture.share : null,
                 lostToCompetition: capture ? capture.lostToCompetition : null,
@@ -301,7 +309,9 @@ function render() {
     const routeCoverageCurrent = s.routeCoverageCurrent;
 
     const unservedNote = demandOn
-        ? `${fmt(summary.unservedNoRoute || 0)} no route in either direction; ${fmt(summary.unservedOneWay || 0)} one direction only`
+        ? `${fmt(summary.unservedNoRoute || 0)} no route in either direction; `
+          + `${fmt(summary.unservedOneWay || 0)} one direction only; `
+          + `${fmt(summary.unservedNoService || 0)} served by a route with no service in this window`
         : 'no current route on the pair';
 
     const cards = [
@@ -311,7 +321,9 @@ function render() {
         [demandOn ? 'Covered demand' : 'Covered by current routes', fmt(covered), `${fmt(summary.servedPairs || 0)} place pairs`],
         [demandOn ? 'Unserved demand' : 'Unserved potential', fmt(unserved), unservedNote],
         ['Assigned boardings', fmt(assigned), `${s.currentRoutes} current route${s.currentRoutes === 1 ? '' : 's'}`],
-        ['Observed daily boardings', fmt(observed), `${s.observedRoutes} route${s.observedRoutes === 1 ? '' : 's'} with annual data`],
+        ['Observed daily boardings', s.observedRoutes ? fmt(observed) : '—', s.observedRoutes
+            ? `${s.observedRoutes} route${s.observedRoutes === 1 ? '' : 's'} with annual data`
+            : 'no route has annual ridership — observation is not in the workspace'],
         ['Anchor (central)', fmt(c.anchorCentral), `${fmt(c.controlPopulation)} × ${fmt(c.central, 1)} trips/resident/day`]
     ];
 
@@ -363,7 +375,11 @@ function render() {
         const aOverO = isCurrent && row.hasObserved ? fmtRatio(row.assigned, row.observed) : '—';
         // Riders per unit of CAPTURED coverage: the one ratio that compares like with like now that
         // the middle rung exists. The old A ÷ C divided riders by raw potential and mixed two units.
-        const aOverC = isCurrent && row.captured ? fmtRatio(row.assigned, row.captured) : '—';
+        // Riders per 1,000 units of captured potential. The two are different units (riders vs a
+        // coverage index), so a bare ratio printed 0.00x on every route and told nobody anything.
+        const aOverC = isCurrent && row.captured
+            ? `${fmt((row.assigned / row.captured) * 1000, 1)}‰`
+            : '—';
         return `
             <tr>
                 <td>${esc(row.op)}</td>
@@ -371,6 +387,7 @@ function render() {
                 <td>${isCurrent ? 'current' : 'proposed (design)'}</td>
                 <td class="diag-num">${fmt(row.pairs)}</td>
                 <td class="diag-num">${fmt(row.coverage)}</td>
+                <td class="diag-num">${fmt(row.demand)}</td>
                 <td class="diag-num">${row.captured == null ? '—' : fmt(row.captured)}</td>
                 <td class="diag-num">${row.capturedShare == null ? '—' : (row.capturedShare * 100).toFixed(1) + '%'}</td>
                 <td class="diag-num">${assignedText}</td>
@@ -392,12 +409,13 @@ function render() {
                         <th>Type</th>
                         <th>Pairs</th>
                         <th>Coverage (vacuum)</th>
+                        <th title="The same place pairs measured in the active demand matrix. This is the figure the sidebar shows as 'Maximal daily demand' on a proposed route.">Demand on its pairs</th>
                         <th>Captured (competition)</th>
                         <th>Captured ÷ coverage</th>
                         <th>Assigned (riders)</th>
                         <th>Observed/day</th>
                         <th>Riders ÷ observed</th>
-                        <th>Riders ÷ captured</th>
+                        <th>Riders per 1,000 captured</th>
                     </tr>
                 </thead>
                 <tbody>${routeRows}</tbody>
@@ -405,12 +423,13 @@ function render() {
                     <tr>
                         <td colspan="4">Σ current-route coverage (non-additive)</td>
                         <td class="diag-num">${fmt(routeCoverageCurrent)}</td>
+                        <td class="diag-num">${fmt(s.rows.filter(r => r.category === 'current').reduce((t, r) => t + r.demand, 0))}</td>
                         <td class="diag-num">${fmt(s.rows.filter(r => r.category === 'current' && r.captured != null).reduce((t, r) => t + r.captured, 0))}</td>
                         <td class="diag-num">—</td>
                         <td class="diag-num">${fmt(assigned)}</td>
                         <td class="diag-num">${fmt(observed)}</td>
                         <td class="diag-num">${fmtRatio(assigned, observed)}</td>
-                        <td class="diag-num">${fmtRatio(assigned, routeCoverageCurrent)}</td>
+                        <td class="diag-num">${routeCoverageCurrent > 0 ? `${fmt((assigned / routeCoverageCurrent) * 1000, 1)}‰` : '—'}</td>
                     </tr>
                 </tfoot>
             </table>
@@ -419,6 +438,11 @@ function render() {
             <b>Coverage (vacuum)</b> is the POP × POI potential for the place pairs a route serves, with
             nothing shared out: a spatial opportunity that does not move when headways, waiting or the
             period change. Per-route coverages overlap, so the Σ row is larger than the network total.
+            <b>Demand on its pairs</b> is the same pairs measured in the active demand matrix — the
+            demand-side twin of coverage, and the number the sidebar calls "Maximal daily demand" on a
+            proposed route. It overlaps between routes in the same way, and it is a ceiling, not
+            riders: a route with no service described serves no place pairs in this window, so every
+            per-route figure for it is 0 — by design, and the same answer the main screen gives.
             <b>Captured</b> is that same potential multiplied by the route's own share once the competing
             routes are priced in — the middle rung, and the only one a timetable can move. What it does not
             capture either went to another route or to nobody. <b>Assigned (riders)</b> is the demand
