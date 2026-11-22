@@ -633,3 +633,127 @@ while every period was still a scaled copy of the same day.
   **coverage** matrix (shares and ordering transfer to ridership; absolute figures do not). A
   rider-scale before/after for period route choice is still outstanding, and the captured-coverage
   rung is the honest home for those numbers.
+
+## 11. What came after 2.4.2: the destination set, and the shape of distance decay
+
+Two review findings, both from the owner looking at the painted partner view on the real city:
+
+1. *"Cell partnerships look too clustered: a city-centre cell known to attract people from everywhere
+   seems to draw trips only from the nearest residential neighbourhood."*
+2. *"Visualise our places on the map as another layer, if we choose that approach."*
+
+Neither is a display bug. The first is the shape of the model; the second is the size of the set it
+chooses from.
+
+### 11.1 Why the centre's catchment came out local
+
+Measured on the real workspace (3,613 zones, 261 stops), centre zone = highest attraction, rank 1 of
+3,613, itself 140 POIs:
+
+| what was varied | share of its inbound tours from < 2 km | < 4 km |
+|---|---|---|
+| as shipped (b2 1.3, power) | **48.6%** | 73.2% |
+| b2 to 0.8 | 36.3% | 61.6% |
+| b2 to 1.8 | 60.7% | 82.9% |
+| the centre's attraction x10 | 43.3% | 69.5% |
+| the centre's attraction x100 | 28.9% | 55.9% |
+| attraction made super-linear (A^2) | 40.2% | 64.4% |
+
+Every knob available moves the near-field share by ten or twenty points and leaves the shape intact.
+The cause is the size of the destination set: within 2 km of the centre there are about **78 competing
+zones**, each a legitimate destination, so a monotone decay prefers one of them to a zone 12 km away.
+The model has no notion of a destination worth crossing the city for beyond linear POI count -
+attraction is effectively weighted POI counts with a placeholder ghost-population divisor (200 people
+per building unit), so a downtown block is ~168x a median zone: large in ratio, small against 78
+nearby alternatives. The consequence is not cosmetic: only 1.4% of all tours in the city end in the
+centre zone.
+
+### 11.2 The deterrence form (built, not switched on)
+
+`demandmodel.js` writes the destination weight as `f(c) = c^alpha * exp(-decay*c)`:
+
+| form | parameters | shape |
+|---|---|---|
+| `power` (default) | alpha = -elasticity, decay = 0 | `c^-b`, monotonically falling - the nearest destination is always the most attractive |
+| `peaked` | alpha = peakMin * decay | rises to a peak at `peakMin` minutes, then falls |
+
+`power` is the default and is bit-identical to the model that shipped; a check pins `c^-1.3` at six
+travel times. Switching:
+
+```
+window.setDeterrence({ form: 'peaked', peakMin: 20, decay: 0.05 })
+?deterrence=peaked&peak=20&decay=0.05
+window.getDeterrence()
+```
+
+Not a workspace field: a persisted setting would reach the schema and every export before it has
+earned its place. The cache signature carries the form, so a switch cannot serve a matrix built under
+the other one.
+
+**Anchoring rule.** The two numbers must come from an external figure - the city's typical bus trip
+length, from the department's own boarding data - *before* a comparison run, and the run must not be
+repeated with shifted numbers until the map looks right. If the model's implied trip length disagrees
+with the observed one, the model is wrong; the answer is not to move the parameters.
+
+**Measured, both forms, same population and rate:**
+
+| | power | peaked (20 min, 0.05) |
+|---|---|---|
+| production (control total) | 1,647,839 one-way | 1,647,839 one-way |
+| allocated (after access/mode filter) | 818,916 | 804,040 |
+| implied trip length, board to board | mean 3.53 km / median 2.57 | mean 5.94 km / median 5.35 |
+| centre's inbound from < 2 km | 48.6% | 14.4% |
+| centre's share of all tours | 1.4% | 1.0% |
+
+The control total is identical to the sixth decimal, as it must be - the weights are normalised per
+origin, so the form moves *where* tours go and never how many there are.
+
+### 11.3 The finding that came out of it
+
+Allocated trips *fall* under the peaked form (818,916 -> 804,040) while walk-threshold exclusions
+collapse eightfold (106,984 -> 13,226). The rise is elsewhere and it is not a bug: eligible demand's
+mean destination distance moves from 3.17 km to 5.91 km, and long trips increasingly land on
+attraction zones with **no stop within 1 km**, so they are correctly declared unreachable instead of
+carried. Measured share of tours landing on zone pairs with no distinct boarding point: 18.6% -
+> 28.4%, rising with distance (53.8% of >10 km trips under power, 55.3% under peaked).
+
+In plain terms: **fixing the distance decay exposes how much of the modelled attraction the four
+current routes cannot reach at all.** That is a network finding, not a modelling artefact, and it
+means the deterrence fix and the place-based destination set are complementary: the peaked form pushes
+demand toward real activity, and choosing among served places is what stops the far end of that push
+from being unserved attraction in an industrial zone with no stop.
+
+Route-level ridership and the observed 1-5 load levels are the comparison still outstanding: toggle
+the switch, reopen the diagnostics, and read both columns against the field data. Nothing becomes the
+default before that.
+
+### 11.4 The Places layer
+
+`places` in the Grid Layer dropdown (`placesLayer.js`, painted in `mapLayers.js`). Every demand cell
+takes the colour of the place nearest to it, so the tiles *are* the alternative decision set and the
+boundary between two tiles is where the model would stop considering one place and start considering
+another. Markers carry each place's stops, residents, attraction and modelled trade.
+
+Colour is the partner view's vocabulary - blue sends residents out, red draws them in, purple both -
+judged on the model's own **trade** (tours out vs tours in, +/-15 points), never on raw magnitude.
+That distinction was measured: classifying by "has residents / has attraction" painted all 119 places
+the same colour, because almost every stop has some of both. Trade separates them into **19 attract,
+14 produce, 86 both**, and the extremes are the names you would predict - a polyclinic and the Gostiny
+Dvor at one end, outlying residential stops at the other. With the model unavailable the layer falls
+back to magnitudes and its legend says so rather than presenting one flat colour as a finding.
+
+Measured on the real workspace: **261 stops -> 119 places**; median 5 cells per place, p90 43, largest
+660; the largest 5% of places hold 31% of the city. The place set is real, and it is unevenly sized.
+
+### 11.5 Verification of this section
+
+- `node dev/verify.mjs` - 80/80 modules parse, 69 link, 0 broken, **6/6 model invariants**, including
+  the deterrence check (default reproduces `c^-1.3` at six travel times, the peaked form peaks where
+  told, degenerate input falls back to the documented defaults, a bad travel time drops out).
+- `devtests.html` - four new checks (place role under both bases, cell-to-place assignment with the
+  totals closing, tile shade variation, trade read from the day vs the window) and one for the
+  deterrence forms and the conserved control total. **Expected 124, owner-run.**
+- All measurement lives in `dev/_measure_places.mjs`, `dev/_measure_deterrence.mjs` and
+  `dev/_measure_excluded.mjs` (scratch, gitignored) so any of these numbers can be reproduced.
+- **Not covered:** route-level ridership under each form, and any comparison with observed boarding
+  or load data. Both are the owner's next step, and neither can be inferred from the figures above.
