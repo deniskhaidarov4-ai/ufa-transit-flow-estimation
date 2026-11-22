@@ -745,6 +745,12 @@ back to magnitudes and its legend says so rather than presenting one flat colour
 Measured on the real workspace: **261 stops -> 119 places**; median 5 cells per place, p90 43, largest
 660; the largest 5% of places hold 31% of the city. The place set is real, and it is unevenly sized.
 
+The role split was measured twice and differs by two places: 19-14-86 in node against the raw fixture,
+21-14-84 in the browser against the same workspace after migration to schema 12. Two places of 119 sit
+on the +/-15 line, which is what a threshold does; the place count, the tile distribution and the
+named extremes agree. Recorded rather than rounded away, because a figure that moves between two runs
+of the same data is worth knowing about before anyone quotes it.
+
 ### 11.5 Verification of this section
 
 - `node dev/verify.mjs` - 80/80 modules parse, 69 link, 0 broken, **6/6 model invariants**, including
