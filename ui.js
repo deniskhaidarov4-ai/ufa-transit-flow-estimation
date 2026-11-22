@@ -146,6 +146,17 @@ export function syncSlidersToDOM() {
     if (document.getElementById('model_speed')) document.getElementById('model_speed').value = state.modelConstants.speedKmH;
     if (document.getElementById('model_wait')) document.getElementById('model_wait').value = state.modelConstants.waitTimeMin;
     if (document.getElementById('model_scale')) document.getElementById('model_scale').value = state.modelConstants.gravityScale;
+    if (document.getElementById('model_walkAccessKm')) {
+        const walk = Number(state.modelConstants?.walkAccessKm);
+        document.getElementById('model_walkAccessKm').value = Number.isFinite(walk) && walk > 0 ? walk : '';
+        const hint = document.getElementById('walkAccessHint');
+        if (hint) {
+            const inForce = typeof window.getMaxAccessWalkKm === 'function' ? window.getMaxAccessWalkKm() : null;
+            hint.innerHTML = Number.isFinite(Number(inForce))
+                ? `${Number.isFinite(walk) && walk > 0 ? 'Set to' : 'Following the full-demand distance,'} <b>${Number(inForce).toFixed(2)} km</b>. Every stop reaches this far, and a cell with no stop within it is unserved.`
+                : '';
+        }
+    }
     if (document.getElementById('model_observedTripKm')) document.getElementById('model_observedTripKm').value = state.modelConstants?.observedTripKm ?? '';
     if (typeof window.refreshObservedTripStatus === 'function') window.refreshObservedTripStatus();
     

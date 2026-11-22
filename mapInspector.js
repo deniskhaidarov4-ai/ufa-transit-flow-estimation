@@ -12,7 +12,7 @@ import { getPaintedCellIndexAt, getMercatorY, getLatFromMercatorY, cellAreaKm2 }
 import { populationGrid } from './grid.js';
 import { baselineGrid, rawPoiGrid, attractionPoiGrid } from './baseline.js';
 import { computeDemandZones } from './demandzones.js';
-import { getDemandRate, getDemandPlaceOD, isDemandModelEnabled } from './demandwiring.js';
+import { getDemandRate, getDemandPlaceOD, isDemandModelEnabled, getDemandWiringSettings } from './demandwiring.js';
 import { computePlaces } from './places.js';
 import { activePeriodId } from './allocation.js';
 import { isDemandLayer, isPopulationLayer, isPlacesLayer, gridLayerLabel } from './layerKeys.js';
@@ -138,7 +138,9 @@ export function openDemandZoneInspector(latlng) {
     // legend and this popup could never agree no matter how the flow aggregation was fixed.
     const places = computePlaces();
     // The name of a partner comes from the geometry, not from whichever layer happens to be painted.
-    const placesPartition = places.length ? placePartitionFor(zones.zones, places) : null;
+    const placesPartition = places.length
+        ? placePartitionFor(zones.zones, places, { maxAccessKm: Number(getDemandWiringSettings()?.maxAccessWalkKm) || 1 })
+        : null;
     const partition = getPlacesPartition() || placesPartition;
     let movedHtml = '';
     let partnerSummaryHtml = '';

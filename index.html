@@ -177,6 +177,14 @@
                 <span>Full demand at (km)</span><input type="number" id="tp_fullKm" value="1.0" step="0.1" min="0.05">
             </div>
             <div class="hint" style="font-size: 11px; padding: 8px;">O-D trips shorter than the cutoff carry no load; between cutoff and full demand, load ramps smoothly (smoothstep).</div>
+            <div class="weight-grid" style="margin-top: 6px;">
+                <span>Walk to stop (km)</span><input type="number" id="model_walkAccessKm" value="" step="0.1" min="0" placeholder="follows full demand">
+            </div>
+            <div class="hint" id="walkAccessHint" style="font-size: 11px; padding: 8px;">
+                How far a resident will walk to reach a stop. Leave empty to follow the <b>Full demand at</b>
+                distance above, so the reach of every stop is derived from a number you can see rather than a
+                hidden constant. Setting it makes the choice explicit, and it travels with an export.
+            </div>
 
             <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
             <h4 style="margin: 0; font-size: 14px; color: #495057;">🎯 Allocation Sensitivity</h4>

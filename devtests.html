@@ -1878,6 +1878,32 @@ check('dwell model', 'fare collection decides the seconds, and a run is not a da
     return 'on exit 2/5, on entry 5/2, on the move 2/2; per run, so frequency lowers dwell';
 });
 
+check('schema v14', 'the walk radius gets a field, and a workspace without one behaves as before', () => {
+    // v14 replaces a hidden 1 km constant with a persisted choice whose null means "follow the
+    // trip-length full-demand distance". The gate is the same as v13's: an old payload must load
+    // with the field null, keep every other constant untouched, and be idempotent on a second pass.
+    const before = {
+        schemaVersion: 13,
+        workspaceName: 'baseline',
+        modelConstants: { speedKmH: 17.5, waitTimeMin: 2, gravityScale: 0.02, observedTripKm: 6.2 },
+        sliders: { b0: 1.4, b1: 1.1, b2: 1.25 },
+        tripPenalty: { minKm: 0.3, fullKm: 1.0 },
+        stopDatabase: { s1: { lat: 54.7, lon: 55.9, name: 'A', population: 100 } },
+        operators: {}
+    };
+    const after = migrateWorkspacePayload(JSON.parse(JSON.stringify(before)));
+    assert(after.schemaVersion === SCHEMA_VERSION, 'the version must come up to the current one');
+    assert(after.modelConstants.walkAccessKm === null, 'an old workspace must arrive with the field null');
+    assert(after.modelConstants.observedTripKm === 6.2, 'a measurement already in the file must survive');
+    assert(after.modelConstants.speedKmH === 17.5 && after.modelConstants.waitTimeMin === 2,
+        'no existing constant may move');
+    const twice = migrateWorkspacePayload(JSON.parse(JSON.stringify(after)));
+    assert(JSON.stringify(twice) === JSON.stringify(after), 'a second pass must change nothing');
+    const chosen = migrateWorkspacePayload({ ...JSON.parse(JSON.stringify(before)), modelConstants: { ...before.modelConstants, walkAccessKm: 0.8 } });
+    assert(chosen.modelConstants.walkAccessKm === 0.8, 'an explicit radius must survive the migration');
+    return 'old payloads arrive null, existing numbers untouched, explicit values kept';
+});
+
 check('schema v13', 'the observed trip length gets a field, and no existing number moves', () => {
     // The anchor only exists so a measured figure has a home. The gate is that adding it changes
     // nothing: an old workspace must load with the field null, keep every other constant as it was,
@@ -3416,6 +3442,25 @@ check('export/import', 'the load path and the import path restore the same field
         assert(key in target, `shared restore left "${key}" unset`);
         assert(target[key] !== undefined, `shared restore left "${key}" undefined`);
     }
+});
+
+check('model', 'the walk radius follows a number the owner can see, unless they set one', () => {
+    const before = { walk: state.modelConstants?.walkAccessKm, full: state.tripPenalty?.fullKm };
+    try {
+        state.modelConstants = { ...(state.modelConstants || {}), walkAccessKm: null };
+        state.tripPenalty = { ...(state.tripPenalty || {}), minKm: 0.4, fullKm: 1.3 };
+        assert(walkAccessKmInForce() === 1.3, 'unset means: follow the full-demand distance');
+        setMaxAccessWalkKm(0.6);
+        assert(state.modelConstants.walkAccessKm === 0.6, 'setting it writes the persisted field');
+        assert(walkAccessKmInForce() === 0.6, 'and that is what is in force');
+        setMaxAccessWalkKm(null);
+        assert(state.modelConstants.walkAccessKm === null, 'clearing returns to the derived value');
+        assert(walkAccessKmInForce() === 1.3, 'and the derivation is live again');
+    } finally {
+        state.modelConstants = { ...(state.modelConstants || {}), walkAccessKm: before.walk ?? null };
+        state.tripPenalty = { ...(state.tripPenalty || {}), fullKm: before.full ?? 1.0 };
+    }
+    return 'derives 1.3 from full demand, honours an explicit 0.6, and clears back';
 });
 
 check('places layer', 'a place only serves the cells within walking distance of it', () => {

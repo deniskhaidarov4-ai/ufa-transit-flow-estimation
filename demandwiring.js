@@ -185,6 +185,24 @@ function initialDemandEnabled() {
 let _enabled = initialDemandEnabled();
 let _rate = DEFAULT_RATE;
 let _maxAccessWalkKm = DEFAULT_MAX_ACCESS_KM;
+
+/**
+ * The walk radius actually in force.
+ *
+ * It used to be a constant of 1 km that nothing in the UI mentioned, so the reach of every stop was
+ * a number nobody could see or change without the console. It now follows the workspace:
+ * `modelConstants.walkAccessKm` when the user has set one, otherwise the trip-length "full demand"
+ * distance from the calibration panel - the distance at which the model already says a trip is worth
+ * making in full. Following it rather than duplicating it means the default is derived from a number
+ * the owner can see, and setting the field makes the choice explicit and persisted.
+ */
+export function walkAccessKmInForce() {
+    const explicit = Number(typeof state !== 'undefined' ? state?.modelConstants?.walkAccessKm : NaN);
+    if (Number.isFinite(explicit) && explicit > 0) return explicit;
+    const derived = Number(typeof state !== 'undefined' ? state?.tripPenalty?.fullKm : NaN);
+    if (Number.isFinite(derived) && derived > 0) return derived;
+    return _maxAccessWalkKm;
+}
 let _cache = { sig: null, result: null };
 
 export function isDemandModelEnabled() {
@@ -211,22 +229,37 @@ export function setDemandRate(rate) {
 }
 
 export function getMaxAccessWalkKm() {
-    return _maxAccessWalkKm;
+    return walkAccessKmInForce();
 }
 
+/**
+ * Set the walk radius explicitly. It writes the PERSISTED field, not a module variable: a console call
+ * and an edit in the panel are the same act, so they cannot disagree, and the value survives a reload
+ * and travels with an export. `null` or junk clears it back to "follow the full-demand distance".
+ */
 export function setMaxAccessWalkKm(km) {
-    const n = Number(km);
-    if (Number.isFinite(n) && n > 0 && n !== _maxAccessWalkKm) {
-        _maxAccessWalkKm = n;
-        _cache = { sig: null, result: null };
+    if (typeof state === 'undefined') {
+        const n = Number(km);
+        if (Number.isFinite(n) && n > 0 && n !== _maxAccessWalkKm) {
+            _maxAccessWalkKm = n;
+            _cache = { sig: null, result: null };
+        }
+        return getMaxAccessWalkKm();
     }
+    if (!state.modelConstants) state.modelConstants = {};
+    const n = Number(km);
+    const value = Number.isFinite(n) && n > 0 ? n : null;
+    const previous = walkAccessKmInForce();
+    state.modelConstants.walkAccessKm = value;
+    if (walkAccessKmInForce() !== previous) _cache = { sig: null, result: null };
+    return getMaxAccessWalkKm();
 }
 
 export function getDemandWiringSettings() {
     return {
         enabled: _enabled,
         rate: _rate,
-        maxAccessWalkKm: _maxAccessWalkKm,
+        maxAccessWalkKm: walkAccessKmInForce(),
         version: DEMAND_WIRING_VERSION
     };
 }
@@ -243,7 +276,7 @@ function wireSignature(places, zones) {
     // the cached legs happen, so reusing the cached matrices would quietly serve the old
     // day's clock. Flat profiles make the split identical, but the signature must not rely
     // on that — slice (c) switches real profiles on behind the same cache.
-    return `v${DEMAND_WIRING_VERSION}|rate=${_rate}|e=${decayExponent()}|walk=${_maxAccessWalkKm}|z=${zones?.signature || 'none'}|p=${placeSignature(places)}|${periodSignature()}|d=${observedAnchorSignature()}`;
+    return `v${DEMAND_WIRING_VERSION}|rate=${_rate}|e=${decayExponent()}|walk=${walkAccessKmInForce()}|z=${zones?.signature || 'none'}|p=${placeSignature(places)}|${periodSignature()}|d=${observedAnchorSignature()}`;
 }
 
 /**
@@ -289,7 +322,7 @@ function addFlow(matrix, fromId, toId, tours) {
  * `zones` is the result object from computeDemandZones() (or a synthetic
  * equivalent with { ready, zones, signature }).
  */
-export function buildDemandPlaceOD({ places, zones, rate = _rate, maxAccessWalkKm = _maxAccessWalkKm, elasticity = decayExponent(), eligible, deterrence = _deterrence } = {}) {
+export function buildDemandPlaceOD({ places, zones, rate = _rate, maxAccessWalkKm = walkAccessKmInForce(), elasticity = decayExponent(), eligible, deterrence = _deterrence } = {}) {
     if (!zones?.ready || !Array.isArray(zones.zones)) {
         return { ready: false, reason: zones?.reason || 'Demand zones are not ready.' };
     }
@@ -530,7 +563,7 @@ export function getDemandPlaceOD({ places, force = false } = {}) {
         places: places || [],
         zones,
         rate: _rate,
-        maxAccessWalkKm: _maxAccessWalkKm
+        maxAccessWalkKm: walkAccessKmInForce()
     });
     result.signature = sig;
     _cache = { sig, result };
@@ -549,6 +582,7 @@ if (typeof window !== 'undefined') {
     window.isDemandModelEnabled = isDemandModelEnabled;
     window.setDemandRate = setDemandRate;
     window.setMaxAccessWalkKm = setMaxAccessWalkKm;
+    window.getMaxAccessWalkKm = getMaxAccessWalkKm;
     window.getDemandWiringSettings = getDemandWiringSettings;
     window.getDemandPlaceOD = getDemandPlaceOD;
     window.setDeterrence = setDeterrence;

@@ -490,6 +490,24 @@ document.getElementById('tp_fullKm')?.addEventListener('change', (e) => {
     const v = parseFloat(e.target.value);
     if (isNaN(v) || v <= state.tripPenalty.minKm) { e.target.value = state.tripPenalty.fullKm; return; }
     state.tripPenalty.fullKm = v;
+    // The walk radius follows this distance unless it has been set explicitly, so the panel's hint
+    // has to say which of the two is in force now.
+    if (typeof window.updateUI === 'function') window.updateUI();
+    drawAllRoutes(); recalculateModel(); saveState();
+});
+
+// v14: how far a resident will walk to a stop. Empty means "follow the full-demand distance", which
+// is why clearing the box is a real choice and not a missing value.
+document.getElementById('model_walkAccessKm')?.addEventListener('change', (e) => {
+    const raw = String(e.target.value || '').trim();
+    const v = raw === '' ? null : parseFloat(raw);
+    if (v !== null && (isNaN(v) || v <= 0)) {
+        const previous = Number(state.modelConstants?.walkAccessKm);
+        e.target.value = Number.isFinite(previous) && previous > 0 ? previous : '';
+        return;
+    }
+    if (typeof window.setMaxAccessWalkKm === 'function') window.setMaxAccessWalkKm(v);
+    if (typeof window.updateUI === 'function') window.updateUI();
     drawAllRoutes(); recalculateModel(); saveState();
 });
 

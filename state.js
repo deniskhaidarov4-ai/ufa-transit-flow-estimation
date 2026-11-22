@@ -34,7 +34,7 @@ export { POI_CATEGORIES };
 //      seconds a passenger costs at the door (dwellModel.js). Additive and inert until dwell is
 //      wired into journey times: a workspace that never had the field loads with 'exit' on every
 //      route and keeps every number.
-export const SCHEMA_VERSION = 13;
+export const SCHEMA_VERSION = 14;
 
 // v6: how many non-residential people one unit of building of a given category
 // accounts for. Eight divisors, not one: a person in a factory catchment implies a

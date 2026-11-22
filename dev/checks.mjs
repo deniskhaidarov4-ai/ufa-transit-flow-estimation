@@ -10,8 +10,9 @@
 // if the two ever disagree, the harness is right and this file has drifted.
 
 import './env.mjs';                 // browser globals first: state.js assigns window.state
+import { state } from '../state.js';
 import assert from 'node:assert/strict';
-import { buildDemandPlaceOD, setDeterrence, getDeterrence, setObservedTripKm } from '../demandwiring.js';
+import { buildDemandPlaceOD, setDeterrence, getDeterrence, setObservedTripKm, walkAccessKmInForce, setMaxAccessWalkKm } from '../demandwiring.js';
 import { deterrenceWeight, resolveDeterrence, DEFAULT_DETERRENCE, SUPPORTED_DETERRENCE_FORMS } from '../demandmodel.js';
 import { anchorPeakMinutes, meanTourLengthKm, calibrationReport } from '../calibration.js';
 import { tourFlows, partnerZoneFlows, partnerCellColour } from '../desireLines.js';
@@ -91,6 +92,28 @@ check('partnership is aggregated to zones, and it is directional', () => {
     const legBack = (r.matrix.pW || {}).pH || 0;
     assert.ok(Math.abs(legOut - legBack) < 1e-9, `the leg matrix stays symmetric, got ${legOut} vs ${legBack}`);
     return `${result.flows.size} partner zones, home->work ${work.out.toFixed(0)} / back ${work.in.toFixed(0)}`;
+});
+
+check('the walk radius follows a number the owner can see, unless they set one', () => {
+    // It was a hidden constant of 1 km: not in the panel, not in the workspace, so two people holding
+    // the same export could be running different access radii without knowing. It now follows the
+    // trip-length "full demand" distance unless the workspace sets one explicitly.
+    const before = { walk: state.modelConstants?.walkAccessKm, full: state.tripPenalty?.fullKm };
+    try {
+        state.modelConstants = { ...(state.modelConstants || {}), walkAccessKm: null };
+        state.tripPenalty = { ...(state.tripPenalty || {}), minKm: 0.4, fullKm: 1.3 };
+        assert.equal(walkAccessKmInForce(), 1.3, 'unset means: follow the full-demand distance');
+        setMaxAccessWalkKm(0.6);
+        assert.equal(state.modelConstants.walkAccessKm, 0.6, 'setting it writes the persisted field');
+        assert.equal(walkAccessKmInForce(), 0.6, 'and that is what is in force');
+        setMaxAccessWalkKm(null);
+        assert.equal(state.modelConstants.walkAccessKm, null, 'clearing returns to the derived value');
+        assert.equal(walkAccessKmInForce(), 1.3, 'and the derivation is live again');
+    } finally {
+        state.modelConstants = { ...(state.modelConstants || {}), walkAccessKm: before.walk ?? null };
+        state.tripPenalty = { ...(state.tripPenalty || {}), fullKm: before.full ?? 1.0 };
+    }
+    return 'derives 1.3 from full demand, honours an explicit 0.6, and clears back';
 });
 
 check('a place only serves the cells within walking distance of it', () => {

@@ -115,6 +115,26 @@ const PAYLOAD_MIGRATIONS = {
             observedTripKm: Number.isFinite(raw) && raw > 0 ? raw : null
         };
         return payload;
+    },
+    // v13 -> v14: how far a resident will walk to reach a stop (modelConstants.walkAccessKm).
+    // It was a hidden constant of 1 km - reachable only from the console, invisible in the panel and
+    // absent from the workspace, so two people with the same export could be running different
+    // access radii without knowing it. `null` means "follow the trip-length full-demand distance",
+    // which is what the hidden constant happened to equal; a number means the user chose it.
+    // Inert on load: with null the radius resolves to tripPenalty.fullKm, whose default is 1.0 km -
+    // the same value the constant held, so a workspace loaded through this step produces the numbers
+    // it produced before.
+    13: (payload) => {
+        if (!payload || typeof payload !== 'object') return payload;
+        const constants = payload.modelConstants && typeof payload.modelConstants === 'object'
+            ? payload.modelConstants
+            : {};
+        const raw = Number(constants.walkAccessKm);
+        payload.modelConstants = {
+            ...constants,
+            walkAccessKm: Number.isFinite(raw) && raw > 0 ? raw : null
+        };
+        return payload;
     }
 };
 
