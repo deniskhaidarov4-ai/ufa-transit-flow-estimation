@@ -94,12 +94,13 @@ import { FARE_COLLECTION_MODES, DEFAULT_FARE_COLLECTION, normalizeFareCollection
 import { localAttraction, neighbourAttraction } from './attractionMath.js';
 import { buildTourProductions, buildOriginTours, streamOriginTours, buildTourMatrix, tourMatrixToOneWay, sumMatrix, effectiveTripRate } from './demandmodel.js';
 import { buildDemandPlaceOD } from './demandwiring.js';
-import { routeLayerKey, isDemandLayer, isPopulationLayer, gridLayerLabel } from './layerKeys.js';
+import { routeLayerKey, isDemandLayer, isPopulationLayer, isPlacesLayer, gridLayerLabel } from './layerKeys.js';
 import { getInteractionMode, setInteractionModeState, onInteractionModeChange } from './interactionMode.js';
 import { baselineRowForLatitude } from './demandzones.js';
 import { demandBinThresholds, tripBin, TRIP_COLORS } from './demandBins.js';
 import { logitShares, proportionalShares, timePenalisedShares } from './allocationMath.js';
 import { cellSkew, tourFlows, partnerZoneFlows, partnerCellColour } from './desireLines.js';
+import { placeRole, placeTileColour, nearestPlaceIndex, buildPlacePartition, placeRoleCounts, placeTradeFlows, PLACE_ROLE_RGB, SKEW_TOLERANCE } from './placesLayer.js';
 import { encodeWorkspaceData, decodeWorkspaceData, encodeWorkspaceForStorage, decodeChunkedWorkspace, isChunkedManifest, sha256Hex, byteLength, describeStorageUsage, FIRESTORE_DOC_LIMIT, FIRESTORE_SAFE_BYTES, SHARD_THRESHOLD_BYTES, DEFAULT_CHUNK_CHARS } from './workspaceCodec.js';
 import { escapeHtml } from './utils.js';
 import { updateStorageMeter } from './storageMeter.js';
@@ -3278,6 +3279,128 @@ check('export/import', 'the load path and the import path restore the same field
         assert(key in target, `shared restore left "${key}" unset`);
         assert(target[key] !== undefined, `shared restore left "${key}" undefined`);
     }
+});
+
+check('places layer', 'a place is classified by what it does, and the layer key is its own family', () => {
+    // The three roles carry the same meanings as the partner palette, so a place that draws
+    // residents in and a zone that does the same are the same colour for the same reason.
+    assert(placeRole({ population: 900, attraction: 0 }) === 'produces', 'a residential place must read as producing');
+    assert(placeRole({ population: 0, attraction: 40 }) === 'attracts', 'an attractor with no residents must read as attracting');
+    assert(placeRole({ population: 500, attraction: 12 }) === 'both', 'a mixed place must read as both');
+    assert(placeRole({ population: 0, attraction: 0 }) === 'neither', 'an empty place must not claim a role');
+    assert(placeRole({ population: '120', attraction: '3' }) === 'both', 'numeric strings are what the stop database holds');
+    assert(placeRole() === 'neither', 'missing input must not throw');
+
+    // With the model's trade available, that decides - magnitudes are only the fallback. On the real
+    // workspace every stop has some residents and some attraction, so the fallback paints the whole
+    // city one colour; the trade separates them (19 attract, 14 produce, 86 balanced).
+    assert(placeRole({ out: 800, inbound: 200 }) === 'produces', 'a place sending most tours out must read as producing');
+    assert(placeRole({ out: 100, inbound: 900 }) === 'attracts', 'a place receiving most tours must read as attracting');
+    assert(placeRole({ out: 550, inbound: 450 }) === 'both', `inside the ${SKEW_TOLERANCE * 100}-point band must read as both`);
+    assert(placeRole({ out: 700, inbound: 300 }) === 'produces', '70/30 is outside it and must be decided');
+    assert(placeRole({ out: 0, inbound: 500 }) === 'attracts', 'a pure destination must not fall back to magnitudes');
+    assert(placeRole({ out: 0, inbound: 0, population: 50, attraction: 0 }) === 'produces',
+        'with no trade at all the magnitude fallback must still answer');
+
+    assert(isPlacesLayer('places') === true, 'the places layer must be recognised');
+    assert(isPlacesLayer('demand_partners') === false && isDemandLayer('places') === false,
+        'the places layer must not be mistaken for a demand heatmap');
+    assert(gridLayerLabel('places').length > 0, 'the dropdown label must exist');
+});
+
+check('places layer', 'every cell is assigned to its nearest place, and the totals close', () => {
+    // The tiles are the alternative decision set, so the assignment is the claim being made: this
+    // cell would be choosing this place. Synthetic geometry, exact distances, no grid needed.
+    const places = [
+        { id: 'a', centroid: { lat: 0, lon: 0 } },
+        { id: 'b', centroid: { lat: 0, lon: 0.01 } }
+    ];
+    const zones = [
+        { id: 'z0', centroid: { lat: 0, lon: 0.001 }, population: 100, attractionMass: 0, areaKm2: 0.2 },
+        { id: 'z1', centroid: { lat: 0, lon: 0.009 }, population: 0, attractionMass: 30, areaKm2: 0.2 },
+        { id: 'z2', centroid: { lat: 0, lon: 0.004 }, population: 50, attractionMass: 5, areaKm2: 0.2 },
+        { id: 'z3', centroid: null, population: 7, attractionMass: 0, areaKm2: 0.2 }
+    ];
+    const assignment = nearestPlaceIndex(zones, places);
+    assert(assignment[0] === 0, 'a cell next to the first place was given to the other one');
+    assert(assignment[1] === 1, 'a cell next to the second place was given to the other one');
+    assert(assignment[2] === 0, 'the nearest of two equidistant-ish cells must still be decided, not skipped');
+    assert(assignment[3] === -1, 'a cell with no centroid must be left unassigned, not silently given to place 0');
+
+    const partition = buildPlacePartition(zones, places);
+    assert(partition.totals.zones === 4 && partition.totals.places === 2, 'the totals do not describe the input');
+    assert(partition.totals.assignedZones === 3 && partition.totals.unassignedZones === 1, 'assigned/unassigned split is wrong');
+    const rowZones = partition.rows.reduce((s, r) => s + r.zones, 0);
+    assert(rowZones === partition.totals.assignedZones, 'rows and totals disagree about how many cells were assigned');
+    const rowPop = partition.rows.reduce((s, r) => s + r.population, 0) + partition.totals.unassignedPopulation;
+    assert(rowPop === 157, `population must not be lost in the partition (got ${rowPop})`);
+
+    assert(nearestPlaceIndex(zones, []).every(v => v === -1), 'with no places every cell must be unassigned');
+    assert(nearestPlaceIndex([], places).length === 0, 'with no zones the result must be empty');
+});
+
+check('places layer', 'neighbouring tiles of the same role differ in shade but not in hue', () => {
+    // Two adjacent tiles of the same colour would paint one merged blob and the partition would be
+    // invisible exactly where it matters - along the boundaries between similarly-classified places.
+    const shades = [];
+    for (let i = 0; i < 9; i++) shades.push(placeTileColour('attracts', i));
+    const distinct = new Set(shades.map(c => c.join(',')));
+    assert(distinct.size >= 5, `only ${distinct.size} distinct shades in nine places: the tiles would merge`);
+
+    // Hue must survive the variation: red stays the reddest channel, blue the bluest.
+    for (const [role, channel] of [['attracts', 0], ['produces', 2]]) {
+        for (let i = 0; i < 9; i++) {
+            const c = placeTileColour(role, i);
+            const others = [0, 1, 2].filter(k => k !== channel);
+            assert(c[channel] > c[others[0]] && c[channel] > c[others[1]],
+                `shade ${i} of "${role}" lost its hue: rgb(${c.join(',')})`);
+        }
+    }
+    const roles = placeRoleCounts([
+        { population: 10, attraction: 0 }, { population: 0, attraction: 4 },
+        { population: 5, attraction: 5 }, { population: 0, attraction: 0 }
+    ]);
+    assert(roles.produces === 1 && roles.attracts === 1 && roles.both === 1 && roles.neither === 1,
+        `role counts are wrong: ${JSON.stringify(roles)}`);
+    const colours = new Set(Object.values(PLACE_ROLE_RGB).map(c => c.join(',')));
+    assert(colours.size === 4, 'each role must have its own colour');
+});
+
+check('places layer', 'trade is read from the matrix the view is using, and a window is not the day', () => {
+    // The partner view had the same trap: the daily tour matrix holds one entry per tour, a period
+    // matrix holds the legs, and reading the wrong one would report double the tours or the wrong
+    // ones. Inside a window a leg's direction IS the traveller's direction, so the period matrix is
+    // read as-is, and the totals must close either way.
+    const wiring = {
+        ready: true,
+        tourMatrix: {
+            a: { b: 10, c: 5 },
+            b: { a: 2 }
+        },
+        periods: [
+            { id: 'am', label: 'AM', matrix: { a: { b: 6 }, b: { a: 1 } } },
+            { id: 'pm', label: 'PM', matrix: { a: { c: 9 }, c: { a: 3 } } }
+        ]
+    };
+    const day = placeTradeFlows(wiring);
+    assert(day.get('a').out === 15 && day.get('a').inbound === 2, 'the day must read the tour matrix');
+    assert(day.size === 3, 'every place with a flow must appear');
+
+    const am = placeTradeFlows(wiring, 'am');
+    assert(am.get('a').out === 6 && am.get('a').inbound === 1, 'a window must read that window');
+    assert(am.size === 2, 'a window must not smuggle in the day');
+
+    const pm = placeTradeFlows(wiring, 'pm');
+    assert(pm.get('c').inbound === 9 && pm.get('c').out === 3, 'the second window must be its own matrix');
+    assert(placeTradeFlows(wiring, 'daily').get('a').out === 15, 'the day must be the day, not a window');
+    assert(placeTradeFlows({ ready: false }, 'am').size === 0, 'no model must mean no flows, not an error');
+    assert(placeTradeFlows(wiring, 'nope').size === 0, 'an unknown window must report nothing rather than guess');
+
+    // A place the model does not touch must be reported as untouched rather than described by its
+    // raw magnitudes; the caller passes 'neither' explicitly for that case, so the fallback must not
+    // be reachable with trade numbers of zero that are actually present.
+    assert(placeRole({ out: 0, inbound: 0 }) === 'neither', 'zero trade with no magnitude is not "both"');
+    assert(!placeTradeFlows(wiring).has('zzz'), 'a place with no trade must be absent from the flow map');
 });
 
 accessorSuites().catch(e => {

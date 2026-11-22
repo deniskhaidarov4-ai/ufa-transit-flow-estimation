@@ -17,6 +17,11 @@ export function isPoiLayer(layer) {
     return typeof layer === 'string' && layer.startsWith('poi_');
 }
 
+/** The places layer is neither a grid nor a demand heatmap: it is the destination set itself. */
+export function isPlacesLayer(layer) {
+    return layer === 'places';
+}
+
 const GRID_LABELS = Object.freeze({
     none: 'None',
     pop: 'GHSL Population',
@@ -29,7 +34,10 @@ const GRID_LABELS = Object.freeze({
     // The partner view is not a fourth way of painting demand; it is a different QUESTION about a
     // cell (who it trades with, in which direction), so it gets its own layer instead of being
     // bolted onto the three spatial ones. Painting the same zones keeps cells clickable.
-    demand_partners: 'Tour partners (click a zone)'
+    demand_partners: 'Tour partners (click a zone)',
+    // The destination set, not a measurement of it: one tile per place, so the alternative that
+    // slice 2.4.3 (choose among places, not cells) would be choosing among can be looked at.
+    places: 'Places (destination set)'
 });
 
 export function gridLayerLabel(layer) {

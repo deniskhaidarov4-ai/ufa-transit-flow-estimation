@@ -15,7 +15,8 @@ import { getDemandRate, getDemandPlaceOD, isDemandModelEnabled } from './demandw
 import { TRIP_COLORS, demandBinThresholds, tripBin } from './demandBins.js';
 import { partnerZoneFlows, partnerCellColour } from './desireLines.js';
 import { computePlaces } from './places.js';
-import { routeLayerKey, isDemandLayer } from './layerKeys.js';
+import { buildPlacePartition, placeRole, placeTileColour, placePopupHtml, placeRoleCounts, placeTradeFlows, PLACE_ROLE_RGB, SKEW_TOLERANCE } from './placesLayer.js';
+import { routeLayerKey, isDemandLayer, isPlacesLayer } from './layerKeys.js';
 
 export { map };
 
@@ -200,6 +201,185 @@ function showPartnerLegend({ focused, partners, total, strongest, kind }) {
     demandLegendControl = L.control({ position: 'bottomleft' });
     demandLegendControl.onAdd = () => div;
     demandLegendControl.addTo(map);
+}
+
+// ── Places as the destination set ───────────────────────────────────────────────────────
+//
+// The layer that makes approach (2) inspectable: instead of ~3,600 demand cells, the city is
+// partitioned into the ~150 places the network serves, and every cell is painted by the place
+// nearest to it. The tiles are the alternative decision set; the markers carry the numbers.
+let placesLayerGroup = null;
+let placesPartitionCache = { sig: null, value: null };
+
+/** The partition last painted, so the inspector can name the place serving a clicked cell. */
+export function getPlacesPartition() {
+    return placesPartitionCache.value;
+}
+
+function placeAttractionSum(place) {
+    let sum = 0;
+    for (const id of (place?.memberStopIds || [])) {
+        const s = state.stopDatabase[id];
+        if (s) sum += getAttractionMass(s) || 0;
+    }
+    return sum;
+}
+
+function placeRows(places, partition, trade) {
+    const tradeMode = trade instanceof Map && trade.size > 0;
+    return places.map((place, index) => {
+        const attraction = placeAttractionSum(place);
+        const population = Number(place.population) || 0;
+        const row = partition?.rows?.[index] || null;
+        const flows = tradeMode ? trade.get(place.id) : null;
+        const out = flows ? flows.out : null;
+        const inbound = flows ? flows.inbound : null;
+        // With the model ready, a place the model sends nothing through is grey rather than being
+        // quietly described by raw magnitudes: that is a fact about the model, not a missing value.
+        const role = tradeMode
+            ? ((out || 0) + (inbound || 0) > 0
+                ? placeRole({ out, inbound, tolerance: SKEW_TOLERANCE })
+                : 'neither')
+            : placeRole({ population, attraction });
+        return {
+            index,
+            place,
+            population,
+            attraction,
+            out,
+            inbound,
+            role,
+            row
+        };
+    });
+}
+
+function clearPlacesLayer() {
+    if (placesLayerGroup && map.hasLayer(placesLayerGroup)) map.removeLayer(placesLayerGroup);
+    if (placesLayerGroup) placesLayerGroup.clearLayers();
+    placesLayerGroup = null;
+}
+
+function showPlacesLegend(rows, partition, tradeMode) {
+    hideDemandLegend();
+    const counts = placeRoleCounts(rows);
+    const swatch = (rgb, label) => `<div style="display:flex;align-items:center;gap:6px;margin-top:3px;">
+        <span style="display:inline-block;width:14px;height:10px;background:rgb(${rgb[0]},${rgb[1]},${rgb[2]});border:1px solid rgba(0,0,0,.2);"></span>
+        <span>${label}</span></div>`;
+    const totals = partition?.totals || { places: rows.length, assignedZones: 0 };
+    const div = L.DomUtil.create('div', 'demand-trip-legend');
+    div.style.cssText = 'background:rgba(255,255,255,.95);padding:8px 10px;border-radius:6px;box-shadow:0 1px 6px rgba(0,0,0,.25);font:11px/1.35 -apple-system,Segoe UI,sans-serif;color:#212529;max-width:240px;';
+    const basis = tradeMode
+        ? 'colour = the model\'s own trade: tours out against tours in, ±15 points'
+        : 'colour = raw residents and attraction, because the model is not running: on real data that makes almost every place "both"';
+    div.innerHTML = `<b style="font-size:11px;">Places as destinations</b>
+        <div style="color:#6c757d;margin-bottom:3px;">one tile per place · ${totals.places.toLocaleString()} places cover ${totals.assignedZones.toLocaleString()} demand cells</div>
+        ${swatch(PLACE_ROLE_RGB.produces, `blue — ${counts.produces} send their residents out`)}
+        ${swatch(PLACE_ROLE_RGB.attracts, `red — ${counts.attracts} draw residents in`)}
+        ${swatch(PLACE_ROLE_RGB.both, `purple — ${counts.both} do both`)}
+        ${counts.neither ? swatch(PLACE_ROLE_RGB.neither, `grey — ${counts.neither} with no modelled trade`) : ''}
+        <div style="color:#6c757d;margin-top:4px;">${basis}</div>
+        <div style="color:#6c757d;margin-top:3px;">tile = the cells whose nearest place this is, by straight line; the model itself lets a cell use up to four places within 1 km</div>
+        <div style="color:#8a8f94;margin-top:2px;">click a marker for the place's numbers</div>`;
+    demandLegendControl = L.control({ position: 'bottomleft' });
+    demandLegendControl.onAdd = () => div;
+    demandLegendControl.addTo(map);
+}
+
+function drawPlacesLayer() {
+    clearPlacesLayer();
+    const zones = computeDemandZones();
+    const places = computePlaces();
+    if (!baselineGrid || !zones.ready || !places.length) {
+        hideDemandLegend();
+        return;
+    }
+
+    const sig = `${zones.signature || 'zones'}|${places.map(p => `${p.id}:${p.centroid?.lat?.toFixed(6)},${p.centroid?.lon?.toFixed(6)}`).join(';')}`;
+    if (!placesPartitionCache.value || placesPartitionCache.sig !== sig) {
+        placesPartitionCache = { sig, value: buildPlacePartition(zones.zones, places) };
+    }
+    const partition = placesPartitionCache.value;
+    // The roles come from the model's trade when it can run - raw magnitudes classify every stop
+    // as "both" on real data. `state.period` is honoured for the same reason the partner view
+    // honours it: inside a window a leg's direction is the traveller's direction.
+    const wiring = isDemandModelEnabled() ? getDemandPlaceOD({ places }) : null;
+    const periodId = state.period && state.period !== 'daily' ? state.period : null;
+    const trade = wiring?.ready ? placeTradeFlows(wiring, periodId) : new Map();
+    const rows = placeRows(places, partition, trade);
+    const tradeMode = trade.size > 0;
+
+    // Paint the partition: every cell takes the colour of the place nearest to it.
+    const meta = baselineGrid.meta;
+    const canvas = document.createElement('canvas');
+    canvas.width = meta.width; canvas.height = meta.height;
+    const ctx = canvas.getContext('2d');
+    const imgData = ctx.createImageData(meta.width, meta.height);
+    const colours = rows.map(r => placeTileColour(r.role, r.index));
+    for (let i = 0; i < zones.zones.length; i++) {
+        const p = partition.assignment[i];
+        if (p < 0) continue;
+        const color = colours[p];
+        const zone = zones.zones[i];
+        const outStart = Math.max(0, Math.floor(getCanvasRowForDataRow(zone.cells.row0, meta)));
+        const outEnd = Math.min(meta.height - 1, Math.ceil(getCanvasRowForDataRow(zone.cells.row1 + 1, meta)) - 1);
+        for (let row = outStart; row <= outEnd; row++) {
+            const base = row * meta.width;
+            for (let col = zone.cells.col0; col <= zone.cells.col1; col++) {
+                const idx = (base + col) * 4;
+                imgData.data[idx] = color[0];
+                imgData.data[idx + 1] = color[1];
+                imgData.data[idx + 2] = color[2];
+                imgData.data[idx + 3] = 175;
+            }
+        }
+    }
+    ctx.putImageData(imgData, 0, 0);
+    const offX = state._previewBaselineOffset ? state._previewBaselineOffset.x : (state.baselineGridOffset?.x || 0);
+    const offY = state._previewBaselineOffset ? state._previewBaselineOffset.y : (state.baselineGridOffset?.y || 0);
+    activeGridDataUrl = canvas.toDataURL();
+    currentRenderedLayer = 'places';
+    currentRenderedVersion = state.gridsVersion || 0;
+    activeGridLayerInstance = L.imageOverlay(activeGridDataUrl, [
+        [meta.south + offY, meta.west + offX],
+        [meta.north + offY, meta.east + offX]
+    ], { className: 'population-overlay' }).addTo(map);
+
+    // Markers carry the numbers the paint cannot: how many stops, residents, attraction, and how
+    // many cells this place would be responsible for.
+    placesLayerGroup = L.layerGroup();
+    for (const r of rows) {
+        const c = r.place.centroid;
+        if (!c) continue;
+        const colour = PLACE_ROLE_RGB[r.role] || PLACE_ROLE_RGB.neither;
+        const stopCount = (r.place.memberStopIds || []).length;
+        const marker = L.circleMarker([c.lat, c.lon], {
+            radius: 4 + Math.min(6, Math.sqrt(stopCount) * 2.4),
+            color: 'rgba(255,255,255,.9)',
+            weight: 1.2,
+            fillColor: `rgb(${colour[0]},${colour[1]},${colour[2]})`,
+            fillOpacity: 0.85
+        });
+        const stopNames = (r.place.memberStopIds || [])
+            .map(id => state.stopDatabase[id]?.name)
+            .filter(Boolean);
+        marker.bindPopup(placePopupHtml({
+            name: r.place.name,
+            stopCount,
+            stopNames,
+            population: r.population,
+            attraction: r.attraction,
+            role: r.role,
+            row: r.row,
+            out: r.out,
+            inbound: r.inbound,
+            totals: partition.totals
+        }));
+        marker.addTo(placesLayerGroup);
+    }
+    placesLayerGroup.addTo(map);
+    console.log(`[Grid overlay] Redrew places (${sig.length} sig chars, ${rows.length} places, trade=${tradeMode ? 'model' : 'raw'})`);
+    showPlacesLegend(rows, partition, tradeMode);
 }
 
 function drawDemandZoneLayer(layerType) {
@@ -422,6 +602,8 @@ export function drawActiveGridLayer() {
         map.removeLayer(activeGridLayerInstance);
     }
 
+    if (state.activeGridLayer !== 'places') clearPlacesLayer();
+
     if (state.activeGridLayer === 'none') {
         activeGridDataUrl = null;
         currentRenderedLayer = null;
@@ -431,6 +613,10 @@ export function drawActiveGridLayer() {
     }
 
     const layerType = state.activeGridLayer;
+    if (isPlacesLayer(layerType)) {
+        drawPlacesLayer();
+        return;
+    }
     if (isDemandLayer(layerType)) {
         if (DEMAND_LAYER_META[layerType]) drawDemandZoneLayer(layerType);
         else hideDemandLegend();

@@ -15,9 +15,11 @@ import { computeDemandZones } from './demandzones.js';
 import { getDemandRate, getDemandPlaceOD, isDemandModelEnabled } from './demandwiring.js';
 import { computePlaces } from './places.js';
 import { activePeriodId } from './allocation.js';
-import { isDemandLayer, isPopulationLayer, gridLayerLabel } from './layerKeys.js';
+import { isDemandLayer, isPopulationLayer, isPlacesLayer, gridLayerLabel } from './layerKeys.js';
 import { cellSkew, partnerZoneFlows } from './desireLines.js';
-import { applyPartnerFocus, getPartnerFocusZoneId } from './mapLayers.js';
+import { applyPartnerFocus, getPartnerFocusZoneId, getPlacesPartition } from './mapLayers.js';
+import { placeRole, placePopupHtml } from './placesLayer.js';
+import { getPlaceName } from './places.js';
 
 // ── Grid Inspector feedback (v2.3.11.1, A10) ──
 function showInspectorHint() {
@@ -208,9 +210,61 @@ export function openDemandZoneInspector(latlng) {
     }
 }
 
+// ── Places layer inspector ─────────────────────────────
+//
+// The marker popups describe a place. This answers the question the TILES ask: "which place does
+// this cell count towards, and which cell is it?" — which is the whole content of approach (2) in
+// one popup: the cell is no longer its own destination, it belongs to a place.
+function openPlacesInspector(latlng) {
+    const zones = computeDemandZones();
+    const partition = getPlacesPartition();
+    if (!baselineGrid || !zones.ready || !partition) {
+        L.popup().setLatLng(latlng).setContent('<b>Places</b><br>The partition is still being built.').openOn(map);
+        return;
+    }
+    const bMeta = baselineGrid.meta;
+    const offX = state.baselineGridOffset?.x || 0;
+    const offY = state.baselineGridOffset?.y || 0;
+    const cell = getPaintedCellIndexAt(latlng.lat, latlng.lng, bMeta, { x: offX, y: offY });
+    if (!cell) return;
+    showCellOutline(cell, bMeta, offX, offY);
+    const zoneIndex = zones.zones.findIndex(z =>
+        cell.row >= z.cells.row0 && cell.row <= z.cells.row1 &&
+        cell.col >= z.cells.col0 && cell.col <= z.cells.col1);
+    if (zoneIndex < 0) {
+        L.popup().setLatLng(latlng).setContent('<b>No active demand zone</b><br>No population or POI in this cell.').openOn(map);
+        return;
+    }
+    const placeIndex = partition.assignment[zoneIndex];
+    if (placeIndex < 0) {
+        L.popup().setLatLng(latlng).setContent('<b>No place serves this cell</b><br>The partition could not assign it to a stop cluster.').openOn(map);
+        return;
+    }
+    const row = partition.rows[placeIndex];
+    const place = row.place;
+    const role = placeRole({ population: row.population, attraction: row.attraction });
+    const stopNames = (place.memberStopIds || [])
+        .map(id => state.stopDatabase[id]?.name)
+        .filter(Boolean);
+    L.popup().setLatLng(latlng).setContent(placePopupHtml({
+        name: getPlaceName(place),
+        stopCount: (place.memberStopIds || []).length,
+        stopNames,
+        population: row.population,
+        attraction: row.attraction,
+        role,
+        row,
+        totals: partition.totals
+    })).openOn(map);
+}
+
 export function openGridInspector(latlng) {
     if (state.activeGridLayer === 'none') {
         showInspectorHint();
+        return;
+    }
+    if (isPlacesLayer(state.activeGridLayer)) {
+        openPlacesInspector(latlng);
         return;
     }
     if (isDemandLayer(state.activeGridLayer)) {
