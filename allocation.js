@@ -730,8 +730,13 @@ function solveAllocations(matrixOverride = null, options = {}) {
             const alight = {};
             for (const sid of leg.stops) {
                 const key = `${routeKey}|${leg.legIndex}|${sid}`;
-                board[sid] = (board[sid] || 0) + (boardAt[key] || 0);
-                alight[sid] = (alight[sid] || 0) + (alightAt[key] || 0);
+                // Assignment, not accumulation. `boardAt[key]` already aggregates every flow with
+                // this origin in this leg, and a LOOP leg lists the same stop twice (route 74 has
+                // 107 segments and many stops twice) — adding once per occurrence counted those
+                // riders twice: 82,979 stop-flow riders against 81,733 allocated, so the capacity
+                // panel showed 74 as more crowded than the solver says it is.
+                board[sid] = boardAt[key] || 0;
+                alight[sid] = alightAt[key] || 0;
             }
             stopBoardings[leg.legIndex] = board;
             stopAlightings[leg.legIndex] = alight;
