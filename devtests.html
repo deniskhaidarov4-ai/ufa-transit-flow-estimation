@@ -2619,6 +2619,46 @@ check('partner view', 'the tour matrix carries a direction the leg matrix cannot
     return `${out.toFixed(1)} tours one way, ${legOut.toFixed(1)} legs each way`;
 });
 
+check('partner view', 'a place\u2019s tours are shared between its cells, not copied to each', () => {
+    // The bug this pins: `placeZones` used each zone's ACCESS weight as its share of the place, so
+    // every cell around one stop was handed the place's whole tour count. Three cells around one
+    // work stop inflated the home zone's trades 3x against its own leg matrix, and on the real
+    // workspace it turned 4,170 tours into the 31,878 the legend printed — so the legend could never
+    // agree with the popup, which counts trip ends and should be exactly twice it.
+    const zones = {
+        ready: true,
+        signature: 'test-partnershare',
+        zones: [
+            { id: 'zHome', population: 1000, attractionMass: 0, centroid: { lat: 54.70, lon: 55.90 } },
+            { id: 'zWorkA', population: 0, attractionMass: 100, centroid: { lat: 54.7400, lon: 55.9700 } },
+            { id: 'zWorkB', population: 0, attractionMass: 100, centroid: { lat: 54.7405, lon: 55.9705 } },
+            { id: 'zWorkC', population: 0, attractionMass: 100, centroid: { lat: 54.7410, lon: 55.9710 } }
+        ]
+    };
+    const places = [
+        { id: 'pH', centroid: { lat: 54.70, lon: 55.90 }, population: 1000, pois: 0, memberStopIds: ['stop_1'], name: 'Home' },
+        { id: 'pW', centroid: { lat: 54.7405, lon: 55.9705 }, population: 0, pois: 600, memberStopIds: ['stop_2'], name: 'Work' }
+    ];
+    const r = buildDemandPlaceOD({ places, zones, rate: 2.0, maxAccessWalkKm: 1.5 });
+    assert(r.ready, 'the scenario must build');
+
+    const toursOut = Object.values(r.matrix.pH || {}).reduce((a, b) => a + b, 0);
+    const result = partnerZoneFlows(r, 0);
+    let paintedOut = 0;
+    for (const flow of result.flows.values()) paintedOut += flow.out;
+    assert(toursOut > 0, 'the home place must send tours somewhere');
+    assert(
+        Math.abs(paintedOut - toursOut) < 1e-6,
+        `painted flows must equal the tours actually made, got ${paintedOut.toFixed(1)} vs ${toursOut.toFixed(1)}`
+    );
+    assert(result.flows.size === 3, 'all three cells of the work place are partners');
+    assert(
+        Math.abs(result.total - toursOut) < 1e-6,
+        `the legend total is tours, so it must equal the tours made, got ${result.total.toFixed(1)}`
+    );
+    return `${Math.round(paintedOut)} tours shared over ${result.flows.size} cells, popup shows ${Math.round(result.total * 2)} trip ends`;
+});
+
 check('partner view', 'partnership is aggregated to zones, and it is directional', () => {
     // The painted view colours ZONES by their relationship with the inspected zone, so the flow has
     // to survive the trip from places (what the model solves) to zones (what the map paints).

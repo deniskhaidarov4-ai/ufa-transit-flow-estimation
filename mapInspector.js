@@ -20,6 +20,7 @@ import { cellSkew, partnerZoneFlows } from './desireLines.js';
 import { applyPartnerFocus, getPartnerFocusZoneId, getPlacesPartition } from './mapLayers.js';
 import { placeRole, placePopupHtml } from './placesLayer.js';
 import { getPlaceName } from './places.js';
+import { escapeHtml } from './utils.js';
 
 // ── Grid Inspector feedback (v2.3.11.1, A10) ──
 function showInspectorHint() {
@@ -145,7 +146,7 @@ export function openDemandZoneInspector(latlng) {
             ${Math.round(density).toLocaleString()} residents/km² · ${zone.sizeM / 1000} km tier<br>
             <b>Origins:</b> ${Math.round(productionOneWay).toLocaleString()} trip ends · ${Math.round(originDensity).toLocaleString()}/km²<br>
             <b>Destinations:</b> ${Math.round(attractionOneWay).toLocaleString()} trip ends · ${Math.round(destinationDensity).toLocaleString()}/km²<br>
-            <b>Total:</b> ${Math.round(trips).toLocaleString()} trip ends · ${Math.round(tripDensity).toLocaleString()}/km²<br>
+            <b>Total:</b> ${Math.round(trips).toLocaleString()} trip ends = <b>${Math.round(trips / 2).toLocaleString()} tours/day</b> · ${Math.round(tripDensity).toLocaleString()}/km²<br>
             <span style="color:#6c757d;font-size:10px;">A tour = outbound + return, so one attracted tour contributes one arrival and one return departure here.</span><br>
             ${Math.round(zone.poiCount).toLocaleString()} POI · ${zone.attractionMass.toLocaleString(undefined, {maximumFractionDigits: 1})} attraction<br>
             ${zone.areaKm2.toFixed(2)} km² · ${Math.round(attrDensity).toLocaleString()} attraction/km²
@@ -182,21 +183,42 @@ export function openDemandZoneInspector(latlng) {
                 const result = partnerZoneFlows(wiring, zoneIndex, periodId);
                 const unit = result.kind === 'legs' ? 'trips in this window' : 'tours/day';
                 if (result.ready && result.flows.size) {
-                    let out = 0, inbound = 0, best = 0;
-                    for (const flow of result.flows.values()) {
+                    let out = 0, inbound = 0, best = 0, bestIndex = -1;
+                    for (const [index, flow] of result.flows) {
                         out += flow.out;
                         inbound += flow.in;
-                        best = Math.max(best, flow.out + flow.in);
+                        if (flow.out + flow.in > best) { best = flow.out + flow.in; bestIndex = index; }
                     }
+                    const unit = result.kind === 'legs' ? 'trips in this window' : 'tours/day';
+                    // Ranked, because "which cells are the most popular" is a question about ORDER,
+                    // and a colour ramp cannot answer it: two cells at 3% and 4% look alike. The map
+                    // stays the overview; this list is the ranking, and it is the same numbers the
+                    // colours are painted from, so the two cannot disagree.
+                    const ranked = [...result.flows.entries()]
+                        .sort((a, b) => (b[1].out + b[1].in) - (a[1].out + a[1].in))
+                        .slice(0, 5)
+                        .map(([index, flow]) => {
+                            const id = zones.zones[index]?.id ?? `zone ${index}`;
+                            const total = flow.out + flow.in;
+                            const pct = result.total > 0 ? (100 * total) / result.total : 0;
+                            return `<div style="display:flex;justify-content:space-between;gap:8px;">
+                                <span>${escapeHtml(String(id))}</span>
+                                <span><b>${Math.round(total).toLocaleString()}</b>
+                                <span style="color:#6c757d;"> ${pct.toFixed(1)}%</span></span></div>`;
+                        }).join('');
+                    const bestId = bestIndex >= 0 ? (zones.zones[bestIndex]?.id ?? '') : '';
                     text = `${result.flows.size} partner zone${result.flows.size === 1 ? '' : 's'}`
-                        + ` · ${Math.round(out).toLocaleString()} ${unit} out`
-                        + ` · ${Math.round(inbound).toLocaleString()} in`
-                        + ` · largest partner ${Math.round(best).toLocaleString()}`;
+                        + ` · ${Math.round(result.total).toLocaleString()} ${unit} in total`
+                        + ` · ${Math.round(out).toLocaleString()} out, ${Math.round(inbound).toLocaleString()} in`
+                        + ` · busiest: <b>${escapeHtml(String(bestId))}</b> at ${Math.round(best).toLocaleString()}`;
+                    text += `<div style="margin-top:4px;color:#6c757d;">busiest partners</div>${ranked}`;
+                    text += `<div style="margin-top:3px;color:#6c757d;">a tour is two trip ends, so this total`
+                        + ` is half the trip ends above.</div>`;
                 }
             } catch (e) {
                 console.warn('Partner summary failed:', e);
             }
-            if (summary) summary.textContent = text;
+            if (summary) summary.innerHTML = text;
         }
 
         if (clearBtn) {

@@ -153,21 +153,41 @@ export function tourFlows(wiring, periodId = null) {
 
 let _placeZoneCache = { sig: null, map: null };
 
-/** placeId → [{ zoneIndex, weight }] over every zone that can reach it on foot. Cached per wiring. */
+/**
+ * placeId -> [{ zoneIndex, weight }] over every zone that can reach it on foot. Cached per wiring.
+ *
+ * `weight` is a PARTITION share, not an access weight: within one place the zones' shares sum to 1.
+ * This matters and is easy to get wrong, so it is stated here rather than derived twice. The access
+ * weight answers "how strongly does this zone reach this place" and several zones around one place
+ * all answer "strongly" - summing those raw gives every zone in the cluster the place's ENTIRE tour
+ * count. Measured on a three-zone cluster that inflated a zone's trades 3x against its own leg
+ * matrix, and on the real workspace it turned 4,170 tours into the 31,878 the legend used to print,
+ * so the legend could never agree with the popup. A place's tours have to be SHARED between the
+ * zones that reach it.
+ */
 function placeZones(wiring) {
     const sig = (wiring && wiring.signature) || 'none';
     if (_placeZoneCache.sig === sig) return _placeZoneCache.map;
-    const map = new Map();
+    const raw = new Map();
     const access = (wiring && wiring.access) || [];
     for (let zoneIndex = 0; zoneIndex < access.length; zoneIndex++) {
         for (const candidate of access[zoneIndex] || []) {
             if (!candidate || !candidate.placeId) continue;
             const weight = Number(candidate.weight);
             if (!(weight > 0)) continue;
-            let list = map.get(candidate.placeId);
-            if (!list) { list = []; map.set(candidate.placeId, list); }
+            let list = raw.get(candidate.placeId);
+            if (!list) { list = []; raw.set(candidate.placeId, list); }
             list.push({ zoneIndex, weight });
         }
+    }
+    const map = new Map();
+    for (const [placeId, list] of raw) {
+        const sum = list.reduce((acc, entry) => acc + entry.weight, 0);
+        // A single-zone place keeps weight 1, so the arithmetic is unchanged where there was only
+        // one candidate to choose from.
+        map.set(placeId, sum > 0
+            ? list.map((entry) => ({ zoneIndex: entry.zoneIndex, weight: entry.weight / sum }))
+            : list);
     }
     _placeZoneCache = { sig, map };
     return map;

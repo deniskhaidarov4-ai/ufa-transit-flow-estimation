@@ -183,6 +183,12 @@ const PARTNER_FOCUS = [73, 80, 87, 210];
 
 function showPartnerLegend({ focused, partners, total, strongest, kind }) {
     hideDemandLegend();
+    const unit = kind === 'legs' ? 'trips in this window' : 'tours/day';
+    // `strongest` is a SHARE of the total, not a count. Printing it as a count is how the legend came
+    // to say "largest 0": a 0.04 share rounds to zero next to a total of 31,878. Both numbers are
+    // printed now, in their own units, and the count is derived from the share so the two agree.
+    const largestTours = strongest > 0 ? strongest * total : 0;
+    const largestPct = strongest * 100;
     const swatch = (rgb, label) => `<div style="display:flex;align-items:center;gap:6px;margin-top:3px;">
         <span style="display:inline-block;width:14px;height:10px;background:rgb(${rgb[0]},${rgb[1]},${rgb[2]});border:1px solid rgba(0,0,0,.2);"></span>
         <span>${label}</span></div>`;
@@ -190,11 +196,12 @@ function showPartnerLegend({ focused, partners, total, strongest, kind }) {
     div.style.cssText = 'background:rgba(255,255,255,.95);padding:8px 10px;border-radius:6px;box-shadow:0 1px 6px rgba(0,0,0,.25);font:11px/1.35 -apple-system,Segoe UI,sans-serif;color:#212529;max-width:215px;';
     div.innerHTML = focused
         ? `<b style="font-size:11px;">Partnership with ${escapeHtml(focused)}</b>
-           <div style="color:#6c757d;margin-bottom:3px;">${kind === 'legs' ? 'trips in this window' : 'tours/day'} between the two zones</div>
+           <div style="color:#6c757d;margin-bottom:3px;">${unit} between the two zones</div>
            ${swatch([30,64,175], 'blue — this zone sends its residents there')}
            ${swatch([224,49,49], 'red — their residents come here')}
            ${swatch([123,45,142], 'purple — both, in comparable numbers')}
-           <div style="color:#6c757d;margin-top:4px;">strong colour = larger share · ${partners} partner zone${partners === 1 ? '' : 's'} · ${Math.round(total).toLocaleString()} tours/day${strongest ? ` · largest ${Math.round(strongest).toLocaleString()}` : ''}</div>
+           <div style="color:#6c757d;margin-top:4px;"><b>${Math.round(total).toLocaleString()}</b> ${unit} in total over ${partners} partner zone${partners === 1 ? '' : 's'}<br>busiest partner <b>${Math.round(largestTours).toLocaleString()}</b> ${unit} (${largestPct < 0.1 ? '<0.1' : largestPct.toFixed(1)}%)<br>strong colour = larger share of that total</div>
+           <div style="color:#8a8f94;margin-top:2px;">tours count once; the popup counts trip ends, so its total is twice this</div>
            <div style="color:#8a8f94;margin-top:2px;">click the zone again, or ✕ in its popup, to clear</div>`
         : `<b style="font-size:11px;">Tour partners</b>
            <div style="color:#6c757d;">click a zone to colour every other zone by how it trades with it</div>`;
@@ -280,6 +287,7 @@ function showPlacesLegend(rows, partition, tradeMode) {
         ${counts.neither ? swatch(PLACE_ROLE_RGB.neither, `grey — ${counts.neither} with no modelled trade`) : ''}
         <div style="color:#6c757d;margin-top:4px;">${basis}</div>
         <div style="color:#6c757d;margin-top:3px;">tile = the cells whose nearest place this is, by straight line; the model itself lets a cell use up to four places within 1 km</div>
+        <div style="color:#6c757d;margin-top:3px;"><b>a dark line is a boundary</b> — each outlined area is ONE place, so two places of the same colour are not one big one</div>
         <div style="color:#8a8f94;margin-top:2px;">click a marker for the place's numbers</div>`;
     demandLegendControl = L.control({ position: 'bottomleft' });
     demandLegendControl.onAdd = () => div;
@@ -316,6 +324,11 @@ function drawPlacesLayer() {
     const ctx = canvas.getContext('2d');
     const imgData = ctx.createImageData(meta.width, meta.height);
     const colours = rows.map(r => placeTileColour(r.role, r.index));
+    // Which place owns each canvas pixel, kept alongside the colour so the boundary can be drawn
+    // from the same data the fill came from. Without an outline, two neighbouring places of the same
+    // ROLE are one continuous field of colour, and the map reads as a single place that is not one -
+    // the owner's complaint exactly. The role is the colour; the place is the boundary.
+    const owner = new Int16Array(meta.width * meta.height).fill(-1);
     for (let i = 0; i < zones.zones.length; i++) {
         const p = partition.assignment[i];
         if (p < 0) continue;
@@ -331,7 +344,29 @@ function drawPlacesLayer() {
                 imgData.data[idx + 1] = color[1];
                 imgData.data[idx + 2] = color[2];
                 imgData.data[idx + 3] = 175;
+                owner[base + col] = p;
             }
+        }
+    }
+    // Stroke every edge where the owning place changes. One data pixel wide: at the city view that
+    // is about one screen pixel, and it scales with the overlay rather than pretending to be a road.
+    const EDGE = [38, 42, 48, 225];
+    const paintEdge = (index) => {
+        const idx = index * 4;
+        imgData.data[idx] = EDGE[0];
+        imgData.data[idx + 1] = EDGE[1];
+        imgData.data[idx + 2] = EDGE[2];
+        imgData.data[idx + 3] = EDGE[3];
+    };
+    for (let row = 0; row < meta.height; row++) {
+        const base = row * meta.width;
+        for (let col = 0; col < meta.width; col++) {
+            const mine = owner[base + col];
+            if (mine < 0) continue;
+            const right = col + 1 < meta.width ? owner[base + col + 1] : -1;
+            const down = row + 1 < meta.height ? owner[base + meta.width + col] : -1;
+            if (right !== mine) paintEdge(base + col);
+            else if (down !== mine) paintEdge(base + meta.width + col);
         }
     }
     ctx.putImageData(imgData, 0, 0);

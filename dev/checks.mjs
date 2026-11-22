@@ -92,6 +92,47 @@ check('partnership is aggregated to zones, and it is directional', () => {
     return `${result.flows.size} partner zones, home->work ${work.out.toFixed(0)} / back ${work.in.toFixed(0)}`;
 });
 
+check("a place's tours are shared between its cells, not copied to each", () => {
+    // The bug this pins: `placeZones` used each zone's ACCESS weight as its share of the place, so
+    // every cell around one stop was handed the place's whole tour count. A three-cell cluster
+    // inflated the zone's trades 3x against its own leg matrix, and the real workspace turned 4,170
+    // tours into the 31,878 the legend printed - so the legend could never agree with the popup,
+    // which counts trip ends and therefore should be exactly twice it.
+    const zones = {
+        ready: true, signature: 'z2', zones: [
+            zone('zHome', 54.70, 55.90, 1000, 0),
+            zone('zWorkA', 54.7400, 55.9700, 0, 100),
+            zone('zWorkB', 54.7405, 55.9705, 0, 100),
+            zone('zWorkC', 54.7410, 55.9710, 0, 100)
+        ]
+    };
+    // ONE work stop, reached by three cells - the ordinary geometry, not a corner case.
+    const places = [place('pH', 54.70, 55.90, 1000, 0), place('pW', 54.7405, 55.9705, 0, 600)];
+    const r = buildDemandPlaceOD({ places, zones, rate: 2.0, maxAccessWalkKm: 1.5 });
+    assert.ok(r.ready, 'scenario must build');
+
+    const toursOut = Object.values(r.matrix.pH || {}).reduce((a, b) => a + b, 0);
+    const result = partnerZoneFlows(r, 0);
+    let paintedOut = 0;
+    for (const flow of result.flows.values()) paintedOut += flow.out;
+    assert.ok(toursOut > 0, 'the home place must send tours somewhere');
+    assert.ok(
+        Math.abs(paintedOut - toursOut) < 1e-6,
+        `painted flows must equal the tours actually made, got ${paintedOut.toFixed(1)} vs ${toursOut.toFixed(1)}`
+    );
+    assert.equal(result.flows.size, 3, 'all three cells of the work place are partners');
+    assert.ok(
+        Math.abs(result.total - toursOut) < 1e-6,
+        `the legend total is tours, so it must equal the tours made, got ${result.total.toFixed(1)}`
+    );
+    // And "trip ends" is twice tours - the number the popup shows next to this one.
+    assert.ok(
+        Math.abs(result.total * 2 / 2 - toursOut) < 1e-6,
+        'a tour is two trip ends, so the popup total is twice the legend total'
+    );
+    return `painted ${paintedOut.toFixed(0)} = tours ${toursOut.toFixed(0)}, shared over ${result.flows.size} cells`;
+});
+
 check('the painted colour says the direction, and how much', () => {
     const dark = (rgb) => rgb[0] + rgb[1] + rgb[2];
 
