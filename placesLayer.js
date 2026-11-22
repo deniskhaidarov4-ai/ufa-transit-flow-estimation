@@ -22,6 +22,8 @@
 // Pure data functions live here so the harness can check them without Leaflet; the painting,
 // markers and legend live in mapLayers.js like every other layer.
 
+import { getDistance } from './geo.js';
+
 export const SKEW_TOLERANCE = 0.15;
 
 export const PLACE_ROLE = Object.freeze({
@@ -156,10 +158,37 @@ export function nearestPlaceIndex(zones, places) {
  * The partition plus what each place ends up responsible for.
  * Returns { assignment, rows, totals } where rows[i] describes place i.
  */
-export function buildPlacePartition(zones, places) {
+/**
+ * Nearest place per zone, and how far away it is.
+ *
+ * The distance matters as much as the assignment. A Voronoi partition hands every cell to SOME place
+ * however far away it is, so a field 10 km from the nearest stop used to be painted as if it belonged
+ * to that stop. The model does not do that: a zone only reaches the places within `maxAccessWalkKm`,
+ * and a zone with none is unserved. The painter has to say the same thing, or the map promises service
+ * the model does not deliver.
+ */
+export function nearestPlaceDistance(zones, places) {
     const list = Array.isArray(zones) ? zones : [];
     const sites = Array.isArray(places) ? places : [];
-    const assignment = nearestPlaceIndex(list, sites);
+    const index = nearestPlaceIndex(list, sites);
+    const km = new Float32Array(list.length);
+    for (let z = 0; z < list.length; z++) {
+        const p = index[z];
+        if (p < 0) { km[z] = Infinity; continue; }
+        const c = list[z]?.centroid, pc = sites[p]?.centroid;
+        if (!c || !pc) { km[z] = Infinity; continue; }
+        km[z] = getDistance(c.lat, c.lon, pc.lat, pc.lon);
+    }
+    return { index, km };
+}
+
+export function buildPlacePartition(zones, places, { maxAccessKm = 1.0 } = {}) {
+    const list = Array.isArray(zones) ? zones : [];
+    const sites = Array.isArray(places) ? places : [];
+    const nearest = nearestPlaceDistance(list, sites);
+    const assignment = nearest.index;
+    const nearestKm = nearest.km;
+    const reach = Number(maxAccessKm) > 0 ? Number(maxAccessKm) : 1.0;
     const rows = sites.map((place, index) => ({
         index,
         id: place?.id ?? `place_${index}`,
@@ -167,7 +196,11 @@ export function buildPlacePartition(zones, places) {
         zones: 0,
         population: 0,
         attraction: 0,
-        areaKm2: 0
+        areaKm2: 0,
+        unreachableZones: 0,
+        unreachablePopulation: 0,
+        unreachableAttraction: 0,
+        maxNearestKm: 0
     }));
     let unassignedZones = 0;
     let unassignedPopulation = 0;
@@ -186,10 +219,29 @@ export function buildPlacePartition(zones, places) {
         row.population += Number(zone?.population) || 0;
         row.attraction += Number(zone?.attractionMass) || 0;
         row.areaKm2 += Number(zone?.areaKm2) || 0;
+        row.maxNearestKm = Math.max(row.maxNearestKm, nearestKm[z]);
+        // Beyond the model's own walking radius this cell belongs to the place on paper only: the
+        // model cannot reach it from here, so its residents do not travel and nothing is attracted.
+        if (!(nearestKm[z] <= reach)) {
+            row.unreachableZones++;
+            row.unreachablePopulation += Number(zone?.population) || 0;
+            row.unreachableAttraction += Number(zone?.attractionMass) || 0;
+        }
+    }
+    let beyondReach = 0, beyondReachPopulation = 0;
+    for (let z = 0; z < list.length; z++) {
+        if (!(nearestKm[z] <= reach)) {
+            beyondReach++;
+            beyondReachPopulation += Number(list[z]?.population) || 0;
+        }
     }
     const totals = {
         zones: list.length,
         places: sites.length,
+        maxAccessKm: reach,
+        beyondReachZones: beyondReach,
+        beyondReachPopulation,
+        nearestKm,
         assignedZones: list.length - unassignedZones,
         unassignedZones,
         unassignedPopulation,
@@ -208,12 +260,13 @@ let _partitionCache = { sig: null, value: null };
  * partner list fell back to `dz_21_33_3_6_2` while the owner was looking at the partner view. A name
  * is a property of the geometry, not of which layer happens to be on screen.
  */
-export function placePartitionFor(zones, places) {
+export function placePartitionFor(zones, places, { maxAccessKm = 1.0 } = {}) {
     const list = Array.isArray(zones) ? zones : (zones?.zones || []);
     const sites = Array.isArray(places) ? places : [];
-    const sig = `${zones?.signature || 'zones'}|${sites.length}|${sites.map(p => p?.id).join(',')}`;
+    const reach = Number(maxAccessKm) > 0 ? Number(maxAccessKm) : 1.0;
+    const sig = `${zones?.signature || 'zones'}|${sites.length}|${sites.map(p => p?.id).join(',')}|r${reach}`;
     if (_partitionCache.sig === sig) return _partitionCache.value;
-    const value = buildPlacePartition(list, sites);
+    const value = buildPlacePartition(list, sites, { maxAccessKm: reach });
     _partitionCache = { sig, value };
     return value;
 }
@@ -231,7 +284,7 @@ export function placeRoleCounts(rows) {
 const fmt = (v) => Math.round(Number(v) || 0).toLocaleString();
 
 /** Popup body for one place: who it is, what it trades, and what it would be responsible for. */
-export function placePopupHtml({ name, stopCount, stopNames = [], population, attraction, role, row, totals, out = null, inbound = null } = {}) {
+export function placePopupHtml({ name, stopCount, stopNames = [], population, attraction, role, row, totals, out = null, inbound = null, reachNote = '' } = {}) {
     const roleName = PLACE_ROLE_LABEL[role] || 'unknown';
     const colour = PLACE_ROLE_RGB[role] || PLACE_ROLE_RGB.neither;
     const stops = stopNames.length
@@ -259,6 +312,7 @@ export function placePopupHtml({ name, stopCount, stopNames = [], population, at
             ${fmt(row?.zones)} cell${Number(row?.zones) === 1 ? '' : 's'} · ${fmt(row?.population)} residents<br>
             ${fmt(row?.attraction)} attraction · ${Number(row?.areaKm2 || 0).toFixed(1)} km²
         </div>
+        ${reachNote || ''}
         ${served}
         <div style="font-size:9px;color:#8a8f94;margin-top:4px;">the demand model currently picks among grid cells, not places</div>
     </div>`;

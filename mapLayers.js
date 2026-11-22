@@ -11,7 +11,7 @@ import { getDistance, getDataRowForCanvasRow, getCanvasRowForDataRow, getMercato
 import { populationGrid } from './grid.js';
 import { baselineGrid, rawPoiGrid, attractionPoiGrid } from './baseline.js';
 import { computeDemandZones } from './demandzones.js';
-import { getDemandRate, getDemandPlaceOD, isDemandModelEnabled } from './demandwiring.js';
+import { getDemandRate, getDemandPlaceOD, isDemandModelEnabled, getDemandWiringSettings } from './demandwiring.js';
 import { TRIP_COLORS, demandBinThresholds, tripBin } from './demandBins.js';
 import { partnerZoneFlows, partnerCellColour } from './desireLines.js';
 import { computePlaces } from './places.js';
@@ -350,6 +350,7 @@ function showPlacesLegend(rows, partition, tradeMode) {
         ${counts.neither ? swatch(PLACE_ROLE_RGB.neither, `grey — ${counts.neither} with no modelled trade`) : ''}
         <div style="color:#6c757d;margin-top:4px;">${basis}</div>
         <div style="color:#6c757d;margin-top:3px;">tile = the cells whose nearest place this is, by straight line; the model itself lets a cell use up to four places within 1 km</div>
+        ${totals.beyondReachZones ? `<div style="color:#6c757d;margin-top:3px;"><b>grey tiles</b> are beyond the ${totals.maxAccessKm} km walk to their nearest stop — ${totals.beyondReachZones.toLocaleString()} cells, ${Math.round(totals.beyondReachPopulation).toLocaleString()} residents. The model does not serve them.</div>` : ''}
         <div style="color:#6c757d;margin-top:3px;"><b>a thin line is a boundary</b> — each outlined area is ONE place, so two places of the same colour are not one big one</div>
         <div style="color:#8a8f94;margin-top:2px;">click a marker for the place's numbers</div>`;
     demandLegendControl = L.control({ position: 'bottomleft' });
@@ -367,8 +368,13 @@ function drawPlacesLayer() {
     }
 
     const sig = `${zones.signature || 'zones'}|${places.map(p => `${p.id}:${p.centroid?.lat?.toFixed(6)},${p.centroid?.lon?.toFixed(6)}`).join(';')}`;
-    if (!placesPartitionCache.value || placesPartitionCache.sig !== sig) {
-        placesPartitionCache = { sig, value: buildPlacePartition(zones.zones, places) };
+    // The model's own walking radius, not a guess: a cell beyond it belongs to the nearest place on
+    // paper only, and painting it as served would promise service the model does not deliver.
+    const maxAccessKm = Number(getDemandWiringSettings()?.maxAccessWalkKm) > 0
+        ? Number(getDemandWiringSettings().maxAccessWalkKm) : 1.0;
+    const sigWithReach = `${sig}|r${maxAccessKm}`;
+    if (!placesPartitionCache.value || placesPartitionCache.sig !== sigWithReach) {
+        placesPartitionCache = { sig: sigWithReach, value: buildPlacePartition(zones.zones, places, { maxAccessKm }) };
     }
     const partition = placesPartitionCache.value;
     // The roles come from the model's trade when it can run - raw magnitudes classify every stop
@@ -403,10 +409,13 @@ function drawPlacesLayer() {
     // snapped to the cell grid - the owner spotted that immediately. The ownership map is still built
     // here because the boundary has to follow the same partition the fill used.
     const owner = new Int16Array(meta.width * meta.height).fill(-1);
+    const nearestKm = partition.totals?.nearestKm || null;
+    const UNREACHED = [120, 122, 130, 105];
     for (let i = 0; i < zones.zones.length; i++) {
         const p = partition.assignment[i];
         if (p < 0) continue;
-        const color = colours[p];
+        const reached = !nearestKm || nearestKm[i] <= maxAccessKm;
+        const color = reached ? colours[p] : UNREACHED;
         const zone = zones.zones[i];
         const outStart = Math.max(0, Math.floor(getCanvasRowForDataRow(zone.cells.row0, meta)));
         const outEnd = Math.min(meta.height - 1, Math.ceil(getCanvasRowForDataRow(zone.cells.row1 + 1, meta)) - 1);

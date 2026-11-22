@@ -3418,6 +3418,25 @@ check('export/import', 'the load path and the import path restore the same field
     }
 });
 
+check('places layer', 'a place only serves the cells within walking distance of it', () => {
+    const zones = [
+        { id: 'near', population: 100, attractionMass: 0, centroid: { lat: 54.70, lon: 55.90 }, areaKm2: 0.04 },
+        { id: 'closeish', population: 200, attractionMass: 5, centroid: { lat: 54.706, lon: 55.90 }, areaKm2: 0.04 },
+        { id: 'far', population: 900, attractionMass: 10, centroid: { lat: 54.90, lon: 56.20 }, areaKm2: 0.04 }
+    ];
+    const places = [{ id: 'p', name: 'P', centroid: { lat: 54.70, lon: 55.90 }, population: 300, pois: 5, memberStopIds: ['s'] }];
+    const part = buildPlacePartition(zones, places, { maxAccessKm: 1.0 });
+    assert(part.totals.zones === 3, 'every zone is assigned on paper');
+    assert(part.totals.beyondReachZones === 1, 'only the far zone is out of reach');
+    assert(part.totals.beyondReachPopulation === 900, 'and its residents are counted, not hidden');
+    assert(part.totals.nearestKm[1] < 1, 'a zone 0.7 km away is inside a 1 km walk');
+    assert(part.totals.nearestKm[2] > 10, 'the far zone reports its real distance, not a clamped one');
+    assert(part.rows[0].unreachableZones === 1, 'the place knows how much it cannot reach');
+    const looser = buildPlacePartition(zones, places, { maxAccessKm: 50 });
+    assert(looser.totals.beyondReachZones === 0, 'the radius is the model setting, not a constant');
+    return `1 of 3 cells beyond 1 km; nearest ${part.totals.nearestKm[2].toFixed(1)} km`;
+});
+
 check('places layer', 'a place is classified by what it does, and the layer key is its own family', () => {
     // The three roles carry the same meanings as the partner palette, so a place that draws
     // residents in and a zone that does the same are the same colour for the same reason.

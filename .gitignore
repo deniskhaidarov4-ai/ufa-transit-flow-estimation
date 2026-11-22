@@ -32,5 +32,7 @@ dev/_check_*
 # Throwaway Python used for one-off measurement sessions (balance, wait audits, a
 # second dev server). Never source; `git add -A` must not publish them.
 dev/_*.py
+dev/_*.mjs
+dev/_out.txt
 dev/generate_synthetic.py
 dev/*.tmp

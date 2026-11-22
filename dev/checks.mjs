@@ -15,6 +15,7 @@ import { buildDemandPlaceOD, setDeterrence, getDeterrence, setObservedTripKm } f
 import { deterrenceWeight, resolveDeterrence, DEFAULT_DETERRENCE, SUPPORTED_DETERRENCE_FORMS } from '../demandmodel.js';
 import { anchorPeakMinutes, meanTourLengthKm, calibrationReport } from '../calibration.js';
 import { tourFlows, partnerZoneFlows, partnerCellColour } from '../desireLines.js';
+import { buildPlacePartition } from '../placesLayer.js';
 import { periodWindows, activePeriodId } from '../allocation.js';
 import { DEFAULT_PERIODS } from '../periods.js';
 
@@ -90,6 +91,29 @@ check('partnership is aggregated to zones, and it is directional', () => {
     const legBack = (r.matrix.pW || {}).pH || 0;
     assert.ok(Math.abs(legOut - legBack) < 1e-9, `the leg matrix stays symmetric, got ${legOut} vs ${legBack}`);
     return `${result.flows.size} partner zones, home->work ${work.out.toFixed(0)} / back ${work.in.toFixed(0)}`;
+});
+
+check('a place only serves the cells within walking distance of it', () => {
+    // A Voronoi partition hands every cell to SOME place however far away it is, which painted fields
+    // 10+ km from any stop as if they belonged to one. The model does not do that: a zone reaches only
+    // the places within maxAccessWalkKm, and a zone with none is unserved. The painter now says the
+    // same thing, and this is the number it reads.
+    const zones = [
+        { id: 'near', population: 100, attractionMass: 0, centroid: { lat: 54.70, lon: 55.90 }, areaKm2: 0.04 },
+        { id: 'closeish', population: 200, attractionMass: 5, centroid: { lat: 54.706, lon: 55.90 }, areaKm2: 0.04 },
+        { id: 'far', population: 900, attractionMass: 10, centroid: { lat: 54.90, lon: 56.20 }, areaKm2: 0.04 }
+    ];
+    const places = [{ id: 'p', name: 'P', centroid: { lat: 54.70, lon: 55.90 }, population: 300, pois: 5, memberStopIds: ['s'] }];
+    const part = buildPlacePartition(zones, places, { maxAccessKm: 1.0 });
+    assert.equal(part.totals.zones, 3, 'every zone is assigned on paper');
+    assert.equal(part.totals.beyondReachZones, 1, 'only the far zone is out of reach');
+    assert.equal(part.totals.beyondReachPopulation, 900, 'and its residents are counted, not hidden');
+    assert.ok(part.totals.nearestKm[1] < 1, 'a zone 0.7 km from the place is inside a 1 km walk');
+    assert.ok(part.totals.nearestKm[2] > 10, 'the far zone must report its real distance, not be clamped');
+    assert.equal(part.rows[0].unreachableZones, 1, 'the place must know how much it cannot reach');
+    const looser = buildPlacePartition(zones, places, { maxAccessKm: 50 });
+    assert.equal(looser.totals.beyondReachZones, 0, 'the radius is the model setting, not a constant');
+    return `1 of 3 cells beyond 1 km; nearest ${part.totals.nearestKm[2].toFixed(1)} km`;
 });
 
 check('the partner legend and the popup report the same thing, and it is not potential demand', () => {

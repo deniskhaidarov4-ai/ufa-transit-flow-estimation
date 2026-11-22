@@ -313,6 +313,15 @@ function openPlacesInspector(latlng) {
     }
     const row = partition.rows[placeIndex];
     const place = row.place;
+    const nearestKm = partition.totals?.nearestKm ? partition.totals.nearestKm[zoneIndex] : null;
+    const reach = Number(partition.totals?.maxAccessKm) > 0 ? partition.totals.maxAccessKm : 1.0;
+    // A Voronoi tile promises a place; the model only serves a cell within walking distance of one.
+    // Saying so here is the difference between "this is the nearest stop" and "this is served".
+    const reachNote = (Number.isFinite(nearestKm) && nearestKm > reach)
+        ? `<div style="font-size:11px;margin-top:4px;color:#b02a37;"><b>Not served.</b> The nearest stop is
+           ${nearestKm.toFixed(1)} km away and the model only lets residents walk ${reach.toFixed(1)} km, so this
+           cell's demand is carried by nobody here.</div>`
+        : '';
     // The tile's own role, not a second classification: the popup used to recompute the role from
     // raw residents and attraction, which on real data makes every place "both, comparable" - so a
     // red tile could open a purple popup. `row.role` is what the fill was painted from.
@@ -330,6 +339,7 @@ function openPlacesInspector(latlng) {
         row,
         out: row.out ?? null,
         inbound: row.inbound ?? null,
+        reachNote,
         totals: partition.totals
     })).openOn(map);
 }
