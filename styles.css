@@ -311,3 +311,20 @@ th { background: #f1f3f5; font-weight: 600; color: #495057; }
 .place-bar { display: flex; gap: 6px; align-items: center; margin: 6px 0 2px; padding: 6px 8px;
     background: #f8f9fa; border: 1px solid #e9ecef; border-radius: 6px; }
 .place-bar select { min-width: 0; }
+
+/* 2.4.3 — capacity, loads and unmet demand in the route-insights panel.
+   Head counts are the native unit; the level is the department's projection of them, so the
+   table shows both and never only the level. */
+.capacity-block { border: 1px solid #dee2e6; border-radius: 8px; padding: 8px 10px; background: #fff; }
+.capacity-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.capacity-title { font-size: 11px; text-transform: uppercase; color: #6c757d; font-weight: 700; letter-spacing: .02em; }
+.capacity-pick { display: flex; align-items: center; gap: 6px; margin: 6px 0 4px; }
+.capacity-pick select { flex: 1; min-width: 0; padding: 3px 5px; font-size: 12px; font-family: inherit; }
+.capacity-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.capacity-table th { text-align: left; font-size: 10px; text-transform: uppercase; color: #6c757d; padding: 3px 5px; border-bottom: 1px solid #dee2e6; }
+.capacity-table td { padding: 3px 5px; border-bottom: 1px solid #f1f3f5; }
+.capacity-table td:nth-child(2), .capacity-table td:nth-child(3), .capacity-table td:nth-child(4) { text-align: right; }
+.capacity-table th:nth-child(2), .capacity-table th:nth-child(3), .capacity-table th:nth-child(4) { text-align: right; }
+.capacity-leg { font-size: 11px; font-weight: 700; color: #495057; background: #f8f9fa; }
+.cap-level { font-weight: 700; }
+.cap-level-top { color: #dc3545; }

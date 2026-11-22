@@ -1,5 +1,7 @@
 import { state, stopPoiCount, getAttractionMass } from './state.js';
 import { computeRouteOD, getProposedMaximalDemand } from './allocation.js';
+import { buildRouteCapacity } from './routeCapacity.js';
+import { formatLevel } from './demandLevels.js';
 import { legLabel, escapeHtml } from './utils.js';
 
 export function recalculateModel() {
@@ -29,6 +31,7 @@ export function recalculateModel() {
             const segToggleEl = document.getElementById("segmentsLegToggle"); if (segToggleEl) segToggleEl.innerHTML = "";
             state._manageStopsSig = null;
             state._legToggleSig = null;
+            renderCapacity(null);
             return;
         }
 
@@ -127,6 +130,7 @@ export function recalculateModel() {
             const splitEl = document.getElementById("boardingsSplit"); if (splitEl) splitEl.textContent = "";
             const segToggleEl = document.getElementById("segmentsLegToggle"); if (segToggleEl) segToggleEl.innerHTML = "";
             state._legToggleSig = null;
+            renderCapacity(null);
             return;
         }
 
@@ -275,6 +279,10 @@ export function recalculateModel() {
 
         const distEl = document.getElementById("totalDistance"); if (distEl) distEl.innerText = `${totalDistance.toFixed(1)} km`;
 
+        // 2.4.3: capacity, per-departure loads and unmet demand, in THIS panel — the numbers live
+        // where the route already reports itself, and the 2.4.7 Route tab will call the same builder.
+        renderCapacity(od);
+
         const splitEl = document.getElementById("boardingsSplit");
         if (splitEl) {
             if (!multiLeg || routeCategory === 'proposed') splitEl.textContent = "";
@@ -284,4 +292,179 @@ export function recalculateModel() {
     } catch(e) {
         console.error("Render Error:", e);
     }
+}
+// ── Capacity, per departure, and who did not get on (2.4.3) ──────────────────────────
+//
+// One builder (routeCapacity.buildRouteCapacity) turns the allocation this panel already computed
+// into head counts per departure per stop, the department's level for each, and the unmet demand.
+// Nothing is calculated here beyond formatting: the panel and the 2.4.7 Route tab will read the
+// same report, so screen-to-screen agreement is structural rather than maintained.
+//
+// Two presentation rules the brief makes non-negotiable:
+//   - unmet demand is a LOWER BOUND (no reassignment until 2.4.5), and the block says so in words;
+//   - every magnitude carries its provenance, and "uncalibrated" is permanent through 2.4/2.5.
+const _capacitySelection = new Map();
+
+function clockLabel(minutes) {
+    const total = ((Math.round(Number(minutes) || 0) % 1440) + 1440) % 1440;
+    return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+}
+
+function countText(value) {
+    return Number.isFinite(value) ? Math.round(value).toLocaleString() : '—';
+}
+
+function offBoardText(report) {
+    if (!report.capacityKnown) return 'unknown';
+    return countText(report.loads.totals.unmet);
+}
+
+function capacityBlockHtml(report, selectedMinute) {
+    const head = `<div class="capacity-head">
+            <span class="capacity-title">Capacity &amp; unmet demand</span>
+            <span class="pattern-badge warn" title="The demand model is not calibrated (calibration is Phase 3/4). Every figure here is uncalibrated.">uncalibrated</span>
+        </div>`;
+
+    if (!report.available) {
+        const fix = report.fix ? ` ${escapeHtml(report.fix)}` : '';
+        return `<div class="capacity-block">${head}
+            <div class="hint small" style="margin-top:4px;">${escapeHtml(report.reason || 'Capacity is not available for this route.')}${fix}</div>
+        </div>`;
+    }
+
+    const loads = report.loads;
+    const totals = loads.totals;
+    const riders = totals.boardings;
+    const unmet = totals.unmet;
+    const share = Number.isFinite(unmet) && riders > 0 ? (unmet / riders) * 100 : null;
+
+    const capacityLine = report.capacityKnown
+        ? `<b>${loads.runs}</b> departure${loads.runs === 1 ? '' : 's'} × <b>${report.capacityPerRun}</b> places = <b>${countText(report.capacityWindow)}</b> places`
+        : 'Capacity unknown — assign a vehicle in 🕐 Route service. Head counts below are still the model’s own.';
+    const vehicleBadge = report.provenance.capacity
+        ? `<span class="pattern-badge dim" title="${escapeHtml(report.provenance.capacity.detail)}">${escapeHtml(report.provenance.capacity.badge)}</span>`
+        : '';
+
+    const spillLine = totals.spilled > 0.5
+        ? `<div class="hint small">${countText(totals.spilled)} rider${Math.round(totals.spilled) === 1 ? '' : 's'} in this window wait for the first departure after it, so they are not charged to any bus shown here.</div>`
+        : '';
+
+    // The busiest departure is the default view: it is the one a planner is asking about.
+    const chosen = loads.departures.find(d => d.minute === selectedMinute)
+        || loads.departures.reduce((best, d) => (!best || d.unmet > best.unmet || (d.unmet === best.unmet && d.peakLoad > best.peakLoad) ? d : best), null);
+
+    const options = loads.departures.map(d => {
+        const level = d.level == null ? '' : ` · level ${formatLevel(d.level, d.passUp)}`;
+        return `<option value="${d.minute}" ${chosen && d.minute === chosen.minute ? 'selected' : ''}>${clockLabel(d.minute)} — ${countText(d.peakLoad)} on board${level}</option>`;
+    }).join('');
+
+    let rows = '';
+    if (chosen) {
+        const multiLeg = chosen.legs.length > 1;
+        const nm = (id) => state.stopDatabase?.[id]?.name || id || '?';
+        for (const leg of chosen.legs) {
+            if (multiLeg) {
+                const first = leg.stops.length ? leg.stops[0].stopId : null;
+                const last = leg.stops.length ? leg.stops[leg.stops.length - 1].stopId : null;
+                rows += `<tr><td colspan="4" class="capacity-leg">${escapeHtml(nm(first))} → ${escapeHtml(nm(last))}</td></tr>`;
+            }
+            for (const stop of leg.stops) {
+                if (!(stop.onboard > 0 || stop.boarded > 0 || stop.unmet > 0)) continue;
+                const name = state.stopDatabase?.[stop.stopId]?.name || stop.stopId;
+                const levelText = stop.level == null ? '—' : formatLevel(stop.level, stop.passUp);
+                const levelClass = stop.passUp ? 'cap-level cap-level-top' : 'cap-level';
+                rows += `<tr><td>${escapeHtml(name)}</td><td>${countText(stop.onboard)}</td>
+                    <td class="${levelClass}">${levelText}</td>
+                    <td style="color:${stop.unmet > 0 ? '#dc3545' : '#6c757d'};">${stop.unmet > 0 ? countText(stop.unmet) : '—'}</td></tr>`;
+            }
+        }
+    }
+    if (!rows) rows = `<tr><td colspan="4" class="hint">No boardings on the departures in this window.</td></tr>`;
+
+    const fleetLine = report.fleet && report.fleet.vehicles > 0
+        ? `<b>${report.fleet.vehicles}</b> bus${report.fleet.vehicles === 1 ? '' : 'es'} needed (cycle ${countText(report.fleet.cycleMinutes)} min) · ${Number(report.fleet.busHours).toFixed(1)} bus-hours/day
+           <span class="pattern-badge dim" title="${escapeHtml(report.fleet.note)}">minimum fleet</span>`
+        : 'No vehicles needed to work this service, or no cycle to work it out.';
+
+    return `<div class="capacity-block">
+        ${head}
+        <div class="hint small" style="margin:4px 0 6px;">
+            <b>${escapeHtml(report.window.label)}</b> ${report.window.clock} · ${capacityLine} ${vehicleBadge}
+        </div>
+        <div class="metrics-grid">
+            <div class="metric-card">
+                <div class="metric-label">Riders in window</div>
+                <div class="metric-value">${countText(riders)}</div>
+                <div class="hint small">${countText(totals.boarded)} got on this route</div>
+            </div>
+            <div class="metric-card">
+                <div class="metric-label">Left behind</div>
+                <div class="metric-value" style="color:${Number.isFinite(unmet) && unmet > 0 ? '#dc3545' : '#198754'};">${offBoardText(report)}</div>
+                <div class="hint small">${share == null ? 'capacity unknown' : `${share.toFixed(1)}% of riders here`}</div>
+            </div>
+        </div>
+        <div class="hint small" style="color:#842029;background:#f8d7da;border:1px solid #f5c2c7;border-radius:5px;padding:4px 6px;">
+            <b>Lower bound.</b> Passengers left behind are not reassigned to another route or a later bus (that is 2.4.5).
+        </div>
+        ${spillLine}
+        <div class="capacity-pick">
+            <label for="capacityDeparture" class="metric-label" style="margin:0;">Departure</label>
+            <select id="capacityDeparture">${options}</select>
+        </div>
+        <table class="capacity-table">
+            <thead><tr><th>Stop</th><th>On board</th><th>Level</th><th>Left behind</th></tr></thead>
+            <tbody>${rows}</tbody>
+        </table>
+        <div class="hint small" style="margin-top:4px;">
+            ${chosen && chosen.passUp
+                ? `The department writes <b>5+</b> for a bus that arrives full and leaves people at the stop; this departure carries unmet demand.`
+                : 'Level is the department’s 1–5 scale projected from the head count; “5+” means people were left at the stop.'}
+        </div>
+        <div class="hint small" style="margin-top:4px;">${fleetLine}</div>
+        <div class="hint small" style="margin-top:2px;">${escapeHtml(report.provenance.arrival)} ${escapeHtml(report.provenance.lowerBound)}</div>
+    </div>`;
+}
+
+function activePeriodLabel() {
+    // The label the panel shows for the window. The WINDOW itself comes from the solver's own
+    // record; this is only its name, so the two can never describe different slices of the day.
+    const id = state.period || 'daily';
+    if (id === 'daily') return null;
+    const period = periodWindows().find(p => p.id === id);
+    return period ? period.label : null;
+}
+
+function renderCapacity(od) {
+    const host = document.getElementById('routeCapacity');
+    if (!host) return;
+    if (!od || !state.activeRouteName || !state.activeOperatorName) {
+        host.style.display = 'none';
+        host.innerHTML = '';
+        return;
+    }
+    let report;
+    try {
+        report = buildRouteCapacity(state.activeOperatorName, state.activeRouteName, od);
+    } catch (e) {
+        console.warn('Capacity report failed:', e);
+        host.style.display = 'none';
+        return;
+    }
+    host.style.display = 'block';
+    const key = `${state.activeOperatorName}||${state.activeRouteName}|${report.window ? report.window.startMin : ''}|${report.window ? report.window.lengthMin : ''}`;
+    host.innerHTML = capacityBlockHtml(report, _capacitySelection.get(key));
+    const select = host.querySelector('#capacityDeparture');
+    if (select) {
+        select.addEventListener('change', () => {
+            _capacitySelection.set(key, Number(select.value));
+            renderCapacity(od);
+        });
+    }
+}
+
+// Console access to the same report the panel shows, for a one-line check on a real workspace:
+//   getRouteCapacity('Башавтотранс', '39').loads.totals
+if (typeof window !== 'undefined') {
+    window.getRouteCapacity = (opKey, routeKey) =>
+        buildRouteCapacity(opKey, routeKey, computeRouteOD(opKey, routeKey), activePeriodLabel());
 }

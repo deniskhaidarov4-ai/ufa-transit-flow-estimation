@@ -108,6 +108,9 @@ import { updateStorageMeter } from './storageMeter.js';
 import { vehicleCapacities, levelBands, assessLoad, loadLevel, maxReachableLevel,
          parseObservedLevel, formatLevel, levelBandWidths, estimateCapacity,
          capacityRuleHolds, levelLabels, isSeatsOnly, ESTIMATE_PAX_PER_M2 } from './demandLevels.js';
+import { perDepartureLoads, departureWeights, windowCapacity, ARRIVAL_ASSUMPTION,
+         LOWER_BOUND_NOTE } from './capacityLoads.js';
+import { buildRouteCapacity } from './routeCapacity.js';
 import { SLOT_MINUTES, SLOTS_PER_DAY, DEFAULT_FLAT_WINDOW, MAX_BLOCKS_PER_DIRECTION,
          timeToMinutes, minutesToTime, snapMinutes, slotOf, flatBlocks, normalizeBlocks,
          validateBlocks, validateProfileDirections, blocksToSlots, blockBoundaries,
@@ -526,6 +529,168 @@ check('period waiting', 'a headway becomes a choice weight, and it is not the me
     return 'headway → weight; Jensen-shrunk penalty; late arrival waits for tomorrow';
 });
 
+// ── 2.4.3: capacity, loads and unmet demand ──────────────────
+// Gate (a) of the 2.4.3 brief. Before waiting came from the departure list, route choice was a
+// function of journey time alone, so two routes with equal journey time split 50/50 no matter how
+// often either ran. The solver's split is logitShares(competitors.map(c => c.T + c.waitPenalty), beta)
+// — these are those two functions, with the app's default sensitivity, not a parallel model.
+check('capacity', 'two routes with equal journey time do not split 50/50 on an 8x headway', () => {
+    const beta = 5 * 0.03;   // state.allocationSensitivity default 5, as allocation.js reads it
+    const regular = (headway) => {
+        const out = [];
+        for (let t = 420; t < 1380; t += headway) out.push(t);
+        return out;
+    };
+    const window = { startMin: 420, lengthMin: 960 };
+    const ride = 60;   // identical journey time on both routes: only frequency can differ
+    const frequent = waitPenaltyMinutes(regular(10), { ...window, beta });
+    const sparse = waitPenaltyMinutes(regular(80), { ...window, beta });   // 8x the headway
+
+    // What the pre-2.4.2 rule produced, kept as the control: time only, so exactly half each.
+    const timeOnly = logitShares([ride, ride], beta);
+    assert(close(timeOnly[0], 0.5, 1e-12) && close(timeOnly[1], 0.5, 1e-12),
+        `the time-only control must be 50/50, got ${timeOnly}`);
+
+    const split = logitShares([ride + frequent, ride + sparse], beta);
+    assert(Math.abs(split[0] - 0.5) > 0.2,
+        `the split must move materially off 50/50, got ${(split[0] * 100).toFixed(1)}%`);
+    assert(split[0] > 0.75,
+        `the frequent route must take most of the demand, got ${(split[0] * 100).toFixed(1)}%`);
+    assert(split[0] + split[1] > 0.999, 'the shares must still sum to one');
+    return `8x headway (10 vs 80 min), equal 60-min ride: ${(split[0] * 100).toFixed(1)}% / ${(split[1] * 100).toFixed(1)}% (time-only was 50.0/50.0)`;
+});
+
+check('capacity', 'a window\'s riders become a head count per departure, and the ones who do not fit are the unmet', () => {
+    // The arithmetic gate 2.4.3(b) rests on, tested without the demand model: a window's stop flows
+    // are shared between the route's own departures by arrival time, each departure's walk clips at
+    // physical capacity, and boardings + unmet + riders-waiting-past-the-window reconcile exactly.
+    const window = { startMin: 0, lengthMin: 60 };
+    const weights = departureWeights([15, 30, 45], window);
+    assert(JSON.stringify(weights.entries.map(e => e.minute)) === '[15,30,45]', 'one entry per in-window departure');
+    assert(weights.entries.every(e => close(e.weight, 0.25, 1e-12)),
+        `15-min gaps over a 60-min window are a quarter each: ${JSON.stringify(weights.entries.map(e => e.weight))}`);
+    assert(close(weights.tailWeight, 0.25, 1e-12), `the last gap is the tail: ${weights.tailWeight}`);
+    assert(close(weights.entries.reduce((s, e) => s + e.weight, 0) + weights.tailWeight, 1, 1e-12),
+        'weights plus the tail must tile the window exactly once');
+
+    // 120 riders board at A and ride to C. Three departures carry 30 each; the tail's 30 riders
+    // board the first departure after the window, so they are reported, not placed on a bus here.
+    const rides = [{ legIndex: 0, stops: ['A', 'B', 'C'], board: { A: 120 }, alight: { C: 120 } }];
+    const bus = { seated: 20, capacity: 40 };   // 20 seats + 20 standing
+    const cosy = perDepartureLoads({ legs: rides, departures: [15, 30, 45], window, vehicle: bus });
+    assert(close(cosy.totals.boardings, 120, 1e-9), `window riders ${cosy.totals.boardings}`);
+    assert(close(cosy.totals.boarded, 90, 1e-9), `boarded ${cosy.totals.boarded}, expected 90`);
+    assert(close(cosy.totals.unmet, 0, 1e-9), `nobody is refused at 30 of 40 places: ${cosy.totals.unmet}`);
+    assert(close(cosy.totals.spilled, 30, 1e-9), `spilled ${cosy.totals.spilled}, expected 30`);
+    assert(close(cosy.totals.boarded + cosy.totals.unmet + cosy.totals.spilled, cosy.totals.boardings, 1e-9),
+        'boarded + unmet + spilled must equal the window riders');
+    assert(cosy.departures.every(d => close(d.peakLoad, 30, 1e-9) && d.level === 4),
+        `30 of 40 is level 4 at every departure: ${JSON.stringify(cosy.departures.map(d => [d.peakLoad, d.level]))}`);
+    assert(cosy.departures.every(d => d.passUp === false), 'level 4 is crowded, not a pass-up');
+
+    // Double the demand: each departure wants 60 at A for 40 places, so 20 are left at A every run.
+    const crush = perDepartureLoads({
+        legs: [{ legIndex: 0, stops: ['A', 'B', 'C'], board: { A: 240 }, alight: { C: 240 } }],
+        departures: [15, 30, 45], window, vehicle: bus
+    });
+    assert(close(crush.totals.unmet, 60, 1e-9), `unmet ${crush.totals.unmet}, expected 60`);
+    assert(close(crush.totals.boarded, 120, 1e-9), `boarded ${crush.totals.boarded}, expected 120`);
+    assert(close(crush.totals.boarded + crush.totals.unmet + crush.totals.spilled, crush.totals.boardings, 1e-9),
+        'the overloaded window must still reconcile');
+    assert(crush.departures.every(d => d.peakLoad <= 40), 'no departure may carry more than its capacity');
+    assert(crush.departures.every(d => d.unmet > 0 && d.passUp === true), 'every loaded departure is a pass-up');
+    assert(crush.departures.every(d => d.worstUnmet && d.worstUnmet.stopId === 'A'),
+        `people are left where they could not board: ${JSON.stringify(crush.departures.map(d => d.worstUnmet))}`);
+    assert(crush.totals.passUps === 3 && crush.totals.saturated === 3,
+        `pass-ups ${crush.totals.passUps}, saturated ${crush.totals.saturated}`);
+
+    // Level 5 and 5+ are different observations: a full bus that took everybody is 5; a full bus that
+    // left somebody at the stop is 5+. This is the distinction gate (b) will be measured against.
+    const full = perDepartureLoads({
+        legs: [{ legIndex: 0, stops: ['A', 'C'], board: { A: 160 }, alight: { C: 160 } }],
+        departures: [15, 30, 45], window, vehicle: bus
+    });
+    assert(full.departures.every(d => close(d.peakLoad, 40, 1e-9) && d.level === 5 && d.unmet === 0 && d.passUp === false),
+        'a full bus that boarded everyone is level 5, not 5+');
+
+    // No vehicle is UNKNOWN capacity, never zero: head counts are reported, levels and unmet are not invented.
+    const unknown = perDepartureLoads({ legs: rides, departures: [15, 30, 45], window, vehicle: null });
+    assert(unknown.capacityKnown === false, 'no vehicle means capacity is unknown');
+    assert(unknown.totals.unmet === null && unknown.departures.every(d => d.level === null),
+        'unmet demand and levels must be null, not zero, when capacity is unknown');
+    assert(close(unknown.totals.peakLoad, 30, 1e-9), 'head counts are still the model\'s own without a vehicle');
+
+    // Book capacity for the window: departures x what one vehicle carries.
+    const places = windowCapacity(3, bus);
+    assert(places.known && places.places === 120 && places.perRun === 40, JSON.stringify(places));
+    assert(windowCapacity(0, bus).known === false, 'no departures is no book capacity');
+    assert(ARRIVAL_ASSUMPTION && LOWER_BOUND_NOTE, 'the two caveats must exist to be shown');
+    return `90/30/0 then 120/60/60 (boarded/unmet/spilled); level 5 without pass-ups stays 5`;
+});
+
+check('capacity', 'the panel report takes capacity from the vehicle and the fleet from routeFleet', () => {
+    // The ASSEMBLY layer, which the pure kernel cannot cover: capacity must come from the route's
+    // assigned vehicle in the library and from its own departures in the window, and the fleet must
+    // be the one interval count (routeFleet), checkable by the owner's own rule ceil(cycle / headway).
+    const saved = {
+        operators: state.operators, stopDatabase: state.stopDatabase, segmentTimes: state.segmentTimes,
+        vehicleLibrary: state.vehicleLibrary, period: state.period, periods: state.periods,
+        activeDayTypeId: state.activeDayTypeId
+    };
+    state.stopDatabase = {
+        s1: { lat: 54.70, lon: 55.95, name: 'A' },
+        s2: { lat: 54.74, lon: 55.99, name: 'B' },
+        s3: { lat: 54.78, lon: 56.03, name: 'C' }
+    };
+    state.segmentTimes = {};
+    state.period = 'daily';
+    state.activeDayTypeId = 'default';
+    state.vehicleLibrary = [{ id: 'vehA', name: 'Test bus', seated: 20, capacity: 40 }];
+    state.operators = { Op: { routes: { R: {
+        stopRefs: [{ id: 's1' }, { id: 's2' }, { id: 's3' }],
+        service: { base: { mode: 'headway', headwayMin: 15, span: [420, 600], vehicleId: 'vehA',
+            fleetSize: null, headwayBands: [], departures: [] }, byDayType: {} },
+        fareCollection: 'exit'
+    } } } };
+    // The od shape computeRouteOD returns: one leg, twelve departures in a 3-hour window, 720 riders.
+    const departures = [];
+    for (let m = 420; m < 600; m += 15) departures.push(m);
+    const od = {
+        legs: [{ index: 0, stopIds: ['s1', 's2', 's3'] }],
+        capacityWindow: { startMin: 420, lengthMin: 180 },
+        departureMinutes: departures,
+        stopBoardings: { 0: { s1: 600, s2: 120 } },
+        stopAlightings: { 0: { s3: 720 } }
+    };
+    const report = buildRouteCapacity('Op', 'R', od);
+    assert(report.available, `the report must be available: ${report.reason || ''}`);
+    assert(report.loads.runs === 12, `12 departures in the window, got ${report.loads.runs}`);
+    assert(report.capacityPerRun === 40, `capacity per run must come from the vehicle: ${report.capacityPerRun}`);
+    assert(report.capacityWindow === 480, `12 x 40 places is 480, got ${report.capacityWindow}`);
+    assert(close(report.loads.totals.boardings, 720, 1e-9), `window riders ${report.loads.totals.boardings}`);
+    assert(report.loads.totals.unmet > 0 && report.loads.totals.unmet < 720,
+        `720 riders over these runs must leave some behind, got ${report.loads.totals.unmet}`);
+    assert(close(report.loads.totals.boarded + report.loads.totals.unmet + report.loads.totals.spilled, 720, 1e-9),
+        'the panel figures must reconcile to the route\'s own window total');
+    // The fleet is the same count the editor shows, and it obeys the owner's hand rule.
+    assert(report.fleet.vehicles === Math.ceil(report.fleet.cycleMinutes / 15),
+        `fleet ${report.fleet.vehicles} must equal ceil(cycle ${report.fleet.cycleMinutes} / 15)`);
+    assert(report.window.label === 'Whole day' && report.window.clock === '07:00–10:00',
+        `window ${report.window.label} ${report.window.clock}`);
+
+    // No vehicle: capacity is UNKNOWN, and the report says so rather than reporting zero passengers.
+    state.vehicleLibrary = [];
+    const unknown = buildRouteCapacity('Op', 'R', od);
+    assert(unknown.available === true && unknown.capacityKnown === false,
+        'a route with a service but no assigned vehicle must report unknown capacity');
+    assert(unknown.loads.totals.unmet === null && unknown.capacityPerRun === null,
+        'unmet demand and capacity must be null, never zero, when there is no vehicle');
+    assert(unknown.loads.totals.boardings > 0, 'the riders are still the model\'s figure');
+
+    Object.assign(state, saved);
+    return `12 departures x 40 places = 480, ${Math.round(report.loads.totals.unmet)} left behind, fleet ${report.fleet.vehicles} = ceil(${report.fleet.cycleMinutes}/15)`;
+});
+
 // ── Dwell, from the riders at the stop ───────────────────────
 // Owner's spec: dwell is boarding + alighting time per stop, set by the fare system, and it is per
 // RUN. This pins the step between the solver's own stop counts and the minutes added to the journey.
@@ -857,6 +1022,63 @@ check('demand levels', '5+ parses as a service outcome, not as a level', () => {
     // is level 5, and only unmet demand makes it 5+.
     assert(levelBandWidths({ seated: 30, capacity: 66 }).reduce((s, b) => s + b.width, 0) === 66, 'widths must sum to capacity');
     return '5+ distinguishable from level 5';
+});
+
+check('demand levels', 'every vehicle bands tile [0, T], and every head count lands on a label it owns', () => {
+    // Gate 2.4.3(c), exhaustive. The existing checks pin ONE bus and ONE seats-only vehicle; this
+    // walks the whole vehicle grid, because "bands partition [0, T]" is the kind of property that
+    // survives an example and breaks on the next seat count. It also pins the label set: a level
+    // the vehicle cannot produce must never be returned (D14/E4), and a seats-only vehicle must
+    // never emit level 3 or 4.
+    let vehicles = 0, loads = 0, seatsOnlySeen = 0;
+    for (const seated of [1, 5, 10, 19, 20, 23, 25, 29, 30, 31, 40, 60]) {
+        for (const typed of [0, seated, seated + 1, seated + 10, seated + 35, 200]) {
+            const vehicle = { seated, capacity: typed };
+            const caps = vehicleCapacities(vehicle);
+            if (caps.total <= 0) continue;
+            const bands = levelBands(vehicle);
+            const labels = levelLabels(vehicle);
+
+            // 1. The bands tile [0, T] exactly: start at 0, contiguous edges, end at T.
+            assert(bands[0].min === 0, `seated ${seated} cap ${typed}: first band starts at ${bands[0].min}`);
+            assert(close(bands[bands.length - 1].max, caps.total, 1e-9),
+                `seated ${seated} cap ${typed}: last band ends at ${bands[bands.length - 1].max}, T is ${caps.total}`);
+            for (let i = 1; i < bands.length; i++) {
+                assert(close(bands[i].min, bands[i - 1].max, 1e-9),
+                    `seated ${seated} cap ${typed}: gap/overlap between level ${bands[i - 1].level} and ${bands[i].level}`);
+                assert(bands[i].minInclusive === false, `seated ${seated} cap ${typed}: a shared edge must belong to the upper band only`);
+            }
+
+            // 2. Every head count inside [0, T] matches exactly one band and one owned label.
+            for (let load = 0; load <= caps.total; load += 0.5) {
+                const level = loadLevel(load, vehicle);
+                assert(labels.includes(level),
+                    `seated ${seated} cap ${typed}: load ${load} returned level ${level}, labels ${JSON.stringify(labels)}`);
+                const matching = bands.filter(b =>
+                    (b.minInclusive ? load >= b.min : load > b.min) && load <= b.max).length;
+                assert(matching === 1,
+                    `seated ${seated} cap ${typed}: load ${load} matched ${matching} bands`);
+                loads++;
+            }
+
+            // 3. A seats-only vehicle skips the standing-space levels entirely.
+            if (isSeatsOnly(vehicle)) {
+                assert(!labels.includes(3) && !labels.includes(4),
+                    `seated ${seated} cap ${typed}: seats-only labels ${JSON.stringify(labels)}`);
+                for (let load = 0; load <= caps.total + 5; load += 0.5) {
+                    const l = loadLevel(load, vehicle);
+                    assert(l !== 3 && l !== 4, `seated ${seated} cap ${typed}: seats-only load ${load} -> level ${l}`);
+                }
+                seatsOnlySeen++;
+            }
+            // 4. Full capacity is always the top label, never a made-up level above it.
+            assert(loadLevel(caps.total, vehicle) === maxReachableLevel(vehicle),
+                `seated ${seated} cap ${typed}: a full vehicle must be its top label`);
+            vehicles++;
+        }
+    }
+    assert(vehicles >= 40 && seatsOnlySeen >= 10, `grid too thin: ${vehicles} vehicles, ${seatsOnlySeen} seats-only`);
+    return `${vehicles} vehicles, ${loads} head counts, ${seatsOnlySeen} seats-only; bands tile [0,T] exactly`;
 });
 
 check('demand profiles', 'the day is 96 slots and blocks snap to them', () => {

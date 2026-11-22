@@ -512,6 +512,10 @@
                         <div id="totalDistance" class="metric-value">0.0 km</div>
                     </div>
                 </div>
+                <!-- 2.4.3: capacity reaches the allocation. Head counts are the native unit; the
+                     department's 1-5 level is a projection of them, and unmet demand is a LOWER
+                     BOUND until reassignment (2.4.5). Filled by render.js, not by a second solver. -->
+                <div id="routeCapacity" style="display: none;"></div>
                 <div style="display: flex; gap: 5px;">
                     <button style="width: 100%; background: #0d6efd; padding: 6px;" id="openOverlapBtn">🔍 Compare Catchments</button>
                     <button style="width: 100%; background: #6c757d; padding: 6px;" id="openMatrixBtn">🔢 View O-D Matrix</button>

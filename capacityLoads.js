@@ -1,0 +1,249 @@
+// capacityLoads.js — what rides on each departure, and who is left behind.
+//
+// 2.4.3. Until now the model allocated riders to routes and stops but never asked whether the bus
+// could CARRY them: capacity was not an input and "how many people cannot get on" was not an
+// output anywhere. This module closes that gap and nothing else. Given one route's window demand
+// (who wanted to board and alight at each stop) and the route's own departures inside that window,
+// it returns a head count per departure per stop, the department's level for it, and the passengers
+// who did not fit.
+//
+// THE NATIVE UNIT IS A HEAD COUNT. The 1-5 level is a projection of it through
+// demandLevels.assessLoad() (AGENTS.md §8d D14). Never the reverse: a level is a band, and a band
+// cannot be turned back into passengers.
+//
+// THREE THINGS THIS DELIBERATELY DOES NOT DO. Together they are why the result is a LOWER BOUND,
+// and every screen that shows it must say so:
+//   1. NO REASSIGNMENT. A rider who cannot board is not moved to another route or a later bus.
+//      That is 2.4.5, and until it lands this is a lower bound, not a refusal count (D9).
+//   2. UNIFORM ARRIVALS INSIDE THE WINDOW. The model knows the window's stop totals, not the queue
+//      at 08:12, so riders are shared between departures by WHEN THEY ARRIVE: each departure carries
+//      the arrivals since the previous one. This is the same arrival model the wait weight already
+//      uses (serviceSchedule.waitWeight), and it is interpolation, not observation.
+//   3. CLIPPING AT PHYSICAL CAPACITY ONLY. A target level is policy ("we accept up to level 3"),
+//      not physics (D14). Exceeding a target creates no unmet demand here; only level 5 does.
+//
+// The tail is not invented. If the last departure inside the window is followed by a gap, the riders
+// in that gap board the first departure AFTER the window; they are reported as `spilled`, not
+// charged to a bus they do not take. So boarded + unmet + spilled = the window's riders, exactly.
+
+import { vehicleCapacities, assessLoad } from './demandLevels.js';
+import { MINUTES_PER_DAY } from './demandProfiles.js';
+
+export const ARRIVAL_ASSUMPTION =
+    'riders are shared between departures by when they arrive (uniform arrivals between departures)';
+
+export const LOWER_BOUND_NOTE =
+    'Lower bound: passengers left behind are not reassigned to another route or a later bus (2.4.5).';
+
+// One departure's share of the window, and the tail nobody inside the window carries.
+//
+// `departures` is the route's FULL departure list; `window` is { startMin, lengthMin }. The window
+// may wrap midnight (the night period does), so departures are shifted the way the solver already
+// counts them. A departure exactly at the window start serves the arrivals before the window, so its
+// share is zero here — those riders belong to the previous window's demand, not to this one.
+//
+// Weights + tailWeight = 1 by construction: they tile the window exactly once.
+export function departureWeights(departures, window = {}) {
+    const list = (Array.isArray(departures) ? departures : [])
+        .map(Number)
+        .filter(Number.isFinite)
+        .sort((a, b) => a - b);
+    const start = Number(window.startMin);
+    const length = Number(window.lengthMin);
+    if (!Number.isFinite(start) || !(length > 0)) {
+        return { entries: [], tailWeight: 1, span: null };
+    }
+    const end = start + length;
+    const inside = [];
+    let previousBefore = null;
+    for (const minute of list) {
+        const shifted = minute < start ? minute + MINUTES_PER_DAY : minute;
+        if (shifted >= start && shifted < end) inside.push(shifted);
+        // The latest service before the window: the previous departure of this window's first bus.
+        const earlier = minute >= start ? minute - MINUTES_PER_DAY : minute;
+        if (previousBefore == null || earlier > previousBefore) previousBefore = earlier;
+    }
+
+    const entries = [];
+    let previous = previousBefore == null ? start : Math.max(start, previousBefore);
+    for (const minute of inside) {
+        entries.push({ minute, weight: (minute - previous) / length });
+        previous = minute;
+    }
+    const tailWeight = inside.length ? (end - inside[inside.length - 1]) / length : 1;
+    return { entries, tailWeight, span: { startMin: start, lengthMin: length, endMin: end } };
+}
+
+// A leg's stops in travel order, with a repeated stop's flow counted ONCE. A route may revisit a
+// stop inside one leg; the solver's flow map is keyed per stop, so charging it again on the second
+// visit would invent boarders. The first visit takes the whole figure and the later one takes none,
+// which keeps every total intact.
+function legRows(leg) {
+    const stops = Array.isArray(leg && leg.stops) ? leg.stops : [];
+    const board = (leg && leg.board) || {};
+    const alight = (leg && leg.alight) || {};
+    const seen = new Set();
+    const rows = [];
+    for (const stopId of stops) {
+        if (!stopId) continue;
+        if (seen.has(stopId)) { rows.push({ stopId, board: 0, alight: 0, repeat: true }); continue; }
+        seen.add(stopId);
+        rows.push({
+            stopId,
+            board: Math.max(0, Number(board[stopId]) || 0),
+            alight: Math.max(0, Number(alight[stopId]) || 0),
+            repeat: false
+        });
+    }
+    return rows;
+}
+
+/**
+ * Per departure, per stop: who was on board, who boarded, who was refused, and the level.
+ *
+ * `legs`: [{ legIndex, stops: [stopId…], board: {stopId: n}, alight: {stopId: n} }] in travel
+ *         order. A run walks every leg in sequence, so the load carries across an end stop.
+ * `vehicle`: the route's assigned vehicle record, or null. Null means capacity is UNKNOWN, not zero:
+ *         head counts are still reported, levels and unmet demand are not invented.
+ *
+ * Returns floats for conservation and never rounds: the display rounds, the arithmetic does not.
+ */
+export function perDepartureLoads({ legs, departures, window, vehicle } = {}) {
+    const caps = vehicleCapacities(vehicle);
+    const capacityKnown = caps.total > 0;
+    const { entries, tailWeight } = departureWeights(departures, window);
+    const legsInOrder = (Array.isArray(legs) ? legs : []).map(leg => ({
+        legIndex: leg && leg.legIndex != null ? leg.legIndex : 0,
+        rows: legRows(leg)
+    }));
+
+    // The window's own totals, before any departure is considered. These are what the report must
+    // reconcile to: every rider either boarded, was refused, or waits for the bus after the window.
+    let boardings = 0;
+    let alightings = 0;
+    let repeatedStops = 0;
+    for (const leg of legsInOrder) {
+        for (const row of leg.rows) {
+            boardings += row.board;
+            alightings += row.alight;
+            if (row.repeat) repeatedStops++;
+        }
+    }
+
+    let boarded = 0;
+    let unmet = 0;
+    let spilled = boardings * tailWeight;
+    let peakLoad = 0;
+    let peakMinute = null;
+    let peakLevel = null;
+    let saturated = 0;
+    let passUps = 0;
+    const departureRows = [];
+
+    for (const entry of entries) {
+        let onboard = 0;
+        let depBoarded = 0;
+        let depUnmet = 0;
+        let depPeak = 0;
+        let worstUnmet = null;
+        const legRowsOut = [];
+
+        for (const leg of legsInOrder) {
+            const stopsOut = [];
+            for (const row of leg.rows) {
+                const alight = Math.min(onboard, row.alight * entry.weight);
+                const arriving = onboard - alight;
+                const wants = row.board * entry.weight;
+                // Physical capacity is the only limit (see the header). Without a vehicle nothing
+                // can be clipped, so everyone who wants to board does and no unmet demand is claimed.
+                const room = capacityKnown ? Math.max(0, caps.total - arriving) : Infinity;
+                const got = Math.min(wants, room);
+                const refused = Math.max(0, wants - got);
+                onboard = arriving + got;
+
+                depBoarded += got;
+                depUnmet += refused;
+                if (onboard > depPeak) depPeak = onboard;
+                if (refused > 0 && (!worstUnmet || refused > worstUnmet.count)) {
+                    worstUnmet = { stopId: row.stopId, count: refused };
+                }
+
+                stopsOut.push({
+                    stopId: row.stopId,
+                    alighted: alight,
+                    arriving,
+                    wanted: wants,
+                    boarded: got,
+                    unmet: refused,
+                    onboard,
+                    // A level is a projection of the head count through the department's own scale.
+                    level: capacityKnown ? assessLoad(onboard, vehicle).level : null,
+                    passUp: capacityKnown && refused > 0
+                });
+            }
+            legRowsOut.push({ legIndex: leg.legIndex, stops: stopsOut });
+        }
+
+        boarded += depBoarded;
+        unmet += depUnmet;
+        const depLevel = capacityKnown ? assessLoad(depPeak, vehicle).level : null;
+        if (depPeak > peakLoad) { peakLoad = depPeak; peakMinute = entry.minute; peakLevel = depLevel; }
+        if (capacityKnown) {
+            if (depPeak >= caps.total) saturated++;
+            if (depUnmet > 0) passUps++;
+        }
+        departureRows.push({
+            minute: entry.minute,
+            weight: entry.weight,
+            legs: legRowsOut,
+            boarded: depBoarded,
+            unmet: depUnmet,
+            peakLoad: depPeak,
+            level: depLevel,
+            passUp: capacityKnown && depUnmet > 0,
+            worstUnmet
+        });
+    }
+
+    return {
+        capacityKnown,
+        capacityPerRun: capacityKnown ? caps.total : null,
+        seated: capacityKnown ? caps.seated : null,
+        standing: capacityKnown ? caps.standing : null,
+        runs: entries.length,
+        legs: legsInOrder.map(leg => ({ legIndex: leg.legIndex, stopCount: leg.rows.length })),
+        departures: departureRows,
+        totals: {
+            boardings,
+            alightings,
+            boarded,
+            unmet: capacityKnown ? unmet : null,
+            // Riders whose next departure is after this window: they ride the following window's
+            // first bus, so this window reports them but does not place them on its own departures.
+            spilled,
+            attributed: boarded + (capacityKnown ? unmet : 0),
+            peakLoad,
+            peakMinute,
+            peakLevel,
+            saturated: capacityKnown ? saturated : null,
+            passUps: capacityKnown ? passUps : null,
+            departuresWithRiders: departureRows.filter(d => d.boarded > 0).length,
+            repeatedStops
+        },
+        assumptions: [ARRIVAL_ASSUMPTION, LOWER_BOUND_NOTE]
+    };
+}
+
+// A route's capacity for a window, from the fleet that serves it: departures in the window × what
+// one vehicle carries. This is a book capacity, not an achieved one — the achieved load comes from
+// perDepartureLoads(), because a bus that nobody uses is not "full".
+export function windowCapacity(runs, vehicle) {
+    const caps = vehicleCapacities(vehicle);
+    const n = Math.max(0, Math.floor(Number(runs) || 0));
+    return {
+        known: caps.total > 0 && n > 0,
+        runs: n,
+        perRun: caps.total > 0 ? caps.total : null,
+        places: caps.total > 0 ? caps.total * n : null
+    };
+}

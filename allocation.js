@@ -236,24 +236,30 @@ function addStopFlow(boardAt, alightAt, routeKey, legIndex, so, sd, flow) {
     alightAt[aKey] = (alightAt[aKey] || 0) + flow;
 }
 
-// How many departures actually run inside a window — the divide-by for "per run". Handles a window
-// that wraps midnight (the night period does): a departure counts if it is inside, however the
-// window is arranged on the clock.
-function departuresInWindow(departures, window) {
+// Which departures actually run inside a window. ONE convention, used both to count runs (the
+// divide-by for "per run") and to report the departures a capacity readout has to place riders on.
+// Handles a window that wraps midnight (the night period does): a departure counts if it is inside,
+// however the window is arranged on the clock.
+export function departuresInWindowList(departures, window) {
     const list = Array.isArray(departures) ? departures : [];
     const start = Number(window && window.startMin);
     const length = Number(window && window.lengthMin);
-    if (!Number.isFinite(start) || !(length > 0)) return list.length;
-    if (length >= MINUTES_PER_DAY) return list.length;
+    if (!Number.isFinite(start) || !(length > 0) || length >= MINUTES_PER_DAY) {
+        return list.map(Number).filter(Number.isFinite).sort((a, b) => a - b);
+    }
     const end = start + length;
-    let count = 0;
+    const inside = [];
     for (const d of list) {
         const minute = Number(d);
         if (!Number.isFinite(minute)) continue;
         const shifted = minute < start ? minute + MINUTES_PER_DAY : minute;
-        if (shifted >= start && shifted < end) count += 1;
+        if (shifted >= start && shifted < end) inside.push(shifted);
     }
-    return count;
+    return inside.sort((a, b) => a - b);
+}
+
+function departuresInWindow(departures, window) {
+    return departuresInWindowList(departures, window).length;
 }
 
 // ── Which slice of the day the app is showing ────────────────────────────────────────
@@ -449,6 +455,12 @@ function solveAllocations(matrixOverride = null, options = {}) {
     const alightAt = {};
     // Departures per route in the window being solved: dwell is per RUN, and this is the divisor.
     const runsInWindow = {};
+    // The same departures as MINUTES, plus the window they were counted in. 2.4.3 needs both to
+    // place the window's riders on individual departures; counting runs alone cannot say WHERE in
+    // the window a bus leaves. Recorded here, once, rather than expanded a second time by the
+    // reporting code — one expansion, one departure list (AGENTS.md §8d D5).
+    const departureMinutesInWindow = {};
+    const windowUsed = {};
 
     const speedKmH = state.modelConstants?.speedKmH ?? 18.0;
     const waitTimeMin = state.modelConstants?.waitTimeMin ?? 1.5;
@@ -480,6 +492,8 @@ function solveAllocations(matrixOverride = null, options = {}) {
                     waitPenalty = waitPenaltyMinutes(departureList.out, { ...window, beta });
                     waitState = Number.isFinite(waitPenalty) ? (waitWindow ? 'period' : 'day') : 'no-departures';
                     runsInWindow[routeKey] = departuresInWindow(departureList.out, window);
+                    departureMinutesInWindow[routeKey] = departuresInWindowList(departureList.out, window);
+                    windowUsed[routeKey] = { startMin: window.startMin, lengthMin: window.lengthMin };
                 }
             } else {
                 waitFallbacks++;
@@ -695,6 +709,24 @@ function solveAllocations(matrixOverride = null, options = {}) {
         const legBoardingsToUse = struct.category === 'current' ? intLegBoardings : {};
         const legsComputed = computeLegs(segments, segmentLoads, legBoardingsToUse);
 
+        // Per stop, per leg, in HEAD COUNTS: who wanted to board and who wanted to alight in this
+        // window. The capacity readout walks these to answer "how full was each departure, and who
+        // did not fit". Kept out of `segmentLoads` on purpose: a segment load counts everyone whose
+        // journey spans it, which is the right number for demand and the wrong one for boarding.
+        const stopBoardings = {};
+        const stopAlightings = {};
+        for (const leg of struct.legs) {
+            const board = {};
+            const alight = {};
+            for (const sid of leg.stops) {
+                const key = `${routeKey}|${leg.legIndex}|${sid}`;
+                board[sid] = (board[sid] || 0) + (boardAt[key] || 0);
+                alight[sid] = (alight[sid] || 0) + (alightAt[key] || 0);
+            }
+            stopBoardings[leg.legIndex] = board;
+            stopAlightings[leg.legIndex] = alight;
+        }
+
         let totalFloat = 0;
         for (const ck in floatAlloc) totalFloat += floatAlloc[ck];
 
@@ -706,6 +738,13 @@ function solveAllocations(matrixOverride = null, options = {}) {
             totalBoardingsFloat: totalFloat,
             legs: legsComputed,
             category: struct.category,
+            // 2.4.3: the window these numbers describe, the departures it contains, and the stop
+            // flows a capacity readout walks. All DERIVED for this solve; none of it is persisted.
+            capacityWindow: windowUsed[routeKey] || null,
+            departureMinutes: departureMinutesInWindow[routeKey] || null,
+            runs: runsInWindow[routeKey] ?? null,
+            stopBoardings,
+            stopAlightings,
         };
     }
 
@@ -963,6 +1002,12 @@ export function computeRouteOD(op, rte, view = 'allocated') {
         stopLeg: base.stopLeg,
         servedPlacePairs: base.servedPlacePairs,
         category: base.category,
+        // The capacity readout's inputs: this window's stop flows and its departures.
+        capacityWindow: base.capacityWindow || null,
+        departureMinutes: base.departureMinutes || null,
+        runs: base.runs ?? null,
+        stopBoardings: base.stopBoardings || {},
+        stopAlightings: base.stopAlightings || {},
     };
 }
 

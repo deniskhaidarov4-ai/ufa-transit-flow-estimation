@@ -20,6 +20,8 @@ import { anchorPeakMinutes, meanTourLengthKm, calibrationReport } from '../calib
 import { tourFlows, partnerZoneFlows, partnerCellColour } from '../desireLines.js';
 import { buildPlacePartition } from '../placesLayer.js';
 import { periodWindows, activePeriodId } from '../allocation.js';
+import { perDepartureLoads, departureWeights, windowCapacity } from '../capacityLoads.js';
+import { vehicleCapacities, levelBands, levelLabels, assessLoad } from '../demandLevels.js';
 import { DEFAULT_PERIODS } from '../periods.js';
 
 const results = [];
@@ -382,6 +384,63 @@ check('the calibration anchor is one observation, and it stays unmeasured until 
     setObservedTripKm(null);
     assert.equal(setDeterrence({ form: 'power' }).form, 'power', 'and the shipped form must come back');
     return 'peak anchored by measurement only · 6 km implied checks out';
+});
+
+check('capacity reaches the allocation: each departure carries a head count, and the surplus is unmet', () => {
+    // 2.4.3's arithmetic, as an invariant: a window's riders are shared by arrival time, each
+    // departure clips at physical capacity, and boarded + unmet + spilled equals the window's own
+    // total. The page suite pins the same behaviour with a hand case; this keeps the fast filter
+    // able to catch a regression before anyone opens a browser.
+    const window = { startMin: 420, lengthMin: 60 };
+    const w = departureWeights([435, 450, 465], window);
+    assert.ok(w.entries.every(e => Math.abs(e.weight - 0.25) < 1e-12), 'a quarter each over four gaps');
+    assert.ok(Math.abs(w.entries.reduce((s, e) => s + e.weight, 0) + w.tailWeight - 1) < 1e-12,
+        'weights plus the tail must tile the window');
+
+    const legs = [{ legIndex: 0, stops: ['A', 'B', 'C'], board: { A: 240 }, alight: { C: 240 } }];
+    const vehicle = { seated: 20, capacity: 40 };
+    const r = perDepartureLoads({ legs, departures: [435, 450, 465], window, vehicle });
+    assert.equal(r.capacityPerRun, 40, `capacity per run ${r.capacityPerRun}`);
+    assert.ok(r.departures.every(d => d.peakLoad <= 40), 'no departure may exceed its capacity');
+    assert.ok(Math.abs(r.totals.boarded + r.totals.unmet + r.totals.spilled - r.totals.boardings) < 1e-9,
+        `reconciliation ${r.totals.boarded}+${r.totals.unmet}+${r.totals.spilled} vs ${r.totals.boardings}`);
+    assert.ok(r.totals.unmet > 0 && r.totals.passUps === r.departures.length,
+        'every loaded departure that leaves somebody is a pass-up');
+
+    const unknown = perDepartureLoads({ legs, departures: [435, 450, 465], window, vehicle: null });
+    assert.equal(unknown.capacityKnown, false, 'no vehicle is unknown capacity, not zero');
+    assert.equal(unknown.totals.unmet, null, 'unmet demand is not invented without a vehicle');
+    assert.ok(unknown.totals.peakLoad > 0, 'head counts still exist without a vehicle');
+
+    // The department's scale, exhaustively: bands tile [0,T] and every load lands on a label the
+    // vehicle owns; a seats-only vehicle never emits level 3 or 4 (D14/E4).
+    let vehicles = 0, loads = 0;
+    for (const seated of [5, 10, 19, 20, 23, 25, 29, 30, 31, 40, 60]) {
+        for (const typed of [0, seated, seated + 1, seated + 10, seated + 35, 200]) {
+            const v = { seated, capacity: typed };
+            const caps = vehicleCapacities(v);
+            if (caps.total <= 0) continue;
+            const bands = levelBands(v);
+            const labels = levelLabels(v);
+            assert.equal(bands[0].min, 0, 'bands must start at 0');
+            assert.ok(Math.abs(bands[bands.length - 1].max - caps.total) < 1e-9, 'bands must end at T');
+            for (let i = 1; i < bands.length; i++) {
+                assert.ok(Math.abs(bands[i].min - bands[i - 1].max) < 1e-9, `gap before level ${bands[i].level}`);
+            }
+            for (let load = 0; load <= caps.total; load += 1) {
+                const level = assessLoad(load, v).level;
+                assert.ok(labels.includes(level), `load ${load} of ${caps.total} -> level ${level} not in ${labels}`);
+                loads++;
+            }
+            if (caps.standing <= 0) {
+                assert.ok(!labels.includes(3) && !labels.includes(4), 'seats-only skips levels 3 and 4');
+            }
+            vehicles++;
+        }
+    }
+    assert.ok(vehicles > 30 && loads > 1000, `grid too thin: ${vehicles} vehicles / ${loads} loads`);
+    assert.ok(windowCapacity(3, vehicle).places === 120, 'book capacity is departures x places');
+    return `${r.totals.boarded.toFixed(0)} boarded + ${r.totals.unmet.toFixed(0)} unmet + ${r.totals.spilled.toFixed(0)} spilled; ${vehicles} vehicles / ${loads} loads tile the scale`;
 });
 
 const failed = results.filter(r => !r.ok);
