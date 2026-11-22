@@ -34,7 +34,21 @@ export { POI_CATEGORIES };
 //      seconds a passenger costs at the door (dwellModel.js). Additive and inert until dwell is
 //      wired into journey times: a workspace that never had the field loads with 'exit' on every
 //      route and keeps every number.
+// v14 = how far a resident will walk to reach a stop (modelConstants.walkAccessKm). `null` means
+//      "follow the trip-length full-demand distance" (tripPenalty.fullKm, default 1.0 km), which is
+//      what the hidden 1 km constant happened to equal, so a workspace loaded through this step
+//      produces the numbers it produced before. A number means the user chose it. Read it only
+//      through walkAccessKmInForce() in demandwiring.js.
 export const SCHEMA_VERSION = 14;
+
+// The constants block has one shape, everywhere. A fresh workspace, an imported one and a migrated
+// one must carry the same keys, or "the workspace carries the field" is true for old files and false
+// for new ones — the exact asymmetry v13 and v14 each introduced before this function existed.
+// Behaviour is unaffected either way (a missing walkAccessKm reads the same as null), which is why
+// the parity is pinned by a harness check rather than left to be noticed.
+export function defaultModelConstants() {
+    return { speedKmH: 18.0, waitTimeMin: 1.5, gravityScale: 0.01, observedTripKm: null, walkAccessKm: null };
+}
 
 // v6: how many non-residential people one unit of building of a given category
 // accounts for. Eight divisors, not one: a person in a factory catchment implies a
@@ -132,7 +146,7 @@ export const state = {
     _chunkCount: 0,  // stored chunk count of the loaded workspace (0 = single document)
     sliders: { b0: 1.5, b1: 1.0, b2: 1.3 },
     tripPenalty: { minKm: 0.4, fullKm: 1.0 },
-    modelConstants: { speedKmH: 18.0, waitTimeMin: 1.5, gravityScale: 0.01, observedTripKm: null },
+    modelConstants: defaultModelConstants(),
     weights: { office: 3.5, retail: 2.0, factory: 2.0, health: 3.0, edu: 4.0, park: 1.0, culture: 2.0, transport: 5.0 },
     // v6: eight divisors, one per POI category (was a single global 200 before v6).
     // Read through ghostScaleFor(); write through normalizeGhostPopScale() on load.

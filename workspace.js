@@ -1,4 +1,4 @@
-import { state, SCHEMA_VERSION, defaultGhostPopScale, normalizeGhostPopScale } from './state.js';
+import { state, SCHEMA_VERSION, defaultGhostPopScale, normalizeGhostPopScale, defaultModelConstants } from './state.js';
 import { defaultOperatingModel, applyPersistedOperatingModel } from './operatingModel.js';
 import { saveState, buildWorkspacePayload, migrateStopDatabase, getWorkspaceDoc, setWorkspaceDoc, deleteWorkspaceDoc, writeWorkspacePayload } from './firebase.js';
 import { migrateWorkspacePayload } from './hydration.js';
@@ -37,7 +37,7 @@ function blankWorkspacePayload(name, currentUserEmail) {
         showCatchment: false,
         sliders: { b0: 1.5, b1: 1.0, b2: 1.3 },
         tripPenalty: { minKm: 0.4, fullKm: 1.0 },
-        modelConstants: { speedKmH: 18.0, waitTimeMin: 1.5, gravityScale: 0.01 },
+        modelConstants: defaultModelConstants(),
         weights: { office: 3.5, retail: 2.0, factory: 2.0, health: 3.0, edu: 4.0, park: 1.0, culture: 2.0, transport: 5.0 },
         ghostPopScale: defaultGhostPopScale(),
         // v7 operating model: a blank workspace has one default pattern (a flat
@@ -233,7 +233,7 @@ window.importWorkspace = function(e) {
             state.segmentOverrides = parsed.segmentOverrides || {};
             state.sliders = parsed.sliders || { b0: 1.5, b1: 1.0, b2: 1.3 };
             state.tripPenalty = parsed.tripPenalty || { minKm: 0.4, fullKm: 1.0 };
-            state.modelConstants = parsed.modelConstants || { speedKmH: 18.0, waitTimeMin: 1.5, gravityScale: 0.01 };
+            state.modelConstants = parsed.modelConstants || defaultModelConstants();
             state.populationGridOffset = parsed.populationGridOffset || { x: 0, y: 0 };
             state.baselineGridOffset = parsed.baselineGridOffset || { x: 0, y: 0 };
             

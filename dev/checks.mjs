@@ -10,7 +10,9 @@
 // if the two ever disagree, the harness is right and this file has drifted.
 
 import './env.mjs';                 // browser globals first: state.js assigns window.state
-import { state } from '../state.js';
+import { state, SCHEMA_VERSION } from '../state.js';
+import { migrateWorkspacePayload } from '../workspaceMigrations.js';
+import { buildWorkspacePayload } from '../workspacePayload.js';
 import assert from 'node:assert/strict';
 import { buildDemandPlaceOD, setDeterrence, getDeterrence, setObservedTripKm, walkAccessKmInForce, setMaxAccessWalkKm } from '../demandwiring.js';
 import { deterrenceWeight, resolveDeterrence, DEFAULT_DETERRENCE, SUPPORTED_DETERRENCE_FORMS } from '../demandmodel.js';
@@ -114,6 +116,33 @@ check('the walk radius follows a number the owner can see, unless they set one',
         state.tripPenalty = { ...(state.tripPenalty || {}), fullKm: before.full ?? 1.0 };
     }
     return 'derives 1.3 from full demand, honours an explicit 0.6, and clears back';
+});
+
+check('the constants block has one shape, whichever way the workspace arrived', () => {
+    // v13 and v14 each added a key to modelConstants. The migration put it on every OLD workspace,
+    // but the in-code defaults did not, so a workspace created after v14 was saved WITHOUT the field
+    // that the schema record says every workspace carries. Behaviour was identical (a missing value
+    // reads as null), which is exactly why it survived: nothing observable changed, and only the
+    // shape disagreed. Pin the shape instead.
+    const fresh = JSON.parse(JSON.stringify(buildWorkspacePayload()));
+    const migrated = migrateWorkspacePayload({
+        schemaVersion: 9,
+        modelConstants: { speedKmH: 18.0, waitTimeMin: 1.5, gravityScale: 0.01 },
+        stopDatabase: {},
+        operators: {}
+    });
+    const freshKeys = Object.keys(fresh.modelConstants).sort().join(',');
+    const migratedKeys = Object.keys(migrated.modelConstants).sort().join(',');
+    assert(fresh.schemaVersion === SCHEMA_VERSION, `a fresh payload is schema ${fresh.schemaVersion}`);
+    assert(freshKeys === migratedKeys, `fresh [${freshKeys}] vs migrated [${migratedKeys}]`);
+    for (const key of ['observedTripKm', 'walkAccessKm']) {
+        assert(fresh.modelConstants[key] === null, `a fresh workspace must carry ${key} as null, not ${fresh.modelConstants[key]}`);
+        assert(migrated.modelConstants[key] === null, `a migrated workspace must carry ${key} as null`);
+    }
+    // And the numbers themselves did not move with the shape.
+    assert(fresh.modelConstants.speedKmH === 18.0 && fresh.modelConstants.waitTimeMin === 1.5
+        && fresh.modelConstants.gravityScale === 0.01, 'the default constants must be unchanged');
+    return `fresh and migrated both carry ${Object.keys(fresh.modelConstants).length} keys: ${freshKeys}`;
 });
 
 check('a place only serves the cells within walking distance of it', () => {
