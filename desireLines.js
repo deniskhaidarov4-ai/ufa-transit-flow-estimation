@@ -55,10 +55,14 @@ export function cellSkew(producedOneWay, attractedOneWay) {
 // Hue carries the meaning, strength carries the magnitude. Both are needed: a partner with a tiny
 // share must be dim, not absent, so the city keeps its shape while the real partners stand out.
 
+// Blue and red, and their mixture. Green was the first attempt and it disappeared into parks, woods
+// and the OSM green fill — a partner that is invisible is worse than a wrong colour. Blue is the one
+// hue the base map almost never uses, so "this zone sends its residents there" reads against any
+// background, and purple is what blue and red make, which is the honest colour for "both".
 export const PARTNER_HUES = {
-    produces: '#2f9e44',     // this zone sends its residents there
-    attracts: '#e03131',     // their residents come here
-    balanced: '#f0b429'
+    produces: '#1e40af',     // dark blue: this zone sends its residents there
+    attracts: '#e03131',     // red: their residents come here
+    balanced: '#7b2d8e'      // purple: both, in comparable quantity
 };
 
 // Saturation floor: the weakest partner stays visible against parks and water.

@@ -190,9 +190,9 @@ function showPartnerLegend({ focused, partners, total, strongest, kind }) {
     div.innerHTML = focused
         ? `<b style="font-size:11px;">Partnership with ${escapeHtml(focused)}</b>
            <div style="color:#6c757d;margin-bottom:3px;">${kind === 'legs' ? 'trips in this window' : 'tours/day'} between the two zones</div>
-           ${swatch([47,158,68], 'this zone sends its residents there')}
-           ${swatch([224,49,49], 'their residents come here')}
-           ${swatch([240,180,41], 'both, in comparable numbers')}
+           ${swatch([30,64,175], 'blue — this zone sends its residents there')}
+           ${swatch([224,49,49], 'red — their residents come here')}
+           ${swatch([123,45,142], 'purple — both, in comparable numbers')}
            <div style="color:#6c757d;margin-top:4px;">strong colour = larger share · ${partners} partner zone${partners === 1 ? '' : 's'} · ${Math.round(total).toLocaleString()} tours/day${strongest ? ` · largest ${Math.round(strongest).toLocaleString()}` : ''}</div>
            <div style="color:#8a8f94;margin-top:2px;">click the zone again, or ✕ in its popup, to clear</div>`
         : `<b style="font-size:11px;">Tour partners</b>

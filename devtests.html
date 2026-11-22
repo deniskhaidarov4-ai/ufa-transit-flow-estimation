@@ -2615,8 +2615,8 @@ check('partner view', 'the painted colour says the direction, and how much', () 
     assert(sends.kind === 'origin', `a zone this one sends to must read green, got ${sends.kind}`);
     assert(receives.kind === 'destination', `a zone that sends here must read red, got ${receives.kind}`);
     assert(even.kind === 'balanced', `an even pair must read yellow, got ${even.kind}`);
-    assert(dark(sends.rgb) !== dark(receives.rgb), 'green and red must actually differ');
-    assert(dark(sends.rgb) !== dark(even.rgb), 'green and yellow must actually differ');
+    assert(dark(sends.rgb) !== dark(receives.rgb), 'blue and red must actually differ');
+    assert(dark(sends.rgb) !== dark(even.rgb), 'blue and purple must actually differ');
     return 'hue = direction, strength = share';
 });
 

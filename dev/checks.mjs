@@ -105,8 +105,8 @@ check('the painted colour says the direction, and how much', () => {
     assert.equal(sends.kind, 'origin', 'a zone this one sends to must read as green');
     assert.equal(receives.kind, 'destination', 'a zone that sends here must read as red');
     assert.equal(even.kind, 'balanced', 'an even pair must read as yellow');
-    assert.notDeepEqual(sends.rgb, receives.rgb, 'green and red must differ');
-    assert.notDeepEqual(sends.rgb, even.rgb, 'green and yellow must differ');
+    assert.notDeepEqual(sends.rgb, receives.rgb, 'blue and red must differ');
+    assert.notDeepEqual(sends.rgb, even.rgb, 'blue and purple must differ');
     return 'hue = direction, strength = share';
 });
 

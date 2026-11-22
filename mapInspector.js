@@ -152,7 +152,7 @@ export function openDemandZoneInspector(latlng) {
             <b>This cell:</b> ${skew.label}
             ${partnerMode
                 ? `<div data-partner-summary style="font-size:10px;color:#495057;margin-top:3px;">working out its partners…</div>
-                   <div style="font-size:9px;color:#6c757d;margin-top:2px;">green = its residents travel there · red = their residents come here · yellow = both</div>
+                   <div style="font-size:9px;color:#6c757d;margin-top:2px;">blue = its residents travel there · red = their residents come here · purple = both</div>
                    <div style="margin-top:4px;"><button class="mini-btn" data-partner="clear" style="padding:1px 6px;">✕ clear the colours</button></div>`
                 : `<div style="font-size:9px;color:#6c757d;margin-top:3px;">Pick <b>Tour partners</b> in Grid Layer to see how this zone trades with the rest of the city.</div>`}
         </div>
