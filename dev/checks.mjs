@@ -12,6 +12,7 @@
 import './env.mjs';                 // browser globals first: state.js assigns window.state
 import assert from 'node:assert/strict';
 import { buildDemandPlaceOD } from '../demandwiring.js';
+import { deterrenceWeight, resolveDeterrence, DEFAULT_DETERRENCE, SUPPORTED_DETERRENCE_FORMS } from '../demandmodel.js';
 import { tourFlows, partnerZoneFlows, partnerCellColour } from '../desireLines.js';
 import { periodWindows, activePeriodId } from '../allocation.js';
 import { DEFAULT_PERIODS } from '../periods.js';
@@ -149,6 +150,38 @@ check('the period windows tile the clock and the selector defaults to the whole 
     // The default is the whole day: a reload must never silently show one window's numbers.
     assert.equal(activePeriodId(), 'daily', `the default period must be "daily", got ${activePeriodId()}`);
     return windows.map(w => `${w.id}:${w.lengthMin}m`).join(' ');
+});
+
+check('the deterrence forms, and the one that is switched on', () => {
+    // The default must be the model that shipped: same number, to the last digit. If this ever
+    // drifts, every ridership figure in the app changes without a single line of intent.
+    const power = resolveDeterrence({ form: 'power' }, 1.3);
+    assert.equal(power.form, 'power', 'the default form must be power');
+    for (const c of [0.1, 1, 7.5, 30, 51.5, 240]) {
+        assert.ok(Math.abs(deterrenceWeight(c, power) - Math.pow(c, -1.3)) < 1e-12,
+            `the power form must reproduce c^-1.3 exactly at ${c} minutes`);
+    }
+
+    // The peaked form must actually peak where it is told to, and not at the shortest distance.
+    const peaked = resolveDeterrence({ form: 'peaked', peakMin: 20, decay: 0.05 }, 1.3);
+    assert.equal(peaked.form, 'peaked', 'a valid request must be honoured');
+    assert.ok(Math.abs(peaked.alpha - 1.0) < 1e-12, `alpha should be peak*decay = 1.0, got ${peaked.alpha}`);
+    const atPeak = deterrenceWeight(20, peaked);
+    assert.ok(atPeak > deterrenceWeight(10, peaked), 'a 10-minute trip must weigh less than a 20-minute one');
+    assert.ok(atPeak > deterrenceWeight(40, peaked), 'a 40-minute trip must weigh less than a 20-minute one');
+    assert.ok(deterrenceWeight(5, peaked) < deterrenceWeight(15, peaked), 'the near field must not dominate');
+
+    // Degenerate input must fall back, not invent.
+    assert.equal(resolveDeterrence({ form: 'nonsense' }, 1.3).form, DEFAULT_DETERRENCE.form, 'an unknown form must not be accepted');
+    assert.equal(resolveDeterrence({ form: 'peaked', peakMin: 0, decay: -1 }, 1.3).peakMin, DEFAULT_DETERRENCE.peakMin,
+        'an impossible peak must fall back to the documented default, not to zero');
+    assert.equal(resolveDeterrence({ form: 'peaked', peakMin: 0, decay: -1 }, 1.3).decay, DEFAULT_DETERRENCE.decay,
+        'an impossible decay must fall back to the documented default');
+    for (const bad of [0, -5, NaN, Infinity, null, undefined, 'x']) {
+        assert.equal(deterrenceWeight(bad, power), 0, `a ${JSON.stringify(bad)} travel time must drop out, not poison the sum`);
+    }
+    assert.deepEqual(SUPPORTED_DETERRENCE_FORMS, ['power', 'peaked'], 'the list of forms is the switch surface');
+    return 'power unchanged · peaked peaks at 20 min · done';
 });
 
 const failed = results.filter(r => !r.ok);

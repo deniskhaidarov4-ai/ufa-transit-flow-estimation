@@ -31,6 +31,66 @@ const DEFAULT_SPEED_KMH = 18.0;
 const DEFAULT_WAIT_MIN = 1.5;
 const MIN_IMPEDANCE_MIN = 0.1;
 
+// ── Deterrence ──────────────────────────────────────────────────────────────────────────
+//
+// How much a destination is worth at a given travel time. Two forms, both written as a gamma
+// function f(c) = c^α · exp(−β·c):
+//
+//   power   α = −elasticity, β = 0   → f = c^−β, monotonically falling. THE CURRENT DEFAULT and
+//                                      unchanged in every digit.
+//   peaked  α = peakMin · decay      → f = c^α · exp(−decay·c), which PEAKS at peakMin minutes.
+//
+// The power form says the nearest destination is always the most attractive, which is true of a
+// walk and false of a bus: observed trip-length distributions for non-walking trips are hump-shaped.
+// The model already acts on that belief elsewhere - tripLengthMultiplier discards sub-kilometre trips
+// as walk/other - but it applies that filter AFTER the allocation, so short destinations skew the
+// arithmetic and are then thrown away. The peaked form is the same belief applied one step earlier.
+//
+// Neither form is switched on: `power` stays the default until the peaked one has been measured
+// against observed ridership and load levels. Its two numbers must be anchored to an external source
+// (the city's typical bus trip length), never tuned until the map looks right.
+export const SUPPORTED_DETERRENCE_FORMS = Object.freeze(['power', 'peaked']);
+export const DEFAULT_DETERRENCE = Object.freeze({
+    form: 'power',
+    // Only read by the peaked form: the travel time the model likes best, in minutes.
+    peakMin: 20,
+    // Only read by the peaked form: how fast the weight falls beyond the peak, per minute.
+    decay: 0.05
+});
+
+/** Normalise a deterrence request into the two numbers the weight function reads. */
+export function resolveDeterrence(input, elasticityFallback = DEFAULT_ELASTICITY) {
+    const source = input && typeof input === 'object' ? input : {};
+    const form = SUPPORTED_DETERRENCE_FORMS.includes(source.form) ? source.form : DEFAULT_DETERRENCE.form;
+    const elasticity = finitePositive(elasticityFallback, DEFAULT_ELASTICITY);
+    if (form !== 'peaked') return { form: 'power', elasticity };
+    const peakMin = finitePositive(source.peakMin, DEFAULT_DETERRENCE.peakMin);
+    const decay = finitePositive(source.decay, DEFAULT_DETERRENCE.decay);
+    // α = peak · decay is what puts the peak at peakMin. Kept explicit rather than derived at every
+    // call so the number the weight uses is the number the documentation states.
+    return { form: 'peaked', elasticity, peakMin, decay, alpha: peakMin * decay };
+}
+
+/**
+ * The deterrence weight for one travel time. Pure; the harness pins both forms against it.
+ * Returns 0 for a non-positive or non-finite time, so a missing centroid drops out instead of
+ * producing NaN into a sum.
+ */
+export function deterrenceWeight(minutes, config) {
+    const c = Number(minutes);
+    if (!Number.isFinite(c) || c <= 0) return 0;
+    if (config?.form === 'peaked') {
+        const alpha = Number(config.alpha);
+        const decay = Number(config.decay);
+        if (!Number.isFinite(alpha) || !Number.isFinite(decay)) return 0;
+        const w = Math.pow(c, alpha) * Math.exp(-decay * c);
+        return Number.isFinite(w) && w > 0 ? w : 0;
+    }
+    const elasticity = finitePositive(config?.elasticity, DEFAULT_ELASTICITY);
+    const w = Math.pow(c, -elasticity);
+    return Number.isFinite(w) && w > 0 ? w : 0;
+}
+
 function finitePositive(value, fallback) {
     const n = Number(value);
     return Number.isFinite(n) && n > 0 ? n : fallback;
@@ -132,6 +192,7 @@ export function buildOriginTours(origin, zones, options = {}) {
     if (rate == null) throw new Error('A positive one-way trip rate is required.');
 
     const elasticity = finitePositive(options.elasticity ?? options.timeElasticity, DEFAULT_ELASTICITY);
+    const deterrence = resolveDeterrence(options.deterrence, elasticity);
     const eligible = typeof options.eligible === 'function' ? options.eligible : null;
     const originId = zoneId(origin, 0);
     const productionTours = zonePopulation(origin) * (rate / 2);
@@ -162,7 +223,7 @@ export function buildOriginTours(origin, zones, options = {}) {
         if (attraction <= 0) continue;
         const minutes = effectiveImpedance(origin, destination, options);
         if (minutes == null) continue;
-        const weight = attraction * Math.pow(minutes, -elasticity);
+        const weight = attraction * deterrenceWeight(minutes, deterrence);
         if (!(weight > 0) || !Number.isFinite(weight)) continue;
         weighted.push({
             zoneId: destinationId,

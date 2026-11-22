@@ -34,6 +34,66 @@ const ACCESS_DECAY_KM = 0.5;
 // which is why dragging β2 never moved a single desire line.
 export const DEFAULT_DECAY = 1.3;
 
+// ── Deterrence form (2.4.4, under review) ───────────────────────────────────────────────
+//
+// Read by the demand core through options.deterrence. `power` is the current behaviour and stays
+// the default: the peaked form exists so it can be MEASURED against observed ridership and load
+// levels before anything changes. A runtime switch and not a workspace field, deliberately - a
+// persisted setting would end up in an exported workspace and in the schema before it has earned
+// its place, and the whole point is that this is still a hypothesis.
+//
+//   window.setDeterrence({ form: 'peaked', peakMin: 20, decay: 0.05 })
+//   ?deterrence=peaked&peak=20&decay=0.05
+//
+// The cache signature carries the form, so switching it can never serve a matrix computed under the
+// other one - the same trap the decay exponent was fixed for.
+let _deterrence = initialDeterrence();
+
+function initialDeterrence() {
+    const base = { form: 'power' };
+    if (typeof window === 'undefined' || !window.location) return base;
+    try {
+        const params = new URLSearchParams(window.location.search);
+        const form = params.get('deterrence');
+        if (form !== 'peaked') return base;
+        const peakMin = Number(params.get('peak'));
+        const decay = Number(params.get('decay'));
+        return {
+            form: 'peaked',
+            peakMin: Number.isFinite(peakMin) && peakMin > 0 ? peakMin : undefined,
+            decay: Number.isFinite(decay) && decay > 0 ? decay : undefined
+        };
+    } catch (e) {
+        return base;
+    }
+}
+
+export function getDeterrence() {
+    return { ..._deterrence };
+}
+
+/** Switch the deterrence form. Invalid input falls back to the current form rather than guessing. */
+export function setDeterrence(next) {
+    const form = next && next.form === 'peaked' ? 'peaked' : 'power';
+    const resolved = form === 'peaked'
+        ? {
+            form: 'peaked',
+            peakMin: Number(next.peakMin) > 0 ? Number(next.peakMin) : undefined,
+            decay: Number(next.decay) > 0 ? Number(next.decay) : undefined
+        }
+        : { form: 'power' };
+    const changed = deterrenceSignature(resolved) !== deterrenceSignature(_deterrence);
+    _deterrence = resolved;
+    if (changed) _cache = { sig: null, result: null };
+    return getDeterrence();
+}
+
+function deterrenceSignature(deterrence = _deterrence) {
+    return deterrence?.form === 'peaked'
+        ? `peaked:${deterrence.peakMin ?? 'default'}:${deterrence.decay ?? 'default'}`
+        : 'power';
+}
+
 function decayExponent() {
     const raw = Number(state?.sliders?.b2);
     return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_DECAY;
@@ -110,7 +170,7 @@ function wireSignature(places, zones) {
     // the cached legs happen, so reusing the cached matrices would quietly serve the old
     // day's clock. Flat profiles make the split identical, but the signature must not rely
     // on that — slice (c) switches real profiles on behind the same cache.
-    return `v${DEMAND_WIRING_VERSION}|rate=${_rate}|e=${decayExponent()}|walk=${_maxAccessWalkKm}|z=${zones?.signature || 'none'}|p=${placeSignature(places)}|${periodSignature()}`;
+    return `v${DEMAND_WIRING_VERSION}|rate=${_rate}|e=${decayExponent()}|walk=${_maxAccessWalkKm}|z=${zones?.signature || 'none'}|p=${placeSignature(places)}|${periodSignature()}|d=${deterrenceSignature()}`;
 }
 
 /**
@@ -156,7 +216,7 @@ function addFlow(matrix, fromId, toId, tours) {
  * `zones` is the result object from computeDemandZones() (or a synthetic
  * equivalent with { ready, zones, signature }).
  */
-export function buildDemandPlaceOD({ places, zones, rate = _rate, maxAccessWalkKm = _maxAccessWalkKm, elasticity = decayExponent(), eligible } = {}) {
+export function buildDemandPlaceOD({ places, zones, rate = _rate, maxAccessWalkKm = _maxAccessWalkKm, elasticity = decayExponent(), eligible, deterrence = _deterrence } = {}) {
     if (!zones?.ready || !Array.isArray(zones.zones)) {
         return { ready: false, reason: zones?.reason || 'Demand zones are not ready.' };
     }
@@ -251,7 +311,7 @@ export function buildDemandPlaceOD({ places, zones, rate = _rate, maxAccessWalkK
         return cached;
     };
 
-    const summary = streamOriginTours(list, { rate, elasticity, eligible: eligibleFn }, (originResult, i) => {
+    const summary = streamOriginTours(list, { rate, elasticity, deterrence, eligible: eligibleFn }, (originResult, i) => {
         const origins = access[i];
         if (!origins.length) return;
 
@@ -418,4 +478,6 @@ if (typeof window !== 'undefined') {
     window.setMaxAccessWalkKm = setMaxAccessWalkKm;
     window.getDemandWiringSettings = getDemandWiringSettings;
     window.getDemandPlaceOD = getDemandPlaceOD;
+    window.setDeterrence = setDeterrence;
+    window.getDeterrence = getDeterrence;
 }
