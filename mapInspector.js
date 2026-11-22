@@ -130,6 +130,36 @@ export function openDemandZoneInspector(latlng) {
     // Which way this cell leans. Reported because a residential block and an office block
     // are both "demand" on a heatmap, and only this tells them apart.
     const skew = cellSkew(productionOneWay, attractionOneWay);
+    // POTENTIAL is what the cell's residents and attractions would generate. MOVED is what the model
+    // actually allocates through the network, and it is a different number: attraction with no stop
+    // in reach is never carried, so moved < potential almost everywhere. The partner colours and the
+    // legend's total are the MOVED figures, so they are printed here from the same function - two
+    // numbers computed from different bases were being compared with each other, which is why the
+    // legend and this popup could never agree no matter how the flow aggregation was fixed.
+    const places = computePlaces();
+    const partition = getPlacesPartition();
+    let movedHtml = '';
+    let movedTours = null;
+    try {
+        if (wiring?.ready) {
+            const periodId = state.period && state.period !== 'daily' ? state.period : null;
+            const moved = partnerZoneFlows(wiring, zoneIndex, periodId);
+            if (moved.ready && moved.flows.size) {
+                let outTours = 0, inTours = 0;
+                for (const flow of moved.flows.values()) { outTours += flow.out; inTours += flow.in; }
+                movedTours = outTours + inTours;
+                const unit = moved.kind === 'legs' ? 'trips in this window' : 'tours/day';
+                movedHtml = `<b>Moved by the model:</b> ${Math.round(outTours).toLocaleString()} ${unit} out`
+                    + ` · ${Math.round(inTours).toLocaleString()} in`
+                    + ` · <b>${Math.round(movedTours).toLocaleString()}</b> ${unit} in total<br>`
+                    + `<span style="color:#6c757d;font-size:10px;">the same figure the partner legend totals,`
+                    + ` because it is the same function; less than the potential above wherever attraction`
+                    + ` has no stop in reach.</span><br>`;
+            }
+        }
+    } catch (e) {
+        console.warn('Moved totals failed:', e);
+    }
     const area = zone.areaKm2 > 0 ? zone.areaKm2 : 0;
     const originDensity = area > 0 ? productionOneWay / area : 0;
     const destinationDensity = area > 0 ? attractionOneWay / area : 0;
@@ -147,6 +177,7 @@ export function openDemandZoneInspector(latlng) {
             <b>Origins:</b> ${Math.round(productionOneWay).toLocaleString()} trip ends · ${Math.round(originDensity).toLocaleString()}/km²<br>
             <b>Destinations:</b> ${Math.round(attractionOneWay).toLocaleString()} trip ends · ${Math.round(destinationDensity).toLocaleString()}/km²<br>
             <b>Total:</b> ${Math.round(trips).toLocaleString()} trip ends = <b>${Math.round(trips / 2).toLocaleString()} tours/day</b> · ${Math.round(tripDensity).toLocaleString()}/km²<br>
+            ${movedHtml}
             <span style="color:#6c757d;font-size:10px;">A tour = outbound + return, so one attracted tour contributes one arrival and one return departure here.</span><br>
             ${Math.round(zone.poiCount).toLocaleString()} POI · ${zone.attractionMass.toLocaleString(undefined, {maximumFractionDigits: 1})} attraction<br>
             ${zone.areaKm2.toFixed(2)} km² · ${Math.round(attrDensity).toLocaleString()} attraction/km²
@@ -198,19 +229,18 @@ export function openDemandZoneInspector(latlng) {
                         .sort((a, b) => (b[1].out + b[1].in) - (a[1].out + a[1].in))
                         .slice(0, 5)
                         .map(([index, flow]) => {
-                            const id = zones.zones[index]?.id ?? `zone ${index}`;
                             const total = flow.out + flow.in;
                             const pct = result.total > 0 ? (100 * total) / result.total : 0;
                             return `<div style="display:flex;justify-content:space-between;gap:8px;">
-                                <span>${escapeHtml(String(id))}</span>
+                                <span>${partnerLabel(index, zones, places, partition)}</span>
                                 <span><b>${Math.round(total).toLocaleString()}</b>
                                 <span style="color:#6c757d;"> ${pct.toFixed(1)}%</span></span></div>`;
                         }).join('');
-                    const bestId = bestIndex >= 0 ? (zones.zones[bestIndex]?.id ?? '') : '';
+                    const bestLabel = bestIndex >= 0 ? partnerLabel(bestIndex, zones, places, partition) : '';
                     text = `${result.flows.size} partner zone${result.flows.size === 1 ? '' : 's'}`
                         + ` · ${Math.round(result.total).toLocaleString()} ${unit} in total`
                         + ` · ${Math.round(out).toLocaleString()} out, ${Math.round(inbound).toLocaleString()} in`
-                        + ` · busiest: <b>${escapeHtml(String(bestId))}</b> at ${Math.round(best).toLocaleString()}`;
+                        + ` · busiest: <b>${bestLabel}</b> at ${Math.round(best).toLocaleString()}`;
                     text += `<div style="margin-top:4px;color:#6c757d;">busiest partners</div>${ranked}`;
                     text += `<div style="margin-top:3px;color:#6c757d;">a tour is two trip ends, so this total`
                         + ` is half the trip ends above.</div>`;
@@ -237,6 +267,21 @@ export function openDemandZoneInspector(latlng) {
 // The marker popups describe a place. This answers the question the TILES ask: "which place does
 // this cell count towards, and which cell is it?" — which is the whole content of approach (2) in
 // one popup: the cell is no longer its own destination, it belongs to a place.
+/**
+ * What to call a partner zone on screen. `dz_22_33_3_0` is the model's internal address and says
+ * nothing to a planner, while the place it belongs to has a name taken from the stops it serves.
+ * The id stays in brackets so a reader can still match it against an export.
+ */
+function partnerLabel(zoneIndex, zones, places, partition) {
+    const zone = zones.zones[zoneIndex];
+    const id = zone?.id ?? `zone ${zoneIndex}`;
+    const placeIndex = partition?.assignment ? partition.assignment[zoneIndex] : -1;
+    const place = placeIndex >= 0 ? places[placeIndex] : null;
+    const name = place ? getPlaceName(place) : '';
+    if (!name || name === id) return escapeHtml(String(id));
+    return `${escapeHtml(name)} <span style="color:#adb5bd;">(${escapeHtml(String(id))})</span>`;
+}
+
 function openPlacesInspector(latlng) {
     const zones = computeDemandZones();
     const partition = getPlacesPartition();

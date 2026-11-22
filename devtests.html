@@ -2659,6 +2659,43 @@ check('partner view', 'a place\u2019s tours are shared between its cells, not co
     return `${Math.round(paintedOut)} tours shared over ${result.flows.size} cells, popup shows ${Math.round(result.total * 2)} trip ends`;
 });
 
+check('partner view', 'the legend and the popup report the same thing, and it is not potential demand', () => {
+    // The popup's Total is POTENTIAL (residents x rate, plus attracted tours counted twice for the
+    // return); the legend reports what the model actually MOVES. Comparing them was comparing two
+    // different quantities - moved is bounded by potential and is smaller wherever attraction has no
+    // stop in reach, which is the 2.4.2 finding rather than a defect.
+    const zones = {
+        ready: true,
+        signature: 'test-movedbasis',
+        zones: [
+            { id: 'focus', population: 4403, attractionMass: 95, centroid: { lat: 54.735, lon: 55.958 } },
+            { id: 'n1', population: 1200, attractionMass: 40, centroid: { lat: 54.737, lon: 55.960 } },
+            { id: 'n2', population: 900, attractionMass: 10, centroid: { lat: 54.733, lon: 55.956 } },
+            { id: 'far', population: 2000, attractionMass: 400, centroid: { lat: 54.760, lon: 55.990 } }
+        ]
+    };
+    const places = [
+        { id: 'pFocus', centroid: { lat: 54.735, lon: 55.958 }, population: 4403, pois: 95, memberStopIds: ['s1'], name: 'Focus' },
+        { id: 'pFar', centroid: { lat: 54.760, lon: 55.990 }, population: 2000, pois: 400, memberStopIds: ['s2'], name: 'Far' }
+    ];
+    const r = buildDemandPlaceOD({ places, zones, rate: 2.0, maxAccessWalkKm: 1.5 });
+    assert(r.ready, 'the scenario must build');
+
+    const moved = partnerZoneFlows(r, 0);
+    let out = 0, inbound = 0;
+    for (const flow of moved.flows.values()) { out += flow.out; inbound += flow.in; }
+    const productionTours = r.zoneProductionTours[0];
+    const attractionTours = (r.zoneAttractionToursAll ?? r.zoneAttractionTours)[0];
+    assert(moved.total > 0, 'the cell must move somebody');
+    assert(
+        moved.total <= productionTours + attractionTours + 1e-6,
+        `moved must not exceed potential, got ${moved.total.toFixed(1)} vs ${(productionTours + attractionTours).toFixed(1)}`
+    );
+    assert(Math.abs(moved.total - (out + inbound)) < 1e-9, 'the legend total must be the sum of its two columns');
+    assert(out > 0 && inbound > 0, 'both directions must be present, or one column is silently empty');
+    return `${Math.round(moved.total)} moved of ${Math.round(productionTours + attractionTours)} potential tours/day`;
+});
+
 check('partner view', 'partnership is aggregated to zones, and it is directional', () => {
     // The painted view colours ZONES by their relationship with the inspected zone, so the flow has
     // to survive the trip from places (what the model solves) to zones (what the map paints).

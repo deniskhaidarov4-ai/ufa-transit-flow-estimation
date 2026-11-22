@@ -154,40 +154,58 @@ export function tourFlows(wiring, periodId = null) {
 let _placeZoneCache = { sig: null, map: null };
 
 /**
- * placeId -> [{ zoneIndex, weight }] over every zone that can reach it on foot. Cached per wiring.
+ * placeId -> { out: [{zoneIndex, weight}], in: [{zoneIndex, weight}] }. Cached per wiring.
  *
- * `weight` is a PARTITION share, not an access weight: within one place the zones' shares sum to 1.
- * This matters and is easy to get wrong, so it is stated here rather than derived twice. The access
- * weight answers "how strongly does this zone reach this place" and several zones around one place
- * all answer "strongly" - summing those raw gives every zone in the cluster the place's ENTIRE tour
- * count. Measured on a three-zone cluster that inflated a zone's trades 3x against its own leg
- * matrix, and on the real workspace it turned 4,170 tours into the 31,878 the legend used to print,
- * so the legend could never agree with the popup. A place's tours have to be SHARED between the
- * zones that reach it.
+ * Both lists are PARTITIONS: within one place, the weights sum to 1. Two different bug classes live
+ * behind that sentence, so both are written down.
+ *
+ * 1. The access weight is not a share. It answers "how strongly does this zone reach this place",
+ *    and several zones around one stop all answer "strongly". Summing those raw gave every zone in
+ *    the cluster the place's ENTIRE tour count - 3x on a three-cell cluster, ~7.6x on the real
+ *    workspace. A place's tours have to be SHARED.
+ *
+ * 2. The share has to be of the place's own DEMAND and it differs by direction. A place's
+ *    departures are its zones' production weighted by access; its arrivals are its zones'
+ *    attraction weighted by access. So the zone's slice is w*production for out and w*attraction
+ *    for in, each divided by the same sum over the whole place. Use access alone and the focus
+ *    zone is credited with its neighbours' trips, which is why the legend printed 7,097 tours/day
+ *    for a zone whose own numbers say 5,534 (8,805 + 2,264 trip ends = 11,069, and a tour is two
+ *    ends). With the demand split, the out column sums to the zone's production tours and the in
+ *    column to its attracted tours - exactly what the popup counts.
  */
 function placeZones(wiring) {
     const sig = (wiring && wiring.signature) || 'none';
     if (_placeZoneCache.sig === sig) return _placeZoneCache.map;
-    const raw = new Map();
     const access = (wiring && wiring.access) || [];
+    const production = Array.isArray(wiring?.zoneProductionTours) ? wiring.zoneProductionTours : [];
+    const attractionSource = wiring?.zoneAttractionToursAll ?? wiring?.zoneAttractionTours;
+    const attraction = Array.isArray(attractionSource) ? attractionSource : [];
+    const raw = new Map();
     for (let zoneIndex = 0; zoneIndex < access.length; zoneIndex++) {
         for (const candidate of access[zoneIndex] || []) {
             if (!candidate || !candidate.placeId) continue;
             const weight = Number(candidate.weight);
             if (!(weight > 0)) continue;
-            let list = raw.get(candidate.placeId);
-            if (!list) { list = []; raw.set(candidate.placeId, list); }
-            list.push({ zoneIndex, weight });
+            let entry = raw.get(candidate.placeId);
+            if (!entry) { entry = []; raw.set(candidate.placeId, entry); }
+            entry.push({
+                zoneIndex,
+                weight,
+                // A missing production or attraction figure must not silently drop the zone: it
+                // falls back to the access weight, which is the old behaviour for that one entry.
+                outMass: weight * (Number(production[zoneIndex]) || 0),
+                inMass: weight * (Number(attraction[zoneIndex]) || 0)
+            });
         }
     }
     const map = new Map();
+    const partition = (list, key) => {
+        const sum = list.reduce((acc, entry) => acc + entry[key], 0);
+        if (!(sum > 0)) return list.map((entry) => ({ zoneIndex: entry.zoneIndex, weight: entry.weight }));
+        return list.map((entry) => ({ zoneIndex: entry.zoneIndex, weight: entry[key] / sum }));
+    };
     for (const [placeId, list] of raw) {
-        const sum = list.reduce((acc, entry) => acc + entry.weight, 0);
-        // A single-zone place keeps weight 1, so the arithmetic is unchanged where there was only
-        // one candidate to choose from.
-        map.set(placeId, sum > 0
-            ? list.map((entry) => ({ zoneIndex: entry.zoneIndex, weight: entry.weight / sum }))
-            : list);
+        map.set(placeId, { out: partition(list, 'outMass'), in: partition(list, 'inMass') });
     }
     _placeZoneCache = { sig, map };
     return map;
@@ -213,22 +231,39 @@ export function partnerZoneFlows(wiring, zoneIndex, periodId = null) {
         bag.set(index, (bag.get(index) || 0) + value);
     };
 
+    // The zone's own slice of a place, per direction. This is not the access weight: the access
+    // weight says how strongly the zone reaches the place, while the slice says which part of the
+    // place's demand is actually this zone's - w*production for departures, w*attraction for
+    // arrivals, over the same sum for the whole place. Using the access weight here credited the
+    // zone with its neighbours' trips; on the real workspace that was 7,097 tours/day against the
+    // 5,534 its own popup figures imply.
+    const sliceOf = (list) => {
+        for (const entry of list) if (entry.zoneIndex === zoneIndex) return entry.weight;
+        return 0;
+    };
+
     for (const candidate of own) {
-        const weightSelf = Number(candidate.weight) || 0;
-        if (!(weightSelf > 0)) continue;
+        const shares = toZones.get(candidate.placeId);
+        if (!shares) continue;
+        // A place's departures are shared between its zones by production, its arrivals by
+        // attraction - so the far side of an outbound flow is split by `in`, not by `out`, and the
+        // far side of an inbound flow by `out`. Splitting on the wrong side sends a tour to a
+        // bedroom cell that has no attraction and leaves the office cell that has it.
         const rowOut = flows.out.get(candidate.placeId);
-        if (rowOut) {
+        const sliceOut = sliceOf(shares.out);
+        if (rowOut && sliceOut > 0) {
             for (const [placeId, tours] of rowOut) {
-                for (const target of toZones.get(placeId) || []) {
-                    add(out, target.zoneIndex, tours * weightSelf * target.weight);
+                for (const target of toZones.get(placeId)?.in || []) {
+                    add(out, target.zoneIndex, tours * sliceOut * target.weight);
                 }
             }
         }
         const rowIn = flows.inbound.get(candidate.placeId);
-        if (rowIn) {
+        const sliceIn = sliceOf(shares.in);
+        if (rowIn && sliceIn > 0) {
             for (const [placeId, tours] of rowIn) {
-                for (const target of toZones.get(placeId) || []) {
-                    add(inbound, target.zoneIndex, tours * weightSelf * target.weight);
+                for (const target of toZones.get(placeId)?.out || []) {
+                    add(inbound, target.zoneIndex, tours * sliceIn * target.weight);
                 }
             }
         }

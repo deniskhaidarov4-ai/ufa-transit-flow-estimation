@@ -200,8 +200,8 @@ function showPartnerLegend({ focused, partners, total, strongest, kind }) {
            ${swatch([30,64,175], 'blue — this zone sends its residents there')}
            ${swatch([224,49,49], 'red — their residents come here')}
            ${swatch([123,45,142], 'purple — both, in comparable numbers')}
-           <div style="color:#6c757d;margin-top:4px;"><b>${Math.round(total).toLocaleString()}</b> ${unit} in total over ${partners} partner zone${partners === 1 ? '' : 's'}<br>busiest partner <b>${Math.round(largestTours).toLocaleString()}</b> ${unit} (${largestPct < 0.1 ? '<0.1' : largestPct.toFixed(1)}%)<br>strong colour = larger share of that total</div>
-           <div style="color:#8a8f94;margin-top:2px;">tours count once; the popup counts trip ends, so its total is twice this</div>
+           <div style="color:#6c757d;margin-top:4px;"><b>${Math.round(total).toLocaleString()}</b> ${unit} moved involving this zone, over ${partners} partner zone${partners === 1 ? '' : 's'}<br>busiest partner <b>${Math.round(largestTours).toLocaleString()}</b> ${unit} (${largestPct < 0.1 ? '<0.1' : largestPct.toFixed(1)}%)<br>strong colour = larger share of that total</div>
+           <div style="color:#8a8f94;margin-top:2px;">the zone's popup prints this same figure under "Moved by the model" - potential demand is larger, because attraction with no stop in reach is never carried</div>
            <div style="color:#8a8f94;margin-top:2px;">click the zone again, or ✕ in its popup, to clear</div>`
         : `<b style="font-size:11px;">Tour partners</b>
            <div style="color:#6c757d;">click a zone to colour every other zone by how it trades with it</div>`;

@@ -92,6 +92,46 @@ check('partnership is aggregated to zones, and it is directional', () => {
     return `${result.flows.size} partner zones, home->work ${work.out.toFixed(0)} / back ${work.in.toFixed(0)}`;
 });
 
+check('the partner legend and the popup report the same thing, and it is not potential demand', () => {
+    // Two numbers computed from different bases were being compared, so they could never agree no
+    // matter how the flow aggregation was fixed: the popup's Total is POTENTIAL (residents x rate,
+    // plus attracted tours counted twice for the return), while the legend reports what the model
+    // actually MOVES. Moved is bounded by potential and is smaller wherever attraction has no stop
+    // in reach - which is the 2.4.2 finding, not a defect.
+    const zones = {
+        ready: true, signature: 'zmoved', zones: [
+            zone('focus', 54.735, 55.958, 4403, 95),
+            zone('n1', 54.737, 55.960, 1200, 40),
+            zone('n2', 54.733, 55.956, 900, 10),
+            zone('far', 54.760, 55.990, 2000, 400)
+        ]
+    };
+    const places = [place('pFocus', 54.735, 55.958, 4403, 95), place('pFar', 54.760, 55.990, 2000, 400)];
+    const r = buildDemandPlaceOD({ places, zones, rate: 2.0, maxAccessWalkKm: 1.5 });
+    assert.ok(r.ready, 'scenario must build');
+
+    const moved = partnerZoneFlows(r, 0);
+    let out = 0, inbound = 0;
+    for (const flow of moved.flows.values()) { out += flow.out; inbound += flow.in; }
+
+    const productionTours = r.zoneProductionTours[0];
+    const attractionTours = (r.zoneAttractionToursAll ?? r.zoneAttractionTours)[0];
+    assert.ok(moved.total > 0, 'the cell must move somebody');
+    assert.ok(
+        moved.total <= productionTours + attractionTours + 1e-6,
+        `moved must not exceed potential, got ${moved.total.toFixed(1)} vs ${(productionTours + attractionTours).toFixed(1)}`
+    );
+    assert.ok(
+        Math.abs(moved.total - (out + inbound)) < 1e-9,
+        'the legend total must be exactly the sum of the two columns it prints'
+    );
+    assert.ok(
+        out > 0 && inbound > 0,
+        'both directions must be present, or one column is silently empty'
+    );
+    return `moved ${Math.round(moved.total)} of ${Math.round(productionTours + attractionTours)} potential tours/day`;
+});
+
 check("a place's tours are shared between its cells, not copied to each", () => {
     // The bug this pins: `placeZones` used each zone's ACCESS weight as its share of the place, so
     // every cell around one stop was handed the place's whole tour count. A three-cell cluster
