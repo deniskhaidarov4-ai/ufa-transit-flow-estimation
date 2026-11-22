@@ -731,6 +731,25 @@ numbers.
 The control total is identical to the sixth decimal, as it must be - the weights are normalised per
 origin, so the form moves *where* tours go and never how many there are.
 
+### 11.2a There is no trip length to anchor, and there may not be one for a while
+
+The owner's statement (2026-02-19): **the department does not have the average bus trip length and
+does not expect to measure it soon.** So:
+
+- `observedTripKm` stays `null`. The peak is a **placeholder** (20 min) unless someone types one into
+  the new **Distance Decay** control, in which case it is `explicit` — a scenario, not a calibration.
+  The status line under the selector always names which of the three it is.
+- **The peaked form therefore cannot be validated from trip length at all.** One observation anchors
+  one number, and the number is not available. What the department *does* hold is observed boardings
+  and load levels per route, direction, stop and departure — so the peaked form has to be judged
+  there, per observation, which is exactly what 2.4.4 is for.
+- The schema field stays. It is the place the number would live if it ever arrives, it costs one
+  nullable field, and nothing waits on it.
+- Until then the shipped `power` form remains the released behaviour, and the peaked form is a
+  scenario to look at with the switch on. An experiment reachable only by URL was the earlier state
+  of this; the control exists now so the switch is visible, and the `Calibrate Model` button turns
+  red while it is on.
+
 ### 11.3 The finding that came out of it
 
 Allocated trips *fall* under the peaked form (818,916 -> 804,040) while walk-threshold exclusions
