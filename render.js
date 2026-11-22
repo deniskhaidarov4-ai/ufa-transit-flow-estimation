@@ -513,4 +513,8 @@ function renderCapacity(od) {
 if (typeof window !== 'undefined') {
     window.getRouteCapacity = (opKey, routeKey) =>
         buildRouteCapacity(opKey, routeKey, computeRouteOD(opKey, routeKey));
+    // The same solve, unsummarised, for the checks that have to compare the capacity readout with
+    // the segment table: per-leg stop boardings/alightings, and the per-segment loads the two must
+    // agree with. Read-only, and computed by the same single call the panel makes.
+    window.getRouteOD = (opKey, routeKey) => computeRouteOD(opKey, routeKey);
 }

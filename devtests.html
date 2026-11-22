@@ -641,6 +641,40 @@ check('capacity', 'a window\'s riders become a head count per departure, and the
         'unmet demand and levels must be null, not zero, when capacity is unknown');
     assert(close(unknown.totals.peakLoad, 30, 1e-9), 'head counts are still the model\'s own without a vehicle');
 
+    // WHO GETS OFF WHERE. With only per-stop totals, an alighting demand that belongs to a rider
+    // refused upstream still gets off, and the bus empties a leg early — the owner saw the result:
+    // "why does the segment list below show flow for the segments you show as 0?" The solver's cells
+    // are what make an alighting the people who actually boarded, so a full service that refuses
+    // riders at A keeps carrying the riders it DID take all the way to their own destination.
+    const legsWithCells = {
+        legs: [{ legIndex: 0, stops: ['A', 'B', 'C', 'D'], board: { A: 400, B: 400 }, alight: { C: 400, D: 400 } }],
+        departures: [15, 30, 45], window, vehicle: bus,
+        cells: [{ A: { C: 400 }, B: { D: 400 } }]
+    };
+    const tracked = perDepartureLoads(legsWithCells);
+    const lastRun = tracked.departures[0];
+    const lastStops = lastRun.legs[0].stops;
+    const atC = lastStops.find(st => st.stopId === 'C');
+    const atD = lastStops.find(st => st.stopId === 'D');
+    // 400 riders per destination over 3 runs at 40 places: A boards 40 of its 133, B boards 0.
+    assert(close(atC.alighted, 40, 1e-9), `C alights the riders carried to C: ${atC.alighted}`);
+    assert(close(atD.alighted, 0, 1e-9), `D alights nobody on this run: ${atD.alighted}`);
+    assert(lastStops.every(st => st.onboard <= 40 + 1e-9), 'no stop may carry more than the vehicle');
+    // Every rider who boarded is delivered: alightings on a leg sum to what was taken on.
+    const inSum = lastStops.reduce((n, st) => n + st.boarded, 0);
+    const outSum = lastStops.reduce((n, st) => n + st.alighted, 0);
+    assert(close(inSum, outSum, 1e-9), `a leg must deliver everyone it took: in ${inSum}, out ${outSum}`);
+    // The cell-less path still works for a leg with no OD matrix (coarse, documented) — but it must
+    // NEVER invent riders: with no cells nobody alights who was not on board.
+    const coarse = perDepartureLoads({
+        legs: [{ legIndex: 0, stops: ['A', 'C'], board: { A: 90 }, alight: { C: 90 } }],
+        departures: [15, 30, 45], window, vehicle: bus
+    });
+    assert(coarse.departures.every(d => {
+        const stops = d.legs[0].stops;
+        return close(stops[1].alighted, stops[0].boarded, 1e-9) && stops[1].onboard === 0;
+    }), 'without cells a leg still delivers everyone it carried: the terminus empties');
+
     // The PRINTED rows must add up. The report is floats; the table is whole heads, and a planner
     // adds the row in front of them. Rounding In, Out and On board independently breaks
     // `In - Out = change in On board` by one on about a third of rows — which is exactly what the
@@ -687,7 +721,7 @@ check('capacity', 'a window\'s riders become a head count per departure, and the
     assert(places.known && places.places === 120 && places.perRun === 40, JSON.stringify(places));
     assert(windowCapacity(0, bus).known === false, 'no departures is no book capacity');
     assert(ARRIVAL_ASSUMPTION && LOWER_BOUND_NOTE, 'the two caveats must exist to be shown');
-    return `90/30/0 then 120/60/60 (boarded/unmet/spilled); in/out per stop pinned; every printed row adds up; level 5 without pass-ups stays 5`;
+    return `90/30/0 then 120/60/60 (boarded/unmet/spilled); in/out per stop pinned; riders alight where they boarded; every printed row adds up; level 5 without pass-ups stays 5`;
 });
 
 check('capacity', 'the panel report takes capacity from the vehicle and the fleet from routeFleet', () => {

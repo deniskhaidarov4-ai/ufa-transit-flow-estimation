@@ -109,10 +109,15 @@ function legRows(leg) {
  *         (routeCapacity.stopClockOffsets). Optional: without it every stop's `minute` is null, so a
  *         route with no timed path shows no clock rather than a plausible-looking one. Schedule, not
  *         demand — it changes no head count.
+ * `cells`: one nested map per leg, `cells[leg][boardStop][alightStop] = riders`, the same window
+ *         flows the solver allocated. Optional but STRONGLY preferred: it is what lets an alighting
+ *         be the riders who actually boarded. Without it a leg falls back to clipping each stop's
+ *         alighting demand to the head count (the coarse path), which over-alights when the bus was
+ *         refusing people upstream — see the note on carriedDestination below.
  *
  * Returns floats for conservation and never rounds: the display rounds, the arithmetic does not.
  */
-export function perDepartureLoads({ legs, departures, window, vehicle, stopOffsets } = {}) {
+export function perDepartureLoads({ legs, departures, window, vehicle, stopOffsets, cells } = {}) {
     const caps = vehicleCapacities(vehicle);
     const capacityKnown = caps.total > 0;
     const { entries, tailWeight } = departureWeights(departures, window);
@@ -155,10 +160,26 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
         for (let legPosition = 0; legPosition < legsInOrder.length; legPosition++) {
             const leg = legsInOrder[legPosition];
             const offsets = Array.isArray(stopOffsets) ? stopOffsets[legPosition] : null;
+            const legCells = Array.isArray(cells) ? cells[legPosition] : null;
+            // Who is on board, BY WHERE THEY GET OFF. Without this, an alighting demand that belongs
+            // to a rider refused upstream still "gets off" and drains the bus before the end of the
+            // run: on route 39 the tail then read "0 on board" while the segment table reported 394
+            // riders crossing the last link. With it, an alighting is the people who actually boarded.
+            const carried = new Map();
             const stopsOut = [];
             for (let stopPosition = 0; stopPosition < leg.rows.length; stopPosition++) {
                 const row = leg.rows[stopPosition];
-                const alight = Math.min(onboard, row.alight * entry.weight);
+                // The riders who planned to get off here: the ones actually carried, when the solver's
+                // cells are available; otherwise the stop's own demand, clipped to the head count.
+                const destinedHere = carried.get(row.stopId) || 0;
+                // A leg ends at an end stop and the solver builds no pair across it, so nobody rides
+                // past the last stop: the bus is empty there by construction, and saying so also
+                // catches anyone the cells failed to place.
+                const lastStopOfLeg = stopPosition === leg.rows.length - 1;
+                const alight = lastStopOfLeg
+                    ? onboard
+                    : Math.min(onboard, legCells ? destinedHere : row.alight * entry.weight);
+                if (legCells) carried.delete(row.stopId);
                 const arriving = onboard - alight;
                 const wants = row.board * entry.weight;
                 // Physical capacity is the only limit (see the header). Without a vehicle nothing
@@ -166,6 +187,31 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
                 const room = capacityKnown ? Math.max(0, caps.total - arriving) : Infinity;
                 const got = Math.min(wants, room);
                 const refused = Math.max(0, wants - got);
+                // Put the people who boarded onto their destinations in the same proportions the
+                // solver gave them, so a later stop alights its own riders and not somebody else's.
+                if (legCells && got > 0) {
+                    const from = legCells[row.stopId];
+                    let total = 0;
+                    if (from) for (const dest in from) total += Math.max(0, Number(from[dest]) || 0);
+                    if (total > 0) {
+                        for (const dest in from) {
+                            const share = Math.max(0, Number(from[dest]) || 0) / total;
+                            if (share > 0) carried.set(dest, (carried.get(dest) || 0) + got * share);
+                        }
+                    } else {
+                        // No cell for this origin: keep the passengers alive by spreading them over the
+                        // alighting demand still ahead, so they leave the bus before the terminus.
+                        let ahead = 0;
+                        for (let k = stopPosition + 1; k < leg.rows.length; k++) ahead += leg.rows[k].alight;
+                        if (ahead > 0) {
+                            for (let k = stopPosition + 1; k < leg.rows.length; k++) {
+                                if (leg.rows[k].alight <= 0) continue;
+                                const dest = leg.rows[k].stopId;
+                                carried.set(dest, (carried.get(dest) || 0) + got * (leg.rows[k].alight / ahead));
+                            }
+                        }
+                    }
+                }
                 onboard = arriving + got;
 
                 depBoarded += got;

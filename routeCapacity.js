@@ -208,7 +208,28 @@ export function buildRouteCapacity(opKey, routeKey, od) {
     }));
 
     const stopOffsets = stopClockOffsets(route, path, profile.speedKmH, legs);
-    const loads = perDepartureLoads({ legs, departures: inWindow, window, vehicle, stopOffsets });
+    // Where each rider gets OFF, from the solver's own cells, restricted to pairs that lie inside one
+    // leg and in travel order. This is what makes an alighting the people who actually boarded: with
+    // only the per-stop totals, a rider refused at stop 5 still "alighted" at stop 20 and drained the
+    // bus a leg early (owner spotted the consequence: "why does the segment list below show flow for
+    // the segments you show as 0?"). Cells change no boarding total — they only say who is who.
+    const floatCells = od.allocFloat || {};
+    const cellMatrix = od.legs.map(leg => {
+        const order = new Map((leg.stopIds || []).map((id, i) => [id, i]));
+        const out = {};
+        for (const [so, row] of Object.entries(floatCells)) {
+            const i = order.get(so);
+            if (i == null) continue;
+            for (const [sd, flow] of Object.entries(row || {})) {
+                const j = order.get(sd);
+                if (j == null || j <= i) continue;
+                out[so] = out[so] || {};
+                out[so][sd] = (out[so][sd] || 0) + (Number(flow) || 0);
+            }
+        }
+        return out;
+    });
+    const loads = perDepartureLoads({ legs, departures: inWindow, window, vehicle, stopOffsets, cells: cellMatrix });
     const capacity = windowCapacity(loads.runs, vehicle);
     // The fleet is a DAILY figure, so it is the whole day's departures that are counted, through the
     // one interval method the editor and the preview use (AGENTS.md E2/E5).
