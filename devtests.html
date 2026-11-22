@@ -582,32 +582,6 @@ check('allocation', 'a slower stop variant of the same place earns less ridershi
     return `10 vs 185 min → ${(spoon[0] * 100).toFixed(2)}% / ${(spoon[1] * 100).toFixed(4)}%`;
 });
 
-check('desire lines', 'cumulative coverage selects the cells that carry the share', () => {
-    // Owner's rule: draw the partners that together carry 50% or 80% of the cell's flows,
-    // not the top N. The partner that CROSSES the threshold is included, so the drawn set
-    // always covers at least the share asked for.
-    const entries = [
-        { id: 'a', value: 40 }, { id: 'b', value: 30 }, { id: 'c', value: 20 },
-        { id: 'd', value: 6 }, { id: 'e', value: 4 }
-    ];
-    const half = selectPartners(entries, 0.5);
-    assert(half.partners.length === 2, `50% took ${half.partners.length} partners`);
-    assert(half.covered >= 0.5, `50% covered only ${half.covered}`);
-    assert(half.partners[0].id === 'a' && half.partners[1].id === 'b', 'partners are not ranked by flow');
-
-    const eighty = selectPartners(entries, 0.8);
-    assert(eighty.partners.length === 3, `80% took ${eighty.partners.length} partners`);
-    assert(eighty.covered >= 0.8 && eighty.covered < 0.95, `80% covered ${eighty.covered}`);
-
-    const capped = selectPartners(entries, 0.99, 2);
-    assert(capped.partners.length === 2 && capped.reached === false && capped.capped === true,
-        'a capped selection must report that it did not reach the threshold');
-
-    const none = selectPartners([], 0.5);
-    assert(none.partners.length === 0 && none.reached === false, 'empty input must not report coverage');
-    return `50% → ${half.partners.length} partners (${(half.covered * 100).toFixed(0)}%), 80% → ${eighty.partners.length} (${(eighty.covered * 100).toFixed(0)}%)`;
-});
-
 check('desire lines', 'a cell reads as an origin, a destination, or neither', () => {
     assert(cellSkew(800, 200).kind === 'origin', 'a production-heavy cell must read as an origin');
     assert(cellSkew(200, 800).kind === 'destination', 'an attraction-heavy cell must read as a destination');
@@ -619,38 +593,11 @@ check('desire lines', 'a cell reads as an origin, a destination, or neither', ()
     return `800/200 → ${lean.kind} (${(lean.originShare * 100).toFixed(0)}% origins)`;
 });
 
-check('desire lines', 'arrowheads count the origin/destination dichotomy of a pair', () => {
-    // An indicator of CHARACTER, not of flow asymmetry: the pair flow is symmetric today.
-    // A residential cell against an office cell points one way, an evenly matched pair
-    // carries none, and more arrowheads mean a stronger gap.
-    const even = pairDirectionalArrows(0.5, 0.5);
-    assert(even.arrows === 0 && even.direction === 'none', 'an evenly matched pair must carry no arrowheads');
-    const near = pairDirectionalArrows(0.5, 0.62);
-    assert(near.arrows === 0, `a pair inside the tolerance must carry no arrowheads, got ${near.arrows}`);
-    const mild = pairDirectionalArrows(0.62, 0.30);
-    assert(mild.arrows === 1 && mild.direction === 'self-to-partner',
-        `expected one arrow towards the partner, got ${JSON.stringify(mild)}`);
-    const strong = pairDirectionalArrows(0.95, 0.05);
-    assert(strong.arrows === MAX_PAIR_ARROWS, `the widest gap must carry ${MAX_PAIR_ARROWS} arrowheads, got ${strong.arrows}`);
-    const reversed = pairDirectionalArrows(0.05, 0.95);
-    assert(reversed.direction === 'partner-to-self', 'the direction must reverse with the gap');
-    assert(strong.arrows > mild.arrows, 'a wider gap must mean more arrowheads');
-    return `gap 0.32 → ${mild.arrows} arrow, gap 0.90 → ${strong.arrows}, even → 0`;
-});
-
-check('desire lines', 'line colour follows the heatmap ramp', () => {
-    const values = [];
-    for (let i = 1; i <= 40; i++) values.push(i * i);   // a heavy tail, like pair flows
-    const thresholds = demandBinThresholds(values, TRIP_COLORS.length);
-    const small = flowColor(1, thresholds);
-    const large = flowColor(1600, thresholds);
-    assert(Array.isArray(small) && small.length === 3, 'a colour must be an rgb triple');
-    assert(small.join() !== large.join(), 'a tiny and a huge flow must not share a colour');
-    const bins = [1, 10, 100, 400, 1600].map(v => tripBin(v, thresholds));
-    assert(bins.every((b, i) => i === 0 || b >= bins[i - 1]), 'the ramp must not run backwards');
-    assert(bins[bins.length - 1] === TRIP_COLORS.length - 1, 'the largest flow must reach the darkest class');
-    return `1 → rgb(${small.join(',')}) · 1600 → rgb(${large.join(',')})`;
-});
+// Three checks were deleted here with the feature they tested: cumulative 50%/80% partner
+// selection, arrowheads, and the line colour ramp. The partnership is painted on the zones now
+// (commit b4e64cf), so those helpers no longer exist and the checks were calling names the module
+// had stopped exporting — which is a red harness, not a document. What survives of them is pinned by
+// 'partner view' above: hue carries the direction, strength carries the share.
 
 // ── Schema v6: per-category ghost/attraction scale ───────────────
 // The migration gate is that a workspace saved before v6 loads and produces
