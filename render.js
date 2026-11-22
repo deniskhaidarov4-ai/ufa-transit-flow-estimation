@@ -394,9 +394,13 @@ function capacityBlockHtml(report, selectedMinute) {
                 rows += `<tr><td colspan="7" class="capacity-leg">${escapeHtml(nm(first))} → ${escapeHtml(nm(last))}</td></tr>`;
             }
             for (const stop of leg.stops) {
-                // A stop is shown when anything visible happened there — including a stop whose only
-                // event is people getting OFF, which is where "Out" usually lives (end of a run).
-                if (!(stop.onboard > 0 || stop.in > 0 || stop.out > 0 || displayCount(stop.unmet) > 0)) continue;
+                // EVERY stop of the run, including the ones where nothing happened. An earlier version
+                // hid rows whose counts all rounded to zero, and the owner's answer to that was exact:
+                // *"The table loses a penultimate stop of each leg and the end-stop as well."* A run is
+                // defined by the stops it calls at; hiding the last of them (usually the terminus, where
+                // everyone has already got off) makes the leg look truncated and invites the reader to
+                // think the data is missing. Since every row now carries a clock, a zero row still says
+                // something true — the bus is at this stop at this time with nobody on board.
                 const name = state.stopDatabase?.[stop.stopId]?.name || stop.stopId;
                 const levelText = stop.level == null ? '—' : formatLevel(stop.level, stop.passUp);
                 const levelClass = stop.passUp ? 'cap-level cap-level-top' : 'cap-level';
