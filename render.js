@@ -1,6 +1,6 @@
 import { state, stopPoiCount, getAttractionMass } from './state.js';
 import { computeRouteOD, getProposedMaximalDemand } from './allocation.js';
-import { buildRouteCapacity } from './routeCapacity.js';
+import { routeCapacityReport } from './routeCapacity.js';
 import { displayDeparture } from './capacityLoads.js';
 import { formatLevel } from './demandLevels.js';
 import { legLabel, escapeHtml } from './utils.js';
@@ -135,6 +135,15 @@ export function recalculateModel() {
             return;
         }
 
+        // Same solve, same window as the capacity panel below. Cached, so asking here does not
+        // build the departures a second time.
+        let capacityReport = null;
+        try {
+            capacityReport = routeCapacityReport(state.activeOperatorName, state.activeRouteName, od);
+        } catch (e) {
+            capacityReport = null;
+        }
+
         const ridershipEl = document.getElementById("totalRidership");
         const labelEl = document.getElementById("totalRidershipLabel");
         if (routeCategory === 'proposed') {
@@ -184,19 +193,33 @@ export function recalculateModel() {
 
         let totalDistance = 0;
         const rows = [];
-        const renderSegRow = (seg, load, segIdx) => {
+        const renderSegRow = (seg, allocated, segIdx) => {
             const s1 = state.stopDatabase[seg.startId];
             const s2 = state.stopDatabase[seg.endId];
             if (!s1 || !s2) return;
-            let color = "#198754";
-            if (load > 250) color = "#fd7e14";
-            if (load > 700) color = "#dc3545";
+            // 2.4.3.1: the column is what the buses CARRY across this link in the window, not the
+            // demand assigned to it. `allocated` stays available in the tooltip for comparison.
+            const carried = capacityReport && capacityReport.available
+                && capacityReport.service && capacityReport.service.departuresInWindow > 0
+                ? capacityReport.segments.riders[segIdx]
+                : null;
+            const load = carried == null ? null : Math.round(carried);
+            let color = "#6c757d";
+            if (load != null) {
+                color = "#198754";
+                if (load > 250) color = "#fd7e14";
+                if (load > 700) color = "#dc3545";
+            }
+            const loadTooltip = load == null
+                ? 'No service in this window, so no riders can be carried'
+                : `${load.toLocaleString()} riders carried by this route's buses in ${capacityReport.window ? capacityReport.window.label.toLowerCase() : 'the window'} `
+                  + `(${Math.round(allocated).toLocaleString()} assigned to the route before capacity)`;
 
             const hasWarn = seg.subSegments && seg.subSegments.some(sub => state.segmentOverrides[sub.key]?.needsReview);
             const isExpanded = state._expandedSegments.has(segIdx);
             const chevron = seg.subSegments && seg.subSegments.length > 0 ? `<span class="seg-chevron ${isExpanded ? 'open' : ''}" data-idx="${segIdx}">▶</span>` : '';
             
-            rows.push(`<tr><td>${chevron} ${hasWarn ? '⚠️' : ''}</td><td>${escapeHtml(s1.name || 'Stop')} ➡️ ${escapeHtml(s2.name || 'Stop')}</td><td>${seg.dist.toFixed(2)}</td><td style="font-weight:bold; color:${color};">${load.toLocaleString()}</td></tr>`);
+            rows.push(`<tr><td>${chevron} ${hasWarn ? '⚠️' : ''}</td><td>${escapeHtml(s1.name || 'Stop')} ➡️ ${escapeHtml(s2.name || 'Stop')}</td><td>${seg.dist.toFixed(2)}</td><td style="font-weight:bold; color:${color};" title="${escapeHtml(loadTooltip)}">${load == null ? '—' : load.toLocaleString()}</td></tr>`);
 
             if (isExpanded && seg.subSegments) {
                 seg.subSegments.forEach(sub => {
@@ -490,7 +513,7 @@ function renderCapacity(od) {
     }
     let report;
     try {
-        report = buildRouteCapacity(state.activeOperatorName, state.activeRouteName, od);
+        report = routeCapacityReport(state.activeOperatorName, state.activeRouteName, od);
     } catch (e) {
         console.warn('Capacity report failed:', e);
         host.style.display = 'none';

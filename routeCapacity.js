@@ -25,7 +25,7 @@ import { expandDepartures } from './serviceSchedule.js';
 import { routeDwell } from './stopDwell.js';
 import { buildRouteProfile } from './routeProfile.js';
 import { routeFleet, stopArrivalMinutes } from './busKinematics.js';
-import { vehicleCapacities } from './demandLevels.js';
+import { vehicleCapacities, assessLoad } from './demandLevels.js';
 import { DEFAULT_PERIODS } from './periods.js';
 import { perDepartureLoads, windowCapacity, ARRIVAL_ASSUMPTION, LOWER_BOUND_NOTE } from './capacityLoads.js';
 
@@ -138,6 +138,75 @@ export function stopClockOffsets(route, path, speedKmH, legs) {
         perLeg.push(offsets);
     }
     return perLeg;
+}
+
+/**
+ * What the buses actually CARRY across each segment of the run, over the departures in the window.
+ *
+ * The segment table used to print `od.segmentLoads`, which is the demand assigned to the route:
+ * everyone whose journey spans the link, whether or not a bus had room. Since 2.4.3 the capacity
+ * model knows who was refused, so the honest figure is the head count that actually crosses the
+ * link, summed over the departures (2.4.3.1, owner: "actual ridership across all daily departures,
+ * not the demand"). `perDepartureLoads` already walks the stops; the load on a segment is the
+ * `onboard` leaving its start stop.
+ *
+ * `average` divides by the departures that traversed the segment, and `level` projects that average
+ * through the vehicle's own bands — the map's Load Flow mode paints those levels rather than a
+ * demand total. Null means "no bus, no number"; zero is a real, empty bus.
+ */
+function segmentLoadSummary(od, loads, vehicle) {
+    const segments = (od && od.segments) || [];
+    const riders = new Array(segments.length).fill(0);
+    const counted = new Array(segments.length).fill(0);
+    const byLeg = new Map();
+    segments.forEach((seg, i) => {
+        if (seg.isTerminalWaypoint) return;
+        if (!byLeg.has(seg.legIndex)) byLeg.set(seg.legIndex, []);
+        byLeg.get(seg.legIndex).push(i);
+    });
+    for (const run of (loads && loads.departures) || []) {
+        for (const leg of run.legs || []) {
+            const indices = byLeg.get(leg.legIndex);
+            if (!indices) continue;
+            const stops = leg.stops || [];
+            let cursor = 0;
+            for (const i of indices) {
+                const startId = segments[i].startId;
+                while (cursor < stops.length && stops[cursor].stopId !== startId) cursor++;
+                if (cursor >= stops.length) break;
+                riders[i] += Number(stops[cursor].onboard) || 0;
+                counted[i] += 1;
+            }
+        }
+    }
+    const known = Boolean(vehicle && vehicleCapacities(vehicle).total > 0);
+    const average = riders.map((r, i) => (counted[i] ? r / counted[i] : null));
+    const level = average.map(v => (v != null && known ? assessLoad(v, vehicle).level : null));
+    return { riders, average, level, departures: (loads && loads.departures ? loads.departures.length : 0), available: segments.length > 0 };
+}
+
+// One report per route/window/solve. The segment table, the capacity panel and the map's load-flow
+// mode all ask for the same figures; without this they would each rebuild the cells and departures.
+const REPORT_CACHE_LIMIT = 96;
+const reportCache = new Map();
+function reportCacheKey(opKey, routeKey, od) {
+    return [
+        (state.allocatedCache && state.allocatedCache.sig) || 'nosig',
+        opKey, routeKey, state.activeDayTypeId || '',
+        od && od.capacityWindow ? od.capacityWindow.startMin : '',
+        od && od.capacityWindow ? od.capacityWindow.lengthMin : '',
+        od && Array.isArray(od.departureMinutes) ? od.departureMinutes.length : 0
+    ].join('|');
+}
+
+/** buildRouteCapacity(), memoised for the duration of one solve. Presentation only: no new maths. */
+export function routeCapacityReport(opKey, routeKey, od) {
+    const key = reportCacheKey(opKey, routeKey, od);
+    if (reportCache.has(key)) return reportCache.get(key);
+    const report = buildRouteCapacity(opKey, routeKey, od);
+    if (reportCache.size > REPORT_CACHE_LIMIT) reportCache.clear();
+    reportCache.set(key, report);
+    return report;
 }
 
 function describeWindow(window, periodLabel) {
@@ -280,6 +349,7 @@ export function buildRouteCapacity(opKey, routeKey, od) {
         capacityPerRun: capacity.perRun,
         capacityWindow: capacity.places,
         loads,
+        segments: segmentLoadSummary(od, loads, vehicle),
         fleet: {
             vehicles: fleet.vehicles,
             cycleMinutes: fleet.cycleMinutes,

@@ -176,7 +176,7 @@ function renderMatrix() {
         note = `<div style="margin-top: 6px; font-size: 12px; color: #856404; background: #fff3cd; padding: 6px 8px; border-radius: 4px;">Proposed routes do not participate in allocation (Policy A). See Maximal view for this route's ceiling without competition.</div>`;
     }
     if (state.matrixView === 'share') {
-        note += `<div style="margin-top: 6px; font-size: 11px; color: #6c757d;">Share is allocated ÷ maximal, capped at 100%; cells are rounded independently, so 100% is the maximum.</div>`;
+        note += `<div style="margin-top: 6px; font-size: 11px; color: #6c757d;">Share is this route's allocated percentage of the demand attributed to the cell, computed from the float figures (one decimal). The other routes' shares for the same pair are on their own matrices; a few-percent share is no longer rounded away to 0.</div>`;
     }
     
     parts.push(`<div style="margin-top: 10px; font-size: 11px; color: #6c757d;">Legend: <span style="color:#adb5bd;">—</span> out of span · <span style="color:#adb5bd;">0</span> in span, no demand · <span style="color:#0d6efd; font-weight:bold;">bold blue</span> = ${viewLabel}${legSuffix}</div>`);

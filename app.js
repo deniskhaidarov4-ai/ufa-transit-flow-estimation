@@ -587,7 +587,7 @@ function refreshDeterrenceUI() {
     const peakEl = document.getElementById('deterrencePeak');
     const decayEl = document.getElementById('deterrenceDecay');
     if (!formSel || typeof window.getDeterrence !== 'function') return;
-    const d = window.getDeterrence() || { form: 'power', source: 'default' };
+    const d = window.getDeterrence() || { form: 'peaked', source: 'default' };
     const peaked = d.form === 'peaked';
     formSel.value = peaked ? 'peaked' : 'power';
     if (decayEl && document.activeElement !== decayEl) decayEl.value = d.decay ?? 0.05;
@@ -597,27 +597,30 @@ function refreshDeterrenceUI() {
 
     if (!el) return;
     if (!peaked) {
-        el.innerHTML = '<b>Current behaviour.</b> Every destination is weighted by c<sup>&minus;'
+        el.innerHTML = '<b>The previous decay.</b> Every destination is weighted by c<sup>&minus;'
             + (Number(state?.sliders?.b2) > 0 ? Number(state.sliders.b2).toFixed(2) : '1.30')
-            + '</sup>, so the nearest destination is always the most attractive. This is the form the '
-            + 'department\'s numbers are computed with, and the only one that has been released.';
+            + '</sup>, so the nearest destination is always the most attractive. The model shipped with this '
+            + 'form and it is kept bit-identical for comparison; the app now opens with the peaked form.';
     } else {
         const source = d.source === 'observed'
             ? 'from the trip length you measured'
-            : d.source === 'explicit' ? 'set by hand' : 'a PLACEHOLDER peak, because no trip length has been measured';
+            : d.source === 'explicit' ? 'set by hand' : 'a placeholder peak, because no trip length has been measured';
         const peakText = Number(d.peakMin).toFixed(1);
         const decayText = Number(d.decay ?? 0).toFixed(3);
-        el.innerHTML = '<b style="color:#b02a37;">Experimental form in use.</b> The peak is <b>'
+        el.innerHTML = '<b>The default decay.</b> The peak is <b>'
             + peakText + ' min</b> (' + source + '), falling at ' + decayText + ' per '
-            + 'minute beyond it. Every number on the map differs from the released ones. To share exactly this '
-            + 'comparison, share the address bar; to return, set the form back to "Falls steadily".';
+            + 'minute beyond it. '
+            + (d.source === 'assumed'
+                ? 'This form is the default since 2.4.3.1; the peak is a PLACEHOLDER, not a calibration, '
+                  + 'and the status above says so. '
+                : '')
+            + 'To share exactly these numbers, share the address bar; to see the previous form, set the selector to "Falls steadily".';
     }
-    // A closed panel must not hide the fact that a comparison is on screen.
     const opener = document.getElementById('openCalibrationBtn');
     if (opener) {
-        opener.textContent = peaked ? '⚖️ Calibrate Model (experimental decay)' : '⚖️ Calibrate Model';
-        opener.style.background = peaked ? '#b02a37' : '';
-        opener.style.color = peaked ? '#fff' : '';
+        opener.textContent = '⚖️ Calibrate Model';
+        opener.style.background = '';
+        opener.style.color = '';
     }
 }
 
@@ -629,11 +632,18 @@ function applyDeterrence(next) {
         const url = new URL(window.location.href);
         if (resolved.form === 'peaked') {
             url.searchParams.set('deterrence', 'peaked');
-            if (Number.isFinite(Number(resolved.peakMin))) url.searchParams.set('peak', String(resolved.peakMin));
-            else url.searchParams.delete('peak');
+            // Only a peak that is NOT the placeholder is a choice worth carrying in the link; the
+            // placeholder is the app's own default and must reload as `assumed`, not `explicit`.
+            if (resolved.source !== 'assumed' && Number.isFinite(Number(resolved.peakMin))) {
+                url.searchParams.set('peak', String(resolved.peakMin));
+            } else {
+                url.searchParams.delete('peak');
+            }
             url.searchParams.set('decay', String(resolved.decay ?? 0.05));
         } else {
-            url.searchParams.delete('deterrence');
+            // The DEFAULT is peaked now, so leaving the parameter out would silently show the other
+            // form's numbers. Say "power" explicitly; a shared link must mean what the screen shows.
+            url.searchParams.set('deterrence', 'power');
             url.searchParams.delete('peak');
             url.searchParams.delete('decay');
         }

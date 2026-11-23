@@ -313,14 +313,25 @@ check('the period windows tile the clock and the selector defaults to the whole 
 });
 
 check('the deterrence forms, and the one that is switched on', () => {
-    // The default must be the model that shipped: same number, to the last digit. If this ever
-    // drifts, every ridership figure in the app changes without a single line of intent.
+    // An explicit request for the released form must reproduce the released number to the last
+    // digit. If this ever drifts, every comparison against 2.4.2 numbers is meaningless.
     const power = resolveDeterrence({ form: 'power' }, 1.3);
-    assert.equal(power.form, 'power', 'the default form must be power');
+    assert.equal(power.form, 'power', 'an explicit power request must stay power');
     for (const c of [0.1, 1, 7.5, 30, 51.5, 240]) {
         assert.ok(Math.abs(deterrenceWeight(c, power) - Math.pow(c, -1.3)) < 1e-12,
             `the power form must reproduce c^-1.3 exactly at ${c} minutes`);
     }
+
+    // 2.4.3.1 (owner, 2026-02-20): the DEFAULT is the peaked form, with a 15-minute placeholder
+    // peak. The default is a decision, so it is asserted here, not left to a UI default.
+    assert.equal(DEFAULT_DETERRENCE.form, 'peaked', 'the default form must be peaked');
+    assert.equal(DEFAULT_DETERRENCE.peakMin, 15, 'the default peak must be 15 minutes');
+    const dflt = resolveDeterrence({}, 1.3);
+    assert.equal(dflt.form, 'peaked', 'an empty request must resolve to the default form');
+    assert.equal(dflt.peakMin, 15, 'an empty request must resolve to the default peak');
+    assert.ok(Math.abs(dflt.alpha - 0.75) < 1e-12, `alpha should be 15 * 0.05 = 0.75, got ${dflt.alpha}`);
+    assert.ok(deterrenceWeight(15, dflt) > deterrenceWeight(5, dflt), 'the default must not peak in the near field');
+    assert.ok(deterrenceWeight(15, dflt) > deterrenceWeight(45, dflt), 'the default must fall away after 15 minutes');
 
     // The peaked form must actually peak where it is told to, and not at the shortest distance.
     const peaked = resolveDeterrence({ form: 'peaked', peakMin: 20, decay: 0.05 }, 1.3);
@@ -341,7 +352,7 @@ check('the deterrence forms, and the one that is switched on', () => {
         assert.equal(deterrenceWeight(bad, power), 0, `a ${JSON.stringify(bad)} travel time must drop out, not poison the sum`);
     }
     assert.deepEqual(SUPPORTED_DETERRENCE_FORMS, ['power', 'peaked'], 'the list of forms is the switch surface');
-    return 'power unchanged · peaked peaks at 20 min · done';
+    return 'power exact · default peaked at 15 min · an explicit peak still wins';
 });
 
 check('the calibration anchor is one observation, and it stays unmeasured until it exists', () => {

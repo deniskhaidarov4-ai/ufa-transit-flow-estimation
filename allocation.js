@@ -664,6 +664,7 @@ function solveAllocations(matrixOverride = null, options = {}) {
         const bestAlloc = {};
         const bestRaw = {};
         const allocFloatNested = {};
+        const rawFloatNested = {};
         for (const ck in intAlloc) {
             const [so, sd] = ck.split('||');
             if (!bestAlloc[so]) bestAlloc[so] = {};
@@ -678,6 +679,14 @@ function solveAllocations(matrixOverride = null, options = {}) {
             const [so, sd] = ck.split('||');
             if (!allocFloatNested[so]) allocFloatNested[so] = {};
             allocFloatNested[so][sd] = floatAlloc[ck];
+        }
+        // The float twin of bestRaw. The Share view needs it: dividing two INDEPENDENTLY ROUNDED
+        // integers produced 0% for a real few-percent share and >100% where the roundings crossed,
+        // which is why a pair with a 96% leader showed 0 on the other routes (owner, 2026-02-20).
+        for (const ck in floatRaw) {
+            const [so, sd] = ck.split('||');
+            if (!rawFloatNested[so]) rawFloatNested[so] = {};
+            rawFloatNested[so][sd] = floatRaw[ck];
         }
 
         const orderedIds = [];
@@ -746,7 +755,7 @@ function solveAllocations(matrixOverride = null, options = {}) {
         for (const ck in floatAlloc) totalFloat += floatAlloc[ck];
 
         perRoute[routeKey] = {
-            bestAlloc, bestRaw, allocFloat: allocFloatNested, placeOfStop, stopLeg,
+            bestAlloc, bestRaw, allocFloat: allocFloatNested, rawFloat: rawFloatNested, placeOfStop, stopLeg,
             servedPlacePairs: servedRoutePairs,
             orderedIds, segments, segmentLoads,
             totalBoardings: targetAlloc,
@@ -978,7 +987,7 @@ export function getProposedMaximalDemand(op, rte) {
 export function computeRouteOD(op, rte, view = 'allocated') {
     const base = getAllocationResult(op, rte);
     if (!base) {
-        return { orderedIds: [], segments: [], flowByOD: {}, segmentLoads: [], totalBoardings: 0, totalBoardingsFloat: 0, legs: [], bestAlloc: {}, bestRaw: {}, allocFloat: {}, placeOfStop: {}, stopLeg: {}, servedPlacePairs: new Set(), category: null };
+        return { orderedIds: [], segments: [], flowByOD: {}, segmentLoads: [], totalBoardings: 0, totalBoardingsFloat: 0, legs: [], bestAlloc: {}, bestRaw: {}, allocFloat: {}, rawFloat: {}, placeOfStop: {}, stopLeg: {}, servedPlacePairs: new Set(), category: null };
     }
 
     let flowByOD;
@@ -988,17 +997,21 @@ export function computeRouteOD(op, rte, view = 'allocated') {
         flowByOD = base.bestRaw;
     } else if (view === 'share') {
         flowByOD = {};
-        for (const so in base.bestAlloc) {
-            for (const sd in base.bestAlloc[so]) {
-                const raw = base.bestRaw[so]?.[sd] || 0;
-                const alloc = base.bestAlloc[so][sd];
-                if (!flowByOD[so]) flowByOD[so] = {};
-                // A route's share of one OD cell cannot exceed 100%. Integer
-                // allocated/raw summaries are rounded independently, so a cell
-                // can otherwise display 101% from a sub-percent rounding gap.
-                const pct = raw > 0 ? Math.round((alloc / raw) * 100) : 0;
-                flowByOD[so][sd] = Math.min(100, Math.max(0, pct));
-            }
+        // Share from the FLOAT cells, not from the rounded integers. Integer division showed 0%
+        // for a real 2% share and >100% when the two roundings crossed; the cap then hid the
+        // overshoot and made the matrix look like a partition it was not. One decimal is enough
+        // to see a small share without pretending to precision the demand does not have.
+        const addShare = (so, sd) => {
+            const raw = (base.rawFloat && base.rawFloat[so] ? base.rawFloat[so][sd] : 0) || 0;
+            const alloc = (base.allocFloat && base.allocFloat[so] ? base.allocFloat[so][sd] : 0) || 0;
+            if (!flowByOD[so]) flowByOD[so] = {};
+            if (!(raw > 0)) { flowByOD[so][sd] = 0; return; }
+            const pct = Math.min(100, Math.max(0, (alloc / raw) * 100));
+            flowByOD[so][sd] = Math.round(pct * 10) / 10;
+        };
+        for (const so in (base.rawFloat || {})) for (const sd in base.rawFloat[so]) addShare(so, sd);
+        for (const so in base.allocFloat) for (const sd in base.allocFloat[so]) {
+            if (!flowByOD[so] || flowByOD[so][sd] === undefined) addShare(so, sd);
         }
     }
 
@@ -1013,6 +1026,7 @@ export function computeRouteOD(op, rte, view = 'allocated') {
         bestAlloc: base.bestAlloc,
         bestRaw: base.bestRaw,
         allocFloat: base.allocFloat,
+        rawFloat: base.rawFloat || {},
         placeOfStop: base.placeOfStop,
         stopLeg: base.stopLeg,
         servedPlacePairs: base.servedPlacePairs,

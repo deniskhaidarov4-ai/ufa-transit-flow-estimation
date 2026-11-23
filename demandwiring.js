@@ -37,31 +37,36 @@ export const DEFAULT_DECAY = 1.3;
 
 // ── Deterrence form (2.4.4, under review) ───────────────────────────────────────────────
 //
-// Read by the demand core through options.deterrence. `power` is the current behaviour and stays
-// the default: the peaked form exists so it can be MEASURED against observed ridership and load
-// levels before anything changes. A runtime switch and not a workspace field, deliberately - a
-// persisted setting would end up in an exported workspace and in the schema before it has earned
-// its place, and the whole point is that this is still a hypothesis.
+// Read by the demand core through options.deterrence. From 2.4.3.1 the PEAKED form is the default
+// (owner, 2026-02-20: its figures are more realistic, with a 15-minute default peak); `power` stays
+// selectable and bit-identical so the released behaviour is one switch away. Still a runtime switch
+// and not a workspace field, deliberately - a persisted setting would end up in an exported
+// workspace and in the schema, and a shared link must mean the same numbers as the screen.
 //
-//   window.setDeterrence({ form: 'peaked', peakMin: 20, decay: 0.05 })
-//   ?deterrence=peaked&peak=20&decay=0.05
+//   window.setDeterrence({ form: 'peaked', peakMin: 15, decay: 0.05 })
+//   ?deterrence=power                       (the previous default)
+//   ?deterrence=peaked&peak=15&decay=0.05
 //
 // The cache signature carries the form, so switching it can never serve a matrix computed under the
 // other one - the same trap the decay exponent was fixed for.
 let _deterrence = initialDeterrence();
 
 function initialDeterrence() {
-    const base = { form: 'power' };
+    const base = { form: 'peaked' };
     if (typeof window === 'undefined' || !window.location) return base;
     try {
         const params = new URLSearchParams(window.location.search);
         const form = params.get('deterrence');
+        if (form === 'power') return { form: 'power' };
         if (form !== 'peaked') return base;
         const peakMin = Number(params.get('peak'));
         const decay = Number(params.get('decay'));
+        // A URL peak equal to the placeholder is not an explicit choice: the writer omits it, so a
+        // reload lands on `assumed` rather than reporting a placeholder as "set by hand".
+        const typedPeak = Number.isFinite(peakMin) && peakMin > 0 && peakMin !== DEFAULT_DETERRENCE.peakMin;
         return {
             form: 'peaked',
-            peakMin: Number.isFinite(peakMin) && peakMin > 0 ? peakMin : undefined,
+            peakMin: typedPeak ? peakMin : undefined,
             decay: Number.isFinite(decay) && decay > 0 ? decay : undefined
         };
     } catch (e) {
@@ -125,7 +130,8 @@ export function getDeterrence() {
 
 /** Switch the deterrence form. Invalid input falls back to the current form rather than guessing. */
 export function setDeterrence(next) {
-    const form = next && next.form === 'peaked' ? 'peaked' : 'power';
+    const requested = next && next.form;
+    const form = requested === 'peaked' ? 'peaked' : requested === 'power' ? 'power' : _deterrence.form;
     const resolved = form === 'peaked'
         ? {
             form: 'peaked',

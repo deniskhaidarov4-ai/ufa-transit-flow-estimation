@@ -151,9 +151,10 @@
             </div>
             <div class="hint" id="observedTripHint" style="font-size: 11px; padding: 8px;">
                 Leave empty until the department measures it: the average distance a passenger actually
-                rides, boarding to alighting. When it is set, the peaked distance-decay form peaks at that
-                trip length instead of a placeholder, and the app can report whether its own implied trip
-                length agrees. It does not change anything while the current decay form is in use.
+                rides, boarding to alighting. When it is set, the peaked distance-decay form (the default)
+                peaks at that trip length instead of the 15-minute placeholder, and the app can report
+                whether its own implied trip length agrees. It does nothing while the previous decay form
+                is selected.
             </div>
             <div class="hint" id="observedTripStatus" style="font-size: 11px; padding: 8px;"></div>
 
@@ -162,10 +163,10 @@
             <div class="weight-grid">
                 <span>Form</span>
                 <select id="deterrenceForm" style="width: 100%; padding: 2px 4px;">
-                    <option value="power">Falls steadily with distance (current)</option>
-                    <option value="peaked">Rises to a preferred trip length, then falls</option>
+                    <option value="peaked">Rises to a preferred trip length, then falls (default)</option>
+                    <option value="power">Falls steadily with distance (previous default)</option>
                 </select>
-                <span>Peak (min)</span><input type="number" id="deterrencePeak" value="" step="1" min="0" placeholder="from the measured trip">
+                <span>Peak (min)</span><input type="number" id="deterrencePeak" value="" step="1" min="0" placeholder="15, or the measured trip">
                 <span>Fall beyond peak (/min)</span><input type="number" id="deterrenceDecay" value="0.05" step="0.01" min="0.001">
             </div>
             <div class="hint" id="deterrenceStatus" style="font-size: 11px; padding: 8px;"></div>
@@ -436,6 +437,13 @@
             <button id="openNetworkSettingsBtn" class="action-btn secondary" style="width: 100%; font-size: 12px; padding: 6px; margin-top: 5px;">🌐 Network Settings</button>
         </div>
 
+        <!-- 3-Way Mode Toggle: map interaction belongs with the map options above, not below the route list. -->
+        <div class="mode-toggle-container">
+            <button id="mode_default" class="mode-btn active" onclick="window.setInteractionMode('default')">🖱️ Default</button>
+            <button id="mode_addStop" class="mode-btn" onclick="window.setInteractionMode('addStop')">📍 Add Stop</button>
+            <button id="mode_inspectGrid" class="mode-btn" onclick="window.setInteractionMode('inspectGrid')">🔍 Inspect Grid</button>
+        </div>
+
         <div class="control-group">
             <div class="route-selector">
                 <select id="routeSelect"></select>
@@ -451,13 +459,6 @@
 
         <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
         
-        <!-- 3-Way Mode Toggle -->
-        <div class="mode-toggle-container">
-            <button id="mode_default" class="mode-btn active" onclick="window.setInteractionMode('default')">🖱️ Default</button>
-            <button id="mode_addStop" class="mode-btn" onclick="window.setInteractionMode('addStop')">📍 Add Stop</button>
-            <button id="mode_inspectGrid" class="mode-btn" onclick="window.setInteractionMode('inspectGrid')">🔍 Inspect Grid</button>
-        </div>
-
         <button id="retryMissingOsmBtn" class="action-btn warning" style="display: none; width: 100%; margin-top: 5px;">🔄 Retry Missing OSM Data</button>
 
         <div style="display: flex; gap: 10px; margin-top: 5px;">
@@ -515,16 +516,17 @@
                 <!-- 2.4.3: capacity reaches the allocation. Head counts are the native unit; the
                      department's 1-5 level is a projection of them, and unmet demand is a LOWER
                      BOUND until reassignment (2.4.5). Filled by render.js, not by a second solver. -->
-                <div id="routeCapacity" style="display: none;"></div>
                 <div style="display: flex; gap: 5px;">
                     <button style="width: 100%; background: #0d6efd; padding: 6px;" id="openOverlapBtn">🔍 Compare Catchments</button>
                     <button style="width: 100%; background: #6c757d; padding: 6px;" id="openMatrixBtn">🔢 View O-D Matrix</button>
                 </div>
+                <div id="routeCapacity" style="display: none;"></div>
                 <div id="segmentsLegToggle" class="leg-toggle"></div>
                 <table id="segmentsTable">
-                    <thead><tr><th style="width: 24px;"></th><th>Segment Load</th><th>Km</th><th>Flow</th></tr></thead>
+                    <thead><tr><th style="width: 24px;"></th><th>Segment Load</th><th>Km</th><th title="Riders this route's buses actually carry across the link in the window (whole day unless a period is selected). The tooltip shows the demand assigned before capacity.">Riders/day</th></tr></thead>
                     <tbody></tbody>
                 </table>
+                <div class="hint small" style="margin-top:-4px;">Riders are what the buses carry across the link in the window — not the demand assigned to it. Hover a figure for both.</div>
                 <div id="manageStopsContainer" style="margin-top: 10px;">
                     <label style="font-size: 12px; text-transform: uppercase; color: #6c757d; font-weight: 600;">Manage Stops</label>
                     <div id="manageStopsList"></div>

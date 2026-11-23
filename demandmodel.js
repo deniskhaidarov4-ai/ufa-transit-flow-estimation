@@ -46,14 +46,16 @@ const MIN_IMPEDANCE_MIN = 0.1;
 // as walk/other - but it applies that filter AFTER the allocation, so short destinations skew the
 // arithmetic and are then thrown away. The peaked form is the same belief applied one step earlier.
 //
-// Neither form is switched on: `power` stays the default until the peaked one has been measured
-// against observed ridership and load levels. Its two numbers must be anchored to an external source
-// (the city's typical bus trip length), never tuned until the map looks right.
+// From 2.4.3.1 (owner, 2026-02-20) the PEAKED form is the default, because its figures were judged
+// more realistic; `power` stays selectable and bit-identical, so a comparison is one switch away.
+// Its two numbers must be anchored to an external source (the city's typical bus trip length), never
+// tuned until the map looks right: the 15-minute default is a documented placeholder, not a calibration.
 export const SUPPORTED_DETERRENCE_FORMS = Object.freeze(['power', 'peaked']);
 export const DEFAULT_DETERRENCE = Object.freeze({
-    form: 'power',
+    form: 'peaked',
     // Only read by the peaked form: the travel time the model likes best, in minutes.
-    peakMin: 20,
+    // 15, not 20, is the owner's 2026-02-20 default; a measured trip length still overrides it.
+    peakMin: 15,
     // Only read by the peaked form: how fast the weight falls beyond the peak, per minute.
     decay: 0.05
 });

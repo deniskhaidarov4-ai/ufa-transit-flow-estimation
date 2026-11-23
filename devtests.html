@@ -756,7 +756,11 @@ check('capacity', 'the panel report takes capacity from the vehicle and the flee
         capacityWindow: { startMin: 420, lengthMin: 180 },
         departureMinutes: departures,
         stopBoardings: { 0: { s1: 600, s2: 120 } },
-        stopAlightings: { 0: { s3: 720 } }
+        stopAlightings: { 0: { s3: 720 } },
+        segments: [
+            { startId: 's1', endId: 's2', legIndex: 0, dist: 1, isTerminalWaypoint: false, subSegments: [] },
+            { startId: 's2', endId: 's3', legIndex: 0, dist: 1, isTerminalWaypoint: false, subSegments: [] }
+        ]
     };
     const report = buildRouteCapacity('Op', 'R', od);
     assert(report.available, `the report must be available: ${report.reason || ''}`);
@@ -768,6 +772,33 @@ check('capacity', 'the panel report takes capacity from the vehicle and the flee
         `720 riders over these runs must leave some behind, got ${report.loads.totals.unmet}`);
     assert(close(report.loads.totals.boarded + report.loads.totals.unmet + report.loads.totals.spilled, 720, 1e-9),
         'the panel figures must reconcile to the route\'s own window total');
+    // 2.4.3.1: the segment column is what the buses CARRY across the link, over the window's
+    // departures — 12 runs x 50 boarding at s1, then 12 x 60 leaving s2 — not the assigned demand.
+    // An average is that total per departure, and its level is the vehicle's own projection.
+    assert(report.segments && report.segments.riders.length === 2,
+        `two segments must be summarised, got ${report.segments ? report.segments.riders.length : 'none'}`);
+    // Independent of the summary's own walk: a segment's carried riders are the sum over departures
+    // of the head count leaving its start stop. The bus is full from s1, so both segments carry the
+    // same 11 departures x 40 places (the departure at the window's start carries zero weight by the
+    // interval method, which is why it is not 12 x 40).
+    const expectedCarried = od.segments.map(seg => report.loads.departures.reduce((sum, run) => {
+        const row = (run.legs[0].stops || []).find(st => st.stopId === seg.startId);
+        return sum + (row ? row.onboard : 0);
+    }, 0));
+    for (let i = 0; i < od.segments.length; i++) {
+        assert(close(report.segments.riders[i], expectedCarried[i], 1e-9),
+            `segment ${i}: carried ${report.segments.riders[i]} vs onboard sum ${expectedCarried[i]}`);
+        assert(report.segments.riders[i] <= report.capacityPerRun * report.loads.runs + 1e-9,
+            `segment ${i} cannot carry more riders than the buses have places`);
+        assert(close(report.segments.average[i], expectedCarried[i] / report.loads.runs, 1e-9),
+            `segment ${i}: average ${report.segments.average[i]} must be riders / departures`);
+        assert(report.segments.level[i] === assessLoad(report.segments.average[i], { seated: 20, capacity: 40 }).level,
+            `segment ${i}: level must be the average's own level`);
+        assert(report.segments.riders[i] >= 0, 'carried riders can never be negative');
+    }
+    assert(report.segments.riders[0] === report.segments.riders[1],
+        'with the bus full at s1 and nobody able to board at s2, both segments carry the same riders');
+
     // The fleet is the same count the editor shows, and it obeys the owner's hand rule.
     assert(report.fleet.vehicles === Math.ceil(report.fleet.cycleMinutes / 15),
         `fleet ${report.fleet.vehicles} must equal ceil(cycle ${report.fleet.cycleMinutes} / 15)`);
@@ -805,6 +836,9 @@ check('capacity', 'the panel report takes capacity from the vehicle and the flee
     assert(unknown.loads.totals.unmet === null && unknown.capacityPerRun === null,
         'unmet demand and capacity must be null, never zero, when there is no vehicle');
     assert(unknown.loads.totals.boardings > 0, 'the riders are still the model\'s figure');
+
+    assert(unknown.segments.riders.every(r => r > 0) && unknown.segments.level.every(l => l === null),
+        'without a vehicle the carried count exists but the LEVEL is unknown, never a zero');
 
     Object.assign(state, saved);
     return `12 departures x 40 places = 480, ${Math.round(report.loads.totals.unmet)} left behind, fleet ${report.fleet.vehicles} = ceil(${report.fleet.cycleMinutes}/15)`;
@@ -4032,8 +4066,17 @@ check('demand model', 'the deterrence form does not touch the day it is not usin
     const power = resolveDeterrence({ form: 'power' }, 1.3);
     for (const c of [0.1, 1, 30, 240]) {
         assert(Math.abs(deterrenceWeight(c, power) - Math.pow(c, -1.3)) < 1e-12,
-            `the default form must reproduce c^-1.3 at ${c} minutes`);
+            `the previous form must reproduce c^-1.3 at ${c} minutes`);
     }
+    // 2.4.3.1 (owner, 2026-02-20): the peaked form is the DEFAULT, its placeholder peak is 15 min,
+    // and the power form stays selectable and exact so a comparison is one switch away.
+    assert(DEFAULT_DETERRENCE.form === 'peaked' && DEFAULT_DETERRENCE.peakMin === 15,
+        `default must be peaked at 15 min: ${JSON.stringify(DEFAULT_DETERRENCE)}`);
+    const dflt = resolveDeterrence({}, 1.3);
+    assert(dflt.form === 'peaked' && dflt.peakMin === 15 && Math.abs(dflt.alpha - 0.75) < 1e-12,
+        `the resolver's default must be peaked@15, got ${JSON.stringify(dflt)}`);
+    assert(deterrenceWeight(15, dflt) > deterrenceWeight(5, dflt) && deterrenceWeight(15, dflt) > deterrenceWeight(45, dflt),
+        'the default weight must peak at 15 minutes, not in the near or far field');
     const peaked = resolveDeterrence({ form: 'peaked', peakMin: 20, decay: 0.05 }, 1.3);
     assert(peaked.alpha === 1, `alpha must be peak*decay, got ${peaked.alpha}`);
     assert(deterrenceWeight(20, peaked) > deterrenceWeight(8, peaked), 'the peak must not sit in the near field');
@@ -4058,7 +4101,7 @@ check('demand model', 'the deterrence form does not touch the day it is not usin
     const dayPeaked = totals({ form: 'peaked', peakMin: 20, decay: 0.05 });
     assert(Math.abs(dayPower - dayPeaked) / dayPower < 1e-9,
         `the day must be conserved across forms: ${dayPower} vs ${dayPeaked}`);
-    return `${Math.round(dayPower).toLocaleString()} tours either way · peak at 20 min`;
+    return `${Math.round(dayPower).toLocaleString()} tours either way · default peak 15 min`;
 });
 
 check('calibration', 'the anchor converts a measured distance to a travel time, and invents nothing', () => {

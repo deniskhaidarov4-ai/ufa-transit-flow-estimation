@@ -677,15 +677,17 @@ centre zone.
 
 | form | parameters | shape |
 |---|---|---|
-| `power` (default) | alpha = -elasticity, decay = 0 | `c^-b`, monotonically falling - the nearest destination is always the most attractive |
+| `power` (previous default) | alpha = -elasticity, decay = 0 | `c^-b`, monotonically falling - the nearest destination is always the most attractive |
 | `peaked` | alpha = peakMin * decay | rises to a peak at `peakMin` minutes, then falls |
 
-`power` is the default and is bit-identical to the model that shipped; a check pins `c^-1.3` at six
-travel times. Switching:
+The **peaked** form is what the app opens with since 2.4.3.1, at a 15-minute placeholder peak (owner
+ruling, 2026-02-20). `power` is one click away, still bit-identical to the model that shipped, and a
+check pins `c^-1.3` at six travel times. Switching:
 
 ```
-window.setDeterrence({ form: 'peaked', peakMin: 20, decay: 0.05 })
-?deterrence=peaked&peak=20&decay=0.05
+window.setDeterrence({ form: 'peaked', peakMin: 15, decay: 0.05 })
+?deterrence=peaked&peak=15&decay=0.05          // the default form
+?deterrence=power                              // the previous default, bit-identical
 window.getDeterrence()
 ```
 
@@ -707,10 +709,10 @@ by hand, and `getDeterrence()` reports where the peak came from:
 
 | source | meaning |
 |---|---|
-| `default` | the shipped `power` form is in use; the anchor is irrelevant |
+| `default` | the `power` form is in use (selected explicitly); the anchor is irrelevant to it |
 | `observed` | the peak came from a measured trip length |
 | `explicit` | a measurement run overrode the anchor on purpose |
-| `assumed` | no measurement exists; the peak is a documented placeholder and is labelled as one |
+| `assumed` | no measurement exists; the peak is a documented placeholder (15 min) and is labelled as one |
 
 One measurement anchors one number: it fixes the peak and **not** the decay beyond it, which needs a
 second observation (for instance the share of trips longer than X km). `window.calibrationCheck()` in
@@ -720,7 +722,7 @@ numbers.
 
 **Measured, both forms, same population and rate:**
 
-| | power | peaked (20 min, 0.05) |
+| | power | peaked (20 min, 0.05 — the form measured before the default moved to 15) |
 |---|---|---|
 | production (control total) | 1,647,839 one-way | 1,647,839 one-way |
 | allocated (after access/mode filter) | 818,916 | 804,040 |
@@ -729,15 +731,18 @@ numbers.
 | centre's share of all tours | 1.4% | 1.0% |
 
 The control total is identical to the sixth decimal, as it must be - the weights are normalised per
-origin, so the form moves *where* tours go and never how many there are.
+origin, so the form moves *where* tours go and never how many there are. The 20-minute peak in the
+table is the measured run; the app's out-of-the-box peak is 15 since 2.4.3.1, so these figures
+compare the two FORMS, not the current default setting.
 
 ### 11.2a There is no trip length to anchor, and there may not be one for a while
 
 The owner's statement (2026-02-19): **the department does not have the average bus trip length and
 does not expect to measure it soon.** So:
 
-- `observedTripKm` stays `null`. The peak is a **placeholder** (20 min) unless someone types one into
-  the new **Distance Decay** control, in which case it is `explicit` — a scenario, not a calibration.
+- `observedTripKm` stays `null`. The peak is a **placeholder** (15 min since 2.4.3.1) unless someone
+  types one into the **Distance Decay** control, in which case it is `explicit` — a scenario, not a
+  calibration.
   The status line under the selector always names which of the three it is.
 - **The peaked form therefore cannot be validated from trip length at all.** One observation anchors
   one number, and the number is not available. What the department *does* hold is observed boardings
@@ -745,10 +750,9 @@ does not expect to measure it soon.** So:
   there, per observation, which is exactly what 2.4.4 is for.
 - The schema field stays. It is the place the number would live if it ever arrives, it costs one
   nullable field, and nothing waits on it.
-- Until then the shipped `power` form remains the released behaviour, and the peaked form is a
-  scenario to look at with the switch on. An experiment reachable only by URL was the earlier state
-  of this; the control exists now so the switch is visible, and the `Calibrate Model` button turns
-  red while it is on.
+- Until then the peaked form at 15 min is what the app opens with (owner, 2026-02-20); `power`
+  remains selectable and is the released comparison. The `Calibrate Model` button turns red while a
+  non-default form is in use.
 
 ### 11.2b Attributing a place's tours to cells (fixed 2026-02-19)
 
@@ -798,9 +802,9 @@ Ufa. The owner's ruling, recorded because it is easy to lose in a table of perce
 - **No far-going conclusions.** The comparison establishes that the shape of distance decay is a real
   lever that no coefficient can substitute for; it does not establish which form Ufa needs. That
   question needs the observed trip length (§11.2) and, ideally, a complete route network.
-- **Calibration is deferred** until the app is finished. The switch stays experimental, `power` stays
-  the default, and nothing in this section should be quoted in a report about the city without the
-  three caveats above attached.
+- **Calibration is deferred** until the app is finished. The switch stays experimental, the peaked
+  form at 15 min is the default since 2.4.3.1 (`power` remains one click away), and nothing in this
+  section should be quoted in a report about the city without the three caveats above attached.
 
 Route-level ridership and the observed 1-5 load levels are the comparison still outstanding: toggle
 the switch, reopen the diagnostics, and read both columns against the field data. Nothing becomes the

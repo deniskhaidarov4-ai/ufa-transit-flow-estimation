@@ -17,6 +17,8 @@ import { partnerZoneFlows, partnerCellColour } from './desireLines.js';
 import { computePlaces } from './places.js';
 import { buildPlacePartition, placeRole, placeTileColour, placePopupHtml, placeRoleCounts, placeTradeFlows, PLACE_ROLE_RGB, SKEW_TOLERANCE } from './placesLayer.js';
 import { routeLayerKey, isDemandLayer, isPlacesLayer } from './layerKeys.js';
+import { routeCapacityReport } from './routeCapacity.js';
+import { busColourForLevel } from './busStyle.js';
 
 export { map };
 
@@ -615,6 +617,55 @@ const busIcon = L.divIcon({ className: 'custom-stop-icon', html: busSvg, iconSiz
 const tramIcon = L.divIcon({ className: 'custom-stop-icon', html: tramSvg, iconSize: [24, 24], iconAnchor: [12, 24], popupAnchor: [0, -24] });
 export const waypointIcon = L.divIcon({ className: 'custom-waypoint', html: '<div class="custom-waypoint-icon"></div>', iconSize: [12, 12], iconAnchor: [6, 6] });
 
+// The bulk path draws on ONE canvas (774dae9, for the 2,400-stop lag), and it used to draw a plain
+// circle. Owner, 2026-02-20: stops became indistinguishable from waypoints — *"It was all SVGs
+// before and should be that way"*. So the canvas path now paints the SAME artwork as the divIcon:
+// the bus/tram SVG is rasterised once into an Image, and each canvas marker draws that image at the
+// divIcon's own size and anchor (bottom-centre on the stop). One artwork, two renderers, so the two
+// paths cannot drift apart again. The circle survives only as the first-paint fallback while the
+// image decodes (never as the steady state).
+const stopGlyphSrc = (svg) => 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+// Node has no Image: the node checks import this module through the firebase->map chain, so the
+// glyphs must be absent rather than fatal there. The browser always has Image; the canvas path is
+// the only consumer.
+const canRasteriseGlyphs = typeof Image === 'function';
+const stopGlyphs = {
+    bus: canRasteriseGlyphs ? new Image() : null,
+    tram: canRasteriseGlyphs ? new Image() : null
+};
+if (canRasteriseGlyphs) {
+    stopGlyphs.bus.src = stopGlyphSrc(busSvg);
+    stopGlyphs.tram.src = stopGlyphSrc(tramSvg);
+    Object.values(stopGlyphs).forEach((img) => {
+        img.onload = () => { if (inventoryRenderer && typeof inventoryRenderer._redraw === 'function') inventoryRenderer._redraw(); };
+    });
+}
+
+// A CircleMarker is still the cheapest canvas shape, but its geometry is replaced by the glyph. The
+// radius stays 12 px so hit-testing, popups and dragging behave exactly as the 24 px divIcon did.
+const StopGlyphMarker = L.CircleMarker.extend({
+    _updatePath() {
+        const ctx = this._renderer && this._renderer._ctx;
+        const p = this._point;
+        if (!ctx || !p) return;
+        const img = this.options.glyph;
+        if (img && img.complete && img.naturalWidth) {
+            // The renderer fills/strokes whatever path is current AFTER this returns; start an
+            // empty one so those calls cannot re-paint the previous marker's shape.
+            ctx.beginPath();
+            ctx.drawImage(img, p.x - 12, p.y - 24, 24, 24);
+            return;
+        }
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 7, 0, Math.PI * 2);
+        ctx.fillStyle = '#0d6efd';
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = '#ffffff';
+        ctx.stroke();
+    }
+});
+
 export function buildUsedStopIdSet() {
     const ids = new Set();
     for (let op in state.operators) {
@@ -926,13 +977,13 @@ export function drawAllRoutes() {
                 let marker;
                 if (s.isWaypoint) marker = L.marker([s.lat, s.lon], { icon: waypointIcon }).addTo(globalMarkerLayer);
                 else if (bulkInventory && !isUsedByActive) {
-                    // Bulk path: a canvas dot instead of a DOM+SVG marker. Not
-                    // draggable (route stops keep their draggable icons), but it
-                    // opens the same popup with the same actions.
-                    marker = L.circleMarker([s.lat, s.lon], {
-                        radius: 7, color: '#ffffff', weight: 2,   // = busStyle.STOP_RADIUS
-                        fillColor: '#0d6efd', fillOpacity: 1,
-                        renderer: inventoryRenderer
+                    // Bulk path: the same bus/tram glyph painted on one canvas instead of a DOM
+                    // element per stop. Not draggable (route stops keep their draggable icons),
+                    // but it opens the same popup with the same actions and looks like a stop,
+                    // not like a waypoint (owner, 2026-02-20).
+                    const glyph = s.stopType === 'tram' ? stopGlyphs.tram : stopGlyphs.bus;
+                    marker = new StopGlyphMarker([s.lat, s.lon], {
+                        radius: 12, renderer: inventoryRenderer, glyph
                     }).addTo(inventoryMarkerLayer);
                 }
                 else { const icon = s.stopType === "tram" ? tramIcon : busIcon; marker = L.marker([s.lat, s.lon], { icon: icon }).addTo(globalMarkerLayer); }
@@ -1074,18 +1125,30 @@ export function drawAllRoutes() {
                     if (fullLatLngs.length < 2) continue;
 
                     let lineColor, opacity, dashArray;
+                    let flowLine = null;
                     if (state.globalColorMode === 'flow') {
                         if (isProposed) {
                             lineColor = '#6c757d';
                             opacity = 0.4;
                             dashArray = null;
                         } else {
-                            const load = od.segmentLoads[i] || 0;
-                            lineColor = "#198754";
-                            if (load > 250) lineColor = "#fd7e14";
-                            if (load > 700) lineColor = "#dc3545";
+                            // 2.4.3.1 (owner): Load Flow paints the AVERAGE LOAD LEVEL of a bus on
+                            // this segment over the window, not the daily demand total. Same solve
+                            // as the capacity panel; the vehicle's own 1–5 bands decide the colour,
+                            // so a green link and a green bus marker mean the same thing.
+                            let level = null;
+                            let average = null;
+                            try {
+                                const report = routeCapacityReport(op, rte, od);
+                                if (report && report.available && report.segments) {
+                                    level = report.segments.level[i];
+                                    average = report.segments.average[i];
+                                }
+                            } catch (e) { /* a broken route must not take the map down */ }
+                            lineColor = busColourForLevel(level);
                             opacity = isActive ? 1.0 : 0.6;
-                            dashArray = null;
+                            dashArray = level == null ? '6, 6' : null;
+                            flowLine = { level, average };
                         }
                     } else {
                         lineColor = routeColor;
@@ -1094,6 +1157,13 @@ export function drawAllRoutes() {
                     }
 
                     const line = L.polyline(fullLatLngs, { color: lineColor, weight, opacity, dashArray }).addTo(state.routeLayerGroups[key]);
+
+                    if (flowLine && state.globalColorMode === 'flow' && !isProposed) {
+                        const what = flowLine.level == null
+                            ? 'no bus in this window'
+                            : `avg ${flowLine.average.toFixed(1)} on board · level ${flowLine.level}`;
+                        line.bindTooltip(`${escapeHtml(rte)}: ${escapeHtml(s1.name)} ➡️ ${escapeHtml(s2.name)}<br>${what}`);
+                    }
 
                     if (isActive) {
                         line.bringToFront();
