@@ -580,7 +580,8 @@ window.refreshObservedTripStatus = refreshObservedTripStatus;
 // The URL is kept in step on purpose. A link that says ?deterrence=peaked is how a comparison gets
 // shared, and a shared link that silently shows different numbers is the failure this project keeps
 // writing warnings about — so the same parameters are written back with replaceState (no history
-// entries, no reload) and the button that opens this panel is marked while a non-default form is on.
+// entries, no reload). The button that opens this panel is never tinted: the peaked form is the
+// app's default since 2.4.3.1, and a permanent alarm would say otherwise.
 function refreshDeterrenceUI() {
     const el = document.getElementById('deterrenceStatus');
     const formSel = document.getElementById('deterrenceForm');
