@@ -624,7 +624,12 @@ export const waypointIcon = L.divIcon({ className: 'custom-waypoint', html: '<di
 // divIcon's own size and anchor (bottom-centre on the stop). One artwork, two renderers, so the two
 // paths cannot drift apart again. The circle survives only as the first-paint fallback while the
 // image decodes (never as the steady state).
-const stopGlyphSrc = (svg) => 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+// A data-URI SVG is a STANDALONE document: without the namespace it parses as unknown XML and
+// Chrome rejects it with EncodingError (the first version omitted it, so every bulk marker fell
+// through to the dot and the "fix" looked applied while nothing changed). The inline divIcon path
+// does not need it; the image path does.
+const stopGlyphSrc = (svg) => 'data:image/svg+xml;charset=utf-8,'
+    + encodeURIComponent(svg.replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" '));
 // Node has no Image: the node checks import this module through the firebase->map chain, so the
 // glyphs must be absent rather than fatal there. The browser always has Image; the canvas path is
 // the only consumer.
@@ -649,12 +654,12 @@ const StopGlyphMarker = L.CircleMarker.extend({
         const p = this._point;
         if (!ctx || !p) return;
         const img = this.options.glyph;
-        if (img && img.complete && img.naturalWidth) {
-            // The renderer fills/strokes whatever path is current AFTER this returns; start an
-            // empty one so those calls cannot re-paint the previous marker's shape.
+        if (img && img.complete) {
             ctx.beginPath();
-            ctx.drawImage(img, p.x - 12, p.y - 24, 24, 24);
-            return;
+            try {
+                ctx.drawImage(img, p.x - 12, p.y - 24, 24, 24);
+                return;
+            } catch (e) { /* broken glyph: fall through to the dot */ }
         }
         ctx.beginPath();
         ctx.arc(p.x, p.y, 7, 0, Math.PI * 2);
