@@ -4,6 +4,7 @@ import { getInteractionMode, onInteractionModeChange } from './interactionMode.j
 import './busy.js';
 import { map, drawAllRoutes } from './map.js';
 import { recalculateModel, solveBeta0 } from './math.js';
+import { initTabs } from './tabs.js';
 import { getNetworkSummary, getProposedMaximalDemand } from './allocation.js';
 import { loadPopulationGrid } from './grid.js';
 import { loadBaselineGrid, computeEffectiveGrids } from './baseline.js';
@@ -37,6 +38,10 @@ registerSaveState(saveState);
 
 window.saveState = saveState;
 window.loadWorkspaceList = loadWorkspaceList;
+
+// 2.4.7: the tab shell may ask the map to re-measure after a tab switch. It reads this handle rather
+// than importing leaflet.js (tabs.js must stay loadable on a page with no Leaflet).
+window.ufaMap = map;
 
 // C7/A10: interaction-mode subscriber. Entering inspect mode with no grid
 // layer selects Population and tells the user why; the mode store owns this,
@@ -801,6 +806,9 @@ Promise.allSettled([loadPopulationGrid(), loadBaselineGrid()]).then(async (resul
 });
 
 updateUI();
+// 2.4.7: wire the tab shell after the map and the panels exist. Only the Map tab paints now;
+// Answers/Diagnostics/Report compute when their tab is first opened.
+initTabs();
 try { initPeriodSelector(); } catch (e) { console.error('Period selector failed to start:', e); }
 window.recalculateModel = recalculateModel;
 window.drawAllRoutes = drawAllRoutes;

@@ -1,6 +1,20 @@
 body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; margin: 0; display: flex; height: 100vh; background-color: #f8f9fa; }
 #sidebar { width: 440px; background: white; padding: 20px; box-shadow: 2px 0 10px rgba(0,0,0,0.1); display: flex; flex-direction: column; gap: 15px; overflow-y: auto; z-index: 1000; flex-shrink: 0; }
-#map { flex-grow: 1; height: 100%; position: relative; }
+
+/* ── 2.4.7 — the tab shell: one surface, every tab, one stage ──────────────────
+   The map is NOT hidden with display:none: tab panels overlap in one absolutely
+   positioned stage and inactive panels only lose visibility, so Leaflet's container
+   keeps its measured size and the single map instance never has to be rebuilt. */
+#stage { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; background: #fff; }
+#tabBar { flex: 0 0 auto; display: flex; align-items: flex-end; gap: 2px; padding: 6px 8px 0; background: #f1f3f5; border-bottom: 1px solid #dee2e6; }
+.tab-btn { padding: 8px 16px; font: 600 13px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; border: 1px solid transparent; border-bottom: none; border-radius: 7px 7px 0 0; background: transparent; color: #495057; cursor: pointer; }
+.tab-btn:hover { background: #e9ecef; color: #212529; }
+.tab-btn.is-active { background: #fff; color: #0d6efd; border-color: #dee2e6; margin-bottom: -1px; padding-bottom: 9px; }
+#tabPanels { position: relative; flex: 1 1 auto; min-height: 0; }
+.tab-panel { position: absolute; inset: 0; overflow: auto; background: #fff; visibility: hidden; pointer-events: none; z-index: 1; }
+.tab-panel.is-active { visibility: visible; pointer-events: auto; z-index: 2; }
+#tabPanel-map { overflow: hidden; background: #e9ecef; }
+#map { position: absolute; inset: 0; width: auto; height: auto; }
 h2, h3 { margin-top: 0; color: #212529; font-size: 18px; }
 
 /* Foldable Sections */
@@ -331,3 +345,69 @@ th { background: #f1f3f5; font-weight: 600; color: #495057; }
 .capacity-leg { font-size: 11px; font-weight: 700; color: #495057; background: #f8f9fa; }
 .cap-level { font-weight: 700; }
 .cap-level-top { color: #dc3545; }
+
+/* ── 2.4.7 — Answers, Diagnostics page, Report ─────────────────────────────────
+   Views live in tabs now. Every number shown here is produced by the same function
+   the existing panels call; these rules are layout and provenance only. */
+.answers-page, .report-page { max-width: 1500px; margin: 0 auto; padding: 14px 18px 60px; display: flex; flex-direction: column; gap: 12px; }
+.report-page { max-width: 1100px; }
+.view-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; flex-wrap: wrap; }
+.view-head h2 { margin: 0 0 3px; font-size: 17px; }
+.view-note { font-size: 12px; color: #6c757d; line-height: 1.45; max-width: 900px; }
+.answers-period { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; background: #f8f9fa; border: 1px solid #e9ecef; border-radius: 6px; padding: 5px 8px; }
+.period-buttons { display: flex; gap: 4px; flex-wrap: wrap; }
+.subview-nav { display: flex; gap: 3px; border-bottom: 1px solid #dee2e6; }
+.subview-btn { padding: 7px 18px; font: 600 13px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; border: 1px solid #ced4da; border-bottom: none; border-radius: 6px 6px 0 0; background: #f8f9fa; color: #495057; cursor: pointer; }
+.subview-btn:hover { background: #e9ecef; }
+.subview-btn.is-active { background: #fff; color: #0d6efd; border-color: #0d6efd; }
+.subview-panel { display: none; flex-direction: column; gap: 10px; }
+.subview-panel.is-active { display: flex; }
+.answers-host { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.answers-table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 0; }
+.answers-table th { text-align: left; font-size: 10px; text-transform: uppercase; color: #6c757d; padding: 4px 6px; border-bottom: 1px solid #dee2e6; background: #f8f9fa; }
+.answers-table td { padding: 4px 6px; border-bottom: 1px solid #f1f3f5; vertical-align: middle; }
+.answers-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.answers-table tr.is-active-route td { background: #e7f1ff; }
+.answers-table .route-link { background: none; border: none; padding: 0; font: inherit; color: #0d6efd; font-weight: 600; cursor: pointer; text-align: left; }
+.answers-table .route-link:hover { text-decoration: underline; }
+.answers-scroll { max-height: 55vh; overflow: auto; border: 1px solid #e9ecef; border-radius: 6px; }
+.answers-scroll .answers-table th { position: sticky; top: 0; z-index: 2; }
+.pivot-controls { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; padding: 8px 10px; background: #f8f9fa; border: 1px solid #e9ecef; border-radius: 6px; }
+.pivot-controls select { min-width: 130px; padding: 4px 6px; font-size: 12px; }
+.pivot-scroll { max-height: 60vh; overflow: auto; border: 1px solid #e9ecef; border-radius: 6px; }
+.pivot-table { border-collapse: collapse; font-size: 12px; white-space: nowrap; }
+.pivot-table th, .pivot-table td { border: 1px solid #e9ecef; padding: 3px 7px; }
+.pivot-table th { background: #f8f9fa; position: sticky; top: 0; z-index: 2; font-size: 10px; text-transform: uppercase; color: #6c757d; }
+.pivot-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.pivot-table tfoot td { font-weight: 700; background: #f8f9fa; }
+.tab-view { width: auto; max-width: 1200px; max-height: none; overflow: visible; margin: 16px auto; box-shadow: none; border: 1px solid #dee2e6; }
+.report-section { margin-top: 6px; border-top: 1px solid #e9ecef; padding-top: 10px; }
+.report-section h3 { margin: 0 0 6px; font-size: 14px; color: #212529; }
+.report-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; }
+.report-figure { border: 1px solid #e9ecef; border-radius: 8px; padding: 8px 10px; background: #fff; }
+.report-figure-value { font-size: 19px; font-weight: 700; color: #0d6efd; line-height: 1.25; }
+.report-figure-label { font-size: 10px; text-transform: uppercase; letter-spacing: .02em; color: #6c757d; font-weight: 700; }
+.report-figure-note { font-size: 11px; color: #6c757d; margin-top: 2px; }
+.prov-badge { display: inline-block; font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; padding: 1px 5px; border-radius: 9px; margin-left: 4px; vertical-align: middle; white-space: nowrap; }
+.prov-badge.prov-measured { background: #d1e7dd; color: #0f5132; }
+.prov-badge.prov-assumed { background: #fff3cd; color: #664d03; }
+.prov-badge.prov-uncalibrated { background: #f8d7da; color: #842029; }
+.prov-badge.prov-unpriced { background: #e9ecef; color: #495057; }
+.prov-legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 11px; color: #495057; background: #f8f9fa; border: 1px solid #e9ecef; border-radius: 6px; padding: 6px 9px; }
+.prov-legend .prov-badge { margin-left: 0; margin-right: 3px; }
+.report-table td .prov-badge { margin-left: 3px; }
+.report-foot { font-size: 11px; color: #6c757d; line-height: 1.5; margin-top: 8px; }
+
+/* Printing the Report must not print the shell: the sidebar, the tab bar and any open
+   modal are chrome. Only the active tab panel reaches paper (Report is the intended one). */
+@media print {
+    #sidebar, #tabBar, #devModeBanner, #busyIndicator, #drawingWidget, .modal-overlay { display: none !important; }
+    body { display: block; height: auto; background: #fff; }
+    #stage { display: block; }
+    #tabPanels { position: static; }
+    .tab-panel { position: static; inset: auto; visibility: visible; pointer-events: auto; overflow: visible; }
+    .tab-panel:not(.is-active) { display: none !important; }
+    .report-page { max-width: none; padding: 0; }
+    .report-section { break-inside: avoid; }
+    .prov-badge { border: 1px solid #adb5bd; }
+}

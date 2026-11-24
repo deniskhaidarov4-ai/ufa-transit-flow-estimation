@@ -124,6 +124,13 @@ export function updateUI() {
     if (wsIdText) wsIdText.innerText = state.activeWorkspaceId || '—';
 
     drawAllRoutes(); recalculateModel();
+
+    // 2.4.7: a model edit that repaints the map must also repaint the view the planner is looking
+    // at. tabs.js owns that decision (active tab only, debounced), so this file needs no import
+    // from it and the map-only path stays exactly as it was.
+    if (typeof window.refreshTabViews === 'function') {
+        try { window.refreshTabViews(); } catch (e) { console.warn('Tab refresh failed:', e); }
+    }
 }
 window.updateUI = updateUI;
 
