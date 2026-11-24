@@ -31,6 +31,8 @@ import { assessLoad } from './demandLevels.js';
 import { DEFAULT_PERIODS } from './periods.js';
 import { setBusyLabel } from './busy.js';
 import { coverage } from './observations.js';
+import { operatingCost } from './operatingCost.js';
+import { validateObservations } from './loadValidation.js';
 
 export const TABS = ['map', 'answers', 'diagnostics', 'report'];
 export const ANSWER_SUBVIEWS = ['stop', 'route', 'pivot'];
@@ -41,7 +43,7 @@ export const PROVENANCE = {
     measured: { kind: 'measured', label: 'measured', title: 'Counted or observed: a number somebody recorded, not one the demand model produced.' },
     assumed: { kind: 'assumed', label: 'assumed', title: 'An operating assumption typed into the workspace (speed, wait, dwell, capacity, headway). Defensible, not measured.' },
     uncalibrated: { kind: 'uncalibrated', label: 'uncalibrated', title: 'The demand model is not calibrated (Phase 3/4). Every head count it produces is uncalibrated.' },
-    unpriced: { kind: 'unpriced', label: 'not priced', title: 'Operating cost arrives with 2.4.4. The workspace holds no cost per vehicle-km and no fare, so no cost can be shown without inventing one.' }
+    unpriced: { kind: 'unpriced', label: 'not priced', title: 'No cost per vehicle-km and no fare have been typed for this session, so no cost can be shown without inventing one.' }
 };
 
 export function provenanceBadge(kind, title) {
@@ -177,7 +179,7 @@ export async function collectAnswerData({ force = false } = {}) {
 
 async function buildAnswerData() {
     const period = activePeriodInfo();
-    const empty = { ready: false, reason: '', period, routes: [], records: [], routeCount: 0, stopCount: 0 };
+    const empty = { ready: false, reason: '', period, routes: [], records: [], routeCount: 0, stopCount: 0, capacityReports: new Map(), routeObjects: new Map() };
     if (typeof window === 'undefined' || typeof document === 'undefined') {
         return { ...empty, reason: 'No browser page is running.' };
     }
@@ -191,6 +193,11 @@ async function buildAnswerData() {
 
     const routes = [];
     const records = [];
+    // The report objects themselves, and the route objects, kept for this one window: the cost seam
+    // and the observed-vs-predicted join both read them, so neither can be built against a different
+    // window (or a second solve) than the figures printed beside it.
+    const capacityReports = new Map();
+    const routeObjects = new Map();
     let routeCount = 0;
     let stopCount = 0;
 
@@ -213,6 +220,10 @@ async function buildAnswerData() {
             }
 
             const available = Boolean(report && report.available && report.loads);
+            if (available) {
+                capacityReports.set(`${opKey}||${routeKey}`, report);
+                routeObjects.set(`${opKey}||${routeKey}`, route);
+            }
             const totals = available ? report.loads.totals || {} : {};
             const vehicle = report && report.vehicle
                 ? { seated: report.vehicle.seated, capacity: report.vehicle.total }
@@ -278,12 +289,18 @@ async function buildAnswerData() {
         }
     }
 
+    // What the cost seam reads: one report per route, for this window, built once. Replaced (not
+    // mutated) so a stale entry can never outlive the solve that produced it.
+    _answerReports = capacityReports;
+
     return {
         ready: routes.length > 0,
         reason: routes.length ? '' : 'This workspace has no routes yet.',
         period,
         routes,
         records,
+        capacityReports,
+        routeObjects,
         routeCount,
         stopCount
     };
@@ -320,29 +337,208 @@ export function aggregateStops(records = []) {
     return [...byStop.values()].sort((a, b) => b.boardings - a.boardings || a.name.localeCompare(b.name));
 }
 
-// ── Answers · Route (network table) ─────────────────────────────────────────────
-// The seam 2.4.4 will fill. Until an operating-cost function is on the page there is no figure to
-// show, and printing a made-up fare or ₽/km would be worse than printing nothing. Both the Answers
-// table and the Report read this, so they cannot disagree about what cost says.
-function routeCost(row) {
-    if (typeof window.getRouteOperatingCost === 'function') {
-        try {
-            const cost = window.getRouteOperatingCost(row.opKey, row.routeKey);
-            if (cost && Number.isFinite(Number(cost.cost))) {
-                return { text: fmtInt(cost.cost), prov: 'assumed', title: 'Priced by the operating-cost function on this page (cost per vehicle-km is an input, not a measurement).' };
-            }
-        } catch (e) { /* fall through to "not priced" */ }
+// ── 2.4.4 · operating cost: the two numbers only the department can supply ──────
+// The rate and the fare are TYPED by the planner and live in this page's memory: no schema field,
+// no workspace write, no migration, no default. `_costInputs` holds the RAW values, because '' must
+// stay distinguishable from 0 — a free service is a legal fare, a blank is not a fare at all.
+//
+// While either figure is blank the seam answers `{ unpriced: true, reason }` and every cost cell
+// keeps its dash. There is deliberately no fallback rate: a guessed ₽/km would print a confident
+// subsidy figure that nobody could trace back to a decision.
+const _costInputs = { costPerVehicleKm: '', farePerPassenger: '' };
+
+export const COST_ASSUMPTION_NOTE = 'session assumption — uncalibrated, not saved in the workspace';
+
+function typedAmount(raw) {
+    if (raw === null || raw === undefined) return null;
+    if (typeof raw === 'boolean') return null;
+    if (typeof raw === 'string' && raw.trim() === '') return null;
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : null;
+}
+
+export function getCostAssumptions() { return { ..._costInputs }; }
+
+/** The typed figures, validated — or the reason there are none. Never a default. */
+export function readCostAssumptions(raw = _costInputs) {
+    const rate = typedAmount(raw && raw.costPerVehicleKm);
+    const fare = typedAmount(raw && raw.farePerPassenger);
+    if (rate === null || !(rate > 0)) {
+        return { ok: false, reason: 'no cost per vehicle-km has been typed, so the cost column stays [not priced]: a guessed rate would print a made-up subsidy' };
     }
-    return { text: '—', prov: 'unpriced', title: PROVENANCE.unpriced.title };
+    if (fare === null || fare < 0) {
+        return { ok: false, reason: 'no fare per passenger has been typed, so the cost column stays [not priced]: a guessed fare would print a made-up recovery rate (0 is a legal fare — a free service)' };
+    }
+    return { ok: true, inputs: { costPerVehicleKm: rate, farePerPassenger: fare } };
+}
+
+/**
+ * The one pricing decision, on a capacity report the caller already has.
+ * operatingCost()'s result, or `{ unpriced: true, reason }` — never a figure.
+ */
+export function priceRoute({ route, capacityReport, assumptions } = {}) {
+    const read = readCostAssumptions(assumptions || _costInputs);
+    if (!read.ok) return { unpriced: true, reason: read.reason };
+    const result = operatingCost({ route, capacityReport, ...read.inputs });
+    if (!result || result.ok !== true) {
+        return { unpriced: true, reason: (result && result.reason) || 'the operating cost could not be computed for this route' };
+    }
+    return result;
+}
+
+// The capacity report the cost multiplies. The Answers tables have already built one per route for
+// the active window, so the seam REUSES that report rather than solving a second time: the cost is
+// then made of the very riders and departures the row beside it prints. Only when nothing has been
+// built yet does the seam ask the solver, and only about the route it was asked about.
+let _answerReports = new Map();
+
+let _odEngine = null;
+let _odEnginePromise = null;
+
+// The solver itself is imported lazily, exactly like collectAnswerData's import: this module must
+// stay loadable on a page with no grids (devtests.html imports it).
+export function primeOperatingCost() {
+    if (_odEngine) return Promise.resolve(true);
+    if (_odEnginePromise) return _odEnginePromise;
+    _odEnginePromise = import('./allocation.js')
+        .then((mod) => { _odEngine = mod; return true; })
+        .catch((e) => { console.error('The allocation model could not be loaded for operating cost:', e); return false; })
+        .finally(() => { _odEnginePromise = null; });
+    return _odEnginePromise;
+}
+
+function capacityReportFor(opKey, routeKey) {
+    const cached = _answerReports.get(`${opKey}||${routeKey}`);
+    if (cached) return { ok: true, report: cached };
+    const computeRouteOD = _odEngine && _odEngine.computeRouteOD;
+    if (typeof computeRouteOD !== 'function') {
+        return { ok: false, reason: 'the allocation model has not finished loading, so this route has no capacity report to cost yet' };
+    }
+    let od = null;
+    try {
+        od = computeRouteOD(opKey, routeKey);
+    } catch (e) {
+        return { ok: false, reason: `this route could not be solved in the active window: ${e?.message || e}` };
+    }
+    if (!od || !Array.isArray(od.legs) || !od.legs.length) {
+        return { ok: false, reason: 'this route has no allocated segments in the active window, so there is nothing to cost' };
+    }
+    const report = routeCapacityReport(opKey, routeKey, od);
+    if (!report || report.available === false) {
+        return { ok: false, reason: (report && report.reason) || 'this route has no capacity report in the active window' };
+    }
+    return { ok: true, report };
+}
+
+/**
+ * The seam the shell agreed with 2.4.4: `window.getRouteOperatingCost(opKey, routeKey)`.
+ *
+ * Returns operatingCost()'s result for the route's CURRENT window (or `{ unpriced: true, reason }`).
+ * `capacityReport` is optional and exists so a caller that already holds the report — the tests, or
+ * a future panel — can hand it over instead of paying for a second solve.
+ */
+export function routeOperatingCost(opKey, routeKey, capacityReport) {
+    const read = readCostAssumptions();
+    if (!read.ok) return { unpriced: true, reason: read.reason };
+    const route = state.operators?.[opKey]?.routes?.[routeKey] || null;
+    if (!route) return { unpriced: true, reason: `route ${routeKey} is not in this workspace` };
+    let report = capacityReport || null;
+    if (!report) {
+        const built = capacityReportFor(opKey, routeKey);
+        if (!built.ok) return { unpriced: true, reason: built.reason };
+        report = built.report;
+    }
+    return priceRoute({ route, capacityReport: report });
+}
+
+/** Put the seam on the page. Idempotent: initTabs calls it once, a test may call it again. */
+export function installCostSeam() {
+    if (typeof window === 'undefined') return;
+    window.getRouteOperatingCost = (opKey, routeKey) => routeOperatingCost(opKey, routeKey);
+    primeOperatingCost();
+}
+
+/** Type the two figures for this session. No persistence: nothing outside this page learns them. */
+export function setCostAssumptions(next = {}) {
+    if (next && 'costPerVehicleKm' in next) _costInputs.costPerVehicleKm = next.costPerVehicleKm;
+    if (next && 'farePerPassenger' in next) _costInputs.farePerPassenger = next.farePerPassenger;
+    syncCostInputs();
+    repaintCost();
+    return getCostAssumptions();
+}
+
+function renderCostAssumptionStatus() {
+    const el = typeof document !== 'undefined' ? document.getElementById('costAssumptionStatus') : null;
+    if (!el) return;
+    const read = readCostAssumptions();
+    el.innerHTML = read.ok
+        ? `${provenanceBadge('assumed')} the cost column is priced from these two typed figures`
+        : `${provenanceBadge('unpriced')} ${escapeHtml(read.reason)}`;
+}
+
+function syncCostInputs() {
+    if (typeof document === 'undefined') return;
+    for (const id of ['costPerVehicleKm', 'farePerPassenger']) {
+        const input = document.getElementById(id);
+        if (!input) continue;
+        const value = _costInputs[id] == null ? '' : String(_costInputs[id]);
+        if (input.value !== value) input.value = value;
+    }
+    renderCostAssumptionStatus();
+}
+
+function repaintCost() {
+    if (typeof document === 'undefined') return;
+    renderCostAssumptionStatus();
+    const data = _dataSource && _dataSource.value;
+    if (data) renderRouteTable(data);
+    if (_activeTab === 'report') ensureReport(false);
+}
+
+// ── Answers · Route (network table) ─────────────────────────────────────────────
+// Both the Answers table and the Report read the SAME seam, so they cannot disagree about what
+// cost says for a route in a window: same report, same figures, one function.
+export function routeCost(row) {
+    const seam = typeof window !== 'undefined' ? window.getRouteOperatingCost : null;
+    if (typeof seam !== 'function') {
+        return { text: '—', recovery: '—', prov: 'unpriced', title: PROVENANCE.unpriced.title };
+    }
+    let result = null;
+    try {
+        result = seam(row.opKey, row.routeKey);
+    } catch (e) {
+        result = { unpriced: true, reason: e?.message || String(e) };
+    }
+    const raw = result ? result.cost : null;
+    const cost = raw === null || raw === undefined || raw === '' ? NaN : Number(raw);
+    if (Number.isFinite(cost)) {
+        const recovery = result.fareboxRecovery === null || result.fareboxRecovery === undefined ? NaN : Number(result.fareboxRecovery);
+        const inputs = result.inputs || {};
+        return {
+            text: fmtInt(cost),
+            recovery: Number.isFinite(recovery) ? `${Math.round(recovery * 100)}%` : '—',
+            prov: 'assumed',
+            title: `Priced with the session assumption ₽${fmtDec(inputs.costPerVehicleKm, 2)}/vehicle-km and ₽${fmtDec(inputs.farePerPassenger, 2)}/passenger. `
+                + 'Vehicle-km is the route\'s own length × its departures/day; passengers are the riders the report says boarded.'
+        };
+    }
+    return { text: '—', recovery: '—', prov: 'unpriced', title: (result && result.reason) || PROVENANCE.unpriced.title };
+}
+
+function costColumnBadge() {
+    const read = readCostAssumptions();
+    return read.ok
+        ? provenanceBadge('assumed', 'Cost = vehicle-km × the ₽/vehicle-km typed this session. The distance is the route\'s own; the rate is an assumption, not a measurement.')
+        : provenanceBadge('unpriced', read.reason);
 }
 
 function routeCostCell(row) {
-    // The column header carries the "not priced" badge, so the cell stays a dash rather than
-    // repeating the explanation eight times.
-    return escapeHtml(routeCost(row).text);
+    const cost = routeCost(row);
+    return `<td class="num">${escapeHtml(cost.text)}${provenanceBadge(cost.prov, cost.title)}</td>
+            <td class="num">${escapeHtml(cost.recovery)}</td>`;
 }
 
-function routeTableHtml(data) {
+export function routeTableHtml(data) {
     if (!data.ready) {
         return `<div class="hint small">${escapeHtml(data.reason || 'No routes to report.')}</div>`;
     }
@@ -354,7 +550,7 @@ function routeTableHtml(data) {
         if (!row.available) {
             return `<tr${row.active ? ' class="is-active-route"' : ''}>
                 <td><span class="route-link">${escapeHtml(row.routeKey)}</span></td>
-                <td colspan="7" class="view-note">${escapeHtml(row.reason)}${provenanceBadge('uncalibrated')}</td>
+                <td colspan="8" class="view-note">${escapeHtml(row.reason)}${provenanceBadge('uncalibrated')}</td>
             </tr>`;
         }
         return `<tr${row.active ? ' class="is-active-route"' : ''}>
@@ -366,14 +562,15 @@ function routeTableHtml(data) {
             <td class="num">${fmtDec(row.loadFactor)}</td>
             <td class="num">${row.unmet == null ? 'unknown' : fmtInt(row.unmet)}</td>
             <td class="num">${fmtInt(row.vehicles)}</td>
-            <td class="num">${routeCostCell(row)}</td>
+            ${routeCostCell(row)}
         </tr>`;
     }).join('');
 
     return `<div class="view-note"><b>${escapeHtml(data.period.label)}</b> (${escapeHtml(data.period.clock)}) ·
             ${rows.filter((r) => r.available).length} of ${rows.length} route${rows.length === 1 ? '' : 's'} with a capacity read-out.
             Riders = demand in the window; Boardings = people who got on; Peak load = busiest single departure;
-            Load factor = peak ÷ seats; Unmet is a lower bound; Vehicles = minimum fleet for the day.</div>
+            Load factor = peak ÷ seats; Unmet is a lower bound; Vehicles = minimum fleet for the day.
+            Cost is vehicle-km × the ₽/vehicle-km typed above, and Recovery is fare revenue ÷ that cost.</div>
         <div class="answers-scroll"><table class="answers-table">
             <thead><tr>
                 <th>Route</th>
@@ -383,9 +580,10 @@ function routeTableHtml(data) {
                 <th class="num">Load factor ${provenanceBadge('uncalibrated')}</th>
                 <th class="num">Unmet ${provenanceBadge('uncalibrated')}</th>
                 <th class="num">Vehicles ${provenanceBadge('assumed')}</th>
-                <th class="num">Cost ${provenanceBadge('unpriced')}</th>
+                <th class="num">Cost ₽ ${costColumnBadge()}</th>
+                <th class="num">Recovery</th>
             </tr></thead>
-            <tbody>${body || '<tr><td colspan="8" class="view-note">No routes.</td></tr>'}</tbody>
+            <tbody>${body || '<tr><td colspan="9" class="view-note">No routes.</td></tr>'}</tbody>
         </table></div>`;
 }
 
@@ -398,6 +596,138 @@ function renderRouteTable(data) {
             if (typeof window.selectRoute === 'function') window.selectRoute(btn.dataset.op, btn.dataset.rte);
         });
     });
+}
+
+// ── 2.4.4 · observed vs predicted: what the model says, beside what the street said ──
+// One call to loadValidation.validateObservations(), over the SAME reports the route table above
+// was built from, so a row is compared with the projection this window printed and not with a
+// second one. Nothing here moves a model number: the readout is inert by construction, and the
+// 2.4.4 gate stays NOT PASSED whatever the matrix says.
+export function observedVsPredicted(data) {
+    return validateObservations({
+        observations: state.observations,
+        routes: (data && data.routeObjects) || {},
+        capacityReports: (data && data.capacityReports) || new Map()
+        // departmentSaturatedRoutes is deliberately NOT supplied: the department has not given the
+        // routes it knows are saturated, and inventing a list would be inventing the comparison.
+    });
+}
+
+function pct(rate) {
+    return Number.isFinite(rate) ? `${(rate * 100).toFixed(1)}%` : '—';
+}
+
+function gateBadge(gate) {
+    const passed = Boolean(gate && gate.passed === true);
+    const label = `${(gate && gate.id) || '2.4.4'} — ${String((gate && gate.status) || 'not passed').toUpperCase()}`;
+    return `<span class="gate-badge gate-${passed ? 'passed' : 'not-passed'}" title="${escapeHtml((gate && gate.note) || '')}">${escapeHtml(label)}</span>`;
+}
+
+function gateCriteriaHtml(gate) {
+    const criteria = Array.isArray(gate && gate.criteria) ? gate.criteria : [];
+    if (!criteria.length) return '';
+    return `<ul class="gate-criteria">${criteria.map((c) => {
+        const state = c && c.state === 'met' ? 'met' : 'not-met';
+        return `<li class="gate-criterion is-${state}">${state === 'met' ? '✓' : '✗'} ${escapeHtml(c && c.label)} — ${escapeHtml(c && c.detail)}</li>`;
+    }).join('')}</ul>`;
+}
+
+// The 6×6 table (levels 1-5 plus the separate `5+` column), read as observed ↓ / predicted →.
+function confusionHtml(confusion) {
+    const observed = Array.isArray(confusion && confusion.observedLabels) ? confusion.observedLabels : [];
+    const predicted = Array.isArray(confusion && confusion.predictedLabels) ? confusion.predictedLabels : [];
+    const counts = (confusion && confusion.counts) || [];
+    let grand = 0;
+    const head = `<tr><th>Observed ↓ / predicted →</th>${predicted.map((l) => `<th class="num">${escapeHtml(String(l))}</th>`).join('')}<th class="num">Total</th></tr>`;
+    const body = observed.map((label, i) => {
+        const row = counts[i] || [];
+        return `<tr><td>${escapeHtml(String(label))}</td>${predicted.map((_, j) => {
+            const n = Number(row[j]) || 0;
+            grand += n;
+            return `<td class="num${n ? ' confused' : ''}">${n || ''}</td>`;
+        }).join('')}<td class="num">${fmtInt((confusion && confusion.observedTotals && confusion.observedTotals[i]) || 0)}</td></tr>`;
+    }).join('');
+    const foot = `<tr><td>Total</td>${predicted.map((_, j) => `<td class="num">${fmtInt((confusion && confusion.predictedTotals && confusion.predictedTotals[j]) || 0)}</td>`).join('')}<td class="num">${fmtInt(grand)}</td></tr>`;
+    return `<div class="answers-scroll"><table class="confusion-table"><thead>${head}</thead><tbody>${body}</tbody><tfoot>${foot}</tfoot></table></div>`;
+}
+
+function scoredListHtml(title, rows, line) {
+    if (!Array.isArray(rows) || !rows.length) return '';
+    const shown = rows.slice(0, 20);
+    const more = rows.length > shown.length ? `<div class="view-note">…and ${rows.length - shown.length} more.</div>` : '';
+    return `<div class="view-note"><b>${escapeHtml(title)}</b> ${rows.length} row${rows.length === 1 ? '' : 's'}${rows.length > shown.length ? `, first ${shown.length} shown` : ''}</div>
+        <ul class="obs-row-list">${shown.map((r) => `<li>${escapeHtml(line(r))}</li>`).join('')}</ul>${more}`;
+}
+
+/** The readout, as HTML. Says "not passed" in words whether or not any row exists. */
+export function validationReadoutHtml(result) {
+    const gate = result && result.gate ? result.gate : null;
+    const head = `<div class="obs-validation-head">
+            <h3>Observed vs predicted ${provenanceBadge('uncalibrated')}</h3>
+            ${gateBadge(gate)}
+        </div>
+        <div class="view-note">${escapeHtml((gate && gate.note) || 'The 2.4.4 gate is not passed.')}</div>`;
+    const criteria = gateCriteriaHtml(gate);
+
+    if (!result || !result.ready) {
+        return `<section class="obs-validation" id="obsValidation">
+            ${head}
+            <div class="view-note"><b>No observations have been entered</b>, so there is nothing to compare the model with. ${escapeHtml((result && result.reason) || '')}</div>
+            <div class="view-note">Nothing synthetic is substituted: with no rows there is no matrix, because a matrix of zeros would read as
+                perfect agreement with nothing. The gate is not passed and cannot be until the department's own counts exist.</div>
+            ${criteria}
+        </section>`;
+    }
+
+    const coverageInfo = result.coverage || {};
+    const agreement = result.agreement || {};
+    const split = result.split || {};
+    const passUp = result.passUp || {};
+    const saturatedRoutes = result.saturatedRoutes || {};
+
+    return `<section class="obs-validation" id="obsValidation">
+        ${head}
+        <div class="view-note"><b>${fmtInt(coverageInfo.count)} observed row${coverageInfo.count === 1 ? '' : 's'}</b>
+            over ${fmtInt((coverageInfo.routes || []).length)} route${(coverageInfo.routes || []).length === 1 ? '' : 's'}
+            · ${fmtInt(coverageInfo.departures)} departure${coverageInfo.departures === 1 ? '' : 's'}
+            · ${fmtInt(coverageInfo.scorable)} scored
+            · ${fmtInt(coverageInfo.unscorable)} could not be joined to the model.</div>
+        ${agreement.scored ? '' : '<div class="view-note"><b>Nothing could be joined</b>, so the table below is empty on purpose: an empty matrix measures nothing, and the reasons are listed further down rather than folded into a zero.</div>'}
+        ${confusionHtml(result.confusion)}
+        <div class="obs-rates">
+            <span>exact <b>${pct(agreement.exactRate)}</b> (${fmtInt(agreement.exact)} of ${fmtInt(agreement.scored)})</span>
+            <span>within ±1 <b>${pct(agreement.withinOneRate)}</b> (${fmtInt(agreement.withinOne)} of ${fmtInt(agreement.scored)})</span>
+            <span>below capacity, exact required <b>${pct(split.unsaturated && split.unsaturated.exactRate)}</b> (${fmtInt(split.unsaturated && split.unsaturated.scored)} rows)</span>
+            <span>at/above capacity, weak evidence <b>${pct(split.saturated && split.saturated.exactRate)}</b> (${fmtInt(split.saturated && split.saturated.scored)} rows)</span>
+        </div>
+        <div class="view-note"><b>5+</b> observed ${fmtInt(passUp.observed)}, matched ${fmtInt(passUp.matched)}, missed ${fmtInt(passUp.missed)}.
+            A model level of 5 with nobody left behind is not a match; the model refused passengers where the department recorded nobody
+            left behind on ${fmtInt(passUp.modelOnly)} row${passUp.modelOnly === 1 ? '' : 's'}.</div>
+        ${scoredListHtml('5+ misses (the model did not reproduce the pass-up)', passUp.misses, (m) =>
+            `${m.routeKey} leg ${Number(m.legIndex) + 1} · ${m.stopId} · ${clockLabel(m.departureMin)} — model level ${m.modelLevel == null ? '—' : m.modelLevel}, unmet ${fmtInt(m.modelUnmet)}, onboard ${fmtInt(m.modelOnboard)}`)}
+        ${scoredListHtml('Rows that could not be scored (reported, never dropped)', result.unscorable, (r) =>
+            `${r.routeKey} leg ${Number(r.legIndex) + 1} · ${r.stopId} · ${clockLabel(r.departureMin)} — ${r.reason}`)}
+        ${scoredListHtml('Observations outside the vehicle\'s own scale', result.offScale, (r) =>
+            `${r.routeKey} leg ${Number(r.legIndex) + 1} · ${r.stopId} · ${clockLabel(r.departureMin)} — observed ${r.observed}, this vehicle carries ${(r.vehicleLabels || []).join('/')}`)}
+        <div class="view-note">${escapeHtml(saturatedRoutes.status === 'measured'
+            ? 'Saturation compared against the department\'s supplied list.'
+            : (saturatedRoutes.note || 'the department has not supplied the routes it knows are saturated'))}.</div>
+        ${criteria}
+        <div class="view-note">${escapeHtml(result.note || '')} Every figure above is uncalibrated: nothing in the demand model has been fitted to these rows.</div>
+    </section>`;
+}
+
+function renderObservedVsPredicted(data) {
+    const host = document.getElementById('obsValidationHost');
+    if (!host) return;
+    let result = null;
+    try {
+        result = observedVsPredicted(data);
+    } catch (e) {
+        host.innerHTML = `<div class="hint small">The observed-vs-predicted readout could not be built: ${escapeHtml(e?.message || e)}</div>`;
+        return;
+    }
+    host.innerHTML = validationReadoutHtml(result);
 }
 
 // ── Answers · Stop ──────────────────────────────────────────────────────────────
@@ -656,6 +986,24 @@ function figure(label, value, prov, note) {
     return { label, value: value == null || value === '' ? '—' : String(value), prov, note: note || '' };
 }
 
+// The gate, printed as a sentence rather than a rate: the Report must not leave a reader thinking
+// the model has been checked off. The readout in Answers carries the matrix; this carries the verdict.
+function validationValue(validation) {
+    const gate = validation && validation.gate;
+    return `${(gate && gate.id) || '2.4.4'} — ${String((gate && gate.status) || 'not passed').toUpperCase()}`;
+}
+
+function validationNote(validation, observedCount) {
+    if (!validation || !validation.ready) {
+        return 'No observed loads have been entered, so nothing was compared and no matrix exists. '
+            + 'Nothing synthetic is substituted: the gate stays unpassed until the department\'s own counts exist.';
+    }
+    const agreement = validation.agreement || {};
+    return `${fmtInt(agreement.scored)} observed row${agreement.scored === 1 ? '' : 's'} joined to the model projection `
+        + `(${pct(agreement.exactRate)} exact, ${pct(agreement.withinOneRate)} within ±1). Agreement is evidence to act on, `
+        + 'not a pass: no tolerance was agreed in advance and the model is not fitted to these rows.';
+}
+
 function networkSummary() {
     try {
         return typeof window._getNetworkSummary === 'function' ? window._getNetworkSummary() : null;
@@ -666,6 +1014,7 @@ function networkSummary() {
 
 function reportFigures(data) {
     const summary = networkSummary();
+    const validation = observedVsPredicted(data);
     const routeCount = Object.keys(state.operators || {}).reduce((sum, op) => sum + Object.keys(state.operators[op].routes || {}).length, 0);
     const stopCount = state.stopDatabase ? Object.keys(state.stopDatabase).length : 0;
     const observed = coverage(state.observations);
@@ -686,7 +1035,8 @@ function reportFigures(data) {
             figure('Unserved demand', summary ? fmtInt(summary.totalUnserved) : '—', 'uncalibrated', 'Pairs no route serves in this window.'),
             figure('Routes', routeCount.toLocaleString(), 'measured', 'Counted from the workspace.'),
             figure('Stops', stopCount.toLocaleString(), 'measured', 'Counted from the workspace.'),
-            figure('Observed load rows', observed.count.toLocaleString(), 'measured', 'Counts the department recorded on the street (2.4.4a). Nothing in the model reads them yet.'),
+            figure('Observed load rows', observed.count.toLocaleString(), 'measured', 'Counts the department recorded on the street (2.4.4a). The observed-vs-predicted readout joins them to the model projection; nothing in the model is fitted to them.'),
+            figure('Observed vs predicted (2.4.4)', validationValue(validation), 'uncalibrated', validationNote(validation, observed.count)),
             figure('Observed ridership / day', observedDaily > 0 ? fmtInt(observedDaily) : '—', observedDaily > 0 ? 'measured' : 'uncalibrated',
                 observedDaily > 0 ? 'Annual ridership ÷ 365, as entered in Ridership Calibration.' : 'No annual ridership entered, so the model is anchored to nothing observed.')
         ],
@@ -722,10 +1072,10 @@ export function reportHtml(model = {}) {
         <div class="answers-scroll"><table class="answers-table report-table">
             <thead><tr><th>Route</th><th class="num">Riders</th><th class="num">Boardings</th>
                 <th class="num">Peak load</th><th class="num">Load factor</th><th class="num">Unmet</th>
-                <th class="num">Vehicles</th><th class="num">Cost</th></tr></thead>
+                <th class="num">Vehicles</th><th class="num">Cost ₽ ${costColumnBadge()}</th><th class="num">Recovery</th></tr></thead>
             <tbody>${routeRows.map((row) => {
                 if (!row.available) {
-                    return `<tr><td>${escapeHtml(row.routeKey)}</td><td colspan="7" class="view-note">${escapeHtml(row.reason)}</td></tr>`;
+                    return `<tr><td>${escapeHtml(row.routeKey)}</td><td colspan="8" class="view-note">${escapeHtml(row.reason)}</td></tr>`;
                 }
                 const cost = routeCost(row);
                 return `<tr><td>${escapeHtml(row.routeKey)}</td>
@@ -736,6 +1086,7 @@ export function reportHtml(model = {}) {
                     ${cell(row.unmet == null ? 'unknown' : fmtInt(row.unmet), 'uncalibrated', 'Lower bound: passengers are not reassigned until 2.4.5.')}
                     ${cell(fmtInt(row.vehicles), 'assumed', 'Minimum fleet from the timetable, cycle and headway.')}
                     ${cell(cost.text, cost.prov, cost.title)}
+                    <td class="num">${escapeHtml(cost.recovery)}</td>
                 </tr>`;
             }).join('')}</tbody>
         </table></div>
@@ -761,7 +1112,7 @@ export function reportHtml(model = {}) {
             <span>${provenanceBadge('measured')} counted or observed</span>
             <span>${provenanceBadge('assumed')} an operating assumption</span>
             <span>${provenanceBadge('uncalibrated')} the demand model, not yet calibrated</span>
-            <span>${provenanceBadge('unpriced')} no cost model in this workspace yet</span>
+            <span>${provenanceBadge('unpriced')} no cost assumptions typed this session</span>
         </div>
         <div class="report-section"><h3>Network</h3><div class="report-grid">${network.map(figureHtml).join('')}</div></div>
         ${routeTable}
@@ -770,7 +1121,8 @@ export function reportHtml(model = {}) {
         <div class="report-foot">
             ${meta.generatedAt ? `Generated ${escapeHtml(meta.generatedAt)} · ` : ''}${meta.workspace ? `Workspace ${escapeHtml(meta.workspace)} · ` : ''}${meta.period ? `Period ${escapeHtml(meta.period)}` : ''}
             <br>Every figure above is the same function's output as the Answers tabs and the route panel: routeCapacityReport(),
-            displayDeparture(), assessLoad() and getNetworkSummary(). No number is recalculated for this page.
+            displayDeparture(), assessLoad() and getNetworkSummary(). No number is recalculated for this page, and the cost
+            column is the same window.getRouteOperatingCost() seam the Answers table reads.
             Passengers left behind are a LOWER BOUND until reassignment (2.4.5).
         </div>`;
 }
@@ -829,6 +1181,7 @@ function ensureAnswers(force = false) {
             if (seq !== _answerSeq) return;
             renderStopAnswers(data);
             renderRouteTable(data);
+            renderObservedVsPredicted(data);
             renderAnswersPeriodButtons();
             renderAnswersPeriodNote();
             if (_activeSubview === 'pivot') buildPivot(force);
@@ -957,6 +1310,18 @@ export function initTabs() {
     renderAnswersPeriodButtons();
     renderAnswersPeriodNote();
 
+    // 2.4.4: the cost seam and the two session figures it multiplies. Nothing here is persisted:
+    // the inputs are read from this page's memory, so a reload is a blank assumption again.
+    installCostSeam();
+    syncCostInputs();
+    for (const id of ['costPerVehicleKm', 'farePerPassenger']) {
+        const input = document.getElementById(id);
+        input?.addEventListener('input', () => {
+            _costInputs[id] = input.value;
+            repaintCost();
+        });
+    }
+
     // Paint the shell in its default state. Answers/Report stay lazy until their tab is opened, so
     // loading the map never pays for a solve nobody asked for.
     applyTab(document, _activeTab);
@@ -970,4 +1335,6 @@ export function initTabs() {
     window.getAnswerData = () => collectAnswerData({ force: true });
     window.activateTab = activateTab;
     window.buildReport = buildReport;
+    // 2.4.4: the same read-out, on demand, for the console.
+    window.getObservedVsPredicted = () => collectAnswerData({ force: false }).then((d) => observedVsPredicted(d));
 }

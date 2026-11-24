@@ -398,6 +398,33 @@ th { background: #f1f3f5; font-weight: 600; color: #495057; }
 .report-table td .prov-badge { margin-left: 3px; }
 .report-foot { font-size: 11px; color: #6c757d; line-height: 1.5; margin-top: 8px; }
 
+/* 2.4.4 — the two figures only the department can supply, and the read-out that refuses to
+   declare the gate passed. */
+.cost-assumptions { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; padding: 8px 10px; background: #f8f9fa; border: 1px solid #e9ecef; border-radius: 6px; }
+.cost-assumptions .field-label { align-self: center; }
+.cost-field { display: flex; flex-direction: column; gap: 2px; font-size: 11px; color: #495057; }
+.cost-field input { width: 120px; padding: 4px 6px; font-size: 12px; border: 1px solid #ced4da; border-radius: 4px; background: #fff; }
+.cost-note { align-self: center; font-size: 10px; font-weight: 700; letter-spacing: .02em; color: #842029; background: #f8d7da; border-radius: 9px; padding: 2px 7px; }
+.cost-status { align-self: center; font-size: 11px; color: #495057; }
+.gate-badge { display: inline-block; font-size: 10px; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; padding: 2px 8px; border-radius: 9px; white-space: nowrap; }
+.gate-badge.gate-not-passed { background: #842029; color: #fff; }
+.gate-badge.gate-passed { background: #0f5132; color: #fff; }
+.obs-validation { display: flex; flex-direction: column; gap: 8px; border: 1px solid #e9ecef; border-radius: 8px; padding: 10px 12px; background: #fff; }
+.obs-validation-head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.obs-validation-head h3 { margin: 0; font-size: 14px; color: #212529; }
+.gate-criteria { margin: 0; padding-left: 18px; font-size: 11px; line-height: 1.5; color: #495057; }
+.gate-criterion.is-met { color: #0f5132; }
+.gate-criterion.is-not-met { color: #842029; }
+.confusion-table { border-collapse: collapse; font-size: 12px; }
+.confusion-table th, .confusion-table td { border: 1px solid #e9ecef; padding: 3px 7px; }
+.confusion-table th { background: #f8f9fa; font-size: 10px; text-transform: uppercase; color: #6c757d; }
+.confusion-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.confusion-table td.confused { background: #fff3cd; font-weight: 700; }
+.confusion-table tfoot td { background: #f8f9fa; font-weight: 700; }
+.obs-rates { display: flex; gap: 14px; flex-wrap: wrap; font-size: 11px; color: #495057; }
+.obs-rates b { color: #212529; }
+.obs-row-list { margin: 0; padding-left: 18px; font-size: 11px; color: #495057; }
+
 /* Printing the Report must not print the shell: the sidebar, the tab bar and any open
    modal are chrome. Only the active tab panel reaches paper (Report is the intended one). */
 @media print {
@@ -409,5 +436,6 @@ th { background: #f1f3f5; font-weight: 600; color: #495057; }
     .tab-panel:not(.is-active) { display: none !important; }
     .report-page { max-width: none; padding: 0; }
     .report-section { break-inside: avoid; }
+    .obs-validation { break-inside: avoid; }
     .prov-badge { border: 1px solid #adb5bd; }
 }
