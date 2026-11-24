@@ -11,6 +11,7 @@ import { normalizeDeterrence } from './demandmodel.js';
 import { normalizeOperatingModel } from './operatingModel.js';
 import { normalizeSegmentTimes } from './segmentTimes.js';
 import { normalizeObservations } from './observations.js';
+import { normalizeDutyRules, routeStopIdsIn } from './workspaceMigrations.js';
 
 export function buildWorkspacePayload() {
     // v7: persisted through the same normalisers the load path uses, so a saved
@@ -24,7 +25,7 @@ export function buildWorkspacePayload() {
         activeDayTypeId: state.activeDayTypeId,
         vehicleLibrary: state.vehicleLibrary
     });
-    return {
+    const payload = {
         schemaVersion: SCHEMA_VERSION,
         workspaceName: (state.allMyWorkspaces.find(w => w.id === state.activeWorkspaceId) || {}).name || "Workspace",
         stopDatabase: state.stopDatabase,
@@ -71,4 +72,13 @@ export function buildWorkspacePayload() {
         allocationSensitivity: state.allocationSensitivity ?? 5,
         _migratedBeta0_2_3_1: state._migratedBeta0_2_3_1 || false
     };
+    // v17: the department's shift rules, written ONLY once somebody has typed them. A blank or
+    // untouched workspace must not claim figures nobody entered — that is what keeps an older file's
+    // byte-identical load honest, and it is why the key is conditional here rather than always
+    // present like `observations`. Normalised on the way out through the engine's own rule
+    // normaliser, so an editor bug cannot persist a limit the duties engine would refuse. Derived
+    // blocks and duties are never written: they are recomputed from these rules on every read.
+    const dutyRules = normalizeDutyRules(state.dutyRules, routeStopIdsIn(state.operators));
+    if (dutyRules) payload.dutyRules = dutyRules;
+    return payload;
 }

@@ -29,6 +29,7 @@ import { normalizeSegmentTimes } from './segmentTimes.js';
 import { normalizeFareCollection } from './dwellModel.js';
 import { normalizeStopDwell, endStopIds } from './stopDwell.js';
 import { normalizeObservations } from './observations.js';
+import { normalizeRules } from './duties.js';
 
 // Each entry migrates a payload FROM the numbered version TO the next one.
 //
@@ -162,6 +163,22 @@ const PAYLOAD_MIGRATIONS = {
         if (!('observations' in payload)) return payload;
         payload.observations = normalizeObservations(payload.observations);
         return payload;
+    },
+    // v16 -> v17: the department's SHIFT RULES (2.5.0). INERT and, on an old payload, ABSENT: the key
+    // is only normalised when it is already there, so a v16 file comes out of this step
+    // byte-identical instead of gaining a block nobody typed. Nothing in the model reads the rules,
+    // so no number can move; a block that IS there is repaired (junk minutes dropped back to the
+    // engine's defaults, a relief stop that is on no route dropped, unknown fields dropped) because
+    // a persisted rule has no other legal form. The normaliser is the engine's own — duties.js files
+    // DEFAULT_DUTY_RULES and normalizeRules() — so this module never keeps a second opinion about
+    // what a legal rule is.
+    16: (payload) => {
+        if (!payload || typeof payload !== 'object') return payload;
+        if (!('dutyRules' in payload)) return payload;
+        const clean = normalizeDutyRules(payload.dutyRules, routeStopIdsIn(payload.operators));
+        if (clean) payload.dutyRules = clean;
+        else delete payload.dutyRules;
+        return payload;
     }
 };
 
@@ -243,7 +260,70 @@ export function migrateWorkspacePayload(parsed) {
     if ('observations' in parsed) {
         parsed.observations = normalizeObservations(parsed.observations);
     }
+    // v17: the same rule one version later, for the same reason. A present duty-rules block is
+    // repaired on EVERY load path (junk minutes, relief stops that are on no route, unknown fields);
+    // an absent one stays absent, which hydration.js reads as `null` = "uncalibrated, use the engine's
+    // defaults". Adding the key here would make an old workspace claim figures nobody entered.
+    if ('dutyRules' in parsed) {
+        const clean = normalizeDutyRules(parsed.dutyRules, routeStopIdsIn(parsed.operators));
+        if (clean) parsed.dutyRules = clean;
+        else delete parsed.dutyRules;
+    }
     return parsed;
+}
+
+/**
+ * Every stop id any route in the workspace visits.
+ *
+ * A relief stop is a place a bus actually stands, so a rule that names a stop no route serves can
+ * only be a typo or a leftover from a deleted route. The normaliser keeps the ids in this set and
+ * drops the rest, which is what makes "relief stops only ids that exist on the route(s)" true of
+ * every payload that comes through here — old, imported, hand-edited or freshly saved.
+ *
+ * Reads `stopRefs`, which is the stored shape by the time a payload can have a relief list at all: duty
+ * rules arrived in v17, and hydration.js converts a legacy `stopIds` list after the migration runs.
+ */
+export function routeStopIdsIn(operators) {
+    const ids = new Set();
+    for (const opKey of Object.keys((operators && typeof operators === 'object') ? operators : {})) {
+        const routes = operators[opKey] && operators[opKey].routes;
+        if (!routes || typeof routes !== 'object') continue;
+        for (const routeKey of Object.keys(routes)) {
+            const refs = routes[routeKey] && routes[routeKey].stopRefs;
+            if (!Array.isArray(refs)) continue;
+            for (const ref of refs) {
+                if (ref && ref.id) ids.add(String(ref.id));
+            }
+        }
+    }
+    return ids;
+}
+
+/**
+ * The persisted duty-rules block, normalised. `null` when there is no block at all.
+ *
+ *     normalizeDutyRules(state.dutyRules, routeStopIdsIn(state.operators))
+ *     -> { maxDrivingMin, maxSpreadMin, breakMin, breakAfterMin, reliefStops } | null
+ *
+ * The five numbers and the stop list come from duties.normalizeRules(), so the shape the workspace
+ * stores and the rules the engine applies are the SAME function's output: a limit the engine would
+ * refuse cannot be persisted, and a persisted limit is applied exactly as saved. On top of that this
+ * drops the fields 2.5.0 does not persist (`turnaroundMin`, anything unknown) and every relief stop
+ * that exists on no route. Absent (`null`), not-a-block and an unusable block are all `null`: the
+ * differences between them are invisible to a reader — all three mean "no figures typed yet, use the
+ * engine's uncalibrated defaults" — and inventing a block would make a v16 workspace claim rules.
+ */
+export function normalizeDutyRules(raw, allowedStopIds = null) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const rules = normalizeRules(raw);
+    const reliefStops = rules.reliefStops.filter(id => !allowedStopIds || allowedStopIds.has(String(id)));
+    return {
+        maxDrivingMin: rules.maxDrivingMin,
+        maxSpreadMin: rules.maxSpreadMin,
+        breakMin: rules.breakMin,
+        breakAfterMin: rules.breakAfterMin,
+        reliefStops
+    };
 }
 
 // Carry v9's per-route { start, end } onto the route's own end stops. The old pair meant "at the
