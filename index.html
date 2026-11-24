@@ -494,6 +494,22 @@
                         </div>
                     </header>
 
+                    <!-- 2.4.4: the two money numbers are the department's, not the model's. Typed here,
+                         held in this page's memory ONLY — no schema field, no workspace write, no reload
+                         survival. Both start blank, and while either is blank every cost column keeps
+                         its dash rather than printing a figure nobody typed. -->
+                    <div class="cost-assumptions" id="costAssumptions">
+                        <span class="field-label">Cost assumptions</span>
+                        <label class="cost-field">₽ per vehicle-km
+                            <input id="costPerVehicleKm" type="number" min="0" step="0.01" inputmode="decimal" placeholder="—" autocomplete="off">
+                        </label>
+                        <label class="cost-field">₽ per passenger
+                            <input id="farePerPassenger" type="number" min="0" step="0.01" inputmode="decimal" placeholder="—" autocomplete="off">
+                        </label>
+                        <span class="cost-note">session assumption — uncalibrated, not saved in the workspace</span>
+                        <span class="cost-status" id="costAssumptionStatus"></span>
+                    </div>
+
                     <nav class="subview-nav" id="answerSubnav" aria-label="Answer view">
                         <button class="subview-btn is-active" data-subview="stop" aria-selected="true">Stop</button>
                         <button class="subview-btn" data-subview="route" aria-selected="false">Route</button>
@@ -509,6 +525,11 @@
 
                     <div class="subview-panel" id="subview-route" data-subview="route" role="region" aria-label="Route answers" aria-hidden="true">
                         <div id="routeTableHost" class="answers-host"></div>
+
+                        <!-- 2.4.4 (measured half): the observed-vs-predicted read-out. It compares the
+                             department's own counts with the projection the table above just printed, and
+                             it says in words that the gate is NOT passed. Filled by tabs.js. -->
+                        <div id="obsValidationHost" class="answers-host"></div>
 
                         <!-- 2.4.3/2.4.6: the existing route-insights panel, moved verbatim.
                              Every id is unchanged and render.js keeps filling it through updateUI(). -->

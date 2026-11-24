@@ -134,7 +134,11 @@ import { openObservationEditor } from './observationEditor.js';
 import { observationKey, normalizeObservation, normalizeObservations, listObservations,
          coverage, routeLegs, validateObservation } from './observations.js';
 import { hasSaveHandler } from './persistence.js';
-import { TABS, ANSWER_SUBVIEWS, applyTab, applyAnswerSubview, reportHtml } from './tabs.js';
+import { TABS, ANSWER_SUBVIEWS, applyTab, applyAnswerSubview, reportHtml,
+         routeTableHtml, routeCost, routeOperatingCost, readCostAssumptions,
+         getCostAssumptions, setCostAssumptions, installCostSeam,
+         observedVsPredicted, validationReadoutHtml, COST_ASSUMPTION_NOTE } from './tabs.js';
+import { GATE_ID } from './loadValidation.js';
 import { buildRoutePath, positionAtKm, tripMinutes, busStateAt, busesOnRoute,
          stopArrivalMinutes, previewSummary, peakConcurrency, routeMinutes, progressAtMinute,
          routeFleet } from './busKinematics.js';
@@ -3986,6 +3990,208 @@ async function tabShellSuites() {
     });
 }
 
+// ── Suite: 2.4.4 wiring — the cost seam and the observed-vs-predicted read-out ──
+// These run the wiring the planner actually gets: the two typed figures decide whether a cost
+// exists at all, the Answers table and the Report read the SAME seam, and the validation read-out
+// refuses to declare the gate passed whether or not any row exists. Every report below comes from
+// buildRouteCapacity() — the function the route panel calls — not from a hand-typed figure.
+async function wireSuites() {
+    const saved = {
+        operators: state.operators,
+        stopDatabase: state.stopDatabase,
+        segmentTimes: state.segmentTimes,
+        vehicleLibrary: state.vehicleLibrary,
+        observations: state.observations,
+        period: state.period,
+        activeDayTypeId: state.activeDayTypeId
+    };
+    const restore = () => Object.assign(state, saved);
+
+    // A real route: two stops 6.7 km apart, eight departures a day, 90 riders wanting to travel,
+    // one vehicle with places. Nothing here is a demand number the app would print — it is the
+    // smallest setting in which the published functions have something to say.
+    state.stopDatabase = {
+        a: { lat: 54.70, lon: 55.95, name: 'A' },
+        b: { lat: 54.76, lon: 55.95, name: 'B' }
+    };
+    state.segmentTimes = {};
+    state.period = 'daily';
+    state.observations = {};
+    state.vehicleLibrary = [normalizeVehicle({ id: 'veh_wire', name: 'Wire test bus', seated: 20, standingAreaM2: 20 })];
+    const route = {
+        stopRefs: [{ id: 'a', isEndStop: true }, { id: 'b', isEndStop: true }],
+        service: { base: { mode: 'headway', headwayMin: 60, span: [420, 900], vehicleId: 'veh_wire' } }
+    };
+    state.operators = { op: { visible: true, routes: { '39': route } } };
+
+    const departures = [];
+    for (let m = 420; m < 900; m += 60) departures.push(m);
+    const od = {
+        legs: [{ index: 0, stopIds: ['a', 'b'] }],
+        stopBoardings: { 0: { a: 90 } },
+        stopAlightings: { 0: { b: 90 } },
+        allocFloat: { a: { b: 90 } },
+        capacityWindow: { startMin: 0, lengthMin: 1440 },
+        departureMinutes: departures
+    };
+    const capacityReport = buildRouteCapacity('op', '39', od);
+
+    check('2.4.4 wiring', 'the cost fixture is the panel\'s own capacity report, not a typed figure', () => {
+        assert(capacityReport.available === true, `the fixture report is unavailable: ${capacityReport.reason}`);
+        assert(capacityReport.service.departuresPerDay === departures.length,
+            `${capacityReport.service.departuresPerDay} departures/day, expected ${departures.length}`);
+        assert(capacityReport.loads.totals.boarded > 0, 'nobody boards, so there would be nothing to price');
+        assert(capacityReport.fleet.vehicles >= 1, 'the report carries no fleet');
+        return `${capacityReport.service.departuresPerDay} departures/day · ${capacityReport.loads.totals.boarded} boarded · ${capacityReport.fleet.vehicles} vehicles`;
+    });
+
+    check('2.4.4 wiring', 'with blank assumptions a route stays [not priced], and says which figure is missing', () => {
+        setCostAssumptions({ costPerVehicleKm: '', farePerPassenger: '' });
+        const blank = routeOperatingCost('op', '39', capacityReport);
+        assert(blank.unpriced === true, `blank assumptions were priced: ${JSON.stringify(blank).slice(0, 120)}`);
+        assert(blank.cost === undefined, 'an unpriced result must not carry a cost');
+        assert(/cost per vehicle-km/.test(blank.reason), `the reason must name the missing rate: ${blank.reason}`);
+
+        // A blank fare is not a free service, and a zero rate is not a cheap one: both are refused.
+        setCostAssumptions({ costPerVehicleKm: 95 });
+        const noFare = routeOperatingCost('op', '39', capacityReport);
+        assert(noFare.unpriced === true && /fare/.test(noFare.reason), `a rate with no fare was priced: ${JSON.stringify(noFare).slice(0, 120)}`);
+        setCostAssumptions({ costPerVehicleKm: 0, farePerPassenger: 30 });
+        assert(routeOperatingCost('op', '39', capacityReport).unpriced === true, 'a zero rate was priced');
+        setCostAssumptions({ costPerVehicleKm: 95, farePerPassenger: -1 });
+        assert(routeOperatingCost('op', '39', capacityReport).unpriced === true, 'a negative fare was priced');
+
+        // The seam on the page is the same decision.
+        setCostAssumptions({ costPerVehicleKm: '', farePerPassenger: '' });
+        installCostSeam();
+        const seam = window.getRouteOperatingCost('op', '39');
+        assert(seam && seam.unpriced === true, 'the installed seam priced a route with no assumptions');
+        assert(readCostAssumptions().ok === false, 'the reader accepted blank figures');
+        return `blank → unpriced · rate only / zero rate / negative fare all refused · ${COST_ASSUMPTION_NOTE}`;
+    });
+
+    check('2.4.4 wiring', 'with 95 and 30 the route is priced from its own km, departures and passengers', () => {
+        setCostAssumptions({ costPerVehicleKm: 95, farePerPassenger: 30 });
+        const priced = routeOperatingCost('op', '39', capacityReport);
+        assert(priced.ok === true, `a priced route was refused: ${priced.reason}`);
+        assert(priced.inputs.costPerVehicleKm === 95 && priced.inputs.farePerPassenger === 30,
+            `the typed figures must be echoed: ${JSON.stringify(priced.inputs)}`);
+        assert(priced.vehicleKm > 0 && priced.cost > 0, `vehicle-km ${priced.vehicleKm}, cost ${priced.cost}`);
+        assert(Math.abs(priced.cost - priced.vehicleKm * 95) < 1e-9,
+            `cost ${priced.cost} is not vehicle-km × 95 (${priced.vehicleKm * 95})`);
+        const expectedRecovery = (30 * priced.passengers.count) / priced.cost;
+        assert(Math.abs(priced.fareboxRecovery - expectedRecovery) < 1e-12,
+            `recovery ${priced.fareboxRecovery} is not fare revenue ÷ cost (${expectedRecovery})`);
+        assert(priced.fareboxRecovery > 0 && priced.fareboxRecovery < 1, 'recovery must be a fraction of the cost');
+        assert(priced.warnings.length === 0, `a whole-day report must not warn: ${priced.warnings.join(' | ')}`);
+        return `${Math.round(priced.vehicleKm)} vehicle-km · ₽${Math.round(priced.cost)} · recovery ${(priced.fareboxRecovery * 100).toFixed(1)}%`;
+    });
+
+    check('2.4.4 wiring', 'clearing one figure returns the route to unpriced, on the seam too', () => {
+        setCostAssumptions({ costPerVehicleKm: 95, farePerPassenger: 30 });
+        assert(routeOperatingCost('op', '39', capacityReport).ok === true, 'the route is not priced to begin with');
+        setCostAssumptions({ farePerPassenger: '' });
+        const cleared = routeOperatingCost('op', '39', capacityReport);
+        assert(cleared.unpriced === true, 'clearing the fare left the route priced');
+        assert(window.getRouteOperatingCost('op', '39').unpriced === true, 'the seam did not follow the cleared figure');
+        assert(getCostAssumptions().farePerPassenger === '', 'the cleared figure was kept');
+        return 'priced → blank fare → unpriced again';
+    });
+
+    check('2.4.4 wiring', 'the Answers table and the Report print the same cost for the same route', () => {
+        setCostAssumptions({ costPerVehicleKm: 95, farePerPassenger: 30 });
+        const previousSeam = window.getRouteOperatingCost;
+        // One seam, one function — the real one — with the report this test already built handed to
+        // it. In the app the seam builds that report from the active window instead.
+        window.getRouteOperatingCost = (opKey, routeKey) => routeOperatingCost(opKey, routeKey, capacityReport);
+        try {
+            const priced = routeOperatingCost('op', '39', capacityReport);
+            const row = {
+                opKey: 'op', routeKey: '39', category: 'current', active: false, available: true, reason: '',
+                windowLabel: 'Whole day', windowClock: 'all day',
+                riders: 90, boardings: capacityReport.loads.totals.boarded, peakLoad: 11,
+                loadFactor: 0.55, unmet: 0, vehicles: capacityReport.fleet.vehicles,
+                busHours: 0, capacityPerRun: capacityReport.capacityPerRun
+            };
+            const data = {
+                ready: true, reason: '',
+                period: { id: 'daily', label: 'Whole day', clock: 'all day', emoji: '' },
+                routes: [row], records: [], routeCount: 1, stopCount: 0
+            };
+            const answers = routeTableHtml(data);
+            const report = reportHtml({ meta: { period: 'Whole day' }, network: [], assumptions: [], routeRows: [row], stopRows: [] });
+            const costText = Math.round(priced.cost).toLocaleString();
+            const recoveryText = `${Math.round(priced.fareboxRecovery * 100)}%`;
+            assert(answers.includes(costText), `the Answers table does not show ${costText}`);
+            assert(report.includes(costText), `the Report does not show ${costText}`);
+            assert(answers.includes(recoveryText) && report.includes(recoveryText),
+                `recovery ${recoveryText} is not printed on both surfaces`);
+            assert(/prov-assumed/.test(answers), 'the priced column carries no assumption badge');
+            assert(/prov-assumed/.test(report), 'the priced report column carries no assumption badge');
+            assert(routeCost(row).text === costText, `routeCost() disagrees with the table it feeds: ${routeCost(row).text}`);
+            return `both surfaces: ₽${costText} · ${recoveryText} · rate badged assumed`;
+        } finally {
+            window.getRouteOperatingCost = previousSeam;
+        }
+    });
+
+    check('2.4.4 wiring', 'with no observations the read-out says the 2.4.4 gate is NOT PASSED, and why', () => {
+        state.observations = {};
+        const result = observedVsPredicted({ routeObjects: new Map([['op||39', route]]), capacityReports: new Map([['op||39', capacityReport]]) });
+        assert(result.ready === false, 'an empty observation table produced a report');
+        assert(result.gate && result.gate.passed === false, 'the gate claimed to be passed with no rows');
+        assert(result.gate.id === GATE_ID, `gate id ${result.gate.id}`);
+        const html = validationReadoutHtml(result);
+        assert(/2\.4\.4 — NOT PASSED/.test(html), 'the read-out does not state the gate verdict in words');
+        assert(/no observed loads have been entered/i.test(html), 'the read-out does not give the reason');
+        assert(/Nothing synthetic is substituted/.test(html), 'the read-out does not refuse to substitute rows');
+        assert(!/confusion-table/.test(html), 'a matrix of zeros was shown for an empty table');
+        assert(/gate-criteria/.test(html), 'the blocking criteria are not listed');
+        assert(/prov-uncalibrated/.test(html), 'the read-out is not badged uncalibrated');
+        return `${GATE_ID} — NOT PASSED, reason given, no matrix, ${result.gate.blocking.length} blocking criteria`;
+    });
+
+    check('2.4.4 wiring', 'a fabricated in-memory row produces a 6x6 matrix, and the gate still says NOT PASSED', () => {
+        // Rows live in a local object only: nothing here is written to state or a workspace.
+        const departure420 = (capacityReport.loads.departures || []).find(d => d.minute === 420);
+        assert(departure420, 'the fixture report has no 07:00 departure');
+        const stopRow = (departure420.legs[0].stops || []).find(s => s.stopId === 'a');
+        assert(stopRow && Number.isFinite(stopRow.level), 'the model projects no level at stop a');
+        const observedLevel = stopRow.level;
+        const wrongLevel = observedLevel === 5 ? 1 : 5;
+        const rowKey = (legIndex, stopId, departureMin) => observationKey({ opKey: 'op', routeKey: '39', legIndex, stopId, departureMin });
+        const observations = {
+            [rowKey(0, 'a', 420)]: { level: observedLevel },   // agrees with the model
+            [rowKey(0, 'a', 480)]: { level: wrongLevel },      // deliberately does not
+            [rowKey(0, 'nope', 560)]: { level: 3 }             // cannot be joined at all
+        };
+        state.observations = normalizeObservations(observations);
+        assert(Object.keys(state.observations).length === 3, `expected 3 stored rows, got ${Object.keys(state.observations).length}`);
+
+        const result = observedVsPredicted({ routeObjects: new Map([['op||39', route]]), capacityReports: new Map([['op||39', capacityReport]]) });
+        assert(result.ready === true, `the join produced nothing: ${result.reason}`);
+        assert(result.coverage.count === 3, `coverage ${result.coverage.count}, expected 3`);
+        assert(result.agreement.scored === 2, `scored ${result.agreement.scored}, expected 2`);
+        assert(result.unscorable.length === 1, `unscorable ${result.unscorable.length}, expected 1`);
+        assert(result.agreement.exact === 1, `exact ${result.agreement.exact}, expected 1`);
+        const counts = result.confusion.counts;
+        assert(counts.length === 6 && counts.every(row => row.length === 6), 'the matrix is not 6x6');
+        assert(counts.flat().reduce((a, b) => a + b, 0) === 2, 'the matrix does not hold the scored rows');
+        assert(result.gate.passed === false, 'the gate claimed to be passed');
+        const html = validationReadoutHtml(result);
+        assert(/confusion-table/.test(html), 'the read-out does not print the matrix');
+        assert(/2\.4\.4 — NOT PASSED/.test(html), 'the read-out dropped the gate verdict');
+        assert(/within ±1/.test(html) && /exact/.test(html), 'the read-out omits one of the two rates');
+        assert(/below capacity/.test(html) && /at\/above capacity/.test(html), 'the read-out omits the saturated split');
+        assert(/5\+/.test(html), 'the read-out omits the 5+ column');
+        assert(/could not be scored/.test(html), 'an unjoinable row was dropped silently');
+        assert(/prov-uncalibrated/.test(html), 'the read-out is not badged uncalibrated');
+        return `3 rows → 2 scored (1 exact), 1 unscorable · 6x6 matrix · ${GATE_ID} NOT PASSED`;
+    });
+
+    restore();
+}
+
 // ── Suites that need the real data ───────────────────────────────
 let gridOk = false;
 
@@ -4166,6 +4372,7 @@ async function accessorSuites() {
 
     await codecSuites();
     await tabShellSuites();
+    await wireSuites();
 
     window.__RESULT = { mode: 'compare', pass, fail, failures };
     finish(`${pass} passed, ${fail} failed${fail ? ' — see failures above' : ''}.`);
