@@ -18,8 +18,11 @@
     .fail { color: #ff9b9b; font-weight: 600; }
     code { color: #9ecbff; font-size: 12px; }
     .stage { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
-    /* A stand-in for the Leaflet map: a positioned box whose size the panel measures. */
-    #fakeMap { position: relative; flex: 0 0 auto; width: 760px; height: 380px; background:
+    /* A stand-in for the Leaflet map: a positioned box whose size the panel measures. The map is
+       positioned by CSS (absolute), as the app's #map is, not by an inline style - the panel must
+       leave that alone or the container collapses to zero height. */
+    #fakeMapBox { position: relative; flex: 0 0 auto; width: 760px; height: 380px; }
+    #fakeMap { position: absolute; inset: 0; background:
         repeating-linear-gradient(0deg, #1b2029 0 39px, #20262f 39px 40px),
         repeating-linear-gradient(90deg, #1b2029 0 39px, #20262f 39px 40px); border: 1px solid #2a2f3a; }
     #fakeMap::after { content: 'fake map container (no Leaflet)'; position: absolute; right: 6px; bottom: 4px; color: #55606f; font-size: 11px; }
@@ -35,7 +38,7 @@ No Leaflet, no model numbers: this page is about the panel, not the timetable.</
 <table><thead><tr><th>Check</th><th>Result</th><th>Detail</th></tr></thead><tbody id="rows"></tbody></table>
 
 <div class="stage">
-    <div id="fakeMap"></div>
+    <div id="fakeMapBox"><div id="fakeMap"></div></div>
     <div id="animationPanelHost"></div>
 </div>
 
@@ -297,6 +300,15 @@ async function run() {
         assert(document.querySelectorAll('.leaflet-marker-icon, .leaflet-div-icon').length === 0, 'no per-vehicle marker may exist');
         const rect = overlay.getBoundingClientRect();
         return `${rect.width}×${rect.height} canvas, z-index ${getComputedStyle(overlay).zIndex}`;
+    });
+
+    await record('a map positioned by CSS keeps its position and its height', () => {
+        const container = document.getElementById('fakeMap');
+        const rect = container.getBoundingClientRect();
+        assert(getComputedStyle(container).position === 'absolute', `the fixture must stay CSS-positioned, is ${getComputedStyle(container).position}`);
+        assert(!container.style.position, `the panel must not set an inline position, found "${container.style.position}"`);
+        assert(rect.height > 0 && rect.width > 0, `the container must keep its box, got ${rect.width}×${rect.height}`);
+        return `inline position left empty; ${Math.round(rect.width)}×${Math.round(rect.height)} box survives the mount`;
     });
 
     await record('the overlay canvas receives the vehicle dots', () => {

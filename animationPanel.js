@@ -668,8 +668,9 @@ export function mountAnimationPanel(host, options = {}) {
     // One canvas, in the map's own container coordinate system, so `latLngToContainerPoint` and the
     // canvas agree by construction. It is the container rather than a Leaflet pane on purpose: a pane
     // is translated while panning, and the projection is not, so a pane-anchored canvas would drift a
-    // pane's worth of pixels. A Leaflet container is already `position: relative`; the patch below is
-    // for a fake or a restyled container, and it is reverted on destroy.
+    // pane's worth of pixels. A Leaflet container is already positioned — relative, or absolute as the
+    // app's #map is; the patch below is only for a container the browser computes as static, and it is
+    // reverted on destroy.
     //
     // During Leaflet's ~250 ms zoom ANIMATION the projection is the pre-zoom one while the tiles are
     // scaled on screen, so dots can sit a few pixels out until `zoom`/`zoomend`; every one of those
@@ -686,7 +687,15 @@ export function mountAnimationPanel(host, options = {}) {
         canvas.setAttribute('aria-hidden', 'true');
         if (canvas.style) canvas.style.pointerEvents = 'none';   // belt and braces with the CSS
 
-        if (container.style && (!container.style.position || container.style.position === 'static')) {
+        // The container may be positioned by a stylesheet rather than inline: the app's #map is
+        // absolute in styles.css. Patching on the inline value alone rewrote that to relative and
+        // collapsed the map to zero height. Judge the position the browser actually computed.
+        const view = containerDoc.defaultView;
+        const computed = view && typeof view.getComputedStyle === 'function'
+            ? view.getComputedStyle(container)
+            : null;
+        const effectivePosition = computed ? computed.position : (container.style.position || '');
+        if (container.style && (!effectivePosition || effectivePosition === 'static')) {
             containerOriginalPosition = container.style.position || '';
             container.style.position = 'relative';
             positionPatched = true;
