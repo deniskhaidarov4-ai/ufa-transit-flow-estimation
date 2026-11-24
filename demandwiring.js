@@ -49,6 +49,11 @@ export const DEFAULT_DECAY = 1.3;
 //
 // The cache signature carries the form, so switching it can never serve a matrix computed under the
 // other one - the same trap the decay exponent was fixed for.
+// Declared BEFORE the first initialDeterrence() call: a const referenced from a function that
+// runs during module initialisation sits in the temporal dead zone, the read throws, and the
+// catch returned "nothing stored" on every page load (the bug behind the non-persisting peak).
+const STORED_DETERRENCE_KEY = 'ufa.deterrence.v1';
+
 let _deterrence = initialDeterrence();
 
 function initialDeterrence() {
@@ -58,7 +63,13 @@ function initialDeterrence() {
         const params = new URLSearchParams(window.location.search);
         const form = params.get('deterrence');
         if (form === 'power') return { form: 'power' };
-        if (form !== 'peaked') return base;
+        if (form !== 'peaked') {
+            // No shareable parameter: fall back to the planner's last choice, remembered in
+            // localStorage. It is a UI preference, NOT workspace data - it must never end up in an
+            // export or in the schema (AGENTS.md: the switch is a hypothesis, not a setting).
+            const stored = storedDeterrence();
+            return stored || base;
+        }
         const peakMin = Number(params.get('peak'));
         const decay = Number(params.get('decay'));
         // A URL peak equal to the placeholder is not an explicit choice: the writer omits it, so a
@@ -72,6 +83,44 @@ function initialDeterrence() {
     } catch (e) {
         return base;
     }
+}
+
+// The planner's last decay choice, remembered across reloads. localStorage rather than the
+// workspace: a shared link still carries the form explicitly, and an exported file stays free of a
+// runtime preference. Guarded because Node, file:// and private modes can all refuse storage.
+function storedDeterrence() {
+    try {
+        if (typeof localStorage === 'undefined') return null;
+        const raw = localStorage.getItem(STORED_DETERRENCE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || (parsed.form !== 'peaked' && parsed.form !== 'power')) return null;
+        if (parsed.form === 'power') return { form: 'power' };
+        const peakMin = Number(parsed.peakMin);
+        const decay = Number(parsed.decay);
+        return {
+            form: 'peaked',
+            peakMin: Number.isFinite(peakMin) && peakMin > 0 ? peakMin : undefined,
+            decay: Number.isFinite(decay) && decay > 0 ? decay : undefined
+        };
+    } catch (e) {
+        return null;
+    }
+}
+
+function rememberDeterrence(request) {
+    try {
+        if (typeof localStorage === 'undefined') return;
+        const form = request && request.form === 'peaked' ? 'peaked' : 'power';
+        const stored = { form };
+        if (form === 'peaked') {
+            const peakMin = Number(request.peakMin);
+            const decay = Number(request.decay);
+            if (Number.isFinite(peakMin) && peakMin > 0) stored.peakMin = peakMin;
+            if (Number.isFinite(decay) && decay > 0) stored.decay = decay;
+        }
+        localStorage.setItem(STORED_DETERRENCE_KEY, JSON.stringify(stored));
+    } catch (e) { /* storage refused: the URL still carries the choice */ }
 }
 
 /**
@@ -142,6 +191,7 @@ export function setDeterrence(next) {
     const changed = deterrenceSignature(resolved) !== deterrenceSignature(_deterrence)
         || observedAnchorSignature() !== deterrenceSignature(anchoredDeterrence(resolved));
     _deterrence = resolved;
+    rememberDeterrence(resolved);
     if (changed) _cache = { sig: null, result: null };
     return getDeterrence();
 }

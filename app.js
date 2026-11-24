@@ -592,7 +592,10 @@ function refreshDeterrenceUI() {
     const peaked = d.form === 'peaked';
     formSel.value = peaked ? 'peaked' : 'power';
     if (decayEl && document.activeElement !== decayEl) decayEl.value = d.decay ?? 0.05;
-    if (peakEl && document.activeElement !== peakEl) peakEl.value = peaked ? (d.peakMin ?? '') : '';
+    // Keep the typed peak on screen while the previous form is selected: clearing it here meant
+    // that switching away and back silently reset a measured 25 to the 15 placeholder. On a fresh
+    // load the stored preference already supplies the value.
+    if (peakEl && document.activeElement !== peakEl && peaked) peakEl.value = d.peakMin ?? '';
     if (peakEl) peakEl.disabled = !peaked;
     if (decayEl) decayEl.disabled = !peaked;
 
