@@ -1,6 +1,7 @@
 import { state } from './state.js';
 import { map, updateAllLayerVisibilities, drawAllRoutes } from './map.js';
 import { saveState } from './firebase.js';
+import { normalizeRouteService } from './operatingModel.js';
 
 window.selectRoute = function(op, rte) {
     if (state.isViewingShared) return; 
@@ -147,7 +148,11 @@ window.createNewRoute = function() {
         creator: state.currentUserEmail || "",
         category: "current",
         color: "#0d6efd",
-        annualRidership: 0
+        annualRidership: 0,
+        // A new route opens on fleet-derived service with ONE bus (owner, 2026-02-20): the fleet
+        // is the thing a depot knows, and the frequency is the answer. It can be changed in
+        // the route service editor like any other mode; this is only the starting point.
+        service: normalizeRouteService({ mode: 'fleet', fleetSize: 1 })
     };
     
     state.activeOperatorName = targetOp;

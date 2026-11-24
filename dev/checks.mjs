@@ -407,6 +407,13 @@ check('capacity reaches the allocation: each departure carries a head count, and
     assert.ok(w.entries.every(e => Math.abs(e.weight - 0.25) < 1e-12), 'a quarter each over four gaps');
     assert.ok(Math.abs(w.entries.reduce((s, e) => s + e.weight, 0) + w.tailWeight - 1) < 1e-12,
         'weights plus the tail must tile the window');
+    // A departure exactly at the window start used to get weight 0, so the first bus of every
+    // route carried nobody. It now borrows the following gap as a lead interval (owner, 2026-02-20).
+    const atStart = departureWeights([420, 430, 440], { startMin: 420, lengthMin: 60 });
+    assert.ok(atStart.entries[0].weight > 0,
+        `the first departure at the window start must carry riders, got ${atStart.entries[0].weight}`);
+    assert.ok(Math.abs(atStart.entries.reduce((s, e) => s + e.weight, 0) + atStart.tailWeight - 1) < 1e-12,
+        'the lead interval must still tile the window exactly once');
 
     const legs = [{ legIndex: 0, stops: ['A', 'B', 'C'], board: { A: 240 }, alight: { C: 240 } }];
     const vehicle = { seated: 20, capacity: 40 };

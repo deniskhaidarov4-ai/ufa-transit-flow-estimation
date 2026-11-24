@@ -9,6 +9,8 @@ import { expandDepartures, waitPenaltyMinutes } from './serviceSchedule.js';
 import { MINUTES_PER_DAY } from './demandProfiles.js';
 import { DEFAULT_PERIODS } from './periods.js';
 import { normalizeFareCollection, dwellMapFromFlows } from './dwellModel.js';
+import { buildRouteProfile } from './routeProfile.js';
+import { routeDwell } from './stopDwell.js';
 
 export function getValidSegments(routeStopRefs) {
     if (!Array.isArray(routeStopRefs)) return [];
@@ -489,7 +491,21 @@ function solveAllocations(matrixOverride = null, options = {}) {
             let waitPenalty = Infinity;
             let waitState = 'no-service';
             if (serviceSpec) {
-                const departureList = expandDepartures(serviceSpec, { cycleMinutes: options.cycleMinutes?.[routeKey] });
+                // A fleet-derived service has no timetable until it knows the cycle: the headway is
+                // the cycle divided by the bus count. The cycle is a property of the route (lap +
+                // standing), NOT of the departures, so it can be computed here from the same profile
+                // and the same routeDwell() the capacity panel uses. Before this, allocation called
+                // expandDepartures() with no cycle, got zero departures, and dropped the route from
+                // the choice set -- so a fleet route showed demand nowhere while the capacity panel
+                // said it had buses (owner, 2026-02-20).
+                let cycleMinutes = options.cycleMinutes?.[routeKey];
+                if (serviceSpec.mode === 'fleet' && !(Number(cycleMinutes) > 0)) {
+                    const fleetProfile = buildRouteProfile(route);
+                    if (fleetProfile.path && Number(fleetProfile.path.totalMinutes) > 0) {
+                        cycleMinutes = fleetProfile.path.totalMinutes + routeDwell(route).totalMinutes;
+                    }
+                }
+                const departureList = expandDepartures(serviceSpec, { cycleMinutes });
                 if (departureList.needsCycle) {
                     waitState = 'no-cycle';
                     waitFallbacks++;
@@ -519,8 +535,15 @@ function solveAllocations(matrixOverride = null, options = {}) {
             const legs = [];
             for (const leg of legStops) {
                 const stops = leg.stops;
-                const tStart = {};
-                tStart[stops[0]] = 0;
+                // Time by POSITION, not by stop id. A route may visit the same stop twice (a loop
+                // closes on its own terminus, an out-and-back starts and ends at Уфимский ДОК); a
+                // map keyed by stop id keeps the LAST visit, so the pair terminus -> next stop got
+                // a NEGATIVE journey time (-292 min on route 74). That negative cost made the loop
+                // route the fastest option from its own terminus and starved every other route
+                // serving it: route 167п got 6e-20 of the share and the matrix row read 0 (owner,
+                // 2026-02-20). tAt keeps one time per position, so a pair is always forward.
+                const tAt = new Array(stops.length);
+                tAt[0] = 0;
                 for (let i = 1; i < stops.length; i++) {
                     const seg = leg.segments[i - 1];
                     // Dwell at the stop the bus is LEAVING: a passenger who boards there sits through
@@ -530,8 +553,12 @@ function solveAllocations(matrixOverride = null, options = {}) {
                     const dwellMin = dwellMap && Number.isFinite(dwellMap[dwellKey])
                         ? dwellMap[dwellKey]
                         : waitTimeMin;
-                    tStart[stops[i]] = tStart[stops[i-1]] + (seg.dist / speedKmH) * 60.0 + dwellMin;
+                    tAt[i] = tAt[i - 1] + (seg.dist / speedKmH) * 60.0 + dwellMin;
                 }
+                // Keep a first-visit view for callers that want "time at stop id"; it is NOT used
+                // for pair costs, where only the position is unambiguous.
+                const tStart = {};
+                for (let i = 0; i < stops.length; i++) if (!(stops[i] in tStart)) tStart[stops[i]] = tAt[i];
                 const pairsByPlacePair = {};
                 for (let i = 0; i < stops.length; i++) {
                     const so = stops[i];
@@ -541,7 +568,7 @@ function solveAllocations(matrixOverride = null, options = {}) {
                         const sd = stops[j];
                         const sdPlace = placeOfStop[sd];
                         if (!sdPlace || sdPlace === soPlace) continue;
-                        const T = tStart[sd] - tStart[so];
+                        const T = tAt[j] - tAt[i];
                         const pk = `${soPlace}||${sdPlace}`;
                         if (!pairsByPlacePair[pk]) pairsByPlacePair[pk] = [];
                         pairsByPlacePair[pk].push({ so, sd, T });

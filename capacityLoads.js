@@ -64,13 +64,27 @@ export function departureWeights(departures, window = {}) {
         if (previousBefore == null || earlier > previousBefore) previousBefore = earlier;
     }
 
-    const entries = [];
+    // A bus that departs exactly when the window opens has no gap before it, so the interval
+    // method gave it weight 0 and the first departure of every route carried nobody while the
+    // second carried a full headway (owner, 2026-02-20: "first departures don't have ANY
+    // ridership"). That is a boundary artefact, not absent demand: give the first bus the same
+    // gap as the following one and extend the normaliser by that gap. The window's riders are
+    // unchanged and still tile exactly once; the first bus now carries the riders who were
+    // already waiting when it left. Only applied when no earlier departure exists and there is at
+    // least a second departure to borrow the gap from.
     let previous = previousBefore == null ? start : Math.max(start, previousBefore);
+    let leadGap = 0;
+    if (inside.length > 1 && previous <= start && inside[0] <= start + 1e-9) {
+        leadGap = inside[1] - inside[0];
+        previous = start - leadGap;
+    }
+    const normaliser = length + leadGap;
+    const entries = [];
     for (const minute of inside) {
-        entries.push({ minute, weight: (minute - previous) / length });
+        entries.push({ minute, weight: (minute - previous) / normaliser });
         previous = minute;
     }
-    const tailWeight = inside.length ? (end - inside[inside.length - 1]) / length : 1;
+    const tailWeight = inside.length ? (end - inside[inside.length - 1]) / normaliser : 1;
     return { entries, tailWeight, span: { startMin: start, lengthMin: length, endMin: end } };
 }
 

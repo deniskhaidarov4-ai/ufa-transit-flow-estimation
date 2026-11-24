@@ -572,6 +572,13 @@ check('capacity', 'a window\'s riders become a head count per departure, and the
     assert(close(weights.tailWeight, 0.25, 1e-12), `the last gap is the tail: ${weights.tailWeight}`);
     assert(close(weights.entries.reduce((s, e) => s + e.weight, 0) + weights.tailWeight, 1, 1e-12),
         'weights plus the tail must tile the window exactly once');
+    // 2.4.3.2: a departure exactly at the window start is not structurally empty. It borrows the
+    // following gap as a lead interval, and the weights still tile the window once.
+    const atStart = departureWeights([420, 430, 440], { startMin: 420, lengthMin: 60 });
+    assert(atStart.entries[0].weight > 0,
+        `the first departure at the window start must carry riders, got ${atStart.entries[0].weight}`);
+    assert(close(atStart.entries.reduce((s, e) => s + e.weight, 0) + atStart.tailWeight, 1, 1e-12),
+        'the lead interval must still tile the window exactly once');
 
     // 120 riders board at A and ride to C. Three departures carry 30 each; the tail's 30 riders
     // board the first departure after the window, so they are reported, not placed on a bus here.
