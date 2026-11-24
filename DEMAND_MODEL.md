@@ -691,8 +691,14 @@ window.setDeterrence({ form: 'peaked', peakMin: 15, decay: 0.05 })
 window.getDeterrence()
 ```
 
-Not a workspace field: a persisted setting would reach the schema and every export before it has
-earned its place. The cache signature carries the form, so a switch cannot serve a matrix built under
+Not a session-only switch since **schema v15** (owner, 2026-02-20): an exported workspace must
+reproduce the same numbers for another user in another session, so the choice is persisted as
+`deterrence: { form, peakMin, decay }`. `peakMin: null` means "follow the measured trip length, else
+the 15-minute placeholder" - the anchor stays live instead of freezing today's derived minute, and it
+is deterministic because `modelConstants.observedTripKm` is itself in the workspace. A workspace that
+predates the field has **no opinion**: it loads with the active setting (URL, remembered preference,
+or the default) and pins that setting on its next save. The URL still overrides for a shared link and
+for a legacy file. The cache signature carries the form, so a switch cannot serve a matrix built under
 the other one.
 
 **Anchoring rule.** The two numbers must come from an external figure - the city's typical bus trip

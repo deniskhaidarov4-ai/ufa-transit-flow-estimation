@@ -1,4 +1,5 @@
 import { state, normalizeGhostPopScale } from './state.js';
+import { normalizeDeterrence } from './demandmodel.js';
 import { getInteractionMode, onInteractionModeChange } from './interactionMode.js';
 import './busy.js';
 import { map, drawAllRoutes } from './map.js';
@@ -573,9 +574,10 @@ window.refreshObservedTripStatus = refreshObservedTripStatus;
 //
 // The switch the owner went looking for and could not find: until now the peaked form was
 // reachable only by typing window.setDeterrence(...) or hand-editing the URL, which is not a
-// control, it is a secret. It lives here, next to the trip-length anchor it reads, and it stays a
-// RUNTIME switch: nothing is written into the workspace, so an exported workspace cannot carry an
-// experiment to someone else's machine.
+// control, it is a secret. Since 2.4.3.4 the choice is WORKSPACE DATA (schema 15): an export must
+// reproduce the same numbers for another user in another session, so a saved workspace pins the
+// form and whatever peak/decay it was using. The URL is still an override for a shared link and
+// for a workspace that predates the field; localStorage remains the fallback for a legacy file.
 //
 // The URL is kept in step on purpose. A link that says ?deterrence=peaked is how a comparison gets
 // shared, and a shared link that silently shows different numbers is the failure this project keeps
@@ -628,10 +630,19 @@ function refreshDeterrenceUI() {
     }
 }
 
-function applyDeterrence(next) {
-    if (typeof window.setDeterrence !== 'function') return;
-    const resolved = window.setDeterrence(next);
-    // Write the form back into the URL so a reload and a copied link both mean what is on screen.
+function persistedDeterrence(resolved) {
+    // A measured anchor is stored as null, not as today's derived minute, so the workspace keeps
+    // following the trip length when that measurement is edited. `source: 'observed'` therefore
+    // round-trips through modelConstants.observedTripKm, which is itself persisted.
+    if (!resolved || resolved.form !== 'peaked') return { form: 'power' };
+    return {
+        form: 'peaked',
+        peakMin: resolved.source === 'explicit' && Number(resolved.peakMin) > 0 ? Number(resolved.peakMin) : null,
+        decay: Number(resolved.decay) > 0 ? Number(resolved.decay) : null
+    };
+}
+
+function writeDeterrenceUrl(resolved) {
     try {
         const url = new URL(window.location.href);
         if (resolved.form === 'peaked') {
@@ -653,10 +664,41 @@ function applyDeterrence(next) {
         }
         window.history.replaceState(null, '', url.pathname + (url.search || '') + url.hash);
     } catch (e) { /* file:// or a blocked history API: the switch still works, only the URL lags */ }
+}
+
+function applyDeterrence(next) {
+    if (typeof window.setDeterrence !== 'function') return;
+    const resolved = window.setDeterrence(next);
+    // Write the form back into the URL so a reload and a copied link both mean what is on screen.
+    writeDeterrenceUrl(resolved);
     refreshDeterrenceUI();
     drawAllRoutes(); recalculateModel();
-    // Deliberately no saveState(): the workspace must not learn about a form that has not been accepted.
+    // v15: the workspace owns the choice now, so a change is a workspace change. Saving here is what
+    // makes an export repeatable; without it the next reload would restore the session default and
+    // the workspace would quietly disagree with the screen.
+    state.deterrence = persistedDeterrence(resolved);
+    saveState();
 }
+
+// A loaded workspace (cold load or import) carries its own decay. Applying it must NOT save and must
+// NOT overwrite the remembered session preference, which is only a fallback for legacy files.
+window.applyWorkspaceDeterrence = function(config) {
+    if (typeof window.setDeterrence !== 'function') return;
+    const clean = normalizeDeterrence(config);
+    if (!clean) return;
+    const resolved = window.setDeterrence({
+        form: clean.form,
+        peakMin: clean.peakMin ?? undefined,
+        decay: clean.decay ?? undefined
+    }, { remember: false });
+    writeDeterrenceUrl(resolved);
+    refreshDeterrenceUI();
+};
+
+// Both the cloud and local load paths dispatch this after hydration; import calls the hook directly.
+window.addEventListener('stateUpdated', () => {
+    if (state.deterrence) window.applyWorkspaceDeterrence(state.deterrence);
+});
 
 document.getElementById('deterrenceForm')?.addEventListener('change', (e) => {
     const form = e.target.value === 'peaked' ? 'peaked' : 'power';
@@ -683,6 +725,11 @@ document.getElementById('deterrenceForm')?.addEventListener('change', (e) => {
 });
 window.refreshDeterrenceUI = refreshDeterrenceUI;
 // Run once at load: a ?deterrence=peaked link must announce itself immediately, not after a click.
+// It also seeds the persisted field, so the next save of a workspace that predates schema 15 pins
+// the form that was actually on screen.
+if (typeof window.getDeterrence === 'function') {
+    state.deterrence = persistedDeterrence(window.getDeterrence());
+}
 refreshDeterrenceUI();
 
 // v6: eight per-category ghost/attraction divisors (was one global input).

@@ -6,6 +6,7 @@
 // Re-exported here so every existing importer is unaffected.
 import { POI_CATEGORIES } from './poiCategories.js';
 import { defaultOperatingModel } from './operatingModel.js';
+import { DEFAULT_DETERRENCE } from './demandmodel.js';
 export { POI_CATEGORIES };
 
 // v1 = pre-2.3.5b. v2 = 8-category POI schema. v3 = activeGridLayer. v4 = Baseline effective population & POI grids.
@@ -39,7 +40,17 @@ export { POI_CATEGORIES };
 //      what the hidden 1 km constant happened to equal, so a workspace loaded through this step
 //      produces the numbers it produced before. A number means the user chose it. Read it only
 //      through walkAccessKmInForce() in demandwiring.js.
-export const SCHEMA_VERSION = 14;
+// v15 = the distance-decay form travels WITH the workspace (owner, 2026-02-20: an export must be
+//      repeatable for another user in another session). `deterrence` holds `{ form, peakMin, decay }`
+//      with `peakMin: null` meaning "derive from the stored observed trip length, else the 15-minute
+//      placeholder". Absent on older payloads, which keep the active session setting; every save
+//      from this version on writes it.
+export const SCHEMA_VERSION = 15;
+
+/** The persisted deterrence shape a brand-new workspace starts with (no peak typed yet). */
+export function defaultDeterrence() {
+    return { form: DEFAULT_DETERRENCE.form, peakMin: null, decay: null };
+}
 
 // The constants block has one shape, everywhere. A fresh workspace, an imported one and a migrated
 // one must carry the same keys, or "the workspace carries the field" is true for old files and false

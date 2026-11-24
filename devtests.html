@@ -1872,7 +1872,7 @@ check('schema v7', 'a saved workspace round-trips through the migration unchange
     assert(typeof payload.activeDayTypeId === 'string' && payload.activeDayTypeId.length > 0, 'payload must carry the active day type');
     assert(Array.isArray(payload.vehicleLibrary), 'payload must carry a vehicle library');
     const migrated = migrateWorkspacePayload(JSON.parse(JSON.stringify(payload)));
-    for (const key of ['patterns', 'defaultPatternId', 'dayTypes', 'activeDayTypeId', 'vehicleLibrary']) {
+    for (const key of ['patterns', 'defaultPatternId', 'dayTypes', 'activeDayTypeId', 'vehicleLibrary', 'deterrence']) {
         assert(JSON.stringify(migrated[key]) === JSON.stringify(payload[key]), `${key} changed when saved then loaded`);
     }
     assert(JSON.stringify(migrated.ghostPopScale) === JSON.stringify(payload.ghostPopScale), 'ghostPopScale changed on round trip');
@@ -2206,8 +2206,8 @@ check('schema v11', 'fleet-derived service is additive: a stored service gains o
 });
 
 check('schema v10', 'standing time moves onto the end stops, and nothing else moves', () => {
-    assert(SCHEMA_VERSION === 14, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 14`);
-    assert(JSON.stringify(migrationVersions()) === '[4,5,6,7,8,9,10,11,12,13]', `migrations ${JSON.stringify(migrationVersions())}`);
+    assert(SCHEMA_VERSION === 15, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 15`);
+    assert(JSON.stringify(migrationVersions()) === '[4,5,6,7,8,9,10,11,12,13,14]', `migrations ${JSON.stringify(migrationVersions())}`);
 
     const before = {
         schemaVersion: 9,
@@ -2338,6 +2338,45 @@ check('schema v14', 'the walk radius gets a field, and a workspace without one b
     const chosen = migrateWorkspacePayload({ ...JSON.parse(JSON.stringify(before)), modelConstants: { ...before.modelConstants, walkAccessKm: 0.8 } });
     assert(chosen.modelConstants.walkAccessKm === 0.8, 'an explicit radius must survive the migration');
     return 'old payloads arrive null, existing numbers untouched, explicit values kept';
+});
+
+check('schema v15', 'the decay form travels with the workspace, and an old file keeps the session setting', () => {
+    // From 2.4.3.4 the decay is workspace data, so an export reproduces the same numbers for another
+    // user in another session. The compatibility promise is narrower than v13/v14: an old payload has
+    // NO opinion, so it must not gain a key, and the active session setting stays in force until the
+    // workspace is saved again.
+    const legacy = migrateWorkspacePayload({
+        schemaVersion: 14,
+        stopDatabase: {}, operators: {}
+    });
+    assert(legacy.schemaVersion === SCHEMA_VERSION, `schemaVersion ${legacy.schemaVersion}`);
+    assert(!('deterrence' in legacy), 'a v14 payload must NOT invent a deterrence key');
+
+    const stored = migrateWorkspacePayload({
+        schemaVersion: 14,
+        stopDatabase: {}, operators: {},
+        deterrence: { form: 'peaked', peakMin: 25, decay: 0.07 }
+    });
+    assert(JSON.stringify(stored.deterrence) === '{"form":"peaked","peakMin":25,"decay":0.07}',
+        `a typed peak must survive: ${JSON.stringify(stored.deterrence)}`);
+
+    const anchored = migrateWorkspacePayload({
+        schemaVersion: 15,
+        stopDatabase: {}, operators: {},
+        deterrence: { form: 'peaked', peakMin: null, decay: null }
+    });
+    assert(anchored.deterrence.peakMin === null && anchored.deterrence.decay === null,
+        'null must stay null: it means follow the measurement / the default, not freeze a minute');
+
+    const power = migrateWorkspacePayload({ schemaVersion: 15, stopDatabase: {}, operators: {}, deterrence: { form: 'power' } });
+    assert(JSON.stringify(power.deterrence) === '{"form":"power"}', 'the previous form must survive');
+
+    const junk = migrateWorkspacePayload({ schemaVersion: 15, stopDatabase: {}, operators: {}, deterrence: { form: 'nonsense' } });
+    assert(!('deterrence' in junk), 'an unusable form must be dropped, not guessed');
+
+    const twice = migrateWorkspacePayload(JSON.parse(JSON.stringify(stored)));
+    assert(JSON.stringify(twice) === JSON.stringify(stored), 'a second pass must change nothing');
+    return 'absent stays absent, typed and null peaks round-trip, junk dropped, idempotent';
 });
 
 check('schema v13', 'the observed trip length gets a field, and no existing number moves', () => {

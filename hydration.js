@@ -1,4 +1,5 @@
 import { state, POI_CATEGORIES, zeroPoiFields, normalizeGhostPopScale } from './state.js';
+import { normalizeDeterrence } from './demandmodel.js';
 import { normalizeFareCollection } from './dwellModel.js';
 import { solveBeta0 } from './math.js';
 
@@ -173,6 +174,11 @@ export function applyHydratedWorkspace(parsed) {
     if (parsed.sliders) state.sliders = parsed.sliders;
     if (parsed.tripPenalty) state.tripPenalty = parsed.tripPenalty;
     if (parsed.modelConstants) state.modelConstants = parsed.modelConstants;
+    // v15: only a workspace that carries its own decay sets it. An older payload leaves the session
+    // setting (URL / remembered preference / default) in place, and the next save pins whatever was
+    // active, so an old workspace keeps its numbers until it is saved again.
+    const storedDeterrence = normalizeDeterrence(parsed.deterrence);
+    if (storedDeterrence) state.deterrence = storedDeterrence;
 
     if (parsed.weights) {
         const wn = (v, d) => {

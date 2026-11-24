@@ -60,6 +60,40 @@ export const DEFAULT_DETERRENCE = Object.freeze({
     decay: 0.05
 });
 
+/**
+ * Normalise a PERSISTED deterrence block (workspace v15). Unlike resolveDeterrence this keeps
+ * "no number chosen" as null instead of filling in the placeholder, so a saved workspace can keep
+ * following the measured trip length (or the 15-minute default) rather than freezing today's value.
+ * Returns null for anything that is not a usable shape, so a junk key is dropped instead of guessed.
+ */
+export function normalizeDeterrence(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    if (raw.form === 'power') return { form: 'power' };
+    if (raw.form !== 'peaked') return null;
+    return {
+        form: 'peaked',
+        peakMin: finitePositiveOrNull(raw.peakMin),
+        decay: finitePositiveOrNull(raw.decay)
+    };
+}
+
+/** Turn a persisted block into the request setDeterrence() accepts (null = leave unset). */
+export function deterrenceRequest(stored) {
+    const clean = normalizeDeterrence(stored);
+    if (!clean) return null;
+    if (clean.form !== 'peaked') return { form: 'power' };
+    return {
+        form: 'peaked',
+        peakMin: clean.peakMin ?? undefined,
+        decay: clean.decay ?? undefined
+    };
+}
+
+function finitePositiveOrNull(value) {
+    const n = Number(value);
+    return Number.isFinite(n) && n > 0 ? n : null;
+}
+
 /** Normalise a deterrence request into the two numbers the weight function reads. */
 export function resolveDeterrence(input, elasticityFallback = DEFAULT_ELASTICITY) {
     const source = input && typeof input === 'object' ? input : {};

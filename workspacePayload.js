@@ -6,7 +6,8 @@
 // field here adds it to every backend at once.
 //
 // Pure function of `state` — no Firebase, no DOM, no side effects.
-import { state, SCHEMA_VERSION, normalizeGhostPopScale } from './state.js';
+import { state, SCHEMA_VERSION, normalizeGhostPopScale, defaultDeterrence } from './state.js';
+import { normalizeDeterrence } from './demandmodel.js';
 import { normalizeOperatingModel } from './operatingModel.js';
 import { normalizeSegmentTimes } from './segmentTimes.js';
 
@@ -56,6 +57,10 @@ export function buildWorkspacePayload() {
         sliders: state.sliders,
         tripPenalty: state.tripPenalty,
         modelConstants: state.modelConstants,
+        // v15: the decay travels with the workspace. `peakMin: null` keeps following the measured
+        // trip length (or the 15-minute placeholder), which stays deterministic because the measured
+        // anchor is itself stored in modelConstants. A typed peak is stored as the number.
+        deterrence: normalizeDeterrence(state.deterrence) || defaultDeterrence(),
         placeNameOverrides: state.placeNameOverrides || {},
         allocationSensitivity: state.allocationSensitivity ?? 5,
         _migratedBeta0_2_3_1: state._migratedBeta0_2_3_1 || false

@@ -18,6 +18,7 @@
 //      inert (nothing in the model reads the new fields yet).
 
 import { SCHEMA_VERSION, normalizeGhostPopScale } from './state.js';
+import { normalizeDeterrence } from './demandmodel.js';
 import {
     normalizeOperatingModel,
     normalizeRouteService,
@@ -135,6 +136,19 @@ const PAYLOAD_MIGRATIONS = {
             walkAccessKm: Number.isFinite(raw) && raw > 0 ? raw : null
         };
         return payload;
+    },
+    // v14 -> v15: the distance-decay form becomes workspace data, so an exported workspace carries
+    // its own decay and cannot show one user a peak another user's session invented. INERT on an old
+    // payload: an absent key means "no opinion, keep the session setting", so a v14 file keeps the
+    // numbers it had (the shipped default is already peaked@15). Only a payload that HAS the key is
+    // normalised, and an unusable shape is dropped rather than guessed.
+    14: (payload) => {
+        if (!payload || typeof payload !== 'object') return payload;
+        if (!('deterrence' in payload)) return payload;
+        const clean = normalizeDeterrence(payload.deterrence);
+        if (clean) payload.deterrence = clean;
+        else delete payload.deterrence;
+        return payload;
     }
 };
 
@@ -201,6 +215,14 @@ export function migrateWorkspacePayload(parsed) {
     // payload already at the current version can still arrive with junk in a route's stopDwell.
     normalizeRouteStopDwell(parsed);
     normalizeRouteOperatingFields(parsed);
+    // v15: repair a persisted deterrence block on every load path, but do NOT add one. An absent key
+    // on an older payload is the signal "this workspace has no opinion", which is what keeps an old
+    // workspace loading with exactly the session setting and the same numbers.
+    if ('deterrence' in parsed) {
+        const clean = normalizeDeterrence(parsed.deterrence);
+        if (clean) parsed.deterrence = clean;
+        else delete parsed.deterrence;
+    }
     return parsed;
 }
 

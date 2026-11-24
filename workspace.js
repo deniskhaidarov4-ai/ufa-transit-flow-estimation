@@ -1,9 +1,10 @@
-import { state, SCHEMA_VERSION, defaultGhostPopScale, normalizeGhostPopScale, defaultModelConstants } from './state.js';
+import { state, SCHEMA_VERSION, defaultGhostPopScale, normalizeGhostPopScale, defaultModelConstants, defaultDeterrence } from './state.js';
 import { defaultOperatingModel, applyPersistedOperatingModel } from './operatingModel.js';
 import { saveState, buildWorkspacePayload, migrateStopDatabase, getWorkspaceDoc, setWorkspaceDoc, deleteWorkspaceDoc, writeWorkspacePayload } from './firebase.js';
 import { migrateWorkspacePayload } from './hydration.js';
 import { encodeWorkspaceData } from './workspaceCodec.js';
 import { syncSlidersToDOM } from './ui.js';
+import { normalizeDeterrence } from './demandmodel.js';
 import { map, updateAllLayerVisibilities, drawAllRoutes } from './map.js';
 import { computeEffectiveGrids } from './baseline.js';
 
@@ -38,6 +39,9 @@ function blankWorkspacePayload(name, currentUserEmail) {
         sliders: { b0: 1.5, b1: 1.0, b2: 1.3 },
         tripPenalty: { minKm: 0.4, fullKm: 1.0 },
         modelConstants: defaultModelConstants(),
+        // v15: a blank workspace pins the shipped decay form; the peak stays anchored to whatever
+        // trip length is entered later (null = follow the measurement, else the 15-minute default).
+        deterrence: defaultDeterrence(),
         weights: { office: 3.5, retail: 2.0, factory: 2.0, health: 3.0, edu: 4.0, park: 1.0, culture: 2.0, transport: 5.0 },
         ghostPopScale: defaultGhostPopScale(),
         // v7 operating model: a blank workspace has one default pattern (a flat
@@ -234,6 +238,10 @@ window.importWorkspace = function(e) {
             state.sliders = parsed.sliders || { b0: 1.5, b1: 1.0, b2: 1.3 };
             state.tripPenalty = parsed.tripPenalty || { minKm: 0.4, fullKm: 1.0 };
             state.modelConstants = parsed.modelConstants || defaultModelConstants();
+            // v15: a workspace that carries its own decay wins over the session setting; an older
+            // file has no opinion and leaves whatever is active in place.
+            const importedDeterrence = normalizeDeterrence(parsed.deterrence);
+            if (importedDeterrence) state.deterrence = importedDeterrence;
             state.populationGridOffset = parsed.populationGridOffset || { x: 0, y: 0 };
             state.baselineGridOffset = parsed.baselineGridOffset || { x: 0, y: 0 };
             
@@ -272,6 +280,9 @@ window.importWorkspace = function(e) {
             // day types and every per-segment time. The list now lives in ONE place, shared with the
             // cold-load path (hydration.js), so the two cannot drift again.
             applyPersistedOperatingModel(state, parsed);
+            if (typeof window.applyWorkspaceDeterrence === 'function') {
+                window.applyWorkspaceDeterrence(state.deterrence);
+            }
             
             if (parsed.weights) {
                 const wn = (v, d) => {

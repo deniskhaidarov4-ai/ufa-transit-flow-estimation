@@ -147,6 +147,43 @@ check('the constants block has one shape, whichever way the workspace arrived', 
     return `fresh and migrated both carry ${Object.keys(fresh.modelConstants).length} keys: ${freshKeys}`;
 });
 
+check('the decay travels with the workspace, and an old file keeps the session setting', () => {
+    // v15: the distance-decay form is workspace data now (owner, 2026-02-20), so an export reproduces
+    // the same numbers for another user in another session. Absent on older payloads means "no
+    // opinion", which is what keeps them loading with the active setting and unchanged numbers.
+    const fresh = JSON.parse(JSON.stringify(buildWorkspacePayload()));
+    assert.deepEqual(fresh.deterrence, { form: 'peaked', peakMin: null, decay: null },
+        `a fresh payload must carry the shipped form: ${JSON.stringify(fresh.deterrence)}`);
+
+    const stored = migrateWorkspacePayload({
+        schemaVersion: 14, stopDatabase: {}, operators: {},
+        deterrence: { form: 'peaked', peakMin: 25, decay: 0.07 }
+    });
+    assert.deepEqual(stored.deterrence, { form: 'peaked', peakMin: 25, decay: 0.07 },
+        `a typed peak must survive the load: ${JSON.stringify(stored.deterrence)}`);
+
+    const legacy = migrateWorkspacePayload({ schemaVersion: 14, stopDatabase: {}, operators: {} });
+    assert.ok(!('deterrence' in legacy), 'a v14 payload must not invent a deterrence key');
+
+    const anchored = migrateWorkspacePayload({
+        schemaVersion: 15, stopDatabase: {}, operators: {},
+        deterrence: { form: 'peaked', peakMin: null, decay: null }
+    });
+    assert.strictEqual(anchored.deterrence.peakMin, null,
+        'null must stay null: it follows the measured trip length instead of freezing a minute');
+
+    const junk = migrateWorkspacePayload({ schemaVersion: 15, stopDatabase: {}, operators: {}, deterrence: { form: 'nonsense' } });
+    assert.ok(!('deterrence' in junk), 'an unusable form must be dropped, not guessed');
+
+    // And the payload builder really reads state, not a constant.
+    const before = state.deterrence;
+    state.deterrence = { form: 'power' };
+    const powered = JSON.parse(JSON.stringify(buildWorkspacePayload()));
+    state.deterrence = before;
+    assert.deepEqual(powered.deterrence, { form: 'power' }, 'a power workspace must save power');
+    return 'fresh carries the form, typed/null round-trip, absent stays absent, junk dropped';
+});
+
 check('a place only serves the cells within walking distance of it', () => {
     // A Voronoi partition hands every cell to SOME place however far away it is, which painted fields
     // 10+ km from any stop as if they belonged to one. The model does not do that: a zone reaches only

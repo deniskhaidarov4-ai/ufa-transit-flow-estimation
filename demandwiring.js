@@ -177,21 +177,24 @@ export function getDeterrence() {
     return { ...anchoredDeterrence(_deterrence) };
 }
 
-/** Switch the deterrence form. Invalid input falls back to the current form rather than guessing. */
-export function setDeterrence(next) {
-    const requested = next && next.form;
+/** Switch the deterrence form. Invalid input falls back to the current form rather than guessing.
+ *  `options.remember` defaults to true; a workspace's own stored choice is applied with false so it
+ *  does not overwrite the session preference that legacy workspaces still fall back to. */
+export function setDeterrence(next, options = {}) {
+    const source = next && typeof next === 'object' ? next : {};
+    const requested = source.form;
     const form = requested === 'peaked' ? 'peaked' : requested === 'power' ? 'power' : _deterrence.form;
     const resolved = form === 'peaked'
         ? {
             form: 'peaked',
-            peakMin: Number(next.peakMin) > 0 ? Number(next.peakMin) : undefined,
-            decay: Number(next.decay) > 0 ? Number(next.decay) : undefined
+            peakMin: Number(source.peakMin) > 0 ? Number(source.peakMin) : undefined,
+            decay: Number(source.decay) > 0 ? Number(source.decay) : undefined
         }
         : { form: 'power' };
     const changed = deterrenceSignature(resolved) !== deterrenceSignature(_deterrence)
         || observedAnchorSignature() !== deterrenceSignature(anchoredDeterrence(resolved));
     _deterrence = resolved;
-    rememberDeterrence(resolved);
+    if (options.remember !== false) rememberDeterrence(resolved);
     if (changed) _cache = { sig: null, result: null };
     return getDeterrence();
 }
