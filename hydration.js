@@ -1,6 +1,7 @@
 import { state, POI_CATEGORIES, zeroPoiFields, normalizeGhostPopScale } from './state.js';
 import { normalizeDeterrence } from './demandmodel.js';
 import { normalizeFareCollection } from './dwellModel.js';
+import { normalizeObservations } from './observations.js';
 import { solveBeta0 } from './math.js';
 
 export function migrateStopDatabase(stops) {
@@ -205,6 +206,11 @@ export function applyHydratedWorkspace(parsed) {
         state.weights = { office: 3.5, retail: 2.0, factory: 2.0, health: 3.0, edu: 4.0, park: 1.0, culture: 2.0, transport: 5.0 };
     }
     state.ghostPopScale = normalizeGhostPopScale(parsed.ghostPopScale);
+    // v16: the observed loads. ABSENT READS AS EMPTY — a workspace that never had a count typed into
+    // it loads with an empty table, and the migration deliberately did not add the key, so the
+    // payload itself is untouched. Nothing in the model reads this table, which is the whole reason
+    // the bump cannot move a number.
+    state.observations = normalizeObservations(parsed.observations);
     // v7 operating model + v8 travel times, applied through the one shared function so this path
     // and the import button cannot drift apart again (they did: import dropped the vehicle library).
     applyPersistedOperatingModel(state, parsed);

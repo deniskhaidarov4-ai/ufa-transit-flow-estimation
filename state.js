@@ -45,7 +45,15 @@ export { POI_CATEGORIES };
 //      with `peakMin: null` meaning "derive from the stored observed trip length, else the 15-minute
 //      placeholder". Absent on older payloads, which keep the active session setting; every save
 //      from this version on writes it.
-export const SCHEMA_VERSION = 15;
+// v16 = the department's OBSERVED loads get a home (2.4.4a). `observations` is a map keyed
+//      `opKey||routeKey||legIndex||stopId||departureMin` whose value is
+//      `{ level, passUp, boardings?, alightings?, provenance: 'observed' }`, with `5+` stored as
+//      `{ level: null, passUp: true }` and never as level 5. INERT by construction: nothing in the
+//      demand chain, the allocation or the level projection reads it, so an empty table moves no
+//      number. Absent on older payloads and left absent by the migration (a v15 file loads
+//      byte-identically); every save from this version on writes the key, empty for a blank one.
+//      See observations.js for the shape and the rules.
+export const SCHEMA_VERSION = 16;
 
 /** The persisted deterrence shape a brand-new workspace starts with (no peak typed yet). */
 export function defaultDeterrence() {
@@ -175,6 +183,12 @@ export const state = {
     // Vehicles: seats + the department's capacity estimate. Standing room is derived
     // (capacity − seats); the 3 pax/m² figure is an editor tooltip, not a stored field.
     vehicleLibrary: _operatingModelDefaults.vehicleLibrary,
+    // v16: the department's observed loads (2.4.4a), keyed
+    // `opKey||routeKey||legIndex||stopId||departureMin`. The key carries the identity so a row is
+    // its own dedupe key. EMPTY MEANS EMPTY: nothing in the model reads this table yet, which is
+    // what makes the schema bump arithmetic-neutral. Never persisted with a model-derived figure in
+    // it — `provenance` is always 'observed'. Read/write only through observations.js.
+    observations: {},
     // v8: per-link travel time overrides, in MINUTES, keyed "fromStopId||toStopId".
     // Shared across routes on purpose: a segment is the same piece of road whichever route
     // runs over it, so a slow junction typed once applies everywhere it appears. Absent =
