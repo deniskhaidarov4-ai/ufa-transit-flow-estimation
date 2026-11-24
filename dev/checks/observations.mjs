@@ -234,9 +234,9 @@ check('a departure the service does not produce is refused, and so is a stop off
 });
 
 check('a v15 payload loads byte-identically: the migration does not invent the key', () => {
-    assert.equal(SCHEMA_VERSION, 16, `SCHEMA_VERSION is ${SCHEMA_VERSION}`);
+    assert.equal(SCHEMA_VERSION, 17, `SCHEMA_VERSION is ${SCHEMA_VERSION}`);
     const versions = migrationVersions();
-    assert.deepEqual(versions, [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], JSON.stringify(versions));
+    assert.deepEqual(versions, [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16], JSON.stringify(versions));
 
     const v15 = {
         schemaVersion: 15,
@@ -250,14 +250,15 @@ check('a v15 payload loads byte-identically: the migration does not invent the k
     };
     const before = JSON.stringify(v15);
     const after = migrateWorkspacePayload(JSON.parse(before));
-    assert.equal(after.schemaVersion, 16, `schemaVersion ${after.schemaVersion}`);
+    assert.equal(after.schemaVersion, 17, `schemaVersion ${after.schemaVersion}`);
     assert.ok(!('observations' in after), 'a v15 payload must NOT gain an observations key');
+    assert.ok(!('dutyRules' in after), 'a v15 payload must NOT gain a dutyRules key');
     // Nothing else may move either: every field the old file HAD survives unchanged.
     for (const key of Object.keys(v15)) {
         if (key === 'schemaVersion') continue;
-        assert.equal(JSON.stringify(after[key]), JSON.stringify(v15[key]), `${key} moved during the v15 -> v16 migration`);
+        assert.equal(JSON.stringify(after[key]), JSON.stringify(v15[key]), `${key} moved during the v15 -> v17 migration`);
     }
-    return 'v15 -> v16: version only, no key, no field moved';
+    return 'v15 -> v17: version only, no observations/dutyRules key, no field moved';
 });
 
 check('a present table is repaired, and the migration is idempotent', () => {
@@ -300,7 +301,7 @@ check('every save writes the key, and an empty table writes empty', () => {
         const blank = JSON.parse(JSON.stringify(buildWorkspacePayload()));
         assert.ok('observations' in blank, 'a blank save must still carry the key');
         assert.deepEqual(blank.observations, {}, 'and it must be empty, not null and not invented rows');
-        assert.equal(blank.schemaVersion, 16);
+        assert.equal(blank.schemaVersion, 17);
 
         state.observations = {
             [observationKey('op', '39', 0, 's1', 435)]: { level: 4, passUp: false, provenance: 'observed' }
