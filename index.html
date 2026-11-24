@@ -257,47 +257,8 @@
         </div>
     </div>
 
-    <div id="diagnosticsModal" class="modal-overlay">
-        <div class="modal-content" style="width: auto; max-width: 95vw; max-height: 90vh; overflow-y: auto;">
-            <h3>🧭 Demand diagnostics ladder</h3>
-            <p style="margin: 0; font-size: 13px; color: #495057;">
-                Read-only comparison of what the model currently computes. Coverage is a POP × POI
-                potential, not person-trips. Anchor = control population × transit trips per resident per day.
-                Observed = annual ridership ÷ 365.
-            </p>
-            <div class="diag-controls">
-                <label class="diag-field">Control population
-                    <input id="diagPop" type="number" min="0" step="1000">
-                </label>
-                <label class="diag-field">Rate low
-                    <input id="diagRateLow" type="number" min="0" step="0.1">
-                </label>
-                <label class="diag-field">Rate central
-                    <input id="diagRateCentral" type="number" min="0" step="0.1">
-                </label>
-                <label class="diag-field">Rate high
-                    <input id="diagRateHigh" type="number" min="0" step="0.1">
-                </label>
-                <div class="diag-field" style="flex-direction: row; align-items: center; gap: 6px; text-transform: none;">
-                    <b>Demand allocation:</b> always on. Coverage is reported beside it, never instead of it.
-                    The legacy comparison is a developer path only (<code>?legacy=1</code>).
-                </div>
-                <label class="diag-field">Demand rate
-                    <input id="diagDemandRate" type="number" min="0.1" step="0.1">
-                </label>
-                <label class="diag-field">Max access km
-                    <input id="diagDemandWalk" type="number" min="0.1" step="0.1">
-                </label>
-                <button id="diagRefreshBtn" class="action-btn secondary" style="width: auto; padding: 6px 10px; white-space: nowrap;">↻ Recompute</button>
-            </div>
-            <div id="diagStatus" style="font-size: 12px; color: #6c757d; min-height: 16px;"></div>
-            <div id="diagNetwork"></div>
-            <div id="diagRoutes"></div>
-            <div class="modal-actions">
-                <button class="cancel-btn" id="closeDiagnosticsBtn">Close</button>
-            </div>
-        </div>
-    </div>
+    <!-- 2.4.7: the demand diagnostics LADDER is a view, so it moved into the Diagnostics tab.
+         Its element ids are unchanged (diagnostics.js still owns every number in it). -->
 
     <div id="networkSettingsModal" class="modal-overlay">
         <div class="modal-content" style="width: 480px; max-height: 90vh; overflow-y: auto;">
@@ -466,7 +427,7 @@
             <button id="openGlobalCalibrationBtn" class="action-btn secondary" style="flex-grow: 1; padding: 10px;">🌍 Ridership Calibration</button>
         </div>
         <button id="openCoveragePotentialBtn" class="action-btn secondary" style="width: 100%; margin-top: 5px; padding: 10px;">🗺️ Coverage Potential</button>
-        <button id="openDiagnosticsBtn" class="action-btn secondary" style="width: 100%; margin-top: 5px; padding: 10px;">🧭 Demand Diagnostics</button>
+        <button id="openDiagnosticsBtn" class="action-btn secondary" data-tab-target="diagnostics" style="width: 100%; margin-top: 5px; padding: 10px;">🧭 Demand Diagnostics</button>
 
         <!-- 2.4 operating model. These describe WHEN trips happen and WHAT runs, not how
              many people there are: nothing here changes a demand number until 2.4.2. -->
@@ -495,48 +456,175 @@
             <div id="simulationSummary" class="hint small">Off. The map shows routes, not vehicles.</div>
         </div>
 
-        <div class="section-header" data-target="activeRouteSection">
-            <h2 id="activeRouteHeader">📊 Active Route: None</h2>
-            <span id="activeRouteIcon">▼</span>
-        </div>
-        <div id="activeRouteSection" class="section-content">
-            <div id="noRouteMessage" class="hint" style="display: none;">No route selected. Select a route from the list above to view insights.</div>
-            <div id="routeInsights" style="display: flex; flex-direction: column; gap: 10px;">
-                <div class="metrics-grid">
-                    <div class="metric-card">
-                        <div id="totalRidershipLabel" class="metric-label">Total Daily Boardings</div>
-                        <div id="totalRidership" class="metric-value">0</div>
-                        <div id="boardingsSplit" class="balance-line"></div>
+        <!-- 2.4.7: the route insights are a VIEW, so they live in the Answers tab now.
+             Only editors stay in the sidebar (they open as modals). -->
+        <button id="openAnswersBtn" class="action-btn secondary" data-tab-target="answers" style="width: 100%; padding: 10px;">📊 Route answers &amp; stop totals</button>
+        <div class="hint small" style="margin-top: -8px;">Map, Answers, Diagnostics and Report are the tabs beside this sidebar. Calibration, route settings and network settings still open here as modals.</div>
+    </div>
+
+    <!-- 2.4.7 — ONE surface, every tab, ONE stage.
+         The Leaflet map is created on #map exactly once at module load (leaflet.js). Tab switching only
+         toggles classes on these panels: the map element is never cloned, removed or re-created, and its
+         tab panel is never display:none (visibility only), so Leaflet never has to re-measure a
+         zero-sized box. -->
+    <div id="stage">
+        <nav id="tabBar" role="tablist" aria-label="Workspace views">
+            <button id="tabBtn-map" class="tab-btn is-active" data-tab="map" role="tab" aria-selected="true" aria-controls="tabPanel-map">🗺️ Map</button>
+            <button id="tabBtn-answers" class="tab-btn" data-tab="answers" role="tab" aria-selected="false" aria-controls="tabPanel-answers">📊 Answers</button>
+            <button id="tabBtn-diagnostics" class="tab-btn" data-tab="diagnostics" role="tab" aria-selected="false" aria-controls="tabPanel-diagnostics">🧭 Diagnostics</button>
+            <button id="tabBtn-report" class="tab-btn" data-tab="report" role="tab" aria-selected="false" aria-controls="tabPanel-report">📄 Report</button>
+        </nav>
+
+        <div id="tabPanels">
+            <section id="tabPanel-map" class="tab-panel is-active" data-tab="map" role="tabpanel" aria-labelledby="tabBtn-map">
+                <div id="map"></div>
+            </section>
+
+            <section id="tabPanel-answers" class="tab-panel" data-tab="answers" role="tabpanel" aria-labelledby="tabBtn-answers" aria-hidden="true">
+                <div class="answers-page">
+                    <header class="view-head">
+                        <div>
+                            <h2>Answers</h2>
+                            <div class="view-note">Every figure here is the same function's output as the route panel and the report — nothing is recomputed for a second screen.</div>
+                        </div>
+                        <div class="answers-period">
+                            <span class="field-label">Period</span>
+                            <div id="answersPeriodButtons" class="period-buttons"></div>
+                            <span id="answersPeriodNote" class="hint small" style="margin: 0;"></span>
+                        </div>
+                    </header>
+
+                    <nav class="subview-nav" id="answerSubnav" aria-label="Answer view">
+                        <button class="subview-btn is-active" data-subview="stop" aria-selected="true">Stop</button>
+                        <button class="subview-btn" data-subview="route" aria-selected="false">Route</button>
+                        <button class="subview-btn" data-subview="pivot" aria-selected="false">Pivot</button>
+                    </nav>
+
+                    <div class="subview-panel is-active" id="subview-stop" data-subview="stop" role="region" aria-label="Stop answers">
+                        <p class="view-note">Every stop the selected period's services call at, summed over the routes that serve it.
+                            <b>Load passing</b> is the busiest single departure leaving that stop — a bus, not a daily total.
+                            <b>Unmet</b> is a lower bound until passengers are reassigned (2.4.3).</p>
+                        <div id="stopAnswersHost" class="answers-host"><div class="view-note">Open Answers to compute the stop figures.</div></div>
                     </div>
-                    <div class="metric-card">
-                        <div class="metric-label">Total Distance</div>
-                        <div id="totalDistance" class="metric-value">0.0 km</div>
+
+                    <div class="subview-panel" id="subview-route" data-subview="route" role="region" aria-label="Route answers" aria-hidden="true">
+                        <div id="routeTableHost" class="answers-host"></div>
+
+                        <!-- 2.4.3/2.4.6: the existing route-insights panel, moved verbatim.
+                             Every id is unchanged and render.js keeps filling it through updateUI(). -->
+                        <div class="section-header" data-target="activeRouteSection">
+                            <h2 id="activeRouteHeader">📊 Active Route: None</h2>
+                            <span id="activeRouteIcon">▼</span>
+                        </div>
+                        <div id="activeRouteSection" class="section-content">
+                            <div id="noRouteMessage" class="hint" style="display: none;">No route selected. Select a route from the list in the sidebar to view insights.</div>
+                            <div id="routeInsights" style="display: flex; flex-direction: column; gap: 10px;">
+                                <div class="metrics-grid">
+                                    <div class="metric-card">
+                                        <div id="totalRidershipLabel" class="metric-label">Total Daily Boardings</div>
+                                        <div id="totalRidership" class="metric-value">0</div>
+                                        <div id="boardingsSplit" class="balance-line"></div>
+                                    </div>
+                                    <div class="metric-card">
+                                        <div class="metric-label">Total Distance</div>
+                                        <div id="totalDistance" class="metric-value">0.0 km</div>
+                                    </div>
+                                </div>
+                                <!-- 2.4.3: capacity reaches the allocation. Head counts are the native unit; the
+                                     department's 1-5 level is a projection of them, and unmet demand is a LOWER
+                                     BOUND until reassignment (2.4.5). Filled by render.js, not by a second solver. -->
+                                <div style="display: flex; gap: 5px;">
+                                    <button style="width: 100%; background: #0d6efd; padding: 6px;" id="openOverlapBtn">🔍 Compare Catchments</button>
+                                    <button style="width: 100%; background: #6c757d; padding: 6px;" id="openMatrixBtn">🔢 View O-D Matrix</button>
+                                </div>
+                                <div id="routeCapacity" style="display: none;"></div>
+                                <div id="segmentsLegToggle" class="leg-toggle"></div>
+                                <table id="segmentsTable">
+                                    <thead><tr><th style="width: 24px;"></th><th>Segment Load</th><th>Km</th><th title="Riders this route's buses actually carry across the link in the window (the whole day unless a period is selected). The tooltip shows the demand assigned before capacity.">Riders</th></tr></thead>
+                                    <tbody></tbody>
+                                </table>
+                                <div class="hint small" style="margin-top:-4px;">Riders are what the buses carry across the link in the window (the whole day unless a period is selected) — not the demand assigned to it. Hover a figure for both.</div>
+                                <div id="manageStopsContainer" style="margin-top: 10px;">
+                                    <label style="font-size: 12px; text-transform: uppercase; color: #6c757d; font-weight: 600;">Manage Stops</label>
+                                    <div id="manageStopsList"></div>
+                                </div>
+                                <button id="clearBtn" style="background: #6c757d; margin-top: 10px; display: none;">🧹 Clear Current Route</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="subview-panel" id="subview-pivot" data-subview="pivot" role="region" aria-label="Pivot" aria-hidden="true">
+                        <p class="view-note">An ad-hoc cross-query over the same rows the Stop view shows: one row per stop per departure
+                            per route, taken from the route capacity report. Counts are summed (or the busiest departure kept, for load passing).
+                            <b>Riders</b> switches to the period report, which solves every reporting period — it is the slow one, and it says so.</p>
+                        <div class="pivot-controls">
+                            <label class="diag-field">Rows <select id="pivotRows"></select></label>
+                            <label class="diag-field">Columns <select id="pivotCols"></select></label>
+                            <label class="diag-field">Measure <select id="pivotMeasure"></select></label>
+                            <button id="pivotBuildBtn" class="mini-btn">↻ Build pivot</button>
+                        </div>
+                        <div id="pivotStatus" class="view-note"></div>
+                        <div id="pivotHost" class="answers-host"></div>
                     </div>
                 </div>
-                <!-- 2.4.3: capacity reaches the allocation. Head counts are the native unit; the
-                     department's 1-5 level is a projection of them, and unmet demand is a LOWER
-                     BOUND until reassignment (2.4.5). Filled by render.js, not by a second solver. -->
-                <div style="display: flex; gap: 5px;">
-                    <button style="width: 100%; background: #0d6efd; padding: 6px;" id="openOverlapBtn">🔍 Compare Catchments</button>
-                    <button style="width: 100%; background: #6c757d; padding: 6px;" id="openMatrixBtn">🔢 View O-D Matrix</button>
+            </section>
+
+            <section id="tabPanel-diagnostics" class="tab-panel" data-tab="diagnostics" role="tabpanel" aria-labelledby="tabBtn-diagnostics" aria-hidden="true">
+                <!-- Moved verbatim from the old diagnostics modal. The id stays `diagnosticsModal`
+                     because diagnostics.js toggles `show` on it; off the overlay that class is inert. -->
+                <div id="diagnosticsModal" class="modal-content tab-view">
+                    <h3>🧭 Demand diagnostics ladder</h3>
+                    <p style="margin: 0; font-size: 13px; color: #495057;">
+                        Read-only comparison of what the model currently computes. Coverage is a POP × POI
+                        potential, not person-trips. Anchor = control population × transit trips per resident per day.
+                        Observed = annual ridership ÷ 365.
+                    </p>
+                    <div class="diag-controls">
+                        <label class="diag-field">Control population
+                            <input id="diagPop" type="number" min="0" step="1000">
+                        </label>
+                        <label class="diag-field">Rate low
+                            <input id="diagRateLow" type="number" min="0" step="0.1">
+                        </label>
+                        <label class="diag-field">Rate central
+                            <input id="diagRateCentral" type="number" min="0" step="0.1">
+                        </label>
+                        <label class="diag-field">Rate high
+                            <input id="diagRateHigh" type="number" min="0" step="0.1">
+                        </label>
+                        <div class="diag-field" style="flex-direction: row; align-items: center; gap: 6px; text-transform: none;">
+                            <b>Demand allocation:</b> always on. Coverage is reported beside it, never instead of it.
+                            The legacy comparison is a developer path only (<code>?legacy=1</code>).
+                        </div>
+                        <label class="diag-field">Demand rate
+                            <input id="diagDemandRate" type="number" min="0.1" step="0.1">
+                        </label>
+                        <label class="diag-field">Max access km
+                            <input id="diagDemandWalk" type="number" min="0.1" step="0.1">
+                        </label>
+                        <button id="diagRefreshBtn" class="action-btn secondary" style="width: auto; padding: 6px 10px; white-space: nowrap;">↻ Recompute</button>
+                    </div>
+                    <div id="diagStatus" style="font-size: 12px; color: #6c757d; min-height: 16px;"></div>
+                    <div id="diagNetwork"></div>
+                    <div id="diagRoutes"></div>
                 </div>
-                <div id="routeCapacity" style="display: none;"></div>
-                <div id="segmentsLegToggle" class="leg-toggle"></div>
-                <table id="segmentsTable">
-                    <thead><tr><th style="width: 24px;"></th><th>Segment Load</th><th>Km</th><th title="Riders this route's buses actually carry across the link in the window (the whole day unless a period is selected). The tooltip shows the demand assigned before capacity.">Riders</th></tr></thead>
-                    <tbody></tbody>
-                </table>
-                <div class="hint small" style="margin-top:-4px;">Riders are what the buses carry across the link in the window (the whole day unless a period is selected) — not the demand assigned to it. Hover a figure for both.</div>
-                <div id="manageStopsContainer" style="margin-top: 10px;">
-                    <label style="font-size: 12px; text-transform: uppercase; color: #6c757d; font-weight: 600;">Manage Stops</label>
-                    <div id="manageStopsList"></div>
+            </section>
+
+            <section id="tabPanel-report" class="tab-panel" data-tab="report" role="tabpanel" aria-labelledby="tabBtn-report" aria-hidden="true">
+                <div class="report-page">
+                    <header class="view-head">
+                        <div>
+                            <h2>Report</h2>
+                            <div id="reportMeta" class="view-note"></div>
+                        </div>
+                        <button id="reportPrintBtn" class="mini-btn">🖨️ Print</button>
+                    </header>
+                    <div id="reportHost"><div class="view-note">Open Report to build it from the same functions the tabs use.</div></div>
                 </div>
-                <button id="clearBtn" style="background: #6c757d; margin-top: 10px; display: none;">🧹 Clear Current Route</button>
-            </div>
+            </section>
         </div>
     </div>
 
-    <div id="map"></div>
     <div id="busyIndicator" class="busy-indicator">⟳ Recalculating…</div>
 
     <div id="drawingWidget">

@@ -134,6 +134,7 @@ import { openObservationEditor } from './observationEditor.js';
 import { observationKey, normalizeObservation, normalizeObservations, listObservations,
          coverage, routeLegs, validateObservation } from './observations.js';
 import { hasSaveHandler } from './persistence.js';
+import { TABS, ANSWER_SUBVIEWS, applyTab, applyAnswerSubview, reportHtml } from './tabs.js';
 import { buildRoutePath, positionAtKm, tripMinutes, busStateAt, busesOnRoute,
          stopArrivalMinutes, previewSummary, peakConcurrency, routeMinutes, progressAtMinute,
          routeFleet } from './busKinematics.js';
@@ -3886,6 +3887,105 @@ async function codecSuites() {
     });
 }
 
+// ── Suite: 2.4.7 tab shell (page checks) ─────────────────────────
+// These run against a parsed copy of the PRODUCT page, not a hand-built mock: if index.html stops
+// carrying four tabs, or a panel moves out of its tab, this fails at the file that actually ships.
+// The fixture is the real #stage inside the parsed document; applyTab toggles classes on it, so
+// "switching tabs" is exercised by the same function the app runs.
+async function tabShellSuites() {
+    let productDoc = null;
+    try {
+        const resp = await fetch('index.html', { cache: 'no-store' });
+        if (!resp.ok) throw new Error(`index.html returned HTTP ${resp.status}`);
+        productDoc = new DOMParser().parseFromString(await resp.text(), 'text/html');
+    } catch (e) {
+        check('tab shell', 'the product page is readable from the harness server', () => {
+            throw new Error(`index.html could not be fetched (serve the folder with dev/serve.mjs): ${e.message}`);
+        });
+        return;
+    }
+
+    const stage = productDoc.getElementById('stage');
+    if (!stage) {
+        check('tab shell', 'the product page has one stage', () => { throw new Error('index.html has no #stage: the tab shell is not in the page'); });
+        return;
+    }
+
+    check('tab shell', 'four tabs exist, in the one stage', () => {
+        const tabs = [...stage.querySelectorAll('#tabBar .tab-btn')].map((b) => b.dataset.tab);
+        assert(tabs.join(',') === TABS.join(','), `tabs are ${tabs.join(',')}, expected ${TABS.join(',')}`);
+        assert(productDoc.querySelectorAll('#stage').length === 1, `document has ${productDoc.querySelectorAll('#stage').length} stages`);
+        assert(productDoc.querySelectorAll('#tabPanels').length === 1, 'there is not exactly one tab panel host');
+        assert(stage.querySelectorAll('.tab-panel').length === 4, `found ${stage.querySelectorAll('.tab-panel').length} panels`);
+        const active = stage.querySelector('#tabBar .tab-btn.is-active')?.dataset.tab;
+        assert(active === 'map', `the default tab is ${active}, expected map`);
+        return tabs.join(' · ');
+    });
+
+    check('tab shell', 'switching tabs never adds a second map container', () => {
+        const counts = [];
+        for (let round = 0; round < 3; round++) {
+            for (const id of TABS) {
+                applyTab(stage, id);
+                counts.push(stage.querySelectorAll('#map').length);
+                assert(productDoc.querySelectorAll('#map').length === 1,
+                    `after ${id} the document has ${productDoc.querySelectorAll('#map').length} #map elements`);
+                assert(stage.querySelectorAll('.leaflet-container').length === 0,
+                    `switching to ${id} created a Leaflet instance inside the fixture`);
+                const active = stage.querySelector('.tab-panel.is-active')?.dataset.tab;
+                assert(active === id, `active panel is ${active}, expected ${id}`);
+            }
+        }
+        applyTab(stage, 'map');
+        assert(counts.every((c) => c === 1), `map container counts: ${counts.join(',')}`);
+        return `${counts.length} switches, #map always 1`;
+    });
+
+    check('tab shell', 'the route-insights host survives a switch and lives in the Route view', () => {
+        applyTab(stage, 'answers');
+        applyAnswerSubview(stage, 'route');
+        const ids = ['routeInsights', 'activeRouteSection', 'routeCapacity', 'segmentsTable', 'segmentsLegToggle',
+            'totalRidership', 'totalDistance', 'boardingsSplit', 'manageStopsList', 'clearBtn'];
+        for (const id of ids) assert(stage.querySelector('#' + id), `#${id} is missing after the panel moved into the tab`);
+        assert(stage.querySelectorAll('#routeInsights').length === 1, 'the route insights host was duplicated');
+        const panel = stage.querySelector('#routeInsights').closest('.subview-panel');
+        assert(panel && panel.dataset.subview === 'route', 'routeInsights is not inside the Route sub-view');
+        assert(panel.classList.contains('is-active'), 'the Route sub-view is not active after switching to it');
+        return `${ids.length} ids preserved, one host, still rendered`;
+    });
+
+    check('tab shell', 'the report carries a provenance badge on every figure', () => {
+        const html = reportHtml({
+            meta: { period: 'Morning peak (07:00–10:00)', workspace: 'harness' },
+            network: [{ label: 'Riders served', value: '1,000', prov: 'uncalibrated' }],
+            assumptions: [{ label: 'Average speed', value: '18.0 km/h', prov: 'assumed' }],
+            routeRows: [{ routeKey: '39', available: true, riders: 900, boardings: 800, peakLoad: 60, loadFactor: 1.1, unmet: 12, vehicles: 3 }]
+        });
+        assert(/prov-badge/.test(html), 'the report has no provenance badge');
+        for (const kind of ['measured', 'assumed', 'uncalibrated']) {
+            assert(html.includes(`prov-${kind}`), `the ${kind} badge is missing`);
+        }
+        assert(html.includes('800'), 'the route boardings figure is missing from the report');
+        assert(html.includes('18.0 km/h'), 'an assumption figure is missing from the report');
+        return 'measured · assumed · uncalibrated, every figure badged';
+    });
+
+    check('tab shell', 'Answers has Stop, Route and Pivot sub-views', () => {
+        const buttons = [...stage.querySelectorAll('#answerSubnav .subview-btn')].map((b) => b.dataset.subview);
+        const panels = [...stage.querySelectorAll('.subview-panel')].map((p) => p.dataset.subview);
+        assert(buttons.join(',') === ANSWER_SUBVIEWS.join(','), `sub-view buttons: ${buttons.join(',')}`);
+        assert(panels.join(',') === ANSWER_SUBVIEWS.join(','), `sub-view panels: ${panels.join(',')}`);
+        for (const id of ANSWER_SUBVIEWS) {
+            applyAnswerSubview(stage, id);
+            const panel = stage.querySelector(`#subview-${id}`);
+            assert(panel && panel.classList.contains('is-active'), `${id} does not activate`);
+        }
+        assert(stage.querySelectorAll('.subview-panel.is-active').length === 1, 'more than one sub-view is visible');
+        applyAnswerSubview(stage, 'route');
+        return buttons.join(' · ');
+    });
+}
+
 // ── Suites that need the real data ───────────────────────────────
 let gridOk = false;
 
@@ -4065,6 +4165,7 @@ async function accessorSuites() {
     }
 
     await codecSuites();
+    await tabShellSuites();
 
     window.__RESULT = { mode: 'compare', pass, fail, failures };
     finish(`${pass} passed, ${fail} failed${fail ? ' — see failures above' : ''}.`);
