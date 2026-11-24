@@ -33,6 +33,7 @@ import { setBusyLabel } from './busy.js';
 import { coverage } from './observations.js';
 import { operatingCost } from './operatingCost.js';
 import { validateObservations } from './loadValidation.js';
+import { mountAnimationPanel } from './animationPanel.js';
 
 export const TABS = ['map', 'answers', 'diagnostics', 'report'];
 export const ANSWER_SUBVIEWS = ['stop', 'route', 'pivot'];
@@ -1167,6 +1168,7 @@ export async function buildReport({ force = false } = {}) {
 
 // ── Wiring ──────────────────────────────────────────────────────────────────────
 let _activeTab = 'map';
+let _animationPanel = null;
 let _activeSubview = 'stop';
 let _diagnosticsOpened = false;
 let _answerSeq = 0;
@@ -1210,6 +1212,9 @@ function scheduleRefresh() {
         _refreshTimer = null;
         if (_activeTab === 'answers') ensureAnswers(true);
         else if (_activeTab === 'report') ensureReport(true);
+        // The animation's route set and period window follow the same edits; refresh only while it
+        // is on screen, so a hidden panel does not rebuild tracks nobody is looking at.
+        else if (_activeTab === 'map') _animationPanel?.refresh?.();
     }, 150);
 }
 
@@ -1219,6 +1224,7 @@ function activateTab(id) {
         // Pure safety: the map kept its size the whole time (visibility, not display), but Leaflet
         // should be told about a container it has never drawn into if a browser skipped layout.
         try { window.ufaMap?.invalidateSize({ pan: false }); } catch (e) { /* no map on this page */ }
+        _animationPanel?.refresh?.();
     } else if (_activeTab === 'answers') {
         ensureAnswers(false);
     } else if (_activeTab === 'report') {
@@ -1320,6 +1326,15 @@ export function initTabs() {
             _costInputs[id] = input.value;
             repaintCost();
         });
+    }
+
+    // 2.4.6: the day animation. It draws on ONE canvas overlay appended to the map container that
+    // already exists; it never creates a second Leaflet instance. A page without the host (the
+    // harness) mounts nothing, and a mount failure must not take the shell down with it.
+    const animHost = document.getElementById('animationPanelHost');
+    if (animHost && window.ufaMap) {
+        try { _animationPanel = mountAnimationPanel(animHost, { map: window.ufaMap }); }
+        catch (e) { console.warn('[2.4.6] animation panel did not mount:', e); }
     }
 
     // Paint the shell in its default state. Answers/Report stay lazy until their tab is opened, so

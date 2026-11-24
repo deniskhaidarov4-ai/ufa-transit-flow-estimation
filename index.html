@@ -478,6 +478,9 @@
         <div id="tabPanels">
             <section id="tabPanel-map" class="tab-panel is-active" data-tab="map" role="tabpanel" aria-labelledby="tabBtn-map">
                 <div id="map"></div>
+                <!-- 2.4.6: the day-animation panel mounts here. It appends its own single canvas to the
+                     map container; this host only positions the card. -->
+                <div id="animationPanelHost"></div>
             </section>
 
             <section id="tabPanel-answers" class="tab-panel" data-tab="answers" role="tabpanel" aria-labelledby="tabBtn-answers" aria-hidden="true">
