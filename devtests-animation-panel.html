@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>2.4.6 — animation panel harness</title>
+<style>
+    body { font: 13px/1.5 -apple-system, "Segoe UI", sans-serif; margin: 0; padding: 20px; background: #12141a; color: #d8dde6; }
+    h1 { font-size: 16px; margin: 0 0 4px; }
+    .sub { color: #8b95a5; margin-bottom: 16px; }
+    .summary { padding: 10px 14px; border-radius: 6px; margin-bottom: 16px; font-weight: 600; }
+    .ok { background: #10331f; color: #6ee7a8; border: 1px solid #1e6b43; }
+    .bad { background: #3a1418; color: #ff9b9b; border: 1px solid #7a2630; }
+    .wait { background: #2a2a16; color: #e8d98a; border: 1px solid #6b6326; }
+    table { border-collapse: collapse; width: 100%; margin-bottom: 20px; }
+    td, th { text-align: left; padding: 4px 8px; border-bottom: 1px solid #23262f; vertical-align: top; }
+    th { color: #8b95a5; font-weight: 500; font-size: 11px; text-transform: uppercase; }
+    .pass { color: #6ee7a8; }
+    .fail { color: #ff9b9b; font-weight: 600; }
+    code { color: #9ecbff; font-size: 12px; }
+    .stage { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
+    /* A stand-in for the Leaflet map: a positioned box whose size the panel measures. */
+    #fakeMap { position: relative; flex: 0 0 auto; width: 760px; height: 380px; background:
+        repeating-linear-gradient(0deg, #1b2029 0 39px, #20262f 39px 40px),
+        repeating-linear-gradient(90deg, #1b2029 0 39px, #20262f 39px 40px); border: 1px solid #2a2f3a; }
+    #fakeMap::after { content: 'fake map container (no Leaflet)'; position: absolute; right: 6px; bottom: 4px; color: #55606f; font-size: 11px; }
+    #animationPanelHost { flex: 0 0 auto; width: 520px; }
+</style>
+</head>
+<body>
+<h1>2.4.6 — animation panel</h1>
+<div class="sub">Mounts <code>animationPanel.js</code> against a fake map and a fabricated four-stop route, then proves the
+scrubber drives the clock, the positions follow the minute, one canvas receives the dots, and destroy leaves nothing behind.
+No Leaflet, no model numbers: this page is about the panel, not the timetable.</div>
+<div id="summary" class="summary wait">Loading…</div>
+<table><thead><tr><th>Check</th><th>Result</th><th>Detail</th></tr></thead><tbody id="rows"></tbody></table>
+
+<div class="stage">
+    <div id="fakeMap"></div>
+    <div id="animationPanelHost"></div>
+</div>
+
+<script>
+// Classic script before the module: a link-time failure never runs module code, so the installer of
+// the error trap has to be a classic script or the page would sit on "Loading…" forever.
+(function () {
+    var boot = window.__harnessBoot = { stage: 'module has not started', started: Date.now() };
+    var shown = false;
+
+    function paint(kind, text, detail) {
+        var el = document.getElementById('summary');
+        if (!el) return;
+        el.className = 'summary ' + kind;
+        el.textContent = text;
+        if (detail) {
+            var pre = document.createElement('pre');
+            pre.style.cssText = 'margin:8px 0 0;font-size:11px;white-space:pre-wrap;font-weight:400;';
+            pre.textContent = detail;
+            el.appendChild(pre);
+        }
+        shown = true;
+    }
+
+    function report(label, err) {
+        var detail = err && (err.stack || err.message) ? (err.stack || err.message) : String(err || '');
+        paint('bad', 'Harness stopped before it could run: ' + label + ' (' + boot.stage + ')', detail);
+        window.__RESULT = window.__RESULT || { mode: 'boot-error', stage: boot.stage, error: label, detail: detail };
+    }
+
+    window.addEventListener('error', function (e) {
+        var where = e.target && e.target.tagName === 'SCRIPT'
+            ? ('script failed to load: ' + (e.target.src || 'inline'))
+            : (e.message || 'error');
+        report(where, e.error || (e.filename ? (e.filename + ':' + e.lineno) : null));
+    }, true);
+    window.addEventListener('unhandledrejection', function (e) { report('unhandled promise rejection', e.reason); });
+
+    setInterval(function () {
+        if (shown || window.__RESULT) return;
+        var secs = Math.round((Date.now() - boot.started) / 1000);
+        paint('wait', 'Still working: ' + boot.stage + ' — ' + secs + 's elapsed.',
+            'If this does not move, the browser console (F12 → Console) will say why.');
+    }, 5000);
+
+    window.__harnessPaint = paint;
+})();
+</script>
+
+<script type="module">
+import { state } from './state.js';
+import { clearTrackCache } from './vehiclePositions.js';
+import { mountAnimationPanel, PANEL_ATTRIBUTION } from './animationPanel.js';
+
+window.__harnessBoot && (window.__harnessBoot.stage = 'imports done');
+
+const rows = document.getElementById('rows');
+const results = [];
+async function record(name, fn, detail) {
+    let ok = true;
+    let note = detail || '';
+    try {
+        let value = fn();
+        if (value && typeof value.then === 'function') value = await value;
+        if (value && typeof value === 'object' && 'ok' in value) {
+            ok = value.ok;
+            note = value.detail || note;
+        } else if (value !== undefined && value !== null) {
+            note = String(value);
+        }
+    } catch (e) {
+        ok = false;
+        note = (e && e.message ? e.message : String(e)) + (e && e.stack ? '<br><code>' + String(e.stack).split('\n').slice(1, 4).join('<br>') + '</code>' : '');
+    }
+    results.push({ name, ok, note });
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td>${name}</td><td class="${ok ? 'pass' : 'fail'}">${ok ? 'pass' : 'FAIL'}</td><td>${note}</td>`;
+    rows.appendChild(tr);
+    return ok;
+}
+
+function assert(condition, message) {
+    if (!condition) throw new Error(message || 'assertion failed');
+}
+const near = (a, b, tolerance = 1e-6) => Math.abs(a - b) <= tolerance;
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+// The panel coalesces its drawing into a frame. In a foreground tab that is requestAnimationFrame, and
+// the harness waits for real frames. A background or occluded tab may never paint at all, which would
+// hang this page on "Loading…" — so the first real frame is raced against a timer. If it loses, the
+// panel is remounted with a timer-driven frame pump (its documented `raf`/`caf` seam) and every check
+// still runs; a canvas 2D call is a JS call whether or not the browser composites the result.
+const realFrame = (timeoutMs = 1200) => new Promise(resolve => {
+    let done = false;
+    const finish = ok => { if (done) return; done = true; resolve(ok); };
+    requestAnimationFrame(() => finish(true));
+    setTimeout(() => finish(false), timeoutMs);
+});
+function makePump() {
+    let next = 1;
+    const timers = new Map();
+    return {
+        raf(fn) {
+            const id = next++;
+            timers.set(id, setTimeout(() => { timers.delete(id); fn(performance.now()); }, 16));
+            return id;
+        },
+        caf(id) { const timer = timers.get(id); if (timer != null) clearTimeout(timer); timers.delete(id); },
+        flush: () => sleep(60)
+    };
+}
+let pump = null;
+const frame = () => (pump ? pump.flush() : new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+// ── Canvas instrumentation ──────────────────────────────────────
+// The panel is judged on what it paints, so the calls are recorded per canvas rather than inferred.
+const painted = new Map();
+function paintedFor(canvas) {
+    if (!painted.has(canvas)) painted.set(canvas, { arc: [], fillRect: [] });
+    return painted.get(canvas);
+}
+const ctxProto = CanvasRenderingContext2D.prototype;
+const originalArc = ctxProto.arc;
+const originalFillRect = ctxProto.fillRect;
+ctxProto.arc = function (x, y, r, start, end) {
+    paintedFor(this.canvas).arc.push({ x, y, r });
+    return originalArc.call(this, x, y, r, start, end);
+};
+ctxProto.fillRect = function (x, y, w, h) {
+    paintedFor(this.canvas).fillRect.push({ x, y, w, h });
+    return originalFillRect.call(this, x, y, w, h);
+};
+
+// ── The fake map ────────────────────────────────────────────────
+function makeFakeMap(container) {
+    const handlers = new Map();
+    const map = {
+        container,
+        on(events, fn) {
+            for (const event of String(events).split(/\s+/).filter(Boolean)) {
+                if (!handlers.has(event)) handlers.set(event, new Set());
+                handlers.get(event).add(fn);
+            }
+            return map;
+        },
+        off(events, fn) {
+            for (const event of String(events).split(/\s+/).filter(Boolean)) {
+                const set = handlers.get(event);
+                if (set) set.delete(fn);
+            }
+            return map;
+        },
+        listenerCount() {
+            let total = 0;
+            for (const set of handlers.values()) total += set.size;
+            return total;
+        },
+        fire(type) { const set = handlers.get(type); if (set) for (const fn of [...set]) fn({ type }); },
+        getContainer: () => container,
+        getSize: () => ({ x: container.clientWidth, y: container.clientHeight }),
+        getZoom: () => 13,
+        // A linear stand-in for map.latLngToContainerPoint: enough to prove the panel projects through
+        // the map it was handed, and that the dots move when the minute moves.
+        latLngToContainerPoint(latLng) {
+            const lat = Number(latLng[0]);
+            const lon = Number(latLng[1]);
+            return { x: (lon - 55.9) * 26000 + 40, y: (54.74 - lat) * 26000 + 40 };
+        }
+    };
+    return map;
+}
+
+// ── Fixtures: four stops, three departures, 18 minutes of travel ──
+const STOPS = {
+    f1: { id: 'f1', name: 'Origin', lat: 54.7000, lon: 55.9000 },
+    f2: { id: 'f2', name: 'Second', lat: 54.7100, lon: 55.9100 },
+    f3: { id: 'f3', name: 'Third', lat: 54.7200, lon: 55.9200 },
+    f4: { id: 'f4', name: 'Terminus', lat: 54.7300, lon: 55.9300 }
+};
+const ROUTE = {
+    name: 'Route 1',
+    stopRefs: [{ id: 'f1' }, { id: 'f2' }, { id: 'f3' }, { id: 'f4' }],
+    speedKmH: 18,
+    service: { base: { mode: 'timetable', departures: [420, 450, 480] } }
+};
+const WINDOW = { startMin: 420, lengthMin: 120 };      // 07:00–09:00
+
+state.stopDatabase = { ...STOPS };
+state.segmentCache = {};
+state.segmentOverrides = {};
+state.segmentTimes = { 'f1||f2': 6, 'f2||f3': 5, 'f3||f4': 7 };
+state.modelConstants = { ...(state.modelConstants || {}), speedKmH: 18 };
+state.segmentCacheVersion = (state.segmentCacheVersion || 0) + 1;
+clearTrackCache();
+
+// ── Mount ───────────────────────────────────────────────────────
+const host = document.getElementById('animationPanelHost');
+const map = makeFakeMap(document.getElementById('fakeMap'));
+let handle = null;
+let overlay = null;
+let runsCanvas = null;
+let scrub = null;
+let clockText = null;
+let playButton = null;
+
+function mountOptions(extra = {}) {
+    return {
+        map,
+        dayTypeId: 'dtA',
+        getRoutes: () => [{ opKey: 'Op', routeKey: 'Route 1', route: ROUTE }],
+        getWindow: () => ({ ...WINDOW }),
+        ...extra
+    };
+}
+
+function grabElements() {
+    overlay = document.querySelector('.ufa-anim-canvas');
+    scrub = host.querySelector('.ufa-anim-scrub');
+    runsCanvas = host.querySelector('.ufa-anim-runs');
+    clockText = host.querySelector('.ufa-anim-clock');
+    playButton = host.querySelector('.ufa-anim-btn');
+}
+
+function mount(extra = {}) {
+    handle = mountAnimationPanel(host, mountOptions(pump ? { raf: pump.raf, caf: pump.caf } : extra));
+    grabElements();
+    return handle;
+}
+
+async function run() {
+    window.__harnessBoot.stage = 'mounting the panel';
+    mount();
+    const painting = await realFrame();
+    if (!painting) {
+        // A tab that never paints has no frames to wait for. Say so and drive the panel with a timer.
+        handle.destroy();
+        pump = makePump();
+        mount();
+        await frame();
+        await record('this tab is not painting, so the panel is driven by a timer frame pump', () => 'background tab: requestAnimationFrame is suspended here, so every other check runs on the raf seam the panel accepts');
+    } else {
+        await frame();
+    }
+
+    await record('the panel mounts into the host and names what it derives', () => {
+        assert(host.children.length === 1, `host must hold one panel, holds ${host.children.length}`);
+        const label = host.querySelector('.ufa-anim-tag');
+        assert(label && label.textContent === PANEL_ATTRIBUTION, 'the "schedule + kinematics" label must be on screen');
+        assert(/No loads, no boardings/.test(label.title), 'and it must say what a dot is not');
+        return `label: ${label.textContent}`;
+    });
+
+    await record('one canvas overlay is added to the map container and nothing else', () => {
+        const canvases = document.querySelectorAll('.ufa-anim-canvas');
+        assert(canvases.length === 1, `expected one overlay canvas, found ${canvases.length}`);
+        assert(overlay && overlay.parentNode === map.container, 'the canvas must live in the map container (so latLngToContainerPoint lines up)');
+        assert(getComputedStyle(overlay).pointerEvents === 'none', 'the overlay must not swallow map clicks');
+        assert(map.container.children.length === 1, `the map must gain nothing but the canvas, gained ${map.container.children.length - 1} element(s)`);
+        assert(document.querySelectorAll('.leaflet-marker-icon, .leaflet-div-icon').length === 0, 'no per-vehicle marker may exist');
+        const rect = overlay.getBoundingClientRect();
+        return `${rect.width}×${rect.height} canvas, z-index ${getComputedStyle(overlay).zIndex}`;
+    });
+
+    await record('the overlay canvas receives the vehicle dots', () => {
+        const calls = paintedFor(overlay);
+        assert(calls.arc.length > 0, 'no arc() call reached the overlay canvas');
+        return `${calls.arc.length} dot(s) painted at mount`;
+    });
+
+    await record('run boundaries are marked on the scrubber as runs, not buses', () => {
+        const ticks = paintedFor(runsCanvas).fillRect;
+        assert(ticks.length >= 7, `expected the axis plus six boundaries, got ${ticks.length} rect(s)`);
+        const note = host.querySelector('.ufa-anim-note').textContent;
+        assert(/not a bus/.test(note), 'the note must say the marks are not buses');
+        assert(/2\.5\.0/.test(note), 'and when a real vehicle identity arrives');
+        assert(/3 runs/.test(note), `the note must count the runs, got: ${note}`);
+        return `${ticks.length - 1} boundary hairlines · "${note.slice(0, 64)}…"`;
+    });
+
+    await record('a map pan redraws the frames it moved', async () => {
+        const before = paintedFor(overlay).arc.length;
+        map.fire('move');
+        await frame();
+        assert(paintedFor(overlay).arc.length > before, 'moving the map must trigger a redraw');
+        return 'redrawn on move';
+    });
+
+    const startArcs = paintedFor(overlay).arc.slice();
+
+    await record('the scrubber moves the clock and the dots with it', async () => {
+        paintedFor(overlay).arc.length = 0;
+        scrub.value = '430';
+        scrub.dispatchEvent(new Event('input', { bubbles: true }));
+        await frame();
+        assert(near(handle.minute, 430), `minute must follow the scrubber, got ${handle.minute}`);
+        assert(clockText.textContent === '07:10', `clock must read 07:10, reads ${clockText.textContent}`);
+        const moved = paintedFor(overlay).arc;
+        assert(moved.length === 1, `one vehicle is out at 07:10, got ${moved.length}`);
+        assert(!(near(moved[0].x, startArcs[0].x) && near(moved[0].y, startArcs[0].y)), 'the vehicle must have moved between 07:00 and 07:10');
+        return `07:00 → (${startArcs[0].x.toFixed(1)}, ${startArcs[0].y.toFixed(1)}) · 07:10 → (${moved[0].x.toFixed(1)}, ${moved[0].y.toFixed(1)})`;
+    });
+
+    await record('play runs the clock forward, pause stops it, and both say which one is on', async () => {
+        playButton.click();
+        assert(handle.isPlaying(), 'the play button must start playback');
+        assert(playButton.textContent.includes('Pause'), 'the button must offer Pause while playing');
+        const before = handle.minute;
+        // Playback advances by REAL elapsed time, so the assertion waits for the clock to move rather
+        // than assuming a frame rate: a background tab is throttled hard and still must not lie.
+        const deadline = Date.now() + 4000;
+        while (handle.minute <= before && Date.now() < deadline) await frame();
+        const advanced = handle.minute;
+        assert(advanced > before, `the minute must advance while playing (${before} → ${advanced})`);
+
+        playButton.click();
+        assert(!handle.isPlaying(), 'the second click must pause');
+        const parked = handle.minute;
+        await frame();
+        await frame();
+        assert(near(handle.minute, parked), `a paused panel must not move (${parked} → ${handle.minute})`);
+        assert(playButton.textContent.includes('Play'), 'the button must offer Play again');
+        return `advanced ${(advanced - before).toFixed(1)} minutes, then held at ${parked.toFixed(1)}`;
+    });
+
+    await record('scrubbing pauses playback, so the frame stops fighting the hand', async () => {
+        playButton.click();
+        assert(handle.isPlaying(), 'playback must start');
+        scrub.value = '470';
+        scrub.dispatchEvent(new Event('input', { bubbles: true }));
+        await frame();
+        assert(!handle.isPlaying(), 'dragging the scrubber must pause the animation');
+        assert(near(handle.minute, 470), `the scrubber must win, minute is ${handle.minute}`);
+        return 'paused by the scrubber at 07:50';
+    });
+
+    await record('destroy removes the canvas, the listeners and the note style, and can run twice', async () => {
+        const styleBefore = document.getElementById('ufa-anim-panel-style');
+        assert(styleBefore, 'the panel must have added its own style sheet');
+        handle.destroy();
+        await frame();
+        assert(document.querySelectorAll('.ufa-anim-canvas').length === 0, 'the overlay canvas must be gone');
+        assert(map.container.children.length === 0, 'the map container must be left as it was found');
+        assert(host.children.length === 0, 'the host must be emptied');
+        assert(map.listenerCount() === 0, `every map listener must be removed, ${map.listenerCount()} left`);
+        assert(document.getElementById('ufa-anim-panel-style') === null, 'the style sheet must go with the last panel');
+        handle.destroy();
+        assert(host.children.length === 0, 'destroying twice must be a no-op');
+        return 'canvas, listeners, style and panel removed; second destroy safe';
+    });
+
+    await record('the panel can be mounted again after destroy', async () => {
+        mount();
+        await frame();
+        assert(document.querySelectorAll('.ufa-anim-canvas').length === 1, 'a fresh mount must bring its canvas back');
+        assert(host.querySelector('.ufa-anim-panel'), 'and its controls');
+        assert(paintedFor(overlay).arc.length > 0, 'and paint again');
+        handle.destroy();
+        assert(document.querySelectorAll('.ufa-anim-canvas').length === 0, 'and clean up again');
+        return 'remounted and destroyed cleanly';
+    });
+
+    const failed = results.filter(result => !result.ok);
+    const text = `${results.length - failed.length}/${results.length} checks passed`
+        + (failed.length ? ' — ' + failed.map(result => result.name).join('; ') : ' — the panel is ready for its one-line mount.');
+    window.__RESULT = { mode: 'harness', total: results.length, failed: failed.length, results };
+    if (window.__harnessPaint) window.__harnessPaint(failed.length ? 'bad' : 'ok', text);
+    else document.getElementById('summary').textContent = text;
+}
+
+run().catch(error => {
+    window.__harnessPaint && window.__harnessPaint('bad', 'Harness threw: ' + (error && error.message ? error.message : error),
+        error && error.stack ? error.stack : String(error));
+    window.__RESULT = { mode: 'harness-error', error: String(error), stack: error && error.stack };
+});
+</script>
+</body>
+</html>
