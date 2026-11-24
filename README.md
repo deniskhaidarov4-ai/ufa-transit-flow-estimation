@@ -52,10 +52,10 @@ origins to the browser, with separate module caches.
 ## Checking a change
 
 ```
-node dev/verify.mjs          # 67 modules link, 5 model invariants — no browser needed
+node dev/verify.mjs          # 92 modules parsed (81 linked), 14 model invariants — no browser needed
 ```
 
-and, in the browser, `http://localhost:8352/devtests.html` — the full suite (124 checks),
+and, in the browser, `http://localhost:8352/devtests.html` — the full suite (159 checks),
 which is the authority for model behaviour. It also pins the golden accessor digests, so an
 unintended change in how the grids are read fails loudly.
 
@@ -67,6 +67,7 @@ acceptance gates. Read it before changing anything that produces a number a plan
 
 ## Status
 
-2.4.2 (periods, waiting, dwell, the partner view) is built and verified but **not yet released**;
-`SCHEMA_VERSION` is 12, so workspaces exported from this branch will not open in the deployed
-build. Capacity and unmet demand per departure per stop are the next slice.
+The 2.4.x wave is on the dev Space at schema 17: the observation store, duty engine, animation
+engine, validation/cost readout and the Map / Answers / Diagnostics / Report shell. Production
+remains on 2.4.3.4 (schema 15) until the owner promotes it. Gate (b) — observed `5+` rows — is
+still open by design; no synthetic data is used.
