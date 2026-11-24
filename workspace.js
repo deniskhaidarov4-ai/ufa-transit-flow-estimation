@@ -2,6 +2,7 @@ import { state, SCHEMA_VERSION, defaultGhostPopScale, normalizeGhostPopScale, de
 import { defaultOperatingModel, applyPersistedOperatingModel } from './operatingModel.js';
 import { saveState, buildWorkspacePayload, migrateStopDatabase, getWorkspaceDoc, setWorkspaceDoc, deleteWorkspaceDoc, writeWorkspacePayload } from './firebase.js';
 import { migrateWorkspacePayload } from './hydration.js';
+import { normalizeDutyRules, routeStopIdsIn } from './workspaceMigrations.js';
 import { encodeWorkspaceData } from './workspaceCodec.js';
 import { syncSlidersToDOM } from './ui.js';
 import { normalizeDeterrence } from './demandmodel.js';
@@ -63,6 +64,10 @@ function blankWorkspacePayload(name, currentUserEmail) {
         placeNameOverrides: {},
         allocationSensitivity: 5,
         _migratedBeta0_2_3_1: false
+        // v17: NO `dutyRules` here on purpose. A blank workspace has not been told the department's
+        // shift limits, and an absent block is exactly that statement — the Duties & shifts view then
+        // shows duties.js's own default rules, badged uncalibrated. The key appears on the first save
+        // that has figures in it, and never before.
     };
 }
 
@@ -282,6 +287,11 @@ window.importWorkspace = function(e) {
             // v16: an imported file with no observations table is an empty one (absent reads as
             // empty); a file that HAS one is normalised, exactly as the cold-load path does.
             state.observations = normalizeObservations(parsed.observations);
+            // v17: the shift rules. A file without them leaves the workspace with NO rules (null),
+            // not with whatever the previous workspace in this session had, which is the bug the
+            // duties view would otherwise inherit. A file that HAS them is repaired through the
+            // engine's normaliser, exactly as the cold-load path does.
+            state.dutyRules = normalizeDutyRules(parsed.dutyRules, routeStopIdsIn(state.operators));
             // The operating model and the travel times used to be left out of this list entirely, so
             // an export/import round trip silently reset the vehicle library, the pattern library, the
             // day types and every per-segment time. The list now lives in ONE place, shared with the

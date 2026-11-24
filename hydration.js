@@ -70,7 +70,7 @@ export function migrateStopDatabase(stops) {
 // Re-exported so existing importers (workspace.js) keep working unchanged.
 // The import is separate from the re-export on purpose: `export ... from` does NOT
 // create a local binding, and this module calls the migration itself at line ~94.
-import { migrateWorkspacePayload } from './workspaceMigrations.js';
+import { migrateWorkspacePayload, normalizeDutyRules, routeStopIdsIn } from './workspaceMigrations.js';
 import { applyPersistedOperatingModel } from './operatingModel.js';
 export { migrateWorkspacePayload };
 
@@ -211,6 +211,11 @@ export function applyHydratedWorkspace(parsed) {
     // payload itself is untouched. Nothing in the model reads this table, which is the whole reason
     // the bump cannot move a number.
     state.observations = normalizeObservations(parsed.observations);
+    // v17: the shift rules. ABSENT READS AS NULL — a workspace that never had the department's
+    // figures typed into it loads with no rules at all and the duties view shows the engine's
+    // uncalibrated defaults, so the payload itself is untouched (a v16 file loads byte-identically)
+    // and nothing in the model can move: nothing but duties.js reads this block.
+    state.dutyRules = normalizeDutyRules(parsed.dutyRules, routeStopIdsIn(state.operators));
     // v7 operating model + v8 travel times, applied through the one shared function so this path
     // and the import button cannot drift apart again (they did: import dropped the vehicle library).
     applyPersistedOperatingModel(state, parsed);

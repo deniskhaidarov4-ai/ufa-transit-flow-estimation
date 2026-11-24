@@ -5,6 +5,7 @@ import { displayDeparture } from './capacityLoads.js';
 import { formatLevel } from './demandLevels.js';
 import { legLabel, escapeHtml } from './utils.js';
 import { openObservationEditor } from './observationEditor.js';
+import { openDutyEditor, dutyMountHtml } from './dutyEditor.js';
 import { coverage, listObservations } from './observations.js';
 
 export function recalculateModel() {
@@ -545,7 +546,10 @@ function renderCapacity(od) {
     }
     host.style.display = 'block';
     const key = `${state.activeOperatorName}||${state.activeRouteName}|${report.window ? report.window.startMin : ''}|${report.window ? report.window.lengthMin : ''}`;
-    host.innerHTML = capacityBlockHtml(report, _capacitySelection.get(key));
+    // 2.5.0: the duties view hangs off the same panel, in ONE place. The mount is a button and a
+    // one-line state of the shift rules; the plan itself is built when the planner opens the modal,
+    // so a repaint does not run the engine (and the modal cannot disagree with a cached copy).
+    host.innerHTML = capacityBlockHtml(report, _capacitySelection.get(key)) + dutyMountHtml();
     const select = host.querySelector('#capacityDeparture');
     if (select) {
         select.addEventListener('change', () => {
@@ -559,6 +563,21 @@ function renderCapacity(od) {
     if (openObservations) {
         openObservations.addEventListener('click', () => {
             openObservationEditor({ departureMin: Number(openObservations.dataset.departure) });
+        });
+    }
+    // The duties mount's handler. Editors stay modals (project rule), so this is the only wiring the
+    // panel has to do: open it for the route the panel is showing.
+    const openDuties = host.querySelector('[data-act="open-duties"]');
+    if (openDuties) {
+        // The window comes from THIS report, so the plan and the capacity table above it are about the
+        // same slice of the day. No window (no service, no solve) means the plan covers the whole
+        // service, which is what the engine does when it is given none.
+        openDuties.addEventListener('click', () => {
+            openDutyEditor({
+                window: report.window
+                    ? { startMin: report.window.startMin, lengthMin: report.window.lengthMin }
+                    : null
+            });
         });
     }
 }

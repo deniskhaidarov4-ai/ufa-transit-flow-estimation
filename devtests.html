@@ -89,7 +89,7 @@ import { getMercatorY, getCellRowFloat, getCellColFloat, getCellIndexAt, getCell
 import { loadPopulationGrid, getRawJSONPopulation } from './grid.js';
 import { loadBaselineGrid, computeEffectiveGrids, getBaselineData } from './baseline.js';
 import { state, SCHEMA_VERSION, POI_CATEGORIES, DEFAULT_GHOST_POP_SCALE, defaultGhostPopScale, normalizeGhostPopScale, ghostScaleFor, ghostScaleSignature } from './state.js';
-import { migrateWorkspacePayload, migrationVersions } from './workspaceMigrations.js';
+import { migrateWorkspacePayload, migrationVersions, normalizeDutyRules, routeStopIdsIn } from './workspaceMigrations.js';
 import { FARE_COLLECTION_MODES, DEFAULT_FARE_COLLECTION, normalizeFareCollection, fareSeconds, dwellSeconds, dwellMinutesPerRun, perRunCounts, dwellMapFromFlows } from './dwellModel.js';
 import { localAttraction, neighbourAttraction } from './attractionMath.js';
 import { buildTourProductions, buildOriginTours, streamOriginTours, buildTourMatrix, tourMatrixToOneWay, sumMatrix, effectiveTripRate, deterrenceWeight, resolveDeterrence, DEFAULT_DETERRENCE } from './demandmodel.js';
@@ -131,6 +131,8 @@ import { buildWorkspacePayload } from './workspacePayload.js';
 import { openPulseEditor } from './pulseEditor.js';
 import { openVehicleEditor } from './vehicleEditor.js';
 import { openObservationEditor } from './observationEditor.js';
+import { openDutyEditor, dutyMountHtml } from './dutyEditor.js';
+import { dutyReport, normalizeRules, DEFAULT_DUTY_RULES } from './duties.js';
 import { observationKey, normalizeObservation, normalizeObservations, listObservations,
          coverage, routeLegs, validateObservation } from './observations.js';
 import { hasSaveHandler } from './persistence.js';
@@ -2214,8 +2216,10 @@ check('schema v11', 'fleet-derived service is additive: a stored service gains o
 });
 
 check('schema v10', 'standing time moves onto the end stops, and nothing else moves', () => {
-    assert(SCHEMA_VERSION === 16, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 16`);
-    assert(JSON.stringify(migrationVersions()) === '[4,5,6,7,8,9,10,11,12,13,14,15]', `migrations ${JSON.stringify(migrationVersions())}`);
+    // The version pins move with every schema bump (v16 pinned 15, v17 pins 16): what this check is
+    // about is that each step's own payload transform is additive, not the current version number.
+    assert(SCHEMA_VERSION === 17, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 17`);
+    assert(JSON.stringify(migrationVersions()) === '[4,5,6,7,8,9,10,11,12,13,14,15,16]', `migrations ${JSON.stringify(migrationVersions())}`);
 
     const before = {
         schemaVersion: 9,
@@ -2392,7 +2396,8 @@ check('schema v16', 'the observed loads get a home, and a workspace without one 
     // them with the projection. The compatibility promise is the v15 one, for the same reason: an
     // old payload has NO observations, so it must not gain a key — its load is byte-identical and no
     // model number can move, because nothing in the model reads the table.
-    assert(SCHEMA_VERSION === 16, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 16`);
+    // (v17 pinned this to 17 — the observation table itself still behaves exactly as below.)
+    assert(SCHEMA_VERSION === 17, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 17`);
 
     const legacy = migrateWorkspacePayload({
         schemaVersion: 15,
@@ -4726,6 +4731,339 @@ check('calibration', 'the report separates agreement, a wrong shape, and no meas
     // An empty model must not divide by zero on its way to a verdict.
     const empty = meanTourLengthKm({ ready: true, tourMatrix: {} }, places);
     assert(empty.ready === false && empty.meanKm === 0 && empty.tours === 0, 'an empty matrix must report nothing, not NaN');
+});
+
+// ── 2.5.0: the shift rules are workspace data (v17) ─────────────
+// 2.5.0's engine (duties.js) is merged and already answers "which bus works which run, and can one
+// driver legally work it". These checks pin the VISIBLE half: the rules live in the workspace, the
+// modal shows the engine's own plan, and a schedule it cannot cover is refused with a reason.
+check('schema v17', 'the shift rules get a home, and a workspace without one loads untouched', () => {
+    // The compatibility promise is the v15/v16 one: an old payload has NO duty rules, so it must not
+    // gain a block — a v16 file loads byte-identically and runs on the engine's defaults in memory,
+    // which is what makes this bump arithmetic-neutral (nothing in the model reads the rules at all).
+    assert(SCHEMA_VERSION === 17, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 17`);
+
+    const legacy = migrateWorkspacePayload({ schemaVersion: 16, stopDatabase: {}, operators: {} });
+    assert(legacy.schemaVersion === SCHEMA_VERSION, `schemaVersion ${legacy.schemaVersion}`);
+    assert(!('dutyRules' in legacy), 'a v16 payload must NOT invent a duty-rules block');
+
+    // A block that IS there is repaired on any load path: minutes the engine would refuse fall back
+    // to the engine's own defaults (never to NaN), a relief stop that exists on no route is dropped,
+    // duplicate stops collapse, and a field 2.5.0 does not persist (turnaroundMin) is dropped rather
+    // than carried forward for a later reader to defend against.
+    const operators = { Op: { routes: { R: { stopRefs: [{ id: 'a' }, { id: 'b', isEndStop: true }] } } } };
+    const stored = migrateWorkspacePayload({
+        schemaVersion: 16, stopDatabase: {}, operators,
+        dutyRules: {
+            maxDrivingMin: 300, maxSpreadMin: 660, breakMin: 45, breakAfterMin: 200,
+            reliefStops: ['b', 'b', 'stop_that_no_route_serves'],
+            turnaroundMin: 12, whatever: 'x'
+        }
+    });
+    assert(JSON.stringify(stored.dutyRules) === JSON.stringify({
+        maxDrivingMin: 300, maxSpreadMin: 660, breakMin: 45, breakAfterMin: 200, reliefStops: ['b']
+    }), `repaired rules: ${JSON.stringify(stored.dutyRules)}`);
+
+    const junk = migrateWorkspacePayload({
+        schemaVersion: 16, stopDatabase: {}, operators,
+        dutyRules: { maxDrivingMin: -5, maxSpreadMin: 'a lot', reliefStops: 'b' }
+    });
+    assert(junk.dutyRules.maxDrivingMin === DEFAULT_DUTY_RULES.maxDrivingMin
+        && junk.dutyRules.maxSpreadMin === DEFAULT_DUTY_RULES.maxSpreadMin
+        && junk.dutyRules.breakMin === DEFAULT_DUTY_RULES.breakMin
+        && junk.dutyRules.breakAfterMin === DEFAULT_DUTY_RULES.breakAfterMin,
+        `junk minutes must fall back to the engine's own defaults: ${JSON.stringify(junk.dutyRules)}`);
+    assert(JSON.stringify(junk.dutyRules.reliefStops) === '[]', 'a relief-stop list that is not a list is empty');
+    // A non-block is not a block: "no figures typed" and "unreadable figures" mean the same thing to
+    // every reader, so both are absent rather than an invented default that claims to be a decision.
+    const notABlock = migrateWorkspacePayload({ schemaVersion: 16, stopDatabase: {}, operators, dutyRules: 'nonsense' });
+    assert(!('dutyRules' in notABlock), 'an unusable block must be dropped, not guessed');
+
+    const twice = migrateWorkspacePayload(JSON.parse(JSON.stringify(stored)));
+    assert(JSON.stringify(twice) === JSON.stringify(stored), 'a second pass must change nothing');
+
+    // The save side: a blank workspace carries NO rules (nobody typed any), and once figures are
+    // saved the payload carries them normalised. Derived blocks and duties are never written.
+    const savedRules = state.dutyRules;
+    try {
+        state.dutyRules = null;
+        const blank = JSON.parse(JSON.stringify(buildWorkspacePayload()));
+        assert(blank.schemaVersion === SCHEMA_VERSION, `a fresh payload is schema ${blank.schemaVersion}`);
+        assert(!('dutyRules' in blank), 'a blank save must not claim shift rules nobody typed');
+
+        state.dutyRules = { maxDrivingMin: 285, maxSpreadMin: 590, breakMin: 40, breakAfterMin: 210, reliefStops: [] };
+        const written = JSON.parse(JSON.stringify(buildWorkspacePayload()));
+        assert(JSON.stringify(written.dutyRules)
+            === '{"maxDrivingMin":285,"maxSpreadMin":590,"breakMin":40,"breakAfterMin":210,"reliefStops":[]}',
+            `saved rules: ${JSON.stringify(written.dutyRules)}`);
+        assert(!('blocks' in written) && !('duties' in written) && !('runs' in written),
+            'derived blocks, runs and duties must never be persisted');
+    } finally {
+        state.dutyRules = savedRules;
+    }
+    return 'absent stays absent, present is repaired (unknown fields and unknown stops dropped), idempotent, blank save carries none';
+});
+
+// ── 2.5.0: the modal itself ────────────────────────────────────────
+// The modal drives `state`, so the fixture is snapshotted and restored. A-B-C-B-A with ten-minute
+// links: four departures 45 minutes apart, 40 minutes of driving and 5 minutes of standing at the
+// turn point per run, so every run arrives exactly when the next one leaves and the four chain into
+// ONE block — the case a block count and a run count disagree about, which is the whole point.
+function dutyFixture() {
+    return {
+        saved: {
+            operators: state.operators, stopDatabase: state.stopDatabase, segmentTimes: state.segmentTimes,
+            dutyRules: state.dutyRules, activeOperatorName: state.activeOperatorName,
+            activeRouteName: state.activeRouteName, activeDayTypeId: state.activeDayTypeId, period: state.period
+        },
+        install(options = {}) {
+            state.stopDatabase = {
+                a: { lat: 54.70, lon: 55.95, name: 'A' },
+                b: { lat: 54.74, lon: 55.99, name: 'B' },
+                c: { lat: 54.78, lon: 56.03, name: 'C' }
+            };
+            // Typed link times, so the fixture's minutes are the fixture's own: the engine still reads
+            // travel time from the route's profile, exactly as it does on a real workspace.
+            state.segmentTimes = {};
+            for (const [from, to] of [['a', 'b'], ['b', 'c'], ['c', 'b'], ['b', 'a']]) {
+                setSegmentTime(state.segmentTimes, from, to, 10);
+            }
+            state.dutyRules = null;
+            state.activeDayTypeId = 'default';
+            state.activeOperatorName = 'Op';
+            state.activeRouteName = 'R';
+            state.period = 'daily';
+            const route = {
+                stopRefs: options.stopRefs
+                    || [{ id: 'a' }, { id: 'b' }, { id: 'c', isEndStop: true }, { id: 'b' }, { id: 'a' }],
+                service: options.service === undefined
+                    ? { base: { mode: 'headway', headwayMin: 45, span: [420, 570], vehicleId: null,
+                        fleetSize: null, headwayBands: [], departures: [] }, byDayType: {} }
+                    : options.service,
+                fareCollection: 'exit'
+            };
+            state.operators = { Op: { routes: { R: route } } };
+        },
+        restore() {
+            Object.assign(state, this.saved);
+            document.querySelectorAll('.editor-overlay').forEach(n => n.remove());
+        }
+    };
+}
+
+function dutyModalText() {
+    const modal = document.getElementById('dutyEditorModal');
+    return ((modal && modal.textContent) || '').replace(/\s+/g, ' ');
+}
+
+check('duties', 'the editor opens on the engine defaults, badged uncalibrated', () => {
+    const fixture = dutyFixture();
+    try {
+        fixture.install();
+        const ui = openDutyEditor();
+        assert(ui, 'the editor did not open');
+        assert(state.dutyRules === null, 'opening the editor must not write a rule into the workspace');
+        const modal = document.getElementById('dutyEditorModal');
+        assert(modal, 'no modal was rendered');
+        const text = dutyModalText();
+        assert(/uncalibrated/i.test(text), `the badge must say uncalibrated: ${text.slice(0, 300)}`);
+        assert(/2\.5\.0 defaults/.test(text), 'the defaults must be named as 2.5.0 placeholders');
+        assert(/department has not supplied/.test(text), 'the source line must say these are not department figures');
+
+        // Prefilled with what is in force — the engine's own defaults, read back through the engine.
+        for (const [key, value] of Object.entries({ maxDrivingMin: 270, maxSpreadMin: 600, breakMin: 30, breakAfterMin: 240 })) {
+            const input = modal.querySelector(`[data-field="${key}"]`);
+            assert(input, `no field for ${key}`);
+            assert(Number(input.value) === value, `${key} prefilled with ${input.value}, expected ${value}`);
+        }
+
+        // The relief picker offers THIS route's end stops and nothing else — a driver change anywhere
+        // else is refused by the engine, so offering it here would be a lie.
+        const boxes = Array.from(modal.querySelectorAll('[data-field="reliefStop"]')).map(b => b.dataset.stopId);
+        assert(JSON.stringify(boxes) === JSON.stringify(['c']), `relief picker: ${JSON.stringify(boxes)}`);
+        assert(boxes.every(id => endStopIds(state.operators.Op.routes.R).includes(id)),
+            'every relief choice must be an end stop of the route');
+
+        // The route-insights panel's one mount point is what opens it.
+        assert(typeof window.openDutyEditor === 'function', 'the panel button calls window.openDutyEditor; it must exist');
+        const mount = dutyMountHtml();
+        assert(/data-act="open-duties"/.test(mount), `the panel mount has no button: ${mount.slice(0, 200)}`);
+        assert(/uncalibrated/.test(mount) && /2\.5\.0 defaults/.test(mount),
+            'the mount must say the rules in force are uncalibrated defaults');
+        assert(/not the fleet minimum/.test(mount), 'the mount must say the vehicle count is a block count');
+
+        // And the plan it opens with is the engine's, not a lookalike.
+        assert(ui.report && ui.report.runs.length === 4, `runs ${ui.report && ui.report.runs.length}`);
+        ui.close();
+        return 'defaults 270/600/30/240 prefilled, badged uncalibrated, relief picker limited to the route\'s end stop';
+    } finally {
+        fixture.restore();
+    }
+});
+
+check('duties', 'Save writes the rules into the workspace, Cancel changes nothing', () => {
+    const fixture = dutyFixture();
+    try {
+        fixture.install();
+        // Cancel: the draft is abandoned and the store is untouched (editorShell's copy-then-commit).
+        let ui = openDutyEditor();
+        ui.draft.values.maxDrivingMin = 240;
+        ui.draft.reliefStops = ['c'];
+        ui.close();
+        assert(state.dutyRules === null, 'Cancel wrote the rules into the workspace');
+
+        // Save: the rules become workspace data, normalised through the schema's own normaliser.
+        ui = openDutyEditor();
+        ui.draft.values.maxDrivingMin = 240;
+        ui.draft.values.maxSpreadMin = 540;
+        ui.draft.values.breakMin = 20;
+        ui.draft.values.breakAfterMin = 180;
+        ui.draft.reliefStops = ['c'];
+        const error = ui.commit();
+        assert(!error, `Save was refused: ${error}`);
+        assert(JSON.stringify(state.dutyRules) === JSON.stringify({
+            maxDrivingMin: 240, maxSpreadMin: 540, breakMin: 20, breakAfterMin: 180, reliefStops: ['c']
+        }), `saved rules: ${JSON.stringify(state.dutyRules)}`);
+        const payload = JSON.parse(JSON.stringify(buildWorkspacePayload()));
+        assert(payload.dutyRules && payload.dutyRules.maxDrivingMin === 240,
+            `the saved payload must carry the rules: ${JSON.stringify(payload.dutyRules)}`);
+
+        // Reopened, the modal shows the saved figures and says they are saved (still uncalibrated).
+        ui = openDutyEditor();
+        const input = document.querySelector('#dutyEditorModal [data-field="maxDrivingMin"]');
+        assert(input && Number(input.value) === 240, `reopened with ${input && input.value}`);
+        assert(/Saved in this workspace/.test(dutyModalText()), 'the source line must say the rules are saved');
+        assert(/uncalibrated/i.test(dutyModalText()), 'saved figures are still the planner\'s, not the department\'s');
+        assert(ui.draft.reliefStops.includes('c'), 'the saved relief point must come back into the picker');
+        ui.close();
+
+        // A limit the engine would refuse is a problem the banner names, and Save is off.
+        ui = openDutyEditor();
+        ui.draft.values.maxDrivingMin = 0;
+        ui.refresh();
+        assert(ui.problems().length === 1, `problems: ${JSON.stringify(ui.problems())}`);
+        assert(document.querySelector('#dutyEditorModal .editor-save').disabled === true,
+            'Save must be off while a limit is unusable');
+        assert(typeof ui.commit() === 'string', 'commit must refuse an unusable limit');
+        assert(state.dutyRules.maxDrivingMin === 240, 'a refused Save must not write');
+        ui.close();
+        return 'Cancel is free, Save writes 240/540/20/180 + relief point c, a 0-minute limit is refused';
+    } finally {
+        fixture.restore();
+    }
+});
+
+check('duties', 'a legal route shows the runs, blocks and duties the engine builds', () => {
+    const fixture = dutyFixture();
+    try {
+        fixture.install();
+        const ui = openDutyEditor();
+        const report = ui.report;
+        assert(report, 'the engine produced no report');
+        assert(report.ok, `the fixture must be legal: ${report.verdict.reasons.join('; ')}`);
+        assert(report.runs.length === 4, `runs ${report.runs.length}`);
+        assert(report.blocks.length === 1,
+            `a stop list that closes back on its start chains into one block, got ${report.blocks.length}`);
+        assert(report.duties.length === 1, `duties ${report.duties.length}`);
+        const duty = report.duties[0];
+        assert(duty.drivingMin === 160 && duty.spreadMin === 180,
+            `duty ${duty.drivingMin} min driving / ${duty.spreadMin} min spread, expected 160 / 180`);
+        assert(duty.runIds.length === 4, `the duty works ${duty.runIds.length} runs`);
+
+        // The screen carries the engine's own ids: run ids, the block, the duty.
+        const text = dutyModalText();
+        for (const run of report.runs) assert(text.includes(run.id), `run ${run.id} is missing from the table`);
+        assert(text.includes(duty.block) && text.includes(duty.id), 'the block and duty ids must be on screen');
+        assert(/covers this route inside these rules/i.test(text), 'a legal plan must say so');
+
+        // The plan is for the WINDOW the panel is showing, not for a window invented here: the panel
+        // hands over the slice its own capacity report used, and the first 45 minutes hold one run.
+        ui.close();
+        const peak = openDutyEditor({ window: { startMin: 420, lengthMin: 45 } });
+        assert(peak.report.runs.length === 1,
+            `a one-departure window must plan one run, got ${peak.report.runs.length}`);
+        assert(peak.report.runs[0].id === 'R1', `the planned run is ${peak.report.runs[0].id}`);
+        assert(/07:00–07:45/.test(dutyModalText()), 'the window must be named on screen');
+        peak.close();
+        return `4 runs -> 1 block -> 1 duty: ${duty.drivingMin} min driving, ${duty.spreadMin} min spread (a 07:00–07:45 window plans its own one run)`;
+    } finally {
+        fixture.restore();
+    }
+});
+
+check('duties', 'an uncoverable schedule shows the reason, never an empty table', () => {
+    const fixture = dutyFixture();
+    try {
+        fixture.install();
+        const ui = openDutyEditor();
+        // One run is 40 minutes; a 60-minute limit cannot take two of them, and this route declares
+        // no relief point at all (its only end stop is the turn point C, which no run ends at).
+        ui.draft.values.maxDrivingMin = 60;
+        ui.refresh();
+        const report = ui.report;
+        assert(!report.ok, 'the plan must be refused');
+        assert(report.violations.length >= 1, 'a refusal must carry its reasons');
+        const text = dutyModalText();
+        assert(/cannot cover this route legally/i.test(text), `the refusal banner is missing: ${text.slice(0, 300)}`);
+        assert(/no relief point has been declared/i.test(text),
+            `the reason must name the missing relief point: ${text.slice(0, 500)}`);
+        for (const violation of report.violations) {
+            assert(text.includes(violation.reason.slice(0, 40)), `violation not on screen: ${violation.reason}`);
+        }
+        // The work is still listed: a refusal is not an empty plan.
+        assert(report.runs.length === 4 && text.includes('R1'), 'the runs must still be listed');
+        ui.close();
+
+        // A route with NO service is refused in the route's own words — no default 15-minute timetable.
+        fixture.install({ service: null });
+        const empty = openDutyEditor();
+        assert(empty.report.runs.length === 0, 'a route with no service has no runs');
+        const emptyText = dutyModalText();
+        assert(/no service is described for this route/i.test(emptyText),
+            `the refusal must say the route has no service: ${emptyText.slice(0, 400)}`);
+        assert(/refusal, not an empty timetable/i.test(emptyText), 'the screen must say it is refusing, not hiding');
+        assert(!/R1/.test(emptyText), 'nothing may be invented to fill the table');
+        empty.close();
+        return 'a 60-minute limit is refused with the relief reason; a route with no service is refused in words';
+    } finally {
+        fixture.restore();
+    }
+});
+
+check('duties', 'the totals are blocks and duties, and they say what they are not', () => {
+    const fixture = dutyFixture();
+    try {
+        fixture.install();
+        const chained = openDutyEditor();
+        let report = chained.report;
+        assert(report.vehicles === report.blocks.length, `vehicles ${report.vehicles} vs blocks ${report.blocks.length}`);
+        assert(report.drivers === report.duties.length, `drivers ${report.drivers} vs duties ${report.duties.length}`);
+        assert(report.vehicles !== report.runs.length,
+            'the fixture must be a case where the block count and the run count differ, or this proves nothing');
+        assert(report.paidHours > report.drivenHours,
+            `paid ${report.paidHours} h must exceed driven ${report.drivenHours} h when the bus stands`);
+        let text = dutyModalText();
+        assert(/not the fleet minimum/i.test(text), 'the totals must say the vehicle count is not the fleet minimum');
+        assert(/block count/i.test(text), 'it must say what the number IS');
+        chained.close();
+
+        // The one-way rule: a linear stop list cannot hand its bus on, so every run is its own block
+        // and the vehicle figure grows while the timetable stays the same. That is exactly why it is
+        // not a fleet count, and it is visible in the totals.
+        fixture.install({ stopRefs: [{ id: 'a', isEndStop: true }, { id: 'b' }, { id: 'c', isEndStop: true }] });
+        const oneWay = openDutyEditor();
+        report = oneWay.report;
+        assert(report.runs.length === 4, `runs ${report.runs.length}`);
+        assert(report.blocks.length === 4,
+            `every one-way run is a standalone block, got ${report.blocks.length} blocks for ${report.runs.length} runs`);
+        assert(report.vehicles === 4 && report.drivers === 4, `vehicles ${report.vehicles}, drivers ${report.drivers}`);
+        text = dutyModalText();
+        assert(/not the fleet minimum/i.test(text), 'the one-way case must carry the same warning');
+        oneWay.close();
+        return `chained: 4 runs / 1 block / 1 duty; one-way: 4 runs / 4 blocks - and the screen says it is not a fleet`;
+    } finally {
+        fixture.restore();
+    }
 });
 
 accessorSuites().catch(e => {

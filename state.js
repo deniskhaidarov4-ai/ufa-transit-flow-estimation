@@ -53,7 +53,16 @@ export { POI_CATEGORIES };
 //      number. Absent on older payloads and left absent by the migration (a v15 file loads
 //      byte-identically); every save from this version on writes the key, empty for a blank one.
 //      See observations.js for the shape and the rules.
-export const SCHEMA_VERSION = 16;
+// v17 = the department's SHIFT RULES become workspace data (2.5.0). `dutyRules` holds
+//      { maxDrivingMin, maxSpreadMin, breakMin, breakAfterMin, reliefStops: [stopId, ...] } and is
+//      read only by the duties engine (duties.js), through the Duties & shifts view. INERT for the
+//      model: nothing in the demand chain, the allocation, the capacity report or the level
+//      projection reads it, so a workspace loaded through this step produces exactly the numbers it
+//      produced before. ABSENT on older payloads and left absent by the migration, so a v16 file
+//      loads byte-identically; absent also means "the planner has not typed the department's figures
+//      yet", and the view shows the engine's own DEFAULT_DUTY_RULES as UNCALIBRATED PLACEHOLDERS.
+//      Never persisted with derived blocks or duties in it: those are recomputed from the rules.
+export const SCHEMA_VERSION = 17;
 
 /** The persisted deterrence shape a brand-new workspace starts with (no peak typed yet). */
 export function defaultDeterrence() {
@@ -189,6 +198,13 @@ export const state = {
     // what makes the schema bump arithmetic-neutral. Never persisted with a model-derived figure in
     // it — `provenance` is always 'observed'. Read/write only through observations.js.
     observations: {},
+    // v17: the department's shift rules, or NULL when nobody has typed them yet — null is the honest
+    // "uncalibrated" state, and it is what an older payload loads as (the migration does not invent
+    // the key). Read it only through `normalizeRules()` from duties.js, which fills the engine's own
+    // defaults, so a null workspace still runs on DEFAULT_DUTY_RULES in memory and nothing here
+    // repeats those numbers. Never holds a derived block, duty or hour: duties.js recomputes them
+    // from the rules every time they are asked for, so a stale plan can never be persisted.
+    dutyRules: null,
     // v8: per-link travel time overrides, in MINUTES, keyed "fromStopId||toStopId".
     // Shared across routes on purpose: a segment is the same piece of road whichever route
     // runs over it, so a slow junction typed once applies everywhere it appears. Absent =
