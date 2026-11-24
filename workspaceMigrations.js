@@ -15,7 +15,8 @@
 //   1. Migrating is IDEMPOTENT — running it twice changes nothing further.
 //   2. Migrating never moves a model number. v5 -> v6 was arithmetic-identical by
 //      construction (a scalar became eight copies of itself); v6 -> v7 is additive and
-//      inert (nothing in the model reads the new fields yet).
+//      inert (nothing in the model reads the new fields yet); v15 -> v16 is absent-or-repaired
+//      (a payload without a key keeps not having one, and nothing reads the table).
 
 import { SCHEMA_VERSION, normalizeGhostPopScale } from './state.js';
 import { normalizeDeterrence } from './demandmodel.js';
@@ -27,6 +28,7 @@ import {
 import { normalizeSegmentTimes } from './segmentTimes.js';
 import { normalizeFareCollection } from './dwellModel.js';
 import { normalizeStopDwell, endStopIds } from './stopDwell.js';
+import { normalizeObservations } from './observations.js';
 
 // Each entry migrates a payload FROM the numbered version TO the next one.
 //
@@ -149,6 +151,17 @@ const PAYLOAD_MIGRATIONS = {
         if (clean) payload.deterrence = clean;
         else delete payload.deterrence;
         return payload;
+    },
+    // v15 -> v16: the department's observed loads (2.4.4a). INERT and, on an old payload, ABSENT: the
+    // key is only normalised when it is already there, so a v15 file comes out of this step
+    // byte-identical instead of gaining an empty table it never had. Nothing in the model reads it,
+    // so no number can move; the rows that ARE present are repaired in place (an unreadable key or an
+    // illegal level is dropped) because a stored count has no other legal form.
+    15: (payload) => {
+        if (!payload || typeof payload !== 'object') return payload;
+        if (!('observations' in payload)) return payload;
+        payload.observations = normalizeObservations(payload.observations);
+        return payload;
     }
 };
 
@@ -222,6 +235,13 @@ export function migrateWorkspacePayload(parsed) {
         const clean = normalizeDeterrence(parsed.deterrence);
         if (clean) parsed.deterrence = clean;
         else delete parsed.deterrence;
+    }
+    // v16: repair a present observations table on every load path, and DO NOT add one. A payload
+    // without the key is a workspace that has never had a count typed into it, and it stays that way
+    // on load so a v15 file is byte-identical after migration. `state.observations` (hydration.js)
+    // reads absent as empty, which is why no model number changes either way.
+    if ('observations' in parsed) {
+        parsed.observations = normalizeObservations(parsed.observations);
     }
     return parsed;
 }

@@ -130,6 +130,9 @@ import { DEFAULT_PATTERN_ID, defaultPattern, defaultDayType, defaultOperatingMod
 import { buildWorkspacePayload } from './workspacePayload.js';
 import { openPulseEditor } from './pulseEditor.js';
 import { openVehicleEditor } from './vehicleEditor.js';
+import { openObservationEditor } from './observationEditor.js';
+import { observationKey, normalizeObservation, normalizeObservations, listObservations,
+         coverage, routeLegs, validateObservation } from './observations.js';
 import { hasSaveHandler } from './persistence.js';
 import { buildRoutePath, positionAtKm, tripMinutes, busStateAt, busesOnRoute,
          stopArrivalMinutes, previewSummary, peakConcurrency, routeMinutes, progressAtMinute,
@@ -2206,8 +2209,8 @@ check('schema v11', 'fleet-derived service is additive: a stored service gains o
 });
 
 check('schema v10', 'standing time moves onto the end stops, and nothing else moves', () => {
-    assert(SCHEMA_VERSION === 15, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 15`);
-    assert(JSON.stringify(migrationVersions()) === '[4,5,6,7,8,9,10,11,12,13,14]', `migrations ${JSON.stringify(migrationVersions())}`);
+    assert(SCHEMA_VERSION === 16, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 16`);
+    assert(JSON.stringify(migrationVersions()) === '[4,5,6,7,8,9,10,11,12,13,14,15]', `migrations ${JSON.stringify(migrationVersions())}`);
 
     const before = {
         schemaVersion: 9,
@@ -2377,6 +2380,231 @@ check('schema v15', 'the decay form travels with the workspace, and an old file 
     const twice = migrateWorkspacePayload(JSON.parse(JSON.stringify(stored)));
     assert(JSON.stringify(twice) === JSON.stringify(stored), 'a second pass must change nothing');
     return 'absent stays absent, typed and null peaks round-trip, junk dropped, idempotent';
+});
+
+check('schema v16', 'the observed loads get a home, and a workspace without one loads untouched', () => {
+    // 2.4.4a. The department's own counts need somewhere to live before gate (b) / 2.4.4 can compare
+    // them with the projection. The compatibility promise is the v15 one, for the same reason: an
+    // old payload has NO observations, so it must not gain a key — its load is byte-identical and no
+    // model number can move, because nothing in the model reads the table.
+    assert(SCHEMA_VERSION === 16, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 16`);
+
+    const legacy = migrateWorkspacePayload({
+        schemaVersion: 15,
+        stopDatabase: {}, operators: {},
+        deterrence: { form: 'peaked', peakMin: null, decay: null }
+    });
+    assert(legacy.schemaVersion === SCHEMA_VERSION, `schemaVersion ${legacy.schemaVersion}`);
+    assert(!('observations' in legacy), 'a v15 payload must NOT invent an observations key');
+
+    // A table that IS there is repaired on any load path, at any version: an unreadable key and an
+    // illegal level are dropped, and a `5+` stored as level 5 becomes the pass-up fact it meant.
+    const stored = migrateWorkspacePayload({
+        schemaVersion: 15, stopDatabase: {}, operators: {},
+        observations: {
+            'op||39||0||stop_12||435': { level: 4, passUp: false, boardings: 37, alightings: 12, provenance: 'observed' },
+            'op||39||0||stop_12||450': { level: 5, passUp: true, provenance: 'observed' },
+            'op||39||0||stop_12||465': { level: 9, passUp: false },
+            'not-a-key': { level: 4 }
+        }
+    });
+    assert(JSON.stringify(Object.keys(stored.observations).sort())
+        === JSON.stringify(['op||39||0||stop_12||435', 'op||39||0||stop_12||450']),
+        `repaired table: ${JSON.stringify(stored.observations)}`);
+    assert(stored.observations['op||39||0||stop_12||450'].level === null
+        && stored.observations['op||39||0||stop_12||450'].passUp === true,
+        '5+ must never be stored as level 5');
+    assert(stored.observations['op||39||0||stop_12||435'].boardings === 37, 'a count that was given must survive');
+    assert(stored.observations['op||39||0||stop_12||435'].provenance === 'observed', 'provenance is always observed');
+
+    const twice = migrateWorkspacePayload(JSON.parse(JSON.stringify(stored)));
+    assert(JSON.stringify(twice) === JSON.stringify(stored), 'a second pass must change nothing');
+
+    // Every save from v16 writes the key, so "the workspace carries the field" is true for a blank
+    // workspace as well as a filled one — the asymmetry v13 and v14 each introduced once.
+    const saved = state.observations;
+    try {
+        state.observations = {};
+        const blank = JSON.parse(JSON.stringify(buildWorkspacePayload()));
+        assert('observations' in blank && JSON.stringify(blank.observations) === '{}',
+            `a blank save must carry an empty table, got ${JSON.stringify(blank.observations)}`);
+        assert(blank.schemaVersion === SCHEMA_VERSION, `a fresh payload is schema ${blank.schemaVersion}`);
+    } finally {
+        state.observations = saved;
+    }
+    return 'absent stays absent, present is repaired (5+ is not 5), payload always writes the key';
+});
+
+// ── Observed loads: the department's own counts ───────────────
+// Owner's purpose for 2.4.4a is gate (b): the model's projection has to be checkable against what
+// was actually seen. That needs a table, an editor and rules that REFUSE a count the route could not
+// have produced. These checks drive the real modal and the real store, and they mutate `state`, so
+// the fixture is snapshotted and restored.
+function observationFixture() {
+    return {
+        saved: {
+            operators: state.operators, stopDatabase: state.stopDatabase, segmentTimes: state.segmentTimes,
+            vehicleLibrary: state.vehicleLibrary, observations: state.observations,
+            activeOperatorName: state.activeOperatorName, activeRouteName: state.activeRouteName,
+            activeDayTypeId: state.activeDayTypeId
+        },
+        install() {
+            state.stopDatabase = {
+                s1: { lat: 54.70, lon: 55.95, name: 'A' },
+                s2: { lat: 54.74, lon: 55.99, name: 'B' },
+                s3: { lat: 54.78, lon: 56.03, name: 'C' },
+                s4: { lat: 54.82, lon: 56.07, name: 'D' },
+                s5: { lat: 54.86, lon: 56.11, name: 'E' }
+            };
+            state.segmentTimes = {};
+            state.vehicleLibrary = [];
+            state.observations = {};
+            state.activeDayTypeId = 'default';
+            state.activeOperatorName = 'Op';
+            state.activeRouteName = 'R';
+            // One end stop at C, so the route has two legs: A–B–C and then C–D–E. A stop on the far
+            // leg is not on the near one, which is what makes the "stop off the leg" refusal testable.
+            state.operators = { Op: { routes: { R: {
+                stopRefs: [{ id: 's1' }, { id: 's2' }, { id: 's3', isEndStop: true }, { id: 's4' }, { id: 's5' }],
+                service: { base: { mode: 'headway', headwayMin: 15, span: [420, 600], vehicleId: null,
+                    fleetSize: null, headwayBands: [], departures: [] }, byDayType: {} },
+                fareCollection: 'exit'
+            } } } };
+        },
+        restore() {
+            Object.assign(state, this.saved);
+            document.querySelectorAll('.editor-overlay').forEach(n => n.remove());
+        }
+    };
+}
+
+check('observed loads', 'the editor opens for the route the panel is showing, and states the coverage', () => {
+    const fixture = observationFixture();
+    try {
+        fixture.install();
+        const ui = openObservationEditor();
+        assert(ui, 'the editor did not open');
+        const modal = document.getElementById('observationEditorModal');
+        assert(modal, 'no modal was rendered');
+        const text = modal.textContent.replace(/\s+/g, ' ');
+        assert(/0 observations across 0 routes/.test(text), `coverage line missing: ${text.slice(0, 200)}`);
+        assert(!!modal.querySelector('[data-act="add-row"]'), 'no row can be added');
+        // The legs come from the route's own end stops, the same split the allocation makes.
+        assert(JSON.stringify(routeLegs(state.operators.Op.routes.R)) === JSON.stringify([
+            { legIndex: 0, stops: ['s1', 's2', 's3'] },
+            { legIndex: 1, stops: ['s3', 's4', 's5'] }
+        ]), 'the route must read as two legs sharing the end stop');
+        assert(typeof window.openObservationEditor === 'function',
+            'the panel button calls window.openObservationEditor; it must exist');
+        return 'opens, coverage stated, two legs from the route\'s own end stop';
+    } finally {
+        fixture.restore();
+    }
+});
+
+check('observed loads', 'a valid observation is added to the draft and saved', () => {
+    const fixture = observationFixture();
+    try {
+        fixture.install();
+        const ui = openObservationEditor();
+        const added = ui.addRow({ legIndex: 0, stopId: 's2', departureMin: 435, level: 4, boardings: 37, alightings: 12 });
+        assert(added.ok, `a legal row was refused: ${added.reason}`);
+        assert(ui.draft.rows.length === 1, `${ui.draft.rows.length} draft rows`);
+        assert(Object.keys(state.observations).length === 0, 'the draft leaked into the store before Save');
+
+        const error = ui.commit();
+        assert(!error, `Save was refused: ${error}`);
+        const key = observationKey('Op', 'R', 0, 's2', 435);
+        const stored = state.observations[key];
+        assert(stored, `nothing was saved under ${key}: ${JSON.stringify(state.observations)}`);
+        assert(stored.level === 4 && stored.passUp === false && stored.boardings === 37 && stored.alightings === 12,
+            JSON.stringify(stored));
+        assert(stored.provenance === 'observed', 'provenance must be observed');
+        assert(coverage(state.observations).count === 1 && coverage(state.observations).routes.length === 1,
+            'the saved table must read back as one observation on one route');
+        return `saved ${key}`;
+    } finally {
+        fixture.restore();
+    }
+});
+
+check('observed loads', 'a departure the service does not run is refused, with the reason on screen', () => {
+    const fixture = observationFixture();
+    try {
+        fixture.install();
+        const ui = openObservationEditor();
+        // The route runs every 15 minutes from 07:00. 07:13 is not a bus.
+        const refused = ui.addRow({ legIndex: 0, stopId: 's2', departureMin: 433, level: 4 });
+        assert(refused.ok === false, 'a departure the service does not produce must be refused');
+        assert(/no departure at 07:13/.test(refused.reason), `reason did not name the time: ${refused.reason}`);
+        assert(ui.draft.rows.length === 0, 'a refused row must not enter the draft');
+        const body = document.querySelector('#observationEditorModal .editor-body');
+        const shown = (body && body.textContent.replace(/\s+/g, ' ')) || '';
+        assert(/no departure at 07:13/.test(shown), `the refusal was not shown to the planner: ${shown.slice(0, 300)}`);
+        assert(document.querySelector('#observationEditorModal .editor-save').disabled === false,
+            'the existing draft is still valid, so an added-then-refused row must not block Save');
+
+        // A stop that belongs to the OTHER leg is refused too: E is on leg 2, not on the near leg.
+        const offLeg = ui.addRow({ legIndex: 0, stopId: 's5', departureMin: 435, level: 4 });
+        assert(offLeg.ok === false, 'a stop off the leg must be refused');
+        assert(/not on leg 1/.test(offLeg.reason), `the reason must name the leg: ${offLeg.reason}`);
+        assert(ui.draft.rows.length === 0, 'nothing may be added by a refused row');
+        return refused.reason;
+    } finally {
+        fixture.restore();
+    }
+});
+
+check('observed loads', 'Cancel changes nothing, and 5+ reads back as a pass-up', () => {
+    const fixture = observationFixture();
+    try {
+        fixture.install();
+        let ui = openObservationEditor();
+        assert(ui.addRow({ legIndex: 0, stopId: 's2', departureMin: 435, level: 4 }).ok, 'setup row refused');
+        assert(ui.commit() === null, 'setup commit failed');
+        const before = JSON.stringify(state.observations);
+
+        // Cancel: close without committing. The draft is abandoned, the store is untouched.
+        ui = openObservationEditor();
+        assert(ui.addRow({ legIndex: 0, stopId: 's1', departureMin: 450, level: 2 }).ok, 'second row refused');
+        assert(ui.draft.rows.length === 2, `${ui.draft.rows.length} draft rows`);
+        ui.close();
+        assert(JSON.stringify(state.observations) === before, 'Cancel changed the store');
+
+        // Delete is draft-only until Save, for the same reason.
+        ui = openObservationEditor();
+        assert(ui.deleteRow(0) === true, 'the row was not deletable');
+        assert(ui.draft.rows.length === 0, 'the row is still in the draft');
+        assert(JSON.stringify(state.observations) === before, 'Delete committed before Save');
+        ui.commit();
+        assert(JSON.stringify(state.observations) === '{}', `the deleted row survived Save: ${JSON.stringify(state.observations)}`);
+
+        // 5+ is a FACT, not a level: stored with no level, and read back as a pass-up.
+        ui = openObservationEditor();
+        const added = ui.addRow({ legIndex: 0, stopId: 's2', departureMin: 450, level: '5+' });
+        assert(added.ok, `5+ was refused: ${added.reason}`);
+        assert(added.row.level === null && added.row.passUp === true,
+            `5+ must be a pass-up with no level, got ${JSON.stringify(added.row)}`);
+        assert(ui.commit() === null, '5+ could not be saved');
+        ui.close();
+        const key = observationKey('Op', 'R', 0, 's2', 450);
+        assert(state.observations[key].passUp === true, JSON.stringify(state.observations[key]));
+        assert(state.observations[key].level === null, '5+ must NEVER be stored as level 5');
+        const readBack = listObservations(state.observations, { passUp: true });
+        assert(readBack.length === 1 && readBack[0].passUp === true && readBack[0].level === null,
+            `the pass-up did not read back: ${JSON.stringify(readBack)}`);
+        // Reopened, the editor shows that row as 5+ rather than as a level.
+        const reopened = openObservationEditor();
+        assert(reopened.draft.rows.length === 1 && reopened.draft.rows[0].passUp === true,
+            `the saved pass-up did not return to the editor: ${JSON.stringify(reopened.draft.rows)}`);
+        const select = document.querySelector('#observationEditorModal [data-field="level"]');
+        assert(select && select.value === '5+', `the level field must read 5+, got ${select && select.value}`);
+        reopened.close();
+        return 'Cancel is free, Delete waits for Save, 5+ round-trips as passUp with no level';
+        return 'Cancel is free, Delete waits for Save, 5+ round-trips as passUp with no level';
+    } finally {
+        fixture.restore();
+    }
 });
 
 check('schema v13', 'the observed trip length gets a field, and no existing number moves', () => {

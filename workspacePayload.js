@@ -10,6 +10,7 @@ import { state, SCHEMA_VERSION, normalizeGhostPopScale, defaultDeterrence } from
 import { normalizeDeterrence } from './demandmodel.js';
 import { normalizeOperatingModel } from './operatingModel.js';
 import { normalizeSegmentTimes } from './segmentTimes.js';
+import { normalizeObservations } from './observations.js';
 
 export function buildWorkspacePayload() {
     // v7: persisted through the same normalisers the load path uses, so a saved
@@ -61,6 +62,11 @@ export function buildWorkspacePayload() {
         // trip length (or the 15-minute placeholder), which stays deterministic because the measured
         // anchor is itself stored in modelConstants. A typed peak is stored as the number.
         deterrence: normalizeDeterrence(state.deterrence) || defaultDeterrence(),
+        // v16: the observed loads, ALWAYS written (empty for a workspace that has none), so "the
+        // field exists" is true for every save from this version on rather than only for workspaces
+        // that happened to have a count. Normalised on the way out for the same reason the other
+        // fields are: an editor bug cannot persist a shape the load path would have to repair.
+        observations: normalizeObservations(state.observations),
         placeNameOverrides: state.placeNameOverrides || {},
         allocationSensitivity: state.allocationSensitivity ?? 5,
         _migratedBeta0_2_3_1: state._migratedBeta0_2_3_1 || false
