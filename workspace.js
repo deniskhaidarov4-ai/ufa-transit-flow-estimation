@@ -5,6 +5,7 @@ import { migrateWorkspacePayload } from './hydration.js';
 import { encodeWorkspaceData } from './workspaceCodec.js';
 import { syncSlidersToDOM } from './ui.js';
 import { normalizeDeterrence } from './demandmodel.js';
+import { normalizeObservations } from './observations.js';
 import { map, updateAllLayerVisibilities, drawAllRoutes } from './map.js';
 import { computeEffectiveGrids } from './baseline.js';
 
@@ -42,6 +43,9 @@ function blankWorkspacePayload(name, currentUserEmail) {
         // v15: a blank workspace pins the shipped decay form; the peak stays anchored to whatever
         // trip length is entered later (null = follow the measurement, else the 15-minute default).
         deterrence: defaultDeterrence(),
+        // v16: no observed loads until somebody counts one. Written explicitly rather than omitted,
+        // so every save from this version on carries the key and its presence is never ambiguous.
+        observations: {},
         weights: { office: 3.5, retail: 2.0, factory: 2.0, health: 3.0, edu: 4.0, park: 1.0, culture: 2.0, transport: 5.0 },
         ghostPopScale: defaultGhostPopScale(),
         // v7 operating model: a blank workspace has one default pattern (a flat
@@ -275,6 +279,9 @@ window.importWorkspace = function(e) {
             state.allocationSensitivity = typeof parsed.allocationSensitivity === 'number' ? parsed.allocationSensitivity : 5;
             state._migratedBeta0_2_3_1 = !!parsed._migratedBeta0_2_3_1;
             state.ghostPopScale = normalizeGhostPopScale(parsed.ghostPopScale);
+            // v16: an imported file with no observations table is an empty one (absent reads as
+            // empty); a file that HAS one is normalised, exactly as the cold-load path does.
+            state.observations = normalizeObservations(parsed.observations);
             // The operating model and the travel times used to be left out of this list entirely, so
             // an export/import round trip silently reset the vehicle library, the pattern library, the
             // day types and every per-segment time. The list now lives in ONE place, shared with the
