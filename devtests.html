@@ -5378,6 +5378,16 @@ function dutyModalText() {
     return ((modal && modal.textContent) || '').replace(/\s+/g, ' ');
 }
 
+// A service spec for the duty fixtures: one mode, one headway, one span. Written out because the
+// chained fixture deliberately sits exactly on its own turnaround, and a check that needs a GAP has
+// to widen the headway rather than move a number the other checks depend on.
+function dutyService(headwayMin, span) {
+    return {
+        base: { mode: 'headway', headwayMin, span, vehicleId: null, fleetSize: null, headwayBands: [], departures: [] },
+        byDayType: {}
+    };
+}
+
 check('duties', 'the editor opens on the engine defaults, badged uncalibrated', () => {
     const fixture = dutyFixture();
     try {
@@ -5399,12 +5409,29 @@ check('duties', 'the editor opens on the engine defaults, badged uncalibrated', 
             assert(Number(input.value) === value, `${key} prefilled with ${input.value}, expected ${value}`);
         }
 
-        // The relief picker offers THIS route's end stops and nothing else — a driver change anywhere
-        // else is refused by the engine, so offering it here would be a lie.
+        // R12: a driver change may be placed at ANY stop of the route, not only at the terminals, so
+        // the foldable checklist offers every stop once (A–B–C–B–A dedupes to a, b, c). Offering only
+        // the end stop was the old lie: the engine can hand a bus over at B.
         const boxes = Array.from(modal.querySelectorAll('[data-field="reliefStop"]')).map(b => b.dataset.stopId);
-        assert(JSON.stringify(boxes) === JSON.stringify(['c']), `relief picker: ${JSON.stringify(boxes)}`);
-        assert(boxes.every(id => endStopIds(state.operators.Op.routes.R).includes(id)),
-            'every relief choice must be an end stop of the route');
+        assert(JSON.stringify(boxes) === JSON.stringify(['a', 'b', 'c']), `relief checklist: ${JSON.stringify(boxes)}`);
+        assert(boxes.includes('b') && !endStopIds(state.operators.Op.routes.R).includes('b'),
+            'the checklist must include a mid-route stop the route does not mark as an end stop');
+        assert(modal.querySelector('details.duty-relief'), 'the checklist must be foldable (R12)');
+
+        // The two unset rules are BLANK, with the default in the placeholder where a number would be:
+        // "no rule typed" and "10 is a default" must not be printed as if they were figures.
+        const gapInput = modal.querySelector('[data-field="maxGapMin"]');
+        assert(gapInput && gapInput.value === '', `max gap must start blank, got ${gapInput && gapInput.value}`);
+        assert(/no rule/i.test(gapInput.placeholder), 'the blank max gap must say no rule is typed');
+        const standInput = modal.querySelector('[data-field="reliefStandMin"]');
+        assert(standInput && standInput.value === '', `relief stand must start blank, got ${standInput && standInput.value}`);
+        assert(/10 \(default\)/.test(standInput.placeholder),
+            `the blank relief stand must say 10 is the default, got ${standInput.placeholder}`);
+        // An unset gap rule must read as a limit nobody typed, never as a limit that passed.
+        const gapAdvisory = modal.querySelector('#dutyAdvisoryHost').textContent;
+        assert(/No maximum-gap rule is typed/.test(gapAdvisory),
+            `a blank gap rule must be reported as unset: ${gapAdvisory.slice(0, 200)}`);
+        assert(/Not checked at all/.test(gapAdvisory), 'and it must say the engine did not check it');
 
         // Wave 4: the duties mount that hung off the route-insights panel is GONE — the editor is now
         // the Shifts view of the Routes tab (index.html #routeShiftsHost, mounted by tabEditors.js), so
@@ -5420,7 +5447,7 @@ check('duties', 'the editor opens on the engine defaults, badged uncalibrated', 
         // And the plan it opens with is the engine's, not a lookalike.
         assert(ui.report && ui.report.runs.length === 4, `runs ${ui.report && ui.report.runs.length}`);
         ui.close();
-        return 'defaults 270/600/30/240 prefilled, badged uncalibrated, relief picker limited to the route\'s end stop';
+        return 'defaults 270/600/30/240 prefilled and badged uncalibrated; the every-stop relief checklist and both unset rules read as blanks, not figures';
     } finally {
         fixture.restore();
     }
@@ -5467,6 +5494,24 @@ check('duties', 'Save writes the rules into the workspace, Cancel changes nothin
         assert(ui.draft.reliefStops.includes('c'), 'the saved relief point must come back into the picker');
         ui.close();
 
+        // The two optional rules SAVE when typed, and BLANKING them saves "no rule" — not zero. The
+        // distinction is the whole point of the v18 slots, so it is pinned through the real write.
+        ui = openDutyEditor();
+        ui.draft.values.maxGapMin = 45;
+        ui.draft.values.reliefStandMin = 15;
+        assert(!ui.commit(), 'a typed optional rule must save');
+        assert(state.dutyRules.maxGapMin === 45 && state.dutyRules.reliefStandMin === 15,
+            `typed optional rules: ${JSON.stringify(state.dutyRules)}`);
+        ui = openDutyEditor();
+        assert(Number(ui.body.querySelector('[data-field="maxGapMin"]').value) === 45,
+            'a saved max gap must come back into its field');
+        ui.draft.values.maxGapMin = null;
+        ui.draft.values.reliefStandMin = null;
+        assert(!ui.commit(), 'blanking an optional rule must save as "no rule"');
+        assert(state.dutyRules.maxGapMin === null && state.dutyRules.reliefStandMin === null,
+            `blanked optional rules must be null, not 0: ${JSON.stringify(state.dutyRules)}`);
+        ui.close();
+
         // A limit the engine would refuse is a problem the banner names, and Save is off.
         ui = openDutyEditor();
         ui.draft.values.maxDrivingMin = 0;
@@ -5477,7 +5522,7 @@ check('duties', 'Save writes the rules into the workspace, Cancel changes nothin
         assert(typeof ui.commit() === 'string', 'commit must refuse an unusable limit');
         assert(state.dutyRules.maxDrivingMin === 240, 'a refused Save must not write');
         ui.close();
-        return 'Cancel is free, Save writes 240/540/20/180 + relief point c, a 0-minute limit is refused';
+        return 'Cancel is free, Save writes 240/540/20/180 + relief point c, the optional rules save when typed and null when blanked, a 0-minute limit is refused';
     } finally {
         fixture.restore();
     }
@@ -5521,14 +5566,15 @@ check('duties', 'a legal route shows the runs, blocks and duties the engine buil
     }
 });
 
-check('duties', 'an uncoverable schedule shows the reason, never an empty table', () => {
+check('duties', 'a spread the timetable cannot meet is refused with its minutes and the missing relief point', () => {
     const fixture = dutyFixture();
     try {
         fixture.install();
         const ui = openDutyEditor();
-        // One run is 40 minutes; a 60-minute limit cannot take two of them, and this route declares
-        // no relief point at all (its only end stop is the turn point C, which no run ends at).
-        ui.draft.values.maxDrivingMin = 60;
+        // Two runs is 85 minutes of spread from the first departure; 60 is over it, and this route
+        // declares no relief point at all, so there is nowhere a driver change could happen. (The
+        // route ends at A, so its only marked end stop, C, is not even a candidate.)
+        ui.draft.values.maxSpreadMin = 60;
         ui.refresh();
         const report = ui.report;
         assert(!report.ok, 'the plan must be refused');
@@ -5554,7 +5600,355 @@ check('duties', 'an uncoverable schedule shows the reason, never an empty table'
         assert(/refusal, not an empty timetable/i.test(emptyText), 'the screen must say it is refusing, not hiding');
         assert(!/R1/.test(emptyText), 'nothing may be invented to fill the table');
         empty.close();
-        return 'a 60-minute limit is refused with the relief reason; a route with no service is refused in words';
+        return 'a 60-minute spread is refused with the missing relief point named; a route with no service is refused in words';
+    } finally {
+        fixture.restore();
+    }
+});
+
+check('duties', 'R11: continuous driving accumulates across stands, and the engine forces the break it needs', () => {
+    const fixture = dutyFixture();
+    try {
+        fixture.install();
+        const ui = openDutyEditor();
+        // Every run drives 40 minutes and every stand is 5, so no stand is a break: the clock runs
+        // across all four runs. The old rule summed total driving and split the duty; R11 answers
+        // this by forcing the stand the driver is owed, which is why the duty stays whole.
+        ui.draft.values.maxDrivingMin = 60;
+        ui.refresh();
+        const report = ui.report;
+        const duty = report.duties[0];
+        assert(report.ok, `the plan must be legal once the engine forces the break: ${report.verdict.reasons.join('; ')}`);
+        assert(report.duties.length === 1, `forcing a stand must not split the duty: ${report.duties.length} duties`);
+        assert(duty.longestContinuousMin === 40,
+            `continuous driving must stay at one run (40 min), got ${duty.longestContinuousMin}`);
+        assert(duty.forcedWaitMin === 90,
+            `three empty stands each need the full 30-min break, got ${duty.forcedWaitMin} forced minutes`);
+        assert(duty.breaks.length === 3 && duty.breaks.every(b => b.forced === true && b.extendedByMin === 30),
+            `breaks: ${JSON.stringify(duty.breaks)}`);
+        assert(duty.spreadMin === 270,
+            `the forced stand belongs to the DRIVER day: spread ${duty.spreadMin}, expected 270`);
+        assert(report.forcedWaitMin === 90, `report.forcedWaitMin ${report.forcedWaitMin}`);
+        // One full note for the first forced stand, one summary line for the rest: a route with no
+        // relief point forces a stand before every run, and a wall of identical lines is not a verdict.
+        assert(report.verdict.notes.length === 2, `notes: ${JSON.stringify(report.verdict.notes)}`);
+        assert(/3 forced stands in all — 90 min added to the driver day/.test(report.verdict.notes[1]),
+            `the rest must be counted, not repeated: ${report.verdict.notes[1]}`);
+        const text = dutyModalText();
+        assert(/would pass the 60-min CONTINUOUS driving limit/i.test(text),
+            `the verdict must say what it forced: ${text.slice(0, 500)}`);
+        assert(/FORCED/.test(text), 'the note must say the stand was FORCED, not silently taken');
+        assert(/30 min is added to the driver day/.test(text), 'the note must name the minutes it added');
+        ui.close();
+        return 'one duty, 90 forced minutes across three empty stands, longest continuous 40 min, spread 270 min, and the verdict says it forced them';
+    } finally {
+        fixture.restore();
+    }
+});
+
+check('duties', 'R11: a stand long enough to be a break resets the clock, so nothing is forced', () => {
+    const fixture = dutyFixture();
+    try {
+        // An hour between departures leaves a real 15-minute stand at A; a 10-minute break rule makes
+        // it a break, so the clock resets there and the engine has nothing to force. (The chained
+        // fixture's stands are empty — its 5 minutes are standing INSIDE a run at C — so the gap has
+        // to come from a wider headway, not from a smaller break rule.)
+        fixture.install({ service: dutyService(60, [420, 570]) });
+        const ui = openDutyEditor();
+        ui.draft.values.maxDrivingMin = 60;
+        ui.draft.values.breakMin = 10;
+        ui.refresh();
+        const report = ui.report;
+        const duty = report.duties[0];
+        assert(report.ok, `the plan must be legal: ${report.verdict.reasons.join('; ')}`);
+        assert(duty.longestContinuousMin === 40, `longest continuous ${duty.longestContinuousMin}`);
+        assert(duty.forcedWaitMin === 0, `nothing may be forced when the stands are already breaks: ${duty.forcedWaitMin}`);
+        assert(duty.breaks.length === 2 && duty.breaks.every(b => b.forced === false && b.stoodMin === 15),
+            `breaks: ${JSON.stringify(duty.breaks)}`);
+        assert(report.verdict.notes.length === 0, `no note is owed: ${JSON.stringify(report.verdict.notes)}`);
+        assert(duty.spreadMin === 165, `nothing is added to the day: spread ${duty.spreadMin}`);
+        ui.close();
+        return 'two 15-min stands (break rule 10) reset the clock: 0 forced minutes, spread unchanged at 165';
+    } finally {
+        fixture.restore();
+    }
+});
+
+check('duties', 'R11: a stand the timetable already grants is a real break; one minute short is not', () => {
+    const fixture = dutyFixture();
+    try {
+        // Departures 75 minutes apart leave a real 30-minute stand at A. That is exactly the default
+        // break rule, so the stand resets the continuous clock and the engine owes nothing.
+        fixture.install({ service: dutyService(75, [420, 500]) });
+        const ui = openDutyEditor();
+        ui.draft.values.maxDrivingMin = 60;
+        ui.refresh();
+        let report = ui.report;
+        assert(report.rules.breakMin === 30, `the default break rule must be in force: ${report.rules.breakMin}`);
+        assert(report.ok, `the granted stand must make the plan legal: ${report.verdict.reasons.join('; ')}`);
+        assert(report.duties.length === 1, `the granted break must not split the duty: ${report.duties.length} duties`);
+        let duty = report.duties[0];
+        assert(duty.longestContinuousMin === 40,
+            `one run is 40 minutes of continuous driving, got ${duty.longestContinuousMin}`);
+        assert(duty.forcedWaitMin === 0, `a stand at the rule needs no forced minutes: ${duty.forcedWaitMin}`);
+        assert(duty.breaks.length === 1, `one stand, one break: ${JSON.stringify(duty.breaks)}`);
+        const granted = duty.breaks[0];
+        assert(granted.forced === false, `the timetable break must not be marked forced: ${JSON.stringify(granted)}`);
+        assert(granted.extendedByMin === 0, `a real break is not extended: ${granted.extendedByMin}`);
+        assert(granted.stoodMin === 30, `the break is the 30 minutes the timetable gives: ${granted.stoodMin}`);
+        assert(duty.spreadMin === 120, `nothing is added to the day: spread ${duty.spreadMin}`);
+        assert(report.verdict.notes.length === 0, `no note is owed: ${JSON.stringify(report.verdict.notes)}`);
+
+        // One minute short of the rule and the same stand is not a break. R11 therefore forces the
+        // missing minute; the engine must not pretend the 30-minute stand reset the clock.
+        ui.draft.values.breakMin = 31;
+        ui.refresh();
+        report = ui.report;
+        duty = report.duties[0];
+        assert(report.ok, `one forced minute is still legal here: ${report.verdict.reasons.join('; ')}`);
+        assert(duty.breaks.length === 1 && duty.breaks[0].forced === true,
+            `a short stand must be forced up, not accepted: ${JSON.stringify(duty.breaks)}`);
+        assert(duty.breaks[0].extendedByMin === 1 && duty.breaks[0].stoodMin === 31,
+            `the forced break must add exactly one minute: ${JSON.stringify(duty.breaks[0])}`);
+        assert(duty.forcedWaitMin === 1, `forced minutes ${duty.forcedWaitMin}, expected 1`);
+        assert(duty.spreadMin === 121, `the forced minute belongs to the driver day: spread ${duty.spreadMin}`);
+        assert(report.verdict.notes.length === 1 && /FORCED/.test(report.verdict.notes[0])
+            && /1 min is added/.test(report.verdict.notes[0]),
+            `the verdict must say the short stand was forced: ${JSON.stringify(report.verdict.notes)}`);
+        ui.close();
+        return 'a 30-min stand under the default 30-min rule is a real break (0 forced minutes); a 31-min rule makes the same stand one minute short, so that minute is forced and named';
+    } finally {
+        fixture.restore();
+    }
+});
+
+check('duties', 'R11: when the forced stand breaks the spread limit, the overrun is named in minutes', () => {
+    const fixture = dutyFixture();
+    try {
+        fixture.install({ service: dutyService(60, [420, 500]) });
+        const ui = openDutyEditor();
+        // Two runs 15 minutes apart: 105 minutes of spread, inside a 110-minute limit. The 15
+        // minutes the driving limit needs make it 120 — over by 10, and the verdict has to say both
+        // what it forced and by how much the forced stand broke the other rule.
+        ui.draft.values.maxDrivingMin = 60;
+        ui.draft.values.maxSpreadMin = 110;
+        ui.refresh();
+        const report = ui.report;
+        const duty = report.duties[0];
+        assert(!report.ok, 'the plan must be refused: the forced stand breaks the spread limit');
+        assert(duty.spreadMin === 120, `spread ${duty.spreadMin}, expected 120`);
+        assert(duty.forcedWaitMin === 15, `forced minutes ${duty.forcedWaitMin}, expected 15`);
+        assert(report.violations.length === 1,
+            `one refusal, not two for the same minute: ${JSON.stringify(report.violations.map(v => v.reason))}`);
+        const reason = report.violations[0].reason;
+        assert(/FORCED/.test(reason), `the refusal must say it forced the break: ${reason}`);
+        assert(/over the 110-min limit by 10 min/.test(reason), `the overrun must be in minutes: ${reason}`);
+        const text = dutyModalText();
+        assert(text.includes(reason.slice(0, 60)), 'the refusal must be on screen');
+        assert(/forced a 30-min break/i.test(text), 'the note must name the break it forced');
+        ui.close();
+        return 'forcing the 30-min break takes the duty to 120 min of spread, over 110 by 10, and the verdict names both the stand and the overrun';
+    } finally {
+        fixture.restore();
+    }
+});
+
+check('duties', 'maxGap: a gapped shift is refused with the gap in minutes, and unset means no rule at all', () => {
+    const fixture = dutyFixture();
+    try {
+        fixture.install({ service: dutyService(60, [420, 570]) });
+        const ui = openDutyEditor();
+        // Three runs an hour apart: each run ends 45 minutes after it left and the next departs 15
+        // minutes later, so the shift has two 15-minute idle gaps in it.
+        let report = ui.report;
+        assert(report.rules.maxGapMin === null, `an unset max gap must stay null: ${JSON.stringify(report.rules.maxGapMin)}`);
+        assert(report.ok, `with no gap rule the shift must be legal: ${report.verdict.reasons.join('; ')}`);
+        assert(!report.verdict.reasons.some(r => /max gap|idle gap/i.test(r)),
+            'no gap may be reported when nobody typed a rule');
+        ui.draft.values.maxGapMin = 10;
+        ui.refresh();
+        report = ui.report;
+        assert(!report.ok, 'a 15-minute gap must be refused by a 10-minute max gap');
+        assert(report.duties[0].gapMin === 15, `gapMin ${report.duties[0].gapMin}`);
+        assert(report.violations.length === 2,
+            `two gaps, two reasons: ${JSON.stringify(report.violations.map(v => v.reason))}`);
+        for (const violation of report.violations) {
+            assert(/15 min/.test(violation.reason) && /10-min max gap/.test(violation.reason),
+                `the gap must be named in minutes: ${violation.reason}`);
+        }
+        const text = dutyModalText();
+        assert(/sits idle at A for 15 min/.test(text), `the gap must be on screen: ${report.violations.map(v => v.reason).join(' | ')}`);
+        ui.close();
+        return 'no rule typed reports nothing; a 10-min max gap refuses the two 15-min gaps and names them in minutes';
+    } finally {
+        fixture.restore();
+    }
+});
+
+check('duties', 'R12: a driver change forces the relief stand, 10 minutes by default, and says it is a default', () => {
+    const fixture = dutyFixture();
+    try {
+        fixture.install();
+        const ui = openDutyEditor();
+        // 50 minutes of continuous driving with no break rule: a change is the only answer, and the
+        // stand the timetable gives at A is zero. The relief stand has to appear in the driver day.
+        ui.draft.values.maxDrivingMin = 50;
+        ui.draft.values.breakMin = 0;
+        ui.draft.reliefStops = ['a'];
+        ui.refresh();
+        const report = ui.report;
+        assert(report.ok, `the plan must be legal with a relief point: ${report.verdict.reasons.join('; ')}`);
+        assert(report.duties.length === 4, `one driver per run: ${report.duties.length} duties`);
+        assert(report.reliefStand.minutes === 10 && report.reliefStand.defaulted === true,
+            `the relief stand must be the 10-min default: ${JSON.stringify(report.reliefStand)}`);
+        const second = report.duties[1];
+        assert(second.handover && second.handover.requiredMin === 10 && second.handover.raisedByMin === 10,
+            `handover: ${JSON.stringify(second.handover)}`);
+        assert(second.handover.defaulted === true, 'the handover must record that 10 is a default');
+        assert(second.startMinute === 455,
+            `the incoming driver must be on duty 10 min early: ${second.startMinute}, expected 455`);
+        assert(second.spreadMin === 55, `that stand is paid by the driver: spread ${second.spreadMin}, expected 55 — ${JSON.stringify(second)}`);
+        assert(report.verdict.notes.length === 3, `notes: ${JSON.stringify(report.verdict.notes)}`);
+        const text = dutyModalText();
+        assert(/the default: no relief stand is typed/i.test(text),
+            `the screen must say 10 is a default, not a measurement: ${text.slice(0, 700)}`);
+        assert(/10-min relief stand/.test(text), 'the figure must be named');
+        // Typed, the figure is used instead and stops being a default.
+        ui.draft.values.reliefStandMin = 25;
+        ui.refresh();
+        const typed = ui.report;
+        assert(typed.reliefStand.minutes === 25 && typed.reliefStand.defaulted === false,
+            `typed relief stand: ${JSON.stringify(typed.reliefStand)}`);
+        assert(typed.duties[1].startMinute === 440 && typed.duties[1].handover.requiredMin === 25,
+            `typed stand must start the duty at 440: ${JSON.stringify(typed.duties[1].handover)}`);
+        assert(!/the default: no relief stand is typed/i.test(dutyModalText()),
+            'a typed relief stand must not be called a default');
+        ui.close();
+        return 'unset: a 10-min default stand starts the incoming driver at 07:35 and the verdict says it is a default; typed 25 starts him at 07:20';
+    } finally {
+        fixture.restore();
+    }
+});
+
+check('duties', 'R12: a block may start or finish at a stop inside a run, without moving the timetable', () => {
+    const fixture = dutyFixture();
+    try {
+        // A–B–A: two 10-minute links, no marked end stops, two runs an hour apart, and B nominated
+        // as the relief point. The change has to happen at B — in the middle of a run.
+        fixture.install({
+            stopRefs: [{ id: 'a' }, { id: 'b' }, { id: 'a' }],
+            service: dutyService(60, [420, 500])
+        });
+        const ui = openDutyEditor();
+        ui.draft.values.maxDrivingMin = 35;
+        ui.draft.values.breakMin = 0;
+        ui.draft.reliefStops = ['b'];
+        ui.refresh();
+        const report = ui.report;
+        assert(report.runs.length === 2, `runs ${report.runs.length}`);
+        assert(report.ok, `the plan must be legal: ${report.verdict.reasons.join('; ')}`);
+        assert(report.duties.length === 2, `duties ${report.duties.length}`);
+        const [first, second] = report.duties;
+        assert(first.endStopId === 'b', `the first driver must finish at B, not at the terminal: ${first.endStopId}`);
+        assert(second.startStopId === 'b', `the second driver must start at B: ${second.startStopId}`);
+        assert(JSON.stringify(first.runIds) === '["R1","R2"]' && JSON.stringify(second.runIds) === '["R2"]',
+            `the run is split between two duties: ${JSON.stringify([first.runIds, second.runIds])}`);
+        assert(first.endMinute === 490 && second.handover && second.handover.stopId === 'b',
+            `the change is at 08:10 at B: ${first.endMinute} / ${JSON.stringify(second.handover)}`);
+        assert(second.startMinute === 480, `the relief stand starts the second driver at 08:00: ${second.startMinute}`);
+        assert(report.runs[0].startMinute === 420 && report.runs[1].startMinute === 480,
+            'the timetable itself must not move');
+        const text = dutyModalText();
+        assert(/relief at B/.test(text), `the screen must say the change is at B: ${text.slice(0, 700)}`);
+        ui.close();
+        return 'a change at mid-route B splits run R2 between two drivers (07:00–08:10 / 08:00–08:20) and no departure moves';
+    } finally {
+        fixture.restore();
+    }
+});
+
+check('duties', 'R12: with the default break rule, a declared mid-run stop answers the spread limit', () => {
+    const fixture = dutyFixture();
+    try {
+        fixture.install({ service: dutyService(60, [420, 500]) });
+        const ui = openDutyEditor();
+        // Two runs 15 minutes apart span 105 minutes from the first departure. A 90-minute spread
+        // leaves no room for the second run, and B is inside every run. With the default 30-minute
+        // break rule in force, this is exactly the case that used to force a stand/refusal at A while
+        // the declared relief point at B sat unused.
+        ui.draft.values.maxSpreadMin = 90;
+        ui.refresh();
+        let report = ui.report;
+        assert(!report.ok, 'with no relief point the spread must be refused');
+        assert(report.violations.some(v => /no relief point has been declared/i.test(v.reason)),
+            `the refusal must name the missing relief point: ${JSON.stringify(report.violations)}`);
+        assert(report.duties.length === 1, `the refusal keeps one duty: ${report.duties.length}`);
+
+        ui.draft.reliefStops = ['b'];
+        ui.refresh();
+        report = ui.report;
+        assert(report.rules.breakMin === 30, `the default break rule must still be in force: ${report.rules.breakMin}`);
+        assert(report.ok, `the declared relief point must answer the limit: ${report.verdict.reasons.join('; ')}`);
+        assert(report.duties.length === 2, `the change at B makes two duties: ${report.duties.length}`);
+        const [first, second] = report.duties;
+        assert(first.endStopId === 'b' && first.endMinute === 490,
+            `the first driver must finish at B at 08:10: ${first.endStopId} / ${first.endMinute}`);
+        assert(second.startStopId === 'b', `the second driver must start at B: ${second.startStopId}`);
+        assert(second.handover && second.handover.stopId === 'b'
+            && second.handover.requiredMin === 10 && second.handover.raisedByMin === 10,
+            `the handover at B must record the relief stand: ${JSON.stringify(second.handover)}`);
+        assert(second.startMinute === 480, `the relief stand starts the second driver at 08:00: ${second.startMinute}`);
+        // The block and the timetable are untouched: same vehicle, same two departures, same times.
+        assert(report.blocks.length === 1 && report.blocks[0].runs.length === 2,
+            `the block must keep both runs: ${JSON.stringify(report.blocks.map(b => b.runs.map(r => r.id)))}`);
+        assert(JSON.stringify(report.runs.map(r => r.startMinute)) === '[420,480]',
+            `the timetable must not move: ${JSON.stringify(report.runs.map(r => r.startMinute))}`);
+        ui.close();
+        return 'with the default 30-min break rule, a declared mid-run B splits the second run at 08:10, records the 10-min relief stand, and leaves the block and both departures unchanged';
+    } finally {
+        fixture.restore();
+    }
+});
+
+check('duties', 'R13: typing a minute limit keeps the field, the focus and the half-typed number', () => {
+    const fixture = dutyFixture();
+    try {
+        fixture.install();
+        const ui = openDutyEditor();
+        const host = ui.body;
+        const input = host.querySelector('#dutyRule-maxDrivingMin');
+        assert(input, 'no max driving field');
+        input.focus();
+        assert(document.activeElement === input, 'the limit field must take focus');
+        const before = host.querySelector('#dutyPlanHost').textContent;
+        // Two keystrokes, the way a planner types: 9, then 90. Each dispatches the same `input`
+        // event the browser fires, so this drives the real handler rather than paint() directly.
+        input.value = '9';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        assert(host.querySelector('#dutyRule-maxDrivingMin') === input,
+            'the input was REPLACED on a keystroke — that is the caret jump R13 is about');
+        assert(document.activeElement === input, 'focus left the field on a keystroke');
+        assert(ui.report.rules.maxDrivingMin === 9, `the engine must see the typed limit: ${ui.report.rules.maxDrivingMin}`);
+        input.value = '90';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        assert(host.querySelector('#dutyRule-maxDrivingMin') === input && document.activeElement === input,
+            'the second keystroke must land in the same field');
+        assert(input.value === '90', `the field must keep what was typed, got ${input.value}`);
+        assert(ui.report.rules.maxDrivingMin === 90, `the read-out must follow the typing: ${ui.report.rules.maxDrivingMin}`);
+        const after = host.querySelector('#dutyPlanHost').textContent;
+        assert(after !== before, 'the verdict must repaint while the field stays put');
+        assert(/would pass the 90-min CONTINUOUS driving limit/i.test(after),
+            `the verdict must show the new limit in minutes: ${after.slice(0, 500)}`);
+        // The checklist goes through the same paint: a tick must not lose its box.
+        const box = host.querySelector('[data-field="reliefStop"]');
+        box.checked = true;
+        box.dispatchEvent(new Event('change', { bubbles: true }));
+        assert(host.querySelector('[data-field="reliefStop"]') === box, 'a relief checkbox must survive a repaint');
+        assert(ui.draft.reliefStops.includes(box.dataset.stopId), 'the tick must reach the draft');
+        assert(/1 of 3 stops chosen/.test(host.querySelector('#dutyReliefCount').textContent),
+            `the folded summary count must follow the tick, got ${host.querySelector('#dutyReliefCount').textContent}`);
+        ui.close();
+        return 'two keystrokes: same input node, focus kept, value 90, the verdict repainted with the 90-min figure; a relief tick also survives';
     } finally {
         fixture.restore();
     }
