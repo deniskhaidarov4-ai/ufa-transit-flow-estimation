@@ -7,8 +7,10 @@
 // anything defined in it cannot be tested without a map; the COLOUR RULE is the part that
 // matters and the part most likely to be got wrong, so it lives here where Tier 1 can pin it.
 //
-// An unknown load is drawn HOLLOW AND GREY, not green. Load arrives from demand in 2.4.3; until
-// then green would read as "there is room" on a map where we simply do not know.
+// An unknown load is drawn HOLLOW AND GREY, not green. Load now comes from the capacity layer
+// (vehicleLoads.js joins it to the marker), but a minute outside the solved window, a route the solve
+// skipped or a run the solver never saw still has no number; green would read as "there is room" on
+// a map where we simply do not know.
 
 export const BUS_COLOURS = {
     low: '#198754',    // levels 1–3: seats available
@@ -49,10 +51,28 @@ export function formatMinute(minute) {
     return `${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`;
 }
 
-export function busTooltip(bus, level) {
-    const known = Number.isFinite(Number(level)) && Number(level) > 0;
-    const load = known ? `load level ${level}` : 'load not modelled yet (arrives in 2.4.3)';
-    return `Departed ${formatMinute(bus.departureMinute)} · ${bus.km.toFixed(1)} km along · ${load}`;
+// The marker's tooltip. `load` is vehicleLoads' descriptor: it carries the head count AND the
+// capacity it was measured against, because "level 4" alone is not evidence a planner can check.
+// Three honest states, and no fourth:
+//   known head count + known capacity  -> "43 on board of 75 places (...) · load level 4"
+//   known head count, no vehicle       -> the number, and "capacity not known", never a level
+//   no number for this minute          -> "load not known: <reason>", the reason being printable
+export function busTooltip(bus, load) {
+    const head = `Departed ${formatMinute(bus.departureMinute)} · ${Number(bus.km || 0).toFixed(1)} km along`;
+    if (!load) return `${head} · load not known at this minute`;
+    if (!load.known) return `${head} · load not known: ${load.reason}`;
+    const onboard = Math.round(Number(load.onboard) || 0);
+    if (!load.capacityKnown) {
+        return `${head} · ${onboard} on board · capacity not known (no vehicle assigned), so no load level`;
+    }
+    const places = load.seatsOnly
+        ? `${Math.round(load.capacity)} seats`
+        : `${Math.round(load.capacity)} places (${load.seated} seated + ${load.standing} standing)`;
+    let text = `${head} · ${onboard} on board of ${places} · load level ${load.level}`;
+    if (load.passUp && load.unmet > 0) {
+        text += ` · ${Math.round(load.unmet)} left behind at this stop`;
+    }
+    return text;
 }
 
 // The legend the map layer and the preview both show, so the colours mean one thing.
@@ -61,6 +81,6 @@ export function busLegend() {
         { colour: BUS_COLOURS.low, label: 'levels 1–3 — seats available' },
         { colour: BUS_COLOURS.high, label: 'level 4 — all seats taken' },
         { colour: BUS_COLOURS.full, label: 'level 5 or 5+ — at capacity' },
-        { colour: BUS_COLOURS.unknown, label: 'load not modelled yet' }
+        { colour: BUS_COLOURS.unknown, label: 'load not known at this minute' }
     ];
 }

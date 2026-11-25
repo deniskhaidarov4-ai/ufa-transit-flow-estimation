@@ -160,6 +160,58 @@ export function dwellMinutes(route) {
     return routeDwell(route).totalMinutes;
 }
 
+// WHERE the standing happens INSIDE a run, by the stop's index in the route's stop list.
+//
+// routeDwell()'s total is the cycle figure: it includes the stand at the stop a run starts from,
+// because the bus waits there before its next departure. That wait is NOT part of this run's clock,
+// or a vehicle would sit at the origin for minutes after its own departure time. The same is true of
+// the terminus, where the stand happens after the run has ended. So this returns only the pauses
+// between the first and the last stop, one per end stop:
+//
+//   A…B…A   A's pause is at the closing A (outside the run) and B's is inside  -> B only
+//   A…B…A…C A's pause is at the middle A (inside), and C closes the run         -> A + B
+//   Stop 1 … Stop 46 (one-way)                                                  -> every interior end stop
+//
+// WHY THIS LIVES HERE AND NOT IN THE ENGINE. The engine turns link times into minutes; which stop
+// stands and for how long is the schedule's rule. renderers and the capacity report both ask for the
+// same paused run clock, and two copies of this index rule is exactly how the marker and the load
+// table start disagreeing about the minute a bus reaches stop 12.
+export function dwellPauses(route) {
+    const refs = Array.isArray(route && route.stopRefs) ? route.stopRefs : [];
+    const n = refs.length;
+    const byIndex = new Map();
+    const seen = new Set();
+    refs.forEach((ref, index) => {
+        if (!ref || !ref.id || !ref.isEndStop || seen.has(ref.id)) return;
+        seen.add(ref.id);
+        // A stop that starts the run is reached again later on a closed list; the pause belongs at
+        // that later visit, not at the origin where it would delay a bus that has already left.
+        let at = index;
+        if (at === 0) {
+            for (let k = 1; k < n; k++) {
+                if (refs[k] && refs[k].id === ref.id) { at = k; break; }
+            }
+        }
+        if (at > 0 && at < n - 1) {
+            const minutes = dwellForStop(route, ref.id);
+            if (minutes > 0) byIndex.set(at, minutes);
+        }
+    });
+    let insideMinutes = 0;
+    for (const minutes of byIndex.values()) insideMinutes += minutes;
+    const key = `dwell:${[...byIndex.entries()].map(([index, minutes]) => `${index}=${minutes}`).join(',')}|${routeDwell(route).totalMinutes}`;
+    return {
+        byIndex,
+        insideMinutes,
+        totalMinutes: routeDwell(route).totalMinutes,
+        // A deterministic key, so the track cache cannot hand a no-dwell clock to a caller that
+        // asked for the paused one (or the reverse) after a planner edits an end stop.
+        key,
+        // What buildTrack expects: (stopId, index) -> whole minutes.
+        resolve: (stopId, index) => byIndex.get(index) || 0
+    };
+}
+
 export function describeDwell(route) {
     const dwell = routeDwell(route);
     if (!dwell.hasEndStops) {

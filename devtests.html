@@ -145,12 +145,13 @@ import { TABS, SUBVIEWS, SUBVIEW_DEFAULTS, applyTab, applySubview, reportHtml,
          assumptionsForRoute, defaultStatsFilters, getStatsFilters, setStatsFilters,
          filterStatsRoutes, filterStatsRecords, statsFilterCounts, statsFilterNote } from './tabs.js';
 import { GATE_ID } from './loadValidation.js';
-import { buildRoutePath, positionAtKm, tripMinutes, busStateAt, busesOnRoute,
-         stopArrivalMinutes, previewSummary, peakConcurrency, routeMinutes, progressAtMinute,
+import { buildRoutePath, tripMinutes, previewSummary, peakConcurrency, routeMinutes,
          routeFleet } from './busKinematics.js';
+import { buildTrack, positionsAt, routeRunClock } from './vehiclePositions.js';
 import { normalizeSegmentTimes, segmentMinutes, setSegmentTime, segmentKey, countOverrides,
          roundSegmentMinutes, MIN_SEGMENT_MINUTES, MAX_SEGMENT_MINUTES } from './segmentTimes.js';
-import { busCircleStyle, busColourForLevel, BUS_COLOURS, busLegend, BUS_RADIUS, STOP_RADIUS, WAYPOINT_RADIUS } from './busStyle.js';
+import { busCircleStyle, busColourForLevel, busTooltip, BUS_COLOURS, busLegend, BUS_RADIUS, STOP_RADIUS, WAYPOINT_RADIUS } from './busStyle.js';
+import { loadTimelineFor } from './vehicleLoads.js';
 import { baselineCellKey, parseCellKey, cellCentre } from './cellAddress.js';
 import { simulationMinute, setSimulationMinute, onSimulationMinute,
          clampSimulationMinute, DEFAULT_SIMULATION_MINUTE } from './simulationClock.js';
@@ -752,7 +753,7 @@ check('capacity', 'the panel report takes capacity from the vehicle and the flee
     const saved = {
         operators: state.operators, stopDatabase: state.stopDatabase, segmentTimes: state.segmentTimes,
         vehicleLibrary: state.vehicleLibrary, period: state.period, periods: state.periods,
-        activeDayTypeId: state.activeDayTypeId
+        activeDayTypeId: state.activeDayTypeId, allocatedCache: state.allocatedCache
     };
     state.stopDatabase = {
         s1: { lat: 54.70, lon: 55.95, name: 'A' },
@@ -849,6 +850,28 @@ check('capacity', 'the panel report takes capacity from the vehicle and the flee
     assert(displayDeparture(timed).legs[0].stops[0].minute === timedFirst.minute,
         'the printed row must carry the same clock the report does');
 
+    // The marker's load is THIS report's row, not a second count. The timeline joins the departure
+    // minute to the solved row and the tooltip prints both the head count and the capacity it was
+    // measured against; the tint is the same level's colour.
+    state.allocatedCache = { sig: 'loads-check', source: 'test', perRoute: { 'Op||R': od }, summary: {} };
+    const timeline = loadTimelineFor('Op', 'R');
+    assert(timeline.available, `the timeline must be available: ${timeline.reason || ''}`);
+    const markerBus = { departureMinute: timed.minute, minute: timedFirst.minute, km: 0 };
+    const load = timeline.at(markerBus);
+    assert(load.known, `the marker at the first stop must carry a load: ${load.reason || ''}`);
+    assert(load.level === timedFirst.level, `marker level ${load.level} vs report ${timedFirst.level}`);
+    assert(load.onboard === timedFirst.onboard, `marker head count ${load.onboard} vs report ${timedFirst.onboard}`);
+    assert(load.capacity === report.capacityPerRun, `marker capacity ${load.capacity} vs ${report.capacityPerRun}`);
+    const tip = busTooltip({ ...markerBus, label: 'Op · R' }, load);
+    assert(tip.includes(`${Math.round(load.onboard)} on board of ${Math.round(load.capacity)} places`), tip);
+    assert(new RegExp(`load level ${load.level}`).test(tip), tip);
+    assert(busCircleStyle(load.level).fillColor === busColourForLevel(load.level),
+        'the marker fill must be the level\'s colour');
+    // One minute before the first stop the run has no solved row: no number, and the tooltip says so.
+    const early = timeline.at({ ...markerBus, minute: timedFirst.minute - 1 });
+    assert(early.known === false && early.level === null, 'an unsolved minute must not be given a level');
+    assert(/load not known/.test(busTooltip(markerBus, early)), busTooltip(markerBus, early));
+
     // No vehicle: capacity is UNKNOWN, and the report says so rather than reporting zero passengers.
     state.vehicleLibrary = [];
     const unknown = buildRouteCapacity('Op', 'R', od);
@@ -872,6 +895,17 @@ check('capacity', 'the panel report takes capacity from the vehicle and the flee
 // and are pinned here: the end stop that CLOSES one leg and OPENS the next is one place (one time),
 // and the time a bus waits there belongs to the stops AFTER it, not to the stop itself.
 check('clock', 'a run times each stop from its departure, and stands only where it turns round', () => {
+    // The one clock lives in vehiclePositions and reads the route's stops from the workspace, so the
+    // fixture installs them: a→b→c step 0.01° (~1.1 km), with the 10-minute typed links the test
+    // asserts. Without coordinates the engine would have no timed path and no clock at all.
+    const savedClock = { stopDatabase: state.stopDatabase, segmentTimes: state.segmentTimes };
+    state.stopDatabase = {
+        a: { lat: 54.70, lon: 55.95 },
+        b: { lat: 54.71, lon: 55.95 },
+        c: { lat: 54.72, lon: 55.95 }
+    };
+    state.segmentTimes = { 'a||b': 10, 'b||c': 10, 'c||b': 10, 'b||a': 10 };
+    try {
     // 10-minute links: a→b→c→b→a. c is the turn point, so c is the end stop (default 5 minutes).
     // The fixture marks the stop the legs actually break at: routeDwell() decides where a bus stands,
     // and the earlier version of this check marked b while the boundary was c, so it passed only
@@ -914,6 +948,74 @@ check('clock', 'a run times each stop from its departure, and stands only where 
     assert(stopClockOffsets(route, { links: [] }, 18, legs) === null,
         'a route with no timed path must have no clock, not a clock of 00:00');
     return 'leg 1 runs 20 → 35 → 45: one time per place, standing where routeDwell charges it, after it';
+    } finally {
+        Object.assign(state, savedClock);
+    }
+});
+
+// ── One engine, and its clock is the schedule's ──────────────
+// Wave 4B deleted the second position engine (busKinematics' km-per-minute walk). These two checks
+// keep it deleted: one scans the renderers for the old names, the other pins the surviving clock to
+// the typed timetable at every stop, so a reintroduced second clock cannot pass unnoticed.
+await checkAsync('bus movement', 'one position engine: the deleted maths is gone and no renderer names it', async () => {
+    const read = async file => {
+        const response = await fetch('./' + file + '?check=' + Date.now());
+        assert(response.ok, `${file} did not load: ${response.status}`);
+        return response.text();
+    };
+    const deleted = ['busStateAt', 'busesOnRoute', 'progressAtMinute', 'dayTrack', 'stopArrivalMinutes', 'positionAtKm'];
+    const kinematics = await read('busKinematics.js');
+    for (const name of deleted) {
+        assert(!new RegExp('export function ' + name + '\\b').test(kinematics),
+            `busKinematics must not export the deleted ${name}`);
+    }
+    assert(/export function buildRoutePath/.test(kinematics), 'the geometry and fleet helpers must survive');
+    assert(/export function routeFleet/.test(kinematics), 'routeFleet is still the one fleet count');
+    const renderers = ['animationPanel.js', 'simulationBuses.js', 'simulationPanel.js', 'busPreview.js',
+        'routeCapacity.js', 'busLayer.js', 'busStyle.js', 'vehicleLoads.js'];
+    for (const file of renderers) {
+        const source = await read(file);
+        for (const name of deleted) {
+            assert(!new RegExp('\\b' + name + '\\b').test(source), `${file} still references ${name}`);
+        }
+    }
+    const panel = await read('animationPanel.js');
+    assert(/from '.\/vehiclePositions.js'/.test(panel) && /trackPositions/.test(panel),
+        'the Map-tab panel must draw from vehiclePositions');
+    const sim = await read('simulationBuses.js');
+    assert(/from '.\/vehiclePositions.js'/.test(sim) && /positionsAt/.test(sim),
+        'the simulation must place buses with vehiclePositions.positionsAt');
+    return `${deleted.length} deleted names absent from ${renderers.length} renderers; buildRoutePath/routeFleet kept`;
+});
+
+check('bus movement', 'the surviving clock equals the typed schedule at every stop', () => {
+    const fixture = movementFixture(
+        { 'sc1': { lat: 54.70, lon: 55.95 }, 'sc2': { lat: 54.71, lon: 55.95 },
+          'sc3': { lat: 54.72, lon: 55.95 }, 'sc4': { lat: 54.73, lon: 55.95 } },
+        ['sc1', 'sc2', 'sc3', 'sc4']
+    );
+    try {
+        const links = { 'sc1||sc2': 6, 'sc2||sc3': 5, 'sc3||sc4': 7 };
+        const track = buildTrack(fixture.route, fixture.service, { segmentTimes: links });
+        const clock = routeRunClock(fixture.route, { segmentTimes: links });
+        const expected = [0, 6, 11, 18];      // the typed links, summed in order
+        assert(clock.length === expected.length, `${clock.length} stop times`);
+        clock.forEach((stop, i) => {
+            assert(close(stop.arriveMin, expected[i], 1e-9),
+                `stop ${i} at +${stop.arriveMin}, schedule says +${expected[i]}`);
+        });
+        // The same arrivals place the dot exactly on the stop, not near it.
+        const depart = fixture.service.departures[0];
+        clock.forEach((stop, i) => {
+            const bus = positionsAt(fixture.route, fixture.service, depart + expected[i], { segmentTimes: links })[0];
+            assert(bus, `no bus at stop ${i} (${depart + expected[i]})`);
+            const offset = track.path.stopOffsets[i].km;
+            assert(close(bus.km, offset, 1e-6), `stop ${i}: dot at ${bus.km} km, stop at ${offset} km`);
+        });
+        return `4 stops at ${expected.join('/')} min; each dot lands on its stop`;
+    } finally {
+        fixture.restore();
+    }
 });
 
 // ── Dwell, from the riders at the stop ───────────────────────
@@ -2042,8 +2144,29 @@ check('editors', 'typing a multi-digit number does not lose the field', () => {
 
 // ── Bus movement ────────────────────────────────────────────
 // The preview is schedule QA (D13): a departure time and a speed give a position and
-// nothing else. These checks pin the kinematics so a moving dot can never silently mean
-// something different from what the timetable says.
+// nothing else. These checks pin the ONE engine (vehiclePositions.js) so a moving dot can
+// never silently mean something different from what the timetable says. busKinematics no
+// longer places anything: its buildStateAt/busesOnRoute/progressAtMinute were deleted in
+// Wave 4B after measuring them against this engine (no dwell, up to 2.7 km apart).
+function movementFixture(stops, stopIds, departures = [420]) {
+    const saved = {
+        stopDatabase: state.stopDatabase,
+        segmentTimes: state.segmentTimes,
+        segmentOverrides: state.segmentOverrides,
+        segmentCache: state.segmentCache,
+        segmentCacheVersion: state.segmentCacheVersion
+    };
+    state.stopDatabase = stops;
+    state.segmentTimes = {};
+    state.segmentOverrides = {};
+    state.segmentCache = {};
+    state.segmentCacheVersion = (Number(saved.segmentCacheVersion) || 0) + 1;
+    return {
+        route: { stopRefs: stopIds.map(id => ({ id })) },
+        service: { mode: 'timetable', departures, span: [0, 1440] },
+        restore() { Object.assign(state, saved); }
+    };
+}
 
 check('bus movement', 'a route becomes a measured polyline', () => {
     const stops = {
@@ -2068,71 +2191,104 @@ check('bus movement', 'a route becomes a measured polyline', () => {
 });
 
 check('bus movement', 'a bus is where the timetable and the speed put it', () => {
-    const stops = { s1: { lat: 54.70, lon: 55.95 }, s2: { lat: 54.90, lon: 55.95 } };
-    const path = buildRoutePath(['s1', 's2'], id => stops[id] || null, () => null);
-    const travel = tripMinutes(path.totalKm, 18);
-    assert(travel > 70 && travel < 76, `one-way trip ${travel.toFixed(1)} min at 18 km/h`);
+    const fixture = movementFixture(
+        { 'mv1': { lat: 54.70, lon: 55.95 }, 'mv2': { lat: 54.90, lon: 55.95 } },
+        ['mv1', 'mv2']
+    );
+    try {
+        const track = buildTrack(fixture.route, fixture.service);
+        const travel = track.travelMinutes;
+        assert(travel > 70 && travel < 76, `one-way trip ${travel.toFixed(1)} min at 18 km/h`);
 
-    // Not departed yet.
-    assert(busStateAt(420, path, 18, 400) === null, 'a bus before its departure time must not exist');
-    // Just departed: at the first stop.
-    const atStart = busStateAt(420, path, 18, 420);
-    assert(atStart && close(atStart.km, 0, 1e-9) && atStart.progress === 0, 'a bus at departure must be at the start');
-    // One hour later it has covered 18 km of a ~22 km route.
-    const enRoute = busStateAt(420, path, 18, 480);
-    assert(enRoute && close(enRoute.km, 18, 0.05), `km after 60 min was ${enRoute && enRoute.km}`);
-    assert(enRoute.progress > 0.7 && enRoute.progress < 0.9, `progress ${enRoute.progress}`);
-    // Position must be between the two stops, monotonically north of the first.
-    assert(enRoute.lat > 54.70 && enRoute.lat < 54.90, `latitude ${enRoute.lat}`);
-    // After arriving it is gone.
-    assert(busStateAt(420, path, 18, 420 + travel + 1) === null, 'a bus must disappear once it arrives');
+        // Not departed yet.
+        assert(positionsAt(fixture.route, fixture.service, 400).length === 0,
+            'a bus before its departure time must not exist');
+        // Just departed: at the first stop.
+        const atStart = positionsAt(fixture.route, fixture.service, 420);
+        assert(atStart.length === 1 && close(atStart[0].km, 0, 1e-9) && atStart[0].progress === 0,
+            'a bus at departure must be at the start');
+        // One hour later it has covered 18 km of a ~22 km route (one link, so linear).
+        const enRoute = positionsAt(fixture.route, fixture.service, 480);
+        assert(enRoute.length === 1 && close(enRoute[0].km, 18, 0.05), `km after 60 min was ${enRoute[0] && enRoute[0].km}`);
+        assert(enRoute[0].progress > 0.7 && enRoute[0].progress < 0.9, `progress ${enRoute[0].progress}`);
+        // Position must be between the two stops, monotonically north of the first.
+        assert(enRoute[0].lat > 54.70 && enRoute[0].lat < 54.90, `latitude ${enRoute[0].lat}`);
+        // After arriving it is gone.
+        assert(positionsAt(fixture.route, fixture.service, 420 + travel + 1).length === 0,
+            'a bus must disappear once it arrives');
 
-    // Positions are interpolated along the line, not clamped to the ends.
-    const quarter = positionAtKm(path, path.totalKm * 0.25);
-    assert(quarter.lat > 54.70 && quarter.lat < 54.90, 'a quarter of the way must not snap to a stop');
-    assert(positionAtKm(path, path.totalKm * 2).beyondEnd === true, 'past the end must be reported');
-    return `${travel.toFixed(0)} min end to end at 18 km/h`;
+        // Positions are interpolated along the line, not clamped to the ends.
+        const quarter = positionsAt(fixture.route, fixture.service, 420 + travel * 0.25)[0];
+        assert(quarter.lat > 54.70 && quarter.lat < 54.90, 'a quarter of the way must not snap to a stop');
+        assert(quarter.km > track.totalKm * 0.2 && quarter.km < track.totalKm * 0.3,
+            `a quarter of the time must be about a quarter of the route, got ${quarter.km.toFixed(2)} km`);
+        return `${travel.toFixed(0)} min end to end at 18 km/h`;
+    } finally {
+        fixture.restore();
+    }
 });
 
 check('bus movement', 'only buses actually on the road are drawn', () => {
-    const stops = { s1: { lat: 54.70, lon: 55.95 }, s2: { lat: 54.85, lon: 55.95 } };
-    const path = buildRoutePath(['s1', 's2'], id => stops[id] || null, () => null);
-    const travel = tripMinutes(path.totalKm, 18);
+    const fixture = movementFixture(
+        { 'mv1': { lat: 54.70, lon: 55.95 }, 'mv2': { lat: 54.85, lon: 55.95 } },
+        ['mv1', 'mv2'],
+        [420, 450, 480]
+    );
+    try {
+        const track = buildTrack(fixture.route, fixture.service);
+        const travel = track.travelMinutes;
 
-    const departures = [420, 450, 480];
-    const at431 = busesOnRoute(departures, path, 18, 431);
-    assert(at431.length === 1 && at431[0].departureMinute === 420, `got ${JSON.stringify(at431.map(b => b.departureMinute))}`);
-    const at481 = busesOnRoute(departures, path, 18, 481);
-    assert(at481.length === 2, `two buses should be running at 08:01, got ${at481.length}`);
-    const atNight = busesOnRoute(departures, path, 18, 60);
-    assert(atNight.length === 0, 'no buses before service starts');
-    const afterAll = busesOnRoute(departures, path, 18, 480 + Math.ceil(travel) + 5);
-    assert(afterAll.length === 0, 'no buses once the last has arrived');
+        const at431 = positionsAt(fixture.route, fixture.service, 431);
+        assert(at431.length === 1 && at431[0].departureMinute === 420, `got ${JSON.stringify(at431.map(b => b.departureMinute))}`);
+        const at481 = positionsAt(fixture.route, fixture.service, 481);
+        assert(at481.length === 2, `two buses should be running at 08:01, got ${at481.length}`);
+        const atNight = positionsAt(fixture.route, fixture.service, 60);
+        assert(atNight.length === 0, 'no buses before service starts');
+        const afterAll = positionsAt(fixture.route, fixture.service, 480 + Math.ceil(travel) + 5);
+        assert(afterAll.length === 0, 'no buses once the last has arrived');
 
-    // Fleet demand: a vehicle is needed for every trip-length you want to keep running.
-    const every10 = [];
-    for (let m = 420; m <= 540; m += 10) every10.push(m);
-    const needed = peakConcurrency(every10, path, 18);
-    assert(needed >= 5 && needed <= 7, `a 10-min headway over a ${travel.toFixed(0)}-min trip needs ~${needed} vehicles`);
-    return `${travel.toFixed(0)} min trip, ${needed} vehicles at a 10-min headway`;
+        // Fleet demand: a vehicle is needed for every trip-length you want to keep running.
+        const every10 = [];
+        for (let m = 420; m <= 540; m += 10) every10.push(m);
+        const needed = peakConcurrency(every10, track.path, 18, track.dwellMinutes);
+        assert(needed >= 5 && needed <= 7, `a 10-min headway over a ${travel.toFixed(0)}-min trip needs ~${needed} vehicles`);
+        return `${travel.toFixed(0)} min trip, ${needed} vehicles at a 10-min headway`;
+    } finally {
+        fixture.restore();
+    }
 });
 
 check('bus movement', 'stop arrival times follow from the schedule', () => {
-    const stops = { s1: { lat: 54.70, lon: 55.95 }, s2: { lat: 54.80, lon: 55.95 }, s3: { lat: 54.90, lon: 55.95 } };
-    const path = buildRoutePath(['s1', 's2', 's3'], id => stops[id] || null, () => null);
-    const arrivals = stopArrivalMinutes(420, path, 18);
-    assert(arrivals.length === 3, `${arrivals.length} arrivals`);
-    assert(arrivals[0].minute === 420, 'the first stop is passed at departure');
-    assert(arrivals[1].minute > arrivals[0].minute, 'arrival times must increase');
-    assert(arrivals[2].minute > arrivals[1].minute, 'arrival times must increase');
-    assert(close(arrivals[2].minute - 420, tripMinutes(path.totalKm, 18), 1e-6),
-        'the last arrival must equal departure plus trip time');
+    const fixture = movementFixture(
+        { 'mv1': { lat: 54.70, lon: 55.95 }, 'mv2': { lat: 54.80, lon: 55.95 }, 'mv3': { lat: 54.90, lon: 55.95 } },
+        ['mv1', 'mv2', 'mv3']
+    );
+    try {
+        const track = buildTrack(fixture.route, fixture.service);
+        const clock = routeRunClock(fixture.route);
+        assert(clock.length === 3, `${clock.length} arrivals`);
+        assert(clock[0].arriveMin === 0, 'the first stop is reached at departure');
+        assert(clock[1].arriveMin > clock[0].arriveMin, 'arrival times must increase');
+        assert(clock[2].arriveMin > clock[1].arriveMin, 'arrival times must increase');
+        assert(close(clock[2].arriveMin, track.travelMinutes, 1e-6),
+            'the last arrival must equal the run time');
 
-    const summary = previewSummary(path, [420, 435, 450], 18);
-    assert(summary.departures === 3, 'summary departures');
-    assert(summary.straightSegments === 2, 'summary must report straight segments');
-    assert(summary.assumptions.some(a => /constant speed/i.test(a)), 'the speed assumption must be stated');
-    return 'monotonic arrivals; assumptions stated';
+        // The clock and the marker are the same engine: at the second stop's arrival minute the
+        // marker is at that stop, not between stops.
+        const atSecond = positionsAt(fixture.route, fixture.service, 420 + clock[1].arriveMin)[0];
+        assert(atSecond && close(atSecond.km, track.stops[1].km, 1e-6),
+            `at 07:${String(clock[1].arriveMin).padStart(2, '0')} the marker must be at stop 2, got ${atSecond && atSecond.km}`);
+
+        const summary = previewSummary(track.path, [420, 435, 450], 18, track.dwellMinutes);
+        assert(summary.departures === 3, 'summary departures');
+        assert(summary.straightSegments === 2, 'summary must report straight segments');
+        assert(close(summary.tripMinutes, track.travelMinutes, 1e-6),
+            'the summary trip must be the run clock the markers use');
+        assert(summary.assumptions.some(a => /constant speed/i.test(a)), 'the speed assumption must be stated');
+        return 'monotonic arrivals; clock and marker agree; assumptions stated';
+    } finally {
+        fixture.restore();
+    }
 });
 
 check('schema v8', 'per-segment times migrate additively, and every earlier field survives', () => {
@@ -2747,45 +2903,47 @@ check('segment times', 'junk is normalised away and normalising is idempotent', 
 });
 
 check('bus movement', 'per-link times decide when a bus reaches each stop', () => {
-    const stops = { s1: { lat: 54.70, lon: 55.95 }, s2: { lat: 54.80, lon: 55.95 }, s3: { lat: 54.90, lon: 55.95 } };
-    // Two links, deliberately very different: 30 minutes then 5.
-    const perLink = { 's1||s2': 30, 's2||s3': 5 };
-    const path = buildRoutePath(
-        ['s1', 's2', 's3'],
-        id => stops[id] || null,
-        () => null,
-        (fromId, toId, km) => segmentMinutes(perLink, fromId, toId, (km / 18) * 60)
+    const fixture = movementFixture(
+        { 'mv1': { lat: 54.70, lon: 55.95 }, 'mv2': { lat: 54.71, lon: 55.95 }, 'mv3': { lat: 54.72, lon: 55.95 } },
+        ['mv1', 'mv2', 'mv3']
     );
-    assert(close(path.totalMinutes, 35, 1e-9), `total ${path.totalMinutes}`);
-    assert(path.links[0].source === 'manual' && path.links[1].source === 'manual', 'sources must be manual');
-    assert(close(routeMinutes(path, 18), 35, 1e-9), 'routeMinutes must prefer the per-link sum');
+    try {
+        // Two links, deliberately very different: 30 minutes then 5.
+        const perLink = { 'mv1||mv2': 30, 'mv2||mv3': 5 };
+        const track = buildTrack(fixture.route, fixture.service, { segmentTimes: perLink });
+        assert(close(track.path.totalMinutes, 35, 1e-9), `total ${track.path.totalMinutes}`);
+        assert(track.path.links[0].source === 'manual' && track.path.links[1].source === 'manual', 'sources must be manual');
+        assert(close(routeMinutes(track.path, 18), 35, 1e-9), 'routeMinutes must prefer the per-link sum');
 
-    // Arrival times follow from the links, not from a global speed.
-    const arrivals = stopArrivalMinutes(420, path, 18);
-    assert(arrivals.length === 3, `${arrivals.length} arrivals`);
-    assert(arrivals[0].minute === 420, 'first stop at departure');
-    assert(close(arrivals[1].minute, 450, 1e-9), `second stop at ${arrivals[1].minute}, expected 450`);
-    assert(close(arrivals[2].minute, 455, 1e-9), `third stop at ${arrivals[2].minute}, expected 455`);
+        // Arrival times follow from the links, not from a global speed.
+        const clock = routeRunClock(fixture.route, { segmentTimes: perLink });
+        assert(clock.length === 3, `${clock.length} arrivals`);
+        assert(clock[0].arriveMin === 0, 'first stop at departure');
+        assert(close(clock[1].arriveMin, 30, 1e-9), `second stop at +${clock[1].arriveMin}, expected +30`);
+        assert(close(clock[2].arriveMin, 35, 1e-9), `third stop at +${clock[2].arriveMin}, expected +35`);
 
-    // The slow link really holds the bus: 25 minutes in it has not passed stop 2 yet.
-    const stillSlow = busStateAt(420, path, 18, 445);
-    assert(stillSlow && stillSlow.km < path.links[0].km, 'the bus must still be inside the slow link');
-    // Five minutes later it is in the fast link, past stop 2.
-    const past = busStateAt(420, path, 18, 452);
-    assert(past && past.km > path.links[0].km, 'the bus must be past the second stop');
-    assert(busStateAt(420, path, 18, 456) === null, 'a bus must be gone once the trip time is up');
+        // The slow link really holds the bus: 25 minutes in it has not passed stop 2 yet.
+        const stillSlow = positionsAt(fixture.route, fixture.service, 445, { segmentTimes: perLink })[0];
+        assert(stillSlow && stillSlow.km < track.path.links[0].km, 'the bus must still be inside the slow link');
+        // Seven minutes later it is in the fast link, past stop 2.
+        const past = positionsAt(fixture.route, fixture.service, 452, { segmentTimes: perLink })[0];
+        assert(past && past.km > track.path.links[0].km, 'the bus must be past the second stop');
+        assert(positionsAt(fixture.route, fixture.service, 456, { segmentTimes: perLink }).length === 0, 'a bus must be gone once the trip time is up');
 
-    // Progress is by TIME, not by distance. Both links here are the same length, but 30 of the
-    // 35 minutes are spent on the first one: 86% of the time covers only half the route.
-    const atThirty = progressAtMinute(path, 30);
-    assert(atThirty && close(atThirty.km, path.links[0].km, 1e-6),
-        `at 30 min the bus must be exactly at the second stop, got ${atThirty && atThirty.km}`);
-    assert(atThirty.km < path.totalKm * 0.6,
-        '86% of the elapsed time covered only about half the distance — that is what a slow link means');
-    const halfFast = progressAtMinute(path, 32.5);
-    assert(halfFast && close(halfFast.km, path.links[0].km + path.links[1].km * 0.5, 1e-6),
-        "half of the fast link's time must be half of its distance");
-    return '30 min + 5 min links: stops at 07:00, 07:30, 07:35';
+        // Progress is by TIME, not by distance. Both links here are the same length, but 30 of the
+        // 35 minutes are spent on the first one: 86% of the time covers only half the route.
+        const atThirty = positionsAt(fixture.route, fixture.service, 450, { segmentTimes: perLink })[0];
+        assert(atThirty && close(atThirty.km, track.path.links[0].km, 1e-6),
+            `at 30 min the bus must be exactly at the second stop, got ${atThirty && atThirty.km}`);
+        assert(atThirty.km < track.totalKm * 0.6,
+            '86% of the elapsed time covered only about half the distance — that is what a slow link means');
+        const halfFast = positionsAt(fixture.route, fixture.service, 452.5, { segmentTimes: perLink })[0];
+        assert(halfFast && close(halfFast.km, track.path.links[0].km + track.path.links[1].km * 0.5, 1e-6),
+            "half of the fast link's time must be half of its distance");
+        return '30 min + 5 min links: stops at 07:00, 07:30, 07:35';
+    } finally {
+        fixture.restore();
+    }
 });
 
 check('bus movement', 'one field per end stop, and each time applies once per run', () => {
