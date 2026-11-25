@@ -151,9 +151,15 @@ export function openEditor({
         try { el.value = el.value; } catch (e) { /* nothing else to do */ }
     }
 
-    function refresh() {
-        const focusSnap = captureFocus();
-        body.innerHTML = render(draft, refresh);
+    // `refresh({ soft: true })` updates the banner and the Save button WITHOUT re-rendering the body.
+    // An editor whose live read-outs are re-rendered in their own nodes uses this while a planner
+    // types (R13): the input keeps its DOM node, so the caret, the selection and the IME all survive
+    // a keystroke. Capture-and-restore below is the fallback for editors that cannot do that, not a
+    // substitute for it — restoring focus still loses a number field's caret position.
+    function refresh(options = {}) {
+        const soft = Boolean(options && options.soft);
+        const focusSnap = soft ? null : captureFocus();
+        if (!soft) body.innerHTML = render(draft, refresh);
         const problems = (validate ? validate(draft) : []) || [];
         if (problems.length) {
             banner.style.display = 'block';
@@ -172,7 +178,7 @@ export function openEditor({
             saveBtn.style.opacity = '1';
             saveBtn.textContent = saveLabel;
         }
-        restoreFocus(focusSnap);
+        if (!soft) restoreFocus(focusSnap);
         // Save is also the "there is a problem" affordance when something is wrong but the
         // editor wants to explain rather than block; not used by 2.4.1 editors, kept simple.
     }
