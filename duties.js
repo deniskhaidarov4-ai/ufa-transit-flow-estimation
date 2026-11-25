@@ -11,7 +11,7 @@
 //   buildRuns()      every departure -> a run: start stop, end stop, start minute, end minute.
 //   assignBlocks()   runs -> blocks, by interval chaining: a run joins a block only when it starts
 //                    where that block's bus is standing and the gap covers the turnaround.
-//   buildDuties()    a block -> duties (driver shifts): split when CONTINUOUS driving or spread would
+//   buildDuties()    a block -> duties (driver shifts): split when a stretch between stands or the spread would
 //                    breach a limit, forcing the break the driver needs and handing over at a relief
 //                    point when one is allowed; otherwise the overrun is reported in minutes.
 //
@@ -36,12 +36,17 @@
 // has a turnaround of zero. No minutes are invented to fill a gap.
 //
 // BREAKS AND RELIEF, and where the model forces or refuses instead of assuming:
-//   * R11 — MAX DRIVING IS CONTINUOUS DRIVING. Driving accumulates across stands, and a stand does not
-//     reset the clock unless it is at least `breakMin` long, because a driver who never left the seat
-//     has not had a break. When the next run would pass `maxDrivingMin` the engine either takes a
-//     stand the timetable already gives, FORCES the stand it needs (and says so in the verdict, even
-//     when the result is legal), hands the bus over at a relief point, or reports by how many minutes
-//     the rule is broken. There is no fourth answer, and no silent split.
+//   * R11 is TWO clocks, and the difference between them is the whole point (owner's ruling):
+//       - MAX DRIVING bounds the longest stretch of driving BETWEEN STANDS. Every stand resets it,
+//         however short: at an end stop the bus stops and the driver is off the seat. The limit is
+//         therefore per run (or per stretch between end stops inside one run), and no stand can ever
+//         answer it — only a driver change at a declared relief point, or the overrun in minutes.
+//       - BREAK AFTER is the clock that does NOT reset at stands: the driving done since the last
+//         REAL break. A stand shorter than `breakMin` cannot count as one. When the next run would
+//         pass `breakAfterMin` the engine uses the break the timetable already gives, FORCES the
+//         stand up to `breakMin` (and says so in the verdict, even when the result is legal), hands
+//         the bus over at a declared relief point, or reports the minutes the rule is broken by.
+//         There is no fifth answer, and no silent split.
 //   * R12 — a driver change needs a relief stand: the incoming driver is on duty at the stop for at
 //     least `reliefStandMin`, which is 10 minutes when nobody has typed one (a DEFAULT, and the report
 //     says so). The bus is never retimed, so the stand lands in the DRIVER's day, not in the timetable.
@@ -493,6 +498,49 @@ function isReliefStop(stopId, limits) {
 }
 
 /**
+ * The driving inside one piece, split at the stands the bus actually makes.
+ *
+ * Every stop with a non-zero dwell is a stand: the bus is on the stand, so the max-driving clock is
+ * back to zero there. That is why a run is NOT one stretch of driving just because it is one part —
+ * an A–B–C–B–A run that waits at C stands at C, and R11's max-driving limit is about the 20 minutes
+ * on either side of it, not the 40 in total.
+ *
+ * `breakMin` splits the same piece a second way: only a stand at least that long is a real BREAK,
+ * so the break-after clock (which does not reset at stands) survives the short ones. Returned:
+ *   longestDrive  the longest stretch between stands (the max-driving figure);
+ *   headDrive     driving before the first real break (what a break before this piece would cover);
+ *   tailDrive     driving after the last real break (the clock the piece hands on);
+ *   brokeInside   whether a real break happened inside the piece at all.
+ */
+function driveStretches(run, fromIndex, toIndex, breakMin) {
+    const times = Array.isArray(run && run.stopTimes) ? run.stopTimes : [];
+    const legs = Array.isArray(run && run.legMinutes) ? run.legMinutes : [];
+    const last = Math.min(Number.isFinite(toIndex) ? toIndex : times.length - 1, times.length - 1);
+    let stretch = 0;
+    let longestDrive = 0;
+    let headDrive = 0;
+    let tailDrive = 0;
+    let brokeInside = false;
+    for (let i = Math.max(0, fromIndex); i < last; i++) {
+        const leg = Number(legs[i]) || 0;
+        stretch += leg;
+        longestDrive = Math.max(longestDrive, stretch);
+        tailDrive += leg;
+        if (!brokeInside) headDrive += leg;
+        const next = times[i + 1];
+        const dwell = Number(next && next.dwellMin) || 0;
+        // A stand ends the max-driving stretch, however short it is.
+        if (dwell > 0) stretch = 0;
+        // Only a real break ends the break-after clock.
+        if (breakMin > 0 && dwell >= breakMin) {
+            brokeInside = true;
+            tailDrive = 0;
+        }
+    }
+    return { longestDrive, headDrive, tailDrive, brokeInside };
+}
+
+/**
  * One contiguous piece of a run, timed from the run's own stop list.
  *
  * A whole run is the normal case. A piece exists because R12 lets a block START or FINISH at any
@@ -500,10 +548,11 @@ function isReliefStop(stopId, limits) {
  * arrives there ends, the one who takes over starts, and the run is not cut out of the timetable —
  * the bus keeps its own clock.
  */
-function partOf(run, fromIndex, toIndex) {
+function partOf(run, fromIndex, toIndex, breakMin = 0) {
     const times = Array.isArray(run && run.stopTimes) ? run.stopTimes : [];
     if (!times.length) {
-        // A caller-supplied run with no timeline (a check, or an older caller): the whole run.
+        // A caller-supplied run with no timeline (a check, or an older caller): one stretch.
+        const driveMinutes = Number(run.driveMinutes) || 0;
         return {
             id: run.id,
             runId: run.id,
@@ -513,7 +562,11 @@ function partOf(run, fromIndex, toIndex) {
             toStopId: run.endStopId,
             startMinute: run.startMinute,
             endMinute: run.endMinute,
-            driveMinutes: Number(run.driveMinutes) || 0,
+            driveMinutes,
+            longestDriveMin: driveMinutes,
+            headDriveMin: driveMinutes,
+            tailDriveMin: driveMinutes,
+            brokeInside: false,
             standBeforeMin: 0
         };
     }
@@ -522,6 +575,7 @@ function partOf(run, fromIndex, toIndex) {
     const legs = Array.isArray(run.legMinutes) ? run.legMinutes : [];
     let driveMinutes = 0;
     for (let i = fromIndex; i < toIndex; i++) driveMinutes += Number(legs[i]) || 0;
+    const stretches = driveStretches(run, fromIndex, toIndex, breakMin);
     return {
         id: run.id,
         runId: run.id,
@@ -532,6 +586,12 @@ function partOf(run, fromIndex, toIndex) {
         startMinute: from.arriveMinute,
         endMinute: to.arriveMinute,
         driveMinutes,
+        // R11's two clocks, measured on the piece itself: the longest stretch between stands (the
+        // max-driving figure) and the head/tail split around any real break inside it (break-after).
+        longestDriveMin: stretches.longestDrive,
+        headDriveMin: stretches.headDrive,
+        tailDriveMin: stretches.tailDrive,
+        brokeInside: stretches.brokeInside,
         // The bus's own stand at the stop this piece starts from, when the piece starts INSIDE a
         // run. A handover there happens during that stand, not after a run boundary.
         standBeforeMin: fromIndex > 0 ? (Number(from.dwellMin) || 0) : 0
@@ -539,21 +599,21 @@ function partOf(run, fromIndex, toIndex) {
 }
 
 /**
- * The first relief point inside a run that keeps the driver inside the limit.
+ * The first relief point inside a run that keeps the driver inside the MAX-DRIVING limit.
  *
- * Only used when the driving limit cannot be answered with a break (no break rule is typed, so no
- * stand can reset the clock, or the stand after the run's end is not a relief point): then a driver
- * change is the only legal answer left. Returns the stop's index, or -1 when the run reaches no
- * relief point before the limit is passed.
+ * This is the only legal answer to an overlong stretch: a stand cannot shorten the piece ahead, so a
+ * driver change at a nominated stop is the remedy. The walk resets at every stand (the clock the
+ * limit bounds is driving between stands), and skips a relief point that is already past the limit —
+ * cutting there would leave the arriving driver over it. Returns the stop's index, or -1.
  */
 function reliefCutIndex(run, fromIndex, drivenSoFar, limits) {
     const times = Array.isArray(run && run.stopTimes) ? run.stopTimes : [];
     const legs = Array.isArray(run && run.legMinutes) ? run.legMinutes : [];
-    let drive = 0;
+    let drive = Number(drivenSoFar) || 0;
     for (let k = fromIndex + 1; k < times.length - 1; k++) {
         drive += Number(legs[k - 1]) || 0;
-        if (!isReliefStop(times[k].stopId, limits)) continue;
-        if (drivenSoFar + drive <= limits.maxDrivingMin) return k;
+        if (isReliefStop(times[k].stopId, limits) && drive <= limits.maxDrivingMin) return k;
+        if ((Number(times[k].dwellMin) || 0) > 0) drive = 0;
     }
     return -1;
 }
@@ -589,14 +649,14 @@ function reliefStopInsideRun(run, fromIndex, toIndex, limits) {
  *      is named in minutes. Unset means no rule was typed, so nothing is said at all.
  *   2. `maxSpreadMin` — the handover limit. A driver change goes at the stand when that stand is a
  *      relief point; otherwise the refusal is recorded once, with the numbers.
- *   3. R11 — MAX DRIVING IS CONTINUOUS DRIVING. Minutes accumulate across stands; a stand resets
- *      the clock only when the bus stands at least `breakMin`, because otherwise the driver never
- *      left his seat. When the next piece would pass `maxDrivingMin` the engine either uses a stand
- *      that is long enough, FORCES one by extending it to `breakMin` (and says so in
- *      `verdict.notes`, even when the result is legal), hands the bus over at a relief point, or
- *      reports by how many minutes the rule is broken. It never quietly splits and never quietly
- *      continues.
- *   4. R12 — a handover raises the stand to the relief stand: the incoming driver is on duty at the
+ *   3. R11a / `maxDrivingMin` — the longest stretch of driving BETWEEN STANDS. Every stand resets
+ *      it; a stand cannot shorten the piece ahead, so the only answers are a driver change at a
+ *      declared relief point inside the piece, or the overrun in minutes. Never a forced stand.
+ *   4. R11b / `breakAfterMin` — the clock that does NOT reset at stands: driving since the last
+ *      real break (`breakMin` or longer). The answers are the stand the timetable already gives,
+ *      a FORCED break up to `breakMin` (named in `verdict.notes`, even when the result is legal),
+ *      a handover at a declared relief point, or the overrun in minutes.
+ *   5. R12 — a handover raises the stand to the relief stand: the incoming driver is on duty at the
  *      stop for at least that long. The bus is never retimed (the timetable is the timetable), so
  *      the raise lands in the DRIVER's day and is reported, with `defaulted` when it is the 10-min
  *      placeholder rather than a figure somebody typed.
@@ -628,7 +688,8 @@ export function buildDuties(blocks, rules = {}, options = {}) {
         // piece is never queued twice.
         const queue = runs.map(run => ({ run, fromIndex: 0 }));
         let duty = null;
-        let continuousMin = 0;
+        // The one clock that does NOT reset at stands: driving since the last real break.
+        let sinceBreakMin = 0;
         let reliefRefused = false;
         // One forced stand per duty is reported in full; the rest are counted, because a route with
         // no relief point forces one before EVERY run and a wall of identical lines is not a verdict.
@@ -638,7 +699,7 @@ export function buildDuties(blocks, rules = {}, options = {}) {
 
         const newDuty = (part, handover) => {
             sequence += 1;
-            continuousMin = 0;
+            sinceBreakMin = 0;
             forcedNoted = false;
             const created = {
                 id: 'D' + sequence,
@@ -651,6 +712,7 @@ export function buildDuties(blocks, rules = {}, options = {}) {
                 endMinute: part.endMinute,
                 drivingMin: 0,
                 longestContinuousMin: 0,
+                longestWithoutBreakMin: 0,
                 spreadMin: 0,
                 paidMin: 0,
                 breakMinutes: 0,
@@ -694,20 +756,25 @@ export function buildDuties(blocks, rules = {}, options = {}) {
             duty.endStopId = part.toStopId;
             duty.endMinute = part.endMinute;
             duty.drivingMin += part.driveMinutes;
-            continuousMin += part.driveMinutes;
-            duty.longestContinuousMin = Math.max(duty.longestContinuousMin, continuousMin);
+            // Max driving is a stretch, not a duty: the piece carries its own longest stretch between
+            // stands, and a real break inside it restarts the break-after clock at the tail.
+            duty.longestContinuousMin = Math.max(duty.longestContinuousMin, part.longestDriveMin);
+            sinceBreakMin = part.brokeInside ? part.tailDriveMin : sinceBreakMin + part.driveMinutes;
+            duty.longestWithoutBreakMin = Math.max(duty.longestWithoutBreakMin, sinceBreakMin);
             // startMinute already moved back by the relief stand, so spread spans it exactly once.
             // handoverMin stays a separate figure for the report — adding it here double-counts it.
             duty.spreadMin = duty.endMinute - duty.startMinute + duty.forcedWaitMin;
-            if (limits.breakMin > 0 && continuousMin > limits.breakAfterMin) duty.breakOwed = true;
+            if (limits.breakMin > 0 && limits.breakAfterMin > 0 && sinceBreakMin > limits.breakAfterMin) {
+                duty.breakOwed = true;
+            }
         };
 
         // A driver change INSIDE a run: the current driver finishes at the relief stop, the next
         // one starts there with the relief stand, and the bus keeps its own clock. Both halves are
         // placed in this one step, so neither is queued twice.
         const cutInsideRun = (run, fromIndex, cut, toIndex) => {
-            addPart(partOf(run, fromIndex, cut));
-            const tail = partOf(run, cut, toIndex);
+            addPart(partOf(run, fromIndex, cut, limits.breakMin));
+            const tail = partOf(run, cut, toIndex, limits.breakMin);
             duty = newDuty(tail, { stopId: tail.fromStopId, stoodMin: tail.standBeforeMin });
             addPart(tail);
         };
@@ -717,19 +784,19 @@ export function buildDuties(blocks, rules = {}, options = {}) {
             const run = item.run;
             const fromIndex = item.fromIndex;
             const toIndex = lastIndexOf(run);
-            const part = partOf(run, fromIndex, toIndex);
+            const part = partOf(run, fromIndex, toIndex, limits.breakMin);
 
-            if (!duty) {
-                duty = newDuty(part, null);
-                addPart(part);
-                continue;
-            }
+            // A duty's FIRST run goes through the same tests as every later one. It used to be added
+            // unchecked, which let an overlong first stretch through with only the after-the-fact
+            // refusal at the end — and no chance to cut it at a declared relief point.
+            const firstPart = !duty;
+            if (firstPart) duty = newDuty(part, null);
 
-            const standMin = Math.max(0, part.startMinute - duty.endMinute) + part.standBeforeMin;
+            const standMin = firstPart ? 0 : Math.max(0, part.startMinute - duty.endMinute) + part.standBeforeMin;
 
             // 1. maxGapMin — the gapped shift. Reported where it is, never quietly split away: the
             //    planner asked for a limit on the idle gap, so the gap is what they are shown.
-            if (limits.maxGapMin != null && standMin > limits.maxGapMin) {
+            if (!firstPart && limits.maxGapMin != null && standMin > limits.maxGapMin) {
                 duty.gapMin = Math.max(duty.gapMin, standMin);
                 violations.push({
                     reason: 'block ' + block.id + ': duty ' + duty.id + ' sits idle at ' + stopLabel(part.fromStopId)
@@ -740,10 +807,11 @@ export function buildDuties(blocks, rules = {}, options = {}) {
                 });
             }
 
-            // A stand the bus really makes IS a break, and it resets the continuous clock. That is
-            // the only thing R11 lets reset it: continuous driving is continuous driving.
+            // A stand the bus really makes is a BREAK when it is long enough; that is the only thing
+            // the break-after clock resets on. The max-driving clock has already been reset by the
+            // stand itself — that happened inside the piece's own stretch measurement.
             let breakAtStand = false;
-            if (limits.breakMin > 0 && standMin >= limits.breakMin) {
+            if (!firstPart && limits.breakMin > 0 && standMin >= limits.breakMin) {
                 duty.breaks.push({
                     afterStopId: part.fromStopId,
                     atMinute: part.startMinute,
@@ -753,14 +821,12 @@ export function buildDuties(blocks, rules = {}, options = {}) {
                     extendedByMin: 0
                 });
                 duty.breakMinutes += limits.breakMin;
-                duty.longestContinuousMin = Math.max(duty.longestContinuousMin, continuousMin);
-                continuousMin = 0;
+                sinceBreakMin = 0;
                 duty.breakOwed = false;
                 breakAtStand = true;
             }
 
             const wouldSpread = part.endMinute - duty.startMinute + duty.forcedWaitMin;
-            const wouldContinuous = continuousMin + part.driveMinutes;
 
             // 2. The spread limit is the driver-change limit: hand over where a change is allowed.
             //    The relief point may be the stop the run starts from OR one inside the run ahead —
@@ -792,92 +858,81 @@ export function buildDuties(blocks, rules = {}, options = {}) {
                 }
             }
 
-            // 3. R11 — the driving limit bounds CONTINUOUS driving, so the answers are, in order: a
-            //    break the timetable already grants, a forced break, a driver change, or the
-            //    overrun in minutes. Never a silent split, never a silent continuation.
-            if (wouldContinuous > limits.maxDrivingMin) {
-                const overrunMin = wouldContinuous - limits.maxDrivingMin;
-                if (limits.breakMin <= 0) {
-                    if (isReliefStop(part.fromStopId, limits)) {
-                        duty = newDuty(part, { stopId: part.fromStopId, stoodMin: standMin });
-                        addPart(part);
-                        continue;
-                    }
-                    const cut = reliefCutIndex(run, fromIndex, continuousMin, limits);
-                    if (cut > 0) {
-                        addPart(partOf(run, fromIndex, cut));
-                        const tail = partOf(run, cut, toIndex);
-                        duty = newDuty(tail, { stopId: tail.fromStopId, stoodMin: tail.standBeforeMin });
-                        addPart(tail);
-                        continue;
-                    }
+            // 3. R11a — MAX DRIVING bounds one stretch of driving BETWEEN STANDS. Every stand resets
+            //    it (the piece measures that itself), so waiting is never the answer here: either a
+            //    declared relief point inside the piece takes the rest of it, or the overrun is named
+            //    in minutes. A forced stand here would be a break-after remedy applied to the wrong
+            //    clock — that was the defect this branch replaces.
+            if (limits.maxDrivingMin > 0 && part.longestDriveMin > limits.maxDrivingMin) {
+                const overrunMin = part.longestDriveMin - limits.maxDrivingMin;
+                const cut = reliefCutIndex(run, fromIndex, 0, limits);
+                if (cut > 0) {
+                    cutInsideRun(run, fromIndex, cut, toIndex);
+                    continue;
+                }
+                if (!duty.continuousReported) {
                     duty.continuousReported = true;
                     violations.push({
-                        reason: 'block ' + block.id + ': duty ' + duty.id + ' would drive ' + wouldContinuous
-                            + ' min without a break, over the ' + limits.maxDrivingMin
-                            + '-min continuous driving limit by ' + overrunMin
-                            + ' min — no break rule is typed, so no stand can reset the clock, and no relief point lies between '
-                            + stopLabel(part.fromStopId) + ' and ' + stopLabel(part.toStopId),
-                        block: block.id,
-                        duty: duty.id
-                    });
-                } else if (!breakAtStand) {
-                    // The stand is too short to be a break, so the engine MAKES it one — unless
-                    // that forced stand would break the spread limit, in which case a declared
-                    // relief point inside the run is the legal answer the planner already gave.
-                    const forcedWaitMin = Math.max(0, limits.breakMin - standMin);
-                    const spreadAfter = wouldSpread + forcedWaitMin;
-                    if (spreadAfter > limits.maxSpreadMin) {
-                        if (isReliefStop(part.fromStopId, limits)) {
-                            // A driver change is legal here and costs no forced stand at all.
-                            duty = newDuty(part, { stopId: part.fromStopId, stoodMin: standMin });
-                            addPart(part);
-                            continue;
-                        }
-                        const cut = reliefStopInsideRun(run, fromIndex, toIndex, limits);
-                        if (cut > 0) {
-                            cutInsideRun(run, fromIndex, cut, toIndex);
-                            continue;
-                        }
-                    }
-                    duty.forcedWaitMin += forcedWaitMin;
-                    duty.forcedStands += 1;
-                    duty.breaks.push({
-                        afterStopId: part.fromStopId,
-                        atMinute: part.startMinute,
-                        minutes: limits.breakMin,
-                        stoodMin: forcedWaitMin + standMin,
-                        forced: true,
-                        extendedByMin: forcedWaitMin
-                    });
-                    duty.breakMinutes += limits.breakMin;
-                    duty.longestContinuousMin = Math.max(duty.longestContinuousMin, continuousMin);
-                    continuousMin = 0;
-                    duty.breakOwed = false;
-                    const forcedNote = 'block ' + block.id + ': duty ' + duty.id
-                        + ' would pass the ' + limits.maxDrivingMin + '-min CONTINUOUS driving limit at '
-                        + stopLabel(part.fromStopId) + ' (' + wouldContinuous + ' min since the last break), so the engine FORCED a '
-                        + limits.breakMin + '-min break there — the timetable gives that stop ' + standMin
-                        + ' min, so ' + forcedWaitMin + ' min is added to the driver day';
-                    if (!forcedNoted) {
-                        forcedNoted = true;
-                        notes.push(forcedNote);
-                    }
-                    // The refusal is raised once, after the duty has ended, with the spread it
-                    // finally reached — a per-stand version of the same minute reads as noise.
-                    if (spreadAfter > limits.maxSpreadMin) duty.forcedOverrun = true;
-                } else {
-                    // The stand was already a break and this run on its own is still too long:
-                    // there is no stop inside it where the bus stands, so no break can be placed.
-                    duty.continuousReported = true;
-                    violations.push({
-                        reason: 'block ' + block.id + ': run ' + run.id + ' drives ' + part.driveMinutes
-                            + ' min without a stand to break in, over the ' + limits.maxDrivingMin
-                            + '-min continuous driving limit by ' + overrunMin + ' min',
+                        reason: 'block ' + block.id + ': run ' + run.id + ' drives ' + part.longestDriveMin
+                            + ' min between stands, over the ' + limits.maxDrivingMin
+                            + '-min max driving limit by ' + overrunMin + ' min'
+                            + ' — no relief point inside it can take the rest, so a stand cannot shorten it',
                         block: block.id,
                         duty: duty.id
                     });
                 }
+            }
+
+            // 4. R11b — BREAK AFTER is the clock that does NOT reset at stands: driving since the last
+            //    real break. When the next piece would pass it, the stand has to become a break of at
+            //    least `breakMin` — used if the timetable gives it, FORCED up to it otherwise — or the
+            //    bus changes hands at a declared relief point, or the minutes are reported. A stand
+            //    shorter than `breakMin` cannot count, which is exactly why it gets raised.
+            const wouldSinceBreak = sinceBreakMin + part.headDriveMin;
+            // A duty's first run cannot be helped by a stand before it: the driving is still ahead, so
+            // the break-after overrun there is reported by the finalisation, not "fixed" by waiting.
+            if (!firstPart && limits.breakMin > 0 && limits.breakAfterMin > 0 && !breakAtStand
+                && wouldSinceBreak > limits.breakAfterMin) {
+                const forcedWaitMin = Math.max(0, limits.breakMin - standMin);
+                const spreadAfter = wouldSpread + forcedWaitMin;
+                if (spreadAfter > limits.maxSpreadMin) {
+                    if (isReliefStop(part.fromStopId, limits)) {
+                        // A driver change is legal here and costs no forced stand at all.
+                        duty = newDuty(part, { stopId: part.fromStopId, stoodMin: standMin });
+                        addPart(part);
+                        continue;
+                    }
+                    const cut = reliefStopInsideRun(run, fromIndex, toIndex, limits);
+                    if (cut > 0) {
+                        cutInsideRun(run, fromIndex, cut, toIndex);
+                        continue;
+                    }
+                }
+                duty.forcedWaitMin += forcedWaitMin;
+                duty.forcedStands += 1;
+                duty.breaks.push({
+                    afterStopId: part.fromStopId,
+                    atMinute: part.startMinute,
+                    minutes: limits.breakMin,
+                    stoodMin: forcedWaitMin + standMin,
+                    forced: true,
+                    extendedByMin: forcedWaitMin
+                });
+                duty.breakMinutes += limits.breakMin;
+                sinceBreakMin = 0;
+                duty.breakOwed = false;
+                const forcedNote = 'block ' + block.id + ': duty ' + duty.id
+                    + ' would pass the ' + limits.breakAfterMin + '-min break-after limit at '
+                    + stopLabel(part.fromStopId) + ' (' + wouldSinceBreak + ' min since the last real break), so the engine FORCED a '
+                    + limits.breakMin + '-min break there — the timetable gives that stop ' + standMin
+                    + ' min, so ' + forcedWaitMin + ' min is added to the driver day';
+                if (!forcedNoted) {
+                    forcedNoted = true;
+                    notes.push(forcedNote);
+                }
+                // The refusal is raised once, after the duty has ended, with the spread it finally
+                // reached — a per-stand version of the same minute reads as noise.
+                if (spreadAfter > limits.maxSpreadMin) duty.forcedOverrun = true;
             }
 
             addPart(part);
@@ -917,8 +972,8 @@ export function buildDuties(blocks, rules = {}, options = {}) {
         if (!duty.continuousReported && duty.longestContinuousMin > limits.maxDrivingMin) {
             violations.push({
                 reason: 'duty ' + duty.id + ' drives ' + duty.longestContinuousMin
-                    + ' min without a break, over the ' + limits.maxDrivingMin
-                    + '-min continuous driving limit by '
+                    + ' min between stands, over the ' + limits.maxDrivingMin
+                    + '-min max driving limit by '
                     + (duty.longestContinuousMin - limits.maxDrivingMin) + ' min',
                 block: duty.block,
                 duty: duty.id
@@ -926,9 +981,10 @@ export function buildDuties(blocks, rules = {}, options = {}) {
         }
         if (duty.breakOwed) {
             violations.push({
-                reason: 'duty ' + duty.id + ' drives more than ' + limits.breakAfterMin
-                    + ' min without the ' + limits.breakMin + '-min break: no stand of '
-                    + limits.breakMin + ' min sits between its runs',
+                reason: 'duty ' + duty.id + ' drives ' + duty.longestWithoutBreakMin
+                    + ' min since its last real break, over the ' + limits.breakAfterMin
+                    + '-min break-after limit, and no stand of ' + limits.breakMin
+                    + ' min could be placed in time',
                 block: duty.block,
                 duty: duty.id
             });
@@ -970,6 +1026,9 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
             drivenHours: 0,
             violations: [{ reason: built.reason, block: null, duty: null }],
             rules: appliedRules,
+            longestContinuousMin: 0,
+            longestWithoutBreakMin: 0,
+            forcedWaitMin: 0,
             turnaroundMinutes: null,
             window: built.window,
             verdict: { ok: false, reasons: [built.reason] },
@@ -998,6 +1057,9 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
         // reason — the longest continuous stretch and the minutes the engine had to add to a day.
         reliefStand: reliefStand(limits),
         longestContinuousMin: duties.reduce((max, d) => Math.max(max, d.longestContinuousMin || 0), 0),
+        // The break-after clock's own audit figure, beside the max-driving one: the longest driving
+        // since a real break anywhere in the day.
+        longestWithoutBreakMin: duties.reduce((max, d) => Math.max(max, d.longestWithoutBreakMin || 0), 0),
         forcedWaitMin: duties.reduce((sum, d) => sum + (d.forcedWaitMin || 0), 0),
         turnaroundMinutes: limits.turnaroundMin == null ? built.turnaroundMinutes : limits.turnaroundMin,
         window: built.window,
@@ -1022,7 +1084,7 @@ function reportProvenance(built, limits) {
         },
         limits: {
             badge: 'engine',
-            detail: 'driving and spread limits apply to a duty (a driver), not to a block (a vehicle), and the driving limit bounds CONTINUOUS driving between breaks'
+            detail: 'driving and spread limits apply to a duty (a driver), not to a block (a vehicle); the driving limit bounds the longest stretch BETWEEN STANDS, and the break-after limit is the clock a stand does not reset'
         },
         reliefStand: {
             badge: limits.reliefStandMin == null ? 'default' : 'typed',

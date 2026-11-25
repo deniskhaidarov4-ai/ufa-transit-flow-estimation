@@ -40,8 +40,11 @@
 //     left exactly where it is, caret and selection intact. A full re-render (which replaces the
 //     input) happens only when the view is mounted or saved.
 
-// R11 is the reason the driving column has TWO figures: the total wheels-turning time and the
-// longest stretch of it since the last real break. The limit applies to the second one.
+// R11 is the reason the table has TWO driving-side figures, and they belong to different clocks. The
+// "Between stands" column is the longest stretch of driving before the bus stood: any stand ends it,
+// so it is really a per-run figure, and the max-driving limit bounds it. The break-after rule is the
+// clock a short stand CANNOT reset, and it is what forces a break of `breakMin` — see the note text,
+// which names the limit it used so the two are never confused on screen.
 //
 // CANCEL IS FREE. The modal edits a DRAFT (editorShell's copy-then-commit rule): nothing reaches
 // `state.dutyRules` until Save, and Save writes the rules and the workspace together.
@@ -63,10 +66,10 @@ import { DEFAULT_PERIODS } from './periods.js';
 // `optional: true` means BLANK IS A LEGAL SETTING: maxGapMin unset means "no gap rule was typed" and
 // reliefStandMin unset means the engine's 10-minute placeholder. Neither may be presented as a pass.
 const RULE_FIELDS = [
-    { key: 'maxDrivingMin', label: 'Max driving', floor: 1, what: 'CONTINUOUS driving minutes in one duty between real breaks (a driver, not a bus)' },
+    { key: 'maxDrivingMin', label: 'Max driving', floor: 1, what: 'longest stretch of driving BETWEEN STANDS — every stand resets it, however short (a driver, not a bus)' },
     { key: 'maxSpreadMin', label: 'Max spread', floor: 1, what: 'first departure to last arrival in one duty' },
-    { key: 'breakMin', label: 'Break length', floor: 0, what: 'a stand must be at least this long to reset the continuous clock; 0 = no break rule' },
-    { key: 'breakAfterMin', label: 'Break after', floor: 0, what: 'driving allowed before a break is owed' },
+    { key: 'breakMin', label: 'Break length', floor: 0, what: 'a stand must be at least this long to be a real break and reset the break-after clock; 0 = no break rule' },
+    { key: 'breakAfterMin', label: 'Break after', floor: 0, what: 'driving allowed since the last real break — the clock that does NOT reset at stands; 0 = no break rule' },
     { key: 'maxGapMin', label: 'Max gap', floor: 0, optional: true, placeholder: 'no rule',
         what: 'longest idle gap a shift may have between its runs; blank = no gap rule typed' },
     { key: 'reliefStandMin', label: 'Relief stand', floor: 0, optional: true, placeholder: `${DEFAULT_RELIEF_STAND_MIN} (default)`,
@@ -214,10 +217,17 @@ function ruleAdvisories(values) {
     const spread = Number(values.maxSpreadMin);
     const breakAfter = Number(values.breakAfterMin);
     if (Number.isFinite(driving) && Number.isFinite(spread) && spread < driving) {
-        out.push({ text: 'Max spread is below max driving, so a driver could never reach the continuous driving limit before the shift itself ended.', applied: true });
+        out.push({ text: 'Max spread is below max driving, so a duty would end before a single stretch of driving between stands could reach the driving limit.', applied: true });
     }
-    if (Number.isFinite(driving) && Number.isFinite(breakAfter) && breakAfter >= driving) {
-        out.push({ text: 'Break after is not below max driving, so a break will never be owed before the driving limit.', applied: true });
+    // The two limits are independent clocks, so "break after is above max driving" is not a
+    // contradiction and is not reported as one: a break-after clock accumulates across runs, and can
+    // come due long after every individual stretch was legal. Zero really does mean "no break rule",
+    // and saying so is the same honesty as the max-gap line above.
+    if (Number.isFinite(breakAfter) && breakAfter <= 0) {
+        out.push({
+            text: 'Break after is 0, so no break is ever owed and the engine will not force one — an unset limit, not a passed one.',
+            applied: false
+        });
     }
     return out;
 }
@@ -307,7 +317,7 @@ function dutiesTableHtml(report) {
             bits.push(`${Math.round(b.minutes)} min at ${clockLabel(b.atMinute)} (${stopName(b.afterStopId)})`
                 + (b.forced ? ` — <b>forced</b>, +${went} min` : ''));
         }
-        if (duty.breakOwed) bits.push('break owed — no stand long enough');
+        if (duty.breakOwed) bits.push('break owed — the break-after clock passed without a real break');
         if (duty.gapMin) bits.push(`${Math.round(duty.gapMin)} min idle gap`);
         if (duty.handover) {
             bits.push(`relief at ${stopName(duty.handover.stopId)}: stand ${Math.round(duty.handover.requiredMin)} min`
@@ -321,7 +331,7 @@ function dutiesTableHtml(report) {
             <td title="From when the driver is on duty (a relief stand can start it before the first departure)">${clockLabel(duty.startMinute)}</td>
             <td>${clockLabel(duty.endMinute)}</td>
             <td>${Math.round(duty.drivingMin)} min</td>
-            <td${overContinuous ? ' style="color:#dc3545;font-weight:700;" title="Over the CONTINUOUS driving limit"' : ''}>${Math.round(duty.longestContinuousMin || 0)} min</td>
+            <td${overContinuous ? ' style="color:#dc3545;font-weight:700;" title="Over the max-driving limit: the longest stretch between stands"' : ''}>${Math.round(duty.longestContinuousMin || 0)} min</td>
             <td${overSpread ? ' style="color:#dc3545;font-weight:700;" title="Over the spread limit"' : ''}>${Math.round(duty.spreadMin)} min</td>
             <td>${bits.join(' · ')}</td>
         </tr>`;
@@ -334,7 +344,7 @@ function dutiesTableHtml(report) {
             <th title="From when the driver is on duty">From</th>
             <th title="Arrival at the last stop">To</th>
             <th title="Wheels turning in total — NOT what the driving limit bounds">Driving</th>
-            <th title="The longest stretch of driving since a real break. THIS is what the driving limit bounds (R11)">Continuous</th>
+            <th title="The longest stretch of driving before the bus stood. THIS is what the max-driving limit bounds (R11); the break-after clock is a separate limit and does not reset at stands">Between stands</th>
             <th title="First departure to last arrival, plus any forced stand and relief stand, against the spread limit">Spread</th>
             <th title="Breaks, forced stands, idle gaps and driver changes">Breaks &amp; relief</th>
         </tr></thead>
