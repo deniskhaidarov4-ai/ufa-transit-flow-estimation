@@ -54,7 +54,12 @@ function describe(result, minute) {
     if (result.withoutService.length) {
         parts.push(`No service set for ${escapeHtml(result.withoutService.join(', '))}, so those routes show nothing.`);
     }
-    parts.push('<span class="dim">A circle is a vehicle, not a load: how full it is comes from demand, which this does not model yet.</span>');
+    const noLevel = result.buses.filter(bus => bus.load && bus.load.known && bus.load.level == null).length;
+    const unknown = result.buses.filter(bus => !bus.load || !bus.load.known).length;
+    let loadText = 'Circle colour is the load band: green 1–3, amber 4, red 5. Hollow grey means the head count is not known at this minute. Hover a circle for the number on board and the capacity it was measured against.';
+    if (noLevel) loadText += ` ${noLevel} vehicle${noLevel === 1 ? ' has' : 's have'} a head count but no assigned vehicle, so no band.`;
+    if (unknown) loadText += ` ${unknown} vehicle${unknown === 1 ? ' has' : 's have'} no solved row at this minute, so no number.`;
+    parts.push(`<span class="dim">${escapeHtml(loadText)}</span>`);
     return parts.join(' ');
 }
 
@@ -79,7 +84,9 @@ export function refreshSimulation() {
         if (!enabled) return;
         // One group for the whole simulation: every visible route, drawn together, replaced as a
         // set. Replacing the set is what keeps two routes from erasing each other.
-        const drawn = api.drawBuses('simulation', lastResult.buses, { levelOf: () => null });
+        // The descriptor carries the level AND the head count behind it; busLayer draws the band and
+        // writes the number into the tooltip, so a colour can always be checked against its evidence.
+        const drawn = api.drawBuses('simulation', lastResult.buses, { loadOf: bus => bus.load });
         // Focus once, when the layer first puts something on the map: later the planner is
         // probably panning, and yanking the view every five minutes is unusable.
         if (drawn && !api._focused) {

@@ -16,7 +16,8 @@
 // model, and the same typed value applies on every other route over that link.
 
 import { state } from './state.js';
-import { busesOnRoute, previewSummary, routeMinutes, routeFleet } from './busKinematics.js';
+import { previewSummary, routeFleet } from './busKinematics.js';
+import { buildTrack } from './vehiclePositions.js';
 import { busesForRoute } from './simulationBuses.js';
 import { describeDwell } from './stopDwell.js';
 import { setSimulationMinute } from './simulationClock.js';
@@ -64,15 +65,20 @@ export function openBusPreview({ opKey, routeKey, service }) {
     }
 
     const profile = buildRouteProfile(route);
-    const path = profile.path;
-    const speed = profile.speedKmH;
     const svc = normalizeService(service);
-    // The cycle is what 'fleet' mode needs to turn a bus count into a frequency, and it is the same
-    // figure the fleet arithmetic below uses, so it is computed once, from the route itself.
-    const dwell = describeDwell(route);
-    const cycleMinutes = path && Number.isFinite(path.totalMinutes) ? path.totalMinutes + dwell.totalMinutes : null;
+    // ONE clock. The track is built first, and its cycle (speed floor and end-stop standing included)
+    // is what expands a fleet-derived service and counts the fleet. The old order used the raw
+    // buildRouteProfile path for the cycle and the track only for the dots, so an impossible typed
+    // link could give the dialog a departure list the markers were not driving.
+    const track = buildTrack(route, svc);
+    const path = track.path;
+    const speed = track.speedKmH;
+    const cycleMinutes = track.cycleMinutes;
     const stats = serviceStats(svc, { cycleMinutes });
-    const summary = previewSummary(path, stats.departures, speed);
+    // The same track the map markers use, so "one-way trip" here can never be shorter than the run
+    // the dots actually drive (it used to omit the schedule's end-stop dwell entirely).
+    const dwell = describeDwell(route);
+    const summary = previewSummary(path, stats.departures, speed, track.dwellMinutes);
     // NOT svc.departures: that array is only populated in timetable mode. A headway service is
     // expanded into departures by expandDepartures(), and using the raw array meant a headway
     // route drew no buses at all — which looked exactly like "this route has no service".
@@ -90,7 +96,7 @@ export function openBusPreview({ opKey, routeKey, service }) {
     // (`dwell` itself is computed above, because 'fleet' mode needs the cycle before expanding.)
     function fleetNow() {
         // One lap of the route per run: the stop list already includes the way back.
-        return routeFleet(departures, path, speed, dwell.totalMinutes);
+        return routeFleet(departures, path, speed, track.cycleDwellMinutes);
     }
 
 

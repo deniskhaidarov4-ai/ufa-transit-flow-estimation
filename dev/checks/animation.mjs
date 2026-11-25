@@ -451,9 +451,7 @@ async function bench() {
         return;
     }
 
-    const { buildRouteProfile } = await import('../../routeProfile.js');
-    const { busesOnRoute } = await import('../../busKinematics.js');
-    const { expandDepartures } = await import('../../serviceSchedule.js');
+
 
     state.stopDatabase = payload.stopDatabase;
     state.segmentCache = payload.segmentCache || {};
@@ -506,7 +504,7 @@ async function bench() {
     // read against each other.
     const FRAMES = 130;
     const minutes = Array.from({ length: FRAMES }, (_, i) => 480 + i);
-    const samples = { existing: [], newPositions: [], draw: [], frame: [] };
+    const samples = { newPositions: [], draw: [], frame: [] };
     let vehicles = 0;
     let drawn = 0;
     let peak = 0;
@@ -524,18 +522,9 @@ async function bench() {
     }
 
     for (const minute of minutes) {
-        // The 2.4.1 kinematics path this replaces: rebuild the route profile, expand departures, then
-        // ask where each bus is. Measured for comparison, not used by the layer.
-        const existing = timed(() => {
-            let count = 0;
-            for (const entry of tracks) {
-                const profile = buildRouteProfile(entry.route);
-                const expanded = expandDepartures(spec, { cycleMinutes: profile.path.totalMinutes });
-                count += busesOnRoute(expanded.out, profile.path, profile.speedKmH, minute).length;
-            }
-            return count;
-        });
-
+        // ONE engine. The old km-per-minute path this used to be measured against was deleted in
+        // Wave 4B: the comparison lived here for one release, and the measurement is recorded in
+        // the surviving engine's header (up to 2.7 km apart at the same minute, 9 of 14 routes).
         const positions = timed(() => {
             const out = [];
             for (const entry of tracks) {
@@ -547,7 +536,6 @@ async function bench() {
 
         const painting = timed(() => drawVehicles(rctx.ctx, positions.value, { zoom: 12, project, cap: DEFAULT_VEHICLE_CAP }));
 
-        samples.existing.push(existing.ms);
         samples.newPositions.push(positions.ms);
         samples.draw.push(painting.ms);
         samples.frame.push(positions.ms + painting.ms);
@@ -567,8 +555,7 @@ async function bench() {
     };
 
     console.log(`  frames    ${FRAMES} minutes, ${(vehicles / FRAMES).toFixed(0)} vehicles on the road on average (peak drawn ${peak})`);
-    report('existing path', samples.existing);
-    const positionsMean = report('new positions', samples.newPositions);
+    const positionsMean = report('positions', samples.newPositions);
     const drawMean = report('new draw', samples.draw);
     const frameMean = report('new frame (pos+draw)', samples.frame);
     console.log(`  drawn     ${(drawn / FRAMES).toFixed(0)} circles per frame on average, cap ${DEFAULT_VEHICLE_CAP}, stops drawn 0`);

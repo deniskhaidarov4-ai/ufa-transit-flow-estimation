@@ -6,14 +6,28 @@
 // timetable that produced it. The scrubber UI is 2.4.7 and mounts this; nothing here touches the
 // DOM, the map, or `app.js`.
 //
+// WHY THIS ENGINE, AND NOT THE SECOND ONE (Wave 4B, 2026-02-20)
+//
+// busKinematics.js used to carry a second position model (busStateAt/busesOnRoute/positionAtKm).
+// Measured before deleting it, on the real 426-stop / 14-route workspace, same minute and same
+// departure: 726 stop timestamps and 63,968 per-departure stop comparisons differed; every route disagreed.
+// On 9 routes the second engine was 5.00 min ahead because it had no interior end-stop pause; on
+// the other 5 the gap was the speed floor alone (0.35–4.22 min). The worst same-minute position gap
+// was 3,078 m (route 226, 91 stops, 10.26 min); Автомиг · 167п was 2,395 m and 7.98 min ahead,
+// route 74 1,265 m and 4.22 min ahead on clamping alone. The missing standing time was the real
+// defect: the dot and the fleet disagreed about where the bus waits. The rule now lives here
+// (dwellPauses), so positions, the stop clock, the fleet cycle and the capacity rows read one pause
+// list; the second engine's position functions are gone. buildRoutePath/routeFleet remain here-to-
+// stay geometry and fleet helpers, not a second clock.
+//
 // WHAT A POSITION MEANS
 //
-// A dot says "a vehicle is here at this minute". It does NOT say how many people are on it, and it
-// never will: boardings, loads and unmet demand come from demand (2.4.3, 2.4.4) and are a different
-// question. So there are no loads here, no boardings, and — this is the part that is easy to get
-// wrong — no invented idling. A bus exists on the road from its scheduled departure until it
-// reaches its last stop, and then it is gone. It is not clamped to a terminus, not wrapped round to
-// the next run, and not held at a stop it has passed.
+// A dot says "a vehicle is here at this minute". It does NOT say how many people are on it, and this
+// module still computes no loads: simulationBuses.js attaches the capacity layer's per-stop head
+// count to the position it gets from here, so boardings and unmet demand stay a different question.
+// What is easy to get wrong is invented idling. A bus exists on the road from its scheduled
+// departure until it reaches its last stop, and then it is gone. It is not clamped to a terminus,
+// not wrapped round to the next run, and not held at a stop it has passed.
 //
 // MOTION IS SCHEDULE + KINEMATICS, NOTHING ELSE
 //
@@ -23,12 +37,20 @@
 // stops the position is linear along the link. That linear motion is not an assumption about
 // driving style, it is the only interpolation the data supports.
 //
-// A BUS CANNOT BEAT ITS OWN SPEED LIMIT. Typed link times are rounded to whole minutes
-// (segmentTimes.roundSegmentMinutes), so a 1.0 km link at 18 km/h derives 3 minutes where the
-// physics needs 3.33 — drawing that would put the dot 11% faster than the speed the workspace
-// states. Every link time is therefore clamped up to its kinematic minimum, km ÷ speed × 60, and
-// the count of clamped links is reported in `describeTrack()` rather than hidden. This is the one
-// place where a typed figure is overridden, and it is reported because of it.
+// A BUS CANNOT BEAT ITS OWN SPEED LIMIT. A typed link time is a whole minute (segmentTimes.js);
+// length ÷ speed is not. When the planner's minute is faster than the stated speed, the link is
+// impossible and the engine takes the EXACT minimum, not a rounded one: 1.3 km at 18 km/h is 4.33
+// min, and a whole-minute floor of 4 would draw 19.5 km/h while a floor of 5 would run the bus a
+// minute late on every such link. The exact minimum is the only figure that both obeys the speed
+// limit and adds nothing beyond what physics requires. Derived links use the same exact figure, so
+// no link ever outruns the speed. Arrival minutes can therefore carry a fraction; the screens round
+// them for display, and the measurement table keeps the fraction because that is where it matters.
+//
+// DWELL IS THE SCHEDULE'S RULE, NOT A CALLER'S CHOICE. By default buildTrack() asks
+// stopDwell.dwellPauses(route) where the vehicle stands: one pause per end stop, and only where it
+// falls inside the run. Passing { dwell: false } asks for the bare driving clock (a check can use
+// that to isolate the clamp); { dwell: fn } or { dwell: minutes } overrides it for a test. The cycle a fleet-described service divides by is travel + the pauses that fall OUTSIDE
+// the run, so the run's clock and the fleet cannot count the layover twice.
 //
 // GEOMETRY: THE CACHED POLYLINE, OR AN HONEST STRAIGHT LINE
 //
@@ -58,6 +80,7 @@ import { state } from './state.js';
 import { buildRoutePath } from './busKinematics.js';
 import { expandDepartures } from './serviceSchedule.js';
 import { roundSegmentMinutes } from './segmentTimes.js';
+import { dwellPauses } from './stopDwell.js';
 import { MINUTES_PER_DAY } from './demandProfiles.js';
 import { getDistance } from './geo.js';
 
@@ -101,11 +124,11 @@ let nextRouteId = 1;
 
 // The polyline, indexed by distance once instead of once per vehicle.
 //
-// busKinematics.positionAtKm walks the route from its FIRST vertex to find a distance, which is
-// fine for one bus in a preview and ruinous for 600 buses at 60 frames a second: a 200-vertex route
-// became 200 great-circle calls per vehicle per frame. The arithmetic here is identical — linear
-// between the same two vertices, `getDistance` between the same points — so the answer is the same
-// position; only the search changed, from a walk to a bisection over cumulative distance.
+// The deleted busKinematics.positionAtKm walked the route from its FIRST vertex to find a distance,
+// which is fine for one bus in a preview and ruinous for 600 buses at 60 frames a second: a
+// 200-vertex route became 200 great-circle calls per vehicle per frame. The arithmetic here is
+// identical — linear between the same two vertices, `getDistance` between the same points — so the
+// answer is the same position; only the search differs, a bisection over cumulative distance.
 function buildPathIndex(path) {
     const points = (path && Array.isArray(path.points)) ? path.points : [];
     const cumulative = new Float64Array(points.length);
@@ -217,6 +240,47 @@ function dwellResolverFor(dwell) {
         };
     }
     return () => 0;
+}
+
+// A stable id for a caller-supplied resolver, so two different functions on the same route cannot
+// share a cached track. Object/number overrides are hashed from their value.
+const customDwellKeys = new WeakMap();
+let nextCustomDwellKey = 1;
+
+// The dwell rule this build uses, its total, and the key that keeps the cache honest.
+//
+// totalMinutes is the CYCLE figure (pauses inside AND outside the run); buildTrack subtracts the
+// pauses it actually put in the run before adding the rest to the cycle. For a caller-supplied
+// resolver without an explicit total, the total is taken to be the inside figure, so the cycle is
+// the driving time — the old code added the inside minutes to a travel time that already contained
+// them, and a fleet-described service on such a route would have expanded to too few departures.
+function dwellConfigFor(route, options = {}) {
+    if (options.dwell === false) {
+        return { resolve: () => 0, totalMinutes: 0, key: 'dwell:off', fromSchedule: false };
+    }
+    if (options.dwell != null && options.dwell !== '') {
+        let key;
+        if (typeof options.dwell === 'function') {
+            key = customDwellKeys.get(options.dwell);
+            if (!key) {
+                key = 'fn' + nextCustomDwellKey++;
+                customDwellKeys.set(options.dwell, key);
+            }
+        } else if (typeof options.dwell === 'object') {
+            key = 'obj:' + JSON.stringify(options.dwell);
+        } else {
+            key = 'n:' + String(Number(options.dwell));
+        }
+        const stated = Number(options.dwellTotalMinutes);
+        return {
+            resolve: dwellResolverFor(options.dwell),
+            totalMinutes: Number.isFinite(stated) ? Math.max(0, stated) : null,
+            key: 'dwell:' + key + '|' + (Number.isFinite(stated) ? stated : 'inside'),
+            fromSchedule: false
+        };
+    }
+    const plan = dwellPauses(route);
+    return { resolve: plan.resolve, totalMinutes: plan.totalMinutes, key: plan.key, fromSchedule: true };
 }
 
 // Service specs reach this module either bare or wrapped by resolveService(). Both are accepted; a
@@ -358,14 +422,16 @@ export function effectiveSpeed(route, options = {}) {
 
 // Build the track for one route.
 //
-//   buildTrack(route, service, { fromMin, toMin, segmentTimes, dwell, speedKmH })
+//   buildTrack(route, service, { fromMin, toMin, segmentTimes, dwell, dwellTotalMinutes, speedKmH })
 //
 // fromMin/toMin  the window of RUNS to keep, in minutes past midnight. A run is kept when it is on
 //                the road at some minute of the window, so a run that departed before fromMin and is
 //                still out is included — that is a real vehicle, not a guess — while a run that
 //                finished before fromMin is not.
 // segmentTimes   typed link times, keyed "fromStopId||toStopId". Defaults to state.segmentTimes.
-// dwell          standing time at intermediate stops (see dwellResolverFor). Default: none.
+// dwell          false for bare driving, a number/function/object to override, or omitted for the
+//                route's own end-stop rule (stopDwell.dwellPauses — the default).
+// dwellTotalMinutes  the cycle's standing time when a custom dwell resolver is supplied.
 // speedKmH       overrides the route's / the workspace's speed.
 export function buildTrack(route, service, options = {}) {
     const fromMin = Math.max(0, finiteOr(options.fromMin, 0));
@@ -376,9 +442,13 @@ export function buildTrack(route, service, options = {}) {
     const overrides = options.segmentTimes && typeof options.segmentTimes === 'object'
         ? options.segmentTimes
         : (state.segmentTimes || {});
-    const dwellFor = dwellResolverFor(options.dwell);
+    const dwellConfig = dwellConfigFor(route, options);
+    const dwellFor = dwellConfig.resolve;
 
-    const prefix = `${routeIdOf(route)}:${serviceSignature(service)}:${stateSignature(ids, speedKmH, overrides)}:`;
+    // The dwell key is part of the prefix: a track built with no standing time is a different track
+    // from the schedule's own clock, and handing one to the other's caller is exactly the stale
+    // cache this signature exists to prevent.
+    const prefix = `${routeIdOf(route)}:${serviceSignature(service)}:${stateSignature(ids, speedKmH, overrides)}:${dwellConfig.key}:`;
     const signature = `${prefix}${fromMin}:${toMin}`;
 
     const path = buildRoutePath(
@@ -386,11 +456,11 @@ export function buildTrack(route, service, options = {}) {
         getStop,
         (fromId, toId) => getSegmentPath(fromId, toId),
         // Every link gets a time: the planner's rounded figure if there is one, otherwise length ÷
-        // speed rounded the same way. The clamp to the kinematic minimum happens below, once.
+        // speed exactly. The clamp to the kinematic minimum happens below, once.
         (fromId, toId, km) => {
             const typed = Number(overrides[`${fromId}||${toId}`]);
             if (Number.isFinite(typed) && typed > 0) return { minutes: roundSegmentMinutes(typed), source: 'manual' };
-            return { minutes: roundSegmentMinutes(speedKmH > 0 ? (km / speedKmH) * 60 : 0), source: 'derived' };
+            return { minutes: speedKmH > 0 ? (km / speedKmH) * 60 : 0, source: 'derived' };
         }
     );
 
@@ -414,9 +484,10 @@ export function buildTrack(route, service, options = {}) {
     let clampedLinks = 0;
     for (const raw of path.links) {
         const km = Math.max(0, finiteOr(raw.km, 0));
-        // The fastest the vehicle may cross this link. A link time shorter than this is lengthened:
-        // a dot that moves faster than the stated speed is a lie about the timetable, and this is
-        // the only figure the module overrides.
+        // The fastest the vehicle may cross this link, in exact minutes. Rounding this floor to a
+        // whole minute would either draw the bus above its stated speed (round down: 1.3 km in 4 min
+        // is 19.5 km/h at 18) or make it late (round up). The typed figure stays whole; only an
+        // impossible typed time is replaced by the exact minimum, and describeTrack counts it.
         const kinematicMinutes = speedKmH > 0 ? (km / speedKmH) * 60 : 0;
         const stated = Number(raw.minutes);
         const statedMinutes = Number.isFinite(stated) && stated > 0 ? stated : kinematicMinutes;
@@ -459,14 +530,29 @@ export function buildTrack(route, service, options = {}) {
 
     const travelMinutes = stops.length ? arriveMin[stops.length - 1] : 0;
 
-    // Runs. `cycleMinutes` is one lap plus the standing time, which is what a fleet-described service
-    // divides its bus count by — without it such a route would expand to no departures at all. A
-    // route needs two stops to have a journey at all; with fewer there is nothing to run.
+    // buildRoutePath summed the UNCLAMPED link times. Everything downstream of the track must see
+    // the clock the track actually drives (exact speed floors, dwell included in travelMinutes), or
+    // the preview's "one-way trip" and the dots would describe two different runs.
+    path.totalMinutes = Math.max(0, travelMinutes - dwellMinutes);
+    path.stopOffsets.forEach((offset, i) => { offset.minutes = arriveMin[i]; });
+
+    // Runs. The cycle is one lap plus the standing time that is NOT already inside the run — the
+    // wait at the origin and the layover at the terminus. Adding the inside minutes again (the old
+    // travelMinutes + dwellMinutes) is a double count: on A…B…A it made the cycle long by B's pause,
+    // and a fleet-described route then expanded to too few departures.
+    const statedDwellTotal = Number(options.dwellTotalMinutes);
+    const cycleDwellMinutes = Number.isFinite(statedDwellTotal)
+        ? Math.max(0, statedDwellTotal)
+        : (dwellConfig.totalMinutes == null ? dwellMinutes : dwellConfig.totalMinutes);
+    const outsideDwell = Math.max(0, cycleDwellMinutes - dwellMinutes);
+    const cycleMinutes = travelMinutes + outsideDwell;
+
+    // A route needs two stops to have a journey at all; with fewer there is nothing to run.
     const spec = stops.length >= 2 ? serviceSpecOf(service) : null;
     let departures = [];
     if (spec) {
         try {
-            departures = expandDepartures(spec, { cycleMinutes: travelMinutes + dwellMinutes }).out || [];
+            departures = expandDepartures(spec, { cycleMinutes }).out || [];
         } catch (e) {
             departures = [];
         }
@@ -497,6 +583,8 @@ export function buildTrack(route, service, options = {}) {
         totalKm: path.totalKm,
         travelMinutes,
         dwellMinutes,
+        cycleDwellMinutes,
+        cycleMinutes,
         straightLinks,
         clampedLinks,
         serviceSource: spec ? 'service' : 'none',
@@ -633,14 +721,14 @@ export function trackPositions(track, minute) {
 }
 
 // The cached track for this route and service that covers `minute`, or null.
-function cachedTrackFor(route, service, minute) {
+function cachedTrackFor(route, service, minute, dwellKey) {
     const ids = stopIdsOf(route);
     const { speedKmH } = effectiveSpeed(route, {});
     const overrides = state.segmentTimes || {};
     const routeId = routeIdOf(route);
     const serviceHash = serviceSignature(service);
     const stateHash = stateSignature(ids, speedKmH, overrides);
-    const prefix = `${routeId}:${serviceHash}:${stateHash}:`;
+    const prefix = `${routeId}:${serviceHash}:${stateHash}:${dwellKey}:`;
     const bucket = trackIndex.get(prefix);
     if (!bucket) return null;
     for (const signature of bucket) {
@@ -652,15 +740,18 @@ function cachedTrackFor(route, service, minute) {
 
 // The positions of one route's vehicles at one minute of the day.
 //
-//   positionsAt(route, service, minute)
+//   positionsAt(route, service, minute, options)
 //
+// options are buildTrack's (dwell/speed/segmentTimes), and the cached track is looked up under the
+// same dwell key, so a caller asking for the schedule's clock cannot be given a bare-driving track.
 // Returns [] when there is no service, when no run is on the road, or when the route has no usable
 // geometry — never a guessed vehicle and never a NaN coordinate. The same minute twice returns the
 // same array: nothing here reads a clock or a random number.
-export function positionsAt(route, service, minute) {
+export function positionsAt(route, service, minute, options = {}) {
     const m = Number(minute);
     if (!Number.isFinite(m)) return [];
-    const track = cachedTrackFor(route, service, m) || buildTrack(route, service, {});
+    const dwellKey = dwellConfigFor(route, options).key;
+    const track = cachedTrackFor(route, service, m, dwellKey) || buildTrack(route, service, options);
     return trackPositions(track, m);
 }
 
@@ -682,11 +773,14 @@ export function describeTrack(track) {
     const assumptions = [
         'constant speed on a link, linear along the link geometry',
         'no congestion beyond typed link times',
-        track.dwellMinutes > 0 ? `${track.dwellMinutes} min of standing time at intermediate stops` : 'no standing time except at stops with dwell configured',
-        'no loads and no boardings: a dot is a vehicle, not a passenger count'
+        track.dwellMinutes > 0 ? `${track.dwellMinutes} min of standing time inside the run` : 'no standing time inside the run',
+        track.cycleDwellMinutes > track.dwellMinutes
+            ? `${track.cycleDwellMinutes - track.dwellMinutes} min of standing at the run ends is in the fleet cycle, not in the run`
+            : 'the fleet cycle adds no standing time outside the run',
+        'no loads and no boardings here: simulationBuses attaches the capacity layer\'s head count'
     ];
     if (track.straightLinks > 0) assumptions.push(`${track.straightLinks} of ${track.links.length} links are straight lines, not cached road geometry`);
-    if (track.clampedLinks > 0) assumptions.push(`${track.clampedLinks} typed link times were below their kinematic minimum and were lengthened to the stated speed`);
+    if (track.clampedLinks > 0) assumptions.push(`${track.clampedLinks} typed link times were faster than the stated speed and were lengthened to the exact kinematic minimum`);
     return {
         stops: track.stops.length,
         links: track.links.length,
@@ -700,11 +794,37 @@ export function describeTrack(track) {
         straightLinks: track.straightLinks,
         clampedLinks: track.clampedLinks,
         dwellMinutes: track.dwellMinutes,
+        cycleDwellMinutes: track.cycleDwellMinutes,
+        cycleMinutes: track.cycleMinutes,
         serviceSource: track.serviceSource,
         identity: track.identity,
         identityNote: track.identityNote,
         assumptions
     };
+}
+
+// The route's own run clock, with no service involved: how many minutes after leaving the first
+// stop the vehicle is AT each stop, and when it leaves. This is what the capacity load table and the
+// route-insights panel need to put a departure time on a stop, and it is the same arithmetic the map
+// markers use — one run clock, so a load minute and a dot minute cannot disagree.
+//
+// The dummy departure at minute 0 exists only because buildTrack is organised around runs; it is
+// always inside the full-day window, and nothing in the returned clock depends on it.
+export function routeRunClock(route, options = {}) {
+    try {
+        const track = buildTrack(
+            route,
+            { mode: 'timetable', departures: [0], span: [0, MINUTES_PER_DAY] },
+            { ...options, fromMin: 0, toMin: MINUTES_PER_DAY }
+        );
+        return track.stops.map(stop => ({
+            stopId: stop.id,
+            arriveMin: stop.arriveMin,
+            departMin: stop.departMin
+        }));
+    } catch (e) {
+        return [];
+    }
 }
 
 // Drop every cached track. The panel calls this when the workspace is replaced; the signature check

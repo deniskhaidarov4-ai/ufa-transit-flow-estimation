@@ -2,10 +2,10 @@
 //
 // The owner's scheme (2026-02-19): a bus is a plain circle, filled by how loaded it is — levels
 // 1 to 3 green, 4 amber, 5 red, and the seats-only 1-2-5 scale where the vehicle has no standing
-// room. That is a LOAD picture, so it cannot be complete yet: load comes from demand in 2.4.3.
-// Until then the same circles are drawn hollow and grey, with a tooltip that says so. Drawing them
-// green because "we have no data" would be a lie by omission — green reads as "there is room" on a
-// map where we simply do not know.
+// room. The level and the head count behind it now arrive with each bus from vehicleLoads.js; a
+// minute the solve did not cover is still drawn hollow and grey, with a tooltip that says why.
+// Drawing it green because "we have no data" would be a lie by omission — green reads as "there is
+// room" on a map where we simply do not know.
 //
 // This module is loaded LAZILY, by dynamic import, from the panel that draws the simulation. It
 // needs the live Leaflet map, and the editor modules must not pull Leaflet into their import
@@ -49,18 +49,19 @@ function groupFor(key) {
     return group;
 }
 
-// Draw (or replace) one group. `levelOf(bus)` returns a 1–5 level or null; 2.4.1 always passes
-// null, and when 2.4.3 lands the caller starts returning real levels without anything else
-// changing.
-export function drawBuses(key, buses, { levelOf = () => null } = {}) {
+// Draw (or replace) one group. `loadOf(bus)` returns vehicleLoads' descriptor (level, head count,
+// capacity, or a reason it is unknown); `levelOf(bus)` is kept for a caller that has a level but no
+// descriptor, and such a marker's tooltip still says the number is missing rather than implying one.
+export function drawBuses(key, buses, { levelOf = () => null, loadOf = null } = {}) {
     const group = groupFor(key);
     if (!group) return 0;
     group.clearLayers();
     for (const bus of Array.isArray(buses) ? buses : []) {
         if (!Number.isFinite(bus.lat) || !Number.isFinite(bus.lon)) continue;
-        const level = levelOf(bus);
+        const load = loadOf ? loadOf(bus) : null;
+        const level = load && load.known ? load.level : levelOf(bus);
         const marker = L.circleMarker([bus.lat, bus.lon], busCircleStyle(level));
-        marker.bindTooltip(busTooltip(bus, level), { direction: 'top' });
+        marker.bindTooltip(busTooltip(bus, load), { direction: 'top' });
         marker.addTo(group);
     }
     return group.getLayers().length;

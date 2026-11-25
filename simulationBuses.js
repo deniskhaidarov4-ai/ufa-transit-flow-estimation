@@ -26,15 +26,16 @@
 // another route. Nothing is wrapped round and nothing is continued, because continuing would put a
 // bus on the road after its run has finished.
 
-// What this is NOT: a load model. A dot says a vehicle is here. How many people are on it comes
-// from demand (2.4.3), and until then every circle is hollow (busStyle.js).
+// WHAT THIS IS NOT: a load model. A dot says a vehicle is here; how many people are on it is read
+// from the capacity layer, not computed here (vehicleLoads.js joins the two). The position comes
+// from vehiclePositions.js — the ONE engine — so the sidebar clock, the route preview and the
+// capacity clock cannot disagree about where a bus is. This file used to call a second, km-per-
+// minute engine with no dwell; that engine is gone.
 
 import { state } from './state.js';
 import { resolveService } from './operatingModel.js';
-import { buildRouteProfile } from './routeProfile.js';
-import { expandDepartures } from './serviceSchedule.js';
-import { describeDwell } from './stopDwell.js';
-import { busesOnRoute } from './busKinematics.js';
+import { positionsAt } from './vehiclePositions.js';
+import { loadTimelineFor } from './vehicleLoads.js';
 
 // Every route currently switched on in the sidebar, with its resolved service. Kept as its own
 // function because the sidebar and the panel need the same list for different reasons.
@@ -52,29 +53,12 @@ export function visibleRoutes(dayTypeId) {
     return out;
 }
 
-// One lap plus the standing time at the ends — what 'fleet' mode divides by the bus count, and the
-// same figure the fleet arithmetic uses. Without it a fleet-described route would expand to no
-// departures and the map would look as if the route had no service at all.
-function cycleMinutesFor(route, path) {
-    if (!path || !Number.isFinite(path.totalMinutes)) return null;
-    try {
-        return path.totalMinutes + (Number(describeDwell(route).totalMinutes) || 0);
-    } catch (e) {
-        return path.totalMinutes;
-    }
-}
-
 // Buses for one route at one minute. One departure, one traversal of the stop list; the vehicle is
-// drawn wherever it has got to, and not at all once it has arrived.
+// drawn wherever it has got to, and not at all once it has arrived. The schedule's dwell, the
+// per-link times and the cache all live in vehiclePositions.positionsAt().
 export function busesForRoute(route, serviceSpec, minute) {
     if (!serviceSpec) return [];
-    const profile = buildRouteProfile(route);
-    const path = profile.path;
-    if (!path || !(path.totalKm > 0)) return [];
-
-    const expanded = expandDepartures(serviceSpec, { cycleMinutes: cycleMinutesFor(route, path) });
-    return busesOnRoute(expanded.out || [], path, profile.speedKmH, minute)
-        .map(bus => ({ ...bus, direction: 'out' }));
+    return positionsAt(route, serviceSpec, minute).map(bus => ({ ...bus, direction: 'out' }));
 }
 
 // Everything the map should show at this minute, plus an honest account of what is missing: a
@@ -91,12 +75,17 @@ export function busesAt(minute, dayTypeId) {
         const positions = busesForRoute(entry.route, spec, minute);
         if (positions.length) {
             drawn.push(`${entry.opKey} · ${entry.routeKey}`);
+            // ONE load lookup per route per frame, then one binary search per vehicle. The report
+            // behind it is memoised by routeCapacityReport(); the descriptor says "not known" and
+            // why when the solve did not cover this route, departure or minute.
+            const loads = loadTimelineFor(entry.opKey, entry.routeKey);
             for (const bus of positions) {
                 buses.push({
                     ...bus,
                     opKey: entry.opKey,
                     routeKey: entry.routeKey,
-                    label: `${entry.opKey} · ${entry.routeKey}`
+                    label: `${entry.opKey} · ${entry.routeKey}`,
+                    load: loads.at(bus)
                 });
             }
         }

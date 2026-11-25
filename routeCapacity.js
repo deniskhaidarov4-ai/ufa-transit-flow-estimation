@@ -22,9 +22,9 @@
 import { state } from './state.js';
 import { findVehicle, resolveService } from './operatingModel.js';
 import { expandDepartures } from './serviceSchedule.js';
-import { routeDwell } from './stopDwell.js';
 import { buildRouteProfile } from './routeProfile.js';
-import { routeFleet, stopArrivalMinutes } from './busKinematics.js';
+import { routeFleet } from './busKinematics.js';
+import { buildTrack, routeRunClock } from './vehiclePositions.js';
 import { vehicleCapacities, assessLoad } from './demandLevels.js';
 import { DEFAULT_PERIODS } from './periods.js';
 import { perDepartureLoads, windowCapacity, ARRIVAL_ASSUMPTION, LOWER_BOUND_NOTE } from './capacityLoads.js';
@@ -56,20 +56,27 @@ function currentPeriodLabel() {
  * before it — routeProfile's own per-link times, the same figures the service editor and the
  * movement preview use, so the three cannot disagree about when the fifth stop is reached. Where the
  * bus STANDS between legs its dwell is added once, to the stops after it: the bus is at the end stop
- * at T and leaves at T + dwell. WHICH stops stand is not decided here: it is routeDwell()'s rule
- * (AGENTS.md E2/E5 — one pause per end stop, the same figure the cycle and the fleet are built from),
- * so the clock and the cycle cannot hold two opinions about where the time is spent. A leg boundary
- * that the route does not mark as an end stop therefore adds nothing, and the run's own first stop
- * (the bus has already stood before it departs) and last stop (it stands after arriving) move no
- * clock inside the run. The building block is busKinematics.stopArrivalMinutes, which is the one place
- * that turns links into times; this function only aligns its result with the solver's legs (the end
- * stop that closes one leg and opens the next is one place, so one time).
+ * at T and leaves at T + dwell. WHICH stops stand is not decided here: it is
+ * stopDwell.dwellPauses()'s rule (AGENTS.md E2/E5 — one pause per end stop, the same figure the cycle
+ * and the fleet are built from), applied by the one position engine, so the clock, the map dot and
+ * the cycle cannot hold three opinions about where the time is spent. A leg boundary that the route
+ * does not mark as an end stop therefore adds nothing, and the run's own first stop (the bus has
+ * already stood before it departs) and last stop (it stands after arriving) move no clock inside the
+ * run. The building block is vehiclePositions.routeRunClock(), which is the one place that turns
+ * links into times; this function only aligns its result with the solver's legs (the end stop that
+ * closes one leg and opens the next is one place, so one time).
  *
  * Returns one array per leg, aligned to that leg's `stops`, or null when the route has no timed path:
  * an untimed route gets an empty column, never a made-up clock.
  */
 export function stopClockOffsets(route, path, speedKmH, legs) {
-    const arrivals = stopArrivalMinutes(0, path, speedKmH);
+    // No drivable path, no clock: an empty column is honest, a plausible-looking one is not.
+    // A caller may hand a path whose links carry the times without a precomputed total (the harness
+    // fixture does), so accept either signal and still reject an empty link list.
+    const timedPath = path && (Number(path.totalMinutes) > 0
+        || (Array.isArray(path.links) && path.links.some(link => Number(link && link.minutes) > 0)));
+    if (!timedPath) return null;
+    const arrivals = routeRunClock(route, { speedKmH });
     if (!arrivals.length) return null;
     const list = Array.isArray(legs) ? legs : [];
 
@@ -83,18 +90,9 @@ export function stopClockOffsets(route, path, speedKmH, legs) {
         }
     });
 
-    // WHERE it stands, from the same rule the cycle uses. `routeDwell()` has already decided which
-    // stops are end stops and how many pauses each one contributes (E5: one per end stop). The clock
-    // only decides whether that pause falls INSIDE this run — between its first and last stop.
-    const standing = new Map();
-    for (const row of routeDwell(route).rows) {
-        if (row.appliedCount > 0 && Number.isFinite(row.minutes) && row.minutes > 0) {
-            standing.set(row.stopId, { minutes: row.minutes, used: false });
-        }
-    }
-
     // Match the run's stops against the timed path in order (a waypoint the leg list skips is
-    // stepped over rather than shifting every later time).
+    // stepped over rather than shifting every later time). The arrivals ALREADY contain the pauses:
+    // dwellPauses() decided where they fall, so this function only aligns, never adds time.
     const base = [];
     let cursor = 0;
     for (const stopId of sequence) {
@@ -102,23 +100,11 @@ export function stopClockOffsets(route, path, speedKmH, legs) {
         for (let k = cursor; k < arrivals.length; k++) {
             if (arrivals[k].stopId === stopId) { at = k; break; }
         }
-        base.push(at >= 0 ? arrivals[at].minute : null);
+        base.push(at >= 0 ? arrivals[at].arriveMin : null);
         if (at >= 0) cursor = at + 1;
     }
 
-    let added = 0;
-    const runMinutes = base.map((minutes, index) => {
-        const offset = minutes == null ? null : minutes + added;
-        const pause = standing.get(sequence[index]);
-        // A pause belongs to the stops AFTER it, and only one that happens during the run: the first
-        // stop is reached at t=0 (the stand before departure is already in the cycle, not the clock)
-        // and the last stop is where the run ends (its stand is before the next departure).
-        if (pause && !pause.used && index > 0 && index < sequence.length - 1) {
-            pause.used = true;
-            added += pause.minutes;
-        }
-        return offset;
-    });
+    const runMinutes = base;
 
     const perLeg = [];
     let position = 0;
@@ -255,13 +241,18 @@ export function buildRouteCapacity(opKey, routeKey, od) {
     }
 
     const profile = buildRouteProfile(route);
-    const path = profile.path;
+    // The cycle and the run clock must be the SAME clock. buildRouteProfile's path sums the typed
+    // links before the speed floor, so a physically impossible typed link would shorten the cycle
+    // here while the marker (vehiclePositions) lengthened it — a fleet-derived service would then
+    // expand to a different departure list than the one the map is driving. buildTrack applies the
+    // floor and the end-stop rule once; the capacity report reuses it.
+    const clockTrack = buildTrack(route, spec);
+    const path = clockTrack.path;
     if (!path || !Number.isFinite(path.totalMinutes) || !(path.totalMinutes > 0)) {
         return { available: false, routeKey, reason: 'this route has no drivable path, so it has no cycle' };
     }
 
-    const dwell = routeDwell(route);
-    const cycleMinutes = path.totalMinutes + dwell.totalMinutes;
+    const cycleMinutes = clockTrack.cycleMinutes;
     const expanded = expandDepartures(spec, { cycleMinutes });
     if (expanded.needsCycle) {
         return {
@@ -320,7 +311,7 @@ export function buildRouteCapacity(opKey, routeKey, od) {
     const capacity = windowCapacity(loads.runs, vehicle);
     // The fleet is a DAILY figure, so it is the whole day's departures that are counted, through the
     // one interval method the editor and the preview use (AGENTS.md E2/E5).
-    const fleet = routeFleet(expanded.out, path, profile.speedKmH, dwell.totalMinutes);
+    const fleet = routeFleet(expanded.out, path, profile.speedKmH, clockTrack.cycleDwellMinutes);
     const caps = vehicleCapacities(vehicle);
 
     return {
