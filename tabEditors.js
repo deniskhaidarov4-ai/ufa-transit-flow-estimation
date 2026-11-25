@@ -18,6 +18,7 @@
 
 import { state } from './state.js';
 import { openScheduleEditor } from './scheduleEditor.js';
+import { openServiceView } from './departureEditor.js';
 import { openDutyEditor } from './dutyEditor.js';
 import { openPulseEditor } from './pulseEditor.js';
 import { openDayTypeEditor } from './dayTypeEditor.js';
@@ -28,7 +29,10 @@ const MOUNTS = {
     'routes:service': {
         host: 'routeServiceHost',
         perRoute: false, // the editor carries its own route selector
-        open: (host, ctx) => openScheduleEditor({ host, preselect: ctx.route, onCancel: () => remount('routes:service', ctx), onSaved: () => remount('routes:service', ctx) })
+        // 2.4.7 / R14: the view carries the service RULES and the departure TABLE. openServiceView
+        // mounts both into this one host (each with its own Save); the rules are still
+        // scheduleEditor.js, so the frequency editor is not re-implemented here.
+        open: (host, ctx) => openServiceView({ host, preselect: ctx.route, onCancel: () => remount('routes:service', ctx), onSaved: () => remount('routes:service', ctx) })
     },
     'routes:shifts': {
         host: 'routeShiftsHost',

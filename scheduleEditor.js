@@ -16,6 +16,7 @@
 import { state } from './state.js';
 import { normalizeService, serviceStats, validateService, expectedWaitMinutes, MIN_HEADWAY_MIN, expandDepartures, fleetHeadwayMinutes } from './serviceSchedule.js';
 import { routeFleet } from './busKinematics.js';
+import { routeCycleMinutes } from './vehiclePositions.js';
 import { routeDwell, describeDwell, setStopDwell, DEFAULT_DWELL_MINUTES, MAX_DWELL_MINUTES, stopsMarkedAsEnd } from './stopDwell.js';
 import { SLOT_MINUTES, timeToMinutes, minutesToTime, DEFAULT_FLAT_WINDOW } from './demandProfiles.js';
 import { findVehicle, normalizeTargetLevel, resolveService } from './operatingModel.js';
@@ -294,19 +295,16 @@ function dwellTable(entry, dwell) {
         </div>`;
 }
 
-// One lap plus the standing time at the ends — the cycle that both the fleet arithmetic and 'fleet'
-// mode's derived headway use. Returns null when the route has no usable path, so the editor can say
-// "needs a cycle time" instead of inventing one.
+// One lap, as the track engine measures it — the same cycle the capacity report and the allocation
+// drive, and therefore the same departures. This used to be `profile.path.totalMinutes +
+// describeDwell().totalMinutes`, which disagrees with the track (route 3: 103 min against 97.3), so
+// 'fleet' mode's derived headway here described a different bus from the one the assignment moved.
+// One function, one number (R14). Returns null when the route has no usable track, so the editor can
+// say "needs a cycle time" instead of inventing one.
 function cycleFor(route) {
     if (!route) return null;
-    try {
-        const { profile } = segmentRows(route);
-        const minutes = profile && profile.path ? Number(profile.path.totalMinutes) : NaN;
-        if (!Number.isFinite(minutes)) return null;
-        return minutes + (Number(describeDwell(route).totalMinutes) || 0);
-    } catch (e) {
-        return null;
-    }
+    const minutes = Number(routeCycleMinutes(route));
+    return Number.isFinite(minutes) && minutes > 0 ? minutes : null;
 }
 
 function renderSchedule(draft) {

@@ -810,20 +810,46 @@ export function describeTrack(track) {
 //
 // The dummy departure at minute 0 exists only because buildTrack is organised around runs; it is
 // always inside the full-day window, and nothing in the returned clock depends on it.
+function runClockTrack(route, options = {}) {
+    return buildTrack(
+        route,
+        { mode: 'timetable', departures: [0], span: [0, MINUTES_PER_DAY] },
+        { ...options, fromMin: 0, toMin: MINUTES_PER_DAY }
+    );
+}
+
 export function routeRunClock(route, options = {}) {
     try {
-        const track = buildTrack(
-            route,
-            { mode: 'timetable', departures: [0], span: [0, MINUTES_PER_DAY] },
-            { ...options, fromMin: 0, toMin: MINUTES_PER_DAY }
-        );
-        return track.stops.map(stop => ({
+        return runClockTrack(route, options).stops.map(stop => ({
             stopId: stop.id,
             arriveMin: stop.arriveMin,
             departMin: stop.departMin
         }));
     } catch (e) {
         return [];
+    }
+}
+
+// The cycle a fleet-derived service divides by: the lap plus the pauses that fall OUTSIDE the run,
+// from the SAME clock the map drives and the capacity table prints (2.4.7, owner's ruling R14).
+//
+// Why this is exported and not recomputed by the caller: the solver used to derive the cycle from
+// buildRouteProfile's path total plus routeDwell(), which sums the TYPED link times BEFORE the speed
+// floor, while the capacity panel derived it from buildTrack(), which applies the floor and the
+// end-stop rule. The two disagreed on the real workspace (route 3: 103 min vs 97.34 min; the
+// "fleet test" route 13 vs 14.88), so a fleet-derived service expanded to a DIFFERENT departure list
+// in the assignment than in the report: on route 3 at 2 buses the solver charged a wait for 19
+// departures while the panel printed 20, and on "fleet test" at 3 buses the panel printed 194
+// departures/day beside 222 in the window — more departures in the window than in the day. One
+// service, two timetables, and the headway a planner changed was not the headway the riders were
+// charged for. buildTrack is the one clock (2.4.6); this makes the cycle one number too.
+export function routeCycleMinutes(route, options = {}) {
+    try {
+        const track = runClockTrack(route, options);
+        const cycle = Number(track && track.cycleMinutes);
+        return Number.isFinite(cycle) && cycle > 0 ? cycle : null;
+    } catch (e) {
+        return null;
     }
 }
 
