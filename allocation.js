@@ -9,8 +9,7 @@ import { expandDepartures, waitPenaltyMinutes } from './serviceSchedule.js';
 import { MINUTES_PER_DAY } from './demandProfiles.js';
 import { DEFAULT_PERIODS } from './periods.js';
 import { normalizeFareCollection, dwellMapFromFlows } from './dwellModel.js';
-import { buildRouteProfile } from './routeProfile.js';
-import { routeDwell } from './stopDwell.js';
+import { routeCycleMinutes } from './vehiclePositions.js';
 
 export function getValidSegments(routeStopRefs) {
     if (!Array.isArray(routeStopRefs)) return [];
@@ -493,17 +492,22 @@ function solveAllocations(matrixOverride = null, options = {}) {
             if (serviceSpec) {
                 // A fleet-derived service has no timetable until it knows the cycle: the headway is
                 // the cycle divided by the bus count. The cycle is a property of the route (lap +
-                // standing), NOT of the departures, so it can be computed here from the same profile
-                // and the same routeDwell() the capacity panel uses. Before this, allocation called
+                // standing), NOT of the departures. Before this, allocation called
                 // expandDepartures() with no cycle, got zero departures, and dropped the route from
                 // the choice set -- so a fleet route showed demand nowhere while the capacity panel
                 // said it had buses (owner, 2026-02-20).
+                //
+                // And the cycle must be THE cycle, not a second opinion about it (R14, 2026-02-20):
+                // routeCycleMinutes() is buildTrack's own number, the one the map drives and the
+                // capacity panel prints. Deriving it here from buildRouteProfile().path.totalMinutes
+                // + routeDwell() summed the typed links BEFORE the speed floor, which on the real
+                // workspace is 103 min against buildTrack's 97.34 on route 3 and 13 against 14.88 on
+                // "fleet test" -- so a fleet service expanded to one departure list in the assignment
+                // and another in the report, and the headway a planner typed was not the headway the
+                // riders were charged for.
                 let cycleMinutes = options.cycleMinutes?.[routeKey];
                 if (serviceSpec.mode === 'fleet' && !(Number(cycleMinutes) > 0)) {
-                    const fleetProfile = buildRouteProfile(route);
-                    if (fleetProfile.path && Number(fleetProfile.path.totalMinutes) > 0) {
-                        cycleMinutes = fleetProfile.path.totalMinutes + routeDwell(route).totalMinutes;
-                    }
+                    cycleMinutes = routeCycleMinutes(route);
                 }
                 const departureList = expandDepartures(serviceSpec, { cycleMinutes });
                 if (departureList.needsCycle) {

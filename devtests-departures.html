@@ -1,0 +1,448 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>2.4.7 — departure editor harness</title>
+<style>
+    body { font: 13px/1.5 -apple-system, "Segoe UI", sans-serif; margin: 0; padding: 20px; background: #12141a; color: #d8dde6; }
+    h1 { font-size: 16px; margin: 0 0 4px; }
+    .sub { color: #8b95a5; margin-bottom: 16px; max-width: 900px; }
+    .summary { padding: 10px 14px; border-radius: 6px; margin-bottom: 16px; font-weight: 600; }
+    .ok { background: #10331f; color: #6ee7a8; border: 1px solid #1e6b43; }
+    .bad { background: #3a1418; color: #ff9b9b; border: 1px solid #7a2630; }
+    .wait { background: #2a2a16; color: #e8d98a; border: 1px solid #6b6326; }
+    table { border-collapse: collapse; width: 100%; margin-bottom: 20px; }
+    td, th { text-align: left; padding: 4px 8px; border-bottom: 1px solid #23262f; vertical-align: top; }
+    th { color: #8b95a5; font-weight: 500; font-size: 11px; text-transform: uppercase; }
+    .pass { color: #6ee7a8; }
+    .fail { color: #ff9b9b; font-weight: 600; }
+    code { color: #9ecbff; font-size: 12px; }
+    #host { max-width: 820px; padding: 12px; border: 1px solid #2a2f3a; border-radius: 6px; }
+</style>
+</head>
+<body>
+<h1>2.4.7 — departure editor</h1>
+<div class="sub">Mounts <code>departureEditor.js</code> on a fabricated three-route workspace and proves the table is a real
+editor: typing does not steal the caret, Enter inserts and focuses the next row, duplicate/remove/sort/paste act on the right
+row, Save writes the service object <code>normalizeService</code> returns, and the model's own <code>validateService</code> is
+what refuses a bad list. No map, no Leaflet, no demand model.</div>
+<div id="summary" class="summary wait">Loading…</div>
+<table><thead><tr><th>Check</th><th>Result</th><th>Detail</th></tr></thead><tbody id="rows"></tbody></table>
+<div id="host"></div>
+
+<script>
+// Classic script before the module: a link-time failure never runs module code, so the installer of
+// the error trap has to be a classic script or the page would sit on "Loading..." forever.
+(function () {
+    var boot = window.__harnessBoot = { stage: "module has not started", started: Date.now() };
+    var shown = false;
+
+    function paint(kind, text, detail) {
+        var el = document.getElementById("summary");
+        if (!el) return;
+        el.className = "summary " + kind;
+        el.textContent = text;
+        if (detail) {
+            var pre = document.createElement("pre");
+            pre.style.cssText = "margin:8px 0 0;font-size:11px;white-space:pre-wrap;font-weight:400;";
+            pre.textContent = detail;
+            el.appendChild(pre);
+        }
+        shown = true;
+    }
+
+    function report(label, err) {
+        var detail = err && (err.stack || err.message) ? (err.stack || err.message) : String(err || "");
+        paint("bad", "Harness stopped before it could run: " + label + " (" + boot.stage + ")", detail);
+        window.__RESULT = window.__RESULT || { mode: "boot-error", stage: boot.stage, error: label, detail: detail };
+    }
+
+    window.addEventListener("error", function (e) {
+        var where = e.target && e.target.tagName === "SCRIPT"
+            ? ("script failed to load: " + (e.target.src || "inline"))
+            : (e.message || "error");
+        report(where, e.error || (e.filename ? (e.filename + ":" + e.lineno) : null));
+    }, true);
+    window.addEventListener("unhandledrejection", function (e) { report("unhandled promise rejection", e.reason); });
+
+    setInterval(function () {
+        if (shown || window.__RESULT) return;
+        var secs = Math.round((Date.now() - boot.started) / 1000);
+        paint("wait", "Still working: " + boot.stage + " — " + secs + "s elapsed.",
+            "If this does not move, the browser console (F12) will say why.");
+    }, 5000);
+
+    window.__harnessPaint = paint;
+})();
+</script>
+
+<script type="module">
+import { state } from "./state.js";
+import { registerSaveState } from "./persistence.js";
+import { openDepartureEditor, parseCells, runStartPoints, applyRunStart, legsOf } from "./departureEditor.js";
+import { normalizeService, validateService, expandDepartures, fleetService } from "./serviceSchedule.js";
+
+window.__harnessBoot && (window.__harnessBoot.stage = "imports done");
+
+const rows = document.getElementById("rows");
+const results = [];
+async function record(name, fn, detail) {
+    let ok = true;
+    let note = detail || "";
+    try {
+        let value = fn();
+        if (value && typeof value.then === "function") value = await value;
+        if (value && typeof value === "object" && "ok" in value) { ok = value.ok; note = value.detail || note; }
+        else if (value !== undefined && value !== null) note = String(value);
+    } catch (e) {
+        ok = false;
+        note = (e && e.message ? e.message : String(e));
+    }
+    results.push({ name, ok, note });
+    const tr = document.createElement("tr");
+    const cells = [name, ok ? "pass" : "FAIL", note];
+    tr.innerHTML = "<td>" + cells[0] + "</td><td class=\"" + (ok ? "pass" : "fail") + "\">" + cells[1] + "</td><td>" + cells[2] + "</td>";
+    rows.appendChild(tr);
+    return ok;
+}
+
+function assert(condition, message) {
+    if (!condition) throw new Error(message || "assertion failed");
+}
+const byAct = (act, index) => document.querySelector(`[data-act="${act}"]` + (index === undefined ? "" : `[data-index="${index}"]`));
+
+// ── Fixtures: three routes, five stops, one vehicle ─────────────
+const STOPS = {
+    a1: { id: "a1", name: "Alpha", lat: 54.700, lon: 55.900 },
+    a2: { id: "a2", name: "Beta", lat: 54.710, lon: 55.910 },
+    a3: { id: "a3", name: "Gamma", lat: 54.720, lon: 55.920 },
+    b1: { id: "b1", name: "Delta", lat: 54.730, lon: 55.930 },
+    b2: { id: "b2", name: "Epsilon", lat: 54.740, lon: 55.940 },
+    c1: { id: "c1", name: "Zeta", lat: 54.750, lon: 55.950 }
+};
+
+const ROUTE_A = {
+    name: "Route A",
+    speedKmH: 18,
+    stopRefs: [{ id: "a1" }, { id: "a2" }, { id: "a3", isEndStop: true }],
+    service: { base: { mode: "timetable", departures: [420, 450, 480], span: [420, 1380], vehicleId: "v1" }, byDayType: {} }
+};
+const ROUTE_B = {
+    name: "Route B",
+    speedKmH: 18,
+    stopRefs: [{ id: "b1" }, { id: "b2", isEndStop: true }],
+    service: { base: { mode: "headway", headwayMin: 15, span: [420, 1380], vehicleId: "v1" }, byDayType: {} }
+};
+const ROUTE_LOOP = {
+    name: "Route Loop",
+    speedKmH: 18,
+    stopRefs: [{ id: "c1", isEndStop: true }, { id: "a1" }, { id: "c1", isEndStop: true }],
+    service: { base: { mode: "timetable", departures: [400], span: [400, 1200], vehicleId: "v1" }, byDayType: {} }
+};
+
+state.stopDatabase = { ...STOPS };
+state.segmentCache = {};
+state.segmentOverrides = {};
+state.segmentTimes = {};
+state.vehicleLibrary = [{ id: "v1", seated: 20, capacity: 60 }];
+state.operators = { Op: { routes: { "Route A": ROUTE_A, "Route B": ROUTE_B, "Route Loop": ROUTE_LOOP } } };
+state.activeOperatorName = "Op";
+state.activeRouteName = "Route A";
+state.activeDayTypeId = null;
+
+// ── Mount helpers ───────────────────────────────────────────────
+const host = document.getElementById("host");
+let ui = null;
+let saved = null;
+let remounts = 0;
+registerSaveState(() => { saved = JSON.parse(JSON.stringify(state.operators.Op.routes)); });
+
+function mount(routeKey, options = {}) {
+    host.innerHTML = "";
+    ui = openDepartureEditor({ opKey: "Op", routeKey }, {
+        host,
+        onSaved: () => { remounts += 1; }
+    });
+    return ui;
+}
+const cells = () => [...host.querySelectorAll(`[data-field="time"]`)].filter(el => el.closest("#departureEditorModal"));
+const values = () => cells().map(el => el.value);
+const saveButton = () => host.querySelector(".editor-save");
+const bannerText = () => (host.querySelector(".editor-banner") || {}).textContent || "";
+
+function typeInto(el, text) {
+    el.focus();
+    el.value = text;
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    return el;
+}
+function commit(el, text) {
+    el.value = text;
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+    return el;
+}
+
+async function run() {
+    window.__harnessBoot && (window.__harnessBoot.stage = "fixtures ready");
+
+    // ── The parser ──────────────────────────────────────────────
+    await record("a time cell reads the three ways a departure is written on paper, and refuses an ambiguous one", () => {
+        const good = parseCells(["07:05", "0705", "705", " 23:59 "]);
+        assert(good.minutes.length === 4, `expected four times, got ${good.minutes.length}: ${good.minutes.join(",")}`);
+        assert(good.minutes[0] === 425 && good.minutes[1] === 425 && good.minutes[2] === 425, `the three spellings of 07:05 must be the same minute, got ${good.minutes.slice(0, 3).join(",")}`);
+        assert(good.minutes[3] === 1439, `23:59 must be 1439, got ${good.minutes[3]}`);
+        const bad = parseCells(["7", "abc", "24:30", "2500"]);
+        assert(bad.minutes.length === 0, `nothing ambiguous may become a departure, got ${bad.minutes.join(",")}`);
+        assert(bad.bad.length === 4, `every rejected cell must be reported, got ${bad.bad.length}`);
+        assert(bad.bad[0].index === 0, "the report must name the row");
+        return "07:05 = 0705 = 705 = 425 min; 7, abc, 24:30, 2500 refused with their row numbers";
+    });
+
+    await record("blank rows are gaps the planner is still filling, not departures and not errors", () => {
+        const parsed = parseCells(["", "07:00", "   ", "07:30"]);
+        assert(parsed.minutes.length === 2, `expected two departures, got ${parsed.minutes.length}`);
+        assert(parsed.bad.length === 0, `a blank cell must not be an error, got ${parsed.bad.length}`);
+        assert(parsed.minutes[0] === 420 && parsed.minutes[1] === 450, "order must be the row order");
+        return "2 departures, 0 errors from 4 rows";
+    });
+
+    // ── The start point ─────────────────────────────────────────
+    await record("every end stop is offered as a start point, and a loop offers its terminus once", () => {
+        const linear = runStartPoints(ROUTE_A);
+        assert(linear.length === 2, `Route A has two end stops, got ${linear.length}`);
+        assert(linear[0].isRouteStart && linear[0].id === "a1", "today's start is the route's first stop");
+        assert(!linear[1].isRouteStart && linear[1].id === "a3", "the far terminus must be offered as an alternative");
+        assert(linear[1].name === "Gamma", `the stop name must be shown, got ${linear[1].name}`);
+        const loop = runStartPoints(ROUTE_LOOP);
+        assert(loop.length === 1, `a loop's terminus is the same stop, offered once, got ${loop.length}`);
+        return "Route A: Alpha (first) + Gamma · Route Loop: Zeta once";
+    });
+
+    await record("choosing another end stop reverses the stop order once, and never loses or reorders the stops themselves", () => {
+        const route = { stopRefs: [{ id: "a1" }, { id: "a2" }, { id: "a3", isEndStop: true }] };
+        const flipped = applyRunStart(route, "a3");
+        assert(flipped, "the reversal must report that it happened");
+        assert(route.stopRefs[0].id === "a3", `the chosen stop must be first, got ${route.stopRefs[0].id}`);
+        assert(route.stopRefs.length === 3, "no stop may be added or dropped");
+        assert(route.stopRefs.map(r => r.id).join(",") === "a3,a2,a1", `the run must now drive a3 to a1, got ${route.stopRefs.map(r => r.id).join(",")}`);
+        assert(route.stopRefs[0].isEndStop === true, "the end-stop flag must travel with the stop");
+        assert(!applyRunStart(route, "a3"), "asking again must be a no-op, not a second reversal");
+        return "a1,a2,a3 → a3,a2,a1 · second call is a no-op";
+    });
+
+    await record("a route that comes back to its own first stop is re-rooted instead, because reversing it would change nothing", () => {
+        // Ufa's real routes are shaped like this: the last ref is the first stop again, so the bus
+        // lays over there. The other direction is a stop in the MIDDLE of the list.
+        const loop = { stopRefs: [{ id: "a1" }, { id: "a2" }, { id: "a3", isEndStop: true }, { id: "a1", isEndStop: true }] };
+        assert(runStartPoints(loop).length === 2, "both ends of the loop must be offered");
+        assert(runStartPoints(loop)[1].id === "a3", "the middle end stop is the alternative direction");
+        const ok = applyRunStart(loop, "a3");
+        assert(ok, "re-rooting must report that it happened");
+        assert(loop.stopRefs[0].id === "a3", `the chosen stop must be first, got ${loop.stopRefs[0].id}`);
+        assert(loop.stopRefs[loop.stopRefs.length - 1].id === "a3", "the loop must still close on the stop it starts from");
+        assert(loop.stopRefs.length === 4, `no stop may be added or dropped, got ${loop.stopRefs.length}`);
+        assert(loop.stopRefs.map(r => r.id).join(",") === "a3,a1,a2,a3", `the run must drive a3→a1→a2→a3, got ${loop.stopRefs.map(r => r.id).join(",")}`);
+        const flagged = loop.stopRefs.filter(r => r.isEndStop).map(r => r.id).join(",");
+        assert(flagged === "a1,a3", `both turnaround marks must survive, got ${flagged}`);
+        assert(!loop.stopRefs[0].isEndStop, "the head is where the run starts, not a turnaround");
+        assert(legsOf(loop).length === 2, "re-rooting must leave two directions, not one long loop");
+        assert(!applyRunStart(loop, "a3"), "asking again must be a no-op");
+        return "a1,a2,a3,a1 → a3,a1,a2,a3 · 2 legs, marks kept";
+    });
+
+    await record("a leg ends at an end stop and the next leg starts there, so directions are read off the stop list", () => {
+        const turnaround = { stopRefs: [{ id: "a1" }, { id: "a2" }, { id: "a3", isEndStop: true }, { id: "a2" }, { id: "a1", isEndStop: true }] };
+        const legs = legsOf(turnaround);
+        assert(legs.length === 2, `an out-and-back route has two directions, got ${legs.length}`);
+        assert(legs[0].startId === "a1" && legs[0].endId === "a3", `direction 1 must run a1 to a3, got ${legs[0].startId} to ${legs[0].endId}`);
+        assert(legs[1].startId === "a3" && legs[1].endId === "a1", `direction 2 must run a3 to a1, got ${legs[1].startId} to ${legs[1].endId}`);
+        return "a1→a3 (3 stops) · a3→a1 (3 stops)";
+    });
+
+    // ── Fleet-derived times (R14) ───────────────────────────────
+    await record("a fleet of 3 and a fleet of 9 produce different departure lists, and the same fleet reproduces its own to the minute", () => {
+        const span = [420, 1380];
+        const three = expandDepartures(fleetService(3, span, "v1"), { cycleMinutes: 60 }).out;
+        const nine = expandDepartures(fleetService(9, span, "v1"), { cycleMinutes: 60 }).out;
+        const threeAgain = expandDepartures(fleetService(3, span, "v1"), { cycleMinutes: 60 }).out;
+        assert(three.length === 48, `3 buses on a 60-min cycle means every 20 min over 16 h, expected 48 departures, got ${three.length}`);
+        assert(nine.length === 144, `9 buses means every 6.67 min, expected 144 departures, got ${nine.length}`);
+        assert(three.join(",") === threeAgain.join(","), "the same fleet must reproduce the same list exactly");
+        assert(three.join(",") !== nine.join(","), "a different fleet must not produce the same list");
+        return `fleet 3 → ${three.length} departures (first ${three[0]}, last ${three[three.length - 1]}) · fleet 9 → ${nine.length}`;
+    });
+
+    // ── The table ───────────────────────────────────────────────
+    await record("the pane renders one cell per departure of the route that is open", () => {
+        mount("Route A");
+        assert(host.querySelector("#departureEditorModal"), "the editor must be mounted in the host");
+        assert(cells().length === 3, `Route A has three departures, got ${cells().length}`);
+        assert(values().join(",") === "07:00,07:30,08:00", `the cells must show the stored times, got ${values().join(",")}`);
+        const select = host.querySelector("#departureRouteSelect");
+        assert(select && select.value === "Op||Route A", `the route picker must open on the preselected route, got ${select && select.value}`);
+        assert(/3 departures/.test(host.querySelector("#departureStatus").textContent), "the status line must count them");
+        return "3 cells 07:00/07:30/08:00, picker on Op||Route A";
+    });
+
+    await record("typing in a cell keeps the caret: the input is not re-rendered mid-word", () => {
+        const cell = cells()[1];
+        typeInto(cell, "07:");
+        assert(host.contains(cell), "the input element must not be replaced by the keystroke");
+        assert(document.activeElement === cell, `focus must stay in the cell, it is on ${document.activeElement && document.activeElement.tagName}`);
+        assert(cell.value === "07:", `the half-typed text must survive, got ${cell.value}`);
+        typeInto(cell, "07:1");
+        assert(document.activeElement === cell && cell.value === "07:1", "the second keystroke must land in the same element");
+        commit(cell, "0715");
+        assert(cell.value === "07:15", `leaving the cell must normalise it in place, got ${cell.value}`);
+        assert(host.contains(cell), "normalising must not rebuild the table either");
+        return "07: → 07:1 → 07:15 in one element; draft took 435 min";
+    });
+
+    await record("Enter inserts a row below and puts the caret in it", () => {
+        mount("Route A");
+        const cell = cells()[0];
+        cell.focus();
+        cell.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+        assert(cells().length === 4, `Enter must add exactly one row, got ${cells().length}`);
+        assert(document.activeElement === cells()[1], "the caret must move to the new row, not stay or jump to the end");
+        assert(cells()[1].value === "07:00", `the new row must start from the row above, got ${cells()[1].value}`);
+        return "3 → 4 rows, focus at row 2";
+    });
+
+    await record("the arrow keys walk the column without touching the values", () => {
+        mount("Route A");
+        cells()[0].focus();
+        cells()[0].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+        assert(document.activeElement === cells()[1], "ArrowDown must move to the next departure");
+        document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+        assert(document.activeElement === cells()[0], "ArrowUp must come back");
+        assert(values().join(",") === "07:00,07:30,08:00", "moving must not edit anything");
+        return "down, up, values unchanged";
+    });
+
+    await record("duplicate and remove act on the row that was clicked", () => {
+        mount("Route A");
+        byAct("duplicate", 0).click();
+        assert(values().join(",") === "07:00,07:00,07:30,08:00", `duplicate must copy the row in place, got ${values().join(",")}`);
+        byAct("remove", 2).click();
+        assert(values().join(",") === "07:00,07:00,08:00", `remove must delete that row only, got ${values().join(",")}`);
+        assert(cells().length === 3, `two actions must leave three rows, got ${cells().length}`);
+        return "duplicate row 1 → remove row 3 → 07:00,07:00,08:00";
+    });
+
+    await record("sort orders the list and carries an unreadable cell to the end instead of dropping it", () => {
+        mount("Route A");
+        typeInto(cells()[0], "08:20");
+        typeInto(cells()[1], "07:10");
+        typeInto(cells()[2], "soon");
+        byAct("sort").click();
+        assert(values().join(",") === "07:10,08:20,soon", `sort must order by minute and keep the bad cell last, got ${values().join(",")}`);
+        assert(/not a time/.test(host.querySelector("#departureStatus").textContent), "the status line must name the bad cell");
+        return "07:10, 08:20, soon — the bad row survives the sort";
+    });
+
+    await record("the paste path is one textarea, and a pasted list becomes rows", () => {
+        mount("Route A");
+        byAct("toggle-paste").click();
+        const area = host.querySelector("#departurePaste");
+        assert(area && area.offsetParent !== null, "the paste box must be visible after the toggle");
+        area.value = "08:05, 0820 08:35";
+        area.dispatchEvent(new Event("input", { bubbles: true }));
+        byAct("import").click();
+        assert(values().join(",") === "08:05,08:20,08:35", `the pasted list must replace the table, got ${values().join(",")}`);
+        assert(cells().length === 3, `three times must make three rows, got ${cells().length}`);
+        return "\"08:05, 0820 08:35\" → 3 rows, colons normalised";
+    });
+
+    // ── Saving ──────────────────────────────────────────────────
+    await record("Save writes the service object normalizeService returns, and nothing else", () => {
+        mount("Route A");
+        typeInto(cells()[2], "09:15");
+        const before = JSON.stringify(state.operators.Op.routes["Route A"].service);
+        saveButton().click();
+        assert(saved, "the save seam must have been called");
+        const service = state.operators.Op.routes["Route A"].service;
+        assert(service && service.base, "the service wrapper must keep its base key");
+        assert(service.base.mode === "timetable", `the saved mode must be timetable, got ${service.base.mode}`);
+        assert(service.base.departures.join(",") === "420,450,555", `the edited list must be saved in order, got ${service.base.departures.join(",")}`);
+        assert(service.byDayType && typeof service.byDayType === "object", "the byDayType map must still be there");
+        const expected = Object.keys(normalizeService(service.base)).sort();
+        const written = Object.keys(service.base).sort();
+        const missing = expected.filter(key => !written.includes(key));
+        assert(written.every(key => expected.includes(key)), `the saved object must not invent a field, got ${written.join(",")}`);
+        assert(missing.join(",") === "assumedReturn", `the only key normalizeService emits and we drop is the deprecated assumedReturn, missing: ${missing.join(",")}`);
+        assert(!("assumedReturn" in service.base), "the deprecated assumedReturn field must not be written back");
+        assert(JSON.stringify(service) !== before, "the save must have changed the stored service");
+        return `${expected.length} keys, all from normalizeService · departures 420,450,555`;
+    });
+
+    await record("an empty list is refused by the model's own validator, not by this table", () => {
+        mount("Route A");
+        byAct("clear").click();
+        assert(cells().length === 0, "clear must empty the table");
+        assert(saveButton().disabled, "Save must be disabled while the service is invalid");
+        const model = validateService(normalizeService({ mode: "timetable", departures: [], span: [420, 1380], vehicleId: "v1" }));
+        assert(!model.ok, "validateService must be the reason this is refused");
+        assert(model.errors.some(e => /no departures/.test(e)), `the model must say why: ${model.errors.join("; ")}`);
+        assert(/no departures/.test(bannerText()), `the banner must repeat the model's words, it reads: ${bannerText()}`);
+        return `banner: ${bannerText().trim().slice(0, 60)}`;
+    });
+
+    await record("a headway route shows its derived times read-only, and converting is an explicit action", () => {
+        mount("Route B");
+        const derived = expandDepartures(normalizeService(state.operators.Op.routes["Route B"].service.base), {}).out;
+        assert(cells().length === derived.length, `the table must show the model's ${derived.length} derived departures, got ${cells().length}`);
+        assert(cells().every(el => el.disabled), "derived times must not be editable in place");
+        assert(byAct("add").disabled, "Add must be disabled while the times are derived");
+        assert(/DERIVED/.test(host.querySelector("#departureEditorModal").textContent), "the pane must say the times are derived");
+        byAct("make-timetable").click();
+        assert(cells().length === derived.length, "converting must keep the same times");
+        assert(!cells()[0].disabled, "after converting, the cells must be editable");
+        return `${derived.length} derived departures → ${cells().length} editable ones`;
+    });
+
+    await record("picking another end stop and saving reverses the route, and leaves the times alone", () => {
+        mount("Route A");
+        const before = JSON.stringify(state.operators.Op.routes["Route A"].service.base.departures);
+        const chips = [...host.querySelectorAll(`[data-act="start-point"]`)].filter(el => el.closest("#departureEditorModal"));
+        assert(chips.length === 2, `both end stops must be offered, got ${chips.length}`);
+        const far = chips.find(el => !/first stop/.test(el.textContent));
+        assert(far, "the far terminus chip must be labelled as the alternative");
+        far.click();
+        saveButton().click();
+        const refs = state.operators.Op.routes["Route A"].stopRefs.map(r => r.id).join(",");
+        assert(refs === "a3,a2,a1", `runs must now start at a3, stop order is ${refs}`);
+        assert(JSON.stringify(state.operators.Op.routes["Route A"].service.base.departures) === before, "reversing must not touch a departure time");
+        return "a1,a2,a3 → a3,a2,a1 · departures unchanged";
+    });
+
+    await record("switching route keeps the unsaved edits of the route you left", () => {
+        mount("Route A");
+        typeInto(cells()[0], "05:55");
+        const select = host.querySelector("#departureRouteSelect");
+        select.value = "Op||Route B";
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+        assert(cells().length > 3, `Route B must render its own longer list, got ${cells().length}`);
+        const back = host.querySelector("#departureRouteSelect");
+        back.value = "Op||Route A";
+        back.dispatchEvent(new Event("change", { bubbles: true }));
+        assert(values()[0] === "05:55", `the unsaved 05:55 must still be there, got ${values()[0]}`);
+        return "05:55 survives a switch to Route B and back";
+    });
+
+    const failed = results.filter(r => !r.ok);
+    const text = `${results.length - failed.length}/${results.length} checks passed`
+        + (failed.length ? " — " + failed.map(r => r.name).join("; ") : " — the departure table is a real editor.");
+    window.__RESULT = { mode: "harness", total: results.length, failed: failed.length, results };
+    if (window.__harnessPaint) window.__harnessPaint(failed.length ? "bad" : "ok", text);
+    else document.getElementById("summary").textContent = text;
+}
+
+run().catch(error => {
+    window.__harnessPaint && window.__harnessPaint("bad", "Harness threw: " + (error && error.message ? error.message : error),
+        error && error.stack ? error.stack : String(error));
+    window.__RESULT = { mode: "harness-error", error: String(error), stack: error && error.stack };
+});
+</script>
+</body>
+</html>
