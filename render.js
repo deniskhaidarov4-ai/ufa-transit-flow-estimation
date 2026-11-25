@@ -5,12 +5,17 @@ import { displayDeparture } from './capacityLoads.js';
 import { formatLevel } from './demandLevels.js';
 import { legLabel, escapeHtml } from './utils.js';
 import { openObservationEditor } from './observationEditor.js';
-import { openDutyEditor, dutyMountHtml } from './dutyEditor.js';
 import { coverage, listObservations } from './observations.js';
 
 export function recalculateModel() {
     try {
+        // Wave 4: TWO views of the same segments, rendered from ONE computation.
+        //   #segmentsTable     — Routes › Segment load: read-only, with the riders each link carries.
+        //   #segmentsEditTable — the sidebar: the editing list (expand ▶ for the per-link pencil),
+        //                        deliberately WITHOUT load figures, because an edit is about the link,
+        //                        not about how busy it is. Both write through the same mutators.
         const tableBody = document.querySelector("#segmentsTable tbody");
+        const editTableBody = document.querySelector("#segmentsEditTable tbody");
         const manageContainer = document.getElementById("manageStopsContainer");
         const manageList = document.getElementById("manageStopsList");
         if (!manageList) return;
@@ -27,6 +32,7 @@ export function recalculateModel() {
 
         if (!state.activeRouteName) {
             if (tableBody) tableBody.innerHTML = "";
+            if (editTableBody) editTableBody.innerHTML = "";
             if (manageContainer) manageContainer.style.display = "none";
             const ridershipEl = document.getElementById("totalRidership"); if (ridershipEl) ridershipEl.innerText = "0";
             const labelEl = document.getElementById("totalRidershipLabel"); if (labelEl) labelEl.innerText = "Total Daily Boardings";
@@ -196,6 +202,7 @@ export function recalculateModel() {
 
         let totalDistance = 0;
         const rows = [];
+        const editRows = [];
         const renderSegRow = (seg, allocated, segIdx) => {
             const s1 = state.stopDatabase[seg.startId];
             const s2 = state.stopDatabase[seg.endId];
@@ -222,7 +229,10 @@ export function recalculateModel() {
             const isExpanded = state._expandedSegments.has(segIdx);
             const chevron = seg.subSegments && seg.subSegments.length > 0 ? `<span class="seg-chevron ${isExpanded ? 'open' : ''}" data-idx="${segIdx}">▶</span>` : '';
             
-            rows.push(`<tr><td>${chevron} ${hasWarn ? '⚠️' : ''}</td><td>${escapeHtml(s1.name || 'Stop')} ➡️ ${escapeHtml(s2.name || 'Stop')}</td><td>${seg.dist.toFixed(2)}</td><td style="font-weight:bold; color:${color};" title="${escapeHtml(loadTooltip)}">${load == null ? '—' : load.toLocaleString()}</td></tr>`);
+            const names = `${escapeHtml(s1.name || 'Stop')} ➡️ ${escapeHtml(s2.name || 'Stop')}`;
+            rows.push(`<tr><td>${chevron} ${hasWarn ? '⚠️' : ''}</td><td>${names}</td><td>${seg.dist.toFixed(2)}</td><td style="font-weight:bold; color:${color};" title="${escapeHtml(loadTooltip)}">${load == null ? '—' : load.toLocaleString()}</td></tr>`);
+            // The sidebar copy: the same chevron and warning, NO riders column.
+            editRows.push(`<tr><td>${chevron} ${hasWarn ? '⚠️' : ''}</td><td>${names}</td><td>${seg.dist.toFixed(2)}</td></tr>`);
 
             if (isExpanded && seg.subSegments) {
                 seg.subSegments.forEach(sub => {
@@ -231,14 +241,12 @@ export function recalculateModel() {
                     const ovr = state.segmentOverrides[sub.key];
                     const warnIcon = ovr?.needsReview ? ` <button class="sub-seg-warn-btn" data-key="${sub.key}">⚠️</button>` : '';
                     const isOverridden = ovr ? ' (Manual)' : '';
-                    rows.push(`
-                        <tr class="sub-seg-row"><td colspan="4">
-                            <div class="sub-seg-content">
+                    const subInner = `<div class="sub-seg-content">
                                 <span>↳ ${escapeHtml(ss1?.name || '?')} ➡️ ${escapeHtml(ss2?.name || '?')} (${sub.dist.toFixed(2)} km)${isOverridden}${warnIcon}</span>
-                                <button class="sub-seg-edit-btn" data-key="${sub.key}" data-from="${sub.fromId}" data-to="${sub.toId}" title="Edit Path">✏️</button>
-                            </div>
-                        </td></tr>
-                    `);
+                                <button class="sub-seg-edit-btn" data-key="${sub.key}" data-from="${sub.fromId}" data-to="${sub.toId}" title="Edit this link path by hand (manual segment override)">✏️</button>
+                            </div>`;
+                    rows.push(`<tr class="sub-seg-row"><td colspan="4">${subInner}</td></tr>`);
+                    editRows.push(`<tr class="sub-seg-row"><td colspan="3">${subInner}</td></tr>`);
                 });
             }
         };
@@ -247,6 +255,7 @@ export function recalculateModel() {
             if (multiLeg) {
                 for (const leg of legs) {
                     rows.push(`<tr><td colspan="4" class="segments-leg-header">${legLabel(leg)}</td></tr>`);
+                    editRows.push(`<tr><td colspan="3" class="segments-leg-header">${legLabel(leg)}</td></tr>`);
                     for (const i of leg.segmentIndices) {
                         const seg = od.segments[i];
                         if (seg.isTerminalWaypoint) continue;
@@ -280,29 +289,38 @@ export function recalculateModel() {
         }
 
         if (tableBody) tableBody.innerHTML = rows.join("");
+        if (editTableBody) editTableBody.innerHTML = editRows.join("");
         
-        tableBody.querySelectorAll('.seg-chevron').forEach(el => {
-            el.addEventListener('click', () => {
-                const idx = parseInt(el.dataset.idx);
-                if (state._expandedSegments.has(idx)) state._expandedSegments.delete(idx);
-                else state._expandedSegments.add(idx);
-                recalculateModel();
+        // The SAME wiring for both tables: the tab table and the sidebar edit list must behave
+        // identically, because they are the same rows rendered twice. A control added to one and not
+        // the other is exactly the drift this loop prevents.
+        for (const tbody of [tableBody, editTableBody]) {
+            if (!tbody) continue;
+            tbody.querySelectorAll('.seg-chevron').forEach(el => {
+                el.addEventListener('click', () => {
+                    const idx = parseInt(el.dataset.idx);
+                    if (state._expandedSegments.has(idx)) state._expandedSegments.delete(idx);
+                    else state._expandedSegments.add(idx);
+                    recalculateModel();
+                });
             });
-        });
 
-        tableBody.querySelectorAll('.sub-seg-edit-btn').forEach(el => {
-            el.addEventListener('click', () => {
-                if (!window.canEditActiveRoute()) return;
-                window.startSegmentDraw(el.dataset.key);
+            // One mutator, two entry points: the pencil calls the SAME startSegmentDraw() the tab uses
+            // (which is also the only writer of a manual segment override).
+            tbody.querySelectorAll('.sub-seg-edit-btn').forEach(el => {
+                el.addEventListener('click', () => {
+                    if (!window.canEditActiveRoute()) return;
+                    window.startSegmentDraw(el.dataset.key);
+                });
             });
-        });
 
-        tableBody.querySelectorAll('.sub-seg-warn-btn').forEach(el => {
-            el.addEventListener('click', () => {
-                if (!window.canEditActiveRoute()) return;
-                window.openReviewModal(el.dataset.key);
+            tbody.querySelectorAll('.sub-seg-warn-btn').forEach(el => {
+                el.addEventListener('click', () => {
+                    if (!window.canEditActiveRoute()) return;
+                    window.openReviewModal(el.dataset.key);
+                });
             });
-        });
+        }
 
         const distEl = document.getElementById("totalDistance"); if (distEl) distEl.innerText = `${totalDistance.toFixed(1)} km`;
 
@@ -546,10 +564,7 @@ function renderCapacity(od) {
     }
     host.style.display = 'block';
     const key = `${state.activeOperatorName}||${state.activeRouteName}|${report.window ? report.window.startMin : ''}|${report.window ? report.window.lengthMin : ''}`;
-    // 2.5.0: the duties view hangs off the same panel, in ONE place. The mount is a button and a
-    // one-line state of the shift rules; the plan itself is built when the planner opens the modal,
-    // so a repaint does not run the engine (and the modal cannot disagree with a cached copy).
-    host.innerHTML = capacityBlockHtml(report, _capacitySelection.get(key)) + dutyMountHtml();
+    host.innerHTML = capacityBlockHtml(report, _capacitySelection.get(key));
     const select = host.querySelector('#capacityDeparture');
     if (select) {
         select.addEventListener('change', () => {
@@ -563,21 +578,6 @@ function renderCapacity(od) {
     if (openObservations) {
         openObservations.addEventListener('click', () => {
             openObservationEditor({ departureMin: Number(openObservations.dataset.departure) });
-        });
-    }
-    // The duties mount's handler. Editors stay modals (project rule), so this is the only wiring the
-    // panel has to do: open it for the route the panel is showing.
-    const openDuties = host.querySelector('[data-act="open-duties"]');
-    if (openDuties) {
-        // The window comes from THIS report, so the plan and the capacity table above it are about the
-        // same slice of the day. No window (no service, no solve) means the plan covers the whole
-        // service, which is what the engine does when it is given none.
-        openDuties.addEventListener('click', () => {
-            openDutyEditor({
-                window: report.window
-                    ? { startMin: report.window.startMin, lengthMin: report.window.lengthMin }
-                    : null
-            });
         });
     }
 }

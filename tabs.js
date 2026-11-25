@@ -1,17 +1,28 @@
 // tabs.js — 2.4.7: ONE surface, every tab, ONE stage.
 //
-// The shell. Four tabs (Map · Answers · Diagnostics · Report) over one stage, with the EXISTING
-// views moved into them rather than rebuilt:
+// The shell. Six tabs (Map · Routes · Stops · Stats · Calibration · Demand distribution) over one
+// stage, with the EXISTING views moved into them rather than rebuilt:
 //
-//   Map          the existing #map container and its controls. Leaflet creates the instance once
-//                (leaflet.js at module load) and NOTHING here creates, clones or destroys it: the
-//                tab panels overlap and inactive ones only lose `visibility`, so the map's box keeps
-//                its measured size and tab switches never need a resize or a rebuild.
-//   Answers      Stop / Route / Pivot. Route is the existing route-insights panel (ids unchanged,
-//                still filled by render.js); Stop and Route's network table read the SAME
-//                routeCapacityReport() the panel shows; Pivot is an ad-hoc cross-query over those rows.
-//   Diagnostics  the existing diagnostics ladder, moved verbatim. diagnostics.js still owns it.
-//   Report       the same collectors, printed with a provenance badge on every figure.
+//   Map                the existing #map container and its controls. Leaflet creates the instance
+//                      once (leaflet.js at module load) and NOTHING here creates, clones or
+//                      destroys it: the tab panels overlap and inactive ones only lose
+//                      `visibility`, so the map's box keeps its measured size and a tab switch
+//                      never needs a resize or a rebuild.
+//   Routes             the network table (riders, boardings, peak load, load factor, unmet,
+//                      vehicles, operator, minimum interval, cost) plus four views: Capacity &
+//                      demand, Segment load, Route service (the schedule editor, inline) and Shifts
+//                      (the duties editor, inline; Wave 5 replaces what is inside it).
+//   Stops              EVERY stop in the workspace: name, type, coordinates to 4 decimals, the
+//                      place it belongs to, and its flows in the active period.
+//   Stats              Pivot / Report / Demand diagnostics, all from the same collectors, with an
+//                      operator filter and a proposed-route filter that say what they exclude.
+//   Calibration        Calibrate model / Ridership calibration / Observed loads — the existing
+//                      modals' own bodies, ids unchanged, so their handlers keep working.
+//   Demand distribution Trip timing / Days — the pulse and day-type editors, inline.
+//
+// THE SIDEBAR IS THE EDITING SURFACE. Manage stops, the active route's segment list (with the
+// pencil that opens the manual segment editor) and every model editor stay there, so reordering a
+// stop or drawing a segment NEVER requires switching tabs. The tabs are for reading.
 //
 // ONE NUMBER, ONE FUNCTION. Nothing here re-implements allocation, capacity or level arithmetic:
 // computeRouteOD() is the solver's own read-out, routeCapacityReport() is the panel's own builder,
@@ -34,9 +45,19 @@ import { coverage } from './observations.js';
 import { operatingCost } from './operatingCost.js';
 import { validateObservations } from './loadValidation.js';
 import { mountAnimationPanel } from './animationPanel.js';
+import { syncActiveEditors } from './tabEditors.js';
 
-export const TABS = ['map', 'answers', 'diagnostics', 'report'];
-export const ANSWER_SUBVIEWS = ['stop', 'route', 'pivot'];
+export const TABS = ['map', 'routes', 'stops', 'stats', 'calibration', 'demandDistribution'];
+
+// Every tab that has views, in the order its sub-view buttons appear. A tab without an entry has no
+// sub-view nav at all (Map, Stops). The first entry is the view its button opens on.
+export const SUBVIEWS = {
+    routes: ['capacity', 'segment', 'service', 'shifts'],
+    stats: ['pivot', 'report', 'demand'],
+    calibration: ['model', 'ridership', 'loads'],
+    demandDistribution: ['timing', 'days']
+};
+export const SUBVIEW_DEFAULTS = Object.fromEntries(Object.keys(SUBVIEWS).map((tab) => [tab, SUBVIEWS[tab][0]]));
 
 // The three provenance states the brief allows, plus one honest non-number for cost (no fare or
 // cost-per-vehicle-km exists in the workspace yet, so there is nothing to badge as a figure).
@@ -63,6 +84,9 @@ export function applyTab(root, id) {
         const on = btn.dataset && btn.dataset.tab === tab;
         btn.classList.toggle('is-active', on);
         btn.setAttribute('aria-selected', on ? 'true' : 'false');
+        // The bar is wider than a narrow window, so the active tab may be scrolled out of sight when
+        // a sidebar control selects it. Bring it into view (inline only: the page must not jump).
+        if (on && typeof btn.scrollIntoView === 'function') btn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     });
     doc.querySelectorAll('.tab-panel').forEach((panel) => {
         const on = panel.dataset && panel.dataset.tab === tab;
@@ -72,16 +96,29 @@ export function applyTab(root, id) {
     return tab;
 }
 
-export function applyAnswerSubview(root, id) {
+/**
+ * Show one view of one tab. Scoped by `data-subview-group` because three tabs now carry a sub-view
+ * nav: an unscoped querySelectorAll('.subview-btn') would switch every tab's views at once and leave
+ * one panel visible in each. The group is a data attribute rather than a container id so a page
+ * check can assert it on the parsed index.html without knowing the markup around it.
+ */
+export function applySubview(root, group, id) {
     const doc = root || (typeof document !== 'undefined' ? document : null);
-    const view = ANSWER_SUBVIEWS.includes(id) ? id : 'stop';
+    const list = SUBVIEWS[group] || [];
+    const view = list.includes(id) ? id : (SUBVIEW_DEFAULTS[group] || '');
     if (!doc || typeof doc.querySelectorAll !== 'function') return view;
-    doc.querySelectorAll('.subview-btn').forEach((btn) => {
+    const nav = doc.querySelector(`[data-subview-group="${group}"]`);
+    // The nav carries the attribute and the panels are its SIBLINGS inside the tab panel. Scoping to
+    // the nav alone would switch the buttons and leave every panel where it was, so widen to the tab,
+    // and only touch the panels that belong to THIS group (a tab may carry more than one group).
+    const scope = (nav && nav.closest && nav.closest('.tab-panel')) || doc;
+    scope.querySelectorAll('.subview-btn').forEach((btn) => {
         const on = btn.dataset && btn.dataset.subview === view;
         btn.classList.toggle('is-active', on);
         btn.setAttribute('aria-selected', on ? 'true' : 'false');
     });
-    doc.querySelectorAll('.subview-panel').forEach((panel) => {
+    scope.querySelectorAll('.subview-panel').forEach((panel) => {
+        if (!list.includes(panel.dataset && panel.dataset.subview)) return;
         const on = panel.dataset && panel.dataset.subview === view;
         panel.classList.toggle('is-active', on);
         panel.setAttribute('aria-hidden', on ? 'false' : 'true');
@@ -233,10 +270,21 @@ async function buildAnswerData() {
                 ? assessLoad(totals.peakLoad, vehicle).loadFactor
                 : null;
 
+            // The smallest gap between two consecutive departures the WINDOW was actually solved
+            // with. That is a reading of the service the solver saw, not a second service model: a
+            // fixed-frequency route returns its own headway, a timetable returns its tightest pair.
+            // null when the window has fewer than two departures (one bus has no interval).
+            const minIntervalMin = minGapMinutes(od && od.departureMinutes);
+
             routes.push({
                 opKey,
                 routeKey,
+                // The operator key is the operator's name in this workspace (state.operators is keyed
+                // by it), so the table prints it rather than inventing a second label.
+                operator: opKey,
                 category: route.category || 'current',
+                minIntervalMin,
+                departuresInWindow: Array.isArray(od && od.departureMinutes) ? od.departureMinutes.length : null,
                 active: opKey === state.activeOperatorName && routeKey === state.activeRouteName,
                 available,
                 reason: available ? '' : (report && report.reason) || (od ? 'no capacity for this route in this window' : 'this route could not be solved'),
@@ -300,11 +348,25 @@ async function buildAnswerData() {
         period,
         routes,
         records,
+        stops: await buildStopRows(records),
         capacityReports,
         routeObjects,
         routeCount,
         stopCount
     };
+}
+
+// The smallest gap between consecutive departures, in minutes, or null when there are fewer than
+// two. Used by the Routes table's "min interval" column; it reads the departure list the window was
+// solved with, so it cannot disagree with the headway the capacity report prints.
+function minGapMinutes(list) {
+    const minutes = [...new Set((Array.isArray(list) ? list : []).map(Number).filter(Number.isFinite))].sort((a, b) => a - b);
+    let best = null;
+    for (let i = 1; i < minutes.length; i++) {
+        const gap = minutes[i] - minutes[i - 1];
+        if (gap > 0 && (best === null || gap < best)) best = gap;
+    }
+    return best;
 }
 
 // Per stop, summed over every route that calls there in the selected window. The busiest single
@@ -338,6 +400,60 @@ export function aggregateStops(records = []) {
     return [...byStop.values()].sort((a, b) => b.boardings - a.boardings || a.name.localeCompare(b.name));
 }
 
+// ── Stops tab · every stop, joined to its place and its flows ───────────────────
+// The Stops tab lists EVERY stop in the workspace, not only the ones a route calls at in this
+// window: a planner looking for "the stop by the market" must find it even when no service runs
+// there in the morning peak. The flows come from aggregateStops() — the same rows the Routes table
+// was built from — so a stop's boardings and the route's boardings cannot disagree.
+//
+// The PLACE column is the model's own place cluster (places.js, the same object the Places layer and
+// the coverage modal use), because that is the only "place" this tool knows: a place is a member
+// cluster of stops, not a city district, and the column says so in its tooltip. A stop belongs to at
+// most one cluster by construction.
+//
+// The TYPE is stop.stopType, the field the stop editor already toggles between 'bus' and 'tram'.
+// It is NOT measured: hydration.js fills 'bus' for every stop that has never been given a kind, so
+// the column is badged 'assumed' rather than 'measured'. Turning that default into a measurement is
+// somebody else's slice; printing it as one would be a lie about where the number came from.
+export async function buildStopRows(records = []) {
+    const flows = new Map(aggregateStops(records).map((row) => [row.stopId, row]));
+    const placeByStop = new Map();
+    let placeError = '';
+    try {
+        // Dynamic, like the solver: places.js reaches the map chain through its modal, and this
+        // module must stay loadable on a page with no Leaflet (devtests.html imports it).
+        const places = await import('./places.js');
+        for (const place of places.computePlaces() || []) {
+            const name = places.getPlaceName(place);
+            for (const id of place.memberStopIds || []) placeByStop.set(id, { id: place.id, name });
+        }
+    } catch (e) {
+        placeError = e?.message || String(e);
+    }
+    const rows = [];
+    for (const id of Object.keys(state.stopDatabase || {})) {
+        const stop = state.stopDatabase[id];
+        if (!stop) continue;
+        // A waypoint is a shape point on a polyline, not a stop a passenger can wait at; the map
+        // hides it and the route editor marks it 🔄. Listing it here would invent a place to board.
+        if (stop.isWaypoint) continue;
+        const place = placeByStop.get(id) || null;
+        rows.push({
+            stopId: id,
+            name: stop.name || id,
+            stopType: stop.stopType || 'bus',
+            lat: Number(stop.lat),
+            lon: Number(stop.lon),
+            placeName: place ? place.name : '',
+            placeId: place ? place.id : '',
+            placeError,
+            flow: flows.get(id) || null
+        });
+    }
+    rows.sort((a, b) => String(a.name).localeCompare(String(b.name)) || a.stopId.localeCompare(b.stopId));
+    return rows;
+}
+
 // ── 2.4.4 · operating cost: the two numbers only the department can supply ──────
 // The rate and the fare are TYPED by the planner and live in this page's memory: no schema field,
 // no workspace write, no migration, no default. `_costInputs` holds the RAW values, because '' must
@@ -346,9 +462,14 @@ export function aggregateStops(records = []) {
 // While either figure is blank the seam answers `{ unpriced: true, reason }` and every cost cell
 // keeps its dash. There is deliberately no fallback rate: a guessed ₽/km would print a confident
 // subsidy figure that nobody could trace back to a decision.
+//
+// v18: a route's own figures, SAVED in the workspace, take precedence over this session fallback.
+// `state.routePricing` is keyed `opKey||routeKey`; the two inputs below stay exactly what they were
+// — a per-session fallback for a route nobody has priced — so the cost column has one resolution
+// order instead of two competing sources. Read the order in assumptionsForRoute() below.
 const _costInputs = { costPerVehicleKm: '', farePerPassenger: '' };
 
-export const COST_ASSUMPTION_NOTE = 'session assumption — uncalibrated, not saved in the workspace';
+export const COST_ASSUMPTION_NOTE = 'session fallback — uncalibrated, not saved in the workspace';
 
 function typedAmount(raw) {
     if (raw === null || raw === undefined) return null;
@@ -359,6 +480,74 @@ function typedAmount(raw) {
 }
 
 export function getCostAssumptions() { return { ..._costInputs }; }
+
+// ── v18 · per-route pricing, persisted ──────────────────────────────────────────
+// One mutator, one reader, one key function. The Routes tab's two inputs per row are the only
+// writers; every reader (the cost column, the report, a console check) goes through the same pair.
+export function routePricingKey(opKey, routeKey) { return `${opKey}||${routeKey}`; }
+
+/** The RAW persisted entry for a route — possibly partial — or null when the route has none. */
+export function getRoutePricingRaw(opKey, routeKey) {
+    const map = state.routePricing;
+    if (!map || typeof map !== 'object' || Array.isArray(map)) return null;
+    const entry = map[routePricingKey(opKey, routeKey)];
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
+    return entry;
+}
+
+/**
+ * The persisted figures for a route, when they are USABLE: a rate > 0 and a fare >= 0. A route with
+ * no entry, or with half an entry, is unpriced — never priced at 0, and never priced from a mix of a
+ * stored rate and a session fare, which would print a recovery figure nobody could trace.
+ */
+export function getRoutePricing(opKey, routeKey) {
+    const raw = getRoutePricingRaw(opKey, routeKey);
+    if (!raw) return null;
+    const rate = typedAmount(raw.costPerVehicleKm);
+    const fare = typedAmount(raw.farePerPassenger);
+    if (rate === null || !(rate > 0)) return null;
+    if (fare === null || fare < 0) return null;
+    return { costPerVehicleKm: rate, farePerPassenger: fare };
+}
+
+/**
+ * Save one route's pricing. `next` may carry either half; a half left out is left alone, and an
+ * empty or illegal value CLEARS that half (so a cleared form is unpriced again, not priced at 0).
+ * Returns the stored entry, or null when nothing is left. Saves the workspace: a price that does not
+ * survive a reload would be the same session assumption this field exists to replace.
+ */
+export function setRoutePricing(opKey, routeKey, next = {}) {
+    const key = routePricingKey(opKey, routeKey);
+    if (!state.routePricing || typeof state.routePricing !== 'object' || Array.isArray(state.routePricing)) {
+        state.routePricing = {};
+    }
+    const entry = { ...(getRoutePricingRaw(opKey, routeKey) || {}) };
+    const put = (field, valid) => {
+        if (!(field in next)) return;
+        const value = typedAmount(next[field]);
+        if (value !== null && valid(value)) entry[field] = value;
+        else delete entry[field];
+    };
+    put('costPerVehicleKm', (v) => v > 0);
+    put('farePerPassenger', (v) => v >= 0);
+    if (Object.keys(entry).length) state.routePricing[key] = entry;
+    else delete state.routePricing[key];
+    if (!Object.keys(state.routePricing).length) state.routePricing = {};
+    try { if (typeof window !== 'undefined' && typeof window.saveState === 'function') window.saveState(); }
+    catch (e) { console.error('Routing the price to the workspace failed:', e); }
+    return getRoutePricingRaw(opKey, routeKey);
+}
+
+/**
+ * Which pair prices this route: the route's own SAVED figures, else the session fallback, else the
+ * reason nothing can be shown. One order, so the table, the report and a console call agree.
+ */
+export function assumptionsForRoute(opKey, routeKey) {
+    const persisted = getRoutePricing(opKey, routeKey);
+    if (persisted) return { ok: true, inputs: persisted, source: 'route' };
+    const session = readCostAssumptions();
+    return session.ok ? { ...session, source: 'session' } : { ...session, source: null };
+}
 
 /** The typed figures, validated — or the reason there are none. Never a default. */
 export function readCostAssumptions(raw = _costInputs) {
@@ -439,8 +628,10 @@ function capacityReportFor(opKey, routeKey) {
  * a future panel — can hand it over instead of paying for a second solve.
  */
 export function routeOperatingCost(opKey, routeKey, capacityReport) {
-    const read = readCostAssumptions();
-    if (!read.ok) return { unpriced: true, reason: read.reason };
+    // v18: the route's own saved figures first, then the session fallback. One resolution order,
+    // used by the cost column and the report, so the two cannot price the same route differently.
+    const priced = assumptionsForRoute(opKey, routeKey);
+    if (!priced.ok) return { unpriced: true, reason: priced.reason };
     const route = state.operators?.[opKey]?.routes?.[routeKey] || null;
     if (!route) return { unpriced: true, reason: `route ${routeKey} is not in this workspace` };
     let report = capacityReport || null;
@@ -449,7 +640,8 @@ export function routeOperatingCost(opKey, routeKey, capacityReport) {
         if (!built.ok) return { unpriced: true, reason: built.reason };
         report = built.report;
     }
-    return priceRoute({ route, capacityReport: report });
+    const result = priceRoute({ route, capacityReport: report, assumptions: priced.inputs });
+    return result && result.ok === true ? { ...result, pricingSource: priced.source } : result;
 }
 
 /** Put the seam on the page. Idempotent: initTabs calls it once, a test may call it again. */
@@ -472,9 +664,22 @@ function renderCostAssumptionStatus() {
     const el = typeof document !== 'undefined' ? document.getElementById('costAssumptionStatus') : null;
     if (!el) return;
     const read = readCostAssumptions();
-    el.innerHTML = read.ok
-        ? `${provenanceBadge('assumed')} the cost column is priced from these two typed figures`
-        : `${provenanceBadge('unpriced')} ${escapeHtml(read.reason)}`;
+    const pricedRoutes = state.routePricing && typeof state.routePricing === 'object'
+        ? Object.keys(state.routePricing).length : 0;
+    if (read.ok) {
+        el.innerHTML = `${provenanceBadge('assumed')} ${pricedRoutes
+            ? `a route with its own saved figures is priced from those; every other route falls back to these two session figures`
+            : 'no route has saved figures yet, so every cost cell is priced from these two session figures'}`;
+        return;
+    }
+        // No session fallback typed: say why the remaining cells stay unpriced, and — when some routes
+        // DO carry their own figures — say so here, or the badge would claim the whole column is
+        // unpriced while a saved route is priced right below it.
+        if (pricedRoutes) {
+            el.innerHTML = `${provenanceBadge('assumed')} ${escapeHtml(read.reason)} — but ${pricedRoutes} route(s) are priced from their own saved figures; every other cost cell stays [not priced].`;
+            return;
+        }
+        el.innerHTML = `${provenanceBadge('unpriced')} ${escapeHtml(read.reason)}`;
 }
 
 function syncCostInputs() {
@@ -515,11 +720,15 @@ export function routeCost(row) {
     if (Number.isFinite(cost)) {
         const recovery = result.fareboxRecovery === null || result.fareboxRecovery === undefined ? NaN : Number(result.fareboxRecovery);
         const inputs = result.inputs || {};
+        const persisted = result.pricingSource === 'route';
         return {
             text: fmtInt(cost),
             recovery: Number.isFinite(recovery) ? `${Math.round(recovery * 100)}%` : '—',
             prov: 'assumed',
-            title: `Priced with the session assumption ₽${fmtDec(inputs.costPerVehicleKm, 2)}/vehicle-km and ₽${fmtDec(inputs.farePerPassenger, 2)}/passenger. `
+            source: persisted ? 'route' : 'session',
+            title: (persisted
+                ? `Priced with THIS ROUTE'S SAVED figures: ₽${fmtDec(inputs.costPerVehicleKm, 2)}/vehicle-km and ₽${fmtDec(inputs.farePerPassenger, 2)}/passenger. `
+                : `Priced with the SESSION fallback (not saved): ₽${fmtDec(inputs.costPerVehicleKm, 2)}/vehicle-km and ₽${fmtDec(inputs.farePerPassenger, 2)}/passenger. `)
                 + 'Vehicle-km is the route\'s own length × its departures/day; passengers are the riders the report says boarded.'
         };
     }
@@ -527,15 +736,38 @@ export function routeCost(row) {
 }
 
 function costColumnBadge() {
+    const saved = state.routePricing && typeof state.routePricing === 'object'
+        ? Object.keys(state.routePricing).length : 0;
     const read = readCostAssumptions();
-    return read.ok
-        ? provenanceBadge('assumed', 'Cost = vehicle-km × the ₽/vehicle-km typed this session. The distance is the route\'s own; the rate is an assumption, not a measurement.')
-        : provenanceBadge('unpriced', read.reason);
+    if (read.ok) {
+        return provenanceBadge('assumed', `Cost = vehicle-km × a ₽/vehicle-km rate. A route with its own saved figures (${saved}) is priced from those; every other route uses the session fallback. The distance is the route's own; the rate is an assumption, not a measurement.`);
+    }
+    return provenanceBadge('unpriced', saved
+        ? `${saved} route(s) carry saved figures; the rest have no rate, so their cost stays [not priced] rather than printing a made-up subsidy.`
+        : read.reason);
+}
+
+// The one EDITING cell in a read-only table: the route's own rate and fare, saved with the route.
+// `change` (not `input`) commits, because repainting the table on every keystroke would destroy the
+// field the planner is typing in.
+function routePriceCell(row) {
+    const raw = getRoutePricingRaw(row.opKey, row.routeKey) || {};
+    const value = (field) => (raw[field] === null || raw[field] === undefined ? '' : String(raw[field]));
+    const attrs = `data-op="${escapeHtml(row.opKey)}" data-rte="${escapeHtml(row.routeKey)}"`;
+    return `<td class="price-cell">
+        <input class="price-input" type="number" min="0" step="1" ${attrs} data-field="costPerVehicleKm"
+            value="${escapeHtml(value('costPerVehicleKm'))}" placeholder="₽/veh-km"
+            title="₽ per vehicle-km for this route. Saved in the workspace; blank = not priced.">
+        <input class="price-input" type="number" min="0" step="1" ${attrs} data-field="farePerPassenger"
+            value="${escapeHtml(value('farePerPassenger'))}" placeholder="₽ fare"
+            title="Average fare per passenger for this route. 0 is a legal fare (a free route); blank = not priced.">
+    </td>`;
 }
 
 function routeCostCell(row) {
     const cost = routeCost(row);
-    return `<td class="num">${escapeHtml(cost.text)}${provenanceBadge(cost.prov, cost.title)}</td>
+    const badge = provenanceBadge(cost.prov, cost.title);
+    return `<td class="num">${escapeHtml(cost.text)}${badge}${cost.source === 'route' ? '<span class="saved-mark" title="Priced from this route\'s own saved figures">💾</span>' : ''}</td>
             <td class="num">${escapeHtml(cost.recovery)}</td>`;
 }
 
@@ -548,21 +780,31 @@ export function routeTableHtml(data) {
         .sort((a, b) => (Number(b.riders) || -1) - (Number(a.riders) || -1) || a.routeKey.localeCompare(b.routeKey));
 
     const body = rows.map((row) => {
+        const interval = row.minIntervalMin == null
+            ? `<td class="num">—</td>`
+            : `<td class="num" title="Smallest gap between two consecutive departures in this window">${fmtInt(row.minIntervalMin)} min</td>`;
         if (!row.available) {
             return `<tr${row.active ? ' class="is-active-route"' : ''}>
                 <td><span class="route-link">${escapeHtml(row.routeKey)}</span></td>
-                <td colspan="8" class="view-note">${escapeHtml(row.reason)}${provenanceBadge('uncalibrated')}</td>
+                <td>${escapeHtml(row.operator || '')}</td>
+                ${interval}
+                <td colspan="6" class="view-note">${escapeHtml(row.reason)}${provenanceBadge('uncalibrated')}</td>
+                ${routePriceCell(row)}
+                <td class="num">—</td><td class="num">—</td>
             </tr>`;
         }
         return `<tr${row.active ? ' class="is-active-route"' : ''}>
             <td><button class="route-link" data-op="${escapeHtml(row.opKey)}" data-rte="${escapeHtml(row.routeKey)}" title="Show this route in the panel below">${escapeHtml(row.routeKey)}</button>
                 <span class="badge ${row.category}">${escapeHtml(row.category)}</span></td>
+            <td>${escapeHtml(row.operator || '')}</td>
+            ${interval}
             <td class="num">${fmtInt(row.riders)}</td>
             <td class="num">${fmtInt(row.boardings)}</td>
             <td class="num">${fmtInt(row.peakLoad)}</td>
             <td class="num">${fmtDec(row.loadFactor)}</td>
             <td class="num">${row.unmet == null ? 'unknown' : fmtInt(row.unmet)}</td>
             <td class="num">${fmtInt(row.vehicles)}</td>
+            ${routePriceCell(row)}
             ${routeCostCell(row)}
         </tr>`;
     }).join('');
@@ -571,20 +813,26 @@ export function routeTableHtml(data) {
             ${rows.filter((r) => r.available).length} of ${rows.length} route${rows.length === 1 ? '' : 's'} with a capacity read-out.
             Riders = demand in the window; Boardings = people who got on; Peak load = busiest single departure;
             Load factor = peak ÷ seats; Unmet is a lower bound; Vehicles = minimum fleet for the day.
-            Cost is vehicle-km × the ₽/vehicle-km typed above, and Recovery is fare revenue ÷ that cost.</div>
+            Operator is the workspace's own operator key; Min interval is the smallest gap between two departures
+            in this window. <b>Price</b> holds this route's own ₽/vehicle-km and fare, saved with the workspace —
+            a route with neither stays <b>[not priced]</b> and is never given a 0. Cost is vehicle-km × the rate,
+            Recovery is fare revenue ÷ that cost.</div>
         <div class="answers-scroll"><table class="answers-table">
             <thead><tr>
                 <th>Route</th>
+                <th>Operator</th>
+                <th class="num">Min interval ${provenanceBadge('assumed', 'Computed from the departures the window was solved with: the smallest gap between two consecutive departures. Not a published service frequency.')}</th>
                 <th class="num">Riders ${provenanceBadge('uncalibrated')}</th>
                 <th class="num">Boardings ${provenanceBadge('uncalibrated')}</th>
                 <th class="num">Peak load ${provenanceBadge('uncalibrated')}</th>
                 <th class="num">Load factor ${provenanceBadge('uncalibrated')}</th>
                 <th class="num">Unmet ${provenanceBadge('uncalibrated')}</th>
                 <th class="num">Vehicles ${provenanceBadge('assumed')}</th>
+                <th>Price <span class="prov-badge prov-assumed" title="Saved with the workspace (schema 18). A route with no saved figures inherits the session fallback typed above; with neither it stays not priced.">saved</span></th>
                 <th class="num">Cost ₽ ${costColumnBadge()}</th>
                 <th class="num">Recovery</th>
             </tr></thead>
-            <tbody>${body || '<tr><td colspan="9" class="view-note">No routes.</td></tr>'}</tbody>
+            <tbody>${body || '<tr><td colspan="12" class="view-note">No routes.</td></tr>'}</tbody>
         </table></div>`;
 }
 
@@ -595,6 +843,20 @@ function renderRouteTable(data) {
     host.querySelectorAll('.route-link[data-op]').forEach((btn) => {
         btn.addEventListener('click', () => {
             if (typeof window.selectRoute === 'function') window.selectRoute(btn.dataset.op, btn.dataset.rte);
+        });
+    });
+    wirePriceInputs(host);
+}
+
+// `change`, not `input`: a save repaints the whole table, and repainting on a keystroke would take
+// the caret out from under the planner. One mutator (setRoutePricing), then one repaint.
+function wirePriceInputs(host) {
+    host.querySelectorAll('input.price-input').forEach((input) => {
+        input.addEventListener('change', () => {
+            const field = input.dataset.field;
+            if (field !== 'costPerVehicleKm' && field !== 'farePerPassenger') return;
+            setRoutePricing(input.dataset.op, input.dataset.rte, { [field]: input.value });
+            repaintCost();
         });
     });
 }
@@ -731,45 +993,150 @@ function renderObservedVsPredicted(data) {
     host.innerHTML = validationReadoutHtml(result);
 }
 
-// ── Answers · Stop ──────────────────────────────────────────────────────────────
+// ── Stops tab · every stop in the workspace ─────────────────────────────────────
+// data.stops is built once by buildStopRows(): every non-waypoint stop, whether or not a route calls
+// at it in this window. A stop with no calls prints '—' rather than 0 — "no service ran" and "nobody
+// boarded" are different statements and only the first one is known here.
+function stopCoordinate(value) {
+    const n = Number(value);
+    return Number.isFinite(n) ? n.toFixed(4) : '—';
+}
+
 export function stopTableHtml(data) {
     if (!data.ready) {
         return `<div class="hint small">${escapeHtml(data.reason || 'No stops to report.')}</div>`;
     }
-    const stops = aggregateStops(data.records);
-    const limit = 300;
-    const shown = stops.slice(0, limit);
-    const body = shown.map((stop) => {
-        const routeNames = [...stop.routes].join(', ');
+    const rows = Array.isArray(data.stops) ? data.stops : [];
+    const flowCell = (row, key) => (row.flow ? fmtInt(row.flow[key]) : '—');
+    const body = rows.map((row) => {
+        const flow = row.flow;
+        const routeNames = flow ? [...flow.routes].join(', ') : '';
+        const placeTitle = row.placeError
+            ? `Places could not be computed: ${row.placeError}`
+            : (row.placeName ? `Place cluster ${row.placeId} — a group of stops the model treats as one destination` : 'This stop is not a member of any place cluster');
         return `<tr>
-            <td>${escapeHtml(stop.name)}</td>
-            <td class="num" title="${escapeHtml(routeNames)}">${stop.routes.size}</td>
-            <td class="num">${fmtInt(stop.boardings)}</td>
-            <td class="num">${fmtInt(stop.alightings)}</td>
-            <td class="num">${fmtInt(stop.loadPassing)}</td>
-            <td class="num">${fmtInt(stop.unmet)}</td>
+            <td>${escapeHtml(row.name)}${provenanceBadge('assumed', 'The stop name as it stands in the workspace. Rename it in the sidebar (Manage stops) or on the map popup — the same mutation writes both.')}</td>
+            <td>${escapeHtml(row.stopType)}${provenanceBadge('assumed', 'stop.stopType, the field the stop editor toggles. It is NOT measured: hydration fills \'bus\' for any stop that was never given a kind.')}</td>
+            <td class="num mono">${stopCoordinate(row.lat)}, ${stopCoordinate(row.lon)}</td>
+            <td${row.placeName ? '' : ' class="view-note"'} title="${escapeHtml(placeTitle)}">${row.placeName ? escapeHtml(row.placeName) : '—'}</td>
+            <td class="num" title="${escapeHtml(routeNames || 'No route calls here in this window')}">${flow ? flow.routes.size : '—'}</td>
+            <td class="num">${flowCell(row, 'boardings')}</td>
+            <td class="num">${flowCell(row, 'alightings')}</td>
+            <td class="num">${flowCell(row, 'loadPassing')}</td>
+            <td class="num">${flowCell(row, 'unmet')}</td>
+            <td class="num"><button class="mini-btn stop-rename-btn" data-stop-id="${escapeHtml(row.stopId)}"
+                title="Rename this stop — the same renameStop() the sidebar's Manage stops and the map popup call, so there is nothing to synchronise">✏️</button></td>
         </tr>`;
     }).join('');
 
+    const served = rows.filter((r) => r.flow).length;
     return `<div class="view-note"><b>${escapeHtml(data.period.label)}</b> (${escapeHtml(data.period.clock)}) ·
-            ${stops.length.toLocaleString()} stop${stops.length === 1 ? '' : 's'} called at${stops.length > limit ? `, busiest ${limit} shown` : ''}.
-            Routes = how many routes call here. Boardings and alightings are summed over those routes; load passing is the busiest departure.</div>
+            ${rows.length.toLocaleString()} stop${rows.length === 1 ? '' : 's'} in this workspace, ${served.toLocaleString()} called at in this window.
+            <b>Renaming</b> is an edit: use the pencil in the sidebar's Manage stops (or the map popup) — both call the
+            same renameStop(), so there is nothing to synchronise. <b>Coordinates</b> are the stop's stored WGS84 point,
+            four decimals (~11 m). <b>Place</b> is the model's own place cluster, not a city district; a stop with no
+            cluster shows —. Routes = how many routes call here in the window; boardings and alightings are summed
+            over those routes, load passing is the busiest single departure, and — means no route called here.</div>
         <div class="answers-scroll"><table class="answers-table">
             <thead><tr>
                 <th>Stop</th>
+                <th>Type</th>
+                <th class="num">Coordinates</th>
+                <th>Place</th>
                 <th class="num">Routes</th>
                 <th class="num">Boardings ${provenanceBadge('uncalibrated')}</th>
                 <th class="num">Alightings ${provenanceBadge('uncalibrated')}</th>
                 <th class="num">Load passing ${provenanceBadge('uncalibrated')}</th>
                 <th class="num">Unmet ${provenanceBadge('uncalibrated')}</th>
+                <th class="num" title="Renaming is an edit: it writes through renameStop(), the mutation the sidebar and the map popup already use">Rename</th>
             </tr></thead>
-            <tbody>${body || '<tr><td colspan="6" class="view-note">No stop is served in this window.</td></tr>'}</tbody>
+            <tbody>${body || '<tr><td colspan="10" class="view-note">This workspace has no stops.</td></tr>'}</tbody>
         </table></div>`;
 }
 
 function renderStopAnswers(data) {
-    const host = document.getElementById('stopAnswersHost');
-    if (host) host.innerHTML = stopTableHtml(data);
+    const host = document.getElementById('stopTableHost');
+    if (!host) return;
+    host.innerHTML = stopTableHtml(data);
+    // One handler per render: the table is rebuilt on every refresh, so a delegated listener on the
+    // host would need removing first; rebinding the fresh buttons is simpler and cannot double-fire.
+    host.querySelectorAll('.stop-rename-btn').forEach((btn) => {
+        btn.addEventListener('click', () => window.renameStop?.(btn.dataset.stopId));
+    });
+}
+
+// ── Stats · filters ─────────────────────────────────────────────────────────────
+// Two filters, applied to the SAME rows the Routes tab shows: an operator, and "hide proposed".
+// The proposed filter is ON by default because a proposed route is a sketch, and a network total that
+// silently includes sketches reads as a statement about the city. The control says exactly what it
+// excludes (category === 'proposed') instead of saying "draft routes", and the status line prints how
+// many routes each filter removed — a filter that hides rows must be able to say which ones.
+export function defaultStatsFilters() { return { operator: '', hideProposed: true }; }
+
+let _statsFilters = defaultStatsFilters();
+
+export function getStatsFilters() { return { ..._statsFilters }; }
+
+export function setStatsFilters(next = {}) {
+    if (next && 'operator' in next) _statsFilters.operator = String(next.operator || '');
+    if (next && 'hideProposed' in next) _statsFilters.hideProposed = Boolean(next.hideProposed);
+    return getStatsFilters();
+}
+
+export function filterStatsRoutes(routes = [], filters = _statsFilters) {
+    const operator = (filters && filters.operator) || '';
+    const hideProposed = Boolean(filters && filters.hideProposed);
+    return (Array.isArray(routes) ? routes : []).filter((row) => {
+        if (operator && row.operator !== operator) return false;
+        if (hideProposed && row.category === 'proposed') return false;
+        return true;
+    });
+}
+
+/** The stop-call rows that belong to the routes the filters kept. Filtering routes OR rows alone
+ *  would let the pivot and the report disagree with the table about which network they describe. */
+export function filterStatsRecords(records = [], keptRoutes = []) {
+    const allowed = new Set((keptRoutes || []).map((row) => `${row.opKey}||${row.routeKey}`));
+    return (Array.isArray(records) ? records : []).filter((row) => allowed.has(`${row.opKey}||${row.routeKey}`));
+}
+
+export function statsFilterCounts(data, filters = _statsFilters) {
+    const routes = (data && data.routes) || [];
+    const kept = filterStatsRoutes(routes, filters);
+    const operator = (filters && filters.operator) || '';
+    return {
+        total: routes.length,
+        kept: kept.length,
+        byOperator: operator ? routes.filter((r) => r.operator !== operator).length : 0,
+        proposed: routes.filter((r) => r.category === 'proposed').length,
+        operators: [...new Set(routes.map((r) => r.operator).filter(Boolean))].sort((a, b) => String(a).localeCompare(String(b)))
+    };
+}
+
+export function statsFilterNote(data, filters = _statsFilters) {
+    const counts = statsFilterCounts(data, filters);
+    const parts = [];
+    parts.push(filters && filters.operator ? `operator ${filters.operator} only (${counts.byOperator} route(s) from other operators excluded)` : 'all operators');
+    parts.push(filters && filters.hideProposed
+        ? `proposed routes hidden (category === 'proposed': ${counts.proposed} of ${counts.total} route(s) excluded)`
+        : `proposed routes INCLUDED (${counts.proposed} route(s) with category === 'proposed')`);
+    return `${counts.kept} of ${counts.total} route(s) in view — ${parts.join(' · ')}.`;
+}
+
+function renderStatsFilters(data) {
+    const select = document.getElementById('statsFilterOperator');
+    const status = document.getElementById('statsFilterStatus');
+    const counts = statsFilterCounts(data);
+    if (select) {
+        const current = _statsFilters.operator;
+        select.innerHTML = `<option value="">All operators</option>` + counts.operators
+            .map((op) => `<option value="${escapeHtml(op)}"${op === current ? ' selected' : ''}>${escapeHtml(op)}</option>`)
+            .join('');
+        if (select.value !== current) select.value = current;
+    }
+    const hide = document.getElementById('statsHideProposed');
+    if (hide) hide.checked = Boolean(_statsFilters.hideProposed);
+    if (status) status.innerHTML = escapeHtml(statsFilterNote(data));
 }
 
 // ── Answers · Pivot ─────────────────────────────────────────────────────────────
@@ -909,8 +1276,18 @@ async function loadPeriodRiders(force = false) {
         const records = [];
         for (const period of result.periods || []) {
             for (const routeId in period.routes || {}) {
+                // The Stats filters are about WHICH ROUTES are in view, so they apply to the riders
+                // measure too — otherwise hiding a proposed route there would still add its riders
+                // to the network's period column.
+                const [opKey, routeKey] = String(routeId).split('||');
+                const route = state.operators?.[opKey]?.routes?.[routeKey] || null;
+                const category = (route && route.category) || 'current';
+                if (_statsFilters.operator && _statsFilters.operator !== opKey) continue;
+                if (_statsFilters.hideProposed && category === 'proposed') continue;
                 records.push({
-                    routeLabel: routeId.split('||')[1] || routeId,
+                    opKey,
+                    routeKey: routeKey || routeId,
+                    routeLabel: routeKey || routeId,
                     periodLabel: period.label,
                     riders: period.routes[routeId].boardings
                 });
@@ -970,8 +1347,12 @@ async function buildPivot(force = false) {
             host.innerHTML = '';
             return;
         }
-        records = data.records;
-        note = `${data.period.label} (${data.period.clock}) · ${records.length.toLocaleString()} stop-call rows from ${data.routes.filter((r) => r.available).length} routes.`;
+        // One filter, applied to routes and to their rows, so the pivot cannot describe a network
+        // different from the one the Routes tab and the report show.
+        const keptRoutes = filterStatsRoutes(data.routes);
+        records = filterStatsRecords(data.records, keptRoutes);
+        note = `${data.period.label} (${data.period.clock}) · ${records.length.toLocaleString()} stop-call rows from ${keptRoutes.filter((r) => r.available).length} routes. ${statsFilterNote(data)}`;
+        renderStatsFilters(data);
     }
 
     if (seq !== _pivotSeq) return;
@@ -1139,8 +1520,15 @@ export async function buildReport({ force = false } = {}) {
     try {
         const data = await collectAnswerData({ force });
         if (seq !== _reportSeq) return;
-        const stops = data.ready ? aggregateStops(data.records).slice(0, 12) : [];
+        // The Stats filters are part of "the same numbers": a report printed with the visible
+        // network's rows and the whole network's totals would be two networks in one page.
+        const keptRoutes = filterStatsRoutes(data.routes);
+        const keptRecords = filterStatsRecords(data.records, keptRoutes);
+        const stops = data.ready ? aggregateStops(keptRecords).slice(0, 12) : [];
         const figures = reportFigures(data);
+        if (keptRoutes.length !== data.routes.length) {
+            figures.network.push(figure('Routes in view', keptRoutes.length.toLocaleString(), 'measured', statsFilterNote(data)));
+        }
         const now = new Date();
         host.innerHTML = reportHtml({
             meta: {
@@ -1150,13 +1538,15 @@ export async function buildReport({ force = false } = {}) {
             },
             network: figures.network,
             assumptions: figures.assumptions,
-            routeRows: data.routes,
+            routeRows: keptRoutes,
             stopRows: stops
         });
+        renderStatsFilters(data);
         if (metaEl) {
             metaEl.innerHTML = `${escapeHtml(data.period.label)} (${escapeHtml(data.period.clock)}) · `
                 + `${data.routeCount} route${data.routeCount === 1 ? '' : 's'}, ${data.stopCount.toLocaleString()} stop calls · `
-                + 'prints the same numbers the Answers tabs and the route panel show.';
+                + `${escapeHtml(statsFilterNote(data))} · `
+                + 'prints the same numbers the Routes tab and the route panel show.';
         }
     } catch (e) {
         console.error('Report failed:', e);
@@ -1167,40 +1557,68 @@ export async function buildReport({ force = false } = {}) {
 }
 
 // ── Wiring ──────────────────────────────────────────────────────────────────────
+// One shell, six tabs. State kept here is deliberately tiny: which tab/view is showing, the Stats
+// filters, and a sequence number that stops an out-of-date solve from painting over a newer one.
 let _activeTab = 'map';
+const _subviews = { ...SUBVIEW_DEFAULTS };
 let _animationPanel = null;
-let _activeSubview = 'stop';
-let _diagnosticsOpened = false;
 let _answerSeq = 0;
 let _refreshTimer = null;
+let _diagnosticsOpened = false;
 
-function ensureAnswers(force = false) {
-    if (_activeTab !== 'answers' || typeof document === 'undefined') return;
+function currentSubview(tab = _activeTab) {
+    return SUBVIEWS[tab] ? _subviews[tab] : '';
+}
+
+// Which tabs read the collectors. Calibration only needs them for "Observed loads": opening the
+// model calibration inputs must not pay for a whole-network solve nobody asked for.
+function tabNeedsData(tab, subview) {
+    if (tab === 'routes' || tab === 'stops' || tab === 'stats') return true;
+    return tab === 'calibration' && subview === 'loads';
+}
+
+function renderActiveData(data, force) {
+    const view = currentSubview();
+    if (_activeTab === 'routes') { renderRouteTable(data); return; }
+    if (_activeTab === 'stops') { renderStopAnswers(data); return; }
+    if (_activeTab === 'stats') {
+        if (view === 'pivot') { renderStatsFilters(data); buildPivot(force); }
+        else if (view === 'report') buildReport({ force });
+        else if (view === 'demand') { renderStatsFilters(data); renderObservedVsPredicted(data); }
+        return;
+    }
+    if (_activeTab === 'calibration' && view === 'loads') renderObservedVsPredicted(data);
+}
+
+function ensureTabData(force = false) {
+    if (typeof document === 'undefined') return;
+    if (!tabNeedsData(_activeTab, currentSubview())) return;
     const seq = ++_answerSeq;
-    setBusyLabel('answers', 'Computing answer figures');
+    setBusyLabel('tabs', 'Computing figures');
     collectAnswerData({ force })
         .then((data) => {
             if (seq !== _answerSeq) return;
-            renderStopAnswers(data);
-            renderRouteTable(data);
-            renderObservedVsPredicted(data);
+            renderActiveData(data, force);
             renderAnswersPeriodButtons();
             renderAnswersPeriodNote();
-            if (_activeSubview === 'pivot') buildPivot(force);
         })
         .catch((e) => {
-            console.error('Answers view failed:', e);
+            console.error('The tab view failed to build:', e);
             if (seq !== _answerSeq) return;
-            const host = document.getElementById('stopAnswersHost');
-            if (host) host.innerHTML = `<div class="hint small">The answers could not be computed: ${escapeHtml(e?.message || e)}</div>`;
+            const host = document.getElementById('routeTableHost') || document.getElementById('stopTableHost');
+            if (host) host.innerHTML = `<div class="hint small">These figures could not be computed: ${escapeHtml(e?.message || e)}</div>`;
         })
         .finally(() => {
-            if (seq === _answerSeq) setBusyLabel('answers', null);
+            if (seq === _answerSeq) setBusyLabel('tabs', null);
         });
 }
 
-function ensureReport(force = false) {
-    if (_activeTab === 'report') buildReport({ force });
+function openDiagnosticsOnce() {
+    // The ladder is computed by diagnostics.js, which owns it. It fills its own ids wherever the
+    // markup sits, and recompute stays available in the view for later refreshes.
+    if (_diagnosticsOpened) return;
+    _diagnosticsOpened = true;
+    try { window.openDiagnosticsModal?.(); } catch (e) { console.error('Diagnostics could not open:', e); }
 }
 
 // ui.js calls this at the end of updateUI(): a model edit that repaints the map must also repaint
@@ -1210,37 +1628,50 @@ function scheduleRefresh() {
     if (_refreshTimer) clearTimeout(_refreshTimer);
     _refreshTimer = setTimeout(() => {
         _refreshTimer = null;
-        if (_activeTab === 'answers') ensureAnswers(true);
-        else if (_activeTab === 'report') ensureReport(true);
-        // The animation's route set and period window follow the same edits; refresh only while it
-        // is on screen, so a hidden panel does not rebuild tracks nobody is looking at.
-        else if (_activeTab === 'map') _animationPanel?.refresh?.();
+        if (_activeTab === 'map') _animationPanel?.refresh?.();
+        else ensureTabData(true);
     }, 150);
 }
 
-function activateTab(id) {
+function activateTab(id, subview = null) {
     _activeTab = applyTab(document, id);
+    if (SUBVIEWS[_activeTab]) {
+        const wanted = subview && SUBVIEWS[_activeTab].includes(subview) ? subview : _subviews[_activeTab];
+        _subviews[_activeTab] = applySubview(document, _activeTab, wanted);
+    }
     if (_activeTab === 'map') {
         // Pure safety: the map kept its size the whole time (visibility, not display), but Leaflet
         // should be told about a container it has never drawn into if a browser skipped layout.
         try { window.ufaMap?.invalidateSize({ pan: false }); } catch (e) { /* no map on this page */ }
         _animationPanel?.refresh?.();
-    } else if (_activeTab === 'answers') {
-        ensureAnswers(false);
-    } else if (_activeTab === 'report') {
-        ensureReport(false);
-    } else if (_activeTab === 'diagnostics') {
-        // The ladder is computed by diagnostics.js, which owns it. Open it once (the sidebar's own
-        // button also opens it, so skip if it is already showing); Recompute stays available in the
-        // tab for later refreshes.
-        if (!_diagnosticsOpened) {
-            _diagnosticsOpened = true;
-            const modal = document.getElementById('diagnosticsModal');
-            if (!modal || !modal.classList.contains('show')) {
-                try { window.openDiagnosticsModal?.(); } catch (e) { console.error('Diagnostics could not open:', e); }
-            }
-        }
     }
+    if (_activeTab === 'calibration') {
+        // The two former calibration modals did per-open work (reload the sliders, start ridership
+        // previews from the committed b0). app.js still owns that; this is the hook it listens on.
+        try { window.onCalibrationView?.(currentSubview()); } catch (e) { console.error('Calibration view hook failed:', e); }
+    }
+    if (_activeTab === 'stats' && currentSubview() === 'demand') openDiagnosticsOnce();
+    ensureTabData(false);
+    syncActiveEditors(_activeTab, currentSubview());
+    return _activeTab;
+}
+
+function switchSubview(group, id) {
+    if (!SUBVIEWS[group]) return;
+    _subviews[group] = applySubview(document, group, id);
+    if (_activeTab !== group) { activateTab(group); return; }
+    if (group === 'calibration') {
+        try { window.onCalibrationView?.(_subviews[group]); } catch (e) { console.error('Calibration view hook failed:', e); }
+    }
+    if (group === 'stats' && _subviews[group] === 'demand') openDiagnosticsOnce();
+    ensureTabData(false);
+    syncActiveEditors(group, _subviews[group]);
+}
+
+function refreshStatsView() {
+    const data = _dataSource && _dataSource.value;
+    if (data) renderStatsFilters(data);
+    if (_activeTab === 'stats') ensureTabData(false);
 }
 
 function renderAnswersPeriodButtons() {
@@ -1258,8 +1689,7 @@ function renderAnswersPeriodButtons() {
                 await window.choosePeriod(btn.dataset.period);
             }
             renderAnswersPeriodButtons();
-            ensureAnswers(true);
-            if (_activeTab === 'report') ensureReport(true);
+            ensureTabData(true);
         });
     });
 }
@@ -1277,14 +1707,16 @@ export function initTabs() {
     document.querySelectorAll('.tab-btn').forEach((btn) => {
         btn.addEventListener('click', () => activateTab(btn.dataset.tab));
     });
+    // The sidebar's buttons that open a tab (and, for six of them, a particular view of it).
     document.querySelectorAll('[data-tab-target]').forEach((btn) => {
-        btn.addEventListener('click', () => activateTab(btn.dataset.tabTarget));
+        btn.addEventListener('click', () => activateTab(btn.dataset.tabTarget, btn.dataset.subviewTarget || null));
     });
-    document.querySelectorAll('.subview-btn').forEach((btn) => {
-        btn.addEventListener('click', () => {
-            _activeSubview = applyAnswerSubview(document, btn.dataset.subview);
-            if (_activeSubview === 'pivot') buildPivot(false);
-            else ensureAnswers(false);
+    // Sub-views are scoped by group: three tabs carry their own nav, and an unscoped handler would
+    // switch a visible panel in one tab while the planner clicks a button in another.
+    document.querySelectorAll('[data-subview-group]').forEach((group) => {
+        const name = group.dataset.subviewGroup;
+        group.querySelectorAll('.subview-btn').forEach((btn) => {
+            btn.addEventListener('click', () => switchSubview(name, btn.dataset.subview));
         });
     });
 
@@ -1312,12 +1744,26 @@ export function initTabs() {
     });
     document.getElementById('pivotBuildBtn')?.addEventListener('click', () => buildPivot(true));
 
+    // Stats filters. Both controls write the one filter object and repaint from the cached rows;
+    // neither changes a model number, which is why nothing here calls saveState().
+    document.getElementById('statsFilterOperator')?.addEventListener('change', (e) => {
+        setStatsFilters({ operator: e.target.value });
+        refreshStatsView();
+    });
+    document.getElementById('statsHideProposed')?.addEventListener('change', (e) => {
+        setStatsFilters({ hideProposed: e.target.checked });
+        refreshStatsView();
+    });
+
     syncPivotDims();
     renderAnswersPeriodButtons();
     renderAnswersPeriodNote();
+    const cached = _dataSource && _dataSource.value;
+    if (cached) renderStatsFilters(cached);
 
-    // 2.4.4: the cost seam and the two session figures it multiplies. Nothing here is persisted:
-    // the inputs are read from this page's memory, so a reload is a blank assumption again.
+    // 2.4.4 + v18: the cost seam and the two SESSION figures it falls back to. The per-route price
+    // lives in the workspace (schema 18) and is edited in the Routes table; these two inputs stay
+    // unpersisted on purpose, so a fallback can never be mistaken for a saved decision.
     installCostSeam();
     syncCostInputs();
     for (const id of ['costPerVehicleKm', 'farePerPassenger']) {
@@ -1337,19 +1783,25 @@ export function initTabs() {
         catch (e) { console.warn('[2.4.6] animation panel did not mount:', e); }
     }
 
-    // Paint the shell in its default state. Answers/Report stay lazy until their tab is opened, so
-    // loading the map never pays for a solve nobody asked for.
+    // Paint the shell in its default state. The data tabs stay lazy until opened, so loading the
+    // map never pays for a solve nobody asked for.
     applyTab(document, _activeTab);
-    applyAnswerSubview(document, _activeSubview);
+    for (const tab of Object.keys(SUBVIEWS)) applySubview(document, tab, _subviews[tab]);
 
     // The seam ui.js calls. Kept on window so ui.js needs no import from this module.
     window.refreshTabViews = scheduleRefresh;
 
-    // Console affordance for a one-line check on a real workspace:
+    // Console affordances for a one-line check on a real workspace:
     //   getAnswerData().then(d => d.routes[0])
+    //   getRoutePricing('Operator 1', '39')      — null means unpriced, never 0
     window.getAnswerData = () => collectAnswerData({ force: true });
     window.activateTab = activateTab;
     window.buildReport = buildReport;
+    window.getStatsFilters = getStatsFilters;
+    window.setStatsFilters = setStatsFilters;
+    window.getRoutePricing = getRoutePricing;
+    window.setRoutePricing = setRoutePricing;
+    window.routePricingKey = routePricingKey;
     // 2.4.4: the same read-out, on demand, for the console.
     window.getObservedVsPredicted = () => collectAnswerData({ force: false }).then((d) => observedVsPredicted(d));
 }

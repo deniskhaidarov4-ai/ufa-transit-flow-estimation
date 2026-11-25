@@ -6,8 +6,10 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helve
    positioned stage and inactive panels only lose visibility, so Leaflet's container
    keeps its measured size and the single map instance never has to be rebuilt. */
 #stage { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; background: #fff; }
-#tabBar { flex: 0 0 auto; display: flex; align-items: flex-end; gap: 2px; padding: 6px 8px 0; background: #f1f3f5; border-bottom: 1px solid #dee2e6; }
-.tab-btn { padding: 8px 16px; font: 600 13px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; border: 1px solid transparent; border-bottom: none; border-radius: 7px 7px 0 0; background: transparent; color: #495057; cursor: pointer; }
+/* Six tabs are wider than a narrow window: the bar scrolls rather than clipping the last two, and a
+   button never shrinks below its label (a squeezed tab is a tab nobody can read). */
+#tabBar { flex: 0 0 auto; display: flex; align-items: flex-end; gap: 2px; padding: 6px 8px 0; background: #f1f3f5; border-bottom: 1px solid #dee2e6; overflow-x: auto; overflow-y: hidden; }
+.tab-btn { flex: 0 0 auto; white-space: nowrap; padding: 8px 16px; font: 600 13px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; border: 1px solid transparent; border-bottom: none; border-radius: 7px 7px 0 0; background: transparent; color: #495057; cursor: pointer; }
 .tab-btn:hover { background: #e9ecef; color: #212529; }
 .tab-btn.is-active { background: #fff; color: #0d6efd; border-color: #dee2e6; margin-bottom: -1px; padding-bottom: 9px; }
 #tabPanels { position: relative; flex: 1 1 auto; min-height: 0; }
@@ -426,6 +428,79 @@ th { background: #f1f3f5; font-weight: 600; color: #495057; }
 .obs-rates { display: flex; gap: 14px; flex-wrap: wrap; font-size: 11px; color: #495057; }
 .obs-rates b { color: #212529; }
 .obs-row-list { margin: 0; padding-left: 18px; font-size: 11px; color: #495057; }
+
+/* ── 2.4.7 (Wave 4): tab views, inline editors, per-route prices ───────────────────────
+   The six tab panels reuse the answers-page layout the pivots and report already used.
+   What is new here is only what the reshape introduced: an editor that lives INSIDE a view
+   instead of in an overlay, a price cell that shows "not priced" as a state, and the
+   filter bar whose checkbox says what it removes. */
+
+/* A calibration / diagnostics surface that is a TAB now. It keeps its old id (the code that
+   fills it by id is unchanged) but it is no longer a white 320px box floating over a scrim:
+   it is a normal block inside the panel, so it takes the panel width and scrolls with it. */
+.tab-view { background: #fff; padding: 0; border-radius: 0; box-shadow: none; width: auto;
+    max-width: 1100px; display: flex; flex-direction: column; gap: 12px; }
+.calibration-view { max-width: 780px; }
+.calibration-view .control-group { display: flex; flex-direction: column; gap: 4px; }
+.calibration-view .control-group label { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; }
+.calibration-view .control-group input[type="range"] { width: 100%; }
+.calibration-view select, .calibration-view input[type="number"] { width: auto; min-width: 90px; padding: 5px 7px; font-size: 13px; }
+.diagnostics-view { max-width: 1100px; gap: 10px; }
+
+/* The inline editor (editorShell.js). It is rendered where the planner is looking, which is the
+   whole point of the reshape: opening Route service no longer hides the map behind a dialog.
+   It keeps the modal editor body styling, so the same markup reads the same in both homes. */
+.editor-host { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.inline-editor { display: flex; flex-direction: column; gap: 12px; background: #fff;
+    border: 1px solid #dee2e6; border-radius: 8px; padding: 14px 16px; }
+.inline-editor-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+    padding-bottom: 8px; border-bottom: 1px solid #f1f3f5; }
+.inline-editor-head h3 { margin: 0; font-size: 15px; }
+.inline-editor-head .inline-editor-note { font-size: 11px; color: #6c757d; }
+.inline-editor .editor-body { display: flex; flex-direction: column; gap: 10px; }
+.inline-editor .editor-body select, .inline-editor .editor-body input { padding: 6px 8px; font-size: 13px;
+    border: 1px solid #ced4da; border-radius: 6px; box-sizing: border-box; }
+.inline-editor .editor-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.inline-editor .editor-actions button { width: auto; padding: 7px 14px; }
+.editor-banner { font-size: 11px; color: #664d03; background: #fff3cd; border-left: 3px solid #ffc107;
+    padding: 6px 8px; border-radius: 4px; }
+
+/* Per-route price cells (schema 18). The value is saved per route, so the cell says so; an empty
+   route reads "not priced" in words rather than 0, because 0 is a decision and absent is not. */
+.price-input { width: 74px; padding: 3px 5px; font-size: 12px; text-align: right;
+    border: 1px solid #ced4da; border-radius: 4px; font-variant-numeric: tabular-nums; }
+.price-input:focus { outline: 2px solid #86b7fe; outline-offset: -1px; }
+.price-cell { white-space: nowrap; }
+.price-cell .saved-mark { color: #198754; font-size: 10px; margin-left: 2px; }
+.price-cell .price-unset { color: #adb5bd; font-size: 11px; font-style: italic; }
+.unpriced { color: #adb5bd; font-style: italic; }
+
+/* Stats filters. Hidden PROPOSED routes are a correction to a total, not a preference, so the
+   control sits with the status line that counts what it removed. */
+.stats-filters { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 7px 10px;
+    background: #f8f9fa; border: 1px solid #e9ecef; border-radius: 6px; }
+.stats-filters .diag-field { flex-direction: row; align-items: center; gap: 6px; }
+.stats-filters select { padding: 4px 6px; font-size: 12px; min-width: 150px; }
+.stats-filter-check { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #495057; cursor: pointer; }
+.stats-filter-check input { width: auto; margin: 0; }
+.stats-filter-note { font-size: 11px; color: #6c757d; }
+
+/* The sidebar editing block. The segment table here is the EDITING list: same rows as Routes ›
+   Segment load, no riders column, compact because it sits beside the map. */
+.sidebar-edit-block { display: flex; flex-direction: column; }
+#segmentsEditTable { font-size: 11px; margin-top: 4px; }
+#segmentsEditTable th { padding: 3px 5px; font-size: 9px; }
+#segmentsEditTable td { padding: 3px 5px; }
+#segmentsEditTable td:last-child, #segmentsEditTable th:last-child { text-align: right; }
+#segmentsEditTable .sub-seg-row td { padding: 3px 5px; }
+
+/* Routes › Segment load keeps the wide table from the modal it replaced. */
+#segmentsTable { font-size: 12px; }
+#segmentsTable th, #segmentsTable td { padding: 4px 6px; }
+#segmentsTable td:nth-child(3), #segmentsTable th:nth-child(3) { text-align: right; }
+#segmentsTable th:nth-child(4) { text-align: right; }
+#segmentsTable td:nth-child(4) { text-align: right; font-variant-numeric: tabular-nums; }
+.segments-leg-header { background: #e9ecef; font-size: 10px; text-transform: uppercase; color: #495057; font-weight: 700; }
 
 /* Printing the Report must not print the shell: the sidebar, the tab bar and any open
    modal are chrome. Only the active tab panel reaches paper (Report is the intended one). */

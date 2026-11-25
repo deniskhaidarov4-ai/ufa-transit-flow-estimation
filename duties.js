@@ -108,6 +108,18 @@ function asMinutes(value, fallback, min) {
 }
 
 /**
+ * A rule whose legal value includes "unset". Absent, null, an empty string and junk all come back
+ * as `null`; a real number (>= min) comes back as itself. Used by maxGapMin and reliefStandMin,
+ * the two v18 slots, so neither can acquire a number nobody typed.
+ */
+function optionalMinutes(value, min) {
+    if (value === null || value === undefined || value === '') return null;
+    const n = Number(value);
+    if (!Number.isFinite(n) || n < min) return null;
+    return n;
+}
+
+/**
  * The applied rules: defaults filled in, junk dropped, relief stops deduped.
  * Every field returned here appears in dutyReport().rules, so a verdict can always be read against
  * the numbers that produced it.
@@ -120,6 +132,14 @@ export function normalizeRules(raw) {
         breakMin: asMinutes(src.breakMin, DEFAULT_DUTY_RULES.breakMin, 0),
         breakAfterMin: asMinutes(src.breakAfterMin, DEFAULT_DUTY_RULES.breakAfterMin, 0),
         reliefStops: [],
+        // v18 (schema 18) pre-allocates these two slots; the engine does not read either yet, so
+        // they are inert. `null` is the only value that means "the planner has not typed a figure":
+        // inventing a default here would let a workspace claim a rule nobody entered, which is the
+        // same mistake `turnaroundMin` avoids below. The 10-minute figure the Shifts view intends as
+        // its relief-stand placeholder is a LABEL, not a rule: it is printed only when the field is
+        // exposed (Wave 5), and nothing in this release writes 10 into a payload.
+        maxGapMin: optionalMinutes(src.maxGapMin, 0),
+        reliefStandMin: optionalMinutes(src.reliefStandMin, 0),
         // `null` = "the route's own end-stop standing time", the only rule whose default is a
         // reference rather than a number, because inventing a turnaround figure here would put a
         // second opinion next to the dwell the planner already entered.

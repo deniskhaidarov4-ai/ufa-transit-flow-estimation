@@ -131,15 +131,19 @@ import { buildWorkspacePayload } from './workspacePayload.js';
 import { openPulseEditor } from './pulseEditor.js';
 import { openVehicleEditor } from './vehicleEditor.js';
 import { openObservationEditor } from './observationEditor.js';
-import { openDutyEditor, dutyMountHtml } from './dutyEditor.js';
+import { openDutyEditor } from './dutyEditor.js';
+import * as dutyModule from './dutyEditor.js';
 import { dutyReport, normalizeRules, DEFAULT_DUTY_RULES } from './duties.js';
 import { observationKey, normalizeObservation, normalizeObservations, listObservations,
          coverage, routeLegs, validateObservation } from './observations.js';
 import { hasSaveHandler } from './persistence.js';
-import { TABS, ANSWER_SUBVIEWS, applyTab, applyAnswerSubview, reportHtml,
+import { TABS, SUBVIEWS, SUBVIEW_DEFAULTS, applyTab, applySubview, reportHtml,
          routeTableHtml, routeCost, routeOperatingCost, readCostAssumptions,
          getCostAssumptions, setCostAssumptions, installCostSeam,
-         observedVsPredicted, validationReadoutHtml, COST_ASSUMPTION_NOTE } from './tabs.js';
+         observedVsPredicted, validationReadoutHtml, COST_ASSUMPTION_NOTE,
+         stopTableHtml, routePricingKey, getRoutePricing, getRoutePricingRaw, setRoutePricing,
+         assumptionsForRoute, defaultStatsFilters, getStatsFilters, setStatsFilters,
+         filterStatsRoutes, filterStatsRecords, statsFilterCounts, statsFilterNote } from './tabs.js';
 import { GATE_ID } from './loadValidation.js';
 import { buildRoutePath, positionAtKm, tripMinutes, busStateAt, busesOnRoute,
          stopArrivalMinutes, previewSummary, peakConcurrency, routeMinutes, progressAtMinute,
@@ -2216,10 +2220,10 @@ check('schema v11', 'fleet-derived service is additive: a stored service gains o
 });
 
 check('schema v10', 'standing time moves onto the end stops, and nothing else moves', () => {
-    // The version pins move with every schema bump (v16 pinned 15, v17 pins 16): what this check is
+    // The version pins move with every schema bump (v17 pinned 16, v18 pins 17): what this check is
     // about is that each step's own payload transform is additive, not the current version number.
-    assert(SCHEMA_VERSION === 17, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 17`);
-    assert(JSON.stringify(migrationVersions()) === '[4,5,6,7,8,9,10,11,12,13,14,15,16]', `migrations ${JSON.stringify(migrationVersions())}`);
+    assert(SCHEMA_VERSION === 18, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 18`);
+    assert(JSON.stringify(migrationVersions()) === '[4,5,6,7,8,9,10,11,12,13,14,15,16,17]', `migrations ${JSON.stringify(migrationVersions())}`);
 
     const before = {
         schemaVersion: 9,
@@ -2396,8 +2400,8 @@ check('schema v16', 'the observed loads get a home, and a workspace without one 
     // them with the projection. The compatibility promise is the v15 one, for the same reason: an
     // old payload has NO observations, so it must not gain a key — its load is byte-identical and no
     // model number can move, because nothing in the model reads the table.
-    // (v17 pinned this to 17 — the observation table itself still behaves exactly as below.)
-    assert(SCHEMA_VERSION === 17, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 17`);
+    // (v18 pins this to 18 — the observation table itself still behaves exactly as below.)
+    assert(SCHEMA_VERSION === 18, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 18`);
 
     const legacy = migrateWorkspacePayload({
         schemaVersion: 15,
@@ -3920,15 +3924,34 @@ async function tabShellSuites() {
         return;
     }
 
-    check('tab shell', 'four tabs exist, in the one stage', () => {
-        const tabs = [...stage.querySelectorAll('#tabBar .tab-btn')].map((b) => b.dataset.tab);
-        assert(tabs.join(',') === TABS.join(','), `tabs are ${tabs.join(',')}, expected ${TABS.join(',')}`);
+    // The six tabs, in the order the owner ruled. ARIA is part of the contract, not decoration: a
+    // button without aria-controls pointing at its own panel is not a tab for a screen reader, and
+    // the harness counts .tab-panel so a seventh (or a missing) panel fails here, at the page.
+    check('tab shell', 'six tabs, in order, each wired to one panel', () => {
+        const expected = ['map', 'routes', 'stops', 'stats', 'calibration', 'demandDistribution'];
+        const names = ['Map', 'Routes', 'Stops', 'Stats', 'Calibration', 'Demand distribution'];
+        assert(TABS.join(',') === expected.join(','), `TABS is ${TABS.join(',')}`);
+        const buttons = [...stage.querySelectorAll('#tabBar .tab-btn')];
+        const ids = buttons.map((b) => b.dataset.tab);
+        assert(ids.join(',') === expected.join(','), `tabs are ${ids.join(',')}`);
+        assert(buttons.map((b) => b.id).join(',') === expected.map((id) => `tabBtn-${id}`).join(','), 'a tab id does not follow tabBtn-<id>');
+        names.forEach((name, i) => assert(buttons[i].textContent.includes(name), `tab ${i} does not read ${name}: ${buttons[i].textContent.trim()}`));
         assert(productDoc.querySelectorAll('#stage').length === 1, `document has ${productDoc.querySelectorAll('#stage').length} stages`);
         assert(productDoc.querySelectorAll('#tabPanels').length === 1, 'there is not exactly one tab panel host');
-        assert(stage.querySelectorAll('.tab-panel').length === 4, `found ${stage.querySelectorAll('.tab-panel').length} panels`);
+        assert(stage.querySelectorAll('.tab-panel').length === 6, `found ${stage.querySelectorAll('.tab-panel').length} panels`);
+        for (const btn of buttons) {
+            const id = btn.dataset.tab;
+            assert(btn.getAttribute('role') === 'tab', `${id} is not role=tab`);
+            assert(btn.hasAttribute('aria-selected'), `${id} carries no aria-selected`);
+            const owned = btn.getAttribute('aria-controls');
+            const panel = productDoc.getElementById(owned);
+            assert(panel, `${id} controls ${owned}, which does not exist`);
+            assert(panel.classList.contains('tab-panel') && panel.dataset.tab === id, `${owned} is not the ${id} panel`);
+            assert(panel.getAttribute('role') === 'tabpanel', `${owned} is not role=tabpanel`);
+        }
         const active = stage.querySelector('#tabBar .tab-btn.is-active')?.dataset.tab;
         assert(active === 'map', `the default tab is ${active}, expected map`);
-        return tabs.join(' · ');
+        return ids.join(' · ');
     });
 
     check('tab shell', 'switching tabs never adds a second map container', () => {
@@ -3950,17 +3973,177 @@ async function tabShellSuites() {
         return `${counts.length} switches, #map always 1`;
     });
 
-    check('tab shell', 'the route-insights host survives a switch and lives in the Route view', () => {
-        applyTab(stage, 'answers');
-        applyAnswerSubview(stage, 'route');
-        const ids = ['routeInsights', 'activeRouteSection', 'routeCapacity', 'segmentsTable', 'segmentsLegToggle',
-            'totalRidership', 'totalDistance', 'boardingsSplit', 'manageStopsList', 'clearBtn'];
-        for (const id of ids) assert(stage.querySelector('#' + id), `#${id} is missing after the panel moved into the tab`);
-        assert(stage.querySelectorAll('#routeInsights').length === 1, 'the route insights host was duplicated');
-        const panel = stage.querySelector('#routeInsights').closest('.subview-panel');
-        assert(panel && panel.dataset.subview === 'route', 'routeInsights is not inside the Route sub-view');
-        assert(panel.classList.contains('is-active'), 'the Route sub-view is not active after switching to it');
-        return `${ids.length} ids preserved, one host, still rendered`;
+    // Ruling 4: the sidebar stays the editing surface. The check is containment, not presence: an id
+    // that exists on a tab would still 'pass' a presence test while forcing the tab switch this
+    // reshape exists to remove.
+    check('tab shell', 'the sidebar still edits: Manage stops and the segment override list are not on a tab', () => {
+        const sidebar = productDoc.getElementById('sidebar');
+        assert(sidebar, 'the page has no #sidebar');
+        const editing = ['visibilityTree', 'sidebarRouteEditSection', 'manageStopsContainer', 'manageStopsList',
+            'segmentsEditTable', 'clearBtn', 'openAnswersBtn', 'openCalibrationBtn', 'openGlobalCalibrationBtn',
+            'openPulseEditorBtn', 'openDayTypeEditorBtn', 'openScheduleEditorBtn'];
+        for (const id of editing) {
+            const el = productDoc.getElementById(id);
+            assert(el, `#${id} is missing from the page`);
+            assert(sidebar.contains(el), `#${id} is not in the sidebar: editing would need a tab switch`);
+            assert(!stage.contains(el), `#${id} was moved onto a tab`);
+        }
+        // The tab copy of the segment list is read-only and carries riders; the sidebar copy is the
+        // editing list and must NOT carry a load figure (ruling 4). Columns are counted, so adding a
+        // load column to the sidebar fails here.
+        const editCols = productDoc.querySelectorAll('#segmentsEditTable thead th').length;
+        const tabCols = productDoc.querySelectorAll('#segmentsTable thead th').length;
+        assert(editCols === 3, `the sidebar segment list has ${editCols} columns, expected 3 (no riders)`);
+        assert(tabCols === 4, `the tab segment table has ${tabCols} columns, expected 4`);
+        assert(productDoc.querySelectorAll('#segmentsTable').length === 1 && productDoc.querySelectorAll('#segmentsEditTable').length === 1,
+            'a segment table was duplicated');
+        assert(stage.querySelector('#segmentsTable').closest('.subview-panel')?.dataset.subview === 'segment',
+            '#segmentsTable is not in Routes › Segment load');
+        return `${editing.length} editing ids in the sidebar · ${editCols} columns there, ${tabCols} on the tab`;
+    });
+
+    // Ruling 3: four views in Routes, the route answers moved into the first one, and no fifth panel.
+    check('tab shell', 'Routes carries the four views, and the route answers moved in', () => {
+        applyTab(stage, 'routes');
+        const nav = stage.querySelector('#tabPanel-routes [data-subview-group="routes"]');
+        assert(nav, 'Routes has no sub-view group');
+        const buttons = [...nav.querySelectorAll('.subview-btn')].map((b) => b.dataset.subview);
+        assert(buttons.join(',') === 'capacity,segment,service,shifts', `Routes views: ${buttons.join(',')}`);
+        assert(SUBVIEWS.routes.join(',') === buttons.join(','), 'SUBVIEWS.routes disagrees with the page');
+        assert(SUBVIEW_DEFAULTS.routes === 'capacity', 'Routes does not open on Capacity & Demand');
+        const initial = [...stage.querySelectorAll('#tabPanel-routes .subview-panel.is-active')].map((panel) => panel.dataset.subview);
+        assert(initial.join(',') === SUBVIEW_DEFAULTS.routes, `routes opens on ${initial.join(',')}`);
+        assert(stage.querySelectorAll('#tabPanel-routes .subview-panel').length === 4, 'Routes has a fifth panel');
+        for (const id of buttons) {
+            applySubview(stage, 'routes', id);
+            const active = [...stage.querySelectorAll('#tabPanel-routes .subview-panel.is-active')].map((panel) => panel.dataset.subview);
+            assert(active.join(',') === id, `after switching to ${id} the active panels are ${active.join(',')}`);
+        }
+        applySubview(stage, 'routes', 'capacity');
+        const insights = stage.querySelector('#routeInsights');
+        assert(insights, '#routeInsights is missing');
+        assert(insights.closest('.subview-panel')?.dataset.subview === 'capacity', 'the route answers are not in Capacity & Demand');
+        assert(stage.querySelector('#routeServiceHost')?.closest('.subview-panel')?.dataset.subview === 'service',
+            'Route service has no editor host');
+        assert(stage.querySelector('#routeShiftsHost')?.closest('.subview-panel')?.dataset.subview === 'shifts',
+            'Shifts has no editor host');
+        return buttons.join(' · ');
+    });
+
+    // Ruling 2, at the level a static page can prove: the columns exist with their badges, and the
+    // table builder prints what the ruling asks for (type, four decimals, place, flows) for a stop.
+    check('tab shell', 'Stops prints every stop: type, four-decimal point, place and flows', () => {
+        applyTab(stage, 'stops');
+        assert(stage.querySelector('#tabPanel-stops #stopTableHost'), 'the Stops panel has no table host');
+        const html = stopTableHtml({ ready: true, period: { label: 'Whole day', clock: 'all day' }, stops: [
+            { stopId: 'a', name: 'Гостиница', stopType: 'tram', lat: 54.7, lon: 55.95, placeName: 'Centre', placeId: 'p1', placeError: '',
+              flow: { routes: new Set(['39', '74']), boardings: 12, alightings: 3, loadPassing: 40, unmet: 1 } },
+            { stopId: 'b', name: 'Склад', stopType: 'bus', lat: 54.70612, lon: 55.95123, placeName: '', placeId: '', placeError: '', flow: null }
+        ] });
+        assert(/54\.7000, 55\.9500/.test(html), 'the coordinates are not four decimals');
+        assert(/54\.7061, 55\.9512/.test(html), 'a four-decimal point was not rounded to four decimals');
+        assert(/tram/.test(html) && /bus/.test(html), 'the stop type is missing');
+        assert(/Centre/.test(html), 'the place is missing');
+        assert(html.includes('12') && html.includes('40'), 'the passenger flows are missing');
+        assert(/prov-assumed/.test(html), 'the name/type columns lost their assumed badge');
+        assert(/prov-uncalibrated/.test(html), 'the flow columns lost their uncalibrated badge');
+        // The pencil is a REAL control, bound to the same mutation the sidebar and the popup call:
+        // a table that only mentions renameStop() in prose would leave the affordance on another tab.
+        assert(/stop-rename-btn/.test(html), 'the stops table has no rename affordance');
+        assert(/data-stop-id="a"/.test(html), 'the rename button does not carry the stop id');
+        // Ten cells per row and ten headers: the rename column is part of the table's shape.
+        const cells = (html.match(/<th\b/g) || []).length;
+        assert(cells === 10, `the stops table has ${cells} headers, expected 10`);
+        const firstRow = html.slice(html.indexOf('<tbody>')).match(/<tr>[\s\S]*?<\/tr>/);
+        assert(firstRow && (firstRow[0].match(/<td\b/g) || []).length === 10, 'a stop row does not have ten cells');
+        assert(/renameStop/.test(html), 'the table does not name the mutation that renames a stop');
+        return '2 stops · 4 decimals · type + place + flows · assumed and uncalibrated badges';
+    });
+
+    // Ruling 5: three Stats views and the two filters, with the control saying what it hides.
+    check('tab shell', 'Stats carries Pivot, Report and Demand diagnostics, and says what its filter hides', () => {
+        applyTab(stage, 'stats');
+        const nav = stage.querySelector('#tabPanel-stats [data-subview-group="stats"]');
+        assert(nav, 'Stats has no sub-view group');
+        const buttons = [...nav.querySelectorAll('.subview-btn')].map((b) => b.dataset.subview);
+        assert(buttons.join(',') === 'pivot,report,demand', `Stats views: ${buttons.join(',')}`);
+        assert(SUBVIEWS.stats.join(',') === buttons.join(','), 'SUBVIEWS.stats disagrees with the page');
+        const initial = [...stage.querySelectorAll('#tabPanel-stats .subview-panel.is-active')].map((panel) => panel.dataset.subview);
+        assert(initial.join(',') === SUBVIEW_DEFAULTS.stats, `stats opens on ${initial.join(',')}`);
+        const operator = stage.querySelector('#statsFilterOperator');
+        const proposed = stage.querySelector('#statsHideProposed');
+        assert(operator && operator.tagName === 'SELECT', 'the operator filter is not a select');
+        assert(proposed && proposed.type === 'checkbox' && proposed.checked === true, 'PROPOSED routes are not hidden by default');
+        const label = proposed.closest('label')?.textContent || '';
+        assert(/PROPOSED/.test(label), `the checkbox does not name what it hides: ${label.trim()}`);
+        assert(stage.querySelector('#statsFilterStatus'), 'the filter bar has no status line');
+        assert(stage.querySelector('#pivotHost') && stage.querySelector('#reportHost'), 'a Stats host is missing');
+        const diag = stage.querySelector('#diagnosticsModal');
+        assert(diag, '#diagnosticsModal is missing');
+        assert(diag.closest('.subview-panel')?.dataset.subview === 'demand', 'the diagnostics are not in Demand diagnostics');
+        assert(!productDoc.querySelector('#diagnosticsModal.modal-overlay'), 'the diagnostics still carry an overlay class');
+        return `${buttons.join(' · ')} · hides PROPOSED by default`;
+    });
+
+    // Ruling 6: three Calibration views, with the two modals moved in and no overlay left behind.
+    check('tab shell', 'Calibration carries the three views, with the modals moved in', () => {
+        applyTab(stage, 'calibration');
+        const nav = stage.querySelector('#tabPanel-calibration [data-subview-group="calibration"]');
+        assert(nav, 'Calibration has no sub-view group');
+        const buttons = [...nav.querySelectorAll('.subview-btn')].map((b) => b.dataset.subview);
+        assert(buttons.join(',') === 'model,ridership,loads', `Calibration views: ${buttons.join(',')}`);
+        const initial = [...stage.querySelectorAll('#tabPanel-calibration .subview-panel.is-active')].map((panel) => panel.dataset.subview);
+        assert(initial.join(',') === SUBVIEW_DEFAULTS.calibration, `calibration opens on ${initial.join(',')}`);
+        const model = stage.querySelector('#calibrationModal');
+        const ridership = stage.querySelector('#globalCalibrationModal');
+        assert(model?.closest('.subview-panel')?.dataset.subview === 'model', '#calibrationModal is not the Calibrate model view');
+        assert(ridership?.closest('.subview-panel')?.dataset.subview === 'ridership', '#globalCalibrationModal is not the Ridership calibration view');
+        for (const el of [model, ridership]) {
+            assert(!el.classList.contains('modal-overlay') && !el.classList.contains('modal-content'),
+                `a calibration surface still carries its modal classes: ${el.className}`);
+        }
+        assert(!productDoc.querySelector('#calibrationModal.modal-overlay, #globalCalibrationModal.modal-overlay'),
+            'a calibration overlay survives in the page');
+        assert(productDoc.getElementById('closeGlobalCalibrationBtn'), 'the ridership preview cannot be reverted');
+        assert(stage.querySelector('#openObservedLoadsBtn')?.closest('.subview-panel')?.dataset.subview === 'loads',
+            'the observation editor button is not in Observed loads');
+        assert(stage.querySelector('#obsValidationHost'), 'Observed loads has no read-out host');
+        const text = stage.querySelector('#tabPanel-calibration').textContent;
+        assert(/uncalibrated/i.test(text), 'the Calibration tab lost its uncalibrated badge');
+        return buttons.join(' · ');
+    });
+
+    // Ruling 7: Trip timing and Days are views now, and the sidebar buttons open those views instead
+    // of a dialog. Every control that used to open a modal is checked for the data attributes tabs.js
+    // reads, because a button that still opened an overlay would leave the view empty.
+    check('tab shell', 'Demand distribution carries Trip timing and Days, and the sidebar switches there', () => {
+        applyTab(stage, 'demandDistribution');
+        const nav = stage.querySelector('#tabPanel-demandDistribution [data-subview-group="demandDistribution"]');
+        assert(nav, 'Demand distribution has no sub-view group');
+        const buttons = [...nav.querySelectorAll('.subview-btn')].map((b) => b.dataset.subview);
+        assert(buttons.join(',') === 'timing,days', `Demand distribution views: ${buttons.join(',')}`);
+        const initial = [...stage.querySelectorAll('#tabPanel-demandDistribution .subview-panel.is-active')].map((panel) => panel.dataset.subview);
+        assert(initial.join(',') === SUBVIEW_DEFAULTS.demandDistribution, `demandDistribution opens on ${initial.join(',')}`);
+        assert(stage.querySelector('#pulseEditorHost')?.closest('.subview-panel')?.dataset.subview === 'timing',
+            'Trip timing has no editor host');
+        assert(stage.querySelector('#dayTypeEditorHost')?.closest('.subview-panel')?.dataset.subview === 'days',
+            'Days has no editor host');
+        const retargeted = [
+            ['openPulseEditorBtn', 'demandDistribution', 'timing'],
+            ['openDayTypeEditorBtn', 'demandDistribution', 'days'],
+            ['openCalibrationBtn', 'calibration', 'model'],
+            ['openGlobalCalibrationBtn', 'calibration', 'ridership'],
+            ['openDiagnosticsBtn', 'stats', 'demand'],
+            ['openScheduleEditorBtn', 'routes', 'service'],
+            ['openAnswersBtn', 'routes', 'capacity']
+        ];
+        for (const [id, tab, view] of retargeted) {
+            const btn = productDoc.getElementById(id);
+            assert(btn, `#${id} is missing from the sidebar`);
+            assert(btn.dataset.tabTarget === tab, `#${id} targets ${btn.dataset.tabTarget}, expected ${tab}`);
+            assert(btn.dataset.subviewTarget === view, `#${id} targets the ${btn.dataset.subviewTarget} view, expected ${view}`);
+        }
+        return `${buttons.join(' · ')} · ${retargeted.length} sidebar controls retargeted`;
     });
 
     check('tab shell', 'the report carries a provenance badge on every figure', () => {
@@ -3978,20 +4161,107 @@ async function tabShellSuites() {
         assert(html.includes('18.0 km/h'), 'an assumption figure is missing from the report');
         return 'measured · assumed · uncalibrated, every figure badged';
     });
+}
 
-    check('tab shell', 'Answers has Stop, Route and Pivot sub-views', () => {
-        const buttons = [...stage.querySelectorAll('#answerSubnav .subview-btn')].map((b) => b.dataset.subview);
-        const panels = [...stage.querySelectorAll('.subview-panel')].map((p) => p.dataset.subview);
-        assert(buttons.join(',') === ANSWER_SUBVIEWS.join(','), `sub-view buttons: ${buttons.join(',')}`);
-        assert(panels.join(',') === ANSWER_SUBVIEWS.join(','), `sub-view panels: ${panels.join(',')}`);
-        for (const id of ANSWER_SUBVIEWS) {
-            applyAnswerSubview(stage, id);
-            const panel = stage.querySelector(`#subview-${id}`);
-            assert(panel && panel.classList.contains('is-active'), `${id} does not activate`);
-        }
-        assert(stage.querySelectorAll('.subview-panel.is-active').length === 1, 'more than one sub-view is visible');
-        applyAnswerSubview(stage, 'route');
-        return buttons.join(' · ');
+// ── Suite: schema 18 — the pricing map and the two shift slots ────────────────────
+// v17 -> v18 is a PAYLOAD gate and is checked as one: absent stays absent, a map that IS there is
+// repaired to the legal shape, and the two new shift slots arrive as null without a rule claiming to
+// exist. The price a planner types is exercised in the 2.4.4 suite below, against the same capacity
+// report the Routes table prices from.
+function v18Suites() {
+    check('schema v18', 'a v17 payload gains no pricing map, and a present one is repaired', () => {
+        const bare = migrateWorkspacePayload({ schemaVersion: 17, stopDatabase: {}, operators: { Op: { routes: { R: { stopRefs: [] } } } } });
+        assert(bare.schemaVersion === 18, `schemaVersion ${bare.schemaVersion}`);
+        assert(!('routePricing' in bare), 'a v17 payload must NOT invent a pricing map: every route stays [not priced]');
+        const twice = migrateWorkspacePayload(JSON.parse(JSON.stringify(bare)));
+        assert(JSON.stringify(twice) === JSON.stringify(bare), 'a second pass must change nothing');
+
+        const stored = migrateWorkspacePayload({
+            schemaVersion: 17, stopDatabase: {}, operators: {},
+            routePricing: {
+                'Op||R': { costPerVehicleKm: 95, farePerPassenger: 0 },
+                'Op||S': { costPerVehicleKm: 0, farePerPassenger: 30 },
+                'Op||T': {},
+                'Op||U': { costPerVehicleKm: 80, farePerPassenger: 25, cost: 999 },
+                junk: 'nonsense'
+            }
+        });
+        // A half entry is KEPT as typed input (the Routes cell still shows the figure) but it is not
+        // a price: getRoutePricing demands both halves, so a fare-only route reads [not priced].
+        assert(JSON.stringify(Object.keys(stored.routePricing).sort()) === JSON.stringify(['Op||R', 'Op||S', 'Op||U']),
+            `repaired map: ${JSON.stringify(stored.routePricing)}`);
+        assert(!('costPerVehicleKm' in stored.routePricing['Op||S']), 'a zero rate is not a rate');
+        assert(stored.routePricing['Op||R'].farePerPassenger === 0, 'a free fare is a decision and must survive');
+        assert(stored.routePricing['Op||U'].costPerVehicleKm === 80, 'a legal rate was dropped');
+        assert(!('cost' in stored.routePricing['Op||U']), 'a stored derived cost must be dropped');
+        assert(!('junk' in stored.routePricing), 'an unreadable key must be dropped');
+        const empty = migrateWorkspacePayload({ schemaVersion: 17, stopDatabase: {}, operators: {}, routePricing: {} });
+        assert(!('routePricing' in empty), 'an empty map must be dropped, not stored as {}');
+        return 'absent stays absent · zero rate and empty entries dropped · free fare kept · derived cost dropped';
+    });
+
+    check('schema v18', 'the shift rules pre-allocate two null slots, and a typed figure survives', () => {
+        const absent = migrateWorkspacePayload({ schemaVersion: 17, stopDatabase: {}, operators: {} });
+        assert(!('dutyRules' in absent), 'a v17 payload must NOT invent a duty-rules block');
+        const operators = { Op: { routes: { R: { stopRefs: [{ id: 'a' }, { id: 'b', isEndStop: true }] } } } };
+        const stored = migrateWorkspacePayload({
+            schemaVersion: 17, stopDatabase: {}, operators,
+            dutyRules: { maxDrivingMin: 300, maxSpreadMin: 660, breakMin: 45, breakAfterMin: 200, reliefStops: ['b'], maxGapMin: 12 }
+        });
+        assert(stored.dutyRules.maxGapMin === 12, `maxGapMin came back as ${JSON.stringify(stored.dutyRules.maxGapMin)}`);
+        assert(stored.dutyRules.reliefStandMin === null, `an unset slot must be null, got ${JSON.stringify(stored.dutyRules.reliefStandMin)}`);
+        const typed = migrateWorkspacePayload({
+            schemaVersion: 17, stopDatabase: {}, operators,
+            dutyRules: { maxDrivingMin: 300, maxSpreadMin: 660, breakMin: 45, breakAfterMin: 200, reliefStops: [], reliefStandMin: 25 }
+        });
+        assert(typed.dutyRules.reliefStandMin === 25 && typed.dutyRules.maxGapMin === null,
+            `typed slot: ${JSON.stringify(typed.dutyRules)}`);
+        // Junk in a slot is 'not typed', never NaN and never a guessed 10 (the UI default is not a rule).
+        const junk = migrateWorkspacePayload({
+            schemaVersion: 17, stopDatabase: {}, operators,
+            dutyRules: { maxGapMin: 'ten', reliefStandMin: -3 }
+        });
+        assert(junk.dutyRules.maxGapMin === null && junk.dutyRules.reliefStandMin === null,
+            `junk slots must stay null: ${JSON.stringify(junk.dutyRules)}`);
+        return 'absent block stays absent · unset slots null · typed figures survive · junk is null';
+    });
+
+    // Ruling 5's filter, as arithmetic: the default hides exactly the rows whose category is
+    // 'proposed', the operator filter keeps exactly one operator's rows, and the status line counts
+    // what was removed. Rows AND stop-call records are filtered together, or the pivot would describe
+    // a network the table no longer shows.
+    check('stats filters', 'hide-proposed and the operator filter remove exactly the expected rows', () => {
+        const rows = [
+            { opKey: 'A', routeKey: '1', operator: 'Op A', category: 'current' },
+            { opKey: 'A', routeKey: '2', operator: 'Op A', category: 'proposed' },
+            { opKey: 'B', routeKey: '3', operator: 'Op B', category: 'current' },
+            { opKey: 'B', routeKey: '4', operator: 'Op B', category: 'proposed' }
+        ];
+        const data = { routes: rows, records: rows.map((r) => ({ ...r, stopId: 's' })) };
+        assert(JSON.stringify(getStatsFilters()) === JSON.stringify(defaultStatsFilters()), 'the default filters changed');
+        assert(defaultStatsFilters().hideProposed === true, 'PROPOSED routes must be hidden by default');
+        const kept = filterStatsRoutes(rows, defaultStatsFilters());
+        assert(kept.map((r) => r.routeKey).join(',') === '1,3', `default filter kept ${kept.map((r) => r.routeKey).join(',')}`);
+        const note = statsFilterNote(data, defaultStatsFilters());
+        assert(/2 of 4/.test(note), `the status line does not count the rows: ${note}`);
+        assert(/category === 'proposed'/.test(note), 'the status line does not say what it excluded');
+
+        const both = { operator: 'Op B', hideProposed: true };
+        assert(filterStatsRoutes(rows, both).map((r) => r.routeKey).join(',') === '3', 'the operator filter kept the wrong rows');
+        const counts = statsFilterCounts(data, both);
+        assert(counts.total === 4 && counts.kept === 1 && counts.byOperator === 2 && counts.proposed === 2,
+            `counts ${JSON.stringify(counts)}`);
+        assert(/operator Op B only/.test(statsFilterNote(data, both)), 'the note does not name the operator');
+
+        // Turning the proposed filter OFF brings both proposed routes back, and says so.
+        const shown = { operator: '', hideProposed: false };
+        assert(filterStatsRoutes(rows, shown).length === 4, 'unchecking the filter did not restore every route');
+        assert(/INCLUDED/.test(statsFilterNote(data, shown)), 'the note does not say the proposed rows are back');
+
+        const records = filterStatsRecords(data.records, filterStatsRoutes(rows, defaultStatsFilters()));
+        assert(records.map((r) => r.routeKey).join(',') === '1,3', `filtered records: ${records.map((r) => r.routeKey).join(',')}`);
+        setStatsFilters({ operator: '', hideProposed: true });
+        return 'default 4 -> 2 (proposed hidden) · +operator -> 1 · off -> 4 · records follow';
     });
 }
 
@@ -4008,7 +4278,9 @@ async function wireSuites() {
         vehicleLibrary: state.vehicleLibrary,
         observations: state.observations,
         period: state.period,
-        activeDayTypeId: state.activeDayTypeId
+        activeDayTypeId: state.activeDayTypeId,
+        routePricing: state.routePricing,
+        // v18: the fixture prices routes, so the map is part of what has to be put back.
     };
     const restore = () => Object.assign(state, saved);
 
@@ -4194,6 +4466,86 @@ async function wireSuites() {
         return `3 rows → 2 scored (1 exact), 1 unscorable · 6x6 matrix · ${GATE_ID} NOT PASSED`;
     });
 
+    // ── v18: per-route pricing, through the seam the cost column reads ──
+    // The session figures are a FALLBACK for routes nobody has priced; a route's own saved pair wins.
+    // The last line of defence is that the two are never mixed, because a recovery figure built from
+    // a stored rate and a browser-local fare would be untraceable.
+    check('schema v18', 'an unpriced route stays unpriced even with the session fallback set', () => {
+        state.routePricing = {};
+        setCostAssumptions({ costPerVehicleKm: 95, farePerPassenger: 30 });
+        assert(getRoutePricing('op', '39') === null, 'a route with no saved figures reported a price');
+        assert(getRoutePricingRaw('op', '39') === null, 'a route with no saved figures has a stored entry');
+        const fallback = assumptionsForRoute('op', '39');
+        assert(fallback.ok === true && fallback.source === 'session', `fallback source ${fallback.source}`);
+
+        // Half an entry is not a price. The session fare must NOT complete the stored rate.
+        setRoutePricing('op', '39', { costPerVehicleKm: 120 });
+        assert(getRoutePricing('op', '39') === null, 'a rate with no saved fare was priced');
+        assert(assumptionsForRoute('op', '39').source === 'session', 'a half entry was mixed with the session fallback');
+        const priced = routeOperatingCost('op', '39', capacityReport);
+        assert(priced.ok === true && priced.inputs.costPerVehicleKm === 95, 'the fallback did not price the route');
+        return 'no entry -> session fallback · half entry -> unpriced, never mixed';
+    });
+
+    check('schema v18', 'a saved pair is the route\'s own price, and the cost cell says so', () => {
+        setCostAssumptions({ costPerVehicleKm: 95, farePerPassenger: 30 });
+        setRoutePricing('op', '39', { farePerPassenger: 40 });
+        const own = getRoutePricing('op', '39');
+        assert(own && own.costPerVehicleKm === 120 && own.farePerPassenger === 40, `saved pair ${JSON.stringify(own)}`);
+        const result = routeOperatingCost('op', '39', capacityReport);
+        assert(result.ok === true, `the saved pair was refused: ${result.reason}`);
+        assert(result.pricingSource === 'route', `pricing source ${result.pricingSource}`);
+        assert(result.inputs.costPerVehicleKm === 120 && result.inputs.farePerPassenger === 40, 'the saved pair did not win over the session figures');
+        assert(Math.abs(result.cost - result.vehicleKm * 120) < 1e-9, 'the cost is not vehicle-km x the SAVED rate');
+
+        const previousSeam = window.getRouteOperatingCost;
+        window.getRouteOperatingCost = (opKey, routeKey) => routeOperatingCost(opKey, routeKey, capacityReport);
+        try {
+            const row = {
+                opKey: 'op', routeKey: '39', operator: 'Op', category: 'current', active: false, available: true, reason: '',
+                windowLabel: 'Whole day', windowClock: 'all day',
+                riders: 90, boardings: capacityReport.loads.totals.boarded, peakLoad: 11,
+                loadFactor: 0.55, unmet: 0, vehicles: capacityReport.fleet.vehicles,
+                busHours: 0, capacityPerRun: capacityReport.capacityPerRun
+            };
+            const cell = routeCost(row);
+            assert(cell.source === 'route' && cell.prov === 'assumed', `cost cell ${JSON.stringify(cell)}`);
+            const html = routeTableHtml({ ready: true, reason: '', period: { id: 'daily', label: 'Whole day', clock: 'all day', emoji: '' }, routes: [row], records: [], routeCount: 1, stopCount: 0 });
+            assert(/saved-mark/.test(html), 'the table does not mark a route priced from its own figures');
+            assert(html.includes(cell.text), 'the cost column does not print the route\'s own cost');
+            assert(/price-input/.test(html), 'the route row has no editable price cell');
+            // Column-count guard: a header added without a cell (or vice versa) skews every row and
+            // no value assertion would notice.
+            const headCount = (html.match(/<th\b/g) || []).length;
+            assert(headCount === 12, `the route table has ${headCount} headers, expected 12`);
+            return `saved pair · ${cell.text} · marked saved · price cell present`;
+        } finally {
+            window.getRouteOperatingCost = previousSeam;
+        }
+    });
+
+    check('schema v18', 'the price round-trips through the saved payload, and clearing it removes the entry', () => {
+        const payload = JSON.parse(JSON.stringify(buildWorkspacePayload()));
+        assert(payload.schemaVersion === 18, `payload schema ${payload.schemaVersion}`);
+        assert(payload.routePricing && payload.routePricing['op||39'], `the payload carries no price: ${JSON.stringify(payload.routePricing)}`);
+        assert(payload.routePricing['op||39'].costPerVehicleKm === 120 && payload.routePricing['op||39'].farePerPassenger === 40,
+            `persisted pair ${JSON.stringify(payload.routePricing['op||39'])}`);
+        const reloaded = migrateWorkspacePayload(JSON.parse(JSON.stringify(payload)));
+        assert(JSON.stringify(reloaded.routePricing) === JSON.stringify(payload.routePricing), 'a reload changed the saved price');
+
+        // Clearing one half leaves the other (the field is saved as typed); clearing both removes the
+        // entry entirely, so 'has an entry' keeps meaning 'the planner priced this route'.
+        setRoutePricing('op', '39', { farePerPassenger: '' });
+        const half = getRoutePricingRaw('op', '39');
+        assert(half && half.farePerPassenger === undefined && half.costPerVehicleKm === 120, `cleared fare: ${JSON.stringify(half)}`);
+        setRoutePricing('op', '39', { costPerVehicleKm: '' });
+        assert(getRoutePricingRaw('op', '39') === null, 'an emptied entry was kept');
+        const after = JSON.parse(JSON.stringify(buildWorkspacePayload()));
+        assert(!('routePricing' in after), `an empty map was written: ${JSON.stringify(after.routePricing)}`);
+        return 'saved -> payload -> reload unchanged · clearing both removes the entry';
+    });
+
+
     restore();
 }
 
@@ -4377,6 +4729,7 @@ async function accessorSuites() {
 
     await codecSuites();
     await tabShellSuites();
+    await v18Suites();
     await wireSuites();
 
     window.__RESULT = { mode: 'compare', pass, fail, failures };
@@ -4741,7 +5094,7 @@ check('schema v17', 'the shift rules get a home, and a workspace without one loa
     // The compatibility promise is the v15/v16 one: an old payload has NO duty rules, so it must not
     // gain a block — a v16 file loads byte-identically and runs on the engine's defaults in memory,
     // which is what makes this bump arithmetic-neutral (nothing in the model reads the rules at all).
-    assert(SCHEMA_VERSION === 17, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 17`);
+    assert(SCHEMA_VERSION === 18, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 18`);
 
     const legacy = migrateWorkspacePayload({ schemaVersion: 16, stopDatabase: {}, operators: {} });
     assert(legacy.schemaVersion === SCHEMA_VERSION, `schemaVersion ${legacy.schemaVersion}`);
@@ -4760,9 +5113,17 @@ check('schema v17', 'the shift rules get a home, and a workspace without one loa
             turnaroundMin: 12, whatever: 'x'
         }
     });
-    assert(JSON.stringify(stored.dutyRules) === JSON.stringify({
-        maxDrivingMin: 300, maxSpreadMin: 660, breakMin: 45, breakAfterMin: 200, reliefStops: ['b']
-    }), `repaired rules: ${JSON.stringify(stored.dutyRules)}`);
+    // Field by field, because v18 pre-allocates two slots this v17 file never had: the four limits
+    // and the relief list survive exactly, and the new pair arrives null rather than absent.
+    assert(stored.dutyRules.maxDrivingMin === 300 && stored.dutyRules.maxSpreadMin === 660
+        && stored.dutyRules.breakMin === 45 && stored.dutyRules.breakAfterMin === 200,
+        `repaired minutes: ${JSON.stringify(stored.dutyRules)}`);
+    assert(JSON.stringify(stored.dutyRules.reliefStops) === '["b"]',
+        `relief stops: ${JSON.stringify(stored.dutyRules.reliefStops)}`);
+    assert(stored.dutyRules.maxGapMin === null && stored.dutyRules.reliefStandMin === null,
+        `v18 slots: ${JSON.stringify(stored.dutyRules)}`);
+    assert(!('turnaroundMin' in stored.dutyRules) && !('whatever' in stored.dutyRules),
+        `unknown fields must be dropped: ${JSON.stringify(stored.dutyRules)}`);
 
     const junk = migrateWorkspacePayload({
         schemaVersion: 16, stopDatabase: {}, operators,
@@ -4784,6 +5145,9 @@ check('schema v17', 'the shift rules get a home, and a workspace without one loa
 
     // The save side: a blank workspace carries NO rules (nobody typed any), and once figures are
     // saved the payload carries them normalised. Derived blocks and duties are never written.
+        // v18: the saved block carries the two pre-allocated slots as null. The SHAPE is uniform from
+        // v18 on (a reader never has to ask whether a workspace predates them); the VALUE stays null
+        // until somebody types a figure, which is what "no rule" has to look like in a payload.
     const savedRules = state.dutyRules;
     try {
         state.dutyRules = null;
@@ -4794,7 +5158,7 @@ check('schema v17', 'the shift rules get a home, and a workspace without one loa
         state.dutyRules = { maxDrivingMin: 285, maxSpreadMin: 590, breakMin: 40, breakAfterMin: 210, reliefStops: [] };
         const written = JSON.parse(JSON.stringify(buildWorkspacePayload()));
         assert(JSON.stringify(written.dutyRules)
-            === '{"maxDrivingMin":285,"maxSpreadMin":590,"breakMin":40,"breakAfterMin":210,"reliefStops":[]}',
+            === '{"maxDrivingMin":285,"maxSpreadMin":590,"breakMin":40,"breakAfterMin":210,"reliefStops":[],"maxGapMin":null,"reliefStandMin":null}',
             `saved rules: ${JSON.stringify(written.dutyRules)}`);
         assert(!('blocks' in written) && !('duties' in written) && !('runs' in written),
             'derived blocks, runs and duties must never be persisted');
@@ -4884,13 +5248,16 @@ check('duties', 'the editor opens on the engine defaults, badged uncalibrated', 
         assert(boxes.every(id => endStopIds(state.operators.Op.routes.R).includes(id)),
             'every relief choice must be an end stop of the route');
 
-        // The route-insights panel's one mount point is what opens it.
-        assert(typeof window.openDutyEditor === 'function', 'the panel button calls window.openDutyEditor; it must exist');
-        const mount = dutyMountHtml();
-        assert(/data-act="open-duties"/.test(mount), `the panel mount has no button: ${mount.slice(0, 200)}`);
-        assert(/uncalibrated/.test(mount) && /2\.5\.0 defaults/.test(mount),
-            'the mount must say the rules in force are uncalibrated defaults');
-        assert(/not the fleet minimum/.test(mount), 'the mount must say the vehicle count is a block count');
+        // Wave 4: the duties mount that hung off the route-insights panel is GONE — the editor is now
+        // the Shifts view of the Routes tab (index.html #routeShiftsHost, mounted by tabEditors.js), so
+        // the button it used to draw no longer exists in the product. The facts that mount carried
+        // still have to be on the screen the planner actually gets, so they are asserted on the editor
+        // body itself instead of on a builder nothing mounts.
+        assert(typeof window.openDutyEditor === 'function', 'the Shifts view mounts window.openDutyEditor; it must exist');
+        assert(!('dutyMountHtml' in dutyModule),
+            'the route-insights mount is gone from the module: Shifts is a tab view now');
+        assert(/not the fleet minimum/.test(dutyModalText()),
+            'the editor must say the vehicle count here is a block count, not the fleet minimum');
 
         // And the plan it opens with is the engine's, not a lookalike.
         assert(ui.report && ui.report.runs.length === 4, `runs ${ui.report && ui.report.runs.length}`);
@@ -4921,9 +5288,14 @@ check('duties', 'Save writes the rules into the workspace, Cancel changes nothin
         ui.draft.reliefStops = ['c'];
         const error = ui.commit();
         assert(!error, `Save was refused: ${error}`);
-        assert(JSON.stringify(state.dutyRules) === JSON.stringify({
-            maxDrivingMin: 240, maxSpreadMin: 540, breakMin: 20, breakAfterMin: 180, reliefStops: ['c']
-        }), `saved rules: ${JSON.stringify(state.dutyRules)}`);
+        assert(state.dutyRules.maxDrivingMin === 240 && state.dutyRules.maxSpreadMin === 540
+            && state.dutyRules.breakMin === 20 && state.dutyRules.breakAfterMin === 180,
+            `saved rules: ${JSON.stringify(state.dutyRules)}`);
+        assert(JSON.stringify(state.dutyRules.reliefStops) === '["c"]',
+            `saved relief stops: ${JSON.stringify(state.dutyRules.reliefStops)}`);
+        // v18 slots: typed nowhere in this fixture, so both are null — not absent, not a guessed 10.
+        assert(state.dutyRules.maxGapMin === null && state.dutyRules.reliefStandMin === null,
+            `v18 slots: ${JSON.stringify(state.dutyRules)}`);
         const payload = JSON.parse(JSON.stringify(buildWorkspacePayload()));
         assert(payload.dutyRules && payload.dutyRules.maxDrivingMin === 240,
             `the saved payload must carry the rules: ${JSON.stringify(payload.dutyRules)}`);

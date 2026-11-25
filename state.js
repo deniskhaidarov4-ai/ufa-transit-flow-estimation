@@ -62,7 +62,21 @@ export { POI_CATEGORIES };
 //      loads byte-identically; absent also means "the planner has not typed the department's figures
 //      yet", and the view shows the engine's own DEFAULT_DUTY_RULES as UNCALIBRATED PLACEHOLDERS.
 //      Never persisted with derived blocks or duties in it: those are recomputed from the rules.
-export const SCHEMA_VERSION = 17;
+// v18 = PRICING travels with the workspace, and the shift rules gain their two pre-allocated slots.
+//      (a) `routePricing` is a map keyed `opKey||routeKey` whose value is a PARTIAL
+//      `{ costPerVehicleKm?, farePerPassenger? }`. Before v18 the cost panel's two figures were a
+//      session assumption (`COST_ASSUMPTION_NOTE` says so) and the Routes table's cost column was
+//      therefore unpriced on every load. Now a rate typed against one route is saved against that
+//      route and the cost column recomputes from the persisted value; a route with NO entry stays
+//      unpriced and prints [not priced], never a fabricated 0, and an absent key on an older payload
+//      stays absent. A 0 FARE is legal (a free route is a decision); a 0 or negative rate is not
+//      (it would make "recovery" divide by nothing), so the reader rejects it as if it were absent.
+//      (b) `dutyRules` gains `maxGapMin` (longest gap tolerated between the blocks of one gapped
+//      shift; null = unset) and `reliefStandMin` (the forced stand at a relief point; null = unset,
+//      and the editor shows its own 10-minute default). Both are NULL placeholders: the engine reads
+//      them in a later slice, so a workspace loaded through this step produces exactly the numbers it
+//      produced before, and a payload without them keeps not having a value rather than acquiring one.
+export const SCHEMA_VERSION = 18;
 
 /** The persisted deterrence shape a brand-new workspace starts with (no peak typed yet). */
 export function defaultDeterrence() {
@@ -205,6 +219,13 @@ export const state = {
     // repeats those numbers. Never holds a derived block, duty or hour: duties.js recomputes them
     // from the rules every time they are asked for, so a stale plan can never be persisted.
     dutyRules: null,
+    // v18: per-route pricing, keyed `opKey||routeKey` -> { costPerVehicleKm?, farePerPassenger? }.
+    // EMPTY MEANS UNPRICED, and that is not the same as priced at zero: the Routes tab's cost column
+    // prints [not priced] for a route with no entry, because a worked-out ₽ per vehicle-km is a
+    // figure nobody has entered. Never fill this with a session assumption on save (that is what the
+    // fallback in the cost seam is for) and never write a derived cost or recovery into it: those are
+    // recomputed from the rate, the fare, the bus-km and the ridership every time the table is drawn.
+    routePricing: {},
     // v8: per-link travel time overrides, in MINUTES, keyed "fromStopId||toStopId".
     // Shared across routes on purpose: a segment is the same piece of road whichever route
     // runs over it, so a slow junction typed once applies everywhere it appears. Absent =

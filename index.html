@@ -119,130 +119,9 @@
         </div>
     </div>
 
-    <div id="calibrationModal" class="modal-overlay">
-        <div class="modal-content draggable-modal" id="calibrationModalContent" style="max-height: 90vh; overflow-y: auto;">
-            <h3 class="drag-handle">⚖️ Model Calibration & Weights</h3>
-            <div class="hint">Adjust the global scaling factors.</div>
-            <div class="control-group">
-                <label>Volume Scaling (β0)</label>
-                <input type="number" id="modal_b0" min="0.1" max="10" step="0.1" value="1.5">
-            </div>
-            <div class="control-group">
-                <label>Demand Elasticity (β1)</label>
-                <input type="number" id="modal_b1" min="0.5" max="2.5" step="0.05" value="1.0">
-            </div>
-            <div class="control-group">
-                <label>Travel Time Decay (β2)</label>
-                <input type="number" id="modal_b2" min="0.5" max="3.0" step="0.05" value="1.3">
-            </div>
-
-            <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
-            <h4 style="margin: 0; font-size: 14px; color: #495057;">⏱️ Travel Time Assumptions</h4>
-            <div class="weight-grid">
-                <span>Avg Speed (km/h)</span><input type="number" id="model_speed" value="18.0" step="0.5" min="1">
-                <span>Wait Time (min)</span><input type="number" id="model_wait" value="1.5" step="0.5" min="0">
-                <span>Gravity Scale</span><input type="number" id="model_scale" value="0.01" step="0.001" min="0.001">
-            </div>
-
-            <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
-            <h4 style="margin: 0; font-size: 14px; color: #495057;">📏 Observed Trip Length (calibration anchor)</h4>
-            <div class="weight-grid">
-                <span>Avg bus trip (km)</span><input type="number" id="model_observedTripKm" value="" step="0.1" min="0" placeholder="not measured">
-            </div>
-            <div class="hint" id="observedTripHint" style="font-size: 11px; padding: 8px;">
-                Leave empty until the department measures it: the average distance a passenger actually
-                rides, boarding to alighting. When it is set, the peaked distance-decay form (the default)
-                peaks at that trip length instead of the 15-minute placeholder, and the app can report
-                whether its own implied trip length agrees. It does nothing while the previous decay form
-                is selected.
-            </div>
-            <div class="hint" id="observedTripStatus" style="font-size: 11px; padding: 8px;"></div>
-
-            <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
-            <h4 style="margin: 0; font-size: 14px; color: #495057;">🧭 Distance Decay</h4>
-            <div class="weight-grid">
-                <span>Form</span>
-                <select id="deterrenceForm" style="width: 100%; padding: 2px 4px;">
-                    <option value="peaked">Rises to a preferred trip length, then falls (default)</option>
-                    <option value="power">Falls steadily with distance (previous default)</option>
-                </select>
-                <span>Peak (min)</span><input type="number" id="deterrencePeak" value="" step="1" min="0" placeholder="15, or the measured trip">
-                <span>Fall beyond peak (/min)</span><input type="number" id="deterrenceDecay" value="0.05" step="0.01" min="0.001">
-            </div>
-            <div class="hint" id="deterrenceStatus" style="font-size: 11px; padding: 8px;"></div>
-
-            <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
-            <h4 style="margin: 0; font-size: 14px; color: #495057;">📐 Trip Length Penalty</h4>
-            <div class="weight-grid">
-                <span>Min cutoff (km)</span><input type="number" id="tp_minKm" value="0.4" step="0.05" min="0">
-                <span>Full demand at (km)</span><input type="number" id="tp_fullKm" value="1.0" step="0.1" min="0.05">
-            </div>
-            <div class="hint" style="font-size: 11px; padding: 8px;">O-D trips shorter than the cutoff carry no load; between cutoff and full demand, load ramps smoothly (smoothstep).</div>
-            <div class="weight-grid" style="margin-top: 6px;">
-                <span>Walk to stop (km)</span><input type="number" id="model_walkAccessKm" value="" step="0.1" min="0" placeholder="follows full demand">
-            </div>
-            <div class="hint" id="walkAccessHint" style="font-size: 11px; padding: 8px;">
-                How far a resident will walk to reach a stop. Leave empty to follow the <b>Full demand at</b>
-                distance above, so the reach of every stop is derived from a number you can see rather than a
-                hidden constant. Setting it makes the choice explicit, and it travels with an export.
-            </div>
-
-            <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
-            <h4 style="margin: 0; font-size: 14px; color: #495057;">🎯 Allocation Sensitivity</h4>
-            <div class="weight-grid">
-                <span>Sensitivity (1–10)</span><input type="number" id="allocation_sensitivity" min="1" max="10" step="1" value="5">
-            </div>
-            <div class="hint" style="font-size: 11px; padding: 8px;">Higher = passengers more strongly prefer faster routes (softmax β = sensitivity × 0.03).</div>
-
-            <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
-            <h4 style="margin: 0; font-size: 14px; color: #495057;">🏢 Category Weights</h4>
-            <div class="weight-grid">
-                <span>🏢 Office</span><input type="number" id="w_office" value="3.5" step="0.5" min="0">
-                <span>🛍️ Retail & Food</span><input type="number" id="w_retail" value="2.0" step="0.5" min="0">
-                <span>🏭 Factory</span><input type="number" id="w_factory" value="2.0" step="0.5" min="0">
-                <span>🏥 Health</span><input type="number" id="w_health" value="3.0" step="0.5" min="0">
-                <span>🎓 Education</span><input type="number" id="w_edu" value="4.0" step="0.5" min="0">
-                <span>🌳 Park</span><input type="number" id="w_park" value="1.0" step="0.5" min="0">
-                <span>🎭 Culture & Stadiums</span><input type="number" id="w_culture" value="2.0" step="0.5" min="0">
-                <span>🚉 Transport Hubs</span><input type="number" id="w_transport" value="5.0" step="0.5" min="0">
-            </div>
-            
-            <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
-            <h4 style="margin: 0; font-size: 14px; color: #495057;">👻 Ghost Population to Attraction Scale</h4>
-            <div class="weight-grid">
-                <span>🏢 Office</span><input type="number" id="gs_office" value="200" step="50" min="1">
-                <span>🛍️ Retail & Food</span><input type="number" id="gs_retail" value="200" step="50" min="1">
-                <span>🏭 Factory</span><input type="number" id="gs_factory" value="200" step="50" min="1">
-                <span>🏥 Health</span><input type="number" id="gs_health" value="200" step="50" min="1">
-                <span>🎓 Education</span><input type="number" id="gs_edu" value="200" step="50" min="1">
-                <span>🌳 Park</span><input type="number" id="gs_park" value="200" step="50" min="1">
-                <span>🎭 Culture & Stadiums</span><input type="number" id="gs_culture" value="200" step="50" min="1">
-                <span>🚉 Transport Hubs</span><input type="number" id="gs_transport" value="200" step="50" min="1">
-            </div>
-            <div class="hint" style="font-size: 11px; padding: 8px;">How many non-residential ("ghost") people one unit of building of each category accounts for, i.e. how much destination attraction survives. Separate from the category weights above: those say how much building one OSM POI represents, these say how many people a unit of that building accounts for. Higher = that category attracts less. <b>Placeholder values (200) — not sourced.</b></div>
-
-            <div class="modal-actions">
-                <button class="confirm-btn" id="closeCalibrationBtn" style="width: 100%;">Done</button>
-            </div>
-        </div>
-    </div>
-
-    <div id="globalCalibrationModal" class="modal-overlay">
-        <div class="modal-content draggable-modal" id="globalCalibrationModalContent" style="width: 400px; max-height: 90vh; overflow-y: auto;">
-            <h3 class="drag-handle">🌍 Ridership Calibration</h3>
-            <p style="margin: 0; font-size: 13px; color: #495057;">Enter annual ridership per Current route. Daily target = annual / 365.</p>
-            <div id="globalCalibrationList" style="display: flex; flex-direction: column; max-height: 55vh; overflow-y: auto; padding-right: 4px;"></div>
-            <div id="calibSummary" class="hint" style="display:none; font-size: 12px; padding: 8px;"></div>
-            <div class="modal-actions" style="margin-top: 12px; display: flex; gap: 6px;">
-                <button class="cancel-btn" id="calibResetBtn" style="flex: 1; padding: 8px;">Reset</button>
-                <button class="action-btn secondary" id="calibPreviewBtn" style="flex: 1; padding: 8px;">Preview</button>
-                <button class="confirm-btn" id="calibrateWorkspaceBtn" style="flex: 1; padding: 8px;">Apply</button>
-            </div>
-            <div class="modal-actions" style="margin-top: 6px;">
-                <button class="cancel-btn" id="closeGlobalCalibrationBtn" style="width: 100%; padding: 8px;">Close</button>
-            </div>
-        </div>
-    </div>
+    <!-- The two calibration surfaces are TABS now (Calibration › Calibrate model / Ridership calibration).
+         Their ids are unchanged because ui.js and app.js fill them by id; without the overlay classes
+         they are panels, not dialogs. -->
 
     <div id="coveragePotentialModal" class="modal-overlay">
         <div class="modal-content" style="width: auto; max-width: 95vw;">
@@ -418,28 +297,60 @@
             <div id="visibilityTree" class="tree-container"></div>
         </div>
 
+        <!-- 2.4.7 (Wave 4): the sidebar is the EDITING surface. Selecting a route, reordering its
+             stops or correcting one segment must never require leaving the map, so the active
+             route's stop list and its segment overrides live HERE. The Routes tab shows the same
+             segments read-only with their loads; both read the same state and write through the
+             same mutators, so there is nothing to synchronise between them. -->
+        <div class="sidebar-edit-block" id="sidebarRouteEditBlock">
+            <div class="section-header" data-target="sidebarRouteEditSection">
+                <h2 id="sidebarRouteEditHeader">✏️ Editing the active route</h2>
+                <span id="sidebarRouteEditIcon">▼</span>
+            </div>
+            <div id="sidebarRouteEditSection" class="section-content">
+                <div id="manageStopsContainer">
+                    <label style="font-size: 12px; text-transform: uppercase; color: #6c757d; font-weight: 600;">Manage Stops</label>
+                    <div id="manageStopsList"></div>
+                </div>
+                <div class="hint small" style="margin:4px 0 6px;">
+                    Drag a stop to reorder it · pencil to rename · the segment table below edits ONE link's
+                    manual override, not the whole route. Load figures are deliberately absent: this list is
+                    for editing, and Routes › Segment load shows the same links with their riders.
+                </div>
+                <table id="segmentsEditTable" class="segments-edit-table">
+                    <thead><tr>
+                        <th style="width: 22px;"></th>
+                        <th>Segment</th>
+                        <th class="num" title="Great-circle length of this link, from the stop coordinates">Km</th>
+                    </tr></thead>
+                    <tbody></tbody>
+                </table>
+                <button id="clearBtn" style="background: #6c757d; margin-top: 10px; display: none;">🧹 Clear Current Route</button>
+            </div>
+        </div>
+
         <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
         
         <button id="retryMissingOsmBtn" class="action-btn warning" style="display: none; width: 100%; margin-top: 5px;">🔄 Retry Missing OSM Data</button>
 
         <div style="display: flex; gap: 10px; margin-top: 5px;">
-            <button id="openCalibrationBtn" class="action-btn secondary" style="flex-grow: 1; padding: 10px;">⚖️ Calibrate Model</button>
-            <button id="openGlobalCalibrationBtn" class="action-btn secondary" style="flex-grow: 1; padding: 10px;">🌍 Ridership Calibration</button>
+            <button id="openCalibrationBtn" class="action-btn secondary" data-tab-target="calibration" data-subview-target="model" style="flex-grow: 1; padding: 10px;">⚖️ Calibrate Model</button>
+            <button id="openGlobalCalibrationBtn" class="action-btn secondary" data-tab-target="calibration" data-subview-target="ridership" style="flex-grow: 1; padding: 10px;">🌍 Ridership Calibration</button>
         </div>
         <button id="openCoveragePotentialBtn" class="action-btn secondary" style="width: 100%; margin-top: 5px; padding: 10px;">🗺️ Coverage Potential</button>
-        <button id="openDiagnosticsBtn" class="action-btn secondary" data-tab-target="diagnostics" style="width: 100%; margin-top: 5px; padding: 10px;">🧭 Demand Diagnostics</button>
+        <button id="openDiagnosticsBtn" class="action-btn secondary" data-tab-target="stats" data-subview-target="demand" style="width: 100%; margin-top: 5px; padding: 10px;">🧭 Demand Diagnostics</button>
 
         <!-- 2.4 operating model. These describe WHEN trips happen and WHAT runs, not how
              many people there are: nothing here changes a demand number until 2.4.2. -->
         <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
         <label style="font-size: 12px; text-transform: uppercase; color: #6c757d;">Operating model</label>
         <div style="display: flex; gap: 10px; margin-top: 5px;">
-            <button id="openPulseEditorBtn" class="action-btn secondary" style="flex:1; padding: 10px;" title="When each category's trips happen through the day">🕗 Trip timing</button>
-            <button id="openDayTypeEditorBtn" class="action-btn secondary" style="flex:1; padding: 10px;" title="Which categories run on a day, and which pattern each uses">📅 Days</button>
+            <button id="openPulseEditorBtn" class="action-btn secondary" data-tab-target="demandDistribution" data-subview-target="timing" style="flex:1; padding: 10px;" title="When each category's trips happen through the day">🕗 Trip timing</button>
+            <button id="openDayTypeEditorBtn" class="action-btn secondary" data-tab-target="demandDistribution" data-subview-target="days" style="flex:1; padding: 10px;" title="Which categories run on a day, and which pattern each uses">📅 Days</button>
         </div>
         <div style="display: flex; gap: 10px; margin-top: 5px;">
             <button id="openVehicleEditorBtn" class="action-btn secondary" style="flex:1; padding: 10px;" title="Seats and capacity of each vehicle">🚌 Vehicles</button>
-            <button id="openScheduleEditorBtn" class="action-btn secondary" style="flex:1; padding: 10px;" title="Frequency and span for each route">🕐 Route service</button>
+            <button id="openScheduleEditorBtn" class="action-btn secondary" data-tab-target="routes" data-subview-target="service" style="flex:1; padding: 10px;" title="Frequency and span for each route">🕐 Route service</button>
         </div>
 
         <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
@@ -456,23 +367,29 @@
             <div id="simulationSummary" class="hint small">Off. The map shows routes, not vehicles.</div>
         </div>
 
-        <!-- 2.4.7: the route insights are a VIEW, so they live in the Answers tab now.
+        <!-- 2.4.7: the route answers are a VIEW, so they live in the Routes tab now.
+             Only editors stay in the sidebar (they open in a tab view or as a dialog). -->
              Only editors stay in the sidebar (they open as modals). -->
-        <button id="openAnswersBtn" class="action-btn secondary" data-tab-target="answers" style="width: 100%; padding: 10px;">📊 Route answers &amp; stop totals</button>
-        <div class="hint small" style="margin-top: -8px;">Map, Answers, Diagnostics and Report are the tabs beside this sidebar. Calibration, route settings and network settings still open here as modals.</div>
+        <button id="openAnswersBtn" class="action-btn secondary" data-tab-target="routes" data-subview-target="capacity" style="width: 100%; padding: 10px;">📊 Route answers</button>
+        <div class="hint small" style="margin-top: -8px;">The six tabs beside this sidebar are Map, Routes, Stops, Stats, Calibration and Demand distribution. The sidebar edits; the tabs show what the model computed from those edits. Coverage potential, vehicles and network settings still open here as dialogs.</div>
     </div>
 
-    <!-- 2.4.7 — ONE surface, every tab, ONE stage.
+    <!-- 2.4.7 (Wave 4) — ONE surface, six tabs, ONE stage.
          The Leaflet map is created on #map exactly once at module load (leaflet.js). Tab switching only
          toggles classes on these panels: the map element is never cloned, removed or re-created, and its
          tab panel is never display:none (visibility only), so Leaflet never has to re-measure a
-         zero-sized box. -->
+         zero-sized box.
+         The SIDEBAR remains the editing surface: the active route's stops, their order and its segment
+         overrides are edited there. These tabs show what the model computes from those edits; nothing
+         here writes state except the per-route price inputs, which go through setRoutePricing(). -->
     <div id="stage">
         <nav id="tabBar" role="tablist" aria-label="Workspace views">
             <button id="tabBtn-map" class="tab-btn is-active" data-tab="map" role="tab" aria-selected="true" aria-controls="tabPanel-map">🗺️ Map</button>
-            <button id="tabBtn-answers" class="tab-btn" data-tab="answers" role="tab" aria-selected="false" aria-controls="tabPanel-answers">📊 Answers</button>
-            <button id="tabBtn-diagnostics" class="tab-btn" data-tab="diagnostics" role="tab" aria-selected="false" aria-controls="tabPanel-diagnostics">🧭 Diagnostics</button>
-            <button id="tabBtn-report" class="tab-btn" data-tab="report" role="tab" aria-selected="false" aria-controls="tabPanel-report">📄 Report</button>
+            <button id="tabBtn-routes" class="tab-btn" data-tab="routes" role="tab" aria-selected="false" aria-controls="tabPanel-routes">🛣️ Routes</button>
+            <button id="tabBtn-stops" class="tab-btn" data-tab="stops" role="tab" aria-selected="false" aria-controls="tabPanel-stops">🚏 Stops</button>
+            <button id="tabBtn-stats" class="tab-btn" data-tab="stats" role="tab" aria-selected="false" aria-controls="tabPanel-stats">📊 Stats</button>
+            <button id="tabBtn-calibration" class="tab-btn" data-tab="calibration" role="tab" aria-selected="false" aria-controls="tabPanel-calibration">⚖️ Calibration</button>
+            <button id="tabBtn-demandDistribution" class="tab-btn" data-tab="demandDistribution" role="tab" aria-selected="false" aria-controls="tabPanel-demandDistribution">🧭 Demand distribution</button>
         </nav>
 
         <div id="tabPanels">
@@ -483,12 +400,12 @@
                 <div id="animationPanelHost"></div>
             </section>
 
-            <section id="tabPanel-answers" class="tab-panel" data-tab="answers" role="tabpanel" aria-labelledby="tabBtn-answers" aria-hidden="true">
+            <section id="tabPanel-routes" class="tab-panel" data-tab="routes" role="tabpanel" aria-labelledby="tabBtn-routes" aria-hidden="true">
                 <div class="answers-page">
                     <header class="view-head">
                         <div>
-                            <h2>Answers</h2>
-                            <div class="view-note">Every figure here is the same function's output as the route panel and the report — nothing is recomputed for a second screen.</div>
+                            <h2>Routes</h2>
+                            <div class="view-note">One row per route, from the same solve the map uses. Operator and minimum interval are read from the route and its service; <b>cost</b> is the price cell on the row when it is set, and the session fallback otherwise. Editing SERVICE, SHIFTS and a segment override happens in the views below and in the sidebar.</div>
                         </div>
                         <div class="answers-period">
                             <span class="field-label">Period</span>
@@ -497,45 +414,38 @@
                         </div>
                     </header>
 
-                    <!-- 2.4.4: the two money numbers are the department's, not the model's. Typed here,
-                         held in this page's memory ONLY — no schema field, no workspace write, no reload
-                         survival. Both start blank, and while either is blank every cost column keeps
-                         its dash rather than printing a figure nobody typed. -->
-                    <div class="cost-assumptions" id="costAssumptions">
-                        <span class="field-label">Cost assumptions</span>
-                        <label class="cost-field">₽ per vehicle-km
-                            <input id="costPerVehicleKm" type="number" min="0" step="0.01" inputmode="decimal" placeholder="—" autocomplete="off">
-                        </label>
-                        <label class="cost-field">₽ per passenger
-                            <input id="farePerPassenger" type="number" min="0" step="0.01" inputmode="decimal" placeholder="—" autocomplete="off">
-                        </label>
-                        <span class="cost-note">session assumption — uncalibrated, not saved in the workspace</span>
-                        <span class="cost-status" id="costAssumptionStatus"></span>
-                    </div>
-
-                    <nav class="subview-nav" id="answerSubnav" aria-label="Answer view">
-                        <button class="subview-btn is-active" data-subview="stop" aria-selected="true">Stop</button>
-                        <button class="subview-btn" data-subview="route" aria-selected="false">Route</button>
-                        <button class="subview-btn" data-subview="pivot" aria-selected="false">Pivot</button>
+                    <nav class="subview-nav" data-subview-group="routes" aria-label="Routes view">
+                        <button class="subview-btn is-active" data-subview="capacity" role="tab" aria-selected="true">Capacity &amp; Demand</button>
+                        <button class="subview-btn" data-subview="segment" role="tab" aria-selected="false">Segment load</button>
+                        <button class="subview-btn" data-subview="service" role="tab" aria-selected="false">Route service</button>
+                        <button class="subview-btn" data-subview="shifts" role="tab" aria-selected="false">Shifts</button>
                     </nav>
 
-                    <div class="subview-panel is-active" id="subview-stop" data-subview="stop" role="region" aria-label="Stop answers">
-                        <p class="view-note">Every stop the selected period's services call at, summed over the routes that serve it.
-                            <b>Load passing</b> is the busiest single departure leaving that stop — a bus, not a daily total.
-                            <b>Unmet</b> is a lower bound until passengers are reassigned (2.4.3).</p>
-                        <div id="stopAnswersHost" class="answers-host"><div class="view-note">Open Answers to compute the stop figures.</div></div>
-                    </div>
+                    <div class="subview-panel is-active" data-subview="capacity" role="tabpanel" aria-label="Capacity and demand">
+                        <!-- 2.4.4 / v18: two kinds of money, deliberately separate.
+                             The per-route pair typed in the table below is SAVED in the workspace
+                             (schema 18, routePricing) and wins for that route. The two inputs here are the
+                             session fallback: they are not saved, so a fallback can never be mistaken for
+                             a decision. A route with neither reads [not priced], never 0. -->
+                        <div class="cost-assumptions" id="costAssumptions">
+                            <span class="field-label">Cost assumptions (fallback)</span>
+                            <label class="cost-field">₽ per vehicle-km
+                                <input id="costPerVehicleKm" type="number" min="0" step="0.01" inputmode="decimal" placeholder="—" autocomplete="off">
+                            </label>
+                            <label class="cost-field">₽ per passenger
+                                <input id="farePerPassenger" type="number" min="0" step="0.01" inputmode="decimal" placeholder="—" autocomplete="off">
+                            </label>
+                            <span class="cost-note">session fallback — uncalibrated, not saved in the workspace</span>
+                            <span class="cost-status" id="costAssumptionStatus"></span>
+                        </div>
 
-                    <div class="subview-panel" id="subview-route" data-subview="route" role="region" aria-label="Route answers" aria-hidden="true">
-                        <div id="routeTableHost" class="answers-host"></div>
+                        <div id="routeTableHost" class="answers-host">
+                            <div class="view-note">Open Routes to compute the route table.</div>
+                        </div>
 
-                        <!-- 2.4.4 (measured half): the observed-vs-predicted read-out. It compares the
-                             department's own counts with the projection the table above just printed, and
-                             it says in words that the gate is NOT passed. Filled by tabs.js. -->
-                        <div id="obsValidationHost" class="answers-host"></div>
-
-                        <!-- 2.4.3/2.4.6: the existing route-insights panel, moved verbatim.
-                             Every id is unchanged and render.js keeps filling it through updateUI(). -->
+                        <!-- 2.4.3/2.4.6: the route-insights panel, moved verbatim into this view.
+                             Every id is unchanged and render.js keeps filling it through updateUI().
+                             Its capacity table and observation entry are about the ACTIVE route. -->
                         <div class="section-header" data-target="activeRouteSection">
                             <h2 id="activeRouteHeader">📊 Active Route: None</h2>
                             <span id="activeRouteIcon">▼</span>
@@ -562,23 +472,80 @@
                                     <button style="width: 100%; background: #6c757d; padding: 6px;" id="openMatrixBtn">🔢 View O-D Matrix</button>
                                 </div>
                                 <div id="routeCapacity" style="display: none;"></div>
-                                <div id="segmentsLegToggle" class="leg-toggle"></div>
-                                <table id="segmentsTable">
-                                    <thead><tr><th style="width: 24px;"></th><th>Segment Load</th><th>Km</th><th title="Riders this route's buses actually carry across the link in the window (the whole day unless a period is selected). The tooltip shows the demand assigned before capacity.">Riders</th></tr></thead>
-                                    <tbody></tbody>
-                                </table>
-                                <div class="hint small" style="margin-top:-4px;">Riders are what the buses carry across the link in the window (the whole day unless a period is selected) — not the demand assigned to it. Hover a figure for both.</div>
-                                <div id="manageStopsContainer" style="margin-top: 10px;">
-                                    <label style="font-size: 12px; text-transform: uppercase; color: #6c757d; font-weight: 600;">Manage Stops</label>
-                                    <div id="manageStopsList"></div>
-                                </div>
-                                <button id="clearBtn" style="background: #6c757d; margin-top: 10px; display: none;">🧹 Clear Current Route</button>
                             </div>
                         </div>
                     </div>
 
-                    <div class="subview-panel" id="subview-pivot" data-subview="pivot" role="region" aria-label="Pivot" aria-hidden="true">
-                        <p class="view-note">An ad-hoc cross-query over the same rows the Stop view shows: one row per stop per departure
+                    <div class="subview-panel" data-subview="segment" role="tabpanel" aria-label="Segment load" aria-hidden="true">
+                        <p class="view-note">The active route's links with what the buses actually carry across each one.
+                            <b>Riders</b> is the load in the window (the whole day unless a period is selected), shown as the biggest single
+                            departure plus the departures counted. Editing a link — moving it, or pinning a manual override — happens in the
+                            sidebar, so it never costs you a tab switch. This table is read-only and has no load column in the sidebar on purpose.</p>
+                        <div id="segmentsLegToggle" class="leg-toggle"></div>
+                        <table id="segmentsTable">
+                            <thead><tr><th style="width: 24px;"></th><th>Segment Load</th><th>Km</th><th title="Riders this route's buses actually carry across the link in the window (the whole day unless a period is selected). The tooltip shows the demand assigned before capacity.">Riders</th></tr></thead>
+                            <tbody></tbody>
+                        </table>
+                        <div class="hint small" style="margin-top:-4px;">Riders are what the buses carry across the link in the window — not the demand assigned to it. Hover a figure for both. The pencil here is the SAME editor as the sidebar's; either one opens the manual segment override.</div>
+                    </div>
+
+                    <div class="subview-panel" data-subview="service" role="tabpanel" aria-label="Route service" aria-hidden="true">
+                        <div id="routeServiceHost" class="editor-host"><div class="view-note">Loading the route service editor…</div></div>
+                    </div>
+
+                    <div class="subview-panel" data-subview="shifts" role="tabpanel" aria-label="Shifts" aria-hidden="true">
+                        <div id="routeShiftsHost" class="editor-host"><div class="view-note">Loading the shift editor…</div></div>
+                        <div class="hint small">Wave 5 replaces this view with the roster it builds from these rules; the rules themselves stay here.</div>
+                    </div>
+                </div>
+            </section>
+
+            <section id="tabPanel-stops" class="tab-panel" data-tab="stops" role="tabpanel" aria-labelledby="tabBtn-stops" aria-hidden="true">
+                <div class="answers-page">
+                    <header class="view-head">
+                        <div>
+                            <h2>Stops</h2>
+                            <div class="view-note">Every stop in the network, the place the model puts it in, and the flows the selected period's services give it. Renaming is an edit, so the pencil calls the same mutator as the map popup and the sidebar list.</div>
+                        </div>
+                    </header>
+                    <div id="stopTableHost" class="answers-host"><div class="view-note">Open Stops to compute the stop figures.</div></div>
+                </div>
+            </section>
+
+            <section id="tabPanel-stats" class="tab-panel" data-tab="stats" role="tabpanel" aria-labelledby="tabBtn-stats" aria-hidden="true">
+                <div class="answers-page">
+                    <header class="view-head">
+                        <div>
+                            <h2>Stats</h2>
+                            <div class="view-note">Three ways to read the same rows: a cross-query, a printable report, and the demand ladder. No figure here is computed for this screen — each one is another call to the function the map and the route table already use.</div>
+                        </div>
+                    </header>
+
+                    <!-- Stats filters (Wave 4). A PROPOSED route is a service nobody runs: its numbers are
+                         projections of a timetable that does not exist. Hidden by default, and the checkbox
+                         says so; the status line counts exactly what it removed. The operator filter keys
+                         the same way state.operators is keyed, so a route is never matched by a name that
+                         merely looks similar. -->
+                    <div class="stats-filters">
+                        <label class="diag-field">Operator
+                            <select id="statsFilterOperator"></select>
+                        </label>
+                        <label class="stats-filter-check">
+                            <input type="checkbox" id="statsHideProposed" checked>
+                            <span>Hide <b>PROPOSED</b> routes</span>
+                        </label>
+                        <span id="statsFilterStatus" class="hint small"></span>
+                    </div>
+                    <div class="hint small" style="margin:-4px 0 6px;">A route is PROPOSED when its <code>category</code> is <code>proposed</code>: the model can compute it, but no operator runs it. Hiding them keeps a projection out of a total that reads like a measurement.</div>
+
+                    <nav class="subview-nav" data-subview-group="stats" aria-label="Stats view">
+                        <button class="subview-btn is-active" data-subview="pivot" role="tab" aria-selected="true">Pivot</button>
+                        <button class="subview-btn" data-subview="report" role="tab" aria-selected="false">Report</button>
+                        <button class="subview-btn" data-subview="demand" role="tab" aria-selected="false">Demand diagnostics</button>
+                    </nav>
+
+                    <div class="subview-panel is-active" data-subview="pivot" role="tabpanel" aria-label="Pivot">
+                        <p class="view-note">An ad-hoc cross-query over the same rows the Stops view shows: one row per stop per departure
                             per route, taken from the route capacity report. Counts are summed (or the busiest departure kept, for load passing).
                             <b>Riders</b> switches to the period report, which solves every reporting period — it is the slow one, and it says so.</p>
                         <div class="pivot-controls">
@@ -590,60 +557,226 @@
                         <div id="pivotStatus" class="view-note"></div>
                         <div id="pivotHost" class="answers-host"></div>
                     </div>
-                </div>
-            </section>
 
-            <section id="tabPanel-diagnostics" class="tab-panel" data-tab="diagnostics" role="tabpanel" aria-labelledby="tabBtn-diagnostics" aria-hidden="true">
-                <!-- Moved verbatim from the old diagnostics modal. The id stays `diagnosticsModal`
-                     because diagnostics.js toggles `show` on it; off the overlay that class is inert. -->
-                <div id="diagnosticsModal" class="modal-content tab-view">
-                    <h3>🧭 Demand diagnostics ladder</h3>
-                    <p style="margin: 0; font-size: 13px; color: #495057;">
-                        Read-only comparison of what the model currently computes. Coverage is a POP × POI
-                        potential, not person-trips. Anchor = control population × transit trips per resident per day.
-                        Observed = annual ridership ÷ 365.
-                    </p>
-                    <div class="diag-controls">
-                        <label class="diag-field">Control population
-                            <input id="diagPop" type="number" min="0" step="1000">
-                        </label>
-                        <label class="diag-field">Rate low
-                            <input id="diagRateLow" type="number" min="0" step="0.1">
-                        </label>
-                        <label class="diag-field">Rate central
-                            <input id="diagRateCentral" type="number" min="0" step="0.1">
-                        </label>
-                        <label class="diag-field">Rate high
-                            <input id="diagRateHigh" type="number" min="0" step="0.1">
-                        </label>
-                        <div class="diag-field" style="flex-direction: row; align-items: center; gap: 6px; text-transform: none;">
-                            <b>Demand allocation:</b> always on. Coverage is reported beside it, never instead of it.
-                            The legacy comparison is a developer path only (<code>?legacy=1</code>).
-                        </div>
-                        <label class="diag-field">Demand rate
-                            <input id="diagDemandRate" type="number" min="0.1" step="0.1">
-                        </label>
-                        <label class="diag-field">Max access km
-                            <input id="diagDemandWalk" type="number" min="0.1" step="0.1">
-                        </label>
-                        <button id="diagRefreshBtn" class="action-btn secondary" style="width: auto; padding: 6px 10px; white-space: nowrap;">↻ Recompute</button>
+                    <div class="subview-panel" data-subview="report" role="tabpanel" aria-label="Report" aria-hidden="true">
+                        <header class="view-head" style="margin-top:0;">
+                            <div id="reportMeta" class="view-note"></div>
+                            <button id="reportPrintBtn" class="mini-btn">🖨️ Print</button>
+                        </header>
+                        <div id="reportHost"><div class="view-note">Open Report to build it from the same functions the tabs use.</div></div>
                     </div>
-                    <div id="diagStatus" style="font-size: 12px; color: #6c757d; min-height: 16px;"></div>
-                    <div id="diagNetwork"></div>
-                    <div id="diagRoutes"></div>
+
+                    <div class="subview-panel" data-subview="demand" role="tabpanel" aria-label="Demand diagnostics" aria-hidden="true">
+<!-- 2.4.7: the demand diagnostics LADDER is a view, so it lives here. Its element ids are unchanged
+     (diagnostics.js still owns every number in it) and the `show` class it adds is inert on a panel. -->
+                        <div id="diagnosticsModal" class="tab-view diagnostics-view">
+                            <h3>🧭 Demand diagnostics ladder</h3>
+                            <p style="margin: 0; font-size: 13px; color: #495057;">
+                                Read-only comparison of what the model currently computes. Coverage is a POP × POI
+                                potential, not person-trips. Anchor = control population × transit trips per resident per day.
+                                Observed = annual ridership ÷ 365.
+                            </p>
+                            <div class="diag-controls">
+                                <label class="diag-field">Control population
+                                    <input id="diagPop" type="number" min="0" step="1000">
+                                </label>
+                                <label class="diag-field">Rate low
+                                    <input id="diagRateLow" type="number" min="0" step="0.1">
+                                </label>
+                                <label class="diag-field">Rate central
+                                    <input id="diagRateCentral" type="number" min="0" step="0.1">
+                                </label>
+                                <label class="diag-field">Rate high
+                                    <input id="diagRateHigh" type="number" min="0" step="0.1">
+                                </label>
+                                <div class="diag-field" style="flex-direction: row; align-items: center; gap: 6px; text-transform: none;">
+                                    <b>Demand allocation:</b> always on. Coverage is reported beside it, never instead of it.
+                                    The legacy comparison is a developer path only (<code>?legacy=1</code>).
+                                </div>
+                                <label class="diag-field">Demand rate
+                                    <input id="diagDemandRate" type="number" min="0.1" step="0.1">
+                                </label>
+                                <label class="diag-field">Max access km
+                                    <input id="diagDemandWalk" type="number" min="0.1" step="0.1">
+                                </label>
+                                <button id="diagRefreshBtn" class="action-btn secondary" style="width: auto; padding: 6px 10px; white-space: nowrap;">↻ Recompute</button>
+                            </div>
+                            <div id="diagStatus" style="font-size: 12px; color: #6c757d; min-height: 16px;"></div>
+                            <div id="diagNetwork"></div>
+                            <div id="diagRoutes"></div>
+                        </div>
+                    </div>
                 </div>
             </section>
 
-            <section id="tabPanel-report" class="tab-panel" data-tab="report" role="tabpanel" aria-labelledby="tabBtn-report" aria-hidden="true">
-                <div class="report-page">
+            <section id="tabPanel-calibration" class="tab-panel" data-tab="calibration" role="tabpanel" aria-labelledby="tabBtn-calibration" aria-hidden="true">
+                <div class="answers-page">
                     <header class="view-head">
                         <div>
-                            <h2>Report</h2>
-                            <div id="reportMeta" class="view-note"></div>
+                            <h2>Calibration</h2>
+                            <div class="view-note">The assumptions the model runs on, and the one place it is checked against counts. <b>Uncalibrated</b> is the honest state of every magnitude here: nothing in this tab tunes a number from an observation, and the observed-loads view says so beside each route.</div>
                         </div>
-                        <button id="reportPrintBtn" class="mini-btn">🖨️ Print</button>
                     </header>
-                    <div id="reportHost"><div class="view-note">Open Report to build it from the same functions the tabs use.</div></div>
+
+                    <nav class="subview-nav" data-subview-group="calibration" aria-label="Calibration view">
+                        <button class="subview-btn is-active" data-subview="model" role="tab" aria-selected="true">Calibrate model</button>
+                        <button class="subview-btn" data-subview="ridership" role="tab" aria-selected="false">Ridership calibration</button>
+                        <button class="subview-btn" data-subview="loads" role="tab" aria-selected="false">Observed loads</button>
+                    </nav>
+
+                    <div class="subview-panel is-active" data-subview="model" role="tabpanel" aria-label="Calibrate model">
+                        <!-- Moved from the calibration modal. The id `calibrationModal` stays because app.js
+                             and ui.js fill these inputs by id; without its overlay classes it is a panel. -->
+                        <div id="calibrationModal" class="tab-view calibration-view">
+                    <h3 style="margin:0 0 4px;">⚖️ Model Calibration & Weights</h3>
+                    <div class="hint">Adjust the global scaling factors.</div>
+                    <div class="control-group">
+                        <label>Volume Scaling (β0)</label>
+                        <input type="number" id="modal_b0" min="0.1" max="10" step="0.1" value="1.5">
+                    </div>
+                    <div class="control-group">
+                        <label>Demand Elasticity (β1)</label>
+                        <input type="number" id="modal_b1" min="0.5" max="2.5" step="0.05" value="1.0">
+                    </div>
+                    <div class="control-group">
+                        <label>Travel Time Decay (β2)</label>
+                        <input type="number" id="modal_b2" min="0.5" max="3.0" step="0.05" value="1.3">
+                    </div>
+
+                    <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
+                    <h4 style="margin: 0; font-size: 14px; color: #495057;">⏱️ Travel Time Assumptions</h4>
+                    <div class="weight-grid">
+                        <span>Avg Speed (km/h)</span><input type="number" id="model_speed" value="18.0" step="0.5" min="1">
+                        <span>Wait Time (min)</span><input type="number" id="model_wait" value="1.5" step="0.5" min="0">
+                        <span>Gravity Scale</span><input type="number" id="model_scale" value="0.01" step="0.001" min="0.001">
+                    </div>
+
+                    <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
+                    <h4 style="margin: 0; font-size: 14px; color: #495057;">📏 Observed Trip Length (calibration anchor)</h4>
+                    <div class="weight-grid">
+                        <span>Avg bus trip (km)</span><input type="number" id="model_observedTripKm" value="" step="0.1" min="0" placeholder="not measured">
+                    </div>
+                    <div class="hint" id="observedTripHint" style="font-size: 11px; padding: 8px;">
+                        Leave empty until the department measures it: the average distance a passenger actually
+                        rides, boarding to alighting. When it is set, the peaked distance-decay form (the default)
+                        peaks at that trip length instead of the 15-minute placeholder, and the app can report
+                        whether its own implied trip length agrees. It does nothing while the previous decay form
+                        is selected.
+                    </div>
+                    <div class="hint" id="observedTripStatus" style="font-size: 11px; padding: 8px;"></div>
+
+                    <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
+                    <h4 style="margin: 0; font-size: 14px; color: #495057;">🧭 Distance Decay</h4>
+                    <div class="weight-grid">
+                        <span>Form</span>
+                        <select id="deterrenceForm" style="width: 100%; padding: 2px 4px;">
+                            <option value="peaked">Rises to a preferred trip length, then falls (default)</option>
+                            <option value="power">Falls steadily with distance (previous default)</option>
+                        </select>
+                        <span>Peak (min)</span><input type="number" id="deterrencePeak" value="" step="1" min="0" placeholder="15, or the measured trip">
+                        <span>Fall beyond peak (/min)</span><input type="number" id="deterrenceDecay" value="0.05" step="0.01" min="0.001">
+                    </div>
+                    <div class="hint" id="deterrenceStatus" style="font-size: 11px; padding: 8px;"></div>
+
+                    <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
+                    <h4 style="margin: 0; font-size: 14px; color: #495057;">📐 Trip Length Penalty</h4>
+                    <div class="weight-grid">
+                        <span>Min cutoff (km)</span><input type="number" id="tp_minKm" value="0.4" step="0.05" min="0">
+                        <span>Full demand at (km)</span><input type="number" id="tp_fullKm" value="1.0" step="0.1" min="0.05">
+                    </div>
+                    <div class="hint" style="font-size: 11px; padding: 8px;">O-D trips shorter than the cutoff carry no load; between cutoff and full demand, load ramps smoothly (smoothstep).</div>
+                    <div class="weight-grid" style="margin-top: 6px;">
+                        <span>Walk to stop (km)</span><input type="number" id="model_walkAccessKm" value="" step="0.1" min="0" placeholder="follows full demand">
+                    </div>
+                    <div class="hint" id="walkAccessHint" style="font-size: 11px; padding: 8px;">
+                        How far a resident will walk to reach a stop. Leave empty to follow the <b>Full demand at</b>
+                        distance above, so the reach of every stop is derived from a number you can see rather than a
+                        hidden constant. Setting it makes the choice explicit, and it travels with an export.
+                    </div>
+
+                    <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
+                    <h4 style="margin: 0; font-size: 14px; color: #495057;">🎯 Allocation Sensitivity</h4>
+                    <div class="weight-grid">
+                        <span>Sensitivity (1–10)</span><input type="number" id="allocation_sensitivity" min="1" max="10" step="1" value="5">
+                    </div>
+                    <div class="hint" style="font-size: 11px; padding: 8px;">Higher = passengers more strongly prefer faster routes (softmax β = sensitivity × 0.03).</div>
+
+                    <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
+                    <h4 style="margin: 0; font-size: 14px; color: #495057;">🏢 Category Weights</h4>
+                    <div class="weight-grid">
+                        <span>🏢 Office</span><input type="number" id="w_office" value="3.5" step="0.5" min="0">
+                        <span>🛍️ Retail & Food</span><input type="number" id="w_retail" value="2.0" step="0.5" min="0">
+                        <span>🏭 Factory</span><input type="number" id="w_factory" value="2.0" step="0.5" min="0">
+                        <span>🏥 Health</span><input type="number" id="w_health" value="3.0" step="0.5" min="0">
+                        <span>🎓 Education</span><input type="number" id="w_edu" value="4.0" step="0.5" min="0">
+                        <span>🌳 Park</span><input type="number" id="w_park" value="1.0" step="0.5" min="0">
+                        <span>🎭 Culture & Stadiums</span><input type="number" id="w_culture" value="2.0" step="0.5" min="0">
+                        <span>🚉 Transport Hubs</span><input type="number" id="w_transport" value="5.0" step="0.5" min="0">
+                    </div>
+
+                    <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
+                    <h4 style="margin: 0; font-size: 14px; color: #495057;">👻 Ghost Population to Attraction Scale</h4>
+                    <div class="weight-grid">
+                        <span>🏢 Office</span><input type="number" id="gs_office" value="200" step="50" min="1">
+                        <span>🛍️ Retail & Food</span><input type="number" id="gs_retail" value="200" step="50" min="1">
+                        <span>🏭 Factory</span><input type="number" id="gs_factory" value="200" step="50" min="1">
+                        <span>🏥 Health</span><input type="number" id="gs_health" value="200" step="50" min="1">
+                        <span>🎓 Education</span><input type="number" id="gs_edu" value="200" step="50" min="1">
+                        <span>🌳 Park</span><input type="number" id="gs_park" value="200" step="50" min="1">
+                        <span>🎭 Culture & Stadiums</span><input type="number" id="gs_culture" value="200" step="50" min="1">
+                        <span>🚉 Transport Hubs</span><input type="number" id="gs_transport" value="200" step="50" min="1">
+                    </div>
+                    <div class="hint" style="font-size: 11px; padding: 8px;">How many non-residential ("ghost") people one unit of building of each category accounts for, i.e. how much destination attraction survives. Separate from the category weights above: those say how much building one OSM POI represents, these say how many people a unit of that building accounts for. Higher = that category attracts less. <b>Placeholder values (200) — not sourced.</b></div>
+
+
+                        </div>
+                    </div>
+
+                    <div class="subview-panel" data-subview="ridership" role="tabpanel" aria-label="Ridership calibration" aria-hidden="true">
+                        <div id="globalCalibrationModal" class="tab-view calibration-view">
+                    <h3 style="margin:0 0 4px;">🌍 Ridership Calibration</h3>
+                    <p style="margin: 0; font-size: 13px; color: #495057;">Enter annual ridership per Current route. Daily target = annual / 365.</p>
+                    <div id="globalCalibrationList" style="display: flex; flex-direction: column; max-height: 55vh; overflow-y: auto; padding-right: 4px;"></div>
+                    <div id="calibSummary" class="hint" style="display:none; font-size: 12px; padding: 8px;"></div>
+                    <div class="modal-actions" style="margin-top: 12px; display: flex; gap: 6px;">
+                        <button class="cancel-btn" id="calibResetBtn" style="flex: 1; padding: 8px;">Reset</button>
+                        <button class="action-btn secondary" id="calibPreviewBtn" style="flex: 1; padding: 8px;">Preview</button>
+                        <button class="confirm-btn" id="calibrateWorkspaceBtn" style="flex: 1; padding: 8px;">Apply</button>
+                    </div>
+
+                            <div class="modal-actions" style="margin-top: 6px;">
+                                <button class="cancel-btn" id="closeGlobalCalibrationBtn" style="width: 100%; padding: 8px;" title="Drop the preview and return to the committed b0">Revert preview</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="subview-panel" data-subview="loads" role="tabpanel" aria-label="Observed loads" aria-hidden="true">
+                        <p class="view-note">The department's own counts against this model's projection, route by route. This is validation, not
+                            calibration: agreement here does not tune a single number, and a mismatch is reported rather than absorbed.</p>
+                        <button id="openObservedLoadsBtn" class="action-btn secondary" style="width: auto; padding: 6px 10px;">📝 Enter observed loads</button>
+                        <div id="obsValidationHost" class="answers-host"></div>
+                    </div>
+                </div>
+            </section>
+
+            <section id="tabPanel-demandDistribution" class="tab-panel" data-tab="demandDistribution" role="tabpanel" aria-labelledby="tabBtn-demandDistribution" aria-hidden="true">
+                <div class="answers-page">
+                    <header class="view-head">
+                        <div>
+                            <h2>Demand distribution</h2>
+                            <div class="view-note">When the trips happen (patterns) and which categories run on a day (day types). Both are assumptions about the shape of the day, not measurements of it.</div>
+                        </div>
+                    </header>
+                    <nav class="subview-nav" data-subview-group="demandDistribution" aria-label="Demand distribution view">
+                        <button class="subview-btn is-active" data-subview="timing" role="tab" aria-selected="true">Trip timing</button>
+                        <button class="subview-btn" data-subview="days" role="tab" aria-selected="false">Days</button>
+                    </nav>
+                    <div class="subview-panel is-active" data-subview="timing" role="tabpanel" aria-label="Trip timing">
+                        <div id="pulseEditorHost" class="editor-host"><div class="view-note">Loading the trip timing editor…</div></div>
+                    </div>
+                    <div class="subview-panel" data-subview="days" role="tabpanel" aria-label="Days" aria-hidden="true">
+                        <div id="dayTypeEditorHost" class="editor-host"><div class="view-note">Loading the days editor…</div></div>
+                    </div>
                 </div>
             </section>
         </div>

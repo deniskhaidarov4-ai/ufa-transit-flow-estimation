@@ -2,7 +2,7 @@ import { state, SCHEMA_VERSION, defaultGhostPopScale, normalizeGhostPopScale, de
 import { defaultOperatingModel, applyPersistedOperatingModel } from './operatingModel.js';
 import { saveState, buildWorkspacePayload, migrateStopDatabase, getWorkspaceDoc, setWorkspaceDoc, deleteWorkspaceDoc, writeWorkspacePayload } from './firebase.js';
 import { migrateWorkspacePayload } from './hydration.js';
-import { normalizeDutyRules, routeStopIdsIn } from './workspaceMigrations.js';
+import { normalizeDutyRules, normalizeRoutePricing, routeStopIdsIn } from './workspaceMigrations.js';
 import { encodeWorkspaceData } from './workspaceCodec.js';
 import { syncSlidersToDOM } from './ui.js';
 import { normalizeDeterrence } from './demandmodel.js';
@@ -68,6 +68,9 @@ function blankWorkspacePayload(name, currentUserEmail) {
         // shift limits, and an absent block is exactly that statement — the Duties & shifts view then
         // shows duties.js's own default rules, badged uncalibrated. The key appears on the first save
         // that has figures in it, and never before.
+        // v18: NO `routePricing` here, for the same reason. A blank workspace has priced no route, and
+        // an absent map is that statement: every cost cell reads [not priced] until a rate is typed.
+        // Writing `{}` would be a second way to say the same thing, and one of the two would drift.
     };
 }
 
@@ -292,6 +295,11 @@ window.importWorkspace = function(e) {
             // duties view would otherwise inherit. A file that HAS them is repaired through the
             // engine's normaliser, exactly as the cold-load path does.
             state.dutyRules = normalizeDutyRules(parsed.dutyRules, routeStopIdsIn(state.operators));
+            // v18: per-route pricing. An imported file without a pricing map leaves the workspace with
+            // NO priced routes, not with the previous workspace's rates, which is the same bug class
+            // the duty rules above would otherwise inherit. Absent reads as empty, and empty means
+            // [not priced] in the cost column — never a fabricated 0.
+            state.routePricing = normalizeRoutePricing(parsed.routePricing);
             // The operating model and the travel times used to be left out of this list entirely, so
             // an export/import round trip silently reset the vehicle library, the pattern library, the
             // day types and every per-segment time. The list now lives in ONE place, shared with the

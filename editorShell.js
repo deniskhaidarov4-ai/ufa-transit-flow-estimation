@@ -16,9 +16,35 @@ import { escapeHtml } from './utils.js';
 
 let openCount = 0;
 
-// A modal that owns one draft. `render` receives the draft and a re-render callback and
+// An editor that owns one draft. `render` receives the draft and a re-render callback and
 // returns HTML for the body; `onSave` receives the draft and returns an error string or
 // null. Save stays disabled while `validate` reports problems.
+//
+// v4 (2.4.7): the same editor can be MOUNTED IN A VIEW. `host` is an element (or an element id):
+// the editor then renders inside that element instead of an overlay, and its buttons become
+// Revert / Save rather than Cancel / Save — an inline editor has no overlay to dismiss, so
+// "Cancel" would be a lie. Everything else (draft copy, live banner, caret preservation, the
+// disabled Save) is ONE code path: the tab cannot drift from the modal because there is nothing
+// to drift with. The editors that accept a host pass it straight through.
+const INLINE_IDS = new Set();
+
+/** An element id or a node → the node, or null. Shared by every editor that accepts a view host. */
+export function resolveEditorHost(host) {
+    if (!host) return null;
+    if (typeof host === 'string') return document.getElementById(host);
+    return host.nodeType === 1 ? host : null;
+}
+
+// A hosted editor whose precondition is missing (no routes, no active route) writes the reason
+// into the view instead of alerting: an alert in a tab would block the page for a condition the
+// panel can simply state.
+export function editorHostHint(host, message) {
+    const el = resolveEditorHost(host);
+    if (!el) return false;
+    el.innerHTML = `<div class="hint small" style="padding:8px 0;">${escapeHtml(message)}</div>`;
+    return true;
+}
+
 export function openEditor({
     id,
     title,
@@ -29,25 +55,48 @@ export function openEditor({
     validate,
     onSave,
     saveLabel = 'Save',
-    onClose = null
+    onClose = null,
+    // The view-mode hooks. `onCancel` re-mounts from state (the view's owner passes it);
+    // `onSaved` does the same after a commit. Neither exists on the modal path.
+    onCancel = null,
+    onSaved = null,
+    host = null
 }) {
+    const mountHost = resolveEditorHost(host);
+    const inline = Boolean(mountHost);
     const existing = document.getElementById(id);
     if (existing) existing.remove();
 
-    const overlay = document.createElement('div');
-    overlay.className = 'modal-overlay show editor-overlay';
-    overlay.id = id;
-    overlay.innerHTML = `
-        <div class="modal-content draggable-modal editor-content" style="width:${width};max-width:96vw;max-height:92vh;display:flex;flex-direction:column;">
-            <h3 class="drag-handle" style="margin-bottom:2px;">${title}</h3>
-            ${subtitle ? `<div class="hint" style="margin:0 0 6px;">${subtitle}</div>` : ''}
-            <div class="editor-body" style="flex:1;overflow-y:auto;padding-right:4px;"></div>
+    const root = document.createElement('div');
+    root.id = id;
+    if (inline) {
+        root.className = 'inline-editor';
+        root.innerHTML = `
+            <div class="inline-editor-head">
+                <h3 style="margin:0 0 2px;">${title}</h3>
+                ${subtitle ? `<div class="hint" style="margin:0;">${subtitle}</div>` : ''}
+            </div>
+            <div class="editor-body"></div>
             <div class="editor-banner" style="display:none;"></div>
             <div class="modal-actions" style="margin-top:10px;">
-                <button class="cancel-btn editor-cancel" style="flex:1;">Cancel</button>
+                <button class="cancel-btn editor-cancel" style="flex:1;" title="Discard these changes and reload this view from the workspace">Revert</button>
                 <button class="confirm-btn editor-save" style="flex:2;">${saveLabel}</button>
-            </div>
-        </div>`;
+            </div>`;
+    } else {
+        root.className = 'modal-overlay show editor-overlay';
+        root.innerHTML = `
+            <div class="modal-content draggable-modal editor-content" style="width:${width};max-width:96vw;max-height:92vh;display:flex;flex-direction:column;">
+                <h3 class="drag-handle" style="margin-bottom:2px;">${title}</h3>
+                ${subtitle ? `<div class="hint" style="margin:0 0 6px;">${subtitle}</div>` : ''}
+                <div class="editor-body" style="flex:1;overflow-y:auto;padding-right:4px;"></div>
+                <div class="editor-banner" style="display:none;"></div>
+                <div class="modal-actions" style="margin-top:10px;">
+                    <button class="cancel-btn editor-cancel" style="flex:1;">Cancel</button>
+                    <button class="confirm-btn editor-save" style="flex:2;">${saveLabel}</button>
+                </div>
+            </div>`;
+    }
+    const overlay = root;
 
     const body = overlay.querySelector('.editor-body');
     const banner = overlay.querySelector('.editor-banner');
@@ -130,7 +179,7 @@ export function openEditor({
 
     function close() {
         overlay.remove();
-        openCount = Math.max(0, openCount - 1);
+        if (inline) { INLINE_IDS.delete(id); } else { openCount = Math.max(0, openCount - 1); }
         document.removeEventListener('keydown', onKey);
         if (onClose) onClose();
     }
@@ -140,6 +189,13 @@ export function openEditor({
     }
 
     cancelBtn.addEventListener('click', () => {
+        if (inline) {
+            // No overlay to dismiss, so "Revert" reloads the view from the workspace: the draft
+            // is discarded rather than confirmed, and the owner of the host decides how.
+            close();
+            if (onCancel) onCancel();
+            return;
+        }
         if (dirty && !confirm('Discard your changes to this editor?')) return;
         close();
     });
@@ -156,15 +212,24 @@ export function openEditor({
         }
         dirty = false;
         close();
+        // An inline editor stays in its view: the host re-mounts it against the saved state, so
+        // the panel never shows a stale draft after a save.
+        if (inline && onSaved) onSaved();
     });
 
     // Any input inside the body marks the draft dirty and re-renders so banners stay live.
     body.addEventListener('input', () => { dirty = true; });
     body.addEventListener('change', () => { dirty = true; });
 
-    document.addEventListener('keydown', onKey);
-    document.body.appendChild(overlay);
-    openCount++;
+    if (inline) {
+        mountHost.innerHTML = '';
+        mountHost.appendChild(root);
+        INLINE_IDS.add(id);
+    } else {
+        document.addEventListener('keydown', onKey);
+        document.body.appendChild(overlay);
+        openCount++;
+    }
     refresh();
     // `body` and `overlay` are returned so an editor can attach DELEGATED listeners once:
     // refresh() replaces body.innerHTML, so per-element handlers would silently vanish.

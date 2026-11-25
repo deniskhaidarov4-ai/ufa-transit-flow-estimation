@@ -35,7 +35,7 @@
 // `state.dutyRules` until Save, and Save writes the rules and the workspace together.
 
 import { state } from './state.js';
-import { openEditor } from './editorShell.js';
+import { openEditor, resolveEditorHost, editorHostHint } from './editorShell.js';
 import { escapeHtml } from './utils.js';
 import { saveWorkspace } from './persistence.js';
 import { dutyReport, normalizeRules } from './duties.js';
@@ -439,9 +439,13 @@ function renderDuties(draft, context, extras) {
  * draft as it stands.
  */
 export function openDutyEditor(options = {}) {
+    const hosted = resolveEditorHost(options.host);
     const context = routeContext();
     if (!context) {
-        alert('Open a route first: duties are planned per route.');
+        // A hosted editor states the condition in its view; an alert belongs to the modal path.
+        if (!editorHostHint(options.host, 'Select a route first: shift rules and the plan they produce are per route.')) {
+            alert('Open a route first: duties are planned per route.');
+        }
         return null;
     }
     context.window = normalizeWindowArg(options.window);
@@ -478,6 +482,9 @@ export function openDutyEditor(options = {}) {
         title: '🧑‍✈️ Duties & shifts',
         subtitle: 'The shift limits the engine applies, and the plan they produce. Uncalibrated: these are 2.5.0 placeholders until the department supplies its own figures.',
         width: '980px',
+        host: hosted,
+        onCancel: options.onCancel || null,
+        onSaved: options.onSaved || null,
         draft,
         render: () => renderDuties(draft, context, extras),
         validate: () => problems(),
@@ -515,31 +522,6 @@ export function openDutyEditor(options = {}) {
         commit,
         get report() { return extras.report; }
     };
-}
-
-/**
- * The one mount point: the route-insights panel's affordance for this modal.
- *
- * Cheap on purpose (no engine call): the panel re-renders on every model recalculation, and the plan
- * is built when the planner asks for it, not on every repaint. What it does say is whether the rules
- * in force are the engine's placeholders or figures somebody saved — the one fact that changes what a
- * planner should expect to find inside.
- */
-export function dutyMountHtml() {
-    const context = routeContext();
-    if (!context) return '';
-    const rulesLine = state.dutyRules
-        ? 'shift rules saved in this workspace'
-        : 'shift rules: 2.5.0 defaults';
-    const badge = state.dutyRules
-        ? '<span class="pattern-badge warn" title="The limits are saved in the workspace, but they are not the department\'s agreed figures yet.">uncalibrated</span>'
-        : '<span class="pattern-badge warn" title="The engine\'s 2.5.0 defaults — no shift limits have been saved in this workspace yet.">defaults · uncalibrated</span>';
-    return `<div id="capacityDutiesHost" class="hint small" style="margin-top:6px;border-top:1px solid #dee2e6;padding-top:6px;">
-        <button class="mini-btn" data-act="open-duties" title="Whichever bus works which run, whether a driver can work it legally, and the shift limits that decide it">🧑‍✈️ Duties &amp; shifts</button>
-        <span style="margin-left:6px;">${escapeHtml(rulesLine)}</span>
-        ${badge}
-        <div class="hint small" style="margin-top:2px;">Blocks are buses, duties are drivers. The vehicle count here is a block count, not the fleet minimum.</div>
-    </div>`;
 }
 
 // Console access, for a one-line check on a real workspace:

@@ -167,7 +167,8 @@ function stopNameOf(id) {
     return (state.stopDatabase && state.stopDatabase[id] && state.stopDatabase[id].name) || id || 'Unnamed stop';
 }
 
-export function openPulseEditor() {
+// `host` mounts the editor inside a view (Demand distribution · Trip timing) instead of an overlay.
+export function openPulseEditor(host = null, { onCancel = null, onSaved = null } = {}) {
     const draft = {
         patterns: clone(state.patterns && state.patterns.length ? state.patterns : [defaultPattern()]),
         defaultPatternId: state.defaultPatternId || DEFAULT_PATTERN_ID,
@@ -189,6 +190,9 @@ export function openPulseEditor() {
         title: '🕗 Trip timing — patterns',
         subtitle: 'When each category&rsquo;s trips happen. A pattern is shared by any number of days.',
         width: '980px',
+        host: typeof host === 'object' && host && host.nodeType === 1 ? host : (typeof host === 'string' ? host : null),
+        onCancel,
+        onSaved,
         draft,
         render: renderEditor,
         validate: collectProblems,

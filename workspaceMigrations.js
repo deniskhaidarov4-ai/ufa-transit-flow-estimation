@@ -179,6 +179,21 @@ const PAYLOAD_MIGRATIONS = {
         if (clean) payload.dutyRules = clean;
         else delete payload.dutyRules;
         return payload;
+    },
+    // v17 -> v18: PER-ROUTE PRICING gets a home, and the shift rules gain two null placeholders.
+    // Absent stays absent on both counts. A v17 payload that carries no pricing map comes out of this
+    // step with no map, so every route stays [not priced] exactly as it was; a payload that DOES
+    // carry one (written by v18 and reopened here, or hand-edited) is repaired to the legal shape.
+    // The step adds nothing to `dutyRules`: normalizeDutyRules() fills the two new slots with null,
+    // which is the "no figure typed" value, and it runs on every load path whatever the version.
+    // Nothing reads pricing, and nothing reads the two slots, in a model number, so no figure moves.
+    17: (payload) => {
+        if (!payload || typeof payload !== 'object') return payload;
+        if (!('routePricing' in payload)) return payload;
+        const clean = normalizeRoutePricing(payload.routePricing);
+        if (Object.keys(clean).length) payload.routePricing = clean;
+        else delete payload.routePricing;
+        return payload;
     }
 };
 
@@ -269,6 +284,15 @@ export function migrateWorkspacePayload(parsed) {
         if (clean) parsed.dutyRules = clean;
         else delete parsed.dutyRules;
     }
+    // v18: repair a present per-route pricing map on every load path, and DO NOT add one. Same rule as
+    // the two above, for the same reason: a route nobody priced must stay unpriced (no 0 dropped in),
+    // and a priced one must not lose its figures to a hand-edited import. An absent key is a
+    // workspace that has never priced a route, and the cost column prints [not priced] for every row.
+    if ('routePricing' in parsed) {
+        const clean = normalizeRoutePricing(parsed.routePricing);
+        if (Object.keys(clean).length) parsed.routePricing = clean;
+        else delete parsed.routePricing;
+    }
     return parsed;
 }
 
@@ -303,7 +327,12 @@ export function routeStopIdsIn(operators) {
  * The persisted duty-rules block, normalised. `null` when there is no block at all.
  *
  *     normalizeDutyRules(state.dutyRules, routeStopIdsIn(state.operators))
- *     -> { maxDrivingMin, maxSpreadMin, breakMin, breakAfterMin, reliefStops } | null
+ *     -> { maxDrivingMin, maxSpreadMin, breakMin, breakAfterMin, reliefStops,
+ *          maxGapMin, reliefStandMin } | null
+ *
+ * The two v18 slots are always present and `null` until typed; they are carried here so a value that
+ * IS entered survives save/reload, and `null` is carried too so the shape does not depend on whether
+ * anyone has filled the form in yet.
  *
  * The five numbers and the stop list come from duties.normalizeRules(), so the shape the workspace
  * stores and the rules the engine applies are the SAME function's output: a limit the engine would
@@ -322,8 +351,53 @@ export function normalizeDutyRules(raw, allowedStopIds = null) {
         maxSpreadMin: rules.maxSpreadMin,
         breakMin: rules.breakMin,
         breakAfterMin: rules.breakAfterMin,
-        reliefStops
+        reliefStops,
+        // v18: pre-allocated, always present, `null` until somebody types a figure. The key being
+        // here is what makes the shape uniform for every workspace saved from v18 on; the VALUE
+        // being null is what keeps an old workspace from claiming a rule.
+        maxGapMin: rules.maxGapMin ?? null,
+        reliefStandMin: rules.reliefStandMin ?? null
     };
+}
+
+/**
+ * The persisted per-route pricing map, normalised.
+ *
+ *     normalizeRoutePricing(raw) -> { "opKey||routeKey": { costPerVehicleKm?, farePerPassenger? } }
+ *
+ * A route with no entry is UNPRICED, and an entry is only kept when it actually carries a usable
+ * figure: `costPerVehicleKm` must be finite and > 0 (a rate of nothing makes "recovery = revenue ÷
+ * cost" divide by zero), `farePerPassenger` must be finite and >= 0 (a free route is a decision, so
+ * 0 is a real price and must not be dropped). An empty entry is dropped entirely rather than stored
+ * as `{}`, so "has an entry" keeps meaning "the planner priced this route". Unknown fields are
+ * dropped: cost and recovery are DERIVED, and a stored derived figure would go stale the moment the
+ * bus-km or the ridership moved.
+ *
+ * Keys must name a route (two non-empty parts); a key that cannot is junk from a hand-edit, and it is
+ * dropped instead of being carried into the table where it would show up in no row.
+ */
+export function normalizeRoutePricing(raw) {
+    const out = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    for (const key of Object.keys(raw)) {
+        const parts = String(key).split('||');
+        if (parts.length !== 2 || !parts[0] || !parts[1]) continue;
+        const entry = raw[key];
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+        const clean = {};
+        const rate = Number(entry.costPerVehicleKm);
+        if (entry.costPerVehicleKm !== null && entry.costPerVehicleKm !== undefined && entry.costPerVehicleKm !== ''
+            && Number.isFinite(rate) && rate > 0) {
+            clean.costPerVehicleKm = rate;
+        }
+        const fare = Number(entry.farePerPassenger);
+        if (entry.farePerPassenger !== null && entry.farePerPassenger !== undefined && entry.farePerPassenger !== ''
+            && Number.isFinite(fare) && fare >= 0) {
+            clean.farePerPassenger = fare;
+        }
+        if (Object.keys(clean).length) out[key] = clean;
+    }
+    return out;
 }
 
 // Carry v9's per-route { start, end } onto the route's own end stops. The old pair meant "at the

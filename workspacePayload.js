@@ -11,7 +11,7 @@ import { normalizeDeterrence } from './demandmodel.js';
 import { normalizeOperatingModel } from './operatingModel.js';
 import { normalizeSegmentTimes } from './segmentTimes.js';
 import { normalizeObservations } from './observations.js';
-import { normalizeDutyRules, routeStopIdsIn } from './workspaceMigrations.js';
+import { normalizeDutyRules, normalizeRoutePricing, routeStopIdsIn } from './workspaceMigrations.js';
 
 export function buildWorkspacePayload() {
     // v7: persisted through the same normalisers the load path uses, so a saved
@@ -80,5 +80,11 @@ export function buildWorkspacePayload() {
     // blocks and duties are never written: they are recomputed from these rules on every read.
     const dutyRules = normalizeDutyRules(state.dutyRules, routeStopIdsIn(state.operators));
     if (dutyRules) payload.dutyRules = dutyRules;
+    // v18: per-route pricing, written the same conditional way and for the same reason. A workspace
+    // in which nobody has typed a rate has NO pricing key at all, so its payload still says "nothing
+    // priced here" instead of carrying an empty map that a reader could mistake for "priced at zero".
+    // Normalised on the way out, so an editor bug cannot persist a negative rate or a derived figure.
+    const routePricing = normalizeRoutePricing(state.routePricing);
+    if (Object.keys(routePricing).length) payload.routePricing = routePricing;
     return payload;
 }

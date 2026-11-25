@@ -70,7 +70,7 @@ export function migrateStopDatabase(stops) {
 // Re-exported so existing importers (workspace.js) keep working unchanged.
 // The import is separate from the re-export on purpose: `export ... from` does NOT
 // create a local binding, and this module calls the migration itself at line ~94.
-import { migrateWorkspacePayload, normalizeDutyRules, routeStopIdsIn } from './workspaceMigrations.js';
+import { migrateWorkspacePayload, normalizeDutyRules, normalizeRoutePricing, routeStopIdsIn } from './workspaceMigrations.js';
 import { applyPersistedOperatingModel } from './operatingModel.js';
 export { migrateWorkspacePayload };
 
@@ -216,6 +216,11 @@ export function applyHydratedWorkspace(parsed) {
     // uncalibrated defaults, so the payload itself is untouched (a v16 file loads byte-identically)
     // and nothing in the model can move: nothing but duties.js reads this block.
     state.dutyRules = normalizeDutyRules(parsed.dutyRules, routeStopIdsIn(state.operators));
+    // v18: per-route pricing. ABSENT READS AS EMPTY, which reads as [not priced] in the Routes table —
+    // a workspace that never priced a route keeps having priced none, and the migration did not add
+    // the key. A present map is repaired by the same normaliser the save path uses, so a hand-edited
+    // import can carry neither a zero rate nor a derived figure.
+    state.routePricing = normalizeRoutePricing(parsed.routePricing);
     // v7 operating model + v8 travel times, applied through the one shared function so this path
     // and the import button cannot drift apart again (they did: import dropped the vehicle library).
     applyPersistedOperatingModel(state, parsed);

@@ -20,7 +20,7 @@ import { routeDwell, describeDwell, setStopDwell, DEFAULT_DWELL_MINUTES, MAX_DWE
 import { SLOT_MINUTES, timeToMinutes, minutesToTime, DEFAULT_FLAT_WINDOW } from './demandProfiles.js';
 import { findVehicle, normalizeTargetLevel, resolveService } from './operatingModel.js';
 import { segmentRows, applySegmentTime, routesSharingLink } from './routeProfile.js';
-import { openEditor } from './editorShell.js';
+import { openEditor, editorHostHint } from './editorShell.js';
 import { escapeHtml } from './utils.js';
 import { saveWorkspace } from './persistence.js';
 import { openBusPreview } from './busPreview.js';
@@ -62,10 +62,21 @@ function blankService() {
     });
 }
 
-export function openScheduleEditor(preselect) {
+// `preselect` is a {opKey, routeKey} route or nothing; the options form (used by the Routes tab's
+// Route service view) is {host, onCancel, onSaved, preselect}.
+export function openScheduleEditor(preselect = null, options = {}) {
+    let host = options.host || null;
+    let onCancel = options.onCancel || null;
+    let onSaved = options.onSaved || null;
+    if (preselect && typeof preselect === 'object' && !preselect.opKey) {
+        ({ host = null, onCancel = null, onSaved = null } = preselect);
+        preselect = preselect.preselect || null;
+    }
     const routes = routeEntries();
     if (!routes.length) {
-        alert('There are no routes yet. Draw a route first, then give it a service.');
+        if (!editorHostHint(host, 'There are no routes yet. Draw a route on the map first, then give it a service.')) {
+            alert('There are no routes yet. Draw a route first, then give it a service.');
+        }
         return null;
     }
     const initial = preselect
@@ -92,6 +103,9 @@ export function openScheduleEditor(preselect) {
         title: '🕐 Route service',
         subtitle: 'Frequency and span for each route. All three entry methods produce the same timetable.',
         width: '940px',
+        host,
+        onCancel,
+        onSaved,
         draft,
         render: renderSchedule,
         validate: (d) => {

@@ -1,0 +1,118 @@
+// tabEditors.js — the editors that now live INSIDE a tab view (2.4.7 / Wave 4).
+//
+// Four editors used to be modals opened from the sidebar. They are now mounted in a view:
+//
+//   Routes · Route service          scheduleEditor.js   (frequency and span per route)
+//   Routes · Shifts                 dutyEditor.js       (shift rules and the plan they produce)
+//   Demand distribution · Trip timing  pulseEditor.js   (when each category's trips happen)
+//   Demand distribution · Days         dayTypeEditor.js (which pattern each category uses)
+//
+// Why a module instead of four calls in tabs.js: mounting must be IDEMPOTENT and ROUTE-AWARE. The
+// Route service and Shifts views describe the ACTIVE route, so a mount has to be replaced when the
+// planner selects another route — and must NOT be replaced when they merely switch tabs, because
+// that would silently throw away an unsaved draft. That bookkeeping is this file's only job; every
+// edit still runs through the editor's own Save (one mutator, one write).
+//
+// The mount is the SAME editor the modal path builds (editorShell.openEditor with a host), so a
+// hosted panel and a modal cannot drift apart in validation or in what Save writes.
+
+import { state } from './state.js';
+import { openScheduleEditor } from './scheduleEditor.js';
+import { openDutyEditor } from './dutyEditor.js';
+import { openPulseEditor } from './pulseEditor.js';
+import { openDayTypeEditor } from './dayTypeEditor.js';
+
+// viewKey -> { host, perRoute, open }. The key is `${tab}:${subview}`, the same pair the shell uses,
+// so a view renamed in SUBVIEWS fails loudly here instead of mounting nothing in silence.
+const MOUNTS = {
+    'routes:service': {
+        host: 'routeServiceHost',
+        perRoute: false, // the editor carries its own route selector
+        open: (host, ctx) => openScheduleEditor({ host, preselect: ctx.route, onCancel: () => remount('routes:service', ctx), onSaved: () => remount('routes:service', ctx) })
+    },
+    'routes:shifts': {
+        host: 'routeShiftsHost',
+        perRoute: true, // duties are per route (routeContext reads the active one)
+        open: (host) => openDutyEditor({ host, onCancel: () => remount('routes:shifts'), onSaved: () => remount('routes:shifts') })
+    },
+    'demandDistribution:timing': {
+        host: 'pulseEditorHost',
+        perRoute: false,
+        open: (host) => openPulseEditor(host, { onCancel: () => remount('demandDistribution:timing'), onSaved: () => remount('demandDistribution:timing') })
+    },
+    'demandDistribution:days': {
+        host: 'dayTypeEditorHost',
+        perRoute: false,
+        open: (host) => openDayTypeEditor(host, { onCancel: () => remount('demandDistribution:days'), onSaved: () => remount('demandDistribution:days') })
+    }
+};
+
+/** The host ids the page must carry, for a page check that the views really exist. */
+export const EDITOR_HOSTS = Object.fromEntries(Object.entries(MOUNTS).map(([key, def]) => [key, def.host]));
+
+const mounted = new Map(); // viewKey -> { editor, routeKey }
+
+function activeRouteParts() {
+    const opKey = state.activeOperatorName;
+    const routeKey = state.activeRouteName;
+    if (!opKey || !routeKey || !state.operators?.[opKey]?.routes?.[routeKey]) return null;
+    return { opKey, routeKey };
+}
+
+function routeSignature() {
+    const parts = activeRouteParts();
+    return parts ? `${parts.opKey}||${parts.routeKey}` : '';
+}
+
+function context() {
+    const parts = activeRouteParts();
+    return { route: parts, routeKey: parts ? `${parts.opKey}||${parts.routeKey}` : '' };
+}
+
+function remount(key, ctx) {
+    const def = MOUNTS[key];
+    if (!def) return;
+    const previous = mounted.get(key);
+    if (previous) {
+        mounted.delete(key);
+        try { previous.editor?.close?.(); } catch (e) { /* already gone */ }
+    }
+    const host = document.getElementById(def.host);
+    if (!host) return;
+    const editor = def.open(host, ctx || context());
+    if (editor) mounted.set(key, { editor, routeKey: def.perRoute ? routeSignature() : '' });
+}
+
+/**
+ * Mount the editor the active tab/view needs, if any. Called by the shell after every tab or
+ * sub-view switch. Mounting is idempotent: an editor that is still in the DOM for the same route
+ * is left alone, so its draft survives a tab switch. When the active route changes, a per-route
+ * editor is replaced — the alternative is a Shifts panel describing a route that is no longer
+ * selected, which is the one failure this bookkeeping exists to prevent.
+ */
+export function syncActiveEditors(tab, subview) {
+    if (typeof document === 'undefined') return;
+    const key = `${tab}:${subview}`;
+    const def = MOUNTS[key];
+    if (!def) return;
+    const host = document.getElementById(def.host);
+    if (!host) return;
+    const routeKey = def.perRoute ? routeSignature() : '';
+    const current = mounted.get(key);
+    if (current && current.routeKey === routeKey && current.editor?.overlay?.isConnected) return;
+    remount(key, context());
+}
+
+/** Close every hosted editor. The shell does not call this; a page test does, to leave no editor
+ *  behind between checks. */
+export function unmountAllEditors() {
+    for (const [key, entry] of mounted) {
+        try { entry.editor?.close?.(); } catch (e) { /* already gone */ }
+        mounted.delete(key);
+    }
+}
+
+/** Which views currently hold a live editor — used by a page check to prove a mount happened. */
+export function mountedEditorKeys() {
+    return [...mounted.keys()].filter((key) => mounted.get(key)?.editor?.overlay?.isConnected);
+}

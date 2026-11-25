@@ -26,7 +26,9 @@ import { saveWorkspace } from './persistence.js';
 
 function clone(value) { return JSON.parse(JSON.stringify(value)); }
 
-export function openDayTypeEditor() {
+// `host` mounts the editor inside a view (Demand distribution · Days) instead of an overlay.
+// `onCancel`/`onSaved` let that view re-mount itself from state after a revert or a save.
+export function openDayTypeEditor(host = null, { onCancel = null, onSaved = null } = {}) {
     const draft = {
         patterns: clone(state.patterns || []),
         defaultPatternId: state.defaultPatternId || DEFAULT_PATTERN_ID,
@@ -44,6 +46,9 @@ export function openDayTypeEditor() {
         title: '📅 Days',
         subtitle: 'Which categories run on a day, and which timing pattern each of them uses.',
         width: '900px',
+        host: typeof host === 'object' && host && host.nodeType === 1 ? host : (typeof host === 'string' ? host : null),
+        onCancel,
+        onSaved,
         draft,
         render: renderDayTypes,
         validate: (d) => {

@@ -22,12 +22,11 @@ import './routes.js';
 import './stops.js';
 import './workspace.js';
 import './drawing.js';
-// 2.4 operating model editors. Each is a self-contained modal that edits a DRAFT and
-// commits through normalizeOperatingModel, so an editor bug cannot half-change a workspace.
-import { openPulseEditor } from './pulseEditor.js';
-import { openDayTypeEditor } from './dayTypeEditor.js';
+// 2.4 operating model editors. Each edits a DRAFT and commits through normalizeOperatingModel, so an
+// editor bug cannot half-change a workspace. The pulse, day-type and schedule editors are mounted by
+// tabEditors.js inside their tab views (Wave 4), so app.js no longer imports them; the vehicle editor
+// is still a dialog opened from the sidebar.
 import { openVehicleEditor } from './vehicleEditor.js';
-import { openScheduleEditor } from './scheduleEditor.js';
 import { initSimulationPanel } from './simulationPanel.js';
 import { initPeriodSelector } from './periodSelector.js';
 import { registerSaveState } from './persistence.js';
@@ -281,7 +280,6 @@ function openGlobalCalibrationModal() {
     calibOpenB0 = state.sliders?.b0 ?? 1.5;
     calibPreviewActive = false;
     populateGlobalCalibration();
-    document.getElementById('globalCalibrationModal').classList.add('show');
 }
 
 function closeGlobalCalibrationModal() {
@@ -290,10 +288,8 @@ function closeGlobalCalibrationModal() {
         drawAllRoutes(); recalculateModel(); syncSlidersToDOM();
     }
     calibPreviewActive = false;
-    document.getElementById('globalCalibrationModal').classList.remove('show');
 }
 
-document.getElementById('openGlobalCalibrationBtn')?.addEventListener('click', openGlobalCalibrationModal);
 document.getElementById('closeGlobalCalibrationBtn')?.addEventListener('click', closeGlobalCalibrationModal);
 
 document.getElementById('calibPreviewBtn')?.addEventListener('click', () => {
@@ -315,7 +311,6 @@ document.getElementById('calibrateWorkspaceBtn')?.addEventListener('click', () =
     state.sliders.b0 = clamped;
     calibPreviewActive = false;
     drawAllRoutes(); recalculateModel(); syncSlidersToDOM(); saveState();
-    document.getElementById('globalCalibrationModal').classList.remove('show');
 });
 
 document.getElementById('calibResetBtn')?.addEventListener('click', () => {
@@ -348,18 +343,27 @@ document.getElementById('deselectRouteBtn')?.addEventListener('click', () => {
 document.getElementById('colorModeSelect')?.addEventListener('change', (e) => { state.globalColorMode = e.target.value; drawAllRoutes(); saveState(); });
 document.getElementById('catchmentToggle')?.addEventListener('change', (e) => { state.showCatchment = e.target.checked; drawAllRoutes(); saveState(); });
 document.getElementById('inventoryToggle')?.addEventListener('change', (e) => { state.inventoryMode = e.target.checked; drawAllRoutes(); saveState(); });
-document.getElementById('openCalibrationBtn')?.addEventListener('click', () => {
-    syncSlidersToDOM();
-    document.getElementById('calibrationModal').classList.add('show');
+// Wave 4: both calibration surfaces are TAB VIEWS now (Calibration › Calibrate model / Ridership
+// calibration). The sidebar buttons carry data-tab-target instead of opening an overlay, and tabs.js
+// calls this hook whenever the tab or one of its views becomes active. The work each modal used to do
+// on OPEN stays here, in one place: a preview must start from the committed b0, and the ridership list
+// must be rebuilt from state (it is a live edit surface).
+window.onCalibrationView = (view) => {
+    if (view === 'model') { syncSlidersToDOM(); return; }
+    if (view === 'ridership') openGlobalCalibrationModal();
+};
+// The observation editor keeps its dialog: it is an entry form for one departure, not a view.
+document.getElementById('openObservedLoadsBtn')?.addEventListener('click', () => {
+    if (state.isViewingShared) return;
+    window.openObservationEditor?.();
 });
-document.getElementById('closeCalibrationBtn')?.addEventListener('click', () => { document.getElementById('calibrationModal').classList.remove('show'); });
 // 2.4 operating model. Nothing here changes a demand number yet (2.4.2 does that), so these
 // buttons are safe to use on a live workspace: they describe the day and the fleet, and the
 // model keeps computing exactly what it computed before.
-document.getElementById('openPulseEditorBtn')?.addEventListener('click', openPulseEditor);
-document.getElementById('openDayTypeEditorBtn')?.addEventListener('click', openDayTypeEditor);
+// Wave 4: Trip timing and Days are now views (Demand distribution tab) and Route service is a view
+// (Routes tab). Their sidebar buttons carry data-tab-target/data-subview-target, which tabs.js
+// handles, and tabEditors.js mounts the editors inside those views. Vehicles stays a dialog.
 document.getElementById('openVehicleEditorBtn')?.addEventListener('click', openVehicleEditor);
-document.getElementById('openScheduleEditorBtn')?.addEventListener('click', () => openScheduleEditor());
 // The sidebar clock and the vehicles it draws. Created here, after the map exists, because it
 // needs Leaflet — which it loads lazily so the editors stay map-free.
 initSimulationPanel();
