@@ -519,6 +519,57 @@ th { background: #f1f3f5; font-weight: 600; color: #495057; }
     border: 1px solid #ced4da; border-radius: 6px; box-sizing: border-box; }
 .inline-editor .editor-actions { display: flex; gap: 8px; justify-content: flex-end; }
 .inline-editor .editor-actions button { width: auto; padding: 7px 14px; }
+
+/* ── Days + Trip timing, merged ──────────────────────────────────────────────────
+   ONE framed surface, two panes: the day type on the left (its list is still the spine)
+   and the timing curve those patterns draw on the right. The two inline editors keep
+   their own DOM, draft, validation and Save; this only arranges them. Each editor's own
+   two-column body collapses to one column inside its pane, because a 210px rail inside a
+   ~400px pane would leave the detail unusable. There is deliberately no max-height or
+   overflow here: the tab panel stays the ONE scroll container. */
+.merged-day-view { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    border: 1px solid #dee2e6; border-radius: 8px; background: #fff; }
+.merged-day-col { min-width: 0; padding: 14px 16px; }
+.merged-day-col + .merged-day-col { border-left: 1px solid #e9ecef; }
+.merged-day-view .inline-editor { border: 0; border-radius: 0; padding: 0; background: transparent; }
+.merged-day-view .editor-cols { flex-direction: column; align-items: stretch; gap: 10px; }
+.merged-day-view .editor-col-left { width: auto; flex: 0 0 auto; }
+/* The editor head is a row for a rail beside the title; in a pane the note goes UNDER the
+   title and takes the pane's width, or a long note overflows the column it belongs to. */
+.merged-day-view .inline-editor-head { flex-direction: column; align-items: stretch; gap: 6px; }
+/* A day/pattern list is a choice, so it wraps into rows instead of becoming a second
+   scroll box competing with the tab panel. */
+.merged-day-view .pattern-list { flex-direction: row; flex-wrap: wrap; gap: 6px; }
+.merged-day-view .pattern-row { width: auto; flex: 0 1 auto; }
+/* The 150px global select minimum was sized for a full-width editor; inside a pane it
+   would push the day table and the block table past the edge. A fixed table layout then
+   guarantees the table fits the pane; a long pattern name is truncated in the closed
+   select and still readable when the list opens, rather than widening the pane. */
+.merged-day-view .block-table { table-layout: fixed; width: 100%; }
+.merged-day-view .block-table th, .merged-day-view .block-table td { overflow-wrap: anywhere; }
+.merged-day-view .block-table select, .merged-day-view .place-bar select { min-width: 0; }
+.merged-day-view .block-table select, .merged-day-view .block-table input[type="time"] { width: 100%; }
+.merged-day-col-days .block-table th:nth-child(1) { width: 26%; }
+.merged-day-col-days .block-table th:nth-child(2) { width: 18%; }
+.merged-day-col-days .block-table th:nth-child(3) { width: 32%; }
+.merged-day-col-days .block-table th:nth-child(4) { width: 24%; }
+/* The 13px editor select was sized for a full-width pane; one step down fits the whole
+   "— inherit —" state in the column, and the "What it uses" cell still spells the pattern out. */
+.merged-day-col-days .block-table select { font-size: 11px; padding: 3px 4px; }
+/* "GENERATES" does not fit the checkbox column at the 10px header size; one step down keeps
+   the word whole instead of letting the break-anywhere rule split it into GENERATE / S. */
+.merged-day-col-days .block-table th { font-size: 9px; overflow-wrap: normal; }
+.merged-day-col-timing .block-table th:nth-child(1) { width: 30px; }
+.merged-day-col-timing .block-table th:nth-child(2),
+.merged-day-col-timing .block-table th:nth-child(3) { width: 27%; }
+.merged-day-col-timing .block-table th:nth-child(4) { width: 28%; }
+.merged-day-col-timing .block-table th:nth-child(5) { width: 34px; }
+@media (max-width: 1240px) {
+    /* A narrow window stacks the panes rather than squeezing both into half a screen.
+       A laptop (1280px and up) still reads the two halves side by side. */
+    .merged-day-view { grid-template-columns: minmax(0, 1fr); }
+    .merged-day-col + .merged-day-col { border-left: 0; border-top: 1px solid #e9ecef; }
+}
 .editor-banner { font-size: 11px; color: #664d03; background: #fff3cd; border-left: 3px solid #ffc107;
     padding: 6px 8px; border-radius: 4px; }
 

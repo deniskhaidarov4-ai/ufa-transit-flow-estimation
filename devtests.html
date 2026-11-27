@@ -4395,23 +4395,30 @@ async function tabShellSuites() {
         return 'empty fleet is a sentence · 2 vehicles · peak dash with reason · null last both ways';
     });
 
-    // Ruling 7: Trip timing and Days are views now, and the sidebar buttons open those views instead
-    // of a dialog. Every control that used to open a modal is checked for the data attributes tabs.js
-    // reads, because a button that still opened an overlay would leave the view empty.
-    check('tab shell', 'Demand distribution carries Trip timing and Days, and the sidebar switches there', () => {
+    // Ruling 7, revised: Days and Trip timing are ONE view now - the day type is the spine and its
+    // timing curve sits beside it - because they describe the same day and a tab between them made a
+    // planner switch back and forth to answer one question. Both editors are mounted in that one panel,
+    // so no control was dropped on the way; the sidebar buttons land on it.
+    check('tab shell', 'Days and Trip timing are one view, with both editors in it and the sidebar landing there', () => {
         applyTab(stage, 'demandDistribution');
         const nav = stage.querySelector('#tabPanel-demandDistribution [data-subview-group="demandDistribution"]');
         assert(nav, 'Demand distribution has no sub-view group');
         const buttons = [...nav.querySelectorAll('.subview-btn')].map((b) => b.dataset.subview);
-        assert(buttons.join(',') === 'timing,days', `Demand distribution views: ${buttons.join(',')}`);
+        assert(buttons.join(',') === 'days', `Demand distribution views: ${buttons.join(',')}`);
         const initial = [...stage.querySelectorAll('#tabPanel-demandDistribution .subview-panel.is-active')].map((panel) => panel.dataset.subview);
         assert(initial.join(',') === SUBVIEW_DEFAULTS.demandDistribution, `demandDistribution opens on ${initial.join(',')}`);
-        assert(stage.querySelector('#pulseEditorHost')?.closest('.subview-panel')?.dataset.subview === 'timing',
-            'Trip timing has no editor host');
+        assert(stage.querySelectorAll('#tabPanel-demandDistribution .subview-panel').length === 1,
+            'the merge left more than one panel, so one of them is unreachable');
+        // Both editors in the SAME panel is the whole point: a merge that merely retitles two tabs
+        // would still make the planner switch.
+        assert(stage.querySelector('#pulseEditorHost')?.closest('.subview-panel')?.dataset.subview === 'days',
+            'the trip-timing editor is not in the merged view');
         assert(stage.querySelector('#dayTypeEditorHost')?.closest('.subview-panel')?.dataset.subview === 'days',
-            'Days has no editor host');
+            'the day-type editor is not in the merged view');
+        assert(stage.querySelector('#pulseEditorHost')?.closest('.subview-panel') === stage.querySelector('#dayTypeEditorHost')?.closest('.subview-panel'),
+            'the two editors ended up in different panels');
         const retargeted = [
-            ['openPulseEditorBtn', 'demandDistribution', 'timing'],
+            ['openPulseEditorBtn', 'demandDistribution', 'days'],
             ['openDayTypeEditorBtn', 'demandDistribution', 'days'],
             ['openCalibrationBtn', 'calibration', 'model'],
             ['openGlobalCalibrationBtn', 'calibration', 'ridership'],

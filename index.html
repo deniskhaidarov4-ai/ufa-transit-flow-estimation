@@ -345,8 +345,8 @@
         <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
         <label style="font-size: 12px; text-transform: uppercase; color: #6c757d;">Operating model</label>
         <div style="display: flex; gap: 10px; margin-top: 5px;">
-            <button id="openPulseEditorBtn" class="action-btn secondary" data-tab-target="demandDistribution" data-subview-target="timing" style="flex:1; padding: 10px;" title="When each category's trips happen through the day">🕗 Trip timing</button>
-            <button id="openDayTypeEditorBtn" class="action-btn secondary" data-tab-target="demandDistribution" data-subview-target="days" style="flex:1; padding: 10px;" title="Which categories run on a day, and which pattern each uses">📅 Days</button>
+            <button id="openPulseEditorBtn" class="action-btn secondary" data-tab-target="demandDistribution" data-subview-target="days" style="flex:1; padding: 10px;" title="When each category's trips happen through the day — the day's timetable and its timing are one view">🕗 Trip timing</button>
+            <button id="openDayTypeEditorBtn" class="action-btn secondary" data-tab-target="demandDistribution" data-subview-target="days" style="flex:1; padding: 10px;" title="Which categories run on a day, and which pattern each uses — the day's timetable and its timing are one view">📅 Days</button>
         </div>
         <div style="display: flex; gap: 10px; margin-top: 5px;">
             <button id="openVehicleEditorBtn" class="action-btn secondary" style="flex:1; padding: 10px;" title="Seats and capacity of each vehicle">🚌 Vehicles</button>
@@ -805,18 +805,25 @@
                     <header class="view-head">
                         <div>
                             <h2>Demand distribution</h2>
-                            <div class="view-note">When the trips happen (patterns) and which categories run on a day (day types). Both are assumptions about the shape of the day, not measurements of it.</div>
+                            <div class="view-note">ONE page for the shape of the day: pick the day type on the left and its timetable — which categories run, on which pattern — sits next to the timing curve those patterns draw. Both are assumptions about the shape of the day, not measurements of it.</div>
                         </div>
                     </header>
+                    <!-- Days + Trip timing are ONE view. The day type is the spine (left half), and the
+                         timing curve those patterns draw is read beside it (right half). Both editors
+                         keep their own draft, validation and Save; the tabEditors.js mount table still
+                         keys them by the retired view ids, and tabs.js asks for both. -->
                     <nav class="subview-nav" data-subview-group="demandDistribution" aria-label="Demand distribution view">
-                        <button class="subview-btn is-active" data-subview="timing" role="tab" aria-selected="true">Trip timing</button>
-                        <button class="subview-btn" data-subview="days" role="tab" aria-selected="false">Days</button>
+                        <button class="subview-btn is-active" data-subview="days" role="tab" aria-selected="true">Days &amp; trip timing</button>
                     </nav>
-                    <div class="subview-panel is-active" data-subview="timing" role="tabpanel" aria-label="Trip timing">
-                        <div id="pulseEditorHost" class="editor-host"><div class="view-note">Loading the trip timing editor…</div></div>
-                    </div>
-                    <div class="subview-panel" data-subview="days" role="tabpanel" aria-label="Days" aria-hidden="true">
-                        <div id="dayTypeEditorHost" class="editor-host"><div class="view-note">Loading the days editor…</div></div>
+                    <div class="subview-panel is-active" data-subview="days" role="tabpanel" aria-label="Days and trip timing">
+                        <div class="merged-day-view">
+                            <div class="merged-day-col merged-day-col-days">
+                                <div id="dayTypeEditorHost" class="editor-host"><div class="view-note">Loading the days editor…</div></div>
+                            </div>
+                            <div class="merged-day-col merged-day-col-timing">
+                                <div id="pulseEditorHost" class="editor-host"><div class="view-note">Loading the trip timing editor…</div></div>
+                            </div>
+                        </div>
                     </div>
                 </div>
             </section>
