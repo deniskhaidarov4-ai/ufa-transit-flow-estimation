@@ -421,6 +421,17 @@
                         <button class="subview-btn" data-subview="shifts" role="tab" aria-selected="false">Shifts</button>
                     </nav>
 
+                    <!-- v19 (owner, 2026-02-20): every Routes sub-view remembers ITS OWN route. The
+                         choice is persisted per sub-view in `state.activeRouteBySubview`, so switching
+                         from Capacity to Service no longer resets the route the planner was reading.
+                         The map's own selection stays `state.activeRouteName`; this control follows it
+                         until a sub-view picks a route of its own, and the note says which is in force. -->
+                    <div class="subview-route-bar" id="routesSubviewRouteBar">
+                        <label class="field-label" for="routesSubviewRoute">Route</label>
+                        <select id="routesSubviewRoute" data-subview-route-group="routes"></select>
+                        <span class="hint small" id="routesSubviewRouteNote"></span>
+                    </div>
+
                     <div class="subview-panel is-active" data-subview="capacity" role="tabpanel" aria-label="Capacity and demand">
                         <!-- 2.4.4 / v18: two kinds of money, deliberately separate.
                              The per-route pair typed in the table below is SAVED in the workspace

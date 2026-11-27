@@ -89,7 +89,7 @@ import { getMercatorY, getCellRowFloat, getCellColFloat, getCellIndexAt, getCell
 import { loadPopulationGrid, getRawJSONPopulation } from './grid.js';
 import { loadBaselineGrid, computeEffectiveGrids, getBaselineData } from './baseline.js';
 import { state, SCHEMA_VERSION, POI_CATEGORIES, DEFAULT_GHOST_POP_SCALE, defaultGhostPopScale, normalizeGhostPopScale, ghostScaleFor, ghostScaleSignature } from './state.js';
-import { migrateWorkspacePayload, migrationVersions, normalizeDutyRules, routeStopIdsIn } from './workspaceMigrations.js';
+import { migrateWorkspacePayload, migrationVersions, normalizeDutyRules, normalizeCostAssumptions, normalizeActiveRouteBySubview, routeStopIdsIn } from './workspaceMigrations.js';
 import { FARE_COLLECTION_MODES, DEFAULT_FARE_COLLECTION, normalizeFareCollection, fareSeconds, dwellSeconds, dwellMinutesPerRun, perRunCounts, dwellMapFromFlows } from './dwellModel.js';
 import { localAttraction, neighbourAttraction } from './attractionMath.js';
 import { buildTourProductions, buildOriginTours, streamOriginTours, buildTourMatrix, tourMatrixToOneWay, sumMatrix, effectiveTripRate, deterrenceWeight, resolveDeterrence, DEFAULT_DETERRENCE } from './demandmodel.js';
@@ -2378,8 +2378,8 @@ check('schema v11', 'fleet-derived service is additive: a stored service gains o
 check('schema v10', 'standing time moves onto the end stops, and nothing else moves', () => {
     // The version pins move with every schema bump (v17 pinned 16, v18 pins 17): what this check is
     // about is that each step's own payload transform is additive, not the current version number.
-    assert(SCHEMA_VERSION === 18, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 18`);
-    assert(JSON.stringify(migrationVersions()) === '[4,5,6,7,8,9,10,11,12,13,14,15,16,17]', `migrations ${JSON.stringify(migrationVersions())}`);
+    assert(SCHEMA_VERSION === 19, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 19`);
+    assert(JSON.stringify(migrationVersions()) === '[4,5,6,7,8,9,10,11,12,13,14,15,16,17,18]', `migrations ${JSON.stringify(migrationVersions())}`);
 
     const before = {
         schemaVersion: 9,
@@ -2556,8 +2556,8 @@ check('schema v16', 'the observed loads get a home, and a workspace without one 
     // them with the projection. The compatibility promise is the v15 one, for the same reason: an
     // old payload has NO observations, so it must not gain a key — its load is byte-identical and no
     // model number can move, because nothing in the model reads the table.
-    // (v18 pins this to 18 — the observation table itself still behaves exactly as below.)
-    assert(SCHEMA_VERSION === 18, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 18`);
+    // (v19 pins this to 19 — the observation table itself still behaves exactly as below.)
+    assert(SCHEMA_VERSION === 19, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 19`);
 
     const legacy = migrateWorkspacePayload({
         schemaVersion: 15,
@@ -4625,24 +4625,24 @@ async function wireSuites() {
     });
 
     // ── v18: per-route pricing, through the seam the cost column reads ──
-    // The session figures are a FALLBACK for routes nobody has priced; a route's own saved pair wins.
-    // The last line of defence is that the two are never mixed, because a recovery figure built from
-    // a stored rate and a browser-local fare would be untraceable.
-    check('schema v18', 'an unpriced route stays unpriced even with the session fallback set', () => {
+    // The fallback pair (v19: also saved) covers routes nobody has priced; a route's own saved pair
+    // wins. The last line of defence is that the two are never mixed, because a recovery figure built
+    // from a stored rate and a different fallback fare would be untraceable.
+    check('schema v18', 'an unpriced route stays unpriced even with the fallback set', () => {
         state.routePricing = {};
         setCostAssumptions({ costPerVehicleKm: 95, farePerPassenger: 30 });
         assert(getRoutePricing('op', '39') === null, 'a route with no saved figures reported a price');
         assert(getRoutePricingRaw('op', '39') === null, 'a route with no saved figures has a stored entry');
         const fallback = assumptionsForRoute('op', '39');
-        assert(fallback.ok === true && fallback.source === 'session', `fallback source ${fallback.source}`);
+        assert(fallback.ok === true && fallback.source === 'fallback', `fallback source ${fallback.source}`);
 
-        // Half an entry is not a price. The session fare must NOT complete the stored rate.
+        // Half an entry is not a price. The fallback fare must NOT complete the stored rate.
         setRoutePricing('op', '39', { costPerVehicleKm: 120 });
         assert(getRoutePricing('op', '39') === null, 'a rate with no saved fare was priced');
-        assert(assumptionsForRoute('op', '39').source === 'session', 'a half entry was mixed with the session fallback');
+        assert(assumptionsForRoute('op', '39').source === 'fallback', 'a half entry was mixed with the fallback pair');
         const priced = routeOperatingCost('op', '39', capacityReport);
         assert(priced.ok === true && priced.inputs.costPerVehicleKm === 95, 'the fallback did not price the route');
-        return 'no entry -> session fallback · half entry -> unpriced, never mixed';
+        return 'no entry -> fallback · half entry -> unpriced, never mixed';
     });
 
     check('schema v18', 'a saved pair is the route\'s own price, and the cost cell says so', () => {
@@ -4653,7 +4653,7 @@ async function wireSuites() {
         const result = routeOperatingCost('op', '39', capacityReport);
         assert(result.ok === true, `the saved pair was refused: ${result.reason}`);
         assert(result.pricingSource === 'route', `pricing source ${result.pricingSource}`);
-        assert(result.inputs.costPerVehicleKm === 120 && result.inputs.farePerPassenger === 40, 'the saved pair did not win over the session figures');
+        assert(result.inputs.costPerVehicleKm === 120 && result.inputs.farePerPassenger === 40, 'the saved pair did not win over the fallback pair');
         assert(Math.abs(result.cost - result.vehicleKm * 120) < 1e-9, 'the cost is not vehicle-km x the SAVED rate');
 
         const previousSeam = window.getRouteOperatingCost;
@@ -4684,7 +4684,7 @@ async function wireSuites() {
 
     check('schema v18', 'the price round-trips through the saved payload, and clearing it removes the entry', () => {
         const payload = JSON.parse(JSON.stringify(buildWorkspacePayload()));
-        assert(payload.schemaVersion === 18, `payload schema ${payload.schemaVersion}`);
+        assert(payload.schemaVersion === SCHEMA_VERSION, `payload schema ${payload.schemaVersion}`);
         assert(payload.routePricing && payload.routePricing['op||39'], `the payload carries no price: ${JSON.stringify(payload.routePricing)}`);
         assert(payload.routePricing['op||39'].costPerVehicleKm === 120 && payload.routePricing['op||39'].farePerPassenger === 40,
             `persisted pair ${JSON.stringify(payload.routePricing['op||39'])}`);
@@ -4701,6 +4701,67 @@ async function wireSuites() {
         const after = JSON.parse(JSON.stringify(buildWorkspacePayload()));
         assert(!('routePricing' in after), `an empty map was written: ${JSON.stringify(after.routePricing)}`);
         return 'saved -> payload -> reload unchanged · clearing both removes the entry';
+    });
+
+    // ── v19: the fallback pair and the per-sub-view route choice stop being session state ──
+    // Owner, 2026-02-20: "our Cost assumptions fallback must be saved in the workspace" and "we need to
+    // be able to choose an active route in each of four sub-tabs … and it must be persistent". Both are
+    // VIEW state: neither feeds a model function, which is what makes the bump arithmetic-neutral.
+    check('schema v19', 'a v18 payload gains no fallback pair and no route memory, and stays idempotent', () => {
+        const legacy = { schemaVersion: 18, operators: { Op: { routes: { '39': { stopRefs: [] } } } } };
+        const before = JSON.stringify(legacy);
+        const after = migrateWorkspacePayload(legacy);
+        assert(!('costAssumptions' in after), 'the migration invented a cost fallback');
+        assert(!('activeRouteBySubview' in after), 'the migration invented a route choice');
+        assert(after.schemaVersion === SCHEMA_VERSION, `schemaVersion ${after.schemaVersion}`);
+        assert(JSON.stringify(after.operators) === JSON.stringify(JSON.parse(before).operators), 'the migration moved a route');
+        const twice = migrateWorkspacePayload(JSON.parse(JSON.stringify(after)));
+        assert(JSON.stringify(twice) === JSON.stringify(after), 'the migration is not idempotent');
+        return 'no fallback · no route memory · idempotent';
+    });
+
+    check('schema v19', 'a typed fallback pair is repaired on load, and a pair of nulls is dropped', () => {
+        const repaired = normalizeCostAssumptions({ costPerVehicleKm: 0, farePerPassenger: 45, junk: 1 });
+        assert(repaired && repaired.costPerVehicleKm === null && repaired.farePerPassenger === 45, `repaired ${JSON.stringify(repaired)}`);
+        assert(!('junk' in repaired), 'an unknown field was carried into the workspace');
+        assert(normalizeCostAssumptions({ costPerVehicleKm: 0, farePerPassenger: '' }) === null, 'a pair of blanks was stored');
+        assert(normalizeCostAssumptions(null) === null, 'null was stored as a pair');
+        // A FREE fare is a decision and must survive; a zero or negative RATE is not (recovery = revenue / cost).
+        const payload = migrateWorkspacePayload({ schemaVersion: 18, costAssumptions: { costPerVehicleKm: -3, farePerPassenger: 0 } });
+        assert(payload.costAssumptions.farePerPassenger === 0, 'a free fare (0) was dropped as if it were blank');
+        assert(payload.costAssumptions.costPerVehicleKm === null, 'a negative rate was kept');
+        return 'rate > 0 · fare >= 0 · blanks dropped · nulls dropped';
+    });
+
+    check('schema v19', 'a remembered sub-view route must still exist, and only the four Routes views count', () => {
+        const operators = { Op: { routes: { '39': {}, '48': {} } } };
+        const clean = normalizeActiveRouteBySubview({
+            capacity: 'Op||39', segment: 'Op||gone', service: 'Op||48', shifts: 'nope', stats: 'Op||39'
+        }, operators);
+        assert(JSON.stringify(clean) === JSON.stringify({ capacity: 'Op||39', service: 'Op||48' }), `clean ${JSON.stringify(clean)}`);
+        assert(Object.keys(normalizeActiveRouteBySubview({}, operators)).length === 0, 'an empty map gained a key');
+        assert(Object.keys(normalizeActiveRouteBySubview({ capacity: 'Op||39' }, {})).length === 0, 'a route kept with no operator to hold it');
+        return 'valid kept · deleted route dropped · unknown sub-view dropped';
+    });
+
+    check('schema v19', 'the fallback survives a save and a reload, and prices a route without its own figures', () => {
+        state.routePricing = {};
+        setCostAssumptions({ costPerVehicleKm: 95, farePerPassenger: 30 });
+        const payload = JSON.parse(JSON.stringify(buildWorkspacePayload()));
+        assert(payload.costAssumptions && payload.costAssumptions.costPerVehicleKm === 95,
+            `the payload carries no fallback: ${JSON.stringify(payload.costAssumptions)}`);
+        const reloaded = migrateWorkspacePayload(JSON.parse(JSON.stringify(payload)));
+        assert(reloaded.costAssumptions.costPerVehicleKm === 95 && reloaded.costAssumptions.farePerPassenger === 30,
+            `the pair did not round-trip: ${JSON.stringify(reloaded.costAssumptions)}`);
+        // A workspace must never claim a figure nobody typed.
+        setCostAssumptions({ costPerVehicleKm: '', farePerPassenger: '' });
+        assert(!('costAssumptions' in buildWorkspacePayload()), 'a cleared pair was still written');
+        // And the price it produces says WHICH pair was used: 'fallback', never a saved figure it is not.
+        setCostAssumptions({ costPerVehicleKm: 95, farePerPassenger: 30 });
+        const priced = routeOperatingCost('op', '39', capacityReport);
+        assert(priced.ok === true && priced.pricingSource === 'fallback', `pricing source ${priced && priced.pricingSource}`);
+        assert(Math.abs(priced.cost - priced.vehicleKm * 95) < 1e-9, 'the cost is not vehicle-km x the saved fallback rate');
+        return 'pair saved · reloaded · cleared · priced as fallback';
     });
 
 
@@ -5252,7 +5313,7 @@ check('schema v17', 'the shift rules get a home, and a workspace without one loa
     // The compatibility promise is the v15/v16 one: an old payload has NO duty rules, so it must not
     // gain a block — a v16 file loads byte-identically and runs on the engine's defaults in memory,
     // which is what makes this bump arithmetic-neutral (nothing in the model reads the rules at all).
-    assert(SCHEMA_VERSION === 18, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 18`);
+    assert(SCHEMA_VERSION === 19, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 19`);
 
     const legacy = migrateWorkspacePayload({ schemaVersion: 16, stopDatabase: {}, operators: {} });
     assert(legacy.schemaVersion === SCHEMA_VERSION, `schemaVersion ${legacy.schemaVersion}`);

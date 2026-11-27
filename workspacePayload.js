@@ -11,7 +11,13 @@ import { normalizeDeterrence } from './demandmodel.js';
 import { normalizeOperatingModel } from './operatingModel.js';
 import { normalizeSegmentTimes } from './segmentTimes.js';
 import { normalizeObservations } from './observations.js';
-import { normalizeDutyRules, normalizeRoutePricing, routeStopIdsIn } from './workspaceMigrations.js';
+import {
+    normalizeDutyRules,
+    normalizeRoutePricing,
+    normalizeCostAssumptions,
+    normalizeActiveRouteBySubview,
+    routeStopIdsIn
+} from './workspaceMigrations.js';
 
 export function buildWorkspacePayload() {
     // v7: persisted through the same normalisers the load path uses, so a saved
@@ -86,5 +92,16 @@ export function buildWorkspacePayload() {
     // Normalised on the way out, so an editor bug cannot persist a negative rate or a derived figure.
     const routePricing = normalizeRoutePricing(state.routePricing);
     if (Object.keys(routePricing).length) payload.routePricing = routePricing;
+    // v19: the fallback pair, written ONLY once somebody has typed one of the two figures. A pair of
+    // nulls is "nothing typed", and writing it would make a blank workspace claim a fallback it never
+    // had. A half-typed pair is written with the other half null: the reader requires both for a
+    // price, so a lone rate still prices nothing and says so.
+    const costAssumptions = normalizeCostAssumptions(state.costAssumptions);
+    if (costAssumptions) payload.costAssumptions = costAssumptions;
+    // v19: which route each Routes sub-view was last looking at. Written only when at least one
+    // sub-view has a remembered choice; a fresh workspace carries no map, and the sub-views follow
+    // the map's own active route exactly as they did before this field existed.
+    const activeRouteBySubview = normalizeActiveRouteBySubview(state.activeRouteBySubview, state.operators);
+    if (Object.keys(activeRouteBySubview).length) payload.activeRouteBySubview = activeRouteBySubview;
     return payload;
 }

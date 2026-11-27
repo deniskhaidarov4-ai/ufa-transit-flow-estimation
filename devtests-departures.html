@@ -416,6 +416,30 @@ async function run() {
         return "a1,a2,a3 → a3,a2,a1 · departures unchanged";
     });
 
+    await record("a route with a single start point says so instead of offering a dead button", () => {
+        // Owner, 2026-02-20: "the Start point button is inactive in the Route service sub-tab's
+        // Departures section". The root cause was a closed loop whose only end stop is its own terminus:
+        // runStartPoints() then returns ONE candidate, so the chip could never change anything. It is now
+        // rendered disabled with the reason, instead of looking clickable and doing nothing.
+        state.operators.Op.routes["Route One Start"] = {
+            name: "Route One Start",
+            speedKmH: 18,
+            stopRefs: [{ id: "c1", isEndStop: true }, { id: "a1" }, { id: "c1" }],
+            service: { base: { mode: "timetable", departures: [400], span: [400, 1200], vehicleId: "v1" }, byDayType: {} }
+        };
+        try {
+            mount("Route One Start");
+            const chips = [...host.querySelectorAll(`[data-act="start-point"]`)].filter(el => el.closest("#departureEditorModal"));
+            assert(chips.length === 1, `a single start point must be offered once, got ${chips.length}`);
+            assert(chips[0].disabled, "the single start point must be disabled, not a button that does nothing");
+            assert(chips[0].getAttribute("aria-disabled") === "true", "the disabled chip must say so for a screen reader");
+            assert(/single end stop/i.test(host.querySelector("#departureEditorModal").textContent), "the pane must say why it cannot act");
+        } finally {
+            delete state.operators.Op.routes["Route One Start"];
+        }
+        return "one chip · disabled · reason given";
+    });
+
     await record("switching route keeps the unsaved edits of the route you left", () => {
         mount("Route A");
         typeInto(cells()[0], "05:55");

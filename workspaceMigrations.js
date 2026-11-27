@@ -194,6 +194,27 @@ const PAYLOAD_MIGRATIONS = {
         if (Object.keys(clean).length) payload.routePricing = clean;
         else delete payload.routePricing;
         return payload;
+    },
+    // v18 -> v19: the Routes tab stops losing what a planner typed (owner, 2026-02-20). The cost
+    // fallback pair and the per-sub-view route choice become workspace data. BOTH stay ABSENT when
+    // the payload has neither, so a v18 file loads with exactly the state it had (the cost inputs
+    // blank, the sub-views following the map's active route) and gains no claim it never made. A key
+    // that IS there is repaired to the legal shape: a fallback pair of two nulls is dropped (it says
+    // nothing), a route choice that names a route this workspace no longer has is dropped, and junk
+    // is dropped rather than carried into a control that would show a route that is not there.
+    18: (payload) => {
+        if (!payload || typeof payload !== 'object') return payload;
+        if ('costAssumptions' in payload) {
+            const clean = normalizeCostAssumptions(payload.costAssumptions);
+            if (clean) payload.costAssumptions = clean;
+            else delete payload.costAssumptions;
+        }
+        if ('activeRouteBySubview' in payload) {
+            const clean = normalizeActiveRouteBySubview(payload.activeRouteBySubview, payload.operators);
+            if (Object.keys(clean).length) payload.activeRouteBySubview = clean;
+            else delete payload.activeRouteBySubview;
+        }
+        return payload;
     }
 };
 
@@ -292,6 +313,21 @@ export function migrateWorkspacePayload(parsed) {
         const clean = normalizeRoutePricing(parsed.routePricing);
         if (Object.keys(clean).length) parsed.routePricing = clean;
         else delete parsed.routePricing;
+    }
+    // v19: the same repair-on-every-load-path rule as v16-v18, for the same reason. A present fallback
+    // pair is repaired (a blank or illegal figure becomes null, a pair of nulls is dropped entirely);
+    // an absent one stays absent, so an older workspace's cost inputs stay blank instead of acquiring
+    // a figure nobody typed. The sub-view route map is repaired against this workspace's own routes,
+    // because a remembered `opKey||routeKey` for a deleted route would open the tab on nothing.
+    if ('costAssumptions' in parsed) {
+        const clean = normalizeCostAssumptions(parsed.costAssumptions);
+        if (clean) parsed.costAssumptions = clean;
+        else delete parsed.costAssumptions;
+    }
+    if ('activeRouteBySubview' in parsed) {
+        const clean = normalizeActiveRouteBySubview(parsed.activeRouteBySubview, parsed.operators);
+        if (Object.keys(clean).length) parsed.activeRouteBySubview = clean;
+        else delete parsed.activeRouteBySubview;
     }
     return parsed;
 }
@@ -396,6 +432,60 @@ export function normalizeRoutePricing(raw) {
             clean.farePerPassenger = fare;
         }
         if (Object.keys(clean).length) out[key] = clean;
+    }
+    return out;
+}
+// The four Routes sub-views whose route choice v19 remembers. Kept here rather than imported from
+// tabs.js so the pure migration layer stays DOM-free; a page check asserts the two lists agree.
+export const ROUTE_SUBVIEWS = Object.freeze(['capacity', 'segment', 'service', 'shifts']);
+
+/**
+ * The persisted cost-ASSUMPTION pair, normalised, or `null` when it says nothing.
+ *
+ *     normalizeCostAssumptions(raw) -> { costPerVehicleKm: number|null, farePerPassenger: number|null }
+ *
+ * A rate must be finite and > 0; a fare finite and >= 0 (a free service is a legal fare, 0 is not a
+ * blank). An illegal or blank figure stays `null` rather than 0, because 0 is a decision and a blank
+ * is not — that is the difference the whole cost column rests on. When BOTH are null the pair says
+ * nothing, so it is dropped instead of stored as `{null, null}`.
+ */
+export function normalizeCostAssumptions(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const number = (value, min, strict) => {
+        if (value === null || value === undefined || value === '') return null;
+        const n = Number(value);
+        if (!Number.isFinite(n)) return null;
+        if (strict ? !(n > min) : !(n >= min)) return null;
+        return n;
+    };
+    const costPerVehicleKm = number(raw.costPerVehicleKm, 0, true);
+    const farePerPassenger = number(raw.farePerPassenger, 0, false);
+    if (costPerVehicleKm === null && farePerPassenger === null) return null;
+    return { costPerVehicleKm, farePerPassenger };
+}
+
+/**
+ * The remembered route per Routes sub-view, normalised.
+ *
+ *     normalizeActiveRouteBySubview(raw, operators) -> { capacity: 'op||route', ... }
+ *
+ * A value is kept only when its sub-view is one of ROUTE_SUBVIEWS and its `opKey||routeKey` names a
+ * route this workspace actually has. A remembered choice for a deleted route would open a tab on
+ * nothing, so it is dropped and the sub-view falls back to the map's active route. VIEW STATE ONLY:
+ * it feeds no model function and therefore cannot move a number.
+ */
+export function normalizeActiveRouteBySubview(raw, operators) {
+    const out = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    const ops = (operators && typeof operators === 'object') ? operators : {};
+    for (const subview of ROUTE_SUBVIEWS) {
+        const value = raw[subview];
+        if (typeof value !== 'string') continue;
+        const parts = value.split('||');
+        if (parts.length !== 2 || !parts[0] || !parts[1]) continue;
+        const routes = ops[parts[0]] && ops[parts[0]].routes;
+        if (!routes || !routes[parts[1]]) continue;
+        out[subview] = value;
     }
     return out;
 }

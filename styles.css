@@ -405,6 +405,11 @@ th { background: #f1f3f5; font-weight: 600; color: #495057; }
 /* 2.4.4 — the two figures only the department can supply, and the read-out that refuses to
    declare the gate passed. */
 .cost-assumptions { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; padding: 8px 10px; background: #f8f9fa; border: 1px solid #e9ecef; border-radius: 6px; }
+/* v19: the per-sub-view route selector. One strip above the four Routes panels, so the same control
+   serves Capacity, Segment, Service and Shifts while each remembers its own choice. */
+.subview-route-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 8px; background: #f8f9fa; border: 1px solid #e9ecef; border-radius: 6px; margin-top: 8px; }
+.subview-route-bar select { min-width: 240px; padding: 4px 6px; font-size: 12px; }
+.subview-route-bar .hint { margin: 0; }
 .cost-assumptions .field-label { align-self: center; }
 .cost-field { display: flex; flex-direction: column; gap: 2px; font-size: 11px; color: #495057; }
 .cost-field input { width: 120px; padding: 4px 6px; font-size: 12px; border: 1px solid #ced4da; border-radius: 4px; background: #fff; }

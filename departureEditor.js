@@ -267,13 +267,26 @@ function renderDepartures(draft, ui) {
             ' <span style="opacity:.7;">(' + leg.stops + ' stops)</span></div>';
     }).join('') : '<div class="hint small">This route has no drivable links yet.</div>';
 
+    // One candidate means there is nothing to choose: a closed loop whose only end stop is its own
+    // terminus offers exactly one start point, and a chip that LOOKS clickable but does nothing is the
+    // bug the owner reported (2026-02-20: "the Start point button is inactive"). Render it disabled and
+    // say why, instead of offering a control that cannot act.
+    const singleStart = starts.length < 2;
     const startChips = starts.map(point => {
         const active = (draft.startStopId || starts[0]?.id) === point.id;
+        const title = singleStart
+            ? 'This route has one start point, so every run already starts here'
+            : (point.isRouteStart ? 'Runs already start here' : 'Reverses the route stop order on save so runs start here');
         return '<button type="button" data-act="start-point" data-stop="' + escapeHtml(point.id) + '"' +
+            (singleStart ? ' disabled aria-disabled="true"' : '') +
             ' class="' + (active ? 'confirm-btn' : 'cancel-btn') + '" style="margin:2px;padding:4px 8px;"' +
-            ' title="' + (point.isRouteStart ? 'Runs already start here' : 'Reverses the route stop order on save so runs start here') + '">' +
+            ' title="' + title + '">' +
             escapeHtml(point.name) + (point.isRouteStart ? ' (first stop)' : '') + '</button>';
     }).join('');
+    const startNote = singleStart
+        ? '<div class="hint small">This route has a single end stop, at ' + escapeHtml(starts[0] ? starts[0].name : '?') +
+          ', so there is no other start point to choose. Mark a second stop as an end stop on the route and it becomes selectable here.</div>'
+        : '<div class="hint small">A run begins at the route\'s first stop. Choosing another end stop reverses this route\'s stop order when you save, so every run begins there instead — the departure times are not touched. Hand-drawn segment geometry is stored per direction, so a reversed route falls back to its automatic segments until you redraw them.</div>';
 
     const derivedBanner = isDerived ? (
         '<div class="hint small" style="border-left:3px solid #6c757d;padding:6px 8px;margin:6px 0;">' +
@@ -311,7 +324,7 @@ function renderDepartures(draft, ui) {
         <div id="departureStatus" class="hint small" style="margin-top:4px;"></div>
         <div class="field-label" style="margin-top:10px;">Start point</div>
         <div>${startChips}</div>
-        <div class="hint small">A run begins at the route's first stop. Choosing another end stop reverses this route's stop order when you save, so every run begins there instead — the departure times are not touched. Hand-drawn segment geometry is stored per direction, so a reversed route falls back to its automatic segments until you redraw them.</div>`;
+        ${startNote}`;
 }
 
 export function openDepartureEditor(preselect = null, options = {}) {

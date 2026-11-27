@@ -76,7 +76,20 @@ export { POI_CATEGORIES };
 //      and the editor shows its own 10-minute default). Both are NULL placeholders: the engine reads
 //      them in a later slice, so a workspace loaded through this step produces exactly the numbers it
 //      produced before, and a payload without them keeps not having a value rather than acquiring one.
-export const SCHEMA_VERSION = 18;
+// v19 = the two figures and the one choice a planner types on the ROUTES tab stop being session state
+//      (owner, 2026-02-20: "our Cost assumptions fallback must be saved in the workspace").
+//      (a) `costAssumptions` is the FALLBACK pair `{ costPerVehicleKm: null, farePerPassenger: null }`,
+//      used only for a route with no entry in `routePricing`. NULL, never 0: an untyped figure is not
+//      a free one, and the reader rejects it exactly as it rejects an absent key. Before v19 these two
+//      inputs were memory only and `COST_ASSUMPTION_NOTE` said so; a fallback that vanishes on reload
+//      is the same defect as a price that does. A payload without the key keeps not having one.
+//      (b) `activeRouteBySubview` remembers which route each Routes sub-view (capacity, segment,
+//      service, shifts) was last looking at, so switching sub-tabs no longer forces the planner to
+//      re-pick the route. A map with no remembered route falls back to `state.activeRouteName`, which
+//      stays the map's own selection; an empty object is the honest state for a fresh workspace.
+//      Neither key is read by the model: a workspace loaded through this step computes the numbers it
+//      computed before, which is what makes it arithmetic-neutral.
+export const SCHEMA_VERSION = 19;
 
 /** The persisted deterrence shape a brand-new workspace starts with (no peak typed yet). */
 export function defaultDeterrence() {
@@ -226,6 +239,14 @@ export const state = {
     // fallback in the cost seam is for) and never write a derived cost or recovery into it: those are
     // recomputed from the rate, the fare, the bus-km and the ridership every time the table is drawn.
     routePricing: {},
+    // v19: the fallback cost pair, saved in the workspace. NULL means "nobody typed it": the cost
+    // column stays [not priced] rather than falling back to an invented rate, and `routePricing` still
+    // wins for a route that has its own figures. `typedAmount()` in tabs.js is the only reader.
+    costAssumptions: { costPerVehicleKm: null, farePerPassenger: null },
+    // v19: the route each Routes sub-view was last looking at, keyed by sub-view id and holding
+    // `opKey||routeKey`. VIEW STATE ONLY — it never feeds a model function, and an empty object is a
+    // fresh workspace's honest state. The map's own selection stays `activeRouteName`.
+    activeRouteBySubview: {},
     // v8: per-link travel time overrides, in MINUTES, keyed "fromStopId||toStopId".
     // Shared across routes on purpose: a segment is the same piece of road whichever route
     // runs over it, so a slow junction typed once applies everywhere it appears. Absent =

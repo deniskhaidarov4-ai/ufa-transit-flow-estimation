@@ -2,6 +2,7 @@ import { state, POI_CATEGORIES, zeroPoiFields, normalizeGhostPopScale } from './
 import { normalizeDeterrence } from './demandmodel.js';
 import { normalizeFareCollection } from './dwellModel.js';
 import { normalizeObservations } from './observations.js';
+import { normalizeCostAssumptions, normalizeActiveRouteBySubview } from './workspaceMigrations.js';
 import { solveBeta0 } from './math.js';
 
 export function migrateStopDatabase(stops) {
@@ -221,6 +222,13 @@ export function applyHydratedWorkspace(parsed) {
     // the key. A present map is repaired by the same normaliser the save path uses, so a hand-edited
     // import can carry neither a zero rate nor a derived figure.
     state.routePricing = normalizeRoutePricing(parsed.routePricing);
+    // v19: the cost fallback and the per-sub-view route choice. ABSENT READS AS NOTHING TYPED / NO
+    // CHOICE — a workspace saved before v19 loads with blank cost inputs and sub-views that follow the
+    // map's active route, exactly as it behaved, because the migration added no key. A present pair is
+    // repaired by the same normaliser the save path uses (an illegal figure becomes null, never 0).
+    state.costAssumptions = normalizeCostAssumptions(parsed.costAssumptions)
+        || { costPerVehicleKm: null, farePerPassenger: null };
+    state.activeRouteBySubview = normalizeActiveRouteBySubview(parsed.activeRouteBySubview, state.operators);
     // v7 operating model + v8 travel times, applied through the one shared function so this path
     // and the import button cannot drift apart again (they did: import dropped the vehicle library).
     applyPersistedOperatingModel(state, parsed);

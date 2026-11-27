@@ -65,7 +65,7 @@ export const PROVENANCE = {
     measured: { kind: 'measured', label: 'measured', title: 'Counted or observed: a number somebody recorded, not one the demand model produced.' },
     assumed: { kind: 'assumed', label: 'assumed', title: 'An operating assumption typed into the workspace (speed, wait, dwell, capacity, headway). Defensible, not measured.' },
     uncalibrated: { kind: 'uncalibrated', label: 'uncalibrated', title: 'The demand model is not calibrated (Phase 3/4). Every head count it produces is uncalibrated.' },
-    unpriced: { kind: 'unpriced', label: 'not priced', title: 'No cost per vehicle-km and no fare have been typed for this session, so no cost can be shown without inventing one.' }
+    unpriced: { kind: 'unpriced', label: 'not priced', title: 'No cost per vehicle-km and no fare have been typed in this workspace, so no cost can be shown without inventing one.' }
 };
 
 export function provenanceBadge(kind, title) {
@@ -455,21 +455,25 @@ export async function buildStopRows(records = []) {
 }
 
 // ── 2.4.4 · operating cost: the two numbers only the department can supply ──────
-// The rate and the fare are TYPED by the planner and live in this page's memory: no schema field,
-// no workspace write, no migration, no default. `_costInputs` holds the RAW values, because '' must
+// The rate and the fare are TYPED by the planner. `_costInputs` holds the RAW values, because '' must
 // stay distinguishable from 0 — a free service is a legal fare, a blank is not a fare at all.
 //
 // While either figure is blank the seam answers `{ unpriced: true, reason }` and every cost cell
-// keeps its dash. There is deliberately no fallback rate: a guessed ₽/km would print a confident
+// keeps its dash. There is deliberately no default rate: a guessed ₽/km would print a confident
 // subsidy figure that nobody could trace back to a decision.
 //
-// v18: a route's own figures, SAVED in the workspace, take precedence over this session fallback.
-// `state.routePricing` is keyed `opKey||routeKey`; the two inputs below stay exactly what they were
-// — a per-session fallback for a route nobody has priced — so the cost column has one resolution
-// order instead of two competing sources. Read the order in assumptionsForRoute() below.
+// v18: a route's own figures, SAVED in the workspace, take precedence over this fallback.
+// `state.routePricing` is keyed `opKey||routeKey`, so the cost column has one resolution order
+// instead of two competing sources. Read the order in assumptionsForRoute() below.
+//
+// v19 (owner, 2026-02-20): the fallback itself is now SAVED too — `state.costAssumptions`, written
+// by persistCostAssumptions() on every keystroke and re-read on hydrate. A fallback that vanishes on
+// reload is the same defect as a price that does, which is exactly what v18 existed to fix one level
+// down. Null still means "nobody typed it": a pair of nulls is stored as NOTHING (no key in the
+// payload), a half-typed pair is stored with the other half null and still prices nothing.
 const _costInputs = { costPerVehicleKm: '', farePerPassenger: '' };
 
-export const COST_ASSUMPTION_NOTE = 'session fallback — uncalibrated, not saved in the workspace';
+export const COST_ASSUMPTION_NOTE = 'workspace fallback — uncalibrated, saved with this workspace';
 
 function typedAmount(raw) {
     if (raw === null || raw === undefined) return null;
@@ -498,7 +502,7 @@ export function getRoutePricingRaw(opKey, routeKey) {
 /**
  * The persisted figures for a route, when they are USABLE: a rate > 0 and a fare >= 0. A route with
  * no entry, or with half an entry, is unpriced — never priced at 0, and never priced from a mix of a
- * stored rate and a session fare, which would print a recovery figure nobody could trace.
+ * stored rate and a fallback fare, which would print a recovery figure nobody could trace.
  */
 export function getRoutePricing(opKey, routeKey) {
     const raw = getRoutePricingRaw(opKey, routeKey);
@@ -514,7 +518,7 @@ export function getRoutePricing(opKey, routeKey) {
  * Save one route's pricing. `next` may carry either half; a half left out is left alone, and an
  * empty or illegal value CLEARS that half (so a cleared form is unpriced again, not priced at 0).
  * Returns the stored entry, or null when nothing is left. Saves the workspace: a price that does not
- * survive a reload would be the same session assumption this field exists to replace.
+ * survive a reload would be the same throwaway assumption this field exists to replace.
  */
 export function setRoutePricing(opKey, routeKey, next = {}) {
     const key = routePricingKey(opKey, routeKey);
@@ -539,14 +543,16 @@ export function setRoutePricing(opKey, routeKey, next = {}) {
 }
 
 /**
- * Which pair prices this route: the route's own SAVED figures, else the session fallback, else the
+ * Which pair prices this route: the route's own SAVED figures, else the workspace fallback, else the
  * reason nothing can be shown. One order, so the table, the report and a console call agree.
+ * `source` names WHICH pair was used ('route' or 'fallback'), never whether it was saved: since v19
+ * both are persisted, so a caller can no longer infer persistence from it.
  */
 export function assumptionsForRoute(opKey, routeKey) {
     const persisted = getRoutePricing(opKey, routeKey);
     if (persisted) return { ok: true, inputs: persisted, source: 'route' };
-    const session = readCostAssumptions();
-    return session.ok ? { ...session, source: 'session' } : { ...session, source: null };
+    const fallback = readCostAssumptions();
+    return fallback.ok ? { ...fallback, source: 'fallback' } : { ...fallback, source: null };
 }
 
 /** The typed figures, validated — or the reason there are none. Never a default. */
@@ -628,7 +634,7 @@ function capacityReportFor(opKey, routeKey) {
  * a future panel — can hand it over instead of paying for a second solve.
  */
 export function routeOperatingCost(opKey, routeKey, capacityReport) {
-    // v18: the route's own saved figures first, then the session fallback. One resolution order,
+    // v18: the route's own saved figures first, then the workspace fallback. One resolution order,
     // used by the cost column and the report, so the two cannot price the same route differently.
     const priced = assumptionsForRoute(opKey, routeKey);
     if (!priced.ok) return { unpriced: true, reason: priced.reason };
@@ -651,13 +657,57 @@ export function installCostSeam() {
     primeOperatingCost();
 }
 
-/** Type the two figures for this session. No persistence: nothing outside this page learns them. */
+/**
+ * Type the two figures. v19: the values are WRITTEN THROUGH to `state.costAssumptions` and saved,
+ * because a fallback that vanishes on reload is the same defect as a price that does. `next` carries
+ * RAW values (the inputs' strings), so '' still means cleared and 0 still means free — the raw form is
+ * what keeps "blank" and "zero" distinguishable all the way to the reader.
+ */
 export function setCostAssumptions(next = {}) {
     if (next && 'costPerVehicleKm' in next) _costInputs.costPerVehicleKm = next.costPerVehicleKm;
     if (next && 'farePerPassenger' in next) _costInputs.farePerPassenger = next.farePerPassenger;
+    persistCostAssumptions();
     syncCostInputs();
     repaintCost();
     return getCostAssumptions();
+}
+
+/**
+ * The one writer of `state.costAssumptions`. NULL, never 0, for a figure that is blank or illegal: a
+ * pair of nulls is the honest "nothing typed" state and the payload writer drops it entirely. Debounced
+ * because it runs on every keystroke, and a workspace write per character is a write nobody asked for.
+ */
+let _costSaveTimer = null;
+function persistCostAssumptions() {
+    const rate = typedAmount(_costInputs.costPerVehicleKm);
+    const fare = typedAmount(_costInputs.farePerPassenger);
+    state.costAssumptions = {
+        costPerVehicleKm: rate !== null && rate > 0 ? rate : null,
+        farePerPassenger: fare !== null && fare >= 0 ? fare : null
+    };
+    if (_costSaveTimer) clearTimeout(_costSaveTimer);
+    _costSaveTimer = setTimeout(() => {
+        _costSaveTimer = null;
+        try { if (typeof window !== 'undefined' && typeof window.saveState === 'function') window.saveState(); }
+        catch (e) { console.error('Routing the cost fallback to the workspace failed:', e); }
+    }, 600);
+}
+
+/**
+ * Re-read the persisted pair into the two inputs. Called on hydrate and on every Routes repaint. A
+ * focused input is left alone: it holds keystrokes the write-through has already recorded, and
+ * overwriting a field under the cursor is the one thing a form must never do.
+ */
+export function refreshCostAssumptions() {
+    if (typeof document === 'undefined') return;
+    const stored = (state.costAssumptions && typeof state.costAssumptions === 'object') ? state.costAssumptions : {};
+    for (const id of ['costPerVehicleKm', 'farePerPassenger']) {
+        const input = document.getElementById(id);
+        if (input && document.activeElement === input) continue;
+        const value = stored[id];
+        _costInputs[id] = (value === null || value === undefined) ? '' : String(value);
+    }
+    syncCostInputs();
 }
 
 function renderCostAssumptionStatus() {
@@ -668,11 +718,11 @@ function renderCostAssumptionStatus() {
         ? Object.keys(state.routePricing).length : 0;
     if (read.ok) {
         el.innerHTML = `${provenanceBadge('assumed')} ${pricedRoutes
-            ? `a route with its own saved figures is priced from those; every other route falls back to these two session figures`
-            : 'no route has saved figures yet, so every cost cell is priced from these two session figures'}`;
+            ? `a route with its own saved figures is priced from those; every other route falls back to these two workspace figures`
+            : 'no route has saved figures yet, so every cost cell is priced from these two workspace figures'}`;
         return;
     }
-        // No session fallback typed: say why the remaining cells stay unpriced, and — when some routes
+        // No fallback typed: say why the remaining cells stay unpriced, and — when some routes
         // DO carry their own figures — say so here, or the badge would claim the whole column is
         // unpriced while a saved route is priced right below it.
         if (pricedRoutes) {
@@ -725,10 +775,10 @@ export function routeCost(row) {
             text: fmtInt(cost),
             recovery: Number.isFinite(recovery) ? `${Math.round(recovery * 100)}%` : '—',
             prov: 'assumed',
-            source: persisted ? 'route' : 'session',
+            source: persisted ? 'route' : 'fallback',
             title: (persisted
                 ? `Priced with THIS ROUTE'S SAVED figures: ₽${fmtDec(inputs.costPerVehicleKm, 2)}/vehicle-km and ₽${fmtDec(inputs.farePerPassenger, 2)}/passenger. `
-                : `Priced with the SESSION fallback (not saved): ₽${fmtDec(inputs.costPerVehicleKm, 2)}/vehicle-km and ₽${fmtDec(inputs.farePerPassenger, 2)}/passenger. `)
+                : `Priced with the WORKSPACE fallback (saved in this workspace): ₽${fmtDec(inputs.costPerVehicleKm, 2)}/vehicle-km and ₽${fmtDec(inputs.farePerPassenger, 2)}/passenger. `)
                 + 'Vehicle-km is the route\'s own length × its departures/day; passengers are the riders the report says boarded.'
         };
     }
@@ -740,7 +790,7 @@ function costColumnBadge() {
         ? Object.keys(state.routePricing).length : 0;
     const read = readCostAssumptions();
     if (read.ok) {
-        return provenanceBadge('assumed', `Cost = vehicle-km × a ₽/vehicle-km rate. A route with its own saved figures (${saved}) is priced from those; every other route uses the session fallback. The distance is the route's own; the rate is an assumption, not a measurement.`);
+        return provenanceBadge('assumed', `Cost = vehicle-km × a ₽/vehicle-km rate. A route with its own saved figures (${saved}) is priced from those; every other route uses the workspace fallback. The distance is the route's own; the rate is an assumption, not a measurement.`);
     }
     return provenanceBadge('unpriced', saved
         ? `${saved} route(s) carry saved figures; the rest have no rate, so their cost stays [not priced] rather than printing a made-up subsidy.`
@@ -828,7 +878,7 @@ export function routeTableHtml(data) {
                 <th class="num">Load factor ${provenanceBadge('uncalibrated')}</th>
                 <th class="num">Unmet ${provenanceBadge('uncalibrated')}</th>
                 <th class="num">Vehicles ${provenanceBadge('assumed')}</th>
-                <th>Price <span class="prov-badge prov-assumed" title="Saved with the workspace (schema 18). A route with no saved figures inherits the session fallback typed above; with neither it stays not priced.">saved</span></th>
+                <th>Price <span class="prov-badge prov-assumed" title="Saved with the workspace. A route with no saved figures inherits the fallback typed above (also saved, since schema 19); with neither it stays not priced.">saved</span></th>
                 <th class="num">Cost ₽ ${costColumnBadge()}</th>
                 <th class="num">Recovery</th>
             </tr></thead>
@@ -1494,7 +1544,7 @@ export function reportHtml(model = {}) {
             <span>${provenanceBadge('measured')} counted or observed</span>
             <span>${provenanceBadge('assumed')} an operating assumption</span>
             <span>${provenanceBadge('uncalibrated')} the demand model, not yet calibrated</span>
-            <span>${provenanceBadge('unpriced')} no cost assumptions typed this session</span>
+            <span>${provenanceBadge('unpriced')} no cost assumptions typed in this workspace</span>
         </div>
         <div class="report-section"><h3>Network</h3><div class="report-grid">${network.map(figureHtml).join('')}</div></div>
         ${routeTable}
@@ -1621,6 +1671,99 @@ function openDiagnosticsOnce() {
     try { window.openDiagnosticsModal?.(); } catch (e) { console.error('Diagnostics could not open:', e); }
 }
 
+// ── v19 · the route each Routes sub-view is looking at ──────────────────────────
+// The owner's report (2026-02-20): switching between Capacity / Segment / Service / Shifts forced a
+// fresh route pick every time. The fix is per-sub-view MEMORY, not a second active route: the shell
+// keeps ONE `state.activeRouteName` (the map's selection), and each sub-view may hold its own choice
+// in `state.activeRouteBySubview`. A sub-view with no choice FOLLOWS the map, so nothing about the old
+// behaviour is lost for a planner who never picks one — and there is still exactly one active route,
+// which is what keeps the capacity panel, the editors and the map from disagreeing.
+const ROUTE_SUBVIEWS = ['capacity', 'segment', 'service', 'shifts'];
+
+function rememberSubviewRoute(subview, value) {
+    if (!ROUTE_SUBVIEWS.includes(subview)) return;
+    const current = (state.activeRouteBySubview && typeof state.activeRouteBySubview === 'object'
+        && !Array.isArray(state.activeRouteBySubview)) ? { ...state.activeRouteBySubview } : {};
+    if (value) current[subview] = value;
+    else delete current[subview];
+    state.activeRouteBySubview = current;
+}
+
+/** The remembered `op||route` for a sub-view, or '' when that view follows the map. */
+function subviewRouteChoice(subview) {
+    const map = state.activeRouteBySubview;
+    const value = (map && typeof map === 'object' && !Array.isArray(map)) ? map[subview] : null;
+    if (typeof value !== 'string') return '';
+    const parts = value.split('||');
+    return (parts.length === 2 && state.operators?.[parts[0]]?.routes?.[parts[1]]) ? value : '';
+}
+
+/** Put a sub-view's remembered route in force, if it is not already the active one. */
+function applySubviewRoute(subview) {
+    const choice = subviewRouteChoice(subview);
+    if (!choice) return;
+    const [op, rte] = choice.split('||');
+    if (state.activeOperatorName === op && state.activeRouteName === rte) return;
+    try {
+        if (typeof window !== 'undefined' && typeof window.selectRoute === 'function') window.selectRoute(op, rte);
+        else { state.activeOperatorName = op; state.activeRouteName = rte; }
+    } catch (e) { console.error('Restoring the sub-view route failed:', e); }
+}
+
+/** Repaint the selector for whichever sub-view is showing. Safe on any tab and any page. */
+export function renderSubviewRouteBar() {
+    const select = document.getElementById('routesSubviewRoute');
+    if (!select) return;
+    const subview = _activeTab === 'routes' ? currentSubview() : _subviews.routes;
+    const options = [];
+    const operators = (state.operators && typeof state.operators === 'object') ? state.operators : {};
+    for (const opKey of Object.keys(operators)) {
+        const routes = operators[opKey] && operators[opKey].routes;
+        if (!routes || typeof routes !== 'object') continue;
+        const names = Object.keys(routes).sort((a, b) => a.localeCompare(b));
+        if (!names.length) continue;
+        options.push(`<optgroup label="${escapeHtml(opKey)}">`);
+        for (const routeKey of names) {
+            options.push(`<option value="${escapeHtml(`${opKey}||${routeKey}`)}">${escapeHtml(routeKey)}</option>`);
+        }
+        options.push('</optgroup>');
+    }
+    const note = document.getElementById('routesSubviewRouteNote');
+    if (!options.length) {
+        select.innerHTML = '<option value="">no routes in this workspace</option>';
+        select.disabled = true;
+        if (note) note.textContent = 'Add a route to choose one.';
+        return subview;
+    }
+    select.disabled = false;
+    select.innerHTML = options.join('');
+    const remembered = subviewRouteChoice(subview);
+    const active = (state.activeOperatorName && state.activeRouteName)
+        ? `${state.activeOperatorName}||${state.activeRouteName}` : '';
+    const wanted = remembered || active;
+    if (wanted) select.value = wanted;
+    if (note) {
+        note.textContent = remembered
+            ? 'this view remembers its own route, and the map follows it while you are here'
+            : 'following the map’s active route — choosing one pins it to this view';
+    }
+    return subview;
+}
+
+function onSubviewRoutePicked(value) {
+    const subview = _activeTab === 'routes' ? currentSubview() : _subviews.routes;
+    rememberSubviewRoute(subview, value);
+    const [op, rte] = String(value || '').split('||');
+    if (op && rte) {
+        try {
+            if (typeof window !== 'undefined' && typeof window.selectRoute === 'function') window.selectRoute(op, rte);
+            else { state.activeOperatorName = op; state.activeRouteName = rte; }
+        } catch (e) { console.error('Selecting the sub-view route failed:', e); }
+    }
+    renderSubviewRouteBar();
+    syncActiveEditors('routes', subview);
+    ensureTabData(false);
+}
 // ui.js calls this at the end of updateUI(): a model edit that repaints the map must also repaint
 // the view the planner is looking at. Debounced, and only for the active tab, so a drag on the map
 // does not pay for a report nobody opened.
@@ -1628,6 +1771,10 @@ function scheduleRefresh() {
     if (_refreshTimer) clearTimeout(_refreshTimer);
     _refreshTimer = setTimeout(() => {
         _refreshTimer = null;
+        // v19: the selector and the two saved figures are repainted with the view, so a workspace
+        // switch or a route rename cannot leave a stale choice or a stale rate on screen.
+        renderSubviewRouteBar();
+        refreshCostAssumptions();
         if (_activeTab === 'map') _animationPanel?.refresh?.();
         else ensureTabData(true);
     }, 150);
@@ -1638,6 +1785,8 @@ function activateTab(id, subview = null) {
     if (SUBVIEWS[_activeTab]) {
         const wanted = subview && SUBVIEWS[_activeTab].includes(subview) ? subview : _subviews[_activeTab];
         _subviews[_activeTab] = applySubview(document, _activeTab, wanted);
+        // v19: a Routes sub-view that remembers its own route puts it back in force on entry.
+        if (_activeTab === 'routes') applySubviewRoute(_subviews[_activeTab]);
     }
     if (_activeTab === 'map') {
         // Pure safety: the map kept its size the whole time (visibility, not display), but Leaflet
@@ -1660,6 +1809,8 @@ function switchSubview(group, id) {
     if (!SUBVIEWS[group]) return;
     _subviews[group] = applySubview(document, group, id);
     if (_activeTab !== group) { activateTab(group); return; }
+    // v19: switching sub-tabs restores that sub-view's own route instead of resetting the pick.
+    if (group === 'routes') applySubviewRoute(_subviews[group]);
     if (group === 'calibration') {
         try { window.onCalibrationView?.(_subviews[group]); } catch (e) { console.error('Calibration view hook failed:', e); }
     }
@@ -1761,18 +1912,26 @@ export function initTabs() {
     const cached = _dataSource && _dataSource.value;
     if (cached) renderStatsFilters(cached);
 
-    // 2.4.4 + v18: the cost seam and the two SESSION figures it falls back to. The per-route price
-    // lives in the workspace (schema 18) and is edited in the Routes table; these two inputs stay
-    // unpersisted on purpose, so a fallback can never be mistaken for a saved decision.
+    // 2.4.4 + v18 + v19: the cost seam, the per-route price (edited in the Routes table) and the
+    // FALLBACK pair. Both are workspace data now: `state.routePricing` wins per route, the fallback
+    // covers every route without its own figures, and a route with neither stays [not priced]. The
+    // inputs write through on every keystroke (debounced save) and are re-read from state on hydrate,
+    // so a figure somebody typed survives a reload — which is exactly what "not saved" used to say it
+    // would not.
     installCostSeam();
-    syncCostInputs();
+    refreshCostAssumptions();
     for (const id of ['costPerVehicleKm', 'farePerPassenger']) {
         const input = document.getElementById(id);
         input?.addEventListener('input', () => {
-            _costInputs[id] = input.value;
-            repaintCost();
+            setCostAssumptions({ [id]: input.value });
         });
     }
+
+    // v19: one selector, one remembered choice per Routes sub-view. A page without the control (the
+    // harness, the departures page) simply has no listener; nothing else depends on it.
+    document.getElementById('routesSubviewRoute')?.addEventListener('change', (e) => {
+        onSubviewRoutePicked(e.target.value);
+    });
 
     // 2.4.6: the day animation. It draws on ONE canvas overlay appended to the map container that
     // already exists; it never creates a second Leaflet instance. A page without the host (the
@@ -1787,6 +1946,7 @@ export function initTabs() {
     // map never pays for a solve nobody asked for.
     applyTab(document, _activeTab);
     for (const tab of Object.keys(SUBVIEWS)) applySubview(document, tab, _subviews[tab]);
+    renderSubviewRouteBar();
 
     // The seam ui.js calls. Kept on window so ui.js needs no import from this module.
     window.refreshTabViews = scheduleRefresh;
