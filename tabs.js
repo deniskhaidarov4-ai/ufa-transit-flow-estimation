@@ -13,7 +13,8 @@
 //                      demand, Segment load, Route service (the schedule editor, inline) and Shifts
 //                      (the duties editor, inline; Wave 5 replaces what is inside it).
 //   Stops              EVERY stop in the workspace: name, type, coordinates to 4 decimals, the
-//                      place it belongs to, and its flows in the active period.
+//                      place it belongs to, its flows in the active period, and its whole-day bus
+//                      passages and busiest hour (independent of the period selector).
 //   Stats              Pivot / Report / Demand diagnostics, all from the same collectors, with an
 //                      operator filter and a proposed-route filter that say what they exclude.
 //   Calibration        Calibrate model / Ridership calibration / Observed loads — the existing
@@ -37,6 +38,8 @@
 import { state } from './state.js';
 import { escapeHtml } from './utils.js';
 import { routeCapacityReport } from './routeCapacity.js';
+import { resolveService } from './operatingModel.js';
+import { buildTrack } from './vehiclePositions.js';
 import { displayDeparture } from './capacityLoads.js';
 import { assessLoad } from './demandLevels.js';
 import { DEFAULT_PERIODS } from './periods.js';
@@ -400,6 +403,169 @@ export function aggregateStops(records = []) {
     return [...byStop.values()].sort((a, b) => b.boardings - a.boardings || a.name.localeCompare(b.name));
 }
 
+// ── Stops tab · passing buses per day, and the hour they are busiest ───────────
+// Owner, 2026-02-20: *"In addition to the number of routes through a stop we also need to see how
+// many passing buses are in a day and in the busiest hour."* The window's flows cannot answer
+// either question — they describe one period — so this section reads the WHOLE DAY from each
+// route's own timetable. Nothing here looks at state.period.
+//
+// ONE CLOCK, ONE DEPARTURE LIST. A passage is one run AT the stop: vehiclePositions.buildTrack()
+// is the engine the map's dots, the capacity panel's stop clock and the departure editor all time
+// a run with. Its `runs` are the route's own departure list for the day — expandDepartures() was
+// already called inside it with the route's own cycle — and its `schedule.arrive` is
+// routeRunClock()'s array, so a run reaches stop i at run.departureMinute + arrive[i] with the
+// typed link times and the end-stop dwell rule (stopDwell.dwellPauses) that everything else uses.
+// Nothing is re-timed here, so a passage cannot disagree with the dot on the map.
+//
+// A stop visited twice in one run (A…B…A) counts twice: the vehicle really does pass it twice.
+// A run that reaches a stop after midnight lands in the early-morning hour it actually passes at.
+//
+// NOTHING HERE IS A GUESS. A route whose service is not described, that has fewer than two mapped
+// stops, or whose service expands to no departures contributes no passage and is recorded as
+// UNTIMED. If even one route calling at a stop is untimed, that stop's day total is UNKNOWN and
+// the two columns print '—' with the reason: a partial day is not the day. A stop no route calls
+// at also prints '—', matching the Routes column's convention. A computed zero is refused for
+// the same reason: the only way a timed run misses its own stop list is a stop with no
+// coordinates, and that prints '—' too (buildStopRows says why).
+const PASSAGE_HOURS = 24;
+const DAY_MINUTES = 24 * 60;
+
+function passageHour(minute) {
+    return Math.floor((((Number(minute) % DAY_MINUTES) + DAY_MINUTES) % DAY_MINUTES) / 60);
+}
+
+/**
+ * Every stop's whole-day vehicle passages, from each route's own departure list and run clock.
+ * Exported so a check can assert the count and the argmax against the same function the table is
+ * built from. Returns `{ byStop: Map<stopId, passage>, routes: [...] }`, where a passage is
+ * `{ perDay, busiest: {hour, count}|null, buckets: number[24], calls, timedRoutes, untimedRoutes,
+ * reason }`. `perDay` is null whenever the day cannot be totalled, never 0.
+ */
+export function stopPassages(operators = state.operators || {}, dayTypeId = state.activeDayTypeId) {
+    const byStop = new Map();
+    const routeRows = [];
+    const entryFor = (id) => {
+        let entry = byStop.get(id);
+        if (!entry) {
+            entry = {
+                stopId: id, calls: new Set(), timed: new Set(), untimed: new Set(),
+                passages: 0, buckets: new Array(PASSAGE_HOURS).fill(0)
+            };
+            byStop.set(id, entry);
+        }
+        return entry;
+    };
+
+    for (const opKey in operators || {}) {
+        const routeMap = (operators[opKey] && operators[opKey].routes) || {};
+        for (const routeKey in routeMap) {
+            const route = routeMap[routeKey];
+            const key = `${opKey}||${routeKey}`;
+            const refs = (Array.isArray(route && route.stopRefs) ? route.stopRefs : [])
+                .filter((ref) => ref && ref.id);
+            // A route CALLS at every stop in its list, whatever its timetable says. Recording that
+            // first is what lets an untimed route turn a 0 into a '—' instead of a silent zero.
+            for (const ref of refs) entryFor(ref.id).calls.add(key);
+
+            let timed = false;
+            let departures = 0;
+            let reason = '';
+            try {
+                const { spec } = resolveService(route, dayTypeId);
+                const track = spec ? buildTrack(route, spec) : null;
+                const runs = Array.isArray(track && track.runs) ? track.runs : [];
+                const stops = Array.isArray(track && track.stops) ? track.stops : [];
+                const arrive = track && track.schedule ? track.schedule.arrive : null;
+                if (!spec) {
+                    reason = 'no service is described for it on the active day type';
+                } else if (!track || track.serviceSource === 'none' || !Array.isArray(arrive) || stops.length < 2) {
+                    reason = 'it has fewer than two mapped stops, so it has no timed run';
+                } else if (!runs.length) {
+                    reason = 'its service expands to no departures';
+                } else {
+                    timed = true;
+                    departures = runs.length;
+                    for (const run of runs) {
+                        const departure = Number(run.departureMinute);
+                        if (!Number.isFinite(departure)) continue;
+                        for (let i = 0; i < stops.length; i++) {
+                            const offset = Number(arrive[i]);
+                            if (!Number.isFinite(offset)) continue;
+                            const entry = entryFor(stops[i].id);
+                            entry.passages += 1;
+                            entry.buckets[passageHour(departure + offset)] += 1;
+                        }
+                    }
+                }
+            } catch (e) {
+                reason = `its timetable could not be read: ${e && e.message ? e.message : e}`;
+            }
+
+            for (const ref of refs) entryFor(ref.id)[timed ? 'timed' : 'untimed'].add(key);
+            routeRows.push({ key, opKey, routeKey, timed, departures, reason });
+        }
+    }
+
+    // ONE RULE for both columns: the busiest hour is the argmax of the SAME buckets the total is
+    // summed from, earliest hour on a tie. A separate calculation could disagree with the count.
+    const out = new Map();
+    for (const [stopId, entry] of byStop) {
+        const calls = entry.calls.size;
+        const timedRoutes = entry.timed.size;
+        const untimedRoutes = entry.untimed.size;
+        let perDay = null;
+        let busiest = null;
+        let reason = '';
+        if (!calls) {
+            reason = 'no route calls at this stop, so no bus passes it';
+        } else if (untimedRoutes) {
+            reason = `${untimedRoutes} of ${calls} route${calls === 1 ? '' : 's'} calling here `
+                + `${untimedRoutes === 1 ? 'has' : 'have'} no timed service, so the day's total is `
+                + 'unknown — a partial count would understate it';
+        } else if (entry.passages > 0) {
+            perDay = entry.passages;
+            let best = 0;
+            for (let hour = 1; hour < entry.buckets.length; hour++) {
+                if (entry.buckets[hour] > entry.buckets[best]) best = hour;
+            }
+            busiest = { hour: best, count: entry.buckets[best] };
+        } else {
+            reason = 'its timed runs do not reach this stop, so no clock can be read for it';
+        }
+        out.set(stopId, {
+            perDay,
+            busiest,
+            buckets: entry.buckets.slice(),
+            calls,
+            timedRoutes,
+            untimedRoutes,
+            reason
+        });
+    }
+    return { byStop: out, routes: routeRows };
+}
+
+// The row-level passage for one stop: the map's answer, or WHY there is none. Kept beside
+// stopPassages() so the table prints the same reason a check reads.
+function passageForStop(id, passages, error, lat, lon) {
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+        return {
+            perDay: null, busiest: null, buckets: [], calls: 0, timedRoutes: 0, untimedRoutes: 0,
+            reason: 'this stop has no coordinates, so no run clock can time a bus at it'
+        };
+    }
+    if (error) {
+        return {
+            perDay: null, busiest: null, buckets: [], calls: 0, timedRoutes: 0, untimedRoutes: 0,
+            reason: `the whole-day timetable could not be read: ${error}`
+        };
+    }
+    return passages.get(id) || {
+        perDay: null, busiest: null, buckets: [], calls: 0, timedRoutes: 0, untimedRoutes: 0,
+        reason: 'no route calls at this stop, so no bus passes it'
+    };
+}
+
 // ── Stops tab · every stop, joined to its place and its flows ───────────────────
 // The Stops tab lists EVERY stop in the workspace, not only the ones a route calls at in this
 // window: a planner looking for "the stop by the market" must find it even when no service runs
@@ -417,6 +583,16 @@ export function aggregateStops(records = []) {
 // somebody else's slice; printing it as one would be a lie about where the number came from.
 export async function buildStopRows(records = []) {
     const flows = new Map(aggregateStops(records).map((row) => [row.stopId, row]));
+    // The whole-day columns are computed once per build, beside the window's flows: sorting must
+    // never recompute them, and the period selector must never move them. A failure here leaves
+    // every stop's two cells at '—' with the reason, never at zero.
+    let passageMap = new Map();
+    let passageError = '';
+    try {
+        passageMap = stopPassages().byStop;
+    } catch (e) {
+        passageError = e && e.message ? e.message : String(e);
+    }
     const placeByStop = new Map();
     let placeError = '';
     try {
@@ -438,16 +614,19 @@ export async function buildStopRows(records = []) {
         // hides it and the route editor marks it 🔄. Listing it here would invent a place to board.
         if (stop.isWaypoint) continue;
         const place = placeByStop.get(id) || null;
+        const lat = Number(stop.lat);
+        const lon = Number(stop.lon);
         rows.push({
             stopId: id,
             name: stop.name || id,
             stopType: stop.stopType || 'bus',
-            lat: Number(stop.lat),
-            lon: Number(stop.lon),
+            lat,
+            lon,
             placeName: place ? place.name : '',
             placeId: place ? place.id : '',
             placeError,
-            flow: flows.get(id) || null
+            flow: flows.get(id) || null,
+            passage: passageForStop(id, passageMap, passageError, lat, lon)
         });
     }
     rows.sort((a, b) => String(a.name).localeCompare(String(b.name)) || a.stopId.localeCompare(b.stopId));
@@ -1180,24 +1359,144 @@ function stopCoordinate(value) {
     return Number.isFinite(n) ? n.toFixed(4) : '—';
 }
 
+// ── The stops table's sort ──────────────────────────────────────────────
+// VIEW state only, on purpose: it changes the order of the rows, never a number. It is separate
+// from the capacity table's sort (ROUTE_SORT above) because the two tables answer different
+// questions and a planner who sorts one must not reorder the other behind their back.
+// The default is name ascending — the order this table has always shown — so a planner who
+// never touches a header sees exactly what they saw before.
+const STOP_SORT = { key: 'name', dir: 1 };
+
+export const STOP_SORT_KEYS = ['name', 'type', 'coordinates', 'place', 'routes', 'perDay',
+    'busiest', 'boardings', 'alightings', 'loadPassing', 'unmet'];
+
+const STOP_SORT_LABELS = {
+    name: 'Stop', type: 'Type', coordinates: 'Coordinates', place: 'Place', routes: 'Routes',
+    perDay: 'Buses/day', busiest: 'Busiest hour', boardings: 'Boardings', alightings: 'Alightings',
+    loadPassing: 'Load passing', unmet: 'Unmet'
+};
+
+const STOP_SORT_EXTRACT = {
+    name: (row) => String(row.name || row.stopId || ''),
+    type: (row) => String(row.stopType || ''),
+    // Latitude: "north to south" is the only meaningful coordinate order for a stop list, and a
+    // composite of lat/lon would sort by the decimal nobody reads.
+    coordinates: (row) => (Number.isFinite(Number(row.lat)) ? Number(row.lat) : null),
+    place: (row) => (row.placeName ? String(row.placeName) : null),
+    routes: (row) => (row.flow && row.flow.routes ? row.flow.routes.size : null),
+    perDay: (row) => (row.passage && row.passage.perDay != null ? _sortNumber(row.passage.perDay) : null),
+    busiest: (row) => (row.passage && row.passage.busiest ? _sortNumber(row.passage.busiest.hour) : null),
+    boardings: (row) => (row.flow ? _sortNumber(row.flow.boardings) : null),
+    alightings: (row) => (row.flow ? _sortNumber(row.flow.alightings) : null),
+    loadPassing: (row) => (row.flow ? _sortNumber(row.flow.loadPassing) : null),
+    unmet: (row) => (row.flow ? _sortNumber(row.flow.unmet) : null)
+};
+
+/**
+ * Read or set the stops table's sort. With no argument it returns a copy; `(key)` flips direction
+ * when the key is already active and sorts descending on a new one, which is what a header click
+ * does. The two tables' sorts are separate state on purpose.
+ */
+export function stopTableSort(key, dir) {
+    if (key === undefined) return { key: STOP_SORT.key, dir: STOP_SORT.dir };
+    if (!STOP_SORT_KEYS.includes(key)) return { key: STOP_SORT.key, dir: STOP_SORT.dir };
+    if (dir === 1 || dir === -1) {
+        STOP_SORT.key = key;
+        STOP_SORT.dir = dir;
+    } else if (key === STOP_SORT.key) {
+        STOP_SORT.dir = -STOP_SORT.dir;
+    } else {
+        STOP_SORT.key = key;
+        STOP_SORT.dir = -1;
+    }
+    return { key: STOP_SORT.key, dir: STOP_SORT.dir };
+}
+
+/**
+ * The rows the table shows, in the order it shows them. Exported so a check can assert the order
+ * against the same function the DOM is built from, not against a second copy.
+ */
+export function sortedStopRows(stops) {
+    const extract = STOP_SORT_EXTRACT[STOP_SORT.key] || STOP_SORT_EXTRACT.name;
+    const dir = STOP_SORT.dir;
+    return (Array.isArray(stops) ? stops : []).slice().sort((a, b) => {
+        const av = extract(a);
+        const bv = extract(b);
+        // A value the stop does not have sorts last whichever way the column points: an unreadable
+        // cell must never be presented as the smallest or the largest.
+        const aNull = av === null || av === undefined;
+        const bNull = bv === null || bv === undefined;
+        if (aNull || bNull) {
+            if (aNull && bNull) return String(a.stopId).localeCompare(String(b.stopId));
+            return aNull ? 1 : -1;
+        }
+        let cmp;
+        if (typeof av === 'string' || typeof bv === 'string') {
+            cmp = String(av).localeCompare(String(bv));
+        } else {
+            cmp = av - bv;
+        }
+        // The stopId breaks ties, so rows that share a figure still have ONE deterministic order
+        // instead of whatever order the engine's sort happened to leave them in. Like the capacity
+        // table's, that tie order turns over with the arrow.
+        if (cmp === 0) cmp = String(a.stopId).localeCompare(String(b.stopId));
+        return cmp * dir;
+    });
+}
+
+// aria-sort belongs on the column header itself here (a `th` with aria-sort is the ARIA columnheader
+// pattern); the capacity table puts it on its button, and the pins assert each table's own element.
+function stopSortAria(key) {
+    if (STOP_SORT.key !== key) return 'none';
+    return STOP_SORT.dir === -1 ? 'descending' : 'ascending';
+}
+
+function stopSortHeader(key, label) {
+    const active = STOP_SORT.key === key;
+    const mark = active ? (STOP_SORT.dir === -1 ? ' ▼' : ' ▲') : '';
+    const next = active && STOP_SORT.dir === -1 ? 'ascending' : 'descending';
+    const name = STOP_SORT_LABELS[key] || label;
+    return '<button class="sort-btn' + (active ? ' is-sorted' : '') + '" data-sort="' + key
+        + '" title="Sort by ' + name + ' (' + next + ')" aria-label="Sort by ' + name
+        + '">' + label + mark + '</button>';
+}
+
 export function stopTableHtml(data) {
     if (!data.ready) {
         return `<div class="hint small">${escapeHtml(data.reason || 'No stops to report.')}</div>`;
     }
-    const rows = Array.isArray(data.stops) ? data.stops : [];
+    const rows = sortedStopRows(Array.isArray(data.stops) ? data.stops : []);
     const flowCell = (row, key) => (row.flow ? fmtInt(row.flow[key]) : '—');
+    const clockRange = (hour) => `${clockLabel(hour * 60)}–${String(hour + 1).padStart(2, '0')}:00`;
     const body = rows.map((row) => {
         const flow = row.flow;
         const routeNames = flow ? [...flow.routes].join(', ') : '';
         const placeTitle = row.placeError
             ? `Places could not be computed: ${row.placeError}`
             : (row.placeName ? `Place cluster ${row.placeId} — a group of stops the model treats as one destination` : 'This stop is not a member of any place cluster');
+        // The whole-day columns are not the window's flow: they are the timetable's own count, and
+        // they print '—' with a reason when the day cannot be totalled — never a 0 for 'unknown'.
+        const passage = row.passage || null;
+        const dayKnown = Boolean(passage && passage.perDay != null);
+        const busiest = passage && passage.busiest;
+        const dayText = dayKnown ? fmtInt(passage.perDay) : '—';
+        const busiestText = busiest ? `${clockLabel(busiest.hour * 60)} (${fmtInt(busiest.count)})` : '—';
+        const dayTitle = (passage && passage.reason)
+            ? passage.reason
+            : (dayKnown
+                ? `Vehicle passages at this stop across the whole day, from ${fmtInt(passage.timedRoutes)} timed route${passage.timedRoutes === 1 ? '' : 's'} — each route's own departure list, timed by the run clock the map uses. Not the selected period.`
+                : 'The whole-day total is unknown.');
+        const busiestTitle = busiest
+            ? `${fmtInt(busiest.count)} of this stop's ${fmtInt(passage.perDay)} whole-day passages fall in ${clockRange(busiest.hour)}: the busiest of the 24 hourly buckets the day total is summed from, earliest hour on a tie.`
+            : dayTitle;
         return `<tr>
             <td>${escapeHtml(row.name)}${provenanceBadge('assumed', 'The stop name as it stands in the workspace. Rename it in the sidebar (Manage stops) or on the map popup — the same mutation writes both.')}</td>
             <td>${escapeHtml(row.stopType)}${provenanceBadge('assumed', 'stop.stopType, the field the stop editor toggles. It is NOT measured: hydration fills \'bus\' for any stop that was never given a kind.')}</td>
             <td class="num mono">${stopCoordinate(row.lat)}, ${stopCoordinate(row.lon)}</td>
             <td${row.placeName ? '' : ' class="view-note"'} title="${escapeHtml(placeTitle)}">${row.placeName ? escapeHtml(row.placeName) : '—'}</td>
             <td class="num" title="${escapeHtml(routeNames || 'No route calls here in this window')}">${flow ? flow.routes.size : '—'}</td>
+            <td class="num" title="${escapeHtml(dayTitle)}">${dayText}</td>
+            <td class="num" title="${escapeHtml(busiestTitle)}">${busiestText}</td>
             <td class="num">${flowCell(row, 'boardings')}</td>
             <td class="num">${flowCell(row, 'alightings')}</td>
             <td class="num">${flowCell(row, 'loadPassing')}</td>
@@ -1208,34 +1507,64 @@ export function stopTableHtml(data) {
     }).join('');
 
     const served = rows.filter((r) => r.flow).length;
+    const dayRows = rows.filter((r) => r.passage && r.passage.perDay != null).length;
+    // The whole-day columns follow the ACTIVE DAY TYPE (weekday and Saturday can have different
+    // timetables), so the note names it: a count that silently changed with a selector elsewhere
+    // on the page would be worse than no count.
+    const dayType = (() => {
+        const id = state.activeDayTypeId || 'default';
+        const list = Array.isArray(state.dayTypes) ? state.dayTypes : [];
+        const found = list.find((d) => d && d.id === id);
+        return (found && found.name) ? String(found.name) : id;
+    })();
+    const dayUnknown = rows.length - dayRows;
     return `<div class="view-note"><b>${escapeHtml(data.period.label)}</b> (${escapeHtml(data.period.clock)}) ·
             ${rows.length.toLocaleString()} stop${rows.length === 1 ? '' : 's'} in this workspace, ${served.toLocaleString()} called at in this window.
+            <b>Routes</b>, <b>Boardings</b>, <b>Alightings</b>, <b>Load passing</b> and <b>Unmet</b> are the SELECTED
+            WINDOW's figures: Routes = how many routes call here, the rest summed over those routes (load passing is the
+            busiest single departure), and — means no route called here.
+            <b>Buses/day</b> and <b>Busiest hour</b> are the WHOLE DAY on the active calendar, <b>${escapeHtml(dayType)}</b>,
+            and do not move with the period selector: they count every vehicle passage at the stop from each route's
+            own departure list, timed by the same run clock the map and the capacity panel use, and print the clock
+            hour holding the most of them with its count in brackets. Both are schedule assumptions — they are only
+            as good as the service described in Route service, not observations. ${dayUnknown
+                ? `${dayUnknown.toLocaleString()} stop${dayUnknown === 1 ? '' : 's'} print — because the day cannot be totalled: no route calls there, or at least one route calling there has no timed service (a partial day is not the day).`
+                : (rows.length ? 'Every stop here has a timed service on every route that calls at it.' : '')}
             <b>Renaming</b> is an edit: use the pencil in the sidebar's Manage stops (or the map popup) — both call the
             same renameStop(), so there is nothing to synchronise. <b>Coordinates</b> are the stop's stored WGS84 point,
             four decimals (~11 m). <b>Place</b> is the model's own place cluster, not a city district; a stop with no
-            cluster shows —. Routes = how many routes call here in the window; boardings and alightings are summed
-            over those routes, load passing is the busiest single departure, and — means no route called here.</div>
-        <div class="answers-scroll"><table class="answers-table">
+            cluster shows —.</div>
+        <table class="answers-table stops-table">
             <thead><tr>
-                <th>Stop</th>
-                <th>Type</th>
-                <th class="num">Coordinates</th>
-                <th>Place</th>
-                <th class="num">Routes</th>
-                <th class="num">Boardings ${provenanceBadge('uncalibrated')}</th>
-                <th class="num">Alightings ${provenanceBadge('uncalibrated')}</th>
-                <th class="num">Load passing ${provenanceBadge('uncalibrated')}</th>
-                <th class="num">Unmet ${provenanceBadge('uncalibrated')}</th>
+                <th aria-sort="${stopSortAria('name')}">${stopSortHeader('name', 'Stop')}</th>
+                <th aria-sort="${stopSortAria('type')}">${stopSortHeader('type', 'Type')}</th>
+                <th class="num" aria-sort="${stopSortAria('coordinates')}">${stopSortHeader('coordinates', 'Coordinates')}</th>
+                <th aria-sort="${stopSortAria('place')}">${stopSortHeader('place', 'Place')}</th>
+                <th class="num" aria-sort="${stopSortAria('routes')}">${stopSortHeader('routes', 'Routes')}</th>
+                <th class="num" aria-sort="${stopSortAria('perDay')}">${stopSortHeader('perDay', 'Buses/day')}${provenanceBadge('assumed', 'Vehicle passages at this stop across the whole day: each route\'s own departure list and the run clock, not the selected period.')}</th>
+                <th class="num" aria-sort="${stopSortAria('busiest')}">${stopSortHeader('busiest', 'Busiest hour')}${provenanceBadge('assumed', 'The clock hour with the most of this stop\'s whole-day passages, with the count in brackets. The argmax of the same 24 hourly buckets the day total is summed from.')}</th>
+                <th class="num" aria-sort="${stopSortAria('boardings')}">${stopSortHeader('boardings', 'Boardings')}${provenanceBadge('uncalibrated')}</th>
+                <th class="num" aria-sort="${stopSortAria('alightings')}">${stopSortHeader('alightings', 'Alightings')}${provenanceBadge('uncalibrated')}</th>
+                <th class="num" aria-sort="${stopSortAria('loadPassing')}">${stopSortHeader('loadPassing', 'Load passing')}${provenanceBadge('uncalibrated')}</th>
+                <th class="num" aria-sort="${stopSortAria('unmet')}">${stopSortHeader('unmet', 'Unmet')}${provenanceBadge('uncalibrated')}</th>
                 <th class="num" title="Renaming is an edit: it writes through renameStop(), the mutation the sidebar and the map popup already use">Rename</th>
             </tr></thead>
-            <tbody>${body || '<tr><td colspan="10" class="view-note">This workspace has no stops.</td></tr>'}</tbody>
-        </table></div>`;
+            <tbody>${body || '<tr><td colspan="12" class="view-note">This workspace has no stops.</td></tr>'}</tbody>
+        </table>`;
 }
 
 function renderStopAnswers(data) {
     const host = document.getElementById('stopTableHost');
     if (!host) return;
     host.innerHTML = stopTableHtml(data);
+    // A header click sorts through the same state the table renders from, then repaints once. The
+    // stops table's order is its own: the capacity table's sort is not touched.
+    host.querySelectorAll('.sort-btn[data-sort]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            stopTableSort(btn.dataset.sort);
+            renderStopAnswers(data);
+        });
+    });
     // One handler per render: the table is rebuilt on every refresh, so a delegated listener on the
     // host would need removing first; rebinding the fresh buttons is simpler and cannot double-fire.
     host.querySelectorAll('.stop-rename-btn').forEach((btn) => {

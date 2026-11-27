@@ -142,7 +142,7 @@ import { TABS, SUBVIEWS, SUBVIEW_DEFAULTS, applyTab, applySubview, reportHtml,
          sortedRouteRows, routeTableSort, setRouteHideProposed, routeHideProposed,
          getCostAssumptions, setCostAssumptions, installCostSeam,
          observedVsPredicted, validationReadoutHtml, COST_ASSUMPTION_NOTE,
-         stopTableHtml, routePricingKey, getRoutePricing, getRoutePricingRaw, setRoutePricing,
+         stopTableHtml, stopTableSort, sortedStopRows, routePricingKey, getRoutePricing, getRoutePricingRaw, setRoutePricing,
          assumptionsForRoute, defaultStatsFilters, getStatsFilters, setStatsFilters,
          filterStatsRoutes, filterStatsRecords, statsFilterCounts, statsFilterNote } from './tabs.js';
 import { GATE_ID } from './loadValidation.js';
@@ -4210,13 +4210,50 @@ async function tabShellSuites() {
         // a table that only mentions renameStop() in prose would leave the affordance on another tab.
         assert(/stop-rename-btn/.test(html), 'the stops table has no rename affordance');
         assert(/data-stop-id="a"/.test(html), 'the rename button does not carry the stop id');
-        // Ten cells per row and ten headers: the rename column is part of the table's shape.
+        // Twelve cells per row and twelve headers: Buses/day and Busiest hour sit between Routes and
+        // the flows. The stop table is a real table with a measured shape, so the count is a pin.
         const cells = (html.match(/<th\b/g) || []).length;
-        assert(cells === 10, `the stops table has ${cells} headers, expected 10`);
+        assert(cells === 12, `the stops table has ${cells} headers, expected 12`);
         const firstRow = html.slice(html.indexOf('<tbody>')).match(/<tr>[\s\S]*?<\/tr>/);
-        assert(firstRow && (firstRow[0].match(/<td\b/g) || []).length === 10, 'a stop row does not have ten cells');
+        assert(firstRow && (firstRow[0].match(/<td\b/g) || []).length === 12, 'a stop row does not have twelve cells');
+        // One scroll: the tab panel scrolls, the table does not sit inside a second scroll box (that
+        // is what made the old Stop view scroll twice), and the header sticks to the panel.
+        assert(!html.includes('answers-scroll'), 'the stops table is back inside a nested scroll box');
+        assert(/class="answers-table stops-table"/.test(html), 'the stops table lost its one-scroll class');
+        assert(/<th[^>]*aria-sort="ascending"/.test(html), 'the default sort is not announced on its column header');
         assert(/renameStop/.test(html), 'the table does not name the mutation that renames a stop');
         return '2 stops · 4 decimals · type + place + flows · assumed and uncalibrated badges';
+    });
+
+    // The two whole-day columns are a SECOND ordering of the same rows, and it must be the order the
+    // table renders. Asserted through sortedStopRows() - the function the DOM reads - so a rendered
+    // table and a pinned order cannot drift into two different sorts.
+    check('tab shell', 'the stops table sorts on a header click, and a stop with no whole-day count stays last', () => {
+        const before = stopTableSort();
+        const row = (id, name, perDay, hour) => ({ stopId: id, name, stopType: 'bus', lat: 54.7, lon: 55.95,
+            placeName: '', placeId: '', placeError: '', flow: null,
+            passage: { perDay, busiest: perDay == null ? null : { hour, count: 2 }, reason: perDay == null ? 'no timed service' : '' } });
+        const stops = [row('a', 'Alpha', 12, 8), row('b', 'Beta', 3, 7), row('c', 'Gamma', null, null)];
+        try {
+            stopTableSort('name', 1);
+            assert(sortedStopRows(stops).map((r) => r.stopId).join(',') === 'a,b,c', 'the default order is not alphabetical');
+            stopTableSort('perDay');
+            assert(sortedStopRows(stops).map((r) => r.stopId).join(',') === 'a,b,c', 'a new column does not start descending');
+            stopTableSort('perDay');
+            assert(sortedStopRows(stops).map((r) => r.stopId).join(',') === 'b,a,c',
+                'the second click does not reverse, or the unknown stop did not stay last');
+            const html = stopTableHtml({ ready: true, period: { label: 'Whole day', clock: 'all day' }, stops });
+            assert(html.indexOf('Beta') < html.indexOf('Alpha') && html.indexOf('Alpha') < html.indexOf('Gamma'),
+                'the rendered table does not follow sortedStopRows');
+            assert(html.includes('08:00 (2)'), 'the busiest hour is not printed as a clock hour with its count');
+            assert(/<td class="num" title="[^"]*no timed service[^"]*">—<\/td>/.test(html),
+                'a stop with no whole-day count does not print a dash with its reason');
+            assert(!/>(\s*)0(\s*)<\/td>/.test(html.split('Gamma')[1] || ''),
+                'a stop with an unknown whole-day count printed 0 instead of a dash');
+        } finally {
+            stopTableSort(before.key, before.dir);
+        }
+        return 'Alpha/Beta/Gamma · buses/day desc then asc · unknown last · 08:00 (2)';
     });
 
     // Ruling 5: three Stats views and the two filters, with the control saying what it hides.

@@ -383,6 +383,12 @@ th { background: #f1f3f5; font-weight: 600; color: #495057; }
 .answers-table .route-link:hover { text-decoration: underline; }
 .answers-scroll { max-height: 55vh; overflow: auto; border: 1px solid #e9ecef; border-radius: 6px; }
 .answers-scroll .answers-table th { position: sticky; top: 0; z-index: 2; }
+/* The Stops table is not a box inside the tab: the tab panel is its ONE scroll container, so this
+   header sticks to the panel and there is no nested 55vh area to fight over the wheel. The border
+   the .answers-scroll wrapper used to draw lives on the table, and the sticky header draws its own
+   bottom edge (a collapsed table border would scroll away with the cells behind it). */
+.answers-table.stops-table { border: 1px solid #e9ecef; }
+.answers-table.stops-table th { position: sticky; top: 0; z-index: 2; box-shadow: inset 0 -1px 0 #dee2e6; }
 .pivot-controls { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; padding: 8px 10px; background: #f8f9fa; border: 1px solid #e9ecef; border-radius: 6px; }
 .pivot-controls select { min-width: 130px; padding: 4px 6px; font-size: 12px; }
 .pivot-scroll { max-height: 60vh; overflow: auto; border: 1px solid #e9ecef; border-radius: 6px; }
