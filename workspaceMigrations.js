@@ -381,13 +381,21 @@ export function routeStopIdsIn(operators) {
 export function normalizeDutyRules(raw, allowedStopIds = null) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
     const rules = normalizeRules(raw);
-    const reliefStops = rules.reliefStops.filter(id => !allowedStopIds || allowedStopIds.has(String(id)));
+    const known = (id) => !allowedStopIds || allowedStopIds.has(String(id));
+    const reliefStops = rules.reliefStops.filter(known);
+    // Two lists, filtered the same way and never merged: a relief stop is where a driver changes, a
+    // block boundary is where a stint may start or finish. v19 stores both.
+    const blockStops = rules.blockStops.filter(known);
     return {
-        maxDrivingMin: rules.maxDrivingMin,
-        maxSpreadMin: rules.maxSpreadMin,
+        // Pit stop 5 replaced the driving/spread pair with the block and duty limits. The old keys are
+        // NOT written any more: a stored maxDrivingMin would be read as nothing by the engine, so
+        // persisting it would be a field that lies about being a rule.
+        maxBlockMin: rules.maxBlockMin,
+        maxDutyMin: rules.maxDutyMin,
         breakMin: rules.breakMin,
         breakAfterMin: rules.breakAfterMin,
         reliefStops,
+        blockStops,
         // v18: pre-allocated, always present, `null` until somebody types a figure. The key being
         // here is what makes the shape uniform for every workspace saved from v18 on; the VALUE
         // being null is what keeps an old workspace from claiming a rule.

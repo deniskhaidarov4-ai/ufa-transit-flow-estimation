@@ -66,12 +66,12 @@ import { DEFAULT_PERIODS } from './periods.js';
 // `optional: true` means BLANK IS A LEGAL SETTING: maxGapMin unset means "no gap rule was typed" and
 // reliefStandMin unset means the engine's 10-minute placeholder. Neither may be presented as a pass.
 const RULE_FIELDS = [
-    { key: 'maxDrivingMin', label: 'Max driving', floor: 1, what: 'longest stretch of driving BETWEEN STANDS — every stand resets it, however short (a driver, not a bus)' },
-    { key: 'maxSpreadMin', label: 'Max spread', floor: 1, what: 'first departure to last arrival in one duty' },
+    { key: 'maxBlockMin', label: 'Max block', floor: 1, what: 'the longest stint of work one driver takes at a stretch; the bus starts a new block past it (180 is the owner\'s figure)' },
+    { key: 'maxDutyMin', label: 'Max duty', floor: 1, what: 'the SUM of blocks in one shift — a split shift is two blocks, and their total is what this bounds' },
     { key: 'breakMin', label: 'Break length', floor: 0, what: 'a stand must be at least this long to be a real break and reset the break-after clock; 0 = no break rule' },
-    { key: 'breakAfterMin', label: 'Break after', floor: 0, what: 'driving allowed since the last real break — the clock that does NOT reset at stands; 0 = no break rule' },
+    { key: 'breakAfterMin', label: 'Break after', floor: 0, what: 'driving allowed since the last real break — dormant while the block limit is the shorter clock; 0 = no break rule' },
     { key: 'maxGapMin', label: 'Max gap', floor: 0, optional: true, placeholder: 'no rule',
-        what: 'longest idle gap a shift may have between its runs; blank = no gap rule typed' },
+        what: 'the SPLIT: longest idle gap that may sit between the two blocks of one duty; blank = no split has been declared' },
     { key: 'reliefStandMin', label: 'Relief stand', floor: 0, optional: true, placeholder: `${DEFAULT_RELIEF_STAND_MIN} (default)`,
         what: `the stand a driver change needs; blank = the engine's ${DEFAULT_RELIEF_STAND_MIN}-min default (a placeholder, not a measurement)` }
 ];
@@ -169,8 +169,8 @@ function draftFromStored(reliefChoices) {
     const here = new Set(reliefChoices.map(choice => choice.id));
     return {
         values: {
-            maxDrivingMin: applied.maxDrivingMin,
-            maxSpreadMin: applied.maxSpreadMin,
+            maxBlockMin: applied.maxBlockMin,
+            maxDutyMin: applied.maxDutyMin,
             breakMin: applied.breakMin,
             breakAfterMin: applied.breakAfterMin,
             // null, not 0. Nothing typed is a different statement from a rule of zero, and the
@@ -179,7 +179,9 @@ function draftFromStored(reliefChoices) {
             reliefStandMin: applied.reliefStandMin
         },
         reliefStops: applied.reliefStops.filter(id => here.has(id)),
-        otherReliefStops: applied.reliefStops.filter(id => !here.has(id))
+        otherReliefStops: applied.reliefStops.filter(id => !here.has(id)),
+        blockStops: applied.blockStops.filter(id => here.has(id)),
+        otherBlockStops: applied.blockStops.filter(id => !here.has(id))
     };
 }
 
@@ -213,11 +215,14 @@ function ruleAdvisories(values) {
             applied: false
         });
     }
-    const driving = Number(values.maxDrivingMin);
-    const spread = Number(values.maxSpreadMin);
+    const block = Number(values.maxBlockMin);
+    const duty = Number(values.maxDutyMin);
     const breakAfter = Number(values.breakAfterMin);
-    if (Number.isFinite(driving) && Number.isFinite(spread) && spread < driving) {
-        out.push({ text: 'Max spread is below max driving, so a duty would end before a single stretch of driving between stands could reach the driving limit.', applied: true });
+    if (Number.isFinite(block) && Number.isFinite(duty) && duty < block) {
+        out.push({ text: 'Max duty is below max block, so a single stint could not fit in any shift — one of the two numbers is wrong.', applied: true });
+    }
+    if (Number.isFinite(duty) && Number.isFinite(block) && duty >= block * 3) {
+        out.push({ text: 'Max duty allows three or more full blocks, but a duty may only ever hold two (the split rule) — the ceiling will not be reached.', applied: true });
     }
     // The two limits are independent clocks, so "break after is above max driving" is not a
     // contradiction and is not reported as one: a break-after clock accumulates across runs, and can
@@ -261,7 +266,7 @@ function rulesTableHtml(values) {
 }
 
 function reliefPickerHtml(draft, context) {
-    const choices = context.reliefChoices;
+    const choices = context.reliefChoices.filter(choice => choice.isEndStop);
     if (!choices.length) {
         return `<div class="hint small" style="margin-top:4px;">
             This route lists <b>no stops</b>, so there is nowhere a driver change could be placed.
@@ -285,14 +290,12 @@ function reliefPickerHtml(draft, context) {
     // Folded until somebody opens it: the checklist can be long, and the limits above it are what a
     // planner comes here to change.
     return `<details class="duty-relief"${chosen ? ' open' : ''} style="margin-top:8px;">
-        <summary style="cursor:pointer;font-weight:600;">Relief points — where a block may start or finish
-            (<span id="dutyReliefCount">${chosen} of ${choices.length} stops chosen</span>)</summary>
+        <summary style="cursor:pointer;font-weight:600;">Relief stops — where a driver can change
+            (<span id="dutyReliefCount">${chosen} of ${choices.length} end stops chosen</span>)</summary>
         <div class="hint small" style="margin-top:4px;">
-            A driver change is where one driver's block ends and the next one begins, and it may be placed at
-            <b>any stop of this route</b> — not only at the terminals. The engine places one only where a limit
-            forces it, and it never moves a departure to make the change: the bus keeps its clock, and the
-            driver's day grows by the relief stand above (10 minutes when that field is blank — the default, not
-            a measurement).
+            Only a <b>designated end stop</b> can be a relief stop: a driver change needs a place a driver can
+            be, and a block boundary in the middle of a run is not one. This selector and the block boundaries
+            below are two different questions and are never interchangeable.
         </div>
         <table class="block-table">
             <thead><tr><th></th><th>Stop</th></tr></thead>
@@ -306,11 +309,47 @@ function reliefPickerHtml(draft, context) {
     </details>`;
 }
 
+// The SECOND selector, and the owner asked for it explicitly: a block may begin or finish anywhere on
+// the route, while a driver change may not. Listing them apart is the only way the two questions stay
+// distinct on screen.
+function blockPickerHtml(draft, context) {
+    const choices = context.reliefChoices;
+    if (!choices.length) {
+        return `<div class="hint small" style="margin-top:4px;">This route lists <b>no stops</b>, so no block boundary can be placed.</div>`;
+    }
+    const chosen = choices.filter(choice => draft.blockStops.includes(choice.id)).length;
+    const rows = choices.map(choice => {
+        const checked = draft.blockStops.includes(choice.id) ? ' checked' : '';
+        const badge = choice.isEndStop ? ' <span class="dim" style="font-size:11px;">(end stop)</span>' : '';
+        return `<tr>
+            <td style="width:28px;"><input type="checkbox" data-field="blockStop" data-stop-id="${escapeHtml(choice.id)}"
+                 id="dutyBlock-${escapeHtml(choice.id)}"${checked}></td>
+            <td><label for="dutyBlock-${escapeHtml(choice.id)}">${escapeHtml(stopName(choice.id))}</label>${badge}
+                <span class="dim" style="font-size:11px;">${escapeHtml(choice.id)}</span></td>
+        </tr>`;
+    }).join('');
+    const others = draft.otherBlockStops.length
+        ? `<div class="hint small" style="margin-top:2px;">${plural(draft.otherBlockStops.length, 'boundary', 'boundaries')} chosen on other routes are kept.</div>`
+        : '';
+    return `<details class="duty-relief"${chosen ? ' open' : ''} style="margin-top:8px;">
+        <summary style="cursor:pointer;font-weight:600;">Block boundaries — where a stint may start or finish
+            (<span id="dutyBlockCount">${chosen} of ${choices.length} stops chosen</span>)</summary>
+        <div class="hint small" style="margin-top:4px;">
+            <b>Any stop of the route</b> may be a block boundary. With none chosen, every stop is allowed (the
+            pre-v19 behaviour), so the block limit can always be met somewhere on the route.
+        </div>
+        <table class="block-table">
+            <thead><tr><th></th><th>Stop</th></tr></thead>
+            <tbody>${rows}</tbody>
+        </table>
+        ${others}
+    </details>`;
+}
 function dutiesTableHtml(report) {
     const limits = report.rules;
     const rows = report.duties.map(duty => {
-        const overContinuous = (duty.longestContinuousMin || 0) > limits.maxDrivingMin;
-        const overSpread = duty.spreadMin > limits.maxSpreadMin;
+        const overBlock = (duty.longestContinuousMin || 0) > limits.maxBlockMin;
+        const overDuty = duty.dutyMinutes > limits.maxDutyMin;
         const bits = [];
         for (const b of duty.breaks) {
             const went = Math.round(b.extendedByMin || 0);
@@ -320,19 +359,19 @@ function dutiesTableHtml(report) {
         if (duty.breakOwed) bits.push('break owed — the break-after clock passed without a real break');
         if (duty.gapMin) bits.push(`${Math.round(duty.gapMin)} min idle gap`);
         if (duty.handover) {
-            bits.push(`relief at ${stopName(duty.handover.stopId)}: stand ${Math.round(duty.handover.requiredMin)} min`
+            bits.push(`relief at ${stopName(duty.handover.stopId)}: stand ${Math.round(duty.handover.minutes)} min`
                 + (duty.handover.defaulted ? ' <span class="dim">(default)</span>' : ''));
         }
         if (!bits.length) bits.push('— none');
-        return `<tr${duty.breakOwed || overContinuous || overSpread ? ' class="row-warn"' : ''}>
+        return `<tr${duty.breakOwed || overBlock || overDuty ? ' class="row-warn"' : ''}>
             <td><b>${escapeHtml(duty.id)}</b></td>
             <td>${escapeHtml(duty.block || '—')}</td>
             <td>${escapeHtml(duty.runIds.join(', '))}</td>
             <td title="From when the driver is on duty (a relief stand can start it before the first departure)">${clockLabel(duty.startMinute)}</td>
             <td>${clockLabel(duty.endMinute)}</td>
             <td>${Math.round(duty.drivingMin)} min</td>
-            <td${overContinuous ? ' style="color:#dc3545;font-weight:700;" title="Over the max-driving limit: the longest stretch between stands"' : ''}>${Math.round(duty.longestContinuousMin || 0)} min</td>
-            <td${overSpread ? ' style="color:#dc3545;font-weight:700;" title="Over the spread limit"' : ''}>${Math.round(duty.spreadMin)} min</td>
+            <td${overBlock ? ' style="color:#dc3545;font-weight:700;" title="Over the max-block limit: the longest single stint"' : ''}>${Math.round(duty.longestContinuousMin || 0)} min</td>
+            <td${overDuty ? ' style="color:#dc3545;font-weight:700;" title="Over the duty limit: the sum of the blocks"' : ''}>${Math.round(duty.dutyMinutes)} min</td>
             <td>${bits.join(' · ')}</td>
         </tr>`;
     }).join('');
@@ -344,8 +383,8 @@ function dutiesTableHtml(report) {
             <th title="From when the driver is on duty">From</th>
             <th title="Arrival at the last stop">To</th>
             <th title="Wheels turning in total — NOT what the driving limit bounds">Driving</th>
-            <th title="The longest stretch of driving before the bus stood. THIS is what the max-driving limit bounds (R11); the break-after clock is a separate limit and does not reset at stands">Between stands</th>
-            <th title="First departure to last arrival, plus any forced stand and relief stand, against the spread limit">Spread</th>
+            <th title="The longest single stint. This is what the max-block limit bounds">Longest block</th>
+            <th title="The sum of the blocks in this duty, against the duty limit">Duty (sum)</th>
             <th title="Breaks, forced stands, idle gaps and driver changes">Breaks &amp; relief</th>
         </tr></thead>
         <tbody>${rows}</tbody>
@@ -476,7 +515,8 @@ function computeReport(draft, context, extras) {
     try {
         const rules = {
             ...draft.values,
-            reliefStops: [...draft.reliefStops, ...draft.otherReliefStops]
+            reliefStops: [...draft.reliefStops, ...draft.otherReliefStops],
+            blockStops: [...draft.blockStops, ...draft.otherBlockStops]
         };
         extras.report = dutyReport(context.route, context.route.service, rules, {
             window: context.window,
@@ -538,8 +578,14 @@ function paintLive(body, draft, context, extras) {
     // staring back at the planner. It is a <span>, so the checkboxes themselves are not rebuilt.
     const count = body.querySelector('#dutyReliefCount');
     if (count) {
-        const chosen = context.reliefChoices.filter(choice => draft.reliefStops.includes(choice.id)).length;
-        count.textContent = `${chosen} of ${context.reliefChoices.length} stops chosen`;
+        const endStops = context.reliefChoices.filter(choice => choice.isEndStop);
+        const chosen = endStops.filter(choice => draft.reliefStops.includes(choice.id)).length;
+        count.textContent = `${chosen} of ${endStops.length} end stops chosen`;
+    }
+    const blockCount = body.querySelector('#dutyBlockCount');
+    if (blockCount) {
+        const chosen = context.reliefChoices.filter(choice => draft.blockStops.includes(choice.id)).length;
+        blockCount.textContent = `${chosen} of ${context.reliefChoices.length} stops chosen`;
     }
 }
 
@@ -558,8 +604,10 @@ function renderDuties(draft, context, extras) {
         </div>
         <div class="hint small" style="margin:2px 0 4px;">${source}</div>
         ${rulesTableHtml(draft.values)}
-        <div class="metric-label" style="margin-top:8px;">Relief points</div>
+        <div class="metric-label" style="margin-top:8px;">Relief stops (end stops only)</div>
         ${reliefPickerHtml(draft, context)}
+        <div class="metric-label" style="margin-top:8px;">Block boundaries (any stop)</div>
+        ${blockPickerHtml(draft, context)}
         <div id="dutyAdvisoryHost">${advisoriesHtml(draft.values)}</div>
     </div>`;
 
@@ -612,7 +660,9 @@ export function openDutyEditor(options = {}) {
     const draft = {
         values: { ...stored.values },
         reliefStops: stored.reliefStops.slice(),
-        otherReliefStops: stored.otherReliefStops.slice()
+        otherReliefStops: stored.otherReliefStops.slice(),
+        blockStops: stored.blockStops.slice(),
+        otherBlockStops: stored.otherBlockStops.slice()
     };
     const extras = { report: null, error: null };
 
@@ -628,7 +678,8 @@ export function openDutyEditor(options = {}) {
         if (list.length) return list[0];
         state.dutyRules = normalizeDutyRules({
             ...draft.values,
-            reliefStops: [...draft.reliefStops, ...draft.otherReliefStops]
+            reliefStops: [...draft.reliefStops, ...draft.otherReliefStops],
+            blockStops: [...draft.blockStops, ...draft.otherBlockStops]
         }, routeStopIdsIn(state.operators));
         saveWorkspace();
         return null;
@@ -654,12 +705,13 @@ export function openDutyEditor(options = {}) {
     const editField = (event) => {
         const field = event.target.dataset ? event.target.dataset.field : null;
         if (!field) return;
-        if (field === 'reliefStop') {
+        if (field === 'reliefStop' || field === 'blockStop') {
             const id = event.target.dataset.stopId;
             if (!id) return;
-            const at = draft.reliefStops.indexOf(id);
-            if (event.target.checked && at < 0) draft.reliefStops.push(id);
-            else if (!event.target.checked && at >= 0) draft.reliefStops.splice(at, 1);
+            const list = field === 'reliefStop' ? draft.reliefStops : draft.blockStops;
+            const at = list.indexOf(id);
+            if (event.target.checked && at < 0) list.push(id);
+            else if (!event.target.checked && at >= 0) list.splice(at, 1);
         } else if (Object.prototype.hasOwnProperty.call(draft.values, field)) {
             const raw = event.target.value;
             // Blank stays blank: for max gap and the relief stand, "nothing typed" is a setting the
