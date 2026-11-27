@@ -371,10 +371,13 @@
              Only editors stay in the sidebar (they open in a tab view or as a dialog). -->
              Only editors stay in the sidebar (they open as modals). -->
         <button id="openAnswersBtn" class="action-btn secondary" data-tab-target="routes" data-subview-target="capacity" style="width: 100%; padding: 10px;">📊 Route answers</button>
-        <div class="hint small" style="margin-top: -8px;">The six tabs beside this sidebar are Map, Routes, Stops, Stats, Calibration and Demand distribution. The sidebar edits; the tabs show what the model computed from those edits. Coverage potential, vehicles and network settings still open here as dialogs.</div>
+        <!-- A place is derived from its stops, so Places has no editor and its entry point is the tab
+             itself; this button exists so the read-out is reachable from where the planner is working. -->
+        <button id="openPlacesBtn" class="action-btn secondary" data-tab-target="places" style="width: 100%; margin-top: 5px; padding: 10px;" title="What the model knows about each place: its stops, the routes that call there, its tours and its walk-radius coverage">📍 Places</button>
+        <div class="hint small" style="margin-top: -8px;">The seven tabs beside this sidebar are Map, Routes, Stops, Places, Stats, Calibration and Demand distribution. The sidebar edits; the tabs show what the model computed from those edits. A place is derived from its stops, so it is edited through them. Coverage potential, vehicles and network settings still open here as dialogs.</div>
     </div>
 
-    <!-- 2.4.7 (Wave 4) — ONE surface, six tabs, ONE stage.
+    <!-- 2.4.7 (Wave 4) — ONE surface, seven tabs, ONE stage.
          The Leaflet map is created on #map exactly once at module load (leaflet.js). Tab switching only
          toggles classes on these panels: the map element is never cloned, removed or re-created, and its
          tab panel is never display:none (visibility only), so Leaflet never has to re-measure a
@@ -387,6 +390,7 @@
             <button id="tabBtn-map" class="tab-btn is-active" data-tab="map" role="tab" aria-selected="true" aria-controls="tabPanel-map">🗺️ Map</button>
             <button id="tabBtn-routes" class="tab-btn" data-tab="routes" role="tab" aria-selected="false" aria-controls="tabPanel-routes">🛣️ Routes</button>
             <button id="tabBtn-stops" class="tab-btn" data-tab="stops" role="tab" aria-selected="false" aria-controls="tabPanel-stops">🚏 Stops</button>
+            <button id="tabBtn-places" class="tab-btn" data-tab="places" role="tab" aria-selected="false" aria-controls="tabPanel-places">📍 Places</button>
             <button id="tabBtn-stats" class="tab-btn" data-tab="stats" role="tab" aria-selected="false" aria-controls="tabPanel-stats">📊 Stats</button>
             <button id="tabBtn-calibration" class="tab-btn" data-tab="calibration" role="tab" aria-selected="false" aria-controls="tabPanel-calibration">⚖️ Calibration</button>
             <button id="tabBtn-demandDistribution" class="tab-btn" data-tab="demandDistribution" role="tab" aria-selected="false" aria-controls="tabPanel-demandDistribution">🧭 Demand distribution</button>
@@ -520,6 +524,23 @@
                         </div>
                     </header>
                     <div id="stopTableHost" class="answers-host"><div class="view-note">Open Stops to compute the stop figures.</div></div>
+                </div>
+            </section>
+
+            <section id="tabPanel-places" class="tab-panel" data-tab="places" role="tabpanel" aria-labelledby="tabBtn-places" aria-hidden="true">
+                <div class="answers-page">
+                    <header class="view-head">
+                        <div>
+                            <h2>Places</h2>
+                            <div class="view-note">The clusters the model already treats as one destination: the stops each groups, the routes that call there, the demand model's tours in and out, and how much of the place's territory the walk radius actually reaches. Nothing here is a new calculation — every figure is another module's own read-out, and each column's badge says what kind of number it is. Read-only: a place is derived from its stops, so editing one happens by editing those stops.</div>
+                        </div>
+                        <div class="answers-period">
+                            <span class="field-label">Period</span>
+                            <div id="placesPeriodButtons" class="period-buttons"></div>
+                            <span id="placesPeriodNote" class="hint small" style="margin: 0;"></span>
+                        </div>
+                    </header>
+                    <div id="placeTableHost" class="answers-host"><div class="view-note">Open Places to read the place figures.</div></div>
                 </div>
             </section>
 

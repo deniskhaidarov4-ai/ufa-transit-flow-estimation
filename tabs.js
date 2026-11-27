@@ -1,7 +1,7 @@
 // tabs.js — 2.4.7: ONE surface, every tab, ONE stage.
 //
-// The shell. Six tabs (Map · Routes · Stops · Stats · Calibration · Demand distribution) over one
-// stage, with the EXISTING views moved into them rather than rebuilt:
+// The shell. Seven tabs (Map · Routes · Stops · Places · Stats · Calibration · Demand
+// distribution) over one stage, with the EXISTING views moved into them rather than rebuilt:
 //
 //   Map                the existing #map container and its controls. Leaflet creates the instance
 //                      once (leaflet.js at module load) and NOTHING here creates, clones or
@@ -15,6 +15,10 @@
 //   Stops              EVERY stop in the workspace: name, type, coordinates to 4 decimals, the
 //                      place it belongs to, its flows in the active period, and its whole-day bus
 //                      passages and busiest hour (independent of the period selector).
+//   Places             every place cluster the model computes: the stops it groups, the routes
+//                      that call there, the demand model's tours in and out, and its walk-radius
+//                      coverage. Read-only: there is no place editor, and no second attraction
+//                      formula (see the notes in the Places section below).
 //   Stats              Pivot / Report / Demand diagnostics, all from the same collectors, with an
 //                      operator filter and a proposed-route filter that say what they exclude.
 //   Calibration        Calibrate model / Ridership calibration / Observed loads — the existing
@@ -50,10 +54,10 @@ import { validateObservations } from './loadValidation.js';
 import { mountAnimationPanel } from './animationPanel.js';
 import { syncActiveEditors } from './tabEditors.js';
 
-export const TABS = ['map', 'routes', 'stops', 'stats', 'calibration', 'demandDistribution'];
+export const TABS = ['map', 'routes', 'stops', 'places', 'stats', 'calibration', 'demandDistribution'];
 
 // Every tab that has views, in the order its sub-view buttons appear. A tab without an entry has no
-// sub-view nav at all (Map, Stops). The first entry is the view its button opens on.
+// sub-view nav at all (Map, Stops, Places). The first entry is the view its button opens on.
 export const SUBVIEWS = {
     routes: ['capacity', 'segment', 'service', 'shifts'],
     stats: ['pivot', 'report', 'demand'],
@@ -1572,6 +1576,488 @@ function renderStopAnswers(data) {
     });
 }
 
+// ── Places ──────────────────────────────────────────────────────────────────────
+// What the model already knows about a place, in ONE table. Every figure here is another module's
+// own read-out, CALLED rather than copied:
+//
+//   name, member stops    places.js computePlaces() / getPlaceName() — the clustering the map's
+//                         Places layer paints, the Stops table names, and the coverage index sums.
+//   walk-radius coverage  placesLayer.js placePartitionFor() over demandzones.js
+//                         computeDemandZones() — the SAME partition the Places layer paints and its
+//                         popup reads, down to the cells that fall beyond the model's walk radius.
+//   tours in / out        demandwiring.js getDemandPlaceOD() + placesLayer.js placeTradeFlows() —
+//                         the same per-place trade the popup's "Modelled trade" line prints, in the
+//                         same window. Inside a window a leg's direction is the traveller's.
+//   routes serving it     each route's own stopRefs, the list the timetable and the map read. There
+//                         is no "routes for a place" function in this repo and this is not one: it
+//                         is the same membership test the Stops table's Routes column already does.
+//
+// A place's ATTRACTION is deliberately NOT printed from a stop formula. places.js already returns
+// one (its strongest member's mass, what the coverage index uses) and the Places popup prints another
+// (the sum over its members). A third expression in this tab would be exactly the drift this repo has
+// spent weeks removing, so the table prints the demand layer's OWN catchment figure instead and says
+// in the cell's title what it is and what it leaves out.
+//
+// Nothing here is persisted: the order, the filter and the rows are view state, like every other
+// table in this file, so no saved payload can disagree with a model run.
+
+let _placeModules = null;
+
+/**
+ * The four modules this tab reads, imported together and only on demand. places.js imports
+ * firebase.js and placesLayer.js belongs to the map chain, so a page that only needs the shell
+ * (devtests.html imports this file) must not pull either in at module load. The promise is cached,
+ * so two calls cannot import twice and a failed import is not retried forever.
+ */
+function placeModules() {
+    if (!_placeModules) {
+        _placeModules = Promise.all([
+            import('./places.js'),
+            import('./placesLayer.js'),
+            import('./demandzones.js'),
+            import('./demandwiring.js')
+        ]).then(([places, layer, zones, wiring]) => ({ places, layer, zones, wiring }))
+            .catch((e) => { _placeModules = null; throw e; });
+    }
+    return _placeModules;
+}
+
+const PLACE_SORT = { key: 'stops', dir: -1 };
+let _placeMinStops = 1;
+
+/** Every column is sortable, so this list is also the header list. */
+export const PLACE_SORT_KEYS = ['name', 'stops', 'toursOut', 'toursIn', 'routes', 'cells', 'residents', 'attraction'];
+
+const PLACE_SORT_LABELS = {
+    name: 'Place', stops: 'Stops', toursOut: 'Tours out', toursIn: 'Tours in',
+    routes: 'Routes', cells: 'Cells in reach', residents: 'Residents in reach',
+    attraction: 'Attraction in reach'
+};
+
+const PLACE_SORT_EXTRACT = {
+    name: (row) => String(row.name || '').toLowerCase(),
+    stops: (row) => _sortNumber(row.stopCount),
+    toursOut: (row) => _sortNumber(row.toursOut),
+    toursIn: (row) => _sortNumber(row.toursIn),
+    routes: (row) => _sortNumber(row.routeCount),
+    cells: (row) => _sortNumber(row.cellsServed),
+    residents: (row) => _sortNumber(row.residentsServed),
+    attraction: (row) => _sortNumber(row.attractionServed)
+};
+
+/** Read or set the Places table's sort. No argument returns a copy; `(key)` flips direction when the
+ *  key is already active and sorts a new column descending, which is what a header click does. This
+ *  table keeps its OWN order: sorting Places never reorders Routes or Stops. */
+export function placeTableSort(key, dir) {
+    if (key === undefined) return { key: PLACE_SORT.key, dir: PLACE_SORT.dir };
+    if (!PLACE_SORT_KEYS.includes(key)) return { key: PLACE_SORT.key, dir: PLACE_SORT.dir };
+    if (dir === 1 || dir === -1) {
+        PLACE_SORT.key = key;
+        PLACE_SORT.dir = dir;
+    } else if (key === PLACE_SORT.key) {
+        PLACE_SORT.dir = -PLACE_SORT.dir;
+    } else {
+        PLACE_SORT.key = key;
+        PLACE_SORT.dir = -1;
+    }
+    return { key: PLACE_SORT.key, dir: PLACE_SORT.dir };
+}
+
+/** The rows in the order the table prints them, through the ONE comparator the Stats tables use: a
+ *  figure a place does not have sorts last whichever way the column points, and a tie breaks on the
+ *  place id, which turns over with the arrow. */
+function sortedPlaceRows(rows) {
+    const extract = PLACE_SORT_EXTRACT[PLACE_SORT.key] || PLACE_SORT_EXTRACT.stops;
+    return orderStatsRows(rows,
+        extract,
+        PLACE_SORT.dir,
+        (a, b) => String(a.id).localeCompare(String(b.id)));
+}
+
+/** The one row filter: it hides places that group fewer than N stops and nothing else. */
+export function placeMinStops() { return _placeMinStops; }
+
+export function setPlaceMinStops(value) {
+    const n = Number(value);
+    _placeMinStops = Number.isFinite(n) && n >= 1 ? Math.floor(n) : 1;
+    return _placeMinStops;
+}
+
+/** The rows the table shows, and how many the filter removed — a filter that hides rows must be able
+ *  to say how many, so the caller never has to infer it from two counts. */
+export function filteredPlaceRows(rows) {
+    const sorted = sortedPlaceRows(rows || []);
+    if (_placeMinStops <= 1) return { rows: sorted, hidden: 0, total: sorted.length };
+    const kept = sorted.filter((row) => (Number(row.stopCount) || 0) >= _placeMinStops);
+    return { rows: kept, hidden: sorted.length - kept.length, total: sorted.length };
+}
+
+export function placeFilterNote(data) {
+    const rows = Array.isArray(data && data.rows) ? data.rows : [];
+    if (_placeMinStops <= 1) {
+        return `${rows.length} place${rows.length === 1 ? '' : 's'} in view — no place is hidden. The filter hides places that group fewer stops; it never changes a figure.`;
+    }
+    const kept = rows.filter((row) => (Number(row.stopCount) || 0) >= _placeMinStops).length;
+    const hidden = rows.length - kept;
+    return `${kept} of ${rows.length} place${rows.length === 1 ? '' : 's'} in view — ${hidden} hidden by "minimum ${_placeMinStops} stops"`
+        + ` (${hidden === 0 ? 'every place here groups at least that many' : 'each of those groups fewer stops'}). The filter changes which rows are shown, never a figure.`;
+}
+
+/**
+ * Every place, with every figure resolved to a number or to null. `null` is the only "unknown" in this
+ * tab: it prints as an em dash with the reason in the title, never as a 0.
+ *
+ * No `force`: every cache this tab reads is keyed by the inputs it depends on (the zone signature,
+ * the wiring signature, the place-cache signature), so a model edit invalidates it without anybody
+ * asking. Forcing here would rebuild identical output on every slider pause.
+ */
+export async function buildPlaceRows() {
+    const mods = await placeModules();
+    const period = activePeriodInfo();
+    const places = mods.places.computePlaces() || [];
+    const notes = { partition: '', trade: '', routes: '' };
+    // The radius the model is actually using (a setting, or the derived default): one read, so the
+    // partition and every cell title quote the same number.
+    const reachSetting = Number(mods.wiring.walkAccessKmInForce());
+    const reachKm = reachSetting > 0 ? reachSetting : 1.0;
+
+    // Coverage first: the partition needs the demand zones, and the zones need both grids.
+    let zoneResult = null;
+    try {
+        zoneResult = mods.zones.computeDemandZones();
+    } catch (e) {
+        notes.partition = `The demand zones could not be computed: ${e && e.message ? e.message : e}`;
+    }
+    let partition = null;
+    if (zoneResult && zoneResult.ready) {
+        try {
+            partition = mods.layer.placePartitionFor(zoneResult.zones, places, { maxAccessKm: reachKm });
+        } catch (e) {
+            notes.partition = `The walk-radius partition could not be computed: ${e && e.message ? e.message : e}`;
+        }
+    } else if (!notes.partition) {
+        notes.partition = (zoneResult && zoneResult.reason) || 'The demand zones are not ready.';
+    }
+
+    // Then the trade. The window is honoured exactly as the Places popup honours it: inside a window
+    // a leg's direction is the traveller's direction; the whole day uses the tour matrix.
+    let wiring = null;
+    if (mods.wiring.isDemandModelEnabled()) {
+        try {
+            wiring = mods.wiring.getDemandPlaceOD({ places });
+        } catch (e) {
+            notes.trade = `The demand model could not produce a place matrix: ${e && e.message ? e.message : e}`;
+        }
+    } else {
+        notes.trade = 'The demand model is off (?legacy=1 or ?demand=0), so no tours are computed.';
+    }
+    if (wiring && !wiring.ready) notes.trade = wiring.reason || 'The demand model has not produced a place matrix.';
+    let trade = null;
+    if (wiring && wiring.ready) {
+        try {
+            const periodId = state.period && state.period !== 'daily' ? state.period : null;
+            trade = mods.layer.placeTradeFlows(wiring, periodId);
+            if (!trade || trade.size === 0) {
+                trade = null;
+                notes.trade = `The demand model moved no tours through any place in ${period.label.toLowerCase()}, so there is no per-place trade to print.`;
+            }
+        } catch (e) {
+            notes.trade = `The per-place trade could not be read: ${e && e.message ? e.message : e}`;
+        }
+    }
+
+    // Which routes call at a place: the union, over its member stops, of each route's own stop list.
+    // The key is the one stopPassages() uses (`op||route`), so two operators that both run a "1" count
+    // as two routes here exactly as they do in the Stops table's Routes column.
+    const routesByStop = new Map();
+    try {
+        for (const opKey in (state.operators || {})) {
+            const routeMap = (state.operators[opKey] && state.operators[opKey].routes) || {};
+            for (const routeKey in routeMap) {
+                const refs = Array.isArray(routeMap[routeKey] && routeMap[routeKey].stopRefs)
+                    ? routeMap[routeKey].stopRefs : [];
+                for (const ref of refs) {
+                    if (!ref || !ref.id) continue;
+                    if (!routesByStop.has(ref.id)) routesByStop.set(ref.id, new Set());
+                    routesByStop.get(ref.id).add(`${opKey}||${routeKey}`);
+                }
+            }
+        }
+    } catch (e) {
+        notes.routes = `The route lists could not be read: ${e && e.message ? e.message : e}`;
+    }
+
+    const rows = places.map((place, index) => {
+        const stopIds = Array.isArray(place.memberStopIds) ? place.memberStopIds.slice() : [];
+        const stopNames = stopIds
+            .map((id) => (state.stopDatabase && state.stopDatabase[id] ? state.stopDatabase[id].name : ''))
+            .filter(Boolean);
+        const part = partition && partition.rows ? partition.rows[index] : null;
+        const flows = trade ? trade.get(place.id) : null;
+        let routes = [];
+        if (!notes.routes) {
+            const found = new Set();
+            for (const id of stopIds) {
+                const keys = routesByStop.get(id);
+                if (keys) keys.forEach((key) => found.add(key));
+            }
+            const keys = [...found].sort((a, b) => String(a).localeCompare(String(b)));
+            // A route is named by its operator ONLY when two operators run the same route name in this
+            // place; otherwise the name alone is unambiguous, which is how the map labels it.
+            const opByRoute = new Map();
+            for (const key of keys) {
+                const [opKey, routeKey] = key.split('||');
+                if (!opByRoute.has(routeKey)) opByRoute.set(routeKey, []);
+                opByRoute.get(routeKey).push(opKey);
+            }
+            routes = keys.map((key) => {
+                const [opKey, routeKey] = key.split('||');
+                return opByRoute.get(routeKey).length > 1 ? `${opKey} · ${routeKey}` : routeKey;
+            });
+        }
+        return {
+            id: place.id,
+            name: mods.places.getPlaceName(place),
+            stopIds,
+            stopNames,
+            stopCount: stopIds.length,
+            toursOut: flows && Number.isFinite(Number(flows.out)) ? Number(flows.out) : null,
+            toursIn: flows && Number.isFinite(Number(flows.inbound)) ? Number(flows.inbound) : null,
+            // A place the trade map has no entry for is not a place with zero tours: the matrix only
+            // records pairs, so an isolated place simply has no entry. The reason says that, rather than
+            // printing a 0 the model never produced (the popup omits its trade line for the same case).
+            toursNote: flows ? '' : (notes.trade
+                || `The demand model records no tour starting or ending at this place in ${period.label.toLowerCase()}, so it has no trade to print.`),
+            routes,
+            routeCount: notes.routes ? null : routes.length,
+            cellsServed: part ? Math.max(0, part.zones - part.unreachableZones) : null,
+            residentsServed: part ? Math.max(0, part.population - part.unreachablePopulation) : null,
+            attractionServed: part ? Math.max(0, part.attraction - part.unreachableAttraction) : null,
+            part,
+            coverageNote: part ? '' : (notes.partition || 'The walk-radius coverage could not be computed.')
+        };
+    });
+
+    return {
+        ready: places.length > 0,
+        reason: places.length ? '' : 'This workspace has no places: the clustering runs over stops, and none is mapped yet.',
+        period,
+        reachKm: partition && partition.totals && Number(partition.totals.maxAccessKm) > 0
+            ? Number(partition.totals.maxAccessKm) : reachKm,
+        notes,
+        rows,
+        places: places.length,
+        zones: zoneResult && zoneResult.ready ? zoneResult.zones.length : null
+    };
+}
+
+function placeSortAria(key) {
+    if (PLACE_SORT.key !== key) return 'none';
+    return PLACE_SORT.dir === -1 ? 'descending' : 'ascending';
+}
+
+function placeSortHeader(key, label) {
+    const active = PLACE_SORT.key === key;
+    const mark = active ? (PLACE_SORT.dir === -1 ? ' ▼' : ' ▲') : '';
+    const next = active && PLACE_SORT.dir === -1 ? 'ascending' : 'descending';
+    const name = PLACE_SORT_LABELS[key] || label;
+    return '<button class="sort-btn' + (active ? ' is-sorted' : '') + '" data-sort="' + key
+        + '" title="Sort by ' + escapeHtml(name) + ' (' + next + ')" aria-label="Sort by ' + escapeHtml(name)
+        + '">' + label + mark + '</button>';
+}
+
+/**
+ * The Places table. Every cell that can be missing prints an em dash and carries the reason in its
+ * title; a figure that IS zero prints 0 and says so. The filter bar sits above the table so the
+ * note that counts the hidden rows is beside the control that hid them.
+ */
+export function placeTableHtml(data) {
+    if (!data || !data.ready) {
+        return `<div class="hint small">${escapeHtml((data && data.reason) || 'No places to report.')}</div>`;
+    }
+    const shown = filteredPlaceRows(data.rows);
+    const period = data.period || { label: 'Whole day', clock: 'all day' };
+    const reachKm = Number(data.reachKm) > 0 ? Number(data.reachKm) : 1;
+    const reachText = `${reachKm.toFixed(2)} km`;
+    const figure = (value) => (value === null || value === undefined ? '—' : fmtInt(value));
+
+    const body = shown.rows.map((row) => {
+        const part = row.part || null;
+        const stopCount = Number(row.stopCount) || 0;
+        const nameTitle = `The model's own place cluster (${row.id}), named by getPlaceName(): the`
+            + ` highest-population member stop's name unless a planner renamed the place. A label, not a measurement.`;
+        const stopsTitle = `${fmtInt(stopCount)} stop${stopCount === 1 ? '' : 's'} in this place:`
+            + ` ${row.stopNames.length ? row.stopNames.join(' · ') : 'none named'}.`
+            + ' Membership comes from places.js computePlaces(): a stop joins the place whose spread stays'
+            + ' inside twice the trip-penalty minimum (state.tripPenalty.minKm). A geometry rule typed into'
+            + ' the workspace, not a measurement.';
+        const tradeTitle = (row.toursOut === null || row.toursIn === null)
+            ? row.toursNote
+            : `${period.label} per-place trade from the demand model: ${fmtInt(row.toursOut)} tours start`
+                + ` here and ${fmtInt(row.toursIn)} arrive (one-way legs). Read by placeTradeFlows() — the`
+                + ` same figure the Places popup's "Modelled trade" line prints. Uncalibrated: calibration is`
+                + ' Phase 3/4.';
+        const routesTitle = row.routeCount === null
+            ? (data.notes.routes || 'The route lists could not be read.')
+            : `${fmtInt(row.routeCount)} route${row.routeCount === 1 ? '' : 's'} call at a stop in this place`
+                + `${row.routes.length ? ': ' + row.routes.join(', ') : ''}. Read from each route's own stop list`
+                + ' (route.stopRefs) — an operating decision typed into the workspace, not a measurement.';
+        const beyondCells = part ? part.unreachableZones : 0;
+        const beyondResidents = part ? part.unreachablePopulation : 0;
+        const beyondAttraction = part ? part.unreachableAttraction : 0;
+        const cellsTitle = part
+            ? `${fmtInt(row.cellsServed)} of the ${fmtInt(part.zones)} demand cells nearest this place lie`
+                + ` within ${reachText} of its centroid, the walk radius in force.`
+                + (beyondCells
+                    ? ` ${fmtInt(beyondCells)} further cell${beyondCells === 1 ? '' : 's'} belong to it on paper`
+                        + ' only — beyond the radius the model cannot reach, so they are not counted here.'
+                    : ' No cell nearest this place is beyond the radius.')
+                + (data.zones ? ` The same partition the Places layer paints, over ${fmtInt(data.zones)} zones.` : '')
+            : row.coverageNote;
+        const residentsTitle = part
+            ? `${fmtInt(row.residentsServed)} residents live in the cells this place would be responsible`
+                + ` for inside ${reachText}. Summed over the demand layer's own zone population (effective`
+                + ' population, ghost distribution included) through the same partition the Places layer paints.'
+                + (beyondResidents
+                    ? ` ${fmtInt(beyondResidents)} more live in cells beyond the radius, which the model does`
+                        + ' not let travel through this place, so they are left out.'
+                    : ' No resident beyond the radius belongs to it.')
+            : row.coverageNote;
+        const attractionTitle = part
+            ? `${fmtInt(row.attractionServed)} attraction mass sits in the cells this place would be`
+                + ` responsible for inside ${reachText}. This is the demand layer's own zone attraction mass,`
+                + ' not a stop-level formula: places.js also reports a per-place figure (its strongest member)'
+                + ' and the map popup prints a sum over members, and this tab deliberately does not add a'
+                + ' third expression of it.'
+                + (beyondAttraction
+                    ? ` ${fmtInt(beyondAttraction)} more sit beyond the radius and are left out.`
+                    : ' No attraction beyond the radius belongs to it.')
+            : row.coverageNote;
+        return `<tr>`
+            + `<td class="place-name" title="${escapeHtml(nameTitle)}">${escapeHtml(row.name)}</td>`
+            + `<td class="num" title="${escapeHtml(stopsTitle)}">${fmtInt(stopCount)}</td>`
+            + `<td class="num" title="${escapeHtml(tradeTitle)}">${figure(row.toursOut)}</td>`
+            + `<td class="num" title="${escapeHtml(tradeTitle)}">${figure(row.toursIn)}</td>`
+            + `<td class="num" title="${escapeHtml(routesTitle)}">${figure(row.routeCount)}</td>`
+            + `<td class="num" title="${escapeHtml(cellsTitle)}">${figure(row.cellsServed)}</td>`
+            + `<td class="num" title="${escapeHtml(residentsTitle)}">${figure(row.residentsServed)}</td>`
+            + `<td class="num" title="${escapeHtml(attractionTitle)}">${figure(row.attractionServed)}</td>`
+            + `</tr>`;
+    }).join('');
+
+    const emptyRow = `<tr><td colspan="8" class="view-note">All ${fmtInt(shown.total)}`
+        + ` place${shown.total === 1 ? '' : 's'} are hidden: none groups at least ${_placeMinStops} stops.`
+        + ' Choose "any" to see them all.</td></tr>';
+
+    const options = [1, 2, 3, 5].map((n) => {
+        const text = n === 1 ? 'any' : `${n} or more`;
+        return `<option value="${n}"${n === _placeMinStops ? ' selected' : ''}>${text}</option>`;
+    }).join('');
+
+    const note = `<b>Places</b> are the model's own clusters, not city districts: places.js groups stops`
+        + ` whose pairwise spread stays inside twice the trip-penalty minimum (state.tripPenalty.minKm, a`
+        + ` value typed in the workspace), which is why a place can group several stops or one.`
+        + ` <b>Stops</b> is how many stops it groups, and <b>Routes</b> how many routes call at any of them`
+        + ` (read from each route's own stop list). <b>Tours out</b> and <b>Tours in</b> are the demand`
+        + ` model's per-place trade in <b>${escapeHtml(period.label)}</b> (${escapeHtml(period.clock)}) — the`
+        + ` same read-out the Places map popup prints, so a row and its popup cannot disagree.`
+        + ` <b>Cells in reach</b>, <b>Residents in reach</b> and <b>Attraction in reach</b> are the part of`
+        + ` this place's territory inside the model's walk radius (${reachText}), from the same partition the`
+        + ` Places layer paints; cells beyond it belong to the place on paper only and are named in each`
+        + ` cell's title. The coverage columns do not follow the period. An em dash means the figure could`
+        + ` not be computed — hover it for the reason; it is never a zero.`
+        + ` <span class="prov-badge prov-assumed">assumed</span> marks a rule or a name typed into the`
+        + ` workspace, <span class="prov-badge prov-uncalibrated">uncalibrated</span> a demand-model`
+        + ` magnitude (calibration is Phase 3/4, not scaffolding). Clicking a row does not select the place`
+        + ` on the map: the app has no place-selection entry point (place markers open popups, partner focus`
+        + ` is a zone), and a highlight here that nothing else read would be a second truth.`;
+
+    // One title per column, worn by the header badge and repeated on every cell of that column, so a
+    // badge can never be explained by a different sentence than the figure beside it.
+    const badge = {
+        name: "The place as the model clusters it (places.js computePlaces / getPlaceName). The name is a"
+            + ' label taken from its highest-population member stop unless a planner renamed it — not a measurement.',
+        stops: 'How many stops the clustering puts in this place. Membership is a geometry rule typed into'
+            + ' the workspace (state.tripPenalty.minKm), so it is assumed by construction, not measured.',
+        trade: "The demand model's per-place trade in the selected window, from placeTradeFlows() — the same"
+            + ' read-out the Places popup prints. Uncalibrated: calibration is Phase 3/4.',
+        routes: "How many routes call at any stop in this place, read from each route's own stop list"
+            + ' (route.stopRefs). An operating decision typed into the workspace, not a measurement.',
+        cells: 'How many demand cells get this place as their nearest, within the walk radius in force'
+            + ' (walkAccessKmInForce()). A geometry rule over the demand layer\'s 3.2 km zone grid, typed into the'
+            + ' workspace at most — not a measurement.',
+        coverage: 'The zone population and attraction mass of the cells this place owns inside the walk radius,'
+            + ' from the partition the Places layer paints. Uncalibrated: both carry the model\'s ghost'
+            + ' distribution and POI weights, and calibration is Phase 3/4. Not a stop-level formula.'
+    };
+
+    return `<div class="stats-filters place-filters">`
+            + `<label class="diag-field" for="placeMinStops">Minimum stops`
+            + `<select id="placeMinStops" title="Hide the places that group fewer stops. The note beside it`
+            + ` says exactly how many rows that removed — the filter changes which rows are shown, never a`
+            + ` figure.">${options}</select></label>`
+            + `<span class="stats-filter-note" id="placeFilterNote">${escapeHtml(placeFilterNote(data))}</span>`
+        + `</div>`
+        + `<div class="view-note">${note}</div>`
+        + `<table class="answers-table places-table">`
+            + `<thead><tr>`
+            + `<th aria-sort="${placeSortAria('name')}">${placeSortHeader('name', 'Place')}${provenanceBadge('assumed', badge.name)}</th>`
+            + `<th class="num" aria-sort="${placeSortAria('stops')}">${placeSortHeader('stops', 'Stops')}${provenanceBadge('assumed', badge.stops)}</th>`
+            + `<th class="num" aria-sort="${placeSortAria('toursOut')}">${placeSortHeader('toursOut', 'Tours out')}${provenanceBadge('uncalibrated', badge.trade)}</th>`
+            + `<th class="num" aria-sort="${placeSortAria('toursIn')}">${placeSortHeader('toursIn', 'Tours in')}${provenanceBadge('uncalibrated', badge.trade)}</th>`
+            + `<th class="num" aria-sort="${placeSortAria('routes')}">${placeSortHeader('routes', 'Routes')}${provenanceBadge('assumed', badge.routes)}</th>`
+            + `<th class="num" aria-sort="${placeSortAria('cells')}">${placeSortHeader('cells', 'Cells in reach')}${provenanceBadge('assumed', badge.cells)}</th>`
+            + `<th class="num" aria-sort="${placeSortAria('residents')}">${placeSortHeader('residents', 'Residents in reach')}${provenanceBadge('uncalibrated', badge.coverage)}</th>`
+            + `<th class="num" aria-sort="${placeSortAria('attraction')}">${placeSortHeader('attraction', 'Attraction in reach')}${provenanceBadge('uncalibrated', badge.coverage)}</th>`
+            + `</tr></thead>`
+            + `<tbody>${body || emptyRow}</tbody>`
+        + `</table>`;
+}
+
+/** Paint the table and wire its two live controls. A sort or a filter re-renders from the SAME data
+ *  object, so a click never re-solves the model and can never disagree with the row it came from. */
+function renderPlaces(data) {
+    const host = document.getElementById('placeTableHost');
+    if (!host) return;
+    host.innerHTML = placeTableHtml(data);
+    host.querySelectorAll('.sort-btn[data-sort]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            placeTableSort(btn.dataset.sort);
+            renderPlaces(data);
+        });
+    });
+    const select = document.getElementById('placeMinStops');
+    if (select) {
+        select.addEventListener('change', () => {
+            setPlaceMinStops(select.value);
+            renderPlaces(data);
+        });
+    }
+}
+
+/** Build and paint. The sequence guard is the shell's: a build that finishes after a newer one (or
+ *  after a tab switch that started another) must not paint over it. */
+function ensurePlacesData() {
+    const seq = ++_answerSeq;
+    setBusyLabel('tabs', 'Reading the places');
+    buildPlaceRows()
+        .then((data) => {
+            if (seq !== _answerSeq) return;
+            renderPlaces(data);
+            renderAnswersPeriodButtons();
+            renderAnswersPeriodNote();
+        })
+        .catch((e) => {
+            console.error('The Places view could not be built:', e);
+            if (seq !== _answerSeq) return;
+            const host = document.getElementById('placeTableHost');
+            if (host) host.innerHTML = `<div class="hint small">These figures could not be computed: ${escapeHtml(e?.message || e)}</div>`;
+        })
+        .finally(() => {
+            if (seq === _answerSeq) setBusyLabel('tabs', null);
+        });
+}
+
 // ── Stats · filters ─────────────────────────────────────────────────────────────
 // Two filters, applied to the SAME rows the Routes tab shows: an operator, and "hide proposed".
 // The proposed filter is ON by default because a proposed route is a sketch, and a network total that
@@ -2630,8 +3116,9 @@ function wireDemandTables() {
 }
 
 // ── Wiring ──────────────────────────────────────────────────────────────────────
-// One shell, six tabs. State kept here is deliberately tiny: which tab/view is showing, the Stats
-// filters, and a sequence number that stops an out-of-date solve from painting over a newer one.
+// One shell, seven tabs. State kept here is deliberately tiny: which tab/view is showing, each
+// table's own order and filter, and a sequence number that stops an out-of-date solve from painting
+// over a newer one.
 let _activeTab = 'map';
 const _subviews = { ...SUBVIEW_DEFAULTS };
 let _animationPanel = null;
@@ -2650,6 +3137,11 @@ function tabNeedsData(tab, subview) {
     return tab === 'calibration' && subview === 'loads';
 }
 
+// Places reads the model directly instead of the answer collectors: its rows are place clusters, not
+// route or stop-call rows, and the four modules behind them (places.js, placesLayer.js, demandzones.js,
+// demandwiring.js) must stay dynamic so a shell-only page never loads them. It is dispatched from the
+// same place as every other tab, so one caller still decides what is on screen.
+
 function renderActiveData(data, force) {
     const view = currentSubview();
     if (_activeTab === 'routes') { renderRouteTable(data); return; }
@@ -2665,6 +3157,7 @@ function renderActiveData(data, force) {
 
 function ensureTabData(force = false) {
     if (typeof document === 'undefined') return;
+    if (_activeTab === 'places') { ensurePlacesData(); return; }
     if (!tabNeedsData(_activeTab, currentSubview())) return;
     const seq = ++_answerSeq;
     setBusyLabel('tabs', 'Computing figures');
@@ -2856,31 +3349,44 @@ function refreshStatsView() {
     if (_activeTab === 'stats') ensureTabData(false);
 }
 
+// The same period control is painted into every tab that shows per-window figures, so a planner never
+// has to leave the table they are reading to change the window. One handler, several hosts: there is
+// still exactly one state.period.
+const PERIOD_BUTTON_HOSTS = ['answersPeriodButtons', 'placesPeriodButtons'];
+const PERIOD_NOTE_HOSTS = ['answersPeriodNote', 'placesPeriodNote'];
+
 function renderAnswersPeriodButtons() {
-    const host = document.getElementById('answersPeriodButtons');
-    if (!host) return;
     const active = state.period || 'daily';
-    host.innerHTML = periodChoices().map((period) => {
+    const html = periodChoices().map((period) => {
         const on = period.id === active;
         return `<button class="mini-btn${on ? ' active' : ''}" data-period="${escapeHtml(period.id)}" title="${escapeHtml(period.label)}">${escapeHtml(period.emoji || '')} ${escapeHtml(period.label)}</button>`;
     }).join(' ');
-    host.querySelectorAll('[data-period]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-            if (btn.dataset.period === (state.period || 'daily')) return;
-            if (typeof window.choosePeriod === 'function') {
-                await window.choosePeriod(btn.dataset.period);
-            }
-            renderAnswersPeriodButtons();
-            ensureTabData(true);
+    for (const id of PERIOD_BUTTON_HOSTS) {
+        const host = document.getElementById(id);
+        if (!host) continue;
+        host.innerHTML = html;
+        host.querySelectorAll('[data-period]').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+                if (btn.dataset.period === (state.period || 'daily')) return;
+                if (typeof window.choosePeriod === 'function') {
+                    await window.choosePeriod(btn.dataset.period);
+                }
+                renderAnswersPeriodButtons();
+                ensureTabData(true);
+            });
         });
-    });
+    }
 }
 
 function renderAnswersPeriodNote() {
-    const el = document.getElementById('answersPeriodNote');
-    if (!el) return;
     const info = activePeriodInfo();
-    el.innerHTML = `${escapeHtml(info.label)} · ${escapeHtml(info.clock)} — a period is its own solve, not a filter.`;
+    // A period is a solve, not a filter: the Places tab prints the window's own per-place trade, and
+    // the coverage columns deliberately do not move with it (they are geometry, not demand).
+    const html = `${escapeHtml(info.label)} · ${escapeHtml(info.clock)} — a period is its own solve, not a filter.`;
+    for (const id of PERIOD_NOTE_HOSTS) {
+        const el = document.getElementById(id);
+        if (el) el.innerHTML = html;
+    }
 }
 
 export function initTabs() {
@@ -2889,7 +3395,7 @@ export function initTabs() {
     document.querySelectorAll('.tab-btn').forEach((btn) => {
         btn.addEventListener('click', () => activateTab(btn.dataset.tab));
     });
-    // The sidebar's buttons that open a tab (and, for six of them, a particular view of it).
+    // The sidebar's buttons that open a tab (and, for most of them, a particular view of it).
     document.querySelectorAll('[data-tab-target]').forEach((btn) => {
         btn.addEventListener('click', () => activateTab(btn.dataset.tabTarget, btn.dataset.subviewTarget || null));
     });
@@ -2989,6 +3495,7 @@ export function initTabs() {
 
     // Console affordances for a one-line check on a real workspace:
     //   getAnswerData().then(d => d.routes[0])
+    //   getPlaceRows().then(d => d.rows[0])       — the Places table's own row objects
     //   getRoutePricing('Operator 1', '39')      — null means unpriced, never 0
     window.getAnswerData = () => collectAnswerData({ force: true });
     window.activateTab = activateTab;
@@ -3000,4 +3507,6 @@ export function initTabs() {
     window.routePricingKey = routePricingKey;
     // 2.4.4: the same read-out, on demand, for the console.
     window.getObservedVsPredicted = () => collectAnswerData({ force: false }).then((d) => observedVsPredicted(d));
+    // Places: the rows behind the table, including the reasons an em dash is showing.
+    window.getPlaceRows = () => buildPlaceRows();
 }

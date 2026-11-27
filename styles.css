@@ -6,7 +6,7 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helve
    positioned stage and inactive panels only lose visibility, so Leaflet's container
    keeps its measured size and the single map instance never has to be rebuilt. */
 #stage { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; background: #fff; }
-/* Six tabs are wider than a narrow window: the bar scrolls rather than clipping the last two, and a
+/* Seven tabs are wider than a narrow window: the bar scrolls rather than clipping the last two, and a
    button never shrinks below its label (a squeezed tab is a tab nobody can read). */
 #tabBar { flex: 0 0 auto; display: flex; align-items: flex-end; gap: 2px; padding: 6px 8px 0; background: #f1f3f5; border-bottom: 1px solid #dee2e6; overflow-x: auto; overflow-y: hidden; }
 .tab-btn { flex: 0 0 auto; white-space: nowrap; padding: 8px 16px; font: 600 13px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; border: 1px solid transparent; border-bottom: none; border-radius: 7px 7px 0 0; background: transparent; color: #495057; cursor: pointer; }
@@ -404,6 +404,13 @@ th { background: #f1f3f5; font-weight: 600; color: #495057; }
    bottom edge (a collapsed table border would scroll away with the cells behind it). */
 .answers-table.stops-table { border: 1px solid #e9ecef; }
 .answers-table.stops-table th { position: sticky; top: 0; z-index: 2; box-shadow: inset 0 -1px 0 #dee2e6; }
+/* Places — the same one-scroll-container rule as the Stops table: the tab panel is the only scroll
+   area, the header sticks to it, and the table draws its own border. The name column is the one
+   piece of text that wraps; every figure is right-aligned in the same tabular numerals. */
+.answers-table.places-table { border: 1px solid #e9ecef; }
+.answers-table.places-table th { position: sticky; top: 0; z-index: 2; box-shadow: inset 0 -1px 0 #dee2e6; }
+.answers-table.places-table td.place-name { font-weight: 600; }
+
 .pivot-controls { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; padding: 8px 10px; background: #f8f9fa; border: 1px solid #e9ecef; border-radius: 6px; }
 .pivot-controls select { min-width: 130px; padding: 4px 6px; font-size: 12px; }
 .pivot-scroll { max-height: 60vh; overflow: auto; border: 1px solid #e9ecef; border-radius: 6px; }
