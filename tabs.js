@@ -1646,6 +1646,65 @@ function renderStatsFilters(data) {
     if (status) status.innerHTML = escapeHtml(statsFilterNote(data));
 }
 
+// ── Stats · one order per table ─────────────────────────────────────────────────
+// Every table in this tab keeps its OWN order and its OWN filter. The ordering rule is the capacity
+// table's, unchanged: a value a row does not have sorts last whichever way the column points (an
+// unreadable cell must never be presented as the smallest or the largest), a tie is broken by a
+// stable key and turns over with the arrow, and a new column starts descending while a second click
+// on the same one reverses it. What is NOT shared is the state: the pivot, the report's routes, the
+// report's stops and the demand ladder answer different questions, so a planner who sorts one must
+// not reorder another behind their back. All of it is view state — nothing here is persisted, so no
+// saved payload can disagree with a model run.
+
+/** The one comparator every Stats table sorts through. Exported so a check reads the same function
+ *  the DOM is built from rather than a second copy of the rule. */
+export function orderStatsRows(rows, extract, dir, tie) {
+    const direction = dir === 1 ? 1 : -1;
+    return (Array.isArray(rows) ? rows : []).slice().sort((a, b) => {
+        const av = extract(a);
+        const bv = extract(b);
+        const aNull = av === null || av === undefined || (typeof av === 'number' && !Number.isFinite(av));
+        const bNull = bv === null || bv === undefined || (typeof bv === 'number' && !Number.isFinite(bv));
+        if (aNull || bNull) {
+            if (aNull && bNull) return typeof tie === 'function' ? tie(a, b) : 0;
+            return aNull ? 1 : -1;
+        }
+        let cmp;
+        if (typeof av === 'string' || typeof bv === 'string') cmp = String(av).localeCompare(String(bv));
+        else cmp = av - bv;
+        if (cmp === 0 && typeof tie === 'function') cmp = tie(a, b);
+        return cmp * direction;
+    });
+}
+
+/** One printed cell as the number it shows, or null when it shows no number at all. The demand
+ *  ladder's cells carry thousands separators, a % or ‰ or × suffix, or an em dash for "no figure",
+ *  so the text on screen is what a sort has to read: there is no second copy of those numbers here. */
+export function cellSortValue(text) {
+    const raw = String(text == null ? '' : text).replace(/\u00a0/g, ' ').trim();
+    if (!raw || raw === '—' || raw === '-') return null;
+    const cleaned = raw.replace(/,/g, '').replace(/[^0-9eE.+-]/g, '');
+    if (!cleaned) return null;
+    const n = Number(cleaned);
+    return Number.isFinite(n) ? n : null;
+}
+
+// aria-sort belongs on the column header itself (the ARIA columnheader pattern the stops table
+// already uses), and the caret is the same ▲/▼ the other tables print.
+function statsSortAria(state, key) {
+    if (state.key !== key) return 'none';
+    return state.dir === -1 ? 'descending' : 'ascending';
+}
+
+function statsSortButton(state, key, label) {
+    const active = state.key === key;
+    const mark = active ? (state.dir === -1 ? ' ▼' : ' ▲') : '';
+    const next = active && state.dir === -1 ? 'ascending' : 'descending';
+    return '<button class="sort-btn' + (active ? ' is-sorted' : '') + '" data-sort="' + escapeHtml(String(key))
+        + '" title="Sort by ' + escapeHtml(label) + ' (' + next + ')" aria-label="Sort by ' + escapeHtml(label)
+        + '">' + escapeHtml(label) + mark + '</button>';
+}
+
 // ── Answers · Pivot ─────────────────────────────────────────────────────────────
 const PIVOT_DIMS = {
     route: { label: 'Route', value: (r) => r.routeLabel },
@@ -1737,14 +1796,100 @@ export function aggregatePivot(records = [], rowsDim = 'route', colsDim = 'hour'
     return { rows, cols, cells, rowTotals, colTotals, grand, measure, rowDef, colDef };
 }
 
+// ── Stats · the pivot's own order and its row filter ────────────────────────────
+// A header click sorts the ROWS by that column: the row-dimension header sorts by the row's label,
+// a column header by that column's value in the row, and Total by the row total. The COLUMN order is
+// never touched — a cross-tab whose axes moved under the pointer would be a different table — and
+// this order is the pivot's own, never the capacity table's.
+const PIVOT_SORT = { key: null, dir: -1 };
+let _pivotMinTotal = 0;
+
+/** Read or set the pivot's order. No argument returns a copy; a new column starts descending and a
+ *  second click on the same one reverses it, which is what a header click does. */
+export function pivotTableSort(key, dir) {
+    if (key === undefined) return { key: PIVOT_SORT.key, dir: PIVOT_SORT.dir };
+    if (dir === 1 || dir === -1) {
+        PIVOT_SORT.key = key;
+        PIVOT_SORT.dir = dir;
+    } else if (key === PIVOT_SORT.key) {
+        PIVOT_SORT.dir = -PIVOT_SORT.dir;
+    } else {
+        PIVOT_SORT.key = key;
+        PIVOT_SORT.dir = -1;
+    }
+    return { key: PIVOT_SORT.key, dir: PIVOT_SORT.dir };
+}
+
+function pivotRowSortValue(pivot, row) {
+    const key = PIVOT_SORT.key;
+    if (key === 'label') return String(row).toLowerCase();
+    if (key === 'total') return _sortNumber(pivot.rowTotals.get(row));
+    if (!String(key).startsWith('col:')) return null;
+    const cells = pivot.cells.get(row);
+    return cells ? _sortNumber(cells.get(String(key).slice(4))) : null;
+}
+
+/** The rows the pivot prints, in the order it prints them, so a check asserts the order the DOM is
+ *  built from and the two cannot drift apart. */
+export function sortedPivotRows(pivot) {
+    if (!pivot || !Array.isArray(pivot.rows)) return [];
+    if (!PIVOT_SORT.key) return pivot.rows.slice();
+    return orderStatsRows(pivot.rows, (row) => pivotRowSortValue(pivot, row), PIVOT_SORT.dir,
+        (a, b) => String(a).localeCompare(String(b)));
+}
+
+export function pivotMinTotal() {
+    return _pivotMinTotal;
+}
+
+/** Set the row filter's threshold: a row whose TOTAL is below it is hidden, and the caller is told
+ *  how many. It never changes a cell — the footer is recomputed from the rows still printed rather
+ *  than left covering a set the planner cannot see. */
+export function setPivotMinTotal(value) {
+    const n = Number(value);
+    _pivotMinTotal = Number.isFinite(n) && n > 0 ? n : 0;
+    return _pivotMinTotal;
+}
+
+export function filteredPivotRows(pivot) {
+    const sorted = sortedPivotRows(pivot);
+    if (!_pivotMinTotal) return { rows: sorted, hidden: 0, total: sorted.length };
+    const rows = sorted.filter((row) => (_sortNumber(pivot.rowTotals.get(row)) || 0) >= _pivotMinTotal);
+    return { rows, hidden: sorted.length - rows.length, total: sorted.length };
+}
+
+// The footer, summed over the rows the table actually prints: with a filter on, a total that still
+// covered the hidden rows would quietly disagree with the column printed above it.
+function pivotShownTotals(pivot, rows) {
+    const max = pivot.measure.agg === 'max';
+    const colTotals = new Map(pivot.cols.map((col) => [col, null]));
+    let grand = null;
+    for (const row of rows) {
+        const cells = pivot.cells.get(row) || new Map();
+        for (const col of pivot.cols) {
+            const value = _sortNumber(cells.get(col));
+            if (value === null) continue;
+            const prev = colTotals.get(col);
+            colTotals.set(col, prev === null ? value : (max ? Math.max(prev, value) : prev + value));
+        }
+        const total = _sortNumber(pivot.rowTotals.get(row));
+        if (total === null) continue;
+        grand = grand === null ? total : (max ? Math.max(grand, total) : grand + total);
+    }
+    return { colTotals, grand: grand === null ? 0 : grand };
+}
+
 export function pivotTableHtml(pivot, { limit = 300 } = {}) {
     if (!pivot || !pivot.rows.length) {
         return '<div class="view-note">Nothing to cross-tabulate in this window.</div>';
     }
-    const shownRows = pivot.rows.slice(0, limit);
-    const head = `<tr><th>${escapeHtml(pivot.rowDef.label)} \\ ${escapeHtml(pivot.colDef.label)}</th>`
-        + pivot.cols.map((c) => `<th class="num">${escapeHtml(c)}</th>`).join('')
-        + `<th class="num">Total</th></tr>`;
+    const filtered = filteredPivotRows(pivot);
+    const shownRows = filtered.rows.slice(0, limit);
+    const totals = pivotShownTotals(pivot, shownRows);
+    const rowLabel = `${pivot.rowDef.label} \\ ${pivot.colDef.label}`;
+    const head = `<tr><th aria-sort="${statsSortAria(PIVOT_SORT, 'label')}">${statsSortButton(PIVOT_SORT, 'label', rowLabel)}</th>`
+        + pivot.cols.map((c) => `<th class="num" aria-sort="${statsSortAria(PIVOT_SORT, `col:${c}`)}">${statsSortButton(PIVOT_SORT, `col:${c}`, c)}</th>`).join('')
+        + `<th class="num" aria-sort="${statsSortAria(PIVOT_SORT, 'total')}">${statsSortButton(PIVOT_SORT, 'total', 'Total')}</th></tr>`;
     const body = shownRows.map((row) => {
         const cells = pivot.cells.get(row) || new Map();
         return `<tr><td>${escapeHtml(row)}</td>`
@@ -1754,15 +1899,56 @@ export function pivotTableHtml(pivot, { limit = 300 } = {}) {
             }).join('')
             + `<td class="num">${fmtInt(pivot.rowTotals.get(row))}</td></tr>`;
     }).join('');
-    const foot = `<tr><td>Total</td>`
-        + pivot.cols.map((col) => `<td class="num">${fmtInt(pivot.colTotals.get(col))}</td>`).join('')
-        + `<td class="num">${fmtInt(pivot.grand)}</td></tr>`;
-    const more = pivot.rows.length > shownRows.length
-        ? `<div class="view-note">Showing the ${shownRows.length} busiest of ${pivot.rows.length} ${pivot.rowDef.label.toLowerCase()} rows.</div>`
+    const trimmed = filtered.rows.length > shownRows.length;
+    // The label says which rows the footer covers: a total that silently keeps covering hidden rows
+    // is the one way a filter here could make a figure lie.
+    const footLabel = filtered.hidden || trimmed
+        ? `Total — ${shownRows.length} row${shownRows.length === 1 ? '' : 's'} shown`
+        : 'Total';
+    const foot = `<tr><td>${escapeHtml(footLabel)}</td>`
+        + pivot.cols.map((col) => `<td class="num">${fmtInt(totals.colTotals.get(col))}</td>`).join('')
+        + `<td class="num">${fmtInt(totals.grand)}</td></tr>`;
+    const filters = `<div class="pivot-filters">
+        <label class="stats-filter-check" title="Hides a row whose TOTAL is below this figure. No cell is recalculated: the footer is summed over the rows still printed.">
+            Hide rows whose total is below <input type="number" id="pivotMinTotal" min="0" step="1" value="${escapeHtml(String(_pivotMinTotal))}">
+        </label>
+    </div>`;
+    const hiddenNote = filtered.hidden
+        ? `<div class="view-note">${escapeHtml(`${filtered.hidden} of ${filtered.total} row${filtered.total === 1 ? '' : 's'} hidden by the row filter (total below ${fmtInt(_pivotMinTotal)}); the footer is summed over the ${shownRows.length} rows shown.`)}</div>`
         : '';
-    return `${more}<div class="pivot-scroll"><table class="pivot-table"><thead>${head}</thead><tbody>${body}</tbody><tfoot>${foot}</tfoot></table></div>
+    const trimNote = trimmed
+        ? `<div class="view-note">${escapeHtml(`Showing the first ${shownRows.length} of ${filtered.rows.length} ${pivot.rowDef.label.toLowerCase()} rows in the order chosen; the rest are not printed.`)}</div>`
+        : '';
+    return `${filters}${hiddenNote}${trimNote}<div class="pivot-scroll"><table class="pivot-table"><thead>${head}</thead><tbody>${body}</tbody><tfoot>${foot}</tfoot></table></div>
         <div class="view-note">${escapeHtml(pivot.measure.label)} · ${pivot.measure.agg === 'max' ? 'largest single departure at a stop' : 'records added together'}.
-        Every cell is a sum of rows the route capacity table already printed.</div>`;
+        Every cell is a sum of rows the route capacity table already printed.
+        ${PIVOT_SORT.key ? 'A header click sorts the rows by that column; a second click on the same one reverses it.' : 'Click a column header to sort the rows by it.'}</div>`;
+}
+
+// One pivot object, repainted on a header click or a threshold change. The aggregating is NOT redone
+// — a sort or a filter must never cost a solve, and must never produce a different figure than the
+// pass that filled the cells.
+let _lastPivot = null;
+
+function renderPivot(pivot) {
+    const host = document.getElementById('pivotHost');
+    if (!host) return;
+    _lastPivot = pivot || null;
+    host.innerHTML = pivot ? pivotTableHtml(pivot) : '';
+    if (!pivot) return;
+    host.querySelectorAll('.sort-btn[data-sort]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            pivotTableSort(btn.dataset.sort);
+            renderPivot(_lastPivot);
+        });
+    });
+    const minTotal = host.querySelector('#pivotMinTotal');
+    if (minTotal) {
+        minTotal.addEventListener('change', () => {
+            setPivotMinTotal(minTotal.value);
+            renderPivot(_lastPivot);
+        });
+    }
 }
 
 let _periodRiders = { key: null, value: null };
@@ -1833,7 +2019,7 @@ async function buildPivot(force = false) {
         if (seq !== _pivotSeq) return;
         if (!loaded.ready) {
             status.textContent = loaded.reason;
-            host.innerHTML = '';
+            renderPivot(null);
             return;
         }
         records = loaded.records;
@@ -1845,13 +2031,13 @@ async function buildPivot(force = false) {
         } catch (e) {
             if (seq !== _pivotSeq) return;
             status.textContent = `Could not read the route rows: ${e?.message || e}`;
-            host.innerHTML = '';
+            renderPivot(null);
             return;
         }
         if (seq !== _pivotSeq) return;
         if (!data.ready) {
             status.textContent = data.reason || 'No rows to cross-tabulate.';
-            host.innerHTML = '';
+            renderPivot(null);
             return;
         }
         // One filter, applied to routes and to their rows, so the pivot cannot describe a network
@@ -1865,7 +2051,7 @@ async function buildPivot(force = false) {
     if (seq !== _pivotSeq) return;
     const pivot = aggregatePivot(records, _pivot.rows, _pivot.cols, _pivot.measure);
     status.textContent = note;
-    host.innerHTML = pivotTableHtml(pivot);
+    renderPivot(pivot);
 }
 
 // ── Report ──────────────────────────────────────────────────────────────────────
@@ -1941,6 +2127,113 @@ function reportFigures(data) {
     };
 }
 
+// ── Report · the two printed tables' own order and filters ──────────────────────
+// The report prints the same rows the Answers views print, so a reader who sorts one must not be
+// silently reordered in the other: each printed table keeps its own state, the order is never the
+// capacity table's, and none of it is persisted. The filters are the report's own too — the Stats
+// filters above decide WHICH network is printed, these decide which of its printed rows are.
+const REPORT_ROUTE_SORT = { key: null, dir: -1 };
+const REPORT_STOP_SORT = { key: null, dir: -1 };
+let _reportHideUnavailable = false;
+let _reportStopLimit = 12;
+
+export const REPORT_ROUTE_SORT_KEYS = ['route', 'riders', 'boardings', 'peakLoad', 'loadFactor', 'unmet', 'vehicles', 'cost', 'recovery'];
+export const REPORT_STOP_SORT_KEYS = ['stop', 'routes', 'boardings', 'alightings', 'loadPassing', 'unmet'];
+
+/** Read or set one printed table's order: 'routes' or 'stops'. No argument returns a copy; a new
+ *  column starts descending and a second click on the same one reverses it, which is the click. */
+export function reportTableSort(which, key, dir) {
+    const state = which === 'stops' ? REPORT_STOP_SORT : (which === 'routes' ? REPORT_ROUTE_SORT : null);
+    if (!state) return { key: null, dir: -1 };
+    if (key === undefined) return { key: state.key, dir: state.dir };
+    const keys = which === 'stops' ? REPORT_STOP_SORT_KEYS : REPORT_ROUTE_SORT_KEYS;
+    if (!keys.includes(key)) return { key: state.key, dir: state.dir };
+    if (dir === 1 || dir === -1) {
+        state.key = key;
+        state.dir = dir;
+    } else if (key === state.key) {
+        state.dir = -state.dir;
+    } else {
+        state.key = key;
+        state.dir = -1;
+    }
+    return { key: state.key, dir: state.dir };
+}
+
+const REPORT_ROUTE_EXTRACT = {
+    route: (row) => String(row.routeKey || '').toLowerCase(),
+    riders: (row) => _sortNumber(row.riders),
+    boardings: (row) => _sortNumber(row.boardings),
+    peakLoad: (row) => _sortNumber(row.peakLoad),
+    loadFactor: (row) => _sortNumber(row.loadFactor),
+    unmet: (row) => _sortNumber(row.unmet),
+    vehicles: (row) => _sortNumber(row.vehicles),
+    // The ₽ and % a reader sorts by are the ones routeCost() printed, so a route the report could not
+    // price reads as no figure and sorts last rather than as zero.
+    cost: (row) => _sortNumber(String(routeCost(row).text).replace(/[^0-9.-]/g, '')),
+    recovery: (row) => _sortNumber(String(routeCost(row).recovery).replace(/[^0-9.-]/g, ''))
+};
+
+const REPORT_STOP_EXTRACT = {
+    stop: (row) => String(row.name || row.stopId || '').toLowerCase(),
+    routes: (row) => (row.routes && typeof row.routes.size === 'number' ? row.routes.size : null),
+    boardings: (row) => _sortNumber(row.boardings),
+    alightings: (row) => _sortNumber(row.alightings),
+    loadPassing: (row) => _sortNumber(row.loadPassing),
+    unmet: (row) => _sortNumber(row.unmet)
+};
+
+/** Hide a route the window could not solve. Off by default: a reason is evidence, not noise, and a
+ *  report that drops rows without being asked is the failure this control is here to allow. */
+export function reportHideUnavailable() {
+    return _reportHideUnavailable;
+}
+
+export function setReportHideUnavailable(flag) {
+    _reportHideUnavailable = flag === true;
+    return _reportHideUnavailable;
+}
+
+/** How many stops the printed table keeps: 12 was what the report printed before this control
+ *  existed, null means every one. It hides rows, so the note beside the heading counts them. */
+export function reportStopLimit() {
+    return _reportStopLimit;
+}
+
+export function setReportStopLimit(value) {
+    if (value === null || value === 'all') {
+        _reportStopLimit = null;
+        return _reportStopLimit;
+    }
+    const n = Number(value);
+    _reportStopLimit = Number.isFinite(n) && n > 0 ? Math.floor(n) : 12;
+    return _reportStopLimit;
+}
+
+/** The route rows the report prints, in the order it prints them. Exported so a check reads the
+ *  same function the DOM is built from rather than a second copy of the rule. */
+export function reportRouteRows(rows) {
+    const list = Array.isArray(rows) ? rows : [];
+    const kept = _reportHideUnavailable ? list.filter((row) => !!row.available) : list;
+    const extract = REPORT_ROUTE_EXTRACT[REPORT_ROUTE_SORT.key];
+    const ordered = extract
+        ? orderStatsRows(kept, extract, REPORT_ROUTE_SORT.dir, (a, b) => String(a.routeKey || '').localeCompare(String(b.routeKey || '')))
+        : kept.slice();
+    return { rows: ordered, hidden: list.length - kept.length, total: list.length };
+}
+
+/** The stop rows the report prints: ordered, then cut to the limit. One function for both steps, so
+ *  the count printed beside the heading cannot disagree with the rows below it. */
+export function reportStopRows(rows) {
+    const list = Array.isArray(rows) ? rows : [];
+    const extract = REPORT_STOP_EXTRACT[REPORT_STOP_SORT.key];
+    const ordered = extract
+        ? orderStatsRows(list, extract, REPORT_STOP_SORT.dir, (a, b) => String(a.stopId || a.name || '').localeCompare(String(b.stopId || b.name || '')))
+        : list.slice();
+    const shown = _reportStopLimit === null ? ordered : ordered.slice(0, _reportStopLimit);
+    return { rows: shown, hidden: ordered.length - shown.length, total: ordered.length };
+}
+
 export function reportHtml(model = {}) {
     const meta = model.meta || {};
     const network = Array.isArray(model.network) ? model.network : [];
@@ -1956,13 +2249,30 @@ export function reportHtml(model = {}) {
 
     const cell = (value, prov, title) => `<td class="num">${value == null ? '—' : escapeHtml(String(value))}${provenanceBadge(prov, title)}</td>`;
 
-    const routeTable = routeRows.length ? `<div class="report-section">
+    const routeSet = reportRouteRows(routeRows);
+    const stopSet = reportStopRows(stopRows);
+
+    const routeTable = routeSet.total ? `<div class="report-section">
         <h3>Routes in the selected window${meta.period ? ` — ${escapeHtml(meta.period)}` : ''}</h3>
-        <div class="answers-scroll"><table class="answers-table report-table">
-            <thead><tr><th>Route</th><th class="num">Riders</th><th class="num">Boardings</th>
-                <th class="num">Peak load</th><th class="num">Load factor</th><th class="num">Unmet</th>
-                <th class="num">Vehicles</th><th class="num">Cost ₽ ${costColumnBadge()}</th><th class="num">Recovery</th></tr></thead>
-            <tbody>${routeRows.map((row) => {
+        <div class="report-controls">
+            <label class="stats-filter-check"><input type="checkbox" id="reportHideUnavailable"${_reportHideUnavailable ? ' checked' : ''}> hide routes with no capacity read-out</label>
+            <span class="view-note">${routeSet.hidden
+                ? `${routeSet.hidden} of ${routeSet.total} route${routeSet.total === 1 ? '' : 's'} hidden by this filter; their reason is not printed while it is on.`
+                : `${routeSet.rows.length} of ${routeSet.total} route${routeSet.total === 1 ? '' : 's'} printed.`}</span>
+        </div>
+        <div class="answers-scroll"><table class="answers-table report-table" data-report-table="routes">
+            <thead><tr>
+                <th aria-sort="${statsSortAria(REPORT_ROUTE_SORT, 'route')}">${statsSortButton(REPORT_ROUTE_SORT, 'route', 'Route')}</th>
+                <th class="num" aria-sort="${statsSortAria(REPORT_ROUTE_SORT, 'riders')}">${statsSortButton(REPORT_ROUTE_SORT, 'riders', 'Riders')}</th>
+                <th class="num" aria-sort="${statsSortAria(REPORT_ROUTE_SORT, 'boardings')}">${statsSortButton(REPORT_ROUTE_SORT, 'boardings', 'Boardings')}</th>
+                <th class="num" aria-sort="${statsSortAria(REPORT_ROUTE_SORT, 'peakLoad')}">${statsSortButton(REPORT_ROUTE_SORT, 'peakLoad', 'Peak load')}</th>
+                <th class="num" aria-sort="${statsSortAria(REPORT_ROUTE_SORT, 'loadFactor')}">${statsSortButton(REPORT_ROUTE_SORT, 'loadFactor', 'Load factor')}</th>
+                <th class="num" aria-sort="${statsSortAria(REPORT_ROUTE_SORT, 'unmet')}">${statsSortButton(REPORT_ROUTE_SORT, 'unmet', 'Unmet')}</th>
+                <th class="num" aria-sort="${statsSortAria(REPORT_ROUTE_SORT, 'vehicles')}">${statsSortButton(REPORT_ROUTE_SORT, 'vehicles', 'Vehicles')}</th>
+                <th class="num" aria-sort="${statsSortAria(REPORT_ROUTE_SORT, 'cost')}">${statsSortButton(REPORT_ROUTE_SORT, 'cost', 'Cost ₽')}${costColumnBadge()}</th>
+                <th class="num" aria-sort="${statsSortAria(REPORT_ROUTE_SORT, 'recovery')}">${statsSortButton(REPORT_ROUTE_SORT, 'recovery', 'Recovery')}</th>
+            </tr></thead>
+            <tbody>${routeSet.rows.map((row) => {
                 if (!row.available) {
                     return `<tr><td>${escapeHtml(row.routeKey)}</td><td colspan="8" class="view-note">${escapeHtml(row.reason)}</td></tr>`;
                 }
@@ -1981,12 +2291,31 @@ export function reportHtml(model = {}) {
         </table></div>
     </div>` : '';
 
-    const stopTable = stopRows.length ? `<div class="report-section">
-        <h3>Busiest stops${meta.period ? ` — ${escapeHtml(meta.period)}` : ''}</h3>
-        <div class="answers-scroll"><table class="answers-table report-table">
-            <thead><tr><th>Stop</th><th class="num">Routes</th><th class="num">Boardings</th>
-                <th class="num">Alightings</th><th class="num">Load passing</th><th class="num">Unmet</th></tr></thead>
-            <tbody>${stopRows.map((stop) => `<tr>
+    const stopTable = stopSet.total ? `<div class="report-section">
+        <h3>Stops in the selected window${meta.period ? ` — ${escapeHtml(meta.period)}` : ''}</h3>
+        <div class="report-controls">
+            <label class="stats-filter-check">Stops printed
+                <select id="reportStopLimit">
+                    <option value="12"${_reportStopLimit === 12 ? ' selected' : ''}>12</option>
+                    <option value="25"${_reportStopLimit === 25 ? ' selected' : ''}>25</option>
+                    <option value="50"${_reportStopLimit === 50 ? ' selected' : ''}>50</option>
+                    <option value="all"${_reportStopLimit === null ? ' selected' : ''}>all</option>
+                </select>
+            </label>
+            <span class="view-note">${stopSet.hidden
+                ? `${stopSet.rows.length} of ${stopSet.total} stops printed — the first ${stopSet.rows.length} in the order below; ${stopSet.hidden} hidden by this limit.`
+                : `All ${stopSet.total} stop${stopSet.total === 1 ? '' : 's'} printed.`}</span>
+        </div>
+        <div class="answers-scroll"><table class="answers-table report-table" data-report-table="stops">
+            <thead><tr>
+                <th aria-sort="${statsSortAria(REPORT_STOP_SORT, 'stop')}">${statsSortButton(REPORT_STOP_SORT, 'stop', 'Stop')}</th>
+                <th class="num" aria-sort="${statsSortAria(REPORT_STOP_SORT, 'routes')}">${statsSortButton(REPORT_STOP_SORT, 'routes', 'Routes')}</th>
+                <th class="num" aria-sort="${statsSortAria(REPORT_STOP_SORT, 'boardings')}">${statsSortButton(REPORT_STOP_SORT, 'boardings', 'Boardings')}</th>
+                <th class="num" aria-sort="${statsSortAria(REPORT_STOP_SORT, 'alightings')}">${statsSortButton(REPORT_STOP_SORT, 'alightings', 'Alightings')}</th>
+                <th class="num" aria-sort="${statsSortAria(REPORT_STOP_SORT, 'loadPassing')}">${statsSortButton(REPORT_STOP_SORT, 'loadPassing', 'Load passing')}</th>
+                <th class="num" aria-sort="${statsSortAria(REPORT_STOP_SORT, 'unmet')}">${statsSortButton(REPORT_STOP_SORT, 'unmet', 'Unmet')}</th>
+            </tr></thead>
+            <tbody>${stopSet.rows.map((stop) => `<tr>
                 <td>${escapeHtml(stop.name)}</td>
                 <td class="num">${stop.routes.size}${provenanceBadge('measured', 'Routes counted in the workspace that call here.')}</td>
                 ${cell(fmtInt(stop.boardings), 'uncalibrated')}
@@ -2016,6 +2345,43 @@ export function reportHtml(model = {}) {
         </div>`;
 }
 
+// The report is rendered from one model object, so a header click or a filter change repaints the
+// same model: sorting never re-solves a window and never re-reads a figure.
+let _lastReport = null;
+
+function renderReport(model) {
+    const host = document.getElementById('reportHost');
+    if (!host) return;
+    _lastReport = model;
+    host.innerHTML = reportHtml(model);
+    wireReportControls(host);
+}
+
+function wireReportControls(host) {
+    host.querySelectorAll('.sort-btn[data-sort]').forEach((btn) => {
+        const table = btn.closest('[data-report-table]');
+        if (!table) return;
+        btn.addEventListener('click', () => {
+            reportTableSort(table.getAttribute('data-report-table'), btn.dataset.sort);
+            if (_lastReport) renderReport(_lastReport);
+        });
+    });
+    const hide = host.querySelector('#reportHideUnavailable');
+    if (hide) {
+        hide.addEventListener('change', () => {
+            setReportHideUnavailable(hide.checked);
+            if (_lastReport) renderReport(_lastReport);
+        });
+    }
+    const limit = host.querySelector('#reportStopLimit');
+    if (limit) {
+        limit.addEventListener('change', () => {
+            setReportStopLimit(limit.value);
+            if (_lastReport) renderReport(_lastReport);
+        });
+    }
+}
+
 let _reportSeq = 0;
 
 export async function buildReport({ force = false } = {}) {
@@ -2031,13 +2397,13 @@ export async function buildReport({ force = false } = {}) {
         // network's rows and the whole network's totals would be two networks in one page.
         const keptRoutes = filterStatsRoutes(data.routes);
         const keptRecords = filterStatsRecords(data.records, keptRoutes);
-        const stops = data.ready ? aggregateStops(keptRecords).slice(0, 12) : [];
+        const stops = data.ready ? aggregateStops(keptRecords) : [];
         const figures = reportFigures(data);
         if (keptRoutes.length !== data.routes.length) {
             figures.network.push(figure('Routes in view', keptRoutes.length.toLocaleString(), 'measured', statsFilterNote(data)));
         }
         const now = new Date();
-        host.innerHTML = reportHtml({
+        renderReport({
             meta: {
                 generatedAt: now.toLocaleString(),
                 workspace: state.activeWorkspaceId ? String(state.activeWorkspaceId).slice(0, 12) : 'local',
@@ -2057,10 +2423,210 @@ export async function buildReport({ force = false } = {}) {
         }
     } catch (e) {
         console.error('Report failed:', e);
-        if (seq === _reportSeq) host.innerHTML = `<div class="hint small">The report could not be built: ${escapeHtml(e?.message || e)}</div>`;
+        if (seq === _reportSeq) {
+            _lastReport = null;
+            host.innerHTML = `<div class="hint small">The report could not be built: ${escapeHtml(e?.message || e)}</div>`;
+        }
     } finally {
         if (seq === _reportSeq) setBusyLabel('report', null);
     }
+}
+
+// ── Stats demand · the ladder's own order and its proposed-row filter ────────────
+// The demand sub-view's tables are painted by diagnostics.js, which this file does not own, and they
+// are rebuilt wholesale on every recompute. So the order and the filter are applied to the rows that
+// module painted, on every repaint: no cell is recomputed, no second copy of a figure is kept, and
+// every number on screen stays the one the ladder printed. Both are view state — nothing here is
+// saved — and each table's order is its own, as everywhere else in this tab.
+const DEMAND_SORT = { ratios: { key: null, dir: -1 }, routes: { key: null, dir: -1 } };
+let _demandHideProposed = true;
+const _demandLabels = { ratios: [], routes: [] };
+const _demandCounts = { ratios: { shown: 0, hidden: 0, total: 0 }, routes: { shown: 0, hidden: 0, total: 0 } };
+let _demandWired = false;
+
+/** Read or set one demand table's order: 'routes' (the per-route ladder) or 'ratios' (the ratio
+ *  table). The key is a column index. A new column starts descending; a second click reverses it. */
+export function demandTableSort(which, key, dir) {
+    const state = DEMAND_SORT[which];
+    if (!state) return { key: null, dir: -1 };
+    if (key === undefined) return { key: state.key, dir: state.dir };
+    if (dir === 1 || dir === -1) {
+        state.key = key;
+        state.dir = dir;
+    } else if (key === state.key) {
+        state.dir = -state.dir;
+    } else {
+        state.key = key;
+        state.dir = -1;
+    }
+    return { key: state.key, dir: state.dir };
+}
+
+/** Hide the ladder's 'proposed (design)' rows. On by default because the Stats tab opens with its
+ *  own proposed-route filter on, and a tab whose header says proposed routes are hidden must not
+ *  print them three inches below the checkbox. diagnostics.js builds these rows, so this filter is
+ *  where the ladder can honour that promise without editing a module this file does not own; the
+ *  note beside it says how many rows it removed, and why. */
+export function demandHideProposed() {
+    return _demandHideProposed;
+}
+
+export function setDemandHideProposed(flag) {
+    _demandHideProposed = flag !== false;
+    return _demandHideProposed;
+}
+
+function demandPanel() {
+    if (typeof document === 'undefined') return null;
+    return document.querySelector('#tabPanel-stats .subview-panel[data-subview="demand"]');
+}
+
+function demandTableKind(table) {
+    return table.classList.contains('diag-route-table') ? 'routes' : 'ratios';
+}
+
+function demandOrderNote(kind) {
+    const state = DEMAND_SORT[kind];
+    if (state.key === null) return 'the model\'s own order';
+    const label = _demandLabels[kind][state.key] || ('column ' + (state.key + 1));
+    return 'the ' + label + ' column, ' + (state.dir === -1 ? 'descending' : 'ascending');
+}
+
+function demandTableNote() {
+    const routes = _demandCounts.routes;
+    const ratios = _demandCounts.ratios;
+    if (!routes.total && !ratios.total) {
+        return 'The ladder has not been built yet: its rows appear when Demand diagnostics finishes computing.';
+    }
+    const parts = [];
+    const orders = [];
+    if (routes.total) {
+        parts.push('per-route ladder: ' + routes.shown + ' of ' + routes.total + ' rows shown'
+            + (routes.hidden
+                ? ', ' + routes.hidden + ' proposed (design) row' + (routes.hidden === 1 ? '' : 's')
+                    + ' hidden by the filter above (category === \'proposed\')'
+                : ''));
+        orders.push('ladder ' + demandOrderNote('routes'));
+    }
+    if (ratios.total) {
+        parts.push('ratio table: ' + ratios.total + ' rows, none hidden');
+        orders.push('ratios ' + demandOrderNote('ratios'));
+    }
+    if (orders.length) {
+        parts.push('order: ' + orders.join(', ') + '; a header click sorts by that column and a second click reverses it');
+    }
+    if (routes.total) {
+        // The ladder's Σ row is computed by diagnostics.js over every route, so a filter here can hide
+        // rows from it without changing it. Say so rather than let the reader assume it moved.
+        parts.push('the Σ row is the model\'s own and is not summed from the rows on screen, so it still covers every route, hidden ones included');
+    }
+    return parts.join(' · ') + '.';
+}
+
+function paintDemandTableStatus() {
+    if (typeof document === 'undefined') return;
+    const status = document.getElementById('demandTableStatus');
+    if (status) status.textContent = demandTableNote();
+}
+
+/** Apply this side's order and filter to the rows diagnostics.js painted. Idempotent, so the
+ *  observer below can call it as often as the ladder repaints. */
+function applyDemandTableOrder() {
+    const panel = demandPanel();
+    if (!panel) return;
+    panel.querySelectorAll('table.diag-table').forEach((table) => {
+        const kind = demandTableKind(table);
+        const state = DEMAND_SORT[kind];
+        const head = table.tHead && table.tHead.rows[0] ? [...table.tHead.rows[0].cells] : [];
+        const body = table.tBodies && table.tBodies[0] ? [...table.tBodies[0].rows] : [];
+        _demandLabels[kind] = head.map((th) => (th.textContent || '').trim());
+        head.forEach((th, index) => {
+            // A column whose cells print no number is not a sortable column: the affordance would be
+            // a promise the click cannot keep, so it is not made.
+            const sortable = body.some((row) => (row.cells[index] ? cellSortValue(row.cells[index].textContent) !== null : false));
+            if (!sortable) {
+                th.classList.remove('demand-sortable', 'is-sorted');
+                th.removeAttribute('aria-sort');
+                return;
+            }
+            const active = state.key === index;
+            th.classList.add('demand-sortable');
+            th.classList.toggle('is-sorted', active);
+            // aria-sort on the th is the ARIA columnheader pattern the stops table uses, so the order
+            // is announced and not only drawn.
+            th.setAttribute('aria-sort', active ? (state.dir === -1 ? 'descending' : 'ascending') : 'none');
+        });
+        if (state.key !== null && state.key < head.length) {
+            const items = body.map((row, index) => ({ row, index }));
+            const ordered = orderStatsRows(items,
+                (item) => (item.row.cells[state.key] ? cellSortValue(item.row.cells[state.key].textContent) : null),
+                state.dir, (a, b) => a.index - b.index);
+            for (const item of ordered) table.tBodies[0].appendChild(item.row);
+        }
+        let hidden = 0;
+        body.forEach((row) => {
+            const type = kind === 'routes' && row.cells[2] ? String(row.cells[2].textContent).trim() : '';
+            const hide = _demandHideProposed && type === 'proposed (design)';
+            row.classList.toggle('is-filtered', hide);
+            if (hide) hidden++;
+        });
+        _demandCounts[kind] = { shown: body.length - hidden, hidden, total: body.length };
+    });
+    paintDemandTableStatus();
+}
+
+function ensureDemandControls(panel) {
+    if (!panel || typeof document === 'undefined' || document.getElementById('demandTableBar')) return;
+    const bar = document.createElement('div');
+    bar.id = 'demandTableBar';
+    bar.className = 'stats-filters';
+    bar.innerHTML = '<label class="stats-filter-check"><input type="checkbox" id="demandHideProposed"'
+        + (_demandHideProposed ? ' checked' : '')
+        + '> <span>Hide <b>PROPOSED</b> rows in the per-route ladder</span></label>'
+        + '<span id="demandTableStatus" class="hint small"></span>';
+    // Inside the ladder's own card and directly above the two tables, so the control reads as theirs.
+    const card = panel.querySelector('#diagnosticsModal') || panel;
+    const anchor = card.querySelector('#diagNetwork');
+    if (anchor) card.insertBefore(bar, anchor);
+    else card.appendChild(bar);
+}
+
+function onDemandTableClick(event) {
+    const target = event.target;
+    const th = target && typeof target.closest === 'function' ? target.closest('th') : null;
+    if (!th || !th.classList.contains('demand-sortable')) return;
+    const table = th.closest('table.diag-table');
+    if (!table) return;
+    const index = Array.prototype.indexOf.call(th.parentElement.children, th);
+    if (index < 0) return;
+    demandTableSort(demandTableKind(table), index);
+    applyDemandTableOrder();
+}
+
+function wireDemandTables() {
+    const panel = demandPanel();
+    if (!panel) return;
+    ensureDemandControls(panel);
+    if (!_demandWired) {
+        _demandWired = true;
+        panel.addEventListener('click', onDemandTableClick);
+        const hide = document.getElementById('demandHideProposed');
+        if (hide) {
+            hide.addEventListener('change', () => {
+                setDemandHideProposed(hide.checked);
+                applyDemandTableOrder();
+            });
+        }
+        // childList on the two hosts only: the ladder replaces their contents wholesale, and the rows
+        // this side reorders live deeper, so the observer cannot see its own work and cannot loop.
+        if (typeof MutationObserver === 'function') {
+            ['diagNetwork', 'diagRoutes'].forEach((id) => {
+                const host = document.getElementById(id);
+                if (host) new MutationObserver(() => applyDemandTableOrder()).observe(host, { childList: true });
+            });
+        }
+    }
+    applyDemandTableOrder();
 }
 
 // ── Wiring ──────────────────────────────────────────────────────────────────────
@@ -2370,6 +2936,11 @@ export function initTabs() {
         setStatsFilters({ hideProposed: e.target.checked });
         refreshStatsView();
     });
+
+    // The demand ladder's order and its proposed-row filter are this side's, applied to the rows
+    // diagnostics.js paints (see "Stats demand" above). Wired once; a page without the panel
+    // (the harness, the departures page) simply does nothing here.
+    wireDemandTables();
 
     syncPivotDims();
     renderAnswersPeriodButtons();

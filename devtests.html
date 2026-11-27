@@ -142,7 +142,7 @@ import { TABS, SUBVIEWS, SUBVIEW_DEFAULTS, applyTab, applySubview, reportHtml,
          sortedRouteRows, routeTableSort, setRouteHideProposed, routeHideProposed,
          getCostAssumptions, setCostAssumptions, installCostSeam,
          observedVsPredicted, validationReadoutHtml, COST_ASSUMPTION_NOTE,
-         stopTableHtml, stopTableSort, sortedStopRows, routePricingKey, getRoutePricing, getRoutePricingRaw, setRoutePricing,
+         stopTableHtml, stopTableSort, sortedStopRows, orderStatsRows, cellSortValue, pivotTableSort, sortedPivotRows, routePricingKey, getRoutePricing, getRoutePricingRaw, setRoutePricing,
          assumptionsForRoute, defaultStatsFilters, getStatsFilters, setStatsFilters,
          filterStatsRoutes, filterStatsRecords, statsFilterCounts, statsFilterNote } from './tabs.js';
 import { GATE_ID } from './loadValidation.js';
@@ -4223,6 +4223,34 @@ async function tabShellSuites() {
         assert(/<th[^>]*aria-sort="ascending"/.test(html), 'the default sort is not announced on its column header');
         assert(/renameStop/.test(html), 'the table does not name the mutation that renames a stop');
         return '2 stops · 4 decimals · type + place + flows · assumed and uncalibrated badges';
+    });
+
+    // Stats: every table keeps its OWN order, and the rule is the capacity table's - missing values
+    // last whichever way the arrow points, a new column descending, a second click reversing. Asserted
+    // through orderStatsRows(), the comparator every Stats table sorts through.
+    check('tab shell', 'Stats sorts each table on its own, with a missing figure last either way', () => {
+        const desc = orderStatsRows([{ v: 3 }, { v: null }, { v: 1 }], (r) => r.v, -1);
+        assert(desc.map((r) => r.v).join(',') === '3,1,', 'a missing value is not last when descending');
+        const asc = orderStatsRows([{ v: 3 }, { v: null }, { v: 1 }], (r) => r.v, 1);
+        assert(asc.map((r) => r.v).join(',') === '1,3,', 'a missing value is not last when ascending');
+        assert(cellSortValue('1,234') === 1234, 'a thousands separator is not read as a number');
+        assert(cellSortValue('4.2 %') === 4.2, 'a printed percentage is not read as a number');
+        assert(cellSortValue('—') === null && cellSortValue('') === null, 'an em dash is not read as no value');
+        const pivot = { rows: ['north', 'south', 'centre'],
+            rowTotals: new Map([['north', 10], ['south', 30], ['centre', 20]]), cells: new Map() };
+        const before = pivotTableSort();
+        try {
+            pivotTableSort('total');
+            assert(sortedPivotRows(pivot).join(',') === 'south,centre,north', 'a new column does not start descending');
+            pivotTableSort('total');
+            assert(sortedPivotRows(pivot).join(',') === 'north,centre,south', 'the second click does not reverse');
+            pivotTableSort('label', 1);
+            assert(sortedPivotRows(pivot).join(',') === 'centre,north,south', 'the row-dimension header does not sort by label');
+        } finally {
+            pivotTableSort(before.key, before.dir);
+        }
+        assert(sortedPivotRows(pivot).join(',') === 'north,south,centre', 'restoring the order did not restore the pivot');
+        return 'nulls last both ways · 1,234 and 4.2 % read · total desc then asc · label asc';
     });
 
     // The two whole-day columns are a SECOND ordering of the same rows, and it must be the order the
