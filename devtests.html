@@ -142,7 +142,7 @@ import { TABS, SUBVIEWS, SUBVIEW_DEFAULTS, applyTab, applySubview, reportHtml,
          sortedRouteRows, routeTableSort, setRouteHideProposed, routeHideProposed,
          getCostAssumptions, setCostAssumptions, installCostSeam,
          observedVsPredicted, validationReadoutHtml, COST_ASSUMPTION_NOTE,
-         placeTableHtml, stopTableHtml, stopTableSort, sortedStopRows, orderStatsRows, cellSortValue, pivotTableSort, sortedPivotRows, routePricingKey, getRoutePricing, getRoutePricingRaw, setRoutePricing,
+         placeTableHtml, vehicleFleetHtml, vehicleTableSort, sortedVehicleRows, stopTableHtml, stopTableSort, sortedStopRows, orderStatsRows, cellSortValue, pivotTableSort, sortedPivotRows, routePricingKey, getRoutePricing, getRoutePricingRaw, setRoutePricing,
          assumptionsForRoute, defaultStatsFilters, getStatsFilters, setStatsFilters,
          filterStatsRoutes, filterStatsRecords, statsFilterCounts, statsFilterNote } from './tabs.js';
 import { GATE_ID } from './loadValidation.js';
@@ -4330,13 +4330,17 @@ async function tabShellSuites() {
         return `${buttons.join(' · ')} · hides PROPOSED by default`;
     });
 
-    // Ruling 6: three Calibration views, with the two modals moved in and no overlay left behind.
-    check('tab shell', 'Calibration carries the three views, with the modals moved in', () => {
+    // Ruling 6: four Calibration views now - the three the modals moved into, plus the fleet, which
+    // was only readable route by route before. Still no overlay left behind.
+    check('tab shell', 'Calibration carries four views, with the modals moved in', () => {
         applyTab(stage, 'calibration');
         const nav = stage.querySelector('#tabPanel-calibration [data-subview-group="calibration"]');
         assert(nav, 'Calibration has no sub-view group');
         const buttons = [...nav.querySelectorAll('.subview-btn')].map((b) => b.dataset.subview);
-        assert(buttons.join(',') === 'model,ridership,loads', `Calibration views: ${buttons.join(',')}`);
+        assert(buttons.join(',') === 'model,ridership,loads,vehicles', `Calibration views: ${buttons.join(',')}`);
+        assert(SUBVIEWS.calibration.join(',') === buttons.join(','), 'SUBVIEWS.calibration disagrees with the page');
+        assert(stage.querySelector('#vehicleFleetHost')?.closest('.subview-panel')?.dataset.subview === 'vehicles',
+            'the fleet table is not inside the Vehicles view');
         const initial = [...stage.querySelectorAll('#tabPanel-calibration .subview-panel.is-active')].map((panel) => panel.dataset.subview);
         assert(initial.join(',') === SUBVIEW_DEFAULTS.calibration, `calibration opens on ${initial.join(',')}`);
         const model = stage.querySelector('#calibrationModal');
@@ -4356,6 +4360,39 @@ async function tabShellSuites() {
         const text = stage.querySelector('#tabPanel-calibration').textContent;
         assert(/uncalibrated/i.test(text), 'the Calibration tab lost its uncalibrated badge');
         return buttons.join(' · ');
+    });
+
+    // The fleet is a VIEW of what the duty engine already decided, not a second fleet: a vehicle row is
+    // a bus the block partition produced, and the table must say so rather than implying its own count.
+    check('tab shell', 'Vehicles reads the duty engine’s own fleet, and an empty fleet is a sentence', () => {
+        const empty = vehicleFleetHtml({ rows: [], routeCount: 0 });
+        assert(!/<table/.test(empty), 'an empty fleet rendered a table with headers implying data');
+        assert(/no routes/i.test(empty), 'an empty fleet does not say why');
+        const rows = [
+            { busId: 'v1', routeKey: '1', opKey: 'op', firstMinute: 360, lastMinute: 720, blockIds: ['b1'],
+                dutyIds: ['d1'], dutyBlocks: [{ id: 'd1', blockIds: ['b1'] }], loadKnown: true, load: 40,
+                matchedDepartures: 3, departureCount: 3, window: { label: 'Whole day', clock: 'all day' } },
+            { busId: 'v2', routeKey: '1', opKey: 'op', firstMinute: 400, lastMinute: 800, blockIds: ['b2', 'b3'],
+                dutyIds: [], dutyBlocks: [], loadKnown: false, loadReason: 'no capacity read-out for this departure' }
+        ];
+        const before = vehicleTableSort();
+        try {
+            const html = vehicleFleetHtml({ rows, planned: [{ key: 'op||1' }], routeCount: 1, missing: [] });
+            assert(/<table/.test(html), 'a ready fleet rendered no table');
+            assert(/v1/.test(html) && /v2/.test(html), 'a vehicle is missing from the fleet table');
+            assert(/prov-uncalibrated/.test(html), 'the fleet figures lost their uncalibrated badge');
+            assert(/<td class='num vehicle-missing' title='no capacity read-out for this departure'>—<\/td>/.test(html),
+                'a vehicle with no load read-out does not print a dash with its reason');
+            vehicleTableSort('load');
+            assert(sortedVehicleRows({ rows }).map((r) => r.busId).join(',') === 'v1,v2',
+                'a missing load did not sort last, or the column did not start descending');
+            vehicleTableSort('load');
+            assert(sortedVehicleRows({ rows }).map((r) => r.busId).join(',') === 'v1,v2',
+                'a missing load did not stay last when the column reversed');
+        } finally {
+            vehicleTableSort(before.key, before.dir);
+        }
+        return 'empty fleet is a sentence · 2 vehicles · peak dash with reason · null last both ways';
     });
 
     // Ruling 7: Trip timing and Days are views now, and the sidebar buttons open those views instead

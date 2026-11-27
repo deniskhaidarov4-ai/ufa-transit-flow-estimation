@@ -21,8 +21,9 @@
 //                      formula (see the notes in the Places section below).
 //   Stats              Pivot / Report / Demand diagnostics, all from the same collectors, with an
 //                      operator filter and a proposed-route filter that say what they exclude.
-//   Calibration        Calibrate model / Ridership calibration / Observed loads — the existing
-//                      modals' own bodies, ids unchanged, so their handlers keep working.
+//   Calibration        Calibrate model / Ridership calibration / Observed loads / Vehicles — the
+//                      existing modals' own bodies, ids unchanged, so their handlers keep working,
+//                      plus the fleet the timetable and the duty engine actually derive.
 //   Demand distribution Trip timing / Days — the pulse and day-type editors, inline.
 //
 // THE SIDEBAR IS THE EDITING SURFACE. Manage stops, the active route's segment list (with the
@@ -53,6 +54,7 @@ import { operatingCost } from './operatingCost.js';
 import { validateObservations } from './loadValidation.js';
 import { mountAnimationPanel } from './animationPanel.js';
 import { syncActiveEditors } from './tabEditors.js';
+import { dutyReport } from './duties.js';
 
 export const TABS = ['map', 'routes', 'stops', 'places', 'stats', 'calibration', 'demandDistribution'];
 
@@ -61,7 +63,7 @@ export const TABS = ['map', 'routes', 'stops', 'places', 'stats', 'calibration',
 export const SUBVIEWS = {
     routes: ['capacity', 'segment', 'service', 'shifts'],
     stats: ['pivot', 'report', 'demand'],
-    calibration: ['model', 'ridership', 'loads'],
+    calibration: ['model', 'ridership', 'loads', 'vehicles'],
     demandDistribution: ['timing', 'days']
 };
 export const SUBVIEW_DEFAULTS = Object.fromEntries(Object.keys(SUBVIEWS).map((tab) => [tab, SUBVIEWS[tab][0]]));
@@ -1352,6 +1354,321 @@ function renderObservedVsPredicted(data) {
         return;
     }
     host.innerHTML = validationReadoutHtml(result);
+}
+
+// ── Calibration · Vehicles: the fleet the timetable and the duty engine derive ──
+// The owner asked for the fleet the model actually produces as a list a planner can read. One row is
+// one PHYSICAL BUS: `vehicles` in duties.dutyReport() is the distinct `busId` over the block
+// partition assignBlocks() built, and one bus can work several blocks (at maxBlockMin) and appear in
+// more than one duty (a declared split shift). Nothing here is a second fleet, a second block
+// partition or a second head count: the plan, the blocks, the duties and the per-departure loads are
+// the existing functions' own output, and this section only groups them by bus and prints them.
+//
+// A LOAD IS READ, NOT GUESSED. The head count is routeCapacityReport()'s own per-departure `peakLoad`,
+// matched to the bus's runs by departure minute. A run outside the active window, a route the solve
+// did not include, a minute the report does not list: each prints an em dash and carries the reason
+// in its title. A real empty bus prints 0, because an empty bus is a reading too.
+//
+// THE TWO FLEET NUMBERS ARE DIFFERENT QUESTIONS. The Routes table's 'Vehicles' column is
+// routeCapacity's minimum-fleet floor (busKinematics.routeFleet: peak overlapping runs, no spares);
+// this list is the duty engine's block partition of the day. The panel says so rather than quietly
+// showing one as the other.
+const VEHICLE_SORT = { key: 'route', dir: 1 };
+
+export const VEHICLE_SORT_KEYS = ['vehicle', 'route', 'first', 'last', 'blocks', 'duties', 'load'];
+
+// The printed value is what a sort reads, exactly as the other tables do it. A missing figure returns
+// null, so orderStatsRows() puts it last whichever way the column points.
+const VEHICLE_SORT_EXTRACT = {
+    vehicle: (row) => String(row.busId || '').toLowerCase(),
+    route: (row) => String(row.routeKey || '').toLowerCase(),
+    first: (row) => (Number.isFinite(row.firstMinute) ? row.firstMinute : null),
+    last: (row) => (Number.isFinite(row.lastMinute) ? row.lastMinute : null),
+    blocks: (row) => (row.blockIds && row.blockIds.length ? row.blockIds.join(', ').toLowerCase() : null),
+    duties: (row) => (row.dutyIds && row.dutyIds.length ? row.dutyIds.join(', ').toLowerCase() : null),
+    load: (row) => (row.loadKnown ? row.load : null)
+};
+
+/** Read or set the fleet table's order. No argument returns a copy; a new column starts descending
+ *  and a second click on the active one reverses it — the same click every other table uses. */
+export function vehicleTableSort(key, dir) {
+    if (key === undefined) return { key: VEHICLE_SORT.key, dir: VEHICLE_SORT.dir };
+    if (!VEHICLE_SORT_KEYS.includes(key)) return { key: VEHICLE_SORT.key, dir: VEHICLE_SORT.dir };
+    if (dir === 1 || dir === -1) {
+        VEHICLE_SORT.key = key;
+        VEHICLE_SORT.dir = dir;
+    } else if (key === VEHICLE_SORT.key) {
+        VEHICLE_SORT.dir = -VEHICLE_SORT.dir;
+    } else {
+        VEHICLE_SORT.key = key;
+        VEHICLE_SORT.dir = -1;
+    }
+    return { key: VEHICLE_SORT.key, dir: VEHICLE_SORT.dir };
+}
+
+/** The rows the fleet table prints, in the order it prints them. Exported so a check reads the same
+ *  comparator the DOM is built from instead of a second copy of the rule. */
+export function sortedVehicleRows(fleet) {
+    const extract = VEHICLE_SORT_EXTRACT[VEHICLE_SORT.key] || VEHICLE_SORT_EXTRACT.route;
+    return orderStatsRows((fleet && fleet.rows) || [], extract, VEHICLE_SORT.dir,
+        (a, b) => String(a.key || '').localeCompare(String(b.key || '')));
+}
+
+let _vehicleSource = null;
+
+// dutyReport() is the expensive call (one route profile per route), so the fleet is built once per
+// answer window and rebuilt when the rules that shape the partition move. It is a cache of the
+// engine's own output, never a second computation: the sort above is the only thing a click redoes.
+function vehicleFleet(data) {
+    const sig = [state.activeDayTypeId || 'default', JSON.stringify(state.dutyRules || null)].join('~');
+    if (_vehicleSource && _vehicleSource.data === data && _vehicleSource.sig === sig) return _vehicleSource.value;
+    const value = buildVehicleRows(data);
+    _vehicleSource = { data, sig, value };
+    return value;
+}
+
+/**
+ * Build the fleet list from the duty engine and the routes' capacity reports.
+ *
+ * Exported for the page harness. `rows` are physical buses; `missing` names every route the engine
+ * could not plan and why (a route with no timetabled service is evidence, not an empty row).
+ */
+export function buildVehicleRows(data) {
+    const capacityReports = (data && data.capacityReports) || new Map();
+    const status = new Map(((data && data.routes) || []).map((row) => [`${row.opKey}||${row.routeKey}`, row]));
+    const rows = [];
+    const planned = [];
+    const missing = [];
+    let routeCount = 0;
+
+    for (const opKey of Object.keys(state.operators || {})) {
+        const routes = state.operators[opKey]?.routes || {};
+        for (const routeKey of Object.keys(routes)) {
+            routeCount++;
+            const route = routes[routeKey];
+            let report = null;
+            try {
+                report = dutyReport(route, route.service, state.dutyRules || {}, {
+                    dayTypeId: state.activeDayTypeId,
+                    stopLabel: (id) => stopName(id)
+                });
+            } catch (e) {
+                report = null;
+            }
+            if (!report || !Array.isArray(report.blocks) || !report.blocks.length) {
+                const reason = report
+                    ? ((report.verdict && report.verdict.reasons && report.verdict.reasons[0])
+                        || (report.violations && report.violations[0] && report.violations[0].reason)
+                        || 'the duty engine produced no block for this route')
+                    : 'the duty engine could not read this route';
+                missing.push({ opKey, routeKey, reason });
+                continue;
+            }
+            planned.push({
+                opKey, routeKey,
+                vehicles: report.vehicles,
+                blocks: report.blocks.length,
+                duties: (report.duties || []).length
+            });
+
+            // A declared split shift may hold two blocks, so one duty can belong to two buses. The
+            // map is block -> duties, and both rows print it: that is the engine's own split, not a
+            // duplicate introduced here.
+            const dutiesByBlock = new Map();
+            for (const duty of report.duties || []) {
+                for (const blockId of duty.blockIds || []) {
+                    if (!dutiesByBlock.has(blockId)) dutiesByBlock.set(blockId, []);
+                    dutiesByBlock.get(blockId).push(duty);
+                }
+            }
+            const byBus = new Map();
+            for (const block of report.blocks) {
+                const busId = block.busId || block.id;
+                if (!byBus.has(busId)) byBus.set(busId, { busId, blocks: [], duties: new Map(), runs: [] });
+                const group = byBus.get(busId);
+                group.blocks.push(block);
+                group.runs.push(...(block.runs || []));
+                for (const duty of dutiesByBlock.get(block.id) || []) group.duties.set(duty.id, duty);
+            }
+
+            const capacity = capacityReports.get(`${opKey}||${routeKey}`) || null;
+            const routeStatus = status.get(`${opKey}||${routeKey}`) || null;
+            const loadByMinute = new Map();
+            if (capacity && capacity.available && capacity.loads) {
+                for (const departure of capacity.loads.departures || []) {
+                    const minute = Number(departure && departure.minute);
+                    if (Number.isFinite(minute)) loadByMinute.set(minute, departure);
+                }
+            }
+            const window = capacity && capacity.window ? capacity.window : null;
+
+            for (const group of byBus.values()) {
+                const starts = group.runs
+                    .map((run) => Number(run && run.startMinute))
+                    .filter((minute) => Number.isFinite(minute));
+                const firstMinute = starts.length ? Math.min(...starts) : null;
+                const lastMinute = starts.length ? Math.max(...starts) : null;
+
+                let load = null;
+                let matched = 0;
+                let loadReason = null;
+                if (!capacity || !capacity.available) {
+                    loadReason = `no capacity read-out for this route in the active window${routeStatus && routeStatus.reason ? `: ${routeStatus.reason}` : ''}`;
+                } else if (!loadByMinute.size) {
+                    loadReason = 'the capacity report lists no departure in the active window';
+                } else {
+                    for (const run of group.runs) {
+                        const departure = loadByMinute.get(Number(run && run.startMinute));
+                        const peak = Number(departure && departure.peakLoad);
+                        if (!departure || !Number.isFinite(peak)) continue;
+                        matched++;
+                        load = load === null ? peak : Math.max(load, peak);
+                    }
+                    if (!matched) {
+                        const clock = window && window.label && window.clock ? ` (${window.label} ${window.clock})` : '';
+                        // A run whose minute is inside the window but absent from the report's departure
+                        // list is not 'outside the window' — it is the two read-outs disagreeing on the
+                        // clock. Say that instead of blaming the window.
+                        const winStart = Number(window && window.startMin);
+                        const winLength = Number(window && window.lengthMin);
+                        const inside = Number.isFinite(winStart) && Number.isFinite(winLength)
+                            ? group.runs.filter((run) => {
+                                const minute = Number(run && run.startMinute);
+                                return Number.isFinite(minute) && minute >= winStart && minute < winStart + winLength;
+                            }).length
+                            : 0;
+                        loadReason = inside
+                            ? `${inside} of this vehicle's ${group.runs.length} departure(s) fall inside the solved window${clock}, but the route's departure list has no row at their minutes — the two read-outs disagree on the clock, so no head count is attributed`
+                            : `none of this vehicle's ${group.runs.length} departure(s) appears in the route's solved window${clock}`;
+                    }
+                }
+
+                rows.push({
+                    key: `${opKey}||${routeKey}||${group.busId}`,
+                    opKey,
+                    routeKey,
+                    busId: group.busId,
+                    firstMinute,
+                    lastMinute,
+                    blockIds: group.blocks.map((block) => block.id),
+                    dutyIds: [...group.duties.keys()],
+                    dutyBlocks: [...group.duties.values()].map((duty) => ({ id: duty.id, blockIds: duty.blockIds || [] })),
+                    departureCount: group.runs.length,
+                    matchedDepartures: matched,
+                    load,
+                    loadKnown: load !== null,
+                    loadReason,
+                    window
+                });
+            }
+        }
+    }
+
+    return { rows, planned, missing, routeCount };
+}
+
+function vehicleClockCell(minutes, title) {
+    if (!Number.isFinite(minutes)) return `<td class='num vehicle-missing' title='${escapeHtml(title)}'>—</td>`;
+    return `<td class='num'>${clockLabel(minutes)}${provenanceBadge('uncalibrated', title)}</td>`;
+}
+
+function vehicleLoadCell(row) {
+    if (!row.loadKnown) {
+        return `<td class='num vehicle-missing' title='${escapeHtml(row.loadReason || 'no load could be read')}'>—</td>`;
+    }
+    const scope = row.window && row.window.label ? `${row.window.label} ${row.window.clock}` : 'the active window';
+    const title = `Peak head count among the ${row.matchedDepartures} of this vehicle's ${row.departureCount} departure(s) that fall in ${scope} — routeCapacityReport()'s own per-departure peak, not a second count. Uncalibrated: the demand model is not fitted to observations.`;
+    return `<td class='num'>${fmtInt(row.load)}${provenanceBadge('uncalibrated', title)}</td>`;
+}
+
+function idListCell(ids, emptyTitle, title) {
+    if (!ids || !ids.length) return `<td class='vehicle-missing' title='${escapeHtml(emptyTitle)}'>—</td>`;
+    return `<td class='vehicle-ids'${title ? ` title='${escapeHtml(title)}'` : ''}>${ids.map((id) => escapeHtml(String(id))).join(', ')}</td>`;
+}
+
+/** The fleet panel. No rows = a sentence, never a table with headers over nothing. */
+export function vehicleFleetHtml(fleet) {
+    const rows = (fleet && fleet.rows) || [];
+    const missing = (fleet && fleet.missing) || [];
+    if (!rows.length) {
+        if (!fleet || !fleet.routeCount) {
+            return '<div class=\'view-note\'><b>No vehicles.</b> This workspace has no routes, so there is no timetable and no fleet to derive.</div>';
+        }
+        const shown = missing.slice(0, 12);
+        const more = missing.length > shown.length ? `<div class='view-note'>…and ${missing.length - shown.length} more route(s) without a fleet.</div>` : '';
+        const reasons = shown.length
+            ? `<ul class='obs-row-list'>${shown.map((m) => `<li>${escapeHtml(`${m.opKey} · ${m.routeKey}`)} — ${escapeHtml(m.reason)}</li>`).join('')}</ul>`
+            : '';
+        return `<div class='view-note'><b>No vehicles.</b> Every route in this workspace is without timetabled service, so the timetable and the duty engine derive no bus to list. Nothing is shown rather than an empty table.</div>${reasons}${more}`;
+    }
+
+    const ordered = sortedVehicleRows(fleet);
+    const period = activePeriodInfo();
+    const badgeTitle = 'A model output from the timetable and the duty engine, not an observation: the service and duty rules have not been calibrated against observed operations (Phase 3/4).';
+    const loadBadge = provenanceBadge('uncalibrated', 'Head counts are the demand model projection, not observed loads.');
+    const blocksBadge = provenanceBadge('uncalibrated', 'Block ids come from duties.assignBlocks() under the uncalibrated 2.5.0 block rules; a bus can work several blocks in a day.');
+    const dutiesBadge = provenanceBadge('uncalibrated', 'Duty ids come from duties.buildDuties() under the uncalibrated 2.5.0 shift rules; ids are numbered per route, and a declared split shift can put one duty on two buses.');
+
+    const body = ordered.map((row) => {
+        const firstTitle = `First departure this vehicle works, from duties.buildRuns() run.startMinute (whole day). ${badgeTitle}`;
+        const lastTitle = `Last DEPARTURE this vehicle works, from duties.buildRuns() run.startMinute — its last run may still be on the road after this minute. ${badgeTitle}`;
+        const routeTitle = `${row.opKey} · route ${row.routeKey}. Each route's duty plan is its own: ${row.busId} is this route's bus, and the same label on another route is a different vehicle.`;
+        return `<tr>
+            <td><span class='vehicle-id' title='Physical bus from the route block partition; it may work several blocks.'>${escapeHtml(String(row.busId))}</span></td>
+            <td title='${escapeHtml(routeTitle)}'>${escapeHtml(row.routeKey)}<span class='hint small'> · ${escapeHtml(row.opKey)}</span></td>
+            ${vehicleClockCell(row.firstMinute, firstTitle)}
+            ${vehicleClockCell(row.lastMinute, lastTitle)}
+            ${idListCell(row.blockIds, 'the duty engine gave this bus no block')}
+            ${idListCell(row.dutyIds, 'no duty covers this bus, so no driver is assigned to it',
+                `Driver shifts from duties.buildDuties(), with the blocks each covers: ${row.dutyBlocks.map((duty) => `${duty.id} → ${duty.blockIds.join(', ') || 'no block'}`).join('; ')}`)}
+            ${vehicleLoadCell(row)}
+        </tr>`;
+    }).join('');
+
+    const shownMissing = missing.slice(0, 8);
+    const missingHtml = missing.length
+        ? `<div class='view-note'><b>${missing.length} route(s) with no vehicle in this list:</b>
+            ${shownMissing.map((m) => `${escapeHtml(m.opKey)} · ${escapeHtml(m.routeKey)} — ${escapeHtml(m.reason)}`).join('; ')}${missing.length > shownMissing.length ? `; …and ${missing.length - shownMissing.length} more.` : '.'}</div>`
+        : '';
+
+    return `<div class='view-note'><b>${rows.length.toLocaleString()} vehicle${rows.length === 1 ? '' : 's'}</b> in the duty engine's block partition across ${fleet.planned.length} route${fleet.planned.length === 1 ? '' : 's'} with timetabled service — the whole day's timetable, not a slice.
+        ${provenanceBadge('uncalibrated', 'The fleet is derived from the timetable and the duty engine, and neither has been calibrated against the department observations (Phase 3/4).')}
+        The Peak load column is the busiest departure's head count in the active period (<b>${escapeHtml(period.label)}</b> ${escapeHtml(period.clock)}), read from that route's own capacity report.</div>
+        <div class='answers-scroll'><table class='answers-table vehicle-table'>
+        <thead><tr>
+            <th aria-sort='${statsSortAria(VEHICLE_SORT, 'vehicle')}'>${statsSortButton(VEHICLE_SORT, 'vehicle', 'Vehicle')}</th>
+            <th aria-sort='${statsSortAria(VEHICLE_SORT, 'route')}'>${statsSortButton(VEHICLE_SORT, 'route', 'Route')}</th>
+            <th class='num' aria-sort='${statsSortAria(VEHICLE_SORT, 'first')}'>${statsSortButton(VEHICLE_SORT, 'first', 'First departure')} ${provenanceBadge('uncalibrated', badgeTitle)}</th>
+            <th class='num' aria-sort='${statsSortAria(VEHICLE_SORT, 'last')}'>${statsSortButton(VEHICLE_SORT, 'last', 'Last departure')} ${provenanceBadge('uncalibrated', badgeTitle)}</th>
+            <th aria-sort='${statsSortAria(VEHICLE_SORT, 'blocks')}'>${statsSortButton(VEHICLE_SORT, 'blocks', 'Blocks')} ${blocksBadge}</th>
+            <th aria-sort='${statsSortAria(VEHICLE_SORT, 'duties')}'>${statsSortButton(VEHICLE_SORT, 'duties', 'Duties')} ${dutiesBadge}</th>
+            <th class='num' aria-sort='${statsSortAria(VEHICLE_SORT, 'load')}'>${statsSortButton(VEHICLE_SORT, 'load', 'Peak load')} ${loadBadge}</th>
+        </tr></thead>
+        <tbody>${body}</tbody>
+        </table></div>
+        ${missingHtml}
+        <div class='view-note'>One row is one physical bus: <b>dutyReport()</b> groups its blocks by <b>busId</b>, so the Blocks column lists every stint that bus works and Duties lists every driver shift it appears in. The Routes table's <b>Vehicles</b> column is the minimum-fleet floor (peak overlapping runs, no spares) — a different question from this block partition, so the two counts are not expected to match.</div>`;
+}
+
+function renderVehicleTable(data) {
+    const host = document.getElementById('vehicleFleetHost');
+    if (!host) return;
+    let fleet = null;
+    try {
+        fleet = vehicleFleet(data);
+    } catch (e) {
+        host.innerHTML = `<div class='hint small'>The fleet could not be derived: ${escapeHtml(e?.message || e)}</div>`;
+        return;
+    }
+    host.innerHTML = vehicleFleetHtml(fleet);
+    // One order, one repaint: the click sets the same state the render reads, so no second ordering
+    // exists anywhere and aria-sort moves with the arrow.
+    host.querySelectorAll('.sort-btn[data-sort]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            vehicleTableSort(btn.dataset.sort);
+            renderVehicleTable(data);
+        });
+    });
 }
 
 // ── Stops tab · every stop in the workspace ─────────────────────────────────────
@@ -3134,7 +3451,7 @@ function currentSubview(tab = _activeTab) {
 // model calibration inputs must not pay for a whole-network solve nobody asked for.
 function tabNeedsData(tab, subview) {
     if (tab === 'routes' || tab === 'stops' || tab === 'stats') return true;
-    return tab === 'calibration' && subview === 'loads';
+    return tab === 'calibration' && (subview === 'loads' || subview === 'vehicles');
 }
 
 // Places reads the model directly instead of the answer collectors: its rows are place clusters, not
@@ -3153,6 +3470,7 @@ function renderActiveData(data, force) {
         return;
     }
     if (_activeTab === 'calibration' && view === 'loads') renderObservedVsPredicted(data);
+    if (_activeTab === 'calibration' && view === 'vehicles') renderVehicleTable(data);
 }
 
 function ensureTabData(force = false) {

@@ -654,6 +654,7 @@
                         <button class="subview-btn is-active" data-subview="model" role="tab" aria-selected="true">Calibrate model</button>
                         <button class="subview-btn" data-subview="ridership" role="tab" aria-selected="false">Ridership calibration</button>
                         <button class="subview-btn" data-subview="loads" role="tab" aria-selected="false">Observed loads</button>
+                        <button class="subview-btn" data-subview="vehicles" role="tab" aria-selected="false">Vehicles</button>
                     </nav>
 
                     <div class="subview-panel is-active" data-subview="model" role="tabpanel" aria-label="Calibrate model">
@@ -787,6 +788,14 @@
                             calibration: agreement here does not tune a single number, and a mismatch is reported rather than absorbed.</p>
                         <button id="openObservedLoadsBtn" class="action-btn secondary" style="width: auto; padding: 6px 10px;">📝 Enter observed loads</button>
                         <div id="obsValidationHost" class="answers-host"></div>
+                    </div>
+
+                    <div class="subview-panel" data-subview="vehicles" role="tabpanel" aria-label="Vehicles" aria-hidden="true">
+                        <p class="view-note">The fleet the timetable and the duty engine actually produce: one row per bus the model
+                            assigns, with the route it works, its first and last departure, the blocks and duties it belongs to, and
+                            the load it carries. The block partition and the duties come from the duty engine, and the loads are the
+                            route capacity report's own per-departure peaks — this view does not build a second fleet.</p>
+                        <div id="vehicleFleetHost" class="answers-host"></div>
                     </div>
                 </div>
             </section>
