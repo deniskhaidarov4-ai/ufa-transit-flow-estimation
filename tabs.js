@@ -1711,6 +1711,8 @@ function applySubviewRoute(subview) {
 }
 
 /** Repaint the selector for whichever sub-view is showing. Safe on any tab and any page. */
+let _routeBarSig = '';
+
 export function renderSubviewRouteBar() {
     const select = document.getElementById('routesSubviewRoute');
     if (!select) return;
@@ -1728,6 +1730,16 @@ export function renderSubviewRouteBar() {
         }
         options.push('</optgroup>');
     }
+    const remembered = subviewRouteChoice(subview);
+    const active = (state.activeOperatorName && state.activeRouteName)
+        ? `${state.activeOperatorName}||${state.activeRouteName}` : '';
+    const wanted = remembered || active;
+    // This runs from scheduleRefresh, i.e. on every model edit. Rebuilding the <select> while the
+    // planner has its list open would close it under their cursor, so the DOM is only touched when
+    // the answer actually changed.
+    const sig = [subview, wanted, options.join('')].join('\u0000');
+    if (sig === _routeBarSig) return subview;
+    _routeBarSig = sig;
     const note = document.getElementById('routesSubviewRouteNote');
     if (!options.length) {
         select.innerHTML = '<option value="">no routes in this workspace</option>';
@@ -1737,10 +1749,6 @@ export function renderSubviewRouteBar() {
     }
     select.disabled = false;
     select.innerHTML = options.join('');
-    const remembered = subviewRouteChoice(subview);
-    const active = (state.activeOperatorName && state.activeRouteName)
-        ? `${state.activeOperatorName}||${state.activeRouteName}` : '';
-    const wanted = remembered || active;
     if (wanted) select.value = wanted;
     if (note) {
         note.textContent = remembered

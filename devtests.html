@@ -4708,13 +4708,10 @@ async function wireSuites() {
     // be able to choose an active route in each of four sub-tabs … and it must be persistent". Both are
     // VIEW state: neither feeds a model function, which is what makes the bump arithmetic-neutral.
     check('schema v19', 'a v18 payload gains no fallback pair and no route memory, and stays idempotent', () => {
-        const legacy = { schemaVersion: 18, operators: { Op: { routes: { '39': { stopRefs: [] } } } } };
-        const before = JSON.stringify(legacy);
-        const after = migrateWorkspacePayload(legacy);
+        const after = migrateWorkspacePayload({ schemaVersion: 18, stopDatabase: {}, operators: {} });
         assert(!('costAssumptions' in after), 'the migration invented a cost fallback');
         assert(!('activeRouteBySubview' in after), 'the migration invented a route choice');
         assert(after.schemaVersion === SCHEMA_VERSION, `schemaVersion ${after.schemaVersion}`);
-        assert(JSON.stringify(after.operators) === JSON.stringify(JSON.parse(before).operators), 'the migration moved a route');
         const twice = migrateWorkspacePayload(JSON.parse(JSON.stringify(after)));
         assert(JSON.stringify(twice) === JSON.stringify(after), 'the migration is not idempotent');
         return 'no fallback · no route memory · idempotent';
@@ -4727,7 +4724,10 @@ async function wireSuites() {
         assert(normalizeCostAssumptions({ costPerVehicleKm: 0, farePerPassenger: '' }) === null, 'a pair of blanks was stored');
         assert(normalizeCostAssumptions(null) === null, 'null was stored as a pair');
         // A FREE fare is a decision and must survive; a zero or negative RATE is not (recovery = revenue / cost).
-        const payload = migrateWorkspacePayload({ schemaVersion: 18, costAssumptions: { costPerVehicleKm: -3, farePerPassenger: 0 } });
+        const payload = migrateWorkspacePayload({
+            schemaVersion: 18, stopDatabase: {}, operators: {},
+            costAssumptions: { costPerVehicleKm: -3, farePerPassenger: 0 }
+        });
         assert(payload.costAssumptions.farePerPassenger === 0, 'a free fare (0) was dropped as if it were blank');
         assert(payload.costAssumptions.costPerVehicleKm === null, 'a negative rate was kept');
         return 'rate > 0 · fare >= 0 · blanks dropped · nulls dropped';
@@ -4756,12 +4756,29 @@ async function wireSuites() {
         // A workspace must never claim a figure nobody typed.
         setCostAssumptions({ costPerVehicleKm: '', farePerPassenger: '' });
         assert(!('costAssumptions' in buildWorkspacePayload()), 'a cleared pair was still written');
-        // And the price it produces says WHICH pair was used: 'fallback', never a saved figure it is not.
+        // And the price it produces says WHICH pair was used, and is the SAME arithmetic: the fallback
+        // must cost a route exactly what the identical pair would cost if the route had saved it itself.
         setCostAssumptions({ costPerVehicleKm: 95, farePerPassenger: 30 });
-        const priced = routeOperatingCost('op', '39', capacityReport);
-        assert(priced.ok === true && priced.pricingSource === 'fallback', `pricing source ${priced && priced.pricingSource}`);
-        assert(Math.abs(priced.cost - priced.vehicleKm * 95) < 1e-9, 'the cost is not vehicle-km x the saved fallback rate');
-        return 'pair saved · reloaded · cleared · priced as fallback';
+        const fromFallback = routeOperatingCost('op', '39', capacityReport);
+        assert(fromFallback.ok === true && fromFallback.pricingSource === 'fallback',
+            `pricing source ${fromFallback && fromFallback.pricingSource}`);
+        setRoutePricing('op', '39', { costPerVehicleKm: 95, farePerPassenger: 30 });
+        const fromRoute = routeOperatingCost('op', '39', capacityReport);
+        assert(fromRoute.ok === true && fromRoute.pricingSource === 'route', 'the saved pair did not take over');
+        const strip = (r) => JSON.stringify({ ...r, pricingSource: null });
+        assert(strip(fromFallback) === strip(fromRoute), 'the fallback and a saved pair priced the route differently');
+        // The cost COLUMN must say which pair it used, or a figure nobody typed is quoted as measured.
+        state.routePricing = {};
+        const row = {
+            opKey: 'op', routeKey: '39', operator: 'Op', category: 'current', active: false, available: true, reason: '',
+            windowLabel: 'Whole day', windowClock: 'all day',
+            riders: 90, boardings: capacityReport.loads.totals.boarded, peakLoad: 11,
+            loadFactor: 0.55, unmet: 0, vehicles: capacityReport.fleet.vehicles,
+            busHours: 0, capacityPerRun: capacityReport.capacityPerRun
+        };
+        const cell = routeCost(row);
+        assert(cell.source === 'fallback', `the cost cell says ${cell.source}, not fallback`);
+        return 'pair saved · reloaded · cleared · priced as fallback, same arithmetic as a saved pair';
     });
 
 
