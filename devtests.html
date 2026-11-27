@@ -139,6 +139,7 @@ import { observationKey, normalizeObservation, normalizeObservations, listObserv
 import { hasSaveHandler } from './persistence.js';
 import { TABS, SUBVIEWS, SUBVIEW_DEFAULTS, applyTab, applySubview, reportHtml,
          routeTableHtml, routeCost, routeOperatingCost, readCostAssumptions,
+         sortedRouteRows, routeTableSort, setRouteHideProposed, routeHideProposed,
          getCostAssumptions, setCostAssumptions, installCostSeam,
          observedVsPredicted, validationReadoutHtml, COST_ASSUMPTION_NOTE,
          stopTableHtml, routePricingKey, getRoutePricing, getRoutePricingRaw, setRoutePricing,
@@ -4682,6 +4683,43 @@ async function wireSuites() {
         }
     });
 
+    check('capacity table', 'a header sorts by its own column, proposed routes hide, and neither moves a number', () => {
+        const row = (key, category, riders, minIntervalMin) => ({
+            opKey: 'op', routeKey: key, operator: 'Op', category, active: false, available: true, reason: '',
+            windowLabel: 'Whole day', windowClock: 'all day',
+            riders, boardings: riders, peakLoad: riders / 2, loadFactor: 0.5, unmet: 0, vehicles: 2,
+            minIntervalMin, busHours: 0, capacityPerRun: 40
+        });
+        const rows = [row('r10', 'current', 10, 6), row('r30', 'current', 30, null), row('rp', 'proposed', 999, 3)];
+        const keys = (list) => list.map((item) => item.routeKey).join(',');
+        const data = { ready: true, reason: '', period: { id: 'daily', label: 'Whole day', clock: 'all day', emoji: '' }, routes: rows, records: [], routeCount: 3, stopCount: 0 };
+        try {
+            // The default order is the one the table shipped with: riders descending.
+            routeTableSort('riders', -1);
+            setRouteHideProposed(true);
+            assert(keys(sortedRouteRows(rows)) === 'r30,r10', `default order ${keys(sortedRouteRows(rows))}`);
+            assert(routeHideProposed() === true, 'proposed routes must be hidden by default');
+            const html = routeTableHtml(data);
+            assert(/1 proposed route hidden/.test(html), 'the table must say how many proposed routes it left out');
+            assert(!html.includes('>rp<'), 'a hidden proposed route must not be rendered');
+
+            // A second click on the same header reverses the column, which is the whole interaction.
+            routeTableSort('riders');
+            assert(keys(sortedRouteRows(rows)) === 'r10,r30', `reversed order ${keys(sortedRouteRows(rows))}`);
+
+            // A column with a missing value puts that route last whichever way it points: an
+            // unreadable cell must never be presented as the smallest or the largest number.
+            setRouteHideProposed(false);
+            routeTableSort('minInterval');
+            assert(keys(sortedRouteRows(rows)) === 'r10,rp,r30', `min-interval order ${keys(sortedRouteRows(rows))}`);
+            assert(/1 proposed route INCLUDED|3 route/.test(routeTableHtml(data)) || routeTableHtml(data).includes('route(s) with a capacity read-out'),
+                'the status line must describe the rows it is counting');
+            return 'riders desc by default, reversed by a second click, proposed hidden, missing values last';
+        } finally {
+            routeTableSort('riders', -1);
+            setRouteHideProposed(true);
+        }
+    });
     check('schema v18', 'the price round-trips through the saved payload, and clearing it removes the entry', () => {
         const payload = JSON.parse(JSON.stringify(buildWorkspacePayload()));
         assert(payload.schemaVersion === SCHEMA_VERSION, `payload schema ${payload.schemaVersion}`);

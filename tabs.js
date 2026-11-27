@@ -821,13 +821,123 @@ function routeCostCell(row) {
             <td class="num">${escapeHtml(cost.recovery)}</td>`;
 }
 
+// ── The capacity table's sort and its proposed-route filter ─────────────────────
+// Both are VIEW state on purpose: they change the order of the rows and which rows are shown,
+// never a number. Nothing here reads or writes state.*, so no saved payload can disagree with
+// what the model computes. The default order (riders, descending) is the one this table shipped
+// with, so a planner who never touches a header sees exactly what they saw before.
+const ROUTE_SORT = { key: 'riders', dir: -1 };
+let _routeHideProposed = true;
+
+export const ROUTE_SORT_KEYS = ['route', 'operator', 'minInterval', 'riders', 'boardings',
+    'peakLoad', 'loadFactor', 'unmet', 'vehicles', 'cost', 'recovery'];
+
+const ROUTE_SORT_LABELS = {
+    route: 'Route', operator: 'Operator', minInterval: 'Min interval', riders: 'Riders',
+    boardings: 'Boardings', peakLoad: 'Peak load', loadFactor: 'Load factor', unmet: 'Unmet',
+    vehicles: 'Vehicles', cost: 'Cost', recovery: 'Recovery'
+};
+
+function _sortNumber(value) {
+    if (value === null || value === undefined || value === '') return null;
+    const n = Number(value);
+    return Number.isFinite(n) ? n : null;
+}
+
+const ROUTE_SORT_EXTRACT = {
+    route: (row) => String(row.routeKey || '').toLowerCase(),
+    operator: (row) => String(row.operator || '').toLowerCase(),
+    minInterval: (row) => _sortNumber(row.minIntervalMin),
+    riders: (row) => _sortNumber(row.riders),
+    boardings: (row) => _sortNumber(row.boardings),
+    peakLoad: (row) => _sortNumber(row.peakLoad),
+    loadFactor: (row) => _sortNumber(row.loadFactor),
+    unmet: (row) => _sortNumber(row.unmet),
+    vehicles: (row) => _sortNumber(row.vehicles),
+    cost: (row) => {
+        const text = routeCost(row).text;
+        return text === '—' ? null : _sortNumber(String(text).replace(/[^0-9.-]/g, ''));
+    },
+    recovery: (row) => {
+        const text = routeCost(row).recovery;
+        return text === '—' ? null : _sortNumber(String(text).replace('%', ''));
+    }
+};
+
+/** Read or set the capacity table's sort. No argument returns a copy; `(key)` flips direction when
+ *  the key is already active and sorts descending on a new one, which is what a header click does. */
+export function routeTableSort(key, dir) {
+    if (key === undefined) return { key: ROUTE_SORT.key, dir: ROUTE_SORT.dir };
+    if (!ROUTE_SORT_KEYS.includes(key)) return { key: ROUTE_SORT.key, dir: ROUTE_SORT.dir };
+    if (dir === 1 || dir === -1) {
+        ROUTE_SORT.key = key;
+        ROUTE_SORT.dir = dir;
+    } else if (key === ROUTE_SORT.key) {
+        ROUTE_SORT.dir = -ROUTE_SORT.dir;
+    } else {
+        ROUTE_SORT.key = key;
+        ROUTE_SORT.dir = -1;
+    }
+    return { key: ROUTE_SORT.key, dir: ROUTE_SORT.dir };
+}
+
+/** Hide proposed routes in the table. True by default: a proposed route is a sketch, and a network
+ *  total that silently includes sketches is the number the owner asked not to see by accident. */
+export function setRouteHideProposed(flag) {
+    _routeHideProposed = flag !== false;
+    return _routeHideProposed;
+}
+
+export function routeHideProposed() {
+    return _routeHideProposed;
+}
+
+/** The rows the table shows, in the order it shows them. Exported so a check can assert the order
+ *  and the filter against the same function the DOM is built from, not against a second copy. */
+export function sortedRouteRows(routes) {
+    const visible = (routes || []).filter((row) => !(_routeHideProposed && row.category === 'proposed'));
+    const extract = ROUTE_SORT_EXTRACT[ROUTE_SORT.key] || ROUTE_SORT_EXTRACT.riders;
+    const dir = ROUTE_SORT.dir;
+    return visible.slice().sort((a, b) => {
+        const av = extract(a);
+        const bv = extract(b);
+        // A value the route does not have sorts last whichever way the column is pointing: an
+        // unreadable cell must never be presented as the smallest or the largest.
+        const aNull = av === null || av === undefined;
+        const bNull = bv === null || bv === undefined;
+        if (aNull || bNull) {
+            if (aNull && bNull) return String(a.routeKey).localeCompare(String(b.routeKey));
+            return aNull ? 1 : -1;
+        }
+        let cmp;
+        if (typeof av === 'string' || typeof bv === 'string') {
+            cmp = String(av).localeCompare(String(bv));
+        } else {
+            cmp = av - bv;
+        }
+        if (cmp === 0) cmp = String(a.routeKey).localeCompare(String(b.routeKey));
+        return cmp * dir;
+    });
+}
+
+function routeSortHeader(key, label) {
+    const active = ROUTE_SORT.key === key;
+    const mark = active ? (ROUTE_SORT.dir === -1 ? ' ▼' : ' ▲') : '';
+    const next = active && ROUTE_SORT.dir === -1 ? 'ascending' : 'descending';
+    const name = ROUTE_SORT_LABELS[key] || label;
+    return '<button class="sort-btn' + (active ? ' is-sorted' : '') + '" data-sort="' + key
+        + '" title="Sort by ' + name + ' (' + next + ')" aria-label="Sort by ' + name
+        + '" aria-sort="' + (active ? (ROUTE_SORT.dir === -1 ? 'descending' : 'ascending') : 'none')
+        + '">' + label + mark + '</button>';
+}
+
 export function routeTableHtml(data) {
     if (!data.ready) {
         return `<div class="hint small">${escapeHtml(data.reason || 'No routes to report.')}</div>`;
     }
-    const rows = data.routes
-        .slice()
-        .sort((a, b) => (Number(b.riders) || -1) - (Number(a.riders) || -1) || a.routeKey.localeCompare(b.routeKey));
+    const proposedTotal = data.routes.filter((row) => row.category === 'proposed').length;
+    const excluded = _routeHideProposed ? proposedTotal : 0;
+    const rows = sortedRouteRows(data.routes);
 
     const body = rows.map((row) => {
         const interval = row.minIntervalMin == null
@@ -861,6 +971,9 @@ export function routeTableHtml(data) {
 
     return `<div class="view-note"><b>${escapeHtml(data.period.label)}</b> (${escapeHtml(data.period.clock)}) ·
             ${rows.filter((r) => r.available).length} of ${rows.length} route${rows.length === 1 ? '' : 's'} with a capacity read-out.
+            ${excluded ? `${excluded} proposed route${excluded === 1 ? '' : 's'} hidden by the filter beside the table.`
+                : (proposedTotal ? `${proposedTotal} proposed route${proposedTotal === 1 ? '' : 's'} INCLUDED.` : '')}
+            <label class="view-note small" style="display:inline-flex;align-items:center;gap:4px"><input type="checkbox" id="routeHideProposed"${_routeHideProposed ? ' checked' : ''}> hide proposed routes</label>
             Riders = demand in the window; Boardings = people who got on; Peak load = busiest single departure;
             Load factor = peak ÷ seats; Unmet is a lower bound; Vehicles = minimum fleet for the day.
             Operator is the workspace's own operator key; Min interval is the smallest gap between two departures
@@ -869,18 +982,18 @@ export function routeTableHtml(data) {
             Recovery is fare revenue ÷ that cost.</div>
         <div class="answers-scroll"><table class="answers-table">
             <thead><tr>
-                <th>Route</th>
-                <th>Operator</th>
-                <th class="num">Min interval ${provenanceBadge('assumed', 'Computed from the departures the window was solved with: the smallest gap between two consecutive departures. Not a published service frequency.')}</th>
-                <th class="num">Riders ${provenanceBadge('uncalibrated')}</th>
-                <th class="num">Boardings ${provenanceBadge('uncalibrated')}</th>
-                <th class="num">Peak load ${provenanceBadge('uncalibrated')}</th>
-                <th class="num">Load factor ${provenanceBadge('uncalibrated')}</th>
-                <th class="num">Unmet ${provenanceBadge('uncalibrated')}</th>
-                <th class="num">Vehicles ${provenanceBadge('assumed')}</th>
+                <th>${routeSortHeader('route', 'Route')}</th>
+                <th>${routeSortHeader('operator', 'Operator')}</th>
+                <th class="num">${routeSortHeader('minInterval', 'Min interval')}${provenanceBadge('assumed', 'Computed from the departures the window was solved with: the smallest gap between two consecutive departures. Not a published service frequency.')}</th>
+                <th class="num">${routeSortHeader('riders', 'Riders')}${provenanceBadge('uncalibrated')}</th>
+                <th class="num">${routeSortHeader('boardings', 'Boardings')}${provenanceBadge('uncalibrated')}</th>
+                <th class="num">${routeSortHeader('peakLoad', 'Peak load')}${provenanceBadge('uncalibrated')}</th>
+                <th class="num">${routeSortHeader('loadFactor', 'Load factor')}${provenanceBadge('uncalibrated')}</th>
+                <th class="num">${routeSortHeader('unmet', 'Unmet')}${provenanceBadge('uncalibrated')}</th>
+                <th class="num">${routeSortHeader('vehicles', 'Vehicles')}${provenanceBadge('assumed')}</th>
                 <th>Price <span class="prov-badge prov-assumed" title="Saved with the workspace. A route with no saved figures inherits the fallback typed above (also saved, since schema 19); with neither it stays not priced.">saved</span></th>
-                <th class="num">Cost ₽ ${costColumnBadge()}</th>
-                <th class="num">Recovery</th>
+                <th class="num">${routeSortHeader('cost', 'Cost ₽')}${costColumnBadge()}</th>
+                <th class="num">${routeSortHeader('recovery', 'Recovery')}</th>
             </tr></thead>
             <tbody>${body || '<tr><td colspan="12" class="view-note">No routes.</td></tr>'}</tbody>
         </table></div>`;
@@ -890,6 +1003,21 @@ function renderRouteTable(data) {
     const host = document.getElementById('routeTableHost');
     if (!host) return;
     host.innerHTML = routeTableHtml(data);
+    // A header click sorts through the same state the table renders from, then repaints once: no
+    // second ordering exists anywhere, and aria-sort moves with the direction.
+    host.querySelectorAll('.sort-btn[data-sort]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            routeTableSort(btn.dataset.sort);
+            renderRouteTable(data);
+        });
+    });
+    const hideToggle = host.querySelector('#routeHideProposed');
+    if (hideToggle) {
+        hideToggle.addEventListener('change', () => {
+            setRouteHideProposed(hideToggle.checked);
+            renderRouteTable(data);
+        });
+    }
     host.querySelectorAll('.route-link[data-op]').forEach((btn) => {
         btn.addEventListener('click', () => {
             if (typeof window.selectRoute === 'function') window.selectRoute(btn.dataset.op, btn.dataset.rte);
