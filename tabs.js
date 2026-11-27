@@ -3731,10 +3731,9 @@ export function initTabs() {
     document.querySelectorAll('.tab-btn').forEach((btn) => {
         btn.addEventListener('click', () => activateTab(btn.dataset.tab));
     });
-    // The sidebar's buttons that open a tab (and, for most of them, a particular view of it).
-    document.querySelectorAll('[data-tab-target]').forEach((btn) => {
-        btn.addEventListener('click', () => activateTab(btn.dataset.tabTarget, btn.dataset.subviewTarget || null));
-    });
+    // Navigation is ONE surface: the tab bar above, and each tab's own sub-view nav below. The sidebar
+    // no longer carries a second set of tab buttons, so there is no [data-tab-target] wiring here; a
+    // tab's view is chosen by its sub-view button, never by a sidebar shortcut.
     // The merged Days view mounts TWO editors, and each one's Save writes BOTH day types and
     // patterns from its own draft (that is how those editors have always saved). Once one pane
     // commits, the other pane's copy is stale: its next Save would restore the day list that was

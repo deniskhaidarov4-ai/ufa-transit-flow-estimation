@@ -333,24 +333,14 @@
         
         <button id="retryMissingOsmBtn" class="action-btn warning" style="display: none; width: 100%; margin-top: 5px;">🔄 Retry Missing OSM Data</button>
 
-        <div style="display: flex; gap: 10px; margin-top: 5px;">
-            <button id="openCalibrationBtn" class="action-btn secondary" data-tab-target="calibration" data-subview-target="model" style="flex-grow: 1; padding: 10px;">⚖️ Calibrate Model</button>
-            <button id="openGlobalCalibrationBtn" class="action-btn secondary" data-tab-target="calibration" data-subview-target="ridership" style="flex-grow: 1; padding: 10px;">🌍 Ridership Calibration</button>
-        </div>
         <button id="openCoveragePotentialBtn" class="action-btn secondary" style="width: 100%; margin-top: 5px; padding: 10px;">🗺️ Coverage Potential</button>
-        <button id="openDiagnosticsBtn" class="action-btn secondary" data-tab-target="stats" data-subview-target="demand" style="width: 100%; margin-top: 5px; padding: 10px;">🧭 Demand Diagnostics</button>
 
         <!-- 2.4 operating model. These describe WHEN trips happen and WHAT runs, not how
              many people there are: nothing here changes a demand number until 2.4.2. -->
         <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
         <label style="font-size: 12px; text-transform: uppercase; color: #6c757d;">Operating model</label>
         <div style="display: flex; gap: 10px; margin-top: 5px;">
-            <button id="openPulseEditorBtn" class="action-btn secondary" data-tab-target="demandDistribution" data-subview-target="days" style="flex:1; padding: 10px;" title="When each category's trips happen through the day — the day's timetable and its timing are one view">🕗 Trip timing</button>
-            <button id="openDayTypeEditorBtn" class="action-btn secondary" data-tab-target="demandDistribution" data-subview-target="days" style="flex:1; padding: 10px;" title="Which categories run on a day, and which pattern each uses — the day's timetable and its timing are one view">📅 Days</button>
-        </div>
-        <div style="display: flex; gap: 10px; margin-top: 5px;">
             <button id="openVehicleEditorBtn" class="action-btn secondary" style="flex:1; padding: 10px;" title="Seats and capacity of each vehicle">🚌 Vehicles</button>
-            <button id="openScheduleEditorBtn" class="action-btn secondary" data-tab-target="routes" data-subview-target="service" style="flex:1; padding: 10px;" title="Frequency and span for each route">🕐 Route service</button>
         </div>
 
         <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
@@ -367,14 +357,7 @@
             <div id="simulationSummary" class="hint small">Off. The map shows routes, not vehicles.</div>
         </div>
 
-        <!-- 2.4.7: the route answers are a VIEW, so they live in the Routes tab now.
-             Only editors stay in the sidebar (they open in a tab view or as a dialog). -->
-             Only editors stay in the sidebar (they open as modals). -->
-        <button id="openAnswersBtn" class="action-btn secondary" data-tab-target="routes" data-subview-target="capacity" style="width: 100%; padding: 10px;">📊 Route answers</button>
-        <!-- A place is derived from its stops, so Places has no editor and its entry point is the tab
-             itself; this button exists so the read-out is reachable from where the planner is working. -->
-        <button id="openPlacesBtn" class="action-btn secondary" data-tab-target="places" style="width: 100%; margin-top: 5px; padding: 10px;" title="What the model knows about each place: its stops, the routes that call there, its tours and its walk-radius coverage">📍 Places</button>
-        <div class="hint small" style="margin-top: -8px;">The seven tabs beside this sidebar are Map, Routes, Stops, Places, Stats, Calibration and Demand distribution. The sidebar edits; the tabs show what the model computed from those edits. A place is derived from its stops, so it is edited through them. Coverage potential, vehicles and network settings still open here as dialogs.</div>
+        <div class="hint small" style="margin-top: 6px;">The seven tabs beside this sidebar are Map, Routes, Stops, Places, Stats, Calibration and Demand distribution, and every view that once had a shortcut button opens there: calibration (model, ridership, observed loads) in Calibration, capacity and route service in Routes, demand diagnostics in Stats, and days &amp; trip timing in Demand distribution. The sidebar edits; the tabs show what the model computed from those edits. A place is derived from its stops, so it is edited through them. Coverage potential, vehicles and network settings still open here as dialogs.</div>
     </div>
 
     <!-- 2.4.7 (Wave 4) — ONE surface, seven tabs, ONE stage.
@@ -786,7 +769,7 @@
                     <div class="subview-panel" data-subview="loads" role="tabpanel" aria-label="Observed loads" aria-hidden="true">
                         <p class="view-note">The department's own counts against this model's projection, route by route. This is validation, not
                             calibration: agreement here does not tune a single number, and a mismatch is reported rather than absorbed.</p>
-                        <button id="openObservedLoadsBtn" class="action-btn secondary" style="width: auto; padding: 6px 10px;">📝 Enter observed loads</button>
+                        <p class="hint small" style="margin: 0 0 6px;">Counts are entered from <b>Routes › Capacity &amp; Demand</b>: the 📝 Observed loads control under the departure you are looking at.</p>
                         <div id="obsValidationHost" class="answers-host"></div>
                     </div>
 

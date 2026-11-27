@@ -344,25 +344,23 @@ document.getElementById('colorModeSelect')?.addEventListener('change', (e) => { 
 document.getElementById('catchmentToggle')?.addEventListener('change', (e) => { state.showCatchment = e.target.checked; drawAllRoutes(); saveState(); });
 document.getElementById('inventoryToggle')?.addEventListener('change', (e) => { state.inventoryMode = e.target.checked; drawAllRoutes(); saveState(); });
 // Wave 4: both calibration surfaces are TAB VIEWS now (Calibration › Calibrate model / Ridership
-// calibration). The sidebar buttons carry data-tab-target instead of opening an overlay, and tabs.js
-// calls this hook whenever the tab or one of its views becomes active. The work each modal used to do
-// on OPEN stays here, in one place: a preview must start from the committed b0, and the ridership list
-// must be rebuilt from state (it is a live edit surface).
+// calibration), reached from the tab bar and its sub-view nav; nothing in the sidebar duplicates them.
+// tabs.js calls this hook whenever the tab or one of its views becomes active. The work each modal
+// used to do on OPEN stays here, in one place: a preview must start from the committed b0, and the
+// ridership list must be rebuilt from state (it is a live edit surface).
 window.onCalibrationView = (view) => {
     if (view === 'model') { syncSlidersToDOM(); return; }
     if (view === 'ridership') openGlobalCalibrationModal();
 };
-// The observation editor keeps its dialog: it is an entry form for one departure, not a view.
-document.getElementById('openObservedLoadsBtn')?.addEventListener('click', () => {
-    if (state.isViewingShared) return;
-    window.openObservationEditor?.();
-});
+// The observation editor keeps its dialog: it is an entry form for one departure, not a view. It is
+// opened from Routes › Capacity & Demand, beside the departure it records (render.js's
+// observationMountHtml), which is the one place on screen that knows which bus is being observed.
 // 2.4 operating model. Nothing here changes a demand number yet (2.4.2 does that), so these
-// buttons are safe to use on a live workspace: they describe the day and the fleet, and the
+// controls are safe to use on a live workspace: they describe the day and the fleet, and the
 // model keeps computing exactly what it computed before.
-// Wave 4: Trip timing and Days are now views (Demand distribution tab) and Route service is a view
-// (Routes tab). Their sidebar buttons carry data-tab-target/data-subview-target, which tabs.js
-// handles, and tabEditors.js mounts the editors inside those views. Vehicles stays a dialog.
+// Wave 4: Trip timing and Days are views in the Demand distribution tab and Route service is a view
+// in the Routes tab, reached from the tab bar's sub-view nav; tabEditors.js mounts the editors
+// inside those views. Vehicles stays a dialog, opened by the sidebar button below.
 document.getElementById('openVehicleEditorBtn')?.addEventListener('click', openVehicleEditor);
 // The sidebar clock and the vehicles it draws. Created here, after the map exists, because it
 // needs Leaflet — which it loads lazily so the editors stay map-free.
@@ -591,8 +589,8 @@ window.refreshObservedTripStatus = refreshObservedTripStatus;
 // The URL is kept in step on purpose. A link that says ?deterrence=peaked is how a comparison gets
 // shared, and a shared link that silently shows different numbers is the failure this project keeps
 // writing warnings about — so the same parameters are written back with replaceState (no history
-// entries, no reload). The button that opens this panel is never tinted: the peaked form is the
-// app's default since 2.4.3.1, and a permanent alarm would say otherwise.
+// entries, no reload). This panel is never tinted: the peaked form is the app's default since
+// 2.4.3.1, and a permanent alarm would say otherwise.
 function refreshDeterrenceUI() {
     const el = document.getElementById('deterrenceStatus');
     const formSel = document.getElementById('deterrenceForm');
@@ -630,12 +628,6 @@ function refreshDeterrenceUI() {
                   + 'and the status above says so. '
                 : '')
             + 'To share exactly these numbers, share the address bar; to see the previous form, set the selector to "Falls steadily".';
-    }
-    const opener = document.getElementById('openCalibrationBtn');
-    if (opener) {
-        opener.textContent = '⚖️ Calibrate Model';
-        opener.style.background = '';
-        opener.style.color = '';
     }
 }
 

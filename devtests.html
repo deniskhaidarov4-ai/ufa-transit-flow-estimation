@@ -4160,8 +4160,7 @@ async function tabShellSuites() {
         const sidebar = productDoc.getElementById('sidebar');
         assert(sidebar, 'the page has no #sidebar');
         const editing = ['visibilityTree', 'sidebarRouteEditSection', 'manageStopsContainer', 'manageStopsList',
-            'segmentsEditTable', 'clearBtn', 'openAnswersBtn', 'openCalibrationBtn', 'openGlobalCalibrationBtn',
-            'openPulseEditorBtn', 'openDayTypeEditorBtn', 'openScheduleEditorBtn'];
+            'segmentsEditTable', 'clearBtn'];
         for (const id of editing) {
             const el = productDoc.getElementById(id);
             assert(el, `#${id} is missing from the page`);
@@ -4354,8 +4353,12 @@ async function tabShellSuites() {
         assert(!productDoc.querySelector('#calibrationModal.modal-overlay, #globalCalibrationModal.modal-overlay'),
             'a calibration overlay survives in the page');
         assert(productDoc.getElementById('closeGlobalCalibrationBtn'), 'the ridership preview cannot be reverted');
-        assert(stage.querySelector('#openObservedLoadsBtn')?.closest('.subview-panel')?.dataset.subview === 'loads',
-            'the observation editor button is not in Observed loads');
+        // The sidebar button that used to open the observation editor is gone with the other eight; the
+        // editor is still reachable from each departure in the capacity table, so the pin asserts that
+        // entry point exists rather than a button nobody has.
+        assert(!productDoc.getElementById('openObservedLoadsBtn'), 'the removed sidebar button is still in the page');
+        assert(/Observed loads/i.test(stage.querySelector('#tabPanel-calibration').textContent),
+            'Observed loads no longer names where the editor is entered');
         assert(stage.querySelector('#obsValidationHost'), 'Observed loads has no read-out host');
         const text = stage.querySelector('#tabPanel-calibration').textContent;
         assert(/uncalibrated/i.test(text), 'the Calibration tab lost its uncalibrated badge');
@@ -4417,22 +4420,18 @@ async function tabShellSuites() {
             'the day-type editor is not in the merged view');
         assert(stage.querySelector('#pulseEditorHost')?.closest('.subview-panel') === stage.querySelector('#dayTypeEditorHost')?.closest('.subview-panel'),
             'the two editors ended up in different panels');
-        const retargeted = [
-            ['openPulseEditorBtn', 'demandDistribution', 'days'],
-            ['openDayTypeEditorBtn', 'demandDistribution', 'days'],
-            ['openCalibrationBtn', 'calibration', 'model'],
-            ['openGlobalCalibrationBtn', 'calibration', 'ridership'],
-            ['openDiagnosticsBtn', 'stats', 'demand'],
-            ['openScheduleEditorBtn', 'routes', 'service'],
-            ['openAnswersBtn', 'routes', 'capacity']
-        ];
-        for (const [id, tab, view] of retargeted) {
-            const btn = productDoc.getElementById(id);
-            assert(btn, `#${id} is missing from the sidebar`);
-            assert(btn.dataset.tabTarget === tab, `#${id} targets ${btn.dataset.tabTarget}, expected ${tab}`);
-            assert(btn.dataset.subviewTarget === view, `#${id} targets the ${btn.dataset.subviewTarget} view, expected ${view}`);
+        // ONE navigation: the tab bar. The nine sidebar buttons that duplicated it are gone, and the
+        // attribute loop that forwarded their clicks is gone with them - so a dangling data-tab-target
+        // anywhere would be a button that does nothing.
+        assert(productDoc.querySelectorAll('[data-tab-target]').length === 0,
+            'a data-tab-target survived the removal, so something still points at the deleted loop');
+        assert(productDoc.querySelectorAll('[data-subview-target]').length === 0,
+            'a data-subview-target survived the removal');
+        for (const gone of ['openAnswersBtn', 'openCalibrationBtn', 'openGlobalCalibrationBtn', 'openDiagnosticsBtn',
+            'openScheduleEditorBtn', 'openPulseEditorBtn', 'openDayTypeEditorBtn', 'openObservedLoadsBtn', 'openPlacesBtn']) {
+            assert(!productDoc.getElementById(gone), `#${gone} is still in the sidebar`);
         }
-        return `${buttons.join(' · ')} · ${retargeted.length} sidebar controls retargeted`;
+        return `${buttons.join(' · ')} · 0 duplicate sidebar buttons · 0 dangling targets`;
     });
 
     check('tab shell', 'the report carries a provenance badge on every figure', () => {
