@@ -2381,8 +2381,8 @@ check('schema v10', 'standing time moves onto the end stops, and nothing else mo
     // The version pins move with every schema bump (v17 pinned 16, v18 pinned 17, v20 pins 20): what
     // this check is about is that each step's own payload transform is additive, not the current
     // version number.
-    assert(SCHEMA_VERSION === 20, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 20`);
-    assert(JSON.stringify(migrationVersions()) === '[4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]', `migrations ${JSON.stringify(migrationVersions())}`);
+    assert(SCHEMA_VERSION === 21, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 21`);
+    assert(JSON.stringify(migrationVersions()) === '[4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]', `migrations ${JSON.stringify(migrationVersions())}`);
 
     const before = {
         schemaVersion: 9,
@@ -2559,8 +2559,8 @@ check('schema v16', 'the observed loads get a home, and a workspace without one 
     // them with the projection. The compatibility promise is the v15 one, for the same reason: an
     // old payload has NO observations, so it must not gain a key — its load is byte-identical and no
     // model number can move, because nothing in the model reads the table.
-    // (v20 pins this to 20 — the observation table itself still behaves exactly as below.)
-    assert(SCHEMA_VERSION === 20, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 20`);
+    // (v21 pins this to 21 — the observation table itself still behaves exactly as below.)
+    assert(SCHEMA_VERSION === 21, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 21`);
 
     const legacy = migrateWorkspacePayload({
         schemaVersion: 15,
@@ -4558,13 +4558,14 @@ async function tabShellSuites() {
 // ── Suite: schema 18 — the pricing map and the shift slots ────────────────────
 // v17 -> v18 is a PAYLOAD gate and is checked as one: absent stays absent, a map that IS there is
 // repaired to the legal shape, and the shift slots arrived without a rule claiming to exist. (v20
-// kept reliefStandMin and dropped maxGapMin as retired, so the second check below now pins the DROP
-// as well as the surviving slot.) The price a planner types is exercised in the 2.4.4 suite below,
+// dropped maxGapMin as retired and v21 dropped reliefStandMin with the block cap, so the second
+// check below pins the DROP as well as the ten settings that survive.) The price a planner types is
+// exercised in the 2.4.4 suite below,
 // against the same capacity report the Routes table prices from.
 function v18Suites() {
     check('schema v18', 'a v17 payload gains no pricing map, and a present one is repaired', () => {
         const bare = migrateWorkspacePayload({ schemaVersion: 17, stopDatabase: {}, operators: { Op: { routes: { R: { stopRefs: [] } } } } });
-        assert(bare.schemaVersion === 20, `schemaVersion ${bare.schemaVersion}`);
+        assert(bare.schemaVersion === 21, `schemaVersion ${bare.schemaVersion}`);
         assert(!('routePricing' in bare), 'a v17 payload must NOT invent a pricing map: every route stays [not priced]');
         const twice = migrateWorkspacePayload(JSON.parse(JSON.stringify(bare)));
         assert(JSON.stringify(twice) === JSON.stringify(bare), 'a second pass must change nothing');
@@ -4593,7 +4594,7 @@ function v18Suites() {
         return 'absent stays absent · zero rate and empty entries dropped · free fare kept · derived cost dropped';
     });
 
-    check('schema v18', 'the relief stand slot arrives null, a typed figure survives, and the retired gap is dropped', () => {
+    check('schema v21', 'the retired relief stand never arrives, a typed one is dropped, and the block keeps its ten settings', () => {
         const absent = migrateWorkspacePayload({ schemaVersion: 17, stopDatabase: {}, operators: {} });
         assert(!('dutyRules' in absent), 'a v17 payload must NOT invent a duty-rules block');
         const operators = { Op: { routes: { R: { stopRefs: [{ id: 'a' }, { id: 'b', isEndStop: true }] } } } };
@@ -4601,28 +4602,28 @@ function v18Suites() {
             schemaVersion: 17, stopDatabase: {}, operators,
             dutyRules: { maxDrivingMin: 300, maxSpreadMin: 660, breakMin: 45, breakAfterMin: 200, reliefStops: ['b'], maxGapMin: 12 }
         });
-        // v18 pre-allocated `maxGapMin` as a null slot; v20 RETIRES it and stops writing it, because
-        // nothing has applied it since the shift rule set was restated and a stored key no surface
-        // prints is a key that lies about being a rule. The block itself stays, and because it exists
-        // it now carries the ten applied settings too.
+        // v18 pre-allocated `maxGapMin` as a null slot; v20 RETIRED it, and v21 retires `reliefStandMin`
+        // with the block cap and the block stops. None of them is a rule the engine applies, so none is
+        // written: a stored key no surface prints is a key that lies about being a rule. The block
+        // itself stays, and because it exists it carries the ten applied settings too.
         assert(!('maxGapMin' in stored.dutyRules), `the retired gap must not be stored: ${JSON.stringify(stored.dutyRules)}`);
-        assert(stored.dutyRules.reliefStandMin === null, `an unset slot must be null, got ${JSON.stringify(stored.dutyRules.reliefStandMin)}`);
+        assert(!('reliefStandMin' in stored.dutyRules), `the retired stand must not be stored: ${JSON.stringify(stored.dutyRules)}`);
         assert(stored.dutyRules.maxShiftMin === 600 && stored.dutyRules.allow12hUrban === false,
             `a stored block gains the applied shift settings: ${JSON.stringify(stored.dutyRules)}`);
         const typed = migrateWorkspacePayload({
             schemaVersion: 17, stopDatabase: {}, operators,
-            dutyRules: { maxDrivingMin: 300, maxSpreadMin: 660, breakMin: 45, breakAfterMin: 200, reliefStops: [], reliefStandMin: 25 }
+            dutyRules: { maxDrivingMin: 300, maxSpreadMin: 660, breakMin: 45, breakAfterMin: 200, reliefStops: [], reliefStandMin: 25, maxBlockMin: 90 }
         });
-        assert(typed.dutyRules.reliefStandMin === 25 && !('maxGapMin' in typed.dutyRules),
-            `typed slot: ${JSON.stringify(typed.dutyRules)}`);
-        // Junk in a slot is 'not typed', never NaN and never a guessed 10 (the UI default is not a rule).
+        assert(!('reliefStandMin' in typed.dutyRules) && !('maxBlockMin' in typed.dutyRules) && !('maxGapMin' in typed.dutyRules),
+            `a typed retired key must still be dropped: ${JSON.stringify(typed.dutyRules)}`);
+        // Junk in a retired slot is not 'not typed' either: the key does not come back at all.
         const junk = migrateWorkspacePayload({
             schemaVersion: 17, stopDatabase: {}, operators,
             dutyRules: { maxGapMin: 'ten', reliefStandMin: -3 }
         });
-        assert(junk.dutyRules.reliefStandMin === null && !('maxGapMin' in junk.dutyRules),
-            `junk slots must stay null: ${JSON.stringify(junk.dutyRules)}`);
-        return 'absent block stays absent · relief stand null until typed, then 25 · retired gap dropped · junk is null';
+        assert(!('reliefStandMin' in junk.dutyRules) && !('maxGapMin' in junk.dutyRules),
+            `retired slots must not survive, typed or junk: ${JSON.stringify(junk.dutyRules)}`);
+        return 'absent block stays absent · the relief stand is never a rule, typed or junk · retired gap dropped · ten settings written';
     });
 
     // Ruling 5's filter, as arithmetic: the default hides exactly the rows whose category is
@@ -5616,11 +5617,11 @@ check('calibration', 'the report separates agreement, a wrong shape, and no meas
 // 2.5.0's engine (duties.js) is merged and already answers "which bus works which run, and can one
 // driver legally work it". These checks pin the VISIBLE half: the rules live in the workspace, the
 // modal shows the engine's own plan, and a schedule it cannot cover is refused with a reason.
-check('schema v17', 'the shift rules get a home, the v20 block has ONE shape, and a workspace without one loads untouched', () => {
+check('schema v17', 'the shift rules get a home, the v21 block has ONE shape, and a workspace without one loads untouched', () => {
     // The compatibility promise is the v15/v16 one: an old payload has NO duty rules, so it must not
     // gain a block — a v16 file loads byte-identically and runs on the engine's defaults in memory,
     // which is what makes this bump arithmetic-neutral (nothing in the model reads the rules at all).
-    assert(SCHEMA_VERSION === 20, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 20`);
+    assert(SCHEMA_VERSION === 21, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 21`);
 
     const legacy = migrateWorkspacePayload({ schemaVersion: 16, stopDatabase: {}, operators: {} });
     assert(legacy.schemaVersion === SCHEMA_VERSION, `schemaVersion ${legacy.schemaVersion}`);
@@ -5629,33 +5630,35 @@ check('schema v17', 'the shift rules get a home, the v20 block has ONE shape, an
     // A block that IS there is repaired on any load path: minutes the engine would refuse fall back
     // to the engine's own defaults (never to NaN), a relief stop that exists on no route is dropped,
     // duplicate stops collapse, a field 2.5.0 does not persist (turnaroundMin) is dropped rather than
-    // carried forward for a later reader to defend against, and -- from v20 -- the four RETIRED keys
-    // (maxDutyMin, breakMin, breakAfterMin, maxGapMin) are dropped while the ten APPLIED settings are
-    // written from the engine's own normaliser. The whole block is pinned as ONE string, in the order
-    // the payload stores it, so a setting added, lost or moved fails this gate instead of slipping by.
+    // carried forward for a later reader to defend against, and the SEVEN retired keys -- the four from
+    // v20 (maxDutyMin, breakMin, breakAfterMin, maxGapMin) and the three from v21 (maxBlockMin,
+    // blockStops, reliefStandMin) -- are dropped while the ten APPLIED settings are written from the
+    // engine's own normaliser. The whole block is pinned as ONE string, in the order the payload stores
+    // it, so a setting added, lost or moved fails this gate instead of slipping by.
     const operators = { Op: { routes: { R: { stopRefs: [{ id: 'a' }, { id: 'b', isEndStop: true }] } } } };
-    const v20Shape = '{"maxShiftMin":600,"allow12hUrban":false,"maxContinuousDrivingMin":270,'
+    const v21Shape = '{"maxShiftMin":600,"allow12hUrban":false,"maxContinuousDrivingMin":270,'
         + '"specialBreakMin":45,"maxDailyDrivingMin":540,"maxRestBetweenPartsMin":180,'
         + '"lunchThresholdMin":240,"lunchMinMin":30,"lunchMaxMin":120,"secondLunchAfterMin":480,'
-        + '"maxBlockMin":210,"reliefStops":["b"],"blockStops":["a"],"reliefStandMin":null}';
+        + '"reliefStops":["b"]}';
     const stored = migrateWorkspacePayload({
         schemaVersion: 16, stopDatabase: {}, operators,
         dutyRules: {
             maxBlockMin: 210, maxDutyMin: 660, breakMin: 45, breakAfterMin: 200,
             reliefStops: ['b', 'b', 'stop_that_no_route_serves'],
-            blockStops: ['a', 'a'],
+            blockStops: ['a', 'a'], reliefStandMin: 15,
             turnaroundMin: 12, whatever: 'x'
         }
     });
-    assert(JSON.stringify(stored.dutyRules) === v20Shape,
-        `the v20 block must be written in one shape, got ${JSON.stringify(stored.dutyRules)}`);
+    assert(JSON.stringify(stored.dutyRules) === v21Shape,
+        `the v21 block must be written in one shape, got ${JSON.stringify(stored.dutyRules)}`);
     // Read back through the ENGINE as well as the payload: the saved block and the rules the plan
     // runs on have to be the same function's output, not two opinions about the same figures.
     const appliedToStored = normalizeRules(stored.dutyRules);
-    assert(appliedToStored.maxShiftMin === 600 && appliedToStored.maxBlockMin === 210
+    assert(appliedToStored.maxShiftMin === 600
         && appliedToStored.lunchMinMin === 30 && appliedToStored.lunchMaxMin === 120,
         `the saved block must load as the same rules: ${JSON.stringify(appliedToStored)}`);
-    for (const retired of ['maxDutyMin', 'breakMin', 'breakAfterMin', 'maxGapMin']) {
+    for (const retired of ['maxDutyMin', 'breakMin', 'breakAfterMin', 'maxGapMin',
+        'maxBlockMin', 'blockStops', 'reliefStandMin']) {
         assert(!(retired in stored.dutyRules), `${retired} is retired and must not be stored`);
     }
 
@@ -5663,9 +5666,9 @@ check('schema v17', 'the shift rules get a home, the v20 block has ONE shape, an
         schemaVersion: 16, stopDatabase: {}, operators,
         dutyRules: { maxBlockMin: -5, maxDutyMin: 'a lot', maxShiftMin: 900, lunchMinMin: 5, lunchMaxMin: 500, reliefStops: 'b' }
     });
-    assert(junk.dutyRules.maxBlockMin === DEFAULT_DUTY_RULES.maxBlockMin
-        && junk.dutyRules.maxShiftMin === 600 && junk.dutyRules.allow12hUrban === false,
+    assert(junk.dutyRules.maxShiftMin === 600 && junk.dutyRules.allow12hUrban === false,
         `junk minutes must fall back to the engine's own defaults: ${JSON.stringify(junk.dutyRules)}`);
+    assert(!('maxBlockMin' in junk.dutyRules), 'a junk block cap is retired, not repaired into a default');
     // The lunch window is CLAMPED, not trusted: 5 becomes 30 and 500 becomes 120, and the verdict text
     // says a figure was moved (so the panel cannot print a figure the engine did not apply).
     assert(junk.dutyRules.lunchMinMin === 30 && junk.dutyRules.lunchMaxMin === 120,
@@ -5681,16 +5684,15 @@ check('schema v17', 'the shift rules get a home, the v20 block has ONE shape, an
 
     // The save side: a blank workspace carries NO rules (nobody typed any), and once figures are
     // saved the payload carries them normalised. Derived blocks and duties are never written.
-    // The SHAPE is uniform from v20 on -- the ten settings, the block, the two stop lists and the
-    // relief stand, always in that order -- so a reader never has to ask whether a workspace
-    // predates a slot; the VALUE stays null until somebody types a figure, which is what "no rule"
-    // has to look like in a payload.
+    // The SHAPE is uniform from v21 on -- the ten settings and the relief stops, always in that
+    // order -- so a reader never has to ask whether a workspace predates a slot. Nothing else is a
+    // rule: a block has no cap and a change costs no minutes.
     const savedRules = state.dutyRules;
     const savedOperators = state.operators;
     try {
         // The stop filter above runs against the routes in the workspace, so the save side has to use
-        // the same route set it just migrated: otherwise 'a' is dropped as a stop no route serves and
-        // the block-boundary round trip would be testing the ambient environment, not the write.
+        // the same route set it just migrated: otherwise 'b' is dropped as a stop no route serves and
+        // the relief-stop round trip would be testing the ambient environment, not the write.
         state.operators = operators;
         state.dutyRules = null;
         const blank = JSON.parse(JSON.stringify(buildWorkspacePayload()));
@@ -5701,11 +5703,11 @@ check('schema v17', 'the shift rules get a home, the v20 block has ONE shape, an
             maxShiftMin: 720, allow12hUrban: true, maxContinuousDrivingMin: 240, specialBreakMin: 40,
             maxDailyDrivingMin: 500, maxRestBetweenPartsMin: 120, lunchThresholdMin: 300,
             lunchMinMin: 45, lunchMaxMin: 90, secondLunchAfterMin: 450,
-            maxBlockMin: 285, reliefStops: [], blockStops: ['a']
+            maxBlockMin: 285, reliefStops: [], blockStops: ['a'], reliefStandMin: 12
         };
         const written = JSON.parse(JSON.stringify(buildWorkspacePayload()));
         assert(JSON.stringify(written.dutyRules)
-            === '{"maxShiftMin":720,"allow12hUrban":true,"maxContinuousDrivingMin":240,"specialBreakMin":40,"maxDailyDrivingMin":500,"maxRestBetweenPartsMin":120,"lunchThresholdMin":300,"lunchMinMin":45,"lunchMaxMin":90,"secondLunchAfterMin":450,"maxBlockMin":285,"reliefStops":[],"blockStops":["a"],"reliefStandMin":null}',
+            === '{"maxShiftMin":720,"allow12hUrban":true,"maxContinuousDrivingMin":240,"specialBreakMin":40,"maxDailyDrivingMin":500,"maxRestBetweenPartsMin":120,"lunchThresholdMin":300,"lunchMinMin":45,"lunchMaxMin":90,"secondLunchAfterMin":450,"reliefStops":[]}',
             `saved rules: ${JSON.stringify(written.dutyRules)}`);
         // Change it -> save -> reload -> find it. The block a planner typed has to come back through
         // the migration as the SAME figures, or "saved" means nothing (this is the whole point of v20).
@@ -5718,50 +5720,59 @@ check('schema v17', 'the shift rules get a home, the v20 block has ONE shape, an
         state.dutyRules = savedRules;
         state.operators = savedOperators;
     }
-    return 'absent stays absent, present is repaired to the ONE v20 shape (ten settings written, four retired keys dropped), idempotent, blank save carries none, a saved block loads back unchanged';
+    return 'absent stays absent, present is repaired to the ONE v21 shape (ten settings written, seven retired keys dropped), idempotent, blank save carries none, a saved block loads back unchanged';
 });
 
-// ── v20: the shift rule set becomes saved data ─────────────────────
-// The defect v20 closes: the ten settings the engine had been applying were printed read-only,
-// because the v17 block had no slot for them, so a figure typed anywhere else died on reload. The
-// gate is the MIGRATION: a v19 payload keeps everything it had, gains the ten at the figures the
-// engine resolved, loses only the four keys nothing has applied since 2.5.0, and an ABSENT block
-// stays absent (a workspace that never typed a rule must not claim one).
-check('schema v20', 'a v19 payload gains the ten settings, loses only the retired four, and nothing else moves', () => {
-    assert(SCHEMA_VERSION === 20, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 20`);
+// ── v21: the block cap and the relief stand are retired ────────────
+// v20 turned the ten shift settings into saved data. v21 removes the THREE keys that were never part
+// of the owner's rule set: `maxBlockMin` (a block is a vehicle's whole day, so there is no cap to
+// hit), `blockStops` (a driver change needs a designated RELIEF stop, so a second stop list said two
+// things) and `reliefStandMin` (a change costs no minutes of its own — it rides on a stand the
+// timetable already gives). The gate is the migration: a v20 payload keeps the ten settings at the
+// figures it had, loses exactly those three keys, and an ABSENT block stays absent.
+check('schema v21', 'a v20 payload keeps its ten shift rules, loses the block cap, the block stops and the relief stand, and nothing else moves', () => {
+    assert(SCHEMA_VERSION === 21, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 21`);
 
     const operators = { Op: { routes: { R: { stopRefs: [{ id: 'a' }, { id: 'b', isEndStop: true }] } } } };
-    const v19 = migrateWorkspacePayload({
-        schemaVersion: 19,
+    const v20 = migrateWorkspacePayload({
+        schemaVersion: 20,
         stopDatabase: {},
         operators,
-        // A v19 block as the old editor wrote it: the block limit, the four carried keys, the stop
-        // lists and a typed relief stand.
+        // A v20 block as that build wrote it: the ten settings, then the block limit, the two stop
+        // lists and the relief stand.
         dutyRules: {
-            maxBlockMin: 180, maxDutyMin: 660, breakMin: 45, breakAfterMin: 200, maxGapMin: null,
-            reliefStops: ['b'], blockStops: ['a'], reliefStandMin: 12
+            maxShiftMin: 720, allow12hUrban: true, maxContinuousDrivingMin: 250, specialBreakMin: 50,
+            maxDailyDrivingMin: 510, maxRestBetweenPartsMin: 150, lunchThresholdMin: 300,
+            lunchMinMin: 45, lunchMaxMin: 90, secondLunchAfterMin: 540,
+            maxBlockMin: 180, reliefStops: ['b'], blockStops: ['a'], reliefStandMin: 12
         }
     });
-    assert(v19.schemaVersion === 20, `schemaVersion ${v19.schemaVersion}`);
-    assert(JSON.stringify(v19.dutyRules)
-        === '{"maxShiftMin":600,"allow12hUrban":false,"maxContinuousDrivingMin":270,"specialBreakMin":45,"maxDailyDrivingMin":540,"maxRestBetweenPartsMin":180,"lunchThresholdMin":240,"lunchMinMin":30,"lunchMaxMin":120,"secondLunchAfterMin":480,"maxBlockMin":180,"reliefStops":["b"],"blockStops":["a"],"reliefStandMin":12}',
-        `v19 -> v20 block: ${JSON.stringify(v19.dutyRules)}`);
-    // What the planner had is what the planner gets: the engine resolves the block to the same rules
-    // after the bump as before it, because it reads the block through the same normaliser.
-    const before = normalizeRules({ maxBlockMin: 180, maxDutyMin: 660, breakMin: 45, breakAfterMin: 200, maxGapMin: null, reliefStops: ['b'], blockStops: ['a'], reliefStandMin: 12 });
-    const after = normalizeRules(v19.dutyRules);
-    assert(after.maxShiftMin === before.maxShiftMin && after.maxBlockMin === before.maxBlockMin
-        && after.reliefStandMin === before.reliefStandMin && JSON.stringify(after.reliefStops) === '["b"]',
-        'the migration must not change a rule the engine applies');
+    assert(v20.schemaVersion === 21, `schemaVersion ${v20.schemaVersion}`);
+    assert(JSON.stringify(v20.dutyRules)
+        === '{"maxShiftMin":720,"allow12hUrban":true,"maxContinuousDrivingMin":250,"specialBreakMin":50,"maxDailyDrivingMin":510,"maxRestBetweenPartsMin":150,"lunchThresholdMin":300,"lunchMinMin":45,"lunchMaxMin":90,"secondLunchAfterMin":540,"reliefStops":["b"]}',
+        `v20 -> v21 block: ${JSON.stringify(v20.dutyRules)}`);
+    for (const retired of ['maxBlockMin', 'blockStops', 'reliefStandMin']) {
+        assert(!(retired in v20.dutyRules), `${retired} is retired at v21 and must not be stored`);
+    }
+    // WHAT THE PLANNER HAD IS WHAT THE PLANNER GETS: every one of the ten survives at the figure it
+    // was saved with, and the engine applies exactly those figures.
+    const before = { maxShiftMin: 720, allow12hUrban: true, maxContinuousDrivingMin: 250, specialBreakMin: 50,
+        maxDailyDrivingMin: 510, maxRestBetweenPartsMin: 150, lunchThresholdMin: 300,
+        lunchMinMin: 45, lunchMaxMin: 90, secondLunchAfterMin: 540 };
+    const after = normalizeRules(v20.dutyRules);
+    for (const [key, value] of Object.entries(before)) {
+        assert(after[key] === value, `${key} must survive the bump as ${value}, got ${JSON.stringify(after[key])}`);
+    }
+    assert(JSON.stringify(after.reliefStops) === '["b"]', 'the relief stops survive: they are the only stop list left');
 
-    // ABSENT STAYS ABSENT: a v19 workspace that never typed a rule gains no block.
-    const bare = migrateWorkspacePayload({ schemaVersion: 19, stopDatabase: {}, operators });
-    assert(bare.schemaVersion === 20 && !('dutyRules' in bare), 'a v19 payload with no rules must not gain a block');
+    // ABSENT STAYS ABSENT: a v20 workspace that never typed a rule gains no block.
+    const bare = migrateWorkspacePayload({ schemaVersion: 20, stopDatabase: {}, operators });
+    assert(bare.schemaVersion === 21 && !('dutyRules' in bare), 'a v20 payload with no rules must not gain a block');
 
-    // The ten are written CLAMPED, never raw: a 720-min shift without the opt-in and a 500-min lunch
-    // come out as the engine's own limits, so a payload cannot smuggle in a rule the engine refuses.
+    // The ten are still written CLAMPED, never raw: a 720-min shift without the opt-in and a 500-min
+    // lunch come out as the engine's own limits, so a payload cannot smuggle in a rule it refuses.
     const clamped = migrateWorkspacePayload({
-        schemaVersion: 19, stopDatabase: {}, operators,
+        schemaVersion: 20, stopDatabase: {}, operators,
         dutyRules: { maxShiftMin: 720, allow12hUrban: false, lunchThresholdMin: 200, lunchMinMin: 10, lunchMaxMin: 500 }
     });
     assert(clamped.dutyRules.maxShiftMin === 600 && clamped.dutyRules.allow12hUrban === false,
@@ -5770,9 +5781,18 @@ check('schema v20', 'a v19 payload gains the ten settings, loses only the retire
         `the lunch window must be clamped on the migration path too: ${JSON.stringify(clamped.dutyRules)}`);
     assert(clamped.dutyRules.lunchThresholdMin === 200, 'a legal typed setting must be kept, not reset');
 
-    const twice = migrateWorkspacePayload(JSON.parse(JSON.stringify(v19)));
-    assert(JSON.stringify(twice) === JSON.stringify(v19), 'a second v20 pass must change nothing');
-    return 'ten settings written from the engine, retired four dropped, absent stays absent, 720 and the lunch window clamped, idempotent';
+    // A v19 payload walks BOTH steps and lands in the same place.
+    const v19 = migrateWorkspacePayload({
+        schemaVersion: 19, stopDatabase: {}, operators,
+        dutyRules: { maxBlockMin: 180, reliefStops: ['b'], blockStops: ['a'], reliefStandMin: 12 }
+    });
+    assert(v19.schemaVersion === 21 && JSON.stringify(v19.dutyRules)
+        === '{"maxShiftMin":600,"allow12hUrban":false,"maxContinuousDrivingMin":270,"specialBreakMin":45,"maxDailyDrivingMin":540,"maxRestBetweenPartsMin":180,"lunchThresholdMin":240,"lunchMinMin":30,"lunchMaxMin":120,"secondLunchAfterMin":480,"reliefStops":["b"]}',
+        `v19 -> v21 block: ${JSON.stringify(v19.dutyRules)}`);
+
+    const twice = migrateWorkspacePayload(JSON.parse(JSON.stringify(v20)));
+    assert(JSON.stringify(twice) === JSON.stringify(v20), 'a second pass must change nothing');
+    return 'ten settings kept figure for figure, the three retired keys gone, absent stays absent, 720 and the lunch window still clamped, idempotent';
 });
 
 // ── 2.5.0: the modal itself ────────────────────────────────────────
@@ -5852,10 +5872,8 @@ check('duties', 'the editor opens on the engine defaults, badged uncalibrated', 
         assert(/department supplies/.test(text), 'the source line must say these are not department figures');
 
         // EVERY saved setting is a REAL input, prefilled with the figure the ENGINE resolved: the ten
-        // shift settings, the block limit and the relief stand. Nothing the engine applies is
-        // read-only any more (schema 20 stores it), and no retired key is an input.
-        const blockInput = modal.querySelector('[data-field="maxBlockMin"]');
-        assert(blockInput && Number(blockInput.value) === 180, `max block prefilled with ${blockInput && blockInput.value}`);
+        // shift settings, and nothing else. Nothing the engine applies is read-only any more (schema 21
+        // stores all ten), and no retired key is an input.
         const inForce = {
             maxShiftMin: 600, maxContinuousDrivingMin: 270, specialBreakMin: 45, maxDailyDrivingMin: 540,
             maxRestBetweenPartsMin: 180, lunchThresholdMin: 240, lunchMinMin: 30, lunchMaxMin: 120,
@@ -5879,10 +5897,20 @@ check('duties', 'the editor opens on the engine defaults, badged uncalibrated', 
         const optIn = modal.querySelector('[data-field="allow12hUrban"]');
         assert(optIn && optIn.type === 'checkbox' && optIn.checked === false,
             'the 12-hour opt-in must be an unchecked checkbox, not a typed number');
-        for (const key of ['maxDutyMin', 'breakMin', 'breakAfterMin', 'maxGapMin']) {
+        for (const key of ['maxDutyMin', 'breakMin', 'breakAfterMin', 'maxGapMin',
+            'maxBlockMin', 'blockStops', 'reliefStandMin']) {
             assert(!modal.querySelector(`[data-field="${key}"]`),
                 `${key} is retired and not saved, so it must not be an input a planner can type into`);
         }
+        // The relief rule has no minutes to type: it is a RULE, printed from the engine's own table
+        // (the row whose unit is 'rule'), and it says what a change needs and what it costs.
+        const reliefRow = modal.querySelector('#dutyVerdict-relief');
+        assert(reliefRow, 'the driver-change rule must have a row of its own');
+        assert(/relief stop/i.test(reliefRow.textContent) && /special break/i.test(reliefRow.textContent)
+            && /no minutes of its own/i.test(reliefRow.textContent),
+            `the relief row must state the rule: ${reliefRow.textContent}`);
+        assert(!modal.querySelector('[data-field="relief"]'),
+            'the relief rule is not a number: it must have no input');
 
         // Every row prints the ENGINE's verdict for the value in force, from the same table the plan
         // is judged with: the read-only table is gone and no surface still says this build cannot save.
@@ -5904,31 +5932,28 @@ check('duties', 'the editor opens on the engine defaults, badged uncalibrated', 
         assert(/No planner has changed one/i.test(ruleSource.textContent),
             `the line must say nothing has been changed yet: ${ruleSource.textContent}`);
 
-        // TWO checklists, kept apart on purpose (owner, pit stop 5): a driver change may only happen at
-        // a designated end stop, while a block may begin or finish anywhere. The route is A–B–C(–B–A)
-        // with C marked as its end stop, so the two lists must NOT be the same list.
+        // ONE checklist (owner, schema 21): a driver change may only happen at a designated END stop,
+        // because that is where a bus can hand over. There is no second list any more — a block is the
+        // vehicle's whole day, so "where a block may be cut" is no longer a question the planner answers.
+        // The route is A–B–C(–B–A) with C marked as its end stop, so B must not be offered.
         const boxes = Array.from(modal.querySelectorAll('[data-field="reliefStop"]')).map(b => b.dataset.stopId);
         assert(JSON.stringify(boxes) === JSON.stringify(['c']), `relief checklist: ${JSON.stringify(boxes)}`);
         assert(!boxes.includes('b') && !endStopIds(state.operators.Op.routes.R).includes('b'),
             'a mid-route stop that the route does not mark as an end stop must NOT be offered as a relief stop');
-        const boundaryBoxes = Array.from(modal.querySelectorAll('[data-field="blockStop"]')).map(b => b.dataset.stopId);
-        assert(JSON.stringify(boundaryBoxes) === JSON.stringify(['a', 'b', 'c']),
-            `block-boundary checklist: ${JSON.stringify(boundaryBoxes)}`);
-        assert(boundaryBoxes.includes('b'), 'a block boundary may be any stop, mid-route ones included');
+        assert(modal.querySelectorAll('[data-field="reliefStop"]').length
+            === modal.querySelectorAll('input[type="checkbox"][data-stop-id]').length,
+            'the relief checklist must be the only stop checklist in the panel');
         assert(modal.querySelector('details.duty-relief'), 'the checklist must be foldable (R12)');
 
-        // The one unset rule is BLANK, with the default in the placeholder where a number would be:
-        // "10 is a default" must not be printed as if it were a figure.
-        const standInput = modal.querySelector('[data-field="reliefStandMin"]');
-        assert(standInput && standInput.value === '', `relief stand must start blank, got ${standInput && standInput.value}`);
-        assert(/10 \(default\)/.test(standInput.placeholder),
-            `the blank relief stand must say 10 is the default, got ${standInput.placeholder}`);
+        // The relief rule is stated even before a stop is chosen: no stops picked is a WARNING (a
+        // change has nowhere to happen), not a silent zero, and it is not a minutes input.
         const advisory = modal.querySelector('#dutyAdvisoryHost').textContent;
         assert(/not opted in/i.test(advisory), 'an unset 12-hour opt-in must be stated, not passed over');
         assert(/refused rather than reduced/.test(advisory),
             'the advisory must say a 720-min ask is refused, not silently cut to 600');
         assert(!/schema 19/i.test(advisory), 'the schema-19 "cannot store it" advisory must be gone');
-        assert(/placeholder, not a measurement/.test(advisory), 'the relief stand default must say what it is');
+        assert(/no relief point is declared/i.test(advisory),
+            `with no stop chosen the advisory must say a change has nowhere to happen: ${advisory}`);
 
         // Wave 4: the duties mount that hung off the route-insights panel is GONE — the editor is now
         // the Shifts view of the Routes tab (index.html #routeShiftsHost, mounted by tabEditors.js), so
@@ -5944,7 +5969,7 @@ check('duties', 'the editor opens on the engine defaults, badged uncalibrated', 
         // And the plan it opens with is the engine's, not a lookalike.
         assert(ui.report && ui.report.runs.length === 4, `runs ${ui.report && ui.report.runs.length}`);
         ui.close();
-        return 'block 180 and all ten shift settings are real inputs prefilled 600/270/45/540/180/240/30-120/480, the opt-in is an unchecked box, the retired four have no input, every row carries the engine verdict, and the line says every figure is still a default';
+        return 'all ten shift settings are real inputs prefilled 600/270/45/540/180/240/30-120/480, the opt-in is an unchecked box, the seven retired keys have no input, the relief rule prints from the engine table with no input of its own, every row carries the engine verdict, and the line says every figure is still a default';
     } finally {
         fixture.restore();
     }
@@ -5956,14 +5981,13 @@ check('duties', 'Save writes the rules into the workspace, Cancel changes nothin
         fixture.install();
         // Cancel: the draft is abandoned and the store is untouched (editorShell's copy-then-commit).
         let ui = openDutyEditor();
-        ui.draft.values.maxBlockMin = 240;
+        ui.draft.values.maxContinuousDrivingMin = 250;
         ui.draft.reliefStops = ['c'];
         ui.close();
         assert(state.dutyRules === null, 'Cancel wrote the rules into the workspace');
 
         // Save: the rules become workspace data, normalised through the schema's own normaliser.
         ui = openDutyEditor();
-        ui.draft.values.maxBlockMin = 240;
         ui.draft.values.maxContinuousDrivingMin = 260;
         ui.draft.values.specialBreakMin = 40;
         ui.draft.values.maxDailyDrivingMin = 520;
@@ -5974,10 +5998,10 @@ check('duties', 'Save writes the rules into the workspace, Cancel changes nothin
         ui.draft.reliefStops = ['c'];
         const error = ui.commit();
         assert(!error, `Save was refused: ${error}`);
-        // THE PROMISE OF v20: what a planner changed is what the workspace stores, setting by setting,
-        // and the figures they did NOT touch keep their values instead of being reset by the save.
+        // THE PROMISE OF v20/v21: what a planner changed is what the workspace stores, setting by
+        // setting, and the figures they did NOT touch keep their values instead of being reset.
         const savedSettings = {
-            maxBlockMin: 240, maxContinuousDrivingMin: 260, specialBreakMin: 40, maxDailyDrivingMin: 520,
+            maxContinuousDrivingMin: 260, specialBreakMin: 40, maxDailyDrivingMin: 520,
             lunchThresholdMin: 270, lunchMinMin: 45, lunchMaxMin: 90, secondLunchAfterMin: 500
         };
         for (const [key, value] of Object.entries(savedSettings)) {
@@ -5988,13 +6012,13 @@ check('duties', 'Save writes the rules into the workspace, Cancel changes nothin
             'a setting nobody typed must keep its value, not move with the save');
         assert(JSON.stringify(state.dutyRules.reliefStops) === '["c"]',
             `saved relief stops: ${JSON.stringify(state.dutyRules.reliefStops)}`);
-        // An unset slot is null — not absent, not a guessed 10 — and the four retired keys are gone.
-        assert(state.dutyRules.reliefStandMin === null, `unsaved stand: ${JSON.stringify(state.dutyRules.reliefStandMin)}`);
-        for (const retired of ['maxDutyMin', 'breakMin', 'breakAfterMin', 'maxGapMin']) {
+        // The seven retired keys are gone — none of them is a rule, so none is persisted.
+        for (const retired of ['maxDutyMin', 'breakMin', 'breakAfterMin', 'maxGapMin',
+            'maxBlockMin', 'blockStops', 'reliefStandMin']) {
             assert(!(retired in state.dutyRules), `${retired} is retired and must not be persisted`);
         }
         const payload = JSON.parse(JSON.stringify(buildWorkspacePayload()));
-        assert(payload.dutyRules && payload.dutyRules.maxBlockMin === 240 && payload.dutyRules.lunchMinMin === 45,
+        assert(payload.dutyRules && payload.dutyRules.maxContinuousDrivingMin === 260 && payload.dutyRules.lunchMinMin === 45,
             `the saved payload must carry the rules: ${JSON.stringify(payload.dutyRules)}`);
         // Change it -> save -> reload -> find it. The payload the workspace writes has to come back
         // through the migration as the SAME settings, or "saved" is a promise the file does not keep.
@@ -6005,8 +6029,8 @@ check('duties', 'Save writes the rules into the workspace, Cancel changes nothin
         // Reopened, the modal shows the saved figures, says they are saved, and the one line names
         // which numbers a planner changed and which are still the engine's defaults.
         ui = openDutyEditor();
-        const input = document.querySelector('#dutyEditorModal [data-field="maxBlockMin"]');
-        assert(input && Number(input.value) === 240, `reopened with ${input && input.value}`);
+        const input = document.querySelector('#dutyEditorModal [data-field="maxContinuousDrivingMin"]');
+        assert(input && Number(input.value) === 260, `reopened with ${input && input.value}`);
         const lunchInput = document.querySelector('#dutyEditorModal [data-field="lunchMinMin"]');
         assert(lunchInput && Number(lunchInput.value) === 45,
             `the saved lunch minimum must come back, got ${lunchInput && lunchInput.value}`);
@@ -6019,35 +6043,32 @@ check('duties', 'Save writes the rules into the workspace, Cancel changes nothin
         assert(ui.draft.reliefStops.includes('c'), 'the saved relief point must come back into the picker');
         ui.close();
 
-        // The ONE optional rule SAVES when typed, and BLANKING it saves "no rule" — not zero. (v20
-        // dropped the retired gap entirely: it is not an input and not a stored key, so there is
-        // nothing left to round-trip while the engine ignores it.)
+        // NOTHING RETIRED COMES BACK. v21 removed the last optional slot (the relief stand), so there
+        // is no rule left that saves blank: reopening offers the ten plus the stops, and a payload
+        // written before the bump cannot resurrect the stand through the draft.
         ui = openDutyEditor();
-        ui.draft.values.reliefStandMin = 15;
-        assert(!ui.commit(), 'a typed optional rule must save');
-        assert(state.dutyRules.reliefStandMin === 15,
-            `typed optional rule: ${JSON.stringify(state.dutyRules)}`);
-        ui = openDutyEditor();
-        assert(!ui.body.querySelector('[data-field="maxGapMin"]'), 'a retired rule must not come back as an input');
-        assert(Number(ui.body.querySelector('[data-field="reliefStandMin"]').value) === 15,
-            'a saved relief stand must come back into its field');
-        ui.draft.values.reliefStandMin = null;
-        assert(!ui.commit(), 'blanking an optional rule must save as "no rule"');
-        assert(state.dutyRules.reliefStandMin === null,
-            `a blanked optional rule must be null, not 0: ${JSON.stringify(state.dutyRules)}`);
+        assert(!('reliefStandMin' in ui.draft.values), 'a retired slot must not exist in the draft at all');
+        assert(!('maxBlockMin' in ui.draft.values) && !('blockStops' in ui.draft),
+            'the block cap and the block-stop list must not exist in the draft either');
+        assert(!ui.body.querySelector('[data-field="reliefStandMin"]')
+            && !ui.body.querySelector('[data-field="maxBlockMin"]'),
+            'a retired rule must not come back as an input');
+        assert(ui.body.querySelectorAll('[data-field="reliefStop"]').length === 1,
+            'the relief checklist is the one stop list the panel still offers');
         ui.close();
 
         // A limit the engine would refuse is a problem the banner names, and Save is off.
+        const beforeRefusal = JSON.stringify(state.dutyRules);
         ui = openDutyEditor();
-        ui.draft.values.maxBlockMin = 0;
+        ui.draft.values.specialBreakMin = 0;
         ui.refresh();
         assert(ui.problems().length === 1, `problems: ${JSON.stringify(ui.problems())}`);
         assert(document.querySelector('#dutyEditorModal .editor-save').disabled === true,
             'Save must be off while a limit is unusable');
         assert(typeof ui.commit() === 'string', 'commit must refuse an unusable limit');
-        assert(state.dutyRules.maxBlockMin === 240, 'a refused Save must not write');
+        assert(JSON.stringify(state.dutyRules) === beforeRefusal, 'a refused Save must not write');
         ui.close();
-        return 'Cancel is free; Save stores block 240 and the eight changed shift settings, leaves the untouched ones, writes no retired key, and the payload reloads unchanged; the relief stand saves when typed and null when blanked; a 0-minute limit is refused';
+        return 'Cancel is free; Save stores the eight changed shift settings, leaves the untouched ones, writes no retired key, and the payload reloads unchanged; no retired slot comes back; a 0-minute special break is refused';
     } finally {
         fixture.restore();
     }
@@ -6230,30 +6251,31 @@ check('duties', 'a legal route shows the runs, blocks and duties the engine buil
     }
 });
 
-check('duties', 'the block limit cuts the vehicle stint, not the driver shift, and no relief stop is invented', () => {
+check('duties', 'a block is the bus\'s whole day: the 180-minute chain is ONE block, and no driver change is invented', () => {
     const fixture = dutyFixture();
     try {
         fixture.install();
         const ui = openDutyEditor();
-        // A 60-minute block limit cuts the 180-minute chain into four 45-minute blocks. The driver
-        // stays with the same bus, so those blocks are ONE shift: the block limit bounds the vehicle
-        // stint, and maxShiftMin / the continuous clock bound the driver. Nothing declares a relief
-        // point, so no driver change may be invented — and none is needed to stay in the same seat.
-        ui.draft.values.maxBlockMin = 60;
+        // Schema 21 retired the block cap, so the 180-minute chain of four runs is ONE block — not
+        // four 45-minute stints. The driver stays with the same bus, so the block is ONE shift, and
+        // with no relief stop declared no driver change may be invented (and none is needed).
         ui.draft.reliefStops = [];
         ui.refresh();
         const report = ui.report;
         assert(report.ok, `nothing is illegal about this day: ${report.verdict.reasons.join('; ')}`);
-        assert(report.blocks.length === 4, `the 60-min limit must cut four blocks, got ${report.blocks.length}`);
+        assert(report.blocks.length === 1,
+            `no time cap may cut a bus's day: expected 1 block, got ${report.blocks.length}`);
+        assert(report.blocks[0].runs.length === 4,
+            `the block must hold all four runs: ${report.blocks[0].runs.length}`);
         assert(report.duties.length === 1, `the same bus is one shift, got ${report.duties.length} duties`);
         const duty = report.duties[0];
-        assert(duty.blockIds.length === 4, `the shift must carry all four blocks: ${JSON.stringify(duty.blockIds)}`);
+        assert(duty.blockIds.length === 1, `the shift must carry the one block: ${JSON.stringify(duty.blockIds)}`);
         assert(duty.handover === null && duty.handoverMin === 0,
             'no driver change may be invented where no relief stop is declared');
         assert(duty.busIds.length === 1, `one physical bus: ${JSON.stringify(duty.busIds)}`);
         assert(/not the fleet minimum/i.test(dutyModalText()), 'the counts must still say they are not a fleet');
         ui.close();
-        return `${report.blocks.length} blocks on one bus become ${report.duties.length} shift, with no driver change invented`;
+        return `${report.blocks.length} block holding ${report.blocks[0].runs.length} runs is ${report.duties.length} shift, with no driver change invented`;
     } finally {
         fixture.restore();
     }
@@ -6264,7 +6286,6 @@ check('duties', 'the blocks partition the runs: every run in exactly one stint, 
     try {
         fixture.install();
         const ui = openDutyEditor();
-        ui.draft.values.maxBlockMin = 60;
         ui.refresh();
         const report = ui.report;
         const seen = [];
@@ -6289,7 +6310,6 @@ check('duties', 'a duty day is the sum of its blocks while it is unsplit, and ne
     try {
         fixture.install();
         const ui = openDutyEditor();
-        ui.draft.values.maxBlockMin = 60;
         ui.draft.reliefStops = ['c'];
         ui.refresh();
         const report = ui.report;
@@ -6317,12 +6337,15 @@ check('duties', 'the totals are buses, blocks and duties, and they are not the f
     try {
         fixture.install();
         const ui = openDutyEditor();
-        ui.draft.values.maxBlockMin = 60;
         ui.draft.reliefStops = ['c'];
         ui.refresh();
         const report = ui.report;
         assert(report.vehicles === new Set(report.blocks.map(b => b.busId)).size,
             'the vehicle count must be distinct bus ids');
+        // With no block cap a bus's whole day is one block, so these two counts must AGREE: if the
+        // retired cap came back, a chained bus would be cut and this would fail.
+        assert(report.vehicles === report.blocks.length,
+            `one bus is one block, so vehicles ${report.vehicles} must equal blocks ${report.blocks.length}`);
         assert(report.duties.length >= 1 && report.blocks.length >= report.duties.length,
             `blocks ${report.blocks.length} / duties ${report.duties.length}`);
         // A shift may carry as many blocks as the day needs; the shift limit, not a two-block
@@ -6343,52 +6366,62 @@ check('duties', 'the totals are buses, blocks and duties, and they are not the f
     }
 });
 
-check('duties', 'a block that begins at a declared boundary keeps every departure on its clock', () => {
+check('duties', 'declaring a stop a relief stop moves no departure and starts no stint there', () => {
     const fixture = dutyFixture();
     try {
         fixture.install();
         const ui = openDutyEditor();
         const base = ui.report;
         const clocks = new Map(base.runs.map(run => [run.id, run.startMinute]));
-        ui.draft.values.maxBlockMin = 60;
-        ui.draft.reliefStops = ['c'];
-        // b is a stop the runs pass THROUGH, never the stop a run departs from, so declaring it cannot
-        // start a stint there. What it must not do is move a single departure: a boundary is where a
-        // stint begins, and a stint begins where its run does.
-        ui.draft.blockStops = ['b'];
+        ui.draft.reliefStops = ['c', 'b'];
+        // b is a stop the runs pass THROUGH, never the stop a run departs from. A relief stop is a
+        // place a DRIVER may change, not a place a block is cut, so what it must not do is move a
+        // single departure: a stint begins where its run does.
         ui.refresh();
         const report = ui.report;
         for (const run of report.runs) {
             assert(clocks.get(run.id) === run.startMinute,
-                `run ${run.id} moved from ${clocks.get(run.id)} to ${run.startMinute}: a boundary must not move the timetable`);
+                `run ${run.id} moved from ${clocks.get(run.id)} to ${run.startMinute}: a relief stop must not move the timetable`);
         }
         assert(report.blocks.every(block => block.startStopId === 'a'),
-            `a boundary at a stop no run departs from cannot start a stint: ${JSON.stringify(report.blocks.map(b => b.startStopId))}`);
+            `a relief stop no run departs from cannot start a stint: ${JSON.stringify(report.blocks.map(b => b.startStopId))}`);
+        assert(report.blocks.length === base.blocks.length,
+            `a relief stop must not cut a block: ${base.blocks.length} before, ${report.blocks.length} after`);
         ui.close();
-        return 'declaring a pass-through stop as a boundary moves no departure and starts no stint there';
+        return 'declaring a pass-through stop as a relief stop moves no departure, starts no stint and cuts no block';
     } finally {
         fixture.restore();
     }
 });
 
-check('duties', 'a boundary the limit forces but nobody declared is named, not hidden', () => {
+check('duties', 'the panel states the driver-change rule, and the totals say no change costs minutes', () => {
     const fixture = dutyFixture();
     try {
         fixture.install();
         const ui = openDutyEditor();
-        // Only c is a declared boundary, but the 60-minute limit lands elsewhere: the engine must say
-        // the break happened at a stop nobody nominated.
-        ui.draft.values.maxBlockMin = 60;
-        ui.draft.reliefStops = ['c'];
-        ui.draft.blockStops = ['c'];
-        ui.refresh();
-        const report = ui.report;
-        const refused = report.blocks.filter(block => block.boundaryRefused);
-        assert(refused.length >= 1, 'the fixture must force a boundary at an undeclared stop');
-        assert(/block limit forced a change at/i.test(dutyModalText()),
-            'the verdict must name the stop the limit forced, not pass it silently');
+        // The rule that replaced the block limit is VISIBLE: a change needs a designated relief stop
+        // and one of the stands the timetable already gives (a lunch, the special break, the rest
+        // between parts), and it costs no minutes of its own. It is printed from the engine's own
+        // rule table, so the panel and the plan cannot disagree.
+        const text = dutyModalText();
+        assert(/Driver change \(relief\)/.test(text), 'the relief rule must have a named row');
+        assert(/designated relief stop/i.test(text), 'the row must say WHERE a change may happen');
+        // The shortest stand that can host a change is a lunch, so the row states the LUNCH MINIMUM
+        // (30 here), not the special break: a 30-min lunch is legal and must not be refused.
+        assert(/stand of at least 30 min/i.test(text),
+            'the row must say which stand can host a change, in minutes');
+        assert(/day too long for one driver is split/i.test(text),
+            'the row must say a day too long for one driver is split at such a stand');
+        assert(/no minutes of its own/i.test(text), 'the row must say the change costs no minutes');
+        assert(/driver change .*change during|driver change .*no minutes/i.test(text)
+            || /no driver change/i.test(text),
+            `the totals must say what a driver change did or did not cost: ${text.slice(0, 400)}`);
+        // With no stop chosen, the same rule is stated as a WARNING rather than as a rule in force:
+        // there is nowhere a change could happen, and the panel says so instead of inventing one.
+        assert(/no relief point is declared/i.test(document.querySelector('#dutyAdvisoryHost').textContent),
+            'the advisory must say a change has nowhere to happen without a relief stop');
         ui.close();
-        return 'a forced boundary at an undeclared stop is reported by name';
+        return 'the relief rule names the stop, the stand in minutes and the zero cost, and the panel warns when no stop is chosen';
     } finally {
         fixture.restore();
     }
@@ -6399,18 +6432,18 @@ check('duties', 'typing a minute limit keeps the field, the focus and the half-t
     try {
         fixture.install();
         const ui = openDutyEditor();
-        const input = ui.body.querySelector('[data-field="maxBlockMin"]');
-        assert(input, 'no max-block field');
+        const input = ui.body.querySelector('[data-field="maxContinuousDrivingMin"]');
+        assert(input, 'no continuous-driving field');
         input.focus();
-        input.value = '12';
+        input.value = '250';
         input.dispatchEvent(new Event('input', { bubbles: true }));
-        assert(ui.draft.values.maxBlockMin === 12, `the draft read ${ui.draft.values.maxBlockMin}`);
-        const again = ui.body.querySelector('[data-field="maxBlockMin"]');
+        assert(ui.draft.values.maxContinuousDrivingMin === 250, `the draft read ${ui.draft.values.maxContinuousDrivingMin}`);
+        const again = ui.body.querySelector('[data-field="maxContinuousDrivingMin"]');
         assert(again === input, 'typing must not rebuild the field under the cursor');
         assert(document.activeElement === input, 'typing must not steal the focus');
-        assert(again.value === '12', `a half-typed number must survive, got ${again.value}`);
+        assert(again.value === '250', `a half-typed number must survive, got ${again.value}`);
         ui.close();
-        return 'typing 12 keeps the same input element, the focus, and the text as typed';
+        return 'typing 250 keeps the same input element, the focus, and the text as typed';
     } finally {
         fixture.restore();
     }
@@ -6472,10 +6505,11 @@ check('duties', 'both end stops of a loop are relief stops, even when only the c
         assert(/\b0 of 2 end stops chosen\b/.test(count), `the summary must count two end stops, it reads "${count}"`);
         // A mid-route stop is still NOT a relief stop (R12) — the fix must not turn every stop into one.
         assert(!boxes.includes('b'), 'a mid-route stop must stay out of the relief checklist');
-        const boundaryBoxes = Array.from(modal.querySelectorAll('[data-field="blockStop"]')).map(b => b.dataset.stopId);
-        assert(JSON.stringify(boundaryBoxes) === JSON.stringify(['a', 'b', 'c']), `block boundaries are still every stop, got ${JSON.stringify(boundaryBoxes)}`);
+        // And it is the ONLY stop list: the retired block-boundary list must not linger in the panel.
+        assert(modal.querySelectorAll('input[type="checkbox"][data-stop-id]').length === boxes.length,
+            'the relief checklist must be the only stop checklist in the panel');
         ui.close();
-        return `relief: a + c, "0 of 2 end stops chosen" · block boundaries unchanged: a, b, c`;
+        return `relief: a + c, "0 of 2 end stops chosen", and one stop list — no block boundary list`;
     } finally {
         fixture.restore();
     }

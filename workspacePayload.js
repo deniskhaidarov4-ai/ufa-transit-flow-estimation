@@ -83,8 +83,9 @@ export function buildWorkspacePayload() {
     // byte-identical load honest, and it is why the key is conditional here rather than always
     // present like `observations`. Since v20 the block carries the TEN SHIFT SETTINGS (max shift, the
     // 12-hour opt-in, continuous/daily driving, special break, rest between parts, lunch threshold and
-    // window, second lunch) beside maxBlockMin, the two stop lists and reliefStandMin, so a planner's
-    // change survives a reload. Normalised on the way out through the engine's own rule normaliser,
+    // window, second lunch) beside the relief stops; since v21 that is the whole block, because the
+    // block cap and the relief stand are retired (a block is a bus's day, a change costs no minutes),
+    // so a planner's change survives a reload. Normalised on the way out through the engine's own rule normaliser,
     // so an editor bug cannot persist a limit the duties engine would refuse (or a 720-min shift with
     // the opt-in off, or a lunch outside 30-120). Derived blocks and duties are never written: they
     // are recomputed from these rules on every read.

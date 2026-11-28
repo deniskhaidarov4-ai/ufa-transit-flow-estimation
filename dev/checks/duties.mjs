@@ -14,7 +14,10 @@
 //   * MAX REST BETWEEN PARTS 180 min — a longer gap is TWO duties, reported as such;
 //   * LUNCH on a shift over 240 min, 30-120 min chosen from a stand the timetable gives, and a
 //     SECOND LUNCH over 480 min; the lunch is a lunch, never the special break;
-//   * MAX BLOCK 180 min stays a VEHICLE boundary; a driver who stays with the bus carries on.
+//   * RELIEF: a change of driver needs a designated relief stop AND a stand of at least the special
+//     break (45 min) at the junction - a lunch, the special break or the rest between parts. The
+//     change costs no minutes of its own (handoverMin 0). A block has NO time cap: it is the bus's
+//     whole day, so a change can only sit at a run boundary (the engine says so, it does not hide it).
 
 import '../env.mjs';                 // browser globals first: state.js assigns window.state
 import { registerHooks } from 'node:module';
@@ -89,7 +92,8 @@ function oneWayRoute() {
 const LOOP_SERVICE = { mode: 'headway', headwayMin: 100, span: [6 * 60, 22 * 60] };
 const ONE_WAY_SERVICE = { mode: 'headway', headwayMin: 60, span: [6 * 60, 9 * 60] };
 
-const RULES = Object.freeze({ maxBlockMin: 180, reliefStops: ['sA'], blockStops: [] });
+// The owner's rule set, with one relief point. No block cap: the block is the bus's day.
+const RULES = Object.freeze({ reliefStops: ['sA'] });
 
 // A hand-built run with no stop list: one stretch of driving. The shift judgement only needs the
 // minutes, so a rule can be tested without a timetable.
@@ -148,9 +152,9 @@ function makeBlock(id, busId, runs) {
 
 const runIdsOf = duty => duty.runIds;
 
-// Hand-built fixtures are about the SHIFT rules, so the block ceiling is lifted out of the way;
-// the block rule itself is pinned above on the real timetable and on assignBlocks below.
-const BIG_BLOCK = Object.freeze({ ...RULES, maxBlockMin: 1000 });
+// Hand-built fixtures are about the SHIFT rules only. The name is historical: there is no block
+// ceiling to lift out of the way any more, and this is simply the rule set.
+const BIG_BLOCK = RULES;
 
 function plan(blocks, rules = BIG_BLOCK) {
     const built = buildDuties(blocks, rules);
@@ -176,32 +180,18 @@ check('every run belongs to exactly one block, and to exactly one duty', () => {
     });
 });
 
-check('no block exceeds the 180-min block limit, and the same bus works the next block', () => {
+check('a block is the whole of a bus day: no time cap, and one bus works one block', () => {
     return withFixture(TIMES, () => {
         const report = dutyReport(loopRoute(), LOOP_SERVICE, RULES);
-        for (const block of report.blocks) {
-            assert.ok(block.endMinute - block.startMinute <= 180,
-                `block ${block.id} runs ${block.endMinute - block.startMinute} min, over 180`);
-        }
-        assert.ok(report.blocks.length > 1, 'a 965-min day cannot be one 180-min block');
-        const buses = new Set(report.blocks.map(block => block.busId));
-        assert.ok(buses.size < report.blocks.length, 'the blocks must share physical buses');
-        return `${report.blocks.length} blocks on ${buses.size} buses`;
-    });
-});
-
-check('the block limit no longer cuts a driver day into five short duties', () => {
-    return withFixture(TIMES, () => {
-        const report = dutyReport(loopRoute(), LOOP_SERVICE, RULES);
-        assert.ok(report.blocks.length >= 4, 'the vehicle stint is still cut at 180');
-        assert.ok(report.duties.length < report.blocks.length,
-            'a driver who stays with the bus works several blocks, not one block per duty');
-        for (const duty of report.duties) {
-            assert.ok(duty.spanMin <= 600, `duty ${duty.id} runs ${duty.spanMin} min, over the 600-min shift`);
-            assert.ok(duty.blockIds.length > 1 || report.duties.length === 1,
-                'a duty that is not the only one should carry more than one block here');
-        }
-        return `${report.blocks.length} blocks -> ${report.duties.length} duty(shifts)`;
+        assert.equal(report.blocks.length, 1, 'the 965-min day is one bus, so it is one block');
+        assert.ok(report.blocks[0].endMinute - report.blocks[0].startMinute > 180,
+            'and it is longer than the retired 180-min cap, which no longer applies');
+        assert.equal(report.vehicles, report.blocks.length,
+            'vehicles and blocks are the same count now: one bus, one block');
+        assert.ok(report.duties.length >= 2, 'the day is too long for one driver, so it is split');
+        assert.equal(report.duties.every(duty => duty.blockIds[0] === report.blocks[0].id), true,
+            'every driver works that one bus: the split sits inside the block, never across blocks');
+        return `${report.blocks.length} block of ${report.blocks[0].endMinute - report.blocks[0].startMinute} min, ${report.duties.length} drivers`;
     });
 });
 
@@ -257,18 +247,135 @@ check('a change of bus needs a designated relief stop', () => {
     return 'refused, and the note says where';
 });
 
-check('with the relief stop declared the two blocks are one shift, and the handover costs the stand', () => {
+check('a change at a 20-min stand is refused, and the refusal is in minutes', () => {
     const blocks = [
         makeBlock('B1', 'V1', [makeRun('R1', 360, 200)]),
-        makeBlock('B2', 'V2', [makeRun('R2', 620, 200)])
+        makeBlock('B2', 'V2', [makeRun('R2', 580, 200)])      // 20-min stand at the junction
     ];
     const report = plan(blocks, { ...BIG_BLOCK, reliefStops: ['sA'] });
-    assert.equal(report.duties.length, 1);
+    assert.equal(report.duties.length, 2, 'a 20-min stand cannot host a change of driver');
+    const note = notesOf(report);
+    // The shortest stand a change may use is a lunch, so the floor is the lunch minimum (30), not the
+    // special break: a 20-min stand is ten minutes short, and the note says so.
+    assert.ok(/needs a stand of at least 30 min/.test(note), note);
+    assert.ok(/10 min short/.test(note), 'the refusal names the shortfall: ' + note);
+    return '20-min stand -> refused, 10 min short';
+});
+
+check('a 30-min stand hosts a change: the lunch minimum is the floor', () => {
+    const blocks = [
+        makeBlock('B1', 'V1', [makeRun('R1', 360, 200)]),
+        makeBlock('B2', 'V2', [makeRun('R2', 590, 200)])      // exactly a 30-min stand
+    ];
+    const report = plan(blocks, { ...BIG_BLOCK, reliefStops: ['sA'] });
+    assert.equal(report.duties.length, 1, 'a 30-min lunch is long enough for a change');
+    const duty = report.duties[0];
+    assert.equal(duty.handoverMin, 0, 'the change costs no minutes of its own');
+    assert.equal(duty.handover.minutes, 30);
+    assert.equal(duty.handover.kind, 'lunch', 'the stand it used is the lunch');
+    return '30-min lunch change, 0 min cost';
+});
+
+check('a change during a 45-min special break is free and costs no minutes', () => {
+    const blocks = [
+        makeBlock('B1', 'V1', [makeRun('R1', 360, 200)]),
+        makeBlock('B2', 'V2', [makeRun('R2', 605, 200)])      // 45-min stand at the junction
+    ];
+    const report = plan(blocks, { ...BIG_BLOCK, reliefStops: ['sA'] });
+    assert.equal(report.duties.length, 1, 'a 45-min stand is long enough to change driver during');
     const duty = report.duties[0];
     assert.equal(duty.handover.stopId, 'sA');
-    assert.equal(duty.handoverMin, 10, 'the 10-min default relief stand, labelled as a default');
-    assert.equal(duty.handover.defaulted, true);
-    return 'one shift with a declared handover';
+    assert.equal(duty.handoverMin, 0, 'the change adds no minutes of its own');
+    assert.equal(duty.handover.minutes, 45, 'it rides on the 45-min stand the timetable gives');
+    assert.equal(duty.handover.kind, 'lunch', 'and that stand is the lunch here');
+    assert.ok(/the driver changes at sA during a 45-min lunch/.test(notesOf(report)),
+        notesOf(report));
+    assert.equal(report.ok, true, reasonsOf(report));
+    return 'one shift, change during the 45-min lunch, 0 min cost';
+});
+
+// The arithmetic the owner's limits imply, pinned rather than argued: 540 min of driving plus two
+// lunches that reset the 270-min clock cannot fit in 600 min. The engine must SAY that, in minutes,
+// not quietly drop a lunch or let the clock run.
+check('a change during a 45-min SPECIAL break (not the lunch) is free', () => {
+    // The lunch is the earlier 45-min stand, so the junction stand is the special break itself.
+    const blocks = [
+        makeBlock('B1', 'V1', [timedRun('R1', 360, [150, 150], [45])]),
+        makeBlock('B2', 'V2', [makeRun('R2', 750, 60, { startStopId: 'sC', endStopId: 'sC' })])
+    ];
+    const report = plan(blocks, { ...BIG_BLOCK, reliefStops: ['sC'] });
+    assert.equal(report.duties.length, 1);
+    const duty = report.duties[0];
+    assert.equal(duty.handoverMin, 0, 'the change adds no minutes of its own');
+    assert.equal(duty.handover.minutes, 45);
+    assert.equal(duty.handover.kind, 'special', 'the junction stand is the special break, not the lunch');
+    assert.equal(duty.lunches.length, 1, 'the lunch is the earlier stand');
+    assert.ok(/during a 45-min special break/.test(notesOf(report)), notesOf(report));
+    assert.equal(report.ok, true, reasonsOf(report));
+    return 'special-break change free, lunch untouched';
+});
+
+// The owner's rule has a second half that needs its own pin: a change happens on a stand that is a
+// lunch, the special break or the rest between parts - so a day too long for one driver must be split
+// at such a stand, on the SAME bus, instead of being reported as one impossible shift.
+check('a day too long for one driver is split at a relief stop, on the same bus', () => {
+    const blocks = [
+        makeBlock('B1', 'V1', [
+            makeRun('R1', 360, 200),
+            makeRun('R2', 605, 200),      // 45-min stand at the relief stop
+            makeRun('R3', 850, 200)
+        ])
+    ];
+    const report = plan(blocks, { ...BIG_BLOCK, reliefStops: ['sA'] });
+    assert.equal(report.duties.length, 2, 'the 690-min day needs two drivers');
+    assert.deepEqual(report.duties.map(duty => duty.runIds.join(',')), ['R1,R2', 'R3'],
+        'the runs stay in order, and the change is at the last stand the first driver can reach');
+    const second = report.duties[1];
+    assert.equal(second.handover.stopId, 'sA', 'the change is at the designated relief stop');
+    assert.equal(second.handover.minutes, 45, 'and rides on the 45-min stand');
+    assert.equal(second.handoverMin, 0, 'the change costs no minutes of its own');
+    assert.equal(report.duties.every(duty => duty.blockIds[0] === 'B1'), true, 'one bus, two drivers');
+    assert.equal(report.ok, true, reasonsOf(report));
+    return '690-min day -> 2 drivers of one bus, 45-min change';
+});
+
+check('a day with no stand long enough is reported whole, with the overrun in minutes', () => {
+    const blocks = [
+        makeBlock('B1', 'V1', [
+            makeRun('R1', 360, 300),
+            makeRun('R2', 680, 300)       // a 20-min stand: too short to change driver
+        ])
+    ];
+    const report = plan(blocks, { ...BIG_BLOCK, reliefStops: ['sA'] });
+    assert.equal(report.duties.length, 1, 'no split is invented where no stand can host one');
+    assert.ok(/cannot host a change/.test(notesOf(report)), notesOf(report));
+    assert.ok(/over the 600-min shift limit/.test(reasonsOf(report)), reasonsOf(report));
+    return '620-min day -> one duty, 20 min over, refusal named';
+});
+check('540 min driving plus two 45-min lunches is 630 min, and a 600-min shift is refused in minutes', () => {
+    const blocks = [makeBlock('B1', 'V1', [timedRun('R1', 360, [180, 180, 180], [45, 45])])];
+    const report = plan(blocks);
+    const duty = report.duties[0];
+    assert.equal(duty.spanMin, 630, '540 driving + 90 min of breaks');
+    assert.equal(duty.drivingMin, 540, 'at the daily ceiling and not over it');
+    assert.equal(duty.lunches.length, 2, 'both 45-min stands are lunches');
+    assert.equal(duty.longestContinuousMin, 180, 'each lunch resets the clock');
+    assert.equal(report.ok, false, 'and the day is still 30 min too long');
+    assert.ok(/over the 600-min shift limit by 30 min/.test(reasonsOf(report)), reasonsOf(report));
+    return '630 min -> refused by exactly the 30 min the two breaks add';
+});
+
+check('a 600-min shift with 510 min driving and two lunches passes', () => {
+    const blocks = [makeBlock('B1', 'V1', [timedRun('R1', 360, [170, 170, 170], [45, 45])])];
+    const report = plan(blocks);
+    const duty = report.duties[0];
+    assert.equal(duty.spanMin, 600, 'at the ceiling and not over it');
+    assert.equal(duty.drivingMin, 510, 'inside the 540 daily ceiling');
+    assert.equal(duty.lunchRequired, 2);
+    assert.equal(duty.lunches.length, 2);
+    assert.equal(duty.longestContinuousMin, 170, 'each lunch resets the clock');
+    assert.equal(report.ok, true, reasonsOf(report));
+    return '600 min / 510 driving / two lunches -> legal';
 });
 
 check('the 600-min shift limit is enforced, and the 12-hour shift is an opt-in', () => {
@@ -412,11 +519,17 @@ check('the rule table is the engine own numbers, one row per applied setting', (
     const table = dutyRuleTable();
     const applied = ['maxShiftMin', 'allow12hUrban', 'maxContinuousDrivingMin', 'specialBreakMin',
         'maxDailyDrivingMin', 'maxRestBetweenPartsMin', 'lunchThresholdMin', 'lunchMinMin',
-        'lunchMaxMin', 'secondLunchAfterMin', 'maxBlockMin'];
+        'lunchMaxMin', 'secondLunchAfterMin', 'relief'];
     assert.deepEqual(table.rows.map(row => row.key), applied, 'no applied setting is missing, none is extra');
     for (const row of table.rows) {
-        assert.equal(row.value, table.rules[row.key], `${row.key} prints the applied value`);
-        assert.equal(row.default, DEFAULT_DUTY_RULES[row.key], `${row.key} prints the default`);
+        if (row.unit === 'rule') {
+            assert.equal(row.value, null, `${row.key} is a rule, so it prints no number`);
+            assert.ok(typeof row.text === 'string' && row.text.length > 0, `${row.key} prints its text`);
+            assert.equal(row.default, null, `${row.key} has no numeric default either`);
+        } else {
+            assert.equal(row.value, table.rules[row.key], `${row.key} prints the applied value`);
+            assert.equal(row.default, DEFAULT_DUTY_RULES[row.key], `${row.key} prints the default`);
+        }
         assert.ok(typeof row.verdict === 'string' && row.verdict.length > 10, `${row.key} has a verdict`);
     }
     assert.ok(/270/.test(table.rows.find(row => row.key === 'maxContinuousDrivingMin').verdict));
@@ -448,12 +561,14 @@ check('the old limit names are not resurrected', () => {
     const stored = normalizeRules({ maxDrivingMin: 90, maxSpreadMin: 500 });
     assert.equal('maxDrivingMin' in stored, false);
     assert.equal('maxSpreadMin' in stored, false);
-    assert.equal(stored.maxBlockMin, 180);
+    assert.equal('maxBlockMin' in stored, false, 'the block cap is retired, not defaulted');
+    assert.equal('blockStops' in stored, false, 'and so is its second stop selector');
+    assert.equal('reliefStandMin' in stored, false, 'and the 10-min relief stand');
     assert.equal(stored.maxShiftMin, 600);
-    return 'old pair dropped, new pair defaulted';
+    return 'old pair dropped, retired trio absent, shift rules defaulted';
 });
 
-check('the defaults are the owner figures, and the block rule has not moved', () => {
+check('the defaults are the owner figures, and the retired keys are gone', () => {
     assert.equal(DEFAULT_DUTY_RULES.maxShiftMin, 600);
     assert.equal(DEFAULT_DUTY_RULES.allow12hUrban, false, '12-hour urban shifts are off by default');
     assert.equal(DEFAULT_DUTY_RULES.maxContinuousDrivingMin, 270);
@@ -464,20 +579,32 @@ check('the defaults are the owner figures, and the block rule has not moved', ()
     assert.equal(DEFAULT_DUTY_RULES.lunchMinMin, 30);
     assert.equal(DEFAULT_DUTY_RULES.lunchMaxMin, 120);
     assert.equal(DEFAULT_DUTY_RULES.secondLunchAfterMin, 480);
-    assert.equal(DEFAULT_DUTY_RULES.maxBlockMin, 180, 'the owner gave 180 for the block rule');
     assert.equal(DEFAULT_DUTY_RULES.maxGapMin, null);
-    assert.deepEqual(DEFAULT_DUTY_RULES.blockStops, []);
     assert.deepEqual(DEFAULT_DUTY_RULES.reliefStops, []);
+    assert.equal('maxBlockMin' in DEFAULT_DUTY_RULES, false, 'no block cap in the defaults');
+    assert.equal('blockStops' in DEFAULT_DUTY_RULES, false, 'no second stop selector either');
+    assert.equal('reliefStandMin' in DEFAULT_DUTY_RULES, false, 'a change costs no minutes');
 });
 
-check('a block limit that cannot be met is named, not hidden', () => {
-    return withFixture(TIMES, () => {
-        const report = dutyReport(loopRoute(), LOOP_SERVICE, { ...RULES, blockStops: ['sB'] });
-        assert.equal(report.ok, false, 'the schedule cannot be covered at a legal boundary');
-        assert.ok(report.violations.some(v => /not a designated block boundary/.test(v.reason)),
-            'the refusal names the stop: ' + report.violations.map(v => v.reason).join(' | '));
-        return 'forced change reported at the unlisted stop';
-    });
+check('a payload carrying the three retired keys loses them and keeps the shift rules', () => {
+    // A schema-20 workspace saved maxBlockMin / blockStops / reliefStandMin. Loading it must keep
+    // every shift rule it had and drop the three keys, because the engine no longer reads them.
+    const v20 = {
+        maxShiftMin: 660, maxContinuousDrivingMin: 250, maxDailyDrivingMin: 500,
+        specialBreakMin: 40, lunchThresholdMin: 300, lunchMinMin: 40, lunchMaxMin: 90,
+        maxRestBetweenPartsMin: 150, secondLunchAfterMin: 500, allow12hUrban: true,
+        maxBlockMin: 180, blockStops: ['sB'], reliefStandMin: 15, reliefStops: ['sA']
+    };
+    const loaded = normalizeRules(v20);
+    assert.equal(loaded.maxShiftMin, 660, 'the shift rules survive the load');
+    assert.equal(loaded.specialBreakMin, 40);
+    assert.equal(loaded.lunchMinMin, 40);
+    assert.equal(loaded.allow12hUrban, true);
+    assert.deepEqual(loaded.reliefStops, ['sA']);
+    assert.equal('maxBlockMin' in loaded, false, 'the block cap is dropped');
+    assert.equal('blockStops' in loaded, false, 'its selector is dropped');
+    assert.equal('reliefStandMin' in loaded, false, 'the relief stand is dropped');
+    return 'v20 shift rules kept, three retired keys gone';
 });
 
 check('a one-directional run is a standalone block, and each is its own shift', () => {
@@ -503,7 +630,7 @@ check('the same input always produces the same report', () => {
     });
 });
 
-check('assignBlocks alone refuses to grow a block past the limit', () => {
+check('assignBlocks alone chains a whole day into one block, whatever its length', () => {
     return withFixture(TIMES, () => {
         const runs = [];
         for (let i = 0; i < 4; i++) {
@@ -514,11 +641,12 @@ check('assignBlocks alone refuses to grow a block past the limit', () => {
                 driveMinutes: 65, standingMinutes: 0
             });
         }
-        const blocks = assignBlocks(runs, { maxBlockMin: 180 });
-        assert.ok(blocks.every(block => block.endMinute - block.startMinute <= 180));
-        assert.equal(blocks.filter(block => block.runs.length === 2).length >= 1, true,
-            'two 65-min runs still fit in 180, a third does not');
-        return `${blocks.length} blocks`;
+        const blocks = assignBlocks(runs, { maxBlockMin: 180, blockStops: [] });
+        assert.equal(blocks.length, 1, 'the bus keeps its own day: no cap splits it');
+        assert.equal(blocks[0].runs.length, 4);
+        assert.ok(blocks[0].endMinute - blocks[0].startMinute > 180,
+            'and the day is longer than the retired cap');
+        return `${blocks.length} block carrying all 4 runs`;
     });
 });
 

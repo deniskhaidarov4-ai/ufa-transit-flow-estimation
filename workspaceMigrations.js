@@ -20,6 +20,10 @@
 //      saves the shift rule set the engine has been applying all along, so a v19 block and a v20
 //      block resolve to the same rules; the four retired keys are dropped, and non-model code is
 //      the only reader of the block.
+// v21  THE BLOCK CAP AND THE RELIEF STAND ARE RETIRED. `maxBlockMin`, `blockStops` and
+//      `reliefStandMin` leave the duty block; the ten shift settings survive byte for byte, so a v20
+//      payload loads with the shift rules it had and none of the three keys. Nothing in the model
+//      chain reads any of them.
 
 import { SCHEMA_VERSION, normalizeGhostPopScale } from './state.js';
 import { normalizeDeterrence } from './demandmodel.js';
@@ -247,6 +251,26 @@ const PAYLOAD_MIGRATIONS = {
         if (clean) payload.dutyRules = clean;
         else delete payload.dutyRules;
         return payload;
+    },
+    // v20 -> v21: THE BLOCK CAP AND THE RELIEF STAND ARE RETIRED. Three keys leave the duty block:
+    // `maxBlockMin` (a block is the whole of a vehicle's day, so there is no cap to hit), `blockStops`
+    // (a change of bus may only happen at a designated RELIEF stop, so a second stop list said two
+    // things) and `reliefStandMin` (a change costs no minutes of its own; the stand it uses is the
+    // timetable's own lunch, special break or rest between parts).
+    //
+    // The ten shift settings survive untouched, so a v20 workspace loads with EXACTLY the shift rules
+    // it had, and loses the three keys that no longer mean anything. Keeping them would leave a
+    // persisted rule the engine ignores, which is the one thing the panel must never print.
+    //
+    // NO MODEL NUMBER MOVES: maxBlockMin only ever ended a block early, and no demand, allocation,
+    // capacity or level figure reads either stop list or the retired stand.
+    20: (payload) => {
+        if (!payload || typeof payload !== 'object') return payload;
+        if (!('dutyRules' in payload)) return payload;
+        const clean = normalizeDutyRules(payload.dutyRules, routeStopIdsIn(payload.operators));
+        if (clean) payload.dutyRules = clean;
+        else delete payload.dutyRules;
+        return payload;
     }
 };
 
@@ -400,13 +424,11 @@ export function routeStopIdsIn(operators) {
  *     normalizeDutyRules(state.dutyRules, routeStopIdsIn(state.operators))
  *     -> { maxShiftMin, allow12hUrban, maxContinuousDrivingMin, specialBreakMin,
  *          maxDailyDrivingMin, maxRestBetweenPartsMin, lunchThresholdMin, lunchMinMin,
- *          lunchMaxMin, secondLunchAfterMin, maxBlockMin,
- *          reliefStops, blockStops, reliefStandMin } | null
+ *          lunchMaxMin, secondLunchAfterMin, reliefStops } | null
  *
- * THE SHAPE v20 STORES, in one place. The ten shift settings come first, in the engine's own reading
- * order (DUTY_RULE_SETTINGS), then the block limit that was already saved, then the two stop lists,
- * then the optional relief stand. Every one of them is APPLIED by duties.js, and every value is the
- * engine's resolved figure rather than a second copy of what a form held: an out-of-range ask is
+ * THE SHAPE v21 STORES, in one place. The ten shift settings come first, in the engine's own reading
+ * order (DUTY_RULE_SETTINGS), then the relief stops. Every one of them is APPLIED by duties.js, and
+ * every value is the engine's resolved figure rather than a second copy of what a form held: an out-of-range ask is
  * clamped by normalizeRules() (720 only with the opt-in, lunch inside 30-120 with min <= max) or
  * repaired to the default, so a limit the engine would refuse cannot be persisted, and a persisted
  * limit is applied exactly as saved.
@@ -414,7 +436,11 @@ export function routeStopIdsIn(operators) {
  * RETIRED KEYS ARE NOT STORED. `maxDutyMin`, `breakMin`, `breakAfterMin` and `maxGapMin` were carried
  * through v17-v19 for byte-shape stability while the engine already ignored them. They are dropped
  * from v20 on: the panel prints only applied settings, and a stored key nobody prints is a key a
- * reader has to guess about. Behaviour stays identical because nothing ever read them.
+ * reader has to guess about. Behaviour stays identical because nothing ever read them. Schema 21
+ * retires three more the same way — `maxBlockMin` (a block has no time cap), `blockStops` (a change
+ * needs a designated relief stop, so a second stop list said two things) and `reliefStandMin` (a
+ * 10-min placeholder, never a minute a change costs) — so a v20 payload loads with its ten shift
+ * rules and without them.
  *
  * On top of that this drops the one field 2.5.0 does not persist (`turnaroundMin`, which is a
  * route-level standing time, not a rule) and every stop id that exists on no route. Absent
@@ -427,9 +453,6 @@ export function normalizeDutyRules(raw, allowedStopIds = null) {
     const rules = normalizeRules(raw);
     const known = (id) => !allowedStopIds || allowedStopIds.has(String(id));
     const reliefStops = rules.reliefStops.filter(known);
-    // Two lists, filtered the same way and never merged: a relief stop is where a driver changes, a
-    // block boundary is where a stint may start or finish. v19 stores both.
-    const blockStops = rules.blockStops.filter(known);
     // The shape v20 stores, in the engine's reading order. Nothing here is raw: each value is what
     // normalizeRules() resolved, so the block a workspace saves and the rules the engine applies are
     // the same function's output.
@@ -446,20 +469,18 @@ export function normalizeDutyRules(raw, allowedStopIds = null) {
         lunchMinMin: rules.lunchMinMin,
         lunchMaxMin: rules.lunchMaxMin,
         secondLunchAfterMin: rules.secondLunchAfterMin,
-        // 2. The block boundary rule: a VEHICLE stint, not a driver's shift. Saved since v17.
-        maxBlockMin: rules.maxBlockMin,
-        // 3. The two stop lists, filtered and never merged.
-        reliefStops,
-        blockStops,
-        // 4. The optional relief stand: always present, `null` until somebody types a figure. The key
-        //    being here is what makes the shape uniform for every workspace; the VALUE being null is
-        //    what keeps an old workspace from claiming a stand nobody entered.
-        reliefStandMin: rules.reliefStandMin ?? null
+        // 2. The relief stops: where a change of driver may happen. Filtered to stops that exist on
+        //    some route, and the ONLY stop list a duty has (schema 21).
+        reliefStops
         // RETIRED, NOT WRITTEN (schema 20): maxDutyMin, breakMin, breakAfterMin, maxGapMin. v17-v19
         // carried them for byte-shape stability while duties.js already ignored them; the panel
         // prints no row for any of them, so a stored key would be a field that lies about being a
         // rule. The engine still tolerates them in a raw block (normalizeRules) - it just never
         // receives one from a saved workspace.
+        // RETIRED, NOT WRITTEN (schema 21): maxBlockMin, blockStops, reliefStandMin. A block has no
+        // time cap, a driver change needs a designated relief stop, and a change costs no minutes of
+        // its own, so none of the three is a rule. A v20 payload loses them here and keeps its ten
+        // shift settings untouched.
     };
 }
 

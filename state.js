@@ -99,8 +99,7 @@ export { POI_CATEGORIES };
 //      order:
 //          { maxShiftMin, allow12hUrban, maxContinuousDrivingMin, specialBreakMin,
 //            maxDailyDrivingMin, maxRestBetweenPartsMin, lunchThresholdMin, lunchMinMin,
-//            lunchMaxMin, secondLunchAfterMin, maxBlockMin,
-//            reliefStops, blockStops, reliefStandMin }
+//            lunchMaxMin, secondLunchAfterMin, reliefStops }
 //      Every value is the figure duties.normalizeRules() RESOLVED (720 only with the opt-in, lunch
 //      inside 30-120 with min <= max, junk repaired to the default), never a raw copy of what a form
 //      held, so the panel that prints the value and the engine that applies it cannot disagree.
@@ -111,7 +110,18 @@ export { POI_CATEGORIES };
 //      a key that lies about being a rule. No model number moves: nothing in the demand chain, the
 //      allocation, the capacity report or the level projection reads the block, and the engine reads
 //      the same settings through the same normaliser it always used.
-export const SCHEMA_VERSION = 20;
+// v21 = THE BLOCK CAP AND THE RELIEF STAND ARE RETIRED (owner, 2026-02-20: 'drop it, we need to
+//      exclusively use the rules set by me'). A shift is bound by the ten settings above and by
+//      nothing else: a block is the whole of a vehicle's day (no time cap, so `vehicles` equals
+//      `blocks`), and a driver change costs NO minutes of its own — it rides on a stand the
+//      timetable already gives (a lunch of 30-120 min, the special break owed after 270 min of
+//      driving, or the rest between parts, at least specialBreakMin long) at a designated relief
+//      stop. Three keys leave `dutyRules`: `maxBlockMin`, `blockStops` (the second stop selector;
+//      a change may only happen at a relief stop, so a second list said two things) and
+//      `reliefStandMin` (a 10-min placeholder that was never a measurement, and not a minute the
+//      change actually costs). A payload saved on v20 loads with the ten shift rules it had and
+//      with the three keys gone; nothing reads them, and nothing else about the plan changes.
+export const SCHEMA_VERSION = 21;
 
 /** The persisted deterrence shape a brand-new workspace starts with (no peak typed yet). */
 export function defaultDeterrence() {
@@ -251,9 +261,9 @@ export const state = {
     // honest "uncalibrated" state, and it is what an older payload loads as (the migration does not
     // invent the key). Read it only through `normalizeRules()` from duties.js, which fills the
     // engine's own defaults, so a null workspace still runs on DEFAULT_DUTY_RULES in memory and
-    // nothing here repeats those numbers. Since v20 the block stores the TEN APPLIED SETTINGS plus
-    // maxBlockMin, the two stop lists and reliefStandMin (see the v20 note above); the four retired
-    // keys are gone. Never holds a derived block, duty or hour: duties.js recomputes them from the
+    // nothing here repeats those numbers. Since v21 the block stores the TEN APPLIED SETTINGS plus
+    // the relief stops, and nothing else (see the v20 and v21 notes above): the four keys retired at
+    // v20 and the three retired at v21 are gone. Never holds a derived block, duty or hour: duties.js recomputes them from the
     // rules every time they are asked for, so a stale plan can never be persisted.
     dutyRules: null,
     // v18: per-route pricing, keyed `opKey||routeKey` -> { costPerVehicleKm?, farePerPassenger? }.

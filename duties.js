@@ -1,4 +1,4 @@
-// duties.js вЂ” which bus works which run, and whether a driver can legally drive it.
+// duties.js — which bus works which run, and whether a driver can legally drive it.
 //
 // 2.5.0 asks two questions nothing else in the model answers: which VEHICLE works which run of a
 // route, and whether that work can be given to a DRIVER without breaking a limit. Nothing here
@@ -11,17 +11,18 @@
 //   buildRuns()      every departure -> a run: start stop, end stop, start minute, end minute.
 //   assignBlocks()   runs -> blocks, by interval chaining: a run joins a block only when it starts
 //                    where that block's bus is standing and the gap covers the turnaround.
-//   buildDuties()    blocks -> duties (driver shifts): consecutive blocks are welded into one shift
-//                    while the shift rules allow it (rest, max shift, max daily driving, a relief
-//                    stop only when the bus changes), and the shift is judged on its own timeline.
+//   buildDuties()    blocks -> duties (driver shifts): one duty per block, then consecutive blocks
+//                    welded into one shift while the shift rules allow it (rest, max shift, max
+//                    daily driving, and a risk-free handover at a designated relief stop with a
+//                    stand that can host it), and the shift judged on its own timeline.
 //
-// A BLOCK IS A VEHICLE STINT; A DUTY IS A DRIVER SHIFT. One bus may work several blocks in a day and
-// one driver may stay with it across them; `vehicles` in the report counts distinct physical buses,
-// `blocks` the stints and `drivers` the duties. The block limit therefore bounds a stint, not a
-// shift: a shift is bounded by maxShiftMin and its own driving/lunch clocks.
+// A BLOCK IS A VEHICLE'S DAY; A DUTY IS A DRIVER SHIFT. With the block cap retired there is no
+// vehicle-side time rule left, so a block is exactly the work one bus does, and `vehicles` in the
+// report counts the same distinct buses `blocks` counts. A shift is bounded only by the owner's
+// rules: maxShiftMin, maxDailyDrivingMin, the continuous-driving clock and the lunches.
 //
 // THE ONE-WAY RULE (owner). A run that ends somewhere other than where it started cannot hand the bus
-// to anything else вЂ” the bus disappears when the run ends. So every one-directional run is a
+// to anything else — the bus disappears when the run ends. So every one-directional run is a
 // STANDALONE block, and a route whose stop list closes back on its start is the only case in which runs
 // chain into one vehicle's day of work. This is deliberately NOT "minimum fleet": busKinematics.routeFleet()
 // already answers the peak-overlap question, and a second fleet count is the duplicate this project
@@ -30,8 +31,8 @@
 // THE THREE TIMES, because they are easy to confuse:
 //   startMinute        departure from the run's first stop.
 //   endMinute          arrival at the run's last stop, including any standing the run pays for at end
-//                      stops strictly INSIDE it (an AвЂ“BвЂ“A run stands at B before it returns).
-//   turnaroundMinutes  standing at the stop the run ENDS at вЂ” the pause before this bus could leave
+//                      stops strictly INSIDE it (an A–B–A run stands at B before it returns).
+//   turnaroundMinutes  standing at the stop the run ENDS at — the pause before this bus could leave
 //                      again. It is NOT inside endMinute; assignBlocks() requires it as part of the gap.
 // All three come from stopDwell.routeDwell(), so a route with no marked end stops stands nowhere and
 // has a turnaround of zero. No minutes are invented to fill a gap.
@@ -44,22 +45,25 @@
 //   * A LUNCH is required once the shift passes `lunchThresholdMin`, and a SECOND once it passes
 //     `secondLunchAfterMin`. The scheduler CHOOSES a stand the timetable gives and clamps its length
 //     into `lunchMinMin`..`lunchMaxMin`; when no stand can be the lunch, the owed minutes are said.
-//   * R12 вЂ” a driver change needs a relief stand: the incoming driver is on duty at the stop for at
-//     least `reliefStandMin`, which is 10 minutes when nobody has typed one (a DEFAULT, and the report
-//     says so). The bus is never retimed, so the stand lands in the DRIVER's day, not in the timetable.
-//   * A driver change is needed only when the next block is a DIFFERENT BUS, and may only be placed at
-//     a stop listed in `reliefStops` (any stop of the route can be nominated). An empty list means no
-//     relief point has been declared, so a shift that needs one is REFUSED with that reason, in minutes,
-//     rather than inventing a handover at a stop nobody nominated.
+//   * A DRIVER CHANGE (relief) COSTS NO MINUTES OF ITS OWN. It happens at a stand the timetable already
+//     gives, and it may happen ONLY during one of three things: a LUNCH (`lunchMinMin`-`lunchMaxMin`),
+//     the SPECIAL BREAK (a stand of at least `specialBreakMin`, owed after `maxContinuousDrivingMin` of
+//     driving), or the MAX REST between the parts of a split shift (at most `maxRestBetweenPartsMin`).
+//     A stand that is none of those cannot host a change, however long it is; the refusal says how many
+//     minutes short it is, and nothing is invented.
+//   * A change also needs a STOP. `reliefStops` is the list of designated relief points; a change of
+//     bus may only be placed there. An empty list means no relief point has been declared, so a shift
+//     that needs one is REFUSED with that reason rather than inventing a handover at a stop nobody
+//     nominated. A driver who stays with the SAME bus needs no relief point at all.
 //
-// THE RULES AS THE OWNER RESTATED THEM (2026-02-20 вЂ” these REPLACE the driving/spread pair and the
+// THE RULES AS THE OWNER RESTATED THEM (2026-02-20 — these REPLACE the driving/spread pair and the
 // block/duty/gap split, which described limits the department never had):
 //
 //   * MAX SHIFT bounds one shift, first on-duty minute to last arrival: 600 min. A 720-min (12-hour
 //     urban) shift exists ONLY where the workspace has opted in with `allow12hUrban`; a workspace
 //     that has not opted in can never be given one, and the report says which ceiling is in force.
-//   * MAX CONTINUOUS DRIVING is 270 min. It resets at a REAL break вЂ” a stand of at least
-//     `specialBreakMin` (45) minutes вЂ” and a shorter stand does NOT stop it. After 270 min the driver
+//   * MAX CONTINUOUS DRIVING is 270 min. It resets at a REAL break — a stand of at least
+//     `specialBreakMin` (45) minutes — and a shorter stand does NOT stop it. After 270 min the driver
 //     needs the 45-min special break before more driving.
 //   * MAX DAILY DRIVING is 540 min: the total driving inside one shift, whatever the breaks and
 //     however the shift is split. Breaks do not reduce it.
@@ -68,30 +72,30 @@
 //   * LUNCH: a shift longer than `lunchThresholdMin` (240) needs a lunch of `lunchMinMin`-`lunchMaxMin`
 //     (30-120) minutes, and a shift longer than `secondLunchAfterMin` (480) needs a SECOND lunch. The
 //     duration is CHOSEN inside the range from a stand the timetable already gives, and the lunch is
-//     reported as a lunch вЂ” never relabelled as the special break.
-//   * MAX BLOCK (180) is a separate VEHICLE boundary rule and has not moved: it cuts a bus's stint,
-//     not a driver's shift. A driver who stays with the same bus carries on into the next block, and
-//     the shift rules above decide how long that day may run.
-//   * TWO SELECTORS, and they are not the same thing (owner): RELIEF STOPS are where a DRIVER may
-//     change buses, while BLOCK BOUNDARY stops are where a stint may start or finish. A driver who
-//     stays with the same bus needs no relief stop at all.
+//     reported as a lunch — never relabelled as the special break.
+//   * RELIEF: a change of driver happens during a stand the timetable already gives and nowhere else,
+//     so it may only sit at a designated relief stop, during a lunch, the special break, or the rest
+//     between parts. It costs no extra minutes beyond that stand. A change of BUS needs a designated
+//     relief stop AND a stand long enough to be a real break (`specialBreakMin`); the verdict names the
+//     stand it used and its kind, or the minutes short when there is none.
 //
 // Every number is a SETTING: it is applied by normalizeRules(), printed with its verdict by
-// dutyRuleTable(), and -- from schema 20 -- SAVED in the workspace's dutyRules block, so the planner
+// dutyRuleTable(), and -- from schema 21 -- SAVED in the workspace's dutyRules block, so the planner
 // can change it and find it again after a reload. The panel prints the value the engine resolved.
 //
 //     { maxShiftMin: 600, allow12hUrban: false, maxContinuousDrivingMin: 270, specialBreakMin: 45,
 //       maxDailyDrivingMin: 540, maxRestBetweenPartsMin: 180, lunchThresholdMin: 240,
-//       lunchMinMin: 30, lunchMaxMin: 120, secondLunchAfterMin: 480,
-//       maxBlockMin: 180, reliefStops: [], blockStops: [], reliefStandMin: null }
+//       lunchMinMin: 30, lunchMaxMin: 120, secondLunchAfterMin: 480, reliefStops: [] }
 //
-// `maxDutyMin`, `breakMin`, `breakAfterMin` and `maxGapMin` are RETIRED and, from schema 20, NOT
-// STORED. They were carried through v17-v19 to keep an old payload's byte shape, but nothing has
-// applied them since the owner restated the rule set, and a persisted key that no surface prints and
-// no engine reads is a key that lies about being a rule. workspaceMigrations.normalizeDutyRules()
-// writes the ten settings above and DROPS these four, so a v19 payload loses them on load (said out
-// loud in the migration comment, not hidden). normalizeRules() still tolerates them in a raw object
-// and echoes them, so an old in-memory block or a harness fixture cannot throw; nothing applies them.
+// THREE KEYS ARE RETIRED AS OF SCHEMA 21 and are neither applied nor stored: `maxBlockMin` (the
+// vehicle-side block cap), `blockStops` (its second stop selector) and `reliefStandMin` (the 10-minute
+// placeholder a handover used to cost). A change of driver now costs no minutes of its own, and a
+// block has no time cap, so each of the three had become a number with no rule behind it.
+// workspaceMigrations.normalizeDutyRules() DROPS them, so a v20 payload loses them on load (said out
+// loud in the migration comment, not hidden). `maxDutyMin`, `breakMin`, `breakAfterMin` and
+// `maxGapMin` were retired the same way at schema 20 and are still tolerated in a raw object;
+// normalizeRules() echoes all seven so an old in-memory block or a harness fixture cannot throw, and
+// nothing applies any of them.
 //
 // `turnaroundMin` is the one OPTIONAL key: when it is absent, the turnaround is the route's own
 // end-stop standing time, which is what the department already enters in Route service. Setting it
@@ -103,24 +107,26 @@
 //   normalizeRules(raw) -> the applied rules, defaults filled in, junk dropped. Never throws.
 //        Fields: maxShiftMin, allow12hUrban, maxContinuousDrivingMin, specialBreakMin,
 //        maxDailyDrivingMin, maxRestBetweenPartsMin, lunchThresholdMin, lunchMinMin, lunchMaxMin,
-//        secondLunchAfterMin, maxBlockMin, reliefStops, blockStops, reliefStandMin, turnaroundMin.
-//        TOLERATED but NOT applied and NOT stored since schema 20: maxDutyMin, breakMin,
-//        breakAfterMin, maxGapMin. `allow12hUrban` also accepts the owner's `allow_12h_urban`
-//        spelling, and a shift limit above the ceiling is clamped to it (600, or 720 when the
-//        opt-in is on). The lunch window is clamped into LUNCH_RANGE (30-120) with min <= max.
+//        secondLunchAfterMin, reliefStops, turnaroundMin.
+//        TOLERATED but NOT applied and NOT stored: maxDutyMin, breakMin, breakAfterMin, maxGapMin
+//        (retired at schema 20) and maxBlockMin, blockStops, reliefStandMin (retired at schema 21).
+//        `allow12hUrban` also accepts the owner's `allow_12h_urban` spelling, and a shift limit above
+//        the ceiling is clamped to it (600, or 720 when the opt-in is on). The lunch window is clamped
+//        into LUNCH_RANGE (30-120) with min <= max.
 //   dutyRuleTable(raw) -> { rules, rows: [{ key, label, unit, value, default, what, verdict }] }
 //        The ONE reader of the settings: the values are normalizeRules()' output, and each row's
 //        `verdict` says what the engine does with that number in the workspace at hand (so the
 //        12-hour opt-in and a clamped shift limit are stated, never implied).
-//   reliefStand(rules) -> { minutes, defaulted, typed }
-//        The relief stand in force. 10 minutes when nothing is typed вЂ” a DEFAULT, and `defaulted`
-//        is what every surface prints beside the figure so it can never read as a measurement.
+//   (no reliefStand(): a driver change costs no minutes of its own. The stand it uses is the
+//    timetable's own lunch, special break or rest between parts, and buildDuties() records which
+//    one in `duty.handover.kind`.)
 //   buildRuns(route, service, { window, dayTypeId })
 //        -> { runs, travelMinutes, standingMinutes, turnaroundMinutes, cycleMinutes, window,
 //             serviceSource, departuresPerDay, reason }
 //        Each run also carries `stopTimes` (when the bus reaches every stop of the list, with the
 //        standing it pays for there) and `legMinutes`, so a duty can be handed over BETWEEN two
-//        stops of a run instead of only at its ends (R12).
+//        stops of a run instead of only at its ends, when a designated relief stop and a long
+//        enough stand coincide there.
 //        One run per departure. `service` may be a bare service spec or the route's stored
 //        { base, byDayType } wrapper (omitted entirely it is read from route.service). `window` is
 //        { startMin, lengthMin } (or { startMin, endMin }); a run must START inside it. `reason` is
@@ -128,15 +134,18 @@
 //   assignBlocks(runs, rules) -> blocks
 //        [{ id, busId, runs, startStopId, endStopId, startMinute, endMinute, driveMinutes,
 //           standingMinutes, turnaroundMinutes, spreadMinutes }]
-//        Every run belongs to exactly one block. Stable order by start minute. The block limit is a
-//        VEHICLE blueprint: one bus may work several blocks, and a driver may stay with it across
-//        them, which is what buildDuties() now does.
+//        Every run belongs to exactly one block. Stable order by start minute. A block is a VEHICLE
+//        blueprint with no time cap: chaining continues while the bus is standing at the stop the
+//        next run starts from, so a block is the bus's own day and `vehicles` equals `blocks`.
 //   buildDuties(blocks, rules, options) -> { duties, violations, verdict: { ok, reasons, notes } }
 //        duties: [{ id, block, blockIds, busIds, runIds, parts, rests, timeline, startStopId,
 //                   endStopId, startMinute, endMinute, drivingMin, longestStintMin,
 //                   longestContinuousMin, spanMin, spreadMin, paidMin, lunches, lunchRequired,
 //                   lunchMinutes, lunchOwed, breaks, breakMinutes, breakOwed, handoverMin,
 //                   handover, gapMin, restMin, split, forcedWaitMin }]
+//        `handover` is null or { stopId, atMinute, minutes, kind }, where `kind` is 'lunch',
+//        'special' or 'rest' (the stand the change used) and `minutes` is that stand's length;
+//        `handoverMin` is 0, because a change costs no minutes beyond the stand.
 //        A duty is a list of PARTS, not of runs: one run appears once, unless a driver change was
 //        placed inside it, and then its two halves belong to two duties. `lunches` are the chosen
 //        lunch stands; `breaks` entries carry `kind: 'lunch' | 'special'`, so a lunch is never
@@ -146,7 +155,7 @@
 //        violations: [{ reason, block, duty }]
 //   dutyReport(route, service, rules, { window, dayTypeId })
 //        -> { ok, runs, blocks, duties, vehicles, drivers, paidHours, drivenHours, violations,
-//             rules, ruleTable, reliefStand, longestContinuousMin, longestStintMin, longestShiftMin,
+//             rules, ruleTable, longestContinuousMin, longestStintMin, longestShiftMin,
 //             lunchCount, lunchMinutes, forcedWaitMin, turnaroundMinutes, window, verdict, provenance }
 //
 //
@@ -163,9 +172,9 @@ import { routeDwell } from './stopDwell.js';
 
 export const DEFAULT_DUTY_RULES = Object.freeze({
     // THE OWNER'S SHIFT RULE SET (2026-02-20). Every number is a SETTING: it is applied by
-    // normalizeRules() and printed, with its verdict, by dutyRuleTable(). 180 is the owner's block
-    // figure; the others are the figures the owner restated, labelled uncalibrated until the
-    // department supplies its own.
+    // normalizeRules() and printed, with its verdict, by dutyRuleTable(). These are the figures the
+    // owner restated, labelled uncalibrated until the department supplies its own. There is no
+    // vehicle-side time cap among them: the block limit was retired with schema 21.
     maxShiftMin: 600,
     allow12hUrban: false,
     maxContinuousDrivingMin: 270,
@@ -176,14 +185,9 @@ export const DEFAULT_DUTY_RULES = Object.freeze({
     lunchMinMin: 30,
     lunchMaxMin: 120,
     secondLunchAfterMin: 480,
-    // The block boundary rule is SEPARATE and still the owner's: it cuts a vehicle's stint, not a
-    // driver's shift.
-    maxBlockMin: 180,
-    // Relief stops are where a DRIVER may change buses; block boundary stops may be any stop. Two
-    // lists, two meanings.
+    // Relief stops are where a DRIVER may change buses. This list is the ONLY stop rule left: the
+    // block-boundary list went with the block cap, because a block now runs for the bus's whole day.
     reliefStops: Object.freeze([]),
-    blockStops: Object.freeze([]),
-    reliefStandMin: null,
     // RETIRED, and NO LONGER PERSISTED (schema 19 carried them; schema 20 drops them). normalizeRules()
     // still fills them so the returned shape stays total for a caller that hands in an old in-memory
     // block, but nothing applies them and normalizeDutyRules() does not write them out.
@@ -205,9 +209,6 @@ export const MAX_SHIFT_12H_MIN = 720;
 // the verdict text says a figure was moved.
 export const LUNCH_RANGE = Object.freeze({ min: 30, max: 120 });
 
-// R12's placeholder for the relief stand. It is a LABEL as much as a number: the department has
-// entered no relief stand, so the engine uses 10 minutes and every surface says it is a default.
-export const DEFAULT_RELIEF_STAND_MIN = 10;
 
 // How much of a duty's spread is paid. The engine has no pay rules from the department, so it reports
 // the one figure it can derive: first departure to last arrival, breaks included. Stated in the
@@ -227,8 +228,8 @@ function clampBetween(value, min, max) {
 
 /**
  * A rule whose legal value includes "unset". Absent, null, an empty string and junk all come back
- * as `null`; a real number (>= min) comes back as itself. Used by maxGapMin and reliefStandMin,
- * the two v18 slots, so neither can acquire a number nobody typed.
+ * as `null`; a real number (>= min) comes back as itself. Used by maxGapMin, the one remaining
+ * v18/v19 slot, so it cannot acquire a number nobody typed.
  */
 function optionalMinutes(value, min) {
     if (value === null || value === undefined || value === '') return null;
@@ -266,13 +267,9 @@ export function normalizeRules(raw) {
         // typed.
         lunchMaxMin: DEFAULT_DUTY_RULES.lunchMaxMin,
         secondLunchAfterMin: asMinutes(src.secondLunchAfterMin, DEFAULT_DUTY_RULES.secondLunchAfterMin, 0),
-        // The block boundary rule is unchanged and independent of the shift rules.
-        maxBlockMin: asMinutes(src.maxBlockMin, DEFAULT_DUTY_RULES.maxBlockMin, 1),
+        // The only stop rule left: where a DRIVER may change. There is no block-boundary list any
+        // more, because a block has no time cap to cut it.
         reliefStops: [],
-        blockStops: [],
-        // `null` = "the route's own end-stop standing time", the only rule whose default is a
-        // reference rather than a number.
-        reliefStandMin: optionalMinutes(src.reliefStandMin, 0),
         turnaroundMin: null,
         // RETIRED, TOLERATED, NOT APPLIED (schema 20 does not store them): a raw object that still
         // carries them does not crash and keeps its own figures, because an old in-memory block or a
@@ -286,14 +283,12 @@ export function normalizeRules(raw) {
         Math.max(rules.lunchMinMin,
             asMinutes(src.lunchMaxMin, DEFAULT_DUTY_RULES.lunchMaxMin, rules.lunchMinMin)),
         rules.lunchMinMin, LUNCH_RANGE.max);
-    // Two lists, deduped the same way and never merged: a relief stop is where a DRIVER changes, a
-    // block boundary is where one driver's stint can start or finish. A stop may be both, and the
-    // editor shows the two selectors separately so that stays visible.
-    for (const [key, target] of [['reliefStops', rules.reliefStops], ['blockStops', rules.blockStops]]) {
-        if (!Array.isArray(src[key])) continue;
-        for (const raw of src[key]) {
+    // One list, deduped, in the order the planner chose: a relief stop is where a DRIVER may change,
+    // and it is the only stop rule the engine has.
+    if (Array.isArray(src.reliefStops)) {
+        for (const raw of src.reliefStops) {
             const id = typeof raw === 'string' ? raw.trim() : '';
-            if (id && !target.includes(id)) target.push(id);
+            if (id && !rules.reliefStops.includes(id)) rules.reliefStops.push(id);
         }
     }
     if (src.turnaroundMin !== null && src.turnaroundMin !== undefined && src.turnaroundMin !== '') {
@@ -384,9 +379,19 @@ export const DUTY_RULE_SETTINGS = Object.freeze([
         verdict: (rules) => 'a shift longer than ' + rules.secondLunchAfterMin + ' min needs a second lunch, from a different stand.'
     },
     {
-        key: 'maxBlockMin', label: 'Max block', unit: 'min', floor: 1,
-        what: 'the block boundary rule: the longest stint of work a bus is planned as',
-        verdict: (rules) => rules.maxBlockMin + ' min - the block boundary rule, unchanged: it cuts a VEHICLE stint; a driver who stays with the bus carries on into the next block.'
+        key: 'relief', label: 'Driver change (relief)', unit: 'rule', floor: 0,
+        what: 'a change of driver rides on a stand the timetable already gives: a lunch, the special break, or the rest between parts',
+        verdict: (rules) => {
+            const stops = rules.reliefStops.length
+                ? rules.reliefStops.length + ' relief point' + (rules.reliefStops.length === 1 ? '' : 's') + ' declared'
+                : 'no relief point is declared, so a change of driver is refused';
+            return 'a change costs no minutes of its own. It needs a designated relief stop and a stand the '
+                + 'timetable already gives: a lunch (' + rules.lunchMinMin + '-' + rules.lunchMaxMin
+                + ' min), the ' + rules.specialBreakMin + '-min special break owed after '
+                + rules.maxContinuousDrivingMin + ' min of driving, or the rest between parts (at most '
+                + rules.maxRestBetweenPartsMin + ' min) - so at least ' + rules.lunchMinMin + ' min at a '
+                + 'relief point. A day too long for one driver is split at such a stand. ' + stops + '.';
+        }
     }
 ]);
 
@@ -404,32 +409,19 @@ export function dutyRuleTable(raw = DEFAULT_DUTY_RULES) {
             key: setting.key,
             label: setting.label,
             unit: setting.unit,
-            value: rules[setting.key],
-            default: DEFAULT_DUTY_RULES[setting.key],
+            // A `unit: 'rule'` row is a rule, not a number: it has no value to print in the numeric
+            // column, and `text` is what the panel shows there instead. Everything else is the
+            // applied number itself.
+            value: setting.unit === 'rule' ? null : rules[setting.key],
+            text: setting.unit === 'rule' ? 'stand only' : null,
+            default: setting.unit === 'rule' ? null : DEFAULT_DUTY_RULES[setting.key],
             what: setting.what,
             verdict: setting.verdict(rules, source)
         }))
     };
 }
 
-/**
- * The relief stand in force (R12). A driver change takes time: the incoming driver has to be at the
- * stop before the bus is. Nothing in the workspace says how long that is until somebody types it, so
- * the engine falls back to 10 minutes and marks the figure as a DEFAULT вЂ” a placeholder is still a
- * number, and a number that starts being quoted as a measurement is how 270/600/30/240 became
- * "the department's limits" in the first place.
- */
-export function reliefStand(rules = DEFAULT_DUTY_RULES) {
-    const limits = normalizeRules(rules);
-    const typed = limits.reliefStandMin;
-    return {
-        minutes: typed == null ? DEFAULT_RELIEF_STAND_MIN : typed,
-        defaulted: typed == null,
-        typed: typed == null ? null : typed
-    };
-}
-
-// в”Ђв”Ђ Runs в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
+// ── Runs ─────────────────────────────────────────────────────────
 
 function normalizeWindow(raw) {
     if (!raw || typeof raw !== 'object') return null;
@@ -451,7 +443,7 @@ function normalizeWindow(raw) {
  *
  * The same rule as routeCapacity.stopClockOffsets(), which aligns the run's clock with the solver's
  * legs: the stop a run departs from is stood at BEFORE the departure and the stop it arrives at is
- * stood at AFTER the arrival, so neither moves a time inside the run. A stop visited twice (AвЂ“BвЂ“A
+ * stood at AFTER the arrival, so neither moves a time inside the run. A stop visited twice (A–B–A
  * closes on A) contributes one pause, because routeDwell() gives every end stop exactly one pause per
  * run by the owner's rule.
  */
@@ -478,7 +470,7 @@ function standingInsideRun(route, refs) {
 /**
  * The pause at the stop a run ends at: how long the bus stands there before it could leave again.
  * Zero when that stop is not marked as an end stop, because routeDwell() then says the route stands
- * nowhere вЂ” the model does not invent a turnaround the planner did not describe.
+ * nowhere — the model does not invent a turnaround the planner did not describe.
  */
 function turnaroundFor(route, refs) {
     const lastId = refs.length ? (refs[refs.length - 1] || {}).id : null;
@@ -506,7 +498,7 @@ function emptyRuns(reason, window) {
  * One run per departure, timed from the route's own profile and standing time.
  *
  * Pure: `route` and `service` are read, `state` is never written. A route that cannot be timed, or a
- * service that resolves to no departures, returns `runs: []` and a `reason` a planner can act on вЂ”
+ * service that resolves to no departures, returns `runs: []` and a `reason` a planner can act on —
  * never a run with invented times.
  */
 export function buildRuns(route, service, options = {}) {
@@ -527,7 +519,7 @@ export function buildRuns(route, service, options = {}) {
 
     // The service may be the bare spec or the route's stored { base, byDayType } wrapper. Resolving
     // through the one resolver the rest of the app uses stops a wrapper from being normalised as if it
-    // were a headway spec вЂ” which would invent departures the route never described.
+    // were a headway spec — which would invent departures the route never described.
     const rawService = (service && typeof service === 'object') ? service : route.service;
     const dayTypeId = options.dayTypeId || state.activeDayTypeId;
     const resolved = resolveService({ service: rawService }, dayTypeId);
@@ -551,7 +543,7 @@ export function buildRuns(route, service, options = {}) {
 
     // WHERE the bus is at every stop of the list. The standing that a run pays for inside itself is
     // the same one standingInsideRun() counts (one pause per end stop, never at the first or last
-    // stop of the list), so the last entry's minute is exactly the endMinute below вЂ” and a driver
+    // stop of the list), so the last entry's minute is exactly the endMinute below — and a driver
     // change can be placed at any stop in between with the times the plan already implies.
     const pauseByIndex = new Map();
     const seenPause = new Set();
@@ -612,7 +604,7 @@ export function buildRuns(route, service, options = {}) {
     };
 }
 
-// в”Ђв”Ђ Blocks в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
+// ── Blocks ───────────────────────────────────────────────────────
 
 function compareIds(a, b) {
     const left = String(a == null ? '' : a);
@@ -628,18 +620,18 @@ function runOrder(a, b) {
 }
 
 /**
- * Interval chaining: runs -> blocks (one block per STINT of a vehicle's work).
+ * Interval chaining: runs -> blocks (one block per BUS's day).
  *
  * A run joins the block whose bus is standing at exactly the stop the run starts from, provided the
- * bus has finished its turnaround by then AND the block would still be within `maxBlockMin`. Among
- * the blocks waiting there, the one that became free LAST is used (tightest fit), which keeps a
- * block compact instead of letting an early bus idle all day. Nothing else joins runs: two
- * departures from the same stop are not one bus's work unless the first one came back вЂ” and a
- * one-directional run never comes back, so it is a standalone block.
+ * bus has finished its turnaround by then. Among the blocks waiting there, the one that became free
+ * LAST is used (tightest fit), which keeps a block compact instead of letting an early bus idle all
+ * day. Nothing else joins runs: two departures from the same stop are not one bus's work unless the
+ * first one came back — and a one-directional run never comes back, so it is a standalone block.
  *
- * The block limit is why one bus can be several blocks: at 180 minutes the chain stops and a new
- * block begins with the same vehicle standing there. A block is a DRIVER's stint, not the bus's
- * whole day; `vehicles` in the report still counts distinct buses, while `blocks` counts stints.
+ * There is NO time cap on a block any more: the owner retired the 180-min block limit at schema 21,
+ * because it cut a bus's day into stints that were really one bus's work. So a block is the bus's
+ * whole day, and `vehicles` (distinct buses) equals `blocks` (stints). What bounds a DRIVER is the
+ * shift rule set in buildDuties(), not anything here.
  *
  * Sorting inside the function makes the result independent of the order the caller supplied.
  */
@@ -651,8 +643,8 @@ export function assignBlocks(runs, rules = {}) {
         .sort(runOrder);
 
     const blocks = [];
-    // The physical bus is a separate identity from the block: at the block limit the same bus starts
-    // a new block, so `vehicles` (distinct buses) and `blocks` (driver stints) are different counts.
+    // One bus, one block: with no block cap there is no case in which the same bus starts a second
+    // block, so `vehicles` (distinct buses) and `blocks` (stints) are the same count.
     let vehicleSequence = 0;
     const nextBusId = () => `V${++vehicleSequence}`;
     const waiting = new Map();   // stopId -> blocks whose bus is standing there
@@ -675,15 +667,8 @@ export function assignBlocks(runs, rules = {}) {
         const candidates = run.startStopId ? (waiting.get(run.startStopId) || []) : [];
 
         let chosen = null;
-        let limitBlock = null;
         for (const block of candidates) {
             if (block.endMinute + block.turnaroundMinutes > run.startMinute) continue;
-            // The owner's block limit: a stint of work one driver takes at a stretch must not grow
-            // past it. When it would, the same bus starts a NEW block instead of extending this one.
-            if (run.endMinute - block.startMinute > limits.maxBlockMin) {
-                if (!limitBlock || block.endMinute > limitBlock.endMinute) limitBlock = block;
-                continue;
-            }
             if (!chosen || block.endMinute > chosen.endMinute) chosen = block;
         }
 
@@ -700,12 +685,7 @@ export function assignBlocks(runs, rules = {}) {
         } else {
             const block = {
                 id: '',
-                busId: limitBlock ? limitBlock.busId : nextBusId(),
-                // A block that had to start here because the previous one hit the limit must start at
-                // a boundary the planner listed. Recorded now, reported by buildDuties with an id.
-                boundaryRefused: Boolean(limitBlock)
-                    && limits.blockStops.length > 0
-                    && !limits.blockStops.includes(run.startStopId),
+                busId: nextBusId(),
                 runs: [run],
                 startStopId: run.startStopId,
                 endStopId: run.endStopId,
@@ -729,7 +709,7 @@ export function assignBlocks(runs, rules = {}) {
     return blocks;
 }
 
-// в”Ђв”Ђ Duties в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
+// ── Duties ───────────────────────────────────────────────────────
 
 function reliefNote(limits, label = (id) => id) {
     if (!limits.reliefStops.length) {
@@ -746,8 +726,8 @@ function isReliefStop(stopId, limits) {
  * The driving inside one piece, split at the stands the bus actually makes.
  *
  * Every stop with a non-zero dwell is a stand: the bus is on the stand, so the max-driving stretch is
- * back to zero there. That is why a run is NOT one stretch of driving just because it is one part вЂ”
- * an AвЂ“BвЂ“CвЂ“BвЂ“A run that waits at C stands at C, and the longest stretch is the 20 minutes on
+ * back to zero there. That is why a run is NOT one stretch of driving just because it is one part —
+ * an A–B–C–B–A run that waits at C stands at C, and the longest stretch is the 20 minutes on
  * either side of it, not the 40 in total. The SHIFT judgement does not use this figure: it walks
  * `timeline`, where a stand shorter than the special break leaves the continuous clock running.
  */
@@ -774,7 +754,7 @@ function driveStretches(run, fromIndex, toIndex) {
  *
  * A whole run is the normal case. A piece exists because R12 lets a block START or FINISH at any
  * stop of the route, so a driver change can be placed between two stops of a run: the driver who
- * arrives there ends, the one who takes over starts, and the run is not cut out of the timetable вЂ”
+ * arrives there ends, the one who takes over starts, and the run is not cut out of the timetable —
  * the bus keeps its own clock.
  */
 function partOf(run, fromIndex, toIndex) {
@@ -840,67 +820,53 @@ function partOf(run, fromIndex, toIndex) {
 }
 
 /**
- * The last stop inside a run at which the part before it can be cut and still stay inside the
- * block limit. A block may begin or finish at ANY stop the planner has listed in `blockStops` (an
- * empty list means "any stop", the v18 default); a relief stop is a different question and is not
- * consulted here. Returns the stop's index, or -1 when no legal boundary fits.
- */
-function cutWithinBlock(run, fromIndex, lastIndex, limits) {
-    const times = Array.isArray(run && run.stopTimes) ? run.stopTimes : [];
-    const from = times[fromIndex];
-    if (!from) return -1;
-    let best = -1;
-    for (let k = fromIndex + 1; k < lastIndex; k++) {
-        const stop = times[k];
-        if (!stop) continue;
-        const elapsed = (Number(stop.arriveMinute) || 0) - (Number(from.arriveMinute) || 0);
-        if (elapsed > limits.maxBlockMin) break;
-        if (allowedBlockStop(stop.stopId, limits)) best = k;
-    }
-    return best;
-}
-
-// An empty `blockStops` list means every stop is a legal block boundary вЂ” the pre-v19 behaviour,
-// kept so a workspace that has never opened the selector still plans. A relief stop is NOT implied:
-// a driver change needs its own list, which is the whole point of the two selectors.
-function allowedBlockStop(stopId, limits) {
-    if (!stopId) return false;
-    return limits.blockStops.length === 0 || limits.blockStops.includes(stopId);
-}
-
-/**
- * A block's runs as timed pieces, cut inside a run only when that run alone would pass the block
- * limit. Between runs no cut is needed: the run boundary already is a boundary.
+ * A block's runs as timed pieces, cut where a driver could actually change.
+ *
+ * A run is one piece unless the timetable stands the bus long enough at a designated relief stop
+ * INSIDE the run: then the run is cut there, because that is the far terminus of a loop and the
+ * place a driver really does hand over. The cut costs nothing - the stand is already in the
+ * timetable - so a run with no such stop stays one piece.
  */
 function blockPieces(block, limits) {
     const pieces = [];
     for (const run of block.runs) {
         const times = Array.isArray(run && run.stopTimes) ? run.stopTimes : [];
         const last = times.length ? times.length - 1 : 0;
-        if (last <= 0) { pieces.push(partOf(run, 0, 0)); continue; }
-        let from = 0;
-        while (from < last) {
-            const cut = cutWithinBlock(run, from, last, limits);
-            const to = cut > from ? cut : last;
-            pieces.push(partOf(run, from, to));
-            from = to;
+        const cuts = [];
+        if (limits && last > 0) {
+            for (let i = 1; i < last; i++) {
+                const stop = times[i] || {};
+                const dwell = Number(stop.dwellMin) || 0;
+                if (dwell > 0 && isReliefStop(stop.stopId, limits)
+                    && Math.round(dwell * 60) >= Math.round(limits.lunchMinMin * 60)) {
+                    cuts.push(i);
+                }
+            }
         }
+        let from = 0;
+        for (const cut of cuts) {
+            pieces.push(partOf(run, from, cut));
+            from = cut;
+        }
+        pieces.push(partOf(run, from, last));
     }
     return pieces;
 }
 
 /**
- * Blocks -> duties (driver shifts). A BLOCK is one vehicle's stint; a DUTY is one driver's shift, and
- * the two are no longer the same object: when the block limit cuts a bus's day, the driver who stays
- * with that bus carries on into the next block and the SHIFT rules decide how long the day may run.
+ * Blocks -> duties (driver shifts). A BLOCK is one vehicle's day and a DUTY is one driver's shift. With
+ * no block cap (schema 21) the two start out as the same object; they separate only when the SHIFT rules
+ * forbid one driver doing the whole block, and then a change of bus at a relief stop starts a second duty.
  *
  * Consecutive duties are welded into one shift while:
  *   * the rest between the parts is no longer than `maxRestBetweenPartsMin` (180) - a longer gap is
  *     TWO duties, and the report says so instead of silently joining them;
  *   * the whole shift stays inside `maxShiftMin` (600, or 720 only with `allow12hUrban`);
  *   * the whole shift stays inside `maxDailyDrivingMin` (540);
- *   * a change of bus happens at a designated RELIEF stop. Staying with the same bus needs no relief
- *     stop and no handover.
+ *   * a change of bus happens at a designated RELIEF stop AND the stand at the junction is long enough
+ *     to be a real break (`specialBreakMin`, 45). A shorter stand cannot host a change and the
+ *     refusal names the minutes it is short. The stand is the timetable's own lunch, special break or
+ *     rest between parts: a change adds no minutes of its own, so `handoverMin` is always 0.
  *
  * Then the legality judgement, per duty, on a drive/stand timeline: continuous driving (270) resets
  * only at a stand of at least `specialBreakMin` (45); a shift over `lunchThresholdMin` (240) needs a
@@ -915,7 +881,6 @@ function blockPieces(block, limits) {
  */
 export function buildDuties(blocks, rules = {}, options = {}) {
     const limits = normalizeRules(rules);
-    const relief = reliefStand(limits);
     const stopLabel = typeof options.stopLabel === 'function' ? options.stopLabel : (id) => id;
     const list = (Array.isArray(blocks) ? blocks : [])
         .filter(block => block && Array.isArray(block.runs) && block.runs.length)
@@ -1007,47 +972,96 @@ export function buildDuties(blocks, rules = {}, options = {}) {
         return duty;
     }
 
-    // 1. One block's pieces as duties, cut only at a legal boundary when the block limit demands it.
+    // 1. One block is one duty - the whole of the bus's day - UNTIL one driver can no longer do it.
+    //    A day that breaks the shift limit or the daily driving limit is split at the stand the
+    //    timetable already gives: the driver hands over during a lunch, the special break or the rest
+    //    between parts, and the next one takes the SAME bus. The split is placed at the LAST such stand
+    //    the first driver can still reach, so no minute is invented and no driver is cut short early.
+    //    When no stand can host a change the day is left whole and step 3 names the overrun in minutes,
+    //    so the refusal is visible instead of being papered over.
+    const pieceRest = (pieces, index) => {
+        if (index <= 0) return 0;
+        return Math.max(0, pieces[index].startMinute - pieces[index - 1].endMinute)
+            + (Number(pieces[index].standBeforeMin) || 0);
+    };
+    const canHostChange = (pieces, index) => isReliefStop(pieces[index].fromStopId, limits)
+        && seconds(pieceRest(pieces, index)) >= seconds(limits.lunchMinMin);
+
     for (const block of list) {
-        if (block.boundaryRefused) {
-            violations.push({
-                reason: 'block ' + block.id + ': the ' + limits.maxBlockMin
-                    + '-min block limit forced a change at ' + stopLabel(block.startStopId)
-                    + ', which is not a designated block boundary',
-                block: block.id,
-                duty: null
-            });
-        }
-        let duty = null;
-        let previousEnd = null;
-        for (const piece of blockPieces(block, limits)) {
-            const rest = previousEnd == null ? 0
-                : Math.max(0, piece.startMinute - previousEnd) + (Number(piece.standBeforeMin) || 0);
-            if (duty && piece.endMinute - duty.startMinute > limits.maxBlockMin) {
-                if (!allowedBlockStop(piece.fromStopId, limits)) {
-                    violations.push({
-                        reason: 'block ' + block.id + ': the ' + limits.maxBlockMin
-                            + '-min block limit forced a change at ' + stopLabel(piece.fromStopId)
-                            + ', which is not a designated block boundary',
-                        block: block.id,
-                        duty: duty.id
-                    });
+        const pieces = blockPieces(block, limits);
+        let start = 0;
+        while (start < pieces.length) {
+            let drive = 0;
+            let end = start;
+            let overrun = null;
+            while (end < pieces.length) {
+                const span = pieces[end].endMinute - pieces[start].startMinute;
+                const nextDrive = drive + (Number(pieces[end].driveMinutes) || 0);
+                if (end > start && (exceeds(span, limits.maxShiftMin) || exceeds(nextDrive, limits.maxDailyDrivingMin))) {
+                    overrun = exceeds(span, limits.maxShiftMin)
+                        ? { limit: 'shift', by: span - limits.maxShiftMin }
+                        : { limit: 'driving', by: nextDrive - limits.maxDailyDrivingMin };
+                    break;
                 }
-                duty = null;
+                drive = nextDrive;
+                end++;
             }
-            if (!duty) {
-                duty = newDuty(block);
-                absorb(duty, block, piece, 0);
-            } else {
-                absorb(duty, block, piece, rest);
+            // `end` is the first piece this driver may NOT take; the change belongs to that piece.
+            let split = -1;
+            if (overrun) {
+                for (let b = end; b > start; b--) {
+                    if (canHostChange(pieces, b)) { split = b; break; }
+                }
+                if (split < 0) {
+                    const atEnd = end >= pieces.length;
+                    const rest = atEnd ? 0 : pieceRest(pieces, end);
+                    const why = atEnd
+                        ? 'the day ends before any designated relief stop'
+                        : !isReliefStop(pieces[end].fromStopId, limits)
+                            ? 'it is not a designated relief stop'
+                            : 'the stand there is ' + mins(rest) + ' min and a change needs ' + limits.lunchMinMin + ' min';
+                    notes.push('block ' + block.id + ': one driver cannot do the whole day ('
+                        + (overrun.limit === 'shift'
+                            ? 'the shift would pass the ' + limits.maxShiftMin + '-min limit by ' + mins(overrun.by) + ' min'
+                            : 'the wheels would pass the ' + limits.maxDailyDrivingMin + '-min daily limit by ' + mins(overrun.by) + ' min')
+                        + '), and ' + (atEnd ? 'the end of the day' : stopLabel(pieces[end].fromStopId))
+                        + ' cannot host a change because ' + why
+                        + '; the day is reported whole rather than split');
+                }
             }
-            previousEnd = piece.endMinute;
+            const stopAt = split > 0 ? split : pieces.length;
+            const duty = newDuty(block);
+            for (let i = start; i < stopAt; i++) {
+                const rest = pieceRest(pieces, i);
+                if (i === start && start > 0) {
+                    // The first piece of a relief duty: the stand before it is the change itself,
+                    // so it is classified with the shift's other stands and resets the clock.
+                    absorb(duty, block, pieces[i], 0);
+                    if (rest > 0) {
+                        duty.timeline.unshift({ type: 'stand', minutes: rest, atMinute: pieces[i].startMinute, stopId: pieces[i].fromStopId, betweenParts: true });
+                        duty.standingMinutes += rest;
+                        duty.rests.push({ atMinute: pieces[i].startMinute, afterStopId: pieces[i].fromStopId, minutes: rest });
+                        duty.handover = {
+                            stopId: pieces[i].fromStopId,
+                            atMinute: pieces[i].startMinute,
+                            minutes: rest,
+                            kind: null
+                        };
+                    }
+                } else if (i === start) {
+                    absorb(duty, block, pieces[i], 0);
+                } else {
+                    absorb(duty, block, pieces[i], rest);
+                }
+            }
+            if (split > 0) start = split; else break;
         }
     }
 
     // 2. The shift: weld consecutive duties into one so long as every shift rule allows it. A driver
-    //    who stays with the SAME bus needs no relief stop (it is the same seat); a change of bus needs
-    //    a designated relief stop, and the handover costs the relief stand.
+    //    who stays with the SAME bus needs no relief stop (it is the same seat). A change of bus needs
+    //    a designated relief stop AND a stand at the junction long enough to be a real break; the
+    //    stand is the timetable's own, so the change adds no minutes of its own.
     for (let i = 0; i < duties.length - 1;) {
         const current = duties[i];
         const next = duties[i + 1];
@@ -1056,8 +1070,8 @@ export function buildDuties(blocks, rules = {}, options = {}) {
         const sameBlock = current.blockIds.length === 1 && next.blockIds.length === 1
             && current.blockIds[0] === next.blockIds[0];
         if (sameBlock) {
-            // Two pieces of ONE block, cut because the block rule demanded it. Joining them back
-            // would recreate the stint the block limit just refused.
+            // Two drivers of ONE bus, split because one driver could not do the whole day. Welding
+            // them back would recreate the day the split just refused.
             i++;
             continue;
         }
@@ -1069,7 +1083,14 @@ export function buildDuties(blocks, rules = {}, options = {}) {
         else if (exceeds(rest, limits.maxRestBetweenPartsMin)) blockers.push('rest');
         if (exceeds(combinedSpan, limits.maxShiftMin)) blockers.push('shift');
         if (exceeds(combinedDrive, limits.maxDailyDrivingMin)) blockers.push('driving');
-        if (!sameBus && !isReliefStop(next.startStopId, limits)) blockers.push('relief');
+        if (!sameBus) {
+            if (!isReliefStop(next.startStopId, limits)) blockers.push('reliefStop');
+            // The stand has to be long enough to BE one of the three stands a change may use. The
+            // shortest of them under the owner's rules is a lunch, so the gate is the lunch minimum;
+            // a 20-min gap is refused, and the note below says by how many minutes. The gate is in
+            // seconds, like every other comparison in this engine.
+            else if (seconds(rest) < seconds(limits.lunchMinMin)) blockers.push('shortStand');
+        }
 
         if (!blockers.length) {
             // One shift: append the rest and the next duty's own timeline, and close the day.
@@ -1087,13 +1108,15 @@ export function buildDuties(blocks, rules = {}, options = {}) {
             current.split = true;
             current.gapMin = Math.max(current.gapMin, gapStand);
             if (!sameBus) {
+                // The stand the change rides on. `kind` is filled once the stands are classified
+                // below ('lunch' / 'special' / 'rest'); `minutes` is the stand's own length, and
+                // `handoverMin` stays 0 because the change adds nothing to it.
                 current.handover = {
                     stopId: next.startStopId,
                     atMinute: next.startMinute,
-                    minutes: relief.minutes,
-                    defaulted: relief.defaulted
+                    minutes: gapStand,
+                    kind: null
                 };
-                current.handoverMin += relief.minutes;
             }
             current.endMinute = next.endMinute;
             current.endStopId = next.endStopId;
@@ -1115,9 +1138,14 @@ export function buildDuties(blocks, rules = {}, options = {}) {
         } else if (blockers[0] === 'driving') {
             notes.push(at + ' would drive ' + mins(combinedDrive) + ' min in one shift, over the '
                 + limits.maxDailyDrivingMin + '-min daily driving limit, so they are two duties');
-        } else if (blockers[0] === 'relief') {
+        } else if (blockers[0] === 'reliefStop') {
             notes.push(at + ' are ' + mins(rest) + ' min apart, but a driver cannot join the second block at '
                 + stopLabel(next.startStopId) + ' because it is not a designated relief stop');
+        } else if (blockers[0] === 'shortStand') {
+            notes.push(at + ' are ' + mins(rest) + ' min apart at ' + stopLabel(next.startStopId)
+                + ', but a change of driver there needs a stand of at least ' + limits.lunchMinMin
+                + ' min (a lunch, the special break or the rest between parts) and this one is '
+                + mins(limits.lunchMinMin - rest) + ' min short, so they are two duties');
         }
         i++;
     }
@@ -1231,17 +1259,23 @@ export function buildDuties(blocks, rules = {}, options = {}) {
                 + ', reported as a lunch, not as the special break');
         }
 
-        // 1. The block boundary rule, unchanged: one stint may not run past maxBlockMin.
-        if (exceeds(duty.longestStintMin, limits.maxBlockMin)) {
-            violations.push({
-                reason: 'block ' + duty.block + ': one stint runs ' + mins(duty.longestStintMin)
-                    + ' min with no legal place to hand over, over the ' + limits.maxBlockMin
-                    + '-min block limit by ' + mins(duty.longestStintMin - limits.maxBlockMin) + ' min',
-                block: duty.block,
-                duty: duty.id
-            });
+        // THE CHANGE OF DRIVER, named: which stand it used and which of the three kinds it was. The
+        // kind is decided from the stands themselves - a lunch if a lunch occupies this stand, the
+        // special break if the continuous clock had reached its limit when the stand began, and the
+        // rest between parts otherwise. Nothing is typed in and nothing is guessed.
+        if (duty.handover) {
+            const ho = duty.handover;
+            // The stand is classified by the SAME function that classified the shift's breaks: a
+            // lunch if a lunch occupies it, the special break if that is what it is, and the rest
+            // between parts if the engine found neither (which the 45-min gate makes unreachable).
+            const here = duty.breaks.find(entry => entry.atMinute === ho.atMinute && entry.afterStopId === ho.stopId);
+            const kind = here ? here.kind : 'rest';
+            ho.kind = kind;
+            const kindLabel = kind === 'lunch' ? 'lunch' : kind === 'special' ? 'special break' : 'rest between parts';
+            notes.push('duty ' + duty.id + ': the driver changes at ' + stopLabel(ho.stopId) + ' during a '
+                + mins(ho.minutes) + '-min ' + kindLabel + ', so the change costs no minutes of its own');
         }
-        // 2. The shift limit, with the 12-hour opt-in stated rather than implied.
+        // 1. The shift limit, with the 12-hour opt-in stated rather than implied.
         if (exceeds(duty.spanMin, limits.maxShiftMin)) {
             let reason = 'duty ' + duty.id + ' spans ' + mins(duty.spanMin) + ' min, over the '
                 + limits.maxShiftMin + '-min shift limit by ' + mins(duty.spanMin - limits.maxShiftMin) + ' min';
@@ -1298,14 +1332,14 @@ export function buildDuties(blocks, rules = {}, options = {}) {
     return { duties, violations, verdict };
 }
 
-// в”Ђв”Ђ The report в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
+// ── The report ───────────────────────────────────────────────────
 
 /**
  * Everything 2.5.0 has to say about one route's day: the runs, which bus works them, which driver
  * works each duty, the hours that costs, and why any of it is illegal.
  *
  * `rules` is echoed as applied (defaults included) so a reader never has to guess a limit, and
- * `provenance` labels those numbers uncalibrated вЂ” they are this version's placeholders, not the
+ * `provenance` labels those numbers uncalibrated — they are this version's placeholders, not the
  * department's agreement.
  */
 export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options = {}) {
@@ -1350,7 +1384,8 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
         runs: built.runs,
         blocks,
         duties,
-        // Distinct physical buses, not stints: one bus can work several blocks in a day.
+        // Distinct physical buses. With no block cap a bus works exactly one block, so this equals
+        // `blocks.length`; the count is still taken from busId, because THAT is the definition.
         vehicles: new Set(blocks.map(block => block.busId)).size,
         drivers: duties.length,
         paidHours: paidMinutes / 60,
@@ -1360,12 +1395,10 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
         // The settings table, resolved from the SAME normalizeRules() output as `rules`: every
         // number the panel prints is applied, and every applied number is printed.
         ruleTable: table,
-        // R12's figure travels with its own provenance: a number a planner reads must never depend
-        // on remembering whether anybody typed it.
-        reliefStand: reliefStand(limits),
         // Continuous driving since the last real break, across the whole day.
         longestContinuousMin: duties.reduce((max, d) => Math.max(max, d.longestContinuousMin || 0), 0),
-        // The block boundary rule's own audit figure (the longest stint, not the driving clock).
+        // The longest single stint at the wheel (one block's work, not the driving clock). Kept as
+        // an audit figure; no block rule bounds it any more.
         longestStintMin: duties.reduce((max, d) => Math.max(max, d.longestStintMin || 0), 0),
         longestShiftMin: duties.reduce((max, d) => Math.max(max, d.spanMin || 0), 0),
         lunchCount: duties.reduce((sum, d) => sum + (d.lunches ? d.lunches.length : 0), 0),
@@ -1398,15 +1431,23 @@ function reportProvenance(built, limits) {
             badge: 'engine',
             detail: 'every limit here applies to a DUTY (a driver shift), not to a block (a vehicle stint): max shift bounds the day, max daily driving bounds the wheels turning inside it, and max continuous driving is the clock a short stand does not reset. A lunch is a lunch, never the special break.'
         },
-        reliefStand: {
-            badge: limits.reliefStandMin == null ? 'default' : 'typed',
-            detail: limits.reliefStandMin == null
-                ? `${DEFAULT_RELIEF_STAND_MIN} min, the placeholder the engine uses because no relief stand has been typed - a default, not a measurement`
-                : `${limits.reliefStandMin} min, typed in this workspace`
+        relief: {
+            badge: limits.reliefStops.length ? 'designated stop' : 'no relief point',
+            detail: 'a change of driver costs no minutes of its own: it rides on a stand the timetable '
+                + 'already gives (a lunch, the special break, or the rest between parts) and needs a '
+                + ' stand of at least ' + limits.lunchMinMin + ' min at a designated relief stop. A day '
+                + 'too long for one driver is split at such a stand. '
+                + (limits.reliefStops.length
+                    ? limits.reliefStops.length + ' relief point'
+                        + (limits.reliefStops.length === 1 ? '' : 's') + ' declared.'
+                    : 'No relief point is declared, so a change of driver is refused.')
         },
         rules: {
             badge: 'uncalibrated',
-            detail: '2.5.0 default shift rules (max shift 600, 12-hour opt-in off, continuous driving 270, special break 45, daily driving 540, rest 180, lunch 240/30-120, second lunch 480); the department has not supplied its own numbers yet, and the new settings are in-memory until a schema bump lets a workspace save them'
+            detail: '2.5.0 default shift rules (max shift 600, 12-hour opt-in off, continuous driving 270, '
+                + 'special break 45, daily driving 540, rest between parts 180, lunch 240/30-120, second '
+                + 'lunch 480); the department has not supplied its own numbers yet. They are saved with '
+                + 'the workspace (schema 21), so a figure typed in the panel is still there after a reload.'
         },
         paid: {
             badge: 'assumption',

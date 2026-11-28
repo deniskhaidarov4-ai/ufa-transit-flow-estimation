@@ -1360,8 +1360,9 @@ function renderObservedVsPredicted(data) {
 // ── Calibration · Vehicles: the fleet the timetable and the duty engine derive ──
 // The owner asked for the fleet the model actually produces as a list a planner can read. One row is
 // one PHYSICAL BUS: `vehicles` in duties.dutyReport() is the distinct `busId` over the block
-// partition assignBlocks() built, and one bus can work several blocks (at maxBlockMin) and appear in
-// more than one duty (a declared split shift). Nothing here is a second fleet, a second block
+// partition assignBlocks() built. Since schema 21 a block is the whole of a bus's day (no time cap),
+// so one bus is one block, but a bus may still appear in more than one duty (a declared split shift).
+// Nothing here is a second fleet, a second block
 // partition or a second head count: the plan, the blocks, the duties and the per-departure loads are
 // the existing functions' own output, and this section only groups them by bus and prints them.
 //
