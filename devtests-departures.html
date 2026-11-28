@@ -234,6 +234,41 @@ async function run() {
         return `starts at a2 (index 1), departs ${run.departureMinute} · a1 sees none, a2 onward sees it`;
     });
 
+    await record("an end stop is a run start/end without being a block boundary", () => {
+        const route = {
+            ...ROUTE_MID,
+            stopRefs: [{ id: "a1" }, { id: "a2", isEndStop: true }, { id: "a3" }, { id: "b1", isEndStop: true }],
+            blockBoundaries: [],
+            service: { base: { mode: "timetable", departures: [420], span: [420, 1380], vehicleId: "v1" }, byDayType: {} }
+        };
+        const choices = boundaryChoices(route);
+        assert(choices.startChoices.includes("a2"), `an end stop must be a From choice, got ${choices.startChoices.join(',')}`);
+        assert(choices.endChoices.includes("a2"), `an end stop must be a To choice, got ${choices.endChoices.join(',')}`);
+        assert(!(choices.declared || []).includes("a2"), "an end stop must not become a block boundary");
+        const spec = normalizeService({ mode: "timetable", departures: [420], departureStarts: ["a2"], departureEnds: ["b1"], span: [420, 1380], vehicleId: "v1" });
+        const checked = validateService(spec, { route });
+        assert(checked.errors.length === 0, `an end-stop start must validate, got ${checked.errors.join('; ')}`);
+        return "a2 is a From/To stop and validates without a boundary mark";
+    });
+
+    await record("the stand at an end stop is derived from the two departure times", () => {
+        const route = state.operators.Op.routes["Route Loop"];
+        const before = route.service.base.departures;
+        try {
+            route.service.base.departures = [400, 415];
+            mount("Route Loop");
+            const inputs = cells();
+            assert(inputs.length === 2, "two departures must give two time cells, got " + inputs.length);
+            typeInto(inputs[1], "06:55");
+            const note = host.textContent || "";
+            assert(/Stands at end stops, derived/.test(note), "the editor must show the derived stand");
+            assert(/15 min/.test(note), "two runs 15 minutes apart must show a 15-min stand: " + note.slice(0, 300));
+        } finally {
+            route.service.base.departures = before;
+        }
+        return "15-min stand derived at c1 from 06:40 arrival and 06:55 departure";
+    });
+
     await record("a run ending early serves nothing after its end", () => {
         const offsets = stopOffsetsOfRoute(ROUTE_MID).offsets;
         const track = midRoute(ROUTE_MID, { departures: [420], departureEnds: ["a2"] });

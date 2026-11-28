@@ -473,8 +473,9 @@ export function normalizeRouteBoundaries(route) {
 }
 
 // Repair a timetable run's start/end against the route that owns it. The arrays are parallel to
-// departures; a value that is not a declared boundary (or the route's own first/last stop) becomes
-// null, and an end at or upstream of its start is dropped to null. Nothing here invents a number.
+// departures; a value that is not an end stop, a declared boundary, or the route's own first/last
+// stop becomes null, and an end at or upstream of its start is dropped to null. Nothing here invents
+// a number.
 function repairServiceSpans(route, spec) {
     if (!spec || typeof spec !== 'object') return;
     if (spec.mode !== 'timetable') {
@@ -488,6 +489,9 @@ function repairServiceSpans(route, spec) {
     const position = new Map();
     ids.forEach((id, index) => { if (!position.has(id)) position.set(id, index); });
     const declared = new Set(Array.isArray(route.blockBoundaries) ? route.blockBoundaries.map(String) : []);
+    // End stops are run starts/ends in their own right; requiring a block-boundary mark for them
+    // would turn a turn-around point into an interior service entry, which it is not.
+    const endStops = new Set(refs.filter(ref => ref.isEndStop).map(ref => String(ref.id)));
     const first = ids[0];
     const last = ids[ids.length - 1];
     const departures = Array.isArray(spec.departures) ? spec.departures : [];
@@ -498,8 +502,8 @@ function repairServiceSpans(route, spec) {
     for (let i = 0; i < departures.length; i++) {
         const rawStart = typeof rawStarts[i] === 'string' ? rawStarts[i].trim() : null;
         const rawEnd = typeof rawEnds[i] === 'string' ? rawEnds[i].trim() : null;
-        let start = rawStart && position.has(rawStart) && (rawStart === first || declared.has(rawStart)) ? rawStart : null;
-        let end = rawEnd && position.has(rawEnd) && (rawEnd === last || declared.has(rawEnd)) ? rawEnd : null;
+        let start = rawStart && position.has(rawStart) && (rawStart === first || endStops.has(rawStart) || declared.has(rawStart)) ? rawStart : null;
+        let end = rawEnd && position.has(rawEnd) && (rawEnd === last || endStops.has(rawEnd) || declared.has(rawEnd)) ? rawEnd : null;
         if (start && end && ids.lastIndexOf(end) <= position.get(start)) end = null;
         starts.push(start);
         ends.push(end);

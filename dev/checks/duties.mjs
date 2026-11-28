@@ -227,13 +227,30 @@ check('a block built from mid-route runs starts and ends at their own stops and 
     });
 });
 
-check('the old plan is refused where it breaks the shift rules', () => {
+check('a full timetable is never rewritten by the break planner', () => {
+    // Owner's ruling: in full-timetable mode the editor REPORTS compliance; it does not move a
+    // departure to manufacture a stand. The timetable's own departure minutes must come back
+    // untouched, with zero generated breaks, even when the day would otherwise owe a lunch.
+    return withFixture(TIMES, () => {
+        const route = loopRoute();
+        const service = { mode: 'timetable', departures: [400, 500, 600], span: [400, 600] };
+        const report = dutyReport(route, service, RULES);
+        assert.equal(report.serviceMode, 'timetable', 'the report must know the timetable is fixed');
+        assert.equal(report.autoBreaksPlaced, 0, 'a fixed timetable gets no generated breaks');
+        assert.deepEqual(report.runs.map(run => run.startMinute), [400, 500, 600],
+            'no departure minute was moved to manufacture a stand');
+        assert.ok(report.duties.length >= 1, 'the timetable is still judged for compliance');
+        return 'three departures unchanged · 0 generated breaks · compliance still reported';
+    });
+});
+
+check('a generated day gets legal stands instead of an illegal plan', () => {
     return withFixture(TIMES, () => {
         const report = dutyReport(loopRoute(), LOOP_SERVICE, RULES);
-        assert.equal(report.ok, false, 'the 6:00-22:00 plan cannot be worked inside the new rules');
-        assert.ok(/over the 270-min continuous driving limit/.test(reasonsOf(report)),
-            'continuous driving is named: ' + reasonsOf(report));
-        return 'refusals in the verdict, not hidden in a per-block split';
+        assert.equal(report.ok, true, 'the engine placed the stands the day needs: ' + reasonsOf(report));
+        assert.ok(report.autoBreaksPlaced > 0, 'a generated service must have moved departures to place stands');
+        assert.equal(report.runs.length, 10, 'placing a stand adds no departure and removes none');
+        return report.autoBreaksPlaced + ' stands placed, still 10 departures, verdict green';
     });
 });
 

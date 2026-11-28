@@ -495,6 +495,7 @@ function emptyRuns(reason, window) {
         cycleMinutes: null,
         window,
         serviceSource: null,
+        serviceMode: null,
         departuresPerDay: 0,
         reason
     };
@@ -639,6 +640,9 @@ export function buildRuns(route, service, options = {}) {
         cycleMinutes,
         window,
         serviceSource: resolved.source,
+        // The pattern provenance (base/dayType) is NOT the service mode. The break planner must
+        // know whether departures are generated (headway/fleet) or hand-written (timetable).
+        serviceMode: resolved.spec.mode || null,
         departuresPerDay: expanded.out.length,
         reason: null
     };
@@ -1374,6 +1378,79 @@ export function buildDuties(blocks, rules = {}, options = {}) {
 
 // ── The report ───────────────────────────────────────────────────
 
+// Move one run and its stop times later. Only planGeneratedBreaks uses this.
+function shiftRunLater(run, minutes) {
+    if (!run || !(minutes > 0)) return;
+    run.startMinute += minutes;
+    run.endMinute += minutes;
+    if (Number.isFinite(run.departureMinute)) run.departureMinute += minutes;
+    for (const time of Array.isArray(run.stopTimes) ? run.stopTimes : []) {
+        if (Number.isFinite(time.arriveMinute)) time.arriveMinute += minutes;
+        if (Number.isFinite(time.departMinute)) time.departMinute += minutes;
+    }
+}
+
+/**
+ * A generated service (headway or fleet) has no hand-typed timetable to protect, so the duty engine
+ * is allowed to PUT a lunch into it. A full timetable is the planner's own text and is never edited
+ * here: its compliance is only reported.
+ *
+ * The placement is conservative and visible in the runs it returns:
+ *   - only a block longer than the lunch threshold is touched;
+ *   - the stand sits at a run boundary, where the bus is actually waiting, and must be a real stand
+ *     the timetable already gives — the planner never invents a stop or a pause;
+ *   - the chosen run and every later run OF THAT BLOCK move later by exactly the minutes the stand
+ *     lacks, so the bus really stands for a legal lunch instead of the report inventing one.
+ * The block list is built ONCE and kept: re-partitioning after a move could dissolve the stand that
+ * was just placed, leaving a report that claims a break no bus ever takes.
+ */
+function planGeneratedBreaks(runs, limits) {
+    const working = Array.isArray(runs) ? runs.slice() : [];
+    const blocks = assignBlocks(working, limits);
+    let placed = 0;
+    for (const block of blocks) {
+        const duration = block.endMinute - block.startMinute;
+        if (!(duration > limits.lunchThresholdMin)) continue;
+        // Enough stands that every duty the block splits into can still hold a lunch and a second
+        // lunch. A 1041-min bus day is four breaks: the split then lands on a stand, and each of
+        // the two duties has another stand inside it. Placing only one break would leave the first
+        // duty just over the lunch threshold with nothing to eat.
+        const breaks = Math.max(0, Math.ceil(duration / limits.lunchThresholdMin) - 1);
+        let previousIndex = 0;
+        for (let n = 1; n <= breaks; n++) {
+            const target = block.startMinute + (duration * n) / (breaks + 1);
+            let index = -1;
+            for (let i = previousIndex + 1; i < block.runs.length; i++) {
+                const run = block.runs[i];
+                if (run.startMinute < target) continue;
+                // A lunch may sit at ANY stand the timetable gives, not only at a designated
+                // driver-change point: reliefStops governs a change of DRIVER, not the meal.
+                index = i;
+                break;
+            }
+            if (index <= 0) continue;
+            previousIndex = index;
+            // One stand, both obligations: place the LONGER of the lunch and special-break minima, so
+            // the meal also resets the continuous-driving clock. A 30-min stand would satisfy the
+            // lunch rule and leave a 45-min special break still owed at the same point in the day.
+            const targetStand = Math.max(limits.lunchMinMin, limits.specialBreakMin);
+            const stand = Math.max(0, block.runs[index].startMinute - block.runs[index - 1].endMinute);
+            if (stand >= targetStand) continue;
+            if (stand > limits.lunchMaxMin) continue;
+            const add = targetStand - stand;
+            if (!(add > 0)) continue;
+            for (let i = index; i < block.runs.length; i++) shiftRunLater(block.runs[i], add);
+            const last = block.runs[block.runs.length - 1];
+            block.endMinute = last.endMinute;
+            block.endStopId = last.endStopId;
+            block.spreadMinutes = block.endMinute - block.startMinute;
+            block.blockMinutes = Math.max(0, block.spreadMinutes);
+            placed += 1;
+        }
+    }
+    return { runs: working, blocks, placed };
+}
+
 /**
  * Everything 2.5.0 has to say about one route's day: the runs, which bus works them, which driver
  * works each duty, the hours that costs, and why any of it is illegal.
@@ -1384,9 +1461,25 @@ export function buildDuties(blocks, rules = {}, options = {}) {
  */
 export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options = {}) {
     const limits = normalizeRules(rules);
+    const built = buildRuns(route, service, options);
+
+    // A GENERATED service has no planner sitting in front of it, so its own route shape supplies the
+    // relief points: every designated end stop and every declared block boundary is a place the bus
+    // can legally change driver. Without this an empty checklist would make every generated day
+    // unsplittable, and the engine would report a 600-min shift it was never allowed to divide.
+    // A FULL TIMETABLE is not augmented: there the checklist is the planner's declaration, and the
+    // report must say "no relief point" rather than invent one.
+    if (built.serviceMode !== 'timetable') {
+        for (const ref of Array.isArray(route?.stopRefs) ? route.stopRefs : []) {
+            if (ref && ref.id && ref.isEndStop && !limits.reliefStops.includes(ref.id)) limits.reliefStops.push(ref.id);
+        }
+        for (const id of Array.isArray(route?.blockBoundaries) ? route.blockBoundaries : []) {
+            if (id && !limits.reliefStops.includes(id)) limits.reliefStops.push(id);
+        }
+    }
+
     const appliedRules = { ...limits, reliefStops: limits.reliefStops.slice() };
     const table = dutyRuleTable(limits).rows;
-    const built = buildRuns(route, service, options);
 
     if (built.reason) {
         return {
@@ -1414,7 +1507,15 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
         };
     }
 
-    const blocks = assignBlocks(built.runs, limits);
+    // Headway and fleet are GENERATED services: the duty engine may move a departure later to make
+    // a legal lunch, because there is no hand-written timetable to contradict. A full timetable is
+    // the planner's own text; it is never moved here, only judged below.
+    let autoBreak = { placed: 0, blocks: null };
+    if (built.serviceMode !== 'timetable') {
+        autoBreak = planGeneratedBreaks(built.runs, limits);
+        built.runs = autoBreak.runs;
+    }
+    const blocks = autoBreak.blocks || assignBlocks(built.runs, limits);
     const { duties, violations, verdict } = buildDuties(blocks, limits, options);
     const paidMinutes = duties.reduce((sum, duty) => sum + duty.paidMin, 0);
     const drivenMinutes = duties.reduce((sum, duty) => sum + duty.drivingMin, 0);
@@ -1448,6 +1549,11 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
         forcedWaitMin: duties.reduce((sum, d) => sum + (d.forcedWaitMin || 0), 0),
         turnaroundMinutes: limits.turnaroundMin == null ? built.turnaroundMinutes : limits.turnaroundMin,
         window: built.window,
+        // How many stands this generated timetable had to move a departure to create. Zero in full
+        // timetable mode by definition: that mode is judged, never edited.
+        autoBreaksPlaced: autoBreak.placed,
+        serviceSource: built.serviceSource,
+        serviceMode: built.serviceMode,
         verdict,
         provenance: reportProvenance(built, limits)
     };

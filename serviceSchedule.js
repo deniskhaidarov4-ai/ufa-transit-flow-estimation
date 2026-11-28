@@ -24,6 +24,7 @@
 // demand, capacity levels or the map.
 
 import { timeToMinutes, minutesToTime, snapMinutes, MINUTES_PER_DAY, DEFAULT_FLAT_WINDOW } from './demandProfiles.js';
+import { endStopIds } from './stopDwell.js';
 
 export const SERVICE_MODES = ['headway', 'timetable', 'fleet'];
 export const DEFAULT_SERVICE_SPAN = [DEFAULT_FLAT_WINDOW[0], DEFAULT_FLAT_WINDOW[1]];
@@ -458,17 +459,21 @@ export function validateService(service, context = {}) {
         ids.forEach((id, index) => { if (!position.has(id)) position.set(id, index); });
         const declared = new Set((Array.isArray(route.blockBoundaries) ? route.blockBoundaries : [])
             .map(id => String(id || '')).filter(id => position.has(id)));
-        const allowedStart = (id) => id === ids[0] || declared.has(id);
-        const allowedEnd = (id) => id === ids[ids.length - 1] || declared.has(id);
+        // A run may start or finish at any designated END STOP without that stop being marked as a
+        // block boundary. The two are different ideas: end stops are where the route turns, block
+        // boundaries are the interior points where a bus enters or leaves service.
+        const ends = new Set(endStopIds(route).filter(id => position.has(id)));
+        const allowedStart = (id) => id === ids[0] || ends.has(id) || declared.has(id);
+        const allowedEnd = (id) => id === ids[ids.length - 1] || ends.has(id) || declared.has(id);
         for (let i = 0; i < svc.departures.length; i++) {
             const minute = minutesToTime(svc.departures[i]);
             const start = svc.departureStarts[i] || null;
             const end = svc.departureEnds[i] || null;
             if (start != null && !allowedStart(start)) {
-                errors.push(`the run at ${minute} starts at ${start}, which is neither the route's first stop nor a declared block boundary`);
+                errors.push(`the run at ${minute} starts at ${start}, which is not an end stop, the route's first stop or a declared block boundary`);
             }
             if (end != null && !allowedEnd(end)) {
-                errors.push(`the run at ${minute} ends at ${end}, which is neither the route's last stop nor a declared block boundary`);
+                errors.push(`the run at ${minute} ends at ${end}, which is not an end stop, the route's last stop or a declared block boundary`);
             }
             if (start != null && end != null && position.has(start) && position.has(end)) {
                 const from = position.get(start);

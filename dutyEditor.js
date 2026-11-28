@@ -507,6 +507,16 @@ function foldableListHtml(items, limit = 8) {
     return `<ul style="margin:4px 0 0 16px;padding:0;">${head}${tail}</ul>${fold}`;
 }
 
+function autoBreakHtml(report) {
+    if (!report || !(report.autoBreaksPlaced > 0)) return '';
+    const count = plural(report.autoBreaksPlaced, 'stand', 'stands');
+    return '<div class="hint small" style="color:#664d03;background:#fff3cd;border:1px solid #ffecb5;border-radius:5px;padding:6px 8px;margin-bottom:6px;">'
+        + '🍽️ <b>This is a generated timetable (headway or fleet).</b> To meet the lunch and special-break rules the engine '
+        + 'placed ' + count + ' and moved that run and the rest of its block later, so a driver can actually take them. The runs table below shows the moved times. '
+        + 'A <b>full timetable</b> is never edited this way: that mode only reports whether the schedule complies.'
+        + '</div>';
+}
+
 function verdictHtml(report) {
     const notes = Array.isArray(report.verdict && report.verdict.notes) ? report.verdict.notes : [];
     const noteList = notes.length
@@ -531,6 +541,7 @@ function verdictHtml(report) {
                 ✅ <b>The engine covers this route inside these rules.</b> ${plural(report.runs.length, 'run', 'runs')} worked by
                 ${plural(report.blocks.length, 'block', 'blocks')} and ${plural(report.duties.length, 'duty', 'duties')}, with no violation.
                 ${noteList}
+                ${autoBreakHtml(report)}
             </div>`;
     }
     const reasons = report.violations.map(v => `<li>${escapeHtml(v.reason)}</li>`);
@@ -539,6 +550,7 @@ function verdictHtml(report) {
             be done, with the reasons it breaks a limit — the minutes are named so the size of the breach is visible:
             ${foldableListHtml(reasons)}
             ${noteList}
+            ${autoBreakHtml(report)}
         </div>`;
 }
 

@@ -30,6 +30,7 @@ import { saveWorkspace } from './persistence.js';
 import { resolveService } from './operatingModel.js';
 import { normalizeService, validateService, expandDepartures, expectedWaitMinutes, departureSlotOf, timeAtStopOf } from './serviceSchedule.js';
 import { routeCycleMinutes, stopOffsetsOfRoute } from './vehiclePositions.js';
+import { endStopIds } from './stopDwell.js';
 import { timeToMinutes, minutesToTime, DEFAULT_FLAT_WINDOW } from './demandProfiles.js';
 import { openScheduleEditor } from './scheduleEditor.js';
 
@@ -97,14 +98,19 @@ export function boundaryChoices(route) {
     const track = stopOffsetsOfRoute(route);
     const firstId = refs.length ? refs[0].id : null;
     const lastId = refs.length ? refs[refs.length - 1].id : null;
+    const ends = endStopIds(route).filter(id => id && track.stopIds.includes(id));
     if (!track || track.stopIds.length < 2) {
-        return { usable: false, firstId, lastId, startChoices: firstId ? [firstId] : [], endChoices: lastId ? [lastId] : [], stopIds: [], offsets: [] };
+        return { usable: false, firstId, lastId, startChoices: firstId ? [firstId] : [], endChoices: lastId ? [lastId] : [], endStopIds: ends, declared: [], stopIds: [], offsets: [] };
     }
+    // END STOPS ARE NOT BLOCK BOUNDARIES. They are the stops a run naturally turns at, and a
+    // timetable may start or finish a run there without the planner marking anything. A boundary
+    // is a different thing: an interior stop where a bus enters or leaves service. Keeping the two
+    // lists apart is what lets a route whose shifts start away from its terminus still be described.
     const declared = (Array.isArray(route.blockBoundaries) ? route.blockBoundaries : [])
         .filter(id => id && id !== firstId && id !== lastId && track.stopIds.includes(id));
-    const startChoices = [firstId, ...declared];
-    const endChoices = [lastId, ...declared];
-    return { usable: true, firstId, lastId, startChoices, endChoices, stopIds: track.stopIds, offsets: track.offsets };
+    const runStarts = [...new Set([firstId, ...ends, ...declared])].filter(Boolean);
+    const runEnds = [...new Set([lastId, ...ends, ...declared])].filter(Boolean);
+    return { usable: true, firstId, lastId, startChoices: runStarts, endChoices: runEnds, endStopIds: ends, declared, stopIds: track.stopIds, offsets: track.offsets };
 }
 
 // The clock offset of a stop, taken from the same array buildTrack uses. `kind` decides which
@@ -275,9 +281,15 @@ function renderRows(current, choices) {
     }
     const startIds = choices && choices.usable ? choices.startChoices : [choices && choices.firstId].filter(Boolean);
     const endIds = choices && choices.usable ? choices.endChoices : [choices && choices.lastId].filter(Boolean);
+    const roleLabel = (id, role) => {
+        if (id === (role === 'start' ? choices.firstId : choices.lastId)) {
+            return role === 'start' ? ' (first stop)' : ' (last stop)';
+        }
+        if ((choices.endStopIds || []).includes(id)) return ' (end stop)';
+        return ' (boundary)';
+    };
     const option = (id, selected, role) => '<option value="' + escapeHtml(id) + '"' + (id === selected ? ' selected' : '') + '>' +
-        escapeHtml(stopName(id)) + (id === (role === 'start' ? choices.firstId : choices.lastId)
-            ? (role === 'start' ? ' (first stop)' : ' (last stop)') : ' (boundary)') + '</option>';
+        escapeHtml(stopName(id)) + roleLabel(id, role) + '</option>';
     return times.map((text, index) => {
         const startId = current.starts[index] || choices.firstId;
         const endId = current.ends[index] || choices.lastId;
@@ -287,7 +299,7 @@ function renderRows(current, choices) {
             const at = choices.stopIds.lastIndexOf(id);
             const bad = Number.isFinite(startAt) && Number.isFinite(at) && at <= startAt;
             return '<option value="' + escapeHtml(id) + '"' + (id === endId ? ' selected' : '') + (bad ? ' disabled' : '') + '>' +
-                escapeHtml(stopName(id)) + (id === choices.lastId ? ' (last stop)' : ' (boundary)') + (bad ? ' — not after From' : '') + '</option>';
+                escapeHtml(stopName(id)) + roleLabel(id, 'end') + (bad ? ' — not after From' : '') + '</option>';
         }).join('');
         const unserved = unservedWords(choices, current.starts[index], current.ends[index]);
         const spanNote = unserved.length
@@ -342,6 +354,44 @@ function selectActiveRoute(key) {
     return false;
 }
 
+// The stands at end stops are NOT a field. They are the gap between the arrival of one run and the
+// departure of the next at the same stop, both read from the times the planner typed. Editing a
+// departure therefore moves the stand with it; there is no second number to keep in step.
+function standsNote(current, choices) {
+    if (current.derived || !choices || !choices.usable) return '';
+    const groups = new Map();
+    const early = [];
+    const slots = current.slots || [];
+    for (let i = 0; i + 1 < slots.length; i++) {
+        const endId = (current.ends && current.ends[i]) || choices.lastId;
+        const startId = (current.starts && current.starts[i + 1]) || choices.firstId;
+        if (endId !== startId) continue;
+        const arrive = timeAtStopOf(slots[i], offsetForStop(choices, endId, 'end'));
+        const depart = timeAtStopOf(slots[i + 1], offsetForStop(choices, startId, 'start'));
+        if (!Number.isFinite(arrive) || !Number.isFinite(depart)) continue;
+        const stand = depart - arrive;
+        if (stand < 0) { early.push({ id: endId, stand }); continue; }
+        const group = groups.get(endId) || { id: endId, count: 0, min: stand, max: stand };
+        group.count += 1;
+        group.min = Math.min(group.min, stand);
+        group.max = Math.max(group.max, stand);
+        groups.set(endId, group);
+    }
+    if (!groups.size && !early.length) return '';
+    const parts = [...groups.values()].map(g => {
+        const range = g.min === g.max ? Math.round(g.min) + ' min' : Math.round(g.min) + '–' + Math.round(g.max) + ' min';
+        return stopName(g.id) + ': ' + range + ' (×' + g.count + ')';
+    });
+    const trouble = early.length
+        ? ' <b style="color:#842029;">Warning: ' + early.length + ' next departure leaves before the previous run arrives at '
+          + early.map(e => stopName(e.id)).filter((v, i, a) => a.indexOf(v) === i).map(escapeHtml).join(', ') + '.</b>'
+        : '';
+    return '<div class="hint small" style="margin-top:4px;">Stands at end stops, derived from the times above: '
+        + (parts.length ? escapeHtml(parts.join(' · ')) : 'none')
+        + '. A stand is the gap between one run\'s arrival and the next run\'s departure at that stop; it is not a separate field, so changing a time changes the stand.'
+        + trouble + '</div>';
+}
+
 function renderDepartures(draft, ui) {
     const key = draft.selectedKey;
     const current = draft.routeState[key];
@@ -352,15 +402,16 @@ function renderDepartures(draft, ui) {
     const isDerived = current.derived;
     const defaultFrom = choices.startChoices.includes(draft.fromStopId) ? draft.fromStopId : choices.firstId;
     const defaultTo = choices.endChoices.includes(draft.toStopId) ? draft.toStopId : choices.lastId;
-    const declared = (Array.isArray(entry.route.blockBoundaries) ? entry.route.blockBoundaries : [])
-        .filter(id => id && choices.stopIds.includes(id) && id !== choices.firstId && id !== choices.lastId);
+    const declared = choices.declared || [];
+    const ends = choices.endStopIds || [];
     const usedIds = new Set();
     for (const id of [...(current.starts || []), ...(current.ends || [])]) if (id) usedIds.add(id);
     const unusedDeclared = declared.filter(id => !usedIds.has(id));
-    const staleIds = [...usedIds].filter(id => id !== choices.firstId && id !== choices.lastId && !declared.includes(id));
+    const staleIds = [...usedIds].filter(id => id !== choices.firstId && id !== choices.lastId
+        && !declared.includes(id) && !ends.includes(id));
     const warningLines = [];
     for (const id of unusedDeclared) warningLines.push('Block boundary ' + stopName(id) + ' is declared, but no run starts or ends there.');
-    for (const id of staleIds) warningLines.push('A run uses ' + stopName(id) + ', which is not a declared block boundary (it will be dropped to the route\'s own first/last stop on save).');
+    for (const id of staleIds) warningLines.push('A run uses ' + stopName(id) + ', which is neither an end stop nor a declared block boundary (it will be dropped to the route\'s own first/last stop on save).');
     const warnings = warningLines.length ? '<div class="hint small" style="color:#8a6d3b;">⚠️ ' + escapeHtml(warningLines.join(' ')) + '</div>' : '';
     const spanOptions = (ids, selected) => ids.map(id => '<option value="' + escapeHtml(id) + '"' + (id === selected ? ' selected' : '') + '>' + escapeHtml(stopName(id)) + '</option>').join('');
 
@@ -381,11 +432,14 @@ function renderDepartures(draft, ui) {
           ' and end at <select data-field="draft-end" data-index="-1">' + spanOptions(choices.endChoices, defaultTo) + '</select>' +
           ' — the time you type is the time at that FROM stop.</div>'
         : '<div class="hint small">This route has no drivable stop clock yet, so every run is shown full-route.</div>';
-    const boundaryNote = declared.length
-        ? '<div class="hint small">Block boundaries on this route: ' + declared.map(stopName).map(escapeHtml).join(', ') +
-          '. The first and last stop are always usable and need no mark.</div>'
+    const boundaryNote = (declared.length || ends.length)
+        ? '<div class="hint small">' +
+          (ends.length ? 'End stops (usable without a mark): ' + ends.map(stopName).map(escapeHtml).join(', ') + '. ' : '') +
+          (declared.length ? 'Interior block boundaries: ' + declared.map(stopName).map(escapeHtml).join(', ') + '. ' : '') +
+          'The route first and last stop are always usable too. End stops are NOT block boundaries; a boundary is an interior stop where a bus enters or leaves service.</div>'
         : '<div class="hint small">No interior block boundaries are marked. Add one on the route stop list (the B mark) to let a run start or end mid-route.</div>';
 
+    const standNote = standsNote(current, choices);
     const derivedBanner = isDerived ? (
         '<div class="hint small" style="border-left:3px solid #6c757d;padding:6px 8px;margin:6px 0;">' +
             'These times are DERIVED from the ' + escapeHtml(current.spec.mode) + ' service above' +
@@ -404,6 +458,7 @@ function renderDepartures(draft, ui) {
         <div class="hint small" style="margin:4px 0 2px;">Times are the slot at the route's first stop; each row's time is the clock at its own From stop.</div>
         ${legRows}
         ${derivedBanner}
+        ${standNote}
         ${warnings}
         <table class="dep-table" style="margin-top:6px;">
             <thead><tr><th style="width:38px;">#</th><th>From</th><th>Leaves From</th><th>To</th><th style="width:110px;">Row</th></tr></thead>
