@@ -408,7 +408,17 @@ async function run() {
         assert(chips.length === 2, `both end stops must be offered, got ${chips.length}`);
         const far = chips.find(el => !/first stop/.test(el.textContent));
         assert(far, "the far terminus chip must be labelled as the alternative");
+        const farName = far.textContent.replace(/\(first stop\)/g, "").trim();
         far.click();
+        // The heading names the start point IN FORCE. It used to print the route's first stop no matter
+        // which chip was selected, so with both ends offered the pane contradicted itself (owner's
+        // item: a departure time must be settable at either end — and the pane must say where it is).
+        const heading = () => {
+            const modal = host.querySelector("#departureEditorModal");
+            const line = [...modal.querySelectorAll("div.hint")].find(el => /^Departures from\b/.test(el.textContent.trim()));
+            return line ? line.textContent.replace(/\s+/g, " ").trim() : "";
+        };
+        assert(heading().includes(farName), `the heading must name the chosen start point (${farName}), it reads "${heading()}"`);
         saveButton().click();
         const refs = state.operators.Op.routes["Route A"].stopRefs.map(r => r.id).join(",");
         assert(refs === "a3,a2,a1", `runs must now start at a3, stop order is ${refs}`);
@@ -452,6 +462,36 @@ async function run() {
         back.dispatchEvent(new Event("change", { bubbles: true }));
         assert(values()[0] === "05:55", `the unsaved 05:55 must still be there, got ${values()[0]}`);
         return "05:55 survives a switch to Route B and back";
+    });
+
+    // ── The selector and the active route are one thing (owner, 2026-02-20) ──
+    await record("the route selector in this table writes the app's active route, and follows it when it moves", () => {
+        state.activeRouteName = "Route A";
+        mount("Route A");
+        const picker = () => host.querySelector("#departureRouteSelect");
+        assert(picker() && picker().value === "Op||Route A", `the table must open on the route it was opened for, got ${picker() && picker().value}`);
+
+        // Writing: choosing a route here goes through window.selectRoute — the ONE setter the sidebar, the
+        // map popup and the sub-view bar use — instead of a private selection that changes nothing else.
+        const wrote = [];
+        const previous = window.selectRoute;
+        window.selectRoute = (op, rte) => { wrote.push(op + "||" + rte); };
+        try {
+            commit(picker(), "Op||Route B");
+        } finally {
+            window.selectRoute = previous;
+        }
+        assert(wrote.length === 1, `picking a route must set the active route exactly once, got ${wrote.length}`);
+        assert(wrote[0] === "Op||Route B", `the active route must be the one picked, got ${wrote[0]}`);
+
+        // Reading: when the app selects another route, this table follows on the notification rather than
+        // keeping a stale second selection — that is what tabEditors.js calls after a route change.
+        state.activeRouteName = "Route Loop";
+        assert(ui.followActiveRoute() === true, "a changed active route must move the table");
+        assert(picker() && picker().value === "Op||Route Loop", `the selector must show the active route, got ${picker() && picker().value}`);
+        assert(ui.followActiveRoute() === false, "asking again must be a no-op, not a second repaint");
+        state.activeRouteName = "Route A";
+        return "write → selectRoute(Op, Route B) once · read → the table follows Route Loop, then stops";
     });
 
     const failed = results.filter(r => !r.ok);

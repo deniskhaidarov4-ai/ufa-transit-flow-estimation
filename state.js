@@ -54,7 +54,8 @@ export { POI_CATEGORIES };
 //      byte-identically); every save from this version on writes the key, empty for a blank one.
 //      See observations.js for the shape and the rules.
 // v17 = the department's SHIFT RULES become workspace data (2.5.0). `dutyRules` holds
-//      { maxDrivingMin, maxSpreadMin, breakMin, breakAfterMin, reliefStops: [stopId, ...] } and is
+//      { maxDrivingMin, maxSpreadMin, breakMin, breakAfterMin, reliefStops: [stopId, ...] }
+//      (the v17-v19 shape; v20 replaces it with the ten applied settings - see the v20 note) and is
 //      read only by the duties engine (duties.js), through the Duties & shifts view. INERT for the
 //      model: nothing in the demand chain, the allocation, the capacity report or the level
 //      projection reads it, so a workspace loaded through this step produces exactly the numbers it
@@ -76,6 +77,7 @@ export { POI_CATEGORIES };
 //      and the editor shows its own 10-minute default). Both are NULL placeholders: the engine reads
 //      them in a later slice, so a workspace loaded through this step produces exactly the numbers it
 //      produced before, and a payload without them keeps not having a value rather than acquiring one.
+//      (v20 keeps reliefStandMin, which v18's editor applies, and DROPS maxGapMin as retired.)
 // v19 = the two figures and the one choice a planner types on the ROUTES tab stop being session state
 //      (owner, 2026-02-20: "our Cost assumptions fallback must be saved in the workspace").
 //      (a) `costAssumptions` is the FALLBACK pair `{ costPerVehicleKm: null, farePerPassenger: null }`,
@@ -89,7 +91,27 @@ export { POI_CATEGORIES };
 //      stays the map's own selection; an empty object is the honest state for a fresh workspace.
 //      Neither key is read by the model: a workspace loaded through this step computes the numbers it
 //      computed before, which is what makes it arithmetic-neutral.
-export const SCHEMA_VERSION = 19;
+// v20 = THE SHIFT RULE SET BECOMES SAVED DATA (owner, 2026-02-20: the ten settings "are USER
+//      SETTINGS: a planner must be able to change them and find them again after reload"). Before
+//      this step duties.js applied the ten from its own DEFAULT_DUTY_RULES and the Duties & shifts
+//      panel printed them READ-ONLY, because v17's block had no slot for them; a figure typed into
+//      any other surface would have died on reload. `dutyRules` now stores, in the engine's reading
+//      order:
+//          { maxShiftMin, allow12hUrban, maxContinuousDrivingMin, specialBreakMin,
+//            maxDailyDrivingMin, maxRestBetweenPartsMin, lunchThresholdMin, lunchMinMin,
+//            lunchMaxMin, secondLunchAfterMin, maxBlockMin,
+//            reliefStops, blockStops, reliefStandMin }
+//      Every value is the figure duties.normalizeRules() RESOLVED (720 only with the opt-in, lunch
+//      inside 30-120 with min <= max, junk repaired to the default), never a raw copy of what a form
+//      held, so the panel that prints the value and the engine that applies it cannot disagree.
+//      ABSENT STAYS ABSENT: a payload with no block gains none, and hydration.js reads that as null =
+//      "the planner has not typed the department's figures yet". The four RETIRED keys (maxDutyMin,
+//      breakMin, breakAfterMin, maxGapMin) are no longer stored: v17-v19 carried them for byte-shape
+//      stability while the engine already ignored them, and a persisted key that no surface prints is
+//      a key that lies about being a rule. No model number moves: nothing in the demand chain, the
+//      allocation, the capacity report or the level projection reads the block, and the engine reads
+//      the same settings through the same normaliser it always used.
+export const SCHEMA_VERSION = 20;
 
 /** The persisted deterrence shape a brand-new workspace starts with (no peak typed yet). */
 export function defaultDeterrence() {
@@ -225,12 +247,14 @@ export const state = {
     // what makes the schema bump arithmetic-neutral. Never persisted with a model-derived figure in
     // it — `provenance` is always 'observed'. Read/write only through observations.js.
     observations: {},
-    // v17: the department's shift rules, or NULL when nobody has typed them yet — null is the honest
-    // "uncalibrated" state, and it is what an older payload loads as (the migration does not invent
-    // the key). Read it only through `normalizeRules()` from duties.js, which fills the engine's own
-    // defaults, so a null workspace still runs on DEFAULT_DUTY_RULES in memory and nothing here
-    // repeats those numbers. Never holds a derived block, duty or hour: duties.js recomputes them
-    // from the rules every time they are asked for, so a stale plan can never be persisted.
+    // v17/v20: the department's shift rules, or NULL when nobody has typed them yet — null is the
+    // honest "uncalibrated" state, and it is what an older payload loads as (the migration does not
+    // invent the key). Read it only through `normalizeRules()` from duties.js, which fills the
+    // engine's own defaults, so a null workspace still runs on DEFAULT_DUTY_RULES in memory and
+    // nothing here repeats those numbers. Since v20 the block stores the TEN APPLIED SETTINGS plus
+    // maxBlockMin, the two stop lists and reliefStandMin (see the v20 note above); the four retired
+    // keys are gone. Never holds a derived block, duty or hour: duties.js recomputes them from the
+    // rules every time they are asked for, so a stale plan can never be persisted.
     dutyRules: null,
     // v18: per-route pricing, keyed `opKey||routeKey` -> { costPerVehicleKm?, farePerPassenger? }.
     // EMPTY MEANS UNPRICED, and that is not the same as priced at zero: the Routes tab's cost column

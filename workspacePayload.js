@@ -78,12 +78,16 @@ export function buildWorkspacePayload() {
         allocationSensitivity: state.allocationSensitivity ?? 5,
         _migratedBeta0_2_3_1: state._migratedBeta0_2_3_1 || false
     };
-    // v17: the department's shift rules, written ONLY once somebody has typed them. A blank or
-    // untouched workspace must not claim figures nobody entered — that is what keeps an older file's
+    // v17/v20: the department's shift rules, written ONLY once somebody has typed them. A blank or
+    // untouched workspace must not claim figures nobody entered - that is what keeps an older file's
     // byte-identical load honest, and it is why the key is conditional here rather than always
-    // present like `observations`. Normalised on the way out through the engine's own rule
-    // normaliser, so an editor bug cannot persist a limit the duties engine would refuse. Derived
-    // blocks and duties are never written: they are recomputed from these rules on every read.
+    // present like `observations`. Since v20 the block carries the TEN SHIFT SETTINGS (max shift, the
+    // 12-hour opt-in, continuous/daily driving, special break, rest between parts, lunch threshold and
+    // window, second lunch) beside maxBlockMin, the two stop lists and reliefStandMin, so a planner's
+    // change survives a reload. Normalised on the way out through the engine's own rule normaliser,
+    // so an editor bug cannot persist a limit the duties engine would refuse (or a 720-min shift with
+    // the opt-in off, or a lunch outside 30-120). Derived blocks and duties are never written: they
+    // are recomputed from these rules on every read.
     const dutyRules = normalizeDutyRules(state.dutyRules, routeStopIdsIn(state.operators));
     if (dutyRules) payload.dutyRules = dutyRules;
     // v18: per-route pricing, written the same conditional way and for the same reason. A workspace

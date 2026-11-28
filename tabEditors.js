@@ -84,7 +84,9 @@ function remount(key, ctx) {
     const host = document.getElementById(def.host);
     if (!host) return;
     const editor = def.open(host, ctx || context());
-    if (editor) mounted.set(key, { editor, routeKey: def.perRoute ? routeSignature() : '' });
+    // The route a mount was built for, whether or not it is a per-route editor: a selector that reads
+    // the active route still has to be told when that route moves.
+    if (editor) mounted.set(key, { editor, routeKey: routeSignature() });
 }
 
 /**
@@ -101,9 +103,26 @@ export function syncActiveEditors(tab, subview) {
     if (!def) return;
     const host = document.getElementById(def.host);
     if (!host) return;
-    const routeKey = def.perRoute ? routeSignature() : '';
+    const routeKey = routeSignature();
     const current = mounted.get(key);
-    if (current && current.routeKey === routeKey && current.editor?.overlay?.isConnected) return;
+    if (current && current.editor?.overlay?.isConnected) {
+        if (current.routeKey === routeKey) return;
+        if (def.perRoute) { remount(key, context()); return; }
+        // A view that carries its OWN route selector (Route service) must not keep a second, older
+        // selection: its selector is the app's active route (owner, 2026-02-20), so the app selecting
+        // another route repaints the panel on that route. The draft is per route and stays intact, so
+        // typed service values survive; nothing is written to the workspace.
+        current.routeKey = routeKey;
+        try {
+            // followActiveRoute is the view's own answer (it knows whether its selector is the active
+            // route); refresh is the fallback for a view that only has to repaint.
+            if (typeof current.editor.followActiveRoute === 'function') current.editor.followActiveRoute();
+            else current.editor.refresh?.();
+        } catch (e) {
+            console.error('The view did not follow the active route:', e);
+        }
+        return;
+    }
     remount(key, context());
 }
 

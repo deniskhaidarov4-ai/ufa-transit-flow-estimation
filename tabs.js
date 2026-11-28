@@ -3509,9 +3509,32 @@ function tabNeedsData(tab, subview) {
 // demandwiring.js) must stay dynamic so a shell-only page never loads them. It is dispatched from the
 // same place as every other tab, so one caller still decides what is on screen.
 
+// ── The Segment sub-view paints from the ACTIVE ROUTE, on demand ────────────────
+// #segmentsTable is render.js's table: recalculateModel() is the ONE renderer of both segment lists
+// and it already reads state.activeOperatorName/activeRouteName when it paints. What was missing is a
+// paint on the paths that change the active route or deliver the figures for it — the view kept
+// whatever the last unrelated repaint had left, i.e. the previous route's links. There is no new state
+// here to keep in step: the drawer is asked to draw, and it reads the active route while drawing.
+export function repaintSegmentLoadView() {
+    if (typeof window === 'undefined') return false;
+    const paint = window.recalculateModel;
+    if (typeof paint !== 'function') return false;
+    try {
+        paint();
+        return true;
+    } catch (e) {
+        console.error('The segment load view could not be repainted:', e);
+        return false;
+    }
+}
+
 function renderActiveData(data, force) {
     const view = currentSubview();
-    if (_activeTab === 'routes') { renderRouteTable(data); return; }
+    if (_activeTab === 'routes') {
+        renderRouteTable(data);
+        if (view === 'segment') repaintSegmentLoadView();
+        return;
+    }
     if (_activeTab === 'stops') { renderStopAnswers(data); return; }
     if (_activeTab === 'stats') {
         if (view === 'pivot') { renderStatsFilters(data); buildPivot(force); }
@@ -3666,6 +3689,10 @@ function scheduleRefresh() {
         // v19: the selector and the two saved figures are repainted with the view, so a workspace
         // switch or a route rename cannot leave a stale choice or a stale rate on screen.
         renderSubviewRouteBar();
+        // A hosted editor that carries the route selection follows the active route as well: an
+        // editor still describing the previous route is the same "two selections" bug as a selector
+        // that ignores the active one. Idempotent — nothing happens while the route is unchanged.
+        syncActiveEditors(_activeTab, currentSubview());
         refreshCostAssumptions();
         if (_activeTab === 'map') _animationPanel?.refresh?.();
         else ensureTabData(true);

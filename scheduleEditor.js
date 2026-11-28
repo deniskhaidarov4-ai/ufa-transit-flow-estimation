@@ -16,9 +16,9 @@
 import { state } from './state.js';
 import { normalizeService, serviceStats, validateService, expectedWaitMinutes, MIN_HEADWAY_MIN, expandDepartures, fleetHeadwayMinutes } from './serviceSchedule.js';
 import { routeFleet } from './busKinematics.js';
-import { routeCycleMinutes } from './vehiclePositions.js';
+import { routeCycleMinutes, serviceDayWindow } from './vehiclePositions.js';
 import { routeDwell, describeDwell, setStopDwell, DEFAULT_DWELL_MINUTES, MAX_DWELL_MINUTES, stopsMarkedAsEnd } from './stopDwell.js';
-import { SLOT_MINUTES, timeToMinutes, minutesToTime, DEFAULT_FLAT_WINDOW } from './demandProfiles.js';
+import { SLOT_MINUTES, MINUTES_PER_DAY, timeToMinutes, minutesToTime, DEFAULT_FLAT_WINDOW } from './demandProfiles.js';
 import { findVehicle, normalizeTargetLevel, resolveService } from './operatingModel.js';
 import { segmentRows, applySegmentTime, routesSharingLink } from './routeProfile.js';
 import { openEditor, editorHostHint } from './editorShell.js';
@@ -159,6 +159,8 @@ export function openScheduleEditor(preselect = null, options = {}) {
 
         if (act === 'select-route') {
             draft.selectedKey = target.dataset.key;
+            // The app's ONE active route follows the picker, so the map and the other views do too.
+            selectActiveRoute(target.dataset.key);
             ui.refresh();
         } else if (act === 'set-mode') {
             current.service.mode = target.dataset.mode;
@@ -243,7 +245,67 @@ export function openScheduleEditor(preselect = null, options = {}) {
         ui.refresh();
     });
 
+    // THE APP'S ACTIVE ROUTE MOVED — show that route, not the one this pane was opened on (owner,
+    // 2026-02-20: the picker here and the active route are one thing). Called by tabEditors.js when it
+    // sees the active route change under a mounted view; the per-route drafts stay, so typed values
+    // survive the switch.
+    ui.followActiveRoute = () => {
+        const key = activeRouteKey(draft);
+        if (!key || key === draft.selectedKey) return false;
+        draft.selectedKey = key;
+        ui.refresh();
+        return true;
+    };
+
     return ui;
+}
+
+// "SERVICE FROM … TO …" — the read-out under the span boxes.
+//
+// The owner's report (2026-02-20) is that the "to" here is the last DEPARTURE at the first end stop
+// and is therefore always early. Both boxes bound DEPARTURES (serviceSchedule.expandDepartures walks
+// minutes from span[0] to span[1]), so the figure they used to imply was the last bus to leave, not
+// the end of the service. The end of the service is the last ARRIVAL of the last run, from the one
+// clock the map drives (vehiclePositions.serviceDayWindow → buildTrack). Nothing is stored: this is a
+// read-out, so the span box keeps its meaning and no model number moves.
+//
+// The second end stop appears here too, with the clock the planner already controls through the link
+// times and the standing time in this same view — so "the departure from the far end" is visible
+// instead of having to be derived by hand.
+function serviceDayLine(route, svc, cycleMinutes) {
+    const day = serviceDayWindow(route, svc);
+    const nameOf = (stopId) => (state.stopDatabase && state.stopDatabase[stopId] && state.stopDatabase[stopId].name) || stopId || '?';
+    const clock = (minute) => {
+        const value = Math.round(Number(minute));
+        if (!Number.isFinite(value)) return '—';
+        // A run that ends at or past midnight is a real time to a passenger: 24:00 is the model's
+        // arithmetic, not a clock. Say "00:00 next day" instead of a number no timetable prints.
+        return value >= MINUTES_PER_DAY ? `${minutesToTime(value - MINUTES_PER_DAY)} next day` : minutesToTime(value);
+    };
+    if (!day) {
+        const hasDepartures = expandDepartures(svc, { cycleMinutes }).out.length > 0;
+        const why = hasDepartures
+            ? 'this route has no drivable path yet, so when its last run ends cannot be computed'
+            : 'this service expands to no departures, so there is no last run to follow';
+        return `<div class="hint small" id="serviceDayReadout">Service end — <b>—</b> ${escapeHtml(why)}.</div>`;
+    }
+    const farEnds = day.endStops
+        .filter(stop => stop.stopId !== day.endStopId)
+        .map(stop => `at ${escapeHtml(nameOf(stop.stopId))} it arrives ${clock(stop.arriveMin)} and leaves ${clock(stop.departMin)}${stop.standMinutes ? ` after ${Math.round(stop.standMinutes)} min standing` : ''}`)
+        .join('; ');
+    // A route that returns to its first stop is a LOOP, and "leaves Stop 1 … reaches Stop 1" is a
+    // sentence a planner has to decode. Say it as the round trip it is; a one-way run keeps the two
+    // names and the direction of travel.
+    const loop = day.firstStopId === day.endStopId;
+    const lastRun = loop
+        ? `the last bus leaves ${escapeHtml(nameOf(day.firstStopId))} at ${clock(day.lastDeparture)} and is back there at ${clock(day.lastArrival)}`
+        : `the last bus leaves ${escapeHtml(nameOf(day.firstStopId))} at ${clock(day.lastDeparture)} and reaches ${escapeHtml(nameOf(day.endStopId))} at ${clock(day.lastArrival)}`;
+    return `<div class="hint small" id="serviceDayReadout" style="margin:-2px 0 8px;">
+        Service runs <b>${clock(day.firstDeparture)} → ${clock(day.lastArrival)}</b>: ${lastRun}
+        (${Math.round(day.travelMinutes)} min ${loop ? 'round trip' : 'run'}, ${day.runCount} departure${day.runCount === 1 ? '' : 's'}).
+        ${farEnds ? `On the way, ${farEnds}. ` : ''}The two boxes above are the last <b>departure</b> window —
+        the service ends when the last bus <b>arrives</b>.
+    </div>`;
 }
 
 // The route's own end stops, with the time the vehicle stands at each. No end stops means no
@@ -305,6 +367,30 @@ function cycleFor(route) {
     if (!route) return null;
     const minutes = Number(routeCycleMinutes(route));
     return Number.isFinite(minutes) && minutes > 0 ? minutes : null;
+}
+
+// THE ROUTE PICKER AND THE ACTIVE ROUTE ARE ONE THING (owner, 2026-02-20) — the same rule the
+// departure table below follows: reading takes the active route, writing goes through
+// window.selectRoute, so this pane cannot describe a route the rest of the app is not on.
+function activeRouteKey(draft) {
+    const opKey = state.activeOperatorName;
+    const routeKey = state.activeRouteName;
+    if (!opKey || !routeKey) return '';
+    return draft.routes.some(r => r.opKey === opKey && r.routeKey === routeKey) ? `${opKey}||${routeKey}` : '';
+}
+
+function selectActiveRoute(key) {
+    const parts = String(key || '').split('||');
+    if (parts.length !== 2 || !parts[0] || !parts[1]) return false;
+    try {
+        if (typeof window !== 'undefined' && typeof window.selectRoute === 'function') {
+            window.selectRoute(parts[0], parts[1]);
+            return true;
+        }
+    } catch (e) {
+        console.error('Selecting the service route failed:', e);
+    }
+    return false;
 }
 
 function renderSchedule(draft) {
@@ -410,6 +496,7 @@ function renderSchedule(draft) {
                 <label class="field-label">to</label>
                 <input type="time" step="900" value="${minutesToTime(svc.span[1])}" data-field="span-to">
             </div>
+            ${serviceDayLine(entry.route, svc, cycleMinutes)}
 
             ${dwellTable(entry, dwell)}
             </div>

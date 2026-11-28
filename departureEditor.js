@@ -30,6 +30,7 @@ import { resolveService } from './operatingModel.js';
 import { normalizeService, validateService, expandDepartures, expectedWaitMinutes } from './serviceSchedule.js';
 import { routeCycleMinutes } from './vehiclePositions.js';
 import { timeToMinutes, minutesToTime, DEFAULT_FLAT_WINDOW } from './demandProfiles.js';
+import { endStopIds } from './stopDwell.js';
 import { openScheduleEditor } from './scheduleEditor.js';
 
 // A guard on what the DOM is asked to build: the model allows 2000 departures per direction, and a
@@ -93,7 +94,10 @@ export function runStartPoints(route) {
     const refs = Array.isArray(route && route.stopRefs) ? route.stopRefs.filter(r => r && r.id) : [];
     if (!refs.length) return [];
     const firstId = refs[0].id;
-    const ends = refs.filter(r => r.isEndStop).map(r => r.id);
+    // The SAME end-stop list the standing-time panel and the relief checklist read
+    // (stopDwell.endStopIds), so "the route has two ends" cannot be true in one view and false in
+    // the next — the owner's "Relief stops … (0 of 1 end stops chosen)" came from exactly that.
+    const ends = endStopIds(route);
     const candidates = ends.length ? [firstId, ...ends] : [firstId, refs[refs.length - 1].id];
     const seen = new Set();
     const out = [];
@@ -247,6 +251,35 @@ function renderRows(current) {
     }).join('');
 }
 
+// THE SELECTOR AND THE ACTIVE ROUTE ARE ONE THING (owner, 2026-02-20).
+//
+// This pane used to hold a private route choice: picking one here changed the table and nothing else,
+// and selecting another route anywhere else left the table on the old one. Both halves are the same
+// bug — two selections where the app has one. So reading is "the active route wins" (below), and
+// writing goes through window.selectRoute — the setter the sidebar, the map popup and the sub-view bar
+// already use — so the map and every other view follow this selector instead of ignoring it.
+function activeRouteKey(draft) {
+    const opKey = state.activeOperatorName;
+    const routeKey = state.activeRouteName;
+    if (!opKey || !routeKey) return '';
+    const key = opKey + '||' + routeKey;
+    return draft.routes.some(r => r.opKey === opKey && r.routeKey === routeKey) ? key : '';
+}
+
+function selectActiveRoute(key) {
+    const parts = String(key || '').split('||');
+    if (parts.length !== 2 || !parts[0] || !parts[1]) return false;
+    try {
+        if (typeof window !== 'undefined' && typeof window.selectRoute === 'function') {
+            window.selectRoute(parts[0], parts[1]);
+            return true;
+        }
+    } catch (e) {
+        console.error('Selecting the departure route failed:', e);
+    }
+    return false;
+}
+
 function renderDepartures(draft, ui) {
     const key = draft.selectedKey;
     const current = draft.routeState[key];
@@ -272,8 +305,13 @@ function renderDepartures(draft, ui) {
     // bug the owner reported (2026-02-20: "the Start point button is inactive"). Render it disabled and
     // say why, instead of offering a control that cannot act.
     const singleStart = starts.length < 2;
+    // The start point IN FORCE — the planner's pick, else the route's first stop — computed once and
+    // used by both the heading and the chips, so "Departures from …" cannot keep naming the route's
+    // first stop after the run has been moved to the other end (owner, 2026-02-20: both ends must be
+    // usable, and a heading that contradicts the selected chip is the same two-answers bug).
+    const activeStart = starts.find(point => point.id === (draft.startStopId || starts[0]?.id)) || starts[0] || null;
     const startChips = starts.map(point => {
-        const active = (draft.startStopId || starts[0]?.id) === point.id;
+        const active = Boolean(activeStart && activeStart.id === point.id);
         const title = singleStart
             ? 'This route has one start point, so every run already starts here'
             : (point.isRouteStart ? 'Runs already start here' : 'Reverses the route stop order on save so runs start here');
@@ -303,7 +341,7 @@ function renderDepartures(draft, ui) {
             <select id="departureRouteSelect" style="min-width:240px;">${routeOptions}</select>
             <span class="hint small">${escapeHtml(current.spec.mode)} · ${escapeHtml(summary(current.times, current.spec))}</span>
         </div>
-        <div class="hint small" style="margin:4px 0 2px;">Departures from <b>${escapeHtml(starts[0] ? starts[0].name : '?')}</b></div>
+        <div class="hint small" style="margin:4px 0 2px;">Departures from <b>${escapeHtml(activeStart ? activeStart.name : '?')}</b></div>
         ${legRows}
         ${derivedBanner}
         <table class="dep-table" style="margin-top:6px;">
@@ -437,6 +475,8 @@ export function openDepartureEditor(preselect = null, options = {}) {
             draft.selectedKey = target.value;
             const selected = draft.routes.find(r => r.opKey + '||' + r.routeKey === draft.selectedKey);
             draft.startStopId = (runStartPoints(selected.route)[0] || {}).id || null;
+            // Write the choice into the app's ONE active route, not into a private copy of it.
+            selectActiveRoute(target.value);
             redraw();
             return;
         }
@@ -563,6 +603,21 @@ export function openDepartureEditor(preselect = null, options = {}) {
         }
     });
 
+    // THE APP'S ACTIVE ROUTE MOVED — show that route (owner, 2026-02-20: the selector in this table IS
+    // the active route, so it cannot keep describing a route the app has left). Called by tabEditors.js
+    // when it notices the active route changed while this view is mounted, not on every render: the
+    // route this table was OPENED on is still an explicit argument (preselect), and the per-route
+    // drafts are untouched, so unsaved times survive the switch.
+    ui.followActiveRoute = () => {
+        const key = activeRouteKey(draft);
+        if (!key || key === draft.selectedKey) return false;
+        draft.selectedKey = key;
+        const picked = draft.routes.find(r => r.opKey + '||' + r.routeKey === key);
+        draft.startStopId = picked ? ((runStartPoints(picked.route)[0] || {}).id || null) : null;
+        redraw();
+        return true;
+    };
+
     refreshStatus();
     return ui;
 }
@@ -586,6 +641,18 @@ export function openServiceView(options = {}) {
     const table = openDepartureEditor(options.preselect || null, { host: tableHost, onCancel: remount, onSaved: remount });
     return {
         overlay: host,
+        // One view means one answer: both halves must move to the active route together, or the rules
+        // panel and the table below it would describe different routes.
+        refresh() {
+            try { rules?.refresh?.(); } catch (e) { console.error('The service rules did not repaint:', e); }
+            try { table?.refresh?.(); } catch (e) { console.error('The departure table did not repaint:', e); }
+        },
+        followActiveRoute() {
+            let moved = false;
+            try { moved = Boolean(rules?.followActiveRoute?.()) || moved; } catch (e) { console.error(e); }
+            try { moved = Boolean(table?.followActiveRoute?.()) || moved; } catch (e) { console.error(e); }
+            return moved;
+        },
         close() {
             try { rules?.close?.(); } catch (e) { /* already gone */ }
             try { table?.close?.(); } catch (e) { /* already gone */ }

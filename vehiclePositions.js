@@ -80,7 +80,7 @@ import { state } from './state.js';
 import { buildRoutePath } from './busKinematics.js';
 import { expandDepartures } from './serviceSchedule.js';
 import { roundSegmentMinutes } from './segmentTimes.js';
-import { dwellPauses } from './stopDwell.js';
+import { dwellPauses, endStopIds } from './stopDwell.js';
 import { MINUTES_PER_DAY } from './demandProfiles.js';
 import { getDistance } from './geo.js';
 
@@ -848,6 +848,64 @@ export function routeCycleMinutes(route, options = {}) {
         const track = runClockTrack(route, options);
         const cycle = Number(track && track.cycleMinutes);
         return Number.isFinite(cycle) && cycle > 0 ? cycle : null;
+    } catch (e) {
+        return null;
+    }
+}
+
+// "SERVICE FROM … TO …" — when a route's service actually begins and, above all, when it ENDS.
+//
+// The owner's report (2026-02-20): the read-out's "to" is the last DEPARTURE at the first end stop, so
+// it is systematically early by one run. It is not a rounding error, it is a category error: the
+// span's upper bound is the last minute a bus may LEAVE the first stop, and that bus is still out
+// there reaching the far end of its block. The end of the service is the LAST ARRIVAL of the LAST run,
+// in the clock a passenger reads — i.e. the one clock the map drives (buildTrack), the same one the
+// capacity rows and the markers print. Anything else would be a second timetable.
+//
+// Returns null (never 0) when there is nothing to describe — no drivable path, no departures — so the
+// caller prints an em dash with a reason instead of a service that appears to start at midnight.
+export function serviceDayWindow(route, service, options = {}) {
+    try {
+        const track = buildTrack(route, service, { ...options, fromMin: 0, toMin: MINUTES_PER_DAY });
+        const stops = track && Array.isArray(track.stops) ? track.stops : [];
+        if (stops.length < 2) return null;
+        const departures = (track.runs || [])
+            .map(run => Number(run.departureMinute))
+            .filter(Number.isFinite)
+            .sort((a, b) => a - b);
+        if (!departures.length) return null;
+        const travelMinutes = Math.max(0, Number(track.travelMinutes) || 0);
+        if (!(travelMinutes > 0)) return null;
+        const firstDeparture = departures[0];
+        const lastDeparture = departures[departures.length - 1];
+        // The ONE end stop of the run itself: the last stop of the stop list, whatever it is called.
+        // On a loop this is the stop the bus returns to; on a one-way run it is the far terminus.
+        const endStopId = stops[stops.length - 1].id;
+        // Every end stop the route marks, at its LAST call in the run — the time a passenger at that
+        // stop sees, and the time the planner can already set through the link times and the standing
+        // time in this same view (one run clock, not two fields).
+        const ends = [];
+        for (const stopId of endStopIds(route)) {
+            let at = -1;
+            stops.forEach((stop, index) => { if (stop.id === stopId) at = index; });
+            if (at < 0) continue;
+            ends.push({
+                stopId,
+                arriveMin: lastDeparture + stops[at].arriveMin,
+                departMin: lastDeparture + stops[at].departMin,
+                standMinutes: Math.max(0, stops[at].departMin - stops[at].arriveMin)
+            });
+        }
+        return {
+            firstDeparture,
+            lastDeparture,
+            lastArrival: lastDeparture + travelMinutes,
+            travelMinutes,
+            runCount: departures.length,
+            firstStopId: stops[0].id,
+            endStopId,
+            endStops: ends
+        };
     } catch (e) {
         return null;
     }

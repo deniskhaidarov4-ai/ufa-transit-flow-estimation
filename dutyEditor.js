@@ -5,14 +5,14 @@
 // breaking a limit. This module is the visible half — a modal opened from the route-insights panel —
 // and it does exactly two things:
 //
-//   1. RULES. The minute limits and the relief points become workspace data (schema v17/v18), so the
-//      verdict a planner reads is checkable against the numbers the department entered rather than
-//      against a constant buried in a file. The block is prefilled with what is in force and always
-//      badged UNCALIBRATED: until the department supplies its own figures, every number here is a
-//      2.5.0 placeholder, and the screen says so instead of presenting 270/600/30/240 as an agreement.
-//      Two rules are legal when nobody has typed them (max gap: no rule; relief stand: 10 minutes),
-//      and both say so where they are printed, because a default that reads as a measurement is the
-//      same failure as an uncalibrated figure that reads as an agreement.
+//   1. RULES. The department's SHIFT rule set (600 min, 12-hour opt-in, 270 continuous, 45 special
+//      break, 540 daily, 180 rest, lunch 240/30-120, second lunch 480), the block limit and the relief
+//      stand are workspace data (schema 20). Every one of them is a REAL input that saves through this
+//      editor's one mutator and is found again after a reload; the value printed beside each input is
+//      the figure the ENGINE resolved (duties.dutyRuleTable()), never a second copy, so the panel and
+//      the plan cannot disagree. Ranges are enforced, not trusted: a 720-min shift is refused unless
+//      the 12-hour opt-in is on, and the lunch window is 30-120 with min <= max. Every number is
+//      badged UNCALIBRATED until the department supplies its own figures.
 //
 //   2. THE PLAN. Runs → blocks → duties, the breaks, the driving and spread each duty costs, and the
 //      engine's verdict with its reasons.
@@ -23,28 +23,25 @@
 // the plan — a duty the planner would like to see is not a duty the timetable supports.
 //
 // WHAT THE MODEL REFUSES TO PRETEND:
-//   * `vehicles` is the BLOCK COUNT, not the fleet minimum. A one-way run is its own block (the bus
-//     disappears at the far end), so this figure is not the number of buses the cycle needs; that
-//     question belongs to busKinematics.routeFleet() and is answered there, once. The totals card says
-//     this in words, because a planner reading "vehicles: 12" beside a headway would otherwise assume
-//     it was a fleet.
+//   * `vehicles` counts DISTINCT PHYSICAL BUSES in the window, not the block count and not the fleet
+//     minimum: one bus may work several block stints, and a one-way run is its own block (the bus
+//     disappears at the far end). The fleet-minimum question belongs to busKinematics.routeFleet()
+//     and is answered there, once. The totals card says this in words.
 //   * A schedule that cannot be covered legally shows the REASON, never an empty table and never a
 //     filled-in rota. A route with no service shows that too — this module does not substitute a
 //     default timetable to have something to draw.
-//   * A driver change may only happen at a stop listed in `reliefStops`, and every stop of the route
-//     can be nominated — the picker is a foldable checklist of them (R12). A handover placed between
-//     two stops of a run SPLITS THE DRIVER'S DUTY, never the timetable: the bus keeps its own clock
-//     and the driver's day grows by the relief stand the change needs.
+//   * A driver change is needed only when the next block is a DIFFERENT BUS: staying in the same seat
+//     needs no relief stop. A change may only happen at a stop listed in `reliefStops`, and a handover
+//     costs the relief stand; it never moves the timetable.
 //   * Typing in a minute field must not destroy the field (R13). The live numbers are re-rendered
 //     into their own nodes — verdict, tables, totals — while the input the planner is typing in is
 //     left exactly where it is, caret and selection intact. A full re-render (which replaces the
 //     input) happens only when the view is mounted or saved.
-
-// R11 is the reason the table has TWO driving-side figures, and they belong to different clocks. The
-// "Between stands" column is the longest stretch of driving before the bus stood: any stand ends it,
-// so it is really a per-run figure, and the max-driving limit bounds it. The break-after rule is the
-// clock a short stand CANNOT reset, and it is what forces a break of `breakMin` — see the note text,
-// which names the limit it used so the two are never confused on screen.
+//
+// The duties table carries THREE driving-side figures, and they are different clocks. "Driving" is
+// the total wheels-turning inside the shift (maxDailyDrivingMin). "Continuous" is the longest stretch
+// since the last real break (maxContinuousDrivingMin; a short stand does not reset it). "Shift" is the
+// whole span on duty (maxShiftMin). A lunch is printed as a lunch, never as the special break.
 //
 // CANCEL IS FREE. The modal edits a DRAFT (editorShell's copy-then-commit rule): nothing reaches
 // `state.dutyRules` until Save, and Save writes the rules and the workspace together.
@@ -53,27 +50,46 @@ import { state } from './state.js';
 import { openEditor, resolveEditorHost, editorHostHint } from './editorShell.js';
 import { escapeHtml } from './utils.js';
 import { saveWorkspace } from './persistence.js';
-import { dutyReport, normalizeRules, DEFAULT_RELIEF_STAND_MIN } from './duties.js';
+import { dutyReport, dutyRuleTable, normalizeRules, DEFAULT_RELIEF_STAND_MIN, MAX_SHIFT_MIN, MAX_SHIFT_12H_MIN, LUNCH_RANGE } from './duties.js';
 import { normalizeDutyRules, routeStopIdsIn } from './workspaceMigrations.js';
 import { DEFAULT_PERIODS } from './periods.js';
+import { endStopIds } from './stopDwell.js';
 
-// The editable limits. `floor` is the engine's own minimum for that field (duties.js:
-// `asMinutes(value, fallback, min)` / `optionalMinutes(value, min)`), copied here ONLY so the editor
-// can refuse a value before it is silently replaced by the default. The value that is applied always
-// comes back from the engine's `normalizeRules()` and is echoed in `report.rules`, so the two can
-// never tell different stories.
+// EVERY setting THIS WORKSPACE saves (schema 20), in the engine's own reading order: the ten shift
+// settings first, then the block boundary rule and the optional relief stand. Each one is an input
+// that Save persists through normalizeDutyRules(); `floor` / `ceiling` / `allowed` are the engine's
+// own bounds, copied here ONLY so the editor can refuse a value BEFORE it is silently replaced by the
+// default. The applied value always comes back from `normalizeRules()` and is echoed in
+// `report.rules`, so the two can never tell different stories.
 //
-// `optional: true` means BLANK IS A LEGAL SETTING: maxGapMin unset means "no gap rule was typed" and
-// reliefStandMin unset means the engine's 10-minute placeholder. Neither may be presented as a pass.
+// `kind: 'checkbox'` is the one setting that is not a number: the 12-hour opt-in.
+// `optional: true` means BLANK IS A LEGAL SETTING: reliefStandMin unset means the engine's 10-minute
+// placeholder, and it may not be presented as a measurement.
 const RULE_FIELDS = [
-    { key: 'maxBlockMin', label: 'Max block', floor: 1, what: 'the longest stint of work one driver takes at a stretch; the bus starts a new block past it (180 is the owner\'s figure)' },
-    { key: 'maxDutyMin', label: 'Max duty', floor: 1, what: 'the SUM of blocks in one shift — a split shift is two blocks, and their total is what this bounds' },
-    { key: 'breakMin', label: 'Break length', floor: 0, what: 'a stand must be at least this long to be a real break and reset the break-after clock; 0 = no break rule' },
-    { key: 'breakAfterMin', label: 'Break after', floor: 0, what: 'driving allowed since the last real break — dormant while the block limit is the shorter clock; 0 = no break rule' },
-    { key: 'maxGapMin', label: 'Max gap', floor: 0, optional: true, placeholder: 'no rule',
-        what: 'the SPLIT: longest idle gap that may sit between the two blocks of one duty; blank = no split has been declared' },
+    { key: 'maxShiftMin', label: 'Max shift', floor: MAX_SHIFT_MIN, ceiling: MAX_SHIFT_12H_MIN, step: MAX_SHIFT_12H_MIN - MAX_SHIFT_MIN,
+        allowed: [MAX_SHIFT_MIN, MAX_SHIFT_12H_MIN],
+        what: `the longest a duty (one driver shift) may run, first on-duty minute to last arrival; ${MAX_SHIFT_MIN} min, or ${MAX_SHIFT_12H_MIN} only with the 12-hour opt-in` },
+    { key: 'allow12hUrban', label: '12-hour urban shift', kind: 'checkbox',
+        what: `the opt-in for the ${MAX_SHIFT_12H_MIN}-min urban shift; off unless this workspace turns it on` },
+    { key: 'maxContinuousDrivingMin', label: 'Max continuous driving', floor: 1,
+        what: 'driving since the last real break; a stand shorter than the special break keeps the clock running' },
+    { key: 'specialBreakMin', label: 'Special break', floor: 1,
+        what: 'the real break that resets the continuous-driving clock' },
+    { key: 'maxDailyDrivingMin', label: 'Max daily driving', floor: 1,
+        what: 'total driving inside one shift, whatever the breaks' },
+    { key: 'maxRestBetweenPartsMin', label: 'Max rest between parts', floor: 0,
+        what: 'the longest rest that may sit between two parts of one shift; longer is two duties' },
+    { key: 'lunchThresholdMin', label: 'Lunch threshold', floor: 0,
+        what: 'a shift longer than this needs a lunch' },
+    { key: 'lunchMinMin', label: 'Lunch minimum', floor: LUNCH_RANGE.min, ceiling: LUNCH_RANGE.max,
+        what: `the shortest lunch the scheduler may choose; a lunch is ${LUNCH_RANGE.min}-${LUNCH_RANGE.max} min` },
+    { key: 'lunchMaxMin', label: 'Lunch maximum', floor: LUNCH_RANGE.min, ceiling: LUNCH_RANGE.max,
+        what: `the longest lunch the scheduler may choose; a lunch is ${LUNCH_RANGE.min}-${LUNCH_RANGE.max} min` },
+    { key: 'secondLunchAfterMin', label: 'Second lunch after', floor: 0,
+        what: 'a shift longer than this needs a second lunch, from a different stand' },
+    { key: 'maxBlockMin', label: 'Max block', floor: 1, what: 'the longest stint of work a bus is planned as; a driver who stays with the bus carries on into the next block (180 is the owner\'s figure)' },
     { key: 'reliefStandMin', label: 'Relief stand', floor: 0, optional: true, placeholder: `${DEFAULT_RELIEF_STAND_MIN} (default)`,
-        what: `the stand a driver change needs; blank = the engine's ${DEFAULT_RELIEF_STAND_MIN}-min default (a placeholder, not a measurement)` }
+        what: `the stand a driver change needs when the next block is a different bus; blank = the engine's ${DEFAULT_RELIEF_STAND_MIN}-min default (a placeholder, not a measurement)` }
 ];
 
 function clockLabel(minutes) {
@@ -136,10 +152,17 @@ function normalizeWindowArg(raw) {
 // are where standing time already exists and a change therefore costs nothing.
 function routeStopChoices(route) {
     const refs = Array.isArray(route && route.stopRefs) ? route.stopRefs : [];
+    // WHICH stops are end stops is NOT this file's question: stopDwell.endStopIds() answers it for
+    // the standing-time panel and for the departure table's start points, and the owner's report
+    // (2026-02-20) is exactly what a second answer costs — "Relief stops … (0 of 1 end stops
+    // chosen)" on a route that has two. The bug was the dedupe below: it kept the FIRST occurrence
+    // of a stop and that occurrence's flag, and on a closed loop (A…W…A) the head carries no flag
+    // while the closing call does, so the marked end stop vanished and only the other one survived.
+    const ends = new Set(endStopIds(route));
     const seen = new Map();
     for (const ref of refs) {
         if (!ref || !ref.id || seen.has(ref.id)) continue;
-        seen.set(ref.id, { id: ref.id, isEndStop: Boolean(ref.isEndStop) });
+        seen.set(ref.id, { id: ref.id, isEndStop: ends.has(ref.id) });
     }
     return [...seen.values()];
 }
@@ -168,14 +191,23 @@ function draftFromStored(reliefChoices) {
     const applied = normalizeRules(state.dutyRules || {});
     const here = new Set(reliefChoices.map(choice => choice.id));
     return {
+        // The ten shift settings plus the block limit and the relief stand. The retired keys (maxDutyMin,
+        // breakMin, breakAfterMin, maxGapMin) are NOT here: schema 20 does not store them, no input
+        // prints them and nothing applies them.
         values: {
+            maxShiftMin: applied.maxShiftMin,
+            allow12hUrban: applied.allow12hUrban,
+            maxContinuousDrivingMin: applied.maxContinuousDrivingMin,
+            specialBreakMin: applied.specialBreakMin,
+            maxDailyDrivingMin: applied.maxDailyDrivingMin,
+            maxRestBetweenPartsMin: applied.maxRestBetweenPartsMin,
+            lunchThresholdMin: applied.lunchThresholdMin,
+            lunchMinMin: applied.lunchMinMin,
+            lunchMaxMin: applied.lunchMaxMin,
+            secondLunchAfterMin: applied.secondLunchAfterMin,
             maxBlockMin: applied.maxBlockMin,
-            maxDutyMin: applied.maxDutyMin,
-            breakMin: applied.breakMin,
-            breakAfterMin: applied.breakAfterMin,
             // null, not 0. Nothing typed is a different statement from a rule of zero, and the
             // engine's own normaliser keeps the difference.
-            maxGapMin: applied.maxGapMin,
             reliefStandMin: applied.reliefStandMin
         },
         reliefStops: applied.reliefStops.filter(id => here.has(id)),
@@ -186,54 +218,71 @@ function draftFromStored(reliefChoices) {
 }
 
 // One list of problems, shared by the banner (editorShell's validate) and by Save, so the button
-// being enabled and the save succeeding can never disagree.
+// being enabled and the save succeeding can never disagree. A value the engine would only CLAMP or
+// repair is refused here instead, with the reason, so nothing the planner typed is quietly replaced:
+// a refused Save persists nothing at all.
 function ruleProblems(values) {
     const out = [];
     for (const field of RULE_FIELDS) {
         const raw = values[field.key];
-        // A blank optional field is a setting, not a mistake: "no rule typed" is legal for max gap
-        // and "use the default" is legal for the relief stand.
+        if (field.kind === 'checkbox') {
+            if (typeof raw !== 'boolean') out.push(`${field.label} is a switch: it is either on or off.`);
+            continue;
+        }
+        // A blank optional field is a setting, not a mistake: "use the engine's default" is legal for
+        // the relief stand.
         if (field.optional && (raw === null || raw === undefined || raw === '')) continue;
         const n = Number(raw);
         if (!Number.isFinite(n) || n < field.floor) {
             out.push(`${field.label} must be a number of minutes of at least ${field.floor}.`);
+            continue;
         }
+        if (field.allowed && !field.allowed.includes(n)) {
+            out.push(`${field.label} must be ${field.allowed.join(' or ')} minutes: the department runs a ${MAX_SHIFT_MIN / 60}-hour shift, and a 12-hour one only as the opted-in urban case. ${MAX_SHIFT_12H_MIN} takes effect only with the 12-hour opt-in on.`);
+            continue;
+        }
+        if (field.ceiling !== undefined && n > field.ceiling) {
+            out.push(`${field.label} must be between ${field.floor} and ${field.ceiling} minutes; ${n} would not be saved.`);
+        }
+    }
+    // The one CROSS-FIELD rule: the 720-min ceiling exists only with the opt-in. The engine clamps it
+    // (normalizeRules), so a payload can never carry 720 with the opt-in off; here it is REFUSED with
+    // the reason rather than silently reduced, because the planner is the one who can turn it on.
+    const shift = Number(values.maxShiftMin);
+    if (shift === MAX_SHIFT_12H_MIN && values.allow12hUrban !== true) {
+        out.push(`${MAX_SHIFT_12H_MIN}-min shifts need the 12-hour urban opt-in: tick it, or set max shift back to ${MAX_SHIFT_MIN}.`);
+    }
+    // The second: the lunch is a RANGE, so its two ends must also be the right way round.
+    const lunchMin = Number(values.lunchMinMin);
+    const lunchMax = Number(values.lunchMaxMin);
+    if (Number.isFinite(lunchMin) && Number.isFinite(lunchMax) && lunchMin > lunchMax) {
+        out.push(`Lunch minimum (${lunchMin} min) must not be longer than lunch maximum (${lunchMax} min).`);
     }
     return out;
 }
 
-// Rules that would make a limit unreachable. NOT blocking: the engine applies them and reports what
-// they cost, and a department is allowed to set a spread limit tighter than its driving limit.
-// `applied: false` is for a blank limit: the engine did NOT check it, and saying "the engine applies
-// it" over an unset rule would turn an absence into a pass.
+// What the planner must know about the numbers in force. Every one of them is now saved with the
+// workspace, so there is no "this build cannot store it" statement left. NOT blocking: the engine
+// applies what it has and reports what it costs. `applied: false` marks a statement about an ABSENCE
+// (a blank relief stand), because saying "the engine applies it" over a number nobody entered would
+// turn an absence into a pass.
 function ruleAdvisories(values) {
     const out = [];
-    const gap = values.maxGapMin;
-    if (gap === null || gap === undefined || gap === '') {
-        out.push({
-            text: 'No maximum-gap rule is typed, so a shift whose runs sit far apart is not refused for a long idle gap — an unset limit, not a passed one.',
-            applied: false
-        });
-    }
+    const limits = normalizeRules(values);
     const block = Number(values.maxBlockMin);
-    const duty = Number(values.maxDutyMin);
-    const breakAfter = Number(values.breakAfterMin);
-    if (Number.isFinite(block) && Number.isFinite(duty) && duty < block) {
-        out.push({ text: 'Max duty is below max block, so a single stint could not fit in any shift — one of the two numbers is wrong.', applied: true });
+    if (Number.isFinite(block) && block >= limits.maxShiftMin) {
+        out.push({ text: 'Max block is at or above the shift limit, so the block boundary can never be the clock that ends a shift.', applied: true });
     }
-    if (Number.isFinite(duty) && Number.isFinite(block) && duty >= block * 3) {
-        out.push({ text: 'Max duty allows three or more full blocks, but a duty may only ever hold two (the split rule) — the ceiling will not be reached.', applied: true });
-    }
-    // The two limits are independent clocks, so "break after is above max driving" is not a
-    // contradiction and is not reported as one: a break-after clock accumulates across runs, and can
-    // come due long after every individual stretch was legal. Zero really does mean "no break rule",
-    // and saying so is the same honesty as the max-gap line above.
-    if (Number.isFinite(breakAfter) && breakAfter <= 0) {
+    const stand = values.reliefStandMin;
+    if (stand === null || stand === undefined || stand === '') {
         out.push({
-            text: 'Break after is 0, so no break is ever owed and the engine will not force one — an unset limit, not a passed one.',
+            text: `No relief stand is typed, so a driver change uses the engine's ${DEFAULT_RELIEF_STAND_MIN}-min default — a placeholder, not a measurement.`,
             applied: false
         });
     }
+    out.push(limits.allow12hUrban
+        ? { text: `12-hour urban shifts ARE opted in: a shift may run up to ${MAX_SHIFT_12H_MIN} min, and that is saved with this workspace.`, applied: true }
+        : { text: `12-hour urban shifts are not opted in: no shift longer than ${MAX_SHIFT_MIN} min can be produced here, and a ${MAX_SHIFT_12H_MIN}-min ask is refused rather than reduced.`, applied: true });
     return out;
 }
 
@@ -241,26 +290,72 @@ function ruleAdvisories(values) {
 // Everything below is presentation. The plan, the breaks, the violations and the verdict are the
 // engine's; nothing here recomputes any of them.
 
+// How a setting is shown in a sentence: minutes for a number, on/off for the opt-in.
+function shownValue(value) {
+    if (typeof value === 'boolean') return value ? 'on' : 'off';
+    return `${value} min`;
+}
+
+// The engine's verdict for one setting, from duties.dutyRuleTable() so this table cannot drift from
+// the code that judges the plan. The relief stand is not a limit in DUTY_RULE_SETTINGS (it is a
+// duration a driver change costs), so it gets the sentence the engine's own reader would give.
+function verdictFor(field, table) {
+    const row = table.rows.find(entry => entry.key === field.key);
+    if (row) return row.verdict;
+    return field.optional
+        ? `blank = the engine's ${DEFAULT_RELIEF_STAND_MIN}-min default; a typed figure is applied to every driver change.`
+        : field.what;
+}
+
+// ONE line, in the panel, saying which numbers are the engine's defaults and which ones a planner has
+// changed in this workspace. It is a READ-OUT (paintLive rewrites its node), so it follows a keystroke
+// without touching any input.
+function ruleSourceLine(values) {
+    const table = dutyRuleTable(values);
+    const changed = table.rows.filter(row => row.value !== row.default);
+    const defaulted = table.rows.filter(row => row.value === row.default);
+    const named = row => `${row.label.toLowerCase()} ${shownValue(row.value)}`;
+    const kept = defaulted.length
+        ? `Engine defaults still in force (uncalibrated): ${defaulted.map(named).join(', ')}.`
+        : 'Nothing here is still an engine default.';
+    const moved = changed.length
+        ? `Changed by a planner in this workspace: ${changed.map(named).join(', ')}.`
+        : 'No planner has changed one in this workspace yet.';
+    return `${kept} ${moved}`;
+}
+
+// Every saved setting is a REAL INPUT (schema 20): a number box for the minutes, a checkbox for the
+// 12-hour opt-in. The engine's verdict sits UNDER each control in its own <span>, so paintLive can
+// rewrite it on a keystroke without replacing the input the planner is typing in (R13).
 function rulesTableHtml(values) {
+    const table = dutyRuleTable(values);
     const rows = RULE_FIELDS.map(field => {
         const raw = values[field.key];
         const blank = raw === null || raw === undefined || raw === '';
-        // An empty optional field is a STATEMENT ("no rule typed", "use the default"), so it keeps
-        // its placeholder visible instead of being filled in with a number nobody entered.
+        // An empty optional field is a STATEMENT ("use the default"), so it keeps its placeholder
+        // visible instead of being filled in with a number nobody entered.
         const shown = blank ? '' : numberValue(raw);
         const placeholder = field.placeholder ? ` placeholder="${escapeHtml(field.placeholder)}"` : '';
         const optional = field.optional ? ' <span class="dim" style="font-size:11px;">(blank is a setting)</span>' : '';
+        const own = table.rows.find(entry => entry.key === field.key);
+        const defaultLine = own
+            ? `<div class="hint small" style="margin:0;background:none;border:none;padding:0;">default ${escapeHtml(shownValue(own.default))}</div>`
+            : '';
+        const control = field.kind === 'checkbox'
+            ? `<input id="dutyRule-${field.key}" data-field="${field.key}" type="checkbox"${raw === true ? ' checked' : ''} style="width:auto;"></td>`
+            : `<input id="dutyRule-${field.key}" data-field="${field.key}" type="number" min="${field.floor}"${field.ceiling !== undefined ? ` max="${field.ceiling}"` : ''} step="${field.step || 1}"
+                   value="${shown}"${placeholder} style="width:104px;"></td>`;
         // Two columns, explanation underneath: in the Routes pane the editor is ~285 px wide, and a
         // third column of prose there either wraps to a ribbon or forces a sideways scroll.
         return `<tr>
-        <td><label for="dutyRule-${field.key}">${escapeHtml(field.label)}</label>${optional}</td>
-        <td><input id="dutyRule-${field.key}" data-field="${field.key}" type="number" min="${field.floor}" step="1"
-                   value="${shown}"${placeholder} style="width:104px;"></td>
+        <td><label for="dutyRule-${field.key}">${escapeHtml(field.label)}</label>${optional}${defaultLine}</td>
+        <td>${control}
     </tr>
-    <tr><td colspan="2" class="hint small" style="margin:0;background:none;border:none;padding:0 0 6px;">${escapeHtml(field.what)}</td></tr>`;
+    <tr><td colspan="2" class="hint small" style="margin:0;background:none;border:none;padding:0 0 6px;">${escapeHtml(field.what)}
+        <div><span id="dutyVerdict-${field.key}">${escapeHtml(verdictFor(field, table))}</span></div></td></tr>`;
     }).join('');
     return `<table class="block-table">
-        <thead><tr><th>Limit</th><th>Minutes</th></tr></thead>
+        <thead><tr><th>Limit</th><th>Value</th></tr></thead>
         <tbody>${rows}</tbody>
     </table>`;
 }
@@ -347,45 +442,56 @@ function blockPickerHtml(draft, context) {
 }
 function dutiesTableHtml(report) {
     const limits = report.rules;
+    const cell = (over, text, title) => `<td${over ? ` style="color:#dc3545;font-weight:700;" title="${escapeHtml(title)}"` : ''}>${text}</td>`;
     const rows = report.duties.map(duty => {
-        const overBlock = (duty.longestContinuousMin || 0) > limits.maxBlockMin;
-        const overDuty = duty.dutyMinutes > limits.maxDutyMin;
+        const overDaily = (duty.drivingMin || 0) > limits.maxDailyDrivingMin;
+        const overContinuous = (duty.longestContinuousMin || 0) > limits.maxContinuousDrivingMin;
+        const overShift = (duty.spanMin || 0) > limits.maxShiftMin;
         const bits = [];
-        for (const b of duty.breaks) {
-            const went = Math.round(b.extendedByMin || 0);
-            bits.push(`${Math.round(b.minutes)} min at ${clockLabel(b.atMinute)} (${stopName(b.afterStopId)})`
-                + (b.forced ? ` — <b>forced</b>, +${went} min` : ''));
+        for (const lunch of duty.lunches || []) {
+            bits.push(`lunch ${Math.round(lunch.minutes)} min at ${clockLabel(lunch.atMinute)} (${stopName(lunch.afterStopId)})`
+                + (lunch.stoodMin > lunch.minutes ? ` of a ${Math.round(lunch.stoodMin)}-min stand` : ''));
         }
-        if (duty.breakOwed) bits.push('break owed — the break-after clock passed without a real break');
-        if (duty.gapMin) bits.push(`${Math.round(duty.gapMin)} min idle gap`);
+        if (duty.lunchOwed) {
+            bits.push(`lunch owed${duty.lunchRequired > 1 ? ' ×' + duty.lunchRequired : ''} — no stand of ${limits.lunchMinMin}-${limits.lunchMaxMin} min the timetable can give`);
+        }
+        for (const b of (duty.breaks || []).filter(entry => entry.kind === 'special')) {
+            bits.push(`special break ${Math.round(b.minutes)} min at ${clockLabel(b.atMinute)} (${stopName(b.afterStopId)})`);
+        }
+        if (duty.breakOwed && !duty.lunchOwed) {
+            bits.push(`special break owed — the continuous-driving clock passed ${limits.maxContinuousDrivingMin} min`);
+        }
+        for (const rest of duty.rests || []) {
+            if (rest.minutes > 0) bits.push(`rest ${Math.round(rest.minutes)} min at ${clockLabel(rest.atMinute)}`);
+        }
         if (duty.handover) {
             bits.push(`relief at ${stopName(duty.handover.stopId)}: stand ${Math.round(duty.handover.minutes)} min`
                 + (duty.handover.defaulted ? ' <span class="dim">(default)</span>' : ''));
         }
         if (!bits.length) bits.push('— none');
-        return `<tr${duty.breakOwed || overBlock || overDuty ? ' class="row-warn"' : ''}>
+        return `<tr${duty.breakOwed || overDaily || overContinuous || overShift ? ' class="row-warn"' : ''}>
             <td><b>${escapeHtml(duty.id)}</b></td>
-            <td>${escapeHtml(duty.block || '—')}</td>
+            <td>${escapeHtml((duty.blockIds || []).join(', ') || '—')}</td>
             <td>${escapeHtml(duty.runIds.join(', '))}</td>
             <td title="From when the driver is on duty (a relief stand can start it before the first departure)">${clockLabel(duty.startMinute)}</td>
             <td>${clockLabel(duty.endMinute)}</td>
-            <td>${Math.round(duty.drivingMin)} min</td>
-            <td${overBlock ? ' style="color:#dc3545;font-weight:700;" title="Over the max-block limit: the longest single stint"' : ''}>${Math.round(duty.longestContinuousMin || 0)} min</td>
-            <td${overDuty ? ' style="color:#dc3545;font-weight:700;" title="Over the duty limit: the sum of the blocks"' : ''}>${Math.round(duty.dutyMinutes)} min</td>
+            ${cell(overDaily, Math.round(duty.drivingMin) + ' min', 'Over the max daily driving limit (' + limits.maxDailyDrivingMin + ' min inside one shift)')}
+            ${cell(overContinuous, Math.round(duty.longestContinuousMin || 0) + ' min', 'Over the max continuous driving limit (' + limits.maxContinuousDrivingMin + ' min since a real break)')}
+            ${cell(overShift, Math.round(duty.spanMin || 0) + ' min', 'Over the max shift limit (' + limits.maxShiftMin + ' min)')}
             <td>${bits.join(' · ')}</td>
         </tr>`;
     }).join('');
     return `<div style="overflow-x:auto;"><table class="block-table">
         <thead><tr>
-            <th title="A duty is a DRIVER: the share of one block one person can work">Duty</th>
-            <th title="A block is one VEHICLE's work; a duty is a driver's share of it">Block</th>
+            <th title="A duty is a DRIVER shift">Duty</th>
+            <th title="A block is one VEHICLE stint; one shift may carry several">Block(s)</th>
             <th>Runs</th>
             <th title="From when the driver is on duty">From</th>
             <th title="Arrival at the last stop">To</th>
-            <th title="Wheels turning in total — NOT what the driving limit bounds">Driving</th>
-            <th title="The longest single stint. This is what the max-block limit bounds">Longest block</th>
-            <th title="The sum of the blocks in this duty, against the duty limit">Duty (sum)</th>
-            <th title="Breaks, forced stands, idle gaps and driver changes">Breaks &amp; relief</th>
+            <th title="Wheels turning in total, against the daily driving limit — breaks do not reduce it">Driving</th>
+            <th title="The longest stretch since a real (45-min) break, against the continuous-driving limit">Continuous</th>
+            <th title="The whole span on duty, against the max shift limit">Shift</th>
+            <th title="Lunches (chosen from real stands), special breaks, rests and driver changes">Lunch &amp; breaks</th>
         </tr></thead>
         <tbody>${rows}</tbody>
     </table></div>`;
@@ -478,14 +584,14 @@ function verdictHtml(report) {
 function totalsHtml(report) {
     return `<div class="metrics-grid">
             <div class="metric-card">
-                <div class="metric-label">Blocks (buses)</div>
+                <div class="metric-label">Buses (distinct)</div>
                 <div class="metric-value">${report.vehicles}</div>
-                <div class="hint small">one block = one vehicle's work in the window</div>
+                <div class="hint small">distinct physical buses in the window; one may work several block stints</div>
             </div>
             <div class="metric-card">
                 <div class="metric-label">Duties (drivers)</div>
                 <div class="metric-value">${report.drivers}</div>
-                <div class="hint small">one duty = one driver's share of a block</div>
+                <div class="hint small">one duty = one driver shift, however many blocks it threads</div>
             </div>
             <div class="metric-card">
                 <div class="metric-label">Paid hours</div>
@@ -499,11 +605,12 @@ function totalsHtml(report) {
             </div>
         </div>
         <div class="hint small" style="margin-top:2px;">
-            <b>Vehicles here is the block count, not the fleet minimum.</b> A run that ends somewhere other than where it
-            started cannot hand its bus to anything else, so every one-way run is its own block — this figure is how many
-            separate buses this timetable threads through the window, which is a different question from how many buses
-            the cycle needs. That second figure belongs to bus kinematics (peak of cycle ÷ headway) and is reported there,
-            not here, so there is only ever one fleet count.
+            <b>Vehicles here counts distinct physical buses, not the block count and not the fleet minimum.</b>
+            A run that ends somewhere other than where it started cannot hand its bus to anything else, so every
+            one-way run is its own block, and one bus may work several blocks in a day. This figure is how many
+            separate buses this timetable threads through the window — a different question from how many buses the
+            cycle needs. That second figure belongs to bus kinematics (peak of cycle ÷ headway) and is reported
+            there, not here, so there is only ever one fleet count.
         </div>`;
 }
 
@@ -533,7 +640,7 @@ function advisoriesHtml(values) {
     return ruleAdvisories(values).map(a =>
         `<div class="hint small">${a.applied ? '⚠️' : 'ℹ️'} ${escapeHtml(a.text)} <span class="dim">${a.applied
             ? 'Not blocking — the engine applies it and reports what it costs.'
-            : 'Not checked at all — type a number to switch the rule on.'}</span></div>`).join('');
+            : 'Stated so the absence is visible — the engine does not apply it as a limit.'}</span></div>`).join('');
 }
 
 function planSectionHtml(context, extras) {
@@ -570,6 +677,16 @@ function paintLive(body, draft, context, extras) {
     computeReport(draft, context, extras);
     const advisory = body.querySelector('#dutyAdvisoryHost');
     if (advisory) advisory.innerHTML = advisoriesHtml(draft.values);
+    // The rule verdicts and the defaults/changed line are read-outs too: ticking the 12-hour opt-in or
+    // typing a new lunch must change what the engine SAYS without rebuilding the control it is said
+    // beside (R13). Each verdict is its own <span>; the line is its own <div>.
+    const ruleTable = dutyRuleTable(draft.values);
+    for (const field of RULE_FIELDS) {
+        const node = body.querySelector(`#dutyVerdict-${field.key}`);
+        if (node) node.textContent = verdictFor(field, ruleTable);
+    }
+    const ruleSource = body.querySelector('#dutyRuleSourceHost');
+    if (ruleSource) ruleSource.textContent = ruleSourceLine(draft.values);
     const plan = body.querySelector('#dutyPlanHost');
     if (plan) plan.innerHTML = planSectionHtml(context, extras);
     const totals = body.querySelector('#dutyTotalsHost');
@@ -594,8 +711,8 @@ function renderDuties(draft, context, extras) {
 
     const uncalibrated = `<span class="pattern-badge warn" title="2.5.0 placeholders: the department has not supplied its own shift limits yet, so no figure on this screen is an agreement.">uncalibrated</span>`;
     const source = state.dutyRules
-        ? 'Saved in this workspace. These are the limits the engine applies — they are still <b>uncalibrated</b>: typed by a planner, not agreed with the department.'
-        : 'Nothing has been saved into this workspace yet, so these are the <b>engine\'s 2.5.0 defaults</b>, shown as placeholders — the department has not supplied its own shift figures.';
+        ? 'Saved in this workspace: <b>every number below</b> — the shift rule set, the block limit and the relief stand — plus the two stop lists. The verdict beside each one is the engine\'s own, for the value you see; <b>uncalibrated</b>, as no figure here is an agreement with the department.'
+        : 'Nothing has been saved into this workspace yet: every number below is the <b>engine\'s 2.5.0 defaults</b>, and a figure is saved with the workspace the first time a planner changes one. All of it is a placeholder until the department supplies its figures.';
 
     const rulesBlock = `<div class="capacity-block" style="margin-bottom:8px;">
         <div class="capacity-head">
@@ -603,6 +720,7 @@ function renderDuties(draft, context, extras) {
             ${uncalibrated}
         </div>
         <div class="hint small" style="margin:2px 0 4px;">${source}</div>
+        <div id="dutyRuleSourceHost" class="hint small" style="margin:0 0 4px;">${escapeHtml(ruleSourceLine(draft.values))}</div>
         ${rulesTableHtml(draft.values)}
         <div class="metric-label" style="margin-top:8px;">Relief stops (end stops only)</div>
         ${reliefPickerHtml(draft, context)}
@@ -670,9 +788,13 @@ export function openDutyEditor(options = {}) {
         return ruleProblems(draft.values);
     }
 
-    // Save = commit the draft into `state.dutyRules`, then save the workspace. Normalised through the
-    // schema's own normaliser (which delegates to the engine), so a persisted rule is always a rule
-    // the engine would apply; relief points chosen on OTHER routes are carried through untouched.
+    // Save = commit the draft into `state.dutyRules`, then save the workspace. A draft with a problem
+    // (a 720-min shift without the opt-in, a lunch outside 30-120 or with min > max, an empty
+    // required field) persists NOTHING: the first problem is returned for the banner, and the same
+    // list is what editorShell's validate uses, so an enabled button and a successful save cannot
+    // disagree. The rules are then normalised through the schema's own normaliser (which delegates to
+    // the engine), so a persisted rule is always a rule the engine would apply; relief points chosen
+    // on OTHER routes are carried through untouched.
     function commit() {
         const list = problems();
         if (list.length) return list[0];
@@ -688,7 +810,7 @@ export function openDutyEditor(options = {}) {
     const ui = openEditor({
         id: 'dutyEditorModal',
         title: '🧑‍✈️ Duties & shifts',
-        subtitle: 'The shift limits the engine applies, and the plan they produce. Uncalibrated: these are 2.5.0 placeholders until the department supplies its own figures.',
+        subtitle: 'The shift rule set the engine applies, saved with this workspace, and the plan it produces. Uncalibrated: 2.5.0 placeholders until the department supplies its own figures.',
         width: '980px',
         host: hosted,
         onCancel: options.onCancel || null,
@@ -712,10 +834,15 @@ export function openDutyEditor(options = {}) {
             const at = list.indexOf(id);
             if (event.target.checked && at < 0) list.push(id);
             else if (!event.target.checked && at >= 0) list.splice(at, 1);
+        } else if (field === 'allow12hUrban') {
+            // The one SWITCH: a boolean, because that is what the engine reads (`=== true` is the
+            // opt-in). Storing the string "on" would read as off and silently forbid the 720-min shift.
+            draft.values[field] = event.target.checked === true;
         } else if (Object.prototype.hasOwnProperty.call(draft.values, field)) {
             const raw = event.target.value;
-            // Blank stays blank: for max gap and the relief stand, "nothing typed" is a setting the
-            // engine understands (no rule / the 10-min default), not a zero nobody meant.
+            // Blank stays blank: for the relief stand, "nothing typed" is a setting the engine
+            // understands (the 10-min default), not a zero nobody meant. Blanking a REQUIRED rule is
+            // refused by ruleProblems rather than read as 0.
             draft.values[field] = raw === '' ? null : Number(raw);
         } else {
             return;
