@@ -3699,6 +3699,10 @@ function scheduleRefresh() {
         // that ignores the active one. Idempotent — nothing happens while the route is unchanged.
         syncActiveEditors(_activeTab, currentSubview());
         refreshCostAssumptions();
+        // The daily/window rider figure lives in the shell, not in a tab, so it must follow the
+        // same edit as the panel. It read 0 at boot (the summary was taken before the demand
+        // matrix existed) and stayed there until the planner switched windows.
+        try { window.refreshPeriodNote?.(); } catch (e) { console.warn('Period note refresh failed:', e); }
         if (_activeTab === 'map') _animationPanel?.refresh?.();
         else ensureTabData(true);
     }, 150);

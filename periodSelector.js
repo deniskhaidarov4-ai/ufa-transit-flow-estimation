@@ -89,6 +89,18 @@ function safeSummary() {
     }
 }
 
+/**
+ * Repaint only the sentence under the window buttons. The shell calls this after any model edit
+ * (tabs.js scheduleRefresh), so the daily figure cannot stay frozen at the value it had at boot,
+ * before the demand matrix existed. The buttons themselves are not rebuilt here: the active window
+ * did not move.
+ */
+export function refreshPeriodNote() {
+    const note = document.getElementById('periodNote');
+    if (!note) return;
+    renderPeriodNote(note, activePeriodId(), periodWindows());
+}
+
 /** Switch the window, re-solve, redraw, and record what it cost. */
 export async function choosePeriod(id) {
     const next = String(id || 'daily');
@@ -133,6 +145,7 @@ export function initPeriodSelector() {
     renderPeriodSelector();
     // The workspace decides which windows exist, so the control has to redraw when it is replaced.
     window.renderPeriodSelector = renderPeriodSelector;
+    window.refreshPeriodNote = refreshPeriodNote;
     window.choosePeriod = choosePeriod;
 }
 
