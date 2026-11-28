@@ -2151,6 +2151,35 @@ check('editors', 'a vehicle with no capacity cannot be saved', () => {
     }
 });
 
+check('editors', 'the Vehicles tab mounts the same editor inline and remounts after Save', () => {
+    // The owner's Vehicles tab is not a second editor: Models mounts openVehicleEditor({ host })
+    // inside the tab. This pins that the inline path really commits to state and fires onSaved,
+    // which is what re-renders Fleet from the same model.
+    const snapshot = state.vehicleLibrary;
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    let saved = 0;
+    try {
+        state.vehicleLibrary = [{ id: 'inline_veh', name: 'Inline', seated: 20, capacity: 60 }];
+        const ui = openVehicleEditor({ host, onSaved: () => { saved += 1; } });
+        assert(host.querySelector('#vehicleEditorModal'), 'the editor did not mount into its host');
+        assert(!document.querySelector('body > .editor-overlay'), 'an inline mount must not open a modal overlay');
+        const cap = host.querySelector('[data-field="capacity"]');
+        cap.value = '64';
+        cap.dispatchEvent(new Event('input', { bubbles: true }));
+        host.querySelector('.editor-save').click();
+        assert(state.vehicleLibrary[0].capacity === 64, `the inline save did not reach state: ${state.vehicleLibrary[0].capacity}`);
+        assert(saved === 1, `onSaved fired ${saved} times, expected once`);
+        // The inline shell closes the draft after a commit; the HOST re-mounts it against state
+        // (tabEditors does that through onSaved). An empty host here is the correct seam.
+        assert(host.innerHTML === '', 'the committed inline draft must not stay on screen');
+        return 'inline mount · no overlay · capacity 60 → 64 saved · onSaved once';
+    } finally {
+        host.remove();
+        state.vehicleLibrary = snapshot;
+    }
+});
+
 check('editors', 'typing a multi-digit number does not lose the field', () => {
     // Owner, 2026-02-19: the Vehicles modal dropped the cursor after every single digit,
     // because each keystroke re-rendered the whole body and destroyed the input element.
