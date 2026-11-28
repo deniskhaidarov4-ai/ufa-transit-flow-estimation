@@ -6164,7 +6164,7 @@ check('duties', 'the editor opens on the engine defaults, badged uncalibrated', 
             'the editor must say the vehicle count here is a block count, not the fleet minimum');
 
         // And the plan it opens with is the engine's, not a lookalike.
-        assert(ui.report && ui.report.runs.length === 4, `runs ${ui.report && ui.report.runs.length}`);
+        assert(ui.report && ui.report.runs.length === 8, `runs ${ui.report && ui.report.runs.length}`);
         ui.close();
         return 'all ten shift settings are real inputs prefilled 600/270/45/540/180/240/30-120/480, the opt-in is an unchecked box, the seven retired keys have no input, the relief rule prints from the engine table with no input of its own, every row carries the engine verdict, and the line says every figure is still a default';
     } finally {
@@ -6413,19 +6413,19 @@ check('duties', 'a legal route shows the runs, blocks and duties the engine buil
         const report = ui.report;
         assert(report, 'the engine produced no report');
         assert(report.ok, `the fixture must be legal: ${report.verdict.reasons.join('; ')}`);
-        assert(report.runs.length === 4, `runs ${report.runs.length}`);
+        assert(report.runs.length === 8, `runs ${report.runs.length}: four departures, two legs each`);
         assert(report.blocks.length === 1,
             `a stop list that closes back on its start chains into one block, got ${report.blocks.length}`);
         assert(report.duties.length === 1, `duties ${report.duties.length}`);
         const duty = report.duties[0];
-        // One block, one duty: the four chained runs never reach the 180-minute block limit, so the
-        // duty holds a single stint and its duty minutes are that stint's minutes.
+        // One block, one duty. Each departure is A->C then C->A, so four departures are EIGHT service
+        // legs; the driving and spread are the same day, not eight separate buses.
         assert(duty.drivingMin === 160 && duty.spreadMin === 180,
             `duty ${duty.drivingMin} min driving / ${duty.spreadMin} min span, expected 160 / 180`);
         assert(duty.blockIds.length === 1 && duty.split === false,
             `the duty must be ONE stint: blocks ${JSON.stringify(duty.blockIds)}`);
         assert(report.vehicles === 1 && report.blocks.length === 1, 'one bus, one stint on this fixture');
-        assert(duty.runIds.length === 4, `the duty works ${duty.runIds.length} runs`);
+        assert(duty.runIds.length === 8, `the duty works ${duty.runIds.length} legs`);
 
         // The screen carries the engine's own ids: run ids, the block, the duty.
         const text = dutyModalText();
@@ -6437,12 +6437,13 @@ check('duties', 'a legal route shows the runs, blocks and duties the engine buil
         // hands over the slice its own capacity report used, and the first 45 minutes hold one run.
         ui.close();
         const peak = openDutyEditor({ window: { startMin: 420, lengthMin: 45 } });
-        assert(peak.report.runs.length === 1,
-            `a one-departure window must plan one run, got ${peak.report.runs.length}`);
-        assert(peak.report.runs[0].id === 'R1', `the planned run is ${peak.report.runs[0].id}`);
+        assert(peak.report.runs.length === 2,
+            `a one-departure window must plan its two legs, got ${peak.report.runs.length}`);
+        assert(peak.report.runs[0].id === 'R1' && peak.report.runs[1].id === 'R2',
+            `the planned legs are ${peak.report.runs.map(run => run.id).join(', ')}`);
         assert(/07:00–07:45/.test(dutyModalText()), 'the window must be named on screen');
         peak.close();
-        return `4 runs -> 1 block -> 1 duty: ${duty.drivingMin} min driving, ${duty.spreadMin} min spread (a 07:00–07:45 window plans its own one run)`;
+        return `8 legs -> 1 block -> 1 duty: ${duty.drivingMin} min driving, ${duty.spreadMin} min spread (a 07:00–07:45 window plans its own two legs)`;
     } finally {
         fixture.restore();
     }
@@ -6453,8 +6454,8 @@ check('duties', 'a block is the bus\'s whole day: the 180-minute chain is ONE bl
     try {
         fixture.install();
         const ui = openDutyEditor();
-        // Schema 21 retired the block cap, so the 180-minute chain of four runs is ONE block — not
-        // four 45-minute stints. The driver stays with the same bus, so the block is ONE shift, and
+        // Schema 21 retired the block cap, so the 180-minute chain of eight legs is ONE block — not
+        // eight 45-minute stints. The driver stays with the same bus, so the block is ONE shift, and
         // with no relief stop declared no driver change may be invented (and none is needed).
         ui.draft.reliefStops = [];
         ui.refresh();
@@ -6462,8 +6463,8 @@ check('duties', 'a block is the bus\'s whole day: the 180-minute chain is ONE bl
         assert(report.ok, `nothing is illegal about this day: ${report.verdict.reasons.join('; ')}`);
         assert(report.blocks.length === 1,
             `no time cap may cut a bus's day: expected 1 block, got ${report.blocks.length}`);
-        assert(report.blocks[0].runs.length === 4,
-            `the block must hold all four runs: ${report.blocks[0].runs.length}`);
+        assert(report.blocks[0].runs.length === 8,
+            `the block must hold all eight legs: ${report.blocks[0].runs.length}`);
         assert(report.duties.length === 1, `the same bus is one shift, got ${report.duties.length} duties`);
         const duty = report.duties[0];
         assert(duty.blockIds.length === 1, `the shift must carry the one block: ${JSON.stringify(duty.blockIds)}`);
@@ -6676,7 +6677,7 @@ check('duties', 'the totals are blocks and duties, and they say what they are no
         text = dutyModalText();
         assert(/not the fleet minimum/i.test(text), 'the one-way case must carry the same warning');
         oneWay.close();
-        return `chained: 4 runs / 1 block / 1 duty; one-way: 4 runs / 4 blocks - and the screen says it is not a fleet`;
+        return `chained: 8 legs / 1 block / 1 duty; one-way: 4 runs / 4 blocks - and the screen says it is not a fleet`;
     } finally {
         fixture.restore();
     }

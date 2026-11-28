@@ -89,10 +89,12 @@ function parsePasted(text) {
     return parseCells(tokens);
 }
 
-// THE STOPS A RUN MAY START AT / END AT. The route's first stop is always a start and its last stop
-// always an end; the interior candidates are the DECLARED block boundaries, never the end-stop mark
-// (that one is the relief/duty rule). Offsets come from vehiclePositions.stopOffsetsOfRoute(), the
-// same clock buildTrack drives, so a displayed time and the typed time share one arithmetic.
+// THE STOPS A RUN MAY START AT / END AT in a full timetable. The route's first stop is always a
+// start and its last stop always an end; the interior candidates are the DECLARED starting and
+// ending boundaries, never the end-stop mark (that one is the relief/lunch rule). A generated
+// service is different: its S/E bound the BLOCK, and its runs turn at end stops in between.
+// Offsets come from vehiclePositions.stopOffsetsOfRoute(), the same clock buildTrack drives, so a
+// displayed time and the typed time share one arithmetic.
 export function boundaryChoices(route) {
     const refs = Array.isArray(route && route.stopRefs) ? route.stopRefs.filter(r => r && r.id) : [];
     const track = stopOffsetsOfRoute(route);
@@ -436,12 +438,15 @@ function renderDepartures(draft, ui) {
           ' and end at <select data-field="draft-end" data-index="-1">' + spanOptions(choices.endChoices, defaultTo) + '</select>' +
           ' — the time you type is the time at that FROM stop.</div>'
         : '<div class="hint small">This route has no drivable stop clock yet, so every run is shown full-route.</div>';
-    const boundaryNote = (declared.length || ends.length)
+    const startDeclared = choices.startDeclared || [];
+    const endDeclared = choices.endDeclared || [];
+    const boundaryNote = (startDeclared.length || endDeclared.length || ends.length)
         ? '<div class="hint small">' +
           (ends.length ? 'End stops (usable without a mark): ' + ends.map(stopName).map(escapeHtml).join(', ') + '. ' : '') +
-          (declared.length ? 'Interior block boundaries: ' + declared.map(stopName).map(escapeHtml).join(', ') + '. ' : '') +
-          'The route first and last stop are always usable too. End stops are NOT block boundaries; a boundary is an interior stop where a bus enters or leaves service.</div>'
-        : '<div class="hint small">No interior block boundaries are marked. Add one on the route stop list (the B mark) to let a run start or end mid-route.</div>';
+          (startDeclared.length ? 'Starting boundaries (S): ' + startDeclared.map(stopName).map(escapeHtml).join(', ') + '. ' : '') +
+          (endDeclared.length ? 'Ending boundaries (E): ' + endDeclared.map(stopName).map(escapeHtml).join(', ') + '. ' : '') +
+          'The route first and last stop are always usable too. A boundary is a BLOCK endpoint where a bus enters or leaves service: a generated block runs S → end stops → E, while a full timetable may also start or end a row there.</div>'
+        : '<div class="hint small">No starting or ending boundary is marked. Add the S or E mark on the route stop list to let a generated block enter or leave service there; a full timetable may also start or end a row mid-route.</div>';
 
     const standNote = standsNote(current, choices);
     const derivedBanner = isDerived ? (

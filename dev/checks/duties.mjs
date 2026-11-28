@@ -45,10 +45,12 @@ function check(name, fn) {
 const STOPS = {
     sA: { id: 'sA', name: 'Terminus A', lat: 54.70, lon: 55.90 },
     sB: { id: 'sB', name: 'Terminus B', lat: 54.74, lon: 55.97 },
-    sC: { id: 'sC', name: 'Terminus C', lat: 54.78, lon: 56.02 }
+    sC: { id: 'sC', name: 'Terminus C', lat: 54.78, lon: 56.02 },
+    sX: { id: 'sX', name: 'Mid-route X', lat: 54.72, lon: 55.93 },
+    sY: { id: 'sY', name: 'Mid-route Y', lat: 54.76, lon: 55.99 }
 };
 
-const TIMES = { 'sA||sB': 32, 'sB||sA': 33, 'sB||sC': 32 };
+const TIMES = { 'sA||sB': 32, 'sB||sA': 33, 'sB||sC': 32, 'sA||sX': 5, 'sX||sB': 5, 'sB||sY': 5, 'sY||sA': 5 };
 
 function withFixture(times, fn) {
     const stops = state.stopDatabase;
@@ -175,7 +177,7 @@ const notesOf = report => report.verdict.notes.join(' | ');
 check('every run belongs to exactly one block, and to exactly one duty', () => {
     return withFixture(TIMES, () => {
         const report = dutyReport(loopRoute(), LOOP_SERVICE, RULES);
-        assert.equal(report.runs.length, 10, `ten departures in the span, got ${report.runs.length}`);
+        assert.equal(report.runs.length, 20, `ten departures split at the end stop, so twenty legs expected, got ${report.runs.length}`);
         const runIds = report.runs.map(run => run.id).sort();
         const inBlocks = report.blocks.flatMap(block => block.runs.map(run => run.id));
         assert.deepEqual(inBlocks.slice().sort(), runIds, 'the blocks must partition the runs');
@@ -257,8 +259,57 @@ check('a generated day gets legal stands instead of an illegal plan', () => {
         const report = dutyReport(loopRoute(), LOOP_SERVICE, RULES);
         assert.equal(report.ok, true, 'the engine placed the stands the day needs: ' + reasonsOf(report));
         assert.ok(report.autoBreaksPlaced > 0, 'a generated service must have moved departures to place stands');
-        assert.equal(report.runs.length, 10, 'placing a stand adds no departure and removes none');
-        return report.autoBreaksPlaced + ' stands placed, still 10 departures, verdict green';
+        assert.equal(report.runs.length, 20, 'placing a stand adds no departure and removes none: ten departures, twenty legs');
+        return report.autoBreaksPlaced + ' stands placed, still 10 departures and 20 legs, verdict green';
+    });
+});
+
+check('a generated shift turns at a shared S/E even when that stop is not a relief stop', () => {
+    return withFixture(TIMES, () => {
+        const report = dutyReport(loopRoute(), LOOP_SERVICE, { ...RULES, reliefStops: [] });
+        assert.equal(report.ok, true, 'the boundary turn is legal: ' + reasonsOf(report));
+        assert.equal(report.blocks.length, 1, 'the bus day stays one block');
+        assert.equal(report.duties.length, 2, 'one bus day is two shifts');
+        const [first, second] = report.duties;
+        assert.equal(first.endStopId, 'sA', 'the first shift ends at the ending boundary');
+        assert.ok(second.startMinute >= first.endMinute, 'the next shift cannot start before the first ends');
+        assert.equal(second.startStopId, 'sA', 'the next shift starts at the starting boundary');
+        assert.equal(first.block, second.block, 'both shifts work the same block');
+        assert.equal(first.busIds[0], second.busIds[0], 'both shifts work the same bus');
+        return 'no relief stop: S/E itself hosts the turn, same bus, same block';
+    });
+});
+
+check('a generated block starts at S and ends at E without inventing an S-to-E run', () => {
+    return withFixture(TIMES, () => {
+        const route = {
+            stopRefs: [
+                { id: 'sA', isEndStop: true },
+                { id: 'sX' },
+                { id: 'sB', isEndStop: true },
+                { id: 'sY' },
+                { id: 'sA', isEndStop: true }
+            ],
+            stopDwell: { sA: 10, sB: 10 },
+            speedKmH: 18,
+            startBoundaries: ['sX'],
+            endBoundaries: ['sY']
+        };
+        const service = { mode: 'headway', headwayMin: 120, span: [360, 480] };
+        const report = dutyReport(route, service, RULES);
+        assert.equal(report.ok, true, 'the short block is legal: ' + reasonsOf(report));
+        assert.equal(report.blocks.length, 1, 'one departure is one block');
+        const block = report.blocks[0];
+        assert.equal(block.startStopId, 'sX', 'the block starts at the starting boundary, not the route first stop');
+        assert.equal(block.startMinute, 365, `X sees the 360 departure at 365, got ${block.startMinute}`);
+        assert.equal(block.endStopId, 'sY', 'the block ends at the ending boundary, not the route last stop');
+        assert.equal(block.endMinute, 385, `the block ends at Y at 385, got ${block.endMinute}`);
+        assert.equal(report.runs.some(run => run.startStopId === 'sX' && run.endStopId === 'sY'), false,
+            'S and E are block ends, so no run may be sliced from S straight to E');
+        assert.ok(report.runs.every(run => run.endMinute > run.startMinute), 'every kept run still has a journey');
+        assert.equal(report.runs[0].startStopId, 'sX', 'the first kept run starts at S');
+        assert.equal(report.runs[report.runs.length - 1].endStopId, 'sY', 'the last kept run ends at E');
+        return `block X@365 -> Y@385, ${report.runs.length} real legs`;
     });
 });
 
@@ -566,12 +617,24 @@ check('a shift over 480 min requires a SECOND lunch, from another stand', () => 
 });
 
 check('a second lunch with no second stand is refused, not quietly dropped', () => {
-    const blocks = [makeBlock('B1', 'V1', [timedRun('R1', 360, [200, 100, 100], [60, 25])])];
+    const blocks = [makeBlock('B1', 'V1', [timedRun('R1', 360, [200, 100, 200], [60, 25])])];
     const report = plan(blocks);
     assert.equal(report.duties[0].lunchRequired, 2);
     assert.equal(report.duties[0].lunches.length, 1);
     assert.ok(/over the 480-min second-lunch threshold/.test(reasonsOf(report)), reasonsOf(report));
     return 'one stand, two lunches owed -> refused';
+});
+
+check('a 481-min span with a 45-min lunch is a 436-min shift and needs ONE lunch', () => {
+    const blocks = [makeBlock('B1', 'V1', [timedRun('R1', 360, [200, 100, 136], [45])])];
+    const report = plan(blocks);
+    const duty = report.duties[0];
+    assert.equal(duty.spanMin, 481);
+    assert.equal(duty.shiftMin, 436);
+    assert.equal(duty.lunchRequired, 1);
+    assert.equal(duty.lunches.length, 1);
+    assert.equal(report.ok, true, reasonsOf(report));
+    return '481-min span - 45-min lunch = 436-min shift -> one lunch';
 });
 
 check('the rule table is the engine own numbers, one row per applied setting', () => {

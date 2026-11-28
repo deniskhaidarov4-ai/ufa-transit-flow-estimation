@@ -8,18 +8,21 @@
 //
 // THREE LAYERS, ONE DIRECTION:
 //
-//   buildRuns()      every departure -> a run: start stop, end stop, start minute, end minute.
-//   assignBlocks()   runs -> blocks, by interval chaining: a run joins a block only when it starts
+//   buildRuns()      every departure -> service legs: the first from the block's starting boundary S
+//                    to the first end stop, then end-stop-to-end-stop legs, and the last into the
+//                    ending boundary E. A generated S->E run is NEVER invented for a departure.
+//   assignBlocks()   legs -> blocks, by interval chaining: a leg joins a block only when it starts
 //                    where that block's bus is standing and the gap covers the turnaround.
-//   buildDuties()    blocks -> duties (driver shifts): one duty per block, then consecutive blocks
-//                    welded into one shift while the shift rules allow it (rest, max shift, max
-//                    daily driving, and a risk-free handover at a designated relief stop with a
-//                    stand that can host it), and the shift judged on its own timeline.
+//   buildDuties()    blocks -> duties (driver shifts): one duty per block, then the block is split
+//                    at a stand the shift rules allow, and consecutive blocks are welded into one
+//                    shift while the rules permit it. A generated block may also turn a shift at a
+//                    stop carrying BOTH S and E, without a relief designation.
 //
 // A BLOCK IS A VEHICLE'S DAY; A DUTY IS A DRIVER SHIFT. With the block cap retired there is no
 // vehicle-side time rule left, so a block is exactly the work one bus does, and `vehicles` in the
-// report counts the same distinct buses `blocks` counts. A shift is bounded only by the owner's
-// rules: maxShiftMin, maxDailyDrivingMin, the continuous-driving clock and the lunches.
+// report counts the same distinct buses `blocks` counts. S and E bound the BLOCK: they trim its
+// first and last run and never slice every departure. A shift is bounded only by the owner's rules:
+// maxShiftMin, maxDailyDrivingMin, the continuous-driving clock and the lunches.
 //
 // THE ONE-WAY RULE (owner). A run that ends somewhere other than where it started cannot hand the bus
 // to anything else — the bus disappears when the run ends. So every one-directional run is a
@@ -42,9 +45,10 @@
 //     `specialBreakMin` resets it. After `maxContinuousDrivingMin` the driver needs that special
 //     break before more driving; the engine uses the stand the timetable already gives and names the
 //     minutes still owed when there is none. A lunch is never relabelled as this break.
-//   * A LUNCH is required once the shift passes `lunchThresholdMin`, and a SECOND once it passes
-//     `secondLunchAfterMin`. The scheduler CHOOSES a stand the timetable gives and clamps its length
-//     into `lunchMinMin`..`lunchMaxMin`; when no stand can be the lunch, the owed minutes are said.
+//   * A LUNCH is required once the span passes `lunchThresholdMin`, and a SECOND once the SHIFT
+//     passes `secondLunchAfterMin` after at least the minimum first lunch. The scheduler CHOOSES a
+//     stand the timetable gives and clamps its length into `lunchMinMin`..`lunchMaxMin`; when no
+//     stand can be the lunch, the owed minutes are said.
 //   * A DRIVER CHANGE (relief) COSTS NO MINUTES OF ITS OWN. It happens at a stand the timetable already
 //     gives, and it may happen ONLY during one of three things: a LUNCH (`lunchMinMin`-`lunchMaxMin`),
 //     the SPECIAL BREAK (a stand of at least `specialBreakMin`, owed after `maxContinuousDrivingMin` of
@@ -54,7 +58,9 @@
 //   * A change also needs a STOP. `reliefStops` is the list of designated relief points; a change of
 //     bus may only be placed there. An empty list means no relief point has been declared, so a shift
 //     that needs one is REFUSED with that reason rather than inventing a handover at a stop nobody
-//     nominated. A driver who stays with the SAME bus needs no relief point at all.
+//     nominated. A driver who stays with the SAME bus needs no relief point at all. A generated block
+//     may turn a shift at a stop carrying BOTH S and E: that is the garage endpoint, and the next
+//     shift takes the same bus there.
 //
 // THE RULES AS THE OWNER RESTATED THEM (2026-02-20 — these REPLACE the driving/spread pair and the
 // block/duty/gap split, which described limits the department never had):
@@ -69,15 +75,17 @@
 //     however the shift is split. Breaks do not reduce it.
 //   * MAX REST BETWEEN PARTS is 180 min: a shift may be split, but a longer gap between its parts is
 //     TWO duties, not one shift. The engine reports two duties rather than silently joining them.
-//   * LUNCH: a shift longer than `lunchThresholdMin` (240) needs a lunch of `lunchMinMin`-`lunchMaxMin`
-//     (30-120) minutes, and a shift longer than `secondLunchAfterMin` (480) needs a SECOND lunch. The
-//     duration is CHOSEN inside the range from a stand the timetable already gives, and the lunch is
-//     reported as a lunch — never relabelled as the special break.
+//   * LUNCH: a span longer than `lunchThresholdMin` (240) needs a lunch of `lunchMinMin`-`lunchMaxMin`
+//     (30-120) minutes, and a SHIFT longer than `secondLunchAfterMin` (480) after at least the minimum
+//     first lunch needs a SECOND lunch. The duration is CHOSEN inside the range from a stand the
+//     timetable already gives, and the lunch is reported as a lunch — never relabelled as the special
+//     break.
 //   * RELIEF: a change of driver happens during a stand the timetable already gives and nowhere else,
 //     so it may only sit at a designated relief stop, during a lunch, the special break, or the rest
 //     between parts. It costs no extra minutes beyond that stand. A change of BUS needs a designated
 //     relief stop AND a stand long enough to be a real break (`specialBreakMin`); the verdict names the
-//     stand it used and its kind, or the minutes short when there is none.
+//     stand it used and its kind, or the minutes short when there is none. A generated shift may turn
+//     at a shared S/E stop on the SAME bus, which is the block endpoint rather than a handover.
 //
 // Every number is a SETTING: it is applied by normalizeRules(), printed with its verdict by
 // dutyRuleTable(), and -- from schema 21 -- SAVED in the workspace's dutyRules block, so the planner
@@ -127,7 +135,9 @@
 //        standing it pays for there) and `legMinutes`, so a duty can be handed over BETWEEN two
 //        stops of a run instead of only at its ends, when a designated relief stop and a long
 //        enough stand coincide there.
-//        One run per departure. `service` may be a bare service spec or the route's stored
+//        A generated service produces SEVERAL legs per departure: S -> first end stop, then
+//        end-stop -> end-stop, ending at E. A full timetable produces one run per stored row, sliced
+//        by that row's own start/end. `service` may be a bare service spec or the route's stored
 //        { base, byDayType } wrapper (omitted entirely it is read from route.service). `window` is
 //        { startMin, lengthMin } (or { startMin, endMin }); a run must START inside it. `reason` is
 //        non-null only when no runs could be built, and then `runs` is empty.
@@ -553,24 +563,20 @@ export function buildRuns(route, service, options = {}) {
     // read. A boundary id is resolved against THIS route's stop list; a stale one would have been
     // dropped on load, but a hand-supplied service can still carry one, and then the run is refused
     // rather than silently made full-route.
-    // A GENERATED run starts and ends at the route's own garage marks. The planner sets the two
-    // boundary sets; the operational start is the first starting mark in route order and the end the
-    // last ending mark, so a route whose shifts begin away from its terminus is described instead of
-    // silently worked full-route. An empty set is a real answer: report it rather than fall back to
-    // the first/last stop, which is the implicit behaviour the owner asked us to remove.
+    // A GENERATED service is not a list of garage-to-garage runs. Its departures build the bus's day,
+    // and the DAY is what the boundary marks bound: a block begins at a starting boundary and ends at
+    // an ending boundary. Between those ends the bus turns at the route's END STOPS, so one departure
+    // becomes one leg per end-stop-to-end-stop span, not one slice from S to E. An empty boundary set
+    // is a real answer: report it rather than fall back to the first/last stop.
     const generated = resolved.spec.mode !== 'timetable';
-    let generatedStartId = null;
-    let generatedEndId = null;
     if (generated) {
-        generatedStartId = primaryStartBoundary(route);
-        generatedEndId = primaryEndBoundary(route);
-        if (!generatedStartId) return emptyRuns('this route has no starting boundary, so a generated run has no garage to leave from', window);
-        if (!generatedEndId) return emptyRuns('this route has no ending boundary, so a generated run has no garage to return to', window);
+        if (!primaryStartBoundary(route)) return emptyRuns('this route has no starting boundary, so a generated block has no garage to leave from', window);
+        if (!primaryEndBoundary(route)) return emptyRuns('this route has no ending boundary, so a generated block has no garage to return to', window);
     }
     const entries = expanded.out.map((minute, index) => ({
         minute,
-        startId: expanded.starts[index] || (generated ? generatedStartId : null),
-        endId: expanded.ends[index] || (generated ? generatedEndId : null)
+        startId: generated ? null : (expanded.starts[index] || null),
+        endId: generated ? null : (expanded.ends[index] || null)
     }));
     const chosen = entries.filter(entry => !window || (entry.minute >= window.startMin && entry.minute < window.endMin));
     if (!chosen.length) {
@@ -617,42 +623,56 @@ export function buildRuns(route, service, options = {}) {
         return times;
     };
 
-    // A mid-route run is the SAME slot minute sliced to its own span: it starts when the route clock
-    // reaches its start stop and ends at its end stop. Nothing downstream shifts, so two slots ten
-    // minutes apart stay ten minutes apart at every shared stop. A run whose span is backwards or
-    // zero-length is not built at all, because there is no journey to judge.
+    // A TIMETABLE may still slice a slot at its own From/To stops: the planner typed those rows.
+    // A GENERATED service ignores those marks for runs. Its runs turn at END STOPS, because that is
+    // where a bus actually turns around; the boundary sets are applied to the first and last run of
+    // the assembled BLOCK, below. This is what stops two adjacent S/E marks from becoming a 3-minute
+    // "run": they no longer cut a run at all.
     const indexOfStop = new Map();
     refs.forEach((ref, index) => { if (!indexOfStop.has(ref.id)) indexOfStop.set(ref.id, index); });
     const lastIndexOfStop = new Map();
     refs.forEach((ref, index) => lastIndexOfStop.set(ref.id, index));
+    const controlIndices = [];
+    if (generated) {
+        const controls = new Set([0, refs.length - 1]);
+        refs.forEach((ref, index) => { if (ref && ref.isEndStop) controls.add(index); });
+        controlIndices.push(...[...controls].sort((a, b) => a - b));
+    }
     const runs = [];
-    chosen.forEach((entry, index) => {
-        const startIndex = entry.startId == null ? 0 : indexOfStop.get(entry.startId);
-        const endIndex = entry.endId == null ? refs.length - 1 : lastIndexOfStop.get(entry.endId);
-        if (startIndex == null || endIndex == null) return;
-        if (!(endIndex > startIndex)) return;
+    chosen.forEach((entry) => {
         const full = timelineFor(entry.minute);
-        const times = full.slice(startIndex, endIndex + 1);
-        if (!times.length) return;
-        // Exclude the dwell at the run's own end stop: that stand is the turnaround, exactly as it is
-        // for a full-route run, not minutes inside the journey.
-        const runStanding = times.slice(1, -1).reduce((sum, stop) => sum + (Number(stop.dwellMin) || 0), 0);
-        const runLegs = legMinutes.slice(startIndex, endIndex);
-        const runTravel = runLegs.reduce((sum, minutes) => sum + (Number(minutes) || 0), 0);
-        runs.push({
-            id: `R${index + 1}`,
-            startStopId: times[0].stopId,
-            endStopId: times[times.length - 1].stopId,
-            startMinute: times[0].departMinute,
-            // The bus reaches its end stop after this run's own path and standing. It does not
-            // include the stand at that end stop: that is turnaroundMinutes.
-            endMinute: times[times.length - 1].arriveMinute,
-            driveMinutes: runTravel,
-            standingMinutes: runStanding,
-            turnaroundMinutes: turnaroundAt(route, times[times.length - 1].stopId),
-            stopTimes: times,
-            legMinutes: runLegs
-        });
+        const spans = generated
+            ? controlIndices.slice(0, -1).map((from, i) => [from, controlIndices[i + 1]])
+            : [[entry.startId == null ? 0 : indexOfStop.get(entry.startId),
+                entry.endId == null ? refs.length - 1 : lastIndexOfStop.get(entry.endId)]];
+        for (const [startIndex, endIndex] of spans) {
+            if (startIndex == null || endIndex == null) continue;
+            if (!(endIndex > startIndex)) continue;
+            // CLONE the stop times. Adjacent legs share the route clock's boundary stop object; without
+            // this, shifting a later leg for a lunch also moves the earlier leg's last stop, so the
+            // run's endMinute and its own stop list disagree and the stand disappears from the duty.
+            const times = full.slice(startIndex, endIndex + 1).map(stop => ({ ...stop }));
+            if (!times.length) continue;
+            // Exclude the dwell at the run's own end stop: that stand is the turnaround, exactly as it
+            // is for a full-route run, not minutes inside the journey.
+            const runStanding = times.slice(1, -1).reduce((sum, stop) => sum + (Number(stop.dwellMin) || 0), 0);
+            const runLegs = legMinutes.slice(startIndex, endIndex);
+            const runTravel = runLegs.reduce((sum, minutes) => sum + (Number(minutes) || 0), 0);
+            runs.push({
+                id: `R${runs.length + 1}`,
+                startStopId: times[0].stopId,
+                endStopId: times[times.length - 1].stopId,
+                startMinute: times[0].departMinute,
+                // The bus reaches its end stop after this run's own path and standing. It does not
+                // include the stand at that end stop: that is turnaroundMinutes.
+                endMinute: times[times.length - 1].arriveMinute,
+                driveMinutes: runTravel,
+                standingMinutes: runStanding,
+                turnaroundMinutes: turnaroundAt(route, times[times.length - 1].stopId),
+                stopTimes: times,
+                legMinutes: runLegs
+            });
+        }
     });
     if (!runs.length) return emptyRuns('every run ends at or before the stop it starts from, so none has a journey', window);
 
@@ -777,6 +797,118 @@ export function assignBlocks(runs, rules = {}) {
     return blocks;
 }
 
+
+// ── Generated block boundaries ───────────────────────────────────
+//
+// A boundary belongs to a BLOCK, not to a run. buildRuns() has already turned one departure into
+// end-stop-to-end-stop legs; these helpers move the FIRST kept run to a starting boundary and the
+// LAST kept run to an ending boundary, never slicing every run between S and E. That distinction is
+// the whole fix: two boundaries next to each other can no longer manufacture a three-minute run.
+
+function boundaryIndexSet(route, key) {
+    const ids = new Set((Array.isArray(route && route[key]) ? route[key] : []).map(String));
+    const out = new Set();
+    const refs = Array.isArray(route && route.stopRefs) ? route.stopRefs : [];
+    refs.forEach((ref, index) => { if (ref && ids.has(String(ref.id))) out.add(index); });
+    return out;
+}
+
+function runStanding(times) {
+    return times.slice(1, -1).reduce((sum, stop) => sum + (Number(stop.dwellMin) || 0), 0);
+}
+
+function trimRunStart(run, atIndex) {
+    const times = run.stopTimes.slice(atIndex);
+    const legs = run.legMinutes.slice(atIndex);
+    run.stopTimes = times;
+    run.legMinutes = legs;
+    run.startStopId = times[0].stopId;
+    run.startMinute = times[0].departMinute;
+    run.driveMinutes = legs.reduce((sum, minutes) => sum + (Number(minutes) || 0), 0);
+    run.standingMinutes = runStanding(times);
+}
+
+function trimRunEnd(run, atIndex, route) {
+    const times = run.stopTimes.slice(0, atIndex + 1);
+    const legs = run.legMinutes.slice(0, atIndex);
+    run.stopTimes = times;
+    run.legMinutes = legs;
+    run.endStopId = times[times.length - 1].stopId;
+    run.endMinute = times[times.length - 1].arriveMinute;
+    run.driveMinutes = legs.reduce((sum, minutes) => sum + (Number(minutes) || 0), 0);
+    run.standingMinutes = runStanding(times);
+    run.turnaroundMinutes = turnaroundAt(route, run.endStopId);
+}
+
+function recomputeBlock(block, route) {
+    const runs = block.runs;
+    const first = runs[0];
+    const last = runs[runs.length - 1];
+    block.startStopId = first.startStopId;
+    block.startMinute = first.startMinute;
+    block.endStopId = last.endStopId;
+    block.endMinute = last.endMinute;
+    block.driveMinutes = runs.reduce((sum, run) => sum + (Number(run.driveMinutes) || 0), 0);
+    block.turnaroundMinutes = Number(last.turnaroundMinutes) || 0;
+    block.standingMinutes = runs.reduce((sum, run) => sum + (Number(run.standingMinutes) || 0)
+        + (Number(run.turnaroundMinutes) || 0), 0);
+    block.spreadMinutes = block.endMinute - block.startMinute;
+    block.blockMinutes = Math.max(0, block.spreadMinutes);
+}
+
+/**
+ * Apply the route's declared starting/ending boundaries to an assembled generated block.
+ *
+ * The first run is moved forward to the earliest starting-boundary call that still leaves a journey;
+ * runs wholly before it are dropped. The last run is moved forward to the LATEST ending-boundary call
+ * in it (so the block uses as much of the available work as it can) and later runs are dropped. A
+ * block that would become empty is left alone rather than silently deleted.
+ */
+export function applyGeneratedBlockBoundaries(blocks, route) {
+    const starts = boundaryIndexSet(route, 'startBoundaries');
+    const ends = boundaryIndexSet(route, 'endBoundaries');
+    if (!starts.size && !ends.size) return blocks;
+
+    for (const block of blocks) {
+        const original = block.runs.slice();
+
+        if (starts.size) {
+            outerStart:
+            for (let r = 0; r < block.runs.length; r++) {
+                const run = block.runs[r];
+                const times = Array.isArray(run.stopTimes) ? run.stopTimes : [];
+                for (let i = 0; i < times.length - 1; i++) {
+                    if (!starts.has(times[i].index)) continue;
+                    if (r > 0) block.runs = block.runs.slice(r);
+                    if (i > 0) trimRunStart(run, i);
+                    break outerStart;
+                }
+            }
+        }
+
+        if (ends.size) {
+            outerEnd:
+            for (let r = block.runs.length - 1; r >= 0; r--) {
+                const run = block.runs[r];
+                const times = Array.isArray(run.stopTimes) ? run.stopTimes : [];
+                for (let i = times.length - 1; i > 0; i--) {
+                    if (!ends.has(times[i].index)) continue;
+                    // Never cut a block back to (or before) the boundary it started at: that would
+                    // turn an ending mark into a zero-minute run, the very failure this replaces.
+                    if ((Number(times[i].arriveMinute) || 0) <= (Number(block.startMinute) || 0)) continue;
+                    block.runs = block.runs.slice(0, r + 1);
+                    if (i < times.length - 1) trimRunEnd(run, i, route);
+                    break outerEnd;
+                }
+            }
+        }
+
+        if (!block.runs.length) block.runs = original;
+        recomputeBlock(block, route);
+    }
+    return blocks;
+}
+
 // ── Duties ───────────────────────────────────────────────────────
 
 function reliefNote(limits, label = (id) => id) {
@@ -847,6 +979,13 @@ function partOf(run, fromIndex, toIndex) {
     }
     const from = times[fromIndex] || times[0];
     const to = times[toIndex] || times[times.length - 1];
+    // A whole run starts at its DEPARTURE minute. `times[0].arriveMinute` is the arrival before the
+    // turnaround dwell, so using it would hide that stand from the shift clock and from any change
+    // there. A piece cut inside a run still starts at the arrival, with `standBeforeMin` carrying the
+    // dwell during which the driver changes.
+    const startMinute = fromIndex === 0 && Number.isFinite(Number(run.startMinute))
+        ? Number(run.startMinute)
+        : from.arriveMinute;
     const legs = Array.isArray(run.legMinutes) ? run.legMinutes : [];
     let driveMinutes = 0;
     for (let i = fromIndex; i < toIndex; i++) driveMinutes += Number(legs[i]) || 0;
@@ -861,7 +1000,7 @@ function partOf(run, fromIndex, toIndex) {
         const nextStop = times[i + 1];
         if (!stop || !nextStop) break;
         const leg = Number(legs[i]) || 0;
-        timeline.push({ type: 'drive', minutes: leg, atMinute: stop.arriveMinute, stopId: stop.stopId, toStopId: nextStop.stopId });
+        timeline.push({ type: 'drive', minutes: leg, atMinute: fromIndex === 0 && i === fromIndex ? startMinute : stop.arriveMinute, stopId: stop.stopId, toStopId: nextStop.stopId });
         const dwell = Number(nextStop.dwellMin) || 0;
         if (i + 1 < toIndex && dwell > 0) {
             timeline.push({ type: 'stand', minutes: dwell, atMinute: nextStop.arriveMinute, stopId: nextStop.stopId });
@@ -874,7 +1013,7 @@ function partOf(run, fromIndex, toIndex) {
         toIndex,
         fromStopId: from.stopId,
         toStopId: to.stopId,
-        startMinute: from.arriveMinute,
+        startMinute,
         endMinute: to.arriveMinute,
         driveMinutes,
         // The old per-piece audit figures stay (other callers and the old checks read them); the
@@ -956,6 +1095,16 @@ export function buildDuties(blocks, rules = {}, options = {}) {
         ? new Set((Array.isArray(options.route.stopRefs) ? options.route.stopRefs : [])
             .filter(ref => ref && ref.id && ref.isEndStop).map(ref => String(ref.id)))
         : null;
+    // A generated block is bounded by S and E. At a stop that carries BOTH marks, the shift may end
+    // and the next one begin: that is the boundary's whole purpose. A hand-written timetable keeps
+    // the older relief-only rule, because its rows are the planner's own text.
+    const generated = options.route
+        ? options.serviceMode !== 'timetable'
+        : options.serviceMode === 'headway' || options.serviceMode === 'fleet';
+    const boundaryIds = (key) => new Set((generated && options.route && Array.isArray(options.route[key])
+        ? options.route[key] : []).map(String));
+    const startBoundaryIds = boundaryIds('startBoundaries');
+    const endBoundaryIds = boundaryIds('endBoundaries');
     const list = (Array.isArray(blocks) ? blocks : [])
         .filter(block => block && Array.isArray(block.runs) && block.runs.length)
         .slice()
@@ -1059,8 +1208,16 @@ export function buildDuties(blocks, rules = {}, options = {}) {
         return Math.max(0, pieces[index].startMinute - pieces[index - 1].endMinute)
             + (Number(pieces[index].standBeforeMin) || 0);
     };
-    const canHostChange = (pieces, index) => isReliefStop(pieces[index].fromStopId, limits)
-        && seconds(pieceRest(pieces, index)) >= seconds(limits.lunchMinMin);
+    const canHostChange = (pieces, index) => {
+        if (index <= 0) return false;
+        const from = pieces[index].fromStopId;
+        const to = pieces[index - 1].toStopId;
+        const atSharedBoundary = generated && from === to
+            && startBoundaryIds.has(String(from)) && endBoundaryIds.has(String(to));
+        if (atSharedBoundary) return true;
+        return isReliefStop(from, limits)
+            && seconds(pieceRest(pieces, index)) >= seconds(limits.lunchMinMin);
+    };
 
     for (const block of list) {
         const pieces = blockPieces(block, limits);
@@ -1092,9 +1249,11 @@ export function buildDuties(blocks, rules = {}, options = {}) {
                     const rest = atEnd ? 0 : pieceRest(pieces, end);
                     const why = atEnd
                         ? 'the day ends before any designated relief stop'
-                        : !isReliefStop(pieces[end].fromStopId, limits)
-                            ? 'it is not a designated relief stop'
-                            : 'the stand there is ' + mins(rest) + ' min and a change needs ' + limits.lunchMinMin + ' min';
+                        : generated && !isReliefStop(pieces[end].fromStopId, limits)
+                            ? 'it is not a designated relief stop or a stop carrying both an ending and a starting boundary'
+                            : !isReliefStop(pieces[end].fromStopId, limits)
+                                ? 'it is not a designated relief stop'
+                                : 'the stand there is ' + mins(rest) + ' min and a change needs ' + limits.lunchMinMin + ' min';
                     notes.push('block ' + block.id + ': one driver cannot do the whole day ('
                         + (overrun.limit === 'shift'
                             ? 'the shift would pass the ' + limits.maxShiftMin + '-min limit by ' + mins(overrun.by) + ' min'
@@ -1260,7 +1419,11 @@ export function buildDuties(blocks, rules = {}, options = {}) {
         const spanSeconds = seconds(duty.spanMin);
         let lunchRequired = 0;
         if (spanSeconds > seconds(limits.lunchThresholdMin)) lunchRequired = 1;
-        if (spanSeconds > seconds(limits.secondLunchAfterMin)) lunchRequired = 2;
+        // A second lunch is owed only when the SHIFT, not the span that includes the first meal,
+        // passes 480. Subtract at least the minimum first lunch: a 481-min span with a 45-min lunch
+        // is a 436-min shift and is legal with one meal. The old span test demanded a second lunch
+        // for a shift that the shift clock itself says is under the threshold.
+        if (spanSeconds > seconds(limits.secondLunchAfterMin) + seconds(limits.lunchMinMin)) lunchRequired = 2;
         const eligible = stands.filter(stand => seconds(stand.minutes) >= seconds(limits.lunchMinMin)
             && (!lunchStops || lunchStops.has(String(stand.stopId))));
         const lunches = [];
@@ -1446,9 +1609,9 @@ function shiftRunLater(run, minutes) {
  * The block list is built ONCE and kept: re-partitioning after a move could dissolve the stand that
  * was just placed, leaving a report that claims a break no bus ever takes.
  */
-function planGeneratedBreaks(runs, limits, route = null) {
+function planGeneratedBreaks(runs, limits, route = null, prebuiltBlocks = null) {
     const working = Array.isArray(runs) ? runs.slice() : [];
-    const blocks = assignBlocks(working, limits);
+    const blocks = Array.isArray(prebuiltBlocks) ? prebuiltBlocks : assignBlocks(working, limits);
     const lunchStops = route
         ? new Set((Array.isArray(route.stopRefs) ? route.stopRefs : []).filter(ref => ref && ref.id && ref.isEndStop).map(ref => String(ref.id)))
         : null;
@@ -1639,11 +1802,18 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
     // a legal lunch, because there is no hand-written timetable to contradict. A full timetable is
     // the planner's own text; it is never moved here, only judged below.
     let autoBreak = { placed: 0, blocks: null };
+    let blocks = null;
     if (built.serviceMode !== 'timetable') {
-        autoBreak = planGeneratedBreaks(built.runs, limits, route);
+        // Boundaries belong to the block, so the block is assembled FIRST and then its first/last
+        // runs are moved to the declared marks. The break planner keeps that block list: rebuilding
+        // it after a lunch move could dissolve the very stand just placed.
+        blocks = assignBlocks(built.runs, limits);
+        applyGeneratedBlockBoundaries(blocks, route);
+        built.runs = blocks.flatMap(block => block.runs).sort(runOrder);
+        autoBreak = planGeneratedBreaks(built.runs, limits, route, blocks);
         built.runs = autoBreak.runs;
     }
-    const blocks = autoBreak.blocks || assignBlocks(built.runs, limits);
+    blocks = autoBreak.blocks || blocks || assignBlocks(built.runs, limits);
     // The final safety valve: if a generated day still breaks the continuous-driving ceiling plus
     // the legal-exception tolerance, cut its final run at the last boundary that complies. The cut
     // is recorded, not hidden; the report below turns it into a YELLOW exception on the duty.
@@ -1654,7 +1824,9 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
             if (cut) engineCuts.push(cut);
         }
     }
-    const { duties, violations, exceptions, verdict } = buildDuties(blocks, limits, { ...options, route });
+    const { duties, violations, exceptions, verdict } = buildDuties(blocks, limits, {
+        ...options, route, serviceMode: built.serviceMode
+    });
     for (const cut of engineCuts) {
         const duty = duties.find(entry => Array.isArray(entry.runIds) && entry.runIds.includes(cut.runId));
         const stopName = typeof options.stopLabel === 'function'

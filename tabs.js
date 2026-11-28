@@ -1614,7 +1614,7 @@ export function vehicleFleetHtml(fleet) {
     const period = activePeriodInfo();
     const badgeTitle = 'A model output from the timetable and the duty engine, not an observation: the service and duty rules have not been calibrated against observed operations (Phase 3/4).';
     const loadBadge = provenanceBadge('uncalibrated', 'Head counts are the demand model projection, not observed loads.');
-    const blocksBadge = provenanceBadge('uncalibrated', 'Block ids come from duties.assignBlocks() under the uncalibrated 2.5.0 block rules; a bus can work several blocks in a day.');
+    const blocksBadge = provenanceBadge('uncalibrated', 'Block ids come from duties.assignBlocks() under the uncalibrated 2.5.0 block rules; since schema 21 a block is the whole of one bus day, so one physical bus works one block.');
     const dutiesBadge = provenanceBadge('uncalibrated', 'Duty ids come from duties.buildDuties() under the uncalibrated 2.5.0 shift rules; ids are numbered per route, and a declared split shift can put one duty on two buses.');
 
     const body = ordered.map((row) => {
@@ -1622,7 +1622,7 @@ export function vehicleFleetHtml(fleet) {
         const lastTitle = `Last DEPARTURE this vehicle works, from duties.buildRuns() run.startMinute — its last run may still be on the road after this minute. ${badgeTitle}`;
         const routeTitle = `${row.opKey} · route ${row.routeKey}. Each route's duty plan is its own: ${row.busId} is this route's bus, and the same label on another route is a different vehicle.`;
         return `<tr>
-            <td><span class='vehicle-id' title='Physical bus from the route block partition; it may work several blocks.'>${escapeHtml(String(row.busId))}</span></td>
+            <td><span class='vehicle-id' title='Physical bus from the route block partition; it works this one block for the whole day.'>${escapeHtml(String(row.busId))}</span></td>
             <td title='${escapeHtml(routeTitle)}'>${escapeHtml(row.routeKey)}<span class='hint small'> · ${escapeHtml(row.opKey)}</span></td>
             ${vehicleClockCell(row.firstMinute, firstTitle)}
             ${vehicleClockCell(row.lastMinute, lastTitle)}
