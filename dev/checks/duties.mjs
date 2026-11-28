@@ -264,19 +264,21 @@ check('a generated day gets legal stands instead of an illegal plan', () => {
     });
 });
 
-check('a generated shift turns at a shared S/E even when that stop is not a relief stop', () => {
+check('a generated day with no relief stop becomes two VEHICLES, not two drivers on one bus', () => {
     return withFixture(TIMES, () => {
         const report = dutyReport(loopRoute(), LOOP_SERVICE, { ...RULES, reliefStops: [] });
-        assert.equal(report.ok, true, 'the boundary turn is legal: ' + reasonsOf(report));
-        assert.equal(report.blocks.length, 1, 'the bus day stays one block');
-        assert.equal(report.duties.length, 2, 'one bus day is two shifts');
+        assert.equal(report.ok, true, 'two vehicles can each work a legal day: ' + reasonsOf(report));
+        assert.equal(report.blocks.length, 2, 'the over-long bus day is split into two blocks');
+        assert.equal(report.duties.length, 2, 'one block is one vehicle, so two blocks are two drivers');
+        assert.equal(report.blocksSplitForRelief, 1, 'the split is recorded, not silent');
         const [first, second] = report.duties;
         assert.equal(first.endStopId, 'sA', 'the first shift ends at the ending boundary');
         assert.ok(second.startMinute >= first.endMinute, 'the next shift cannot start before the first ends');
-        assert.equal(second.startStopId, 'sA', 'the next shift starts at the starting boundary');
-        assert.equal(first.block, second.block, 'both shifts work the same block');
-        assert.equal(first.busIds[0], second.busIds[0], 'both shifts work the same bus');
-        return 'no relief stop: S/E itself hosts the turn, same bus, same block';
+        assert.equal(second.startStopId, 'sA', 'the next shift starts where the first stopped');
+        assert.notEqual(first.block, second.block, 'a driver change without relief is not the same block');
+        assert.notEqual(first.busIds[0], second.busIds[0], 'a second driver means a second vehicle');
+        assert.ok(/one block is one vehicle/.test(notesOf(report)), notesOf(report));
+        return 'no relief stop: two blocks, two buses, the split named';
     });
 });
 
@@ -544,18 +546,20 @@ check('max daily driving bounds the total inside one shift, breaks included', ()
     return '560 min driving -> 2 duties';
 });
 
-check('continuous driving runs through short stands and is refused in minutes', () => {
-    const blocks = [makeBlock('B1', 'V1', [timedRun('R1', 360, [200, 100], [35])])];
-    const report = plan(blocks);
-    assert.equal(report.ok, false);
-    assert.ok(/over the 270-min limit plus/.test(reasonsOf(report)), reasonsOf(report));
-    assert.equal(report.duties[0].breaks.some(entry => entry.kind === 'special'), false,
-        'a 35-min stand is not a real break');
-    assert.equal(report.duties[0].longestContinuousMin, 300);
-    return '300 min with a 35-min stand -> refused';
+check('a 9-min stand does not reset continuous driving; a 10-min stand does', () => {
+    const short = plan([makeBlock('B1', 'V1', [timedRun('R1', 360, [200, 100], [9])])]);
+    assert.equal(short.ok, false);
+    assert.ok(/over the 270-min limit plus/.test(reasonsOf(short)), reasonsOf(short));
+    assert.equal(short.duties[0].longestContinuousMin, 300, '9 min is under the reset threshold');
+
+    const exact = plan([makeBlock('B1', 'V1', [timedRun('R1', 360, [200, 100], [10])])]);
+    assert.equal(exact.duties[0].longestContinuousMin, 200, '10 min is the reset threshold, inclusive');
+    assert.ok(!/continuous driving/.test(reasonsOf(exact)),
+        'the continuous-driving clock was reset, whatever else the day owes: ' + reasonsOf(exact));
+    return '9 min keeps 300 · 10 min resets to 200';
 });
 
-check('a 45-min stand resets the continuous-driving clock', () => {
+check('a 45-min stand also resets the continuous-driving clock', () => {
     const blocks = [makeBlock('B1', 'V1', [timedRun('R1', 360, [200, 100], [45])])];
     const report = plan(blocks);
     assert.equal(report.ok, true, reasonsOf(report));

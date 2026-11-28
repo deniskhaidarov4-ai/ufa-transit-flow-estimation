@@ -142,7 +142,7 @@ import { TABS, SUBVIEWS, SUBVIEW_DEFAULTS, applyTab, applySubview, reportHtml,
          sortedRouteRows, routeTableSort, setRouteHideProposed, routeHideProposed,
          getCostAssumptions, setCostAssumptions, installCostSeam,
          observedVsPredicted, validationReadoutHtml, COST_ASSUMPTION_NOTE,
-         placeTableHtml, vehicleFleetHtml, vehicleTableSort, sortedVehicleRows, stopTableHtml, stopTableSort, sortedStopRows, orderStatsRows, cellSortValue, pivotTableSort, sortedPivotRows, routePricingKey, getRoutePricing, getRoutePricingRaw, setRoutePricing,
+         placeTableHtml, vehicleFleetHtml, vehicleTableSort, sortedVehicleRows, filteredVehicleRows, vehicleTableFilter, stopTableHtml, stopTableSort, sortedStopRows, orderStatsRows, cellSortValue, pivotTableSort, sortedPivotRows, routePricingKey, getRoutePricing, getRoutePricingRaw, setRoutePricing,
          assumptionsForRoute, defaultStatsFilters, getStatsFilters, setStatsFilters,
          filterStatsRoutes, filterStatsRecords, statsFilterCounts, statsFilterNote,
          aggregatePivot, demandHideProposed, setDemandHideProposed, repaintSegmentLoadView } from './tabs.js';
@@ -4625,6 +4625,52 @@ async function tabShellSuites() {
         return 'empty fleet is a sentence · 2 vehicles · peak dash with reason · null last both ways';
     });
 
+    // The owner reads a fleet as V2, V9, V10, not as words where V10 comes before V2. A route key is
+    // not unique across operators either, so the two filters must be read together.
+    check('tab shell', 'Fleet sorts a bus by its number, and filters by operator and route without moving a figure', () => {
+        const base = {
+            firstMinute: 360, lastMinute: 720, blockIds: ['b'], dutyIds: ['d'],
+            dutyBlocks: [], loadKnown: true, load: 10, matchedDepartures: 1, departureCount: 1,
+            distanceKnown: true, distanceKm: 12.34,
+            window: { label: 'Whole day', clock: 'all day' }
+        };
+        const rows = [
+            { ...base, key: 'a', busId: 'V10', opKey: 'opA', opName: 'Alpha', routeKey: '1', routeName: 'One' },
+            { ...base, key: 'b', busId: 'V2', opKey: 'opA', opName: 'Alpha', routeKey: '1', routeName: 'One' },
+            { ...base, key: 'c', busId: 'V9', opKey: 'opA', opName: 'Alpha', routeKey: '2', routeName: 'Two' },
+            { ...base, key: 'd', busId: 'V1', opKey: 'opB', opName: 'Beta', routeKey: '1', routeName: 'One' }
+        ];
+        const fleet = { rows, planned: [{ key: 'opA||1' }, { key: 'opA||2' }], routeCount: 2, missing: [] };
+        const beforeSort = vehicleTableSort();
+        const beforeFilter = vehicleTableFilter();
+        try {
+            vehicleTableSort('vehicle', 1);
+            vehicleTableFilter('', '');
+            assert(sortedVehicleRows(fleet).map((row) => row.busId).join(',') === 'V1,V2,V9,V10',
+                'a bus id is still sorted as text: ' + sortedVehicleRows(fleet).map((row) => row.busId).join(','));
+
+            vehicleTableFilter('opA', '');
+            assert(sortedVehicleRows(fleet).map((row) => row.busId).join(',') === 'V2,V9,V10',
+                'the operator filter did not leave only Alpha: ' + sortedVehicleRows(fleet).map((row) => row.busId).join(','));
+            assert(filteredVehicleRows(rows, { opKey: 'opA', routeKey: '1' }).length === 2,
+                'route 1 of Alpha must be two buses, not the Beta bus that shares route key 1');
+
+            const html = vehicleFleetHtml(fleet, { opKey: 'opA', routeKey: '1' });
+            assert(/2 of 4 buses shown/.test(html), 'the table does not say how many of the fleet the filters show');
+            assert(/data-vehicle-filter='op'/.test(html) && /data-vehicle-filter='route'/.test(html),
+                'the two filters are not on the Fleet view');
+            assert(/<option value='opA' selected>Alpha/.test(html), 'the operator filter does not select Alpha');
+            assert(/<option value='opA\|\|1' selected>One/.test(html), 'the route filter does not select Alpha route 1');
+            assert(!/>V1</.test(html) && !/>V9</.test(html), 'a filtered-out bus is still in the table');
+            assert(/>V2</.test(html) && />V10</.test(html), 'the two matching buses are missing from the filtered table');
+            assert(/12\.3 km/.test(html), 'the filtered table does not show the distance its bus travels');
+        } finally {
+            vehicleTableFilter(beforeFilter.opKey, beforeFilter.routeKey);
+            vehicleTableSort(beforeSort.key, beforeSort.dir);
+        }
+        return 'V1,V2,V9,V10 · Alpha route 1 -> V2,V10 · 2 of 4 named on screen · 12.3 km';
+    });
+
     // Ruling 7: Trip timing and Days are two views (the owner asked for the merge and then, having used
     // it, asked for the previous iteration back - two views, each editing one thing). Both editors are
     // still checked for a host of their own, and the sidebar that used to open them is gone, so the pin
@@ -6432,6 +6478,19 @@ check('duties', 'a legal route shows the runs, blocks and duties the engine buil
         for (const run of report.runs) assert(text.includes(run.id), `run ${run.id} is missing from the table`);
         assert(text.includes(duty.block) && text.includes(duty.id), 'the block and duty ids must be on screen');
         assert(/covers this route inside these rules/i.test(text), 'a legal plan must say so');
+        // Runs are numbered in departure order, and the distance is the route profile's own link
+        // lengths summed over the runs the DRIVER works, not the whole block.
+        assert(report.runs.map((run) => run.id).join(',') === 'R1,R2,R3,R4,R5,R6,R7,R8',
+            'run ids are not the day order: ' + report.runs.map((run) => run.id).join(','));
+        assert(report.runs.every((run, index) => index === 0 || run.startMinute >= report.runs[index - 1].startMinute),
+            'renumbering did not leave the runs in departure order');
+        const runKm = report.runs.reduce((sum, run) => sum + (Number(run.distanceKm) || 0), 0);
+        assert(Number.isFinite(duty.distanceKm) && duty.distanceKm > 0,
+            'the duty distance is not a figure: ' + duty.distanceKm);
+        assert(Math.abs(duty.distanceKm - runKm) < 1e-9,
+            `the duty distance ${duty.distanceKm} is not the sum of its runs ${runKm}`);
+        assert(text.includes(duty.distanceKm.toFixed(1) + ' km'), 'the duty table does not print its distance');
+        assert(/Distance/.test(text), 'the table has no Distance column');
 
         // The plan is for the WINDOW the panel is showing, not for a window invented here: the panel
         // hands over the slice its own capacity report used, and the first 45 minutes hold one run.
@@ -6474,6 +6533,53 @@ check('duties', 'a block is the bus\'s whole day: the 180-minute chain is ONE bl
         assert(/not the fleet minimum/i.test(dutyModalText()), 'the counts must still say they are not a fleet');
         ui.close();
         return `${report.blocks.length} block holding ${report.blocks[0].runs.length} runs is ${report.duties.length} shift, with no driver change invented`;
+    } finally {
+        fixture.restore();
+    }
+});
+
+// The owner's case: untick the ONLY relief stop on a day too long for one driver. The old engine kept
+// the same bus and turned the shift at the shared S/E mark anyway - an implicit relief point. One block
+// is one vehicle, so the day must become two buses, and the empty relief list must survive a reload.
+check('duties', 'unticking the only relief stop on a long day splits the VEHICLE, and the empty list survives a reload', () => {
+    const fixture = dutyFixture();
+    try {
+        fixture.install({ service: dutyService(45, [300, 1000]) });
+        let ui = openDutyEditor();
+        ui.draft.reliefStops = [];
+        ui.refresh();
+        const report = ui.report;
+        assert(report.ok, 'two buses can each work a legal day: ' + report.verdict.reasons.join('; '));
+        assert(report.blocks.length >= 2, `the over-long day must split, got ${report.blocks.length} block(s)`);
+        assert(report.duties.length === report.blocks.length,
+            `one block is one vehicle, so duties must equal blocks: ${report.duties.length} vs ${report.blocks.length}`);
+        assert(report.blocksSplitForRelief >= 1, 'the split must be counted, not hidden');
+        assert(report.duties.every((duty) => duty.blockIds.length === 1 && duty.busIds.length === 1),
+            'a split block must be one block and one bus per duty, never two blocks on one bus');
+        assert(new Set(report.duties.map((duty) => duty.busIds[0])).size === report.duties.length,
+            'two duties are still sharing a bus');
+        assert(report.duties.every((duty) => duty.handover === null),
+            'the engine invented a driver handover with no relief stop declared');
+        assert(report.verdict.notes.some((note) => /one block is one vehicle/.test(note)),
+            'the plan does not say why a second bus appeared: ' + report.verdict.notes.join(' | '));
+        assert(/split into/.test(dutyModalText()), 'the screen does not name the split');
+
+        assert(!ui.commit(), 'the empty relief list must be saved, not refused');
+        const written = JSON.parse(JSON.stringify(buildWorkspacePayload()));
+        const reloaded = migrateWorkspacePayload(JSON.parse(JSON.stringify(written)));
+        assert(Array.isArray(reloaded.dutyRules.reliefStops) && reloaded.dutyRules.reliefStops.length === 0,
+            'the empty relief list did not survive a save/reload: ' + JSON.stringify(reloaded.dutyRules));
+        ui.close();
+
+        state.dutyRules = reloaded.dutyRules;
+        const again = openDutyEditor();
+        assert(again.draft.reliefStops.length === 0, 'a reload brought the unticked relief stop back');
+        assert(again.report.blocksSplitForRelief >= 1,
+            'after a reload the engine went back to one bus for a two-driver day');
+        assert(again.report.duties.every((duty) => duty.handover === null),
+            'after a reload a handover appeared at a stop nobody nominated');
+        again.close();
+        return `${report.blocks.length} blocks / ${report.duties.length} buses · no handover · empty relief list reloaded`;
     } finally {
         fixture.restore();
     }

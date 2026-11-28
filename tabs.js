@@ -1383,17 +1383,26 @@ function renderObservedVsPredicted(data) {
 // showing one as the other.
 const VEHICLE_SORT = { key: 'route', dir: 1 };
 
-export const VEHICLE_SORT_KEYS = ['vehicle', 'route', 'first', 'last', 'blocks', 'duties', 'load'];
+export const VEHICLE_SORT_KEYS = ['vehicle', 'route', 'first', 'last', 'blocks', 'duties', 'distance', 'load'];
 
 // The printed value is what a sort reads, exactly as the other tables do it. A missing figure returns
 // null, so orderStatsRows() puts it last whichever way the column points.
 const VEHICLE_SORT_EXTRACT = {
-    vehicle: (row) => String(row.busId || '').toLowerCase(),
+    // A bus id is a NAME WITH A NUMBER IN IT, not a word. A plain string compare puts V10 before V2
+    // because '1' < '2'; the owner reads the fleet as V2, V9, V10. A label that is a prefix, a number
+    // and an optional suffix sorts by that number; anything else stays a string and sorts last only
+    // when it is absent.
+    vehicle: (row) => {
+        const text = String(row.busId || '');
+        const match = /^(\D*)(\d+)(\D*)$/.exec(text);
+        return match ? Number(match[2]) : text.toLowerCase();
+    },
     route: (row) => String(row.routeKey || '').toLowerCase(),
     first: (row) => (Number.isFinite(row.firstMinute) ? row.firstMinute : null),
     last: (row) => (Number.isFinite(row.lastMinute) ? row.lastMinute : null),
     blocks: (row) => (row.blockIds && row.blockIds.length ? row.blockIds.join(', ').toLowerCase() : null),
     duties: (row) => (row.dutyIds && row.dutyIds.length ? row.dutyIds.join(', ').toLowerCase() : null),
+    distance: (row) => (row.distanceKnown ? row.distanceKm : null),
     load: (row) => (row.loadKnown ? row.load : null)
 };
 
@@ -1414,11 +1423,39 @@ export function vehicleTableSort(key, dir) {
     return { key: VEHICLE_SORT.key, dir: VEHICLE_SORT.dir };
 }
 
-/** The rows the fleet table prints, in the order it prints them. Exported so a check reads the same
- *  comparator the DOM is built from instead of a second copy of the rule. */
-export function sortedVehicleRows(fleet) {
+// The Fleet view's filters are VIEW state, like the sort: they never change a figure, only which of
+// the engine's own rows are shown. An empty string means "all".
+const VEHICLE_FILTER = { opKey: '', routeKey: '' };
+
+/** Read or set the Fleet filters. A new operator clears a route that belongs to another operator;
+ *  no argument returns a copy. Exported so the page and its checks read one rule. */
+export function vehicleTableFilter(opKey, routeKey) {
+    if (opKey === undefined) return { opKey: VEHICLE_FILTER.opKey, routeKey: VEHICLE_FILTER.routeKey };
+    if (typeof opKey === 'string') {
+        if (opKey !== VEHICLE_FILTER.opKey) VEHICLE_FILTER.routeKey = '';
+        VEHICLE_FILTER.opKey = opKey;
+    }
+    if (typeof routeKey === 'string') VEHICLE_FILTER.routeKey = routeKey;
+    return { opKey: VEHICLE_FILTER.opKey, routeKey: VEHICLE_FILTER.routeKey };
+}
+
+/** The rows a filter leaves, before ordering. Route keys are not unique across operators, so a route
+ *  filter also names its operator. */
+export function filteredVehicleRows(rows, filter = VEHICLE_FILTER) {
+    const opKey = String((filter && filter.opKey) || '');
+    const routeKey = String((filter && filter.routeKey) || '');
+    return (Array.isArray(rows) ? rows : []).filter((row) => {
+        if (opKey && String(row.opKey || '') !== opKey) return false;
+        if (routeKey && String(row.routeKey || '') !== routeKey) return false;
+        return true;
+    });
+}
+
+/** The rows the fleet table prints, in the order it prints them, after the Fleet view's filters.
+ *  Exported so a check reads the same comparator the DOM is built from instead of a second copy. */
+export function sortedVehicleRows(fleet, filter = VEHICLE_FILTER) {
     const extract = VEHICLE_SORT_EXTRACT[VEHICLE_SORT.key] || VEHICLE_SORT_EXTRACT.route;
-    return orderStatsRows((fleet && fleet.rows) || [], extract, VEHICLE_SORT.dir,
+    return orderStatsRows(filteredVehicleRows((fleet && fleet.rows) || [], filter), extract, VEHICLE_SORT.dir,
         (a, b) => String(a.key || '').localeCompare(String(b.key || '')));
 }
 
@@ -1555,6 +1592,9 @@ export function buildVehicleRows(data) {
                     key: `${opKey}||${routeKey}||${group.busId}`,
                     opKey,
                     routeKey,
+                    // Printed names for the filters; the row still carries the keys the engine uses.
+                    opName: (state.operators[opKey] && state.operators[opKey].name) || opKey,
+                    routeName: route.name || routeKey,
                     busId: group.busId,
                     firstMinute,
                     lastMinute,
@@ -1563,6 +1603,11 @@ export function buildVehicleRows(data) {
                     dutyBlocks: [...group.duties.values()].map((duty) => ({ id: duty.id, blockIds: duty.blockIds || [] })),
                     departureCount: group.runs.length,
                     matchedDepartures: matched,
+                    // The bus's whole day: every block it works, summed from the route profile's own
+                    // link lengths. Missing lengths print a dash rather than a made-up zero.
+                    distanceKnown: group.blocks.length > 0
+                        && group.blocks.every((block) => Number.isFinite(Number(block.distanceKm))),
+                    distanceKm: group.blocks.reduce((sum, block) => sum + (Number(block.distanceKm) || 0), 0),
                     load,
                     loadKnown: load !== null,
                     loadReason,
@@ -1595,7 +1640,15 @@ function idListCell(ids, emptyTitle, title) {
 }
 
 /** The fleet panel. No rows = a sentence, never a table with headers over nothing. */
-export function vehicleFleetHtml(fleet) {
+function vehicleDistanceCell(row) {
+    if (!row.distanceKnown) {
+        return "<td class='num vehicle-missing' title='No block distance is available for this bus, so no figure is printed.'>—</td>";
+    }
+    const title = "Distance this bus travels on its whole day: the sum of its blocks' distanceKm, built from the route profile's link lengths. It is not a deadhead or a garage movement.";
+    return "<td class='num' title='" + escapeHtml(title) + "'>" + row.distanceKm.toFixed(1) + " km</td>";
+}
+
+export function vehicleFleetHtml(fleet, filter = VEHICLE_FILTER) {
     const rows = (fleet && fleet.rows) || [];
     const missing = (fleet && fleet.missing) || [];
     if (!rows.length) {
@@ -1610,12 +1663,53 @@ export function vehicleFleetHtml(fleet) {
         return `<div class='view-note'><b>No vehicles.</b> Every route in this workspace is without timetabled service, so the timetable and the duty engine derive no bus to list. Nothing is shown rather than an empty table.</div>${reasons}${more}`;
     }
 
-    const ordered = sortedVehicleRows(fleet);
+    // Filters are VIEW state: options come from the engine's own rows and the table still prints the
+    // same figures, only fewer of them. Route keys repeat across operators, so a route option names
+    // its operator and selecting one also selects that operator.
+    const active = {
+        opKey: String((filter && filter.opKey) || ''),
+        routeKey: String((filter && filter.routeKey) || '')
+    };
+    const opNames = new Map();
+    for (const row of rows) {
+        if (!opNames.has(row.opKey)) opNames.set(row.opKey, row.opName || row.opKey);
+    }
+    if (active.opKey && !opNames.has(active.opKey)) active.opKey = '';
+    const routeChoices = rows.filter((row) => !active.opKey || row.opKey === active.opKey);
+    if (active.routeKey && !routeChoices.some((row) => row.routeKey === active.routeKey)) active.routeKey = '';
+    const ordered = sortedVehicleRows(fleet, active);
+
+    const option = (value, label, selected) =>
+        `<option value='${escapeHtml(String(value))}'${selected ? ' selected' : ''}>${escapeHtml(String(label))}</option>`;
+    const opOptions = [option('', 'All operators', !active.opKey)];
+    for (const [key, name] of [...opNames.entries()].sort((a, b) => String(a[1]).localeCompare(String(b[1])))) {
+        opOptions.push(option(key, name, key === active.opKey));
+    }
+    const routeOptions = [option('', active.opKey ? 'All routes for this operator' : 'All routes', !active.routeKey)];
+    const seenRoutes = new Set();
+    for (const row of routeChoices) {
+        const key = `${row.opKey}||${row.routeKey}`;
+        if (seenRoutes.has(key)) continue;
+        seenRoutes.add(key);
+        routeOptions.push(option(key,
+            row.opKey === active.opKey ? (row.routeName || row.routeKey)
+                : `${row.opName || row.opKey} · ${row.routeName || row.routeKey}`,
+            row.opKey === active.opKey && row.routeKey === active.routeKey));
+    }
+    const filtersHtml = `<div class='fleet-filters' style='display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;margin:0 0 8px;'>
+        <label class='hint small'>Operator<select data-vehicle-filter='op' aria-label='Filter the fleet by operator' style='display:block;margin-top:2px;max-width:16rem;'>${opOptions.join('')}</select></label>
+        <label class='hint small'>Route<select data-vehicle-filter='route' aria-label='Filter the fleet by route' style='display:block;margin-top:2px;max-width:20rem;'>${routeOptions.join('')}</select></label>
+        <span class='hint small'>${ordered.length} of ${rows.length} bus${rows.length === 1 ? '' : 'es'} shown</span>
+    </div>`;
+    if (!ordered.length) {
+        return `${filtersHtml}<div class='view-note'><b>No bus matches these filters.</b> The fleet has ${rows.length} bus${rows.length === 1 ? '' : 'es'}; clear the operator or route filter to see them.</div>`;
+    }
     const period = activePeriodInfo();
     const badgeTitle = 'A model output from the timetable and the duty engine, not an observation: the service and duty rules have not been calibrated against observed operations (Phase 3/4).';
     const loadBadge = provenanceBadge('uncalibrated', 'Head counts are the demand model projection, not observed loads.');
     const blocksBadge = provenanceBadge('uncalibrated', 'Block ids come from duties.assignBlocks() under the uncalibrated 2.5.0 block rules; since schema 21 a block is the whole of one bus day, so one physical bus works one block.');
     const dutiesBadge = provenanceBadge('uncalibrated', 'Duty ids come from duties.buildDuties() under the uncalibrated 2.5.0 shift rules; ids are numbered per route, and a declared split shift can put one duty on two buses.');
+    const distanceBadge = provenanceBadge('uncalibrated', "Sum of this bus's block distances from the route profile's link lengths; it excludes deadheads and garage movements, which the model does not schedule.");
 
     const body = ordered.map((row) => {
         const firstTitle = `First departure this vehicle works, from duties.buildRuns() run.startMinute (whole day). ${badgeTitle}`;
@@ -1629,6 +1723,7 @@ export function vehicleFleetHtml(fleet) {
             ${idListCell(row.blockIds, 'the duty engine gave this bus no block')}
             ${idListCell(row.dutyIds, 'no duty covers this bus, so no driver is assigned to it',
                 `Driver shifts from duties.buildDuties(), with the blocks each covers: ${row.dutyBlocks.map((duty) => `${duty.id} → ${duty.blockIds.join(', ') || 'no block'}`).join('; ')}`)}
+            ${vehicleDistanceCell(row)}
             ${vehicleLoadCell(row)}
         </tr>`;
     }).join('');
@@ -1639,7 +1734,8 @@ export function vehicleFleetHtml(fleet) {
             ${shownMissing.map((m) => `${escapeHtml(m.opKey)} · ${escapeHtml(m.routeKey)} — ${escapeHtml(m.reason)}`).join('; ')}${missing.length > shownMissing.length ? `; …and ${missing.length - shownMissing.length} more.` : '.'}</div>`
         : '';
 
-    return `<div class='view-note'><b>${rows.length.toLocaleString()} vehicle${rows.length === 1 ? '' : 's'}</b> in the duty engine's block partition across ${fleet.planned.length} route${fleet.planned.length === 1 ? '' : 's'} with timetabled service — the whole day's timetable, not a slice.
+    return `${filtersHtml}
+        <div class='view-note'><b>${ordered.length.toLocaleString()} vehicle${ordered.length === 1 ? '' : 's'}</b>${ordered.length === rows.length ? '' : ` of ${rows.length.toLocaleString()}`} in the duty engine's block partition across ${fleet.planned.length} route${fleet.planned.length === 1 ? '' : 's'} with timetabled service — the whole day's timetable, not a slice.
         ${provenanceBadge('uncalibrated', 'The fleet is derived from the timetable and the duty engine, and neither has been calibrated against the department observations (Phase 3/4).')}
         The Peak load column is the busiest departure's head count in the active period (<b>${escapeHtml(period.label)}</b> ${escapeHtml(period.clock)}), read from that route's own capacity report.</div>
         <div class='answers-scroll'><table class='answers-table vehicle-table'>
@@ -1650,12 +1746,13 @@ export function vehicleFleetHtml(fleet) {
             <th class='num' aria-sort='${statsSortAria(VEHICLE_SORT, 'last')}'>${statsSortButton(VEHICLE_SORT, 'last', 'Last departure')} ${provenanceBadge('uncalibrated', badgeTitle)}</th>
             <th aria-sort='${statsSortAria(VEHICLE_SORT, 'blocks')}'>${statsSortButton(VEHICLE_SORT, 'blocks', 'Blocks')} ${blocksBadge}</th>
             <th aria-sort='${statsSortAria(VEHICLE_SORT, 'duties')}'>${statsSortButton(VEHICLE_SORT, 'duties', 'Duties')} ${dutiesBadge}</th>
+            <th class='num' aria-sort='${statsSortAria(VEHICLE_SORT, 'distance')}'>${statsSortButton(VEHICLE_SORT, 'distance', 'Distance')} ${distanceBadge}</th>
             <th class='num' aria-sort='${statsSortAria(VEHICLE_SORT, 'load')}'>${statsSortButton(VEHICLE_SORT, 'load', 'Peak load')} ${loadBadge}</th>
         </tr></thead>
         <tbody>${body}</tbody>
         </table></div>
         ${missingHtml}
-        <div class='view-note'>One row is one physical bus: <b>dutyReport()</b> groups its blocks by <b>busId</b>, so the Blocks column lists every stint that bus works and Duties lists every driver shift it appears in. The Routes table's <b>Vehicles</b> column is the minimum-fleet floor (peak overlapping runs, no spares) — a different question from this block partition, so the two counts are not expected to match.</div>`;
+        <div class='view-note'>One row is one physical bus: <b>dutyReport()</b> groups its blocks by <b>busId</b>, so the Blocks column lists every stint that bus works, Duties lists every driver shift it appears in, and <b>Distance</b> is the day's run distance summed from the route profile. The Routes table's <b>Vehicles</b> column is the minimum-fleet floor (peak overlapping runs, no spares) — a different question from this block partition, so the two counts are not expected to match.</div>`;
 }
 
 function renderVehicleTable(data) {
@@ -1674,6 +1771,18 @@ function renderVehicleTable(data) {
     host.querySelectorAll('.sort-btn[data-sort]').forEach((btn) => {
         btn.addEventListener('click', () => {
             vehicleTableSort(btn.dataset.sort);
+            renderVehicleTable(data);
+        });
+    });
+    host.querySelectorAll('[data-vehicle-filter]').forEach((select) => {
+        select.addEventListener('change', () => {
+            if (select.dataset.vehicleFilter === 'op') {
+                vehicleTableFilter(select.value, '');
+            } else {
+                const [opKey, routeKey] = String(select.value || '').split('||');
+                if (select.value) vehicleTableFilter(opKey, routeKey);
+                else vehicleTableFilter(vehicleTableFilter().opKey, '');
+            }
             renderVehicleTable(data);
         });
     });

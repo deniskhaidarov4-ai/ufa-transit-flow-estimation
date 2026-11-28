@@ -42,8 +42,9 @@
 //
 // The duties table carries THREE driving-side figures, and they are different clocks. "Driving" is
 // the total wheels-turning inside the shift (maxDailyDrivingMin). "Continuous" is the longest stretch
-// since the last real break (maxContinuousDrivingMin; a short stand does not reset it). "Shift" is the
-// whole span on duty (maxShiftMin). A lunch is printed as a lunch, never as the special break.
+// since the last stand or lunch of 10 min or more (maxContinuousDrivingMin; a shorter stand does not
+// reset it). "Shift" is the whole span on duty (maxShiftMin). A lunch is printed as a lunch, never as
+// the special break.
 //
 // CANCEL IS FREE. The modal edits a DRAFT (editorShell's copy-then-commit rule): nothing reaches
 // `state.dutyRules` until Save, and Save writes the rules and the workspace together.
@@ -73,11 +74,11 @@ const RULE_FIELDS = [
     { key: 'allow12hUrban', label: '12-hour urban shift', kind: 'checkbox',
         what: `the opt-in for the ${MAX_SHIFT_12H_MIN}-min urban shift; off unless this workspace turns it on` },
     { key: 'maxContinuousDrivingMin', label: 'Max continuous driving', floor: 1,
-        what: 'driving since the last real break; a stand shorter than the special break keeps the clock running' },
+        what: 'driving since the last stand or lunch of 10 min or more; a shorter stand keeps the clock running' },
     { key: 'shiftToleranceMin', label: 'Legal exception tolerance', floor: 0,
         what: 'how far past a time limit a duty may run and stay legal (yellow), before it becomes a red violation' },
     { key: 'specialBreakMin', label: 'Special break', floor: 1,
-        what: 'the real break that resets the continuous-driving clock' },
+        what: 'the break owed after the continuous-driving limit is passed without a reset; it is not the reset threshold' },
     { key: 'maxDailyDrivingMin', label: 'Max daily driving', floor: 1,
         what: 'total driving inside one shift, whatever the breaks' },
     { key: 'maxRestBetweenPartsMin', label: 'Max rest between parts', floor: 0,
@@ -398,15 +399,16 @@ function reliefPickerHtml(draft, context) {
             A designated <b>end stop</b> or a <b>starting/ending boundary</b> can be a relief stop — the mark alone does not
             make it one. A change also needs a stand the timetable already gives at that stop: a lunch
             (${draft.lunchMinMin || 30}–${draft.lunchMaxMin || 120} min), the special break, or the rest between parts. A day too long for one
-            driver is split at such a stand, on the same bus.
+            driver is split at such a stand, on the same bus — but only when the stop is nominated here.
         </div>
         <table class="block-table">
             <thead><tr><th></th><th>Stop</th></tr></thead>
             <tbody>${rows}</tbody>
         </table>
         <div class="hint small" style="margin-top:2px;">
-            With none chosen the engine <b>refuses</b> to change driver, and says so, rather than handing the
-            bus over at a stop nobody nominated.
+            With none chosen the engine <b>refuses</b> to change driver. A block that needs more than one
+            driver is then split into <b>two blocks and two vehicles</b> — one block is one vehicle — rather
+            than handing the same bus over at a stop nobody nominated.
         </div>
         ${others}
     </details>`;
@@ -416,6 +418,10 @@ function dutiesTableHtml(report) {
     const limits = report.rules;
     const level = (value, limit) => value > limit + limits.shiftToleranceMin ? 'red'
         : value > limit ? 'yellow' : null;
+    const distanceText = (entry) => {
+        const km = Number(entry && entry.distanceKm);
+        return Number.isFinite(km) ? km.toFixed(1) + ' km' : '—';
+    };
     const cell = (level, text, title) => {
         if (!level) return `<td>${text}</td>`;
         const style = level === 'red' ? 'color:#dc3545;font-weight:700;' : 'color:#856404;font-weight:700;';
@@ -456,11 +462,12 @@ function dutiesTableHtml(report) {
         return `<tr${(duty.breakOwed || excepted || daily || continuous || shift) ? ' class="row-warn"' : ''}${(overDaily || overContinuous || overShift) ? ' style="background:#f8d7da;"' : ''}>
             <td><b>${escapeHtml(duty.id)}</b></td>
             <td>${escapeHtml((duty.blockIds || []).join(', ') || '—')}</td>
+            <td class="num" title="Distance of the runs this driver works, summed from the route profile's own link lengths">${distanceText(duty)}</td>
             <td>${escapeHtml(duty.runIds.join(', '))}</td>
             <td title="From when the driver is on duty">${clockLabel(duty.startMinute)}</td>
             <td>${clockLabel(duty.endMinute)}</td>
             ${cell(daily, Math.round(duty.drivingMin) + ' min', 'Against the max daily driving limit (' + limits.maxDailyDrivingMin + ' min inside one shift; yellow within ' + limits.shiftToleranceMin + ' min tolerance)')}
-            ${cell(continuous, Math.round(duty.longestContinuousMin || 0) + ' min', 'Against the max continuous driving limit (' + limits.maxContinuousDrivingMin + ' min since a real break; yellow within ' + limits.shiftToleranceMin + ' min tolerance)')}
+            ${cell(continuous, Math.round(duty.longestContinuousMin || 0) + ' min', 'Against the max continuous driving limit (' + limits.maxContinuousDrivingMin + ' min since a stand or lunch of 10 min or more; yellow within ' + limits.shiftToleranceMin + ' min tolerance)')}
             ${cell(shift, Math.round(duty.shiftMin || 0) + ' min', 'Against the max shift limit (' + limits.maxShiftMin + ' min, lunch excluded; yellow within ' + limits.shiftToleranceMin + ' min tolerance)')}
             <td>${bits.join(' · ')}</td>
         </tr>`;
@@ -469,11 +476,12 @@ function dutiesTableHtml(report) {
         <thead><tr>
             <th title="A duty is a DRIVER shift">Duty</th>
             <th title="A block is one vehicle's day; a shift may carry more than one when a bus is handed over">Block(s)</th>
+            <th title="Distance of the runs this driver works, from the route profile's link lengths">Distance</th>
             <th>Runs</th>
             <th title="From when the driver is on duty">From</th>
             <th title="Arrival at the last stop">To</th>
             <th title="Wheels turning in total, against the daily driving limit — breaks do not reduce it">Driving</th>
-            <th title="The longest stretch since a real (45-min) break, against the continuous-driving limit">Continuous</th>
+            <th title="The longest stretch since a stand or lunch of 10 min or more, against the continuous-driving limit">Continuous</th>
             <th title="Shift time on duty, LUNCH EXCLUDED, against the max shift limit; yellow within the legal-exception tolerance">Shift</th>
             <th title="Lunches (chosen from real stands), special breaks, rests and driver changes">Lunch &amp; breaks</th>
         </tr></thead>
@@ -496,21 +504,25 @@ function runsTableHtml(report) {
     }
     const rows = report.runs.map(run => {
         const own = owner.get(run.id) || { block: '—', duty: '—' };
+        const km = Number(run.distanceKm);
         return `<tr>
             <td><b>${escapeHtml(run.id)}</b></td>
             <td>${escapeHtml(stopName(run.startStopId))} → ${escapeHtml(stopName(run.endStopId))}</td>
             <td>${clockLabel(run.startMinute)}</td>
             <td>${clockLabel(run.endMinute)}</td>
             <td>${Math.round(run.driveMinutes)} min</td>
+            <td>${Number.isFinite(km) ? km.toFixed(1) + ' km' : '—'}</td>
             <td>${escapeHtml(own.block || '—')}</td>
             <td>${escapeHtml(own.duty || '—')}</td>
         </tr>`;
     }).join('');
-    return `<table class="block-table">
+    return `<p class="hint small" style="margin:0 0 4px;">Runs are numbered in departure order: <b>R1</b> is the first run of the day, <b>R2</b> the next, and so on. A generated departure can produce several end-stop-to-end-stop legs, so those legs are consecutive run numbers, not one number per garage trip.</p>
+    <table class="block-table">
         <thead><tr>
             <th>Run</th><th>Stop to stop</th><th title="Departure from the first stop">Departs</th>
             <th title="Arrival at the last stop, including the stands it pays for inside the run">Arrives</th>
-            <th>Driving</th><th>Block</th><th>Duty</th>
+            <th>Driving</th><th title="Sum of the route profile's link lengths over this leg">Distance</th>
+            <th>Block</th><th>Duty</th>
         </tr></thead>
         <tbody>${rows}</tbody>
     </table>`;
