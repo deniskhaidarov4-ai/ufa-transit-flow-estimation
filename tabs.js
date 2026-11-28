@@ -57,15 +57,16 @@ import { simulationMinute } from './simulationClock.js';
 import { syncActiveEditors } from './tabEditors.js';
 import { dutyReport } from './duties.js';
 
-export const TABS = ['map', 'routes', 'stops', 'places', 'stats', 'calibration', 'demandDistribution'];
+export const TABS = ['map', 'routes', 'stops', 'vehicles', 'places', 'stats', 'calibration', 'demandDistribution'];
 
 // Every tab that has views, in the order its sub-view buttons appear. A tab without an entry has no
 // sub-view nav at all (Map, Stops). The first entry is the view its button opens on.
 export const SUBVIEWS = {
     routes: ['capacity', 'segment', 'service', 'shifts'],
+    vehicles: ['models', 'fleet'],
     places: ['clusters', 'coverage'],
     stats: ['pivot', 'report', 'demand'],
-    calibration: ['model', 'ridership', 'loads', 'vehicles'],
+    calibration: ['model', 'ridership', 'loads'],
     demandDistribution: ['timing', 'days']
 };
 export const SUBVIEW_DEFAULTS = Object.fromEntries(Object.keys(SUBVIEWS).map((tab) => [tab, SUBVIEWS[tab][0]]));
@@ -3514,7 +3515,7 @@ function currentSubview(tab = _activeTab) {
 // model calibration inputs must not pay for a whole-network solve nobody asked for.
 function tabNeedsData(tab, subview) {
     if (tab === 'routes' || tab === 'stops' || tab === 'stats') return true;
-    return tab === 'calibration' && (subview === 'loads' || subview === 'vehicles');
+    return (tab === 'calibration' && subview === 'loads') || (tab === 'vehicles' && subview === 'fleet');
 }
 
 // Places reads the model directly instead of the answer collectors: its rows are place clusters, not
@@ -3556,7 +3557,7 @@ function renderActiveData(data, force) {
         return;
     }
     if (_activeTab === 'calibration' && view === 'loads') renderObservedVsPredicted(data);
-    if (_activeTab === 'calibration' && view === 'vehicles') renderVehicleTable(data);
+    if (_activeTab === 'vehicles' && view === 'fleet') renderVehicleTable(data);
 }
 
 function ensureTabData(force = false) {

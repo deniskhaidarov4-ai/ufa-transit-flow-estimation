@@ -74,6 +74,8 @@ const RULE_FIELDS = [
         what: `the opt-in for the ${MAX_SHIFT_12H_MIN}-min urban shift; off unless this workspace turns it on` },
     { key: 'maxContinuousDrivingMin', label: 'Max continuous driving', floor: 1,
         what: 'driving since the last real break; a stand shorter than the special break keeps the clock running' },
+    { key: 'shiftToleranceMin', label: 'Legal exception tolerance', floor: 0,
+        what: 'how far past a time limit a duty may run and stay legal (yellow), before it becomes a red violation' },
     { key: 'specialBreakMin', label: 'Special break', floor: 1,
         what: 'the real break that resets the continuous-driving clock' },
     { key: 'maxDailyDrivingMin', label: 'Max daily driving', floor: 1,
@@ -148,7 +150,7 @@ function normalizeWindowArg(raw) {
 // Every stop of the route, in travel order and once each — the checklist a driver change may be
 // placed on. R12: a block may start or finish at ANY stop, not only at the terminal, so this is the
 // route's whole stop list; `isEndStop` marks a stop the timetable already stands at, and
-// `isBoundary` a block boundary where a bus may enter or leave service. Either can host a change,
+// `isBoundary` a starting/ending boundary where a bus may enter or leave service. Either can host a change,
 // but only during a stand the timetable already gives.
 function routeStopChoices(route) {
     const refs = Array.isArray(route && route.stopRefs) ? route.stopRefs : [];
@@ -162,8 +164,15 @@ function routeStopChoices(route) {
     const seen = new Map();
     for (const ref of refs) {
         if (!ref || !ref.id || seen.has(ref.id)) continue;
-        const boundaries = Array.isArray(route.blockBoundaries) ? route.blockBoundaries : [];
-        seen.set(ref.id, { id: ref.id, isEndStop: ends.has(ref.id), isBoundary: boundaries.includes(ref.id) });
+        const starts = Array.isArray(route.startBoundaries) ? route.startBoundaries : [];
+        const endMarks = Array.isArray(route.endBoundaries) ? route.endBoundaries : [];
+        seen.set(ref.id, {
+            id: ref.id,
+            isEndStop: ends.has(ref.id),
+            isBoundary: starts.includes(ref.id) || endMarks.includes(ref.id),
+            isStartBoundary: starts.includes(ref.id),
+            isEndBoundary: endMarks.includes(ref.id)
+        });
     }
     return [...seen.values()];
 }
@@ -199,6 +208,7 @@ function draftFromStored(reliefChoices) {
             maxShiftMin: applied.maxShiftMin,
             allow12hUrban: applied.allow12hUrban,
             maxContinuousDrivingMin: applied.maxContinuousDrivingMin,
+            shiftToleranceMin: applied.shiftToleranceMin,
             specialBreakMin: applied.specialBreakMin,
             maxDailyDrivingMin: applied.maxDailyDrivingMin,
             maxRestBetweenPartsMin: applied.maxRestBetweenPartsMin,
@@ -351,7 +361,7 @@ function rulesTableHtml(values) {
 }
 
 function reliefPickerHtml(draft, context) {
-    // A relief stop is a designated END STOP **or** a block boundary: both are places the bus can
+    // A relief stop is a designated END STOP **or** a starting/ending boundary: both are places the bus can
     // already stand, and the owner's ruling is that neither mark is a relief point by itself — the
     // planner ticks it here. The stand rule below still decides whether a change is possible.
     const choices = context.reliefChoices.filter(choice => choice.isEndStop || choice.isBoundary);
@@ -363,7 +373,10 @@ function reliefPickerHtml(draft, context) {
     const chosen = choices.filter(choice => draft.reliefStops.includes(choice.id)).length;
     const rows = choices.map(choice => {
         const checked = draft.reliefStops.includes(choice.id) ? ' checked' : '';
-        const tags = [choice.isEndStop ? 'end stop' : null, choice.isBoundary ? 'block boundary' : null].filter(Boolean);
+        const boundaryTag = choice.isStartBoundary && choice.isEndBoundary ? 'start & end boundary'
+            : choice.isStartBoundary ? 'starting boundary'
+                : choice.isEndBoundary ? 'ending boundary' : null;
+        const tags = [choice.isEndStop ? 'end stop' : null, boundaryTag].filter(Boolean);
         const badge = tags.length ? ` <span class="dim" style="font-size:11px;">(${tags.join(' · ')})</span>` : '';
         return `<tr>
             <td style="width:28px;"><input type="checkbox" data-field="reliefStop" data-stop-id="${escapeHtml(choice.id)}"
@@ -382,7 +395,7 @@ function reliefPickerHtml(draft, context) {
         <summary style="cursor:pointer;font-weight:600;">Relief stops — where a driver can change
             (<span id="dutyReliefCount">${chosen} of ${choices.length} relief points chosen</span>)</summary>
         <div class="hint small" style="margin-top:4px;">
-            A designated <b>end stop</b> or a <b>block boundary</b> can be a relief stop — the mark alone does not
+            A designated <b>end stop</b> or a <b>starting/ending boundary</b> can be a relief stop — the mark alone does not
             make it one. A change also needs a stand the timetable already gives at that stop: a lunch
             (${draft.lunchMinMin || 30}–${draft.lunchMaxMin || 120} min), the special break, or the rest between parts. A day too long for one
             driver is split at such a stand, on the same bus.
@@ -401,11 +414,21 @@ function reliefPickerHtml(draft, context) {
 
 function dutiesTableHtml(report) {
     const limits = report.rules;
-    const cell = (over, text, title) => `<td${over ? ` style="color:#dc3545;font-weight:700;" title="${escapeHtml(title)}"` : ''}>${text}</td>`;
+    const level = (value, limit) => value > limit + limits.shiftToleranceMin ? 'red'
+        : value > limit ? 'yellow' : null;
+    const cell = (level, text, title) => {
+        if (!level) return `<td>${text}</td>`;
+        const style = level === 'red' ? 'color:#dc3545;font-weight:700;' : 'color:#856404;font-weight:700;';
+        return `<td style="${style}" title="${escapeHtml(title)}">${text}</td>`;
+    };
     const rows = report.duties.map(duty => {
-        const overDaily = (duty.drivingMin || 0) > limits.maxDailyDrivingMin;
-        const overContinuous = (duty.longestContinuousMin || 0) > limits.maxContinuousDrivingMin;
-        const overShift = (duty.spanMin || 0) > limits.maxShiftMin;
+        const daily = level((duty.drivingMin || 0), limits.maxDailyDrivingMin);
+        const continuous = level((duty.longestContinuousMin || 0), limits.maxContinuousDrivingMin);
+        const shift = level((duty.shiftMin || 0), limits.maxShiftMin);
+        const overDaily = daily === 'red';
+        const overContinuous = continuous === 'red';
+        const overShift = shift === 'red';
+        const excepted = duty.legalException === true;
         const bits = [];
         for (const lunch of duty.lunches || []) {
             bits.push(`lunch ${Math.round(lunch.minutes)} min at ${clockLabel(lunch.atMinute)} (${stopName(lunch.afterStopId)})`
@@ -430,15 +453,15 @@ function dutiesTableHtml(report) {
             bits.push(`relief at ${stopName(duty.handover.stopId)}: change during the ${Math.round(duty.handover.minutes)}-min ${kind}, 0 min extra`);
         }
         if (!bits.length) bits.push('— none');
-        return `<tr${duty.breakOwed || overDaily || overContinuous || overShift ? ' class="row-warn"' : ''}>
+        return `<tr${(duty.breakOwed || excepted || daily || continuous || shift) ? ' class="row-warn"' : ''}${(overDaily || overContinuous || overShift) ? ' style="background:#f8d7da;"' : ''}>
             <td><b>${escapeHtml(duty.id)}</b></td>
             <td>${escapeHtml((duty.blockIds || []).join(', ') || '—')}</td>
             <td>${escapeHtml(duty.runIds.join(', '))}</td>
             <td title="From when the driver is on duty">${clockLabel(duty.startMinute)}</td>
             <td>${clockLabel(duty.endMinute)}</td>
-            ${cell(overDaily, Math.round(duty.drivingMin) + ' min', 'Over the max daily driving limit (' + limits.maxDailyDrivingMin + ' min inside one shift)')}
-            ${cell(overContinuous, Math.round(duty.longestContinuousMin || 0) + ' min', 'Over the max continuous driving limit (' + limits.maxContinuousDrivingMin + ' min since a real break)')}
-            ${cell(overShift, Math.round(duty.spanMin || 0) + ' min', 'Over the max shift limit (' + limits.maxShiftMin + ' min)')}
+            ${cell(daily, Math.round(duty.drivingMin) + ' min', 'Against the max daily driving limit (' + limits.maxDailyDrivingMin + ' min inside one shift; yellow within ' + limits.shiftToleranceMin + ' min tolerance)')}
+            ${cell(continuous, Math.round(duty.longestContinuousMin || 0) + ' min', 'Against the max continuous driving limit (' + limits.maxContinuousDrivingMin + ' min since a real break; yellow within ' + limits.shiftToleranceMin + ' min tolerance)')}
+            ${cell(shift, Math.round(duty.shiftMin || 0) + ' min', 'Against the max shift limit (' + limits.maxShiftMin + ' min, lunch excluded; yellow within ' + limits.shiftToleranceMin + ' min tolerance)')}
             <td>${bits.join(' · ')}</td>
         </tr>`;
     }).join('');
@@ -451,7 +474,7 @@ function dutiesTableHtml(report) {
             <th title="Arrival at the last stop">To</th>
             <th title="Wheels turning in total, against the daily driving limit — breaks do not reduce it">Driving</th>
             <th title="The longest stretch since a real (45-min) break, against the continuous-driving limit">Continuous</th>
-            <th title="The whole span on duty, against the max shift limit">Shift</th>
+            <th title="Shift time on duty, LUNCH EXCLUDED, against the max shift limit; yellow within the legal-exception tolerance">Shift</th>
             <th title="Lunches (chosen from real stands), special breaks, rests and driver changes">Lunch &amp; breaks</th>
         </tr></thead>
         <tbody>${rows}</tbody>
@@ -534,6 +557,16 @@ function verdictHtml(report) {
             <div class="hint small" style="margin-top:4px;">
                 This is a refusal, not an empty timetable: nothing here invents a departure, a turnaround or a
                 driver to have something to show. A route with no service is a route with no service.
+            </div>`;
+    }
+    if (report.ok && report.legalException) {
+        const exceptions = (report.exceptions || []).map(e => `<li>${escapeHtml(e.reason)}</li>`);
+        return `<div class="hint small" style="color:#664d03;background:#fff3cd;border:1px solid #ffecb5;border-radius:5px;padding:6px 8px;">
+                🟡 <b>The plan is legal only by using the legal exception.</b> Each duty below is inside the limit PLUS
+                the ${escapeHtml(String(report.rules.shiftToleranceMin))}-min tolerance, so it is flagged yellow, not red:
+                ${foldableListHtml(exceptions)}
+                ${noteList}
+                ${autoBreakHtml(report)}
             </div>`;
     }
     if (report.ok) {
@@ -684,21 +717,22 @@ function renderDuties(draft, context, extras) {
 
     const uncalibrated = `<span class="pattern-badge warn" title="2.5.0 placeholders: the department has not supplied its own shift limits yet, so no figure on this screen is an agreement.">uncalibrated</span>`;
     const source = state.dutyRules
-        ? 'Saved in this workspace: <b>every number below</b> — the ten shift rules — plus the relief stops. The verdict beside each one is the engine\'s own, for the value you see; <b>uncalibrated</b>, as no figure here is an agreement with the department.'
+        ? 'Saved in this workspace: <b>every number below</b> — the eleven shift rules — plus the relief stops. The verdict beside each one is the engine\'s own, for the value you see; <b>uncalibrated</b>, as no figure here is an agreement with the department.'
         : 'Nothing has been saved into this workspace yet: every number below is the <b>engine\'s 2.5.0 defaults</b>, and a figure is saved with the workspace the first time a planner changes one. All of it is a placeholder until the department supplies its figures.';
 
-    const rulesBlock = `<div class="capacity-block" style="margin-bottom:8px;">
-        <div class="capacity-head">
+    const rulesBlock = `<details class="capacity-block" open style="margin-bottom:8px;">
+        <summary class="capacity-head" style="cursor:pointer;">
             <span class="capacity-title">Shift rules</span>
             ${uncalibrated}
-        </div>
+            <span class="pattern-badge dim" title="Fold or unfold this section; the values stay applied while folded">fold</span>
+        </summary>
         <div class="hint small" style="margin:2px 0 4px;">${source}</div>
         <div id="dutyRuleSourceHost" class="hint small" style="margin:0 0 4px;">${escapeHtml(ruleSourceLine(draft.values))}</div>
         ${rulesTableHtml(draft.values)}
-        <div class="metric-label" style="margin-top:8px;">Relief stops (end stops and block boundaries)</div>
+        <div class="metric-label" style="margin-top:8px;">Relief stops (end stops and starting/ending boundaries)</div>
         ${reliefPickerHtml(draft, context)}
         <div id="dutyAdvisoryHost">${advisoriesHtml(draft.values)}</div>
-    </div>`;
+    </details>`;
 
     const dayType = state.activeDayTypeId
         ? `<span class="pattern-badge dim" title="The service is resolved for this day type first">${escapeHtml(state.activeDayTypeId)}</span>`
@@ -819,6 +853,17 @@ export function openDutyEditor(options = {}) {
         // when the view is mounted and after a save.
         paintLive(ui.body, draft, context, extras);
         ui.refresh({ soft: true });
+        // A RELIEF TICK IS A DECISION, not a draft: saving it on the spot means the duty report and
+        // the stored workspace change with the checkbox, and a page refresh keeps it. A numeric rule
+        // still waits for Save, because half-typed values are not decisions.
+        if (field === 'reliefStop') {
+            const problem = commit();
+            if (problem) {
+                if (typeof window.showModeToast === 'function') window.showModeToast('⚠️ ' + problem);
+                else alert(problem);
+            }
+            paintLive(ui.body, draft, context, extras);
+        }
     };
     ui.body.addEventListener('input', editField);
     ui.body.addEventListener('change', editField);

@@ -102,15 +102,18 @@ export function boundaryChoices(route) {
     if (!track || track.stopIds.length < 2) {
         return { usable: false, firstId, lastId, startChoices: firstId ? [firstId] : [], endChoices: lastId ? [lastId] : [], endStopIds: ends, declared: [], stopIds: [], offsets: [] };
     }
-    // END STOPS ARE NOT BLOCK BOUNDARIES. They are the stops a run naturally turns at, and a
-    // timetable may start or finish a run there without the planner marking anything. A boundary
-    // is a different thing: an interior stop where a bus enters or leaves service. Keeping the two
-    // lists apart is what lets a route whose shifts start away from its terminus still be described.
-    const declared = (Array.isArray(route.blockBoundaries) ? route.blockBoundaries : [])
-        .filter(id => id && id !== firstId && id !== lastId && track.stopIds.includes(id));
-    const runStarts = [...new Set([firstId, ...ends, ...declared])].filter(Boolean);
-    const runEnds = [...new Set([lastId, ...ends, ...declared])].filter(Boolean);
-    return { usable: true, firstId, lastId, startChoices: runStarts, endChoices: runEnds, endStopIds: ends, declared, stopIds: track.stopIds, offsets: track.offsets };
+    // END STOPS ARE NOT BOUNDARIES. They are the stops a run naturally turns at, and a timetable
+    // may start or finish a run there without a garage mark. The two boundary sets are separate:
+    // starting boundaries are the places a run may BEGIN, ending boundaries the places it may END.
+    // A stop can carry both marks. The route's first/last stops stay usable for old timetables, but
+    // they are no longer implicit boundaries: a new route marks them explicitly.
+    const startDeclared = (Array.isArray(route.startBoundaries) ? route.startBoundaries : [])
+        .filter(id => id && track.stopIds.includes(id));
+    const endDeclared = (Array.isArray(route.endBoundaries) ? route.endBoundaries : [])
+        .filter(id => id && track.stopIds.includes(id));
+    const runStarts = [...new Set([firstId, ...ends, ...startDeclared])].filter(Boolean);
+    const runEnds = [...new Set([lastId, ...ends, ...endDeclared])].filter(Boolean);
+    return { usable: true, firstId, lastId, startChoices: runStarts, endChoices: runEnds, endStopIds: ends, startDeclared, endDeclared, declared: [...new Set([...startDeclared, ...endDeclared])], stopIds: track.stopIds, offsets: track.offsets };
 }
 
 // The clock offset of a stop, taken from the same array buildTrack uses. `kind` decides which
@@ -282,11 +285,12 @@ function renderRows(current, choices) {
     const startIds = choices && choices.usable ? choices.startChoices : [choices && choices.firstId].filter(Boolean);
     const endIds = choices && choices.usable ? choices.endChoices : [choices && choices.lastId].filter(Boolean);
     const roleLabel = (id, role) => {
-        if (id === (role === 'start' ? choices.firstId : choices.lastId)) {
-            return role === 'start' ? ' (first stop)' : ' (last stop)';
-        }
-        if ((choices.endStopIds || []).includes(id)) return ' (end stop)';
-        return ' (boundary)';
+        const tags = [];
+        if (id === (role === 'start' ? choices.firstId : choices.lastId)) tags.push(role === 'start' ? 'first stop' : 'last stop');
+        if ((choices.endStopIds || []).includes(id)) tags.push('end stop');
+        const declared = role === 'start' ? choices.startDeclared : choices.endDeclared;
+        if (Array.isArray(declared) && declared.includes(id)) tags.push(role === 'start' ? 'starting boundary' : 'ending boundary');
+        return tags.length ? ' (' + tags.join(', ') + ')' : '';
     };
     const option = (id, selected, role) => '<option value="' + escapeHtml(id) + '"' + (id === selected ? ' selected' : '') + '>' +
         escapeHtml(stopName(id)) + roleLabel(id, role) + '</option>';
@@ -410,8 +414,8 @@ function renderDepartures(draft, ui) {
     const staleIds = [...usedIds].filter(id => id !== choices.firstId && id !== choices.lastId
         && !declared.includes(id) && !ends.includes(id));
     const warningLines = [];
-    for (const id of unusedDeclared) warningLines.push('Block boundary ' + stopName(id) + ' is declared, but no run starts or ends there.');
-    for (const id of staleIds) warningLines.push('A run uses ' + stopName(id) + ', which is neither an end stop nor a declared block boundary (it will be dropped to the route\'s own first/last stop on save).');
+    for (const id of unusedDeclared) warningLines.push('Boundary ' + stopName(id) + ' is declared, but no run starts or ends there.');
+    for (const id of staleIds) warningLines.push('A run uses ' + stopName(id) + ', which is neither an end stop nor a declared starting/ending boundary (it will be dropped to the route\'s own first/last stop on save).');
     const warnings = warningLines.length ? '<div class="hint small" style="color:#8a6d3b;">⚠️ ' + escapeHtml(warningLines.join(' ')) + '</div>' : '';
     const spanOptions = (ids, selected) => ids.map(id => '<option value="' + escapeHtml(id) + '"' + (id === selected ? ' selected' : '') + '>' + escapeHtml(stopName(id)) + '</option>').join('');
 

@@ -22,6 +22,7 @@ import { openServiceView } from './departureEditor.js';
 import { openDutyEditor } from './dutyEditor.js';
 import { openPulseEditor } from './pulseEditor.js';
 import { openDayTypeEditor } from './dayTypeEditor.js';
+import { openVehicleEditor } from './vehicleEditor.js';
 
 // viewKey -> { host, perRoute, open }. The key is `${tab}:${subview}`, the same pair the shell uses,
 // so a view renamed in SUBVIEWS fails loudly here instead of mounting nothing in silence.
@@ -32,7 +33,8 @@ function routeShapeSignature(route) {
     if (!route) return '';
     return JSON.stringify({
         service: route.service || null,
-        boundaries: route.blockBoundaries || [],
+        startBoundaries: route.startBoundaries || [],
+        endBoundaries: route.endBoundaries || [],
         stops: (route.stopRefs || []).map(ref => ref ? `${ref.id}|${ref.isEndStop ? 1 : 0}` : '')
     });
 }
@@ -64,6 +66,11 @@ const MOUNTS = {
         host: 'dayTypeEditorHost',
         perRoute: false,
         open: (host) => openDayTypeEditor(host, { onCancel: () => remount('demandDistribution:days'), onSaved: () => remount('demandDistribution:days') })
+    },
+    'vehicles:models': {
+        host: 'vehicleModelsHost',
+        perRoute: false,
+        open: (host) => openVehicleEditor({ host, onSaved: () => remount('vehicles:models') })
     }
 };
 

@@ -166,7 +166,7 @@
 
 import { state } from './state.js';
 import { resolveService } from './operatingModel.js';
-import { expandDepartures } from './serviceSchedule.js';
+import { expandDepartures, primaryStartBoundary, primaryEndBoundary } from './serviceSchedule.js';
 import { buildRouteProfile } from './routeProfile.js';
 import { routeDwell } from './stopDwell.js';
 
@@ -178,6 +178,10 @@ export const DEFAULT_DUTY_RULES = Object.freeze({
     maxShiftMin: 600,
     allow12hUrban: false,
     maxContinuousDrivingMin: 270,
+    // The owner's legal-exception tolerance (2026-02-23): a duty may run up to this many minutes
+    // past a time limit and is then reported YELLOW as using the legal exception, not red. Beyond
+    // the tolerance it is a violation. 60 is the default; it is a setting, not a constant.
+    shiftToleranceMin: 60,
     specialBreakMin: 45,
     maxDailyDrivingMin: 540,
     maxRestBetweenPartsMin: 180,
@@ -254,6 +258,7 @@ export function normalizeRules(raw) {
         maxShiftMin: Math.min(asMinutes(src.maxShiftMin, shiftCeiling, 1), shiftCeiling),
         allow12hUrban,
         maxContinuousDrivingMin: asMinutes(src.maxContinuousDrivingMin, DEFAULT_DUTY_RULES.maxContinuousDrivingMin, 1),
+        shiftToleranceMin: asMinutes(src.shiftToleranceMin, DEFAULT_DUTY_RULES.shiftToleranceMin, 0),
         specialBreakMin: asMinutes(src.specialBreakMin, DEFAULT_DUTY_RULES.specialBreakMin, 1),
         maxDailyDrivingMin: asMinutes(src.maxDailyDrivingMin, DEFAULT_DUTY_RULES.maxDailyDrivingMin, 1),
         maxRestBetweenPartsMin: asMinutes(src.maxRestBetweenPartsMin, DEFAULT_DUTY_RULES.maxRestBetweenPartsMin, 0),
@@ -332,6 +337,11 @@ export const DUTY_RULE_SETTINGS = Object.freeze([
         verdict: (rules) => rules.maxContinuousDrivingMin + ' min, then the ' + rules.specialBreakMin + '-min special break is owed before more driving.'
     },
     {
+        key: 'shiftToleranceMin', label: 'Legal exception tolerance', unit: 'min', floor: 0,
+        what: 'how far past a time limit a duty may run and still be legal under the exception',
+        verdict: (rules) => 'a duty up to ' + rules.shiftToleranceMin + ' min past the continuous-driving limit is flagged YELLOW as using the legal exception; beyond that it is a RED violation unless the final run can be cut at the last compliant ending boundary. The same tolerance turns the shift and daily-driving limits yellow before they are red.'
+    },
+    {
         key: 'specialBreakMin', label: 'Special break', unit: 'min', floor: 1,
         what: 'the real break that resets the continuous-driving clock',
         verdict: (rules) => rules.specialBreakMin + ' min - a stand of at least this long resets the continuous-driving clock; a shorter stand does not.'
@@ -385,7 +395,7 @@ export const DUTY_RULE_SETTINGS = Object.freeze([
             const stops = rules.reliefStops.length
                 ? rules.reliefStops.length + ' relief point' + (rules.reliefStops.length === 1 ? '' : 's') + ' declared'
                 : 'no relief point is declared, so a change of driver is refused';
-            return 'a change costs no minutes of its own. It needs a designated relief stop - a designated end stop or a block boundary - and a stand the '
+            return 'a change costs no minutes of its own. It needs a designated relief stop - a designated end stop or a starting/ending boundary - and a stand the '
                 + 'timetable already gives: a lunch (' + rules.lunchMinMin + '-' + rules.lunchMaxMin
                 + ' min), the ' + rules.specialBreakMin + '-min special break owed after '
                 + rules.maxContinuousDrivingMin + ' min of driving, or the rest between parts (at most '
@@ -543,10 +553,24 @@ export function buildRuns(route, service, options = {}) {
     // read. A boundary id is resolved against THIS route's stop list; a stale one would have been
     // dropped on load, but a hand-supplied service can still carry one, and then the run is refused
     // rather than silently made full-route.
+    // A GENERATED run starts and ends at the route's own garage marks. The planner sets the two
+    // boundary sets; the operational start is the first starting mark in route order and the end the
+    // last ending mark, so a route whose shifts begin away from its terminus is described instead of
+    // silently worked full-route. An empty set is a real answer: report it rather than fall back to
+    // the first/last stop, which is the implicit behaviour the owner asked us to remove.
+    const generated = resolved.spec.mode !== 'timetable';
+    let generatedStartId = null;
+    let generatedEndId = null;
+    if (generated) {
+        generatedStartId = primaryStartBoundary(route);
+        generatedEndId = primaryEndBoundary(route);
+        if (!generatedStartId) return emptyRuns('this route has no starting boundary, so a generated run has no garage to leave from', window);
+        if (!generatedEndId) return emptyRuns('this route has no ending boundary, so a generated run has no garage to return to', window);
+    }
     const entries = expanded.out.map((minute, index) => ({
         minute,
-        startId: expanded.starts[index] || null,
-        endId: expanded.ends[index] || null
+        startId: expanded.starts[index] || (generated ? generatedStartId : null),
+        endId: expanded.ends[index] || (generated ? generatedEndId : null)
     }));
     const chosen = entries.filter(entry => !window || (entry.minute >= window.startMin && entry.minute < window.endMin));
     if (!chosen.length) {
@@ -926,6 +950,12 @@ function blockPieces(block, limits) {
 export function buildDuties(blocks, rules = {}, options = {}) {
     const limits = normalizeRules(rules);
     const stopLabel = typeof options.stopLabel === 'function' ? options.stopLabel : (id) => id;
+    // A lunch may only sit at a designated END STOP. A boundary without that mark is a garage
+    // movement, not a turn-around, so it cannot host the meal even when a stand exists there.
+    const lunchStops = options.route
+        ? new Set((Array.isArray(options.route.stopRefs) ? options.route.stopRefs : [])
+            .filter(ref => ref && ref.id && ref.isEndStop).map(ref => String(ref.id)))
+        : null;
     const list = (Array.isArray(blocks) ? blocks : [])
         .filter(block => block && Array.isArray(block.runs) && block.runs.length)
         .slice()
@@ -933,6 +963,7 @@ export function buildDuties(blocks, rules = {}, options = {}) {
 
     const duties = [];
     const violations = [];
+    const exceptions = [];
     const notes = [];
     let sequence = 0;
 
@@ -1230,7 +1261,8 @@ export function buildDuties(blocks, rules = {}, options = {}) {
         let lunchRequired = 0;
         if (spanSeconds > seconds(limits.lunchThresholdMin)) lunchRequired = 1;
         if (spanSeconds > seconds(limits.secondLunchAfterMin)) lunchRequired = 2;
-        const eligible = stands.filter(stand => seconds(stand.minutes) >= seconds(limits.lunchMinMin));
+        const eligible = stands.filter(stand => seconds(stand.minutes) >= seconds(limits.lunchMinMin)
+            && (!lunchStops || lunchStops.has(String(stand.stopId))));
         const lunches = [];
         const used = new Set();
         for (let k = 0; k < lunchRequired; k++) {
@@ -1262,6 +1294,11 @@ export function buildDuties(blocks, rules = {}, options = {}) {
         duty.lunches = lunches;
         duty.lunchMinutes = lunches.reduce((sum, lunch) => sum + lunch.minutes, 0);
         duty.lunchOwed = lunches.length < lunchRequired;
+        // THE SHIFT CLOCK EXCLUDES LUNCH. Special breaks and stands are on-duty time and count; the
+        // lunch is the driver's own break and does not. This is what makes "max shift" and "max daily
+        // driving" different limits rather than two spellings of one.
+        duty.shiftMin = Math.max(0, duty.spanMin - duty.lunchMinutes);
+        duty.legalException = false;
 
         // A lunch is reported AS a lunch; every other stand of at least specialBreakMin is the
         // special break itself. Nothing here relabels one as the other.
@@ -1319,36 +1356,37 @@ export function buildDuties(blocks, rules = {}, options = {}) {
             notes.push('duty ' + duty.id + ': the driver changes at ' + stopLabel(ho.stopId) + ' during a '
                 + mins(ho.minutes) + '-min ' + kindLabel + ', so the change costs no minutes of its own');
         }
-        // 1. The shift limit, with the 12-hour opt-in stated rather than implied.
-        if (exceeds(duty.spanMin, limits.maxShiftMin)) {
-            let reason = 'duty ' + duty.id + ' spans ' + mins(duty.spanMin) + ' min, over the '
-                + limits.maxShiftMin + '-min shift limit by ' + mins(duty.spanMin - limits.maxShiftMin) + ' min';
-            if (!limits.allow12hUrban && !exceeds(duty.spanMin, MAX_SHIFT_12H_MIN)) {
-                reason += '; a 12-hour urban shift would cover it, but allow_12h_urban is not opted in here';
+        // 1-4. Every time limit gets the SAME test: base limit => legal; up to base+tolerance =>
+        // YELLOW, using the legal exception; beyond that => RED violation. The tolerance is one
+        // setting, not a second copy of each limit.
+        const limitState = (value, limit) => {
+            const over = value - limit;
+            if (over <= 0) return 'ok';
+            return over <= limits.shiftToleranceMin ? 'exception' : 'violation';
+        };
+        const point = (label, value, limit, extra) => {
+            const state = limitState(value, limit);
+            if (state === 'ok') return;
+            const over = mins(value - limit);
+            if (state === 'exception') {
+                const reason = 'duty ' + duty.id + ' ' + label + ' by ' + over + ' min, inside the '
+                    + limits.shiftToleranceMin + '-min legal-exception tolerance on the ' + limit + '-min limit';
+                duty.legalException = true;
+                exceptions.push({ reason, block: duty.block, duty: duty.id });
+                return;
             }
-            violations.push({ reason, block: duty.block, duty: duty.id });
-        }
-        // 3. Total driving inside the shift.
-        if (exceeds(duty.drivingMin, limits.maxDailyDrivingMin)) {
-            violations.push({
-                reason: 'duty ' + duty.id + ' drives ' + mins(duty.drivingMin) + ' min inside the shift, over the '
-                    + limits.maxDailyDrivingMin + '-min daily driving limit by '
-                    + mins(duty.drivingMin - limits.maxDailyDrivingMin) + ' min (breaks do not reduce this total)',
-                block: duty.block,
-                duty: duty.id
-            });
-        }
-        // 4. Continuous driving since the last real break.
-        if (exceeds(duty.longestContinuousMin, limits.maxContinuousDrivingMin)) {
-            violations.push({
-                reason: 'duty ' + duty.id + ' drives ' + mins(duty.longestContinuousMin) + ' min with no '
-                    + limits.specialBreakMin + '-min stand, over the ' + limits.maxContinuousDrivingMin
-                    + '-min continuous driving limit by '
-                    + mins(duty.longestContinuousMin - limits.maxContinuousDrivingMin) + ' min',
-                block: duty.block,
-                duty: duty.id
-            });
-        }
+            violations.push({ reason: 'duty ' + duty.id + ' ' + label + ' by ' + over + ' min, over the '
+                + limit + '-min limit plus the ' + limits.shiftToleranceMin + '-min legal-exception tolerance'
+                + (extra ? '; ' + extra : ''), block: duty.block, duty: duty.id });
+        };
+        // The shift clock EXCLUDES lunch minutes (duty.shiftMin), while daily driving counts every
+        // driven minute and no break reduces it.
+        point('runs ' + mins(duty.shiftMin) + ' min of shift time (lunch excluded)', duty.shiftMin, limits.maxShiftMin,
+            (!limits.allow12hUrban && !exceeds(duty.shiftMin, MAX_SHIFT_12H_MIN)) ? 'a 12-hour urban shift would cover it, but allow_12h_urban is not opted in here' : '');
+        point('drives ' + mins(duty.drivingMin) + ' min inside the shift', duty.drivingMin, limits.maxDailyDrivingMin,
+            'breaks do not reduce this total');
+        point('drives ' + mins(duty.longestContinuousMin) + ' min with no ' + limits.specialBreakMin + '-min stand',
+            duty.longestContinuousMin, limits.maxContinuousDrivingMin, '');
         // 5. Lunch, and the second lunch.
         if (duty.lunchOwed) {
             const longestStand = stands.reduce((max, stand) => Math.max(max, Number(stand.minutes) || 0), 0);
@@ -1371,9 +1409,13 @@ export function buildDuties(blocks, rules = {}, options = {}) {
     const verdict = {
         ok: violations.length === 0,
         reasons: violations.map(v => v.reason),
+        // Yellow, not red: the plan is legal only because the planner invoked the exception, and the
+        // UI must say which limit and by how much.
+        exceptions: exceptions.map(e => e.reason),
+        legalException: exceptions.length > 0,
         notes
     };
-    return { duties, violations, verdict };
+    return { duties, violations, exceptions, verdict };
 }
 
 // ── The report ───────────────────────────────────────────────────
@@ -1404,9 +1446,12 @@ function shiftRunLater(run, minutes) {
  * The block list is built ONCE and kept: re-partitioning after a move could dissolve the stand that
  * was just placed, leaving a report that claims a break no bus ever takes.
  */
-function planGeneratedBreaks(runs, limits) {
+function planGeneratedBreaks(runs, limits, route = null) {
     const working = Array.isArray(runs) ? runs.slice() : [];
     const blocks = assignBlocks(working, limits);
+    const lunchStops = route
+        ? new Set((Array.isArray(route.stopRefs) ? route.stopRefs : []).filter(ref => ref && ref.id && ref.isEndStop).map(ref => String(ref.id)))
+        : null;
     let placed = 0;
     for (const block of blocks) {
         const duration = block.endMinute - block.startMinute;
@@ -1423,8 +1468,12 @@ function planGeneratedBreaks(runs, limits) {
             for (let i = previousIndex + 1; i < block.runs.length; i++) {
                 const run = block.runs[i];
                 if (run.startMinute < target) continue;
-                // A lunch may sit at ANY stand the timetable gives, not only at a designated
-                // driver-change point: reliefStops governs a change of DRIVER, not the meal.
+                // A lunch may use any stand at a designated END STOP, not only a driver-change
+                // point, and NEVER at a boundary that is not an end stop: boundaries are garage
+                // movements, end stops are turn-arounds. reliefStops governs a DRIVER change, not
+                // the meal.
+                const standStop = block.runs[i - 1] ? block.runs[i - 1].endStopId : null;
+                if (lunchStops && !lunchStops.has(String(standStop))) continue;
                 index = i;
                 break;
             }
@@ -1452,6 +1501,92 @@ function planGeneratedBreaks(runs, limits) {
 }
 
 /**
+ * THE LAST-RESORT CUT (owner, 2026-02-23). A generated day that still exceeds the continuous-driving
+ * limit plus the legal-exception tolerance cannot be made legal by moving a departure or finding a
+ * stand. The engine is then allowed ONE visible repair: cut the final run of the block at the LAST
+ * boundary it reaches while the driving clock still complies with (limit + tolerance). The tail after
+ * that boundary is not run by this bus. The cut is returned to the caller so the report can flag it
+ * YELLOW — it is a legal plan the engine had to change, not a red violation and not a silent edit.
+ *
+ * Only an ENDING boundary is eligible: a cut ends the run, and a starting-only mark says where a
+ * run may begin, not where one may finish. An end stop without the ending mark is a turn-around,
+ * not a place to cut the service short.
+ */
+function cutFinalRunAtCompliantBoundary(block, route, limits) {
+    const runs = block && Array.isArray(block.runs) ? block.runs : [];
+    if (!runs.length) return null;
+    // A cut ENDS a run, so only an ENDING boundary can host it. A starting-only mark says a
+    // run may begin there, not that one may finish there.
+    const boundaryIds = new Set(
+        (Array.isArray(route && route.endBoundaries) ? route.endBoundaries : []).map(String)
+    );
+    if (!boundaryIds.size) return null;
+    const secondsOf = (minutes) => Math.round((Number(minutes) || 0) * 60);
+    const special = secondsOf(limits.specialBreakMin);
+    const ceiling = secondsOf(limits.maxContinuousDrivingMin) + secondsOf(limits.shiftToleranceMin);
+    const clockOfRun = (run, fromIndex = 0, toIndex = null, startClock = 0) => {
+        const times = Array.isArray(run && run.stopTimes) ? run.stopTimes : [];
+        const legs = Array.isArray(run && run.legMinutes) ? run.legMinutes : [];
+        const last = toIndex == null ? times.length - 1 : Math.min(toIndex, times.length - 1);
+        let clock = startClock;
+        for (let i = Math.max(0, fromIndex); i < last; i++) {
+            clock += secondsOf(legs[i]);
+            const dwell = secondsOf(times[i + 1] && times[i + 1].dwellMin);
+            if (dwell >= special) clock = 0;
+        }
+        return clock;
+    };
+    let carry = 0;
+    for (let i = 0; i < runs.length - 1; i++) {
+        carry = clockOfRun(runs[i], 0, null, carry);
+        const gap = secondsOf(runs[i + 1].startMinute - runs[i].endMinute);
+        if (gap >= special) carry = 0;
+    }
+    const lastRun = runs[runs.length - 1];
+    const times = Array.isArray(lastRun.stopTimes) ? lastRun.stopTimes : [];
+    const legs = Array.isArray(lastRun.legMinutes) ? lastRun.legMinutes : [];
+    if (times.length < 3) return null;
+    let clock = carry;
+    let candidate = null;
+    for (let i = 0; i < times.length - 1; i++) {
+        clock += secondsOf(legs[i]);
+        const nextStop = times[i + 1] && times[i + 1].stopId;
+        if (clock <= ceiling && boundaryIds.has(String(nextStop))) {
+            candidate = { index: i + 1, clock, stopId: String(nextStop) };
+        }
+        const dwell = secondsOf(times[i + 1] && times[i + 1].dwellMin);
+        if (dwell >= special) clock = 0;
+    }
+    // The final run is not over the ceiling: the ordinary rules already had room, so do not edit it.
+    if (clock <= ceiling || !candidate || candidate.index >= times.length - 1) return null;
+    const originalEndStopId = lastRun.endStopId;
+    const originalEndMinute = lastRun.endMinute;
+    const keptTimes = times.slice(0, candidate.index + 1);
+    const keptLegs = legs.slice(0, candidate.index);
+    lastRun.endStopId = keptTimes[keptTimes.length - 1].stopId;
+    lastRun.endMinute = keptTimes[keptTimes.length - 1].arriveMinute;
+    lastRun.driveMinutes = keptLegs.reduce((sum, value) => sum + (Number(value) || 0), 0);
+    lastRun.standingMinutes = keptTimes.slice(1, -1).reduce((sum, stop) => sum + (Number(stop.dwellMin) || 0), 0);
+    lastRun.stopTimes = keptTimes;
+    lastRun.legMinutes = keptLegs;
+    block.endMinute = lastRun.endMinute;
+    block.endStopId = lastRun.endStopId;
+    block.spreadMinutes = block.endMinute - block.startMinute;
+    block.blockMinutes = Math.max(0, block.spreadMinutes);
+    return {
+        runId: lastRun.id,
+        block: block.id,
+        stopId: candidate.stopId,
+        boundary: candidate.stopId,
+        originalEndStopId,
+        originalEndMinute,
+        cutMinute: lastRun.endMinute,
+        limitMin: limits.maxContinuousDrivingMin,
+        toleranceMin: limits.shiftToleranceMin
+    };
+}
+
+/**
  * Everything 2.5.0 has to say about one route's day: the runs, which bus works them, which driver
  * works each duty, the hours that costs, and why any of it is illegal.
  *
@@ -1463,20 +1598,10 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
     const limits = normalizeRules(rules);
     const built = buildRuns(route, service, options);
 
-    // A GENERATED service has no planner sitting in front of it, so its own route shape supplies the
-    // relief points: every designated end stop and every declared block boundary is a place the bus
-    // can legally change driver. Without this an empty checklist would make every generated day
-    // unsplittable, and the engine would report a 600-min shift it was never allowed to divide.
-    // A FULL TIMETABLE is not augmented: there the checklist is the planner's declaration, and the
-    // report must say "no relief point" rather than invent one.
-    if (built.serviceMode !== 'timetable') {
-        for (const ref of Array.isArray(route?.stopRefs) ? route.stopRefs : []) {
-            if (ref && ref.id && ref.isEndStop && !limits.reliefStops.includes(ref.id)) limits.reliefStops.push(ref.id);
-        }
-        for (const id of Array.isArray(route?.blockBoundaries) ? route.blockBoundaries : []) {
-            if (id && !limits.reliefStops.includes(id)) limits.reliefStops.push(id);
-        }
-    }
+    // NO HIDDEN RELIEF POINTS. The rules relief list is the planner's checklist and nothing else: a
+    // generated service does not silently adopt every end stop and boundary, because unticking one
+    // would then change no duty and no run. The engine reports "no relief point" when the list is
+    // empty, which is a fact the planner can act on.
 
     const appliedRules = { ...limits, reliefStops: limits.reliefStops.slice() };
     const table = dutyRuleTable(limits).rows;
@@ -1492,6 +1617,9 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
             paidHours: 0,
             drivenHours: 0,
             violations: [{ reason: built.reason, block: null, duty: null }],
+            exceptions: [],
+            legalException: false,
+            engineCuts: [],
             rules: appliedRules,
             ruleTable: table,
             longestContinuousMin: 0,
@@ -1512,11 +1640,35 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
     // the planner's own text; it is never moved here, only judged below.
     let autoBreak = { placed: 0, blocks: null };
     if (built.serviceMode !== 'timetable') {
-        autoBreak = planGeneratedBreaks(built.runs, limits);
+        autoBreak = planGeneratedBreaks(built.runs, limits, route);
         built.runs = autoBreak.runs;
     }
     const blocks = autoBreak.blocks || assignBlocks(built.runs, limits);
-    const { duties, violations, verdict } = buildDuties(blocks, limits, options);
+    // The final safety valve: if a generated day still breaks the continuous-driving ceiling plus
+    // the legal-exception tolerance, cut its final run at the last boundary that complies. The cut
+    // is recorded, not hidden; the report below turns it into a YELLOW exception on the duty.
+    const engineCuts = [];
+    if (built.serviceMode !== 'timetable') {
+        for (const block of blocks) {
+            const cut = cutFinalRunAtCompliantBoundary(block, route, limits);
+            if (cut) engineCuts.push(cut);
+        }
+    }
+    const { duties, violations, exceptions, verdict } = buildDuties(blocks, limits, { ...options, route });
+    for (const cut of engineCuts) {
+        const duty = duties.find(entry => Array.isArray(entry.runIds) && entry.runIds.includes(cut.runId));
+        const stopName = typeof options.stopLabel === 'function'
+            ? options.stopLabel(cut.stopId)
+            : ((state.stopDatabase && state.stopDatabase[cut.stopId] || {}).name || cut.stopId);
+        const reason = 'the engine cut the final run at the ' + stopName
+            + ' boundary to keep continuous driving inside ' + (cut.limitMin + cut.toleranceMin)
+            + ' min (' + cut.limitMin + '-min limit + ' + cut.toleranceMin + '-min legal exception); '
+            + 'the plan is kept legal by this cut, not by a violation';
+        exceptions.push({ reason, block: cut.block, duty: duty ? duty.id : null, engineCut: true });
+        if (duty) duty.legalException = true;
+    }
+    verdict.exceptions = exceptions.map(entry => entry.reason);
+    verdict.legalException = exceptions.length > 0;
     const paidMinutes = duties.reduce((sum, duty) => sum + duty.paidMin, 0);
     const drivenMinutes = duties.reduce((sum, duty) => sum + duty.drivingMin, 0);
 
@@ -1532,6 +1684,10 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
         paidHours: paidMinutes / 60,
         drivenHours: drivenMinutes / 60,
         violations,
+        // Yellow legal exceptions: these are NOT violations. The report can be ok while this list
+        // is non-empty, and the UI must paint those rows yellow rather than red.
+        exceptions,
+        legalException: exceptions.length > 0,
         rules: appliedRules,
         // The settings table, resolved from the SAME normalizeRules() output as `rules`: every
         // number the panel prints is applied, and every applied number is printed.
@@ -1541,7 +1697,8 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
         // The longest single stint at the wheel (one block's work, not the driving clock). Kept as
         // an audit figure; no block rule bounds it any more.
         longestStintMin: duties.reduce((max, d) => Math.max(max, d.longestStintMin || 0), 0),
-        longestShiftMin: duties.reduce((max, d) => Math.max(max, d.spanMin || 0), 0),
+        // Lunch excluded, matching the limit it is compared against.
+        longestShiftMin: duties.reduce((max, d) => Math.max(max, d.shiftMin || 0), 0),
         lunchCount: duties.reduce((sum, d) => sum + (d.lunches ? d.lunches.length : 0), 0),
         lunchMinutes: duties.reduce((sum, d) => sum + (d.lunchMinutes || 0), 0),
         // Kept beside the continuous figure for existing readers: both are the same clock now.
@@ -1552,6 +1709,9 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
         // How many stands this generated timetable had to move a departure to create. Zero in full
         // timetable mode by definition: that mode is judged, never edited.
         autoBreaksPlaced: autoBreak.placed,
+        // Boundary cuts the engine had to make, in the order they happened. Empty on a day that
+        // already fitted; full timetable mode never cuts, because that timetable is the planner's.
+        engineCuts,
         serviceSource: built.serviceSource,
         serviceMode: built.serviceMode,
         verdict,
@@ -1582,7 +1742,7 @@ function reportProvenance(built, limits) {
             detail: 'a change of driver costs no minutes of its own: it rides on a stand the timetable '
                 + 'already gives (a lunch, the special break, or the rest between parts) and needs a '
                 + ' stand of at least ' + limits.lunchMinMin + ' min at a designated relief stop (a '
-                + 'designated end stop or a block boundary). A day '
+                + 'designated end stop or a starting/ending boundary). A day '
                 + 'too long for one driver is split at such a stand. '
                 + (limits.reliefStops.length
                     ? limits.reliefStops.length + ' relief point'
@@ -1594,7 +1754,7 @@ function reportProvenance(built, limits) {
             detail: '2.5.0 default shift rules (max shift 600, 12-hour opt-in off, continuous driving 270, '
                 + 'special break 45, daily driving 540, rest between parts 180, lunch 240/30-120, second '
                 + 'lunch 480); the department has not supplied its own numbers yet. They are saved with '
-                + 'the workspace (schema 21), so a figure typed in the panel is still there after a reload.'
+                + 'the workspace (schema 23), so a figure typed in the panel is still there after a reload.'
         },
         paid: {
             badge: 'assumption',

@@ -27,7 +27,7 @@ function blankVehicle(index) {
     return normalizeVehicle({ id: `veh_${Date.now().toString(36)}_${index}`, name: `Vehicle ${index}` }, `veh_${index}`);
 }
 
-export function openVehicleEditor() {
+export function openVehicleEditor(options = {}) {
     const draft = { vehicles: clone(state.vehicleLibrary || []), estimates: {} };
 
     const ui = openEditor({
@@ -35,6 +35,10 @@ export function openVehicleEditor() {
         title: '🚌 Vehicles',
         subtitle: `Seats and the capacity you plan to. ${ESTIMATE_NOTE}`,
         width: '820px',
+        // Inline mounting for the Vehicles tab: the SAME editor, same validation and Save, so the
+        // tab and the modal cannot drift apart.
+        host: options.host || null,
+        onSaved: options.onSaved || null,
         draft,
         render: renderVehicles,
         validate: (d) => {

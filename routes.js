@@ -67,8 +67,15 @@ window.forkRoute = function(op, rte) {
 
     const forkedRefs = sourceRoute.stopRefs.map(ref => ({ id: ref.id, isEndStop: !!ref.isEndStop }));
 
+    const forkStarts = Array.isArray(sourceRoute.startBoundaries) ? sourceRoute.startBoundaries.filter(id => forkedRefs.some(ref => ref.id === id)) : null;
+    const forkEnds = Array.isArray(sourceRoute.endBoundaries) ? sourceRoute.endBoundaries.filter(id => forkedRefs.some(ref => ref.id === id)) : null;
+
     state.operators[op].routes[newName] = {
         stopRefs: forkedRefs,
+        // A fork carries the garage marks its stops still support. Absent source stays absent, so
+        // the first appended stop applies the default (first=starting, last=ending).
+        ...(forkStarts ? { startBoundaries: forkStarts } : {}),
+        ...(forkEnds ? { endBoundaries: forkEnds } : {}),
         visible: true,
         creator: state.currentUserEmail || "",
         category: "proposed",

@@ -80,7 +80,7 @@ what refuses a bad list. No map, no Leaflet, no demand model.</div>
 import { state } from "./state.js";
 import { registerSaveState } from "./persistence.js";
 import { openDepartureEditor, parseCells, legsOf, boundaryChoices } from "./departureEditor.js";
-import { normalizeService, validateService, expandDepartures, fleetService, departureSlotOf, timeAtStopOf, runsServingStop, MAX_BLOCK_BOUNDARIES, blockBoundaryRefusal } from "./serviceSchedule.js";
+import { normalizeService, validateService, expandDepartures, fleetService, departureSlotOf, timeAtStopOf, runsServingStop, MAX_START_BOUNDARIES, MAX_END_BOUNDARIES, boundaryRefusal } from "./serviceSchedule.js";
 import { buildTrack, stopOffsetsOfRoute } from "./vehiclePositions.js";
 import { migrateWorkspacePayload } from "./workspaceMigrations.js";
 
@@ -142,7 +142,8 @@ const ROUTE_MID = {
     name: "Route Mid",
     speedKmH: 18,
     stopRefs: [{ id: "a1" }, { id: "a2" }, { id: "a3" }, { id: "b1", isEndStop: true }],
-    blockBoundaries: ["a2"],
+    startBoundaries: ["a2"],
+    endBoundaries: ["a3"],
     service: { base: { mode: "timetable", departures: [420], span: [420, 1380], vehicleId: "v1" }, byDayType: {} }
 };
 const ROUTE_LOOP = {
@@ -238,7 +239,8 @@ async function run() {
         const route = {
             ...ROUTE_MID,
             stopRefs: [{ id: "a1" }, { id: "a2", isEndStop: true }, { id: "a3" }, { id: "b1", isEndStop: true }],
-            blockBoundaries: [],
+            startBoundaries: [],
+            endBoundaries: [],
             service: { base: { mode: "timetable", departures: [420], span: [420, 1380], vehicleId: "v1" }, byDayType: {} }
         };
         const choices = boundaryChoices(route);
@@ -282,7 +284,7 @@ async function run() {
     });
 
     await record("a run starting and ending mid-route is exactly that span", () => {
-        const route = { ...ROUTE_MID, blockBoundaries: ["a2", "a3"] };
+        const route = { ...ROUTE_MID, startBoundaries: ["a2"], endBoundaries: ["a3"] };
         const track = midRoute(route, { departures: [420], departureStarts: ["a2"], departureEnds: ["a3"] });
         const run = track.runs[0];
         assert(run && run.startIndex === 1 && run.endIndex === 2, `span must be index 1..2, got ${run && run.startIndex}..${run && run.endIndex}`);
@@ -303,22 +305,25 @@ async function run() {
         return "slots 420/430 · 10 min at a2, a3 and the last stop";
     });
 
-    await record("a sixth block boundary is refused with a reason, and the first five stay", () => {
+    await record("a sixth starting boundary is refused, and the ending set has its own five", () => {
         const route = {
             name: "Route Cap", speedKmH: 18,
-            // c3 is the route's own last stop, so c2 is an interior sixth candidate.
-            stopRefs: ["a1", "a2", "a3", "b1", "b2", "c1", "c2", "c3"].map(id => ({ id })),
-            blockBoundaries: ["a2", "a3", "b1", "b2", "c1"],
+            stopRefs: ["a1", "a2", "a3", "b1", "b2", "c1", "c2", "c3", "c4", "c5", "c6"].map(id => ({ id })),
+            startBoundaries: ["a2", "a3", "b1", "b2", "c1"],
+            endBoundaries: ["c6"],
             service: { base: { mode: "timetable", departures: [420], span: [420, 1380], vehicleId: "v1" }, byDayType: {} }
         };
         // The stop-list toggle and this pin call the SAME cap helper, so the refusal is the message the
         // planner would see rather than a second implementation that could drift.
-        const reason = blockBoundaryRefusal(route, "c2");
-        assert(reason && /5 block boundaries/.test(reason), `the sixth must name the cap, got ${reason}`);
-        assert(route.blockBoundaries.length === MAX_BLOCK_BOUNDARIES, `the five must survive, got ${route.blockBoundaries.length}`);
-        assert(!route.blockBoundaries.includes("c2"), "the sixth stop must not be stored");
-        assert(blockBoundaryRefusal(route, "a2") === null, "removing a declared mark is never refused");
-        assert(/already run start\/end points/.test(blockBoundaryRefusal(route, "c3")), "the last stop needs no mark");
+        const reason = boundaryRefusal(route, "c2", "start");
+        assert(reason && /5 starting boundaries/.test(reason), `the sixth must name the cap, got ${reason}`);
+        assert(route.startBoundaries.length === MAX_START_BOUNDARIES, `the five must survive, got ${route.startBoundaries.length}`);
+        assert(!route.startBoundaries.includes("c2"), "the sixth stop must not be stored");
+        assert(boundaryRefusal(route, "a2", "start") === null, "removing a declared mark is never refused");
+        // The sets are independent: a stop may start the service and end it, but filling the starting
+        // set must not spend an ending slot.
+        assert(boundaryRefusal(route, "a2", "end") === null, "the ending set has room of its own");
+        assert(MAX_END_BOUNDARIES === 5, "the ending set is capped at five too");
         return `6th refused: ${reason}`;
     });
 
@@ -333,7 +338,8 @@ async function run() {
             } } } }
         });
         const route = migrated.operators.Op.routes.R;
-        assert(JSON.stringify(route.blockBoundaries) === '["a2"]', `only ids the route visits may survive, got ${JSON.stringify(route.blockBoundaries)}`);
+        assert(JSON.stringify(route.startBoundaries) === '["a2"]' && JSON.stringify(route.endBoundaries) === '["a2"]',
+            `only ids the route visits may survive, got ${JSON.stringify([route.startBoundaries, route.endBoundaries])}`);
         const base = route.service.base;
         assert(Array.isArray(base.departureStarts) && base.departureStarts.length === 1, `starts must stay aligned, got ${JSON.stringify(base.departureStarts)}`);
         assert(base.departureStarts[0] == null, `the ghost start must fall back to null, got ${JSON.stringify(base.departureStarts[0])}`);
@@ -384,7 +390,7 @@ async function run() {
     });
 
     await record("an end upstream of its start is refused with a reason", () => {
-        const route = { ...ROUTE_MID, blockBoundaries: ["a2", "a3"] };
+        const route = { ...ROUTE_MID, startBoundaries: ["a2", "a3"], endBoundaries: ["a2", "a3"] };
         const svc = normalizeService({ mode: "timetable", departures: [420], departureStarts: ["a3"], departureEnds: ["a2"], span: [420, 1380], vehicleId: "v1" });
         const result = validateService(svc, { route });
         assert(!result.ok, "the validator must refuse it");
@@ -567,6 +573,7 @@ async function run() {
 
     await record("a row that does not serve the whole route names the stops it misses", () => {
         ROUTE_MID.service = { base: { mode: "timetable", departures: [420], span: [420, 1380], vehicleId: "v1" }, byDayType: {} };
+        ROUTE_MID.endBoundaries = ["a2", "a3"];
         mount("Route Mid");
         const to = host.querySelector('[data-field="end"][data-index="0"]');
         to.value = "a2";

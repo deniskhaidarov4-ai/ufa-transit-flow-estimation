@@ -49,14 +49,15 @@ export function recalculateModel() {
         const routeStopRefs = activeRoute?.stopRefs || [];
         const canEdit = window.canEditActiveRoute();
         const routeCategory = activeRoute?.category || 'current';
-        // Declared block boundaries (schema 22), filtered to stops the route actually still visits.
-        // The first and last stop are always usable and are not counted or stored here.
-        const firstStopId = routeStopRefs[0]?.id || null;
-        const lastStopId = routeStopRefs[routeStopRefs.length - 1]?.id || null;
-        const routeBoundaryIds = (Array.isArray(activeRoute?.blockBoundaries) ? activeRoute.blockBoundaries : [])
-            .filter(id => id !== firstStopId && id !== lastStopId && routeStopRefs.some(ref => ref.id === id));
+        // Two independent boundary sets (schema 23), filtered to stops the route still visits.
+        // The first and last stops are ordinary candidates: a new route marks them, and the planner
+        // may untick either. A stop can be both a starting and an ending boundary.
+        const routeStartIds = (Array.isArray(activeRoute?.startBoundaries) ? activeRoute.startBoundaries : [])
+            .filter(id => routeStopRefs.some(ref => ref.id === id));
+        const routeEndIds = (Array.isArray(activeRoute?.endBoundaries) ? activeRoute.endBoundaries : [])
+            .filter(id => routeStopRefs.some(ref => ref.id === id));
 
-        const manageStopsSig = routeStopRefs.map(r => `${r.id}:${r.isEndStop ? 1 : 0}:${routeBoundaryIds.includes(r.id) ? 1 : 0}:${state.stopDatabase[r.id]?.name || ''}:${state.stopDatabase[r.id]?.isWaypoint ? 1 : 0}:${state.stopDatabase[r.id]?.population || 0}:${stopPoiCount(state.stopDatabase[r.id])}`).join('|') + `_${canEdit}_${routeBoundaryIds.length}`;
+        const manageStopsSig = routeStopRefs.map(r => `${r.id}:${r.isEndStop ? 1 : 0}:${routeStartIds.includes(r.id) ? 1 : 0}:${routeEndIds.includes(r.id) ? 1 : 0}:${state.stopDatabase[r.id]?.name || ''}:${state.stopDatabase[r.id]?.isWaypoint ? 1 : 0}:${state.stopDatabase[r.id]?.population || 0}:${stopPoiCount(state.stopDatabase[r.id])}`).join('|') + `_${canEdit}_${routeStartIds.length}_${routeEndIds.length}`;
 
         if (routeStopRefs.length === 0) {
             if (manageContainer) manageContainer.style.display = "none";
@@ -80,12 +81,19 @@ export function recalculateModel() {
                     let endStopBadge = "";
                     if (ref.isEndStop) endStopBadge = `<span class="end-stop-icon" style="cursor:pointer; margin-left:5px; color:#dc3545;" title="End">🛑</span>`;
                     else if (canEdit) endStopBadge = `<span class="end-stop-icon inactive" style="color:#ced4da; cursor:pointer; margin-left:5px;" title="Make End">⚪</span>`;
-                    // A block boundary is a different mark from the end stop (relief) and says so.
-                    const isBoundary = routeBoundaryIds.includes(ref.id);
-                    const boundaryBadge = (i > 0 && i < routeStopRefs.length - 1) ? `<span class="block-boundary-toggle${isBoundary ? ' active' : ''}" data-boundary-id="${escapeHtml(ref.id)}"
-                        style="cursor:${canEdit ? 'pointer' : 'default'}; margin-left:5px; padding:0 5px; border-radius:4px; font-size:11px; font-weight:bold;
-                        color:${isBoundary ? '#fff' : '#6c757d'}; background:${isBoundary ? '#0d6efd' : '#e9ecef'};"
-                        title="Block boundary — runs may enter or leave service here (${routeBoundaryIds.length} of 5 used)">B</span>` : "";
+                    // Two marks, two meanings: S = a run may start here, E = a run may end here.
+                    // Both are ordinary toggles at EVERY stop, first and last included.
+                    const mark = (kind, active, count) => {
+                        const label = kind === 'start' ? 'S' : 'E';
+                        const what = kind === 'start' ? 'Starting boundary — runs may begin service here' : 'Ending boundary — runs may end service here';
+                        return `<span class="boundary-toggle ${kind}${active ? ' active' : ''}" data-boundary-kind="${kind}" data-boundary-id="${escapeHtml(ref.id)}"
+                            style="cursor:${canEdit ? 'pointer' : 'default'}; margin-left:4px; padding:0 5px; border-radius:4px; font-size:11px; font-weight:bold;
+                            color:${active ? '#fff' : '#6c757d'}; background:${active ? (kind === 'start' ? '#0d6efd' : '#6f42c1') : '#e9ecef'};"
+                            title="${what} (${count} of 5 used)">${label}</span>`;
+                    };
+                    const boundaryBadge = (canEdit || routeStartIds.includes(ref.id) || routeEndIds.includes(ref.id))
+                        ? mark('start', routeStartIds.includes(ref.id), routeStartIds.length) + mark('end', routeEndIds.includes(ref.id), routeEndIds.length)
+                        : '';
                     
                     const jumpActions = canEdit 
                         ? `<div class="quick-jump-actions" style="display:flex; flex-direction:column; gap:2px;">
@@ -123,8 +131,9 @@ export function recalculateModel() {
                     manageList.parentNode.insertBefore(boundaryNote, manageList);
                 }
                 if (boundaryNote) {
-                    boundaryNote.innerHTML = 'Block boundaries: <b>' + routeBoundaryIds.length + ' of 5 used</b>' +
-                        ' — runs may enter or leave service at a marked stop. This is not the end/relief stop mark.';
+                    boundaryNote.innerHTML = '<b>S</b> starting boundaries: <b>' + routeStartIds.length + ' of 5</b>' +
+                        ' · <b>E</b> ending boundaries: <b>' + routeEndIds.length + ' of 5</b>' +
+                        ' — where a run may begin or end service. A stop may carry both. This is not the end-stop or relief mark.';
                 }
                 
                 if (canEdit && window.Sortable) {
@@ -150,7 +159,9 @@ export function recalculateModel() {
                         el.querySelector('.toggle-type-btn')?.addEventListener('click', () => window.toggleStopType(ref.id));
                         el.querySelector('.remove-stop-link')?.addEventListener('click', () => window.removeStopFromRoute(ref.id));
                         el.querySelector('.end-stop-icon')?.addEventListener('click', (e) => { e.stopPropagation(); window.toggleEndStop(i); });
-                        el.querySelector('.block-boundary-toggle')?.addEventListener('click', (e) => { e.stopPropagation(); window.toggleBlockBoundary(i); });
+                        el.querySelectorAll('.boundary-toggle').forEach((el2) => {
+                            el2.addEventListener('click', (e) => { e.stopPropagation(); window.toggleBoundary(i, el2.dataset.boundaryKind); });
+                        });
                         el.querySelector('.stop-name')?.addEventListener('click', () => window.renameStop(ref.id));
                         el.querySelector('.pos-number')?.addEventListener('click', () => window.promptStopPosition(i));
                     }

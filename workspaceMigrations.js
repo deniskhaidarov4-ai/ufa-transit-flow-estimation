@@ -28,6 +28,12 @@
 //      service gains `departureStarts`/`departureEnds` parallel to `departures`. Both are filtered
 //      against the route's own stops on every load path; absent stays absent, a run with no boundary
 //      is full-route, and the departure minutes themselves never move.
+// v23  STARTING AND ENDING BOUNDARIES ARE TWO SETS. Every v22 `blockBoundaries` list becomes BOTH
+//      a starting and an ending list (the old mark allowed either movement). A route with no v22
+//      list gains its first stop as a starting boundary and its last as an ending boundary, which
+//      is the default the owner asked for. A run generated from a headway/fleet service now starts
+//      at the primary starting boundary and ends at the primary ending boundary. The departure
+//      minutes themselves still do not move.
 
 import { SCHEMA_VERSION, normalizeGhostPopScale } from './state.js';
 import { normalizeDeterrence } from './demandmodel.js';
@@ -41,7 +47,7 @@ import { normalizeFareCollection } from './dwellModel.js';
 import { normalizeStopDwell, endStopIds } from './stopDwell.js';
 import { normalizeObservations } from './observations.js';
 import { normalizeRules } from './duties.js';
-import { MAX_BLOCK_BOUNDARIES } from './serviceSchedule.js';
+import { MAX_START_BOUNDARIES, MAX_END_BOUNDARIES } from './serviceSchedule.js';
 
 // Each entry migrates a payload FROM the numbered version TO the next one.
 //
@@ -295,6 +301,17 @@ const PAYLOAD_MIGRATIONS = {
         if (!payload || typeof payload !== 'object') return payload;
         repairRouteBoundaries(payload.operators);
         return payload;
+    },
+    // v22 -> v23: split one boundary list into two independent sets. A v22 mark allowed both a run
+    // start and a run end, so it becomes BOTH marks; a route that declared none gets the owner's
+    // default (first stop starts service, last stop ends it). Empty routes stay empty.
+    //
+    // NO MODEL NUMBER MOVES: departures are not touched. What changes is where a generated run
+    // enters and leaves service, which is the point of the feature.
+    22: (payload) => {
+        if (!payload || typeof payload !== 'object') return payload;
+        splitRouteBoundaries(payload.operators);
+        return payload;
     }
 };
 
@@ -447,27 +464,71 @@ export function routeStopIdsIn(operators) {
 }
 
 /**
- * A route's block boundaries, repaired to the persisted shape: present stop ids, no duplicates,
- * at most MAX_BLOCK_BOUNDARIES, in the order the planner declared them. `null` when the route has
- * no list at all, so an older payload does not gain an empty key.
+ * One boundary set, repaired to the persisted shape: present stop ids, no duplicates, at most five,
+ * in the order the planner declared them. First and last are ordinary candidates now: they are
+ * default marks on a new route, and the planner may untick either when another boundary remains.
+ * `null` when the key is absent, so an older payload does not gain an empty list.
  */
-export function normalizeRouteBoundaries(route) {
-    if (!route || typeof route !== 'object' || !Array.isArray(route.blockBoundaries)) return null;
+export function normalizeRouteBoundaries(route, kind = 'start') {
+    const key = kind === 'end' ? 'endBoundaries' : 'startBoundaries';
+    if (!route || typeof route !== 'object' || !Array.isArray(route[key])) return null;
+    const cap = kind === 'end' ? MAX_END_BOUNDARIES : MAX_START_BOUNDARIES;
     const refs = Array.isArray(route.stopRefs) ? route.stopRefs : [];
     const present = new Set();
     for (const ref of refs) if (ref && ref.id) present.add(String(ref.id));
-    // The route's own first and last stops are always a start and an end. Listing them would spend
-    // one of the five marks on something the planner already has, so they are never stored.
-    const firstId = refs.length ? String(refs[0].id) : null;
-    const lastId = refs.length ? String(refs[refs.length - 1].id) : null;
     const out = [];
     const seen = new Set();
-    for (const raw of route.blockBoundaries) {
+    for (const raw of route[key]) {
         const id = typeof raw === 'string' ? raw.trim() : String(raw == null ? '' : raw).trim();
-        if (!id || !present.has(id) || id === firstId || id === lastId || seen.has(id)) continue;
+        if (!id || !present.has(id) || seen.has(id)) continue;
         seen.add(id);
         out.push(id);
-        if (out.length >= MAX_BLOCK_BOUNDARIES) break;
+        if (out.length >= cap) break;
+    }
+    return out;
+}
+
+// v22 -> v23: one list becomes two. An old mark allowed both movements, so it is copied to BOTH
+// sets; no old mark at all becomes the owner's default (first/last stop). The old key is removed,
+// never written again.
+export function splitRouteBoundaries(operators) {
+    if (!operators || typeof operators !== 'object') return;
+    for (const opKey of Object.keys(operators)) {
+        const routes = operators[opKey] && operators[opKey].routes;
+        if (!routes || typeof routes !== 'object') continue;
+        for (const routeKey of Object.keys(routes)) {
+            const route = routes[routeKey];
+            if (!route || typeof route !== 'object') continue;
+            const refs = (Array.isArray(route.stopRefs) ? route.stopRefs : []).filter(ref => ref && ref.id);
+            const old = Array.isArray(route.blockBoundaries) ? route.blockBoundaries : null;
+            const oldClean = old ? normalizeBoundaryIds(old, refs, Math.max(MAX_START_BOUNDARIES, MAX_END_BOUNDARIES)) : null;
+            const firstId = refs.length ? String(refs[0].id) : null;
+            const lastId = refs.length ? String(refs[refs.length - 1].id) : null;
+            if (!Array.isArray(route.startBoundaries)) {
+                const start = oldClean && oldClean.length ? oldClean : (firstId ? [firstId] : []);
+                if (start.length) route.startBoundaries = start;
+            }
+            if (!Array.isArray(route.endBoundaries)) {
+                const end = oldClean && oldClean.length ? oldClean : (lastId ? [lastId] : []);
+                if (end.length) route.endBoundaries = end;
+            }
+            delete route.blockBoundaries;
+            repairServiceSpansFor(route);
+        }
+    }
+}
+
+function normalizeBoundaryIds(list, refs, cap) {
+    const present = new Set();
+    for (const ref of refs) if (ref && ref.id) present.add(String(ref.id));
+    const out = [];
+    const seen = new Set();
+    for (const raw of list) {
+        const id = typeof raw === 'string' ? raw.trim() : String(raw == null ? '' : raw).trim();
+        if (!id || !present.has(id) || seen.has(id)) continue;
+        seen.add(id);
+        out.push(id);
+        if (out.length >= cap) break;
     }
     return out;
 }
@@ -488,33 +549,43 @@ function repairServiceSpans(route, spec) {
     if (!ids.length) return;
     const position = new Map();
     ids.forEach((id, index) => { if (!position.has(id)) position.set(id, index); });
-    const declared = new Set(Array.isArray(route.blockBoundaries) ? route.blockBoundaries.map(String) : []);
-    // End stops are run starts/ends in their own right; requiring a block-boundary mark for them
-    // would turn a turn-around point into an interior service entry, which it is not.
+    const starts = new Set(Array.isArray(route.startBoundaries) ? route.startBoundaries.map(String) : []);
+    const ends = new Set(Array.isArray(route.endBoundaries) ? route.endBoundaries.map(String) : []);
+    // End stops are turn-around points, so a timetable run may start or end there even without a
+    // boundary mark. A boundary adds the garage movements; it does not remove the turn-around.
     const endStops = new Set(refs.filter(ref => ref.isEndStop).map(ref => String(ref.id)));
     const first = ids[0];
     const last = ids[ids.length - 1];
     const departures = Array.isArray(spec.departures) ? spec.departures : [];
     const rawStarts = Array.isArray(spec.departureStarts) ? spec.departureStarts : [];
     const rawEnds = Array.isArray(spec.departureEnds) ? spec.departureEnds : [];
-    const starts = [];
-    const ends = [];
+    const cleanStarts = [];
+    const cleanEnds = [];
     for (let i = 0; i < departures.length; i++) {
         const rawStart = typeof rawStarts[i] === 'string' ? rawStarts[i].trim() : null;
         const rawEnd = typeof rawEnds[i] === 'string' ? rawEnds[i].trim() : null;
-        let start = rawStart && position.has(rawStart) && (rawStart === first || endStops.has(rawStart) || declared.has(rawStart)) ? rawStart : null;
-        let end = rawEnd && position.has(rawEnd) && (rawEnd === last || endStops.has(rawEnd) || declared.has(rawEnd)) ? rawEnd : null;
+        let start = rawStart && position.has(rawStart) && (rawStart === first || endStops.has(rawStart) || starts.has(rawStart)) ? rawStart : null;
+        let end = rawEnd && position.has(rawEnd) && (rawEnd === last || endStops.has(rawEnd) || ends.has(rawEnd)) ? rawEnd : null;
         if (start && end && ids.lastIndexOf(end) <= position.get(start)) end = null;
-        starts.push(start);
-        ends.push(end);
+        cleanStarts.push(start);
+        cleanEnds.push(end);
     }
-    if (starts.some(Boolean) || ends.some(Boolean)) {
-        spec.departureStarts = starts;
-        spec.departureEnds = ends;
+    if (cleanStarts.some(Boolean) || cleanEnds.some(Boolean)) {
+        spec.departureStarts = cleanStarts;
+        spec.departureEnds = cleanEnds;
     } else {
         spec.departureStarts = [];
         spec.departureEnds = [];
     }
+}
+
+function repairServiceSpansFor(route) {
+    if (!route || !('service' in route)) return;
+    const normalised = normalizeRouteService(route.service);
+    if (!normalised) { delete route.service; return; }
+    repairServiceSpans(route, normalised.base);
+    for (const id of Object.keys(normalised.byDayType)) repairServiceSpans(route, normalised.byDayType[id]);
+    route.service = normalised;
 }
 
 /**
@@ -530,15 +601,23 @@ export function repairRouteBoundaries(operators) {
         for (const routeKey of Object.keys(routes)) {
             const route = routes[routeKey];
             if (!route || typeof route !== 'object') continue;
-            const boundaries = normalizeRouteBoundaries(route);
-            if (boundaries && boundaries.length) route.blockBoundaries = boundaries;
-            else delete route.blockBoundaries;
-            if (!('service' in route)) continue;
-            const normalised = normalizeRouteService(route.service);
-            if (!normalised) { delete route.service; continue; }
-            repairServiceSpans(route, normalised.base);
-            for (const id of Object.keys(normalised.byDayType)) repairServiceSpans(route, normalised.byDayType[id]);
-            route.service = normalised;
+            // A v22 payload that skipped the version step (already stamped 23 by hand) still has one
+            // list. Split it here rather than dropping marks on the floor.
+            if (Array.isArray(route.blockBoundaries) && !Array.isArray(route.startBoundaries) && !Array.isArray(route.endBoundaries)) {
+                splitRouteBoundaries({ one: { routes: { route } } });
+                continue;
+            }
+            const starts = normalizeRouteBoundaries(route, 'start');
+            const ends = normalizeRouteBoundaries(route, 'end');
+            if (starts) route.startBoundaries = starts;
+            if (ends) route.endBoundaries = ends;
+            // An absent pair on a route with at least two stops gets the owner's default. An EMPTY
+            // array is a planner's choice (every mark unticked) and is never refilled.
+            const refs = (Array.isArray(route.stopRefs) ? route.stopRefs : []).filter(ref => ref && ref.id);
+            if (!Array.isArray(route.startBoundaries) && refs.length >= 2) route.startBoundaries = [String(refs[0].id)];
+            if (!Array.isArray(route.endBoundaries) && refs.length >= 2) route.endBoundaries = [String(refs[refs.length - 1].id)];
+            delete route.blockBoundaries;
+            repairServiceSpansFor(route);
         }
     }
 }
@@ -587,6 +666,7 @@ export function normalizeDutyRules(raw, allowedStopIds = null) {
         maxShiftMin: rules.maxShiftMin,
         allow12hUrban: rules.allow12hUrban,
         maxContinuousDrivingMin: rules.maxContinuousDrivingMin,
+        shiftToleranceMin: rules.shiftToleranceMin,
         specialBreakMin: rules.specialBreakMin,
         maxDailyDrivingMin: rules.maxDailyDrivingMin,
         maxRestBetweenPartsMin: rules.maxRestBetweenPartsMin,

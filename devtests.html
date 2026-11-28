@@ -2353,7 +2353,12 @@ check('schema v8', 'per-segment times migrate additively, and every earlier fiel
         // different, separately tested behaviour.)
         ghostPopScale: { office: 110, retail: 110, factory: 110, health: 110, edu: 110, park: 110, culture: 110, transport: 110 },
         stopDatabase: { s1: { lat: 54.7, lon: 55.9, name: 'A' }, s2: { lat: 54.8, lon: 56.0, name: 'B' } },
-        operators: { op: { routes: { '39': { stopRefs: [{ id: 's1' }, { id: 's2' }] } } } },
+        operators: { op: { routes: { '39': {
+            stopRefs: [{ id: 's1' }, { id: 's2' }],
+            // v23 derives the default pair from the first and last stop; writing it here means this
+            // gate is about v8 not disturbing the route, not about the v23 default.
+            startBoundaries: ['s1'], endBoundaries: ['s2']
+        } } } },
         weights: { office: 3.5 },
         // Built with the real normalisers so the fixture is already canonical: this check is
         // about the v8 step not disturbing them, not about normalisation.
@@ -2422,8 +2427,8 @@ check('schema v10', 'standing time moves onto the end stops, and nothing else mo
     // The version pins move with every schema bump (v17 pinned 16, v18 pinned 17, v20 pins 20): what
     // this check is about is that each step's own payload transform is additive, not the current
     // version number.
-    assert(SCHEMA_VERSION === 22, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 22`);
-    assert(JSON.stringify(migrationVersions()) === '[4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21]', `migrations ${JSON.stringify(migrationVersions())}`);
+    assert(SCHEMA_VERSION === 23, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 23`);
+    assert(JSON.stringify(migrationVersions()) === '[4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22]', `migrations ${JSON.stringify(migrationVersions())}`);
 
     const before = {
         schemaVersion: 9,
@@ -2601,7 +2606,7 @@ check('schema v16', 'the observed loads get a home, and a workspace without one 
     // old payload has NO observations, so it must not gain a key — its load is byte-identical and no
     // model number can move, because nothing in the model reads the table.
     // (v21 pins this to 21 — the observation table itself still behaves exactly as below.)
-    assert(SCHEMA_VERSION === 22, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 22`);
+    assert(SCHEMA_VERSION === 23, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 23`);
 
     const legacy = migrateWorkspacePayload({
         schemaVersion: 15,
@@ -4129,9 +4134,9 @@ async function tabShellSuites() {
     // The six tabs, in the order the owner ruled. ARIA is part of the contract, not decoration: a
     // button without aria-controls pointing at its own panel is not a tab for a screen reader, and
     // the harness counts .tab-panel so a seventh (or a missing) panel fails here, at the page.
-    check('tab shell', 'seven tabs, in order, each wired to one panel', () => {
-        const expected = ['map', 'routes', 'stops', 'places', 'stats', 'calibration', 'demandDistribution'];
-        const names = ['Map', 'Routes', 'Stops', 'Places', 'Stats', 'Calibration', 'Demand distribution'];
+    check('tab shell', 'eight tabs, in order, each wired to one panel', () => {
+        const expected = ['map', 'routes', 'stops', 'vehicles', 'places', 'stats', 'calibration', 'demandDistribution'];
+        const names = ['Map', 'Routes', 'Stops', 'Vehicles', 'Places', 'Stats', 'Calibration', 'Demand distribution'];
         assert(TABS.join(',') === expected.join(','), `TABS is ${TABS.join(',')}`);
         const buttons = [...stage.querySelectorAll('#tabBar .tab-btn')];
         const ids = buttons.map((b) => b.dataset.tab);
@@ -4140,7 +4145,8 @@ async function tabShellSuites() {
         names.forEach((name, i) => assert(buttons[i].textContent.includes(name), `tab ${i} does not read ${name}: ${buttons[i].textContent.trim()}`));
         assert(productDoc.querySelectorAll('#stage').length === 1, `document has ${productDoc.querySelectorAll('#stage').length} stages`);
         assert(productDoc.querySelectorAll('#tabPanels').length === 1, 'there is not exactly one tab panel host');
-        assert(stage.querySelectorAll('.tab-panel').length === 7, `found ${stage.querySelectorAll('.tab-panel').length} panels`);
+        assert(stage.querySelectorAll('.tab-panel').length === 8, `found ${stage.querySelectorAll('.tab-panel').length} panels`);
+        assert(stage.querySelector('#tabPanel-vehicles #vehicleModelsHost'), 'the Vehicles panel has no model host');
         // Places is a tab because its numbers were only reachable as a map layer and a modal, and a
         // planner cannot read a list out of a popup. The panel is a real panel, not a hidden div.
         assert(stage.querySelector('#tabPanel-places #placeTableHost'), 'the Places panel has no table host');
@@ -4503,17 +4509,15 @@ async function tabShellSuites() {
         return `${buttons.join(' · ')} · hides PROPOSED by default`;
     });
 
-    // Ruling 6: four Calibration views now - the three the modals moved into, plus the fleet, which
-    // was only readable route by route before. Still no overlay left behind.
-    check('tab shell', 'Calibration carries four views, with the modals moved in', () => {
+    // Ruling: Calibration carries the three views its modals moved into. The fleet is NOT one of them
+    // any more: it has its own top-level Vehicles tab beside Models.
+    check('tab shell', 'Calibration carries three views, with the modals moved in', () => {
         applyTab(stage, 'calibration');
         const nav = stage.querySelector('#tabPanel-calibration [data-subview-group="calibration"]');
         assert(nav, 'Calibration has no sub-view group');
         const buttons = [...nav.querySelectorAll('.subview-btn')].map((b) => b.dataset.subview);
-        assert(buttons.join(',') === 'model,ridership,loads,vehicles', `Calibration views: ${buttons.join(',')}`);
+        assert(buttons.join(',') === 'model,ridership,loads', `Calibration views: ${buttons.join(',')}`);
         assert(SUBVIEWS.calibration.join(',') === buttons.join(','), 'SUBVIEWS.calibration disagrees with the page');
-        assert(stage.querySelector('#vehicleFleetHost')?.closest('.subview-panel')?.dataset.subview === 'vehicles',
-            'the fleet table is not inside the Vehicles view');
         const initial = [...stage.querySelectorAll('#tabPanel-calibration .subview-panel.is-active')].map((panel) => panel.dataset.subview);
         assert(initial.join(',') === SUBVIEW_DEFAULTS.calibration, `calibration opens on ${initial.join(',')}`);
         const model = stage.querySelector('#calibrationModal');
@@ -4539,9 +4543,29 @@ async function tabShellSuites() {
         return buttons.join(' · ');
     });
 
+    // The new top-level tab owns TWO views: Models (the library the planner edits) and Fleet (what the
+    // engine produced). The model editor is the same inline surface, not a second copy.
+    check('tab shell', 'Vehicles carries Models and Fleet, with one host each', () => {
+        applyTab(stage, 'vehicles');
+        const nav = stage.querySelector('#tabPanel-vehicles [data-subview-group="vehicles"]');
+        assert(nav, 'Vehicles has no sub-view group');
+        const buttons = [...nav.querySelectorAll('.subview-btn')].map((b) => b.dataset.subview);
+        assert(buttons.join(',') === 'models,fleet', `Vehicles views: ${buttons.join(',')}`);
+        assert(SUBVIEWS.vehicles.join(',') === buttons.join(','), 'SUBVIEWS.vehicles disagrees with the page');
+        assert(stage.querySelector('#vehicleModelsHost')?.closest('.subview-panel')?.dataset.subview === 'models',
+            'the model editor is not inside the Models view');
+        assert(stage.querySelector('#vehicleFleetHost')?.closest('.subview-panel')?.dataset.subview === 'fleet',
+            'the fleet table is not inside the Fleet view');
+        assert(!stage.querySelector('#tabBtn-calibration .subview-btn[data-subview="vehicles"]'),
+            'the old Calibration Vehicles view survived');
+        const initial = [...stage.querySelectorAll('#tabPanel-vehicles .subview-panel.is-active')].map((panel) => panel.dataset.subview);
+        assert(initial.join(',') === SUBVIEW_DEFAULTS.vehicles, `Vehicles opens on ${initial.join(',')}`);
+        return buttons.join(' · ');
+    });
+
     // The fleet is a VIEW of what the duty engine already decided, not a second fleet: a vehicle row is
     // a bus the block partition produced, and the table must say so rather than implying its own count.
-    check('tab shell', 'Vehicles reads the duty engine’s own fleet, and an empty fleet is a sentence', () => {
+    check('tab shell', 'Fleet reads the duty engine’s own fleet, and an empty fleet is a sentence', () => {
         const empty = vehicleFleetHtml({ rows: [], routeCount: 0 });
         assert(!/<table/.test(empty), 'an empty fleet rendered a table with headers implying data');
         assert(/no routes/i.test(empty), 'an empty fleet does not say why');
@@ -4629,7 +4653,7 @@ async function tabShellSuites() {
 function v18Suites() {
     check('schema v18', 'a v17 payload gains no pricing map, and a present one is repaired', () => {
         const bare = migrateWorkspacePayload({ schemaVersion: 17, stopDatabase: {}, operators: { Op: { routes: { R: { stopRefs: [] } } } } });
-        assert(bare.schemaVersion === 22, `schemaVersion ${bare.schemaVersion}`);
+        assert(bare.schemaVersion === 23, `schemaVersion ${bare.schemaVersion}`);
         assert(!('routePricing' in bare), 'a v17 payload must NOT invent a pricing map: every route stays [not priced]');
         const twice = migrateWorkspacePayload(JSON.parse(JSON.stringify(bare)));
         assert(JSON.stringify(twice) === JSON.stringify(bare), 'a second pass must change nothing');
@@ -5685,7 +5709,7 @@ check('schema v17', 'the shift rules get a home, the v21 block has ONE shape, an
     // The compatibility promise is the v15/v16 one: an old payload has NO duty rules, so it must not
     // gain a block — a v16 file loads byte-identically and runs on the engine's defaults in memory,
     // which is what makes this bump arithmetic-neutral (nothing in the model reads the rules at all).
-    assert(SCHEMA_VERSION === 22, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 22`);
+    assert(SCHEMA_VERSION === 23, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 23`);
 
     const legacy = migrateWorkspacePayload({ schemaVersion: 16, stopDatabase: {}, operators: {} });
     assert(legacy.schemaVersion === SCHEMA_VERSION, `schemaVersion ${legacy.schemaVersion}`);
@@ -5696,12 +5720,12 @@ check('schema v17', 'the shift rules get a home, the v21 block has ONE shape, an
     // duplicate stops collapse, a field 2.5.0 does not persist (turnaroundMin) is dropped rather than
     // carried forward for a later reader to defend against, and the SEVEN retired keys -- the four from
     // v20 (maxDutyMin, breakMin, breakAfterMin, maxGapMin) and the three from v21 (maxBlockMin,
-    // blockStops, reliefStandMin) -- are dropped while the ten APPLIED settings are written from the
-    // engine's own normaliser. The whole block is pinned as ONE string, in the order the payload stores
-    // it, so a setting added, lost or moved fails this gate instead of slipping by.
+    // blockStops, reliefStandMin) -- are dropped while the eleven APPLIED settings are written from
+    // the engine's own normaliser. The whole block is pinned as ONE string, in the order the payload
+    // stores it, so a setting added, lost or moved fails this gate instead of slipping by.
     const operators = { Op: { routes: { R: { stopRefs: [{ id: 'a' }, { id: 'b', isEndStop: true }] } } } };
     const v21Shape = '{"maxShiftMin":600,"allow12hUrban":false,"maxContinuousDrivingMin":270,'
-        + '"specialBreakMin":45,"maxDailyDrivingMin":540,"maxRestBetweenPartsMin":180,'
+        + '"shiftToleranceMin":60,"specialBreakMin":45,"maxDailyDrivingMin":540,"maxRestBetweenPartsMin":180,'
         + '"lunchThresholdMin":240,"lunchMinMin":30,"lunchMaxMin":120,"secondLunchAfterMin":480,'
         + '"reliefStops":["b"]}';
     const stored = migrateWorkspacePayload({
@@ -5748,7 +5772,7 @@ check('schema v17', 'the shift rules get a home, the v21 block has ONE shape, an
 
     // The save side: a blank workspace carries NO rules (nobody typed any), and once figures are
     // saved the payload carries them normalised. Derived blocks and duties are never written.
-    // The SHAPE is uniform from v21 on -- the ten settings and the relief stops, always in that
+    // The SHAPE is uniform from v21 on -- the eleven settings and the relief stops, always in that
     // order -- so a reader never has to ask whether a workspace predates a slot. Nothing else is a
     // rule: a block has no cap and a change costs no minutes.
     const savedRules = state.dutyRules;
@@ -5771,7 +5795,7 @@ check('schema v17', 'the shift rules get a home, the v21 block has ONE shape, an
         };
         const written = JSON.parse(JSON.stringify(buildWorkspacePayload()));
         assert(JSON.stringify(written.dutyRules)
-            === '{"maxShiftMin":720,"allow12hUrban":true,"maxContinuousDrivingMin":240,"specialBreakMin":40,"maxDailyDrivingMin":500,"maxRestBetweenPartsMin":120,"lunchThresholdMin":300,"lunchMinMin":45,"lunchMaxMin":90,"secondLunchAfterMin":450,"reliefStops":[]}',
+            === '{"maxShiftMin":720,"allow12hUrban":true,"maxContinuousDrivingMin":240,"shiftToleranceMin":60,"specialBreakMin":40,"maxDailyDrivingMin":500,"maxRestBetweenPartsMin":120,"lunchThresholdMin":300,"lunchMinMin":45,"lunchMaxMin":90,"secondLunchAfterMin":450,"reliefStops":[]}',
             `saved rules: ${JSON.stringify(written.dutyRules)}`);
         // Change it -> save -> reload -> find it. The block a planner typed has to come back through
         // the migration as the SAME figures, or "saved" means nothing (this is the whole point of v20).
@@ -5784,7 +5808,7 @@ check('schema v17', 'the shift rules get a home, the v21 block has ONE shape, an
         state.dutyRules = savedRules;
         state.operators = savedOperators;
     }
-    return 'absent stays absent, present is repaired to the ONE v21 shape (ten settings written, seven retired keys dropped), idempotent, blank save carries none, a saved block loads back unchanged';
+    return 'absent stays absent, present is repaired to the ONE v21 shape (eleven settings written, seven retired keys dropped), idempotent, blank save carries none, a saved block loads back unchanged';
 });
 
 // ── v21: the block cap and the relief stand are retired ────────────
@@ -5795,7 +5819,7 @@ check('schema v17', 'the shift rules get a home, the v21 block has ONE shape, an
 // timetable already gives). The gate is the migration: a v20 payload keeps the ten settings at the
 // figures it had, loses exactly those three keys, and an ABSENT block stays absent.
 check('schema v21', 'a v20 payload keeps its ten shift rules, loses the block cap, the block stops and the relief stand, and nothing else moves', () => {
-    assert(SCHEMA_VERSION === 22, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 22`);
+    assert(SCHEMA_VERSION === 23, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 23`);
 
     const operators = { Op: { routes: { R: { stopRefs: [{ id: 'a' }, { id: 'b', isEndStop: true }] } } } };
     const v20 = migrateWorkspacePayload({
@@ -5811,16 +5835,16 @@ check('schema v21', 'a v20 payload keeps its ten shift rules, loses the block ca
             maxBlockMin: 180, reliefStops: ['b'], blockStops: ['a'], reliefStandMin: 12
         }
     });
-    assert(v20.schemaVersion === 22, `schemaVersion ${v20.schemaVersion}`);
+    assert(v20.schemaVersion === 23, `schemaVersion ${v20.schemaVersion}`);
     assert(JSON.stringify(v20.dutyRules)
-        === '{"maxShiftMin":720,"allow12hUrban":true,"maxContinuousDrivingMin":250,"specialBreakMin":50,"maxDailyDrivingMin":510,"maxRestBetweenPartsMin":150,"lunchThresholdMin":300,"lunchMinMin":45,"lunchMaxMin":90,"secondLunchAfterMin":540,"reliefStops":["b"]}',
+        === '{"maxShiftMin":720,"allow12hUrban":true,"maxContinuousDrivingMin":250,"shiftToleranceMin":60,"specialBreakMin":50,"maxDailyDrivingMin":510,"maxRestBetweenPartsMin":150,"lunchThresholdMin":300,"lunchMinMin":45,"lunchMaxMin":90,"secondLunchAfterMin":540,"reliefStops":["b"]}',
         `v20 -> v21 block: ${JSON.stringify(v20.dutyRules)}`);
     for (const retired of ['maxBlockMin', 'blockStops', 'reliefStandMin']) {
         assert(!(retired in v20.dutyRules), `${retired} is retired at v21 and must not be stored`);
     }
-    // WHAT THE PLANNER HAD IS WHAT THE PLANNER GETS: every one of the ten survives at the figure it
-    // was saved with, and the engine applies exactly those figures.
-    const before = { maxShiftMin: 720, allow12hUrban: true, maxContinuousDrivingMin: 250, specialBreakMin: 50,
+    // WHAT THE PLANNER HAD IS WHAT THE PLANNER GETS: every one of the eleven survives at the figure
+    // it was saved with, and the engine applies exactly those figures.
+    const before = { maxShiftMin: 720, allow12hUrban: true, maxContinuousDrivingMin: 250, shiftToleranceMin: 60, specialBreakMin: 50,
         maxDailyDrivingMin: 510, maxRestBetweenPartsMin: 150, lunchThresholdMin: 300,
         lunchMinMin: 45, lunchMaxMin: 90, secondLunchAfterMin: 540 };
     const after = normalizeRules(v20.dutyRules);
@@ -5831,10 +5855,11 @@ check('schema v21', 'a v20 payload keeps its ten shift rules, loses the block ca
 
     // ABSENT STAYS ABSENT: a v20 workspace that never typed a rule gains no block.
     const bare = migrateWorkspacePayload({ schemaVersion: 20, stopDatabase: {}, operators });
-    assert(bare.schemaVersion === 22 && !('dutyRules' in bare), 'a v20 payload with no rules must not gain a block');
+    assert(bare.schemaVersion === 23 && !('dutyRules' in bare), 'a v20 payload with no rules must not gain a block');
 
-    // The ten are still written CLAMPED, never raw: a 720-min shift without the opt-in and a 500-min
-    // lunch come out as the engine's own limits, so a payload cannot smuggle in a rule it refuses.
+    // The eleven are still written CLAMPED, never raw: a 720-min shift without the opt-in and a
+    // 500-min lunch come out as the engine's own limits, so a payload cannot smuggle in a rule it
+    // refuses.
     const clamped = migrateWorkspacePayload({
         schemaVersion: 20, stopDatabase: {}, operators,
         dutyRules: { maxShiftMin: 720, allow12hUrban: false, lunchThresholdMin: 200, lunchMinMin: 10, lunchMaxMin: 500 }
@@ -5850,22 +5875,22 @@ check('schema v21', 'a v20 payload keeps its ten shift rules, loses the block ca
         schemaVersion: 19, stopDatabase: {}, operators,
         dutyRules: { maxBlockMin: 180, reliefStops: ['b'], blockStops: ['a'], reliefStandMin: 12 }
     });
-    assert(v19.schemaVersion === 22 && JSON.stringify(v19.dutyRules)
-        === '{"maxShiftMin":600,"allow12hUrban":false,"maxContinuousDrivingMin":270,"specialBreakMin":45,"maxDailyDrivingMin":540,"maxRestBetweenPartsMin":180,"lunchThresholdMin":240,"lunchMinMin":30,"lunchMaxMin":120,"secondLunchAfterMin":480,"reliefStops":["b"]}',
+    assert(v19.schemaVersion === 23 && JSON.stringify(v19.dutyRules)
+        === '{"maxShiftMin":600,"allow12hUrban":false,"maxContinuousDrivingMin":270,"shiftToleranceMin":60,"specialBreakMin":45,"maxDailyDrivingMin":540,"maxRestBetweenPartsMin":180,"lunchThresholdMin":240,"lunchMinMin":30,"lunchMaxMin":120,"secondLunchAfterMin":480,"reliefStops":["b"]}',
         `v19 -> v21 block: ${JSON.stringify(v19.dutyRules)}`);
 
     const twice = migrateWorkspacePayload(JSON.parse(JSON.stringify(v20)));
     assert(JSON.stringify(twice) === JSON.stringify(v20), 'a second pass must change nothing');
-    return 'ten settings kept figure for figure, the three retired keys gone, absent stays absent, 720 and the lunch window still clamped, idempotent';
+    return 'eleven settings kept figure for figure, the three retired keys gone, absent stays absent, 720 and the lunch window still clamped, idempotent';
 });
 
-// ── v22: a run may start and end at a block boundary ───────────────
-// A boundary is a GARAGE movement, not a relief mark: the route's first/last stops are always usable,
-// up to five interior stops may be declared, and a timetable run may carry a From and a To. The
-// migration filters ids against the stops the route actually visits and keeps the three arrays
-// aligned; the minutes themselves are never touched.
-check('schema v22', 'a v21 payload gains up to five present boundaries and aligned run spans, absent stays absent, and save/load moves no run', () => {
-    assert(SCHEMA_VERSION === 22, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 22`);
+// ── v23: two independent boundary sets ─────────────────────────────
+// STARTING and ENDING boundaries are separate marks, each capped at five, and a stop may be both.
+// A v22 payload's one list cannot say which end it meant, so it is copied to BOTH sets; the old key
+// is deleted. A route with no list gets the default pair (first stop starts, last stop ends). The
+// migration filters ids against the stops the route visits and never moves a minute.
+check('schema v23', 'a v22 boundary list splits into starting AND ending sets, the old key is deleted, and save/load moves no run', () => {
+    assert(SCHEMA_VERSION === 23, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 23`);
     const service = {
         mode: 'timetable', span: [420, 1380], vehicleId: 'v1',
         departures: [480, 420],
@@ -5874,8 +5899,8 @@ check('schema v22', 'a v21 payload gains up to five present boundaries and align
     };
     const route = {
         stopRefs: ['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7'].map(id => ({ id })),
-        // a1 and a7 are the route's own first/last stops: they are always usable, so they must not
-        // spend one of the five marks. a7 is the sixth present interior candidate and is the one cut.
+        // A v22 list cannot distinguish a starting mark from an ending one, so every present id is
+        // copied to BOTH sets. The first five survive; a7 and a1 are the tail that the cap cuts.
         blockBoundaries: ['a2', 'a4', 'a2', 'ghost', 'a3', 'a6', 'a5', 'a7', 'a1'],
         service: { base: service, byDayType: {} }
     };
@@ -5885,10 +5910,13 @@ check('schema v22', 'a v21 payload gains up to five present boundaries and align
     });
     const payload = { schemaVersion: 21, stopDatabase, operators: { Op: { routes: { R: route } } } };
     const migrated = migrateWorkspacePayload(payload);
-    assert(migrated.schemaVersion === 22, `schemaVersion ${migrated.schemaVersion}`);
+    assert(migrated.schemaVersion === 23, `schemaVersion ${migrated.schemaVersion}`);
     const saved = migrated.operators.Op.routes.R;
-    assert(JSON.stringify(saved.blockBoundaries) === '["a2","a4","a3","a6","a5"]',
-        `present interior ids only, duplicates dropped, capped at five: ${JSON.stringify(saved.blockBoundaries)}`);
+    assert(!('blockBoundaries' in saved), 'the v22 single list must be deleted');
+    assert(JSON.stringify(saved.startBoundaries) === '["a2","a4","a3","a6","a5"]',
+        `starting set: present ids, duplicates dropped, capped at five: ${JSON.stringify(saved.startBoundaries)}`);
+    assert(JSON.stringify(saved.endBoundaries) === '["a2","a4","a3","a6","a5"]',
+        `ending set is the same, because the old mark was ambiguous: ${JSON.stringify(saved.endBoundaries)}`);
     const base = saved.service.base;
     assert(base.departures.join(',') === '420,480', `minutes must still sort: ${base.departures.join(',')}`);
     assert(JSON.stringify(base.departureStarts) === '["a2","a4"]', `starts stay paired: ${JSON.stringify(base.departureStarts)}`);
@@ -5910,10 +5938,13 @@ check('schema v22', 'a v21 payload gains up to five present boundaries and align
     const twice = migrateWorkspacePayload(JSON.parse(JSON.stringify(migrated)));
     assert(JSON.stringify(twice) === JSON.stringify(migrated), 'a second v22 pass must change nothing');
     const bare = migrateWorkspacePayload({ schemaVersion: 21, stopDatabase: {}, operators: { Op: { routes: { R: { stopRefs: [{ id: 'a1' }, { id: 'a2' }] } } } } });
-    assert(!('blockBoundaries' in bare.operators.Op.routes.R), 'a route with no boundary must not gain an empty list');
-    assert(!('service' in bare.operators.Op.routes.R), 'a route with no service must not gain one');
+    const bareRoute = bare.operators.Op.routes.R;
+    assert(JSON.stringify(bareRoute.startBoundaries) === '["a1"]', 'the default starting boundary is the first stop');
+    assert(JSON.stringify(bareRoute.endBoundaries) === '["a2"]', 'the default ending boundary is the last stop');
+    assert(!('blockBoundaries' in bareRoute), 'the retired key never comes back');
+    assert(!('service' in bareRoute), 'a route with no service must not gain one');
     state.stopDatabase = previousStops;
-    return 'nine ids -> five present interior marks · 420/a2→a4 and 480/a4→a5 · clock unchanged through save/load · idempotent';
+    return 'nine ids -> five present marks in BOTH sets · 420/a2→a4 and 480/a4→a5 · clock unchanged through save/load · idempotent';
 });
 
 // ── 2.5.0: the modal itself ────────────────────────────────────────
@@ -5948,6 +5979,10 @@ function dutyFixture() {
             const route = {
                 stopRefs: options.stopRefs
                     || [{ id: 'a' }, { id: 'b' }, { id: 'c', isEndStop: true }, { id: 'b' }, { id: 'a' }],
+                // Generated runs need a garage at each end; the first and last stops are the default
+                // pair and are ordinary candidates.
+                startBoundaries: options.startBoundaries || ['a'],
+                endBoundaries: options.endBoundaries || ['a'],
                 service: options.service === undefined
                     ? { base: { mode: 'headway', headwayMin: 45, span: [420, 570], vehicleId: null,
                         fleetSize: null, headwayBands: [], departures: [] }, byDayType: {} }
@@ -5992,13 +6027,13 @@ check('duties', 'the editor opens on the engine defaults, badged uncalibrated', 
         assert(/2\.5\.0 defaults/.test(text), 'the defaults must be named as 2.5.0 placeholders');
         assert(/department supplies/.test(text), 'the source line must say these are not department figures');
 
-        // EVERY saved setting is a REAL input, prefilled with the figure the ENGINE resolved: the ten
-        // shift settings, and nothing else. Nothing the engine applies is read-only any more (schema 21
-        // stores all ten), and no retired key is an input.
+        // EVERY saved setting is a REAL input, prefilled with the figure the ENGINE resolved: the
+        // eleven shift settings, and nothing else. Nothing the engine applies is read-only, and no
+        // retired key is an input.
         const inForce = {
-            maxShiftMin: 600, maxContinuousDrivingMin: 270, specialBreakMin: 45, maxDailyDrivingMin: 540,
-            maxRestBetweenPartsMin: 180, lunchThresholdMin: 240, lunchMinMin: 30, lunchMaxMin: 120,
-            secondLunchAfterMin: 480
+            maxShiftMin: 600, maxContinuousDrivingMin: 270, shiftToleranceMin: 60, specialBreakMin: 45,
+            maxDailyDrivingMin: 540, maxRestBetweenPartsMin: 180, lunchThresholdMin: 240,
+            lunchMinMin: 30, lunchMaxMin: 120, secondLunchAfterMin: 480
         };
         for (const [key, value] of Object.entries(inForce)) {
             const input = modal.querySelector(`[data-field="${key}"]`);
@@ -6053,14 +6088,26 @@ check('duties', 'the editor opens on the engine defaults, badged uncalibrated', 
         assert(/No planner has changed one/i.test(ruleSource.textContent),
             `the line must say nothing has been changed yet: ${ruleSource.textContent}`);
 
+        // The whole rule set is one foldable block (owner: "let's make the shift rules section
+        // foldable"). It starts open, because the figures are the reason a planner opens the panel;
+        // the native <details> element is the fold, so the values stay applied while it is shut.
+        const rulesFold = modal.querySelector('details.capacity-block');
+        assert(rulesFold && rulesFold.tagName === 'DETAILS', 'the shift rules must be a <details> block');
+        assert(rulesFold.open === true, 'the shift rules open by default');
+        assert(/Shift rules/i.test(rulesFold.querySelector('summary').textContent),
+            'the fold summary must name the section');
+        rulesFold.open = false;
+        assert(rulesFold.open === false, 'the fold must close without rebuilding the panel');
+        rulesFold.open = true;
+
         // ONE checklist (owner, schema 21, widened at 22): a driver change may happen at a designated
         // END stop or at a BLOCK BOUNDARY — both are places the bus stands. There is no second list: the
         // boundary marks live on the stop list, and this checklist is where a relief point is chosen.
         // The route is A–B–C(–B–A) with C marked as its end stop and no boundary declared, so B is out.
         const boxes = Array.from(modal.querySelectorAll('[data-field="reliefStop"]')).map(b => b.dataset.stopId);
-        assert(JSON.stringify(boxes) === JSON.stringify(['c']), `relief checklist: ${JSON.stringify(boxes)}`);
+        assert(JSON.stringify(boxes) === JSON.stringify(['a', 'c']), `relief checklist: ${JSON.stringify(boxes)}`);
         assert(!boxes.includes('b') && !endStopIds(state.operators.Op.routes.R).includes('b'),
-            'a mid-route stop that is neither an end stop nor a block boundary must NOT be offered as a relief stop');
+            'a mid-route stop that is neither an end stop nor a boundary must NOT be offered as a relief stop');
         assert(modal.querySelectorAll('[data-field="reliefStop"]').length
             === modal.querySelectorAll('input[type="checkbox"][data-stop-id]').length,
             'the relief checklist must be the only stop checklist in the panel');
@@ -6174,7 +6221,7 @@ check('duties', 'Save writes the rules into the workspace, Cancel changes nothin
         assert(!ui.body.querySelector('[data-field="reliefStandMin"]')
             && !ui.body.querySelector('[data-field="maxBlockMin"]'),
             'a retired rule must not come back as an input');
-        assert(ui.body.querySelectorAll('[data-field="reliefStop"]').length === 1,
+        assert(ui.body.querySelectorAll('[data-field="reliefStop"]').length === 2,
             'the relief checklist is the one stop list the panel still offers');
         ui.close();
 
@@ -6589,7 +6636,8 @@ check('duties', 'the totals are blocks and duties, and they say what they are no
         // The one-way rule: a linear stop list cannot hand its bus on, so every run is its own block
         // and the vehicle figure grows while the timetable stays the same. That is exactly why it is
         // not a fleet count, and it is visible in the totals.
-        fixture.install({ stopRefs: [{ id: 'a', isEndStop: true }, { id: 'b' }, { id: 'c', isEndStop: true }] });
+        fixture.install({ stopRefs: [{ id: 'a', isEndStop: true }, { id: 'b' }, { id: 'c', isEndStop: true }],
+            startBoundaries: ['a'], endBoundaries: ['c'] });
         const oneWay = openDutyEditor();
         report = oneWay.report;
         assert(report.runs.length === 4, `runs ${report.runs.length}`);
@@ -6636,14 +6684,15 @@ check('duties', 'both end stops of a loop are relief stops, even when only the c
     }
 });
 
-check('duties', 'a block boundary is offered as a relief point, and the two marks are named', () => {
-    // Owner, 2026-02-22: "block boundary can be a relief point as well". The mark alone does not grant
-    // relief — the planner ticks it here — but a boundary must be CHOOSABLE, and the checklist must
-    // say which mark a stop carries so a boundary is not mistaken for an end stop.
+check('duties', 'a starting/ending boundary is offered as a relief point, and the marks are named', () => {
+    // A boundary can be a relief point as well, but the mark alone does not grant relief: the planner
+    // ticks it here. The checklist must say which marks a stop carries, so a boundary is not mistaken
+    // for an end stop.
     const fixture = dutyFixture();
     try {
         fixture.install();
-        state.operators.Op.routes.R.blockBoundaries = ['b'];
+        state.operators.Op.routes.R.startBoundaries = ['b'];
+        state.operators.Op.routes.R.endBoundaries = ['b'];
         const ui = openDutyEditor();
         const modal = document.getElementById('dutyEditorModal');
         const rows = Array.from(modal.querySelectorAll('[data-field="reliefStop"]'));
@@ -6651,8 +6700,8 @@ check('duties', 'a block boundary is offered as a relief point, and the two mark
         assert(JSON.stringify(boxes.slice().sort()) === JSON.stringify(['b', 'c']),
             `a boundary and the end stop must both be offered, got ${JSON.stringify(boxes)}`);
         const labelOf = id => rows.find(b => b.dataset.stopId === id).closest('tr').textContent;
-        assert(/block boundary/.test(labelOf('b')) && !/end stop/.test(labelOf('b')),
-            `b must be labelled a block boundary: ${labelOf('b')}`);
+        assert(/start & end boundary/.test(labelOf('b')) && !/end stop/.test(labelOf('b')),
+            `b must be labelled a start & end boundary: ${labelOf('b')}`);
         assert(/end stop/.test(labelOf('c')), `c must be labelled an end stop: ${labelOf('c')}`);
         const count = (modal.querySelector('#dutyReliefCount') || {}).textContent || '';
         assert(/\b0 of 2 relief points chosen\b/.test(count), `the summary counts both marks: "${count}"`);
@@ -6663,6 +6712,39 @@ check('duties', 'a block boundary is offered as a relief point, and the two mark
             `the saved relief point must be the boundary: ${JSON.stringify(state.dutyRules.reliefStops)}`);
         ui.close();
         return 'b (boundary) + c (end stop) offered; b chosen, labelled, saved';
+    } finally {
+        fixture.restore();
+    }
+});
+
+check('duties', 'a final run past 270+60 is cut at the last ending boundary, shown YELLOW, and counted', () => {
+    // The owner's last-resort rule: when a generated day cannot fit even with the 60-min legal
+    // exception, the engine cuts the FINAL run at the last ending boundary that still complies.
+    // It must not be silent: the runs table has to show the shorter run and the verdict must be
+    // yellow, naming the boundary it used.
+    const fixture = dutyFixture();
+    try {
+        fixture.install({
+            stopRefs: [{ id: 'a', isEndStop: true }, { id: 'b' }, { id: 'c', isEndStop: true }],
+            startBoundaries: ['a'], endBoundaries: ['b', 'c'],
+            service: dutyService(60, [420, 421])
+        });
+        setSegmentTime(state.segmentTimes, 'a', 'b', 200);
+        setSegmentTime(state.segmentTimes, 'b', 'c', 200);
+        const ui = openDutyEditor();
+        const report = ui.report;
+        assert(report.engineCuts.length === 1, `one cut expected, got ${report.engineCuts.length}`);
+        assert(report.runs.length === 1, `one generated run expected, got ${report.runs.length}`);
+        assert(report.runs[0].endStopId === 'b', `the run must now end at b, got ${report.runs[0].endStopId}`);
+        assert(report.runs[0].endMinute === 620, `the cut is at 620, got ${report.runs[0].endMinute}`);
+        assert(report.ok === true && report.legalException === true,
+            `a cut plan must be legal-and-yellow, got ok=${report.ok} legalException=${report.legalException}`);
+        const text = dutyModalText();
+        assert(/final run/i.test(text) && /boundary/i.test(text),
+            `the screen must name the cut and its boundary: ${text.slice(0, 500)}`);
+        assert(/legal exception/i.test(text), 'the cut must be painted as a legal exception, not a violation');
+        ui.close();
+        return '400-min generated run cut at b (200 min) · YELLOW · named on screen';
     } finally {
         fixture.restore();
     }

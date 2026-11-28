@@ -31,25 +31,72 @@ export const DEFAULT_SERVICE_SPAN = [DEFAULT_FLAT_WINDOW[0], DEFAULT_FLAT_WINDOW
 // A guard against a mistyped headway ("0.01 min") generating an absurd departure list.
 export const MAX_DEPARTURES_PER_DIRECTION = 2000;
 export const MIN_HEADWAY_MIN = 1;
-// schema 22: the owner's ceiling on the places a bus may enter or leave service on one route.
-export const MAX_BLOCK_BOUNDARIES = 5;
+// schema 23: two independent sets, each with the owner's ceiling of five. A stop can be both a
+// starting and an ending boundary; the marks mean different garage movements.
+export const MAX_START_BOUNDARIES = 5;
+export const MAX_END_BOUNDARIES = 5;
+// Kept as an alias for callers that only know the v22 cap name.
+export const MAX_BLOCK_BOUNDARIES = MAX_START_BOUNDARIES;
+
+const BOUNDARY_KEYS = Object.freeze({
+    start: 'startBoundaries',
+    end: 'endBoundaries'
+});
+
+export function boundaryKey(kind) {
+    return BOUNDARY_KEYS[kind] || null;
+}
 
 // The ONE cap message, so the stop-list toggle, the importer and the harness cannot disagree about
 // why a sixth mark was refused. Returns null when the stop may be added (already declared is a
-// removal, not an addition).
-export function blockBoundaryRefusal(route, stopId) {
-    const refs = Array.isArray(route && route.stopRefs) ? route.stopRefs.filter(ref => ref && ref.id) : [];
-    const firstId = refs.length ? refs[0].id : null;
-    const lastId = refs.length ? refs[refs.length - 1].id : null;
-    if (stopId === firstId || stopId === lastId) {
-        return 'the first and last stops are already run start/end points, so they need no block boundary mark';
-    }
-    const list = Array.isArray(route && route.blockBoundaries) ? route.blockBoundaries : [];
+// removal, not an addition). The first/last stops are ordinary candidates once the planner has
+// explicitly marked them; a removal may always remove the last mark, and generation then reports
+// that it has no boundary to start from rather than silently inventing one.
+export function boundaryRefusal(route, stopId, kind = 'start') {
+    const key = boundaryKey(kind);
+    if (!key) return 'unknown boundary kind';
+    const list = Array.isArray(route && route[key]) ? route[key] : [];
     if (list.includes(stopId)) return null;
-    if (list.length >= MAX_BLOCK_BOUNDARIES) {
-        return `this route already has ${MAX_BLOCK_BOUNDARIES} block boundaries; remove one before adding another`;
+    const cap = kind === 'start' ? MAX_START_BOUNDARIES : MAX_END_BOUNDARIES;
+    if (list.length >= cap) {
+        return `this route already has ${cap} ${kind === 'start' ? 'starting' : 'ending'} boundaries; remove one before adding another`;
     }
     return null;
+}
+
+// The set a generated run uses when the planner has declared more than one: the first starting
+// boundary in route order and the last ending boundary in route order. These are the route's
+// operational garage ends; the other marks are choices for a hand-written timetable.
+export function primaryStartBoundary(route) {
+    const refs = Array.isArray(route && route.stopRefs) ? route.stopRefs : [];
+    const order = new Map();
+    refs.forEach((ref, index) => { if (ref && ref.id && !order.has(ref.id)) order.set(ref.id, index); });
+    const list = Array.isArray(route && route.startBoundaries) ? route.startBoundaries : [];
+    let best = null;
+    let bestIndex = Infinity;
+    for (const id of list) {
+        const index = order.get(id);
+        if (index == null || index >= bestIndex) continue;
+        best = id;
+        bestIndex = index;
+    }
+    return best;
+}
+
+export function primaryEndBoundary(route) {
+    const refs = Array.isArray(route && route.stopRefs) ? route.stopRefs : [];
+    const order = new Map();
+    refs.forEach((ref, index) => { if (ref && ref.id) order.set(ref.id, index); });
+    const list = Array.isArray(route && route.endBoundaries) ? route.endBoundaries : [];
+    let best = null;
+    let bestIndex = -Infinity;
+    for (const id of list) {
+        const index = order.get(id);
+        if (index == null || index <= bestIndex) continue;
+        best = id;
+        bestIndex = index;
+    }
+    return best;
 }
 
 function clampSpan(from, to) {
@@ -457,23 +504,24 @@ export function validateService(service, context = {}) {
         const ids = refs.map(ref => ref.id);
         const position = new Map();
         ids.forEach((id, index) => { if (!position.has(id)) position.set(id, index); });
-        const declared = new Set((Array.isArray(route.blockBoundaries) ? route.blockBoundaries : [])
+        const startSet = new Set((Array.isArray(route.startBoundaries) ? route.startBoundaries : [])
             .map(id => String(id || '')).filter(id => position.has(id)));
-        // A run may start or finish at any designated END STOP without that stop being marked as a
-        // block boundary. The two are different ideas: end stops are where the route turns, block
-        // boundaries are the interior points where a bus enters or leaves service.
+        const endSet = new Set((Array.isArray(route.endBoundaries) ? route.endBoundaries : [])
+            .map(id => String(id || '')).filter(id => position.has(id)));
+        // A run may start or finish at any designated END STOP without a boundary mark. End stops
+        // are where the route turns; boundaries are where a bus enters or leaves service.
         const ends = new Set(endStopIds(route).filter(id => position.has(id)));
-        const allowedStart = (id) => id === ids[0] || ends.has(id) || declared.has(id);
-        const allowedEnd = (id) => id === ids[ids.length - 1] || ends.has(id) || declared.has(id);
+        const allowedStart = (id) => id === ids[0] || ends.has(id) || startSet.has(id);
+        const allowedEnd = (id) => id === ids[ids.length - 1] || ends.has(id) || endSet.has(id);
         for (let i = 0; i < svc.departures.length; i++) {
             const minute = minutesToTime(svc.departures[i]);
             const start = svc.departureStarts[i] || null;
             const end = svc.departureEnds[i] || null;
             if (start != null && !allowedStart(start)) {
-                errors.push(`the run at ${minute} starts at ${start}, which is not an end stop, the route's first stop or a declared block boundary`);
+                errors.push(`the run at ${minute} starts at ${start}, which is not an end stop, the route's first stop or a declared starting boundary`);
             }
             if (end != null && !allowedEnd(end)) {
-                errors.push(`the run at ${minute} ends at ${end}, which is not an end stop, the route's last stop or a declared block boundary`);
+                errors.push(`the run at ${minute} ends at ${end}, which is not an end stop, the route's last stop or a declared ending boundary`);
             }
             if (start != null && end != null && position.has(start) && position.has(end)) {
                 const from = position.get(start);

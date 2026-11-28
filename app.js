@@ -25,7 +25,6 @@ import './drawing.js';
 // editor bug cannot half-change a workspace. The pulse, day-type and schedule editors are mounted by
 // tabEditors.js inside their tab views (Wave 4), so app.js no longer imports them; the vehicle editor
 // is still a dialog opened from the sidebar.
-import { openVehicleEditor } from './vehicleEditor.js';
 import { initSimulationPanel } from './simulationPanel.js';
 import { initPeriodSelector } from './periodSelector.js';
 import { registerSaveState } from './persistence.js';
@@ -360,7 +359,6 @@ window.onCalibrationView = (view) => {
 // Wave 4: Trip timing and Days are views in the Demand distribution tab and Route service is a view
 // in the Routes tab, reached from the tab bar's sub-view nav; tabEditors.js mounts the editors
 // inside those views. Vehicles stays a dialog, opened by the sidebar button below.
-document.getElementById('openVehicleEditorBtn')?.addEventListener('click', openVehicleEditor);
 // The sidebar clock and the vehicles it draws. Created here, after the map exists, because it
 // needs Leaflet — which it loads lazily so the editors stay map-free.
 initSimulationPanel();

@@ -72,7 +72,11 @@ function loopRoute() {
             { id: 'sA', isEndStop: true }
         ],
         stopDwell: { sA: 10, sB: 0 },
-        speedKmH: 18
+        speedKmH: 18,
+        // Generated runs start and end at a declared boundary; the first and last are the default
+        // pair, and they are ordinary candidates rather than special cases.
+        startBoundaries: ['sA'],
+        endBoundaries: ['sA']
     };
 }
 
@@ -85,7 +89,9 @@ function oneWayRoute() {
             { id: 'sC', isEndStop: true }
         ],
         stopDwell: { sA: 10, sC: 10 },
-        speedKmH: 18
+        speedKmH: 18,
+        startBoundaries: ['sA'],
+        endBoundaries: ['sC']
     };
 }
 
@@ -93,7 +99,8 @@ const LOOP_SERVICE = { mode: 'headway', headwayMin: 100, span: [6 * 60, 22 * 60]
 const ONE_WAY_SERVICE = { mode: 'headway', headwayMin: 60, span: [6 * 60, 9 * 60] };
 
 // The owner's rule set, with one relief point. No block cap: the block is the bus's day.
-const RULES = Object.freeze({ reliefStops: ['sA'] });
+// Base limits, no legal-exception tolerance: these checks are about the limits themselves.
+const RULES = Object.freeze({ reliefStops: ['sA'], shiftToleranceMin: 0 });
 
 // A hand-built run with no stop list: one stretch of driving. The shift judgement only needs the
 // minutes, so a rule can be tested without a timetable.
@@ -202,7 +209,8 @@ check('a block built from mid-route runs starts and ends at their own stops and 
     // B at 432 to B at 532, not from A at 400 or to A at 565.
     return withFixture(TIMES, () => {
         const route = loopRoute();
-        route.blockBoundaries = ['sB'];
+        route.startBoundaries = ['sB'];
+        route.endBoundaries = ['sB'];
         const service = {
             mode: 'timetable',
             departures: [400, 500],
@@ -398,10 +406,10 @@ check('a day with no stand long enough is reported whole, with the overrun in mi
     const report = plan(blocks, { ...BIG_BLOCK, reliefStops: ['sA'] });
     assert.equal(report.duties.length, 1, 'no split is invented where no stand can host one');
     assert.ok(/cannot host a change/.test(notesOf(report)), notesOf(report));
-    assert.ok(/over the 600-min shift limit/.test(reasonsOf(report)), reasonsOf(report));
+    assert.ok(/over the 600-min limit plus/.test(reasonsOf(report)), reasonsOf(report));
     return '620-min day -> one duty, 20 min over, refusal named';
 });
-check('540 min driving plus two 45-min lunches is 630 min, and a 600-min shift is refused in minutes', () => {
+check('540 min driving plus two 45-min lunches spans 630 min but is a 540-min shift', () => {
     const blocks = [makeBlock('B1', 'V1', [timedRun('R1', 360, [180, 180, 180], [45, 45])])];
     const report = plan(blocks);
     const duty = report.duties[0];
@@ -409,9 +417,11 @@ check('540 min driving plus two 45-min lunches is 630 min, and a 600-min shift i
     assert.equal(duty.drivingMin, 540, 'at the daily ceiling and not over it');
     assert.equal(duty.lunches.length, 2, 'both 45-min stands are lunches');
     assert.equal(duty.longestContinuousMin, 180, 'each lunch resets the clock');
-    assert.equal(report.ok, false, 'and the day is still 30 min too long');
-    assert.ok(/over the 600-min shift limit by 30 min/.test(reasonsOf(report)), reasonsOf(report));
-    return '630 min -> refused by exactly the 30 min the two breaks add';
+    // Max shift EXCLUDES lunch (owner, 2026-02-21), so 540 driving + 90 lunch = 540 shift time:
+    // the day is inside the 600-min limit even though the bus spans 630 minutes.
+    assert.equal(duty.shiftMin, 540, 'shift time excludes both lunches');
+    assert.equal(report.ok, true, reasonsOf(report));
+    return '630-min span -> 540-min shift, legal: the two lunches do not count';
 });
 
 check('a 600-min shift with 510 min driving and two lunches passes', () => {
@@ -487,7 +497,7 @@ check('continuous driving runs through short stands and is refused in minutes', 
     const blocks = [makeBlock('B1', 'V1', [timedRun('R1', 360, [200, 100], [35])])];
     const report = plan(blocks);
     assert.equal(report.ok, false);
-    assert.ok(/over the 270-min continuous driving limit/.test(reasonsOf(report)), reasonsOf(report));
+    assert.ok(/over the 270-min limit plus/.test(reasonsOf(report)), reasonsOf(report));
     assert.equal(report.duties[0].breaks.some(entry => entry.kind === 'special'), false,
         'a 35-min stand is not a real break');
     assert.equal(report.duties[0].longestContinuousMin, 300);
@@ -505,7 +515,7 @@ check('a 45-min stand resets the continuous-driving clock', () => {
 
 check('the judgement is made to the second, not to a rounded minute', () => {
     const over = plan([makeBlock('B1', 'V1', [makeRun('R1', 360, 270.4)])]);
-    assert.ok(/over the 270-min continuous driving limit/.test(reasonsOf(over)),
+    assert.ok(/over the 270-min limit plus/.test(reasonsOf(over)),
         '270.4 min is over 270: ' + reasonsOf(over));
     const exact = plan([makeBlock('B1', 'V1', [makeRun('R1', 360, 270)])]);
     assert.ok(!/continuous driving/.test(reasonsOf(exact)), 'exactly 270 is not over: ' + reasonsOf(exact));
@@ -566,9 +576,9 @@ check('a second lunch with no second stand is refused, not quietly dropped', () 
 
 check('the rule table is the engine own numbers, one row per applied setting', () => {
     const table = dutyRuleTable();
-    const applied = ['maxShiftMin', 'allow12hUrban', 'maxContinuousDrivingMin', 'specialBreakMin',
-        'maxDailyDrivingMin', 'maxRestBetweenPartsMin', 'lunchThresholdMin', 'lunchMinMin',
-        'lunchMaxMin', 'secondLunchAfterMin', 'relief'];
+    const applied = ['maxShiftMin', 'allow12hUrban', 'maxContinuousDrivingMin', 'shiftToleranceMin',
+        'specialBreakMin', 'maxDailyDrivingMin', 'maxRestBetweenPartsMin', 'lunchThresholdMin',
+        'lunchMinMin', 'lunchMaxMin', 'secondLunchAfterMin', 'relief'];
     assert.deepEqual(table.rows.map(row => row.key), applied, 'no applied setting is missing, none is extra');
     for (const row of table.rows) {
         if (row.unit === 'rule') {
@@ -654,6 +664,52 @@ check('a payload carrying the three retired keys loses them and keeps the shift 
     assert.equal('blockStops' in loaded, false, 'its selector is dropped');
     assert.equal('reliefStandMin' in loaded, false, 'the relief stand is dropped');
     return 'v20 shift rules kept, three retired keys gone';
+});
+
+check('a boundary that is not an end stop is never used for lunch', () => {
+    const route = { stopRefs: [{ id: 'sA', isEndStop: true }, { id: 'sB' }, { id: 'sC', isEndStop: true }] };
+    const blocks = [makeBlock('B1', 'V1', [timedRun('R1', 360, [150, 150], [90])])];
+    const report = buildDuties(blocks, RULES, { route });
+    const duty = report.duties[0];
+    assert.equal(duty.lunchRequired, 1, 'the 390-min shift owes a lunch');
+    assert.equal(duty.lunches.length, 0, 'but the only 90-min stand is at B, which is not an end stop');
+    assert.equal(duty.lunchOwed, true, 'so the lunch is still owed and the report says so');
+    return 'B has no end-stop mark -> the 90-min stand cannot be the lunch';
+});
+
+check('the 60-min legal exception is YELLOW up to the base+60 ceiling, RED beyond it', () => {
+    const route = { stopRefs: [{ id: 'sA', isEndStop: true }, { id: 'sB', isEndStop: true }, { id: 'sC', isEndStop: true }] };
+    const rules = { ...RULES, shiftToleranceMin: 60 };
+    const inside = buildDuties([makeBlock('B1', 'V1', [timedRun('R1', 360, [330, 50], [60])])], rules, { route });
+    assert.equal(inside.duties[0].longestContinuousMin, 330, '330 is the base 270 plus the 60 tolerance');
+    assert.equal(inside.violations.filter(v => /continuous|no 45-min stand/.test(v.reason)).length, 0,
+        '330 must not be a continuous-driving violation');
+    assert.equal(inside.exceptions.filter(e => /continuous|no 45-min stand/.test(e.reason)).length, 1,
+        '330 uses the full 60-min legal exception, so it is YELLOW');
+
+    const over = buildDuties([makeBlock('B2', 'V2', [timedRun('R2', 360, [331, 50], [60])])], rules, { route });
+    const reasons = over.violations.map(v => v.reason).join(' | ');
+    assert.match(reasons, /331 min with no 45-min stand.*over the 270-min limit plus the 60-min legal-exception tolerance/,
+        '331 is past 270+60 and must be RED: ' + reasons);
+    return '330 yellow (full exception) · 331 red, and the reason names both the limit and the tolerance';
+});
+
+check('a final run over 270+60 is cut at the last compliant boundary and flagged YELLOW', () => {
+    return withFixture({ 'sA||sB': 200, 'sB||sC': 200 }, () => {
+        const route = { ...oneWayRoute(), startBoundaries: ['sA'], endBoundaries: ['sB', 'sC'] };
+        const service = { mode: 'headway', headwayMin: 60, span: [420, 421] };
+        const report = dutyReport(route, service, { ...RULES, shiftToleranceMin: 60 });
+        assert.equal(report.runs.length, 1, 'one generated run');
+        assert.equal(report.engineCuts.length, 1, 'the engine had to cut the final run');
+        assert.equal(report.engineCuts[0].stopId, 'sB', 'the last compliant boundary is B');
+        assert.equal(report.runs[0].endStopId, 'sB', 'the run now ends at that boundary');
+        assert.equal(report.runs[0].endMinute, 620, 'and at that boundary minute');
+        assert.equal(report.ok, true, 'the cut made the plan legal, so it is not red');
+        assert.equal(report.legalException, true, 'it is a legal exception, flagged yellow');
+        assert.match(report.exceptions[0].reason, /cut the final run at the Terminus B boundary/);
+        assert.equal(report.duties[0].legalException, true, 'the duty is marked as using the exception');
+        return '400-min run cut at B (200 min) · legal, yellow, named';
+    });
 });
 
 check('a one-directional run is a standalone block, and each is its own shift', () => {
