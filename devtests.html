@@ -4422,28 +4422,22 @@ async function tabShellSuites() {
         return 'empty fleet is a sentence · 2 vehicles · peak dash with reason · null last both ways';
     });
 
-    // Ruling 7, revised: Days and Trip timing are ONE view now - the day type is the spine and its
-    // timing curve sits beside it - because they describe the same day and a tab between them made a
-    // planner switch back and forth to answer one question. Both editors are mounted in that one panel,
-    // so no control was dropped on the way; the sidebar buttons land on it.
-    check('tab shell', 'Days and Trip timing are one view, with both editors in it and the sidebar landing there', () => {
+    // Ruling 7: Trip timing and Days are two views (the owner asked for the merge and then, having used
+    // it, asked for the previous iteration back - two views, each editing one thing). Both editors are
+    // still checked for a host of their own, and the sidebar that used to open them is gone, so the pin
+    // asserts there is exactly ONE navigation and nothing dangling.
+    check('tab shell', 'Demand distribution keeps Trip timing and Days as two views, and one navigation', () => {
         applyTab(stage, 'demandDistribution');
         const nav = stage.querySelector('#tabPanel-demandDistribution [data-subview-group="demandDistribution"]');
         assert(nav, 'Demand distribution has no sub-view group');
         const buttons = [...nav.querySelectorAll('.subview-btn')].map((b) => b.dataset.subview);
-        assert(buttons.join(',') === 'days', `Demand distribution views: ${buttons.join(',')}`);
+        assert(buttons.join(',') === 'timing,days', `Demand distribution views: ${buttons.join(',')}`);
         const initial = [...stage.querySelectorAll('#tabPanel-demandDistribution .subview-panel.is-active')].map((panel) => panel.dataset.subview);
         assert(initial.join(',') === SUBVIEW_DEFAULTS.demandDistribution, `demandDistribution opens on ${initial.join(',')}`);
-        assert(stage.querySelectorAll('#tabPanel-demandDistribution .subview-panel').length === 1,
-            'the merge left more than one panel, so one of them is unreachable');
-        // Both editors in the SAME panel is the whole point: a merge that merely retitles two tabs
-        // would still make the planner switch.
-        assert(stage.querySelector('#pulseEditorHost')?.closest('.subview-panel')?.dataset.subview === 'days',
-            'the trip-timing editor is not in the merged view');
+        assert(stage.querySelector('#pulseEditorHost')?.closest('.subview-panel')?.dataset.subview === 'timing',
+            'Trip timing has no editor host');
         assert(stage.querySelector('#dayTypeEditorHost')?.closest('.subview-panel')?.dataset.subview === 'days',
-            'the day-type editor is not in the merged view');
-        assert(stage.querySelector('#pulseEditorHost')?.closest('.subview-panel') === stage.querySelector('#dayTypeEditorHost')?.closest('.subview-panel'),
-            'the two editors ended up in different panels');
+            'Days has no editor host');
         // ONE navigation: the tab bar. The nine sidebar buttons that duplicated it are gone, and the
         // attribute loop that forwarded their clicks is gone with them - so a dangling data-tab-target
         // anywhere would be a button that does nothing.

@@ -24,9 +24,7 @@
 //   Calibration        Calibrate model / Ridership calibration / Observed loads / Vehicles — the
 //                      existing modals' own bodies, ids unchanged, so their handlers keep working,
 //                      plus the fleet the timetable and the duty engine actually derive.
-//   Demand distribution ONE day page — the day types are the spine, the pulse and day-type
-//                      editors sit side by side so a day's timetable and its trip timing are
-//                      read together rather than through a tab.
+//   Demand distribution Trip timing / Days — the pulse and day-type editors, inline.
 //
 // THE SIDEBAR IS THE EDITING SURFACE. Manage stops, the active route's segment list (with the
 // pencil that opens the manual segment editor) and every model editor stay there, so reordering a
@@ -67,11 +65,7 @@ export const SUBVIEWS = {
     routes: ['capacity', 'segment', 'service', 'shifts'],
     stats: ['pivot', 'report', 'demand'],
     calibration: ['model', 'ridership', 'loads', 'vehicles'],
-    // Days and Trip timing are ONE view. The day type is the thing the planner picks, so its view
-    // keeps the name: the left half is the day (what runs, on which pattern) and the right half is
-    // the timing those patterns describe. Both editors are mounted into this one panel —
-    // syncViewEditors() below asks tabEditors.js for both of its retired view keys.
-    demandDistribution: ['days']
+    demandDistribution: ['timing', 'days']
 };
 export const SUBVIEW_DEFAULTS = Object.fromEntries(Object.keys(SUBVIEWS).map((tab) => [tab, SUBVIEWS[tab][0]]));
 
@@ -3650,7 +3644,7 @@ function activateTab(id, subview = null) {
     }
     if (_activeTab === 'stats' && currentSubview() === 'demand') openDiagnosticsOnce();
     ensureTabData(false);
-    syncViewEditors(_activeTab, currentSubview());
+    syncActiveEditors(_activeTab, currentSubview());
     return _activeTab;
 }
 
@@ -3665,19 +3659,7 @@ function switchSubview(group, id) {
     }
     if (group === 'stats' && _subviews[group] === 'demand') openDiagnosticsOnce();
     ensureTabData(false);
-    syncViewEditors(group, _subviews[group]);
-}
-
-// The merged Days view hosts TWO editors, and tabEditors.js still keys each one by the view id it
-// used to live in ('days' and the retired 'timing'). Ask for both. Mounting is idempotent and
-// route-aware there, so a tab switch never throws away an unsaved draft and a second call is free.
-function syncViewEditors(tab, subview) {
-    if (tab === 'demandDistribution') {
-        syncActiveEditors(tab, 'days');
-        syncActiveEditors(tab, 'timing');
-        return;
-    }
-    syncActiveEditors(tab, subview);
+    syncActiveEditors(group, _subviews[group]);
 }
 
 function refreshStatsView() {
@@ -3735,27 +3717,7 @@ export function initTabs() {
     // Navigation is ONE surface: the tab bar above, and each tab's own sub-view nav below. The sidebar
     // no longer carries a second set of tab buttons, so there is no [data-tab-target] wiring here; a
     // tab's view is chosen by its sub-view button, never by a sidebar shortcut.
-    // The merged Days view mounts TWO editors, and each one's Save writes BOTH day types and
-    // patterns from its own draft (that is how those editors have always saved). Once one pane
-    // commits, the other pane's copy is stale: its next Save would restore the day list that was
-    // just changed, and a number could move without anyone asking. Reload the other pane through
-    // its own Revert — the same control a planner would use, and no extra write — so the two
-    // halves never hold two competing copies of the same slice. A save that was refused (still
-    // connected) reloads nothing.
-    const mergedDayView = document.querySelector('.merged-day-view');
-    mergedDayView?.addEventListener('click', (event) => {
-        const save = event.target && typeof event.target.closest === 'function'
-            ? event.target.closest('.editor-save') : null;
-        if (!save || save.isConnected) return;
-        // The committed save removed its own editor from the pane, so the button has no ancestors
-        // left to walk. The dispatch path still remembers them.
-        const pane = event.composedPath().find((node) => node.classList && node.classList.contains('merged-day-col'));
-        if (!pane) return;
-        const otherPane = mergedDayView.querySelector(pane.classList.contains('merged-day-col-days')
-            ? '.merged-day-col-timing' : '.merged-day-col-days');
-        const revert = otherPane && otherPane.querySelector('.editor-cancel');
-        if (revert) revert.click();
-    });
+
     // Sub-views are scoped by group: three tabs carry their own nav, and an unscoped handler would
     // switch a visible panel in one tab while the planner clicks a button in another.
     document.querySelectorAll('[data-subview-group]').forEach((group) => {
