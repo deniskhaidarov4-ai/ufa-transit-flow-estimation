@@ -126,6 +126,45 @@ export function stopClockOffsets(route, path, speedKmH, legs) {
     return perLeg;
 }
 
+// Each leg stop's position in the ROUTE's stop list (the one buildTrack drives). A leg list is a
+// slice of that list, so matching in order is enough; a shared terminal that closes one leg and
+// opens the next maps to the same position. null means the leg names a stop the route does not have.
+function stopIndicesFor(legs, stops) {
+    const ids = (stops || []).map(stop => stop.id);
+    const sequence = [];
+    for (const leg of (legs || [])) {
+        for (const stopId of (leg && leg.stops) || []) {
+            if (!stopId) continue;
+            if (sequence[sequence.length - 1] !== stopId) sequence.push(stopId);
+        }
+    }
+    const globalForSequence = [];
+    let cursor = 0;
+    for (const id of sequence) {
+        while (cursor < ids.length && ids[cursor] !== id) cursor++;
+        if (cursor < ids.length) { globalForSequence.push(cursor); cursor++; }
+        else globalForSequence.push(null);
+    }
+    const out = [];
+    let position = 0;
+    for (const leg of (legs || [])) {
+        const indices = [];
+        for (const stopId of (leg && leg.stops) || []) {
+            if (!stopId) { indices.push(null); continue; }
+            if (position < sequence.length && sequence[position] === stopId) {
+                indices.push(globalForSequence[position]);
+                position++;
+            } else if (position > 0 && sequence[position - 1] === stopId) {
+                indices.push(globalForSequence[position - 1]);
+            } else {
+                indices.push(null);
+            }
+        }
+        out.push(indices);
+    }
+    return out;
+}
+
 /**
  * What the buses actually CARRY across each segment of the run, over the departures in the window.
  *
@@ -154,13 +193,18 @@ function segmentLoadSummary(od, loads, vehicle) {
         for (const leg of run.legs || []) {
             const indices = byLeg.get(leg.legIndex);
             if (!indices) continue;
-            const stops = leg.stops || [];
-            let cursor = 0;
+            // A mid-route run is absent from the rows before its start and after its end, so the
+            // segment is credited only where its start stop actually appears in that run's rows.
+            // Looking each row up by id (rather than walking a cursor forward) keeps a skipped stop
+            // from stopping every later segment of that leg.
+            const byId = new Map();
+            for (const row of leg.stops || []) {
+                if (row && row.stopId && !byId.has(row.stopId)) byId.set(row.stopId, row);
+            }
             for (const i of indices) {
-                const startId = segments[i].startId;
-                while (cursor < stops.length && stops[cursor].stopId !== startId) cursor++;
-                if (cursor >= stops.length) break;
-                riders[i] += Number(stops[cursor].onboard) || 0;
+                const row = byId.get(segments[i].startId);
+                if (!row) continue;
+                riders[i] += Number(row.onboard) || 0;
                 counted[i] += 1;
             }
         }
@@ -307,7 +351,34 @@ export function buildRouteCapacity(opKey, routeKey, od) {
         }
         return out;
     });
-    const loads = perDepartureLoads({ legs, departures: inWindow, window, vehicle, stopOffsets, cells: cellMatrix });
+    // schema 22: od.departureMinutes are SLOTS at the route's first stop. Resolve each slot to the
+    // run it names and then to its numeric start/end position in the track's own stop list, so a
+    // run is credited only between them. No span anywhere -> null inputs and the old arithmetic.
+    const trackStopIds = clockTrack.stops.map(stop => stop.id);
+    const slotIndex = new Map();
+    expanded.out.forEach((minute, index) => { if (!slotIndex.has(minute)) slotIndex.set(minute, index); });
+    const spanStarts = [];
+    const spanEnds = [];
+    for (const minute of inWindow) {
+        const at = slotIndex.get(Number(minute));
+        if (at == null) { spanStarts.push(null); spanEnds.push(null); continue; }
+        const startId = expanded.starts[at];
+        const endId = expanded.ends[at];
+        spanStarts.push(startId ? trackStopIds.indexOf(String(startId)) : 0);
+        spanEnds.push(endId ? trackStopIds.lastIndexOf(String(endId)) : trackStopIds.length - 1);
+    }
+    const spansUsed = expanded.starts.some(Boolean) || expanded.ends.some(Boolean);
+    const loads = perDepartureLoads({
+        legs,
+        departures: inWindow,
+        window,
+        vehicle,
+        stopOffsets,
+        cells: cellMatrix,
+        stopIndices: stopIndicesFor(legs, clockTrack.stops),
+        spanStarts: spansUsed ? spanStarts : null,
+        spanEnds: spansUsed ? spanEnds : null
+    });
     const capacity = windowCapacity(loads.runs, vehicle);
     // The fleet is a DAILY figure, so it is the whole day's departures that are counted, through the
     // one interval method the editor and the preview use (AGENTS.md E2/E5).

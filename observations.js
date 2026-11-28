@@ -38,7 +38,7 @@
 // migration are the only callers, and both can be tested without a map.
 
 import { LEVEL_MIN, LEVEL_MAX, PASS_UP_LABEL } from './demandLevels.js';
-import { expandDepartures } from './serviceSchedule.js';
+import { expandDepartures, runsServingStop } from './serviceSchedule.js';
 import { MINUTES_PER_DAY, minutesToTime } from './demandProfiles.js';
 
 // The separator the persisted key uses. Same `||` as route/segment keys elsewhere, so a route key
@@ -373,8 +373,24 @@ export function validateObservation(row, context = {}) {
     if (expanded.needsCycle && !expanded.out.length) {
         return refuse('this route\'s fleet-derived service needs a cycle time before its departures can be checked');
     }
-    if (!expanded.out.includes(value.departureMin)) {
+    const at = expanded.out.indexOf(value.departureMin);
+    if (at < 0) {
         return refuse(`this service has no departure at ${minutesToTime(value.departureMin)}`);
+    }
+    // schema 22: the run must also SERVE the stop the observation is at. A mid-route start or an
+    // early end is absent from the stops outside its span, so a row at one of those stops describes
+    // a bus that never went there.
+    if (expanded.starts.length || expanded.ends.length) {
+        const refs = (Array.isArray(route.stopRefs) ? route.stopRefs : []).filter(ref => ref && ref.id);
+        const ids = refs.map(ref => ref.id);
+        const stopIndex = ids.indexOf(value.stopId);
+        const startId = expanded.starts[at];
+        const endId = expanded.ends[at];
+        const startIndex = startId ? ids.indexOf(startId) : 0;
+        const endIndex = endId ? ids.lastIndexOf(endId) : ids.length - 1;
+        if (!runsServingStop([startIndex], [endIndex], stopIndex).length) {
+            return refuse(`the ${minutesToTime(value.departureMin)} run starts at ${startId || ids[0]} and ends at ${endId || ids[ids.length - 1]}, so it does not serve ${label}`);
+        }
     }
 
     return { ok: true, value };

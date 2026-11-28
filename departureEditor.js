@@ -16,21 +16,21 @@
 //      (owner, 2026-02-19), so one travel direction is one route and one departure list. The legs
 //      below are shown so a planner can see where runs start and end, not to hold a second list.
 //
-// ONE LIST, ONE START POINT. A run begins at the route's FIRST stop. R14 also asked for runs
-// startable "from any end-stop or block start point"; the only place the model can record that
-// without a new persisted field is the route's own stop order, so choosing another end stop here
-// reverses the stop order on save (times unchanged). A block that starts mid-route is the duty
-// engine's question (duties.js), not this list's.
+// ONE LIST, PER-RUN SPANS. A run is one SLOT minute at the route's first stop, exactly as the
+// timetable stores it. A mid-route run is that same slot plus a start boundary and/or an end
+// boundary: it is absent from every stop before its start and after its end, and stops in between
+// stay on the unchanged route clock. Two runs ten minutes apart in slot stay ten minutes apart at
+// every shared stop — the spacing is a property of the slot, not a second timetabling pass.
+// Selecting a From/To stop therefore NEVER reorders the route or moves a stop.
 
 import { state } from './state.js';
 import { openEditor, resolveEditorHost, editorHostHint } from './editorShell.js';
 import { escapeHtml } from './utils.js';
 import { saveWorkspace } from './persistence.js';
 import { resolveService } from './operatingModel.js';
-import { normalizeService, validateService, expandDepartures, expectedWaitMinutes } from './serviceSchedule.js';
-import { routeCycleMinutes } from './vehiclePositions.js';
+import { normalizeService, validateService, expandDepartures, expectedWaitMinutes, departureSlotOf, timeAtStopOf } from './serviceSchedule.js';
+import { routeCycleMinutes, stopOffsetsOfRoute } from './vehiclePositions.js';
 import { timeToMinutes, minutesToTime, DEFAULT_FLAT_WINDOW } from './demandProfiles.js';
-import { endStopIds } from './stopDwell.js';
 import { openScheduleEditor } from './scheduleEditor.js';
 
 // A guard on what the DOM is asked to build: the model allows 2000 departures per direction, and a
@@ -88,63 +88,49 @@ function parsePasted(text) {
     return parseCells(tokens);
 }
 
-// Every end stop of the route, the first-stop one marked. A loop closes on its own terminus, so the
-// same id can be both first and last; ids are deduped so it is offered once.
-export function runStartPoints(route) {
+// THE STOPS A RUN MAY START AT / END AT. The route's first stop is always a start and its last stop
+// always an end; the interior candidates are the DECLARED block boundaries, never the end-stop mark
+// (that one is the relief/duty rule). Offsets come from vehiclePositions.stopOffsetsOfRoute(), the
+// same clock buildTrack drives, so a displayed time and the typed time share one arithmetic.
+export function boundaryChoices(route) {
     const refs = Array.isArray(route && route.stopRefs) ? route.stopRefs.filter(r => r && r.id) : [];
-    if (!refs.length) return [];
-    const firstId = refs[0].id;
-    // The SAME end-stop list the standing-time panel and the relief checklist read
-    // (stopDwell.endStopIds), so "the route has two ends" cannot be true in one view and false in
-    // the next — the owner's "Relief stops … (0 of 1 end stops chosen)" came from exactly that.
-    const ends = endStopIds(route);
-    const candidates = ends.length ? [firstId, ...ends] : [firstId, refs[refs.length - 1].id];
-    const seen = new Set();
-    const out = [];
-    for (const id of candidates) {
-        if (seen.has(id)) continue;
-        seen.add(id);
-        out.push({ id, name: stopName(id), isRouteStart: id === firstId });
+    const track = stopOffsetsOfRoute(route);
+    const firstId = refs.length ? refs[0].id : null;
+    const lastId = refs.length ? refs[refs.length - 1].id : null;
+    if (!track || track.stopIds.length < 2) {
+        return { usable: false, firstId, lastId, startChoices: firstId ? [firstId] : [], endChoices: lastId ? [lastId] : [], stopIds: [], offsets: [] };
     }
-    return out;
+    const declared = (Array.isArray(route.blockBoundaries) ? route.blockBoundaries : [])
+        .filter(id => id && id !== firstId && id !== lastId && track.stopIds.includes(id));
+    const startChoices = [firstId, ...declared];
+    const endChoices = [lastId, ...declared];
+    return { usable: true, firstId, lastId, startChoices, endChoices, stopIds: track.stopIds, offsets: track.offsets };
 }
 
-// Make `stopId` the stop every run starts from, using only the route's own stop order — no new field,
-// no new link, no departure moved. Two shapes exist in the workspace and they need opposite surgery:
-//
-//  * an OPEN path (a1,a2,a3): the bus turns round, so the order is reversed — a3,a2,a1;
-//  * a CLOSED loop whose first and last ref are the same stop (Ufa's real routes: 251…290…251): the
-//    list is a cycle, so reversing changes nothing. It is re-rooted instead — the chosen stop becomes
-//    the head and the closure is rewritten to be that same stop, keeping every stop exactly once and
-//    every end-stop mark on the stop that had it. That is what makes the second direction driveable.
-//
-// Returns true when the order changed.
-export function applyRunStart(route, stopId) {
-    const refs = Array.isArray(route && route.stopRefs) ? route.stopRefs.filter(r => r && r.id) : [];
-    if (!stopId || !refs.length) return false;
-    if (refs[0].id === stopId) return false;
-    const closed = refs.length > 2 && refs[0].id === refs[refs.length - 1].id;
-    if (closed) {
-        const flagged = new Set(refs.filter(r => r.isEndStop).map(r => r.id));
-        const body = refs.slice(0, -1);            // the cycle without its closing copy
-        const at = body.findIndex(r => r.id === stopId);
-        if (at <= 0) return false;
-        const rotated = body.slice(at).concat(body.slice(0, at)).map(r => {
-            const copy = { ...r };
-            if (flagged.has(r.id)) copy.isEndStop = true;
-            else delete copy.isEndStop;
-            return copy;
-        });
-        delete rotated[0].isEndStop;               // the head is where the run starts, not a turnaround
-        const closure = { ...refs.find(r => r.id === stopId) };
-        closure.isEndStop = true;
-        route.stopRefs = rotated.concat([closure]);
-        return true;
-    }
-    const reversed = refs.slice().reverse();
-    if (reversed[0].id !== stopId) return false;
-    route.stopRefs = reversed;
-    return true;
+// The clock offset of a stop, taken from the same array buildTrack uses. `kind` decides which
+// occurrence of a repeated stop id (a loop calls at its terminus twice) is meant.
+function offsetForStop(choices, stopId, kind) {
+    if (!choices || !choices.usable) return null;
+    const index = kind === 'end'
+        ? choices.stopIds.lastIndexOf(stopId)
+        : choices.stopIds.indexOf(stopId);
+    if (index < 0) return null;
+    const offset = choices.offsets[index];
+    return Number.isFinite(offset) ? offset : null;
+}
+
+// The stops a run does NOT serve, named, for the row note: before its start and after its end.
+function unservedWords(choices, startId, endId) {
+    if (!choices || !choices.usable) return [];
+    const refs = choices.stopIds;
+    const from = startId ? refs.indexOf(startId) : 0;
+    const to = endId ? refs.lastIndexOf(endId) : refs.length - 1;
+    const before = refs.slice(0, Math.max(0, from));
+    const after = refs.slice(Math.min(refs.length, to + 1));
+    const words = [];
+    if (before.length) words.push('before: ' + before.map(stopName).join(', '));
+    if (after.length) words.push('after: ' + after.map(stopName).join(', '));
+    return words;
 }
 
 // The route's legs (one per direction it drives), for the pane's direction lines only.
@@ -190,11 +176,43 @@ function specFor(entry) {
 // expansion of a headway would silently turn a frequency into a timetable.
 function timesOf(spec, route) {
     if (spec.mode === 'timetable') {
-        return { list: spec.departures.slice(), derived: false, cycleMinutes: null };
+        return {
+            list: spec.departures.slice(),
+            starts: (spec.departureStarts || []).slice(),
+            ends: (spec.departureEnds || []).slice(),
+            derived: false,
+            cycleMinutes: null
+        };
     }
     const cycleMinutes = spec.mode === 'fleet' ? routeCycleMinutes(route) : null;
     const expanded = expandDepartures(spec, { cycleMinutes });
-    return { list: expanded.out.slice(), derived: true, cycleMinutes, needsCycle: Boolean(expanded.needsCycle) };
+    // Derived modes always store [] for both spans: a frequency has no per-run boundaries.
+    return { list: expanded.out.slice(), starts: [], ends: [], derived: true, cycleMinutes, needsCycle: Boolean(expanded.needsCycle) };
+}
+
+function alignedSpans(list, length) {
+    const out = [];
+    for (let i = 0; i < length; i++) out.push(typeof list[i] === 'string' && list[i] ? list[i] : null);
+    return out;
+}
+
+// The typed cells are times at each row's FROM stop. Convert them to slots ONCE, with the same
+// offset array the display and the track use, and keep the start/end aligned with their row.
+function recordsOf(current, route) {
+    const choices = boundaryChoices(route);
+    const records = [];
+    const bad = [];
+    (current.times || []).forEach((text, index) => {
+        const minutes = clockToMinutes(text);
+        if (!Number.isFinite(minutes)) { bad.push({ index, text }); return; }
+        const start = current.starts[index] || null;
+        const end = current.ends[index] || null;
+        const offset = offsetForStop(choices, start || choices.firstId, 'start');
+        const slot = departureSlotOf(minutes, offset == null ? 0 : offset);
+        if (slot == null) { bad.push({ index, text }); return; }
+        records.push({ minute: slot, start, end });
+    });
+    return { records, bad, choices };
 }
 
 function collectProblems(draft) {
@@ -202,32 +220,52 @@ function collectProblems(draft) {
     for (const entry of draft.routes) {
         const current = draft.routeState[entry.opKey + '||' + entry.routeKey];
         if (!current || !current.edited) continue;
-        const parsed = parseCells(current.times);
-        if (parsed.bad.length) {
-            problems.push(entry.label + ': ' + parsed.bad.length + ' cell(s) are not a time (' +
-                parsed.bad.slice(0, 3).map(b => 'row ' + (b.index + 1) + ' "' + b.text + '"').join(', ') + ')');
+        const got = recordsOf(current, entry.route);
+        if (got.bad.length) {
+            problems.push(entry.label + ': ' + got.bad.length + ' cell(s) are not a time (' +
+                got.bad.slice(0, 3).map(b => 'row ' + (b.index + 1) + ' "' + b.text + '"').join(', ') + ')');
         }
-        const spec = normalizeService({ ...current.spec, mode: 'timetable', departures: parsed.minutes });
-        const result = validateService(spec, { cycleMinutes: current.cycleMinutes });
+        // A To stop at or before its From stop is not a run, and it is refused in words here rather
+        // than repaired to a full route: the planner chose both ends and is entitled to know.
+        for (const record of got.records) {
+            if (!record.start || !record.end) continue;
+            const from = got.choices.stopIds.indexOf(record.start);
+            const to = got.choices.stopIds.lastIndexOf(record.end);
+            if (from >= 0 && to >= 0 && to <= from) {
+                problems.push(entry.label + ': the run at row time ' + minutesToTime(record.minute) +
+                    ' ends at ' + stopName(record.end) + ', which is not after its start at ' + stopName(record.start));
+            }
+        }
+        const spec = normalizeService({
+            ...current.spec,
+            mode: 'timetable',
+            departures: got.records.map(record => record.minute),
+            departureStarts: got.records.map(record => record.start),
+            departureEnds: got.records.map(record => record.end)
+        });
+        const result = validateService(spec, { route: entry.route, cycleMinutes: current.cycleMinutes });
         for (const error of result.errors) problems.push(entry.label + ': ' + error);
     }
     return problems;
 }
 
-function summary(times, spec) {
-    const parsed = parseCells(times);
-    const minutes = parsed.minutes.slice().sort((a, b) => a - b);
+
+// The summary is about SLOTS, not about typed cells: a row's cell may show the clock at a mid-route
+// From stop, while the spacing the model uses is the slot. Mixing the two would print a first time
+// that belongs to a different stop.
+function summarySlots(slots, spec) {
+    const minutes = (Array.isArray(slots) ? slots : []).map(Number).filter(Number.isFinite).sort((a, b) => a - b);
     if (!minutes.length) return 'no departures yet';
     let worst = 0;
     for (let i = 1; i < minutes.length; i++) worst = Math.max(worst, minutes[i] - minutes[i - 1]);
     const wait = expectedWaitMinutes(minutes, spec.span);
-    return minutes.length + ' departures · first ' + minutesToTime(minutes[0]) +
-        ' · last ' + minutesToTime(minutes[minutes.length - 1]) +
+    return minutes.length + ' departures · first slot ' + minutesToTime(minutes[0]) +
+        ' · last slot ' + minutesToTime(minutes[minutes.length - 1]) +
         ' · worst gap ' + Math.round(worst) + ' min' +
         (Number.isFinite(wait) ? ' · average wait ' + wait.toFixed(1) + ' min' : '');
 }
 
-function renderRows(current) {
+function renderRows(current, choices) {
     const times = current.times || [];
     if (times.length > MAX_RENDERED_ROWS) {
         return '<div class="hint small">' + times.length + ' departures — too many to edit as rows. Use the paste path below, or edit the frequency above.</div>';
@@ -235,19 +273,43 @@ function renderRows(current) {
     if (!times.length) {
         return '<div class="hint small" style="padding:8px 0;">No departures. Add a row, or paste a list of times.</div>';
     }
+    const startIds = choices && choices.usable ? choices.startChoices : [choices && choices.firstId].filter(Boolean);
+    const endIds = choices && choices.usable ? choices.endChoices : [choices && choices.lastId].filter(Boolean);
+    const option = (id, selected, role) => '<option value="' + escapeHtml(id) + '"' + (id === selected ? ' selected' : '') + '>' +
+        escapeHtml(stopName(id)) + (id === (role === 'start' ? choices.firstId : choices.lastId)
+            ? (role === 'start' ? ' (first stop)' : ' (last stop)') : ' (boundary)') + '</option>';
     return times.map((text, index) => {
-        return '<tr>' +
+        const startId = current.starts[index] || choices.firstId;
+        const endId = current.ends[index] || choices.lastId;
+        const startOptions = startIds.map(id => option(id, startId, 'start')).join('');
+        const startAt = choices.stopIds.indexOf(startId);
+        const endOptions = endIds.map(id => {
+            const at = choices.stopIds.lastIndexOf(id);
+            const bad = Number.isFinite(startAt) && Number.isFinite(at) && at <= startAt;
+            return '<option value="' + escapeHtml(id) + '"' + (id === endId ? ' selected' : '') + (bad ? ' disabled' : '') + '>' +
+                escapeHtml(stopName(id)) + (id === choices.lastId ? ' (last stop)' : ' (boundary)') + (bad ? ' — not after From' : '') + '</option>';
+        }).join('');
+        const unserved = unservedWords(choices, current.starts[index], current.ends[index]);
+        const spanNote = unserved.length
+            ? '<tr class="dep-span-note"><td></td><td colspan="4" class="hint small" style="color:#8a6d3b;">⤷ does not serve ' + escapeHtml(unserved.join('; ')) + '</td><td></td></tr>'
+            : '';
+        return '<tr' + (unserved.length ? ' class="dep-midroute-row"' : '') + '>' +
             '<td class="hint small" style="width:38px;text-align:right;">' + (index + 1) + '</td>' +
+            '<td><select data-index="' + index + '" data-field="start" aria-label="Run ' + (index + 1) + ' starts at"' + (current.derived ? ' disabled' : '') +
+                ' style="max-width:150px;">' + startOptions + '</select></td>' +
             '<td><input class="dep-time" data-index="' + index + '" data-field="time" value="' + escapeHtml(text) + '"' +
                 (current.derived ? ' disabled' : '') +
-                ' inputmode="numeric" autocomplete="off" spellcheck="false" aria-label="Departure ' + (index + 1) + '"' +
+                ' inputmode="numeric" autocomplete="off" spellcheck="false" aria-label="Departure ' + (index + 1) + ' at its From stop"' +
+                ' title="The time the bus leaves the From stop; the slot at the route first stop is derived from it"' +
                 ' style="width:88px;text-align:center;font-variant-numeric:tabular-nums;"></td>' +
+            '<td><select data-index="' + index + '" data-field="end" aria-label="Run ' + (index + 1) + ' ends at"' + (current.derived ? ' disabled' : '') +
+                ' style="max-width:150px;">' + endOptions + '</select></td>' +
             '<td style="white-space:nowrap;">' +
                 '<button type="button" data-act="insert" data-index="' + index + '" title="Insert a departure below this one">+</button> ' +
                 '<button type="button" data-act="duplicate" data-index="' + index + '" title="Duplicate this departure">⧉</button> ' +
                 '<button type="button" data-act="remove" data-index="' + index + '" title="Remove this departure">✕</button>' +
             '</td>' +
-        '</tr>';
+        '</tr>' + spanNote;
     }).join('');
 }
 
@@ -286,8 +348,21 @@ function renderDepartures(draft, ui) {
     const entry = draft.routes.find(r => r.opKey + '||' + r.routeKey === key);
     if (!current || !entry) return '<div class="hint small">Select a route.</div>';
     const legs = legsOf(entry.route);
-    const starts = runStartPoints(entry.route);
+    const choices = boundaryChoices(entry.route);
     const isDerived = current.derived;
+    const defaultFrom = choices.startChoices.includes(draft.fromStopId) ? draft.fromStopId : choices.firstId;
+    const defaultTo = choices.endChoices.includes(draft.toStopId) ? draft.toStopId : choices.lastId;
+    const declared = (Array.isArray(entry.route.blockBoundaries) ? entry.route.blockBoundaries : [])
+        .filter(id => id && choices.stopIds.includes(id) && id !== choices.firstId && id !== choices.lastId);
+    const usedIds = new Set();
+    for (const id of [...(current.starts || []), ...(current.ends || [])]) if (id) usedIds.add(id);
+    const unusedDeclared = declared.filter(id => !usedIds.has(id));
+    const staleIds = [...usedIds].filter(id => id !== choices.firstId && id !== choices.lastId && !declared.includes(id));
+    const warningLines = [];
+    for (const id of unusedDeclared) warningLines.push('Block boundary ' + stopName(id) + ' is declared, but no run starts or ends there.');
+    for (const id of staleIds) warningLines.push('A run uses ' + stopName(id) + ', which is not a declared block boundary (it will be dropped to the route\'s own first/last stop on save).');
+    const warnings = warningLines.length ? '<div class="hint small" style="color:#8a6d3b;">⚠️ ' + escapeHtml(warningLines.join(' ')) + '</div>' : '';
+    const spanOptions = (ids, selected) => ids.map(id => '<option value="' + escapeHtml(id) + '"' + (id === selected ? ' selected' : '') + '>' + escapeHtml(stopName(id)) + '</option>').join('');
 
     const routeOptions = draft.routes.map(r => {
         const k = r.opKey + '||' + r.routeKey;
@@ -300,31 +375,16 @@ function renderDepartures(draft, ui) {
             ' <span style="opacity:.7;">(' + leg.stops + ' stops)</span></div>';
     }).join('') : '<div class="hint small">This route has no drivable links yet.</div>';
 
-    // One candidate means there is nothing to choose: a closed loop whose only end stop is its own
-    // terminus offers exactly one start point, and a chip that LOOKS clickable but does nothing is the
-    // bug the owner reported (2026-02-20: "the Start point button is inactive"). Render it disabled and
-    // say why, instead of offering a control that cannot act.
-    const singleStart = starts.length < 2;
-    // The start point IN FORCE — the planner's pick, else the route's first stop — computed once and
-    // used by both the heading and the chips, so "Departures from …" cannot keep naming the route's
-    // first stop after the run has been moved to the other end (owner, 2026-02-20: both ends must be
-    // usable, and a heading that contradicts the selected chip is the same two-answers bug).
-    const activeStart = starts.find(point => point.id === (draft.startStopId || starts[0]?.id)) || starts[0] || null;
-    const startChips = starts.map(point => {
-        const active = Boolean(activeStart && activeStart.id === point.id);
-        const title = singleStart
-            ? 'This route has one start point, so every run already starts here'
-            : (point.isRouteStart ? 'Runs already start here' : 'Reverses the route stop order on save so runs start here');
-        return '<button type="button" data-act="start-point" data-stop="' + escapeHtml(point.id) + '"' +
-            (singleStart ? ' disabled aria-disabled="true"' : '') +
-            ' class="' + (active ? 'confirm-btn' : 'cancel-btn') + '" style="margin:2px;padding:4px 8px;"' +
-            ' title="' + title + '">' +
-            escapeHtml(point.name) + (point.isRouteStart ? ' (first stop)' : '') + '</button>';
-    }).join('');
-    const startNote = singleStart
-        ? '<div class="hint small">This route has a single end stop, at ' + escapeHtml(starts[0] ? starts[0].name : '?') +
-          ', so there is no other start point to choose. Mark a second stop as an end stop on the route and it becomes selectable here.</div>'
-        : '<div class="hint small">A run begins at the route\'s first stop. Choosing another end stop reverses this route\'s stop order when you save, so every run begins there instead — the departure times are not touched. Hand-drawn segment geometry is stored per direction, so a reversed route falls back to its automatic segments until you redraw them.</div>';
+    const spanControls = choices.usable
+        ? '<div class="hint small" style="margin-top:8px;">New and pasted rows start at ' +
+          '<select data-field="draft-start" data-index="-1">' + spanOptions(choices.startChoices, defaultFrom) + '</select>' +
+          ' and end at <select data-field="draft-end" data-index="-1">' + spanOptions(choices.endChoices, defaultTo) + '</select>' +
+          ' — the time you type is the time at that FROM stop.</div>'
+        : '<div class="hint small">This route has no drivable stop clock yet, so every run is shown full-route.</div>';
+    const boundaryNote = declared.length
+        ? '<div class="hint small">Block boundaries on this route: ' + declared.map(stopName).map(escapeHtml).join(', ') +
+          '. The first and last stop are always usable and need no mark.</div>'
+        : '<div class="hint small">No interior block boundaries are marked. Add one on the route stop list (the B mark) to let a run start or end mid-route.</div>';
 
     const derivedBanner = isDerived ? (
         '<div class="hint small" style="border-left:3px solid #6c757d;padding:6px 8px;margin:6px 0;">' +
@@ -339,14 +399,15 @@ function renderDepartures(draft, ui) {
         <div class="field-row" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
             <label class="field-label" for="departureRouteSelect">Route</label>
             <select id="departureRouteSelect" style="min-width:240px;">${routeOptions}</select>
-            <span class="hint small">${escapeHtml(current.spec.mode)} · ${escapeHtml(summary(current.times, current.spec))}</span>
+            <span class="hint small">${escapeHtml(current.spec.mode)} · ${escapeHtml(summarySlots(current.slots, current.spec))}</span>
         </div>
-        <div class="hint small" style="margin:4px 0 2px;">Departures from <b>${escapeHtml(activeStart ? activeStart.name : '?')}</b></div>
+        <div class="hint small" style="margin:4px 0 2px;">Times are the slot at the route's first stop; each row's time is the clock at its own From stop.</div>
         ${legRows}
         ${derivedBanner}
+        ${warnings}
         <table class="dep-table" style="margin-top:6px;">
-            <thead><tr><th style="width:38px;">#</th><th>Departure</th><th style="width:110px;">Row</th></tr></thead>
-            <tbody>${renderRows(current)}</tbody>
+            <thead><tr><th style="width:38px;">#</th><th>From</th><th>Leaves From</th><th>To</th><th style="width:110px;">Row</th></tr></thead>
+            <tbody>${renderRows(current, choices)}</tbody>
         </table>
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">
             <button type="button" data-act="add" ${isDerived ? 'disabled' : ''}>+ Add departure</button>
@@ -355,14 +416,14 @@ function renderDepartures(draft, ui) {
             <button type="button" data-act="clear" ${isDerived ? 'disabled' : ''}>Clear</button>
         </div>
         <div id="departurePasteWrap" style="display:none;margin-top:6px;">
-            <div class="hint small">One time per cell, or a list: 07:05, 07:20 07:35 or 0705 0720. Colons are optional in a 3- or 4-digit time.</div>
+            <div class="hint small">One time per cell, or a list: 07:05, 07:20 07:35 or 0705 0720. Colons are optional in a 3- or 4-digit time.
+                Every pasted time is applied with the current From/To of the draft shown below (it does not invent per-row spans).</div>
             <textarea id="departurePaste" rows="3" style="width:100%;font-family:monospace;" placeholder="07:05 07:20 07:35 07:50"></textarea>
             <button type="button" data-act="import">Add these times</button>
         </div>
         <div id="departureStatus" class="hint small" style="margin-top:4px;"></div>
-        <div class="field-label" style="margin-top:10px;">Start point</div>
-        <div>${startChips}</div>
-        ${startNote}`;
+        ${spanControls}
+        ${boundaryNote}`;
 }
 
 export function openDepartureEditor(preselect = null, options = {}) {
@@ -384,21 +445,40 @@ export function openDepartureEditor(preselect = null, options = {}) {
         ? (routes.find(r => r.opKey === preselect.opKey && r.routeKey === preselect.routeKey) || routes[0])
         : (routes.find(r => r.opKey === state.activeOperatorName && r.routeKey === state.activeRouteName) || routes[0]);
 
-    const draft = { routes, selectedKey: initial.opKey + '||' + initial.routeKey, routeState: {}, startStopId: null };
+    const draft = {
+        routes,
+        selectedKey: initial.opKey + '||' + initial.routeKey,
+        routeState: {},
+        fromStopId: null,
+        toStopId: null
+    };
     for (const entry of routes) {
         const resolved = specFor(entry);
         const times = timesOf(resolved.spec, entry.route);
+        const choices = boundaryChoices(entry.route);
+        const starts = alignedSpans(times.starts, times.list.length);
+        const ends = alignedSpans(times.ends, times.list.length);
+        const display = times.list.map((slot, index) => {
+            const offset = offsetForStop(choices, starts[index] || choices.firstId, 'start');
+            const at = offset == null ? slot : timeAtStopOf(slot, offset);
+            return minutesToTime(at);
+        });
         draft.routeState[entry.opKey + '||' + entry.routeKey] = {
             spec: resolved.spec,
             source: resolved.source,
-            times: times.list.map(m => minutesToTime(m)),
+            slots: times.list.map(Number),
+            times: display,
+            starts,
+            ends,
             derived: times.derived,
             needsCycle: Boolean(times.needsCycle),
             cycleMinutes: times.cycleMinutes,
             edited: false
         };
     }
-    draft.startStopId = (runStartPoints(initial.route)[0] || {}).id || null;
+    const initialChoices = boundaryChoices(initial.route);
+    draft.fromStopId = initialChoices.firstId;
+    draft.toStopId = initialChoices.lastId;
 
     const ui = openEditor({
         id: 'departureEditorModal',
@@ -417,21 +497,20 @@ export function openDepartureEditor(preselect = null, options = {}) {
                 const key = entry.opKey + '||' + entry.routeKey;
                 const current = d.routeState[key];
                 if (!current || !current.edited) continue;
-                const parsed = parseCells(current.times);
-                const minutes = parsed.minutes.slice().sort((a, b) => a - b);
-                const spec = normalizeService({ ...current.spec, mode: 'timetable', departures: minutes });
+                const got = recordsOf(current, entry.route);
+                const spec = normalizeService({
+                    ...current.spec,
+                    mode: 'timetable',
+                    departures: got.records.map(record => record.minute),
+                    departureStarts: got.records.map(record => record.start),
+                    departureEnds: got.records.map(record => record.end)
+                });
                 delete spec.assumedReturn;
                 const existing = entry.route.service && typeof entry.route.service === 'object' && 'base' in entry.route.service
                     ? entry.route.service
                     : null;
                 entry.route.service = existing ? { ...existing, base: spec } : { base: spec, byDayType: {} };
                 written += 1;
-            }
-            // The start point is the route's own stop order, not a new field: see applyRunStart.
-            const selected = d.routes.find(r => r.opKey + '||' + r.routeKey === d.selectedKey);
-            if (selected && d.startStopId) {
-                const flipped = applyRunStart(selected.route, d.startStopId);
-                if (flipped) written += 1;
             }
             if (!written) return null;
             saveWorkspace();
@@ -444,6 +523,11 @@ export function openDepartureEditor(preselect = null, options = {}) {
 
     function current() {
         return draft.routeState[draft.selectedKey];
+    }
+
+    function routeFor() {
+        const entry = draft.routes.find(r => r.opKey + '||' + r.routeKey === draft.selectedKey);
+        return entry ? entry.route : null;
     }
 
     function focusCell(index) {
@@ -462,7 +546,7 @@ export function openDepartureEditor(preselect = null, options = {}) {
         const cur = current();
         if (!line || !cur) return;
         const parsed = parseCells(cur.times);
-        const parts = [summary(cur.times, cur.spec)];
+        const parts = [summarySlots(cur.slots, cur.spec)];
         if (parsed.bad.length) parts.push('⚠️ ' + parsed.bad.length + ' cell(s) are not a time');
         if (cur.needsCycle) parts.push('⚠️ a fleet service needs a cycle before its times exist');
         line.textContent = parts.join(' · ');
@@ -474,7 +558,9 @@ export function openDepartureEditor(preselect = null, options = {}) {
         if (target.id === 'departureRouteSelect') {
             draft.selectedKey = target.value;
             const selected = draft.routes.find(r => r.opKey + '||' + r.routeKey === draft.selectedKey);
-            draft.startStopId = (runStartPoints(selected.route)[0] || {}).id || null;
+            const choices = boundaryChoices(selected.route);
+            draft.fromStopId = choices.firstId;
+            draft.toStopId = choices.lastId;
             // Write the choice into the app's ONE active route, not into a private copy of it.
             selectActiveRoute(target.value);
             redraw();
@@ -488,8 +574,59 @@ export function openDepartureEditor(preselect = null, options = {}) {
             cur.edited = true;
             // Normalise the cell in place — no re-render, so the caret stays where it is.
             const minutes = clockToMinutes(target.value);
-            if (Number.isFinite(minutes)) target.value = minutesToTime(minutes);
+            if (Number.isFinite(minutes)) {
+                const route = routeFor();
+                const choices = boundaryChoices(route);
+                const offset = offsetForStop(choices, cur.starts[index] || choices.firstId, 'start');
+                const slot = departureSlotOf(minutes, offset == null ? 0 : offset);
+                if (slot != null) cur.slots[index] = slot;
+                target.value = minutesToTime(minutes);
+            }
             refreshStatus();
+            return;
+        }
+        if (target.dataset && (target.dataset.field === 'start' || target.dataset.field === 'end')) {
+            const index = Number(target.dataset.index);
+            const cur = current();
+            const route = routeFor();
+            if (!cur || !route) return;
+            const choices = boundaryChoices(route);
+            const startNow = cur.starts[index] || choices.firstId;
+            const endNow = cur.ends[index] || choices.lastId;
+            const from = target.dataset.field === 'start' ? target.value : startNow;
+            const to = target.dataset.field === 'end' ? target.value : endNow;
+            const fromAt = choices.stopIds.indexOf(from);
+            const toAt = choices.stopIds.lastIndexOf(to);
+            if (Number.isFinite(fromAt) && Number.isFinite(toAt) && toAt <= fromAt) {
+                const line = ui.body.querySelector('#departureStatus');
+                if (line) line.textContent = '⚠️ ' + stopName(to) + ' is not after ' + stopName(from) + ', so this run cannot end there.';
+                redraw();
+                return;
+            }
+            if (target.dataset.field === 'start') cur.starts[index] = target.value === choices.firstId ? null : target.value;
+            else cur.ends[index] = target.value === choices.lastId ? null : target.value;
+            const offset = offsetForStop(choices, cur.starts[index] || choices.firstId, 'start');
+            const at = timeAtStopOf(cur.slots[index], offset == null ? 0 : offset);
+            if (Number.isFinite(at)) cur.times[index] = minutesToTime(at);
+            cur.edited = true;
+            redraw();
+            return;
+        }
+        if (target.dataset && (target.dataset.field === 'draft-start' || target.dataset.field === 'draft-end')) {
+            const route = routeFor();
+            const choices = boundaryChoices(route);
+            if (!choices.usable) return;
+            if (target.dataset.field === 'draft-start') draft.fromStopId = target.value;
+            else draft.toStopId = target.value;
+            const fromAt = choices.stopIds.indexOf(draft.fromStopId);
+            const toAt = choices.stopIds.lastIndexOf(draft.toStopId);
+            if (Number.isFinite(fromAt) && Number.isFinite(toAt) && toAt <= fromAt) {
+                draft.toStopId = choices.lastId;
+                const line = ui.body.querySelector('#departureStatus');
+                if (line) line.textContent = '⚠️ A new run cannot end at ' + stopName(target.value) + ' when it starts later on the route.';
+            }
+            redraw();
+            return;
         }
     });
 
@@ -501,6 +638,15 @@ export function openDepartureEditor(preselect = null, options = {}) {
         if (!cur || !Number.isFinite(index)) return;
         cur.times[index] = target.value;
         cur.edited = true;
+        // While typing, keep the slot in step when the cell is already a time; a partial entry
+        // leaves the last good slot alone and is reported as a bad cell instead.
+        const minutes = clockToMinutes(target.value);
+        if (Number.isFinite(minutes)) {
+            const choices = boundaryChoices(routeFor());
+            const offset = offsetForStop(choices, cur.starts[index] || choices.firstId, 'start');
+            const slot = departureSlotOf(minutes, offset == null ? 0 : offset);
+            if (slot != null) cur.slots[index] = slot;
+        }
         refreshStatus();
     });
 
@@ -513,6 +659,9 @@ export function openDepartureEditor(preselect = null, options = {}) {
         if (event.key === 'Enter') {
             event.preventDefault();
             cur.times.splice(index + 1, 0, cur.times[index] || '');
+            cur.slots.splice(index + 1, 0, cur.slots[index]);
+            cur.starts.splice(index + 1, 0, cur.starts[index] || null);
+            cur.ends.splice(index + 1, 0, cur.ends[index] || null);
             cur.edited = true;
             redraw(index + 1);
             return;
@@ -531,9 +680,14 @@ export function openDepartureEditor(preselect = null, options = {}) {
 
         if (act === 'select-route') return;
 
+        const choices = boundaryChoices(routeFor());
+
         if (act === 'make-timetable') {
-            const times = timesOf(cur.spec, (draft.routes.find(r => r.opKey + '||' + r.routeKey === draft.selectedKey) || {}).route);
+            const times = timesOf(cur.spec, routeFor());
             cur.spec = normalizeService({ ...cur.spec, mode: 'timetable', departures: times.list });
+            cur.slots = times.list.map(Number);
+            cur.starts = times.list.map(() => null);
+            cur.ends = times.list.map(() => null);
             cur.times = times.list.map(m => minutesToTime(m));
             cur.derived = false;
             cur.edited = true;
@@ -542,42 +696,73 @@ export function openDepartureEditor(preselect = null, options = {}) {
             return;
         }
         if (act === 'add') {
-            const last = cur.times.length ? clockToMinutes(cur.times[cur.times.length - 1]) : NaN;
+            const last = cur.slots.length ? Number(cur.slots[cur.slots.length - 1]) : NaN;
             const base = Number.isFinite(last) ? last : Number(cur.spec.span?.[0]) || DEFAULT_FLAT_WINDOW[0];
-            cur.times.push(minutesToTime(Math.min(24 * 60, base + 10)));
+            const slot = Math.min(24 * 60, base + 10);
+            const start = choices.usable && draft.fromStopId !== choices.firstId ? draft.fromStopId : null;
+            const end = choices.usable && draft.toStopId !== choices.lastId ? draft.toStopId : null;
+            const offset = offsetForStop(choices, start || choices.firstId, 'start');
+            cur.slots.push(slot);
+            cur.starts.push(start);
+            cur.ends.push(end);
+            cur.times.push(minutesToTime(timeAtStopOf(slot, offset == null ? 0 : offset)));
             cur.edited = true;
             redraw(cur.times.length - 1);
             return;
         }
-        if (act === 'insert' && Number.isFinite(index)) {
+        if ((act === 'insert' || act === 'duplicate') && Number.isFinite(index)) {
             cur.times.splice(index + 1, 0, cur.times[index] || '');
-            cur.edited = true;
-            redraw(index + 1);
-            return;
-        }
-        if (act === 'duplicate' && Number.isFinite(index)) {
-            cur.times.splice(index + 1, 0, cur.times[index] || '');
+            cur.slots.splice(index + 1, 0, cur.slots[index]);
+            cur.starts.splice(index + 1, 0, cur.starts[index] || null);
+            cur.ends.splice(index + 1, 0, cur.ends[index] || null);
             cur.edited = true;
             redraw(index + 1);
             return;
         }
         if (act === 'remove' && Number.isFinite(index)) {
             cur.times.splice(index, 1);
+            cur.slots.splice(index, 1);
+            cur.starts.splice(index, 1);
+            cur.ends.splice(index, 1);
             cur.edited = true;
             redraw(Math.min(index, cur.times.length - 1));
             return;
         }
         if (act === 'sort') {
-            const parsed = parseCells(cur.times);
-            const kept = parsed.minutes.slice().sort((a, b) => a - b);
-            for (const b of parsed.bad) kept.push(cur.times[b.index]);
-            cur.times = kept.map(m => (typeof m === 'number' ? minutesToTime(m) : m));
+            // Sort pairs the slot WITH its From/To, so the three can never slide apart. A cell that
+            // is not a time is not silently discarded: it moves to the end and is reported.
+            const items = cur.times.map((text, i) => ({
+                text,
+                slot: Number(cur.slots[i]),
+                start: cur.starts[i] || null,
+                end: cur.ends[i] || null,
+                valid: Number.isFinite(clockToMinutes(text)) && Number.isFinite(Number(cur.slots[i]))
+            }));
+            const position = (id, last) => {
+                const at = last ? choices.stopIds.lastIndexOf(id) : choices.stopIds.indexOf(id);
+                return at < 0 ? (last ? Number.MAX_SAFE_INTEGER : 0) : at;
+            };
+            const valid = items.filter(item => item.valid).sort((a, b) =>
+                a.slot - b.slot || position(a.start, false) - position(b.start, false) || position(a.end, true) - position(b.end, true));
+            const bad = items.filter(item => !item.valid);
+            const ordered = valid.concat(bad);
+            cur.slots = ordered.map(item => item.slot);
+            cur.starts = ordered.map(item => item.start);
+            cur.ends = ordered.map(item => item.end);
+            cur.times = ordered.map(item => {
+                if (!item.valid) return item.text;
+                const offset = offsetForStop(choices, item.start || choices.firstId, 'start');
+                return minutesToTime(timeAtStopOf(item.slot, offset == null ? 0 : offset));
+            });
             cur.edited = true;
             redraw();
             return;
         }
         if (act === 'clear') {
             cur.times = [];
+            cur.slots = [];
+            cur.starts = [];
+            cur.ends = [];
             cur.edited = true;
             redraw();
             return;
@@ -590,15 +775,23 @@ export function openDepartureEditor(preselect = null, options = {}) {
         if (act === 'import') {
             const area = ui.body.querySelector('#departurePaste');
             const parsed = parsePasted(area ? area.value : '');
-            cur.times = parsed.minutes.map(m => minutesToTime(m));
-            if (parsed.bad.length) cur.times.push(...parsed.bad.map(b => b.text));
+            const start = choices.usable && draft.fromStopId !== choices.firstId ? draft.fromStopId : null;
+            const end = choices.usable && draft.toStopId !== choices.lastId ? draft.toStopId : null;
+            const offset = offsetForStop(choices, start || choices.firstId, 'start');
+            cur.slots = parsed.minutes.map(m => departureSlotOf(m, offset == null ? 0 : offset));
+            cur.starts = parsed.minutes.map(() => start);
+            cur.ends = parsed.minutes.map(() => end);
+            cur.times = parsed.minutes.map((m, i) => minutesToTime(timeAtStopOf(cur.slots[i], offset == null ? 0 : offset)));
+            if (parsed.bad.length) {
+                for (const b of parsed.bad) {
+                    cur.slots.push(NaN);
+                    cur.starts.push(start);
+                    cur.ends.push(end);
+                    cur.times.push(b.text);
+                }
+            }
             cur.edited = true;
             redraw(cur.times.length ? 0 : null);
-            return;
-        }
-        if (act === 'start-point') {
-            draft.startStopId = target.dataset.stop;
-            redraw();
             return;
         }
     });
@@ -613,7 +806,11 @@ export function openDepartureEditor(preselect = null, options = {}) {
         if (!key || key === draft.selectedKey) return false;
         draft.selectedKey = key;
         const picked = draft.routes.find(r => r.opKey + '||' + r.routeKey === key);
-        draft.startStopId = picked ? ((runStartPoints(picked.route)[0] || {}).id || null) : null;
+        if (picked) {
+            const choices = boundaryChoices(picked.route);
+            draft.fromStopId = choices.firstId;
+            draft.toStopId = choices.lastId;
+        }
         redraw();
         return true;
     };

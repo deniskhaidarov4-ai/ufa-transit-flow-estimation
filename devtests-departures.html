@@ -79,8 +79,10 @@ what refuses a bad list. No map, no Leaflet, no demand model.</div>
 <script type="module">
 import { state } from "./state.js";
 import { registerSaveState } from "./persistence.js";
-import { openDepartureEditor, parseCells, runStartPoints, applyRunStart, legsOf } from "./departureEditor.js";
-import { normalizeService, validateService, expandDepartures, fleetService } from "./serviceSchedule.js";
+import { openDepartureEditor, parseCells, legsOf, boundaryChoices } from "./departureEditor.js";
+import { normalizeService, validateService, expandDepartures, fleetService, departureSlotOf, timeAtStopOf, runsServingStop, MAX_BLOCK_BOUNDARIES, blockBoundaryRefusal } from "./serviceSchedule.js";
+import { buildTrack, stopOffsetsOfRoute } from "./vehiclePositions.js";
+import { migrateWorkspacePayload } from "./workspaceMigrations.js";
 
 window.__harnessBoot && (window.__harnessBoot.stage = "imports done");
 
@@ -118,7 +120,10 @@ const STOPS = {
     a3: { id: "a3", name: "Gamma", lat: 54.720, lon: 55.920 },
     b1: { id: "b1", name: "Delta", lat: 54.730, lon: 55.930 },
     b2: { id: "b2", name: "Epsilon", lat: 54.740, lon: 55.940 },
-    c1: { id: "c1", name: "Zeta", lat: 54.750, lon: 55.950 }
+    c1: { id: "c1", name: "Zeta", lat: 54.750, lon: 55.950 },
+    c2: { id: "c2", name: "Eta", lat: 54.755, lon: 55.955 },
+    c3: { id: "c3", name: "Theta", lat: 54.760, lon: 55.960 },
+    c3: { id: "c3", name: "Theta", lat: 54.760, lon: 55.960 }
 };
 
 const ROUTE_A = {
@@ -133,6 +138,13 @@ const ROUTE_B = {
     stopRefs: [{ id: "b1" }, { id: "b2", isEndStop: true }],
     service: { base: { mode: "headway", headwayMin: 15, span: [420, 1380], vehicleId: "v1" }, byDayType: {} }
 };
+const ROUTE_MID = {
+    name: "Route Mid",
+    speedKmH: 18,
+    stopRefs: [{ id: "a1" }, { id: "a2" }, { id: "a3" }, { id: "b1", isEndStop: true }],
+    blockBoundaries: ["a2"],
+    service: { base: { mode: "timetable", departures: [420], span: [420, 1380], vehicleId: "v1" }, byDayType: {} }
+};
 const ROUTE_LOOP = {
     name: "Route Loop",
     speedKmH: 18,
@@ -145,7 +157,7 @@ state.segmentCache = {};
 state.segmentOverrides = {};
 state.segmentTimes = {};
 state.vehicleLibrary = [{ id: "v1", seated: 20, capacity: 60 }];
-state.operators = { Op: { routes: { "Route A": ROUTE_A, "Route B": ROUTE_B, "Route Loop": ROUTE_LOOP } } };
+state.operators = { Op: { routes: { "Route A": ROUTE_A, "Route B": ROUTE_B, "Route Loop": ROUTE_LOOP, "Route Mid": ROUTE_MID } } };
 state.activeOperatorName = "Op";
 state.activeRouteName = "Route A";
 state.activeDayTypeId = null;
@@ -206,48 +218,143 @@ async function run() {
         return "2 departures, 0 errors from 4 rows";
     });
 
-    // ── The start point ─────────────────────────────────────────
-    await record("every end stop is offered as a start point, and a loop offers its terminus once", () => {
-        const linear = runStartPoints(ROUTE_A);
-        assert(linear.length === 2, `Route A has two end stops, got ${linear.length}`);
-        assert(linear[0].isRouteStart && linear[0].id === "a1", "today's start is the route's first stop");
-        assert(!linear[1].isRouteStart && linear[1].id === "a3", "the far terminus must be offered as an alternative");
-        assert(linear[1].name === "Gamma", `the stop name must be shown, got ${linear[1].name}`);
-        const loop = runStartPoints(ROUTE_LOOP);
-        assert(loop.length === 1, `a loop's terminus is the same stop, offered once, got ${loop.length}`);
-        return "Route A: Alpha (first) + Gamma · Route Loop: Zeta once";
+    // ── Runs that start or end mid-route (schema 22) ────────────
+    function midRoute(route, service) {
+        return buildTrack(route, normalizeService({ mode: "timetable", span: [360, 1380], vehicleId: "v1", ...service }), {});
+    }
+
+    await record("a run starting at a boundary serves only the stops from it onward", () => {
+        const offsets = stopOffsetsOfRoute(ROUTE_MID).offsets;
+        const track = midRoute(ROUTE_MID, { departures: [420], departureStarts: ["a2"] });
+        const run = track.runs[0];
+        assert(run && run.startIndex === 1, `the run must start at stop 1, got ${run && run.startIndex}`);
+        assert(run.departureMinute === 420 + offsets[1], `its departure is the slot plus the a2 offset, got ${run.departureMinute}`);
+        assert(runsServingStop([run.startIndex], [run.endIndex], 0).length === 0, "it must not be credited at a1");
+        assert([1, 2, 3].every(at => runsServingStop([run.startIndex], [run.endIndex], at).length === 1), "it must be credited at a2, a3 and the last stop");
+        return `starts at a2 (index 1), departs ${run.departureMinute} · a1 sees none, a2 onward sees it`;
     });
 
-    await record("choosing another end stop reverses the stop order once, and never loses or reorders the stops themselves", () => {
-        const route = { stopRefs: [{ id: "a1" }, { id: "a2" }, { id: "a3", isEndStop: true }] };
-        const flipped = applyRunStart(route, "a3");
-        assert(flipped, "the reversal must report that it happened");
-        assert(route.stopRefs[0].id === "a3", `the chosen stop must be first, got ${route.stopRefs[0].id}`);
-        assert(route.stopRefs.length === 3, "no stop may be added or dropped");
-        assert(route.stopRefs.map(r => r.id).join(",") === "a3,a2,a1", `the run must now drive a3 to a1, got ${route.stopRefs.map(r => r.id).join(",")}`);
-        assert(route.stopRefs[0].isEndStop === true, "the end-stop flag must travel with the stop");
-        assert(!applyRunStart(route, "a3"), "asking again must be a no-op, not a second reversal");
-        return "a1,a2,a3 → a3,a2,a1 · second call is a no-op";
+    await record("a run ending early serves nothing after its end", () => {
+        const offsets = stopOffsetsOfRoute(ROUTE_MID).offsets;
+        const track = midRoute(ROUTE_MID, { departures: [420], departureEnds: ["a2"] });
+        const run = track.runs[0];
+        assert(run && run.endIndex === 1, `the run must end at stop 1, got ${run && run.endIndex}`);
+        assert(run.arrivalMinute === 420 + offsets[1], `its arrival is the slot plus the a2 offset, got ${run.arrivalMinute}`);
+        assert(runsServingStop([run.startIndex], [run.endIndex], 0).length === 1, "a1 is before the end and is served");
+        assert(runsServingStop([run.startIndex], [run.endIndex], 1).length === 1, "a2 is the end and is served");
+        assert(runsServingStop([run.startIndex], [run.endIndex], 2).length === 0, "a3 is after the end and must see nothing");
+        return `ends at a2 (index 1), arrives ${run.arrivalMinute} · a3 sees none`;
     });
 
-    await record("a route that comes back to its own first stop is re-rooted instead, because reversing it would change nothing", () => {
-        // Ufa's real routes are shaped like this: the last ref is the first stop again, so the bus
-        // lays over there. The other direction is a stop in the MIDDLE of the list.
-        const loop = { stopRefs: [{ id: "a1" }, { id: "a2" }, { id: "a3", isEndStop: true }, { id: "a1", isEndStop: true }] };
-        assert(runStartPoints(loop).length === 2, "both ends of the loop must be offered");
-        assert(runStartPoints(loop)[1].id === "a3", "the middle end stop is the alternative direction");
-        const ok = applyRunStart(loop, "a3");
-        assert(ok, "re-rooting must report that it happened");
-        assert(loop.stopRefs[0].id === "a3", `the chosen stop must be first, got ${loop.stopRefs[0].id}`);
-        assert(loop.stopRefs[loop.stopRefs.length - 1].id === "a3", "the loop must still close on the stop it starts from");
-        assert(loop.stopRefs.length === 4, `no stop may be added or dropped, got ${loop.stopRefs.length}`);
-        assert(loop.stopRefs.map(r => r.id).join(",") === "a3,a1,a2,a3", `the run must drive a3→a1→a2→a3, got ${loop.stopRefs.map(r => r.id).join(",")}`);
-        const flagged = loop.stopRefs.filter(r => r.isEndStop).map(r => r.id).join(",");
-        assert(flagged === "a1,a3", `both turnaround marks must survive, got ${flagged}`);
-        assert(!loop.stopRefs[0].isEndStop, "the head is where the run starts, not a turnaround");
-        assert(legsOf(loop).length === 2, "re-rooting must leave two directions, not one long loop");
-        assert(!applyRunStart(loop, "a3"), "asking again must be a no-op");
-        return "a1,a2,a3,a1 → a3,a1,a2,a3 · 2 legs, marks kept";
+    await record("a run starting and ending mid-route is exactly that span", () => {
+        const route = { ...ROUTE_MID, blockBoundaries: ["a2", "a3"] };
+        const track = midRoute(route, { departures: [420], departureStarts: ["a2"], departureEnds: ["a3"] });
+        const run = track.runs[0];
+        assert(run && run.startIndex === 1 && run.endIndex === 2, `span must be index 1..2, got ${run && run.startIndex}..${run && run.endIndex}`);
+        const served = [0, 1, 2, 3].filter(at => runsServingStop([run.startIndex], [run.endIndex], at).length);
+        assert(served.join(",") === "1,2", `only a2 and a3 may be served, got ${served.join(",")}`);
+        return "a2 → a3 only · neither a1 nor the last stop sees the run";
+    });
+
+    await record("two runs 10 minutes apart stay 10 minutes apart at and after a shared boundary", () => {
+        const offsets = stopOffsetsOfRoute(ROUTE_MID).offsets;
+        const track = midRoute(ROUTE_MID, { departures: [420, 430], departureStarts: ["a2", "a2"] });
+        assert(track.runs.length === 2, `two runs must be built, got ${track.runs.length}`);
+        const bySlot = [...track.runs].sort((a, b) => a.slotMinute - b.slotMinute);
+        assert(bySlot[1].departureMinute - bySlot[0].departureMinute === 10, "the two departures must be 10 min apart at a2");
+        for (let at = 1; at < offsets.length; at++) {
+            assert((bySlot[1].slotMinute + offsets[at]) - (bySlot[0].slotMinute + offsets[at]) === 10, `the gap must stay 10 min at stop ${at}`);
+        }
+        return "slots 420/430 · 10 min at a2, a3 and the last stop";
+    });
+
+    await record("a sixth block boundary is refused with a reason, and the first five stay", () => {
+        const route = {
+            name: "Route Cap", speedKmH: 18,
+            // c3 is the route's own last stop, so c2 is an interior sixth candidate.
+            stopRefs: ["a1", "a2", "a3", "b1", "b2", "c1", "c2", "c3"].map(id => ({ id })),
+            blockBoundaries: ["a2", "a3", "b1", "b2", "c1"],
+            service: { base: { mode: "timetable", departures: [420], span: [420, 1380], vehicleId: "v1" }, byDayType: {} }
+        };
+        // The stop-list toggle and this pin call the SAME cap helper, so the refusal is the message the
+        // planner would see rather than a second implementation that could drift.
+        const reason = blockBoundaryRefusal(route, "c2");
+        assert(reason && /5 block boundaries/.test(reason), `the sixth must name the cap, got ${reason}`);
+        assert(route.blockBoundaries.length === MAX_BLOCK_BOUNDARIES, `the five must survive, got ${route.blockBoundaries.length}`);
+        assert(!route.blockBoundaries.includes("c2"), "the sixth stop must not be stored");
+        assert(blockBoundaryRefusal(route, "a2") === null, "removing a declared mark is never refused");
+        assert(/already run start\/end points/.test(blockBoundaryRefusal(route, "c3")), "the last stop needs no mark");
+        return `6th refused: ${reason}`;
+    });
+
+    await record("a boundary id the route no longer has is dropped on load, and its run falls back to full-route", () => {
+        const migrated = migrateWorkspacePayload({
+            schemaVersion: 21,
+            stopDatabase: {},
+            operators: { Op: { routes: { R: {
+                stopRefs: [{ id: "a1" }, { id: "a2" }, { id: "a3" }],
+                blockBoundaries: ["a2", "ghost"],
+                service: { base: { mode: "timetable", departures: [420], departureStarts: ["ghost"], departureEnds: ["a3"], span: [420, 1380], vehicleId: "v1" }, byDayType: {} }
+            } } } }
+        });
+        const route = migrated.operators.Op.routes.R;
+        assert(JSON.stringify(route.blockBoundaries) === '["a2"]', `only ids the route visits may survive, got ${JSON.stringify(route.blockBoundaries)}`);
+        const base = route.service.base;
+        assert(Array.isArray(base.departureStarts) && base.departureStarts.length === 1, `starts must stay aligned, got ${JSON.stringify(base.departureStarts)}`);
+        assert(base.departureStarts[0] == null, `the ghost start must fall back to null, got ${JSON.stringify(base.departureStarts[0])}`);
+        assert(base.departureEnds[0] === "a3", `the last-stop end stays the last stop, got ${JSON.stringify(base.departureEnds[0])}`);
+        return "ghost boundary dropped, start becomes null, end stays the last stop";
+    });
+
+    await record("typing a time at the chosen From stop round-trips to the same slot", () => {
+        mount("Route Mid");
+        const from = host.querySelector('[data-field="start"][data-index="0"]');
+        assert(from, "every row must have a From cell");
+        from.value = "a2";
+        from.dispatchEvent(new Event("change", { bubbles: true }));
+        const offset = stopOffsetsOfRoute(ROUTE_MID).offsets[1];
+        typeInto(cells()[0], "08:00");
+        commit(cells()[0], "08:00");
+        assert(cells()[0].value === "08:00", `the typed clock must stay 08:00, got ${cells()[0].value}`);
+        saveButton().click();
+        const base = state.operators.Op.routes["Route Mid"].service.base;
+        assert(base.departureStarts[0] === "a2", `the saved start must be a2, got ${JSON.stringify(base.departureStarts)}`);
+        const expectedSlot = departureSlotOf(480, offset);
+        assert(base.departures[0] === expectedSlot, `08:00 at a2 is slot ${expectedSlot}, got ${base.departures[0]}`);
+        assert(Math.round(timeAtStopOf(base.departures[0], offset)) === 480, "the slot must read back as 08:00 at a2");
+        return `08:00 at a2 → slot ${base.departures[0]} (offset ${offset.toFixed(2)}) → 08:00`;
+    });
+
+    await record("starts and ends stay paired with their minute through sort and dedupe", () => {
+        const svc = normalizeService({
+            mode: "timetable", span: [420, 1380], vehicleId: "v1",
+            departures: [480, 420, 420],
+            departureStarts: [null, "a2", "a3"],
+            departureEnds: ["a3", null, "a3"]
+        });
+        assert(svc.departures.join(",") === "420,480", `minutes must sort and dedupe, got ${svc.departures.join(",")}`);
+        assert(JSON.stringify(svc.departureStarts) === '["a2",null]', `the first 420 keeps its a2, the later 480 is full-route, got ${JSON.stringify(svc.departureStarts)}`);
+        assert(JSON.stringify(svc.departureEnds) === '[null,"a3"]', `ends must move with their minute, got ${JSON.stringify(svc.departureEnds)}`);
+        return "420/a2→a3 · 480/full-route · duplicate 420 did not steal a span";
+    });
+
+    await record("a legacy payload with no starts or ends loads every run full-route, unchanged", () => {
+        const svc = normalizeService({ mode: "timetable", departures: [420, 450], span: [420, 1380], vehicleId: "v1" });
+        assert(svc.departureStarts.length === 0 && svc.departureEnds.length === 0, "absent spans must stay empty arrays");
+        const track = buildTrack(ROUTE_MID, svc, {});
+        assert(track.runs.length === 2, `both runs must build, got ${track.runs.length}`);
+        assert(track.runs.every(run => run.startIndex === 0 && run.endIndex === 3), "every run must span the whole route");
+        assert(track.runs[0].departureMinute === 420, `a full run still leaves at its slot, got ${track.runs[0].departureMinute}`);
+        return "2 runs · 0..3 · departure 420/450 unchanged";
+    });
+
+    await record("an end upstream of its start is refused with a reason", () => {
+        const route = { ...ROUTE_MID, blockBoundaries: ["a2", "a3"] };
+        const svc = normalizeService({ mode: "timetable", departures: [420], departureStarts: ["a3"], departureEnds: ["a2"], span: [420, 1380], vehicleId: "v1" });
+        const result = validateService(svc, { route });
+        assert(!result.ok, "the validator must refuse it");
+        assert(result.errors.some(e => /upstream/.test(e)), `the reason must say upstream, got ${result.errors.join("; ")}`);
+        return result.errors.find(e => /upstream/.test(e));
     });
 
     await record("a leg ends at an end stop and the next leg starts there, so directions are read off the stop list", () => {
@@ -401,53 +508,41 @@ async function run() {
         return `${derived.length} derived departures → ${cells().length} editable ones`;
     });
 
-    await record("picking another end stop and saving reverses the route, and leaves the times alone", () => {
-        mount("Route A");
-        const before = JSON.stringify(state.operators.Op.routes["Route A"].service.base.departures);
-        const chips = [...host.querySelectorAll(`[data-act="start-point"]`)].filter(el => el.closest("#departureEditorModal"));
-        assert(chips.length === 2, `both end stops must be offered, got ${chips.length}`);
-        const far = chips.find(el => !/first stop/.test(el.textContent));
-        assert(far, "the far terminus chip must be labelled as the alternative");
-        const farName = far.textContent.replace(/\(first stop\)/g, "").trim();
-        far.click();
-        // The heading names the start point IN FORCE. It used to print the route's first stop no matter
-        // which chip was selected, so with both ends offered the pane contradicted itself (owner's
-        // item: a departure time must be settable at either end — and the pane must say where it is).
-        const heading = () => {
-            const modal = host.querySelector("#departureEditorModal");
-            const line = [...modal.querySelectorAll("div.hint")].find(el => /^Departures from\b/.test(el.textContent.trim()));
-            return line ? line.textContent.replace(/\s+/g, " ").trim() : "";
-        };
-        assert(heading().includes(farName), `the heading must name the chosen start point (${farName}), it reads "${heading()}"`);
+    await record("each row has a From and a To, and choosing a mid-route From moves no stop", () => {
+        ROUTE_MID.service = { base: { mode: "timetable", departures: [420], span: [420, 1380], vehicleId: "v1" }, byDayType: {} };
+        mount("Route Mid");
+        const before = state.operators.Op.routes["Route Mid"].stopRefs.map(r => r.id).join(",");
+        const from = host.querySelector('[data-field="start"][data-index="0"]');
+        const to = host.querySelector('[data-field="end"][data-index="0"]');
+        assert(from && to, "every row must have both span cells");
+        assert([...from.options].some(o => o.value === "a2" && /boundary/.test(o.textContent)), "the declared boundary must be offered as a From");
+        from.value = "a2";
+        from.dispatchEvent(new Event("change", { bubbles: true }));
+        const offset = stopOffsetsOfRoute(ROUTE_MID).offsets[1];
+        const atA2 = Math.round(420 + offset);
+        const expected = String(Math.floor(atA2 / 60)).padStart(2, "0") + ":" + String(atA2 % 60).padStart(2, "0");
+        assert(cells()[0].value === expected, `the cell must show the clock at a2 (${expected}), got ${cells()[0].value}`);
+        assert(state.operators.Op.routes["Route Mid"].stopRefs.map(r => r.id).join(",") === before, "changing From must never reorder the route");
         saveButton().click();
-        const refs = state.operators.Op.routes["Route A"].stopRefs.map(r => r.id).join(",");
-        assert(refs === "a3,a2,a1", `runs must now start at a3, stop order is ${refs}`);
-        assert(JSON.stringify(state.operators.Op.routes["Route A"].service.base.departures) === before, "reversing must not touch a departure time");
-        return "a1,a2,a3 → a3,a2,a1 · departures unchanged";
+        const base = state.operators.Op.routes["Route Mid"].service.base;
+        assert(base.departureStarts[0] === "a2", `the saved start must be a2, got ${JSON.stringify(base.departureStarts)}`);
+        assert(base.departureEnds[0] == null, "the default To is the last stop, stored as null");
+        return "a2 chosen · route order unchanged · start saved, To null (last stop)";
     });
 
-    await record("a route with a single start point says so instead of offering a dead button", () => {
-        // Owner, 2026-02-20: "the Start point button is inactive in the Route service sub-tab's
-        // Departures section". The root cause was a closed loop whose only end stop is its own terminus:
-        // runStartPoints() then returns ONE candidate, so the chip could never change anything. It is now
-        // rendered disabled with the reason, instead of looking clickable and doing nothing.
-        state.operators.Op.routes["Route One Start"] = {
-            name: "Route One Start",
-            speedKmH: 18,
-            stopRefs: [{ id: "c1", isEndStop: true }, { id: "a1" }, { id: "c1" }],
-            service: { base: { mode: "timetable", departures: [400], span: [400, 1200], vehicleId: "v1" }, byDayType: {} }
-        };
-        try {
-            mount("Route One Start");
-            const chips = [...host.querySelectorAll(`[data-act="start-point"]`)].filter(el => el.closest("#departureEditorModal"));
-            assert(chips.length === 1, `a single start point must be offered once, got ${chips.length}`);
-            assert(chips[0].disabled, "the single start point must be disabled, not a button that does nothing");
-            assert(chips[0].getAttribute("aria-disabled") === "true", "the disabled chip must say so for a screen reader");
-            assert(/single end stop/i.test(host.querySelector("#departureEditorModal").textContent), "the pane must say why it cannot act");
-        } finally {
-            delete state.operators.Op.routes["Route One Start"];
-        }
-        return "one chip · disabled · reason given";
+    await record("a row that does not serve the whole route names the stops it misses", () => {
+        ROUTE_MID.service = { base: { mode: "timetable", departures: [420], span: [420, 1380], vehicleId: "v1" }, byDayType: {} };
+        mount("Route Mid");
+        const to = host.querySelector('[data-field="end"][data-index="0"]');
+        to.value = "a2";
+        to.dispatchEvent(new Event("change", { bubbles: true }));
+        const modal = host.querySelector("#departureEditorModal").textContent;
+        assert(/does not serve/.test(modal), "the row must say it is not full-route");
+        assert(/after: Gamma, Delta/.test(modal), `the unserved stops must be named in words, got: ${modal.slice(modal.indexOf("does not serve"), modal.indexOf("does not serve") + 100)}`);
+        saveButton().click();
+        const base = state.operators.Op.routes["Route Mid"].service.base;
+        assert(base.departureEnds[0] === "a2", `the early end must be saved, got ${JSON.stringify(base.departureEnds)}`);
+        return "To = a2 · note says after: Gamma, Delta · end saved";
     });
 
     await record("switching route keeps the unsaved edits of the route you left", () => {

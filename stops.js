@@ -4,6 +4,7 @@ import { recalculateModel, bumpStopVersion, invalidateSegmentsForStop, bumpSegme
 import { fetchStopData } from './api.js';
 import { saveState } from './firebase.js';
 import { setInteractionModeState } from './interactionMode.js';
+import { blockBoundaryRefusal } from './serviceSchedule.js';
 
 function findPathsBetween(fromId, toId) {
     const fromStop = state.stopDatabase[fromId];
@@ -118,6 +119,34 @@ window.toggleEndStop = function(index) {
     saveState(); recalculateModel(); window.updateUI(); 
 };
 
+// A BLOCK BOUNDARY is where a bus may enter or leave service, and it is NOT a relief stop and not
+// the end-stop mark: relief is a duty rule about the designated end stop, this is a garage movement.
+// The first and last stop are always usable and are therefore never stored here; the list holds the
+// declared interior boundaries, at most five. Returns {ok, reason} so a caller can report the cap.
+window.toggleBlockBoundary = function(index) {
+    if (state.isViewingShared || !window.canEditActiveRoute()) return { ok: false, reason: 'locked' };
+    const route = state.operators[state.activeOperatorName].routes[state.activeRouteName];
+    const ref = route.stopRefs[index];
+    if (!ref || !ref.id) return { ok: false, reason: 'no such stop' };
+    const list = Array.isArray(route.blockBoundaries) ? route.blockBoundaries.slice() : [];
+    const at = list.indexOf(ref.id);
+    if (at >= 0) {
+        list.splice(at, 1);
+    } else {
+        const refusal = blockBoundaryRefusal(route, ref.id);
+        if (refusal) {
+            if (typeof window.showModeToast === 'function') window.showModeToast('⚠️ ' + refusal);
+            else alert(refusal);
+            return { ok: false, reason: refusal };
+        }
+        list.push(ref.id);
+    }
+    if (list.length) route.blockBoundaries = list;
+    else delete route.blockBoundaries;
+    saveState(); recalculateModel(); window.updateUI();
+    return { ok: true, count: list.length };
+};
+
 window.toggleStopMode = function(stopId) {
     if (!window.canEditWorkspace()) return;
     const s = state.stopDatabase[stopId];
@@ -230,10 +259,18 @@ window.confirmAddStopWithWaypoints = function(selectedPathIndex) {
 
 window.removeStopFromRoute = function(stopId) { 
     if (state.isViewingShared || !window.canEditActiveRoute()) return; 
-    const routeStops = state.operators[state.activeOperatorName].routes[state.activeRouteName].stopRefs; 
+    const route = state.operators[state.activeOperatorName].routes[state.activeRouteName];
+    const routeStops = route.stopRefs;
     const index = routeStops.findIndex(r => r.id === stopId); 
     if (index > -1) { 
         routeStops.splice(index, 1); 
+        // A boundary that is no longer on the route cannot be one: drop it now rather than leaving
+        // an id the next load would have to repair (and the table would have to explain).
+        if (Array.isArray(route.blockBoundaries)) {
+            const left = route.blockBoundaries.filter(id => id !== stopId && routeStops.some(r => r.id === id));
+            if (left.length) route.blockBoundaries = left;
+            else delete route.blockBoundaries;
+        }
         saveState(); 
         drawAllRoutes(); 
         recalculateModel();

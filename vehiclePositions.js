@@ -78,7 +78,7 @@
 
 import { state } from './state.js';
 import { buildRoutePath } from './busKinematics.js';
-import { expandDepartures } from './serviceSchedule.js';
+import { expandDepartures, runsServingStop } from './serviceSchedule.js';
 import { roundSegmentMinutes } from './segmentTimes.js';
 import { dwellPauses, endStopIds } from './stopDwell.js';
 import { MINUTES_PER_DAY } from './demandProfiles.js';
@@ -329,6 +329,8 @@ function serviceSignature(service) {
     const span = Array.isArray(spec.span) ? spec.span : [];
     const bands = Array.isArray(spec.headwayBands) ? spec.headwayBands : [];
     const departures = Array.isArray(spec.departures) ? spec.departures : [];
+    const starts = Array.isArray(spec.departureStarts) ? spec.departureStarts : [];
+    const ends = Array.isArray(spec.departureEnds) ? spec.departureEnds : [];
     h = hashString(h, mode);
     h = hashNumber(h, span[0]);
     h = hashNumber(h, span[1]);
@@ -342,6 +344,11 @@ function serviceSignature(service) {
     }
     h = hashNumber(h, departures.length);
     for (const minute of departures) h = hashNumber(h, minute);
+    // schema 22: a start or end change is a different track, not a repainted one. A null and an
+    // absent array both hash the same way, so an all-full-route service keeps its old signature.
+    h = hashNumber(h, starts.length + ends.length);
+    for (const id of starts) h = hashString(h, id == null ? '' : String(id));
+    for (const id of ends) h = hashString(h, id == null ? '' : String(id));
     const signature = h >>> 0;
     serviceHashes.set(spec, signature);
     return signature;
@@ -418,6 +425,21 @@ export function effectiveSpeed(route, options = {}) {
     const global = Number(state.modelConstants ? state.modelConstants.speedKmH : NaN);
     if (Number.isFinite(global) && global > 0) return { speedKmH: global, sourced: 'global' };
     return { speedKmH: DEFAULT_SPEED_KMH, sourced: 'default' };
+}
+
+// The route's OWN clock and stop order, with no service involved: the offsets a planner's typed
+// time is converted against. It is buildTrack itself (default dwell), so the offset at every stop is
+// the departure clock the map, the capacity table and the departure editor already print — there is
+// no second arithmetic path to drift. Returns null when fewer than two stops are drivable.
+export function stopOffsetsOfRoute(route) {
+    if (!route || typeof route !== 'object') return null;
+    const track = buildTrack(route, null);
+    if (!track || track.stops.length < 2) return null;
+    return {
+        stopIds: track.stops.map(stop => stop.id),
+        offsets: track.schedule.depart.slice(),
+        travelMinutes: track.travelMinutes
+    };
 }
 
 // Build the track for one route.
@@ -550,23 +572,59 @@ export function buildTrack(route, service, options = {}) {
     // A route needs two stops to have a journey at all; with fewer there is nothing to run.
     const spec = stops.length >= 2 ? serviceSpecOf(service) : null;
     let departures = [];
+    let starts = [];
+    let ends = [];
     if (spec) {
         try {
-            departures = expandDepartures(spec, { cycleMinutes }).out || [];
+            const expanded = expandDepartures(spec, { cycleMinutes });
+            departures = expanded.out || [];
+            starts = expanded.starts || [];
+            ends = expanded.ends || [];
         } catch (e) {
             departures = [];
+            starts = [];
+            ends = [];
         }
     }
+    // A run is ONE SLOT at the route's first stop. The boundary only chooses the first and last stop
+    // it is drawn at; its clock is the route clock plus the same slot, so two slots ten minutes apart
+    // stay ten minutes apart at every stop they share. No downstream time is shifted.
+    const stopIds = stops.map(stop => stop.id);
+    const startIndexFor = (id) => {
+        if (id == null) return 0;
+        const at = stopIds.indexOf(String(id));
+        return at >= 0 ? at : 0;
+    };
+    const endIndexFor = (id) => {
+        if (id == null) return stops.length - 1;
+        const at = stopIds.lastIndexOf(String(id));
+        return at >= 0 ? at : stops.length - 1;
+    };
     const runs = [];
     departures.forEach((departure, index) => {
-        if (!(departure <= toMin + ARRIVAL_EPSILON_MIN)) return;
-        if (departure + travelMinutes < fromMin - ARRIVAL_EPSILON_MIN) return;
+        const startIndex = startIndexFor(starts[index]);
+        const endIndex = endIndexFor(ends[index]);
+        // No backwards or zero-length run can be drawn, whatever a hand-written service says.
+        if (!(endIndex > startIndex)) return;
+        const departureMinute = departure + departMin[startIndex];
+        // A run ENDS when it arrives at its last stop: standing time there is the bus waiting after
+        // it has left service, not a call a passenger can catch it at. At the route's own last stop
+        // arrive and depart are the same minute anyway, so a full-route run is unchanged.
+        const arrivalMinute = departure + arriveMin[endIndex];
+        if (!(departureMinute <= toMin + ARRIVAL_EPSILON_MIN)) return;
+        if (arrivalMinute < fromMin - ARRIVAL_EPSILON_MIN) return;
         runs.push({
             runIndex: index,
-            departureMinute: departure,
-            arrivalMinute: departure + travelMinutes
+            slotMinute: departure,
+            departureMinute,
+            arrivalMinute,
+            startIndex,
+            endIndex
         });
     });
+    // Runs are looked up by ACTUAL departure minute below; a later slot at a downstream boundary can
+    // leave before an earlier slot at the first stop, so slot order is not travel order.
+    runs.sort((a, b) => a.departureMinute - b.departureMinute || a.runIndex - b.runIndex);
 
     const track = {
         // Geometry and the polyline the positions interpolate along. `path.points` is [lat, lon];
@@ -624,35 +682,44 @@ function atStop(track, index, minute) {
     };
 }
 
-// Where one run is at one minute, or null when the run is not on the road then.
+// Where one run is at one minute, or null when the run is not on the road then. A mid-route run
+// exists ONLY between its start and end stops: before its start and after its end it is absent, and
+// it is never drawn idling at a stop it does not serve.
 function runPositionAt(track, run, minute) {
     const stops = track.stops;
     const n = stops.length;
     if (n < 2) return null;
-    const elapsed = minute - run.departureMinute;
+    const startIndex = Number.isFinite(Number(run.startIndex)) ? Number(run.startIndex) : 0;
+    const endIndex = Number.isFinite(Number(run.endIndex)) ? Number(run.endIndex) : n - 1;
+    if (!(endIndex > startIndex)) return null;
     const arrive = track.schedule.arrive;
     const depart = track.schedule.depart;
-    const end = arrive[n - 1];
-    if (!(elapsed >= -ARRIVAL_EPSILON_MIN) || elapsed > end + ARRIVAL_EPSILON_MIN) return null;
-    if (elapsed <= ARRIVAL_EPSILON_MIN) return finish(atStop(track, 0, minute), run);
+    // `elapsed` is the route clock from the slot, so the schedule arrays can be compared directly;
+    // the run's own departure is the same slot plus the start stop's offset.
+    const elapsed = minute - run.slotMinute;
+    const start = depart[startIndex];
+    const end = arrive[endIndex];
+    if (!(elapsed >= start - ARRIVAL_EPSILON_MIN) || elapsed > end + ARRIVAL_EPSILON_MIN) return null;
+    if (elapsed <= start + ARRIVAL_EPSILON_MIN) return finish(atStop(track, startIndex, minute), run);
 
-    // The last stop reached at or before `elapsed`.
-    let index = 1;
-    while (index < n && elapsed >= arrive[index] - ARRIVAL_EPSILON_MIN) index++;
-    const reached = index - 1;
+    // The last stop reached at or before `elapsed`, never before the run's own start.
+    let index = startIndex + 1;
+    while (index <= endIndex && elapsed >= arrive[index] - ARRIVAL_EPSILON_MIN) index++;
+    const reached = Math.max(startIndex, index - 1);
 
     // An arrival instant is the stop it reached. With no standing time that instant is
     // instantaneous — it is a moment, not a dwell, and no idling is claimed for it.
     if (elapsed <= arrive[reached] + ARRIVAL_EPSILON_MIN) return finish(atStop(track, reached, minute), run);
 
-    // Standing at the stop between arrival and departure, when dwell was configured.
-    if (reached < n - 1 && elapsed < depart[reached] - ARRIVAL_EPSILON_MIN) {
+    // Standing at the stop between arrival and departure, when dwell was configured. The last stop
+    // of the run is its end, not a place to wait after it.
+    if (reached < endIndex && elapsed < depart[reached] - ARRIVAL_EPSILON_MIN) {
         return finish(atStop(track, reached, minute), run);
     }
 
     // Moving along the link that leaves the stop it has reached.
     const link = track.links[reached];
-    if (!link) return null;
+    if (!link || reached >= endIndex) return finish(atStop(track, endIndex, minute), run);
     const linkStart = depart[reached];
     const linkMinutes = arrive[reached + 1] - linkStart;
     const fraction = linkMinutes > 0
@@ -679,6 +746,9 @@ function runPositionAt(track, run, minute) {
 
 function finish(position, run) {
     position.runIndex = run.runIndex;
+    // The slot is the load table's join key (a capacity row is keyed by the departure minute at the
+    // route's first stop); departureMinute is the clock the bus actually leaves its start stop.
+    position.slotMinute = run.slotMinute;
     position.departureMinute = run.departureMinute;
     position.arrivalMinute = run.arrivalMinute;
     return position;
@@ -869,39 +939,50 @@ export function serviceDayWindow(route, service, options = {}) {
         const track = buildTrack(route, service, { ...options, fromMin: 0, toMin: MINUTES_PER_DAY });
         const stops = track && Array.isArray(track.stops) ? track.stops : [];
         if (stops.length < 2) return null;
-        const departures = (track.runs || [])
-            .map(run => Number(run.departureMinute))
-            .filter(Number.isFinite)
-            .sort((a, b) => a - b);
-        if (!departures.length) return null;
+        const runs = (track.runs || []).filter(run => Number.isFinite(run.slotMinute));
+        if (!runs.length) return null;
         const travelMinutes = Math.max(0, Number(track.travelMinutes) || 0);
         if (!(travelMinutes > 0)) return null;
-        const firstDeparture = departures[0];
-        const lastDeparture = departures[departures.length - 1];
+        // A run's span is its SLOT at the route's first stop plus its actual start/end offsets. The
+        // departure span keeps using the slot (the first stop's clock); the end of service is the
+        // latest ACTUAL arrival, which a mid-route run may reach before a full-route one.
+        const firstDeparture = Math.min(...runs.map(run => run.slotMinute));
+        const lastDeparture = Math.max(...runs.map(run => run.slotMinute));
+        const lastArrival = Math.max(...runs.map(run => Number(run.arrivalMinute)));
         // The ONE end stop of the run itself: the last stop of the stop list, whatever it is called.
         // On a loop this is the stop the bus returns to; on a one-way run it is the far terminus.
         const endStopId = stops[stops.length - 1].id;
-        // Every end stop the route marks, at its LAST call in the run — the time a passenger at that
-        // stop sees, and the time the planner can already set through the link times and the standing
-        // time in this same view (one run clock, not two fields).
+        // Every end stop the route marks, at its LAST call among the runs that actually serve it —
+        // the time a passenger at that stop sees. A run that ended upstream of the stop is not a
+        // service there, so it may not set the clock.
+        const startIndexes = runs.map(run => run.startIndex);
+        const endIndexes = runs.map(run => run.endIndex);
         const ends = [];
         for (const stopId of endStopIds(route)) {
             let at = -1;
             stops.forEach((stop, index) => { if (stop.id === stopId) at = index; });
             if (at < 0) continue;
+            const serving = runsServingStop(startIndexes, endIndexes, at);
+            if (!serving.length) continue;
+            let last = null;
+            for (const runIndex of serving) {
+                const run = runs[runIndex];
+                if (!last || run.slotMinute > last.slotMinute) last = run;
+            }
+            if (!last) continue;
             ends.push({
                 stopId,
-                arriveMin: lastDeparture + stops[at].arriveMin,
-                departMin: lastDeparture + stops[at].departMin,
+                arriveMin: last.slotMinute + stops[at].arriveMin,
+                departMin: last.slotMinute + stops[at].departMin,
                 standMinutes: Math.max(0, stops[at].departMin - stops[at].arriveMin)
             });
         }
         return {
             firstDeparture,
             lastDeparture,
-            lastArrival: lastDeparture + travelMinutes,
+            lastArrival,
             travelMinutes,
-            runCount: departures.length,
+            runCount: runs.length,
             firstStopId: stops[0].id,
             endStopId,
             endStops: ends

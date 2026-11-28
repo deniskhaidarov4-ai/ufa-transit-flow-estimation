@@ -5,7 +5,7 @@ import { getSegmentGeometry } from './api.js';
 import { getDemandPlaceOD, getDemandWiringSignature, isDemandModelEnabled } from './demandwiring.js';
 import { logitShares, timePenalisedShares } from './allocationMath.js';
 import { resolveService } from './operatingModel.js';
-import { expandDepartures, waitPenaltyMinutes } from './serviceSchedule.js';
+import { expandDepartures, runsServingStop, waitPenaltyMinutes } from './serviceSchedule.js';
 import { MINUTES_PER_DAY } from './demandProfiles.js';
 import { DEFAULT_PERIODS } from './periods.js';
 import { normalizeFareCollection, dwellMapFromFlows } from './dwellModel.js';
@@ -489,6 +489,13 @@ function solveAllocations(matrixOverride = null, options = {}) {
             const serviceSpec = resolveService(route, state.activeDayTypeId).spec;
             let waitPenalty = Infinity;
             let waitState = 'no-service';
+            // Waiting at one stop of this route. Full-route service keeps the route-wide number; a
+            // boundary route replaces it per position below.
+            let waitForPosition = () => waitPenalty;
+            // True once any run of this route starts or ends off the route's own endpoints. Every
+            // branch below keeps the ORIGINAL expression when it is false, so a boundary-free
+            // workspace is not merely equal to the old numbers — it is computed by the old code.
+            let spanActive = false;
             if (serviceSpec) {
                 // A fleet-derived service has no timetable until it knows the cycle: the headway is
                 // the cycle divided by the bus count. The cycle is a property of the route (lap +
@@ -521,6 +528,41 @@ function solveAllocations(matrixOverride = null, options = {}) {
                     const penalty = waitPenaltyMinutes(departureList.out, { ...window, beta });
                     waitPenalty = Number.isFinite(penalty) ? penalty : Infinity;
                     waitState = Number.isFinite(penalty) ? (waitWindow ? 'period' : 'day') : 'no-departures';
+                    // schema 22: waiting at a STOP is the waiting of the runs that actually call there.
+                    // A run that enters service at a boundary has no bus for the stops before it, so it
+                    // must not be priced into their choice set. The position is the route's own stopRefs
+                    // position; legs share their boundary stop, so a run's span is compared once.
+                    const startIds = Array.isArray(departureList.starts) ? departureList.starts : [];
+                    const endIds = Array.isArray(departureList.ends) ? departureList.ends : [];
+                    spanActive = startIds.some(Boolean) || endIds.some(Boolean);
+                    const routeOrder = (Array.isArray(route.stopRefs) ? route.stopRefs : [])
+                        .map(ref => ref && ref.id);
+                    const positionOf = (id, last) => {
+                        if (id == null) return null;
+                        const at = last ? routeOrder.lastIndexOf(id) : routeOrder.indexOf(id);
+                        return at >= 0 ? at : null;
+                    };
+                    const spanStarts = startIds.map(id => {
+                        const at = positionOf(id, false);
+                        return at == null ? 0 : at;
+                    });
+                    const spanEnds = endIds.map(id => {
+                        const at = positionOf(id, true);
+                        return at == null ? Infinity : at;
+                    });
+                    const waitAtStop = new Map();
+                    waitForPosition = (index) => {
+                        // No boundary anywhere is the old route-wide number, computed the old way, so a
+                        // workspace that never used a boundary keeps byte-identical figures.
+                        if (!spanActive) return waitPenalty;
+                        if (waitAtStop.has(index)) return waitAtStop.get(index);
+                        const serving = runsServingStop(spanStarts, spanEnds, index);
+                        const minutes = serving.map(i => departureList.out[i]);
+                        const penalty = waitPenaltyMinutes(minutes, { ...window, beta });
+                        const value = Number.isFinite(penalty) ? penalty : Infinity;
+                        waitAtStop.set(index, value);
+                        return value;
+                    };
                     runsInWindow[routeKey] = departuresInWindow(departureList.out, window);
                     departureMinutesInWindow[routeKey] = departuresInWindowList(departureList.out, window);
                     windowUsed[routeKey] = { startMin: window.startMin, lengthMin: window.lengthMin };
@@ -537,7 +579,12 @@ function solveAllocations(matrixOverride = null, options = {}) {
             floatLegBoardings[routeKey] = {};
 
             const legs = [];
-            for (const leg of legStops) {
+            // The route position of a leg's first stop: legs share their boundary stop, so each
+            // leg after the first starts where the previous one ended. This is what turns a leg
+            // position into the route position a run's span is compared against.
+            let positionBase = 0;
+            for (let legIndex = 0; legIndex < legStops.length; legIndex++) {
+                const leg = legStops[legIndex];
                 const stops = leg.stops;
                 // Time by POSITION, not by stop id. A route may visit the same stop twice (a loop
                 // closes on its own terminus, an out-and-back starts and ends at Уфимский ДОК); a
@@ -546,6 +593,9 @@ function solveAllocations(matrixOverride = null, options = {}) {
                 // route the fastest option from its own terminus and starved every other route
                 // serving it: route 167п got 6e-20 of the share and the matrix row read 0 (owner,
                 // 2026-02-20). tAt keeps one time per position, so a pair is always forward.
+                const legStopBase = positionBase;
+                positionBase += Math.max(0, stops.length - 1);
+                const stopWaitAt = index => waitForPosition(legStopBase + index);
                 const tAt = new Array(stops.length);
                 tAt[0] = 0;
                 for (let i = 1; i < stops.length; i++) {
@@ -575,21 +625,40 @@ function solveAllocations(matrixOverride = null, options = {}) {
                         const T = tAt[j] - tAt[i];
                         const pk = `${soPlace}||${sdPlace}`;
                         if (!pairsByPlacePair[pk]) pairsByPlacePair[pk] = [];
-                        pairsByPlacePair[pk].push({ so, sd, T });
+                        // The waiting is the BOARDING stop's, not the route's best stop.
+                        pairsByPlacePair[pk].push({ so, sd, T, wait: stopWaitAt(i) });
                     }
                 }
                 legs.push({ legIndex: leg.legIndex, stops, tStart, pairsByPlacePair });
 
                 if (route.category === 'current') {
                     for (const pk in pairsByPlacePair) {
-                        const pairs = pairsByPlacePair[pk];
-                        let minT = Infinity;
-                        for (const p of pairs) if (p.T < minT) minT = p.T;
+                        // Only pairs a bus actually calls at can carry anyone. A pair whose boarding
+                        // stop is served by no run in the window is dropped, not priced at a wait
+                        // the rider never experiences. The route's ONE utility is its best usable
+                        // pair (ride plus that stop's wait), which is the old min-T rule when every
+                        // run serves every stop.
+                        let pairs = pairsByPlacePair[pk];
+                        let entryT;
+                        let entryWait;
+                        if (spanActive) {
+                            pairs = pairs.filter(p => Number.isFinite(p.wait));
+                            let best = null;
+                            for (const p of pairs) {
+                                if (!best || p.T + p.wait < best.T + best.wait) best = p;
+                            }
+                            entryT = best ? best.T : NaN;
+                            entryWait = best ? best.wait : Infinity;
+                        } else {
+                            entryT = Infinity;
+                            for (const p of pairs) if (p.T < entryT) entryT = p.T;
+                            entryWait = waitPenalty;
+                        }
                         if (!pairCompetitors[pk]) pairCompetitors[pk] = [];
                         pairCompetitors[pk].push({
                             routeKey, legIndex: leg.legIndex,
-                            T: minT,
-                            waitPenalty,
+                            T: entryT,
+                            waitPenalty: entryWait,
                             pairs
                         });
                     }
@@ -654,9 +723,12 @@ function solveAllocations(matrixOverride = null, options = {}) {
                 const c = competitors[k];
                 const routeShare = raw * probs[k];
                 const pairs = c.pairs;
+                // Within the route, the pair choice is ALSO stop-specific: a slower pair from a
+                // stop the buses actually call at can beat a faster one from a stop they skip.
+                const costs = spanActive ? pairs.map(p => p.T + p.wait) : pairs.map(p => p.T);
                 const shares = timePenalisedShares(
                     pairs.map(p => pairWeight(p.so, p.sd)),
-                    pairs.map(p => p.T),
+                    costs,
                     beta
                 );
 

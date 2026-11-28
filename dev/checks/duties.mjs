@@ -195,6 +195,38 @@ check('a block is the whole of a bus day: no time cap, and one bus works one blo
     });
 });
 
+check('a block built from mid-route runs starts and ends at their own stops and minutes', () => {
+    // A closed loop A-B-A. The first run starts at the declared boundary B (slot 400 is still the
+    // departure from the route's FIRST stop, so B sees it 32 min later), ends at the last A; the
+    // second starts at A and ends early at B. Both are the same bus, so one block: it must run from
+    // B at 432 to B at 532, not from A at 400 or to A at 565.
+    return withFixture(TIMES, () => {
+        const route = loopRoute();
+        route.blockBoundaries = ['sB'];
+        const service = {
+            mode: 'timetable',
+            departures: [400, 500],
+            departureStarts: ['sB', null],
+            departureEnds: [null, 'sB'],
+            span: [400, 500]
+        };
+        const report = dutyReport(route, service, RULES);
+        assert.equal(report.runs.length, 2, `two runs expected, got ${report.runs.length}`);
+        assert.equal(report.runs[0].startStopId, 'sB', 'the first run starts at the boundary');
+        assert.equal(report.runs[0].startMinute, 432, `B sees slot 400 at 432, got ${report.runs[0].startMinute}`);
+        assert.equal(report.runs[1].endStopId, 'sB', 'the last run ends at the boundary');
+        assert.equal(report.runs[1].endMinute, 532, `the early end is 532, got ${report.runs[1].endMinute}`);
+        assert.equal(report.blocks.length, 1, 'both runs are the same bus, so one block');
+        const block = report.blocks[0];
+        assert.equal(block.runs.length, 2, 'the block must hold both runs');
+        assert.equal(block.startStopId, 'sB', `the block starts where its first run starts, got ${block.startStopId}`);
+        assert.equal(block.startMinute, 432, `the block starts at ${block.startMinute}, not at the route first stop`);
+        assert.equal(block.endStopId, 'sB', `the block ends where its last run ends, got ${block.endStopId}`);
+        assert.equal(block.endMinute, 532, `the block ends at ${block.endMinute}, not at the route last stop`);
+        return `block B@432 -> B@532, two runs, one bus`;
+    });
+});
+
 check('the old plan is refused where it breaks the shift rules', () => {
     return withFixture(TIMES, () => {
         const report = dutyReport(loopRoute(), LOOP_SERVICE, RULES);

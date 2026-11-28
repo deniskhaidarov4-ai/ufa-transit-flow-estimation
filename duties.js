@@ -385,7 +385,7 @@ export const DUTY_RULE_SETTINGS = Object.freeze([
             const stops = rules.reliefStops.length
                 ? rules.reliefStops.length + ' relief point' + (rules.reliefStops.length === 1 ? '' : 's') + ' declared'
                 : 'no relief point is declared, so a change of driver is refused';
-            return 'a change costs no minutes of its own. It needs a designated relief stop and a stand the '
+            return 'a change costs no minutes of its own. It needs a designated relief stop - a designated end stop or a block boundary - and a stand the '
                 + 'timetable already gives: a lunch (' + rules.lunchMinMin + '-' + rules.lunchMaxMin
                 + ' min), the ' + rules.specialBreakMin + '-min special break owed after '
                 + rules.maxContinuousDrivingMin + ' min of driving, or the rest between parts (at most '
@@ -474,8 +474,14 @@ function standingInsideRun(route, refs) {
  */
 function turnaroundFor(route, refs) {
     const lastId = refs.length ? (refs[refs.length - 1] || {}).id : null;
-    if (!lastId) return 0;
-    const row = routeDwell(route).rows.find(r => r.stopId === lastId);
+    return turnaroundAt(route, lastId);
+}
+
+// The stand at the stop a run actually ends at. A mid-route end that is a designated end stop
+// keeps its own turnaround; an end that is not one has none, exactly as the full-route rule does.
+function turnaroundAt(route, stopId) {
+    if (!stopId) return 0;
+    const row = routeDwell(route).rows.find(r => r.stopId === stopId);
     if (!row || !(row.appliedCount > 0) || !(row.minutes > 0)) return 0;
     return row.minutes;
 }
@@ -531,8 +537,18 @@ export function buildRuns(route, service, options = {}) {
     const expanded = expandDepartures(resolved.spec, { cycleMinutes });
     if (expanded.needsCycle) return emptyRuns('fleet-derived service needs a cycle, and this route has none yet', window);
 
-    const departures = expanded.out.filter(minute => !window || (minute >= window.startMin && minute < window.endMin));
-    if (!departures.length) {
+    // Keep the stored start/end aligned with each expansion entry, then apply the window to the SLOT
+    // minute (the run's departure at the route's first stop), exactly as a hand-typed timetable is
+    // read. A boundary id is resolved against THIS route's stop list; a stale one would have been
+    // dropped on load, but a hand-supplied service can still carry one, and then the run is refused
+    // rather than silently made full-route.
+    const entries = expanded.out.map((minute, index) => ({
+        minute,
+        startId: expanded.starts[index] || null,
+        endId: expanded.ends[index] || null
+    }));
+    const chosen = entries.filter(entry => !window || (entry.minute >= window.startMin && entry.minute < window.endMin));
+    if (!chosen.length) {
         return emptyRuns(window ? 'this route has no departure inside the window' : 'this service expands to no departures', window);
     }
 
@@ -576,20 +592,44 @@ export function buildRuns(route, service, options = {}) {
         return times;
     };
 
-    const runs = departures.map((departureMinute, index) => ({
-        id: `R${index + 1}`,
-        startStopId,
-        endStopId,
-        startMinute: departureMinute,
-        // The bus reaches the last stop after the whole path and after standing at any end stop
-        // inside it. It does not include the stand at the last stop: that is turnaroundMinutes.
-        endMinute: departureMinute + travelMinutes + standingMinutes,
-        driveMinutes: travelMinutes,
-        standingMinutes,
-        turnaroundMinutes,
-        stopTimes: timelineFor(departureMinute),
-        legMinutes
-    }));
+    // A mid-route run is the SAME slot minute sliced to its own span: it starts when the route clock
+    // reaches its start stop and ends at its end stop. Nothing downstream shifts, so two slots ten
+    // minutes apart stay ten minutes apart at every shared stop. A run whose span is backwards or
+    // zero-length is not built at all, because there is no journey to judge.
+    const indexOfStop = new Map();
+    refs.forEach((ref, index) => { if (!indexOfStop.has(ref.id)) indexOfStop.set(ref.id, index); });
+    const lastIndexOfStop = new Map();
+    refs.forEach((ref, index) => lastIndexOfStop.set(ref.id, index));
+    const runs = [];
+    chosen.forEach((entry, index) => {
+        const startIndex = entry.startId == null ? 0 : indexOfStop.get(entry.startId);
+        const endIndex = entry.endId == null ? refs.length - 1 : lastIndexOfStop.get(entry.endId);
+        if (startIndex == null || endIndex == null) return;
+        if (!(endIndex > startIndex)) return;
+        const full = timelineFor(entry.minute);
+        const times = full.slice(startIndex, endIndex + 1);
+        if (!times.length) return;
+        // Exclude the dwell at the run's own end stop: that stand is the turnaround, exactly as it is
+        // for a full-route run, not minutes inside the journey.
+        const runStanding = times.slice(1, -1).reduce((sum, stop) => sum + (Number(stop.dwellMin) || 0), 0);
+        const runLegs = legMinutes.slice(startIndex, endIndex);
+        const runTravel = runLegs.reduce((sum, minutes) => sum + (Number(minutes) || 0), 0);
+        runs.push({
+            id: `R${index + 1}`,
+            startStopId: times[0].stopId,
+            endStopId: times[times.length - 1].stopId,
+            startMinute: times[0].departMinute,
+            // The bus reaches its end stop after this run's own path and standing. It does not
+            // include the stand at that end stop: that is turnaroundMinutes.
+            endMinute: times[times.length - 1].arriveMinute,
+            driveMinutes: runTravel,
+            standingMinutes: runStanding,
+            turnaroundMinutes: turnaroundAt(route, times[times.length - 1].stopId),
+            stopTimes: times,
+            legMinutes: runLegs
+        });
+    });
+    if (!runs.length) return emptyRuns('every run ends at or before the stop it starts from, so none has a journey', window);
 
     return {
         runs,
@@ -1435,7 +1475,8 @@ function reportProvenance(built, limits) {
             badge: limits.reliefStops.length ? 'designated stop' : 'no relief point',
             detail: 'a change of driver costs no minutes of its own: it rides on a stand the timetable '
                 + 'already gives (a lunch, the special break, or the rest between parts) and needs a '
-                + ' stand of at least ' + limits.lunchMinMin + ' min at a designated relief stop. A day '
+                + ' stand of at least ' + limits.lunchMinMin + ' min at a designated relief stop (a '
+                + 'designated end stop or a block boundary). A day '
                 + 'too long for one driver is split at such a stand. '
                 + (limits.reliefStops.length
                     ? limits.reliefStops.length + ' relief point'

@@ -23,13 +23,33 @@
 // Everything here is pure schedule arithmetic. Nothing in this module knows about
 // demand, capacity levels or the map.
 
-import { timeToMinutes, snapMinutes, MINUTES_PER_DAY, DEFAULT_FLAT_WINDOW } from './demandProfiles.js';
+import { timeToMinutes, minutesToTime, snapMinutes, MINUTES_PER_DAY, DEFAULT_FLAT_WINDOW } from './demandProfiles.js';
 
 export const SERVICE_MODES = ['headway', 'timetable', 'fleet'];
 export const DEFAULT_SERVICE_SPAN = [DEFAULT_FLAT_WINDOW[0], DEFAULT_FLAT_WINDOW[1]];
 // A guard against a mistyped headway ("0.01 min") generating an absurd departure list.
 export const MAX_DEPARTURES_PER_DIRECTION = 2000;
 export const MIN_HEADWAY_MIN = 1;
+// schema 22: the owner's ceiling on the places a bus may enter or leave service on one route.
+export const MAX_BLOCK_BOUNDARIES = 5;
+
+// The ONE cap message, so the stop-list toggle, the importer and the harness cannot disagree about
+// why a sixth mark was refused. Returns null when the stop may be added (already declared is a
+// removal, not an addition).
+export function blockBoundaryRefusal(route, stopId) {
+    const refs = Array.isArray(route && route.stopRefs) ? route.stopRefs.filter(ref => ref && ref.id) : [];
+    const firstId = refs.length ? refs[0].id : null;
+    const lastId = refs.length ? refs[refs.length - 1].id : null;
+    if (stopId === firstId || stopId === lastId) {
+        return 'the first and last stops are already run start/end points, so they need no block boundary mark';
+    }
+    const list = Array.isArray(route && route.blockBoundaries) ? route.blockBoundaries : [];
+    if (list.includes(stopId)) return null;
+    if (list.length >= MAX_BLOCK_BOUNDARIES) {
+        return `this route already has ${MAX_BLOCK_BOUNDARIES} block boundaries; remove one before adding another`;
+    }
+    return null;
+}
 
 function clampSpan(from, to) {
     const f = Math.max(0, Math.min(MINUTES_PER_DAY, Number.isFinite(from) ? from : DEFAULT_SERVICE_SPAN[0]));
@@ -54,6 +74,93 @@ function normalizeDepartureList(list) {
     }
     out.sort((a, b) => a - b);
     return out.slice(0, MAX_DEPARTURES_PER_DIRECTION);
+}
+
+// schema 22: a run is a SLOT minute at the route's first stop, plus an optional start and end
+// boundary. The three persisted arrays are normalised as ONE list of records BEFORE dedupe/sort, so
+// a start can never drift onto another run's minute. A boundary is a stop id (or null = the route's
+// own first/last stop); this function has no route, so it aligns and orders but does not decide
+// whether an id is a declared boundary — workspaceMigrations.repairRouteBoundaries() does that with
+// the route in hand, and the UI refuses before saving.
+function normalizeDepartureRecords(svc) {
+    const rawDepartures = Array.isArray(svc.departures) ? svc.departures : [];
+    const rawStarts = Array.isArray(svc.departureStarts) ? svc.departureStarts : [];
+    const rawEnds = Array.isArray(svc.departureEnds) ? svc.departureEnds : [];
+    const records = [];
+    for (let i = 0; i < rawDepartures.length; i++) {
+        const raw = rawDepartures[i];
+        const n = typeof raw === 'number' ? raw : timeToMinutes(raw);
+        if (!Number.isFinite(n)) continue;
+        const minute = Math.round(Math.max(0, Math.min(MINUTES_PER_DAY, n)));
+        records.push({
+            minute,
+            start: boundaryId(rawStarts[i]),
+            end: boundaryId(rawEnds[i])
+        });
+    }
+    records.sort((a, b) => a.minute - b.minute);
+    const seen = new Set();
+    const out = [];
+    for (const record of records) {
+        if (seen.has(record.minute)) continue;
+        seen.add(record.minute);
+        out.push(record);
+        if (out.length >= MAX_DEPARTURES_PER_DIRECTION) break;
+    }
+    const minutes = out.map(record => record.minute);
+    const starts = out.map(record => record.start);
+    const ends = out.map(record => record.end);
+    const any = starts.some(Boolean) || ends.some(Boolean);
+    return {
+        minutes,
+        starts: any ? starts : [],
+        ends: any ? ends : []
+    };
+}
+
+function boundaryId(raw) {
+    if (raw == null) return null;
+    if (typeof raw !== 'string') return null;
+    const id = raw.trim();
+    return id || null;
+}
+
+// THE ONE conversion pair between a slot (minutes at the route's first stop) and the clock at a stop.
+// `offsetMinutes` comes from vehiclePositions.stopOffsetsOfRoute().offsets — never from a second
+// arithmetic path, because a typed time and a displayed time must round-trip to the same slot.
+export function departureSlotOf(timeAtStop, offsetMinutes) {
+    const n = typeof timeAtStop === 'number' ? timeAtStop : timeToMinutes(timeAtStop);
+    const offset = Number(offsetMinutes);
+    if (!Number.isFinite(n) || !Number.isFinite(offset)) return null;
+    return Math.round(Math.max(0, Math.min(MINUTES_PER_DAY, n - offset)));
+}
+
+export function timeAtStopOf(slot, offsetMinutes) {
+    const minute = Number(slot);
+    const offset = Number(offsetMinutes);
+    if (!Number.isFinite(minute) || !Number.isFinite(offset)) return null;
+    return minute + offset;
+}
+
+// Which runs serve a zero-based stop position. `starts` and `ends` are parallel to the run list and
+// hold NUMERIC stop positions (resolve a boundary id to its position first); null/absent means the
+// route's first/last stop. ONE helper, so capacity, loads, observations, the animation and duties
+// cannot each invent their own comparison.
+export function runsServingStop(starts, ends, stopIndex) {
+    const index = Number(stopIndex);
+    if (!Number.isFinite(index) || index < 0) return [];
+    const startList = Array.isArray(starts) ? starts : [];
+    const endList = Array.isArray(ends) ? ends : [];
+    const count = Math.max(startList.length, endList.length);
+    const out = [];
+    for (let i = 0; i < count; i++) {
+        const rawStart = startList[i];
+        const rawEnd = endList[i];
+        const start = rawStart == null || !Number.isFinite(Number(rawStart)) ? 0 : Number(rawStart);
+        const end = rawEnd == null || !Number.isFinite(Number(rawEnd)) ? Infinity : Number(rawEnd);
+        if (index >= start && index <= end) out.push(i);
+    }
+    return out;
 }
 
 export function normalizeService(raw) {
@@ -95,6 +202,9 @@ export function normalizeService(raw) {
     }
 
     const departures = normalizeDepartureList(svc.departures);
+    const records = mode === 'timetable'
+        ? normalizeDepartureRecords(svc)
+        : { minutes: departures, starts: [], ends: [] };
     const rawReturn = normalizeDepartureList(svc.departuresReturn);
 
     return {
@@ -104,7 +214,9 @@ export function normalizeService(raw) {
         headwayMin,
         fleetSize,
         headwayBands: bands,
-        departures,
+        departures: records.minutes,
+        departureStarts: records.starts,
+        departureEnds: records.ends,
         departuresReturn: rawReturn,
         // True when the return direction was not described separately and is assumed to
         // mirror the outbound list. The UI must show this rather than imply measurement.
@@ -171,7 +283,19 @@ export function expandDepartures(service, context = {}) {
     // `ret` is still returned, but it is the SAME list and `assumedReturn` says so, so a caller that
     // plots a "return direction" can see it was never separate data. Drawing it as a second set of
     // vehicles was the mistake: it put invented buses on the map.
-    return { out, ret: out, assumedReturn: true, needsCycle: svc.mode === 'fleet' && !(Number(context.cycleMinutes) > 0) };
+    //
+    // schema 22: `starts`/`ends` are parallel to `out`; null means the route's first/last stop, and
+    // an empty list means every run is full-route (which is what headway/fleet always store). A
+    // caller that needs numeric positions resolves the ids against its own route.
+    const timetable = svc.mode === 'timetable';
+    return {
+        out,
+        starts: timetable && Array.isArray(svc.departureStarts) ? svc.departureStarts : [],
+        ends: timetable && Array.isArray(svc.departureEnds) ? svc.departureEnds : [],
+        ret: out,
+        assumedReturn: true,
+        needsCycle: svc.mode === 'fleet' && !(Number(context.cycleMinutes) > 0)
+    };
 }
 
 // E[wait] = Σ gap² / (2 × span) over gaps that tile the span. For perfectly regular
@@ -322,6 +446,41 @@ export function validateService(service, context = {}) {
     }
     if (svc.mode === 'timetable' && svc.departures.length === 0) {
         errors.push('timetable mode has no departures');
+    }
+    // schema 22: a start/end is checked ONLY when the caller supplied the route. Without a route
+    // there is nothing to check against, and guessing a boundary list would be worse than silence.
+    const route = context.route;
+    if (svc.mode === 'timetable' && route && typeof route === 'object'
+        && (svc.departureStarts.length || svc.departureEnds.length)) {
+        const refs = Array.isArray(route.stopRefs) ? route.stopRefs.filter(ref => ref && ref.id) : [];
+        const ids = refs.map(ref => ref.id);
+        const position = new Map();
+        ids.forEach((id, index) => { if (!position.has(id)) position.set(id, index); });
+        const declared = new Set((Array.isArray(route.blockBoundaries) ? route.blockBoundaries : [])
+            .map(id => String(id || '')).filter(id => position.has(id)));
+        const allowedStart = (id) => id === ids[0] || declared.has(id);
+        const allowedEnd = (id) => id === ids[ids.length - 1] || declared.has(id);
+        for (let i = 0; i < svc.departures.length; i++) {
+            const minute = minutesToTime(svc.departures[i]);
+            const start = svc.departureStarts[i] || null;
+            const end = svc.departureEnds[i] || null;
+            if (start != null && !allowedStart(start)) {
+                errors.push(`the run at ${minute} starts at ${start}, which is neither the route's first stop nor a declared block boundary`);
+            }
+            if (end != null && !allowedEnd(end)) {
+                errors.push(`the run at ${minute} ends at ${end}, which is neither the route's last stop nor a declared block boundary`);
+            }
+            if (start != null && end != null && position.has(start) && position.has(end)) {
+                const from = position.get(start);
+                // The END may be a loop terminus that occurs twice: the run reaches the LAST copy.
+                const to = ids.lastIndexOf(end);
+                if (to < from) {
+                    errors.push(`the run at ${minute} ends upstream of where it starts (${end} comes before ${start} on the route)`);
+                } else if (to === from) {
+                    errors.push(`the run at ${minute} starts and ends at ${start}, so it has no journey`);
+                }
+            }
+        }
     }
     if (svc.mode === 'fleet') {
         // Fleet-derived service is a promise that the depots can be trusted: the headway is not a

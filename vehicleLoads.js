@@ -98,7 +98,10 @@ export function loadTimelineFor(opKey, routeKey) {
     const seatsOnly = Boolean(vehicle && vehicle.seatsOnly);
 
     function at(bus) {
-        const rows = timeline.byDeparture.get(Number(bus && bus.departureMinute));
+        // A capacity row is keyed by the SLOT (the departure minute at the route's first stop). A
+        // mid-route run leaves its start stop later, so its actual departureMinute is not that key.
+        const key = bus && bus.slotMinute != null ? bus.slotMinute : (bus && bus.departureMinute);
+        const rows = timeline.byDeparture.get(Number(key));
         if (!rows || !rows.length) {
             return {
                 known: false, level: null,

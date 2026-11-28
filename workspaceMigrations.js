@@ -24,6 +24,10 @@
 //      `reliefStandMin` leave the duty block; the ten shift settings survive byte for byte, so a v20
 //      payload loads with the shift rules it had and none of the three keys. Nothing in the model
 //      chain reads any of them.
+// v22  A RUN MAY START AND END MID-ROUTE. A route gains up to five `blockBoundaries` and a timetable
+//      service gains `departureStarts`/`departureEnds` parallel to `departures`. Both are filtered
+//      against the route's own stops on every load path; absent stays absent, a run with no boundary
+//      is full-route, and the departure minutes themselves never move.
 
 import { SCHEMA_VERSION, normalizeGhostPopScale } from './state.js';
 import { normalizeDeterrence } from './demandmodel.js';
@@ -37,6 +41,7 @@ import { normalizeFareCollection } from './dwellModel.js';
 import { normalizeStopDwell, endStopIds } from './stopDwell.js';
 import { normalizeObservations } from './observations.js';
 import { normalizeRules } from './duties.js';
+import { MAX_BLOCK_BOUNDARIES } from './serviceSchedule.js';
 
 // Each entry migrates a payload FROM the numbered version TO the next one.
 //
@@ -271,6 +276,25 @@ const PAYLOAD_MIGRATIONS = {
         if (clean) payload.dutyRules = clean;
         else delete payload.dutyRules;
         return payload;
+    },
+    // v21 -> v22: A RUN MAY START AND END MID-ROUTE. A route may declare up to five BLOCK
+    // BOUNDARIES (places where a bus enters or leaves service), and a timetable run carries the
+    // boundary it starts at and the one it ends at. A boundary is not a relief stop and not an end
+    // stop: those are duty concepts, and this step touches neither.
+    //
+    // ABSENT STAYS ABSENT. A route with no boundary list keeps none, so an old payload's operator
+    // bytes are unchanged. A service whose starts/ends are all null stores empty lists, exactly the
+    // shape the normaliser writes. Every stored id is filtered against the route's OWN stops: a
+    // boundary on a stop this route no longer visits is a leftover, and a run starting there would
+    // have no clock. An end upstream of its start is dropped to null (never a backwards run); the
+    // UI and validateService say why, because a migration has no surface to explain on.
+    //
+    // NO MODEL NUMBER MOVES: a workspace that declares no boundary expands to the same departure
+    // minutes, and every consumer treats an empty start/end list as the full route.
+    21: (payload) => {
+        if (!payload || typeof payload !== 'object') return payload;
+        repairRouteBoundaries(payload.operators);
+        return payload;
     }
 };
 
@@ -306,6 +330,10 @@ function normalizeRouteOperatingFields(payload) {
             route.fareCollection = normalizeFareCollection(route.fareCollection);
         }
     }
+    // v22: boundaries and run spans are route-relative, so their repair has to see the route. It
+    // runs after the service is normalised, on every load path, and removes a boundary the route no
+    // longer visits instead of letting a run start at a phantom stop.
+    repairRouteBoundaries(operators);
 }
 
 export function migrateWorkspacePayload(parsed) {
@@ -416,6 +444,99 @@ export function routeStopIdsIn(operators) {
         }
     }
     return ids;
+}
+
+/**
+ * A route's block boundaries, repaired to the persisted shape: present stop ids, no duplicates,
+ * at most MAX_BLOCK_BOUNDARIES, in the order the planner declared them. `null` when the route has
+ * no list at all, so an older payload does not gain an empty key.
+ */
+export function normalizeRouteBoundaries(route) {
+    if (!route || typeof route !== 'object' || !Array.isArray(route.blockBoundaries)) return null;
+    const refs = Array.isArray(route.stopRefs) ? route.stopRefs : [];
+    const present = new Set();
+    for (const ref of refs) if (ref && ref.id) present.add(String(ref.id));
+    // The route's own first and last stops are always a start and an end. Listing them would spend
+    // one of the five marks on something the planner already has, so they are never stored.
+    const firstId = refs.length ? String(refs[0].id) : null;
+    const lastId = refs.length ? String(refs[refs.length - 1].id) : null;
+    const out = [];
+    const seen = new Set();
+    for (const raw of route.blockBoundaries) {
+        const id = typeof raw === 'string' ? raw.trim() : String(raw == null ? '' : raw).trim();
+        if (!id || !present.has(id) || id === firstId || id === lastId || seen.has(id)) continue;
+        seen.add(id);
+        out.push(id);
+        if (out.length >= MAX_BLOCK_BOUNDARIES) break;
+    }
+    return out;
+}
+
+// Repair a timetable run's start/end against the route that owns it. The arrays are parallel to
+// departures; a value that is not a declared boundary (or the route's own first/last stop) becomes
+// null, and an end at or upstream of its start is dropped to null. Nothing here invents a number.
+function repairServiceSpans(route, spec) {
+    if (!spec || typeof spec !== 'object') return;
+    if (spec.mode !== 'timetable') {
+        spec.departureStarts = [];
+        spec.departureEnds = [];
+        return;
+    }
+    const refs = (Array.isArray(route.stopRefs) ? route.stopRefs : []).filter(ref => ref && ref.id);
+    const ids = refs.map(ref => String(ref.id));
+    if (!ids.length) return;
+    const position = new Map();
+    ids.forEach((id, index) => { if (!position.has(id)) position.set(id, index); });
+    const declared = new Set(Array.isArray(route.blockBoundaries) ? route.blockBoundaries.map(String) : []);
+    const first = ids[0];
+    const last = ids[ids.length - 1];
+    const departures = Array.isArray(spec.departures) ? spec.departures : [];
+    const rawStarts = Array.isArray(spec.departureStarts) ? spec.departureStarts : [];
+    const rawEnds = Array.isArray(spec.departureEnds) ? spec.departureEnds : [];
+    const starts = [];
+    const ends = [];
+    for (let i = 0; i < departures.length; i++) {
+        const rawStart = typeof rawStarts[i] === 'string' ? rawStarts[i].trim() : null;
+        const rawEnd = typeof rawEnds[i] === 'string' ? rawEnds[i].trim() : null;
+        let start = rawStart && position.has(rawStart) && (rawStart === first || declared.has(rawStart)) ? rawStart : null;
+        let end = rawEnd && position.has(rawEnd) && (rawEnd === last || declared.has(rawEnd)) ? rawEnd : null;
+        if (start && end && ids.lastIndexOf(end) <= position.get(start)) end = null;
+        starts.push(start);
+        ends.push(end);
+    }
+    if (starts.some(Boolean) || ends.some(Boolean)) {
+        spec.departureStarts = starts;
+        spec.departureEnds = ends;
+    } else {
+        spec.departureStarts = [];
+        spec.departureEnds = [];
+    }
+}
+
+/**
+ * Repair every route's boundary list and every timetable run's start/end against its own route.
+ * Runs on EVERY load path (not only the version step), so a hand-edited import or a payload from a
+ * future exporter cannot carry a boundary this route does not visit. Absent keys stay absent.
+ */
+export function repairRouteBoundaries(operators) {
+    if (!operators || typeof operators !== 'object') return;
+    for (const opKey of Object.keys(operators)) {
+        const routes = operators[opKey] && operators[opKey].routes;
+        if (!routes || typeof routes !== 'object') continue;
+        for (const routeKey of Object.keys(routes)) {
+            const route = routes[routeKey];
+            if (!route || typeof route !== 'object') continue;
+            const boundaries = normalizeRouteBoundaries(route);
+            if (boundaries && boundaries.length) route.blockBoundaries = boundaries;
+            else delete route.blockBoundaries;
+            if (!('service' in route)) continue;
+            const normalised = normalizeRouteService(route.service);
+            if (!normalised) { delete route.service; continue; }
+            repairServiceSpans(route, normalised.base);
+            for (const id of Object.keys(normalised.byDayType)) repairServiceSpans(route, normalised.byDayType[id]);
+            route.service = normalised;
+        }
+    }
 }
 
 /**

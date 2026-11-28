@@ -147,8 +147,9 @@ function normalizeWindowArg(raw) {
 
 // Every stop of the route, in travel order and once each — the checklist a driver change may be
 // placed on. R12: a block may start or finish at ANY stop, not only at the terminal, so this is the
-// route's whole stop list; `isEndStop` is kept only so the checklist can mark the ⁇ stops, which
-// are where standing time already exists and a change therefore costs nothing.
+// route's whole stop list; `isEndStop` marks a stop the timetable already stands at, and
+// `isBoundary` a block boundary where a bus may enter or leave service. Either can host a change,
+// but only during a stand the timetable already gives.
 function routeStopChoices(route) {
     const refs = Array.isArray(route && route.stopRefs) ? route.stopRefs : [];
     // WHICH stops are end stops is NOT this file's question: stopDwell.endStopIds() answers it for
@@ -161,7 +162,8 @@ function routeStopChoices(route) {
     const seen = new Map();
     for (const ref of refs) {
         if (!ref || !ref.id || seen.has(ref.id)) continue;
-        seen.set(ref.id, { id: ref.id, isEndStop: ends.has(ref.id) });
+        const boundaries = Array.isArray(route.blockBoundaries) ? route.blockBoundaries : [];
+        seen.set(ref.id, { id: ref.id, isEndStop: ends.has(ref.id), isBoundary: boundaries.includes(ref.id) });
     }
     return [...seen.values()];
 }
@@ -349,7 +351,10 @@ function rulesTableHtml(values) {
 }
 
 function reliefPickerHtml(draft, context) {
-    const choices = context.reliefChoices.filter(choice => choice.isEndStop);
+    // A relief stop is a designated END STOP **or** a block boundary: both are places the bus can
+    // already stand, and the owner's ruling is that neither mark is a relief point by itself — the
+    // planner ticks it here. The stand rule below still decides whether a change is possible.
+    const choices = context.reliefChoices.filter(choice => choice.isEndStop || choice.isBoundary);
     if (!choices.length) {
         return `<div class="hint small" style="margin-top:4px;">
             This route lists <b>no stops</b>, so there is nowhere a driver change could be placed.
@@ -358,7 +363,8 @@ function reliefPickerHtml(draft, context) {
     const chosen = choices.filter(choice => draft.reliefStops.includes(choice.id)).length;
     const rows = choices.map(choice => {
         const checked = draft.reliefStops.includes(choice.id) ? ' checked' : '';
-        const badge = choice.isEndStop ? ' <span class="dim" style="font-size:11px;">(end stop)</span>' : '';
+        const tags = [choice.isEndStop ? 'end stop' : null, choice.isBoundary ? 'block boundary' : null].filter(Boolean);
+        const badge = tags.length ? ` <span class="dim" style="font-size:11px;">(${tags.join(' · ')})</span>` : '';
         return `<tr>
             <td style="width:28px;"><input type="checkbox" data-field="reliefStop" data-stop-id="${escapeHtml(choice.id)}"
                  id="dutyRelief-${escapeHtml(choice.id)}"${checked}></td>
@@ -374,11 +380,12 @@ function reliefPickerHtml(draft, context) {
     // planner comes here to change.
     return `<details class="duty-relief"${chosen ? ' open' : ''} style="margin-top:8px;">
         <summary style="cursor:pointer;font-weight:600;">Relief stops — where a driver can change
-            (<span id="dutyReliefCount">${chosen} of ${choices.length} end stops chosen</span>)</summary>
+            (<span id="dutyReliefCount">${chosen} of ${choices.length} relief points chosen</span>)</summary>
         <div class="hint small" style="margin-top:4px;">
-            Only a <b>designated end stop</b> can be a relief stop. A change also needs a stand the timetable
-            already gives at that stop: a lunch (${draft.lunchMinMin || 30}–${draft.lunchMaxMin || 120} min), the special break, or the
-            rest between parts. A day too long for one driver is split at such a stand, on the same bus.
+            A designated <b>end stop</b> or a <b>block boundary</b> can be a relief stop — the mark alone does not
+            make it one. A change also needs a stand the timetable already gives at that stop: a lunch
+            (${draft.lunchMinMin || 30}–${draft.lunchMaxMin || 120} min), the special break, or the rest between parts. A day too long for one
+            driver is split at such a stand, on the same bus.
         </div>
         <table class="block-table">
             <thead><tr><th></th><th>Stop</th></tr></thead>
@@ -647,9 +654,9 @@ function paintLive(body, draft, context, extras) {
     // staring back at the planner. It is a <span>, so the checkboxes themselves are not rebuilt.
     const count = body.querySelector('#dutyReliefCount');
     if (count) {
-        const endStops = context.reliefChoices.filter(choice => choice.isEndStop);
-        const chosen = endStops.filter(choice => draft.reliefStops.includes(choice.id)).length;
-        count.textContent = `${chosen} of ${endStops.length} end stops chosen`;
+        const points = context.reliefChoices.filter(choice => choice.isEndStop || choice.isBoundary);
+        const chosen = points.filter(choice => draft.reliefStops.includes(choice.id)).length;
+        count.textContent = `${chosen} of ${points.length} relief points chosen`;
     }
     // A `unit: 'rule'` row (the driver-change rule) is a read-out too: its sentence quotes the lunch
     // range and the relief points, so typing a new lunch must update it in place.
@@ -676,7 +683,7 @@ function renderDuties(draft, context, extras) {
         <div class="hint small" style="margin:2px 0 4px;">${source}</div>
         <div id="dutyRuleSourceHost" class="hint small" style="margin:0 0 4px;">${escapeHtml(ruleSourceLine(draft.values))}</div>
         ${rulesTableHtml(draft.values)}
-        <div class="metric-label" style="margin-top:8px;">Relief stops (end stops only)</div>
+        <div class="metric-label" style="margin-top:8px;">Relief stops (end stops and block boundaries)</div>
         ${reliefPickerHtml(draft, context)}
         <div id="dutyAdvisoryHost">${advisoriesHtml(draft.values)}</div>
     </div>`;

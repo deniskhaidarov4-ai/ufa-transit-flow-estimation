@@ -493,9 +493,13 @@ export function stopPassages(operators = state.operators || {}, dayTypeId = stat
                     timed = true;
                     departures = runs.length;
                     for (const run of runs) {
-                        const departure = Number(run.departureMinute);
+                        const departure = Number(run.slotMinute != null ? run.slotMinute : run.departureMinute);
                         if (!Number.isFinite(departure)) continue;
-                        for (let i = 0; i < stops.length; i++) {
+                        // A mid-route run passes ONLY the stops between its start and end; the stop
+                        // before its start is not a call, and crediting it would inflate that stop.
+                        const from = Number.isFinite(run.startIndex) ? run.startIndex : 0;
+                        const to = Number.isFinite(run.endIndex) ? run.endIndex : stops.length - 1;
+                        for (let i = from; i <= to && i < stops.length; i++) {
                             const offset = Number(arrive[i]);
                             if (!Number.isFinite(offset)) continue;
                             const entry = entryFor(stops[i].id);

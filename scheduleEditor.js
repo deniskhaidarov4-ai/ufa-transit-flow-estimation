@@ -234,6 +234,10 @@ export function openScheduleEditor(preselect = null, options = {}) {
             entry.route.stopDwell = setStopDwell(entry.route, event.target.dataset.stop, raw === '' ? null : raw);
         } else if (field === 'timetable') {
             svc.departures = parseTimes(event.target.value);
+            // This is the bulk path: it describes full-route runs, so every per-run From/To span is
+            // cleared here. The hint under the box says so; the departure table is where spans are set.
+            svc.departureStarts = [];
+            svc.departureEnds = [];
         } else if (field === 'segment-time') {
             // Written straight into state.segmentTimes, which is shared by every route over this
             // link — that is the cross-route propagation the owner asked for. It is not part of
@@ -538,7 +542,8 @@ function renderSchedule(draft) {
                     Times are departures from the route's <b>first stop</b>. One departure is one full
                     traversal of the stop list, which already includes the way back where the route has one —
                     so there is nothing to enter for the other direction. A loop worked in both directions is
-                    <b>two routes</b>.
+                    <b>two routes</b>. Editing this list clears every per-run From/To span: use the departures
+                    table for runs that start or end mid-route.
                 </div>
                 ${departurePreview ? `<div class="hint small">First departures: ${escapeHtml(departurePreview)} …</div>` : ''}
             `}

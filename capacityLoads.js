@@ -28,6 +28,7 @@
 
 import { vehicleCapacities, assessLoad } from './demandLevels.js';
 import { MINUTES_PER_DAY } from './demandProfiles.js';
+import { runsServingStop } from './serviceSchedule.js';
 
 export const ARRIVAL_ASSUMPTION =
     'riders are shared between departures by when they arrive (uniform arrivals between departures)';
@@ -131,14 +132,26 @@ function legRows(leg) {
  *
  * Returns floats for conservation and never rounds: the display rounds, the arithmetic does not.
  */
-export function perDepartureLoads({ legs, departures, window, vehicle, stopOffsets, cells } = {}) {
+export function perDepartureLoads({ legs, departures, window, vehicle, stopOffsets, cells, stopIndices, spanStarts, spanEnds } = {}) {
     const caps = vehicleCapacities(vehicle);
     const capacityKnown = caps.total > 0;
     const { entries, tailWeight } = departureWeights(departures, window);
-    const legsInOrder = (Array.isArray(legs) ? legs : []).map(leg => ({
+    const legsInOrder = (Array.isArray(legs) ? legs : []).map((leg, position) => ({
         legIndex: leg && leg.legIndex != null ? leg.legIndex : 0,
-        rows: legRows(leg)
+        rows: legRows(leg),
+        indices: Array.isArray(stopIndices) && Array.isArray(stopIndices[position]) ? stopIndices[position] : null
     }));
+    // schema 22: a run's start/end are NUMERIC stop positions aligned to `departures` (and to the
+    // entries departureWeights() kept). When every run is full-route the whole block is skipped, so
+    // the old numbers are not merely equal — they are computed by the old expression.
+    const spanActive = Array.isArray(spanStarts) && Array.isArray(spanEnds)
+        && (spanStarts.some(Number.isFinite) || spanEnds.some(Number.isFinite));
+    // Which runs serve each stop, and what share of the stop's demand they therefore carry. A stop
+    // no run serves is spilled, not silently dropped: conservation is a promise this table makes.
+    function stopService(index) {
+        if (!spanActive || !Number.isFinite(index)) return null;
+        return runsServingStop(spanStarts, spanEnds, index);
+    }
 
     // The window's own totals, before any departure is considered. These are what the report must
     // reconcile to: every rider either boarded, was refused, or waits for the bus after the window.
@@ -153,9 +166,40 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
         }
     }
 
+    // One service descriptor per stop, so the departure loop does not re-ask the same question.
+    const serviceRows = legsInOrder.map(leg => leg.rows.map((row, stopPosition) => {
+        const globalIndex = leg.indices ? leg.indices[stopPosition] : null;
+        const serving = stopService(globalIndex);
+        const all = !serving || serving.length >= entries.length;
+        let servedWeight = 0;
+        if (serving) for (const i of serving) servedWeight += Number(entries[i] && entries[i].weight) || 0;
+        return {
+            globalIndex,
+            serving,
+            all,
+            servedWeight,
+            scale: servedWeight > 0 ? 1 / servedWeight : 0
+        };
+    }));
+    const anyPartial = serviceRows.some(leg => leg.some(row => row.serving && !row.all));
+
     let boarded = 0;
     let unmet = 0;
-    let spilled = boardings * tailWeight;
+    let spilled = 0;
+    if (!anyPartial) {
+        // The old expression, unchanged, for a route whose every run serves the whole route.
+        spilled = boardings * tailWeight;
+    } else {
+        // A stop served by only some runs carries only those runs' share; the rest of its demand
+        // (including the window tail) is reported as waiting, never quietly dropped.
+        serviceRows.forEach((leg, legPosition) => {
+            leg.forEach((info, stopPosition) => {
+                const board = legsInOrder[legPosition].rows[stopPosition].board;
+                if (!info.serving || info.all) spilled += board * tailWeight;
+                else spilled += board * Math.max(0, 1 - info.servedWeight);
+            });
+        });
+    }
     let peakLoad = 0;
     let peakMinute = null;
     let peakLevel = null;
@@ -163,7 +207,8 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
     let passUps = 0;
     const departureRows = [];
 
-    for (const entry of entries) {
+    for (let entryIndex = 0; entryIndex < entries.length; entryIndex++) {
+        const entry = entries[entryIndex];
         let onboard = 0;
         let depBoarded = 0;
         let depUnmet = 0;
@@ -183,19 +228,32 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
             const stopsOut = [];
             for (let stopPosition = 0; stopPosition < leg.rows.length; stopPosition++) {
                 const row = leg.rows[stopPosition];
+                const info = serviceRows[legPosition][stopPosition];
+                // A run that does not serve this stop is absent from it: no boarding, no alighting and
+                // no row in the departure. Its demand is carried by the runs that DO serve it (see
+                // serviceRows), never credited to this one.
+                if (info.serving && !info.all && !info.serving.includes(entryIndex)) continue;
+                // A partially served stop renormalises its demand over the runs that serve it, so the
+                // stop's total is preserved instead of vanishing with the runs that skip it.
+                const weight = info.serving && !info.all && info.servedWeight > 0
+                    ? entry.weight * info.scale
+                    : entry.weight;
                 // The riders who planned to get off here: the ones actually carried, when the solver's
                 // cells are available; otherwise the stop's own demand, clipped to the head count.
                 const destinedHere = carried.get(row.stopId) || 0;
                 // A leg ends at an end stop and the solver builds no pair across it, so nobody rides
                 // past the last stop: the bus is empty there by construction, and saying so also
-                // catches anyone the cells failed to place.
+                // catches anyone the cells failed to place. A run that ends mid-route is the same
+                // claim: nothing is carried beyond the stop where its service stops.
                 const lastStopOfLeg = stopPosition === leg.rows.length - 1;
-                const alight = lastStopOfLeg
+                const lastStopOfRun = spanActive && spanEnds[entryIndex] != null
+                    && Number.isFinite(info.globalIndex) && info.globalIndex === Number(spanEnds[entryIndex]);
+                const alight = lastStopOfLeg || lastStopOfRun
                     ? onboard
-                    : Math.min(onboard, legCells ? destinedHere : row.alight * entry.weight);
+                    : Math.min(onboard, legCells ? destinedHere : row.alight * weight);
                 if (legCells) carried.delete(row.stopId);
                 const arriving = onboard - alight;
-                const wants = row.board * entry.weight;
+                const wants = row.board * weight;
                 // Physical capacity is the only limit (see the header). Without a vehicle nothing
                 // can be clipped, so everyone who wants to board does and no unmet demand is claimed.
                 const room = capacityKnown ? Math.max(0, caps.total - arriving) : Infinity;

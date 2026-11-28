@@ -45,11 +45,18 @@ export function recalculateModel() {
             return;
         }
 
-        const routeStopRefs = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.stopRefs || [];
+        const activeRoute = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName] || null;
+        const routeStopRefs = activeRoute?.stopRefs || [];
         const canEdit = window.canEditActiveRoute();
-        const routeCategory = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.category || 'current';
+        const routeCategory = activeRoute?.category || 'current';
+        // Declared block boundaries (schema 22), filtered to stops the route actually still visits.
+        // The first and last stop are always usable and are not counted or stored here.
+        const firstStopId = routeStopRefs[0]?.id || null;
+        const lastStopId = routeStopRefs[routeStopRefs.length - 1]?.id || null;
+        const routeBoundaryIds = (Array.isArray(activeRoute?.blockBoundaries) ? activeRoute.blockBoundaries : [])
+            .filter(id => id !== firstStopId && id !== lastStopId && routeStopRefs.some(ref => ref.id === id));
 
-        const manageStopsSig = routeStopRefs.map(r => `${r.id}:${r.isEndStop ? 1 : 0}:${state.stopDatabase[r.id]?.name || ''}:${state.stopDatabase[r.id]?.isWaypoint ? 1 : 0}:${state.stopDatabase[r.id]?.population || 0}:${stopPoiCount(state.stopDatabase[r.id])}`).join('|') + `_${canEdit}`;
+        const manageStopsSig = routeStopRefs.map(r => `${r.id}:${r.isEndStop ? 1 : 0}:${routeBoundaryIds.includes(r.id) ? 1 : 0}:${state.stopDatabase[r.id]?.name || ''}:${state.stopDatabase[r.id]?.isWaypoint ? 1 : 0}:${state.stopDatabase[r.id]?.population || 0}:${stopPoiCount(state.stopDatabase[r.id])}`).join('|') + `_${canEdit}_${routeBoundaryIds.length}`;
 
         if (routeStopRefs.length === 0) {
             if (manageContainer) manageContainer.style.display = "none";
@@ -73,6 +80,12 @@ export function recalculateModel() {
                     let endStopBadge = "";
                     if (ref.isEndStop) endStopBadge = `<span class="end-stop-icon" style="cursor:pointer; margin-left:5px; color:#dc3545;" title="End">🛑</span>`;
                     else if (canEdit) endStopBadge = `<span class="end-stop-icon inactive" style="color:#ced4da; cursor:pointer; margin-left:5px;" title="Make End">⚪</span>`;
+                    // A block boundary is a different mark from the end stop (relief) and says so.
+                    const isBoundary = routeBoundaryIds.includes(ref.id);
+                    const boundaryBadge = (i > 0 && i < routeStopRefs.length - 1) ? `<span class="block-boundary-toggle${isBoundary ? ' active' : ''}" data-boundary-id="${escapeHtml(ref.id)}"
+                        style="cursor:${canEdit ? 'pointer' : 'default'}; margin-left:5px; padding:0 5px; border-radius:4px; font-size:11px; font-weight:bold;
+                        color:${isBoundary ? '#fff' : '#6c757d'}; background:${isBoundary ? '#0d6efd' : '#e9ecef'};"
+                        title="Block boundary — runs may enter or leave service here (${routeBoundaryIds.length} of 5 used)">B</span>` : "";
                     
                     const jumpActions = canEdit 
                         ? `<div class="quick-jump-actions" style="display:flex; flex-direction:column; gap:2px;">
@@ -91,6 +104,7 @@ export function recalculateModel() {
                                 <span>
                                     <span class="stop-name" ${canEdit ? `title="Rename" style="cursor:pointer;"` : ""}>${escapeHtml(s.name || 'Stop')} ${s.isWaypoint ? '(Waypoint)' : ''}</span>
                                     ${endStopBadge}
+                                    ${boundaryBadge}
                                 </span>
                                 ${!s.isWaypoint ? `<small style="color:#6c757d; font-size:11px;">(Pop: ${s.population || 0} | POI: ${raw} / ${attr.toLocaleString(undefined, {maximumFractionDigits: 1})})</small>` : ''}
                             </div>
@@ -100,6 +114,18 @@ export function recalculateModel() {
                     `);
                 });
                 manageList.innerHTML = rows.join("");
+                let boundaryNote = document.getElementById('blockBoundaryNote');
+                if (!boundaryNote && manageList.parentNode) {
+                    boundaryNote = document.createElement('div');
+                    boundaryNote.id = 'blockBoundaryNote';
+                    boundaryNote.className = 'hint small';
+                    boundaryNote.style.margin = '4px 0';
+                    manageList.parentNode.insertBefore(boundaryNote, manageList);
+                }
+                if (boundaryNote) {
+                    boundaryNote.innerHTML = 'Block boundaries: <b>' + routeBoundaryIds.length + ' of 5 used</b>' +
+                        ' — runs may enter or leave service at a marked stop. This is not the end/relief stop mark.';
+                }
                 
                 if (canEdit && window.Sortable) {
                     if (window.manageStopsSortable) window.manageStopsSortable.destroy();
@@ -124,6 +150,7 @@ export function recalculateModel() {
                         el.querySelector('.toggle-type-btn')?.addEventListener('click', () => window.toggleStopType(ref.id));
                         el.querySelector('.remove-stop-link')?.addEventListener('click', () => window.removeStopFromRoute(ref.id));
                         el.querySelector('.end-stop-icon')?.addEventListener('click', (e) => { e.stopPropagation(); window.toggleEndStop(i); });
+                        el.querySelector('.block-boundary-toggle')?.addEventListener('click', (e) => { e.stopPropagation(); window.toggleBlockBoundary(i); });
                         el.querySelector('.stop-name')?.addEventListener('click', () => window.renameStop(ref.id));
                         el.querySelector('.pos-number')?.addEventListener('click', () => window.promptStopPosition(i));
                     }

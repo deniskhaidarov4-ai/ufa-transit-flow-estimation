@@ -121,7 +121,21 @@ export { POI_CATEGORIES };
 //      `reliefStandMin` (a 10-min placeholder that was never a measurement, and not a minute the
 //      change actually costs). A payload saved on v20 loads with the ten shift rules it had and
 //      with the three keys gone; nothing reads them, and nothing else about the plan changes.
-export const SCHEMA_VERSION = 21;
+// v22 = A RUN MAY START AND END MID-ROUTE (owner, 2026-02-21: runs leave the garage at a block
+//      boundary, and a run may finish before the route's last stop). A route records up to five
+//      `blockBoundaries` (stop ids it actually visits); the route's first stop is always usable as
+//      a start and its last as an end without being listed. A timetable service carries two arrays
+//      parallel to `departures`, `departureStarts` and `departureEnds`, each `null` (the route's own
+//      first/last stop) or a boundary id. The three arrays are ONE list of `{minute,start,end}`
+//      records: they are aligned, sorted and deduped together, and a start/end that is not a declared
+//      boundary is dropped to null. An end at or upstream of its start is refused by validateService
+//      and dropped to null by the migration, so no backwards run can be stored. Derived modes
+//      (headway/fleet) always store `[]` for both, because a headway describes every run full-route.
+//      A run is still ONE SLOT minute at the route's first stop; the boundary only hides its stops
+//      before the start and after the end, so two runs ten minutes apart at the route's first stop
+//      stay ten minutes apart at every stop they share. No model number moves for a workspace that
+//      declares no boundary: absent stays absent and every run is full-route exactly as before.
+export const SCHEMA_VERSION = 22;
 
 /** The persisted deterrence shape a brand-new workspace starts with (no peak typed yet). */
 export function defaultDeterrence() {
