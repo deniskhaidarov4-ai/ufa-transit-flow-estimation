@@ -15,10 +15,15 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helve
 #tabPanels { position: relative; flex: 1 1 auto; min-height: 0; }
 .tab-panel { position: absolute; inset: 0; overflow: auto; background: #fff; visibility: hidden; pointer-events: none; z-index: 1; }
 .tab-panel.is-active { visibility: visible; pointer-events: auto; z-index: 2; }
-#tabPanel-map { overflow: hidden; background: #e9ecef; }
-/* 2.4.6: the animation card floats over the map, clear of the zoom control and the attribution. */
-#animationPanelHost { position: absolute; left: 12px; bottom: 26px; z-index: 460; width: min(430px, calc(100% - 24px)); max-height: 46%; }
-#map { position: absolute; inset: 0; width: auto; height: auto; }
+/* 2.4.7 — ONE playback surface docked UNDER the map, not floating over it.
+   Before the merge the animation card sat on the map's bottom-left corner; at laptop height it
+   covered the picture it was explaining. The map panel is a column now: the map keeps the flex
+   remainder (and still fills the tab), the controls take their own strip, so the clock is always
+   visible and the map is never covered. The strip adds no scroll container of its own: it is sized
+   by its content, and only the sidebar (as before) scrolls the page. */
+#tabPanel-map { display: flex; flex-direction: column; overflow: hidden; background: #e9ecef; }
+#map { position: relative; flex: 1 1 auto; min-height: 0; width: auto; height: auto; }
+#animationPanelHost { position: relative; left: auto; right: auto; bottom: auto; z-index: 460; flex: 0 0 auto; width: 100%; max-height: none; }
 h2, h3 { margin-top: 0; color: #212529; font-size: 18px; }
 
 /* Foldable Sections */

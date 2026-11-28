@@ -1,15 +1,15 @@
-// simulationPanel.js — the sidebar clock, and the buses it puts on the map.
+// simulationPanel.js — the bus layer of the ONE playback surface, and the controls that drive it.
 //
 // Owner, 2026-02-19: "Can we put the simulation time selector on the sidebar? And synchronize the
-// routes."
+// routes." Owner, 2.4.7: two scrubbing surfaces over one day were showing two answers, so the sidebar
+// block (time field, +5, Vehicles toggle, summary) moved INTO the map's playback card. The element
+// and this module are unchanged in what they do: they read simulationClock, ask simulationBuses
+// where the vehicles are, and hand the result to the map layer. animationPanel.js adopts the
+// #simulationPanel element into its controls row (options.busControls), so there is one card, one
+// minute and one set of controls; neither surface owns the minute privately.
 //
-// So the clock lives in the sidebar, next to the route list it applies to, and every route that is
-// switched on answers it at once. That is the difference from the movement preview, which is a
-// one-route schedule check.
-//
-// The panel is deliberately thin: it reads the clock (simulationClock), asks simulationBuses where
-// the vehicles are, and hands the result to the map layer. No arithmetic here, so what is drawn
-// cannot disagree with the timetable.
+// The panel is deliberately thin: no arithmetic here, so what is drawn cannot disagree with the
+// timetable or with the animation overlay — both are asked the same minute.
 //
 // Leaflet is imported LAZILY. This module is loaded by app.js on every page, and a static import
 // of busLayer would pull the whole map into the sidebar's import graph — which is exactly the
@@ -63,7 +63,21 @@ function describe(result, minute) {
     return parts.join(' ');
 }
 
-export function refreshSimulation() {
+// Playback publishes a whole minute up to 30 times a second. Scanning the network and rebuilding
+// Leaflet markers at that rate would be the animation's cost, not the planner's: the canvas overlay
+// stays at the full rate, this layer follows at a 100 ms floor. Nothing is dropped — a trailing
+// refresh always lands the latest minute, so a paused clock or a toggle never looks stale.
+const REFRESH_FLOOR_MS = 100;
+let lastRefreshAt = -Infinity;
+let pendingRefresh = null;
+
+function nowMs() {
+    return (typeof performance !== 'undefined' && typeof performance.now === 'function')
+        ? performance.now()
+        : Date.now();
+}
+
+function refreshNow() {
     const { summary } = elements();
     const minute = simulationMinute();
 
@@ -94,6 +108,26 @@ export function refreshSimulation() {
             api._focused = true;
         }
     });
+}
+
+export function refreshSimulation() {
+    const t = nowMs();
+    const wait = REFRESH_FLOOR_MS - (t - lastRefreshAt);
+    if (wait <= 0) {
+        if (pendingRefresh != null) {
+            clearTimeout(pendingRefresh);
+            pendingRefresh = null;
+        }
+        lastRefreshAt = t;
+        refreshNow();
+        return;
+    }
+    if (pendingRefresh != null) return;
+    pendingRefresh = setTimeout(() => {
+        pendingRefresh = null;
+        lastRefreshAt = nowMs();
+        refreshNow();
+    }, wait);
 }
 
 export function setSimulationEnabled(next) {

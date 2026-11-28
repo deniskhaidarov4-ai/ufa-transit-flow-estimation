@@ -55,6 +55,7 @@ import { coverage } from './observations.js';
 import { operatingCost } from './operatingCost.js';
 import { validateObservations } from './loadValidation.js';
 import { mountAnimationPanel } from './animationPanel.js';
+import { simulationMinute } from './simulationClock.js';
 import { syncActiveEditors } from './tabEditors.js';
 import { dutyReport } from './duties.js';
 
@@ -3831,13 +3832,30 @@ export function initTabs() {
         onSubviewRoutePicked(e.target.value);
     });
 
-    // 2.4.6: the day animation. It draws on ONE canvas overlay appended to the map container that
-    // already exists; it never creates a second Leaflet instance. A page without the host (the
-    // harness) mounts nothing, and a mount failure must not take the shell down with it.
+    // The playback card sweeps the ACTIVE PERIOD's window (state.period). Choosing a period re-solves
+    // and repaints the map but never goes through updateUI(), so the shell's refresh hook would not
+    // run and the card would keep the window of the previous period — the one control that chooses
+    // the window would be the one the surface ignored. A click is the same event ui.js reports after
+    // a model edit, so it takes the same debounced path (one refresh, no second window state).
+    document.getElementById('periodButtons')?.addEventListener('click', () => {
+        if (typeof window.refreshTabViews === 'function') window.refreshTabViews();
+    });
+
+    // 2.4.6 / 2.4.7: the day animation, and the ONE playback surface. It draws on ONE canvas overlay
+    // appended to the map container that already exists; it never creates a second Leaflet instance.
+    // The surface starts at the app's current minute (simulationClock's, not a copy) and ADOPTS the
+    // bus controls that used to sit in the sidebar — same element, same listeners, one card.
+    // A page without the host (the harness) mounts nothing, and a mount failure must not take the
+    // shell down with it.
     const animHost = document.getElementById('animationPanelHost');
     if (animHost && window.ufaMap) {
-        try { _animationPanel = mountAnimationPanel(animHost, { map: window.ufaMap }); }
-        catch (e) { console.warn('[2.4.6] animation panel did not mount:', e); }
+        try {
+            _animationPanel = mountAnimationPanel(animHost, {
+                map: window.ufaMap,
+                minute: simulationMinute(),
+                busControls: document.getElementById('simulationPanel')
+            });
+        } catch (e) { console.warn('[2.4.6] animation panel did not mount:', e); }
     }
 
     // Paint the shell in its default state. The data tabs stay lazy until opened, so loading the

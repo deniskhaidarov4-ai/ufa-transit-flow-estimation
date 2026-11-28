@@ -15,10 +15,17 @@
 // until duties and blocks land in 2.5.0, which is why the scrubber's boundary marks are labelled
 // "run boundaries, not buses" rather than being drawn as fleet.
 //
-// ONE CLOCK, ONE PICTURE. Playback advances the panel's own minute by real elapsed time (never by
-// frame count, so a slow frame does not make the day run slow). The scrubber and the readout share
-// that one number. Scrubbing pauses playback: a planner who grabs the slider wants a still frame,
-// not a fight with the animation.
+// ONE CLOCK, ONE PICTURE — AND IT IS THE APP'S CLOCK. Since 2.4.7 this panel keeps no minute of its
+// own: `simulationClock.js` owns it (state.simulationMinute, which the sidebar's time field and the
+// bus markers already read), and this panel writes that same value from its scrubber and its Play
+// button and subscribes with `onSimulationMinute`. So "where are the buses at 08:00" has one answer:
+// the dots here and the bus markers on the map are asked the same minute. Playback still integrates
+// real elapsed time (never a frame count, so a slow frame does not make the day run slow) and then
+// publishes the whole minute, because the engine and the bus layer are minute-precision surfaces.
+// Scrubbing pauses playback, and a minute chosen anywhere else (the time field, bus preview) pauses
+// it too: one still frame, not two clocks fighting. A minute outside this panel's selected window is
+// shown honestly rather than snapped away — the window is what this panel sweeps, not a fence around
+// the app's clock.
 //
 // ONE CANVAS, ON THE MAP, AND NOTHING ELSE. `map.latLngToContainerPoint` is the projection, so the
 // canvas must be positioned in the map's own container coordinates. The overlay is additive: it is
@@ -47,16 +54,23 @@
 // `getRoutes()` may return `visibleRoutes(state.activeDayTypeId)` from simulationBuses.js (the
 // sidebar's own list, service already resolved), bare route objects, or `{ opKey, routeKey, route,
 // service }`. `getWindow()` returns the active period's window, or omit it for the active period /
-// the whole day. The host div only needs to exist; the panel is a block that the shell may position
-// (a floating card over the map is what it is designed for). The canvas overlay never lives in the
-// host div — it is appended to the map container, so moving or restyling the host cannot break it.
+// the whole day. The host div only needs to exist; since 2.4.7 the shell docks it UNDER the map
+// rather than floating it over the picture, so the clock is always visible and never covers the map.
+// `busControls` is an optional element (the old sidebar `#simulationPanel` — time field, +5, the
+// Vehicles toggle and the summary) that the panel ADOPTS into its controls row, so the merged surface
+// is one card and none of those controls vanished with the sidebar block. The canvas overlay never
+// lives in the host div — it is appended to the map container, so moving or restyling the host cannot
+// break it.
 //
 // The panel returns `{ destroy, setMinute, play, pause, isPlaying, minute, refresh, element }`.
+// `minute` is the shared clock's value, not a copy, and `setMinute` clamps into the panel's window and
+// publishes through `simulationClock.js`, so the map's bus markers follow it.
 // `refresh()` re-reads the routes and the window (call it when the sidebar or the period changes);
 // `destroy()` removes every listener, the canvas, the note style and any pending animation frame,
 // and is safe to call twice.
 
 import { state } from './state.js';
+import { simulationMinute, setSimulationMinute, onSimulationMinute } from './simulationClock.js';
 import { escapeHtml } from './utils.js';
 import { MINUTES_PER_DAY, minutesToTime } from './demandProfiles.js';
 import { DEFAULT_PERIODS, periodLength } from './periods.js';
@@ -350,8 +364,13 @@ export function describePanel(view) {
     const entries = Array.isArray(view && view.entries) ? view.entries : [];
     const tracks = Array.isArray(view && view.tracks) ? view.tracks : [];
     const win = normalizeWindow(view && view.window);
-    const minute = clampMinute(view ? view.minute : win.startMin, win);
+    // The clock is the app's, so it is read as it is — not clamped into the window. Clamping here
+    // would make the readout claim a minute the bus markers are not showing; the window is the
+    // scrubber's span, so an outside minute is reported instead (see `outsideWindow` below).
+    const rawMinute = view ? Number(view.minute) : NaN;
+    const minute = Number.isFinite(rawMinute) ? rawMinute : win.startMin;
     const clock = minutesToTime(Math.floor(minute));
+    const outsideWindow = minute < win.startMin || minute > win.endMin;
     const windowText = `${minutesToTime(win.startMin)}–${minutesToTime(win.endMin)}`;
     const runs = tracks.reduce((sum, track) => sum + (Number(track.runs) || 0), 0);
     const noService = tracks.filter(track => track.serviceSource === 'none').map(track => track.label);
@@ -398,6 +417,19 @@ export function describePanel(view) {
 
     const runNote = `${runs} run${runs === 1 ? '' : 's'} in ${windowText} · each mark on the scrubber is a RUN boundary (departure and arrival), not a bus — which vehicle works which run is 2.5.0 (duties).`;
 
+    // The minute was chosen somewhere else (the merged time field, bus preview) and lies outside the
+    // span this scrubber can express. Say so instead of drawing "no vehicle" — there may well be one,
+    // and the map's bus markers are showing it at this same minute.
+    if (outsideWindow) {
+        return {
+            kind: 'outside-window',
+            drawable: true,
+            message: `The clock is at <b>${clock}</b>, outside the window this animation sweeps (${windowText}). The scrubber is parked at the window edge; Play starts again at ${minutesToTime(win.startMin)}. The bus markers on the map follow the same clock.${clipNote}`,
+            runNote,
+            statsNote: 'The overlay draws only inside its window; the clock and the bus markers are not limited by it.'
+        };
+    }
+
     if (!positioned) {
         return {
             kind: 'no-vehicles',
@@ -417,13 +449,18 @@ export function describePanel(view) {
     if (stats && stats.capped) parts.push(`${stats.capped} over the cap of ${stats.cap}.`);
     if (stats && stats.unprojectable) parts.push(`${stats.unprojectable} could not be projected onto the map.`);
     if (noService.length) parts.push(`No service is set for ${labelList(noService)}.`);
+    // The filter is this strip's, not the map's: the bus circles come from the sidebar's route
+    // switches and are not narrowed here. Say it rather than let two filters quietly disagree.
+    const filterNote = view && view.filter && view.filter !== 'all'
+        ? ` The route filter narrows this strip and its dots only; the bus circles on the map follow the sidebar's route switches.`
+        : '';
 
     return {
         kind: 'showing',
         drawable: true,
         message: parts.join(' '),
         runNote,
-        statsNote: 'Stops are drawn by the map, never by this overlay: thinning removes vehicles, never stops. A dot is a vehicle, not a load — boardings arrive with 2.4.3/2.4.4.'
+        statsNote: 'Stops are drawn by the map, never by this overlay: thinning removes vehicles, never stops. A dot is a vehicle, not a load — boardings arrive with 2.4.3/2.4.4.' + filterNote
     };
 }
 
@@ -443,6 +480,13 @@ const PANEL_CSS = `
 .ufa-anim-clock{font-variant-numeric:tabular-nums;font-weight:600;font-size:14px;color:#fff;}
 .ufa-anim-window{font-size:11px;color:#8b95a5;}
 .ufa-anim-select{flex:1 1 140px;min-width:120px;background:#212936;color:#e6ecf5;border:1px solid #35404f;border-radius:6px;padding:3px 6px;font:12px/1.3 inherit;}
+/* The sidebar's bus controls, adopted into this card by 2.4.7. They get their own line under the
+   playback row so the time field, +5, the Vehicles toggle and the summary keep their own space. */
+.ufa-anim-panel .sim-clock{display:flex;align-items:center;flex-wrap:wrap;gap:6px;flex:1 1 100%;margin-top:2px;padding-top:6px;border-top:1px solid #2f3745;min-width:0;}
+.ufa-anim-panel .sim-clock-label{font-size:11px;color:#8b95a5;text-transform:uppercase;letter-spacing:.04em;}
+.ufa-anim-panel .sim-clock input[type="time"]{width:106px;background:#212936;color:#e6ecf5;border:1px solid #35404f;border-radius:6px;padding:3px 5px;font:12px/1.3 inherit;}
+.ufa-anim-panel .sim-clock .sim-step,.ufa-anim-panel .sim-clock .sim-toggle{padding:4px 8px;font-size:12px;line-height:1.3;}
+.ufa-anim-panel .sim-clock .sim-summary{flex:1 1 100%;margin:0;padding:0;border:0;border-radius:0;background:transparent;color:#9aa6b8;font-size:11px;line-height:1.35;}
 .ufa-anim-track{position:relative;height:26px;margin-top:2px;}
 .ufa-anim-runs{position:absolute;left:0;right:0;top:0;height:14px;width:100%;pointer-events:none;}
 .ufa-anim-cursor{position:absolute;top:0;width:2px;height:14px;background:#ffd166;pointer-events:none;transform:translateX(-1px);}
@@ -563,6 +607,13 @@ export function mountAnimationPanel(host, options = {}) {
     controls.appendChild(clock);
     controls.appendChild(windowText);
     controls.appendChild(filterLabel);
+    // 2.4.7 — the old sidebar block is ADOPTED, not copied: the element keeps its id, its listeners
+    // and its place in simulationPanel.js's world, and there is only one of it on the page.
+    if (options.busControls && options.busControls !== root
+        && typeof options.busControls === 'object'
+        && typeof controls.appendChild === 'function') {
+        controls.appendChild(options.busControls);
+    }
 
     const track = tag(doc, 'div', 'ufa-anim-track');
     const runsCanvas = tag(doc, 'canvas', 'ufa-anim-runs');
@@ -592,7 +643,11 @@ export function mountAnimationPanel(host, options = {}) {
     // ── State ───────────────────────────────────────────────────
     let destroyed = false;
     let playing = false;
-    let minute = 0;
+    // Playback integrates a fractional cursor but PUBLISHES whole minutes: the shared clock and the
+    // bus layer are minute-precision, so one published integer is one answer for both outputs.
+    let playhead = 0;
+    let publishing = false;              // true while THIS panel writes the shared clock
+    let unsubscribeClock = null;
     let entries = [];
     let selected = [];
     let selection = 'all';
@@ -725,6 +780,27 @@ export function mountAnimationPanel(host, options = {}) {
         mapHandlersAttached = false;
     }
 
+    // Leaflet measured the map before this card took its strip out of the panel (or before the card
+    // grew a line), so its cached size can be taller than the box. Docking the card is a layout change
+    // Leaflet cannot see; without this the overlay canvas and the map pane keep the old height and
+    // the bottom of the picture is clipped. Called on mount, when the card's box changes and after a
+    // refresh; a no-op when the sizes already agree, and a no-op on a map without Leaflet's API.
+    function syncMapSize() {
+        const map = resolveMap();
+        if (!map || typeof map.getSize !== 'function' || typeof map.invalidateSize !== 'function'
+            || typeof map.getContainer !== 'function') return;
+        const container = map.getContainer();
+        if (!container) return;
+        const width = Number(container.clientWidth);
+        const height = Number(container.clientHeight);
+        if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
+        const size = map.getSize();
+        if (!size || Math.abs(Number(size.x) - width) > 0.5 || Math.abs(Number(size.y) - height) > 0.5) {
+            map.invalidateSize({ pan: false });
+            runsDirty = true;
+        }
+    }
+
     // A pan or a zoom moves the picture but not the scrubber: only a resize can change the width the
     // boundary marks are laid out in. Redrawing is coalesced into a frame, so a drag that fires `move`
     // dozens of times still paints once per frame.
@@ -774,12 +850,20 @@ export function mountAnimationPanel(host, options = {}) {
         if (changed) {
             trackCache = new Map();
             runsDirty = true;
+            // The window moved under the clock (the planner picked another period). Leaving the
+            // clock outside would park the scrubber at an edge and make Play a second jump; a window
+            // choice is a deliberate act, so the clock moves to the new window's start. A clock that
+            // merely changed on its own is never snapped — see onClockChange().
+            const current = simulationMinute();
+            if (current < currentWindow.startMin || current > currentWindow.endMin) {
+                writeClock(currentWindow.startMin);
+                playhead = currentWindow.startMin;
+            }
         }
-        minute = clampMinute(minute, currentWindow);
         if (scrub) {
             scrub.min = String(currentWindow.startMin);
             scrub.max = String(currentWindow.endMin);
-            scrub.value = String(Math.round(minute));
+            scrub.value = String(Math.round(clampMinute(simulationMinute(), currentWindow)));
         }
         if (windowText) {
             windowText.textContent = `${minutesToTime(currentWindow.startMin)}–${minutesToTime(currentWindow.endMin)}`;
@@ -787,6 +871,34 @@ export function mountAnimationPanel(host, options = {}) {
                 ? 'The selected window wraps past midnight and is clipped at 24:00: the service day is one clock.'
                 : 'The window this animation sweeps.';
         }
+    }
+
+    // ── The shared clock ────────────────────────────────────────
+    // The minute is simulationClock's. This panel writes it (scrub, Play) and reads it; it never keeps
+    // a copy that could disagree with the bus markers. `publishing` tells the subscription below that
+    // the notification it is about to receive is this panel's own write, so it neither pauses playback
+    // nor books a second draw — the writer paints.
+    function writeClock(value) {
+        const raw = Number(value);
+        if (!Number.isFinite(raw)) return simulationMinute();
+        const target = Math.max(0, Math.min(MINUTES_PER_DAY - 1, Math.round(raw)));
+        publishing = true;
+        try {
+            const published = Number(setSimulationMinute(target));
+            return Number.isFinite(published) ? published : target;
+        } finally {
+            publishing = false;
+        }
+    }
+
+    // Somebody else chose the minute (the merged time field, bus preview, a second panel). Follow it,
+    // and treat it as a still-frame gesture: a minute chosen by hand must win over playback.
+    function onClockChange() {
+        if (destroyed) return;
+        if (publishing) return;
+        if (playing) pause();
+        playhead = simulationMinute();
+        requestDraw();
     }
 
     function rebuildFilter() {
@@ -879,11 +991,14 @@ export function mountAnimationPanel(host, options = {}) {
             playButton.setAttribute('aria-pressed', playing ? 'true' : 'false');
         }
         if (scrub) scrub.disabled = !drawable;
-        if (clock) clock.textContent = minutesToTime(Math.floor(minute));
-        if (scrub) scrub.value = String(Math.round(minute));
+        const shown = simulationMinute();
+        if (clock) clock.textContent = minutesToTime(Math.floor(shown));
+        // A range input cannot express a minute outside its window: park the thumb at the edge and
+        // let the readout say where the clock actually is.
+        if (scrub) scrub.value = String(Math.round(clampMinute(shown, currentWindow)));
         if (cursor) {
             const span = Math.max(0, runsWidthCss - THUMB_INSET * 2);
-            cursor.style.left = `${THUMB_INSET + markFraction(minute, currentWindow) * span}px`;
+            cursor.style.left = `${THUMB_INSET + markFraction(shown, currentWindow) * span}px`;
         }
         if (runNote) runNote.textContent = readoutInfo.runNote;
         if (readout) {
@@ -936,9 +1051,10 @@ export function mountAnimationPanel(host, options = {}) {
         // Positions come only from the engine. The run objects are fresh per call, so the label is
         // attached in place rather than copying one object per vehicle per frame.
         const positions = [];
+        const minuteNow = simulationMinute();
         for (const item of items) {
             if (!item.track) continue;
-            const list = trackPositions(item.track, minute);
+            const list = trackPositions(item.track, minuteNow);
             for (const position of list) {
                 position.label = item.entry.label;
                 position.routeKey = item.entry.routeKey;
@@ -982,9 +1098,10 @@ export function mountAnimationPanel(host, options = {}) {
             tracks,
             positions: positions.length,
             stats: lastStats,
-            minute,
+            minute: minuteNow,
             window: currentWindow,
-            boundary: lastBoundary
+            boundary: lastBoundary,
+            filter: selection
         };
         paintFrame(view, describePanel(view));
     }
@@ -1004,18 +1121,29 @@ export function mountAnimationPanel(host, options = {}) {
         if (!playing || destroyed) return;
         const stamp = Number(timestamp);
         const at = Number.isFinite(stamp) ? stamp : now();
-        if (lastTick == null) lastTick = at;
-        // Real elapsed time, not a fixed step: a slow frame must not make the day run slow.
+        if (lastTick == null) {
+            // First frame: establish the baseline and do not move the clock (a mount must not jump
+            // the shared minute, which the bus markers are showing too).
+            lastTick = at;
+            scheduleTick();
+            return;
+        }
+        // Real elapsed time, not a fixed step: a slow frame must not make the day run slow. The
+        // cursor stays fractional; only the whole minute is published, so both outputs agree.
         const deltaMin = Math.max(0, (at - lastTick) / 1000) * speed;
         lastTick = at;
-        const next = advanceMinute(minute, deltaMin, currentWindow);
-        minute = next.minute;
+        const next = advanceMinute(playhead, deltaMin, currentWindow);
+        playhead = next.minute;
+        const published = Math.round(playhead);
+        if (published !== simulationMinute()) writeClock(published);
         if (next.ended) {
             // The window ends where it ends. Looping would hide the fact that the service day has a
             // last departure, and the planner would believe a run is still out.
             playing = false;
             lastTick = null;
         }
+        // Paint synchronously, once per frame, exactly as before the merge: the clock notification
+        // from our own write is ignored by onClockChange (publishing), so no second frame is booked.
         render();
         if (!next.ended) scheduleTick();
     }
@@ -1027,7 +1155,13 @@ export function mountAnimationPanel(host, options = {}) {
             render();
             return handle;
         }
-        if (minute >= currentWindow.endMin - 1e-9) minute = currentWindow.startMin;
+        // Play always starts from the window's beginning — from its end, or from a clock that a
+        // different surface left outside the window, a run would otherwise end on its first frame.
+        const current = simulationMinute();
+        if (current < currentWindow.startMin || current >= currentWindow.endMin - 1e-9) {
+            writeClock(currentWindow.startMin);
+        }
+        playhead = simulationMinute();
         playing = true;
         lastTick = null;
         if (playButton) {
@@ -1057,8 +1191,11 @@ export function mountAnimationPanel(host, options = {}) {
     function setMinute(value) {
         if (destroyed) return handle;
         const next = clampMinute(value, currentWindow);
-        if (next === minute) return handle;
-        minute = next;
+        playhead = next;
+        // The scrubber is a WRITE to the app's clock, not a private copy: this is what makes the bus
+        // markers move with the scrubber. setSimulationMinute notifies even when the minute is
+        // unchanged, which is why a repaint is still requested here.
+        writeClock(next);
         requestDraw();
         return handle;
     }
@@ -1073,6 +1210,7 @@ export function mountAnimationPanel(host, options = {}) {
         trackCache = new Map();
         runsDirty = true;
         applyWindow(readWindow());
+        syncMapSize();
         requestDraw();
         return handle;
     }
@@ -1101,11 +1239,14 @@ export function mountAnimationPanel(host, options = {}) {
     filter.addEventListener('change', onFilterChange);
 
     const onWindowResize = () => {
+        syncMapSize();
         runsDirty = true;
         requestDraw();
     };
     if (typeof ResizeObserver === 'function') {
         resizeObserver = new ResizeObserver(() => {
+            // The card's height is the map's lost height: tell Leaflet before the next paint.
+            syncMapSize();
             runsDirty = true;
             requestDraw();
         });
@@ -1121,6 +1262,10 @@ export function mountAnimationPanel(host, options = {}) {
         if (destroyed) return;
         destroyed = true;
         playing = false;
+        if (typeof unsubscribeClock === 'function') {
+            unsubscribeClock();
+            unsubscribeClock = null;
+        }
         if (playRafId != null) { caf(playRafId); playRafId = null; }
         if (drawRafId != null) { caf(drawRafId); drawRafId = null; }
         if (resizeObserver && typeof resizeObserver.disconnect === 'function') resizeObserver.disconnect();
@@ -1158,7 +1303,7 @@ export function mountAnimationPanel(host, options = {}) {
     const handle = {
         element: root,
         get canvas() { return overlay; },
-        get minute() { return minute; },
+        get minute() { return simulationMinute(); },
         get window() { return { ...currentWindow }; },
         get playing() { return playing; },
         get routes() { return selected.map(entry => entry.label); },
@@ -1175,10 +1320,19 @@ export function mountAnimationPanel(host, options = {}) {
     entries = normalizeEntries(readRoutes(), dayTypeId());
     rebuildFilter();
     selected = selectEntries(entries, selection);
-    currentWindow = readWindow();
-    minute = Number.isFinite(Number(options.minute)) ? clampMinute(options.minute, currentWindow) : currentWindow.startMin;
-    applyWindow(currentWindow);
+    applyWindow(readWindow());
+    // Seed the app's clock from the minute the shell handed over (the current one), or from the
+    // window start when the panel mounts with no opinion — the contract's "start at the window start".
+    // From here on, the shared clock is the minute; the panel does not keep a second one.
+    const requested = Number(options.minute);
+    writeClock(Number.isFinite(requested) ? clampMinute(requested, currentWindow) : currentWindow.startMin);
+    playhead = simulationMinute();
+    unsubscribeClock = onSimulationMinute(onClockChange);
     ensureOverlay();
+    // The card now occupies its strip under the map; Leaflet measured the full panel height before
+    // that. Reconcile BEFORE the first paint so the canvas is sized to the docked map, then the
+    // ResizeObserver keeps it honest when the card's height moves.
+    syncMapSize();
     render();
 
     return handle;

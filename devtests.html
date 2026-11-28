@@ -4153,6 +4153,30 @@ async function tabShellSuites() {
         return `${counts.length} switches, #map always 1`;
     });
 
+    // One clock, one surface: the simulation controls used to sit in the sidebar while a second
+    // animation card floated over the map with its own scrubber, so the two could disagree about what
+    // time it was. The controls now live IN the card, and the card is docked in the map panel.
+    check('tab shell', 'one clock: the simulation controls live in the map’s animation card, not the sidebar', () => {
+        const host = productDoc.getElementById('animationPanelHost');
+        const field = productDoc.getElementById('simulationTimeInput');
+        const summary = productDoc.getElementById('simulationSummary');
+        assert(host && field && summary, 'the animation host or a simulation control is missing');
+        assert(host.querySelector('#simulationTimeInput'), 'the time field is not in the animation card');
+        assert(host.querySelector('#simulationSummary'), 'the vehicles summary is not in the animation card');
+        assert(!productDoc.getElementById('sidebar')?.contains(field), 'the time field is still in the sidebar');
+        assert(productDoc.getElementById('tabPanel-map')?.contains(host), 'the animation card is not docked in the map panel');
+        // One minute, not two copies: writing the clock and reading it back is the whole contract the
+        // two surfaces share.
+        const before = simulationMinute();
+        try {
+            setSimulationMinute(555);
+            assert(simulationMinute() === 555, `the clock read back ${simulationMinute()}, not 555`);
+        } finally {
+            setSimulationMinute(before);
+        }
+        return 'field + summary in the card · card docked in Map · one clock';
+    });
+
     // Ruling 4: the sidebar stays the editing surface. The check is containment, not presence: an id
     // that exists on a tab would still 'pass' a presence test while forcing the tab switch this
     // reshape exists to remove.

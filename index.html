@@ -345,17 +345,11 @@
 
         <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
 
-        <!-- The clock the map's vehicles obey. Every route switched on answers the same minute,
-             which is what "synchronise the routes" means: a network, not one route at a time. -->
-        <label style="font-size: 12px; text-transform: uppercase; color: #6c757d;">Simulation time</label>
-        <div id="simulationPanel" style="margin-top: 5px; display: flex; flex-direction: column; gap: 5px;">
-            <div style="display: flex; gap: 5px; align-items: center;">
-                <input type="time" id="simulationTimeInput" step="300" value="08:00" style="flex: 1; padding: 4px;">
-                <button id="simulationStepBtn" class="action-btn secondary" style="flex: 0 0 auto; padding: 6px 10px;" title="Step forward 5 minutes">+5</button>
-                <button id="simulationBusesToggle" class="action-btn secondary" style="flex: 0 0 auto; padding: 6px 10px;" title="Show the vehicles of every route switched on, at this time">🚌 Vehicles: off</button>
-            </div>
-            <div id="simulationSummary" class="hint small">Off. The map shows routes, not vehicles.</div>
-        </div>
+        <!-- 2.4.7 — the simulation clock is not a sidebar control any more. It lives in the ONE
+             playback surface docked under the map (#animationPanelHost): one time field, one +5, one
+             Vehicles toggle, one summary, next to Play/Pause and the day scrubber, all reading the
+             single minute in simulationClock.js. Nothing was removed — the element below is the same
+             one #simulationPanel used to hold, just mounted where the scrubber is. -->
 
         <div class="hint small" style="margin-top: 6px;">The seven tabs beside this sidebar are Map, Routes, Stops, Places, Stats, Calibration and Demand distribution, and every view that once had a shortcut button opens there: calibration (model, ridership, observed loads) in Calibration, capacity and route service in Routes, demand diagnostics in Stats, and days &amp; trip timing in Demand distribution. The sidebar edits; the tabs show what the model computed from those edits. A place is derived from its stops, so it is edited through them. Coverage potential, vehicles and network settings still open here as dialogs.</div>
     </div>
@@ -382,9 +376,22 @@
         <div id="tabPanels">
             <section id="tabPanel-map" class="tab-panel is-active" data-tab="map" role="tabpanel" aria-labelledby="tabBtn-map">
                 <div id="map"></div>
-                <!-- 2.4.6: the day-animation panel mounts here. It appends its own single canvas to the
-                     map container; this host only positions the card. -->
-                <div id="animationPanelHost"></div>
+                <!-- 2.4.7 — ONE playback surface, docked UNDER the map so it never covers the picture
+                     at laptop height and the clock is never hidden in a collapsed panel.
+                     simulationClock.js owns the minute (state.simulationMinute); this card is the one
+                     place that chooses it: Play/Pause, the clock readout, the day scrubber, the route
+                     filter, the window readout — and, adopted from the old sidebar block, the time
+                     field, +5, the Vehicles toggle and the summary. animationPanel.js appends its one
+                     canvas to the map container; this host only holds the controls. -->
+                <div id="animationPanelHost">
+                    <div id="simulationPanel" class="sim-clock">
+                        <label class="sim-clock-label" for="simulationTimeInput">Clock</label>
+                        <input type="time" id="simulationTimeInput" step="300" value="08:00" title="The minute every visible route answers">
+                        <button id="simulationStepBtn" class="action-btn secondary sim-step" title="Step forward 5 minutes">+5</button>
+                        <button id="simulationBusesToggle" class="action-btn secondary sim-toggle" title="Show the vehicles of every route switched on, at this time">🚌 Vehicles: off</button>
+                        <div id="simulationSummary" class="hint small sim-summary">Off. The map shows routes, not vehicles.</div>
+                    </div>
+                </div>
             </section>
 
             <section id="tabPanel-routes" class="tab-panel" data-tab="routes" role="tabpanel" aria-labelledby="tabBtn-routes" aria-hidden="true">
