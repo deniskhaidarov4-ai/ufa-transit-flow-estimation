@@ -14,7 +14,7 @@ import { computeDemandZones } from './demandzones.js';
 import { getDemandRate, getDemandPlaceOD, isDemandModelEnabled, getDemandWiringSettings } from './demandwiring.js';
 import { TRIP_COLORS, demandBinThresholds, tripBin } from './demandBins.js';
 import { partnerZoneFlows, partnerCellColour } from './desireLines.js';
-import { computePlaces } from './places.js';
+import { computePlaces, getPlaceName, placeKey } from './places.js';
 import { buildPlacePartition, placeRole, placeTileColour, placePopupHtml, placeRoleCounts, placeTradeFlows, PLACE_ROLE_RGB, SKEW_TOLERANCE } from './placesLayer.js';
 import { routeLayerKey, isDemandLayer, isPlacesLayer } from './layerKeys.js';
 import { routeCapacityReport } from './routeCapacity.js';
@@ -469,7 +469,10 @@ function drawPlacesLayer() {
             .map(id => state.stopDatabase[id]?.name)
             .filter(Boolean);
         marker.bindPopup(placePopupHtml({
-            name: r.place.name,
+            // getPlaceName(), not the raw autoName: a planner's rename has to reach the marker too,
+            // and the key is what that popup's pencil writes the new name under.
+            name: getPlaceName(r.place),
+            key: placeKey(r.place),
             stopCount,
             stopNames,
             population: r.population,

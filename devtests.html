@@ -100,7 +100,7 @@ import { baselineRowForLatitude } from './demandzones.js';
 import { demandBinThresholds, tripBin, TRIP_COLORS } from './demandBins.js';
 import { logitShares, proportionalShares, timePenalisedShares } from './allocationMath.js';
 import { cellSkew, tourFlows, partnerZoneFlows, partnerCellColour } from './desireLines.js';
-import { placeRole, placeTileColour, nearestPlaceIndex, buildPlacePartition, placeRoleCounts, placeTradeFlows, PLACE_ROLE_RGB, SKEW_TOLERANCE } from './placesLayer.js';
+import { placeRole, placeTileColour, nearestPlaceIndex, buildPlacePartition, placeRoleCounts, placeTradeFlows, placePopupHtml, PLACE_ROLE_RGB, SKEW_TOLERANCE } from './placesLayer.js';
 import { anchorPeakMinutes, meanTourLengthKm, calibrationReport } from './calibration.js';
 import { encodeWorkspaceData, decodeWorkspaceData, encodeWorkspaceForStorage, decodeChunkedWorkspace, isChunkedManifest, sha256Hex, byteLength, describeStorageUsage, FIRESTORE_DOC_LIMIT, FIRESTORE_SAFE_BYTES, SHARD_THRESHOLD_BYTES, DEFAULT_CHUNK_CHARS } from './workspaceCodec.js';
 import { escapeHtml } from './utils.js';
@@ -144,7 +144,8 @@ import { TABS, SUBVIEWS, SUBVIEW_DEFAULTS, applyTab, applySubview, reportHtml,
          observedVsPredicted, validationReadoutHtml, COST_ASSUMPTION_NOTE,
          placeTableHtml, vehicleFleetHtml, vehicleTableSort, sortedVehicleRows, stopTableHtml, stopTableSort, sortedStopRows, orderStatsRows, cellSortValue, pivotTableSort, sortedPivotRows, routePricingKey, getRoutePricing, getRoutePricingRaw, setRoutePricing,
          assumptionsForRoute, defaultStatsFilters, getStatsFilters, setStatsFilters,
-         filterStatsRoutes, filterStatsRecords, statsFilterCounts, statsFilterNote } from './tabs.js';
+         filterStatsRoutes, filterStatsRecords, statsFilterCounts, statsFilterNote,
+         aggregatePivot, demandHideProposed, setDemandHideProposed } from './tabs.js';
 import { GATE_ID } from './loadValidation.js';
 import { buildRoutePath, tripMinutes, previewSummary, peakConcurrency, routeMinutes,
          routeFleet } from './busKinematics.js';
@@ -4302,10 +4303,10 @@ async function tabShellSuites() {
     // table and a pinned order cannot drift into two different sorts.
     check('tab shell', 'the stops table sorts on a header click, and a stop with no whole-day count stays last', () => {
         const before = stopTableSort();
-        const row = (id, name, perDay, hour) => ({ stopId: id, name, stopType: 'bus', lat: 54.7, lon: 55.95,
+        const row = (id, name, perDay, hour, count = 2) => ({ stopId: id, name, stopType: 'bus', lat: 54.7, lon: 55.95,
             placeName: '', placeId: '', placeError: '', flow: null,
-            passage: { perDay, busiest: perDay == null ? null : { hour, count: 2 }, reason: perDay == null ? 'no timed service' : '' } });
-        const stops = [row('a', 'Alpha', 12, 8), row('b', 'Beta', 3, 7), row('c', 'Gamma', null, null)];
+            passage: { perDay, busiest: perDay == null ? null : { hour, count }, reason: perDay == null ? 'no timed service' : '' } });
+        const stops = [row('a', 'Alpha', 12, 8, 2), row('b', 'Beta', 3, 7, 9), row('c', 'Gamma', null, null)];
         try {
             stopTableSort('name', 1);
             assert(sortedStopRows(stops).map((r) => r.stopId).join(',') === 'a,b,c', 'the default order is not alphabetical');
@@ -4317,7 +4318,13 @@ async function tabShellSuites() {
             const html = stopTableHtml({ ready: true, period: { label: 'Whole day', clock: 'all day' }, stops });
             assert(html.indexOf('Beta') < html.indexOf('Alpha') && html.indexOf('Alpha') < html.indexOf('Gamma'),
                 'the rendered table does not follow sortedStopRows');
-            assert(html.includes('08:00 (2)'), 'the busiest hour is not printed as a clock hour with its count');
+            // 07:00 alone can read as 06:00-07:00, so the cell prints the hour as the WINDOW it covers.
+            assert(html.includes('08:00–09:00 (2)'), 'the busiest hour is not printed as a window with its count');
+            // The column sorts by the COUNT of buses in that hour, not by the hour of day: Beta is
+            // busier (9 passages in the 07:00 hour) although Alpha's hour is later.
+            stopTableSort('busiest');
+            assert(sortedStopRows(stops).map((r) => r.stopId).join(',') === 'b,a,c',
+                'the busiest-hour column does not sort by the number of buses, or a null did not stay last');
             assert(/<td class="num" title="[^"]*no timed service[^"]*">—<\/td>/.test(html),
                 'a stop with no whole-day count does not print a dash with its reason');
             assert(!/>(\s*)0(\s*)<\/td>/.test(html.split('Gamma')[1] || ''),
@@ -4325,7 +4332,85 @@ async function tabShellSuites() {
         } finally {
             stopTableSort(before.key, before.dir);
         }
-        return 'Alpha/Beta/Gamma · buses/day desc then asc · unknown last · 08:00 (2)';
+        return 'Alpha/Beta/Gamma · buses/day desc then asc · unknown last · 08:00–09:00 (2) · sorts on the count';
+    });
+
+
+    // The owner's pit stop 6, four small ones in one place: the hour axis of the pivot, the busiest
+    // hour as a bus count, a place's pencil, and proposed routes in the diagnostics ladder.
+    check('tab shell', 'the pivot orders its hours 00..23, whatever order the records arrive in', () => {
+        // Departures stream out of the timetable from the first one of the day, so the arrival order
+        // used to be the column order: 07,08,...,23,00,01,02,05. A clock axis is a clock axis.
+        const records = [7, 8, 9, 10, 23, 0, 1, 2, 5].map((hour) => ({
+            routeLabel: 'R1', direction: 'out', stopName: 'S', hour, in: hour + 1
+        }));
+        const byCol = aggregatePivot(records, 'route', 'hour', 'boardings');
+        assert(byCol.cols.join(',') === '00:00,01:00,02:00,05:00,07:00,08:00,09:00,10:00,23:00',
+            'hour columns: ' + byCol.cols.join(','));
+        const byRow = aggregatePivot(records, 'hour', 'route', 'boardings');
+        assert(byRow.rows.join(',') === '00:00,01:00,02:00,05:00,07:00,08:00,09:00,10:00,23:00',
+            'hour rows: ' + byRow.rows.join(','));
+        // A window is its own start too: Night (from 00:00) comes before Morning (from 07:00) even
+        // when the riders measure lists them the other way round.
+        const windows = [{ routeLabel: 'R1', periodLabel: 'Morning', periodFrom: 420, riders: 2 },
+            { routeLabel: 'R1', periodLabel: 'Night', periodFrom: 0, riders: 1 }];
+        const byPeriod = aggregatePivot(windows, 'route', 'period', 'riders');
+        assert(byPeriod.cols.join(',') === 'Night,Morning', 'period columns: ' + byPeriod.cols.join(','));
+        // A bar with no clock still has a place, and it is last.
+        const noClock = aggregatePivot([{ routeLabel: 'R1', hour: null, in: 5 }, { routeLabel: 'R1', hour: 12, in: 1 }], 'route', 'hour', 'boardings');
+        assert(noClock.cols[noClock.cols.length - 1] === '(no clock)', 'a row with no clock is not last: ' + noClock.cols.join(','));
+        return '00..23 both axes · windows by their start · no clock last';
+    });
+
+    check('tab shell', 'a place can be renamed from its row and from its map popup, through one mutation', async () => {
+        const places = await import('./places.js');
+        const place = { id: 'place_3', memberStopIds: ['stop_12', 'stop_7'] };
+        assert(places.placeKey(place) === 'stop_7|stop_12',
+            'a place key is not its sorted member set: ' + places.placeKey(place));
+        // The row carries the key the pencil writes under, and the popup carries the same one.
+        const tabHtml = placeTableHtml({ ready: true, period: { label: 'Whole day', clock: 'all day' }, reachKm: 1,
+            notes: { routes: '', trade: '' }, rows: [{ id: 'place_3', key: 'stop_7|stop_12', name: 'Old name',
+                stopIds: ['stop_7', 'stop_12'], stopNames: ['A', 'B'], stopCount: 2, toursOut: 1, toursIn: 2,
+                routes: ['R1'], routeCount: 1, cellsServed: 1, residentsServed: 1, attractionServed: 1,
+                toursNote: '', coverageNote: '', part: null }], total: 1 });
+        assert(tabHtml.includes('place-rename-btn') && tabHtml.includes('data-place-key="stop_7|stop_12"'),
+            'the Places table has no pencil carrying the place key');
+        const popupHtml = placePopupHtml({ name: 'Old name', key: 'stop_7|stop_12', stopCount: 2,
+            stopNames: ['A', 'B'], population: 10, attraction: 2, role: 'both', row: {}, totals: null });
+        assert(popupHtml.includes('place-popup-rename') && popupHtml.includes('data-place-key="stop_7|stop_12"'),
+            'the place popup has no pencil carrying the place key');
+        // One write: the override is stored under the member-set key, and every reader sees it.
+        const prevStops = state.stopDatabase;
+        const prevOverrides = state.placeNameOverrides;
+        try {
+            state.stopDatabase = { stop_7: { name: 'A', population: 1 }, stop_12: { name: 'B', population: 9 } };
+            state.placeNameOverrides = {};
+            const renamed = places.renamePlace(place, '  Renamed place  ');
+            assert(renamed === 'Renamed place', 'renamePlace did not return the trimmed name: ' + renamed);
+            assert(state.placeNameOverrides['stop_7|stop_12'] === 'Renamed place',
+                'the override is not stored under the member-set key');
+            assert(places.getPlaceName(place) === 'Renamed place', 'getPlaceName does not read the override');
+            assert(places.renamePlace(place, '   ') === null, 'a blank name was accepted');
+        } finally {
+            state.stopDatabase = prevStops;
+            state.placeNameOverrides = prevOverrides;
+        }
+        return 'key = sorted members · pencil in row and popup · one mutator, trimmed, blank refused';
+    });
+
+    check('tab shell', 'Demand diagnostics shows proposed routes by default, for their coverage', () => {
+        const before = demandHideProposed();
+        try {
+            setDemandHideProposed(false);
+            assert(demandHideProposed() === false, 'the ladder cannot be told to show proposed routes');
+            setDemandHideProposed(true);
+            assert(demandHideProposed() === true, 'the ladder cannot be told to hide proposed routes');
+        } finally {
+            setDemandHideProposed(before);
+        }
+        assert(before === false,
+            'the diagnostics ladder hides proposed (design) rows by default, so their coverage cannot be judged');
+        return 'proposed rows shown by default · the filter still works both ways';
     });
 
     // Ruling 5: three Stats views and the two filters, with the control saying what it hides.

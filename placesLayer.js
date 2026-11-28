@@ -284,7 +284,7 @@ export function placeRoleCounts(rows) {
 const fmt = (v) => Math.round(Number(v) || 0).toLocaleString();
 
 /** Popup body for one place: who it is, what it trades, and what it would be responsible for. */
-export function placePopupHtml({ name, stopCount, stopNames = [], population, attraction, role, row, totals, out = null, inbound = null, reachNote = '' } = {}) {
+export function placePopupHtml({ name, key = '', stopCount, stopNames = [], population, attraction, role, row, totals, out = null, inbound = null, reachNote = '' } = {}) {
     const roleName = PLACE_ROLE_LABEL[role] || 'unknown';
     const colour = PLACE_ROLE_RGB[role] || PLACE_ROLE_RGB.neither;
     const stops = stopNames.length
@@ -297,7 +297,8 @@ export function placePopupHtml({ name, stopCount, stopNames = [], population, at
         ? `<div style="font-size:11px;margin-top:3px;"><b>Modelled trade:</b> ${fmt(out)} tours out · ${fmt(inbound)} in</div>`
         : '';
     return `<div style="font-size:13px;min-width:220px;">
-        <b>${escapeText(name || 'Place')}</b>
+        <b>${escapeText(name || 'Place')}</b>${key ? ` <button class="mini-btn place-popup-rename" data-place-key="${escapeText(key)}"
+            title="Rename this place - the same renamePlace() the Places tab uses">&#9998;</button>` : ''}
         <div style="display:flex;align-items:center;gap:6px;margin-top:3px;">
             <span style="display:inline-block;width:12px;height:10px;background:rgb(${colour[0]},${colour[1]},${colour[2]});border:1px solid rgba(0,0,0,.25);"></span>
             <span style="font-size:11px;">${roleName}</span>

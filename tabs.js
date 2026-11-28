@@ -1707,7 +1707,9 @@ const STOP_SORT_EXTRACT = {
     place: (row) => (row.placeName ? String(row.placeName) : null),
     routes: (row) => (row.flow && row.flow.routes ? row.flow.routes.size : null),
     perDay: (row) => (row.passage && row.passage.perDay != null ? _sortNumber(row.passage.perDay) : null),
-    busiest: (row) => (row.passage && row.passage.busiest ? _sortNumber(row.passage.busiest.hour) : null),
+    // The busiest hour is a VOLUME, not a time: the planner sorts it to find the stop where the most
+    // buses pass in one clock hour. Sorting by the hour of day answered a question nobody asks.
+    busiest: (row) => (row.passage && row.passage.busiest ? _sortNumber(row.passage.busiest.count) : null),
     boardings: (row) => (row.flow ? _sortNumber(row.flow.boardings) : null),
     alightings: (row) => (row.flow ? _sortNumber(row.flow.alightings) : null),
     loadPassing: (row) => (row.flow ? _sortNumber(row.flow.loadPassing) : null),
@@ -1802,7 +1804,9 @@ export function stopTableHtml(data) {
         const dayKnown = Boolean(passage && passage.perDay != null);
         const busiest = passage && passage.busiest;
         const dayText = dayKnown ? fmtInt(passage.perDay) : '—';
-        const busiestText = busiest ? `${clockLabel(busiest.hour * 60)} (${fmtInt(busiest.count)})` : '—';
+        // 07:00 alone is ambiguous - it can read as 06:00-07:00. The cell prints the window it means,
+        // 07:00-08:00, so the label and the arithmetic cannot disagree.
+        const busiestText = busiest ? `${clockRange(busiest.hour)} (${fmtInt(busiest.count)})` : '—';
         const dayTitle = (passage && passage.reason)
             ? passage.reason
             : (dayKnown
@@ -1847,8 +1851,10 @@ export function stopTableHtml(data) {
             busiest single departure), and — means no route called here.
             <b>Buses/day</b> and <b>Busiest hour</b> are the WHOLE DAY on the active calendar, <b>${escapeHtml(dayType)}</b>,
             and do not move with the period selector: they count every vehicle passage at the stop from each route's
-            own departure list, timed by the same run clock the map and the capacity panel use, and print the clock
-            hour holding the most of them with its count in brackets. Both are schedule assumptions — they are only
+            own departure list, timed by the same run clock the map and the capacity panel use. <b>Busiest hour</b> prints
+            the whole hour as a window — <b>07:00–08:00 (40)</b> is the hour starting at 07:00 holding 40 passages, not
+            40 rows between 06:00 and 07:00 — and the column sorts by that count of buses, never by the clock. Both are
+            schedule assumptions — they are only
             as good as the service described in Route service, not observations. ${dayUnknown
                 ? `${dayUnknown.toLocaleString()} stop${dayUnknown === 1 ? '' : 's'} print — because the day cannot be totalled: no route calls there, or at least one route calling there has no timed service (a partial day is not the day).`
                 : (rows.length ? 'Every stop here has a timed service on every route that calls at it.' : '')}
@@ -1864,7 +1870,7 @@ export function stopTableHtml(data) {
                 <th aria-sort="${stopSortAria('place')}">${stopSortHeader('place', 'Place')}</th>
                 <th class="num" aria-sort="${stopSortAria('routes')}">${stopSortHeader('routes', 'Routes')}</th>
                 <th class="num" aria-sort="${stopSortAria('perDay')}">${stopSortHeader('perDay', 'Buses/day')}${provenanceBadge('assumed', 'Vehicle passages at this stop across the whole day: each route\'s own departure list and the run clock, not the selected period.')}</th>
-                <th class="num" aria-sort="${stopSortAria('busiest')}">${stopSortHeader('busiest', 'Busiest hour')}${provenanceBadge('assumed', 'The clock hour with the most of this stop\'s whole-day passages, with the count in brackets. The argmax of the same 24 hourly buckets the day total is summed from.')}</th>
+                <th class="num" aria-sort="${stopSortAria('busiest')}">${stopSortHeader('busiest', 'Busiest hour')}${provenanceBadge('assumed', 'The clock hour with the most of this stop\'s whole-day passages, printed as the WINDOW it covers (07:00–08:00 means the hour starting at 07:00, not 06:00–07:00), with the count in brackets. The argmax of the same 24 hourly buckets the day total is summed from, and the column sorts by that COUNT, not by the hour of day.')}</th>
                 <th class="num" aria-sort="${stopSortAria('boardings')}">${stopSortHeader('boardings', 'Boardings')}${provenanceBadge('uncalibrated')}</th>
                 <th class="num" aria-sort="${stopSortAria('alightings')}">${stopSortHeader('alightings', 'Alightings')}${provenanceBadge('uncalibrated')}</th>
                 <th class="num" aria-sort="${stopSortAria('loadPassing')}">${stopSortHeader('loadPassing', 'Load passing')}${provenanceBadge('uncalibrated')}</th>
@@ -2135,6 +2141,9 @@ export async function buildPlaceRows() {
         }
         return {
             id: place.id,
+            // The member set, not the index: renaming writes an override under this key, and the
+            // tab, the popup and the coverage modal all resolve the same place through it.
+            key: mods.places.placeKey(place),
             name: mods.places.getPlaceName(place),
             stopIds,
             stopNames,
@@ -2253,6 +2262,8 @@ export function placeTableHtml(data) {
             : row.coverageNote;
         return `<tr>`
             + `<td class="place-name" title="${escapeHtml(nameTitle)}">${escapeHtml(row.name)}</td>`
+            + `<td class="num"><button class="mini-btn place-rename-btn" data-place-key="${escapeHtml(row.key)}"
+                title="Rename this place &#8212; the same renamePlace() the map popup and the coverage modal call, so there is nothing to synchronise">&#9998;</button></td>`
             + `<td class="num" title="${escapeHtml(stopsTitle)}">${fmtInt(stopCount)}</td>`
             + `<td class="num" title="${escapeHtml(tradeTitle)}">${figure(row.toursOut)}</td>`
             + `<td class="num" title="${escapeHtml(tradeTitle)}">${figure(row.toursIn)}</td>`
@@ -2263,7 +2274,7 @@ export function placeTableHtml(data) {
             + `</tr>`;
     }).join('');
 
-    const emptyRow = `<tr><td colspan="8" class="view-note">All ${fmtInt(shown.total)}`
+    const emptyRow = `<tr><td colspan="9" class="view-note">All ${fmtInt(shown.total)}`
         + ` place${shown.total === 1 ? '' : 's'} are hidden: none groups at least ${_placeMinStops} stops.`
         + ' Choose "any" to see them all.</td></tr>';
 
@@ -2327,6 +2338,7 @@ export function placeTableHtml(data) {
             + `<th class="num" aria-sort="${placeSortAria('cells')}">${placeSortHeader('cells', 'Cells in reach')}${provenanceBadge('assumed', badge.cells)}</th>`
             + `<th class="num" aria-sort="${placeSortAria('residents')}">${placeSortHeader('residents', 'Residents in reach')}${provenanceBadge('uncalibrated', badge.coverage)}</th>`
             + `<th class="num" aria-sort="${placeSortAria('attraction')}">${placeSortHeader('attraction', 'Attraction in reach')}${provenanceBadge('uncalibrated', badge.coverage)}</th>`
+            + `<th class="num" title="Renaming is an edit: it writes through renamePlace(), the mutation the map popup and the coverage modal already use">Rename</th>`
             + `</tr></thead>`
             + `<tbody>${body || emptyRow}</tbody>`
         + `</table>`;
@@ -2342,6 +2354,15 @@ function renderPlaces(data) {
         btn.addEventListener('click', () => {
             placeTableSort(btn.dataset.sort);
             renderPlaces(data);
+        });
+    });
+    // The pencil writes through places.js's renamePlace() and then rebuilds the rows: a name is part
+    // of the row, so the table has to read it again rather than patch the cell it already painted.
+    host.querySelectorAll('.place-rename-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+            const mods = await import('./places.js');
+            const key = btn.dataset.placeKey;
+            if (mods.renamePlaceByKey(key)) ensurePlacesData();
         });
     });
     const select = document.getElementById('placeMinStops');
@@ -2514,8 +2535,16 @@ const PIVOT_DIMS = {
     route: { label: 'Route', value: (r) => r.routeLabel },
     direction: { label: 'Direction', value: (r) => r.direction },
     stop: { label: 'Stop', value: (r) => r.stopName },
-    hour: { label: 'Hour', value: (r) => (r.hour == null ? '(no clock)' : `${String(r.hour).padStart(2, '0')}:00`) },
-    period: { label: 'Period', value: (r) => r.periodLabel }
+    // `order` is the clock rank a chronological axis sorts on. It is read from the record, never from
+    // the label, because the label is what gets PRINTED ("07:00", a period's name) and sorting on a
+    // printed string is how the hour axis used to come out as 07,08,…,23,00,01,02,05 — first-seen
+    // order, not clock order. A row with no clock ranks last.
+    hour: { label: 'Hour', value: (r) => (r.hour == null ? '(no clock)' : `${String(r.hour).padStart(2, '0')}:00`),
+        // Number(null) is 0, so the presence test comes first: a bar with no clock must rank LAST,
+        // not at midnight.
+        order: (r) => (r.hour == null || !Number.isFinite(Number(r.hour)) ? null : Number(r.hour)) },
+    period: { label: 'Period', value: (r) => r.periodLabel,
+        order: (r) => (r.periodFrom == null || !Number.isFinite(Number(r.periodFrom)) ? null : Number(r.periodFrom)) }
 };
 
 const PIVOT_MEASURES = {
@@ -2562,6 +2591,8 @@ export function aggregatePivot(records = [], rowsDim = 'route', colsDim = 'hour'
     const measure = PIVOT_MEASURES[measureId] || PIVOT_MEASURES.boardings;
     const rowOrder = new Map();
     const colOrder = new Map();
+    const rowRank = new Map();
+    const colRank = new Map();
     const cells = new Map();
     const rowTotals = new Map();
     const colTotals = new Map();
@@ -2580,6 +2611,8 @@ export function aggregatePivot(records = [], rowsDim = 'route', colsDim = 'hour'
         if (!rowKey || !colKey) continue;
         if (!rowOrder.has(rowKey)) rowOrder.set(rowKey, rowOrder.size);
         if (!colOrder.has(colKey)) colOrder.set(colKey, colOrder.size);
+        if (rowDef.order && !rowRank.has(rowKey)) rowRank.set(rowKey, rowDef.order(record));
+        if (colDef.order && !colRank.has(colKey)) colRank.set(colKey, colDef.order(record));
         if (!cells.has(rowKey)) cells.set(rowKey, new Map());
         put(cells.get(rowKey), colKey, raw);
         put(rowTotals, rowKey, raw);
@@ -2590,12 +2623,26 @@ export function aggregatePivot(records = [], rowsDim = 'route', colsDim = 'hour'
 
     const rowChrono = rowsDim === 'hour' || rowsDim === 'period';
     const colChrono = colsDim === 'hour' || colsDim === 'period';
+    // A chronological axis is ordered by the clock, full stop: 00..23 for hours, the period's own
+    // start for windows. Two keys that tie (or carry no clock at all) keep first-seen order, so the
+    // sort is stable and a row without a time still has a place.
+    const chronoSort = (rank, keys) => keys.sort((a, b) => {
+        const ra = rank.get(a);
+        const rb = rank.get(b);
+        const ha = ra == null;
+        const hb = rb == null;
+        if (ha !== hb) return ha ? 1 : -1;
+        if (!ha && ra !== rb) return ra - rb;
+        return 0;
+    });
     const rows = [...rowOrder.keys()].sort((a, b) => (rowChrono
         ? rowOrder.get(a) - rowOrder.get(b)
         : (rowTotals.get(b) - rowTotals.get(a)) || a.localeCompare(b)));
     const cols = [...colOrder.keys()].sort((a, b) => (colChrono
         ? colOrder.get(a) - colOrder.get(b)
         : (colTotals.get(b) - colTotals.get(a)) || a.localeCompare(b)));
+    if (rowChrono) chronoSort(rowRank, rows);
+    if (colChrono) chronoSort(colRank, cols);
 
     return { rows, cols, cells, rowTotals, colTotals, grand, measure, rowDef, colDef };
 }
@@ -2786,6 +2833,7 @@ async function loadPeriodRiders(force = false) {
                     routeKey: routeKey || routeId,
                     routeLabel: routeKey || routeId,
                     periodLabel: period.label,
+                    periodFrom: period.from,
                     riders: period.routes[routeId].boardings
                 });
             }
@@ -3243,7 +3291,7 @@ export async function buildReport({ force = false } = {}) {
 // every number on screen stays the one the ladder printed. Both are view state — nothing here is
 // saved — and each table's order is its own, as everywhere else in this tab.
 const DEMAND_SORT = { ratios: { key: null, dir: -1 }, routes: { key: null, dir: -1 } };
-let _demandHideProposed = true;
+let _demandHideProposed = false;
 const _demandLabels = { ratios: [], routes: [] };
 const _demandCounts = { ratios: { shown: 0, hidden: 0, total: 0 }, routes: { shown: 0, hidden: 0, total: 0 } };
 let _demandWired = false;
@@ -3266,11 +3314,12 @@ export function demandTableSort(which, key, dir) {
     return { key: state.key, dir: state.dir };
 }
 
-/** Hide the ladder's 'proposed (design)' rows. On by default because the Stats tab opens with its
- *  own proposed-route filter on, and a tab whose header says proposed routes are hidden must not
- *  print them three inches below the checkbox. diagnostics.js builds these rows, so this filter is
- *  where the ladder can honour that promise without editing a module this file does not own; the
- *  note beside it says how many rows it removed, and why. */
+/** Hide the ladder's 'proposed (design)' rows. OFF by default: a proposed route's coverage is
+ *  exactly what the diagnostics are read for while a network is being designed, so the ladder shows
+ *  it unless the planner asks it not to. The checkbox is still there for the case where the mix gets
+ *  noisy; the note beside it says how many rows it removed, and why. diagnostics.js builds these
+ *  rows, so this filter is where the ladder honours the choice without editing a module this file
+ *  does not own. */
 export function demandHideProposed() {
     return _demandHideProposed;
 }

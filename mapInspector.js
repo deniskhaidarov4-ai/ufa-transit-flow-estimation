@@ -19,7 +19,7 @@ import { isDemandLayer, isPopulationLayer, isPlacesLayer, gridLayerLabel } from 
 import { cellSkew, partnerZoneFlows } from './desireLines.js';
 import { applyPartnerFocus, getPartnerFocusZoneId, getPlacesPartition } from './mapLayers.js';
 import { placeRole, placePopupHtml, placePartitionFor } from './placesLayer.js';
-import { getPlaceName } from './places.js';
+import { getPlaceName, placeKey } from './places.js';
 import { escapeHtml } from './utils.js';
 
 // ── Grid Inspector feedback (v2.3.11.1, A10) ──
@@ -333,6 +333,7 @@ function openPlacesInspector(latlng) {
         .filter(Boolean);
     L.popup().setLatLng(latlng).setContent(placePopupHtml({
         name: getPlaceName(place),
+        key: placeKey(place),
         stopCount: (place.memberStopIds || []).length,
         stopNames,
         population: row.population,

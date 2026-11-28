@@ -148,6 +148,70 @@ export function computePlaces() {
     return places;
 }
 
+// A place's identity is its MEMBER SET, not its index: computePlaces() numbers places place_0,
+// place_1, ... from the clustering, and an index can move when a stop joins or leaves. The same
+// sorted key is what state.placeNameOverrides is stored under, so the override follows the place.
+export function placeKey(place) {
+    if (!place || !Array.isArray(place.memberStopIds)) return '';
+    return place.memberStopIds.slice().sort(compareStopIds).join('|');
+}
+
+export function placeByKey(key) {
+    if (!key) return null;
+    return (computePlaces() || []).find((place) => placeKey(place) === key) || null;
+}
+
+// The ONE place-rename mutator. The Places tab's pencil and the map popup's pencil both land here,
+// and the coverage modal's header click did the same thing inline before this existed - three entry
+// points, one write, nothing to synchronise. `nextName` lets a caller supply the name (a harness or a
+// future inline editor); null means ask, which is what the buttons do.
+const _placeRenameListeners = [];
+export function onPlaceRenamed(fn) {
+    if (typeof fn === 'function' && !_placeRenameListeners.includes(fn)) _placeRenameListeners.push(fn);
+}
+
+export function renamePlace(place, nextName = null) {
+    if (!place || !Array.isArray(place.memberStopIds) || !place.memberStopIds.length) return null;
+    const currentName = getPlaceName(place);
+    let input = nextName;
+    if (input === null || input === undefined) {
+        if (typeof prompt !== 'function') return null;
+        input = prompt(`Rename place "${currentName}":`, currentName);
+    }
+    if (input === null || input === undefined) return null;
+    const trimmed = String(input).trim();
+    if (!trimmed) return null;
+    if (!state.placeNameOverrides || typeof state.placeNameOverrides !== 'object') state.placeNameOverrides = {};
+    state.placeNameOverrides[placeKey(place)] = trimmed;
+    saveState();
+    // Every surface showing that name repaints from state; no copy of it is kept anywhere else.
+    for (const fn of _placeRenameListeners) {
+        try { fn(place, trimmed); } catch (e) { console.warn('[Places] a rename listener threw:', e); }
+    }
+    return trimmed;
+}
+
+export function renamePlaceByKey(key, nextName = null) {
+    const place = placeByKey(key);
+    return place ? renamePlace(place, nextName) : null;
+}
+if (typeof window !== 'undefined') window.renamePlaceByKey = renamePlaceByKey;
+// Map popups are rebuilt by Leaflet, so their pencil cannot carry a listener of its own: one
+// delegated handler on the document covers every popup the Places layer and the inspector open.
+if (typeof document !== 'undefined') {
+    document.addEventListener('click', (event) => {
+        const btn = event.target && typeof event.target.closest === 'function'
+            ? event.target.closest('.place-popup-rename') : null;
+        if (!btn) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (renamePlaceByKey(btn.dataset.placeKey) && typeof window !== 'undefined') {
+            // The popup prints the old name; close it rather than leave a stale label on screen.
+            window.__leafletMap?.closePopup?.();
+        }
+    });
+}
+
 export function getPlaceName(place) {
     if (!place) return 'Unnamed Place';
     const key = place.memberStopIds.slice().sort(compareStopIds).join('|');
@@ -271,15 +335,9 @@ function renderCoveragePotential() {
             const placeId = th.dataset.placeId;
             const place = places.find(p => p.id === placeId);
             if (!place) return;
-            const currentName = getPlaceName(place);
-            const userInput = prompt(`Rename place "${currentName}":`, currentName);
-            if (userInput === null) return;
-            const trimmed = userInput.trim();
-            if (!trimmed) return;
-            const key = place.memberStopIds.slice().sort(compareStopIds).join('|');
-            state.placeNameOverrides[key] = trimmed;
-            saveState();
-            renderCoveragePotential();
+            // One mutator, three entry points (this header, the Places tab, the map popup).
+            const renamed = renamePlace(place);
+            if (renamed) renderCoveragePotential();
         });
     });
 }
