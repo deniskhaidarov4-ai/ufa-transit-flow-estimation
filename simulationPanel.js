@@ -63,6 +63,19 @@ function describe(result, minute) {
     return parts.join(' ');
 }
 
+// The card is one compact row, so the long explanation of the load bands is not printed beside the
+// controls: the visible line is the count, and the full sentence (bands included) is the tooltip.
+function paintSummary(summary, html) {
+    if (!summary) return;
+    const cut = String(html).split('<span class="dim">')[0];
+    summary.innerHTML = cut;
+    try {
+        const box = summary.ownerDocument.createElement('div');
+        box.innerHTML = html;
+        summary.title = box.textContent.replace(/\s+/g, ' ').trim();
+    } catch (e) { summary.title = ''; }
+}
+
 // Playback publishes a whole minute up to 30 times a second. Scanning the network and rebuilding
 // Leaflet markers at that rate would be the animation's cost, not the planner's: the canvas overlay
 // stays at the full rate, this layer follows at a 100 ms floor. Nothing is dropped — a trailing
@@ -83,16 +96,16 @@ function refreshNow() {
 
     if (!enabled) {
         lastResult = { buses: [], drawn: [], withoutService: [], routeCount: 0 };
-        if (summary) summary.innerHTML = 'Off. The map shows routes, not vehicles.';
+        paintSummary(summary, 'Off. The map shows routes, not vehicles.');
         return;
     }
 
     lastResult = busesAt(minute, state.activeDayTypeId);
-    if (summary) summary.innerHTML = describe(lastResult, minute);
+    paintSummary(summary, describe(lastResult, minute));
 
     loadLayer().then(api => {
         if (!api) {
-            if (summary) summary.innerHTML = 'The map is not ready, so vehicles cannot be drawn yet.';
+            paintSummary(summary, 'The map is not ready, so vehicles cannot be drawn yet.');
             return;
         }
         if (!enabled) return;

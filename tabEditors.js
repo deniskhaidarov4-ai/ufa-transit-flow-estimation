@@ -25,6 +25,18 @@ import { openDayTypeEditor } from './dayTypeEditor.js';
 
 // viewKey -> { host, perRoute, open }. The key is `${tab}:${subview}`, the same pair the shell uses,
 // so a view renamed in SUBVIEWS fails loudly here instead of mounting nothing in silence.
+// What a hosted editor READS, as a string. The shell remounts an editor whose signature moved, so a
+// boundary toggled on the Stops tab (or a service rewritten elsewhere) reaches the Shifts panel
+// without a page reload. Typing inside an editor never changes this: the draft is not in state.
+function routeShapeSignature(route) {
+    if (!route) return '';
+    return JSON.stringify({
+        service: route.service || null,
+        boundaries: route.blockBoundaries || [],
+        stops: (route.stopRefs || []).map(ref => ref ? `${ref.id}|${ref.isEndStop ? 1 : 0}` : '')
+    });
+}
+
 const MOUNTS = {
     'routes:service': {
         host: 'routeServiceHost',
@@ -32,12 +44,16 @@ const MOUNTS = {
         // 2.4.7 / R14: the view carries the service RULES and the departure TABLE. openServiceView
         // mounts both into this one host (each with its own Save); the rules are still
         // scheduleEditor.js, so the frequency editor is not re-implemented here.
-        open: (host, ctx) => openServiceView({ host, preselect: ctx.route, onCancel: () => remount('routes:service', ctx), onSaved: () => remount('routes:service', ctx) })
+        open: (host, ctx) => openServiceView({ host, preselect: ctx.route, onCancel: () => remount('routes:service', ctx), onSaved: () => remount('routes:service', ctx) }),
+        signature: () => routeShapeSignature(activeRoute())
     },
     'routes:shifts': {
         host: 'routeShiftsHost',
         perRoute: true, // duties are per route (routeContext reads the active one)
-        open: (host) => openDutyEditor({ host, onCancel: () => remount('routes:shifts'), onSaved: () => remount('routes:shifts') })
+        open: (host) => openDutyEditor({ host, onCancel: () => remount('routes:shifts'), onSaved: () => remount('routes:shifts') }),
+        // A boundary or an end-stop mark IS a relief choice: the checklist must see it the moment it
+        // is changed, not after a page reload.
+        signature: () => routeShapeSignature(activeRoute())
     },
     'demandDistribution:timing': {
         host: 'pulseEditorHost',
@@ -68,6 +84,11 @@ function routeSignature() {
     return parts ? `${parts.opKey}||${parts.routeKey}` : '';
 }
 
+function activeRoute() {
+    const parts = activeRouteParts();
+    return parts ? state.operators[parts.opKey].routes[parts.routeKey] : null;
+}
+
 function context() {
     const parts = activeRouteParts();
     return { route: parts, routeKey: parts ? `${parts.opKey}||${parts.routeKey}` : '' };
@@ -86,7 +107,7 @@ function remount(key, ctx) {
     const editor = def.open(host, ctx || context());
     // The route a mount was built for, whether or not it is a per-route editor: a selector that reads
     // the active route still has to be told when that route moves.
-    if (editor) mounted.set(key, { editor, routeKey: routeSignature() });
+    if (editor) mounted.set(key, { editor, routeKey: routeSignature(), signature: def.signature ? def.signature() : '' });
 }
 
 /**
@@ -106,6 +127,10 @@ export function syncActiveEditors(tab, subview) {
     const routeKey = routeSignature();
     const current = mounted.get(key);
     if (current && current.editor?.overlay?.isConnected) {
+        // Same route, but the data the editor reads moved under it (a boundary toggled elsewhere,
+        // a service rewritten): rebuild it. A tab switch alone changes nothing and keeps the draft.
+        const nowSignature = def.signature ? def.signature() : '';
+        if (current.signature !== nowSignature) { remount(key, context()); return; }
         if (current.routeKey === routeKey) return;
         if (def.perRoute) { remount(key, context()); return; }
         // A view that carries its OWN route selector (Route service) must not keep a second, older

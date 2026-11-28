@@ -320,9 +320,13 @@ async function run() {
     await record('run boundaries are marked on the scrubber as runs, not buses', () => {
         const ticks = paintedFor(runsCanvas).fillRect;
         assert(ticks.length >= 7, `expected the axis plus six boundaries, got ${ticks.length} rect(s)`);
-        const note = host.querySelector('.ufa-anim-note').textContent;
-        assert(/not a bus/.test(note), 'the note must say the marks are not buses');
-        assert(/2\.5\.0/.test(note), 'and when a real vehicle identity arrives');
+        const noteEl = host.querySelector('.ufa-anim-note');
+        const note = noteEl.textContent;
+        // The visible line is compact for the narrow map column; the full explanation rides on the
+        // tooltip, and the pin reads BOTH so neither can silently drop the meaning.
+        const full = noteEl.title || note;
+        assert(/not a bus/.test(full), 'the note must say the marks are not buses');
+        assert(/2\.5\.0/.test(full), 'and when a real vehicle identity arrives');
         assert(/3 runs/.test(note), `the note must count the runs, got: ${note}`);
         return `${ticks.length - 1} boundary hairlines · "${note.slice(0, 64)}…"`;
     });

@@ -3,7 +3,7 @@ import { getRoadDistance } from './geo.js';
 import { computePlaces, computeRawOD, computeRawODSignature } from './places.js';
 import { getSegmentGeometry } from './api.js';
 import { getDemandPlaceOD, getDemandWiringSignature, isDemandModelEnabled } from './demandwiring.js';
-import { logitShares, timePenalisedShares } from './allocationMath.js';
+import { logitShares, stopPairCosts, timePenalisedShares } from './allocationMath.js';
 import { resolveService } from './operatingModel.js';
 import { expandDepartures, runsServingStop, waitPenaltyMinutes } from './serviceSchedule.js';
 import { MINUTES_PER_DAY } from './demandProfiles.js';
@@ -659,6 +659,11 @@ function solveAllocations(matrixOverride = null, options = {}) {
                             routeKey, legIndex: leg.legIndex,
                             T: entryT,
                             waitPenalty: entryWait,
+                            // The route's span flag must travel WITH the competitor: the
+                            // distribution below runs after the route loop has ended, so a local
+                            // there would be out of scope (and threw "spanActive is not defined",
+                            // taking the whole allocation and every readout built on it down).
+                            spanActive,
                             pairs
                         });
                     }
@@ -725,7 +730,7 @@ function solveAllocations(matrixOverride = null, options = {}) {
                 const pairs = c.pairs;
                 // Within the route, the pair choice is ALSO stop-specific: a slower pair from a
                 // stop the buses actually call at can beat a faster one from a stop they skip.
-                const costs = spanActive ? pairs.map(p => p.T + p.wait) : pairs.map(p => p.T);
+                const costs = stopPairCosts(pairs, c.spanActive);
                 const shares = timePenalisedShares(
                     pairs.map(p => pairWeight(p.so, p.sd)),
                     costs,

@@ -4,6 +4,17 @@
 // route costs or stop-pair weights into shares, so Tier 1 can assert the
 // partition without booting the app state.
 
+// The within-route stop-pair costs. With a run span, the rider also waits at the boarding stop,
+// so a pair the buses skip has an INFINITE wait and must not win on ride time alone; without a
+// span every run serves every stop and the ride time is the whole cost. Kept here, as a pure
+// function of the competitor, because the distribution loop runs after the route loop: a flag
+// read from that loop's local scope took the whole allocation down with "spanActive is not
+// defined" (fixed 2026-02-21).
+export function stopPairCosts(pairs, spanActive) {
+    const list = Array.isArray(pairs) ? pairs : [];
+    return spanActive ? list.map(p => p.T + p.wait) : list.map(p => p.T);
+}
+
 export function logitShares(costs, beta) {
     if (!Array.isArray(costs) || costs.length === 0) return [];
     const b = Number(beta);

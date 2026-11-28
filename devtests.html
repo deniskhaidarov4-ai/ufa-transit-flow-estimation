@@ -98,7 +98,7 @@ import { routeLayerKey, isDemandLayer, isPopulationLayer, isPlacesLayer, gridLay
 import { getInteractionMode, setInteractionModeState, onInteractionModeChange } from './interactionMode.js';
 import { baselineRowForLatitude } from './demandzones.js';
 import { demandBinThresholds, tripBin, TRIP_COLORS } from './demandBins.js';
-import { logitShares, proportionalShares, timePenalisedShares } from './allocationMath.js';
+import { logitShares, proportionalShares, stopPairCosts, timePenalisedShares } from './allocationMath.js';
 import { cellSkew, tourFlows, partnerZoneFlows, partnerCellColour } from './desireLines.js';
 import { placeRole, placeTileColour, nearestPlaceIndex, buildPlacePartition, placeRoleCounts, placeTradeFlows, placePopupHtml, PLACE_ROLE_RGB, SKEW_TOLERANCE } from './placesLayer.js';
 import { anchorPeakMinutes, meanTourLengthKm, calibrationReport } from './calibration.js';
@@ -1114,6 +1114,21 @@ check('allocation', 'a slower stop variant of the same place earns less ridershi
     assert(zero[1] === 1 && zero[0] === 0,
         `zero weights collapsed to ${zero.join('/')} instead of the fastest variant`);
     return `10 vs 185 min → ${(spoon[0] * 100).toFixed(2)}% / ${(spoon[1] * 100).toFixed(4)}%`;
+});
+
+check('allocation', 'the within-route pair cost carries the span flag with the competitor', () => {
+    // Regression pin: the cost list used to be built in the distribution loop from a
+    // `spanActive` local of the ROUTE loop, which threw "spanActive is not defined" for any
+    // route with a competitor and took every readout built on allocation down with it.
+    const pairs = [{ T: 10, wait: 2 }, { T: 4, wait: Infinity }];
+    assert(JSON.stringify(stopPairCosts(pairs, false)) === '[10,4]',
+        'without a span the ride time must be the whole cost, even for an unserved pair');
+    assert(JSON.stringify(stopPairCosts(pairs, true)) === '[12,null]',
+        'with a span the boarding wait is added — Infinity stays non-finite so it cannot win');
+    assert(Number.isFinite(stopPairCosts([{ T: 1, wait: Infinity }], false)[0]),
+        'a skipped stop must not poison the no-span branch');
+    assert(stopPairCosts(null, true).length === 0, 'no pairs is an empty cost list, not a throw');
+    return 'span on: ride + wait; off: ride; Infinity preserved';
 });
 
 check('desire lines', 'a cell reads as an origin, a destination, or neither', () => {

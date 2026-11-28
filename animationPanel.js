@@ -415,7 +415,9 @@ export function describePanel(view) {
         };
     }
 
-    const runNote = `${runs} run${runs === 1 ? '' : 's'} in ${windowText} · each mark on the scrubber is a RUN boundary (departure and arrival), not a bus — which vehicle works which run is 2.5.0 (duties).`;
+    // One line on purpose: the panel shares a narrow column with the map. The full sentence (the
+    // marks are run boundaries, not buses; duties arrive with 2.5.0) is the element's tooltip.
+    const runNote = `${runs} run${runs === 1 ? '' : 's'} in ${windowText} · marks are run boundaries`;
 
     // The minute was chosen somewhere else (the merged time field, bus preview) and lies outside the
     // span this scrubber can express. Say so instead of drawing "no vehicle" — there may well be one,
@@ -460,7 +462,7 @@ export function describePanel(view) {
         drawable: true,
         message: parts.join(' '),
         runNote,
-        statsNote: 'Stops are drawn by the map, never by this overlay: thinning removes vehicles, never stops. A dot is a vehicle, not a load — boardings arrive with 2.4.3/2.4.4.' + filterNote
+        statsNote: 'Stops are drawn by the map, never by this overlay: thinning removes vehicles, never stops. A dot is a scheduled run, not a load — boardings arrive with 2.4.3/2.4.4.' + filterNote
     };
 }
 
@@ -469,7 +471,7 @@ export function describePanel(view) {
 // ─────────────────────────────────────────────────────────────
 
 const PANEL_CSS = `
-.ufa-anim-panel{display:flex;flex-direction:column;gap:6px;padding:8px 10px;background:rgba(17,20,26,.94);color:#d8dde6;border:1px solid #2a2f3a;border-radius:8px;font:12px/1.45 -apple-system,"Segoe UI",sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.35);box-sizing:border-box;}
+.ufa-anim-panel{display:flex;flex-direction:column;gap:4px;padding:6px 8px;background:rgba(17,20,26,.94);color:#d8dde6;border:1px solid #2a2f3a;border-radius:8px;font:12px/1.45 -apple-system,"Segoe UI",sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.35);box-sizing:border-box;}
 .ufa-anim-head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;}
 .ufa-anim-title{font-weight:600;color:#f1f4f8;}
 .ufa-anim-tag{font-size:11px;color:#8bd0ff;cursor:help;}
@@ -478,15 +480,18 @@ const PANEL_CSS = `
 .ufa-anim-btn:hover:not(:disabled){background:#2b3546;}
 .ufa-anim-btn:disabled{opacity:.45;cursor:default;}
 .ufa-anim-clock{font-variant-numeric:tabular-nums;font-weight:600;font-size:14px;color:#fff;}
-.ufa-anim-window{font-size:11px;color:#8b95a5;}
-.ufa-anim-select{flex:1 1 140px;min-width:120px;background:#212936;color:#e6ecf5;border:1px solid #35404f;border-radius:6px;padding:3px 6px;font:12px/1.3 inherit;}
+.ufa-anim-window{font-size:10px;color:#8b95a5;white-space:nowrap;}
+.ufa-anim-filter{display:flex;flex:1 1 90px;min-width:80px;}
+.ufa-anim-filter .ufa-anim-select{width:100%;min-width:0;}
+.ufa-anim-select{flex:1 1 80px;min-width:70px;background:#212936;color:#e6ecf5;border:1px solid #35404f;border-radius:6px;padding:3px 6px;font:12px/1.3 inherit;}
 /* The sidebar's bus controls, adopted into this card by 2.4.7. They get their own line under the
    playback row so the time field, +5, the Vehicles toggle and the summary keep their own space. */
-.ufa-anim-panel .sim-clock{display:flex;align-items:center;flex-wrap:wrap;gap:6px;flex:1 1 100%;margin-top:2px;padding-top:6px;border-top:1px solid #2f3745;min-width:0;}
-.ufa-anim-panel .sim-clock-label{font-size:11px;color:#8b95a5;text-transform:uppercase;letter-spacing:.04em;}
-.ufa-anim-panel .sim-clock input[type="time"]{width:106px;background:#212936;color:#e6ecf5;border:1px solid #35404f;border-radius:6px;padding:3px 5px;font:12px/1.3 inherit;}
-.ufa-anim-panel .sim-clock .sim-step,.ufa-anim-panel .sim-clock .sim-toggle{padding:4px 8px;font-size:12px;line-height:1.3;}
-.ufa-anim-panel .sim-clock .sim-summary{flex:1 1 100%;margin:0;padding:0;border:0;border-radius:0;background:transparent;color:#9aa6b8;font-size:11px;line-height:1.35;}
+.ufa-anim-panel .sim-clock{display:flex;align-items:center;flex-wrap:nowrap;gap:4px;flex:1 1 100%;margin-top:0;padding-top:0;border-top:0;min-width:0;}
+.ufa-anim-panel .sim-clock-label{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0;}
+.ufa-anim-panel .sim-clock input[type="time"]{width:96px;background:#212936;color:#e6ecf5;border:1px solid #35404f;border-radius:6px;padding:3px 5px;font:12px/1.3 inherit;}
+.ufa-anim-panel .sim-clock input[type="time"],.ufa-anim-panel .sim-clock .sim-step,.ufa-anim-panel .sim-clock .sim-toggle{flex:0 0 auto;}
+.ufa-anim-panel .sim-clock .sim-step,.ufa-anim-panel .sim-clock .sim-toggle{padding:4px 6px;font-size:11px;line-height:1.3;white-space:nowrap;}
+.ufa-anim-panel .sim-clock .sim-summary{flex:1 1 60px;min-width:0;margin:0;padding:0;border:0;border-radius:0;background:transparent;color:#9aa6b8;font-size:11px;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .ufa-anim-track{position:relative;height:26px;margin-top:2px;}
 .ufa-anim-runs{position:absolute;left:0;right:0;top:0;height:14px;width:100%;pointer-events:none;}
 .ufa-anim-cursor{position:absolute;top:0;width:2px;height:14px;background:#ffd166;pointer-events:none;transform:translateX(-1px);}
@@ -496,8 +501,8 @@ const PANEL_CSS = `
 .ufa-anim-scrub::-moz-range-track{height:3px;background:#3a4150;border-radius:2px;}
 .ufa-anim-scrub::-moz-range-thumb{width:10px;height:10px;border-radius:50%;background:#0d6efd;border:1px solid #fff;}
 .ufa-anim-scrub:disabled{opacity:.45;}
-.ufa-anim-note{font-size:11px;color:#9aa6b8;}
-.ufa-anim-readout{font-size:11px;color:#cfd6e2;}
+.ufa-anim-note{font-size:11px;color:#9aa6b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.ufa-anim-readout{font-size:11px;color:#cfd6e2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .ufa-anim-readout b{color:#fff;}
 .ufa-anim-empty{padding:6px 8px;border-radius:6px;background:#3a2b14;border:1px solid #7a5a1e;color:#f0d9a6;font-size:11px;}
 .ufa-anim-empty[hidden]{display:none;}
@@ -600,8 +605,8 @@ export function mountAnimationPanel(host, options = {}) {
     const windowText = tag(doc, 'span', 'ufa-anim-window');
     const filter = tag(doc, 'select', 'ufa-anim-select');
     filter.setAttribute('aria-label', 'Route or corridor to animate');
-    const filterLabel = tag(doc, 'label', 'ufa-anim-window');
-    filterLabel.textContent = 'Filter';
+    const filterLabel = tag(doc, 'label', 'ufa-anim-window ufa-anim-filter');
+    filterLabel.title = 'Narrow this strip to one route or corridor';
     filterLabel.appendChild(filter);
     controls.appendChild(playButton);
     controls.appendChild(clock);
@@ -1000,9 +1005,15 @@ export function mountAnimationPanel(host, options = {}) {
             const span = Math.max(0, runsWidthCss - THUMB_INSET * 2);
             cursor.style.left = `${THUMB_INSET + markFraction(shown, currentWindow) * span}px`;
         }
-        if (runNote) runNote.textContent = readoutInfo.runNote;
+        if (runNote) {
+            runNote.textContent = readoutInfo.runNote;
+            runNote.title = `${readoutInfo.runNote}. Each mark on the scrubber is a RUN boundary (departure and arrival), not a bus; which vehicle works which run is 2.5.0 (duties).`;
+        }
         if (readout) {
-            readout.innerHTML = readoutInfo.message + (readoutInfo.statsNote ? ` <span class="ufa-anim-note">${readoutInfo.statsNote}</span>` : '');
+            // The live line is the count; the explanation (bands, stops, the filter's scope) is the
+            // tooltip, so the card stays a control strip instead of a paragraph.
+            readout.innerHTML = readoutInfo.message;
+            readout.title = readoutInfo.statsNote ? `${readout.textContent} ${readoutInfo.statsNote}`.trim() : readout.textContent;
         }
         if (empty) {
             empty.hidden = drawable;
