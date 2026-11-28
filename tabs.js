@@ -60,9 +60,10 @@ import { dutyReport } from './duties.js';
 export const TABS = ['map', 'routes', 'stops', 'places', 'stats', 'calibration', 'demandDistribution'];
 
 // Every tab that has views, in the order its sub-view buttons appear. A tab without an entry has no
-// sub-view nav at all (Map, Stops, Places). The first entry is the view its button opens on.
+// sub-view nav at all (Map, Stops). The first entry is the view its button opens on.
 export const SUBVIEWS = {
     routes: ['capacity', 'segment', 'service', 'shifts'],
+    places: ['clusters', 'coverage'],
     stats: ['pivot', 'report', 'demand'],
     calibration: ['model', 'ridership', 'loads', 'vehicles'],
     demandDistribution: ['timing', 'days']
@@ -2390,6 +2391,13 @@ function ensurePlacesData() {
             renderPlaces(data);
             renderAnswersPeriodButtons();
             renderAnswersPeriodNote();
+            // Coverage potential is a PLACES VIEW now, not a dialog. It is still the one renderer
+            // places.js owns; the shell only asks it to paint when its sub-view is the one on screen.
+            if (_activeTab === 'places' && currentSubview() === 'coverage') {
+                import('./places.js')
+                    .then(mod => { if (seq === _answerSeq && _activeTab === 'places') mod.renderCoveragePotential(); })
+                    .catch(e => console.error('Coverage potential could not be painted:', e));
+            }
         })
         .catch((e) => {
             console.error('The Places view could not be built:', e);

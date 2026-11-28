@@ -1,8 +1,8 @@
-// animationPanel.js — 2.4.6's day animation: one scrubber, ONE canvas overlay, zero invented buses.
+// animationPanel.js — 2.4.6's day animation: one scrubber, zero invented buses, no second dot layer.
 //
-// This is the UI half of 2.4.6, and it is deliberately the whole UI half: `vehiclePositions.js` says
-// WHERE a vehicle is, `animationLayer.js` says WHICH dots reach the screen and paints them on a
-// context, and this module only arranges a scrubber, a clock, a filter and one canvas. There is no
+// This is the UI half of 2.4.6: `vehiclePositions.js` says WHERE a vehicle is, and this module arranges
+// a scrubber, a clock and a filter. It paints NO vehicle of its own: the coloured circles belong to
+// busLayer.js and the Vehicles toggle. There is no
 // arithmetic here that could disagree with the timetable, because there is no arithmetic here at
 // all: every position comes from `trackPositions(track, minute)`.
 //
@@ -27,12 +27,10 @@
 // shown honestly rather than snapped away — the window is what this panel sweeps, not a fence around
 // the app's clock.
 //
-// ONE CANVAS, ON THE MAP, AND NOTHING ELSE. `map.latLngToContainerPoint` is the projection, so the
-// canvas must be positioned in the map's own container coordinates. The overlay is additive: it is
-// `pointer-events: none` and sits above the route polylines but below the stop markers, so the map's
-// own stops and routes stay visible and clickable. No vehicle marker, no `divIcon`, no per-vehicle
-// DOM node exists anywhere in this path — a day at 2,400 stops would allocate tens of thousands of
-// them per frame.
+// NO VEHICLE DOTS HERE. The old animation canvas painted a second set of small blue dots over the
+// map. That layer is gone: with the Vehicles toggle off the map shows nothing extra, and with it on
+// it shows the busLayer circles, whose colour is the load band. The panel only reports how many
+// scheduled positions exist; it never creates a marker, a `divIcon` or a per-vehicle DOM node.
 //
 // HONEST FAILURE. Three different empty pictures are kept apart on purpose:
 //   * no routes switched on           -> "No routes are switched on…"
@@ -54,13 +52,11 @@
 // `getRoutes()` may return `visibleRoutes(state.activeDayTypeId)` from simulationBuses.js (the
 // sidebar's own list, service already resolved), bare route objects, or `{ opKey, routeKey, route,
 // service }`. `getWindow()` returns the active period's window, or omit it for the active period /
-// the whole day. The host div only needs to exist; since 2.4.7 the shell docks it UNDER the map
-// rather than floating it over the picture, so the clock is always visible and never covers the map.
-// `busControls` is an optional element (the old sidebar `#simulationPanel` — time field, +5, the
-// Vehicles toggle and the summary) that the panel ADOPTS into its controls row, so the merged surface
-// is one card and none of those controls vanished with the sidebar block. The canvas overlay never
-// lives in the host div — it is appended to the map container, so moving or restyling the host cannot
-// break it.
+// the whole day. The host div only needs to exist; the shell mounts it in the SIDEBAR beside the
+// route editor, so the clock is always visible and never covers the map.
+// `busControls` is an optional element (`#simulationPanel` — time field, +5, the Vehicles toggle and
+// the summary) that the panel ADOPTS into its controls row, so the merged surface is one card. Since
+// the owner's 2026-02-21 layout ruling that card lives in the SIDEBAR; the map keeps only the map.
 //
 // The panel returns `{ destroy, setMinute, play, pause, isPlaying, minute, refresh, element }`.
 // `minute` is the shared clock's value, not a copy, and `setMinute` clamps into the panel's window and
@@ -76,7 +72,7 @@ import { MINUTES_PER_DAY, minutesToTime } from './demandProfiles.js';
 import { DEFAULT_PERIODS, periodLength } from './periods.js';
 import { resolveService } from './operatingModel.js';
 import { buildTrack, describeTrack, trackPositions } from './vehiclePositions.js';
-import { drawVehicles, DEFAULT_THIN_PX, DEFAULT_VEHICLE_CAP } from './animationLayer.js';
+import { DEFAULT_VEHICLE_CAP } from './animationLayer.js';
 
 // The one sentence that must never scroll off this panel.
 export const PANEL_ATTRIBUTION = 'schedule + kinematics — derived positions';
@@ -94,9 +90,10 @@ const THUMB_INSET = 5;
 // The style element is shared by every mounted panel and removed only when the last one goes.
 export const PANEL_STYLE_ID = 'ufa-anim-panel-style';
 
-// The map events that move the picture under the canvas. `move` fires during a pan and `zoom` during
-// a zoom animation, so the overlay redraws mid-gesture rather than snapping at the end.
-const MAP_EVENTS = ['move', 'zoom', 'moveend', 'zoomend', 'resize', 'viewreset'];
+// The only map event this strip still listens for is a resize: it changes the width the run
+// boundary marks are laid out in. A pan or a zoom moves the picture, but the panel now paints no
+// vehicle dots of its own, so it must not repaint (or move the map) while the planner gestures.
+const MAP_EVENTS = ['resize'];
 
 const MARK_COLOURS = {
     departure: '#7cc4ff',
@@ -426,9 +423,9 @@ export function describePanel(view) {
         return {
             kind: 'outside-window',
             drawable: true,
-            message: `The clock is at <b>${clock}</b>, outside the window this animation sweeps (${windowText}). The scrubber is parked at the window edge; Play starts again at ${minutesToTime(win.startMin)}. The bus markers on the map follow the same clock.${clipNote}`,
+            message: `The clock is at <b>${clock}</b>, outside the window this animation sweeps (${windowText}). The scrubber is parked at the window edge; Play starts again at ${minutesToTime(win.startMin)}. The coloured map circles follow the same clock.${clipNote}`,
             runNote,
-            statsNote: 'The overlay draws only inside its window; the clock and the bus markers are not limited by it.'
+            statsNote: 'The scrubber sweeps only its window; the clock and the coloured map circles are not limited by it.'
         };
     }
 
@@ -442,19 +439,14 @@ export function describePanel(view) {
         };
     }
 
-    const drawn = stats && Number.isFinite(Number(stats.drawn)) ? Number(stats.drawn) : 0;
     const routesText = `${tracks.length} route${tracks.length === 1 ? '' : 's'}`;
-    const parts = drawn === 0
-        ? [`<b>${positioned}</b> vehicle position${positioned === 1 ? '' : 's'} at <b>${clock}</b> on ${routesText}, but nothing reached the screen yet: the map overlay is not available.`]
-        : [`<b>${drawn}</b> of <b>${positioned}</b> vehicle position${positioned === 1 ? '' : 's'} drawn at <b>${clock}</b> on ${routesText}.`];
-    if (stats && stats.thinned) parts.push(`${stats.thinned} thinned (two dots closer than ${DEFAULT_THIN_PX} px read as one).`);
-    if (stats && stats.capped) parts.push(`${stats.capped} over the cap of ${stats.cap}.`);
-    if (stats && stats.unprojectable) parts.push(`${stats.unprojectable} could not be projected onto the map.`);
+    const parts = [`<b>${positioned}</b> scheduled vehicle position${positioned === 1 ? '' : 's'} at <b>${clock}</b> on ${routesText}. The map's coloured circles show them only while <b>Vehicles</b> is on.`];
+    if (stats && stats.capped) parts.push(`${stats.capped} over the panel's information cap of ${stats.cap}.`);
     if (noService.length) parts.push(`No service is set for ${labelList(noService)}.`);
     // The filter is this strip's, not the map's: the bus circles come from the sidebar's route
     // switches and are not narrowed here. Say it rather than let two filters quietly disagree.
     const filterNote = view && view.filter && view.filter !== 'all'
-        ? ` The route filter narrows this strip and its dots only; the bus circles on the map follow the sidebar's route switches.`
+        ? ` The route filter narrows this strip's count and marks only; the coloured circles on the map follow the sidebar's route switches.`
         : '';
 
     return {
@@ -462,7 +454,7 @@ export function describePanel(view) {
         drawable: true,
         message: parts.join(' '),
         runNote,
-        statsNote: 'Stops are drawn by the map, never by this overlay: thinning removes vehicles, never stops. A dot is a scheduled run, not a load — boardings arrive with 2.4.3/2.4.4.' + filterNote
+        statsNote: 'The panel draws no vehicle of its own: the coloured circles are on the map, from the same clock, and a circle is a scheduled run, not a load.' + filterNote
     };
 }
 
@@ -506,7 +498,6 @@ const PANEL_CSS = `
 .ufa-anim-readout b{color:#fff;}
 .ufa-anim-empty{padding:6px 8px;border-radius:6px;background:#3a2b14;border:1px solid #7a5a1e;color:#f0d9a6;font-size:11px;}
 .ufa-anim-empty[hidden]{display:none;}
-.ufa-anim-canvas{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;z-index:450;}
 `;
 
 function tag(doc, name, className) {
@@ -560,7 +551,6 @@ export function mountAnimationPanel(host, options = {}) {
         return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_SPEED_MIN_PER_SEC;
     })();
     const cap = Number.isFinite(Number(options.cap)) ? Math.max(0, Math.floor(Number(options.cap))) : DEFAULT_VEHICLE_CAP;
-    const thinPx = Number.isFinite(Number(options.thinPx)) ? Math.max(0, Number(options.thinPx)) : DEFAULT_THIN_PX;
     const now = typeof options.now === 'function' ? options.now : () => (
         typeof performance !== 'undefined' && performance && typeof performance.now === 'function'
             ? performance.now()
@@ -659,12 +649,7 @@ export function mountAnimationPanel(host, options = {}) {
     let currentWindow = normalizeWindow(null);
     let trackCache = new Map();          // `${entry.key}|${windowKey}` -> { entry, track, summary, error }
     let currentMap = null;
-    let overlay = null;
-    let overlayCtx = null;
-    let overlayContainer = null;
     let overlayWidth = 0;
-    let positionPatched = false;
-    let containerOriginalPosition = '';
     let runsDirty = true;
     let runsHeightCss = 0;
     let runsWidthCss = 0;
@@ -706,66 +691,18 @@ export function mountAnimationPanel(host, options = {}) {
             const size = map.getSize();
             if (size) { width = Number(size.x) || 0; height = Number(size.y) || 0; }
         }
-        if ((!width || !height) && overlayContainer) {
-            width = width || Number(overlayContainer.clientWidth) || 0;
-            height = height || Number(overlayContainer.clientHeight) || 0;
+        const container = map && typeof map.getContainer === 'function' ? map.getContainer() : null;
+        if ((!width || !height) && container) {
+            width = width || Number(container.clientWidth) || 0;
+            height = height || Number(container.clientHeight) || 0;
         }
         if (!width || !height) {
-            const box = overlayContainer && typeof overlayContainer.getBoundingClientRect === 'function'
-                ? overlayContainer.getBoundingClientRect()
+            const box = container && typeof container.getBoundingClientRect === 'function'
+                ? container.getBoundingClientRect()
                 : null;
             if (box) { width = width || Number(box.width) || 0; height = height || Number(box.height) || 0; }
         }
         return { width: Math.max(0, Math.round(width)), height: Math.max(0, Math.round(height)) };
-    }
-
-    function mapZoom() {
-        const map = resolveMap();
-        const zoom = map && typeof map.getZoom === 'function' ? Number(map.getZoom()) : 12;
-        return Number.isFinite(zoom) ? zoom : 12;
-    }
-
-    // One canvas, in the map's own container coordinate system, so `latLngToContainerPoint` and the
-    // canvas agree by construction. It is the container rather than a Leaflet pane on purpose: a pane
-    // is translated while panning, and the projection is not, so a pane-anchored canvas would drift a
-    // pane's worth of pixels. A Leaflet container is already positioned — relative, or absolute as the
-    // app's #map is; the patch below is only for a container the browser computes as static, and it is
-    // reverted on destroy.
-    //
-    // During Leaflet's ~250 ms zoom ANIMATION the projection is the pre-zoom one while the tiles are
-    // scaled on screen, so dots can sit a few pixels out until `zoom`/`zoomend`; every one of those
-    // events redraws, so the error lasts exactly as long as the animation and never accumulates.
-    function ensureOverlay() {
-        if (overlay) return overlay;
-        const map = resolveMap();
-        if (!map || typeof map.getContainer !== 'function') return null;
-        const container = map.getContainer();
-        if (!container || typeof container.appendChild !== 'function') return null;
-        const containerDoc = container.ownerDocument || doc;
-
-        const canvas = tag(containerDoc, 'canvas', 'ufa-anim-canvas');
-        canvas.setAttribute('aria-hidden', 'true');
-        if (canvas.style) canvas.style.pointerEvents = 'none';   // belt and braces with the CSS
-
-        // The container may be positioned by a stylesheet rather than inline: the app's #map is
-        // absolute in styles.css. Patching on the inline value alone rewrote that to relative and
-        // collapsed the map to zero height. Judge the position the browser actually computed.
-        const view = containerDoc.defaultView;
-        const computed = view && typeof view.getComputedStyle === 'function'
-            ? view.getComputedStyle(container)
-            : null;
-        const effectivePosition = computed ? computed.position : (container.style.position || '');
-        if (container.style && (!effectivePosition || effectivePosition === 'static')) {
-            containerOriginalPosition = container.style.position || '';
-            container.style.position = 'relative';
-            positionPatched = true;
-        }
-        container.appendChild(canvas);
-        overlay = canvas;
-        overlayContainer = container;
-        overlayCtx = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
-        attachMapHandlers();
-        return canvas;
     }
 
     function attachMapHandlers() {
@@ -785,11 +722,9 @@ export function mountAnimationPanel(host, options = {}) {
         mapHandlersAttached = false;
     }
 
-    // Leaflet measured the map before this card took its strip out of the panel (or before the card
-    // grew a line), so its cached size can be taller than the box. Docking the card is a layout change
-    // Leaflet cannot see; without this the overlay canvas and the map pane keep the old height and
-    // the bottom of the picture is clipped. Called on mount, when the card's box changes and after a
-    // refresh; a no-op when the sizes already agree, and a no-op on a map without Leaflet's API.
+    // Moving the playback card out of the map panel is a layout change Leaflet cannot see: its cached
+    // size can still be the old, shorter box. Reconcile it on mount and after a resize; a no-op when
+    // the sizes already agree, and a no-op on a map without Leaflet's API.
     function syncMapSize() {
         const map = resolveMap();
         if (!map || typeof map.getSize !== 'function' || typeof map.invalidateSize !== 'function'
@@ -959,16 +894,6 @@ export function mountAnimationPanel(host, options = {}) {
     }
 
     // ── Drawing ─────────────────────────────────────────────────
-    function project(position) {
-        const map = resolveMap();
-        if (!map || typeof map.latLngToContainerPoint !== 'function') return null;
-        const point = map.latLngToContainerPoint([position.lat, position.lon]);
-        if (!point) return null;
-        const x = Number(point.x);
-        const y = Number(point.y);
-        return Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null;
-    }
-
     function paintRunMarks(boundary) {
         if (!runsCanvas) return;
         const cssWidth = Math.max(0, Math.round(runsCanvas.clientWidth || overlayWidth || 600));
@@ -1024,28 +949,9 @@ export function mountAnimationPanel(host, options = {}) {
 
     function render() {
         if (destroyed) return;
-        ensureOverlay();
         const map = resolveMap();
         const size = mapSize();
         overlayWidth = size.width;
-
-        if (overlay) {
-            const dpr = devicePixelRatio();
-            const px = Math.max(1, Math.round(size.width * dpr));
-            const py = Math.max(1, Math.round(size.height * dpr));
-            if (overlay.width !== px || overlay.height !== py) {
-                overlay.width = px;
-                overlay.height = py;
-            }
-            if (overlay.style) {
-                overlay.style.width = `${size.width}px`;
-                overlay.style.height = `${size.height}px`;
-            }
-            if (overlayCtx) {
-                if (typeof overlayCtx.setTransform === 'function') overlayCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-                if (typeof overlayCtx.clearRect === 'function') overlayCtx.clearRect(0, 0, size.width, size.height);
-            }
-        }
 
         const items = activeTracks();
         const tracks = items.map(item => ({
@@ -1074,27 +980,19 @@ export function mountAnimationPanel(host, options = {}) {
             }
         }
 
-        const canDraw = Boolean(
-            overlayCtx && map && typeof map.latLngToContainerPoint === 'function'
-            && size.width > 0 && size.height > 0
-        );
-        if (canDraw) {
-            // The engine decides what reaches the screen: overlap thinning first, then the cap. Stops
-            // are never drawn here, so thinning can only ever remove vehicles.
-            lastStats = drawVehicles(overlayCtx, positions, {
-                zoom: mapZoom(),
-                cap,
-                project,
-                thinPx
-            });
-        } else if (positions.length) {
-            lastStats = {
-                candidates: positions.length, filtered: 0, unprojectable: 0,
-                thinned: 0, capped: 0, drawn: 0, cap, stopsDrawn: 0
-            };
-        } else {
-            lastStats = null;
-        }
+        // This strip draws NO vehicle of its own. The coloured circles belong to busLayer and follow
+        // the Vehicles toggle; the panel only reports how many scheduled positions the engine found,
+        // so a planner cannot mistake a dot on this strip for a second vehicle layer.
+        lastStats = positions.length ? {
+            candidates: positions.length,
+            filtered: 0,
+            unprojectable: 0,
+            thinned: 0,
+            capped: 0,
+            drawn: 0,
+            cap,
+            stopsDrawn: 0
+        } : null;
 
         // The marks are derived from the same tracks, so they are recomputed only when the tracks,
         // the window or the map size can have changed — not once per animation frame.
@@ -1291,15 +1189,6 @@ export function mountAnimationPanel(host, options = {}) {
         filter.removeEventListener('change', onFilterChange);
         detachMapHandlers();
 
-        removeNode(overlay);
-        overlay = null;
-        overlayCtx = null;
-        if (positionPatched && overlayContainer && overlayContainer.style) {
-            overlayContainer.style.position = containerOriginalPosition;
-            positionPatched = false;
-        }
-        overlayContainer = null;
-
         removeNode(root);
         removeStyleIfLast(doc, style);
 
@@ -1313,7 +1202,7 @@ export function mountAnimationPanel(host, options = {}) {
 
     const handle = {
         element: root,
-        get canvas() { return overlay; },
+        get canvas() { return null; },
         get minute() { return simulationMinute(); },
         get window() { return { ...currentWindow }; },
         get playing() { return playing; },
@@ -1339,10 +1228,9 @@ export function mountAnimationPanel(host, options = {}) {
     writeClock(Number.isFinite(requested) ? clampMinute(requested, currentWindow) : currentWindow.startMin);
     playhead = simulationMinute();
     unsubscribeClock = onSimulationMinute(onClockChange);
-    ensureOverlay();
-    // The card now occupies its strip under the map; Leaflet measured the full panel height before
-    // that. Reconcile BEFORE the first paint so the canvas is sized to the docked map, then the
-    // ResizeObserver keeps it honest when the card's height moves.
+    attachMapHandlers();
+    // Moving the card into the sidebar changes the map's own box (the map text column is narrower).
+    // Reconcile BEFORE the first paint, then the resize handler keeps it honest.
     syncMapSize();
     render();
 

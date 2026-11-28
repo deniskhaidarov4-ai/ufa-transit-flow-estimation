@@ -1,12 +1,11 @@
 // simulationPanel.js — the bus layer of the ONE playback surface, and the controls that drive it.
 //
 // Owner, 2026-02-19: "Can we put the simulation time selector on the sidebar? And synchronize the
-// routes." Owner, 2.4.7: two scrubbing surfaces over one day were showing two answers, so the sidebar
-// block (time field, +5, Vehicles toggle, summary) moved INTO the map's playback card. The element
-// and this module are unchanged in what they do: they read simulationClock, ask simulationBuses
-// where the vehicles are, and hand the result to the map layer. animationPanel.js adopts the
-// #simulationPanel element into its controls row (options.busControls), so there is one card, one
-// minute and one set of controls; neither surface owns the minute privately.
+// routes." Owner, 2026-02-21: the animation controls belong in the sidebar, beside the route editor.
+// #simulationPanel (time field, +5, Vehicles toggle, summary) is mounted there, and animationPanel.js
+// adopts that same element into its controls row (options.busControls), so there is one card, one
+// minute and one set of controls. This module reads simulationClock, asks simulationBuses where the
+// vehicles are, and hands the result to the map layer; neither surface owns the minute privately.
 //
 // The panel is deliberately thin: no arithmetic here, so what is drawn cannot disagree with the
 // timetable or with the animation overlay — both are asked the same minute.
@@ -23,6 +22,11 @@ import { escapeHtml } from './utils.js';
 
 let layerApi = null;
 let enabled = false;
+// Focus is this module's own state, NOT a property written onto the imported module namespace:
+// a namespace object is sealed, so `api._focused = true` threw inside the promise and every later
+// refresh fitted the view again — the map appeared to drift along a trajectory while the circles
+// moved. One local flag, set once per switch-on, keeps the viewport still.
+let focusedOnce = false;
 let lastResult = { buses: [], drawn: [], withoutService: [], routeCount: 0 };
 
 async function loadLayer() {
@@ -77,8 +81,8 @@ function paintSummary(summary, html) {
 }
 
 // Playback publishes a whole minute up to 30 times a second. Scanning the network and rebuilding
-// Leaflet markers at that rate would be the animation's cost, not the planner's: the canvas overlay
-// stays at the full rate, this layer follows at a 100 ms floor. Nothing is dropped — a trailing
+// Leaflet markers at that rate would be the animation's cost, not the planner's: the coloured circle
+// layer follows at a 100 ms floor. Nothing is dropped — a trailing
 // refresh always lands the latest minute, so a paused clock or a toggle never looks stale.
 const REFRESH_FLOOR_MS = 100;
 let lastRefreshAt = -Infinity;
@@ -116,9 +120,9 @@ function refreshNow() {
         const drawn = api.drawBuses('simulation', lastResult.buses, { loadOf: bus => bus.load });
         // Focus once, when the layer first puts something on the map: later the planner is
         // probably panning, and yanking the view every five minutes is unusable.
-        if (drawn && !api._focused) {
+        if (drawn && !focusedOnce) {
             api.focusOnPoints(lastResult.buses);
-            api._focused = true;
+            focusedOnce = true;
         }
     });
 }
@@ -148,12 +152,14 @@ export function setSimulationEnabled(next) {
     const { toggle } = elements();
     if (toggle) toggle.textContent = enabled ? '🚌 Vehicles: on' : '🚌 Vehicles: off';
     if (!enabled) {
+        focusedOnce = false;
         loadLayer().then(api => {
-            if (api) { api.clearBuses('simulation'); api._focused = false; }
+            if (api) api.clearBuses('simulation');
         });
     } else {
-        // A fresh switch-on should show the planner where the buses are.
-        loadLayer().then(api => { if (api) api._focused = false; });
+        // A fresh switch-on should show the planner where the buses are — once. From then on the
+        // viewport belongs to the planner; moving circles must never move the map under them.
+        focusedOnce = false;
     }
     refreshSimulation();
 }

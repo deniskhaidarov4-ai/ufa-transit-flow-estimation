@@ -272,7 +272,7 @@ export function computeRawOD() {
     return result;
 }
 
-function renderCoveragePotential() {
+export function renderCoveragePotential() {
     const container = document.getElementById('coveragePotentialContainer');
     const summaryEl = document.getElementById('coveragePotentialSummary');
     const footerEl = document.getElementById('coveragePotentialFooter');
@@ -342,12 +342,9 @@ function renderCoveragePotential() {
     });
 }
 
-export function openCoveragePotentialModal() {
-    renderCoveragePotential();
-    document.getElementById('coveragePotentialModal').classList.add('show');
-}
-window.openCoveragePotentialModal = openCoveragePotentialModal;
-// Backwards-compatible alias for older bookmarks/console snippets.
-window.openNetworkDemandModal = openCoveragePotentialModal;
+// Coverage potential is a Places sub-view now (Places › Coverage potential). There is no dialog to
+// open: the shell asks this one renderer to paint into the sub-view's ids. A console shortcut is kept
+// because bookmarks and screenshots still use it, but it paints the view rather than opening a modal.
+window.openCoveragePotential = renderCoveragePotential;
 window.computePlaces = computePlaces;
 window.computeRawOD = computeRawOD;

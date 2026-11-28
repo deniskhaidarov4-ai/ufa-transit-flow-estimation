@@ -32,7 +32,7 @@
 <body>
 <h1>2.4.6 — animation panel</h1>
 <div class="sub">Mounts <code>animationPanel.js</code> against a fake map and a fabricated four-stop route, then proves the
-scrubber drives the clock, the positions follow the minute, one canvas receives the dots, and destroy leaves nothing behind.
+scrubber drives the clock, the scheduled positions follow the minute, the panel paints NO dots of its own, and destroy leaves nothing behind.
 No Leaflet, no model numbers: this page is about the panel, not the timetable.</div>
 <div id="summary" class="summary wait">Loading…</div>
 <table><thead><tr><th>Check</th><th>Result</th><th>Detail</th></tr></thead><tbody id="rows"></tbody></table>
@@ -255,7 +255,6 @@ function mountOptions(extra = {}) {
 }
 
 function grabElements() {
-    overlay = document.querySelector('.ufa-anim-canvas');
     scrub = host.querySelector('.ufa-anim-scrub');
     runsCanvas = host.querySelector('.ufa-anim-runs');
     clockText = host.querySelector('.ufa-anim-clock');
@@ -291,15 +290,12 @@ async function run() {
         return `label: ${label.textContent}`;
     });
 
-    await record('one canvas overlay is added to the map container and nothing else', () => {
-        const canvases = document.querySelectorAll('.ufa-anim-canvas');
-        assert(canvases.length === 1, `expected one overlay canvas, found ${canvases.length}`);
-        assert(overlay && overlay.parentNode === map.container, 'the canvas must live in the map container (so latLngToContainerPoint lines up)');
-        assert(getComputedStyle(overlay).pointerEvents === 'none', 'the overlay must not swallow map clicks');
-        assert(map.container.children.length === 1, `the map must gain nothing but the canvas, gained ${map.container.children.length - 1} element(s)`);
+    await record('the panel adds NO canvas or marker to the map', () => {
+        assert(document.querySelectorAll('.ufa-anim-canvas').length === 0, 'the blue-dot overlay canvas is gone');
+        assert(map.container.children.length === 0, `the map container must gain no drawing layer, gained ${map.container.children.length} element(s)`);
         assert(document.querySelectorAll('.leaflet-marker-icon, .leaflet-div-icon').length === 0, 'no per-vehicle marker may exist');
-        const rect = overlay.getBoundingClientRect();
-        return `${rect.width}×${rect.height} canvas, z-index ${getComputedStyle(overlay).zIndex}`;
+        assert(handle.canvas === null, 'the panel handle must not pretend to own a vehicle canvas');
+        return 'no canvas, no marker: coloured circles are busLayer only';
     });
 
     await record('a map positioned by CSS keeps its position and its height', () => {
@@ -311,10 +307,14 @@ async function run() {
         return `inline position left empty; ${Math.round(rect.width)}×${Math.round(rect.height)} box survives the mount`;
     });
 
-    await record('the overlay canvas receives the vehicle dots', () => {
-        const calls = paintedFor(overlay);
-        assert(calls.arc.length > 0, 'no arc() call reached the overlay canvas');
-        return `${calls.arc.length} dot(s) painted at mount`;
+    await record('the panel reports positions and paints no dot of its own', () => {
+        assert(handle.stats && handle.stats.candidates > 0, 'the panel must know a vehicle is out at 07:00');
+        assert(handle.stats.drawn === 0, 'the panel must draw zero vehicles');
+        const readout = host.querySelector('.ufa-anim-readout');
+        assert(/scheduled vehicle position/.test(readout.textContent), 'the readout must say positions, not screen dots');
+        assert(/Vehicles/.test(readout.innerHTML), 'and point to the map toggle that owns the circles');
+        assert(paintedFor(runsCanvas).arc.length === 0, 'no arc may reach the run-mark canvas either');
+        return `${handle.stats.candidates} position(s) reported, 0 painted`;
     });
 
     await record('run boundaries are marked on the scrubber as runs, not buses', () => {
@@ -331,27 +331,26 @@ async function run() {
         return `${ticks.length - 1} boundary hairlines · "${note.slice(0, 64)}…"`;
     });
 
-    await record('a map pan redraws the frames it moved', async () => {
-        const before = paintedFor(overlay).arc.length;
+    await record('a map pan neither repaints the strip nor moves the map', async () => {
+        const marksBefore = paintedFor(runsCanvas).fillRect.length;
         map.fire('move');
         await frame();
-        assert(paintedFor(overlay).arc.length > before, 'moving the map must trigger a redraw');
-        return 'redrawn on move';
+        assert(map.listenerCount() === 1, `the panel may listen only for resize, listens to ${map.listenerCount()}`);
+        assert(paintedFor(runsCanvas).fillRect.length === marksBefore, 'a pan must not trigger a repaint');
+        assert(document.querySelectorAll('.ufa-anim-canvas').length === 0, 'a pan must not create a dot layer');
+        return 'pan ignored; only resize redraws the marks';
     });
 
-    const startArcs = paintedFor(overlay).arc.slice();
-
-    await record('the scrubber moves the clock and the dots with it', async () => {
-        paintedFor(overlay).arc.length = 0;
+    await record('the scrubber moves the clock and the positions it reports', async () => {
+        const startPositions = handle.stats ? handle.stats.candidates : 0;
         scrub.value = '430';
         scrub.dispatchEvent(new Event('input', { bubbles: true }));
         await frame();
         assert(near(handle.minute, 430), `minute must follow the scrubber, got ${handle.minute}`);
         assert(clockText.textContent === '07:10', `clock must read 07:10, reads ${clockText.textContent}`);
-        const moved = paintedFor(overlay).arc;
-        assert(moved.length === 1, `one vehicle is out at 07:10, got ${moved.length}`);
-        assert(!(near(moved[0].x, startArcs[0].x) && near(moved[0].y, startArcs[0].y)), 'the vehicle must have moved between 07:00 and 07:10');
-        return `07:00 → (${startArcs[0].x.toFixed(1)}, ${startArcs[0].y.toFixed(1)}) · 07:10 → (${moved[0].x.toFixed(1)}, ${moved[0].y.toFixed(1)})`;
+        assert(handle.stats && handle.stats.candidates === 1, `one vehicle is out at 07:10, got ${handle.stats ? handle.stats.candidates : 'none'}`);
+        assert(handle.stats.drawn === 0, 'still zero dots painted by the panel');
+        return `07:00 → ${startPositions} position(s) · 07:10 → 1 position, 0 drawn`;
     });
 
     await record('play runs the clock forward, pause stops it, and both say which one is on', async () => {
@@ -387,27 +386,27 @@ async function run() {
         return 'paused by the scrubber at 07:50';
     });
 
-    await record('destroy removes the canvas, the listeners and the note style, and can run twice', async () => {
+    await record('destroy removes the controls, listeners and note style, and can run twice', async () => {
         const styleBefore = document.getElementById('ufa-anim-panel-style');
         assert(styleBefore, 'the panel must have added its own style sheet');
         handle.destroy();
         await frame();
-        assert(document.querySelectorAll('.ufa-anim-canvas').length === 0, 'the overlay canvas must be gone');
+        assert(document.querySelectorAll('.ufa-anim-canvas').length === 0, 'no dot layer may remain');
         assert(map.container.children.length === 0, 'the map container must be left as it was found');
         assert(host.children.length === 0, 'the host must be emptied');
         assert(map.listenerCount() === 0, `every map listener must be removed, ${map.listenerCount()} left`);
         assert(document.getElementById('ufa-anim-panel-style') === null, 'the style sheet must go with the last panel');
         handle.destroy();
         assert(host.children.length === 0, 'destroying twice must be a no-op');
-        return 'canvas, listeners, style and panel removed; second destroy safe';
+        return 'controls, listeners, style and panel removed; second destroy safe';
     });
 
     await record('the panel can be mounted again after destroy', async () => {
         mount();
         await frame();
-        assert(document.querySelectorAll('.ufa-anim-canvas').length === 1, 'a fresh mount must bring its canvas back');
+        assert(document.querySelectorAll('.ufa-anim-canvas').length === 0, 'a remount must not create a dot layer');
         assert(host.querySelector('.ufa-anim-panel'), 'and its controls');
-        assert(paintedFor(overlay).arc.length > 0, 'and paint again');
+        assert(handle.stats && handle.stats.drawn === 0, 'and paint no vehicle');
         handle.destroy();
         assert(document.querySelectorAll('.ufa-anim-canvas').length === 0, 'and clean up again');
         return 'remounted and destroyed cleanly';

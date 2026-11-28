@@ -11,7 +11,6 @@ import { loadBaselineGrid, computeEffectiveGrids } from './baseline.js';
 import { initAuth, saveState, loadWorkspaceList } from './firebase.js';
 import { updateUI, syncSlidersToDOM, populateGlobalCalibration, updateCalibSummary, toggleSection } from './ui.js';
 import { openMatrixModal } from './matrix.js';
-import { openCoveragePotentialModal } from './places.js';
 import './diagnostics.js';
 import { backfillPopulationFromJSON, showPopulationErrorBanner } from './network.js';
 import './voronoi.js';
@@ -365,10 +364,6 @@ document.getElementById('openVehicleEditorBtn')?.addEventListener('click', openV
 // The sidebar clock and the vehicles it draws. Created here, after the map exists, because it
 // needs Leaflet — which it loads lazily so the editors stay map-free.
 initSimulationPanel();
-document.getElementById('openCoveragePotentialBtn')?.addEventListener('click', openCoveragePotentialModal);
-document.getElementById('closeCoveragePotentialBtn')?.addEventListener('click', () => {
-    document.getElementById('coveragePotentialModal').classList.remove('show');
-});
 document.getElementById('renameWorkspaceBtn')?.addEventListener('click', window.renameWorkspace);
 document.getElementById('forkWorkspaceBtn')?.addEventListener('click', window.forkWorkspace);
 document.getElementById('newWorkspaceBtn')?.addEventListener('click', window.createEmptyWorkspace);

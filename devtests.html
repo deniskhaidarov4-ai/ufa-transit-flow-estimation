@@ -4196,18 +4196,18 @@ async function tabShellSuites() {
         return `${counts.length} switches, #map always 1`;
     });
 
-    // One clock, one surface: the simulation controls used to sit in the sidebar while a second
-    // animation card floated over the map with its own scrubber, so the two could disagree about what
-    // time it was. The controls now live IN the card, and the card is docked in the map panel.
-    check('tab shell', 'one clock: the simulation controls live in the map’s animation card, not the sidebar', () => {
+    // One clock, one surface. The OWNER's layout ruling (2026-02-21): the animation controls live
+    // in the SIDEBAR, beside the route editor; the map keeps only the map. The card is still the one
+    // playback surface — moving it must not create a second scrubber or a second clock.
+    check('tab shell', 'one clock: the animation controls live in the sidebar, not in the map panel', () => {
         const host = productDoc.getElementById('animationPanelHost');
         const field = productDoc.getElementById('simulationTimeInput');
         const summary = productDoc.getElementById('simulationSummary');
         assert(host && field && summary, 'the animation host or a simulation control is missing');
         assert(host.querySelector('#simulationTimeInput'), 'the time field is not in the animation card');
         assert(host.querySelector('#simulationSummary'), 'the vehicles summary is not in the animation card');
-        assert(!productDoc.getElementById('sidebar')?.contains(field), 'the time field is still in the sidebar');
-        assert(productDoc.getElementById('tabPanel-map')?.contains(host), 'the animation card is not docked in the map panel');
+        assert(productDoc.getElementById('sidebar')?.contains(host), 'the animation card is not in the sidebar');
+        assert(!productDoc.getElementById('tabPanel-map')?.contains(host), 'the animation card is still docked in the map panel');
         // One minute, not two copies: writing the clock and reading it back is the whole contract the
         // two surfaces share.
         const before = simulationMinute();
@@ -4453,6 +4453,29 @@ async function tabShellSuites() {
         assert(before === false,
             'the diagnostics ladder hides proposed (design) rows by default, so their coverage cannot be judged');
         return 'proposed rows shown by default · the filter still works both ways';
+    });
+
+    // Coverage potential is a Places view now: one renderer, one sub-view, no dialog and no
+    // sidebar shortcut duplicating it.
+    check('tab shell', 'Places carries the clusters and the coverage potential as views, not a dialog', () => {
+        applyTab(stage, 'places');
+        const nav = stage.querySelector('#tabPanel-places [data-subview-group="places"]');
+        assert(nav, 'Places has no sub-view group');
+        const buttons = [...nav.querySelectorAll('.subview-btn')].map((b) => b.dataset.subview);
+        assert(buttons.join(',') === 'clusters,coverage', `Places views: ${buttons.join(',')}`);
+        assert(SUBVIEWS.places.join(',') === buttons.join(','), 'SUBVIEWS.places disagrees with the page');
+        assert(SUBVIEW_DEFAULTS.places === 'clusters', 'Places does not open on its clusters');
+        assert(stage.querySelector('#placeTableHost')?.closest('.subview-panel')?.dataset.subview === 'clusters',
+            'the place table is not in the Place clusters view');
+        assert(stage.querySelector('#coveragePotentialContainer')?.closest('.subview-panel')?.dataset.subview === 'coverage',
+            'the coverage matrix is not in the Coverage potential view');
+        assert(!productDoc.querySelector('#coveragePotentialModal'), 'the coverage modal still exists');
+        assert(!productDoc.querySelector('#openCoveragePotentialBtn'), 'the sidebar still carries a Coverage Potential button');
+        applySubview(stage, 'places', 'coverage');
+        const active = [...stage.querySelectorAll('#tabPanel-places .subview-panel.is-active')].map((panel) => panel.dataset.subview);
+        assert(active.join(',') === 'coverage', `after switching to coverage the active panels are ${active.join(',')}`);
+        applySubview(stage, 'places', 'clusters');
+        return `${buttons.join(' · ')} · no modal, no sidebar shortcut`;
     });
 
     // Ruling 5: three Stats views and the two filters, with the control saying what it hides.
