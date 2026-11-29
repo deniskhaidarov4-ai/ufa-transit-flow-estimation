@@ -896,6 +896,26 @@ check('a split tail that still spans over 240 min is given its own lunch', () =>
     });
 });
 
+check('block and bus ids stay dense when the service-end trim removes a late block', () => {
+    return withFixture({ 'sA||sB': 120, 'sB||sA': 125 }, () => {
+        // A long half-loop with a 60-min headway. The meal moves push the last departures past the
+        // 16:40 service end, so trimBlocksAtServiceEnd() deletes a block entirely. Before the final
+        // renumber this left the table reading ... B12, B17: four buses appeared to be missing.
+        const report = dutyReport(loopRoute(), { mode: 'headway', headwayMin: 60, span: [240, 1000] },
+            { reliefStops: [], shiftToleranceMin: 0 });
+        assert.ok((report.verdict.notes || []).some(note => /removed/.test(note)),
+            'this fixture must actually exercise the service-end trim');
+        const ids = report.blocks.map(block => block.id);
+        assert.deepEqual(ids, ids.map((_, index) => 'B' + (index + 1)),
+            'block ids must be a dense chronological sequence: ' + ids.join(', '));
+        assert.deepEqual(report.blocks.map(block => block.busId), ids.map((_, index) => 'V' + (index + 1)),
+            'bus ids must stay in step with their blocks');
+        assert.equal(report.duties.every(duty => ids.includes(duty.block) && duty.busIds.every(id => report.blocks.some(block => block.busId === id))),
+            true, 'a duty must name an existing block and bus');
+        return `${ids.length} dense blocks after a late block was removed`;
+    });
+});
+
 check('two lunches at ONE end stop use two separate stands, never the same stand twice', () => {
     return withFixture(TIMES, () => {
         // The loop calls at sA but sB is not an end stop. A day over 510 min owes two lunches. The

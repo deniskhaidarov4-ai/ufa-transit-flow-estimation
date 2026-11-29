@@ -2730,6 +2730,24 @@ function cutFinalRunAtCompliantBoundary(block, route, limits) {
     };
 }
 
+// Block and bus ids are labels for HUMANS, not engine keys. They are assigned before the last
+// service-end trim, which can remove whole one-run blocks; without this pass the table would show
+// B12 and then B17 with no B13-B16, as if four buses had gone missing. Every removal path ends
+// here, so the displayed sequence is always dense and chronological. Renaming an id in a note the
+// report already wrote keeps the advice attached to the block it is actually about.
+function renumberBlocksDense(blocks) {
+    const map = new Map();
+    const list = Array.isArray(blocks) ? blocks : [];
+    list.forEach((block, index) => {
+        if (!block) return;
+        const oldId = block.id;
+        block.id = 'B' + (index + 1);
+        block.busId = 'V' + (index + 1);
+        if (oldId && oldId !== block.id) map.set(oldId, block.id);
+    });
+    return map;
+}
+
 /**
  * Everything 2.5.0 has to say about one route's day: the runs, which bus works them, which driver
  * works each duty, the hours that costs, and why any of it is illegal.
@@ -2894,6 +2912,13 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
         const trimmed = trimBlocksAtServiceEnd(blocks, latestEndMinute, route);
         blocks = trimmed.blocks;
         if (trimmed.runs) relief.notes.push(...trimmed.notes);
+    }
+    // The trim can delete a late one-run block, so the pre-trim B/V ids are no longer a readable
+    // sequence. Renumber after it and before duties/cuts capture a block id.
+    const blockIdRename = renumberBlocksDense(blocks);
+    if (blockIdRename.size) {
+        relief.notes = relief.notes.map(note => String(note).replace(/\bB\d+\b/g,
+            id => blockIdRename.get(id) || id));
     }
     // The final safety valve: if a generated day still breaks the continuous-driving ceiling plus
     // the legal-exception tolerance, cut its final run at the last boundary that complies. The cut
