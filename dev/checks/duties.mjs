@@ -233,6 +233,34 @@ check('a driver does not change buses at the same clock minute', () => {
     return 'two buses at 420 → 2 duties; one bus at 420 → 1 duty of 2 parts';
 });
 
+check('continuing on ANOTHER bus is a relief: designated stop and lunch-length stand', () => {
+    // The driver ends at sA at 360 and another bus leaves sA at 405: a 45-min stand. Staying on
+    // one bus is a rest; changing buses is a relief, so it needs a designated relief point too.
+    const first = timedRun('R1', 300, [60]);
+    first.stopTimes[1].stopId = 'sA';
+    first.endStopId = 'sA';
+    const second = timedRun('R2', 405, [60]);
+    const blocks = [makeBlock('B1', 'V1', [first]), makeBlock('B2', 'V2', [second])];
+    const restOnly = buildDuties(blocks, { restStops: ['sA'], reliefStops: [], shiftToleranceMin: 0 },
+        { serviceMode: 'headway' });
+    assert.equal(restOnly.duties.length, 2,
+        `a rest stop alone cannot hand a driver to another bus, got ${restOnly.duties.length} duty`);
+    const relieved = buildDuties(blocks, { restStops: ['sA'], reliefStops: ['sA'], shiftToleranceMin: 0 },
+        { serviceMode: 'headway' });
+    assert.equal(relieved.duties.length, 1,
+        `a designated relief stop with 45 min must join, got ${relieved.duties.length} duties`);
+    const shortBus = timedRun('R2', 380, [60]);
+    const shortRelief = buildDuties([makeBlock('B1', 'V1', [first]), makeBlock('B2', 'V2', [shortBus])],
+        { restStops: ['sA'], reliefStops: ['sA'], shiftToleranceMin: 0 }, { serviceMode: 'headway' });
+    assert.equal(shortRelief.duties.length, 2,
+        `a 20-min stand is too short for a relief, got ${shortRelief.duties.length} duty`);
+    const sameBus = buildDuties([makeBlock('B1', 'V1', [first, shortBus])],
+        { restStops: ['sA'], reliefStops: [], shiftToleranceMin: 0 }, { serviceMode: 'headway' });
+    assert.equal(sameBus.duties.length, 1,
+        `the same bus may rest 20 min and continue, got ${sameBus.duties.length} duties`);
+    return 'rest-only bus change → 2; relief + 45 min → 1; 20-min bus change → 2; same bus 20 min → 1';
+});
+
 check('the planner refuses a join that would push the continuous clock over the limit', () => {
     // 200 + 200 driving minutes with only a 5-min gap: every other limit passes, but the driver
     // would reach 400 min without a 10-min reset. The rest-aware plan must open a second duty.

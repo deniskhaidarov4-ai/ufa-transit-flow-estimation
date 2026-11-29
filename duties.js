@@ -1517,9 +1517,11 @@ export function buildDuties(blocks, rules = {}, options = {}) {
         ? options.serviceMode !== 'timetable'
         : options.serviceMode === 'headway' || options.serviceMode === 'fleet';
     // THE REST-AWARE PLAN (owner, 2026-02-24). A generated service is planned from its RUNS, not
-    // block by block: a driver may work a run of one bus, rest at a rest stop, and work a run of
-    // another bus. That is what lets the engine prefer a daytime rest over inventing a short evening
-    // shift, and it is why one block can stay one vehicle while its driver changes.
+    // block by block: a driver may work a run of one bus, rest at a rest stop, and continue on the
+    // SAME bus. Continuing on ANOTHER bus is a driver RELIEF: it additionally needs a designated
+    // relief stop and a stand at least `lunchMinMin` long. That is what lets the engine prefer a
+    // daytime rest over inventing a short evening shift, and it is why one block can stay one
+    // vehicle while its driver changes.
     const restStopSet = new Set(restStopsInForce(options.route, limits, options.routeKey));
     const optimizeRest = generated && options.optimizeRest !== false && restStopSet.size > 0;
     const list = (Array.isArray(blocks) ? blocks : [])
@@ -1619,8 +1621,9 @@ export function buildDuties(blocks, rules = {}, options = {}) {
     //     ADJACENT duties, so a daytime gap with a short duty in between was invisible and the
     //     evening always became a new short shift. This pass plans from the runs themselves: a
     //     driver may take any run that starts where the previous one ended, after a rest of up to
-    //     maxRestBetweenPartsMin at a rest stop, on the same bus or another one. Rest is off-duty
-    //     time; the shift clock counts the parts and the ordinary stands, not the rest.
+    //     maxRestBetweenPartsMin at a rest stop. Staying on the same bus is a rest; moving to another
+    //     bus is a relief and needs a designated relief stop and a lunch-length stand. Rest is
+    //     off-duty time; the shift clock counts the parts and the ordinary stands, not the rest.
     if (optimizeRest) {
         const rows = [];
         for (const block of list) {
@@ -1688,6 +1691,25 @@ export function buildDuties(blocks, rules = {}, options = {}) {
             }
             return false;
         };
+        // Continuing on ANOTHER bus is a driver RELIEF, not an ordinary rest: it needs a
+        // designated relief stop and a stand at least as long as a lunch. Resting and staying on
+        // the SAME bus is the rest-stop case and needs neither. The distinction matters because a
+        // rest stop is wherever a split shift may pause, while a relief point is where a driver may
+        // actually hand a bus over.
+        const busChangeLegal = (previous, part, gap) => {
+            if (!previous || !previous.blockId || !part.blockId || previous.blockId === part.blockId) return true;
+            return isReliefStop(part.fromStopId, limits)
+                && seconds(gap) >= seconds(limits.lunchMinMin);
+        };
+        const crossBusIllegal = (duty) => {
+            for (let i = 1; i < duty.parts.length; i++) {
+                const previous = duty.parts[i - 1];
+                const part = duty.parts[i];
+                const gap = Number(part.startMinute) - Number(previous.endMinute);
+                if (!busChangeLegal(previous, part, gap)) return true;
+            }
+            return false;
+        };
         // The continuous-driving clock is judged while the duty is being built, not only after it.
         // A plan that joins two legal runs with a 5-min gap can pass every other limit and still be
         // red at 330 min; that join must be refused and the next driver opened instead.
@@ -1707,6 +1729,7 @@ export function buildDuties(blocks, rules = {}, options = {}) {
             && !exceeds(duty.workMin, limits.maxShiftMin)
             && lunchesForSpan(duty.workMin, limits) <= mealStandsFor(duty, 0)
             && !zeroCrossBlock(duty)
+            && !crossBusIllegal(duty)
             && !continuousOver(duty.timeline);
         for (const row of rows) {
             const run = row.run;
@@ -1716,7 +1739,7 @@ export function buildDuties(blocks, rules = {}, options = {}) {
                 const gap = Number(row.piece.startMinute) - Number(duty.endMinute);
                 if (gap < 0 || exceeds(gap, limits.maxRestBetweenPartsMin)) continue;
                 const previous = duty.parts[duty.parts.length - 1];
-                if (gap === 0 && previous && previous.blockId && previous.blockId !== row.block.id) continue;
+                if (!busChangeLegal(previous, row.piece, gap)) continue;
                 if (continuousOver(duty.timeline.concat([{ type: 'stand', minutes: gap }], row.piece.timeline || []))) continue;
                 if (exceeds(duty.drivingMin + (Number(row.piece.driveMinutes) || 0), limits.maxDailyDrivingMin)) continue;
                 const nextWork = (Number(duty.workMin) || 0) + row.work
@@ -1759,7 +1782,7 @@ export function buildDuties(blocks, rules = {}, options = {}) {
                     const gap = Number(single.startMinute) - Number(duty.endMinute);
                     if (gap < 0 || exceeds(gap, limits.maxRestBetweenPartsMin)) continue;
                     const previous = duty.parts[duty.parts.length - 1];
-                    if (gap === 0 && previous && previous.blockId && previous.blockId !== single.block) continue;
+                    if (!busChangeLegal(previous, single.parts[0], gap)) continue;
                     if (continuousOver(duty.timeline.concat([{ type: 'stand', minutes: gap }], single.parts[0].timeline || []))) continue;
                     if (exceeds(duty.drivingMin + single.drivingMin, limits.maxDailyDrivingMin)) continue;
                     const nextWork = (Number(duty.workMin) || 0) + (Number(single.workMin) || 0)
@@ -2560,9 +2583,10 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
 
     const restStopsForReport = restStopsInForce(route, limits, options.routeKey);
     // A generated service with at least one rest stop is planned from its RUNS, not block by block:
-    // the planner may rest a driver at an end stop and continue on another bus, which is the whole
-    // point of the rest rule. It also means a block does NOT have to be split into another vehicle
-    // merely to give the bus a second driver.
+    // the planner may rest a driver at an end stop and continue on the SAME bus, which is the whole
+    // point of the rest rule. Continuing on ANOTHER bus is a relief and needs a designated relief
+    // stop with a lunch-length stand. A block still does NOT have to be split into another vehicle
+    // merely to give the bus a second driver at a rest stop.
     const restAware = options.optimizeRest !== false && built.serviceMode !== 'timetable'
         && restStopsForReport.length > 0;
     const appliedRules = {
