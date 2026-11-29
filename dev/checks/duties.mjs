@@ -26,7 +26,7 @@ import assert from 'node:assert/strict';
 registerHooks(await import('../cdnstub.mjs'));
 
 const { state } = await import('../../state.js');
-const { assignBlocks, buildDuties, dutyReport, dutyRuleTable, normalizeRules, insertGeneratedResetStands, DEFAULT_DUTY_RULES } = await import('../../duties.js');
+const { assignBlocks, buildDuties, dutyReport, dutyRuleTable, normalizeRules, insertGeneratedResetStands, splitBlocksForRelief, DEFAULT_DUTY_RULES } = await import('../../duties.js');
 
 const results = [];
 function check(name, fn) {
@@ -259,6 +259,47 @@ check('continuing on ANOTHER bus is a relief: designated stop and lunch-length s
     assert.equal(sameBus.duties.length, 1,
         `the same bus may rest 20 min and continue, got ${sameBus.duties.length} duties`);
     return 'rest-only bus change → 2; relief + 45 min → 1; 20-min bus change → 2; same bus 20 min → 1';
+});
+
+check('a block with no relief stop is one driver or it becomes another vehicle', () => {
+    // The afternoon duty owns the only lunch stand, so a greedy pass cannot see how the morning
+    // duty could be legal. The whole-plan merge must still make it ONE driver on ONE bus.
+    const fit = [
+        makeRun('R1', 300, 130), makeRun('R2', 440, 130),
+        makeRun('R3', 615, 130), makeRun('R4', 755, 130)
+    ];
+    const one = buildDuties([makeBlock('B1', 'V1', fit)],
+        { restStops: ['sA'], reliefStops: [], shiftToleranceMin: 0 }, { serviceMode: 'headway' });
+    assert.equal(one.duties.length, 1, `a day whose work fits must be one driver, got ${one.duties.length}`);
+    const oneBuses = new Set(one.duties.flatMap(duty => duty.parts.map(part => part.blockId)));
+    assert.equal(oneBuses.size, 1, `one driver must be one vehicle, got ${oneBuses.size}`);
+    // 4 x 160 min of work does not fit one shift and there is no relief stop: two buses, not two
+    // drivers on one bus.
+    const long = [
+        makeRun('R1', 300, 160), makeRun('R2', 470, 160),
+        makeRun('R3', 640, 160), makeRun('R4', 810, 160)
+    ];
+    const splitRules = { restStops: ['sA'], reliefStops: [], shiftToleranceMin: 0 };
+    const splitInput = splitBlocksForRelief([makeBlock('B1', 'V1', long)], splitRules, { serviceMode: 'headway', mealAware: true });
+    const split = buildDuties(splitInput.blocks, splitRules, { serviceMode: 'headway' });
+    const splitBuses = new Set(split.duties.flatMap(duty => duty.parts.map(part => part.blockId)));
+    assert.ok(split.duties.length >= 2, `an over-long day must be more than one duty, got ${split.duties.length}`);
+    assert.equal(split.duties.length, splitBuses.size,
+        `without relief every duty needs its own bus, got ${split.duties.length} duties on ${splitBuses.size} buses`);
+    // A 45-min REST stand is long enough for lunch, and it is still not a relief stop: five runs
+    // whose work is 650 min must become two buses, never two drivers on one bus at that stand.
+    const restDay = [
+        makeRun('R1', 300, 130), makeRun('R2', 475, 130), makeRun('R3', 650, 130),
+        makeRun('R4', 825, 130), makeRun('R5', 1000, 130)
+    ];
+    const restRules = { restStops: ['sA'], reliefStops: [], shiftToleranceMin: 0 };
+    const restInput = splitBlocksForRelief([makeBlock('B2', 'V2', restDay)], restRules,
+        { serviceMode: 'headway', mealAware: true, cutStops: ['sA'] });
+    const restDuties = buildDuties(restInput.blocks, restRules, { serviceMode: 'headway' });
+    const restBuses = new Set(restDuties.duties.flatMap(duty => duty.parts.map(part => part.blockId)));
+    assert.equal(restDuties.duties.length, 2, `a 650-min day must be two duties, got ${restDuties.duties.length}`);
+    assert.equal(restBuses.size, 2, `a 45-min REST stand must not hand the same bus over, got ${restBuses.size} buses`);
+    return 'fits → 1 duty / 1 vehicle; over-long, no relief → 2 duties / 2 vehicles; 45-min rest stand → still 2 vehicles';
 });
 
 check('the planner refuses a join that would push the continuous clock over the limit', () => {

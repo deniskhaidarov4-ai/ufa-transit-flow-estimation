@@ -1227,6 +1227,14 @@ export function splitBlocksForRelief(blocks, rules = {}, options = {}) {
     const list = (Array.isArray(blocks) ? blocks : []).filter(block => block && Array.isArray(block.runs) && block.runs.length);
     const mode = options.serviceMode;
     const generated = mode !== 'timetable';
+    const mealAware = options.mealAware === true;
+    // A REST stop is not a handover point, but it IS a place the same driver can pause. Cutting a
+    // run there lets this fit check exclude the rest from the shift clock instead of counting it as
+    // work and buying a second bus the owner does not need. `hosted` below still tests only the
+    // designated relief list, so a rest-only stand never authorises a second driver.
+    const cutLimits = options.cutStops && options.cutStops.length
+        ? { ...limits, reliefStops: options.cutStops }
+        : limits;
     if (!generated) return { blocks: list, notes: [], splits: 0 };
     const seconds = (minutes) => Math.round((Number(minutes) || 0) * 60);
     const stopLabel = typeof options.stopLabel === 'function' ? options.stopLabel : (id) => id;
@@ -1237,15 +1245,40 @@ export function splitBlocksForRelief(blocks, rules = {}, options = {}) {
         let guard = 0;
         while (rest.length && guard++ < 1000) {
             const segment = blockFromRuns(rest, block.busId);
-            const pieces = blockPieces(segment, limits);
+            const pieces = blockPieces(segment, cutLimits);
             let drive = 0;
+            let work = 0;
+            let meals = 0;
+            let clock = 0;
             let end = 0;
             while (end < pieces.length) {
-                const span = pieces[end].endMinute - pieces[0].startMinute;
-                const nextDrive = drive + (Number(pieces[end].driveMinutes) || 0);
-                if (end > 0 && (seconds(span) > seconds(limits.maxShiftMin)
-                    || seconds(nextDrive) > seconds(limits.maxDailyDrivingMin))) break;
+                const piece = pieces[end];
+                const gap = end > 0 ? Math.max(0, Number(piece.startMinute) - Number(pieces[end - 1].endMinute)) : 0;
+                const nextDrive = drive + (Number(piece.driveMinutes) || 0);
+                const nextWork = work + (piece.timeline || []).reduce((sum, event) => sum + (Number(event.minutes) || 0), 0)
+                    + (seconds(gap) > seconds(CONTINUOUS_RESET_MIN) ? 0 : gap);
+                let nextMeals = meals + (seconds(gap) >= seconds(limits.lunchMinMin) ? 1 : 0);
+                let nextClock = seconds(gap) >= seconds(CONTINUOUS_RESET_MIN) ? 0 : clock;
+                let badClock = false;
+                for (const event of piece.timeline || []) {
+                    if (event.type === 'drive') {
+                        nextClock += Number(event.minutes) || 0;
+                        if (seconds(nextClock) > seconds(limits.maxContinuousDrivingMin + limits.shiftToleranceMin)) badClock = true;
+                    } else if (event.type === 'stand'
+                        && seconds(event.minutes) >= seconds(CONTINUOUS_RESET_MIN)) {
+                        nextClock = 0;
+                        if (seconds(event.minutes) >= seconds(limits.lunchMinMin)) nextMeals += 1;
+                    }
+                }
+                const measured = mealAware ? nextWork : piece.endMinute - pieces[0].startMinute;
+                if (end > 0 && (seconds(measured) > seconds(limits.maxShiftMin)
+                    || seconds(nextDrive) > seconds(limits.maxDailyDrivingMin)
+                    || (mealAware && (badClock
+                        || lunchesForSpan(nextWork, limits) > nextMeals)))) break;
                 drive = nextDrive;
+                work = nextWork;
+                meals = nextMeals;
+                clock = nextClock;
                 end++;
             }
             if (end >= pieces.length) {
@@ -1282,8 +1315,32 @@ export function splitBlocksForRelief(blocks, rules = {}, options = {}) {
                 const safeCut = Math.max(2, Math.min(cutAt, segment.runs.length - 2));
                 if (safeCut !== cutAt) {
                     const candidate = blockFromRuns(segment.runs.slice(0, safeCut), block.busId);
-                    const fits = seconds(candidate.endMinute - candidate.startMinute) <= seconds(limits.maxShiftMin)
+                    let fits = seconds(candidate.endMinute - candidate.startMinute) <= seconds(limits.maxShiftMin)
                         && seconds(candidate.driveMinutes) <= seconds(limits.maxDailyDrivingMin);
+                    if (fits && mealAware) {
+                        // Moving the cut BACK to avoid a one-run tail is only safe if the shorter head
+                        // is still one driver's legal day. Two 160-min runs with no lunch stand are
+                        // not, even though their 330-min span is under the shift ceiling.
+                        const candidatePieces = blockPieces(candidate, cutLimits);
+                        let worked = 0;
+                        let stands = 0;
+                        for (let i = 0; i < candidatePieces.length; i++) {
+                            const piece = candidatePieces[i];
+                            const gap = i > 0 ? Math.max(0, Number(piece.startMinute) - Number(candidatePieces[i - 1].endMinute)) : 0;
+                            worked += (piece.timeline || []).reduce((sum, event) => sum + (Number(event.minutes) || 0), 0)
+                                + (seconds(gap) > seconds(CONTINUOUS_RESET_MIN) ? 0 : gap);
+                            stands += seconds(gap) >= seconds(limits.lunchMinMin) ? 1 : 0;
+                            for (const event of piece.timeline || []) {
+                                if (event.type === 'stand'
+                                    && seconds(event.minutes) >= seconds(limits.lunchMinMin)) stands += 1;
+                            }
+                            if (seconds(worked) > seconds(limits.maxShiftMin)
+                                || lunchesForSpan(worked, limits) > stands) {
+                                fits = false;
+                                break;
+                            }
+                        }
+                    }
                     if (fits) cutAt = safeCut;
                 }
             }
@@ -1826,6 +1883,42 @@ export function buildDuties(blocks, rules = {}, options = {}) {
                         placed = true;
                         break;
                     }
+                }
+            }
+        }
+        // A later duty can carry the stand that LEGALISES an earlier, short duty: the incremental
+        // candidate loop decides one run at a time and cannot see a future lunch. Merge any two
+        // non-overlapping duties whose COMBINED day passes every rule, not only one-run duties.
+        // This is what keeps a block with no legal handover to ONE driver when the whole day fits:
+        // the planner no longer leaves a morning and an afternoon duty on the same bus just because
+        // the afternoon one owns the lunch stand.
+        let mergedPair = true;
+        while (mergedPair) {
+            mergedPair = false;
+            outer: for (let i = 0; i < planned.length; i++) {
+                for (let j = i + 1; j < planned.length; j++) {
+                    const first = planned[i];
+                    const second = planned[j];
+                    if (!first.parts.length || !second.parts.length) continue;
+                    if (Number(second.startMinute) < Number(first.endMinute)) continue;
+                    if (first.endStopId !== second.startStopId) continue;
+                    const gap = Number(second.startMinute) - Number(first.endMinute);
+                    if (gap < 0 || exceeds(gap, limits.maxRestBetweenPartsMin)) continue;
+                    const firstRows = first.parts.map(part => rowByPart.get(rowKey(part))).filter(Boolean);
+                    const secondRows = second.parts.map(part => rowByPart.get(rowKey(part))).filter(Boolean);
+                    if (firstRows.length !== first.parts.length || secondRows.length !== second.parts.length) continue;
+                    const combined = buildFromRows([...firstRows, ...secondRows]);
+                    if (!legalDuty(combined)) {
+                        duties.splice(duties.indexOf(combined), 1);
+                        continue;
+                    }
+                    duties.splice(duties.indexOf(first), 1);
+                    duties.splice(duties.indexOf(second), 1);
+                    planned.splice(planned.indexOf(first), 1);
+                    planned.splice(planned.indexOf(second), 1);
+                    planned.push(combined);
+                    mergedPair = true;
+                    break outer;
                 }
             }
         }
@@ -2656,16 +2749,14 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
     // One block is one VEHICLE (owner, 2026-02-24). When one driver cannot do a block's day and no
     // designated relief stop can host a change, the block is split into two buses BEFORE duties are
     // built. It is never legal to hand the same bus to a second driver at an un-nominated stop.
-    // A rest stop is also a place a driver can change: the bus already stands there, and the rest
-    // is the handover window. So the block splitter sees the union of the relief list and the rest
-    // list. A block that can split at one of those stands stays ONE VEHICLE; a block with no such
-    // stand becomes two buses, exactly as before. This is what keeps one block = one vehicle true
-    // while the duty planner is free to rest a driver and continue on another block.
-    const reliefLimits = restAware
-        ? { ...limits, reliefStops: [...new Set([...limits.reliefStops, ...restStopsForReport])] }
-        : limits;
-    const relief = splitBlocksForRelief(blocks, reliefLimits, {
+    // A REST stop is not a relief point. It lets the SAME driver pause and continue the same bus;
+    // it does not authorise a second driver to take that bus over. Only the designated relief list
+    // is passed to the splitter, so without a relief stop a vehicle day is one driver's day or it
+    // becomes two vehicles.
+    const relief = splitBlocksForRelief(blocks, limits, {
         serviceMode: built.serviceMode,
+        mealAware: restAware,
+        cutStops: restAware ? [...new Set([...limits.reliefStops, ...restStopsForReport])] : undefined,
         stopLabel: options.stopLabel
     });
     blocks = relief.blocks;
@@ -2689,8 +2780,10 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
             autoBreak.placed += planned.placed;
             autoBreak.rests += Number(planned.rests) || 0;
             let changed = planned.placed > 0 || planned.rests > 0;
-            const again = splitBlocksForRelief(blocks, reliefLimits, {
+            const again = splitBlocksForRelief(blocks, limits, {
                 serviceMode: built.serviceMode,
+                mealAware: restAware,
+                cutStops: restAware ? [...new Set([...limits.reliefStops, ...restStopsForReport])] : undefined,
                 stopLabel: options.stopLabel
             });
             blocks = again.blocks;
