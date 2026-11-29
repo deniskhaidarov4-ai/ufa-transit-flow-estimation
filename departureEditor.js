@@ -308,8 +308,11 @@ function renderRows(current, choices) {
                 escapeHtml(stopName(id)) + roleLabel(id, 'end') + (bad ? ' — not after From' : '') + '</option>';
         }).join('');
         const unserved = unservedWords(choices, current.starts[index], current.ends[index]);
+        const endOffset = offsetForStop(choices, endId, 'end');
+        const arrival = endOffset == null ? null : timeAtStopOf(current.slots[index], endOffset);
+        const arrivalText = Number.isFinite(arrival) ? minutesToTime(arrival) : '—';
         const spanNote = unserved.length
-            ? '<tr class="dep-span-note"><td></td><td colspan="4" class="hint small" style="color:#8a6d3b;">⤷ does not serve ' + escapeHtml(unserved.join('; ')) + '</td><td></td></tr>'
+            ? '<tr class="dep-span-note"><td></td><td colspan="5" class="hint small" style="color:#8a6d3b;">⤷ does not serve ' + escapeHtml(unserved.join('; ')) + '</td></tr>'
             : '';
         return '<tr' + (unserved.length ? ' class="dep-midroute-row"' : '') + '>' +
             '<td class="hint small" style="width:38px;text-align:right;">' + (index + 1) + '</td>' +
@@ -322,6 +325,7 @@ function renderRows(current, choices) {
                 ' style="width:88px;text-align:center;font-variant-numeric:tabular-nums;"></td>' +
             '<td><select data-index="' + index + '" data-field="end" aria-label="Run ' + (index + 1) + ' ends at"' + (current.derived ? ' disabled' : '') +
                 ' style="max-width:150px;">' + endOptions + '</select></td>' +
+            '<td style="white-space:nowrap;font-variant-numeric:tabular-nums;" title="Arrival at the To stop, from the route travel time and the typed departure">' + arrivalText + '</td>' +
             '<td style="white-space:nowrap;">' +
                 '<button type="button" data-act="insert" data-index="' + index + '" title="Insert a departure below this one">+</button> ' +
                 '<button type="button" data-act="duplicate" data-index="' + index + '" title="Duplicate this departure">⧉</button> ' +
@@ -470,7 +474,7 @@ function renderDepartures(draft, ui) {
         ${standNote}
         ${warnings}
         <table class="dep-table" style="margin-top:6px;">
-            <thead><tr><th style="width:38px;">#</th><th>From</th><th>Leaves From</th><th>To</th><th style="width:110px;">Row</th></tr></thead>
+            <thead><tr><th style="width:38px;">#</th><th>From</th><th>Leaves From</th><th>To</th><th title="When this run reaches its To stop, from the route's own travel time">Arrives</th><th style="width:110px;">Row</th></tr></thead>
             <tbody>${renderRows(current, choices)}</tbody>
         </table>
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">

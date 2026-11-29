@@ -414,7 +414,7 @@ function reliefPickerHtml(draft, context) {
     </details>`;
 }
 
-function dutiesTableHtml(report) {
+function dutiesTableHtml(report, selectedDutyId = null) {
     const limits = report.rules;
     const level = (value, limit) => value > limit + limits.shiftToleranceMin ? 'red'
         : value > limit ? 'yellow' : null;
@@ -459,7 +459,18 @@ function dutiesTableHtml(report) {
             bits.push(`relief at ${stopName(duty.handover.stopId)}: change during the ${Math.round(duty.handover.minutes)}-min ${kind}, 0 min extra`);
         }
         if (!bits.length) bits.push('— none');
-        return `<tr${(duty.breakOwed || excepted || daily || continuous || shift) ? ' class="row-warn"' : ''}${(overDaily || overContinuous || overShift) ? ' style="background:#f8d7da;"' : ''}>
+        const selected = selectedDutyId === duty.id;
+        const classes = [
+            (duty.breakOwed || excepted || daily || continuous || shift) ? 'row-warn' : '',
+            'duty-row',
+            selected ? 'duty-row-selected' : ''
+        ].filter(Boolean).join(' ');
+        const styles = [];
+        if (overDaily || overContinuous || overShift) styles.push('background:#f8d7da;');
+        if (selected) styles.push('box-shadow:inset 3px 0 0 #0d6efd;background:#e7f1ff;');
+        return `<tr class="${classes}" data-duty-id="${escapeHtml(duty.id)}" tabindex="0" role="button"
+            aria-pressed="${selected ? 'true' : 'false'}" title="Select this duty to filter the runs below; click again to clear"
+            style="cursor:pointer;${styles.join('')}">
             <td><b>${escapeHtml(duty.id)}</b></td>
             <td>${escapeHtml((duty.blockIds || []).join(', ') || '—')}</td>
             <td class="num" title="Distance of the runs this driver works, summed from the route profile's own link lengths">${distanceText(duty)}</td>
@@ -489,7 +500,36 @@ function dutiesTableHtml(report) {
     </table></div>`;
 }
 
-function runsTableHtml(report) {
+function runStopsHtml(run) {
+    // The times the bus reaches each stop, from the run's own stopTimes: the same arithmetic the
+    // run table and the map use. A stop shows its arrival, the moment it leaves again, and the stand
+    // between those two, so a planner can read a specific trip end to end without leaving the plan.
+    const times = Array.isArray(run.stopTimes) ? run.stopTimes : [];
+    const legs = Array.isArray(run.legMinutes) ? run.legMinutes : [];
+    const rows = times.map((time, index) => {
+        const leg = index > 0 && Number.isFinite(Number(legs[index - 1]))
+            ? Math.round(Number(legs[index - 1])) + ' min'
+            : '—';
+        const dwell = Number(time.dwellMin) || 0;
+        return `<tr>
+            <td><b>${escapeHtml(stopName(time.stopId))}</b> <span class="dim">${escapeHtml(time.stopId)}</span></td>
+            <td>${clockLabel(time.arriveMinute)}</td>
+            <td>${clockLabel(time.departMinute)}</td>
+            <td>${dwell > 0 ? Math.round(dwell) + ' min' : '—'}</td>
+            <td>${leg}</td>
+        </tr>`;
+    }).join('');
+    return `<tr class="run-detail-row"><td colspan="8" style="background:#f8f9fa;padding:4px 8px 8px;">
+        <div class="hint small" style="margin:0 0 2px;"><b>${escapeHtml(run.id)}</b> — every stop on this run.
+            Arrival is when the bus reaches the stop; departure adds the stand it takes there.</div>
+        <table class="block-table" style="margin-top:2px;">
+            <thead><tr><th>Stop</th><th>Arrives</th><th>Departs</th><th>Stand</th><th>Leg</th></tr></thead>
+            <tbody>${rows}</tbody>
+        </table>
+    </td></tr>`;
+}
+
+function runsTableHtml(report, selectedDutyId = null, openRunId = null) {
     // Which block and which duty owns each run, read off the engine's own two lists rather than
     // inferred here.
     const owner = new Map();
@@ -502,10 +542,20 @@ function runsTableHtml(report) {
             if (entry) entry.duty = duty.id;
         }
     }
-    const rows = report.runs.map(run => {
+    const selectedDuty = selectedDutyId
+        ? report.duties.find(duty => duty.id === selectedDutyId) || null
+        : null;
+    const visible = selectedDuty
+        ? report.runs.filter(run => selectedDuty.runIds.includes(run.id))
+        : report.runs;
+    const rows = visible.map(run => {
         const own = owner.get(run.id) || { block: '—', duty: '—' };
         const km = Number(run.distanceKm);
-        return `<tr>
+        const open = openRunId === run.id;
+        const row = `<tr class="run-row${open ? ' run-row-open' : ''}" data-run-id="${escapeHtml(run.id)}"
+                tabindex="0" role="button" aria-expanded="${open ? 'true' : 'false'}"
+                title="Show every stop time on this run; click again to close"
+                style="cursor:pointer;${open ? 'background:#e7f1ff;' : ''}">
             <td><b>${escapeHtml(run.id)}</b></td>
             <td>${escapeHtml(stopName(run.startStopId))} → ${escapeHtml(stopName(run.endStopId))}</td>
             <td>${clockLabel(run.startMinute)}</td>
@@ -515,8 +565,14 @@ function runsTableHtml(report) {
             <td>${escapeHtml(own.block || '—')}</td>
             <td>${escapeHtml(own.duty || '—')}</td>
         </tr>`;
+        return open ? row + runStopsHtml(run) : row;
     }).join('');
-    return `<p class="hint small" style="margin:0 0 4px;">Runs are numbered in departure order: <b>R1</b> is the first run of the day, <b>R2</b> the next, and so on. A generated departure can produce several end-stop-to-end-stop legs, so those legs are consecutive run numbers, not one number per garage trip.</p>
+    const filterNote = selectedDuty
+        ? `<p class="hint small" style="margin:0 0 4px;">Showing <b>${visible.length}</b> of ${report.runs.length} runs —
+             only the runs worked by <b>${escapeHtml(selectedDuty.id)}</b>.
+             <button class="mini-btn" data-clear-duty="1" style="margin-left:6px;">Show all duties</button></p>`
+        : '<p class="hint small" style="margin:0 0 4px;">Select a duty above to filter this table to that driver\'s runs.</p>';
+    return `${filterNote}<p class="hint small" style="margin:0 0 4px;">Runs are numbered in departure order: <b>R1</b> is the first run of the day, <b>R2</b> the next, and so on. A generated departure can produce several end-stop-to-end-stop legs, so those legs are consecutive run numbers, not one number per garage trip. Click a run to see its stop times.</p>
     <table class="block-table">
         <thead><tr>
             <th>Run</th><th>Stop to stop</th><th title="Departure from the first stop">Departs</th>
@@ -671,9 +727,9 @@ function planSectionHtml(context, extras) {
     if (!report.runs.length) return verdictHtml(report);
     return `${verdictHtml(report)}
         <div class="metric-label" style="margin-top:8px;">Duties (drivers)</div>
-        ${dutiesTableHtml(report)}
+        ${dutiesTableHtml(report, extras.selectedDutyId)}
         <div class="metric-label" style="margin-top:8px;">Runs (${plural(report.runs.length, 'departure', 'departures')})</div>
-        <div style="overflow-x:auto;">${runsTableHtml(report)}</div>`;
+        <div style="overflow-x:auto;">${runsTableHtml(report, extras.selectedDutyId, extras.openRunId)}</div>`;
 }
 
 function totalsSectionHtml(report) {
@@ -691,6 +747,17 @@ function totalsSectionHtml(report) {
 // the controls: no <input> is ever replaced here, so a keystroke cannot lose its caret (R13).
 function paintLive(body, draft, context, extras) {
     computeReport(draft, context, extras);
+    // A rule change can remove or renumber duties. Never leave a filter pointing at a duty the new
+    // report does not contain: that would show an empty runs table with no way to tell why.
+    if (extras.selectedDutyId && (!extras.report
+        || !(extras.report.duties || []).some(duty => duty.id === extras.selectedDutyId))) {
+        extras.selectedDutyId = null;
+        extras.openRunId = null;
+    }
+    if (extras.openRunId && (!extras.report
+        || !(extras.report.runs || []).some(run => run.id === extras.openRunId))) {
+        extras.openRunId = null;
+    }
     const advisory = body.querySelector('#dutyAdvisoryHost');
     if (advisory) advisory.innerHTML = advisoriesHtml(draft.values);
     // The rule verdicts and the defaults/changed line are read-outs too: ticking the 12-hour opt-in or
@@ -797,7 +864,7 @@ export function openDutyEditor(options = {}) {
         reliefStops: stored.reliefStops.slice(),
         otherReliefStops: stored.otherReliefStops.slice()
     };
-    const extras = { report: null, error: null };
+    const extras = { report: null, error: null, selectedDutyId: null, openRunId: null };
 
     function problems() {
         return ruleProblems(draft.values);
@@ -879,6 +946,48 @@ export function openDutyEditor(options = {}) {
     };
     ui.body.addEventListener('input', editField);
     ui.body.addEventListener('change', editField);
+
+    // Selecting a duty is a view filter, not a persisted choice: it changes only which runs the
+    // table below shows. Clicking the selected duty again (or "Show all duties") clears it, so the
+    // full plan is always one click away and a reload starts unfiltered.
+    const selectDuty = (id) => {
+        extras.selectedDutyId = extras.selectedDutyId === id ? null : id;
+        if (!extras.selectedDutyId) {
+            extras.openRunId = null;
+        } else {
+            const duty = extras.report && (extras.report.duties || []).find(entry => entry.id === extras.selectedDutyId);
+            if (extras.openRunId && (!duty || !duty.runIds.includes(extras.openRunId))) extras.openRunId = null;
+        }
+        paintLive(ui.body, draft, context, extras);
+    };
+    const toggleRun = (id) => {
+        extras.openRunId = extras.openRunId === id ? null : id;
+        paintLive(ui.body, draft, context, extras);
+    };
+    const eventRow = (target, selector) => {
+        const element = target && typeof target.closest === 'function' ? target.closest(selector) : null;
+        return element || null;
+    };
+    ui.body.addEventListener('click', (event) => {
+        if (eventRow(event.target, '[data-clear-duty]')) {
+            extras.selectedDutyId = null;
+            extras.openRunId = null;
+            paintLive(ui.body, draft, context, extras);
+            return;
+        }
+        const runRow = eventRow(event.target, 'tr[data-run-id]');
+        if (runRow) { toggleRun(runRow.dataset.runId); return; }
+        const dutyRow = eventRow(event.target, 'tr[data-duty-id]');
+        if (dutyRow) selectDuty(dutyRow.dataset.dutyId);
+    });
+    // The same rows are reachable from the keyboard: Enter or Space selects, as a button would.
+    ui.body.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        const runRow = eventRow(event.target, 'tr[data-run-id]');
+        if (runRow) { event.preventDefault(); toggleRun(runRow.dataset.runId); return; }
+        const dutyRow = eventRow(event.target, 'tr[data-duty-id]');
+        if (dutyRow) { event.preventDefault(); selectDuty(dutyRow.dataset.dutyId); }
+    });
 
     return {
         ...ui,

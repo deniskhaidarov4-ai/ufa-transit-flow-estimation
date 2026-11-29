@@ -24,6 +24,7 @@ import { findVehicle, resolveService } from './operatingModel.js';
 import { expandDepartures } from './serviceSchedule.js';
 import { buildRouteProfile } from './routeProfile.js';
 import { routeFleet } from './busKinematics.js';
+import { dutyReport } from './duties.js';
 import { buildTrack, routeRunClock } from './vehiclePositions.js';
 import { vehicleCapacities, assessLoad } from './demandLevels.js';
 import { DEFAULT_PERIODS } from './periods.js';
@@ -383,6 +384,28 @@ export function buildRouteCapacity(opKey, routeKey, od) {
     // The fleet is a DAILY figure, so it is the whole day's departures that are counted, through the
     // one interval method the editor and the preview use (AGENTS.md E2/E5).
     const fleet = routeFleet(expanded.out, path, profile.speedKmH, clockTrack.cycleDwellMinutes);
+    // ONE BLOCK IS ONE VEHICLE (owner, 2026-02-24). The interval floor above answers "how many
+    // overlapping laps are there"; the shift planner answers "how many physical buses does this
+    // timetable actually need once a driver's day is legal". They are different questions, and the
+    // shift planner is the authority for the fleet figure the rest of the app reports. The run count
+    // comes with it: one generated departure is several end-stop legs, so 64 departures and 128 runs
+    // are both true, and this report must name the same runs the duty view shows.
+    let shift = null;
+    try {
+        const shiftReport = dutyReport(route, spec, state.dutyRules || {}, { dayTypeId: state.activeDayTypeId });
+        if (shiftReport && Array.isArray(shiftReport.blocks) && shiftReport.blocks.length) {
+            shift = {
+                vehicles: shiftReport.vehicles,
+                runs: shiftReport.runs.length,
+                blocks: shiftReport.blocks.length,
+                splits: shiftReport.blocksSplitForRelief || 0
+            };
+            fleet.vehicles = shift.vehicles;
+            fleet.runs = shift.runs;
+        }
+    } catch (error) {
+        shift = null;
+    }
     const caps = vehicleCapacities(vehicle);
 
     return {
@@ -418,14 +441,21 @@ export function buildRouteCapacity(opKey, routeKey, od) {
             runs: fleet.runs,
             busHours: fleet.busHours,
             busKm: fleet.busKm,
-            // The minimum fleet is an operating floor, not a plan: no spares, no maintenance.
-            note: 'minimum fleet: peak overlapping runs, both directions; no spares or maintenance'
+            // With a shift plan the count is the block count (one block = one vehicle), not the
+            // interval floor. Both are still floors in the real world: no spares, no maintenance.
+            note: shift
+                ? 'shift plan: one block = one vehicle; no spares or maintenance'
+                : 'minimum fleet: peak overlapping runs, both directions; no spares or maintenance',
+            shift
         },
         provenance: {
             capacity: vehicle
                 ? { badge: 'vehicle library', detail: `${vehicle.name}: ${caps.seated} seated + ${caps.standing} standing` }
                 : { badge: 'no vehicle', detail: 'assign a vehicle in Route service; capacity is unknown, not zero' },
             departures: { badge: 'route service', detail: `${spec.mode} service, ${expanded.out.length} departures/day` },
+            fleet: shift
+                ? { badge: 'shift plan', detail: `${shift.blocks} blocks = ${shift.vehicles} vehicles, ${shift.runs} runs; one block is one vehicle` }
+                : { badge: 'minimum fleet', detail: 'interval overlap over the departure list' },
             loads: { badge: 'uncalibrated', detail: 'head counts from the demand model, not observed loads' },
             arrival: ARRIVAL_ASSUMPTION,
             lowerBound: LOWER_BOUND_NOTE

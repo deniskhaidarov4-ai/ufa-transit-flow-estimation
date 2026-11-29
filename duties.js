@@ -1207,6 +1207,52 @@ export function splitBlocksForRelief(blocks, rules = {}, options = {}) {
 }
 
 /**
+ * A block that owes TWO lunches but has only ONE end stop inside its day can never be made legal by
+ * moving a departure: a second lunch must sit at a different stand. The only legal answer under the
+ * owner's one-block-one-vehicle rule is a second bus, so the block is split at the last end-stop
+ * boundary whose head still needs only one lunch (at or before the second-lunch threshold). The tail
+ * is re-planned on the next pass. Returns the input untouched when no split is needed or no boundary
+ * can carry it.
+ */
+function splitBlocksForLunch(blocks, route, limits) {
+    const list = (Array.isArray(blocks) ? blocks : []).filter(block => block && Array.isArray(block.runs) && block.runs.length);
+    const endStops = new Set((Array.isArray(route && route.stopRefs) ? route.stopRefs : [])
+        .filter(ref => ref && ref.id && ref.isEndStop).map(ref => String(ref.id)));
+    if (!endStops.size) return { blocks: list, splits: 0 };
+    const out = [];
+    let splits = 0;
+    for (const block of list) {
+        const duration = block.endMinute - block.startMinute;
+        if (lunchesForSpan(duration, limits) < 2) { out.push(block); continue; }
+        const internal = new Set();
+        for (let i = 1; i < block.runs.length; i++) {
+            const standStop = block.runs[i - 1].endStopId;
+            if (endStops.has(String(standStop))) internal.add(String(standStop));
+        }
+        if (internal.size >= 2) { out.push(block); continue; }
+        // The head must still owe at most ONE lunch: its span is measured from the block start to the
+        // run that starts the tail, and it may not exceed the second-lunch threshold.
+        const ceiling = limits.secondLunchAfterMin + limits.lunchMinMin;
+        let cut = -1;
+        for (let i = 1; i < block.runs.length; i++) {
+            if (block.runs[i].startMinute - block.startMinute <= ceiling) cut = i;
+            else break;
+        }
+        if (cut <= 0 || cut >= block.runs.length) { out.push(block); continue; }
+        out.push(blockFromRuns(block.runs.slice(0, cut), block.busId));
+        out.push(blockFromRuns(block.runs.slice(cut), block.busId));
+        splits += 1;
+    }
+    if (!splits) return { blocks: list, splits: 0 };
+    out.sort((a, b) => runOrder(a.runs[0], b.runs[0]));
+    out.forEach((block, index) => {
+        block.id = 'B' + (index + 1);
+        block.busId = 'V' + (index + 1);
+    });
+    return { blocks: out, splits };
+}
+
+/**
  * Blocks -> duties (driver shifts). A BLOCK is one vehicle's day and a DUTY is one driver's shift. With
  * no block cap (schema 21) the two start out as the same object; they separate only when the SHIFT rules
  * forbid one driver doing the whole block, and then a change of bus at a relief stop starts a second duty.
@@ -1556,14 +1602,9 @@ export function buildDuties(blocks, rules = {}, options = {}) {
         duty.longestWithoutBreakMin = longest;
 
         // LUNCH: required by the length of the shift, chosen from the stands the timetable gives.
-        const spanSeconds = seconds(duty.spanMin);
-        let lunchRequired = 0;
-        if (spanSeconds > seconds(limits.lunchThresholdMin)) lunchRequired = 1;
-        // A second lunch is owed only when the SHIFT, not the span that includes the first meal,
-        // passes 480. Subtract at least the minimum first lunch: a 481-min span with a 45-min lunch
-        // is a 436-min shift and is legal with one meal. The old span test demanded a second lunch
-        // for a shift that the shift clock itself says is under the threshold.
-        if (spanSeconds > seconds(limits.secondLunchAfterMin) + seconds(limits.lunchMinMin)) lunchRequired = 2;
+        // One helper decides this for both the planner and the report, so a forced stand and the
+        // meal it pays can never disagree about how many lunches the same shift owes.
+        const lunchRequired = lunchesForSpan(duty.spanMin, limits);
         const eligible = stands.filter(stand => seconds(stand.minutes) >= seconds(limits.lunchMinMin)
             && (!lunchStops || lunchStops.has(String(stand.stopId))));
         const lunches = [];
@@ -1750,6 +1791,14 @@ function shiftRunLater(run, minutes) {
  * The block list is built ONCE and kept: re-partitioning after a move could dissolve the stand that
  * was just placed, leaving a report that claims a break no bus ever takes.
  */
+function lunchesForSpan(spanMin, limits) {
+    const asSeconds = (minutes) => Math.round((Number(minutes) || 0) * 60);
+    const spanSeconds = asSeconds(spanMin);
+    if (spanSeconds > asSeconds(limits.secondLunchAfterMin) + asSeconds(limits.lunchMinMin)) return 2;
+    if (spanSeconds > asSeconds(limits.lunchThresholdMin)) return 1;
+    return 0;
+}
+
 function planGeneratedBreaks(runs, limits, route = null, prebuiltBlocks = null) {
     const working = Array.isArray(runs) ? runs.slice() : [];
     const blocks = Array.isArray(prebuiltBlocks) ? prebuiltBlocks : assignBlocks(working, limits);
@@ -1760,26 +1809,33 @@ function planGeneratedBreaks(runs, limits, route = null, prebuiltBlocks = null) 
     for (const block of blocks) {
         const duration = block.endMinute - block.startMinute;
         if (!(duration > limits.lunchThresholdMin)) continue;
-        // Enough stands that every duty the block splits into can still hold a lunch and a second
-        // lunch. A 1041-min bus day is four breaks: the split then lands on a stand, and each of
-        // the two duties has another stand inside it. Placing only one break would leave the first
-        // duty just over the lunch threshold with nothing to eat.
-        const breaks = Math.max(0, Math.ceil(duration / limits.lunchThresholdMin) - 1);
+        // A block gets exactly the number of lunches its length owes: one at the lunch
+        // threshold, a second only past the second-lunch threshold. The old arithmetic divided the
+        // block into 240-min slices and could place four meals in a 1,041-min day; that moved runs
+        // nobody needed to move and still left the tail of a split block with none. Whether a split
+        // tail needs a meal is decided after the split, by running this function again on the final
+        // blocks.
+        const breaks = lunchesForSpan(duration, limits);
         let previousIndex = 0;
         for (let n = 1; n <= breaks; n++) {
             const target = block.startMinute + (duration * n) / (breaks + 1);
             let index = -1;
+            let bestDistance = Infinity;
             for (let i = previousIndex + 1; i < block.runs.length; i++) {
                 const run = block.runs[i];
-                if (run.startMinute < target) continue;
                 // A lunch may use any stand at a designated END STOP, not only a driver-change
                 // point, and NEVER at a boundary that is not an end stop: boundaries are garage
                 // movements, end stops are turn-arounds. reliefStops governs a DRIVER change, not
-                // the meal.
+                // the meal. Choose the boundary CLOSEST to the middle of the shift, so a late
+                // second lunch can still use a stand before the nominal target instead of being
+                // dropped for want of a boundary after it.
                 const standStop = block.runs[i - 1] ? block.runs[i - 1].endStopId : null;
                 if (lunchStops && !lunchStops.has(String(standStop))) continue;
-                index = i;
-                break;
+                const distance = Math.abs(run.startMinute - target);
+                if (distance < bestDistance) {
+                    bestDistance = distance;
+                    index = i;
+                }
             }
             if (index <= 0) continue;
             previousIndex = index;
@@ -1789,8 +1845,10 @@ function planGeneratedBreaks(runs, limits, route = null, prebuiltBlocks = null) 
             // the 45-min break, and one longer stand pays both without a second stop.
             const targetStand = Math.max(limits.lunchMinMin, limits.specialBreakMin);
             const stand = Math.max(0, block.runs[index].startMinute - block.runs[index - 1].endMinute);
+            // A stand longer than lunchMax is still a legal lunch; lunchMax caps the PAID lunch,
+            // which buildDuties() already applies. Skipping it here would throw away the only
+            // available meal on a block whose turn-around happens to be long.
             if (stand >= targetStand) continue;
-            if (stand > limits.lunchMaxMin) continue;
             const add = targetStand - stand;
             if (!(add > 0)) continue;
             for (let i = index; i < block.runs.length; i++) shiftRunLater(block.runs[i], add);
@@ -1968,6 +2026,43 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
         stopLabel: options.stopLabel
     });
     blocks = relief.blocks;
+    // A split changes the question: each resulting tail is its own DRIVER's day, so it must be
+    // checked for lunch on its own. The first planning pass ran on the PRE-SPLIT blocks and cannot
+    // know where the cut will fall; without this second pass a 250-min tail can reach the report with
+    // no meal at all even though the same engine has just proved it can force one. Adding a stand can
+    // lengthen a tail past the shift limit, so split again and repeat, bounded.
+    if (built.serviceMode !== 'timetable') {
+        for (let pass = 0; pass < 4; pass++) {
+            const planned = planGeneratedBreaks(built.runs, limits, route, blocks);
+            built.runs = planned.runs;
+            blocks = planned.blocks;
+            autoBreak.placed += planned.placed;
+            let changed = planned.placed > 0;
+            const again = splitBlocksForRelief(blocks, limits, {
+                serviceMode: built.serviceMode,
+                stopLabel: options.stopLabel
+            });
+            blocks = again.blocks;
+            if (again.splits) {
+                changed = true;
+                relief.splits += again.splits;
+                relief.notes.push(...again.notes);
+            }
+            // A block may still owe TWO lunches with only ONE end stop to take them at. Moving a
+            // departure cannot create a second distinct stand, so the only legal answer is another
+            // bus: split at the last boundary whose head needs one lunch, then re-plan both tails.
+            const lunch = splitBlocksForLunch(blocks, route, limits);
+            if (lunch.splits) {
+                changed = true;
+                blocks = lunch.blocks;
+                relief.splits += lunch.splits;
+                relief.notes.push('a vehicle day owed two lunches but had only one end stop to take them at, '
+                    + 'so it was split into another vehicle: a second lunch needs a second stand.');
+            }
+            if (!changed) break;
+        }
+        autoBreak.blocks = blocks;
+    }
     // The final safety valve: if a generated day still breaks the continuous-driving ceiling plus
     // the legal-exception tolerance, cut its final run at the last boundary that complies. The cut
     // is recorded, not hidden; the report below turns it into a YELLOW exception on the duty.

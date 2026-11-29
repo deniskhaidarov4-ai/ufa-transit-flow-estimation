@@ -16,6 +16,7 @@
 import { state } from './state.js';
 import { normalizeService, serviceStats, validateService, expectedWaitMinutes, MIN_HEADWAY_MIN, expandDepartures, fleetHeadwayMinutes } from './serviceSchedule.js';
 import { routeFleet } from './busKinematics.js';
+import { dutyReport } from './duties.js';
 import { routeCycleMinutes, serviceDayWindow } from './vehiclePositions.js';
 import { routeDwell, describeDwell, setStopDwell, DEFAULT_DWELL_MINUTES, MAX_DWELL_MINUTES, stopsMarkedAsEnd } from './stopDwell.js';
 import { SLOT_MINUTES, MINUTES_PER_DAY, timeToMinutes, minutesToTime, DEFAULT_FLAT_WINDOW } from './demandProfiles.js';
@@ -413,6 +414,22 @@ function renderSchedule(draft) {
     const stats = serviceStats(svc, { cycleMinutes });
     const expanded = expandDepartures(svc, { cycleMinutes });
     const fleet = routeFleet(expanded.out, profile.path, profile.speedKmH, dwell.totalMinutes);
+    // "Runs" is the SHIFT PLANNER's count, not the number of entries in the departure list. A
+    // generated route turns one departure into one run per end-stop-to-end-stop leg, and the shift
+    // planner is the only place that decides how those legs become a driver's and a bus's day. A
+    // failed plan is shown as the raw departure count with the reason in the note rather than as a
+    // made-up number: the service editor is not the place that invents a plan.
+    let shiftRuns = null;
+    let shiftError = null;
+    try {
+        const shiftReport = dutyReport(entry.route, svc, state.dutyRules || {}, {
+            dayTypeId: state.activeDayTypeId
+        });
+        if (shiftReport && Array.isArray(shiftReport.runs)) shiftRuns = shiftReport.runs.length;
+    } catch (error) {
+        shiftError = (error && error.message) || String(error);
+    }
+    const runCount = shiftRuns == null ? stats.departures : shiftRuns;
     const derivedHeadway = fleetHeadwayMinutes(svc.fleetSize, cycleMinutes);
     const travelMinutes = profile.path.totalMinutes;
     const linkCount = profile.links.length;
@@ -562,21 +579,21 @@ function renderSchedule(draft) {
             </table>
 
             <div class="stat-strip">
-                <div class="stat"><span>Departures</span><strong>${stats.departures}</strong></div>
+                <div class="stat" title="The shift planner's run count: one end-stop-to-end-stop leg is one run"><span>Runs</span><strong>${runCount}</strong></div>
                 <div class="stat"><span>One-way trip</span><strong>${travelMinutes == null ? '—' : travelMinutes.toFixed(0) + ' min'}</strong></div>
                 <div class="stat"><span>Average wait</span><strong>${wait == null ? '—' : wait.toFixed(1) + ' min'}</strong></div>
                 <div class="stat"><span>Worst gap</span><strong>${stats.maxGap == null ? '—' : stats.maxGap + ' min'}</strong></div>
                 <div class="stat"><span>Span</span><strong>${stats.spanHours.toFixed(1)} h</strong></div>
-                <div class="stat" title="Minimum fleet for both directions, including turnaround"><span>Buses needed</span><strong>${fleet.vehicles || '—'}</strong></div>
                 <div class="stat"><span>Full cycle</span><strong>${fleet.cycleMinutes == null ? '—' : fleet.cycleMinutes.toFixed(0) + ' min'}</strong></div>
             </div>
             <div class="hint small">
-                Buses needed counts one full traversal per run — ${fleet.runs} runs of ${fleet.tripMinutes == null ? '—' : fleet.tripMinutes.toFixed(0) + ' min'} each need
-                ${fleet.vehicles} vehicles, because a bus that has gone out must come back. A full cycle is
-                ${fleet.cycleMinutes == null ? '—' : fleet.cycleMinutes.toFixed(0) + ' min'} (out, turn around, back, turn around).
-                That is the minimum — a real fleet also needs spares and maintenance, which this does not count.
-                A one-directional run is a standalone shift, so a vehicle simply finishes at the end of its run: how it comes back is a matter for shift planning, not for this count.
-                A full cycle is the lap plus <b>${fleet.standingMinutes} min</b> of standing at end stops.
+                <b>Runs</b> comes from the shift planner: a generated departure becomes one run per end-stop-to-end-stop leg,
+                so this is the same count the Duties &amp; shifts view works with, not a second guess from the departure list.
+                ${shiftError ? '<span style="color:#842029;">The shift plan could not be built, so this is the raw departure count (' + escapeHtml(shiftError) + ').</span>' : ''}
+                A full cycle is ${fleet.cycleMinutes == null ? '—' : fleet.cycleMinutes.toFixed(0) + ' min'} (out, turn around, back, turn around),
+                the lap plus <b>${fleet.standingMinutes} min</b> of standing at end stops.
+                The vehicle count is deliberately not shown here: one block is one vehicle, and that block partition
+                belongs to shift planning and Fleet, where the same runs are assigned to buses and drivers.
             </div>
             <div class="hint small">
                 Average wait is computed from the departures themselves: for perfectly regular service it is half the

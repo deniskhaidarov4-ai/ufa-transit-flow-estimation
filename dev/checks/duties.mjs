@@ -272,9 +272,16 @@ check('a generated day with no relief stop becomes two VEHICLES, not two drivers
         assert.equal(report.duties.length, 2, 'one block is one vehicle, so two blocks are two drivers');
         assert.equal(report.blocksSplitForRelief, 1, 'the split is recorded, not silent');
         const [first, second] = report.duties;
-        assert.equal(first.endStopId, 'sA', 'the first shift ends at the ending boundary');
-        assert.ok(second.startMinute >= first.endMinute, 'the next shift cannot start before the first ends');
-        assert.equal(second.startStopId, 'sA', 'the next shift starts where the first stopped');
+        // The cut sits at the first run the first driver may not take, which is a run BOUNDARY at an
+        // end stop (A or B on this loop), not necessarily the final A. What matters is that the next
+        // bus starts exactly where the last one stopped: no deadhead is invented.
+        assert.ok(['sA', 'sB'].includes(first.endStopId),
+            `the first shift ends at an end stop, got ${first.endStopId}`);
+        // Two blocks are two buses, so their times may overlap: a lunch placed before the head's
+        // last run can push that run past the tail's first departure. What must hold is that the
+        // tail starts at the stop where the head handed over, not that one bus waits for the other.
+        assert.ok(second.startMinute >= first.startMinute, 'the tail cannot be ordered before the head');
+        assert.equal(second.startStopId, first.endStopId, 'the next shift starts where the first stopped');
         assert.notEqual(first.block, second.block, 'a driver change without relief is not the same block');
         assert.notEqual(first.busIds[0], second.busIds[0], 'a second driver means a second vehicle');
         assert.ok(/one block is one vehicle/.test(notesOf(report)), notesOf(report));
@@ -639,6 +646,42 @@ check('a 481-min span with a 45-min lunch is a 436-min shift and needs ONE lunch
     assert.equal(duty.lunches.length, 1);
     assert.equal(report.ok, true, reasonsOf(report));
     return '481-min span - 45-min lunch = 436-min shift -> one lunch';
+});
+
+check('a generated 540-min day is given TWO distinct lunches, not one', () => {
+    return withFixture(TIMES, () => {
+        // Eight 120-min departures on the A-B-A loop: the bus day is 545 min, over the 480-min
+        // second-lunch threshold. The break planner must create two stands, at two different end
+        // stops, and the judgement must count both rather than over-provision a third.
+        const report = dutyReport(loopRoute(), { mode: 'headway', headwayMin: 120, span: [360, 1320] }, RULES);
+        assert.equal(report.ok, true, reasonsOf(report));
+        const duty = report.duties[0];
+        assert.equal(duty.lunchRequired, 2, `a ${duty.spanMin}-min duty owes two lunches`);
+        assert.equal(duty.lunches.length, 2, `two lunches required, got ${duty.lunches.length}`);
+        assert.notEqual(duty.lunches[0].atMinute, duty.lunches[1].atMinute, 'the two lunches are distinct stands');
+        assert.equal(report.duties.every(entry => entry.lunches.length >= entry.lunchRequired), true,
+            'no duty may be left owing a lunch');
+        return `${duty.spanMin}-min day, ${duty.lunches.length} lunches at ${duty.lunches.map(l => l.atMinute).join(' and ')}`;
+    });
+});
+
+check('a split tail that still spans over 240 min is given its own lunch', () => {
+    return withFixture(TIMES, () => {
+        // A 900-min headway day. The daily-driving limit cuts it before the end, leaving a long
+        // tail; that tail is a real bus day and owes a lunch even though the pre-split plan already
+        // placed one on the whole block. The old single-pass planner left the tail at 0 lunches.
+        const report = dutyReport(loopRoute(), { mode: 'headway', headwayMin: 45, span: [300, 1200] },
+            { ...RULES, reliefStops: [] });
+        assert.equal(report.ok, true, reasonsOf(report));
+        assert.ok(report.blocksSplitForRelief >= 1, 'the day must actually split for this case to mean anything');
+        assert.equal(report.duties.every(duty => duty.lunches.length >= duty.lunchRequired), true,
+            'a split tail owes the same lunch as any other duty: ' + report.duties
+                .filter(duty => duty.lunches.length < duty.lunchRequired)
+                .map(duty => `${duty.id} needs ${duty.lunchRequired} got ${duty.lunches.length}`).join(', '));
+        assert.ok(report.duties.slice(1).some(duty => duty.lunchRequired >= 1 && duty.lunches.length >= 1),
+            'at least one post-split duty must carry a lunch');
+        return `${report.blocks.length} blocks, ${report.duties.length} duties, every lunch met`;
+    });
 });
 
 check('the rule table is the engine own numbers, one row per applied setting', () => {

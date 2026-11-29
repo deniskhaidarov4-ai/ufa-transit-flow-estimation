@@ -6585,6 +6585,55 @@ check('duties', 'unticking the only relief stop on a long day splits the VEHICLE
     }
 });
 
+check('duties', 'a generated 520-min day is given TWO distinct lunches, not one', () => {
+    const fixture = dutyFixture();
+    try {
+        // Two INTERNAL end stops, so a second lunch really has a second stand to use. A loop whose
+        // only internal end stop is c can never take two distinct lunches and must split instead.
+        fixture.install({
+            stopRefs: [{ id: 'a' }, { id: 'b', isEndStop: true }, { id: 'c', isEndStop: true }, { id: 'b', isEndStop: true }, { id: 'a' }],
+            service: dutyService(120, [360, 1440])
+        });
+        const ui = openDutyEditor();
+        const report = ui.report;
+        assert(report.ok, 'a 600-min day can be made legal: ' + report.verdict.reasons.join('; '));
+        const duty = report.duties.find(entry => entry.lunchRequired === 2);
+        assert(duty, 'the fixture did not produce a duty that owes two lunches: '
+            + JSON.stringify(report.duties.map(entry => [entry.id, entry.spanMin, entry.lunchRequired])));
+        assert(duty.lunches.length === 2, `two lunches required, got ${duty.lunches.length}`);
+        assert(duty.lunches[0].atMinute !== duty.lunches[1].atMinute, 'the two lunches are distinct stands');
+        assert(report.duties.every(entry => entry.lunches.length >= entry.lunchRequired),
+            'no duty may be left owing a lunch');
+        ui.close();
+        return `${duty.spanMin}-min day, ${duty.lunches.length} lunches at ${duty.lunches.map(lunch => lunch.atMinute).join(' and ')}`;
+    } finally {
+        fixture.restore();
+    }
+});
+
+check('duties', 'a split tail that still spans over 240 min is given its own lunch', () => {
+    const fixture = dutyFixture();
+    try {
+        fixture.install({ service: dutyService(45, [300, 1200]) });
+        const ui = openDutyEditor();
+        ui.draft.reliefStops = [];
+        ui.refresh();
+        const report = ui.report;
+        assert(report.ok, 'the split day must stay legal: ' + report.verdict.reasons.join('; '));
+        assert(report.blocksSplitForRelief >= 1, 'the day must actually split for this case to mean anything');
+        assert(report.duties.every(entry => entry.lunches.length >= entry.lunchRequired),
+            'a split tail owes the same lunch as any other duty: ' + report.duties
+                .filter(entry => entry.lunches.length < entry.lunchRequired)
+                .map(entry => `${entry.id} needs ${entry.lunchRequired} got ${entry.lunches.length}`).join(', '));
+        assert(report.duties.slice(1).some(entry => entry.lunchRequired >= 1 && entry.lunches.length >= 1),
+            'at least one post-split duty must carry a lunch');
+        ui.close();
+        return `${report.blocks.length} blocks, ${report.duties.length} duties, every lunch met`;
+    } finally {
+        fixture.restore();
+    }
+});
+
 check('duties', 'the blocks partition the runs: every run in exactly one stint, and a stint starts where its run starts', () => {
     const fixture = dutyFixture();
     try {
