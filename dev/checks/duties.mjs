@@ -213,6 +213,40 @@ check('a mid-route rest stop cuts the run at its stand, not by inventing travel'
     return 'sA→sB 360-420, 45-min rest at 420, sB→sC 465-525';
 });
 
+check('a driver does not change buses at the same clock minute', () => {
+    // Two buses arrive and leave the same end stop at 420. One driver cannot be on both, so the
+    // identical minute must NOT join them; a zero gap is only the same bus standing between runs.
+    const first = timedRun('R1', 300, [60, 60]);
+    first.stopTimes[2].stopId = 'sA';
+    first.endStopId = 'sA';
+    const second = timedRun('R2', 420, [60]);
+    const twoBuses = buildDuties([makeBlock('B1', 'V1', [first]), makeBlock('B2', 'V2', [second])],
+        { restStops: ['sA'], reliefStops: [] }, { serviceMode: 'headway' });
+    assert.equal(twoBuses.duties.length, 2,
+        `a zero-minute change between two buses must make two duties, got ${twoBuses.duties.length}`);
+    assert.equal(twoBuses.duties.every(duty => duty.parts.length === 1), true,
+        'neither duty crosses to the other bus');
+    const oneBus = buildDuties([makeBlock('B1', 'V1', [first, second])],
+        { restStops: ['sA'], reliefStops: [] }, { serviceMode: 'headway' });
+    assert.equal(oneBus.duties.length, 1, 'the same bus standing at sA is still one duty');
+    assert.equal(oneBus.duties[0].parts.length, 2, 'and the two runs stay two parts');
+    return 'two buses at 420 → 2 duties; one bus at 420 → 1 duty of 2 parts';
+});
+
+check('the planner refuses a join that would push the continuous clock over the limit', () => {
+    // 200 + 200 driving minutes with only a 5-min gap: every other limit passes, but the driver
+    // would reach 400 min without a 10-min reset. The rest-aware plan must open a second duty.
+    const first = makeRun('R1', 300, 200);
+    const second = makeRun('R2', 505, 200);
+    const built = buildDuties([makeBlock('B1', 'V1', [first, second])],
+        { restStops: ['sA'], reliefStops: [], shiftToleranceMin: 0 }, { serviceMode: 'headway' });
+    assert.equal(built.duties.length, 2,
+        `a 400-min unbroken stint must make two duties, got ${built.duties.length}`);
+    assert.equal(built.duties.every(duty => duty.longestContinuousMin <= 270), true,
+        `continuous clock: ${built.duties.map(duty => duty.longestContinuousMin).join(', ')}`);
+    return `${built.duties.length} duties, longest continuous ${Math.max(...built.duties.map(d => d.longestContinuousMin))} min`;
+});
+
 check('a block is the whole of a bus day: no time cap, and one bus works one block', () => {
     return withFixture(TIMES, () => {
         // A full timetable is judged, never split for service end or meals, so the whole bus day

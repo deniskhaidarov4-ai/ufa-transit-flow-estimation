@@ -1641,6 +1641,9 @@ export function buildDuties(blocks, rules = {}, options = {}) {
                 const bounds = [0, ...cuts, last];
                 for (let b = 0; b + 1 < bounds.length; b++) {
                     const piece = partOf(run, bounds[b], bounds[b + 1], { afterStand: bounds[b] > 0 });
+                    // Which bus this part belongs to, so a zero-minute join cannot move a driver
+                    // from one vehicle to another at the same clock minute.
+                    piece.blockId = block.id;
                     const work = (piece.timeline || []).reduce((sum, event) => sum + (Number(event.minutes) || 0), 0);
                     rows.push({ run, block, piece, work });
                 }
@@ -1674,9 +1677,37 @@ export function buildDuties(blocks, rules = {}, options = {}) {
             }
             return duty;
         };
+        // A driver cannot step off one bus and onto another at the same minute. A zero gap is
+        // legal only when the parts are the SAME vehicle (the bus stands between two runs).
+        const zeroCrossBlock = (duty) => {
+            for (let i = 1; i < duty.parts.length; i++) {
+                const previous = duty.parts[i - 1];
+                const part = duty.parts[i];
+                if (Number(part.startMinute) === Number(previous.endMinute)
+                    && part.blockId && previous.blockId && part.blockId !== previous.blockId) return true;
+            }
+            return false;
+        };
+        // The continuous-driving clock is judged while the duty is being built, not only after it.
+        // A plan that joins two legal runs with a 5-min gap can pass every other limit and still be
+        // red at 330 min; that join must be refused and the next driver opened instead.
+        const continuousOver = (timeline) => {
+            let clock = 0;
+            for (const event of timeline) {
+                if (event.type === 'drive') {
+                    clock += Number(event.minutes) || 0;
+                    if (exceeds(clock, limits.maxContinuousDrivingMin + limits.shiftToleranceMin)) return true;
+                } else if (event.type === 'stand' && seconds(event.minutes) >= seconds(CONTINUOUS_RESET_MIN)) {
+                    clock = 0;
+                }
+            }
+            return false;
+        };
         const legalDuty = (duty) => !exceeds(duty.drivingMin, limits.maxDailyDrivingMin)
             && !exceeds(duty.workMin, limits.maxShiftMin)
-            && lunchesForSpan(duty.workMin, limits) <= mealStandsFor(duty, 0);
+            && lunchesForSpan(duty.workMin, limits) <= mealStandsFor(duty, 0)
+            && !zeroCrossBlock(duty)
+            && !continuousOver(duty.timeline);
         for (const row of rows) {
             const run = row.run;
             let best = null;
@@ -1684,6 +1715,9 @@ export function buildDuties(blocks, rules = {}, options = {}) {
                 if (duty.endStopId !== row.piece.fromStopId) continue;
                 const gap = Number(row.piece.startMinute) - Number(duty.endMinute);
                 if (gap < 0 || exceeds(gap, limits.maxRestBetweenPartsMin)) continue;
+                const previous = duty.parts[duty.parts.length - 1];
+                if (gap === 0 && previous && previous.blockId && previous.blockId !== row.block.id) continue;
+                if (continuousOver(duty.timeline.concat([{ type: 'stand', minutes: gap }], row.piece.timeline || []))) continue;
                 if (exceeds(duty.drivingMin + (Number(row.piece.driveMinutes) || 0), limits.maxDailyDrivingMin)) continue;
                 const nextWork = (Number(duty.workMin) || 0) + row.work
                     + (seconds(gap) > seconds(CONTINUOUS_RESET_MIN) ? 0 : gap);
@@ -1724,6 +1758,9 @@ export function buildDuties(blocks, rules = {}, options = {}) {
                     if (duty === single || duty.endStopId !== single.startStopId) continue;
                     const gap = Number(single.startMinute) - Number(duty.endMinute);
                     if (gap < 0 || exceeds(gap, limits.maxRestBetweenPartsMin)) continue;
+                    const previous = duty.parts[duty.parts.length - 1];
+                    if (gap === 0 && previous && previous.blockId && previous.blockId !== single.block) continue;
+                    if (continuousOver(duty.timeline.concat([{ type: 'stand', minutes: gap }], single.parts[0].timeline || []))) continue;
                     if (exceeds(duty.drivingMin + single.drivingMin, limits.maxDailyDrivingMin)) continue;
                     const nextWork = (Number(duty.workMin) || 0) + (Number(single.workMin) || 0)
                         + (seconds(gap) > seconds(CONTINUOUS_RESET_MIN) ? 0 : gap);
