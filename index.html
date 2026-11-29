@@ -478,10 +478,22 @@
                     <header class="view-head">
                         <div>
                             <h2>Stops</h2>
-                            <div class="view-note">Every stop in the network, the place the model puts it in, and the flows the selected period's services give it. Renaming is an edit, so the pencil calls the same mutator as the map popup and the sidebar list.</div>
+                            <div class="view-note">Every stop in the network, in two views. <b>Overview</b> is the table: the place the model puts each stop in, its flows in the selected period, and its whole-day bus passages. <b>Schedules</b> unfolds each stop into the exact calls the shift plan gives it, hour by hour. Renaming is an edit, so the pencil calls the same mutator as the map popup and the sidebar list.</div>
                         </div>
                     </header>
-                    <div id="stopTableHost" class="answers-host"><div class="view-note">Open Stops to compute the stop figures.</div></div>
+
+                    <nav class="subview-nav" data-subview-group="stops" aria-label="Stops view">
+                        <button class="subview-btn is-active" data-subview="overview" role="tab" aria-selected="true">Overview</button>
+                        <button class="subview-btn" data-subview="schedules" role="tab" aria-selected="false">Schedules</button>
+                    </nav>
+
+                    <div class="subview-panel is-active" data-subview="overview" role="tabpanel" aria-label="Overview">
+                        <div id="stopTableHost" class="answers-host"><div class="view-note">Open Stops to compute the stop figures.</div></div>
+                    </div>
+
+                    <div class="subview-panel" data-subview="schedules" role="tabpanel" aria-label="Schedules" aria-hidden="true">
+                        <div id="stopScheduleHost" class="answers-host"><div class="view-note">Open Stops to compute the stop schedules.</div></div>
+                    </div>
                 </div>
             </section>
 

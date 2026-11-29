@@ -1210,6 +1210,49 @@ function pieceRest(pieces, index) {
         + (Number(pieces[index].standBeforeMin) || 0);
 }
 
+function runStartIndex(run) {
+    const times = Array.isArray(run && run.stopTimes) ? run.stopTimes : [];
+    return times.length ? Number(times[0].index) : NaN;
+}
+function runEndIndex(run) {
+    const times = Array.isArray(run && run.stopTimes) ? run.stopTimes : [];
+    return times.length ? Number(times[times.length - 1].index) : NaN;
+}
+
+/**
+ * Cut positions that make a real VEHICLE boundary: the new bus starts at a declared starting
+ * boundary and the old bus finishes at a declared ending boundary. A block split anywhere else
+ * makes a duty begin at an ordinary end stop, which is the mechanic the owner rejected. Returns
+ * null when the route declares no boundaries (nothing to align to), or an array of run indices.
+ */
+function boundaryCutCandidates(runs, route) {
+    const starts = boundaryIndexSet(route, 'startBoundaries');
+    const ends = boundaryIndexSet(route, 'endBoundaries');
+    if (!starts.size && !ends.size) return null;
+    const out = [];
+    for (let i = 2; i <= runs.length - 2; i++) {
+        if (starts.size && !starts.has(runStartIndex(runs[i]))) continue;
+        if (ends.size && !ends.has(runEndIndex(runs[i - 1]))) continue;
+        out.push(i);
+    }
+    return out;
+}
+
+/** Nearest legal vehicle boundary to a proposed cut. `after` is used when the cut is driven by
+ *  the service end (take the next boundary); the default is the latest boundary at or before it. */
+function nearestBoundaryCut(runs, around, route, prefer = 'before') {
+    const candidates = boundaryCutCandidates(runs, route);
+    if (candidates === null) return around;
+    if (!candidates.length) return null;
+    if (prefer === 'after') {
+        for (const index of candidates) if (index >= around) return index;
+        return candidates[candidates.length - 1];
+    }
+    let chosen = null;
+    for (const index of candidates) if (index <= around) chosen = index;
+    return chosen == null ? candidates[0] : chosen;
+}
+
 /**
  * Split a generated block into separate VEHICLES when one driver cannot do its day and no designated
  * relief stop can host the change.
@@ -1228,6 +1271,11 @@ export function splitBlocksForRelief(blocks, rules = {}, options = {}) {
     const mode = options.serviceMode;
     const generated = mode !== 'timetable';
     const mealAware = options.mealAware === true;
+    // A split creates a NEW vehicle, so its day must begin at a declared start boundary and the
+    // previous vehicle's day must end at an ending boundary. Cutting at the first over-long run
+    // would otherwise start the tail at whatever end stop that run leaves from - visibly a duty
+    // beginning mid-route. Boundary marks belong to the vehicle's day, not to each run.
+    const route = options.route || null;
     // A REST stop is not a handover point, but it IS a place the same driver can pause. Cutting a
     // run there lets this fit check exclude the rest from the shift clock instead of counting it as
     // work and buying a second bus the owner does not need. `hosted` below still tests only the
@@ -1241,6 +1289,7 @@ export function splitBlocksForRelief(blocks, rules = {}, options = {}) {
     const out = [];
     const splitHeads = [];
     for (const block of list) {
+        const bounded = boundaryCutCandidates(block.runs, route) !== null;
         let rest = block.runs.slice();
         let guard = 0;
         while (rest.length && guard++ < 1000) {
@@ -1311,7 +1360,18 @@ export function splitBlocksForRelief(blocks, rules = {}, options = {}) {
             // A cut at the last run leaves a one-run tail, which is not a driver's day. Move the cut
             // back to the last boundary that still leaves at least two runs on each side; the head
             // must still fit the shift and daily-driving limits. If it cannot, keep the legal cut.
-            if (segment.runs.length >= 4) {
+            if (bounded) {
+                // Only a cut where the new bus can leave S and the old bus can reach E is a real
+                // vehicle boundary. Prefer the latest such cut at or before the overrun, so the
+                // head keeps as much legal work as possible and the tail is not needlessly long.
+                const aligned = nearestBoundaryCut(segment.runs, cutAt, route, 'before');
+                if (aligned == null) {
+                    out.push(segment);
+                    break;
+                }
+                cutAt = aligned;
+            }
+            if (!bounded && segment.runs.length >= 4) {
                 const safeCut = Math.max(2, Math.min(cutAt, segment.runs.length - 2));
                 if (safeCut !== cutAt) {
                     const candidate = blockFromRuns(segment.runs.slice(0, safeCut), block.busId);
@@ -1377,7 +1437,7 @@ export function splitBlocksForRelief(blocks, rules = {}, options = {}) {
  * the tail is under the lunch threshold it owes no meal of its own. Every piece keeps at least two
  * runs; a one-run tail is never invented.
  */
-function splitBlocksForServiceEnd(blocks, limits, latestEndMinute) {
+function splitBlocksForServiceEnd(blocks, limits, latestEndMinute, route) {
     const endLimit = Number(latestEndMinute);
     if (!Number.isFinite(endLimit)) return { blocks: Array.isArray(blocks) ? blocks : [], splits: 0, notes: [] };
     const maxMealFreeSpan = Number(limits.lunchThresholdMin) || 240;
@@ -1400,6 +1460,15 @@ function splitBlocksForServiceEnd(blocks, limits, latestEndMinute) {
             out.push(block);
             continue;
         }
+        // The late tail is a second vehicle, so its first run must also leave a starting boundary.
+        // If no such cut exists, keep the block whole and let the report name the overrun rather
+        // than print a duty that begins in the middle of the route.
+        const aligned = nearestBoundaryCut(block.runs, cutAt, route, 'after');
+        if (aligned == null) {
+            out.push(block);
+            continue;
+        }
+        cutAt = aligned;
         out.push(blockFromRuns(block.runs.slice(0, cutAt), block.busId));
         out.push(blockFromRuns(block.runs.slice(cutAt), block.busId));
         splits++;
@@ -1518,6 +1587,10 @@ function splitBlocksForLunch(blocks, route, limits) {
             if (safeCut !== cut && block.runs[safeCut].startMinute - block.startMinute <= ceiling) cut = safeCut;
             else if (block.runs.length - cut < 2) cut = Math.max(2, block.runs.length - 2);
         }
+        // This split also creates a vehicle, not a handover: keep both halves on declared boundaries.
+        const aligned = nearestBoundaryCut(block.runs, cut, route, 'before');
+        if (aligned == null) { out.push(block); continue; }
+        cut = aligned;
         out.push(blockFromRuns(block.runs.slice(0, cut), block.busId));
         out.push(blockFromRuns(block.runs.slice(cut), block.busId));
         splits += 1;
@@ -2734,7 +2807,7 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
         applyGeneratedBlockBoundaries(blocks, route);
         // Split a tail that would cross the service end BEFORE any meal extends it. The tail is
         // then under the lunch threshold and gets no meal, so the last arrival stays put.
-        const service = splitBlocksForServiceEnd(blocks, limits, latestEndMinute);
+        const service = splitBlocksForServiceEnd(blocks, limits, latestEndMinute, route);
         blocks = service.blocks;
         serviceSplits += service.splits;
         serviceNotes.push(...service.notes);
@@ -2757,6 +2830,7 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
         serviceMode: built.serviceMode,
         mealAware: restAware,
         cutStops: restAware ? [...new Set([...limits.reliefStops, ...restStopsForReport])] : undefined,
+        route,
         stopLabel: options.stopLabel
     });
     blocks = relief.blocks;
@@ -2784,6 +2858,7 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
                 serviceMode: built.serviceMode,
                 mealAware: restAware,
                 cutStops: restAware ? [...new Set([...limits.reliefStops, ...restStopsForReport])] : undefined,
+                route,
                 stopLabel: options.stopLabel
             });
             blocks = again.blocks;

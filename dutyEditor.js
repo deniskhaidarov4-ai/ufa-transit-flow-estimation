@@ -597,7 +597,38 @@ function runStopsHtml(run) {
     </td></tr>`;
 }
 
-function runsTableHtml(report, selectedDutyId = null, openRunId = null) {
+const RUN_SORT_KEYS = ['departure', 'leg', 'arrival', 'block', 'duty'];
+
+function runSortValue(run, key, owner) {
+    if (key === 'leg') {
+        return `${stopName(run.startStopId)}\u0000${stopName(run.endStopId)}\u0000${run.startStopId || ''}\u0000${run.endStopId || ''}`;
+    }
+    if (key === 'arrival') return Number(run.endMinute);
+    if (key === 'block') return String(owner.block || '');
+    if (key === 'duty') return String(owner.duty || '');
+    return Number(run.startMinute);
+}
+
+// The runs list can be read two ways: in clock order (the default, and what R1, R2... mean) or
+// grouped by ROUTE LEG. The second is what makes a shortened run obvious: S-boundary → end stop,
+// end stop → end stop and end stop → E-boundary each gather together instead of being scattered
+// through the clock. It only reorders rows; no time, block or duty is recalculated.
+export function sortedRuns(runs, owner, sort) {
+    const key = sort && RUN_SORT_KEYS.includes(sort.key) ? sort.key : 'departure';
+    const dir = sort && sort.dir === -1 ? -1 : 1;
+    return (Array.isArray(runs) ? runs : []).slice().sort((a, b) => {
+        const left = runSortValue(a, key, owner.get(a.id) || {});
+        const right = runSortValue(b, key, owner.get(b.id) || {});
+        let cmp = typeof left === 'number' && typeof right === 'number'
+            ? left - right
+            : String(left).localeCompare(String(right), undefined, { numeric: true });
+        if (cmp === 0) cmp = Number(a.startMinute) - Number(b.startMinute);
+        if (cmp === 0) cmp = String(a.id).localeCompare(String(b.id), undefined, { numeric: true });
+        return cmp * dir;
+    });
+}
+
+function runsTableHtml(report, selectedDutyId = null, openRunId = null, sort = null) {
     // Which block and which duty owns each run, read off the engine's own two lists rather than
     // inferred here.
     const owner = new Map();
@@ -613,9 +644,11 @@ function runsTableHtml(report, selectedDutyId = null, openRunId = null) {
     const selectedDuty = selectedDutyId
         ? report.duties.find(duty => duty.id === selectedDutyId) || null
         : null;
-    const visible = selectedDuty
-        ? report.runs.filter(run => selectedDuty.runIds.includes(run.id))
-        : report.runs;
+    const visible = sortedRuns(
+        selectedDuty ? report.runs.filter(run => selectedDuty.runIds.includes(run.id)) : report.runs,
+        owner,
+        sort
+    );
     const rows = visible.map(run => {
         const own = owner.get(run.id) || { block: '—', duty: '—' };
         const km = Number(run.distanceKm);
@@ -635,18 +668,27 @@ function runsTableHtml(report, selectedDutyId = null, openRunId = null) {
         </tr>`;
         return open ? row + runStopsHtml(run) : row;
     }).join('');
+    const activeSort = sort && RUN_SORT_KEYS.includes(sort.key) ? sort : { key: 'departure', dir: 1 };
+    const sortButton = (key, label, title = '') => {
+        const is = activeSort.key === key;
+        const caret = is ? (activeSort.dir === -1 ? ' ↓' : ' ↑') : '';
+        return `<button class="sort-btn${is ? ' is-sorted' : ''}" data-run-sort="${key}"
+            title="${escapeHtml(title || `Sort by ${label}`)}">${label}${caret}</button>`;
+    };
     const filterNote = selectedDuty
         ? `<p class="hint small" style="margin:0 0 4px;">Showing <b>${visible.length}</b> of ${report.runs.length} runs —
              only the runs worked by <b>${escapeHtml(selectedDuty.id)}</b>.
              <button class="mini-btn" data-clear-duty="1" style="margin-left:6px;">Show all duties</button></p>`
         : '<p class="hint small" style="margin:0 0 4px;">Select a duty above to filter this table to that driver\'s runs.</p>';
-    return `${filterNote}<p class="hint small" style="margin:0 0 4px;">Runs are numbered in departure order: <b>R1</b> is the first run of the day, <b>R2</b> the next, and so on. A generated departure can produce several end-stop-to-end-stop legs, so those legs are consecutive run numbers, not one number per garage trip. Click a run to see its stop times.</p>
-    <table class="block-table">
+    return `${filterNote}<p class="hint small" style="margin:0 0 4px;">Runs are numbered in departure order — <b>R1</b> is the first run of the day, <b>R2</b> the next — and those ids do not change when the table is sorted. A generated departure can produce several end-stop-to-end-stop legs, so those legs are consecutive run numbers, not one number per garage trip. Click a run to see its stop times. Click <b>Run</b>, <b>Stop to stop</b>, <b>Arrives</b>, <b>Block</b> or <b>Duty</b> to sort — <b>Stop to stop</b> groups shortened legs (start boundary → end stop, end stop → end boundary) with every other leg of the same pair.</p>
+    <table class="block-table runs-table">
         <thead><tr>
-            <th>Run</th><th>Stop to stop</th><th title="Departure from the first stop">Departs</th>
-            <th title="Arrival at the last stop, including the stands it pays for inside the run">Arrives</th>
+            <th>${sortButton('departure', 'Run', 'Departure order: R1 is the first run of the day')}</th>
+            <th>${sortButton('leg', 'Stop to stop', 'Group runs by the route leg they work, including shortened legs')}</th>
+            <th title="Departure from the first stop">Departs</th>
+            <th title="Arrival at the last stop, including the stands it pays for inside the run">${sortButton('arrival', 'Arrives')}</th>
             <th>Driving</th><th title="Sum of the route profile's link lengths over this leg">Distance</th>
-            <th>Block</th><th>Duty</th>
+            <th>${sortButton('block', 'Block')}</th><th>${sortButton('duty', 'Duty')}</th>
         </tr></thead>
         <tbody>${rows}</tbody>
     </table>`;
@@ -812,7 +854,7 @@ function planSectionHtml(context, extras) {
         <div class="metric-label" style="margin-top:8px;">Duties (drivers)</div>
         ${dutiesTableHtml(report, extras.selectedDutyId)}
         <div class="metric-label" style="margin-top:8px;">Runs (${plural(report.runs.length, 'departure', 'departures')})</div>
-        <div style="overflow-x:auto;">${runsTableHtml(report, extras.selectedDutyId, extras.openRunId)}</div>`;
+        <div style="overflow-x:auto;">${runsTableHtml(report, extras.selectedDutyId, extras.openRunId, extras.runSort)}</div>`;
 }
 
 function totalsSectionHtml(report) {
@@ -957,7 +999,7 @@ export function openDutyEditor(options = {}) {
         restStops: stored.restStops.slice(),
         otherRestStops: { ...stored.otherRestStops }
     };
-    const extras = { report: null, error: null, selectedDutyId: null, openRunId: null };
+    const extras = { report: null, error: null, selectedDutyId: null, openRunId: null, runSort: { key: 'departure', dir: 1 } };
 
     function problems() {
         return ruleProblems(draft.values);
@@ -1069,6 +1111,18 @@ export function openDutyEditor(options = {}) {
         if (eventRow(event.target, '[data-clear-duty]')) {
             extras.selectedDutyId = null;
             extras.openRunId = null;
+            paintLive(ui.body, draft, context, extras);
+            return;
+        }
+        const sortBtn = eventRow(event.target, '[data-run-sort]');
+        if (sortBtn) {
+            const key = sortBtn.dataset.runSort;
+            if (!RUN_SORT_KEYS.includes(key)) return;
+            extras.runSort = extras.runSort && extras.runSort.key === key
+                ? { key, dir: extras.runSort.dir === -1 ? 1 : -1 }
+                : { key, dir: 1 };
+            // A sort is a view choice, not a plan edit: recreate the report's read-outs only, never
+            // re-time a run. The open run detail follows its run, because rows are keyed by id.
             paintLive(ui.body, draft, context, extras);
             return;
         }

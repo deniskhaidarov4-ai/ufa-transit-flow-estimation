@@ -307,10 +307,22 @@ function departuresFromHeadway(service) {
     const { headwayMin, span, headwayBands } = service;
     const out = [];
     if (headwayBands.length) {
+        // A band is an explicit exception. Between two bands the route still runs at its ALL-DAY
+        // headway, so a hole in the band list is a frequency choice, not a gap in service. Without
+        // this, 07:00-09:00 every 8 and 17:00-19:00 every 8 left 09:00-17:00 with no bus at all,
+        // although those hours are inside the route's own service span. The gap is filled until the
+        // next band starts; the band itself still wins inside its own [from, to) window.
+        let cursor = headwayBands[0].from;
         for (const band of headwayBands) {
+            if (band.from > cursor) {
+                for (let m = cursor; m < band.from && out.length < MAX_DEPARTURES_PER_DIRECTION; m += headwayMin) {
+                    out.push(Math.round(m));
+                }
+            }
             for (let m = band.from; m < band.to && out.length < MAX_DEPARTURES_PER_DIRECTION; m += band.headwayMin) {
                 out.push(Math.round(m));
             }
+            cursor = Math.max(cursor, band.to);
         }
     } else {
         for (let m = span[0]; m < span[1] && out.length < MAX_DEPARTURES_PER_DIRECTION; m += headwayMin) {

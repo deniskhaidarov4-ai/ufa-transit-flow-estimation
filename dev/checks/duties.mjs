@@ -302,6 +302,42 @@ check('a block with no relief stop is one driver or it becomes another vehicle',
     return 'fits → 1 duty / 1 vehicle; over-long, no relief → 2 duties / 2 vehicles; 45-min rest stand → still 2 vehicles';
 });
 
+check('a second vehicle starts at a start boundary, never in the middle of a route', () => {
+    // S(0) -> M(1) -> E(2), with each departure made of those two legs. A careless cut at the
+    // over-long run leaves the second bus starting at M; the declared day boundary is S.
+    const route = {
+        stopRefs: [{ id: 'sA', isEndStop: true }, { id: 'sB', isEndStop: true }, { id: 'sC', isEndStop: true }],
+        startBoundaries: ['sA'], endBoundaries: ['sC']
+    };
+    const indexed = (id, start, from, to, drive) => {
+        const fromId = ['sA', 'sB', 'sC'][from];
+        const toId = ['sA', 'sB', 'sC'][to];
+        return {
+            id, startStopId: fromId, endStopId: toId, startMinute: start, endMinute: start + drive,
+            driveMinutes: drive, standingMinutes: 0, turnaroundMinutes: 0, legMinutes: [drive],
+            stopTimes: [
+                { stopId: fromId, index: from, arriveMinute: start, dwellMin: 0, departMinute: start },
+                { stopId: toId, index: to, arriveMinute: start + drive, dwellMin: 0, departMinute: start + drive }
+            ]
+        };
+    };
+    const runs = [
+        indexed('R1', 300, 0, 1, 110), indexed('R2', 420, 1, 2, 110),
+        indexed('R3', 585, 0, 1, 110), indexed('R4', 705, 1, 2, 110),
+        indexed('R5', 860, 0, 1, 110), indexed('R6', 980, 1, 2, 110)
+    ];
+    const split = splitBlocksForRelief([makeBlock('B1', 'V1', runs)],
+        { reliefStops: [], shiftToleranceMin: 0 },
+        { serviceMode: 'headway', mealAware: true, route });
+    assert.equal(split.blocks.length, 2, `a 660-min day must be two vehicles, got ${split.blocks.length}`);
+    for (const block of split.blocks) {
+        const first = block.runs[0].stopTimes[0].index;
+        const last = block.runs[block.runs.length - 1].stopTimes.at(-1).index;
+        assert.equal(first, 0, `the new vehicle must start at sA (index 0), got index ${first}`);
+        assert.equal(last, 2, `the old vehicle must finish at sC (index 2), got index ${last}`);
+    }
+    return '660 min → 2 vehicles, both bounded by S and E';
+});
 check('the planner refuses a join that would push the continuous clock over the limit', () => {
     // 200 + 200 driving minutes with only a 5-min gap: every other limit passes, but the driver
     // would reach 400 min without a 10-min reset. The rest-aware plan must open a second duty.
