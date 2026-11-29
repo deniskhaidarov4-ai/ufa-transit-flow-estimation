@@ -276,15 +276,18 @@ export function setDemandModelEnabled(enabled) {
 }
 
 export function getDemandRate() {
-    return _rate;
+    const stored = typeof state !== 'undefined' ? Number(state && state.demandRate) : NaN;
+    return Number.isFinite(stored) && stored > 0 ? stored : _rate;
 }
 
 export function setDemandRate(rate) {
     const n = Number(rate);
-    if (Number.isFinite(n) && n > 0 && n !== _rate) {
-        _rate = n;
-        _cache = { sig: null, result: null };
-    }
+    if (!Number.isFinite(n) || n <= 0) return getDemandRate();
+    const previous = getDemandRate();
+    _rate = n;
+    if (typeof state !== 'undefined' && state) state.demandRate = n;
+    if (n !== previous) _cache = { sig: null, result: null };
+    return getDemandRate();
 }
 
 export function getMaxAccessWalkKm() {
@@ -317,7 +320,7 @@ export function setMaxAccessWalkKm(km) {
 export function getDemandWiringSettings() {
     return {
         enabled: _enabled,
-        rate: _rate,
+        rate: getDemandRate(),
         maxAccessWalkKm: walkAccessKmInForce(),
         version: DEMAND_WIRING_VERSION
     };
@@ -335,7 +338,7 @@ function wireSignature(places, zones) {
     // the cached legs happen, so reusing the cached matrices would quietly serve the old
     // day's clock. Flat profiles make the split identical, but the signature must not rely
     // on that — slice (c) switches real profiles on behind the same cache.
-    return `v${DEMAND_WIRING_VERSION}|rate=${_rate}|e=${decayExponent()}|walk=${walkAccessKmInForce()}|z=${zones?.signature || 'none'}|p=${placeSignature(places)}|${periodSignature()}|d=${observedAnchorSignature()}`;
+    return `v${DEMAND_WIRING_VERSION}|rate=${getDemandRate()}|e=${decayExponent()}|walk=${walkAccessKmInForce()}|z=${zones?.signature || 'none'}|p=${placeSignature(places)}|${periodSignature()}|d=${observedAnchorSignature()}`;
 }
 
 /**
@@ -381,7 +384,7 @@ function addFlow(matrix, fromId, toId, tours) {
  * `zones` is the result object from computeDemandZones() (or a synthetic
  * equivalent with { ready, zones, signature }).
  */
-export function buildDemandPlaceOD({ places, zones, rate = _rate, maxAccessWalkKm = walkAccessKmInForce(), elasticity = decayExponent(), eligible, deterrence = _deterrence } = {}) {
+export function buildDemandPlaceOD({ places, zones, rate = getDemandRate(), maxAccessWalkKm = walkAccessKmInForce(), elasticity = decayExponent(), eligible, deterrence = _deterrence } = {}) {
     if (!zones?.ready || !Array.isArray(zones.zones)) {
         return { ready: false, reason: zones?.reason || 'Demand zones are not ready.' };
     }
@@ -621,7 +624,7 @@ export function getDemandPlaceOD({ places, force = false } = {}) {
     const result = buildDemandPlaceOD({
         places: places || [],
         zones,
-        rate: _rate,
+        rate: getDemandRate(),
         maxAccessWalkKm: walkAccessKmInForce()
     });
     result.signature = sig;

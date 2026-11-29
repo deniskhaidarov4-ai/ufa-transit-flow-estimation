@@ -529,6 +529,34 @@ export async function writeWorkspacePayload(id, payloadStr, meta) {
     return encoded;
 }
 
+/**
+ * Replace a workspace with a payload that did NOT come from its current state — scenario switch and
+ * rollback. A normal save coalesces and captures state asynchronously; by the time it runs, state
+ * already describes the NEW scenario, so letting it win would write the target payload over itself
+ * with the old model. This cancels any pending capture and writes exactly the bytes it was given.
+ * The caller reloads; a failure throws rather than pretending the switch happened.
+ */
+export async function replaceWorkspacePayload(id, payloadStr, meta) {
+    const seq = ++_saveSeq;
+    _pendingCommit = null;
+    clearTimeout(window.saveTimeout);
+    state._isSavingDebounced = true;
+    let encoded;
+    try {
+        encoded = await encodeWorkspaceForStorage(payloadStr, SCHEMA_VERSION);
+        if (seq !== _saveSeq) return null;
+        await writeWorkspaceRecord(id, encoded, meta);
+        clearPendingDutyRules(id);
+        updateStorageMeter(encoded.bytes, 'saved', {
+            mode: encoded.mode === 'chunks' ? 'chunks' : 'single',
+            chunks: encoded.parts ? encoded.parts.length : 0
+        });
+        return encoded;
+    } finally {
+        if (seq === _saveSeq) state._isSavingDebounced = false;
+    }
+}
+
 export async function deleteWorkspaceDoc(id) {
     // Firestore does not cascade. Drop the chunks first: a half-deleted
     // workspace that still has a readable manifest is worse than none.

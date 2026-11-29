@@ -15,6 +15,32 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helve
 #tabPanels { position: relative; flex: 1 1 auto; min-height: 0; }
 .tab-panel { position: absolute; inset: 0; overflow: auto; background: #fff; visibility: hidden; pointer-events: none; z-index: 1; }
 .tab-panel.is-active { visibility: visible; pointer-events: auto; z-index: 2; }
+/* 2.5.1 — the scenario bar: one line that belongs to the workspace, not to a tab. It stays out of
+   the scrolling panel so switching scenarios does not depend on which view is open. The note is
+   deliberately quiet: the active name and rollback point are state, not an alert. */
+.scenario-bar { flex: 0 0 auto; padding: 7px 10px 8px; background: #fff; border-bottom: 1px solid #dee2e6; box-shadow: 0 1px 0 rgba(0,0,0,0.03); }
+.scenario-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.scenario-kicker { font: 700 10px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; letter-spacing: 0.08em; text-transform: uppercase; color: #868e96; margin-right: 2px; }
+#scenarioSelect { flex: 0 1 240px; width: auto; min-width: 150px; padding: 5px 7px; font-size: 12px; font-weight: 600; border-radius: 5px; color: #343a40; }
+.scenario-btn { flex: 0 0 auto; padding: 5px 8px; border: 1px solid #ced4da; border-radius: 5px; background: #f8f9fa; color: #495057; font: 600 11px/1.25 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; cursor: pointer; white-space: nowrap; }
+.scenario-btn:hover:not(:disabled) { background: #e9ecef; color: #212529; }
+.scenario-btn:focus-visible { outline: 2px solid #0d6efd; outline-offset: 1px; }
+.scenario-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.scenario-btn.is-primary { background: #0d6efd; border-color: #0d6efd; color: #fff; }
+.scenario-btn.is-primary:hover:not(:disabled) { background: #0b5ed7; border-color: #0b5ed7; }
+.scenario-btn.is-danger { color: #b02a37; border-color: #e5c1c5; background: #fff5f5; }
+.scenario-btn.is-danger:hover:not(:disabled) { background: #f8d7da; }
+.scenario-btn.is-ghost { margin-left: auto; color: #0d6efd; border-color: #cfe2ff; background: #f5f9ff; }
+.scenario-btn.is-ghost:hover:not(:disabled) { background: #e7f1ff; }
+.scenario-spacer { flex: 1 1 0; min-width: 0; }
+.scenario-note { margin-top: 5px; font-size: 11px; line-height: 1.35; color: #6c757d; min-height: 15px; }
+.scenario-bar.is-busy { opacity: 0.75; }
+@media (max-width: 720px) {
+  .scenario-bar { padding: 6px 7px 7px; }
+  #scenarioSelect { flex-basis: 170px; min-width: 130px; }
+  .scenario-btn { padding: 5px 7px; }
+  .scenario-note { font-size: 10.5px; }
+}
 /* 2.4.7 — ONE playback surface docked UNDER the map, not floating over it.
    Before the merge the animation card sat on the map's bottom-left corner; at laptop height it
    covered the picture it was explaining. The map panel is a column now: the map keeps the flex
@@ -158,6 +184,26 @@ select { flex-grow: 1; padding: 8px; border-radius: 6px; border: 1px solid #ced4
 .modal-actions button { width: auto; padding: 8px 16px; }
 .modal-actions .cancel-btn { background: #6c757d; }
 .modal-actions .confirm-btn { background: #198754; }
+/* 2.5.1 — scenario zero. A comparison table, not a report: the three rates stay side by side so
+   'does the conclusion survive the band' is answerable without scrolling or remembering numbers. */
+.scenario-zero-content { width: min(900px, 94vw); max-height: 90vh; overflow: hidden; box-sizing: border-box; }
+.scenario-zero-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.scenario-zero-sub { margin-top: 3px; font-size: 12px; color: #6c757d; }
+.scenario-zero-close { flex: 0 0 auto; border: 0; background: transparent; color: #6c757d; font-size: 24px; line-height: 1; padding: 0 2px; cursor: pointer; border-radius: 4px; }
+.scenario-zero-close:hover { color: #212529; background: #f1f3f5; }
+.scenario-zero-body { min-height: 80px; max-height: calc(90vh - 160px); overflow: auto; }
+.scenario-zero-loading { padding: 18px 4px; font-size: 13px; color: #495057; }
+.scenario-zero-warn { color: #b02a37; }
+.scenario-zero-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.scenario-zero-table th, .scenario-zero-table td { padding: 7px 8px; border-bottom: 1px solid #e9ecef; text-align: left; white-space: nowrap; }
+.scenario-zero-table thead th { position: sticky; top: 0; background: #f8f9fa; color: #495057; font-size: 10px; letter-spacing: 0.03em; text-transform: uppercase; z-index: 1; }
+.scenario-zero-table tbody th { font-weight: 700; color: #212529; }
+.scenario-zero-table .sz-num { text-align: right; font-variant-numeric: tabular-nums; }
+.scenario-zero-note { margin-top: 8px; font-size: 11px; line-height: 1.45; color: #6c757d; }
+@media (max-width: 620px) {
+  .scenario-zero-content { width: 96vw; }
+  .scenario-zero-table th, .scenario-zero-table td { padding: 6px 5px; }
+}
 
 /* Keep wide matrix-style modals inside the viewport so the close button never
    falls below the fold; the table itself scrolls in both directions. */

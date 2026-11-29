@@ -119,6 +119,24 @@
         </div>
     </div>
 
+    <!-- 2.5.1 — scenario zero: the active plan at the trip-rate band. READ-ONLY: the rate is
+         restored after measuring, and no scenario, payload or cache is written. -->
+    <div id="scenarioZeroModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="scenarioZeroTitle">
+        <div class="modal-content scenario-zero-content">
+            <div class="scenario-zero-head">
+                <div>
+                    <h3 id="scenarioZeroTitle">Scenario zero — trip-rate band</h3>
+                    <div class="scenario-zero-sub">The active scenario at low, central and high demand. Capacity reassignment included.</div>
+                </div>
+                <button id="closeScenarioZeroBtn" class="scenario-zero-close" type="button" aria-label="Close">×</button>
+            </div>
+            <div id="scenarioZeroBody" class="scenario-zero-body"></div>
+            <div class="modal-actions">
+                <button class="cancel-btn" id="scenarioZeroDiagnosticsBtn" type="button">Demand diagnostics</button>
+            </div>
+        </div>
+    </div>
+
     <!-- The two calibration surfaces are TABS now (Calibration › Calibrate model / Ridership calibration).
          Their ids are unchanged because ui.js and app.js fill them by id; without the overlay classes
          they are panels, not dialogs. -->
@@ -356,6 +374,25 @@
             <button id="tabBtn-calibration" class="tab-btn" data-tab="calibration" role="tab" aria-selected="false" aria-controls="tabPanel-calibration">⚖️ Calibration</button>
             <button id="tabBtn-demandDistribution" class="tab-btn" data-tab="demandDistribution" role="tab" aria-selected="false" aria-controls="tabPanel-demandDistribution">🧭 Demand distribution</button>
         </nav>
+
+        <!-- 2.5.1 — the scenario bar. It sits between the tabs and the panels so a scenario is a
+             property of the WHOLE workspace, not of one view: switch here and every tab follows.
+             Nothing in this bar autosaves: ordinary edits autosave the working state, and a scenario
+             changes only when Save / Save as is pressed. -->
+        <div id="scenarioBar" class="scenario-bar" role="region" aria-label="Scenario">
+            <div class="scenario-row">
+                <span class="scenario-kicker">Scenario</span>
+                <select id="scenarioSelect" aria-label="Choose a scenario" title="Choose a saved scenario"></select>
+                <button id="scenarioSwitchBtn" class="scenario-btn is-primary" type="button" title="Load the selected scenario's model inputs">Switch</button>
+                <button id="scenarioSaveBtn" class="scenario-btn" type="button" title="Overwrite the active scenario with the current model inputs">Save</button>
+                <button id="scenarioSaveAsBtn" class="scenario-btn" type="button" title="Store the current model inputs as a new scenario">Save as…</button>
+                <button id="scenarioDeleteBtn" class="scenario-btn is-danger" type="button" title="Delete the selected scenario">Delete</button>
+                <button id="scenarioRollbackBtn" class="scenario-btn" type="button" title="Undo the last switch or rollback">Roll back</button>
+                <span class="scenario-spacer"></span>
+                <button id="scenarioRateBtn" class="scenario-btn is-ghost" type="button" title="Compare the active scenario at the low, central and high trip rate">Rate band</button>
+            </div>
+            <div id="scenarioNote" class="scenario-note">No scenarios yet. Scenario zero is the trip-rate band.</div>
+        </div>
 
         <div id="tabPanels">
             <section id="tabPanel-map" class="tab-panel is-active" data-tab="map" role="tabpanel" aria-labelledby="tabBtn-map">

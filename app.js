@@ -20,6 +20,7 @@ import './gridoffset.js';
 import './routes.js';
 import './stops.js';
 import './workspace.js';
+import './scenarios.js';
 import './drawing.js';
 // 2.4 operating model editors. Each edits a DRAFT and commits through normalizeOperatingModel, so an
 // editor bug cannot half-change a workspace. The pulse, day-type and schedule editors are mounted by

@@ -72,6 +72,7 @@ export function migrateStopDatabase(stops) {
 // The import is separate from the re-export on purpose: `export ... from` does NOT
 // create a local binding, and this module calls the migration itself at line ~94.
 import { migrateWorkspacePayload, normalizeDutyRules, normalizeRoutePricing, routeStopIdsIn } from './workspaceMigrations.js';
+import { normalizeScenarioBase, normalizeScenarios, normalizeScenarioBar } from './scenarioStore.js';
 import { applyPersistedOperatingModel } from './operatingModel.js';
 export { migrateWorkspacePayload };
 
@@ -234,6 +235,14 @@ export function applyHydratedWorkspace(parsed) {
     applyPersistedOperatingModel(state, parsed);
     state.placeNameOverrides = (parsed.placeNameOverrides && typeof parsed.placeNameOverrides === 'object') ? parsed.placeNameOverrides : {};
     state.allocationSensitivity = typeof parsed.allocationSensitivity === 'number' ? parsed.allocationSensitivity : 5;
+    // v25: the demand rate is a saved model input. ABSENT or junk reads as null = the wiring's 2.0,
+    // so a v24 workspace loads with the numbers it always had. The scenario registry is normalised
+    // against its own base; a malformed/absent base drops the registry instead of guessing one.
+    const rate = Number(parsed.demandRate);
+    state.demandRate = Number.isFinite(rate) && rate > 0 ? rate : null;
+    state.scenarioBase = normalizeScenarioBase(parsed.scenarioBase);
+    state.scenarios = normalizeScenarios(parsed.scenarios, state.scenarioBase);
+    state.scenarioBar = normalizeScenarioBar(parsed.scenarioBar, state.scenarios, state.scenarioBase);
     state._migratedBeta0_2_3_1 = !!parsed._migratedBeta0_2_3_1;
 
     state.allocatedCache = { sig: null, perRoute: {}, summary: null };

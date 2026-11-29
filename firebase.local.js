@@ -124,6 +124,29 @@ export async function writeWorkspacePayload(id, payloadStr, meta) {
     return encoded;
 }
 
+// Scenario switch/rollback must write the TARGET payload, not the state a coalesced save captured
+// before the switch. Cancel that capture and store exactly these bytes; the caller reloads.
+export async function replaceWorkspacePayload(id, payloadStr, meta) {
+    const seq = ++_saveSeq;
+    _pendingCommit = null;
+    clearTimeout(window.saveTimeout);
+    state._isSavingDebounced = true;
+    try {
+        const encoded = await encodeWorkspaceForStorage(payloadStr, SCHEMA_VERSION);
+        if (seq !== _saveSeq) return null;
+        await writeWorkspaceRecord(id, encoded, meta);
+        clearPendingDutyRules(id);
+        updateStorageMeter(encoded.bytes, 'saved (TEST MODE)', {
+            mode: encoded.mode === 'chunks' ? 'chunks' : 'single',
+            chunks: encoded.parts ? encoded.parts.length : 0
+        });
+        banner(BANNER_TEXT + '  ·  scenario stored  ·  ' + new Date().toLocaleTimeString());
+        return encoded;
+    } finally {
+        if (seq === _saveSeq) state._isSavingDebounced = false;
+    }
+}
+
 // ── global config (Overpass mirrors) ────────────────────────────
 export async function fetchGlobalConfig() {
     try {

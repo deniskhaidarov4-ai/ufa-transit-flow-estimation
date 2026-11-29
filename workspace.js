@@ -3,6 +3,7 @@ import { defaultOperatingModel, applyPersistedOperatingModel } from './operating
 import { saveState, buildWorkspacePayload, migrateStopDatabase, getWorkspaceDoc, setWorkspaceDoc, deleteWorkspaceDoc, writeWorkspacePayload } from './firebase.js';
 import { migrateWorkspacePayload } from './hydration.js';
 import { normalizeDutyRules, normalizeRoutePricing, routeStopIdsIn } from './workspaceMigrations.js';
+import { normalizeScenarioBase, normalizeScenarios, normalizeScenarioBar } from './scenarioStore.js';
 import { encodeWorkspaceData } from './workspaceCodec.js';
 import { syncSlidersToDOM } from './ui.js';
 import { normalizeDeterrence } from './demandmodel.js';
@@ -285,6 +286,11 @@ window.importWorkspace = function(e) {
 
             state.placeNameOverrides = (parsed.placeNameOverrides && typeof parsed.placeNameOverrides === 'object') ? parsed.placeNameOverrides : {};
             state.allocationSensitivity = typeof parsed.allocationSensitivity === 'number' ? parsed.allocationSensitivity : 5;
+            const importedRate = Number(parsed.demandRate);
+            state.demandRate = Number.isFinite(importedRate) && importedRate > 0 ? importedRate : null;
+            state.scenarioBase = normalizeScenarioBase(parsed.scenarioBase);
+            state.scenarios = normalizeScenarios(parsed.scenarios, state.scenarioBase);
+            state.scenarioBar = normalizeScenarioBar(parsed.scenarioBar, state.scenarios, state.scenarioBase);
             state._migratedBeta0_2_3_1 = !!parsed._migratedBeta0_2_3_1;
             state.ghostPopScale = normalizeGhostPopScale(parsed.ghostPopScale);
             // v16: an imported file with no observations table is an empty one (absent reads as

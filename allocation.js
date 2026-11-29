@@ -325,6 +325,12 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
     let cache = new Map();
     let moved = 0;
     let unattributed = 0;
+    // Wave 8's UI remainder: the same refusal must be readable at the STOP where it happened, not
+    // only as a network total. A chunk can pool several stops with the same pair and clock, so the
+    // chunk carries its own per-origin weights; every placement and every rejection is charged back
+    // to those origins. This is presentation data only: it never changes which rider moves.
+    const reassignedByOrigin = new Map();
+    const rejectedByOrigin = new Map();
     let iterations = 0;
     let converged = true;
 
@@ -335,13 +341,67 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
         return built;
     }
 
-    function addPending(from, oPlace, dPlace, amount, afterMinute = null) {
+    // One origin is one (route, leg, stop) refusal. JSON keeps arbitrary route names safe: the key is
+    // parsed only when the UI asks for rows, never used as a display label.
+    function originKey(routeKey, legIndex, stopId) {
+        return JSON.stringify([routeKey, Number(legIndex), String(stopId)]);
+    }
+
+    function originMapToRows(map) {
+        const rows = [];
+        for (const [key, count] of map) {
+            if (!(count > 1e-9)) continue;
+            let routeKey, legIndex, stopId;
+            try { [routeKey, legIndex, stopId] = JSON.parse(key); } catch (_) { continue; }
+            rows.push({ routeKey, legIndex, stopId: String(stopId), count });
+        }
+        return rows.sort((a, b) => b.count - a.count);
+    }
+
+    function addToOrigin(map, key, amount) {
+        if (!(amount > 1e-9)) return;
+        map.set(key, (map.get(key) || 0) + amount);
+    }
+
+    // Remove `amount` from a chunk's origin weights, proportionally, and return what each origin gave.
+    // Called on every placement so a partly-served chunk's remaining weights still describe the
+    // riders who are actually left, not the original mix.
+    function takeOrigins(chunk, amount) {
+        const taken = new Map();
+        let total = 0;
+        for (const value of chunk.byOrigin.values()) total += value;
+        if (!(total > 1e-9) || !(amount > 1e-9)) return taken;
+        const entries = [...chunk.byOrigin.entries()];
+        let remaining = Math.min(amount, total);
+        for (let i = 0; i < entries.length; i++) {
+            const [key, value] = entries[i];
+            const share = i === entries.length - 1
+                ? remaining
+                : Math.min(value, amount * (value / total));
+            if (!(share > 1e-9)) continue;
+            const left = value - share;
+            if (left > 1e-9) chunk.byOrigin.set(key, left);
+            else chunk.byOrigin.delete(key);
+            addToOrigin(taken, key, share);
+            remaining -= share;
+            if (!(remaining > 1e-9)) break;
+        }
+        return taken;
+    }
+
+    function addPending(from, oPlace, dPlace, amount, afterMinute = null, origin = null) {
         if (!(amount > 1e-9) || !oPlace || !dPlace || oPlace === dPlace) return;
         const clock = afterMinute == null ? '-' : String(Math.round(afterMinute * 1000) / 1000);
         const key = from + '|' + oPlace + '||' + dPlace + '|' + clock;
         const current = pending.get(key);
-        if (current) current.amount += amount;
-        else pending.set(key, { from, oPlace, dPlace, amount, afterMinute });
+        if (current) {
+            current.amount += amount;
+            if (origin) current.byOrigin.set(origin, (current.byOrigin.get(origin) || 0) + amount);
+        } else {
+            const byOrigin = new Map();
+            if (origin) byOrigin.set(origin, amount);
+            pending.set(key, { from, oPlace, dPlace, amount, afterMinute, byOrigin });
+        }
     }
 
     // Remove an amount from this origin's destination cells and return it SPLIT BY PLACE PAIR, so a
@@ -410,9 +470,10 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
                 // leaving in the same minute is already gone.
                 const since = Number.isFinite(item.sinceMinute) ? item.sinceMinute : lastClockForStop(built, item.legIndex, item.stopId);
                 const afterMinute = since == null ? null : since + 1e-6;
+                const origin = originKey(routeKey, item.legIndex, item.stopId);
                 for (const [pair, value] of result.byPair) {
                     const at = pair.indexOf('||');
-                    addPending(routeKey, pair.slice(0, at), pair.slice(at + 2), value, afterMinute);
+                    addPending(routeKey, pair.slice(0, at), pair.slice(at + 2), value, afterMinute, origin);
                 }
                 if (result.leftover > 1e-9) unattributed += result.leftover;
             }
@@ -504,6 +565,10 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
                 changed.add(option.routeKey);
                 placed += add;
             }
+            // Charge the move back to the stops that supplied it before reducing the chunk. The
+            // placement loop may split one chunk over several routes, so this is done per chunk.
+            const taken = takeOrigins(chunk, placed);
+            for (const [origin, amount] of taken) addToOrigin(reassignedByOrigin, origin, amount);
             chunk.amount -= placed;
             moved += placed;
             movedThisRound += placed;
@@ -523,6 +588,7 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
     for (const chunk of pending.values()) {
         rejected.set(chunk.oPlace + '||' + chunk.dPlace,
             (rejected.get(chunk.oPlace + '||' + chunk.dPlace) || 0) + chunk.amount);
+        for (const [origin, amount] of chunk.byOrigin) addToOrigin(rejectedByOrigin, origin, amount);
     }
     // `unattributed` is a data-quality signal: demand that could not be named as a place pair. It is
     // NOT added to the rejected total, because those riders were never removed from the route either;
@@ -540,6 +606,11 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
         rejected: rejectedTotal,
         rejectedByPair: byPair,
         rejectedPairs: rejected.size,
+        // Per-stop presentation of the same fixed demand. These rows are NOT used by the solver; they
+        // let the Diagnostics view name the stop (and departure leg) that lost the riders, beside the
+        // route-level "left by this route" figure and the per-departure pass-up in Capacity.
+        reassignmentByStop: originMapToRows(reassignedByOrigin),
+        rejectionByStop: originMapToRows(rejectedByOrigin),
         unattributed
     };
 }
@@ -1264,7 +1335,8 @@ function solveAllocations(matrixOverride = null, options = {}) {
     const constraints = applyCapacity
         ? constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOfStop })
         : { maxIterations: 0, iterations: 0, converged: true, reassigned: 0, rejected: 0,
-            rejectedByPair: {}, rejectedPairs: 0, unattributed: 0 };
+            rejectedByPair: {}, rejectedPairs: 0, reassignmentByStop: [], rejectionByStop: [],
+            unattributed: 0 };
     const servedAfterCapacity = Math.max(0, totalServed - constraints.rejected);
 
     return {

@@ -388,6 +388,48 @@ function render() {
            </div>
            <div class="diag-note">Riders with no route, no later departure and no same-place-pair alternative left in this period. They are counted as walking, cycling or taking a taxi; the pair is the unmet-demand signal.</div>`
         : '';
+    // Wave 8 remainder: the network retry happens after the per-departure queue, so a planner
+    // needs a stop-level answer beside the place-pair answer. One row per (route, leg, stop):
+    // "moved" riders were carried by another same-pair route, "abandoned" had no way left.
+    const stopRowsByKey = new Map();
+    const addStopRows = (rows, field) => {
+        for (const row of rows || []) {
+            const key = row.routeKey + '|' + row.legIndex + '|' + row.stopId;
+            let current = stopRowsByKey.get(key);
+            if (!current) {
+                current = { routeKey: row.routeKey, legIndex: row.legIndex, stopId: row.stopId, reassigned: 0, abandoned: 0 };
+                stopRowsByKey.set(key, current);
+            }
+            current[field] += Number(row.count) || 0;
+        }
+    };
+    addStopRows(summary.reassignmentByStop, 'reassigned');
+    addStopRows(summary.rejectionByStop, 'abandoned');
+    const stopRows = [...stopRowsByKey.values()]
+        .filter(row => row.reassigned > 1e-9 || row.abandoned > 1e-9)
+        .sort((a, b) => (b.abandoned + b.reassigned) - (a.abandoned + a.reassigned));
+    const stopRowsHtml = stopRows.map(row => {
+        const routeName = row.routeKey.split('||')[1] || row.routeKey;
+        const stopName = state.stopDatabase?.[row.stopId]?.name || row.stopId;
+        return `<tr>
+            <td>${esc(routeName)}</td>
+            <td class="diag-muted">${esc('leg ' + (Number(row.legIndex) + 1))}</td>
+            <td>${esc(stopName)}</td>
+            <td class="diag-num">${esc(fmt(row.reassigned))}</td>
+            <td class="diag-num">${esc(fmt(row.abandoned))}</td>
+        </tr>`;
+    }).join('');
+    const stopReassignmentHtml = stopRowsHtml
+        ? `<h4 class="diag-heading">Refusals by stop</h4>
+           <div class="diag-table-wrap">
+               <table class="diag-table">
+                   <thead><tr><th>Route</th><th>Leg</th><th>Stop</th><th>Moved to another route</th><th>Abandoned</th></tr></thead>
+                   <tbody>${stopRowsHtml}</tbody>
+               </table>
+           </div>
+           <div class="diag-note">The stop where the refusal happened, after that departure's pass-up. <b>Moved</b> riders were later carried by another current route on the same place pair; <b>abandoned</b> riders had no later departure or same-pair route left and are also counted in the place-pair table. Per-departure pass-up is in Routes &gt; Capacity.</div>`
+        : '';
+
     const unattributedHtml = unattributed > 1e-9
         ? `<div class="diag-note" style="color:#842029;background:#f8d7da;border:1px solid #f5c2c7;border-radius:5px;padding:4px 6px;margin-top:6px;"><b>${fmt(unattributed)} refused riders have no place pair.</b> Their origin cells carry no named origin→destination place, so they are not in the rejected total and not printed above; the per-pair count is therefore a lower bound on refusals.</div>`
         : '';
@@ -398,6 +440,7 @@ function render() {
             <tbody>${ratioHtml}</tbody>
         </table>
         ${rejectedHtml}
+        ${stopReassignmentHtml}
         ${unattributedHtml}
         ${zonePanelHtml(s.zoneLayer)}
         ${demandPanelHtml(s.demandLayer)}

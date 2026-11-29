@@ -138,7 +138,15 @@ export { POI_CATEGORIES };
 //      is off-duty time between the parts of one split shift; the shift clock excludes it, and a
 //      driver may continue on the same bus or another one. The field is additive: a v23 payload
 //      loads with `restStops: null`, and no timetable, block or duty figure moves.
-export const SCHEMA_VERSION = 24;
+// v25 = SCENARIO MODE AND THE DEMAND RATE (2.5.1, owner, 2026-02-24). The trip rate that the
+//      diagnostics band has always shown is now a SAVED model input (`demandRate`), because a named
+//      scenario has to reproduce the rate it was built on rather than inherit whichever rate the
+//      session happened to be using. A scenario is a named variant of the planning inputs: one
+//      `scenarioBase` (the inputs when scenario mode was first used) plus a sparse `patch` per
+//      scenario, so a rate-only scenario costs one number instead of a second stop database.
+//      `scenarioBar` holds the active id and the one rollback point. All three are ADDITIVE and
+//      absent means "no scenario"; no model number moves.
+export const SCHEMA_VERSION = 25;
 
 /** The persisted deterrence shape a brand-new workspace starts with (no peak typed yet). */
 export function defaultDeterrence() {
@@ -320,6 +328,17 @@ export const state = {
     placeCache: { result: null, sig: null },
     rawODCache: { result: null, sig: null },
     allocationSensitivity: 5,
+    // v25: the trip rate in trips per resident per day. NULL means "never chosen here" and the
+    // demand wiring keeps its own default (2.0); a number is a deliberate model input and travels
+    // with the workspace and with a scenario. Read it through getDemandRate(), never directly.
+    demandRate: null,
+    // v25: scenario mode. The base is the model-input snapshot scenarios are diffed against; it is
+    // written once, when the first scenario is saved, and is never silently replaced. `scenarios`
+    // are named patches, and `scenarioBar` names the active one plus the single rollback point.
+    // None of these is read by the demand model, allocation or capacity; they are planning-state.
+    scenarioBase: null,
+    scenarios: [],
+    scenarioBar: null,
     allocatedCache: { sig: null, perRoute: {}, summary: null },
     matrixView: 'allocated',
     _migratedBeta0_2_3_1: false,

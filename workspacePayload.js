@@ -18,6 +18,7 @@ import {
     normalizeActiveRouteBySubview,
     routeStopIdsIn
 } from './workspaceMigrations.js';
+import { normalizeScenarioBase, normalizeScenarios, normalizeScenarioBar } from './scenarioStore.js';
 
 export function buildWorkspacePayload() {
     // v7: persisted through the same normalisers the load path uses, so a saved
@@ -108,5 +109,20 @@ export function buildWorkspacePayload() {
     // the map's own active route exactly as they did before this field existed.
     const activeRouteBySubview = normalizeActiveRouteBySubview(state.activeRouteBySubview, state.operators);
     if (Object.keys(activeRouteBySubview).length) payload.activeRouteBySubview = activeRouteBySubview;
+    // v25: the rate is a MODEL INPUT, so it is written only when somebody chose it. An untouched
+    // workspace keeps no key and the wiring's 2.0 default, which is the arithmetic-neutral load.
+    const rate = Number(state.demandRate);
+    if (Number.isFinite(rate) && rate > 0) payload.demandRate = rate;
+    // v25: scenario mode. The base is written ONLY when scenario mode has been used; the registry
+    // and bar are written against it. Normalised on the way out, like every other persisted block,
+    // so an editor bug cannot persist a scenario whose patch names a field this build cannot apply.
+    const scenarioBase = normalizeScenarioBase(state.scenarioBase);
+    if (scenarioBase) {
+        payload.scenarioBase = scenarioBase;
+        const scenarios = normalizeScenarios(state.scenarios, scenarioBase);
+        if (scenarios.length) payload.scenarios = scenarios;
+        const bar = normalizeScenarioBar(state.scenarioBar, scenarios, scenarioBase);
+        if (bar) payload.scenarioBar = bar;
+    }
     return payload;
 }

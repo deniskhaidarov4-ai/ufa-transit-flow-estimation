@@ -48,6 +48,7 @@ import { normalizeStopDwell, endStopIds } from './stopDwell.js';
 import { normalizeObservations } from './observations.js';
 import { normalizeRules } from './duties.js';
 import { MAX_START_BOUNDARIES, MAX_END_BOUNDARIES } from './serviceSchedule.js';
+import { normalizeScenarioBase, normalizeScenarios, normalizeScenarioBar } from './scenarioStore.js';
 
 // Each entry migrates a payload FROM the numbered version TO the next one.
 //
@@ -324,7 +325,13 @@ const PAYLOAD_MIGRATIONS = {
             payload.dutyRules.restStops = null;
         }
         return payload;
-    }
+    },
+    // v24 -> v25: scenario mode is ADDITIVE. There is no old field to reshape: a v24 workspace has no
+    // demand rate (reads as the 2.0 default) and no scenario base/registry (reads as "none"). The
+    // repair below normalises a present block on every load path, so this step deliberately moves
+    // nothing; the version bump exists because the payload may now carry fields an older build would
+    // not understand. No model number moves.
+    24: (payload) => payload
 };
 
 // Routes carry the operating model opt-in. Kept out of the version step so it also
@@ -444,6 +451,26 @@ export function migrateWorkspacePayload(parsed) {
         const clean = normalizeActiveRouteBySubview(parsed.activeRouteBySubview, parsed.operators);
         if (Object.keys(clean).length) parsed.activeRouteBySubview = clean;
         else delete parsed.activeRouteBySubview;
+    }
+    // v25: the demand rate and the scenario registry are repaired on every load path. ABSENT STAYS
+    // ABSENT for the rate (no rate chosen = the wiring's own 2.0), and a base-less registry is
+    // dropped rather than left for a switch to apply against a base nobody stored.
+    if ('demandRate' in parsed) {
+        const rate = Number(parsed.demandRate);
+        if (Number.isFinite(rate) && rate > 0) parsed.demandRate = rate;
+        else delete parsed.demandRate;
+    }
+    const scenarioBase = normalizeScenarioBase(parsed.scenarioBase);
+    if (scenarioBase) {
+        parsed.scenarioBase = scenarioBase;
+        parsed.scenarios = normalizeScenarios(parsed.scenarios, scenarioBase);
+        const bar = normalizeScenarioBar(parsed.scenarioBar, parsed.scenarios, scenarioBase);
+        if (bar) parsed.scenarioBar = bar;
+        else delete parsed.scenarioBar;
+    } else {
+        delete parsed.scenarioBase;
+        delete parsed.scenarios;
+        delete parsed.scenarioBar;
     }
     return parsed;
 }
