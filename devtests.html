@@ -6043,8 +6043,9 @@ function dutyFixture() {
             // Typed link times, so the fixture's minutes are the fixture's own: the engine still reads
             // travel time from the route's profile, exactly as it does on a real workspace.
             state.segmentTimes = {};
+            const segmentMinutes = Number(options.segmentMinutes) || 10;
             for (const [from, to] of [['a', 'b'], ['b', 'c'], ['c', 'b'], ['b', 'a']]) {
-                setSegmentTime(state.segmentTimes, from, to, 10);
+                setSegmentTime(state.segmentTimes, from, to, segmentMinutes);
             }
             state.dutyRules = null;
             state.activeDayTypeId = 'default';
@@ -6059,9 +6060,10 @@ function dutyFixture() {
                 startBoundaries: options.startBoundaries || ['a'],
                 endBoundaries: options.endBoundaries || ['a'],
                 service: options.service === undefined
-                    ? { base: { mode: 'headway', headwayMin: 45, span: [420, 570], vehicleId: null,
+                    ? { base: { mode: 'headway', headwayMin: 45, span: [420, 600], vehicleId: null,
                         fleetSize: null, headwayBands: [], departures: [] }, byDayType: {} }
                     : options.service,
+                ...(options.stopDwell ? { stopDwell: options.stopDwell } : {}),
                 fareCollection: 'exit'
             };
             state.operators = { Op: { routes: { R: route } } };
@@ -6585,14 +6587,17 @@ check('duties', 'unticking the only relief stop on a long day splits the VEHICLE
     }
 });
 
-check('duties', 'a generated 520-min day is given TWO distinct lunches, not one', () => {
+check('duties', 'a generated 580-min day is given TWO distinct lunches, not one', () => {
     const fixture = dutyFixture();
     try {
-        // Two INTERNAL end stops, so a second lunch really has a second stand to use. A loop whose
-        // only internal end stop is c can never take two distinct lunches and must split instead.
+        // The A-B-A loop with 80-minute legs and three 170-minute departures: the bus day is 585
+        // min, over the 510-min second-lunch threshold by its own duration. This fixture used to
+        // pass only because a later planner pass added a second stand to a day that did not owe one.
         fixture.install({
-            stopRefs: [{ id: 'a' }, { id: 'b', isEndStop: true }, { id: 'c', isEndStop: true }, { id: 'b', isEndStop: true }, { id: 'a' }],
-            service: dutyService(120, [360, 1440])
+            stopRefs: [{ id: 'a' }, { id: 'b', isEndStop: true }, { id: 'a', isEndStop: true }],
+            segmentMinutes: 80,
+            stopDwell: { a: 0, b: 0 },
+            service: dutyService(170, [360, 940])
         });
         const ui = openDutyEditor();
         const report = ui.report;
@@ -6614,7 +6619,7 @@ check('duties', 'a generated 520-min day is given TWO distinct lunches, not one'
 check('duties', 'a split tail that still spans over 240 min is given its own lunch', () => {
     const fixture = dutyFixture();
     try {
-        fixture.install({ service: dutyService(45, [300, 1200]) });
+        fixture.install({ service: dutyService(45, [300, 1300]) });
         const ui = openDutyEditor();
         ui.draft.reliefStops = [];
         ui.refresh();
@@ -6912,7 +6917,7 @@ check('duties', 'a final run past 270+60 is cut at the last ending boundary, sho
         fixture.install({
             stopRefs: [{ id: 'a', isEndStop: true }, { id: 'b' }, { id: 'c', isEndStop: true }],
             startBoundaries: ['a'], endBoundaries: ['b', 'c'],
-            service: dutyService(60, [420, 421])
+            service: dutyService(60, [420, 820])
         });
         setSegmentTime(state.segmentTimes, 'a', 'b', 200);
         setSegmentTime(state.segmentTimes, 'b', 'c', 200);
@@ -6935,11 +6940,11 @@ check('duties', 'a final run past 270+60 is cut at the last ending boundary, sho
     }
 });
 
-check('bus movement', 'the service ends when the last bus ARRIVES, not at the last departure window', () => {
-    // The owner's report (2026-02-20): the "Service from … to …" read-out took its "to" from the last
-    // departure at the first end stop, so it was always one run early. The span bound is the last minute
-    // a bus may LEAVE; the last one is still out there. serviceDayWindow answers from the same clock the
-    // map and the capacity rows use (buildTrack), so it cannot disagree with them.
+check('bus movement', 'a full timetable read-out follows its runs, not its stored span label', () => {
+    // A full timetable is the planner's own list, so its stored span is only a label: the read-out
+    // follows the runs and reports the last ARRIVAL. A generated service is different: its upper
+    // span is the last arrival, and buildRuns() drops a departure slot that would arrive later.
+    // serviceDayWindow answers from the same clock the map and the capacity rows use (buildTrack).
     const fixture = dutyFixture();
     try {
         fixture.install();
@@ -6957,8 +6962,8 @@ check('bus movement', 'the service ends when the last bus ARRIVES, not at the la
         const track = buildTrack(route, spec, { fromMin: 0, toMin: 1440 });
         assert(day.travelMinutes === track.travelMinutes,
             `the read-out must be the map's own run time (${track.travelMinutes}), got ${day.travelMinutes}`);
-        assert(day.lastArrival === 480 + track.travelMinutes && day.lastArrival > spec.span[1] + 1,
-            `the span (${spec.span[1]}) is a departure bound, so the service must run past it — got ${day.lastArrival}`);
+        assert(day.lastArrival === 480 + track.travelMinutes,
+            `the read-out must follow the last run to its arrival, got ${day.lastArrival}`);
         assert(day.endStopId === track.stops[track.stops.length - 1].id, 'the run ends at the route last stop');
         // The far end stop is described in the same clock, at its last call in the run.
         const atC = day.endStops.find(stop => stop.stopId === 'c');
@@ -6971,7 +6976,29 @@ check('bus movement', 'the service ends when the last bus ARRIVES, not at the la
         assert(serviceDayWindow({ stopRefs: [{ id: 'a' }] }, spec) === null, 'a route with no drivable path must return null');
         assert(serviceDayWindow(route, { mode: 'timetable', departures: [], span: [420, 480] }) === null,
             'a service with no departures must return null');
-        return '07:00 → 08:45 (last departure 08:00 + 45 min run); c: arrives 08:20, leaves 08:25; no path/no runs → null';
+        // A GENERATED service is the other half of the rule: its upper span is the last arrival.
+        // At a 45-min headway the second slot leaves at 08:45 and would arrive at 09:30, so a 07:50
+        // upper bound keeps the 07:00 run only. A plain departure-window read-out would keep both.
+        const generated = dutyReport(route, { mode: 'headway', headwayMin: 45, span: [420, 470] }, normalizeRules({}));
+        assert(generated.runs.length === 2,
+            `the 07:00 departure makes two legs and the 07:45 departure would arrive at 08:30, past the 07:50 last arrival; got ${generated.runs.length} runs`);
+        assert(generated.runs[0].startMinute === 420 && generated.runs[generated.runs.length - 1].endMinute === 465,
+            `the kept departure must run 07:00 → 07:45, got ${generated.runs[0].startMinute} → ${generated.runs[generated.runs.length - 1].endMinute}`);
+        assert(generated.runs.every(run => run.endMinute <= 470), 'no generated run may arrive past its upper span');
+        const tooShort = dutyReport(route, { mode: 'headway', headwayMin: 45, span: [420, 430] }, normalizeRules({}));
+        assert(tooShort.runs.length === 0 && tooShort.ok === false && /service window/.test(tooShort.verdict.reasons.join(' ')),
+            'a window that cannot hold one complete run must say so, not invent a late arrival');
+        // The route-service read-out must use the same trim. Without it, the track keeps the 07:45
+        // departure and prints a 08:30 call under a 07:50 last arrival; this is the exact
+        // contradiction the owner saw on route 39 (22:51 last arrival, 23:55 far-end call).
+        // The full route takes longer than one end-stop leg, so 08:30 is the bound: the 07:00 run
+        // arrives at 08:13, and the 07:45 slot would arrive at 08:58. The 07:45 slot must be gone.
+        const genDay = serviceDayWindow(route, { mode: 'headway', headwayMin: 45, span: [420, 530] });
+        assert(genDay && genDay.lastDeparture === 420 && genDay.lastArrival === 420 + genDay.travelMinutes,
+            `the generated read-out must drop the late slot, got ${genDay && genDay.lastDeparture} → ${genDay && genDay.lastArrival}`);
+        assert(genDay.lastArrival <= 530 && genDay.endStops.every(stop => stop.arriveMin <= 530),
+            `no end-stop call may sit past the last arrival, got ${genDay.endStops.map(stop => stop.arriveMin).join(', ')}`);
+        return 'timetable 07:00 → 08:45; generated 07:00 → 07:45 only; impossible window named';
     } finally {
         fixture.restore();
     }

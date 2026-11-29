@@ -97,8 +97,8 @@ function oneWayRoute() {
     };
 }
 
-const LOOP_SERVICE = { mode: 'headway', headwayMin: 100, span: [6 * 60, 22 * 60] };
-const ONE_WAY_SERVICE = { mode: 'headway', headwayMin: 60, span: [6 * 60, 9 * 60] };
+const LOOP_SERVICE = { mode: 'headway', headwayMin: 100, span: [6 * 60, 22 * 60 + 5] };
+const ONE_WAY_SERVICE = { mode: 'headway', headwayMin: 120, span: [6 * 60, 11 * 60 + 40] };
 
 // The owner's rule set, with one relief point. No block cap: the block is the bus's day.
 // Base limits, no legal-exception tolerance: these checks are about the limits themselves.
@@ -191,7 +191,11 @@ check('every run belongs to exactly one block, and to exactly one duty', () => {
 
 check('a block is the whole of a bus day: no time cap, and one bus works one block', () => {
     return withFixture(TIMES, () => {
-        const report = dutyReport(loopRoute(), LOOP_SERVICE, RULES);
+        // A full timetable is judged, never split for service end or meals, so the whole bus day
+        // stays one block. Generated services may make a second vehicle when a meal would push the
+        // last arrival past the service end; that case is covered by its own checks.
+        const service = { mode: 'timetable', departures: Array.from({ length: 10 }, (_, i) => 360 + i * 100), span: [360, 1325] };
+        const report = dutyReport(loopRoute(), service, RULES);
         assert.equal(report.blocks.length, 1, 'the 965-min day is one bus, so it is one block');
         assert.ok(report.blocks[0].endMinute - report.blocks[0].startMinute > 180,
             'and it is longer than the retired 180-min cap, which no longer applies');
@@ -264,13 +268,17 @@ check('a generated day gets legal stands instead of an illegal plan', () => {
     });
 });
 
-check('a generated day with no relief stop becomes two VEHICLES, not two drivers on one bus', () => {
+check('a generated day with no relief stop becomes more VEHICLES, never two drivers on one bus', () => {
     return withFixture(TIMES, () => {
-        const report = dutyReport(loopRoute(), LOOP_SERVICE, { ...RULES, reliefStops: [] });
-        assert.equal(report.ok, true, 'two vehicles can each work a legal day: ' + reasonsOf(report));
-        assert.equal(report.blocks.length, 2, 'the over-long bus day is split into two blocks');
-        assert.equal(report.duties.length, 2, 'one block is one vehicle, so two blocks are two drivers');
-        assert.equal(report.blocksSplitForRelief, 1, 'the split is recorded, not silent');
+        // The service end can split a late tail as well as the driver limit, so the count is not
+        // pinned to two. What must hold is that no duty borrows a second block: one block, one vehicle.
+        const report = dutyReport(loopRoute(), { ...LOOP_SERVICE, span: [360, 1500] }, { ...RULES, reliefStops: [] });
+        assert.equal(report.ok, true, 'the extra vehicles can each work a legal day: ' + reasonsOf(report));
+        assert.ok(report.blocks.length > 1, 'the over-long bus day is split into more than one block');
+        assert.equal(report.duties.length, report.blocks.length, 'one block is one vehicle, so one duty per block');
+        assert.ok(report.blocksSplitForRelief >= 1, 'the split is recorded, not silent');
+        assert.equal(report.duties.every(duty => duty.blockIds.length === 1), true,
+            'no duty may cover two vehicles: ' + report.duties.map(d => d.id + '=' + d.blockIds.join('+')).join(', '));
         const [first, second] = report.duties;
         // The cut sits at the first run the first driver may not take, which is a run BOUNDARY at an
         // end stop (A or B on this loop), not necessarily the final A. What matters is that the next
@@ -648,12 +656,14 @@ check('a 481-min span with a 45-min lunch is a 436-min shift and needs ONE lunch
     return '481-min span - 45-min lunch = 436-min shift -> one lunch';
 });
 
-check('a generated 540-min day is given TWO distinct lunches, not one', () => {
-    return withFixture(TIMES, () => {
-        // Eight 120-min departures on the A-B-A loop: the bus day is 545 min, over the 480-min
-        // second-lunch threshold. The break planner must create two stands, at two different end
-        // stops, and the judgement must count both rather than over-provision a third.
-        const report = dutyReport(loopRoute(), { mode: 'headway', headwayMin: 120, span: [360, 1320] }, RULES);
+check('a generated 580-min day is given TWO distinct lunches, not one', () => {
+    return withFixture({ 'sA||sB': 80, 'sB||sA': 80 }, () => {
+        // Three departures on the A-B-A loop with 80-minute legs: the bus day is 580 min, over the
+        // 510-min second-lunch threshold. The break planner must create two stands, at two different
+        // end stops, and the judgement must count both rather than over-provision a third. The old
+        // 425-min fixture only passed because a later planner pass added a second stand to a day that
+        // did not owe one; this fixture owes two by its own duration.
+        const report = dutyReport(loopRoute(), { mode: 'headway', headwayMin: 170, span: [360, 940] }, RULES);
         assert.equal(report.ok, true, reasonsOf(report));
         const duty = report.duties[0];
         assert.equal(duty.lunchRequired, 2, `a ${duty.spanMin}-min duty owes two lunches`);
@@ -681,6 +691,36 @@ check('a split tail that still spans over 240 min is given its own lunch', () =>
         assert.ok(report.duties.slice(1).some(duty => duty.lunchRequired >= 1 && duty.lunches.length >= 1),
             'at least one post-split duty must carry a lunch');
         return `${report.blocks.length} blocks, ${report.duties.length} duties, every lunch met`;
+    });
+});
+
+check('a two-lunch day with only ONE end stop becomes more than one bus, never a one-run duty', () => {
+    return withFixture(TIMES, () => {
+        // The loop calls at sA but sB is not an end stop. A day over 510 min owes two lunches, and
+        // there is only one stand that may host a meal. The legal answer is a second vehicle: the
+        // old planner put both lunches at sA and left the duty owing a stand, and the old split
+        // could cut off a single run. Neither may happen now.
+        const route = loopRoute();
+        route.stopRefs = [
+            { id: 'sA', isEndStop: true, endStop: true },
+            { id: 'sB', isEndStop: false, endStop: false },
+            { id: 'sA', isEndStop: true, endStop: true }
+        ];
+        const report = dutyReport(route, { mode: 'headway', headwayMin: 120, span: [360, 1320] }, { ...RULES, reliefStops: [] });
+        assert.equal(report.ok, true, reasonsOf(report));
+        assert.equal(report.duties.every(duty => duty.lunches.length >= duty.lunchRequired), true,
+            'every duty gets the lunches it owes: ' + report.duties
+                .filter(duty => duty.lunches.length < duty.lunchRequired)
+                .map(duty => `${duty.id} needs ${duty.lunchRequired} got ${duty.lunches.length}`).join(', '));
+        assert.equal(report.duties.every(duty => duty.runIds.length > 1), true,
+            'no single-run duty: ' + report.duties.filter(duty => duty.runIds.length === 1)
+                .map(duty => duty.id + ' = ' + duty.runIds.join(',')).join(', '));
+        assert.ok(report.blocks.length > 1, 'the one-stand two-lunch day must be split into more than one bus');
+        assert.equal(report.duties.every(duty => duty.lunchRequired <= 1), true,
+            'no surviving duty may still owe two lunches with only one stand: ' + report.duties
+                .filter(duty => duty.lunchRequired > 1).map(duty => duty.id + ' owes ' + duty.lunchRequired).join(', '));
+        assert.ok(report.duties.some(duty => duty.lunchRequired === 1), 'the fixture must still contain a duty that needs a lunch');
+        return `${report.blocks.length} blocks, ${report.duties.length} duties, no one-run duty, all lunches met`;
     });
 });
 
@@ -807,7 +847,7 @@ check('the 60-min legal exception is YELLOW up to the base+60 ceiling, RED beyon
 check('a final run over 270+60 is cut at the last compliant boundary and flagged YELLOW', () => {
     return withFixture({ 'sA||sB': 200, 'sB||sC': 200 }, () => {
         const route = { ...oneWayRoute(), startBoundaries: ['sA'], endBoundaries: ['sB', 'sC'] };
-        const service = { mode: 'headway', headwayMin: 60, span: [420, 421] };
+        const service = { mode: 'headway', headwayMin: 1000, span: [420, 820] };
         const report = dutyReport(route, service, { ...RULES, shiftToleranceMin: 60 });
         assert.equal(report.runs.length, 1, 'one generated run');
         assert.equal(report.engineCuts.length, 1, 'the engine had to cut the final run');
@@ -824,7 +864,7 @@ check('a final run over 270+60 is cut at the last compliant boundary and flagged
 
 check('a one-directional run is a standalone block, and each is its own shift', () => {
     return withFixture(TIMES, () => {
-        const report = dutyReport(oneWayRoute(), ONE_WAY_SERVICE, RULES);
+        const report = dutyReport(oneWayRoute(), ONE_WAY_SERVICE, { ...RULES, reliefStops: [] });
         assert.equal(report.runs.length, 3);
         assert.equal(report.blocks.length, 3, 'the bus disappears at C, so nothing chains');
         assert.equal(report.blocks.every(block => block.runs.length === 1), true);

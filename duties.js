@@ -525,6 +525,7 @@ function emptyRuns(reason, window) {
         serviceSource: null,
         serviceMode: null,
         departuresPerDay: 0,
+        serviceSpan: null,
         reason
     };
 }
@@ -586,7 +587,7 @@ export function buildRuns(route, service, options = {}) {
         startId: generated ? null : (expanded.starts[index] || null),
         endId: generated ? null : (expanded.ends[index] || null)
     }));
-    const chosen = entries.filter(entry => !window || (entry.minute >= window.startMin && entry.minute < window.endMin));
+    let chosen = entries.filter(entry => !window || (entry.minute >= window.startMin && entry.minute < window.endMin));
     if (!chosen.length) {
         return emptyRuns(window ? 'this route has no departure inside the window' : 'this service expands to no departures', window);
     }
@@ -639,6 +640,24 @@ export function buildRuns(route, service, options = {}) {
     // where a bus actually turns around; the boundary sets are applied to the first and last run of
     // the assembled BLOCK, below. This is what stops two adjacent S/E marks from becoming a 3-minute
     // "run": they no longer cut a run at all.
+    // For a GENERATED service the upper span bound is the last ARRIVAL at the ending boundary.
+    // expandDepartures() can only walk departure slots, so the final slot that comes back after
+    // the upper bound is dropped here. Without this a route whose "to" is 23:00 departed at 23:00
+    // and arrived at 01:06 — a service hour the planner never set.
+    const serviceSpan = Array.isArray(resolved.spec.span)
+        ? resolved.spec.span.map(Number).filter(Number.isFinite)
+        : null;
+    if (generated && serviceSpan && Number.isFinite(serviceSpan[1])) {
+        const endLimit = serviceSpan[1];
+        const fitting = chosen.filter((entry) => {
+            const times = timelineFor(entry.minute);
+            return times[times.length - 1].arriveMinute <= endLimit + 1e-9;
+        });
+        if (!fitting.length) {
+            return emptyRuns('the service window ends before the route can complete a run, so there is no last arrival inside it', window);
+        }
+        chosen = fitting;
+    }
     const indexOfStop = new Map();
     refs.forEach((ref, index) => { if (!indexOfStop.has(ref.id)) indexOfStop.set(ref.id, index); });
     const lastIndexOfStop = new Map();
@@ -704,6 +723,7 @@ export function buildRuns(route, service, options = {}) {
         // know whether departures are generated (headway/fleet) or hand-written (timetable).
         serviceMode: resolved.spec.mode || null,
         departuresPerDay: expanded.out.length,
+        serviceSpan,
         reason: null
     };
 }
@@ -739,8 +759,16 @@ function runOrder(a, b) {
  *
  * Sorting inside the function makes the result independent of the order the caller supplied.
  */
-export function assignBlocks(runs, rules = {}) {
+export function assignBlocks(runs, rules = {}, options = {}) {
     const limits = normalizeRules(rules);
+    // A generated service's upper span is the LAST ARRIVAL at the ending boundary, not a last
+    // departure. A block may not be chained past it, and a block that would need a meal to reach
+    // that late may not be chained either: the meal only exists by moving the block's later runs,
+    // which is exactly how a 23:00 service used to end at 03:38. Splitting the tail into its own
+    // short block is the honest answer (one more bus, no invented time).
+    const latestEnd = options.latestEndMinute != null && Number.isFinite(Number(options.latestEndMinute))
+        ? Number(options.latestEndMinute)
+        : null;
     const sorted = (Array.isArray(runs) ? runs : [])
         .filter(run => run && Number.isFinite(run.startMinute) && Number.isFinite(run.endMinute))
         .slice()
@@ -773,6 +801,7 @@ export function assignBlocks(runs, rules = {}) {
         let chosen = null;
         for (const block of candidates) {
             if (block.endMinute + block.turnaroundMinutes > run.startMinute) continue;
+            if (latestEnd != null && run.endMinute > latestEnd + 1e-9) continue;
             if (!chosen || block.endMinute > chosen.endMinute) chosen = block;
         }
 
@@ -1174,16 +1203,28 @@ export function splitBlocksForRelief(blocks, rules = {}, options = {}) {
                 break;
             }
             const cutRunId = pieces[end].runId;
-            const cutAt = segment.runs.findIndex(run => run.id === cutRunId);
+            let cutAt = segment.runs.findIndex(run => run.id === cutRunId);
             // A piece boundary inside one run can only be a relief stand, which would have been
             // hosted above. If it is not, the block cannot be cut safely; leave it for the report.
             if (cutAt <= 0) {
                 out.push(segment);
                 break;
             }
+            // A cut at the last run leaves a one-run tail, which is not a driver's day. Move the cut
+            // back to the last boundary that still leaves at least two runs on each side; the head
+            // must still fit the shift and daily-driving limits. If it cannot, keep the legal cut.
+            if (segment.runs.length >= 4) {
+                const safeCut = Math.max(2, Math.min(cutAt, segment.runs.length - 2));
+                if (safeCut !== cutAt) {
+                    const candidate = blockFromRuns(segment.runs.slice(0, safeCut), block.busId);
+                    const fits = seconds(candidate.endMinute - candidate.startMinute) <= seconds(limits.maxShiftMin)
+                        && seconds(candidate.driveMinutes) <= seconds(limits.maxDailyDrivingMin);
+                    if (fits) cutAt = safeCut;
+                }
+            }
             const head = blockFromRuns(segment.runs.slice(0, cutAt), block.busId);
             out.push(head);
-            splitHeads.push({ head, stopId: pieces[end].fromStopId });
+            splitHeads.push({ head, stopId: segment.runs[cutAt].startStopId });
             rest = segment.runs.slice(cutAt);
         }
     }
@@ -1207,6 +1248,53 @@ export function splitBlocksForRelief(blocks, rules = {}, options = {}) {
 }
 
 /**
+ * A generated block may not END after the service's upper span. Meals are what push it: a block
+ * that starts in the afternoon and runs to the last departure can gain 45 or 90 min of stand and
+ * finish after midnight for a route whose service says 23:00. Splitting the tail into its own
+ * short block BEFORE the meal planner runs keeps the last arrival inside the window, and because
+ * the tail is under the lunch threshold it owes no meal of its own. Every piece keeps at least two
+ * runs; a one-run tail is never invented.
+ */
+function splitBlocksForServiceEnd(blocks, limits, latestEndMinute) {
+    const endLimit = Number(latestEndMinute);
+    if (!Number.isFinite(endLimit)) return { blocks: Array.isArray(blocks) ? blocks : [], splits: 0, notes: [] };
+    const maxMealFreeSpan = Number(limits.lunchThresholdMin) || 240;
+    const mealStand = Math.max(Number(limits.lunchMinMin) || 0, Number(limits.specialBreakMin) || 0);
+    const out = [];
+    const notes = [];
+    let splits = 0;
+    for (const block of Array.isArray(blocks) ? blocks : []) {
+        const span = block.endMinute - block.startMinute;
+        const projectedMeal = lunchesForSpan(span, limits) * mealStand;
+        if (block.endMinute + projectedMeal <= endLimit + 1e-9 || block.runs.length < 4) {
+            out.push(block);
+            continue;
+        }
+        let cutAt = null;
+        for (let cut = 1; cut <= block.runs.length - 2; cut++) {
+            if (block.runs[cut].startMinute >= endLimit - maxMealFreeSpan) { cutAt = cut; break; }
+        }
+        if (cutAt == null) {
+            out.push(block);
+            continue;
+        }
+        out.push(blockFromRuns(block.runs.slice(0, cutAt), block.busId));
+        out.push(blockFromRuns(block.runs.slice(cutAt), block.busId));
+        splits++;
+        notes.push('a vehicle day ran past the service window, so its late tail became its own bus: '
+            + 'the last arrival stays inside the hours the planner set, and one block is one vehicle.');
+    }
+    if (splits) {
+        out.sort((a, b) => runOrder(a.runs[0], b.runs[0]));
+        out.forEach((block, index) => {
+            block.id = 'B' + (index + 1);
+            block.busId = 'V' + (index + 1);
+        });
+    }
+    return { blocks: out, splits, notes };
+}
+
+/**
  * A block that owes TWO lunches but has only ONE end stop inside its day can never be made legal by
  * moving a departure: a second lunch must sit at a different stand. The only legal answer under the
  * owner's one-block-one-vehicle rule is a second bus, so the block is split at the last end-stop
@@ -1214,6 +1302,55 @@ export function splitBlocksForRelief(blocks, rules = {}, options = {}) {
  * is re-planned on the next pass. Returns the input untouched when no split is needed or no boundary
  * can carry it.
  */
+// A generated departure that cannot finish inside the service window after the lunch moves have
+// been placed is not invented: it is removed together with the leg that would leave the bus at an
+// internal end stop. The loop always ends at a declared ENDING boundary, so a block never finishes
+// mid-route, and a block left with one run is removed rather than becoming a one-run duty.
+function trimBlocksAtServiceEnd(blocks, latestEndMinute, route) {
+    const endLimit = Number(latestEndMinute);
+    if (!Number.isFinite(endLimit)) return { blocks: Array.isArray(blocks) ? blocks : [], runs: 0, blocksRemoved: 0, notes: [] };
+    const endIds = new Set((Array.isArray(route && route.endBoundaries) ? route.endBoundaries : []).map(String));
+    if (!endIds.size) {
+        const refs = Array.isArray(route && route.stopRefs) ? route.stopRefs : [];
+        const last = refs[refs.length - 1];
+        if (last && last.id) endIds.add(String(last.id));
+    }
+    const out = [];
+    let runs = 0;
+    let blocksRemoved = 0;
+    for (const block of Array.isArray(blocks) ? blocks : []) {
+        let kept = block.runs.slice();
+        const trimming = kept.length > 0 && kept[kept.length - 1].endMinute > endLimit + 1e-9;
+        if (!trimming) {
+            out.push(block);
+            continue;
+        }
+        while (kept.length) {
+            const last = kept[kept.length - 1];
+            const wrongEnd = endIds.size > 0 && !endIds.has(String(last.endStopId));
+            if (last.endMinute <= endLimit + 1e-9 && !wrongEnd) break;
+            kept.pop();
+            runs++;
+        }
+        if (kept.length < 2) {
+            runs += kept.length;
+            blocksRemoved++;
+            continue;
+        }
+        if (kept.length !== block.runs.length) {
+            block.runs = kept;
+            recomputeBlock(block, route);
+        }
+        out.push(block);
+    }
+    const notes = [];
+    if (runs) {
+        notes.push('a generated run whose arrival would pass the service end after its lunch moves was removed, '
+            + 'with the leg that would have left the bus at an internal end stop; a block left with one run was removed too, '
+            + 'because one block is one vehicle and a one-run duty is not a shift.');
+    }
+    return { blocks: out, runs, blocksRemoved, notes };
+}
 function splitBlocksForLunch(blocks, route, limits) {
     const list = (Array.isArray(blocks) ? blocks : []).filter(block => block && Array.isArray(block.runs) && block.runs.length);
     const endStops = new Set((Array.isArray(route && route.stopRefs) ? route.stopRefs : [])
@@ -1224,12 +1361,25 @@ function splitBlocksForLunch(blocks, route, limits) {
     for (const block of list) {
         const duration = block.endMinute - block.startMinute;
         if (lunchesForSpan(duration, limits) < 2) { out.push(block); continue; }
-        const internal = new Set();
-        for (let i = 1; i < block.runs.length; i++) {
-            const standStop = block.runs[i - 1].endStopId;
-            if (endStops.has(String(standStop))) internal.add(String(standStop));
+        // What the planner ACTUALLY placed is the first authority: two lunches at the same end
+        // stop are not two lunches, even if another stand exists elsewhere in the day. When the
+        // block carries no such record, fall back to counting usable stands. A loop calls at its
+        // start/end boundary between runs, but a 5-minute turn-around is not a meal; a stand counts
+        // only when it is long enough to be a lunch after the planner has had its say.
+        const plannedStops = Array.isArray(block.lunchStops)
+            ? [...new Set(block.lunchStops.filter(Boolean).map(String))]
+            : null;
+        if (plannedStops && plannedStops.length >= 2) { out.push(block); continue; }
+        if (!plannedStops) {
+            const internal = new Set();
+            for (let i = 1; i < block.runs.length; i++) {
+                const standStop = block.runs[i - 1].endStopId;
+                if (!endStops.has(String(standStop))) continue;
+                const stand = (Number(block.runs[i].startMinute) || 0) - (Number(block.runs[i - 1].endMinute) || 0);
+                if (stand >= limits.lunchMinMin) internal.add(String(standStop));
+            }
+            if (internal.size >= 2) { out.push(block); continue; }
         }
-        if (internal.size >= 2) { out.push(block); continue; }
         // The head must still owe at most ONE lunch: its span is measured from the block start to the
         // run that starts the tail, and it may not exceed the second-lunch threshold.
         const ceiling = limits.secondLunchAfterMin + limits.lunchMinMin;
@@ -1239,6 +1389,13 @@ function splitBlocksForLunch(blocks, route, limits) {
             else break;
         }
         if (cut <= 0 || cut >= block.runs.length) { out.push(block); continue; }
+        // Do not manufacture a one-run tail (or head): a short half-loop is not a driver's day. Move
+        // the cut inward while keeping the head inside the second-lunch ceiling where possible.
+        if (block.runs.length >= 4) {
+            const safeCut = Math.max(2, Math.min(cut, block.runs.length - 2));
+            if (safeCut !== cut && block.runs[safeCut].startMinute - block.startMinute <= ceiling) cut = safeCut;
+            else if (block.runs.length - cut < 2) cut = Math.max(2, block.runs.length - 2);
+        }
         out.push(blockFromRuns(block.runs.slice(0, cut), block.busId));
         out.push(blockFromRuns(block.runs.slice(cut), block.busId));
         splits += 1;
@@ -1808,7 +1965,7 @@ function planGeneratedBreaks(runs, limits, route = null, prebuiltBlocks = null) 
     let placed = 0;
     for (const block of blocks) {
         const duration = block.endMinute - block.startMinute;
-        if (!(duration > limits.lunchThresholdMin)) continue;
+        if (!(duration > limits.lunchThresholdMin)) { block.lunchStops = []; continue; }
         // A block gets exactly the number of lunches its length owes: one at the lunch
         // threshold, a second only past the second-lunch threshold. The old arithmetic divided the
         // block into 240-min slices and could place four meals in a 1,041-min day; that moved runs
@@ -1816,11 +1973,49 @@ function planGeneratedBreaks(runs, limits, route = null, prebuiltBlocks = null) 
         // tail needs a meal is decided after the split, by running this function again on the final
         // blocks.
         const breaks = lunchesForSpan(duration, limits);
-        let previousIndex = 0;
-        for (let n = 1; n <= breaks; n++) {
+        const targetStand = Math.max(limits.lunchMinMin, limits.specialBreakMin);
+        // This planner runs again after every split, and a block that already has a legal stand must
+        // not be given another one just because the pass started over. Count the stands that already
+        // qualify as meals, seed the distinct-stop set with them, and only fill the remaining owed
+        // meals AFTER the last existing one. Without this, each pass could add a second 45-min stand
+        // before the first, shifting the whole tail again and pushing a 23:00 service past 03:30.
+        const existingMeals = [];
+        for (let i = 1; i < block.runs.length; i++) {
+            const standStop = block.runs[i - 1] ? block.runs[i - 1].endStopId : null;
+            if (lunchStops && !lunchStops.has(String(standStop))) continue;
+            const stand = Math.max(0, block.runs[i].startMinute - block.runs[i - 1].endMinute);
+            if (stand >= targetStand) existingMeals.push({ index: i, stop: String(standStop) });
+        }
+        // Successive lunches must sit at DIFFERENT end stops. If another end stop is available,
+        // prefer it even when the same stop is closer to the nominal target; otherwise a second
+        // vehicle is the only legal answer and splitBlocksForLunch() makes that call.
+        const usedLunchStops = new Set(existingMeals.map(meal => meal.stop));
+        const placedLunchStops = existingMeals.slice(0, breaks).map(meal => meal.stop);
+        let previousIndex = existingMeals.length ? existingMeals[existingMeals.length - 1].index : 0;
+        // A meal must reset the continuous-driving clock BEFORE the legal ceiling. The nominal
+        // one-third/two-thirds target can sit after that point on a block of long runs, and a lunch
+        // there would leave 343 driving minutes on the clock even though the meal exists. Use the
+        // last stand that still complies, not the closest one to a target that is already too late.
+        const resetMin = 10;
+        const driveCeiling = (Number(limits.maxContinuousDrivingMin) || 0) + (Number(limits.shiftToleranceMin) || 0);
+        const drivingBefore = (at) => {
+            let minutes = 0;
+            for (let i = at - 1; i >= 0; i--) {
+                minutes += Number(block.runs[i].driveMinutes) || 0;
+                if (i === 0) break;
+                const stand = block.runs[i].startMinute - block.runs[i - 1].endMinute;
+                if (stand >= resetMin) break;
+            }
+            return minutes;
+        };
+        for (let n = existingMeals.length + 1; n <= breaks; n++) {
             const target = block.startMinute + (duration * n) / (breaks + 1);
             let index = -1;
-            let bestDistance = Infinity;
+            let bestUnusedDistance = Infinity;
+            let bestAnyDistance = Infinity;
+            let bestAnyIndex = -1;
+            let bestOverDistance = Infinity;
+            let bestOverIndex = -1;
             for (let i = previousIndex + 1; i < block.runs.length; i++) {
                 const run = block.runs[i];
                 // A lunch may use any stand at a designated END STOP, not only a driver-change
@@ -1832,18 +2027,35 @@ function planGeneratedBreaks(runs, limits, route = null, prebuiltBlocks = null) 
                 const standStop = block.runs[i - 1] ? block.runs[i - 1].endStopId : null;
                 if (lunchStops && !lunchStops.has(String(standStop))) continue;
                 const distance = Math.abs(run.startMinute - target);
-                if (distance < bestDistance) {
-                    bestDistance = distance;
+                if (drivingBefore(i) > driveCeiling) {
+                    if (distance < bestOverDistance) {
+                        bestOverDistance = distance;
+                        bestOverIndex = i;
+                    }
+                    continue;
+                }
+                if (distance < bestAnyDistance) {
+                    bestAnyDistance = distance;
+                    bestAnyIndex = i;
+                }
+                if (!usedLunchStops.has(String(standStop)) && distance < bestUnusedDistance) {
+                    bestUnusedDistance = distance;
                     index = i;
                 }
             }
+            // If every stand is over the continuous ceiling, there is no legal meal on this block;
+            // still place one at the closest boundary so the report can name the overrun rather than
+            // silently drop the obligation.
+            if (index <= 0) index = bestAnyIndex > 0 ? bestAnyIndex : bestOverIndex;
             if (index <= 0) continue;
             previousIndex = index;
+            const chosenStop = block.runs[index - 1] ? block.runs[index - 1].endStopId : null;
+            usedLunchStops.add(String(chosenStop));
+            placedLunchStops.push(String(chosenStop));
             // One stand, both obligations: place the LONGER of the lunch and special-break minima, so
             // the same stand also pays a special break if the continuous clock has reached its limit.
             // The lunch alone would reset the 10-min clock, but a day that is already over 270 min owes
             // the 45-min break, and one longer stand pays both without a second stop.
-            const targetStand = Math.max(limits.lunchMinMin, limits.specialBreakMin);
             const stand = Math.max(0, block.runs[index].startMinute - block.runs[index - 1].endMinute);
             // A stand longer than lunchMax is still a legal lunch; lunchMax caps the PAID lunch,
             // which buildDuties() already applies. Skipping it here would throw away the only
@@ -1859,6 +2071,7 @@ function planGeneratedBreaks(runs, limits, route = null, prebuiltBlocks = null) 
             block.blockMinutes = Math.max(0, block.spreadMinutes);
             placed += 1;
         }
+        block.lunchStops = placedLunchStops;
     }
     return { runs: working, blocks, placed };
 }
@@ -2007,17 +2220,29 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
     // the planner's own text; it is never moved here, only judged below.
     let autoBreak = { placed: 0, blocks: null };
     let blocks = null;
+    let serviceSplits = 0;
+    const serviceNotes = [];
     if (built.serviceMode !== 'timetable') {
         // Boundaries belong to the block, so the block is assembled FIRST and then its first/last
         // runs are moved to the declared marks. The break planner keeps that block list: rebuilding
         // it after a lunch move could dissolve the very stand just placed.
-        blocks = assignBlocks(built.runs, limits);
+        const latestEndMinute = built.serviceSpan && Number.isFinite(built.serviceSpan[1]) ? built.serviceSpan[1] : null;
+        blocks = assignBlocks(built.runs, limits, { latestEndMinute });
         applyGeneratedBlockBoundaries(blocks, route);
+        // Split a tail that would cross the service end BEFORE any meal extends it. The tail is
+        // then under the lunch threshold and gets no meal, so the last arrival stays put.
+        const service = splitBlocksForServiceEnd(blocks, limits, latestEndMinute);
+        blocks = service.blocks;
+        serviceSplits += service.splits;
+        serviceNotes.push(...service.notes);
         built.runs = blocks.flatMap(block => block.runs).sort(runOrder);
         autoBreak = planGeneratedBreaks(built.runs, limits, route, blocks);
         built.runs = autoBreak.runs;
     }
-    blocks = autoBreak.blocks || blocks || assignBlocks(built.runs, limits);
+    const latestEndMinute = built.serviceMode !== 'timetable' && built.serviceSpan && Number.isFinite(built.serviceSpan[1])
+        ? built.serviceSpan[1]
+        : null;
+    blocks = autoBreak.blocks || blocks || assignBlocks(built.runs, limits, { latestEndMinute });
     // One block is one VEHICLE (owner, 2026-02-24). When one driver cannot do a block's day and no
     // designated relief stop can host a change, the block is split into two buses BEFORE duties are
     // built. It is never legal to hand the same bus to a second driver at an un-nominated stop.
@@ -2026,6 +2251,8 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
         stopLabel: options.stopLabel
     });
     blocks = relief.blocks;
+    relief.splits += serviceSplits;
+    relief.notes.push(...serviceNotes);
     // A split changes the question: each resulting tail is its own DRIVER's day, so it must be
     // checked for lunch on its own. The first planning pass ran on the PRE-SPLIT blocks and cannot
     // know where the cut will fall; without this second pass a 250-min tail can reach the report with
@@ -2062,6 +2289,15 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
             if (!changed) break;
         }
         autoBreak.blocks = blocks;
+    }
+    // After every meal move and split, a run can still arrive past the service end. A generated run
+    // has no hand-written timetable to protect, so remove it rather than show a service that claims
+    // to end at 21:15 and runs until 22:37. Drop back to an ENDING boundary and never leave a one-run
+    // block behind.
+    if (built.serviceMode !== 'timetable') {
+        const trimmed = trimBlocksAtServiceEnd(blocks, latestEndMinute, route);
+        blocks = trimmed.blocks;
+        if (trimmed.runs) relief.notes.push(...trimmed.notes);
     }
     // The final safety valve: if a generated day still breaks the continuous-driving ceiling plus
     // the legal-exception tolerance, cut its final run at the last boundary that complies. The cut

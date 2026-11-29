@@ -939,7 +939,16 @@ export function serviceDayWindow(route, service, options = {}) {
         const track = buildTrack(route, service, { ...options, fromMin: 0, toMin: MINUTES_PER_DAY });
         const stops = track && Array.isArray(track.stops) ? track.stops : [];
         if (stops.length < 2) return null;
-        const runs = (track.runs || []).filter(run => Number.isFinite(run.slotMinute));
+        // A generated service's upper span is the last ARRIVAL. The track still expands departure
+        // slots up to that minute, so drop a slot whose journey would finish later; otherwise the
+        // read-out can say "back at 22:51" while also printing a 23:55 call from a run that should
+        // not exist. A full timetable is the planner's list and is never trimmed here.
+        const span = Array.isArray(service && service.span) ? service.span : null;
+        const endLimit = service && service.mode !== 'timetable' && span && Number.isFinite(Number(span[1]))
+            ? Number(span[1])
+            : null;
+        const runs = (track.runs || []).filter(run => Number.isFinite(run.slotMinute)
+            && (endLimit == null || Number(run.arrivalMinute) <= endLimit + 1e-9));
         if (!runs.length) return null;
         const travelMinutes = Math.max(0, Number(track.travelMinutes) || 0);
         if (!(travelMinutes > 0)) return null;

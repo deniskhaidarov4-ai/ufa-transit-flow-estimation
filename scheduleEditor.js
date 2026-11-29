@@ -267,17 +267,17 @@ export function openScheduleEditor(preselect = null, options = {}) {
 
 // "SERVICE FROM … TO …" — the read-out under the span boxes.
 //
-// The owner's report (2026-02-20) is that the "to" here is the last DEPARTURE at the first end stop
-// and is therefore always early. Both boxes bound DEPARTURES (serviceSchedule.expandDepartures walks
-// minutes from span[0] to span[1]), so the figure they used to imply was the last bus to leave, not
-// the end of the service. The end of the service is the last ARRIVAL of the last run, from the one
-// clock the map drives (vehiclePositions.serviceDayWindow → buildTrack). Nothing is stored: this is a
-// read-out, so the span box keeps its meaning and no model number moves.
+// The two boxes are the service itself, not a departure window (owner, 2026-02-24): span[0] is the
+// first departure at a starting boundary and span[1] is the last arrival at an ending boundary.
+// buildRuns() therefore drops generated departure slots whose final arrival would pass span[1].
+// Meals can still move a run, so dutyReport() removes any generated tail that is late afterwards;
+// a full timetable is judged as written and its span stays a label. The clock is the shift plan's,
+// so the sentence and the duty table cannot disagree.
 //
 // The second end stop appears here too, with the clock the planner already controls through the link
 // times and the standing time in this same view — so "the departure from the far end" is visible
 // instead of having to be derived by hand.
-function serviceDayLine(route, svc, cycleMinutes) {
+function serviceDayLine(route, svc, cycleMinutes, shiftReport = null, tripMinutes = null) {
     const day = serviceDayWindow(route, svc);
     const nameOf = (stopId) => (state.stopDatabase && state.stopDatabase[stopId] && state.stopDatabase[stopId].name) || stopId || '?';
     const clock = (minute) => {
@@ -294,22 +294,69 @@ function serviceDayLine(route, svc, cycleMinutes) {
             : 'this service expands to no departures, so there is no last run to follow';
         return `<div class="hint small" id="serviceDayReadout">Service end — <b>—</b> ${escapeHtml(why)}.</div>`;
     }
-    const farEnds = day.endStops
-        .filter(stop => stop.stopId !== day.endStopId)
-        .map(stop => `at ${escapeHtml(nameOf(stop.stopId))} it arrives ${clock(stop.arriveMin)} and leaves ${clock(stop.departMin)}${stop.standMinutes ? ` after ${Math.round(stop.standMinutes)} min standing` : ''}`)
-        .join('; ');
     // A route that returns to its first stop is a LOOP, and "leaves Stop 1 … reaches Stop 1" is a
     // sentence a planner has to decode. Say it as the round trip it is; a one-way run keeps the two
     // names and the direction of travel.
     const loop = day.firstStopId === day.endStopId;
-    const lastRun = loop
-        ? `the last bus leaves ${escapeHtml(nameOf(day.firstStopId))} at ${clock(day.lastDeparture)} and is back there at ${clock(day.lastArrival)}`
-        : `the last bus leaves ${escapeHtml(nameOf(day.firstStopId))} at ${clock(day.lastDeparture)} and reaches ${escapeHtml(nameOf(day.endStopId))} at ${clock(day.lastArrival)}`;
+    // The service clock the owner reads is the SHIFT PLAN's clock: the first departure at a start
+    // boundary and the last arrival at an end boundary, after the planner has moved runs for meals.
+    // The raw departure window would hide a plan that ends later than the window says it should.
+    const plannedRuns = shiftReport && Array.isArray(shiftReport.runs) && shiftReport.runs.length
+        ? shiftReport.runs
+        : null;
+    const firstDeparture = plannedRuns ? Math.min(...plannedRuns.map(run => Number(run.startMinute) || 0)) : day.firstDeparture;
+    // The last arrival is the latest END among the planned runs. Its departure may be from an
+    // internal end stop, not the first stop: a later short run can start there and still be the
+    // service's last arrival. Pairing the max start with the max end invents a round trip that
+    // leaves at 19:28 and is back at 21:13, so name the run that actually ends last.
+    const lastRun = plannedRuns
+        ? plannedRuns.reduce((last, run) => (Number(run.endMinute) > Number(last.endMinute) ? run : last), plannedRuns[0])
+        : null;
+    const lastDeparture = lastRun ? Number(lastRun.startMinute) : day.lastDeparture;
+    const lastArrival = lastRun ? Number(lastRun.endMinute) : day.lastArrival;
+    const lastStartsAtFirst = !lastRun || String(lastRun.startStopId) === String(day.firstStopId);
+    const runCount = plannedRuns ? plannedRuns.length : day.runCount;
+    // The far-end clocks are the PLANNED runs' own calls. A raw full-route clock stops at the
+    // last full-route departure, so on route 39 it printed a 21:40 call while the last run started
+    // at that very stop at 21:46. Read every planned run's call there and keep the latest departure;
+    // the arrival that precedes it is the stand a passenger sees. Fall back to the raw clock only
+    // when the report has no stop-by-stop times.
+    const farEnds = day.endStops
+        .filter(stop => stop.stopId !== day.endStopId)
+        .map(stop => {
+            let best = null;
+            if (plannedRuns) {
+                for (const run of plannedRuns) {
+                    for (const call of run.stopTimes || []) {
+                        if (String(call.stopId) !== String(stop.stopId)) continue;
+                        const depart = Number(call.departMinute);
+                        const arrive = Number(call.arriveMinute);
+                        if (!Number.isFinite(depart) || !Number.isFinite(arrive)) continue;
+                        if (!best || depart > best.depart || (depart === best.depart && arrive > best.arrive)) {
+                            best = { arrive, depart };
+                        }
+                    }
+                }
+            }
+            const arrive = best ? best.arrive : stop.arriveMin;
+            const depart = best ? best.depart : stop.departMin;
+            const stand = Math.max(0, depart - arrive);
+            return `at ${escapeHtml(nameOf(stop.stopId))} it arrives ${clock(arrive)} and leaves ${clock(depart)}${stand ? ` after ${Math.round(stand)} min standing` : ''}`;
+        })
+        .join('; ');
+    const lastRunLine = lastStartsAtFirst
+        ? (loop
+            ? `the last bus leaves ${escapeHtml(nameOf(day.firstStopId))} at ${clock(lastDeparture)} and is back there at ${clock(lastArrival)}`
+            : `the last bus leaves ${escapeHtml(nameOf(day.firstStopId))} at ${clock(lastDeparture)} and reaches ${escapeHtml(nameOf(day.endStopId))} at ${clock(lastArrival)}`)
+        : `the last run starts at ${escapeHtml(nameOf(lastRun.startStopId))} at ${clock(lastDeparture)} and `
+            + `${loop ? 'is back at' : 'reaches'} ${escapeHtml(nameOf(day.endStopId))} at ${clock(lastArrival)}`;
+    const pastWindow = plannedRuns && svc.mode !== 'timetable' && lastArrival > Number(svc.span[1]);
     return `<div class="hint small" id="serviceDayReadout" style="margin:-2px 0 8px;">
-        Service runs <b>${clock(day.firstDeparture)} → ${clock(day.lastArrival)}</b>: ${lastRun}
-        (${Math.round(day.travelMinutes)} min ${loop ? 'round trip' : 'run'}, ${day.runCount} departure${day.runCount === 1 ? '' : 's'}).
-        ${farEnds ? `On the way, ${farEnds}. ` : ''}The two boxes above are the last <b>departure</b> window —
-        the service ends when the last bus <b>arrives</b>.
+        Service runs <b>${clock(firstDeparture)} → ${clock(lastArrival)}</b>: ${lastRunLine}
+        (${Math.round(Number.isFinite(tripMinutes) ? tripMinutes : day.travelMinutes)} min ${loop ? 'round trip' : 'run'}, ${runCount} run${runCount === 1 ? '' : 's'}).
+        ${farEnds ? `The latest call at the other end stop: ${farEnds}. ` : ''}The two boxes above are the service itself:
+        the first departure at a start boundary and the last arrival at an end boundary.
+        ${pastWindow ? `<b>The plan's last arrival is ${Math.round(lastArrival - Number(svc.span[1]))} min after the box</b>: the timetable says what it does; change the box or the plan to make them agree.` : ''}
     </div>`;
 }
 
@@ -421,8 +468,9 @@ function renderSchedule(draft) {
     // made-up number: the service editor is not the place that invents a plan.
     let shiftRuns = null;
     let shiftError = null;
+    let shiftReport = null;
     try {
-        const shiftReport = dutyReport(entry.route, svc, state.dutyRules || {}, {
+        shiftReport = dutyReport(entry.route, svc, state.dutyRules || {}, {
             dayTypeId: state.activeDayTypeId
         });
         if (shiftReport && Array.isArray(shiftReport.runs)) shiftRuns = shiftReport.runs.length;
@@ -432,6 +480,9 @@ function renderSchedule(draft) {
     const runCount = shiftRuns == null ? stats.departures : shiftRuns;
     const derivedHeadway = fleetHeadwayMinutes(svc.fleetSize, cycleMinutes);
     const travelMinutes = profile.path.totalMinutes;
+    const stopRefs = Array.isArray(entry.route.stopRefs) ? entry.route.stopRefs : [];
+    const isLoop = stopRefs.length > 1 && String(stopRefs[0].id) === String(stopRefs[stopRefs.length - 1].id);
+    const tripLabel = isLoop ? 'Round trip' : 'One-way trip';
     const linkCount = profile.links.length;
     const sharing = profile.links.map(l => routesSharingLink(l.fromStopId, l.toStopId, draft.selectedKey));
     const sharedLinks = sharing.filter(list => list.length).length;
@@ -512,12 +563,12 @@ function renderSchedule(draft) {
             <div class="hint small" style="margin:-4px 0 6px;">${FARE_COLLECTION_HINTS[current.fareCollection]}</div>
 
             <div class="editor-btn-row">
-                <label class="field-label">Service from</label>
+                <label class="field-label">First departure</label>
                 <input type="time" step="900" value="${minutesToTime(svc.span[0])}" data-field="span-from">
-                <label class="field-label">to</label>
+                <label class="field-label">Last arrival</label>
                 <input type="time" step="900" value="${minutesToTime(svc.span[1])}" data-field="span-to">
             </div>
-            ${serviceDayLine(entry.route, svc, cycleMinutes)}
+            ${serviceDayLine(entry.route, svc, cycleMinutes, shiftReport, travelMinutes)}
 
             ${dwellTable(entry, dwell)}
             </div>
@@ -580,7 +631,7 @@ function renderSchedule(draft) {
 
             <div class="stat-strip">
                 <div class="stat" title="The shift planner's run count: one end-stop-to-end-stop leg is one run"><span>Runs</span><strong>${runCount}</strong></div>
-                <div class="stat"><span>One-way trip</span><strong>${travelMinutes == null ? '—' : travelMinutes.toFixed(0) + ' min'}</strong></div>
+                <div class="stat" title="${isLoop ? 'The route returns to its first stop, so this is the full round trip: out, stand, back, stand.' : 'One end-to-end trip.'}"><span>${tripLabel}</span><strong>${travelMinutes == null ? '—' : travelMinutes.toFixed(0) + ' min'}</strong></div>
                 <div class="stat"><span>Average wait</span><strong>${wait == null ? '—' : wait.toFixed(1) + ' min'}</strong></div>
                 <div class="stat"><span>Worst gap</span><strong>${stats.maxGap == null ? '—' : stats.maxGap + ' min'}</strong></div>
                 <div class="stat"><span>Span</span><strong>${stats.spanHours.toFixed(1)} h</strong></div>

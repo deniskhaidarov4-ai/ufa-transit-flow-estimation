@@ -300,6 +300,9 @@ function departuresFromFleet(service, cycleMinutes) {
     return normalizeDepartureList(out);
 }
 
+// The generated modes expand DEPARTURE SLOTS from span[0]. The upper span is the last ARRIVAL,
+// and buildRuns() drops a slot whose journey would arrive after it; this function deliberately does
+// not know the running time, so a band's `to` stays a departure bound until that trim.
 function departuresFromHeadway(service) {
     const { headwayMin, span, headwayBands } = service;
     const out = [];
