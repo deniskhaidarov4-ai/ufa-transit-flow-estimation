@@ -572,7 +572,7 @@ function computeAllocationSig() {
             // previous allocation from the cache and report successful reassignment that never ran.
             const vehicle = service ? findVehicle(state.vehicleLibrary, service.vehicleId) : null;
             const caps = vehicleCapacities(vehicle);
-            const vehicleSig = vehicle ? `${caps.seated}+${caps.total}` : 'no-vehicle';
+            const vehicleSig = vehicle ? `${caps.seated}+${caps.standing}+${caps.total}` : 'no-vehicle';
             const serviceSig = service
                 ? `${service.mode}:${service.headwayMin}:${service.span[0]}-${service.span[1]}:${service.departures.length}:${service.fleetSize == null ? '-' : service.fleetSize}:${service.headwayBands.length}:${vehicleSig}`
                 : 'none';
@@ -1258,7 +1258,13 @@ function solveAllocations(matrixOverride = null, options = {}) {
     // 2.4.5: the unconstrained solve above is the choice model. Capacity is applied once, at the
     // end, so a route's logit share is not silently re-weighted by the reassignment loop. A rider
     // who cannot be carried on any same-place-pair route inside this period is rejected here.
-    const constraints = constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOfStop });
+    // Coverage capture opts out: its "captured" rung is what COMPETITION took, and charging a full
+    // bus to competition would mix the two losses the ladder exists to separate.
+    const applyCapacity = options.constraints !== false;
+    const constraints = applyCapacity
+        ? constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOfStop })
+        : { maxIterations: 0, iterations: 0, converged: true, reassigned: 0, rejected: 0,
+            rejectedByPair: {}, rejectedPairs: 0, unattributed: 0 };
     const servedAfterCapacity = Math.max(0, totalServed - constraints.rejected);
 
     return {
@@ -1271,6 +1277,9 @@ function solveAllocations(matrixOverride = null, options = {}) {
             rejectedByPair: constraints.rejectedByPair,
             rejectedPairs: constraints.rejectedPairs,
             reassigned: constraints.reassigned,
+            // Demand the queue refused but whose origin cell had no named place pair to remove. It is
+            // NOT in `rejected`, because the rider could not be subtracted from served demand honestly.
+            unattributed: constraints.unattributed,
             // The gate is a visible one: a solve that hit the iteration cap is NOT "converged with
             // some rejection", it is a solve whose remaining riders were never fully tested.
             reassignmentConverged: constraints.converged,
@@ -1362,7 +1371,7 @@ export function computeCoverageCapture({ waitWindow = null, periods = false } = 
         return { perRoute, summary: result.summary, source: 'coverage' };
     };
 
-    const daily = describe(computeAllAllocations(raw.matrix, { waitWindow }));
+    const daily = describe(computeAllAllocations(raw.matrix, { waitWindow, constraints: false }));
     if (!periods) return { ready: true, daily };
 
     const windows = [];
@@ -1371,7 +1380,7 @@ export function computeCoverageCapture({ waitWindow = null, periods = false } = 
         const to = Number(period.to);
         if (!Number.isFinite(from) || !Number.isFinite(to)) continue;
         const lengthMin = (((to - from) % 1440) + 1440) % 1440 || 1440;
-        const result = computeAllAllocations(raw.matrix, { waitWindow: { startMin: from, lengthMin } });
+        const result = computeAllAllocations(raw.matrix, { waitWindow: { startMin: from, lengthMin }, constraints: false });
         windows.push({ id: period.id, label: period.label, window: { startMin: from, lengthMin }, ...describe(result) });
     }
     return { ready: true, daily, periods: windows };

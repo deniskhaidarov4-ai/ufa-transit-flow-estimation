@@ -84,6 +84,7 @@ function buildSnapshot() {
     let observedTotal = 0;
     let routeCoverageTotal = 0;
     let routeCoverageCurrent = 0;
+    let capturedCurrent = 0;
     let currentRoutes = 0;
     let observedRoutes = 0;
 
@@ -135,6 +136,7 @@ function buildSnapshot() {
                 currentRoutes++;
                 routeCoverageCurrent += coverage;
                 assignedTotal += assigned;
+                capturedCurrent += capture ? (capture.captured || 0) : 0;
                 if (annual > 0) {
                     observedRoutes++;
                     observedTotal += observed;
@@ -317,6 +319,7 @@ function render() {
     const rejected = Number(summary.rejected) || 0;
     const rejectedByPair = summary.rejectedByPair || {};
     const rejectedPairs = Number(summary.rejectedPairs) || Object.keys(rejectedByPair).length;
+    const unattributed = Number(summary.unattributed) || 0;
     const cards = [
         ['Model population', fmt(s.modelPopulation), `${s.places.length} place${s.places.length === 1 ? '' : 's'} (sum of place.population)`],
         ['Control population', fmt(c.controlPopulation), demandOn ? 'derived demand-zone residents' : 'used for the anchor'],
@@ -327,7 +330,7 @@ function render() {
         ['Rejected after reassignment', fmt(rejected), `${fmt(rejectedPairs)} place pair${rejectedPairs === 1 ? '' : 's'} with no way to travel in time`],
         ['Reassignment', summary.reassignmentConverged === false ? 'did not converge' : (summary.reassignmentConverged === true ? 'converged' : 'not run'),
             summary.reassignmentConverged === false
-                ? 'the iteration cap was reached; rejection is still being tested'
+                ? 'the search stopped at the iteration cap; rejections are provisional'
                 : `${fmt(summary.reassignmentIterations || 0)} pass${Number(summary.reassignmentIterations) === 1 ? '' : 'es'}`],
         ['Observed daily boardings', s.observedRoutes ? fmt(observed) : '—', s.observedRoutes
             ? `${s.observedRoutes} route${s.observedRoutes === 1 ? '' : 's'} with annual data`
@@ -375,7 +378,7 @@ function render() {
             </tr>`;
         }).join('');
     const rejectedHtml = rejectedRows
-        ? `${summary.reassignmentConverged === false ? '<div class="diag-note" style="color:#842029;background:#f8d7da;border:1px solid #f5c2c7;border-radius:5px;padding:4px 6px;"><b>Reassignment did not converge.</b> The iteration cap was reached; some riders below were never offered another route, so the rejected total may be too high.</div>' : ''}
+        ? `${summary.reassignmentConverged === false ? '<div class="diag-note" style="color:#842029;background:#f8d7da;border:1px solid #f5c2c7;border-radius:5px;padding:4px 6px;"><b>Reassignment did not converge.</b> The iteration cap was reached before every rider could be retried, so the rejected total is provisional and may be too high.</div>' : ''}
            <h4 class="diag-heading">Rejected demand by place pair</h4>
            <div class="diag-table-wrap">
                <table class="diag-table">
@@ -385,6 +388,9 @@ function render() {
            </div>
            <div class="diag-note">Riders with no route, no later departure and no same-place-pair alternative left in this period. They are counted as walking, cycling or taking a taxi; the pair is the unmet-demand signal.</div>`
         : '';
+    const unattributedHtml = unattributed > 1e-9
+        ? `<div class="diag-note" style="color:#842029;background:#f8d7da;border:1px solid #f5c2c7;border-radius:5px;padding:4px 6px;margin-top:6px;"><b>${fmt(unattributed)} refused riders have no place pair.</b> Their origin cells carry no named origin→destination place, so they are not in the rejected total and not printed above; the per-pair count is therefore a lower bound on refusals.</div>`
+        : '';
     netEl.innerHTML = `
         <div class="diag-cards">${cardHtml}</div>
         <table class="diag-table">
@@ -392,6 +398,7 @@ function render() {
             <tbody>${ratioHtml}</tbody>
         </table>
         ${rejectedHtml}
+        ${unattributedHtml}
         ${zonePanelHtml(s.zoneLayer)}
         ${demandPanelHtml(s.demandLayer)}
         <div class="diag-note">
@@ -462,7 +469,7 @@ function render() {
                         <td class="diag-num">${fmt(assigned)}</td>
                         <td class="diag-num">${fmt(observed)}</td>
                         <td class="diag-num">${fmtRatio(assigned, observed)}</td>
-                        <td class="diag-num">${routeCoverageCurrent > 0 ? `${fmt((assigned / routeCoverageCurrent) * 1000, 1)}‰` : '—'}</td>
+                        <td class="diag-num">${capturedCurrent > 0 ? `${fmt((assigned / capturedCurrent) * 1000, 1)}‰` : '—'}</td>
                     </tr>
                 </tfoot>
             </table>
@@ -479,8 +486,9 @@ function render() {
             <b>Captured</b> is that same potential multiplied by the route's own share once the competing
             routes are priced in — the middle rung, and the only one a timetable can move. What it does not
             capture either went to another route or to nobody. <b>Assigned (riders)</b> is the demand
-            model's output from the trip-rate band; the step from captured to assigned is how many people
-            there actually are.
+            model's output from the trip-rate band, after capacity reassignment; a route can therefore
+            carry more than its own captured share, and the step from captured to assigned is how many
+            people there actually are plus any riders reassigned onto it.
             <b>Observed/day</b> is annual ridership ÷ 365. Proposed routes are outside allocation by design,
             so they show coverage only.
             ${routeCoverage > routeCoverageCurrent ? `<br>All-route Σ coverage (including proposed): <b>${esc(fmt(routeCoverage))}</b>.` : ''}
