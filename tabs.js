@@ -55,7 +55,7 @@ import { operatingCost } from './operatingCost.js';
 import { validateObservations } from './loadValidation.js';
 import { mountAnimationPanel } from './animationPanel.js';
 import { simulationMinute } from './simulationClock.js';
-import { syncActiveEditors } from './tabEditors.js';
+import { syncActiveEditors, mountedEditor } from './tabEditors.js';
 import { dutyReport } from './duties.js';
 
 export const TABS = ['map', 'routes', 'stops', 'vehicles', 'places', 'stats', 'calibration', 'demandDistribution'];
@@ -450,15 +450,13 @@ function passageHour(minute) {
  * Exported so a check can assert the count and the argmax against the same function the table is
  * built from. Returns `{ byStop: Map<stopId, passage>, routes: [...] }`, where a passage is
  * `{ perDay, busiest: {hour, count}|null, buckets: number[24], calls, timedRoutes, untimedRoutes,
- * reason, events }`. `perDay` is null whenever the day cannot be totalled, never 0. With
- * `options.collectEvents`, `events` lists each call as `{minute, opKey, routeKey, routeLabel,
- * operatorLabel}` from the same run clock; otherwise it is an empty list.
+ * reason }`. `perDay` is null whenever the day cannot be totalled, never 0.
+ *
+ * This is the OVERVIEW's count only. The Schedules view deliberately does NOT read it: that view
+ * needs the planned runs (dutyReport) because a meal, a rest stop or a service-end split moves the
+ * clock after buildTrack() has produced it. See plannedStopEvents() below.
  */
-export function stopPassages(operators = state.operators || {}, dayTypeId = state.activeDayTypeId, options = {}) {
-    // The Overview only needs the 24 buckets, but the Schedules view needs the exact clock time and
-    // route of every call. They are collected in the SAME walk, from the SAME run clock, so the two
-    // views cannot disagree about which bus passes a stop or when.
-    const collectEvents = Boolean(options && options.collectEvents);
+export function stopPassages(operators = state.operators || {}, dayTypeId = state.activeDayTypeId) {
     const byStop = new Map();
     const routeRows = [];
     const entryFor = (id) => {
@@ -466,8 +464,7 @@ export function stopPassages(operators = state.operators || {}, dayTypeId = stat
         if (!entry) {
             entry = {
                 stopId: id, calls: new Set(), timed: new Set(), untimed: new Set(),
-                passages: 0, buckets: new Array(PASSAGE_HOURS).fill(0),
-                events: collectEvents ? [] : null
+                passages: 0, buckets: new Array(PASSAGE_HOURS).fill(0)
             };
             byStop.set(id, entry);
         }
@@ -519,9 +516,6 @@ export function stopPassages(operators = state.operators || {}, dayTypeId = stat
                             const at = (((departure + offset) % DAY_MINUTES) + DAY_MINUTES) % DAY_MINUTES;
                             entry.passages += 1;
                             entry.buckets[passageHour(at)] += 1;
-                            if (collectEvents) {
-                                entry.events.push({ minute: at, opKey, routeKey, routeLabel, operatorLabel });
-                            }
                         }
                     }
                 }
@@ -567,12 +561,7 @@ export function stopPassages(operators = state.operators || {}, dayTypeId = stat
             calls,
             timedRoutes,
             untimedRoutes,
-            reason,
-            events: entry.events
-                ? entry.events.slice().sort((a, b) => a.minute - b.minute
-                    || a.routeLabel.localeCompare(b.routeLabel)
-                    || a.operatorLabel.localeCompare(b.operatorLabel))
-                : []
+            reason
         });
     }
     return { byStop: out, routes: routeRows };
@@ -2022,62 +2011,204 @@ export function stopTableHtml(data) {
 // The Overview answers "how many buses a day". This view answers "which bus, at what minute, on
 // which route" — the question a planner asks when the shift plan has moved a bus. One fold per
 // stop, in the same style as the runs list: the summary is the stop and its call count, the open
-// body groups the calls by clock hour (00:00-01:00) and prints the exact hh:mm of each call with
-// its route. The events come from stopPassages()'s own walk of buildTrack(), so they cannot
-// disagree with the Overview's total or with the dot on the map.
-export function stopScheduleHtml(rows) {
+// body is ONE table whose first column is the clock hour (rowspan) and whose sub-columns are the
+// exact hh:mm and the route. No operator: the route label already identifies the service, and the
+// owner asked for the operator to be left out.
+//
+// THE TIMES COME FROM THE SHIFT PLAN, NOT FROM THE HEADWAY. stopPassages() walks buildTrack(),
+// which is the service's raw clock; a lunch, a rest stop or a service-end split moves or removes
+// runs AFTER that clock is built. This view therefore reads dutyReport() for every route — the same
+// report the Shifts panel prints — so a gap caused by a meal is visible here as a gap, and a time
+// can be clicked through to the run and duty that own it.
+export function plannedStopEvents(operators = state.operators || {}, dayTypeId = state.activeDayTypeId, rules = state.dutyRules || {}) {
+    const byStop = new Map();
+    const routes = [];
+    const failures = [];
+    const entryFor = (id) => {
+        let entry = byStop.get(id);
+        if (!entry) {
+            entry = { stopId: id, events: [], untimedRoutes: 0, reason: '' };
+            byStop.set(id, entry);
+        }
+        return entry;
+    };
+    for (const opKey in (operators || {})) {
+        const routeMap = (operators[opKey] && operators[opKey].routes) || {};
+        for (const routeKey in routeMap) {
+            const route = routeMap[routeKey];
+            const routeLabel = String((route && route.name) || routeKey || '?');
+            const refs = (Array.isArray(route && route.stopRefs) ? route.stopRefs : [])
+                .filter((ref) => ref && ref.id);
+            if (!refs.length) continue;
+            let report = null;
+            let reason = '';
+            try {
+                report = dutyReport(route, route.service, rules, { dayTypeId, routeKey: `${opKey}||${routeKey}` });
+            } catch (e) {
+                reason = `the shift plan could not be built: ${e?.message || e}`;
+            }
+            const runs = report && Array.isArray(report.runs) ? report.runs : [];
+            if (!runs.length) {
+                const why = reason || (report && report.violations && report.violations[0] && report.violations[0].reason)
+                    || 'no planned runs on this day type';
+                for (const ref of refs) {
+                    const entry = entryFor(ref.id);
+                    entry.untimedRoutes += 1;
+                    if (!entry.reason) entry.reason = `${routeLabel}: ${why}`;
+                }
+                failures.push({ opKey, routeKey, routeLabel, reason: why });
+                routes.push({ opKey, routeKey, routeLabel, runs: 0, timed: false, reason: why });
+                continue;
+            }
+            const blockByRun = new Map();
+            for (const block of (report.blocks || [])) {
+                for (const run of (block.runs || [])) blockByRun.set(run.id, block.id);
+            }
+            const dutyByRun = new Map();
+            for (const duty of (report.duties || [])) {
+                for (const id of (duty.runIds || [])) dutyByRun.set(id, duty.id);
+            }
+            let calls = 0;
+            for (const run of runs) {
+                for (const time of (Array.isArray(run.stopTimes) ? run.stopTimes : [])) {
+                    if (!time || !time.stopId) continue;
+                    const minute = Number(time.arriveMinute);
+                    if (!Number.isFinite(minute)) continue;
+                    const entry = entryFor(time.stopId);
+                    entry.events.push({
+                        minute,
+                        stopId: time.stopId,
+                        opKey,
+                        routeKey,
+                        routeLabel,
+                        runId: run.id,
+                        dutyId: dutyByRun.get(run.id) || null,
+                        blockId: blockByRun.get(run.id) || null
+                    });
+                    calls += 1;
+                }
+            }
+            routes.push({ opKey, routeKey, routeLabel, runs: runs.length, calls, timed: true, reason: '' });
+        }
+    }
+    for (const entry of byStop.values()) {
+        entry.events.sort((a, b) => Number(a.minute) - Number(b.minute)
+            || String(a.routeLabel || '').localeCompare(String(b.routeLabel || ''), undefined, { numeric: true })
+            || String(a.runId || '').localeCompare(String(b.runId || ''), undefined, { numeric: true }));
+    }
+    return { byStop, routes, failures };
+}
+
+// The Schedules view is rebuilt on every refresh; dutyReport() is the expensive part. The key must
+// cover EVERY input that can move a run clock, not just the service: a typed segment time, a drawn
+// link, a stop position, a stop's dwell or the model speed all change the profile dutyReport reads.
+// Missing one here would print a stale schedule after a real edit, which is the bug this view was
+// built to end — so the runtime half is deliberately conservative.
+let _stopScheduleCache = { signature: null, value: null };
+function stopScheduleSignature() {
+    const parts = [];
+    for (const opKey in (state.operators || {})) {
+        const operator = state.operators[opKey] || {};
+        const routeMap = operator.routes || {};
+        for (const routeKey in routeMap) {
+            const route = routeMap[routeKey] || {};
+            parts.push([
+                opKey, routeKey, operator.name || '', route.name || '', route.speedKmH || '',
+                JSON.stringify(route.service || null),
+                JSON.stringify(route.startBoundaries || []),
+                JSON.stringify(route.endBoundaries || []),
+                JSON.stringify(route.stopDwell || null),
+                (route.stopRefs || []).map((ref) => ref ? `${ref.id}${ref.isEndStop ? '*' : ''}` : '').join(',')
+            ].join('|'));
+        }
+    }
+    const stops = state.stopDatabase || {};
+    const geometry = Object.keys(stops).sort().map((id) => `${id}:${stops[id]?.lat},${stops[id]?.lon}`).join(';');
+    const runtime = [
+        JSON.stringify(state.segmentTimes || null),
+        JSON.stringify(state.segmentOverrides || null),
+        JSON.stringify(state.modelConstants || null),
+        geometry
+    ].join('~');
+    return [state.activeDayTypeId || '', JSON.stringify(state.dutyRules || null), runtime, parts.join(';')].join('~');
+}
+function activePlannedStopEvents() {
+    const signature = stopScheduleSignature();
+    if (_stopScheduleCache.signature === signature) return _stopScheduleCache.value;
+    const value = plannedStopEvents(state.operators || {}, state.activeDayTypeId, state.dutyRules || {});
+    _stopScheduleCache = { signature, value };
+    return value;
+}
+
+// The body of ONE stop's schedule. Kept separate from the fold so a closed stop costs only its
+// summary: a real workspace can hold 50,000 calls, and building every row up front made opening
+// Schedules take seconds of layout for tables nobody had unfolded.
+function stopScheduleBodyHtml(stop) {
+    const passage = stop.passage || {};
+    const events = Array.isArray(passage.events) ? passage.events.slice().sort((a, b) =>
+        Number(a.minute) - Number(b.minute)
+        || String(a.routeLabel || '').localeCompare(String(b.routeLabel || ''), undefined, { numeric: true })
+        || String(a.runId || '').localeCompare(String(b.runId || ''), undefined, { numeric: true })) : [];
+    const groups = new Map();
+    for (const event of events) {
+        const minute = ((Math.round(Number(event.minute) || 0) % DAY_MINUTES) + DAY_MINUTES) % DAY_MINUTES;
+        const hour = Math.floor(minute / 60);
+        if (!groups.has(hour)) groups.set(hour, []);
+        groups.get(hour).push({ ...event, minute });
+    }
+    const bodyRows = [...groups.keys()].sort((a, b) => a - b).map((hour) => {
+        const list = groups.get(hour);
+        const hourLabel = `${clockLabel(hour * 60)}–${String(hour + 1).padStart(2, '0')}:00`;
+        return list.map((event, index) => {
+            const time = clockLabel(event.minute);
+            const canOpen = Boolean(event.opKey && event.routeKey && event.runId);
+            const timeCell = canOpen
+                ? `<button type="button" class="stop-call-time" data-op-key="${escapeHtml(event.opKey)}"
+                        data-route-key="${escapeHtml(event.routeKey)}" data-run-id="${escapeHtml(event.runId)}"
+                        title="Open ${escapeHtml(event.runId)}${event.dutyId ? ` (${escapeHtml(event.dutyId)})` : ''} in Shifts">${time}</button>`
+                : time;
+            return `<tr>
+                ${index === 0 ? `<th class="stop-hour" rowspan="${list.length}" scope="row">${escapeHtml(hourLabel)}</th>` : ''}
+                <td class="num">${timeCell}</td>
+                <td>${escapeHtml(event.routeLabel || event.routeKey || '?')}</td>
+            </tr>`;
+        }).join('');
+    }).join('');
+    const table = bodyRows
+        ? `<table class="block-table stop-schedule-table">
+            <thead><tr><th>Hour</th><th>Time</th><th>Route</th></tr></thead>
+            <tbody>${bodyRows}</tbody>
+        </table>`
+        : '';
+    const missing = Number(passage.untimedRoutes) || 0;
+    const missingNote = missing
+        ? `<p class="hint small" style="margin:8px 0 0;">${fmtInt(missing)} route${missing === 1 ? '' : 's'} calling here ${missing === 1 ? 'has' : 'have'} no planned shift runs, so this list is partial.</p>`
+        : '';
+    if (events.length) return table + missingNote;
+    return `<p class="view-note" style="margin:8px 0 0;">${escapeHtml(passage.reason || 'No planned run calls at this stop.')}</p>`;
+}
+
+export function stopScheduleHtml(rows, options = {}) {
+    const lazy = Boolean(options && options.lazy);
     const stops = (Array.isArray(rows) ? rows : []).slice().sort((a, b) =>
         String(a.name || '').localeCompare(String(b.name || '')) || String(a.stopId || '').localeCompare(String(b.stopId || '')));
     const sections = stops.map((stop) => {
         const passage = stop.passage || {};
-        const events = Array.isArray(passage.events) ? passage.events.slice().sort((a, b) =>
-            Number(a.minute) - Number(b.minute)
-            || String(a.routeLabel || '').localeCompare(String(b.routeLabel || ''), undefined, { numeric: true })
-            || String(a.operatorLabel || '').localeCompare(String(b.operatorLabel || ''))) : [];
-        const groups = new Map();
-        for (const event of events) {
-            const minute = ((Math.round(Number(event.minute) || 0) % DAY_MINUTES) + DAY_MINUTES) % DAY_MINUTES;
-            const hour = Math.floor(minute / 60);
-            if (!groups.has(hour)) groups.set(hour, []);
-            groups.get(hour).push({ ...event, minute });
-        }
-        const body = [...groups.keys()].sort((a, b) => a - b).map((hour) => {
-            const list = groups.get(hour);
-            const hourLabel = `${clockLabel(hour * 60)}–${String(hour + 1).padStart(2, '0')}:00`;
-            const callRows = list.map((event) => `<tr>
-                <td class="num" style="width:64px;"><b>${clockLabel(event.minute)}</b></td>
-                <td>${escapeHtml(event.routeLabel || event.routeKey || '?')}</td>
-                <td class="dim">${escapeHtml(event.operatorLabel || event.opKey || '')}</td>
-            </tr>`).join('');
-            return `<section class="stop-hour">
-                <h4>${escapeHtml(hourLabel)} <span class="dim">${fmtInt(list.length)} bus${list.length === 1 ? '' : 'es'}</span></h4>
-                <table class="block-table stop-hour-table">
-                    <thead><tr><th>Call</th><th>Route</th><th>Operator</th></tr></thead>
-                    <tbody>${callRows}</tbody>
-                </table>
-            </section>`;
-        }).join('');
-        const missing = Number(passage.untimedRoutes) || 0;
-        const missingNote = missing
-            ? `<p class="hint small" style="margin:8px 0 0;">${fmtInt(missing)} route${missing === 1 ? '' : 's'} calling here ${missing === 1 ? 'has' : 'have'} no timed service, so this list is partial.</p>`
-            : '';
-        const empty = `<p class="view-note" style="margin:8px 0 0;">${escapeHtml(passage.reason || 'No timed route calls at this stop.')}</p>`;
+        const calls = Array.isArray(passage.events) ? passage.events.length : 0;
         return `<details class="stop-schedule" data-stop-id="${escapeHtml(stop.stopId || '')}">
             <summary class="stop-schedule-summary">
                 <span class="stop-schedule-name">${escapeHtml(stop.name || stop.stopId || '?')}</span>
                 <span class="dim">${escapeHtml(stop.stopId || '')}</span>
-                <span class="stop-schedule-count">${events.length ? `${fmtInt(events.length)} calls` : 'no timed calls'}</span>
+                <span class="stop-schedule-count">${calls ? `${fmtInt(calls)} calls` : 'no planned calls'}</span>
             </summary>
-            <div class="stop-schedule-body">
-                ${events.length ? body + missingNote : empty}
-            </div>
+            <div class="stop-schedule-body"${lazy ? ' data-lazy="1"' : ''}>${lazy ? '' : stopScheduleBodyHtml(stop)}</div>
         </details>`;
     }).join('');
     const total = stops.reduce((sum, stop) => sum + (Array.isArray(stop.passage && stop.passage.events)
         ? stop.passage.events.length : 0), 0);
-    return `<p class="view-note" style="margin:0 0 6px;">Every call at every stop across the active day type, from the same run clock
-        as Overview and the map. Unfold a stop to read its calls grouped by hour; each call is the exact minute the bus reaches
-        the stop, with the route and operator. ${fmtInt(stops.length)} stops · ${fmtInt(total)} calls.</p>
+    return `<p class="view-note" style="margin:0 0 6px;">Every planned call at every stop across the active day type, read from the same planned runs
+        the Shifts panel builds — so a meal break, rest stop or service-end split appears here as the gap it really is. Unfold a stop to read
+        its calls by clock hour, with their route; click a time to open that run in Shifts. ${fmtInt(stops.length)} stops · ${fmtInt(total)} calls.</p>
         <div class="stop-schedule-list">${sections || '<p class="view-note">This workspace has no stops.</p>'}</div>`;
 }
 
@@ -2104,19 +2235,80 @@ function renderStopSchedules(data) {
     const host = document.getElementById('stopScheduleHost');
     if (!host) return;
     const stops = data && Array.isArray(data.stops) ? data.stops : [];
-    // Overview does not need every call, so buildStopRows() leaves events out. This view asks
-    // stopPassages() for them on demand, from the same run clock, and only while Schedules is open.
-    let passages = new Map();
+    // Overview does not need every call, so buildStopRows() leaves events out. This view asks the
+    // SHIFT PLAN for them on demand, not the raw service clock, and only while Schedules is open.
+    let planned = { byStop: new Map() };
     try {
-        passages = stopPassages(state.operators || {}, state.activeDayTypeId, { collectEvents: true }).byStop;
+        planned = activePlannedStopEvents();
     } catch (e) {
-        passages = new Map();
+        planned = { byStop: new Map() };
     }
-    const rows = stops.map((stop) => ({
-        ...stop,
-        passage: passages.get(stop.stopId) || stop.passage || { events: [] }
-    }));
-    host.innerHTML = stopScheduleHtml(rows);
+    const rows = stops.map((stop) => {
+        const entry = planned.byStop && planned.byStop.get(stop.stopId);
+        if (!entry) return { ...stop, passage: stop.passage || { events: [] } };
+        return {
+            ...stop,
+            passage: {
+                ...(stop.passage || {}),
+                events: entry.events || [],
+                untimedRoutes: Number(entry.untimedRoutes) || 0,
+                reason: (entry.events && entry.events.length) ? '' : (entry.reason || (stop.passage && stop.passage.reason) || '')
+            }
+        };
+    });
+    host.innerHTML = stopScheduleHtml(rows, { lazy: true });
+    const rowById = new Map(rows.map((row) => [String(row.stopId || ''), row]));
+    // Folded stops carry no rows at all. A toggle fills just that stop's body from the same planned
+    // events the summary counted, so opening one stop is one small parse instead of 50,000 rows.
+    const paintBody = (details) => {
+        if (!details || !details.open) return;
+        const body = details.querySelector('.stop-schedule-body[data-lazy="1"]');
+        if (!body) return;
+        const row = rowById.get(String(details.dataset.stopId || ''));
+        body.innerHTML = row ? stopScheduleBodyHtml(row) : '';
+        body.removeAttribute('data-lazy');
+    };
+    if (host._stopScheduleToggle) host.removeEventListener('toggle', host._stopScheduleToggle, true);
+    host._stopScheduleToggle = (event) => {
+        const details = event.target;
+        if (details && details.classList && details.classList.contains('stop-schedule')) paintBody(details);
+    };
+    host.addEventListener('toggle', host._stopScheduleToggle, true);
+    // One delegated handler: the table is rebuilt on every refresh, and binding thousands of
+    // individual buttons would be both slower and impossible to keep in step. Clicking a time hands
+    // the run to the Shifts sub-tab; the handler itself never edits the plan.
+    host.onclick = (event) => {
+        const button = event.target && typeof event.target.closest === 'function'
+            ? event.target.closest('.stop-call-time')
+            : null;
+        if (!button || !host.contains(button)) return;
+        event.preventDefault();
+        openRunInShifts(button.dataset.opKey, button.dataset.routeKey, button.dataset.runId);
+    };
+}
+
+// A scheduled call is a link, not a label: select the route, switch to Routes · Shifts and open the
+// run the call belongs to. The duty is selected first by the editor (it filters the runs table), so
+// the row is guaranteed to be on screen. Returns false when the route or editor is not available —
+// a test page, or a stale click while the workspace is reloading.
+export function openRunInShifts(opKey, routeKey, runId) {
+    if (!opKey || !routeKey || !runId) return false;
+    if (!state.operators?.[opKey]?.routes?.[routeKey]) return false;
+    // Remember the route for THIS sub-view as well as making it active: the next visit to Shifts
+    // should still be looking at the route whose call was clicked.
+    rememberSubviewRoute('shifts', `${opKey}||${routeKey}`);
+    if (typeof window !== 'undefined' && typeof window.selectRoute === 'function') {
+        window.selectRoute(opKey, routeKey);
+    } else {
+        state.activeOperatorName = opKey;
+        state.activeRouteName = routeKey;
+    }
+    activateTab('routes', 'shifts');
+    // activateTab() syncs the editors; call it once more explicitly so a route-shape change that
+    // remounted the panel still leaves a live editor to receive the run.
+    syncActiveEditors('routes', 'shifts');
+    const editor = mountedEditor('routes', 'shifts');
+    return Boolean(editor && typeof editor.selectRun === 'function' && editor.selectRun(runId));
 }
 
 // ── Places ──────────────────────────────────────────────────────────────────────

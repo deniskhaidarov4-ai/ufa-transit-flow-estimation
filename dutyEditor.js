@@ -597,38 +597,47 @@ function runStopsHtml(run) {
     </td></tr>`;
 }
 
-const RUN_SORT_KEYS = ['departure', 'leg', 'arrival', 'block', 'duty'];
-
-function runSortValue(run, key, owner) {
-    if (key === 'leg') {
-        return `${stopName(run.startStopId)}\u0000${stopName(run.endStopId)}\u0000${run.startStopId || ''}\u0000${run.endStopId || ''}`;
-    }
-    if (key === 'arrival') return Number(run.endMinute);
-    if (key === 'block') return String(owner.block || '');
-    if (key === 'duty') return String(owner.duty || '');
-    return Number(run.startMinute);
+function runLegKey(run) {
+    return `${run.startStopId || ''}\u0000${run.endStopId || ''}`;
 }
 
-// The runs list can be read two ways: in clock order (the default, and what R1, R2... mean) or
-// grouped by ROUTE LEG. The second is what makes a shortened run obvious: S-boundary → end stop,
-// end stop → end stop and end stop → E-boundary each gather together instead of being scattered
-// through the clock. It only reorders rows; no time, block or duty is recalculated.
-export function sortedRuns(runs, owner, sort) {
-    const key = sort && RUN_SORT_KEYS.includes(sort.key) ? sort.key : 'departure';
-    const dir = sort && sort.dir === -1 ? -1 : 1;
-    return (Array.isArray(runs) ? runs : []).slice().sort((a, b) => {
-        const left = runSortValue(a, key, owner.get(a.id) || {});
-        const right = runSortValue(b, key, owner.get(b.id) || {});
-        let cmp = typeof left === 'number' && typeof right === 'number'
-            ? left - right
-            : String(left).localeCompare(String(right), undefined, { numeric: true });
-        if (cmp === 0) cmp = Number(a.startMinute) - Number(b.startMinute);
-        if (cmp === 0) cmp = String(a.id).localeCompare(String(b.id), undefined, { numeric: true });
-        return cmp * dir;
+function runLegLabel(run) {
+    const from = stopName(run.startStopId);
+    const to = stopName(run.endStopId);
+    return from === to ? `${from} (loop)` : `${from} → ${to}`;
+}
+
+// The runs list is NOT sortable: R1 is always the first departure, and reordering the rows would
+// only make a run id's meaning harder to trust. It IS filterable by ROUTE LEG, the same way the
+// Segment load table is. A shortened run (S-boundary → end stop, end stop → end stop, end stop →
+// E-boundary) gets its own toggle beside the full route, so a planner can read one leg without
+// losing the clock order of the runs that work it. Filtering never re-times anything.
+export function runLegOptions(runs) {
+    const seen = new Map();
+    (Array.isArray(runs) ? runs : []).forEach((run) => {
+        const key = runLegKey(run);
+        if (!seen.has(key)) {
+            seen.set(key, {
+                key,
+                label: runLegLabel(run),
+                startStopId: run.startStopId || '',
+                endStopId: run.endStopId || ''
+            });
+        }
     });
+    return [...seen.values()].map((leg, index) => ({ ...leg, index }));
 }
 
-function runsTableHtml(report, selectedDutyId = null, openRunId = null, sort = null) {
+export function runsForLeg(runs, legFilter = 'all') {
+    const list = Array.isArray(runs) ? runs : [];
+    if (legFilter === 'all' || legFilter == null) return list.slice();
+    const options = runLegOptions(list);
+    const leg = options[Number(legFilter)];
+    if (!leg) return [];
+    return list.filter((run) => runLegKey(run) === leg.key);
+}
+
+function runsTableHtml(report, selectedDutyId = null, openRunId = null, runLegFilter = 'all') {
     // Which block and which duty owns each run, read off the engine's own two lists rather than
     // inferred here.
     const owner = new Map();
@@ -644,11 +653,18 @@ function runsTableHtml(report, selectedDutyId = null, openRunId = null, sort = n
     const selectedDuty = selectedDutyId
         ? report.duties.find(duty => duty.id === selectedDutyId) || null
         : null;
-    const visible = sortedRuns(
-        selectedDuty ? report.runs.filter(run => selectedDuty.runIds.includes(run.id)) : report.runs,
-        owner,
-        sort
-    );
+    const legs = runLegOptions(report.runs);
+    // A leg toggle is a VIEW choice. It filters rows; it never reorders them and never touches a
+    // time, block or duty. A stale index (the plan moved after a rule edit) falls back to all legs
+    // rather than printing an empty table with no way to tell why.
+    const activeLeg = Number.isInteger(Number(runLegFilter)) && legs[Number(runLegFilter)] ? Number(runLegFilter) : 'all';
+    const baseRuns = selectedDuty ? report.runs.filter(run => selectedDuty.runIds.includes(run.id)) : report.runs;
+    // Filter by the LEG KEY, not by an index into the duty-filtered list: the toggles describe the
+    // whole report, so a duty that does not work the chosen leg must yield zero rows, not the leg
+    // that happens to sit at the same index in its shorter list.
+    const visible = activeLeg === 'all'
+        ? baseRuns
+        : baseRuns.filter(run => runLegKey(run) === legs[activeLeg].key);
     const rows = visible.map(run => {
         const own = owner.get(run.id) || { block: '—', duty: '—' };
         const km = Number(run.distanceKm);
@@ -668,29 +684,34 @@ function runsTableHtml(report, selectedDutyId = null, openRunId = null, sort = n
         </tr>`;
         return open ? row + runStopsHtml(run) : row;
     }).join('');
-    const activeSort = sort && RUN_SORT_KEYS.includes(sort.key) ? sort : { key: 'departure', dir: 1 };
-    const sortButton = (key, label, title = '') => {
-        const is = activeSort.key === key;
-        const caret = is ? (activeSort.dir === -1 ? ' ↓' : ' ↑') : '';
-        return `<button class="sort-btn${is ? ' is-sorted' : ''}" data-run-sort="${key}"
-            title="${escapeHtml(title || `Sort by ${label}`)}">${label}${caret}</button>`;
-    };
-    const filterNote = selectedDuty
-        ? `<p class="hint small" style="margin:0 0 4px;">Showing <b>${visible.length}</b> of ${report.runs.length} runs —
-             only the runs worked by <b>${escapeHtml(selectedDuty.id)}</b>.
-             <button class="mini-btn" data-clear-duty="1" style="margin-left:6px;">Show all duties</button></p>`
-        : '<p class="hint small" style="margin:0 0 4px;">Select a duty above to filter this table to that driver\'s runs.</p>';
-    return `${filterNote}<p class="hint small" style="margin:0 0 4px;">Runs are numbered in departure order — <b>R1</b> is the first run of the day, <b>R2</b> the next — and those ids do not change when the table is sorted. A generated departure can produce several end-stop-to-end-stop legs, so those legs are consecutive run numbers, not one number per garage trip. Click a run to see its stop times. Click <b>Run</b>, <b>Stop to stop</b>, <b>Arrives</b>, <b>Block</b> or <b>Duty</b> to sort — <b>Stop to stop</b> groups shortened legs (start boundary → end stop, end stop → end boundary) with every other leg of the same pair.</p>
+    const legToggle = legs.length > 1
+        ? `<div class="leg-toggle" role="group" aria-label="Filter runs by route leg">
+            <button type="button" data-run-leg="all" class="${activeLeg === 'all' ? 'active' : ''}" title="Show every run">All legs</button>
+            ${legs.map((leg) => `<button type="button" data-run-leg="${leg.index}" class="${activeLeg === leg.index ? 'active' : ''}"
+                title="Show only runs on ${escapeHtml(leg.label)}">${escapeHtml(leg.label)}</button>`).join('')}
+        </div>`
+        : '';
+    const filters = [];
+    if (selectedDuty) filters.push(`the runs worked by <b>${escapeHtml(selectedDuty.id)}</b>`);
+    if (activeLeg !== 'all') filters.push(`the <b>${escapeHtml(legs[activeLeg].label)}</b> leg`);
+    const clearDuty = selectedDuty
+        ? '<button class="mini-btn" data-clear-duty="1" style="margin-left:6px;">Show all duties</button>'
+        : '';
+    const filterNote = filters.length
+        ? `<p class="hint small" style="margin:0 0 4px;">Showing <b>${visible.length}</b> of ${report.runs.length} runs — only ${filters.join(' and ')}.${clearDuty}</p>`
+        : '<p class="hint small" style="margin:0 0 4px;">Select a duty above or a leg below to filter this table. Runs stay in departure order.</p>';
+    const body = rows || '<tr><td colspan="8" class="view-note">No runs match this filter.</td></tr>';
+    return `${filterNote}${legToggle}<p class="hint small" style="margin:0 0 4px;">Runs are numbered in departure order — <b>R1</b> is the first run of the day, <b>R2</b> the next — and those ids do not change when the table is filtered. A generated departure can produce several end-stop-to-end-stop legs, so those legs are consecutive run numbers, not one number per garage trip. Click a run to see its stop times; click a leg above to see only that leg.</p>
     <table class="block-table runs-table">
         <thead><tr>
-            <th>${sortButton('departure', 'Run', 'Departure order: R1 is the first run of the day')}</th>
-            <th>${sortButton('leg', 'Stop to stop', 'Group runs by the route leg they work, including shortened legs')}</th>
+            <th>Run</th>
+            <th>Stop to stop</th>
             <th title="Departure from the first stop">Departs</th>
-            <th title="Arrival at the last stop, including the stands it pays for inside the run">${sortButton('arrival', 'Arrives')}</th>
+            <th title="Arrival at the last stop, including the stands it pays for inside the run">Arrives</th>
             <th>Driving</th><th title="Sum of the route profile's link lengths over this leg">Distance</th>
-            <th>${sortButton('block', 'Block')}</th><th>${sortButton('duty', 'Duty')}</th>
+            <th>Block</th><th>Duty</th>
         </tr></thead>
-        <tbody>${rows}</tbody>
+        <tbody>${body}</tbody>
     </table>`;
 }
 
@@ -854,7 +875,7 @@ function planSectionHtml(context, extras) {
         <div class="metric-label" style="margin-top:8px;">Duties (drivers)</div>
         ${dutiesTableHtml(report, extras.selectedDutyId)}
         <div class="metric-label" style="margin-top:8px;">Runs (${plural(report.runs.length, 'departure', 'departures')})</div>
-        <div style="overflow-x:auto;">${runsTableHtml(report, extras.selectedDutyId, extras.openRunId, extras.runSort)}</div>`;
+        <div style="overflow-x:auto;">${runsTableHtml(report, extras.selectedDutyId, extras.openRunId, extras.runLegFilter)}</div>`;
 }
 
 function totalsSectionHtml(report) {
@@ -882,6 +903,19 @@ function paintLive(body, draft, context, extras) {
     if (extras.openRunId && (!extras.report
         || !(extras.report.runs || []).some(run => run.id === extras.openRunId))) {
         extras.openRunId = null;
+    }
+    // A leg filter is an INDEX into the report's legs. A rule edit can move or remove that leg, so
+    // re-anchor it here: an out-of-range index falls back to all legs, and an open run that no longer
+    // belongs to the chosen leg closes instead of vanishing with its row.
+    if (extras.runLegFilter !== 'all') {
+        const legs = runLegOptions(extras.report && extras.report.runs || []);
+        const leg = legs[Number(extras.runLegFilter)];
+        if (!leg) {
+            extras.runLegFilter = 'all';
+        } else if (extras.openRunId) {
+            const open = (extras.report.runs || []).find(run => run.id === extras.openRunId);
+            if (open && runLegKey(open) !== leg.key) extras.openRunId = null;
+        }
     }
     const advisory = body.querySelector('#dutyAdvisoryHost');
     if (advisory) advisory.innerHTML = advisoriesHtml(draft.values);
@@ -999,7 +1033,7 @@ export function openDutyEditor(options = {}) {
         restStops: stored.restStops.slice(),
         otherRestStops: { ...stored.otherRestStops }
     };
-    const extras = { report: null, error: null, selectedDutyId: null, openRunId: null, runSort: { key: 'departure', dir: 1 } };
+    const extras = { report: null, error: null, selectedDutyId: null, openRunId: null, runLegFilter: 'all' };
 
     function problems() {
         return ruleProblems(draft.values);
@@ -1114,15 +1148,13 @@ export function openDutyEditor(options = {}) {
             paintLive(ui.body, draft, context, extras);
             return;
         }
-        const sortBtn = eventRow(event.target, '[data-run-sort]');
-        if (sortBtn) {
-            const key = sortBtn.dataset.runSort;
-            if (!RUN_SORT_KEYS.includes(key)) return;
-            extras.runSort = extras.runSort && extras.runSort.key === key
-                ? { key, dir: extras.runSort.dir === -1 ? 1 : -1 }
-                : { key, dir: 1 };
-            // A sort is a view choice, not a plan edit: recreate the report's read-outs only, never
-            // re-time a run. The open run detail follows its run, because rows are keyed by id.
+        const legBtn = eventRow(event.target, '[data-run-leg]');
+        if (legBtn) {
+            // A leg filter is a view choice, not a plan edit: recreate the read-outs only, never
+            // re-time a run. Closing the open detail avoids a row that is no longer on screen.
+            const raw = legBtn.dataset.runLeg;
+            extras.runLegFilter = raw === 'all' ? 'all' : Number(raw);
+            extras.openRunId = null;
             paintLive(ui.body, draft, context, extras);
             return;
         }
@@ -1149,6 +1181,25 @@ export function openDutyEditor(options = {}) {
         // Recompute the report and repaint the read-outs without touching the inputs — the same
         // path a keystroke takes, exposed so a check can assert the caret survives it (R13).
         paint: () => paintLive(ui.body, draft, context, extras),
+        // Open one run from outside the editor (the Stops > Schedules link). Selecting its duty and
+        // leg first is what makes the row reachable: the table filters by BOTH, so opening a run
+        // without clearing them could scroll to a row that is not rendered.
+        selectRun: (runId) => {
+            const report = extras.report;
+            if (!report || !runId) return false;
+            const run = (report.runs || []).find(entry => entry.id === runId);
+            if (!run) return false;
+            const duty = (report.duties || []).find(entry => (entry.runIds || []).includes(runId));
+            extras.selectedDutyId = duty ? duty.id : null;
+            extras.runLegFilter = 'all';
+            extras.openRunId = runId;
+            paintLive(ui.body, draft, context, extras);
+            const row = [...ui.body.querySelectorAll('tr[data-run-id]')].find(el => el.dataset.runId === runId);
+            if (row) {
+                try { row.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) { /* no scrolling in a test page */ }
+            }
+            return Boolean(row);
+        },
         get report() { return extras.report; }
     };
 }

@@ -167,6 +167,13 @@ export function unmountAllEditors() {
     }
 }
 
+/** The live editor mounted in one view, if any. The shell uses this to hand a run to the Shifts
+ *  panel after a planner clicks a scheduled call in Stops. */
+export function mountedEditor(tab, subview) {
+    const entry = mounted.get(`${tab}:${subview}`);
+    return entry && entry.editor?.overlay?.isConnected ? entry.editor : null;
+}
+
 /** Which views currently hold a live editor — used by a page check to prove a mount happened. */
 export function mountedEditorKeys() {
     return [...mounted.keys()].filter((key) => mounted.get(key)?.editor?.overlay?.isConnected);

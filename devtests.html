@@ -132,7 +132,7 @@ import { buildWorkspacePayload } from './workspacePayload.js';
 import { openPulseEditor } from './pulseEditor.js';
 import { openVehicleEditor } from './vehicleEditor.js';
 import { openObservationEditor } from './observationEditor.js';
-import { openDutyEditor, sortedRuns } from './dutyEditor.js';
+import { openDutyEditor, runLegOptions, runsForLeg } from './dutyEditor.js';
 import * as dutyModule from './dutyEditor.js';
 import { dutyReport, normalizeRules, DEFAULT_DUTY_RULES } from './duties.js';
 import { observationKey, normalizeObservation, normalizeObservations, listObservations,
@@ -143,7 +143,7 @@ import { TABS, SUBVIEWS, SUBVIEW_DEFAULTS, applyTab, applySubview, reportHtml,
          sortedRouteRows, routeTableSort, setRouteHideProposed, routeHideProposed,
          getCostAssumptions, setCostAssumptions, installCostSeam,
          observedVsPredicted, validationReadoutHtml, COST_ASSUMPTION_NOTE,
-         placeTableHtml, vehicleFleetHtml, vehicleTableSort, sortedVehicleRows, filteredVehicleRows, vehicleTableFilter, stopTableHtml, stopScheduleHtml, stopTableSort, sortedStopRows, orderStatsRows, cellSortValue, pivotTableSort, sortedPivotRows, routePricingKey, getRoutePricing, getRoutePricingRaw, setRoutePricing,
+         placeTableHtml, vehicleFleetHtml, vehicleTableSort, sortedVehicleRows, filteredVehicleRows, vehicleTableFilter, stopTableHtml, stopScheduleHtml, plannedStopEvents, stopTableSort, sortedStopRows, orderStatsRows, cellSortValue, pivotTableSort, sortedPivotRows, routePricingKey, getRoutePricing, getRoutePricingRaw, setRoutePricing,
          assumptionsForRoute, defaultStatsFilters, getStatsFilters, setStatsFilters,
          filterStatsRoutes, filterStatsRecords, statsFilterCounts, statsFilterNote,
          aggregatePivot, demandHideProposed, setDemandHideProposed, repaintSegmentLoadView } from './tabs.js';
@@ -4603,19 +4603,32 @@ async function tabShellSuites() {
         return buttons.join(' · ');
     });
 
-    check('tab shell', 'Schedules groups a stop\'s exact calls by clock hour and route', () => {
-        const html = stopScheduleHtml([
+    check('tab shell', 'Schedules prints an hour column, a Time link into Shifts and the route, with no operator', () => {
+        // Owner's layout: hour is a column with Time and Route as its sub-columns; the operator is
+        // not shown. A time is a link to the run and duty in the Shifts sub-tab, not a dead label.
+        const rows = [
             { stopId: 's1', name: 'Market <b>', passage: { reason: '', untimedRoutes: 0, events: [
-                { minute: 425, routeLabel: '39', operatorLabel: 'Ufa' },
-                { minute: 490, routeLabel: '226', operatorLabel: 'Ufa' }
+                { minute: 425, routeLabel: '39', operatorLabel: 'Ufa', opKey: 'ufa', routeKey: '39', runId: 'R1', dutyId: 'D1' },
+                { minute: 490, routeLabel: '226', operatorLabel: 'Ufa', opKey: 'ufa', routeKey: '226', runId: 'R7', dutyId: 'D3' }
             ] } },
             { stopId: 's2', name: 'Quiet', passage: { reason: 'no route calls at this stop, so no bus passes it', untimedRoutes: 0, events: [] } }
-        ]);
+        ];
+        const html = stopScheduleHtml(rows);
         assert(/Market &lt;b&gt;/.test(html), 'a stop name is not escaped in Schedules');
+        assert(/<th>Hour<\/th><th>Time<\/th><th>Route<\/th>/.test(html), 'the schedule table lost Hour / Time / Route');
+        assert(!/Operator/.test(html), 'the operator column is still shown');
         assert(/07:00–08:00/.test(html) && /08:00–09:00/.test(html), 'calls are not grouped by clock hour');
+        assert(/rowspan="1"[^>]*>07:00–08:00/.test(html), 'the hour is not a rowspan column');
         assert(/07:05/.test(html) && />39</.test(html) && />226</.test(html), 'an exact call or route is missing');
-        assert(/no timed calls/.test(html) && /no route calls/.test(html), 'an empty stop does not say why');
-        return 'hour groups · exact hh:mm · route';
+        assert(/data-run-id="R1"/.test(html) && /data-op-key="ufa"/.test(html) && /data-route-key="39"/.test(html),
+            'a scheduled time does not carry the run it opens');
+        assert(/Open R1 \(D1\) in Shifts/.test(html), 'the time link does not name its run and duty');
+        assert(/no planned calls/.test(html) && /no route calls/.test(html), 'an empty stop does not say why');
+        const lazy = stopScheduleHtml(rows, { lazy: true });
+        assert(/data-lazy="1"/.test(lazy) && !/stop-schedule-table/.test(lazy) && !/stop-call-time/.test(lazy),
+            'a folded stop still builds its rows up front');
+        assert(/2 calls/.test(lazy) && /no planned calls/.test(lazy), 'a folded stop lost its count');
+        return 'Hour rowspan · Time link R1/D1 · route · folded stops lazy';
     });
 
     // The new top-level tab owns TWO views: Models (the library the planner edits) and Fleet (what the
@@ -7113,10 +7126,10 @@ check('duties', 'a final run past 270+60 is cut at the last ending boundary, sho
     }
 });
 
-check('duties', 'the runs table sorts by route leg, including shortened legs', () => {
-    // The owner's question: a shortened run (start boundary -> end stop, or end stop -> end
-    // boundary) must be sortable with every other run of the same leg instead of being hidden in
-    // clock order. The sort is a view: the minutes on each run do not move.
+check('duties', 'the runs table filters by route leg, including shortened legs', () => {
+    // The owner's rule: the runs table is NOT sortable. It is filterable by route leg, like the
+    // Segment load table. A shortened run (start boundary -> end stop, or end stop -> end boundary)
+    // gets its own toggle; filtering never reorders the runs and never re-times one.
     const saved = state.stopDatabase;
     state.stopDatabase = { a: { name: 'Alpha' }, b: { name: 'Bravo' }, c: { name: 'Charlie' } };
     try {
@@ -7126,17 +7139,83 @@ check('duties', 'the runs table sorts by route leg, including shortened legs', (
             { id: 'R3', startStopId: 'a', endStopId: 'b', startMinute: 700, endMinute: 730 },
             { id: 'R4', startStopId: 'c', endStopId: 'a', startMinute: 800, endMinute: 870 }
         ];
-        const owner = new Map();
-        assert(sortedRuns(runs, owner, { key: 'leg', dir: 1 }).map(run => run.id).join(',') === 'R3,R1,R2,R4',
-            'route-leg sort must group Alpha->Bravo, Alpha->Charlie, Bravo->Charlie, Charlie->Alpha');
-        assert(sortedRuns(runs, owner, { key: 'leg', dir: -1 }).map(run => run.id).join(',') === 'R4,R2,R1,R3',
-            'a second click on the same heading must reverse the leg order');
-        assert(sortedRuns(runs, owner, { key: 'departure', dir: 1 }).map(run => run.id).join(',') === 'R1,R2,R3,R4',
-            'departure order must remain the default');
-        assert(runs[0].startMinute === 500 && runs[0].endMinute === 560, 'sorting must not re-time a run');
-        return 'R3,R1,R2,R4 by leg · reversed · departure order unchanged';
+        const legs = runLegOptions(runs);
+        assert(legs.map(leg => leg.label).join('|') === 'Alpha → Charlie|Bravo → Charlie|Alpha → Bravo|Charlie → Alpha',
+            `route legs: ${legs.map(leg => leg.label).join('|')}`);
+        const shortened = legs.findIndex(leg => leg.label === 'Alpha → Bravo');
+        const back = legs.findIndex(leg => leg.label === 'Charlie → Alpha');
+        assert(runsForLeg(runs, shortened).map(run => run.id).join(',') === 'R3',
+            'the shortened Alpha -> Bravo toggle must show only R3');
+        assert(runsForLeg(runs, back).map(run => run.id).join(',') === 'R4',
+            'the Charlie -> Alpha toggle must show only R4');
+        assert(runsForLeg(runs, 'all').map(run => run.id).join(',') === 'R1,R2,R3,R4',
+            'All legs must keep departure order');
+        assert(runs[0].startMinute === 500 && runs[0].endMinute === 560, 'filtering must not re-time a run');
+        return 'four leg toggles · shortened legs R3/R4 · All keeps R1,R2,R3,R4';
     } finally {
         state.stopDatabase = saved;
+    }
+});
+check('duties', 'the runs table has leg toggles and no sortable headings', () => {
+    const fixture = dutyFixture();
+    try {
+        fixture.install();
+        const ui = openDutyEditor();
+        const report = ui.report;
+        assert(!document.querySelector('#dutyEditorModal [data-run-sort]'), 'the runs table is still sortable');
+        const buttons = [...document.querySelectorAll('#dutyEditorModal [data-run-leg]')];
+        assert(buttons.length >= 3, `expected All plus at least two legs, got ${buttons.length}`);
+        assert(buttons[0].dataset.runLeg === 'all' && buttons[0].classList.contains('active'), 'All legs is not the initial filter');
+        const legButton = buttons[1];
+        const label = legButton.textContent.trim();
+        legButton.click();
+        const filtered = [...document.querySelectorAll('#dutyEditorModal tr[data-run-id]')];
+        assert(filtered.length > 0 && filtered.length < report.runs.length,
+            `a leg toggle must narrow the rows: ${filtered.length} of ${report.runs.length}`);
+        assert(filtered.every(row => row.cells[1].textContent.trim() === label),
+            `a filtered row is not on ${label}`);
+        const note = document.querySelector('#dutyEditorModal').textContent.replace(/\s+/g, ' ');
+        assert(new RegExp(`Showing ${filtered.length} of ${report.runs.length} runs`).test(note),
+            'the filter note does not say how many runs are shown');
+        const all = [...document.querySelectorAll('#dutyEditorModal [data-run-leg]')].find(btn => btn.dataset.runLeg === 'all');
+        all.click();
+        const restored = document.querySelectorAll('#dutyEditorModal tr[data-run-id]').length;
+        assert(restored === report.runs.length, `All legs restored ${restored} of ${report.runs.length}`);
+        ui.close();
+        return `${buttons.length} toggles · ${label} narrows to ${filtered.length} · All restores ${restored}`;
+    } finally {
+        fixture.restore();
+    }
+});
+
+check('duties', 'Stops Schedules reads the planned runs, so every call carries its run and duty', () => {
+    // The owner's wiring complaint: Schedules must not show times derived from the headway. It reads
+    // dutyReport()'s runs (the ones the Shifts panel prints, after meals and rests), and each call
+    // carries the run/duty that owns it so the Stops table can link into Shifts.
+    const fixture = dutyFixture();
+    try {
+        fixture.install({ service: dutyService(45, [420, 700]) });
+        const ui = openDutyEditor();
+        const report = ui.report;
+        const planned = plannedStopEvents(state.operators, state.activeDayTypeId, state.dutyRules || {});
+        const expected = report.runs.reduce((sum, run) => sum + (run.stopTimes || []).length, 0);
+        const actual = [...planned.byStop.values()].reduce((sum, entry) => sum + entry.events.length, 0);
+        assert(expected > 0 && actual === expected,
+            `every planned stop time must become one call: expected ${expected}, got ${actual}`);
+        const entry = [...planned.byStop.values()].find(item => item.events.length);
+        assert(entry, 'no planned call was produced');
+        const call = entry.events[0];
+        const run = report.runs.find(item => item.id === call.runId);
+        assert(run, `the call names a run the report does not contain: ${call.runId}`);
+        const time = (run.stopTimes || []).find(item => item.stopId === call.stopId && item.arriveMinute === call.minute);
+        assert(time, `the call time is not the planned arrival: ${call.minute} at ${call.stopId}`);
+        const duty = report.duties.find(item => item.runIds.includes(call.runId));
+        assert(call.dutyId === (duty ? duty.id : null),
+            `the call's duty does not match the report: ${call.dutyId} vs ${duty && duty.id}`);
+        ui.close();
+        return `${actual} calls = every planned stop time · ${call.runId}/${call.dutyId} linked`;
+    } finally {
+        fixture.restore();
     }
 });
 
