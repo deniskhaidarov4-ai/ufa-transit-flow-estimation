@@ -110,8 +110,10 @@ import { vehicleCapacities, levelBands, assessLoad, loadLevel, maxReachableLevel
          parseObservedLevel, formatLevel, levelBandWidths, estimateCapacity,
          capacityRuleHolds, levelLabels, isSeatsOnly, ESTIMATE_PAX_PER_M2 } from './demandLevels.js';
 import { perDepartureLoads, departureWeights, windowCapacity, displayDeparture,
-         ARRIVAL_ASSUMPTION, LOWER_BOUND_NOTE } from './capacityLoads.js';
+         ARRIVAL_ASSUMPTION, REASSIGNMENT_NOTE } from './capacityLoads.js';
 import { buildRouteCapacity, stopClockOffsets } from './routeCapacity.js';
+import { computeAllAllocations } from './allocation.js';
+import { computePlaces } from './places.js';
 import { SLOT_MINUTES, SLOTS_PER_DAY, DEFAULT_FLAT_WINDOW, MAX_BLOCKS_PER_DIRECTION,
          timeToMinutes, minutesToTime, snapMinutes, slotOf, flatBlocks, normalizeBlocks,
          validateBlocks, validateProfileDirections, blocksToSlots, blockBoundaries,
@@ -671,10 +673,131 @@ check('capacity', 'a window\'s riders become a head count per departure, and the
     // In/Out under overload: 40 board and 20 are refused at A; the 40 who boarded all get off at C.
     const crushA = stopAt(crush, 30, 'A');
     const crushC = stopAt(crush, 30, 'C');
-    assert(close(crushA.boarded, 40, 1e-9) && close(crushA.unmet, 20, 1e-9),
+    // The 20 refused by the first run wait for the second, so the second faces 80 wanting a place
+    // and refuses 40, not 20. The queue is the later-departure half of 2.4.5; the window total is
+    // still 60 because the third run also refuses the backlog it cannot clear.
+    assert(close(crushA.boarded, 40, 1e-9) && close(crushA.unmet, 40, 1e-9),
         `A: in ${crushA.boarded}, left ${crushA.unmet}`);
+    assert(close(crush.totals.reboarded, 26, 1e-9),
+        `riders refused earlier who did board later: ${crush.totals.reboarded}, expected 26`);
+    assert(close(crush.totals.deferred, 60, 1e-9),
+        `the last run still leaves a 60-rider backlog: ${crush.totals.deferred}`);
     assert(close(crushC.alighted, 40, 1e-9), `C: out ${crushC.alighted}, expected the 40 who fitted`);
     assert(crushC.alighted <= crushA.boarded, 'nobody can get off who never got on');
+
+    // 2.4.5 — a refusal is final only after every route serving the SAME place pair and every later
+    // departure in the period has been tried. This fixture has two routes over one place pair: A
+    // runs a 5-seat bus ten times, B is either identical or a 100-seat bus. Demand is 300, split by
+    // the same logit, so the pair tells us exactly what cross-route reassignment did.
+    {
+        const saved = {
+            stopDatabase: state.stopDatabase, segmentTimes: state.segmentTimes,
+            operators: state.operators, vehicleLibrary: state.vehicleLibrary,
+            period: state.period, activeDayTypeId: state.activeDayTypeId,
+            placeCache: state.placeCache, rawODCache: state.rawODCache,
+            allocatedCache: state.allocatedCache
+        };
+        const stop = (id, lat, lon) => ({ id, lat, lon, name: id, pois: 0, population: 0 });
+        const mkRoute = (from, to, vehicleId, span = [0, 600]) => ({
+            category: 'current',
+            stopRefs: [{ id: from, isEndStop: true }, { id: to, isEndStop: true }],
+            service: { base: { mode: 'headway', headwayMin: 60, span, vehicleId } }
+        });
+        const solve = (vehicleA, vehicleB, spanB = [0, 600], spanA = [0, 600]) => {
+            state.stopDatabase = {
+                a1: stop('a1', 54.7, 55.95), a2: stop('a2', 54.75, 55.95),
+                b1: stop('b1', 54.7001, 55.9501), b2: stop('b2', 54.7501, 55.9501)
+            };
+            state.segmentTimes = {};
+            state.period = 'daily';
+            state.activeDayTypeId = 'default';
+            state.vehicleLibrary = [
+                { id: 'small', name: 'Small', seated: 5, capacity: 5 },
+                { id: 'big', name: 'Big', seated: 100, capacity: 100 }
+            ];
+            state.operators = {
+                Op: { visible: true, routes: {
+                    A: mkRoute('a1', 'a2', vehicleA, spanA),
+                    B: mkRoute('b1', 'b2', vehicleB, spanB)
+                } }
+            };
+            state.placeCache = null;
+            state.rawODCache = null;
+            state.allocatedCache = null;
+            const places = computePlaces();
+            const origin = places.find(p => p.memberStopIds.includes('a1'));
+            const destination = places.find(p => p.memberStopIds.includes('a2'));
+            const result = computeAllAllocations(
+                { [origin.id]: { [destination.id]: 300 } },
+                { skipDwell: true, ignorePeriod: true }
+            );
+            return {
+                result,
+                A: result.perRoute['Op||A'].totalBoardings,
+                B: result.perRoute['Op||B'].totalBoardings,
+                AFloat: result.perRoute['Op||A'].totalBoardingsFloat,
+                BFloat: result.perRoute['Op||B'].totalBoardingsFloat
+            };
+        };
+        try {
+            const tight = solve('small', 'small');
+            assert(close(tight.result.summary.totalServed, 100, 1e-6),
+                `two 50-place routes serve 100 of 300: ${tight.result.summary.totalServed}`);
+            assert(close(tight.result.constraints.rejected, 200, 1e-6),
+                `the other 200 are rejected: ${tight.result.constraints.rejected}`);
+            assert(close(tight.A, 50, 1e-6) && close(tight.B, 50, 1e-6),
+                `each small route stops at its 50 places: A ${tight.A}, B ${tight.B}`);
+            assert(tight.result.constraints.rejectedByPair &&
+                close(Object.values(tight.result.constraints.rejectedByPair).reduce((a, b) => a + b, 0), 200, 1e-6),
+                'every rejection is reported against its origin-place -> destination-place pair');
+
+            const roomy = solve('small', 'big');
+            assert(close(roomy.result.constraints.reassigned, 86.3636363636, 1e-6),
+                `A's 86 refused riders move to B: ${roomy.result.constraints.reassigned}`);
+            assert(close(roomy.A, 50, 1e-6), `A still carries its 50 places: ${roomy.A}`);
+            assert(close(roomy.BFloat, 222.7272727272, 1e-6), `B carries its own plus the moved: ${roomy.BFloat}`);
+            assert(close(roomy.result.constraints.rejected, 27.2727272727, 1e-6),
+                `only the after-last-departure tail is rejected: ${roomy.result.constraints.rejected}`);
+            assert(close(roomy.AFloat + roomy.BFloat + roomy.result.constraints.rejected, 300, 1e-6),
+                'boarded + rejected must equal the demand that existed');
+            assert(roomy.result.constraints.unattributed === 0,
+                'no rejection may be left without a place pair');
+            assert(roomy.result.constraints.converged === true &&
+                roomy.result.summary.reassignmentConverged === true,
+                'the reassignment must publish its convergence state, and this case converges');
+            assert(roomy.result.constraints.iterations > 0,
+                'a case with reassignment must report the passes it took');
+
+            // "Later departures" is a clock, not a pool. B's last departure is at 05:00, while A's
+            // refused riders are still standing at the stop after A's last run at 09:00. B's spare
+            // seats are in the past and cannot carry them, so nothing is reassigned and the refusal
+            // is final for this period.
+            // A later departure of the competing route, still inside the period, carries the tail
+            // that A's last bus could not: rejection must fall and B's boardings must rise.
+            const lateB = solve('small', 'big', [0, 660], [0, 600]);
+            assert(lateB.result.constraints.reassigned > roomy.result.constraints.reassigned,
+                `a later B departure must carry A's tail: ${lateB.result.constraints.reassigned}`);
+            assert(lateB.result.constraints.rejected < roomy.result.constraints.rejected,
+                `the tail is not rejected while a later same-pair bus exists: ${lateB.result.constraints.rejected}`);
+
+            const tooEarly = solve('small', 'big', [0, 300], [400, 600]);
+            assert(tooEarly.result.constraints.reassigned === 0,
+                `a competing route that has already finished cannot absorb the queue: ${tooEarly.result.constraints.reassigned}`);
+            assert(tooEarly.result.constraints.rejected > 0,
+                'riders with no later departure are rejected, not silently moved to an earlier bus');
+
+            // The other side of the clock: B finishes at 05:00 but A started refusing at 00:00, so
+            // B's morning spare seats ARE reachable. Using A's last refusal instead of the queue's
+            // first one would wrongly strand these riders and overstate rejection.
+            const earlyB = solve('small', 'big', [0, 300], [0, 600]);
+            assert(earlyB.result.constraints.reassigned > 0,
+                `a morning competitor can still carry riders refused earlier: ${earlyB.result.constraints.reassigned}`);
+            assert(earlyB.result.constraints.rejected < 250,
+                `rejection must not ignore B's morning room: ${earlyB.result.constraints.rejected}`);
+        } finally {
+            Object.assign(state, saved);
+        }
+    }
 
     // Level 5 and 5+ are different observations: a full bus that took everybody is 5; a full bus that
     // left somebody at the stop is 5+. This is the distinction gate (b) will be measured against.
@@ -771,7 +894,7 @@ check('capacity', 'a window\'s riders become a head count per departure, and the
     const places = windowCapacity(3, bus);
     assert(places.known && places.places === 120 && places.perRun === 40, JSON.stringify(places));
     assert(windowCapacity(0, bus).known === false, 'no departures is no book capacity');
-    assert(ARRIVAL_ASSUMPTION && LOWER_BOUND_NOTE, 'the two caveats must exist to be shown');
+    assert(ARRIVAL_ASSUMPTION && REASSIGNMENT_NOTE, 'the two caveats must exist to be shown');
     return `90/30/0 then 120/60/60 (boarded/unmet/spilled); in/out per stop pinned; riders alight where they boarded; every printed row adds up; level 5 without pass-ups stays 5`;
 });
 
@@ -5060,7 +5183,7 @@ async function wireSuites() {
         const wrongLevel = observedLevel === 5 ? 1 : 5;
         const rowKey = (legIndex, stopId, departureMin) => observationKey({ opKey: 'op', routeKey: '39', legIndex, stopId, departureMin });
         const observations = {
-            [rowKey(0, 'a', 420)]: { level: observedLevel },   // agrees with the model
+            [rowKey(0, 'a', 420)]: { level: observedLevel, passUp: true },   // agrees with the model: 5+
             [rowKey(0, 'a', 480)]: { level: wrongLevel },      // deliberately does not
             [rowKey(0, 'nope', 560)]: { level: 3 }             // cannot be joined at all
         };

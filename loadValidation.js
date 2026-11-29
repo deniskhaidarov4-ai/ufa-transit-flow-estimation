@@ -488,7 +488,7 @@ export function validateObservations({ observations, routes, capacityReports, de
             'the match is exact on route, leg, stop and departure minute; nothing is interpolated between departures',
             '5+ is scored as a position beyond level 5 for the ±1 tolerance only, and is never an exact match against a model level of 5',
             'saturated/unsaturated is read from the capacity report (this stop\'s head count against capacity per run), not from the observation',
-            '"Lower bound: passengers left behind are not reassigned to another route or a later bus (2.4.5)."'
+            '"Only riders with no later departure and no same-place-pair route left in this period are rejected; walking, cycling and taxis are not modelled."'
         ],
         note: VALIDATION_NOTE
     };

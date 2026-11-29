@@ -314,6 +314,9 @@ function render() {
           + `${fmt(summary.unservedNoService || 0)} served by a route with no service in this window`
         : 'no current route on the pair';
 
+    const rejected = Number(summary.rejected) || 0;
+    const rejectedByPair = summary.rejectedByPair || {};
+    const rejectedPairs = Number(summary.rejectedPairs) || Object.keys(rejectedByPair).length;
     const cards = [
         ['Model population', fmt(s.modelPopulation), `${s.places.length} place${s.places.length === 1 ? '' : 's'} (sum of place.population)`],
         ['Control population', fmt(c.controlPopulation), demandOn ? 'derived demand-zone residents' : 'used for the anchor'],
@@ -321,6 +324,11 @@ function render() {
         [demandOn ? 'Covered demand' : 'Covered by current routes', fmt(covered), `${fmt(summary.servedPairs || 0)} place pairs`],
         [demandOn ? 'Unserved demand' : 'Unserved potential', fmt(unserved), unservedNote],
         ['Assigned boardings', fmt(assigned), `${s.currentRoutes} current route${s.currentRoutes === 1 ? '' : 's'}`],
+        ['Rejected after reassignment', fmt(rejected), `${fmt(rejectedPairs)} place pair${rejectedPairs === 1 ? '' : 's'} with no way to travel in time`],
+        ['Reassignment', summary.reassignmentConverged === false ? 'did not converge' : (summary.reassignmentConverged === true ? 'converged' : 'not run'),
+            summary.reassignmentConverged === false
+                ? 'the iteration cap was reached; rejection is still being tested'
+                : `${fmt(summary.reassignmentIterations || 0)} pass${Number(summary.reassignmentIterations) === 1 ? '' : 'es'}`],
         ['Observed daily boardings', s.observedRoutes ? fmt(observed) : '—', s.observedRoutes
             ? `${s.observedRoutes} route${s.observedRoutes === 1 ? '' : 's'} with annual data`
             : 'no route has annual ridership — observation is not in the workspace'],
@@ -353,12 +361,37 @@ function render() {
         </tr>
     `).join('');
 
+    // The owner asked for rejections PER PLACE PAIR: a single network total hides which pair has no
+    // way to travel in time. Sorted worst first; the table is the readable form of the summary map.
+    const placeNames = new Map(s.places.map(place => [place.id, place.name]));
+    const rejectedRows = Object.entries(rejectedByPair)
+        .sort((a, b) => b[1] - a[1])
+        .map(([pair, value]) => {
+            const [origin, destination] = pair.split('||');
+            return `<tr>
+                <td>${esc(placeNames.get(origin) || origin || '?')}</td>
+                <td>${esc(placeNames.get(destination) || destination || '?')}</td>
+                <td class="diag-num">${fmt(value)}</td>
+            </tr>`;
+        }).join('');
+    const rejectedHtml = rejectedRows
+        ? `${summary.reassignmentConverged === false ? '<div class="diag-note" style="color:#842029;background:#f8d7da;border:1px solid #f5c2c7;border-radius:5px;padding:4px 6px;"><b>Reassignment did not converge.</b> The iteration cap was reached; some riders below were never offered another route, so the rejected total may be too high.</div>' : ''}
+           <h4 class="diag-heading">Rejected demand by place pair</h4>
+           <div class="diag-table-wrap">
+               <table class="diag-table">
+                   <thead><tr><th>Origin place</th><th>Destination place</th><th>Rejected riders</th></tr></thead>
+                   <tbody>${rejectedRows}</tbody>
+               </table>
+           </div>
+           <div class="diag-note">Riders with no route, no later departure and no same-place-pair alternative left in this period. They are counted as walking, cycling or taking a taxi; the pair is the unmet-demand signal.</div>`
+        : '';
     netEl.innerHTML = `
         <div class="diag-cards">${cardHtml}</div>
         <table class="diag-table">
             <thead><tr><th>Ladder ratio</th><th>Value</th><th>Reading</th></tr></thead>
             <tbody>${ratioHtml}</tbody>
         </table>
+        ${rejectedHtml}
         ${zonePanelHtml(s.zoneLayer)}
         ${demandPanelHtml(s.demandLayer)}
         <div class="diag-note">

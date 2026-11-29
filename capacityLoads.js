@@ -11,10 +11,11 @@
 // demandLevels.assessLoad() (AGENTS.md §8d D14). Never the reverse: a level is a band, and a band
 // cannot be turned back into passengers.
 //
-// THREE THINGS THIS DELIBERATELY DOES NOT DO. Together they are why the result is a LOWER BOUND,
-// and every screen that shows it must say so:
-//   1. NO REASSIGNMENT. A rider who cannot board is not moved to another route or a later bus.
-//      That is 2.4.5, and until it lands this is a lower bound, not a refusal count (D9).
+// THREE THINGS THIS DELIBERATELY DOES NOT DO:
+//   1. ONE ROUTE AT A TIME. A rider who cannot board waits for a later departure of THIS route.
+//      Moving the remainder to another route on the same place pair is allocation.js's 2.4.5 layer,
+//      which runs after this and reports the final per-pair rejection. This module alone is not the
+//      network's refusal count.
 //   2. UNIFORM ARRIVALS INSIDE THE WINDOW. The model knows the window's stop totals, not the queue
 //      at 08:12, so riders are shared between departures by WHEN THEY ARRIVE: each departure carries
 //      the arrivals since the previous one. This is the same arrival model the wait weight already
@@ -22,9 +23,10 @@
 //   3. CLIPPING AT PHYSICAL CAPACITY ONLY. A target level is policy ("we accept up to level 3"),
 //      not physics (D14). Exceeding a target creates no unmet demand here; only level 5 does.
 //
-// The tail is not invented. If the last departure inside the window is followed by a gap, the riders
-// in that gap board the first departure AFTER the window; they are reported as `spilled`, not
-// charged to a bus they do not take. So boarded + unmet + spilled = the window's riders, exactly.
+// The tail is not invented. Riders who arrive after the last departure inside the window are not
+// charged to a bus they do not take; they are reported as `spilled`, and allocation.js offers them
+// only to a later same-pair departure and rejects them if none exists. So
+// boarded + unmet + spilled = the window's riders, exactly.
 
 import { vehicleCapacities, assessLoad } from './demandLevels.js';
 import { MINUTES_PER_DAY } from './demandProfiles.js';
@@ -33,8 +35,8 @@ import { runsServingStop } from './serviceSchedule.js';
 export const ARRIVAL_ASSUMPTION =
     'riders are shared between departures by when they arrive (uniform arrivals between departures)';
 
-export const LOWER_BOUND_NOTE =
-    'Lower bound: passengers left behind are not reassigned to another route or a later bus (2.4.5).';
+export const REASSIGNMENT_NOTE =
+    'Riders refused here wait for later departures on this route. Cross-route reassignment on the same place pair, and the final rejected counts, are network-level results; this panel does not move riders between routes.';
 
 // One departure's share of the window, and the tail nobody inside the window carries.
 //
@@ -154,7 +156,8 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
     }
 
     // The window's own totals, before any departure is considered. These are what the report must
-    // reconcile to: every rider either boarded, was refused, or waits for the bus after the window.
+    // reconcile to: every rider either boarded inside the window, was refused, or arrived after the
+    // last departure (spilled) and is rejected for this period.
     let boardings = 0;
     let alightings = 0;
     let repeatedStops = 0;
@@ -182,21 +185,62 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
         };
     }));
     const anyPartial = serviceRows.some(leg => leg.some(row => row.serving && !row.all));
+    // The first clock at which this stop's tail demand can exist: the last run that serves it, or
+    // the window start when no run calls there at all. A competing route may only carry the tail on
+    // a departure strictly after this minute.
+    const tailSince = (legPosition, stopPosition, info) => {
+        let index = null;
+        if (!info || !info.serving) index = entries.length - 1;
+        else if (info.serving.length) index = info.serving[info.serving.length - 1];
+        if (index == null || !entries[index]) {
+            const start = Number(window && window.startMin);
+            return Number.isFinite(start) ? start : null;
+        }
+        const offsets = Array.isArray(stopOffsets) ? stopOffsets[legPosition] : null;
+        const offset = Array.isArray(offsets) ? offsets[stopPosition] : null;
+        return Number.isFinite(offset) ? entries[index].minute + offset : null;
+    };
 
     let boarded = 0;
     let unmet = 0;
     let spilled = 0;
+    // Per stop, not just per route: 2.4.5 must name the place pair a rider was rejected on, and a
+    // window tail is a rejection only when no later same-pair departure exists. This is the demand
+    // the departure loop never processes, kept separate from a refusal at a departure.
+    const spillByStop = [];
     if (!anyPartial) {
         // The old expression, unchanged, for a route whose every run serves the whole route.
         spilled = boardings * tailWeight;
+        for (let legPosition = 0; legPosition < legsInOrder.length; legPosition++) {
+            const leg = legsInOrder[legPosition];
+            for (let stopPosition = 0; stopPosition < leg.rows.length; stopPosition++) {
+                const row = leg.rows[stopPosition];
+                const count = row.board * tailWeight;
+                if (count > 0) spillByStop.push({
+                    legIndex: leg.legIndex, stopId: row.stopId, count,
+                    sinceMinute: tailSince(legPosition, stopPosition, serviceRows[legPosition][stopPosition])
+                });
+            }
+        }
     } else {
         // A stop served by only some runs carries only those runs' share; the rest of its demand
         // (including the window tail) is reported as waiting, never quietly dropped.
         serviceRows.forEach((leg, legPosition) => {
             leg.forEach((info, stopPosition) => {
-                const board = legsInOrder[legPosition].rows[stopPosition].board;
-                if (!info.serving || info.all) spilled += board * tailWeight;
-                else spilled += board * Math.max(0, 1 - info.servedWeight);
+                const row = legsInOrder[legPosition].rows[stopPosition];
+                const board = row.board;
+                const count = !info.serving || info.all
+                    ? board * tailWeight
+                    : board * Math.max(0, 1 - info.servedWeight);
+                spilled += count;
+                if (count > 0) {
+                    spillByStop.push({
+                        legIndex: legsInOrder[legPosition].legIndex,
+                        stopId: row.stopId,
+                        count,
+                        sinceMinute: tailSince(legPosition, stopPosition, info)
+                    });
+                }
             });
         });
     }
@@ -205,7 +249,54 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
     let peakLevel = null;
     let saturated = 0;
     let passUps = 0;
+    let reboarded = 0;
+    let stranded = 0;
+    const strandedByStop = [];
+    // Riders refused by one departure wait for the next run that calls at the SAME stop. This is the
+    // later-departure half of 2.4.5; allocation.js layers cross-route reassignment on top. The queue
+    // is keyed by leg and stop POSITION, not by stop id: a loop leg may visit one stop twice, and a
+    // rider refused at the first visit must not be teleported onto the second.
+    const waiting = new Map();
+    // When the riders still queued at a stop first arrived there. A competing route can only carry
+    // them on a departure strictly after that clock; using the route's LAST departure would refuse a
+    // rider who has been standing at the stop since the morning. Cleared when the queue empties.
+    const waitingSince = new Map();
     const departureRows = [];
+
+    // Who the riders at this stop are, BY DESTINATION, as absolute head counts. The new arrivals use
+    // the solver's cells (or the alighting demand ahead when it has none); the queue brings its own
+    // destinations. Both are shared in the same proportion, because a refusal is proportional.
+    function wantedByDestination(row, legCells, leg, stopPosition, newWants, queued) {
+        const byDest = new Map();
+        if (queued) for (const [dest, count] of queued) byDest.set(dest, (byDest.get(dest) || 0) + count);
+        if (!(newWants > 0)) return byDest;
+        const shares = new Map();
+        let total = 0;
+        const from = legCells ? legCells[row.stopId] : null;
+        if (from) {
+            for (const dest in from) {
+                const amount = Math.max(0, Number(from[dest]) || 0);
+                if (amount > 0) { shares.set(dest, amount); total += amount; }
+            }
+        }
+        if (!(total > 0)) {
+            let ahead = 0;
+            for (let k = stopPosition + 1; k < leg.rows.length; k++) ahead += Math.max(0, Number(leg.rows[k].alight) || 0);
+            if (ahead > 0) {
+                for (let k = stopPosition + 1; k < leg.rows.length; k++) {
+                    const amount = Math.max(0, Number(leg.rows[k].alight) || 0);
+                    if (amount <= 0) continue;
+                    const dest = leg.rows[k].stopId;
+                    shares.set(dest, (shares.get(dest) || 0) + amount);
+                    total += amount;
+                }
+            }
+        }
+        if (total > 0) {
+            for (const [dest, amount] of shares) byDest.set(dest, (byDest.get(dest) || 0) + newWants * (amount / total));
+        }
+        return byDest;
+    }
 
     for (let entryIndex = 0; entryIndex < entries.length; entryIndex++) {
         const entry = entries[entryIndex];
@@ -253,36 +344,55 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
                     : Math.min(onboard, legCells ? destinedHere : row.alight * weight);
                 if (legCells) carried.delete(row.stopId);
                 const arriving = onboard - alight;
-                const wants = row.board * weight;
+                const key = `${legPosition}::${stopPosition}`;
+                const offset = Array.isArray(offsets) ? offsets[stopPosition] : null;
+                const stopMinute = Number.isFinite(offset) ? entry.minute + offset : null;
+                const queuedSince = waitingSince.get(key) ?? null;
+                const queued = waiting.get(key) || null;
+                let queuedTotal = 0;
+                if (queued) for (const count of queued.values()) queuedTotal += count;
+                const newWants = row.board * weight;
+                const wants = newWants + queuedTotal;
                 // Physical capacity is the only limit (see the header). Without a vehicle nothing
                 // can be clipped, so everyone who wants to board does and no unmet demand is claimed.
                 const room = capacityKnown ? Math.max(0, caps.total - arriving) : Infinity;
                 const got = Math.min(wants, room);
                 const refused = Math.max(0, wants - got);
-                // Put the people who boarded onto their destinations in the same proportions the
-                // solver gave them, so a later stop alights its own riders and not somebody else's.
-                if (legCells && got > 0) {
-                    const from = legCells[row.stopId];
-                    let total = 0;
-                    if (from) for (const dest in from) total += Math.max(0, Number(from[dest]) || 0);
-                    if (total > 0) {
-                        for (const dest in from) {
-                            const share = Math.max(0, Number(from[dest]) || 0) / total;
-                            if (share > 0) carried.set(dest, (carried.get(dest) || 0) + got * share);
-                        }
-                    } else {
-                        // No cell for this origin: keep the passengers alive by spreading them over the
-                        // alighting demand still ahead, so they leave the bus before the terminus.
-                        let ahead = 0;
-                        for (let k = stopPosition + 1; k < leg.rows.length; k++) ahead += leg.rows[k].alight;
-                        if (ahead > 0) {
-                            for (let k = stopPosition + 1; k < leg.rows.length; k++) {
-                                if (leg.rows[k].alight <= 0) continue;
-                                const dest = leg.rows[k].stopId;
-                                carried.set(dest, (carried.get(dest) || 0) + got * (leg.rows[k].alight / ahead));
-                            }
+                // Who is waiting here, by destination. The queue and the new arrivals are both shared
+                // in the same proportion, which is what proportional pass-up means in head counts.
+                const byDest = wantedByDestination(row, legCells, leg, stopPosition, newWants, queued);
+                let knownWants = 0;
+                for (const count of byDest.values()) knownWants += count;
+                let placedBoarded = 0;
+                let placedRefused = 0;
+                const nextQueue = new Map();
+                if (knownWants > 0 && wants > 0) {
+                    const boardFactor = got / wants;
+                    const refusedFactor = refused / wants;
+                    for (const [dest, count] of byDest) {
+                        const boardedHere = count * boardFactor;
+                        if (boardedHere > 0) carried.set(dest, (carried.get(dest) || 0) + boardedHere);
+                        placedBoarded += boardedHere;
+                        const refusedHere = count * refusedFactor;
+                        if (refusedHere > 0) {
+                            nextQueue.set(dest, (nextQueue.get(dest) || 0) + refusedHere);
+                            placedRefused += refusedHere;
                         }
                     }
+                }
+                // A rider with no known destination cannot be carried forward honestly; count it now,
+                // against the stop, so allocation can still name the place pair and reject it.
+                const strandedHere = refused - placedRefused;
+                if (strandedHere > 1e-9) {
+                    stranded += strandedHere;
+                    strandedByStop.push({ legIndex: leg.legIndex, stopId: row.stopId, count: strandedHere, sinceMinute: stopMinute });
+                }
+                if (queuedTotal > 0) reboarded += got * (queuedTotal / wants);
+                waiting.delete(key);
+                waitingSince.delete(key);
+                if (nextQueue.size) {
+                    waiting.set(key, nextQueue);
+                    waitingSince.set(key, queuedSince ?? stopMinute);
                 }
                 onboard = arriving + got;
 
@@ -293,12 +403,11 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
                     worstUnmet = { stopId: row.stopId, count: refused };
                 }
 
-                const offset = Array.isArray(offsets) ? offsets[stopPosition] : null;
                 stopsOut.push({
                     stopId: row.stopId,
                     // When the bus is at this stop: the departure minute plus the run's own running
                     // time to here. Null when the route has no timed path (never a guess).
-                    minute: Number.isFinite(offset) ? entry.minute + offset : null,
+                    minute: stopMinute,
                     alighted: alight,
                     arriving,
                     wanted: wants,
@@ -314,7 +423,6 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
         }
 
         boarded += depBoarded;
-        unmet += depUnmet;
         const depLevel = capacityKnown ? assessLoad(depPeak, vehicle).level : null;
         if (depPeak > peakLoad) { peakLoad = depPeak; peakMinute = entry.minute; peakLevel = depLevel; }
         if (capacityKnown) {
@@ -334,6 +442,26 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
         });
     }
 
+    // A refusal is not yet a rejection: the queue carries it to the next run that calls at the same
+    // stop. Whatever is still waiting after the last departure could not be served inside this
+    // window, and is the route's final unmet demand. `stranded` is demand whose destination the
+    // model never knew, which cannot be queued honestly.
+    let waitingTotal = 0;
+    const unmetByStop = [];
+    for (const [key, queue] of waiting) {
+        let count = 0;
+        for (const value of queue.values()) count += value;
+        waitingTotal += count;
+        if (!(count > 0)) continue;
+        const [legPosition, stopPosition] = key.split('::').map(Number);
+        const leg = legsInOrder[legPosition];
+        const row = leg && leg.rows[stopPosition];
+        if (row) unmetByStop.push({ legIndex: leg.legIndex, stopId: row.stopId, count, sinceMinute: waitingSince.get(key) ?? null });
+    }
+    for (const item of strandedByStop) unmetByStop.push(item);
+    const finalUnmet = capacityKnown ? waitingTotal + stranded : null;
+    unmet = finalUnmet || 0;
+
     return {
         capacityKnown,
         capacityPerRun: capacityKnown ? caps.total : null,
@@ -342,15 +470,21 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
         runs: entries.length,
         legs: legsInOrder.map(leg => ({ legIndex: leg.legIndex, stopCount: leg.rows.length })),
         departures: departureRows,
+        spillByStop,
+        unmetByStop,
         totals: {
             boardings,
             alightings,
             boarded,
-            unmet: capacityKnown ? unmet : null,
-            // Riders whose next departure is after this window: they ride the following window's
-            // first bus, so this window reports them but does not place them on its own departures.
+            unmet: finalUnmet,
+            // Riders who arrive after this window's last departure: they are offered to a later
+            // same-pair departure by allocation.js, and rejected for this period if none exists.
             spilled,
-            attributed: boarded + (capacityKnown ? unmet : 0),
+            // Riders refused by an earlier run who boarded a later run of the SAME route inside this
+            // window. They are counted once in `boarded`, never again in `unmet`.
+            reboarded: capacityKnown ? reboarded : null,
+            deferred: capacityKnown ? waitingTotal : null,
+            attributed: boarded + (finalUnmet || 0),
             peakLoad,
             peakMinute,
             peakLevel,
@@ -359,7 +493,7 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
             departuresWithRiders: departureRows.filter(d => d.boarded > 0).length,
             repeatedStops
         },
-        assumptions: [ARRIVAL_ASSUMPTION, LOWER_BOUND_NOTE]
+        assumptions: [ARRIVAL_ASSUMPTION, REASSIGNMENT_NOTE]
     };
 }
 

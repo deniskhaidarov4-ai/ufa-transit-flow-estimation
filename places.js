@@ -1,7 +1,7 @@
 import { state, POI_CATEGORIES, getAttractionMass } from './state.js';
 import { getDistance } from './geo.js';
 import { tripLengthMultiplier, escapeHtml } from './utils.js';
-import { saveState } from './firebase.js';
+import { saveWorkspace } from './persistence.js';
 
 function compareStopIds(a, b) {
     const na = parseInt(a.replace(/^stop_/, ''), 10);
@@ -183,7 +183,9 @@ export function renamePlace(place, nextName = null) {
     if (!trimmed) return null;
     if (!state.placeNameOverrides || typeof state.placeNameOverrides !== 'object') state.placeNameOverrides = {};
     state.placeNameOverrides[placeKey(place)] = trimmed;
-    saveState();
+    // Through the persistence seam, not firebase.js directly: a static import of firebase pulled the
+    // map/Leaflet chain into every page that imports the pure allocation model.
+    saveWorkspace();
     // Every surface showing that name repaints from state; no copy of it is kept anywhere else.
     for (const fn of _placeRenameListeners) {
         try { fn(place, trimmed); } catch (e) { console.warn('[Places] a rename listener threw:', e); }

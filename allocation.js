@@ -4,12 +4,14 @@ import { computePlaces, computeRawOD, computeRawODSignature } from './places.js'
 import { getSegmentGeometry } from './api.js';
 import { getDemandPlaceOD, getDemandWiringSignature, isDemandModelEnabled } from './demandwiring.js';
 import { logitShares, stopPairCosts, timePenalisedShares } from './allocationMath.js';
-import { resolveService } from './operatingModel.js';
+import { findVehicle, resolveService } from './operatingModel.js';
+import { vehicleCapacities } from './demandLevels.js';
 import { expandDepartures, runsServingStop, waitPenaltyMinutes } from './serviceSchedule.js';
 import { MINUTES_PER_DAY } from './demandProfiles.js';
 import { DEFAULT_PERIODS } from './periods.js';
 import { normalizeFareCollection, dwellMapFromFlows } from './dwellModel.js';
 import { routeCycleMinutes } from './vehiclePositions.js';
+import { buildRouteCapacity } from './routeCapacity.js';
 
 export function getValidSegments(routeStopRefs) {
     if (!Array.isArray(routeStopRefs)) return [];
@@ -175,6 +177,373 @@ function largestRemainderRound(floatMap, target) {
     return floors;
 }
 
+
+// ── 2.4.5 constrained reassignment ────────────────────────────────
+//
+// The owner's Wave 8 answers are the contract:
+//   * a refused rider tries another route serving the SAME origin place -> destination place, or a
+//     later departure of the same route, inside the SAME reporting period;
+//   * walking to another place pair and transfers are not options in this wave;
+//   * refusal is proportional, and physical seats + standing are the only limit;
+//   * a rider with no departure before the period ends is REJECTED, and rejected demand is reported
+//     per place pair because it is the network's unmet demand.
+//
+// A route's own later departures are already handled inside capacityLoads.perDepartureLoads() (the
+// queue). This layer moves only the remainder between routes. It is iterative because a route that
+// accepts riders can itself become full; the loop stops when no new refusal appears, when no
+// candidate has room, or at the explicit cap. It never invents walking or a transfer.
+const REASSIGNMENT_MAX_ITERATIONS = 12;
+
+function flattenAlloc(entry) {
+    const flat = {};
+    for (const so in entry.allocFloat || {}) {
+        for (const sd in entry.allocFloat[so]) {
+            const flow = Number(entry.allocFloat[so][sd]) || 0;
+            if (flow > 0) flat[so + '||' + sd] = flow;
+        }
+    }
+    return flat;
+}
+
+function nestedFromFlat(flat) {
+    const nested = {};
+    for (const key in flat) {
+        if (!(flat[key] > 0)) continue;
+        const at = key.indexOf('||');
+        const so = key.slice(0, at);
+        const sd = key.slice(at + 2);
+        if (!nested[so]) nested[so] = {};
+        nested[so][sd] = flat[key];
+    }
+    return nested;
+}
+
+function rebuildRouteDerived(entry, struct) {
+    const flat = flattenAlloc(entry);
+    let total = 0;
+    for (const key in flat) total += flat[key];
+    const target = Math.round(total);
+    const intMap = largestRemainderRound(flat, target);
+
+    entry.allocFloat = nestedFromFlat(flat);
+    entry.bestAlloc = {};
+    for (const key in intMap) {
+        const at = key.indexOf('||');
+        const so = key.slice(0, at);
+        const sd = key.slice(at + 2);
+        if (!entry.bestAlloc[so]) entry.bestAlloc[so] = {};
+        entry.bestAlloc[so][sd] = intMap[key];
+    }
+    entry.totalBoardings = target;
+    entry.totalBoardingsFloat = total;
+
+    // Per-stop boarding and alighting HEAD COUNTS are adjusted at the point a flow is removed or
+    // added, not rebuilt from the flat cells. A loop route lists the same stop more than once and the
+    // flat cell key cannot say which visit it belongs to; rebuilding would move those riders between
+    // visits. Keep the solver's own per-leg assignment and change only the cells that changed.
+    const legBoard = {};
+    for (const leg of struct.legs) {
+        const board = entry.stopBoardings && entry.stopBoardings[leg.legIndex] || {};
+        const seen = new Set();
+        let sum = 0;
+        for (const sid of leg.stops || []) {
+            if (seen.has(sid)) continue;
+            seen.add(sid);
+            sum += Number(board[sid]) || 0;
+        }
+        legBoard[leg.legIndex] = sum;
+    }
+
+    const segmentLoads = new Array(entry.segments.length).fill(0);
+    for (const key in intMap) {
+        const load = intMap[key];
+        if (!(load > 0)) continue;
+        const at = key.indexOf('||');
+        const so = key.slice(0, at);
+        const sd = key.slice(at + 2);
+        let startIdx = -1;
+        let endIdx = -1;
+        for (let i = 0; i < entry.segments.length; i++) {
+            const seg = entry.segments[i];
+            if (seg.isTerminalWaypoint) continue;
+            if (seg.startId === so && startIdx < 0) startIdx = i;
+            if (startIdx >= 0 && seg.endId === sd) { endIdx = i; break; }
+        }
+        if (startIdx >= 0 && endIdx >= startIdx) {
+            for (let k = startIdx; k <= endIdx; k++) segmentLoads[k] += load;
+        }
+    }
+    entry.segmentLoads = segmentLoads;
+    entry.legs = computeLegs(entry.segments, segmentLoads,
+        struct.category === 'current' ? legBoard : {});
+}
+
+function routeBuiltLoads(routeKey, perRoute) {
+    const entry = perRoute[routeKey];
+    if (!entry || !Array.isArray(entry.legs) || !entry.legs.length) return null;
+    if (!entry.capacityWindow || !Array.isArray(entry.departureMinutes) || !entry.departureMinutes.length) return null;
+    const at = routeKey.indexOf('||');
+    if (at < 0) return null;
+    const opKey = routeKey.slice(0, at);
+    const routeKey2 = routeKey.slice(at + 2);
+    const built = buildRouteCapacity(opKey, routeKey2, entry, { loadsOnly: true });
+    return built && built.available ? built : null;
+}
+
+// How many extra riders the route could carry between these two stops, summed over its departures.
+// A departure's own queue already used the later runs, so this is the room left after that.
+function pairFree(built, legIndex, so, sd, afterMinute = null) {
+    const cap = built && built.loads ? built.loads.capacityPerRun : null;
+    if (!(cap > 0)) return 0;
+    let free = 0;
+    for (const departure of built.loads.departures) {
+        const leg = departure.legs.find(item => item.legIndex === legIndex);
+        if (!leg) continue;
+        const stops = leg.stops || [];
+        let i = -1;
+        let j = -1;
+        for (let k = 0; k < stops.length; k++) if (stops[k].stopId === so) { i = k; break; }
+        if (i < 0) continue;
+        // The rider has been waiting at this stop since the first refusal. A competing route's
+        // earlier bus cannot be caught, so only a departure STRICTLY after that clock minute
+        // contributes room. A null minute means the route has no timed path; it stays eligible
+        // rather than inventing a time, and the same-period window is still enforced above.
+        if (afterMinute != null && Number.isFinite(stops[i].minute) && stops[i].minute < afterMinute) continue;
+        for (let k = i + 1; k < stops.length; k++) if (stops[k].stopId === sd) { j = k; break; }
+        if (j < 0) continue;
+        let peak = 0;
+        for (let k = i; k < j; k++) if (stops[k].onboard > peak) peak = stops[k].onboard;
+        free += Math.max(0, cap - peak);
+    }
+    return free;
+}
+
+function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOfStop, maxIterations = REASSIGNMENT_MAX_ITERATIONS }) {
+    const pending = new Map();
+    const rejected = new Map();
+    const changed = new Set();
+    let cache = new Map();
+    let moved = 0;
+    let unattributed = 0;
+    let iterations = 0;
+    let converged = true;
+
+    function builtFor(routeKey) {
+        if (cache.has(routeKey)) return cache.get(routeKey);
+        const built = routeBuiltLoads(routeKey, perRoute);
+        cache.set(routeKey, built);
+        return built;
+    }
+
+    function addPending(from, oPlace, dPlace, amount, afterMinute = null) {
+        if (!(amount > 1e-9) || !oPlace || !dPlace || oPlace === dPlace) return;
+        const clock = afterMinute == null ? '-' : String(Math.round(afterMinute * 1000) / 1000);
+        const key = from + '|' + oPlace + '||' + dPlace + '|' + clock;
+        const current = pending.get(key);
+        if (current) current.amount += amount;
+        else pending.set(key, { from, oPlace, dPlace, amount, afterMinute });
+    }
+
+    // Remove an amount from this origin's destination cells and return it SPLIT BY PLACE PAIR, so a
+    // refusal can be reported per pair rather than as one anonymous route total. The queue's own
+    // unmet counts are per stop; the destination split comes from the allocation cells behind them.
+    function removeOrigin(routeKey, entry, leg, stopId, amount) {
+        const order = new Map((leg.stopIds || []).map((id, i) => [id, i]));
+        const i0 = order.get(stopId);
+        const byPair = new Map();
+        if (i0 == null || !(amount > 1e-9)) return { leftover: amount, removed: 0, byPair };
+        const cells = [];
+        let total = 0;
+        const oPlace = placeOfStop[stopId];
+        for (const sd in (entry.allocFloat[stopId] || {})) {
+            const j = order.get(sd);
+            if (j == null || j <= i0) continue;
+            // A destination without a place cannot be named as a pair, so it cannot be reported
+            // honestly. Leave it in the route and let the amount fall through as unattributed.
+            if (!oPlace || !placeOfStop[sd] || placeOfStop[sd] === oPlace) continue;
+            const flow = Number(entry.allocFloat[stopId][sd]) || 0;
+            if (flow > 0) { cells.push({ sd, flow }); total += flow; }
+        }
+        if (!(total > 0)) return { leftover: amount, removed: 0, byPair };
+        const take = Math.min(amount, total);
+        for (const cell of cells) {
+            const delta = take * (cell.flow / total);
+            entry.allocFloat[stopId][cell.sd] -= delta;
+            // The capacity readout walks these head counts, so they must lose exactly the riders
+            // removed here. Clamp at zero: the solver's own rounding can leave a stop a hair below
+            // the amount being taken, and a negative boarding would be worse than a one-head gap.
+            const board = entry.stopBoardings && entry.stopBoardings[leg.index];
+            if (board && board[stopId] != null) board[stopId] = Math.max(0, board[stopId] - delta);
+            const alight = entry.stopAlightings && entry.stopAlightings[leg.index];
+            if (alight && alight[cell.sd] != null) alight[cell.sd] = Math.max(0, alight[cell.sd] - delta);
+            byPair.set(oPlace + '||' + placeOfStop[cell.sd],
+                (byPair.get(oPlace + '||' + placeOfStop[cell.sd]) || 0) + delta);
+        }
+        return { leftover: amount - take, removed: take, byPair };
+    }
+
+    // A refusal is extracted exactly ONCE per route. Re-extracting it after another route accepts it
+    // made the same rider ping-pong between routes for every round of the cap and inflated both
+    // "reassigned" and "rejected" beyond the demand that existed.
+    function lastClockForStop(built, legIndex, stopId) {
+        for (let d = built.loads.departures.length - 1; d >= 0; d--) {
+            const leg = built.loads.departures[d].legs.find(item => item.legIndex === legIndex);
+            const row = leg && (leg.stops || []).find(stop => stop.stopId === stopId);
+            if (row) return Number.isFinite(row.minute) ? row.minute : null;
+        }
+        return null;
+    }
+
+    function extractFromRoute(routeKey) {
+        const built = builtFor(routeKey);
+        if (!built || !built.loads || !built.loads.capacityKnown) return;
+        const entry = perRoute[routeKey];
+        let removed = 0;
+        const walk = (list) => {
+            for (const item of list || []) {
+                const leg = entry.legs.find(candidate => candidate.index === item.legIndex);
+                if (!leg) continue;
+                const result = removeOrigin(routeKey, entry, leg, item.stopId, item.count);
+                removed += result.removed;
+                // These riders are standing at the stop from `sinceMinute` onwards. A competing
+                // route whose only remaining room is on an earlier bus cannot carry them, and a bus
+                // leaving in the same minute is already gone.
+                const since = Number.isFinite(item.sinceMinute) ? item.sinceMinute : lastClockForStop(built, item.legIndex, item.stopId);
+                const afterMinute = since == null ? null : since + 1e-6;
+                for (const [pair, value] of result.byPair) {
+                    const at = pair.indexOf('||');
+                    addPending(routeKey, pair.slice(0, at), pair.slice(at + 2), value, afterMinute);
+                }
+                if (result.leftover > 1e-9) unattributed += result.leftover;
+            }
+        };
+        // Riders refused by a departure inside the window can wait for a later run of ANOTHER route
+        // serving the same place pair. The window tail gets the same test, but only on departures
+        // strictly after the last run that serves its stop: an earlier bus would board them before
+        // they arrived. If nothing later exists, the pending demand is rejected by the loop below.
+        walk(built.loads.unmetByStop);
+        walk(built.loads.spillByStop);
+        if (removed > 1e-9) changed.add(routeKey);
+    }
+
+    function rebuildChanged() {
+        if (!changed.size) return;
+        for (const routeKey of changed) {
+            const struct = routeStructs[routeKey];
+            if (struct) rebuildRouteDerived(perRoute[routeKey], struct);
+        }
+        changed.clear();
+        cache = new Map();
+    }
+
+    // Extract the initial refusal once. Everything after this point is a MOVE of that fixed demand:
+    // a route that accepts riders is not re-read for its own unmet, because those riders were already
+    // taken out of its cells and are now either carried elsewhere or waiting in `pending`.
+    for (const routeKey in perRoute) extractFromRoute(routeKey);
+    rebuildChanged();
+    let stalled = false;
+    while (pending.size && iterations < maxIterations) {
+        iterations += 1;
+        let movedThisRound = 0;
+        // Boardings added this round are not in the route total until the round ends, so keep a
+        // running count and re-read the route's loads after every placement. Otherwise two chunks
+        // in the same round would each see the same spare seat and both claim it.
+        const addedByRoute = new Map();
+
+        const roomFor = (option, afterMinute) => {
+            const built = builtFor(option.routeKey);
+            if (!built || !built.loads || !built.loads.capacityKnown) return 0;
+            const pairRoom = pairFree(built, option.legIndex, option.so, option.sd, afterMinute);
+            // A route's total physical capacity is also a ceiling. The pair spare can overstate it
+            // when the stop profile leaves a departure under-filled; the total guard is what keeps
+            // reassignment from printing more boardings than the buses have places.
+            const departures = built.loads.departures.length;
+            const capacityTotal = built.loads.capacityPerRun * departures;
+            const routeRoom = Math.max(0, capacityTotal - perRoute[option.routeKey].totalBoardings
+                - (addedByRoute.get(option.routeKey) || 0));
+            return Math.min(pairRoom, routeRoom);
+        };
+
+        for (const [key, chunk] of pending) {
+            const candidates = pairCompetitors[chunk.oPlace + '||' + chunk.dPlace] || [];
+            const options = [];
+            const seen = new Set();
+            for (const candidate of candidates) {
+                if (candidate.routeKey === chunk.from) continue;
+                const built = builtFor(candidate.routeKey);
+                if (!built || !built.loads || !built.loads.capacityKnown) continue;
+                for (const pair of candidate.pairs || []) {
+                    const dedupe = candidate.routeKey + '|' + pair.so + '||' + pair.sd;
+                    if (seen.has(dedupe)) continue;
+                    const option = { routeKey: candidate.routeKey, legIndex: candidate.legIndex, so: pair.so, sd: pair.sd };
+                    const free = roomFor(option, chunk.afterMinute);
+                    if (!(free > 1e-9)) continue;
+                    seen.add(dedupe);
+                    options.push({ ...option, free });
+                }
+            }
+            const totalFree = options.reduce((sum, option) => sum + option.free, 0);
+            if (!(totalFree > 1e-9)) continue;
+            const place = Math.min(chunk.amount, totalFree);
+            let placed = 0;
+            for (const option of options) {
+                const desired = place * (option.free / totalFree);
+                if (!(desired > 1e-9)) continue;
+                const add = Math.min(desired, roomFor(option, chunk.afterMinute));
+                if (!(add > 1e-9)) continue;
+                const entry = perRoute[option.routeKey];
+                if (!entry.allocFloat[option.so]) entry.allocFloat[option.so] = {};
+                entry.allocFloat[option.so][option.sd] = (entry.allocFloat[option.so][option.sd] || 0) + add;
+                const board = entry.stopBoardings && entry.stopBoardings[option.legIndex];
+                if (board) board[option.so] = (board[option.so] || 0) + add;
+                const alight = entry.stopAlightings && entry.stopAlightings[option.legIndex];
+                if (alight) alight[option.sd] = (alight[option.sd] || 0) + add;
+                addedByRoute.set(option.routeKey, (addedByRoute.get(option.routeKey) || 0) + add);
+                // The next option must see this placement in the route's load profile.
+                cache.delete(option.routeKey);
+                changed.add(option.routeKey);
+                placed += add;
+            }
+            chunk.amount -= placed;
+            moved += placed;
+            movedThisRound += placed;
+            if (chunk.amount <= 1e-9) pending.delete(key);
+        }
+        rebuildChanged();
+        if (!movedThisRound) { stalled = true; break; }
+    }
+    // Settled means every refusal was either placed or proved impossible: either the queue
+    // emptied, or a whole round found no candidate with room left. Reaching the cap while still
+    // moving riders is NOT convergence — some demand is still in flight.
+    converged = pending.size === 0 || stalled;
+
+    // Whatever is still pending is genuinely rejected inside this period, whether it was proved
+    // impossible by a stalled round or the cap stopped the search. This is the number the owner
+    // asked to see per place pair: the network's unmet demand, not a pass-up a later bus absorbs.
+    for (const chunk of pending.values()) {
+        rejected.set(chunk.oPlace + '||' + chunk.dPlace,
+            (rejected.get(chunk.oPlace + '||' + chunk.dPlace) || 0) + chunk.amount);
+    }
+    // `unattributed` is a data-quality signal: demand that could not be named as a place pair. It is
+    // NOT added to the rejected total, because those riders were never removed from the route either;
+    // adding it would subtract them from served demand twice.
+    let rejectedTotal = 0;
+    for (const value of rejected.values()) rejectedTotal += value;
+    const byPair = {};
+    for (const [pair, value] of rejected) byPair[pair] = value;
+
+    return {
+        maxIterations,
+        iterations,
+        converged,
+        reassigned: moved,
+        rejected: rejectedTotal,
+        rejectedByPair: byPair,
+        rejectedPairs: rejected.size,
+        unattributed
+    };
+}
+
 function pairWeight(so, sd) {
     const a = state.stopDatabase[so];
     const b = state.stopDatabase[sd];
@@ -198,8 +567,14 @@ function computeAllocationSig() {
             // the answer and MUST change the signature. Without this, editing a headway would silently
             // serve the previous window's allocation from the cache.
             const service = resolveService(route, state.activeDayTypeId).spec;
+            // 2.4.5: capacity now decides who is refused and where they can go, so the vehicle on
+            // the route is part of the answer. Without this, assigning a bigger bus would serve the
+            // previous allocation from the cache and report successful reassignment that never ran.
+            const vehicle = service ? findVehicle(state.vehicleLibrary, service.vehicleId) : null;
+            const caps = vehicleCapacities(vehicle);
+            const vehicleSig = vehicle ? `${caps.seated}+${caps.total}` : 'no-vehicle';
             const serviceSig = service
-                ? `${service.mode}:${service.headwayMin}:${service.span[0]}-${service.span[1]}:${service.departures.length}:${service.fleetSize == null ? '-' : service.fleetSize}:${service.headwayBands.length}`
+                ? `${service.mode}:${service.headwayMin}:${service.span[0]}-${service.span[1]}:${service.departures.length}:${service.fleetSize == null ? '-' : service.fleetSize}:${service.headwayBands.length}:${vehicleSig}`
                 : 'none';
             parts.push(`${op}||${rte}||${route.category || 'current'}||${refsSig}||${serviceSig}`);
         }
@@ -880,11 +1255,26 @@ function solveAllocations(matrixOverride = null, options = {}) {
         };
     }
 
+    // 2.4.5: the unconstrained solve above is the choice model. Capacity is applied once, at the
+    // end, so a route's logit share is not silently re-weighted by the reassignment loop. A rider
+    // who cannot be carried on any same-place-pair route inside this period is rejected here.
+    const constraints = constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOfStop });
+    const servedAfterCapacity = Math.max(0, totalServed - constraints.rejected);
+
     return {
         perRoute,
         source: active.source,
+        constraints,
         summary: {
-            totalRawAll, totalServed, totalUnserved,
+            totalRawAll, totalServed: servedAfterCapacity, totalUnserved,
+            rejected: constraints.rejected,
+            rejectedByPair: constraints.rejectedByPair,
+            rejectedPairs: constraints.rejectedPairs,
+            reassigned: constraints.reassigned,
+            // The gate is a visible one: a solve that hit the iteration cap is NOT "converged with
+            // some rejection", it is a solve whose remaining riders were never fully tested.
+            reassignmentConverged: constraints.converged,
+            reassignmentIterations: constraints.iterations,
             unservedNoRoute, unservedOneWay, unservedNoService,
             servedPairs: servedPairs.size
         },

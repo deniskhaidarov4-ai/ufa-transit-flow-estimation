@@ -17,7 +17,7 @@
 //
 // NO ALLOCATION IMPORT, DELIBERATELY. `od` arrives as a parameter, so this module never pulls the
 // solver into a page that only wants to describe a route — which is what lets the harness load it
-// without Leaflet (allocation → places → firebase → map → leaflet).
+// without Leaflet (the harness reaches allocation → places → persistence, which does not pull the map in).
 
 import { state } from './state.js';
 import { findVehicle, resolveService } from './operatingModel.js';
@@ -28,7 +28,7 @@ import { dutyReport } from './duties.js';
 import { buildTrack, routeRunClock } from './vehiclePositions.js';
 import { vehicleCapacities, assessLoad } from './demandLevels.js';
 import { DEFAULT_PERIODS } from './periods.js';
-import { perDepartureLoads, windowCapacity, ARRIVAL_ASSUMPTION, LOWER_BOUND_NOTE } from './capacityLoads.js';
+import { perDepartureLoads, windowCapacity, ARRIVAL_ASSUMPTION, REASSIGNMENT_NOTE } from './capacityLoads.js';
 
 function clockLabel(minutes) {
     const total = ((Math.round(Number(minutes) || 0) % 1440) + 1440) % 1440;
@@ -265,7 +265,7 @@ function describeWindow(window, periodLabel) {
  * Always returns an object; `available: false` carries a reason a planner can act on, because a
  * missing vehicle or an undescribed service must never read as "no passengers" (a zero).
  */
-export function buildRouteCapacity(opKey, routeKey, od) {
+export function buildRouteCapacity(opKey, routeKey, od, options = {}) {
     const route = state.operators?.[opKey]?.routes?.[routeKey] || null;
     if (!route) return { available: false, routeKey, reason: 'route not found' };
     if (!od || !Array.isArray(od.legs) || !od.legs.length) {
@@ -381,6 +381,23 @@ export function buildRouteCapacity(opKey, routeKey, od) {
         spanEnds: spansUsed ? spanEnds : null
     });
     const capacity = windowCapacity(loads.runs, vehicle);
+    // 2.4.5's reassignment loop needs the loads and the physical vehicle, not the fleet/duty report.
+    // Asking for `loadsOnly` here keeps ONE expansion and ONE load model; the panel's full report
+    // still runs the fleet and shift passes below.
+    if (options.loadsOnly) {
+        return {
+            available: true,
+            routeKey,
+            vehicle,
+            capacityPerRun: capacity.perRun,
+            capacityWindow: capacity.places,
+            loads,
+            expanded,
+            path,
+            profile,
+            clockTrack
+        };
+    }
     // The fleet is a DAILY figure, so it is the whole day's departures that are counted, through the
     // one interval method the editor and the preview use (AGENTS.md E2/E5).
     const fleet = routeFleet(expanded.out, path, profile.speedKmH, clockTrack.cycleDwellMinutes);
@@ -461,7 +478,7 @@ export function buildRouteCapacity(opKey, routeKey, od) {
                 : { badge: 'minimum fleet', detail: 'interval overlap over the departure list' },
             loads: { badge: 'uncalibrated', detail: 'head counts from the demand model, not observed loads' },
             arrival: ARRIVAL_ASSUMPTION,
-            lowerBound: LOWER_BOUND_NOTE
+            reassignment: REASSIGNMENT_NOTE
         }
     };
 }

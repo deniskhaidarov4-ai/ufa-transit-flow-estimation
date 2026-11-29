@@ -1176,7 +1176,7 @@ export function routeTableHtml(data) {
                 : (proposedTotal ? `${proposedTotal} proposed route${proposedTotal === 1 ? '' : 's'} INCLUDED.` : '')}
             <label class="view-note small" style="display:inline-flex;align-items:center;gap:4px"><input type="checkbox" id="routeHideProposed"${_routeHideProposed ? ' checked' : ''}> hide proposed routes</label>
             Riders = demand in the window; Boardings = people who got on; Peak load = busiest single departure;
-            Load factor = peak ÷ seats; Unmet is a lower bound; Vehicles = minimum fleet for the day.
+            Load factor = peak ÷ seats; Unmet is what this route's later departures could not absorb; Vehicles = minimum fleet for the day.
             Operator is the workspace's own operator key; Min interval is the smallest gap between two departures
             in this window. <b>Price</b> holds this route's own ₽/vehicle-km and fare, saved with the workspace —
             a route with neither stays <b>[not priced]</b> and is never given a 0. Cost is vehicle-km × the rate,
@@ -2969,7 +2969,7 @@ const PIVOT_MEASURES = {
     boardings: { label: 'Boardings (got on)', value: (r) => r.in, agg: 'sum' },
     alightings: { label: 'Alightings (got off)', value: (r) => r.out, agg: 'sum' },
     loadpassing: { label: 'Load passing (busiest departure)', value: (r) => r.onboard, agg: 'max' },
-    unmet: { label: 'Unmet demand (lower bound)', value: (r) => r.unmet, agg: 'sum' },
+    unmet: { label: 'Passed up at this stop (this departure)', value: (r) => r.unmet, agg: 'sum' },
     riders: { label: 'Riders (loads every reporting period)', value: (r) => r.riders, agg: 'sum', periodSource: true }
 };
 
@@ -3552,7 +3552,7 @@ export function reportHtml(model = {}) {
                     ${cell(fmtInt(row.boardings), 'uncalibrated', 'People who actually got on a bus.')}
                     ${cell(fmtInt(row.peakLoad), 'uncalibrated', 'Busiest single departure.')}
                     ${cell(fmtDec(row.loadFactor), 'uncalibrated', 'Peak load ÷ seats.')}
-                    ${cell(row.unmet == null ? 'unknown' : fmtInt(row.unmet), 'uncalibrated', 'Lower bound: passengers are not reassigned until 2.4.5.')}
+                    ${cell(row.unmet == null ? 'unknown' : fmtInt(row.unmet), 'uncalibrated', 'Riders this route\'s later departures could not absorb. Cross-route reassignment is reported in Diagnostics.')}
                     ${cell(fmtInt(row.vehicles), 'assumed', 'Minimum fleet from the timetable, cycle and headway.')}
                     ${cell(cost.text, cost.prov, cost.title)}
                     <td class="num">${escapeHtml(cost.recovery)}</td>
@@ -3611,7 +3611,7 @@ export function reportHtml(model = {}) {
             <br>Every figure above is the same function's output as the Answers tabs and the route panel: routeCapacityReport(),
             displayDeparture(), assessLoad() and getNetworkSummary(). No number is recalculated for this page, and the cost
             column is the same window.getRouteOperatingCost() seam the Answers table reads.
-            Passengers left behind are a LOWER BOUND until reassignment (2.4.5).
+            Unmet is what this route's later departures could not absorb; the network's final rejected counts are in Diagnostics.
         </div>`;
 }
 

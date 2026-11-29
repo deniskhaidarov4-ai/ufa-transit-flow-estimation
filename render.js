@@ -384,7 +384,8 @@ export function recalculateModel() {
 // same report, so screen-to-screen agreement is structural rather than maintained.
 //
 // Two presentation rules the brief makes non-negotiable:
-//   - unmet demand is a LOWER BOUND (no reassignment until 2.4.5), and the block says so in words;
+//   - unmet is what this route's later departures could not absorb; network-wide rejection after
+//     same-place-pair reassignment is a Diagnostics result;
 //   - every magnitude carries its provenance, and "uncalibrated" is permanent through 2.4/2.5.
 const _capacitySelection = new Map();
 
@@ -515,13 +516,15 @@ function capacityBlockHtml(report, selectedMinute) {
                 <div class="hint small">${countText(totals.boarded)} got on this route</div>
             </div>
             <div class="metric-card">
-                <div class="metric-label">Left behind</div>
+                <div class="metric-label">Left by this route</div>
                 <div class="metric-value" style="color:${Number.isFinite(unmet) && unmet > 0 ? '#dc3545' : '#198754'};">${offBoardText(report)}</div>
                 <div class="hint small">${share == null ? 'capacity unknown' : `${share.toFixed(1)}% of riders here`}</div>
             </div>
         </div>
-        <div class="hint small" style="color:#842029;background:#f8d7da;border:1px solid #f5c2c7;border-radius:5px;padding:4px 6px;">
-            <b>Lower bound.</b> Passengers left behind are not reassigned to another route or a later bus (that is 2.4.5).
+        <div class="hint small" style="color:#664d03;background:#fff3cd;border:1px solid #ffecb5;border-radius:5px;padding:4px 6px;">
+            <b>Later departures included.</b> A rider refused here waits for a later departure of this
+            route. Moving the remainder to another route on the same origin place → destination place pair,
+            and the final rejected count, are network-level results shown in Diagnostics.
         </div>
         ${spillLine}
         <div class="capacity-pick">
@@ -554,7 +557,7 @@ function capacityBlockHtml(report, selectedMinute) {
                 : 'Level is the department’s 1–5 scale projected from the head count; “5+” means people were left at the stop.'}
         </div>
         <div class="hint small" style="margin-top:4px;">${fleetLine}</div>
-        <div class="hint small" style="margin-top:2px;">${escapeHtml(report.provenance.arrival)} ${escapeHtml(report.provenance.lowerBound)}</div>
+        <div class="hint small" style="margin-top:2px;">${escapeHtml(report.provenance.arrival)} ${escapeHtml(report.provenance.reassignment)}</div>
         ${observationMountHtml(chosen)}
     </div>`;
 }

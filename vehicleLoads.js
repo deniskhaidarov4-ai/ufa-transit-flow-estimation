@@ -46,7 +46,7 @@ function timelineFor(report) {
         places: report.capacityPerRun,
         vehicle: report.vehicle || null,
         window: report.window || null,
-        note: report.provenance && report.provenance.lowerBound
+        note: report.provenance && report.provenance.reassignment
     };
     timelineCache.set(report, result);
     return result;
