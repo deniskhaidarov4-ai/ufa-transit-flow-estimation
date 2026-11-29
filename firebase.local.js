@@ -25,6 +25,7 @@ import {
     decodeChunkedWorkspace, isChunkedManifest, chunkedStoredBytes, byteLength
 } from './workspaceCodec.js';
 import { updateStorageMeter } from './storageMeter.js';
+import { readPendingDutyRules, clearPendingDutyRules } from './pendingDutyRules.js';
 
 export { migrateStopDatabase, buildWorkspacePayload };
 
@@ -184,6 +185,9 @@ function waitForGrids(timeoutMs = 20000) {
 
 let _hydrationGeneration = 0;
 let _saveSeq = 0;
+// The write that is already encoded and waiting for the coalescing timer. Exposed through
+// flushSave() so a checkbox decision cannot be lost to an immediate page reload.
+let _pendingCommit = null;
 
 async function hydrateFromStore() {
     const snap = await getWorkspaceDoc(WS_ID);
@@ -194,6 +198,7 @@ async function hydrateFromStore() {
 
     let parsed;
     let decodeMs = 0;
+    let pendingRules = null;
     try {
         const decodeStarted = performance.now();
         const docData = snap.data();
@@ -224,6 +229,10 @@ async function hydrateFromStore() {
     }
 
     try {
+        // A relief tick recorded synchronously survives the reload even when the ordinary save
+        // had not finished encoding. The schema normaliser filters stop ids again below.
+        pendingRules = readPendingDutyRules(WS_ID);
+        if (pendingRules) parsed.dutyRules = pendingRules;
         applyHydratedWorkspace(parsed);
         state.isHydrated = false;
 
@@ -254,7 +263,11 @@ async function hydrateFromStore() {
             backend: 'local'
         };
     } finally {
-        if (myGen === _hydrationGeneration) state.isHydrated = true;
+        if (myGen === _hydrationGeneration) {
+            state.isHydrated = true;
+            // Write the overlay into the real record as soon as the page is usable.
+            if (pendingRules) setTimeout(() => saveState(true), 0);
+        }
     }
 }
 
@@ -340,7 +353,7 @@ export async function saveState(force = false) {
         console.warn('[dev] backup could not be written (quota?)', e);
     }
 
-    window.saveTimeout = setTimeout(async () => {
+    const commit = async () => {
         if (seq !== _saveSeq) return;
         try {
             // Keep the stored name in step with a rename.
@@ -351,6 +364,7 @@ export async function saveState(force = false) {
                 editors: [],
                 name: payload.workspaceName || 'Local Dev Workspace'
             });
+            if (seq === _saveSeq) clearPendingDutyRules(WS_ID);
             state._cloudStopCount = Object.keys(state.stopDatabase).length;
             const savedBytes = encoded.bytes;
             updateStorageMeter(savedBytes, 'saved (TEST MODE)', {
@@ -368,7 +382,26 @@ export async function saveState(force = false) {
         } finally {
             setTimeout(() => { state._isSavingDebounced = false; }, 2000);
         }
+    };
+    _pendingCommit = commit;
+    window.saveTimeout = setTimeout(() => {
+        _pendingCommit = null;
+        commit();
     }, 1000);
+}
+
+/**
+ * Write the already-encoded save now instead of waiting for the 1-second coalescing timer.
+ * Called on pagehide/beforeunload. The local write below is synchronous inside its async
+ * wrapper, so the workspace record reaches localStorage before the page goes away.
+ */
+export function flushSave() {
+    const commit = _pendingCommit;
+    if (!commit) return false;
+    _pendingCommit = null;
+    clearTimeout(window.saveTimeout);
+    commit();
+    return true;
 }
 
 export function initAuth() {

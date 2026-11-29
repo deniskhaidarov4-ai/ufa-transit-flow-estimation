@@ -26,7 +26,7 @@ import assert from 'node:assert/strict';
 registerHooks(await import('../cdnstub.mjs'));
 
 const { state } = await import('../../state.js');
-const { assignBlocks, buildDuties, dutyReport, dutyRuleTable, normalizeRules, DEFAULT_DUTY_RULES } = await import('../../duties.js');
+const { assignBlocks, buildDuties, dutyReport, dutyRuleTable, normalizeRules, insertGeneratedResetStands, DEFAULT_DUTY_RULES } = await import('../../duties.js');
 
 const results = [];
 function check(name, fn) {
@@ -266,6 +266,48 @@ check('a generated day gets legal stands instead of an illegal plan', () => {
         assert.equal(report.runs.length, 20, 'placing a stand adds no departure and removes none: ten departures, twenty legs');
         return report.autoBreaksPlaced + ' stands placed, still 10 departures and 20 legs, verdict green';
     });
+});
+
+check('a 10-minute stand is inserted between runs when that alone resets the continuous clock', () => {
+    const makeRun = (id, start, from, to) => ({
+        id,
+        startStopId: from,
+        endStopId: to,
+        startMinute: start,
+        endMinute: start + 90,
+        driveMinutes: 90,
+        standingMinutes: 0,
+        turnaroundMinutes: 0,
+        legMinutes: [90],
+        stopTimes: [
+            { stopId: from, arriveMinute: start, departMinute: start, dwellMin: 0 },
+            { stopId: to, arriveMinute: start + 90, departMinute: start + 90, dwellMin: 0 }
+        ]
+    });
+    const route = loopRoute();
+    const startstops = ['sA', 'sB', 'sA', 'sB'];
+    const endstops = ['sB', 'sA', 'sB', 'sA'];
+    const starts = [360, 455, 550, 645];
+    const makeBlock = () => ({
+        id: 'B1',
+        busId: 'V1',
+        runs: starts.map((start, i) => makeRun('R' + (i + 1), start, startstops[i], endstops[i]))
+    });
+    const limits = normalizeRules({ ...DEFAULT_DUTY_RULES, maxContinuousDrivingMin: 270, shiftToleranceMin: 0 });
+
+    const block = makeBlock();
+    const result = insertGeneratedResetStands([block], limits, route);
+    assert.equal(result.placed, 1, 'one boundary stand is enough for four 90-min runs');
+    assert.deepEqual(block.runs.map(run => run.startMinute), [360, 455, 550, 650],
+        'the boundary before the fourth run gets the 10-minute reset; earlier turns already fit the driving clock');
+    assert.equal(block.runs[3].startMinute - block.runs[2].endMinute, 10,
+        'the inserted stand is exactly the 10-minute reset, not a 45-minute special break');
+
+    const generous = makeBlock();
+    const untouched = insertGeneratedResetStands([generous], normalizeRules({ ...DEFAULT_DUTY_RULES, maxContinuousDrivingMin: 400 }), route);
+    assert.equal(untouched.placed, 0, 'no stand is inserted when the existing turnarounds already keep the clock under the limit');
+    assert.deepEqual(generous.runs.map(run => run.startMinute), starts, 'the generous case is left byte-for-byte alone');
+    return '5-min turn -> 10 min · one reset stand · later runs moved 5 min · no reset when unnecessary';
 });
 
 check('a generated day with no relief stop becomes more VEHICLES, never two drivers on one bus', () => {

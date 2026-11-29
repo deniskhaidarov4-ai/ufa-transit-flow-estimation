@@ -105,6 +105,7 @@ import { anchorPeakMinutes, meanTourLengthKm, calibrationReport } from './calibr
 import { encodeWorkspaceData, decodeWorkspaceData, encodeWorkspaceForStorage, decodeChunkedWorkspace, isChunkedManifest, sha256Hex, byteLength, describeStorageUsage, FIRESTORE_DOC_LIMIT, FIRESTORE_SAFE_BYTES, SHARD_THRESHOLD_BYTES, DEFAULT_CHUNK_CHARS } from './workspaceCodec.js';
 import { escapeHtml } from './utils.js';
 import { updateStorageMeter } from './storageMeter.js';
+import { rememberDutyRules, readPendingDutyRules, clearPendingDutyRules } from './pendingDutyRules.js';
 import { vehicleCapacities, levelBands, assessLoad, loadLevel, maxReachableLevel,
          parseObservedLevel, formatLevel, levelBandWidths, estimateCapacity,
          capacityRuleHolds, levelLabels, isSeatsOnly, ESTIMATE_PAX_PER_M2 } from './demandLevels.js';
@@ -5418,6 +5419,7 @@ async function accessorSuites() {
     }
 
     await codecSuites();
+    pendingDutyRulesSuite();
     await tabShellSuites();
     await v18Suites();
     await wireSuites();
@@ -5429,6 +5431,30 @@ async function accessorSuites() {
 function finish(msg) {
     summary.className = 'summary ' + (fail ? 'bad' : 'ok');
     summary.textContent = msg;
+}
+
+// ── The immediate-reload journal for relief decisions ─────────────
+// The real save gzips asynchronously and waits 1 s, so a tick + reload in the same breath used to
+// lose the decision. This is the tiny synchronous overlay hydration reads before the real record.
+function pendingDutyRulesSuite() {
+    const ws = '__pending_duty_rules_test__';
+    check('pending duty rules', 'a relief tick survives an immediate reload, and is cleared once saved', () => {
+        try {
+            clearPendingDutyRules(ws);
+            assert(readPendingDutyRules(ws) === null, 'a fresh workspace has no pending decision');
+            rememberDutyRules(ws, { reliefStops: ['sA'], maxShiftMin: 600 });
+            const back = readPendingDutyRules(ws);
+            assert(back && Array.isArray(back.reliefStops) && back.reliefStops[0] === 'sA',
+                'the relief stop survives the synchronous journal');
+            assert(back.maxShiftMin === 600, 'the rest of the rules travel with it');
+            assert(readPendingDutyRules('__another_workspace__') === null, 'the journal is namespaced per workspace');
+            clearPendingDutyRules(ws);
+            assert(readPendingDutyRules(ws) === null, 'a successful save clears the overlay');
+            return 'tick → read back → clear · namespaced per workspace';
+        } finally {
+            clearPendingDutyRules(ws);
+        }
+    });
 }
 
 // ── The export → import contract ──────────────────────────────────

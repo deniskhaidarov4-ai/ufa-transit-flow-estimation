@@ -8,7 +8,7 @@ import { initTabs } from './tabs.js';
 import { getNetworkSummary, getProposedMaximalDemand } from './allocation.js';
 import { loadPopulationGrid } from './grid.js';
 import { loadBaselineGrid, computeEffectiveGrids } from './baseline.js';
-import { initAuth, saveState, loadWorkspaceList } from './firebase.js';
+import { initAuth, saveState, flushSave, loadWorkspaceList } from './firebase.js';
 import { updateUI, syncSlidersToDOM, populateGlobalCalibration, updateCalibSummary, toggleSection } from './ui.js';
 import { openMatrixModal } from './matrix.js';
 import './diagnostics.js';
@@ -35,6 +35,16 @@ registerSaveState(saveState);
 
 window.saveState = saveState;
 window.loadWorkspaceList = loadWorkspaceList;
+
+// A planner can tick or untick a relief stop and reload immediately. The save is encoded
+// before the coalescing timer fires, so flush that ready write when the page is leaving.
+window.flushSaveState = flushSave;
+const flushBeforeLeaving = () => { try { flushSave(); } catch (e) { console.warn('[save] flush failed', e); } };
+window.addEventListener('pagehide', flushBeforeLeaving);
+window.addEventListener('beforeunload', flushBeforeLeaving);
+document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushBeforeLeaving();
+});
 
 // 2.4.7: the tab shell may ask the map to re-measure after a tab switch. It reads this handle rather
 // than importing leaflet.js (tabs.js must stay loadable on a page with no Leaflet).

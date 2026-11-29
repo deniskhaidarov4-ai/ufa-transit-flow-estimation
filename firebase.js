@@ -44,6 +44,7 @@ export function fetchGlobalConfig() { return pick().fetchGlobalConfig(); }
 export function saveGlobalConfigToDb(mirrors) { return pick().saveGlobalConfigToDb(mirrors); }
 export function buildWorkspacePayload() { return pick().buildWorkspacePayload(); }
 export function saveState(force = false) { return pick().saveState(force); }
+export function flushSave() { return pick().flushSave(); }
 export function setupRealtimeListener() { return pick().setupRealtimeListener(); }
 export function initAuth() { return pick().initAuth(); }
 export function loadWorkspaceList() { return pick().loadWorkspaceList(); }

@@ -1935,6 +1935,89 @@ function shiftRunLater(run, minutes) {
 }
 
 /**
+ * Insert the 10-minute reset stand the owner asked for, wherever one is enough.
+ *
+ * A continuous-driving clock is reset by ANY stand of CONTINUOUS_RESET_MIN (10) minutes, but a
+ * generated turn-around is often only 5 or 6 minutes. Those short stands add up to no legal reset,
+ * so a duty can drive 408 minutes with a 45-minute lunch in the middle and still be illegal. The
+ * owner's rule (2026-02-24): if a break at an end stop fixes that, the engine must insert it, not
+ * just report that a 45-minute special break was owed.
+ *
+ * The insertion is deliberately minimal and real:
+ *   - only at a boundary where the bus is already standing at an END STOP (a garage movement is
+ *     not a turn-around and is never padded);
+ *   - only when the next run would take the clock over maxContinuousDrivingMin WITHOUT the
+ *     reset, and would be inside the limit WITH it (a single run that is itself over the limit is
+ *     not fixable by a boundary stand and is left for the visible engine cut);
+ *   - the existing gap is extended to exactly 10 minutes, and that run and every later run of the
+ *     block move later by the missing minutes. No departure is invented and no run is removed.
+ *
+ * The scan restarts after each insertion because the move changes every later boundary. It is
+ * idempotent: once a gap is 10 minutes the next pass resets there and adds nothing.
+ */
+export function insertGeneratedResetStands(blocks, limits, route = null) {
+    const resetSec = Math.round(CONTINUOUS_RESET_MIN * 60);
+    const limitSec = Math.round((Number(limits.maxContinuousDrivingMin) || 0) * 60);
+    if (!(limitSec > 0)) return { placed: 0, stops: [] };
+    const endStops = route
+        ? new Set((Array.isArray(route.stopRefs) ? route.stopRefs : [])
+            .filter(ref => ref && ref.id && ref.isEndStop).map(ref => String(ref.id)))
+        : null;
+    const seconds = (minutes) => Math.round((Number(minutes) || 0) * 60);
+    const peakOfRun = (run, startSec) => {
+        let clock = startSec;
+        let peak = startSec;
+        const times = Array.isArray(run && run.stopTimes) ? run.stopTimes : [];
+        const legs = Array.isArray(run && run.legMinutes) ? run.legMinutes : [];
+        const last = times.length ? times.length - 1 : legs.length;
+        for (let i = 0; i < last; i++) {
+            clock += seconds(legs[i]);
+            peak = Math.max(peak, clock);
+            const dwell = times[i + 1] ? seconds(times[i + 1].dwellMin) : 0;
+            if (dwell >= resetSec) clock = 0;
+        }
+        return { peak, clock };
+    };
+    const stops = [];
+    let placed = 0;
+    for (const block of blocks) {
+        const runs = block.runs;
+        for (let guard = 0; guard <= runs.length; guard++) {
+            let added = false;
+            let clock = 0;
+            for (let i = 0; i < runs.length; i++) {
+                const run = runs[i];
+                const atRun = peakOfRun(run, clock);
+                clock = atRun.clock;
+                if (i >= runs.length - 1) break;
+                const next = runs[i + 1];
+                const gapSec = Math.max(0, seconds(next.startMinute - run.endMinute));
+                if (gapSec >= resetSec) { clock = 0; continue; }
+                // A run already over the limit has already broken the rule; a stand after it
+                // cannot undo that breach. The visible last-resort cut handles that case.
+                if (clock > limitSec) continue;
+                const withoutReset = peakOfRun(next, clock);
+                const afterReset = peakOfRun(next, 0);
+                if (withoutReset.peak <= limitSec || afterReset.peak > limitSec) continue;
+                const stopId = String(run.endStopId || '');
+                if (endStops && !endStops.has(stopId)) continue;
+                if (next.startStopId && stopId && String(next.startStopId) !== stopId) continue;
+                const addMinutes = (resetSec - gapSec) / 60;
+                if (!(addMinutes > 0)) continue;
+                for (let j = i + 1; j < runs.length; j++) shiftRunLater(runs[j], addMinutes);
+                recomputeBlock(block, route);
+                stops.push(stopId);
+                placed += 1;
+                added = true;
+                break;
+            }
+            if (!added) break;
+        }
+    }
+    return { placed, stops };
+}
+
+/**
  * A generated service (headway or fleet) has no hand-typed timetable to protect, so the duty engine
  * is allowed to PUT a lunch into it. A full timetable is the planner's own text and is never edited
  * here: its compliance is only reported.
@@ -2073,7 +2156,11 @@ function planGeneratedBreaks(runs, limits, route = null, prebuiltBlocks = null) 
         }
         block.lunchStops = placedLunchStops;
     }
-    return { runs: working, blocks, placed };
+    // The meal pass above can leave the continuous clock running because every stand it did not
+    // use is only 5-6 minutes. Add the reset stands after the meals are fixed, so a meal is never
+    // moved by a reset and the reset is never counted as one of the owed meals.
+    const resetStands = insertGeneratedResetStands(blocks, limits, route);
+    return { runs: working, blocks, placed, rests: resetStands.placed };
 }
 
 /**
@@ -2218,7 +2305,7 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
     // Headway and fleet are GENERATED services: the duty engine may move a departure later to make
     // a legal lunch, because there is no hand-written timetable to contradict. A full timetable is
     // the planner's own text; it is never moved here, only judged below.
-    let autoBreak = { placed: 0, blocks: null };
+    let autoBreak = { placed: 0, rests: 0, blocks: null };
     let blocks = null;
     let serviceSplits = 0;
     const serviceNotes = [];
@@ -2264,7 +2351,8 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
             built.runs = planned.runs;
             blocks = planned.blocks;
             autoBreak.placed += planned.placed;
-            let changed = planned.placed > 0;
+            autoBreak.rests += Number(planned.rests) || 0;
+            let changed = planned.placed > 0 || planned.rests > 0;
             const again = splitBlocksForRelief(blocks, limits, {
                 serviceMode: built.serviceMode,
                 stopLabel: options.stopLabel
@@ -2394,6 +2482,7 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
         // How many stands this generated timetable had to move a departure to create. Zero in full
         // timetable mode by definition: that mode is judged, never edited.
         autoBreaksPlaced: autoBreak.placed,
+        autoRestsPlaced: autoBreak.rests,
         // Boundary cuts the engine had to make, in the order they happened. Empty on a day that
         // already fitted; full timetable mode never cuts, because that timetable is the planner's.
         engineCuts,

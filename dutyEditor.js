@@ -53,6 +53,7 @@ import { state } from './state.js';
 import { openEditor, resolveEditorHost, editorHostHint } from './editorShell.js';
 import { escapeHtml } from './utils.js';
 import { saveWorkspace } from './persistence.js';
+import { rememberDutyRules } from './pendingDutyRules.js';
 import { dutyReport, dutyRuleTable, normalizeRules, MAX_SHIFT_MIN, MAX_SHIFT_12H_MIN, LUNCH_RANGE } from './duties.js';
 import { normalizeDutyRules, routeStopIdsIn } from './workspaceMigrations.js';
 import { DEFAULT_PERIODS } from './periods.js';
@@ -599,11 +600,24 @@ function foldableListHtml(items, limit = 8) {
 }
 
 function autoBreakHtml(report) {
-    if (!report || !(report.autoBreaksPlaced > 0)) return '';
-    const count = plural(report.autoBreaksPlaced, 'stand', 'stands');
+    if (!report) return '';
+    const meals = Number(report.autoBreaksPlaced) || 0;
+    const rests = Number(report.autoRestsPlaced) || 0;
+    if (!meals && !rests) return '';
+    const parts = [];
+    if (meals) {
+        parts.push('To meet the lunch and special-break rules the engine placed '
+            + plural(meals, 'stand', 'stands')
+            + ' and moved that run and the rest of its block later, so a driver can actually take them.');
+    }
+    if (rests) {
+        parts.push('To reset the continuous-driving clock before its limit the engine inserted '
+            + plural(rests, '10-minute stand', '10-minute stands')
+            + ' at an end stop between runs, moving that run and the rest of its block later.');
+    }
     return '<div class="hint small" style="color:#664d03;background:#fff3cd;border:1px solid #ffecb5;border-radius:5px;padding:6px 8px;margin-bottom:6px;">'
-        + '🍽️ <b>This is a generated timetable (headway or fleet).</b> To meet the lunch and special-break rules the engine '
-        + 'placed ' + count + ' and moved that run and the rest of its block later, so a driver can actually take them. The runs table below shows the moved times. '
+        + '🍽️ <b>This is a generated timetable (headway or fleet).</b> ' + parts.join(' ')
+        + ' The runs table below shows the moved times. '
         + 'A <b>full timetable</b> is never edited this way: that mode only reports whether the schedule complies.'
         + '</div>';
 }
@@ -884,6 +898,9 @@ export function openDutyEditor(options = {}) {
             ...draft.values,
             reliefStops: [...draft.reliefStops, ...draft.otherReliefStops]
         }, routeStopIdsIn(state.operators));
+        // Record the tiny decision synchronously before the asynchronous workspace save: a reload
+        // in the same breath must still find the relief tick the planner just made.
+        rememberDutyRules(state.activeWorkspaceId, state.dutyRules);
         saveWorkspace();
         return null;
     }

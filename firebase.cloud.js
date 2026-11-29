@@ -9,6 +9,7 @@ import {
     byteLength, FIRESTORE_DOC_LIMIT, SHARD_THRESHOLD_BYTES
 } from './workspaceCodec.js';
 import { updateStorageMeter } from './storageMeter.js';
+import { readPendingDutyRules, clearPendingDutyRules } from './pendingDutyRules.js';
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut, setPersistence, browserLocalPersistence } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
@@ -86,6 +87,9 @@ export { buildWorkspacePayload };
 // Otherwise a slow earlier encode could overwrite a newer state.
 let _saveSeq = 0;
 let _storageWarningShown = false;
+// The encoded write waiting on the coalescing timer. flushSave() sends it before the page leaves;
+// the rolling local backup was already written synchronously above.
+let _pendingCommit = null;
 
 export async function saveState(force = false) {
     if (state.isViewingShared || !state.isFirebaseReady || !state.activeWorkspaceId) return;
@@ -102,6 +106,7 @@ export async function saveState(force = false) {
 
     // Hard invariant 3: serialize the captured state synchronously. Only the
     // transform below is async.
+    const savedWorkspaceId = state.activeWorkspaceId;
     const payload = buildWorkspacePayload();
     const payloadStr = JSON.stringify(payload);
     const schemaVersion = SCHEMA_VERSION;
@@ -124,21 +129,22 @@ export async function saveState(force = false) {
     try {
         // The rolling local backup stays a single envelope: it is local, it is
         // disposable, and one key is easier to restore than N.
-        localStorage.setItem('backup_' + state.activeWorkspaceId, encoded.envelope);
+        localStorage.setItem('backup_' + savedWorkspaceId, encoded.envelope);
     } catch (e) {
         // The rolling local backup is a convenience; Firestore is the source
         // of truth. Say so rather than failing the save.
         console.warn('Local backup could not be written (quota?):', e);
     }
 
-    window.saveTimeout = setTimeout(async () => {
+    const commit = async () => {
         if (seq !== _saveSeq) return;
         try { 
-            await writeWorkspaceRecord(state.activeWorkspaceId, encoded, {
+            await writeWorkspaceRecord(savedWorkspaceId, encoded, {
                 ownerId: state.currentWorkspaceOwnerId,
                 editors: state.currentWorkspaceEditors,
                 name: workspaceName
             });
+            if (seq === _saveSeq) clearPendingDutyRules(savedWorkspaceId);
             state._cloudStopCount = Object.keys(state.stopDatabase).length;
             updateStorageMeter(encoded.bytes, 'saved', {
                 mode: encoded.mode === 'chunks' ? 'chunks' : 'single',
@@ -157,7 +163,27 @@ export async function saveState(force = false) {
             }
         }
         finally { setTimeout(() => { state._isSavingDebounced = false; }, 2000); }
+    };
+    _pendingCommit = commit;
+    window.saveTimeout = setTimeout(() => {
+        _pendingCommit = null;
+        commit();
     }, 1000);
+}
+
+/**
+ * Send the already-encoded write now instead of waiting for the coalescing timer. Called on
+ * pagehide/beforeunload. The rolling local backup is already on disk; a Firestore write cannot be
+ * guaranteed to finish during unload, but starting it immediately gives it the best chance and is
+ * never worse than leaving it in a timer the browser is about to discard.
+ */
+export function flushSave() {
+    const commit = _pendingCommit;
+    if (!commit) return false;
+    _pendingCommit = null;
+    clearTimeout(window.saveTimeout);
+    commit();
+    return true;
 }
 
 export function setupRealtimeListener() {
@@ -188,6 +214,7 @@ export function setupRealtimeListener() {
             const decodeStarted = performance.now();
             let parsed;
             let storedBytes;
+            let pendingRules = null;
             if (isChunkedManifest(docData.manifest)) {
                 const partsSnap = await getDocs(collection(db, 'workspaces', state.activeWorkspaceId, 'chunks'));
                 const parts = partsSnap.docs.map(d => ({ seq: d.data().seq ?? Number(d.id), part: d.data().part }));
@@ -238,6 +265,9 @@ export function setupRealtimeListener() {
                 }
             }
 
+            // Apply a relief decision that was recorded synchronously just before a reload.
+            pendingRules = readPendingDutyRules(state.activeWorkspaceId);
+            if (pendingRules) parsed.dutyRules = pendingRules;
             const result = applyHydratedWorkspace(parsed);
             // applyHydratedWorkspace set isHydrated = true; grids are still
             // stale until the async compute finishes, so re-block here.
@@ -287,7 +317,10 @@ export function setupRealtimeListener() {
                         }
                     }, 2000);
                 } finally {
-                    if (myGen === _hydrationGeneration) state.isHydrated = true;
+                    if (myGen === _hydrationGeneration) {
+                        state.isHydrated = true;
+                        if (pendingRules) setTimeout(() => saveState(true), 0);
+                    }
                 }
             })();
         } catch (e) {
