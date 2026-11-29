@@ -132,7 +132,13 @@ export { POI_CATEGORIES };
 //      starting boundary (or a designated end stop, which is a turn-around point) and an end an
 //      ending boundary (or an end stop). `blockBoundaries` is the v22 shape and is read once by the
 //      migration into BOTH sets; it is never written again.
-export const SCHEMA_VERSION = 23;
+// v24 = REST STOPS ARE A SAVED RULE (owner, 2026-02-24). `dutyRules.restStops` is `null` (the
+//      default: every route's end stops), a legacy flat list, or a per-route map `{ "op||route":
+//      [stop ids] }` where an explicit empty array means "no split shift on this route". A rest
+//      is off-duty time between the parts of one split shift; the shift clock excludes it, and a
+//      driver may continue on the same bus or another one. The field is additive: a v23 payload
+//      loads with `restStops: null`, and no timetable, block or duty figure moves.
+export const SCHEMA_VERSION = 24;
 
 /** The persisted deterrence shape a brand-new workspace starts with (no peak typed yet). */
 export function defaultDeterrence() {

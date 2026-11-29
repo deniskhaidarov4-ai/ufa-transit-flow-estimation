@@ -199,9 +199,27 @@ function routeContext() {
 // saved (`state.dutyRules === null`), otherwise the stored block. Relief points are split in two,
 // because the checklist lists THIS route's stops only (every one of them — R12, not just the
 // terminals): a point chosen on another route must not be erased by saving this one.
-function draftFromStored(reliefChoices) {
+function draftFromStored(reliefChoices, routeKey = null) {
     const applied = normalizeRules(state.dutyRules || {});
     const here = new Set(reliefChoices.map(choice => choice.id));
+    const defaults = reliefChoices.filter(choice => choice.isEndStop).map(choice => choice.id);
+    const stored = applied.restStops;
+    let restStops = defaults.slice();
+    let otherRestStops = {};
+    if (Array.isArray(stored)) {
+        // Legacy/global flat list: this route takes its own ids, the rest are carried for the others.
+        restStops = stored.filter(id => here.has(id));
+    } else if (stored && typeof stored === 'object') {
+        otherRestStops = {};
+        for (const key of Object.keys(stored)) {
+            if (key === String(routeKey)) continue;
+            if (Array.isArray(stored[key])) otherRestStops[key] = stored[key].slice();
+        }
+        if (routeKey && Object.prototype.hasOwnProperty.call(stored, String(routeKey))
+            && Array.isArray(stored[String(routeKey)])) {
+            restStops = stored[String(routeKey)].filter(id => here.has(id));
+        }
+    }
     return {
         // The ten shift settings, and nothing else. The retired keys (maxDutyMin, breakMin,
         // breakAfterMin, maxGapMin from schema 20; maxBlockMin, blockStops and reliefStandMin from
@@ -220,7 +238,9 @@ function draftFromStored(reliefChoices) {
             secondLunchAfterMin: applied.secondLunchAfterMin
         },
         reliefStops: applied.reliefStops.filter(id => here.has(id)),
-        otherReliefStops: applied.reliefStops.filter(id => !here.has(id))
+        otherReliefStops: applied.reliefStops.filter(id => !here.has(id)),
+        restStops,
+        otherRestStops
     };
 }
 
@@ -410,6 +430,53 @@ function reliefPickerHtml(draft, context) {
             With none chosen the engine <b>refuses</b> to change driver. A block that needs more than one
             driver is then split into <b>two blocks and two vehicles</b> — one block is one vehicle — rather
             than handing the same bus over at a stop nobody nominated.
+        </div>
+        ${others}
+    </details>`;
+}
+
+function restPickerHtml(draft, context) {
+    // EVERY stop may be a rest stop: the owner's mid-route case is a stop where the bus already
+    // stands, not only a terminal. The default is still the route's end stops.
+    const choices = context.reliefChoices;
+    if (!choices.length) {
+        return `<div class="hint small" style="margin-top:4px;">
+            This route lists <b>no stops</b>, so there is nowhere a split shift could rest.
+        </div>`;
+    }
+    const chosen = choices.filter(choice => draft.restStops.includes(choice.id)).length;
+    const rows = choices.map(choice => {
+        const checked = draft.restStops.includes(choice.id) ? ' checked' : '';
+        const tags = [choice.isEndStop ? 'end stop' : null,
+            (choice.isStartBoundary || choice.isEndBoundary) ? 'boundary' : null].filter(Boolean);
+        const badge = tags.length ? ` <span class="dim" style="font-size:11px;">(${tags.join(' · ')})</span>` : '';
+        return `<tr>
+            <td style="width:28px;"><input type="checkbox" data-field="restStop" data-stop-id="${escapeHtml(choice.id)}"
+                 id="dutyRest-${escapeHtml(choice.id)}"${checked}></td>
+            <td><label for="dutyRest-${escapeHtml(choice.id)}">${escapeHtml(stopName(choice.id))}</label>${badge}
+                <span class="dim" style="font-size:11px;">${escapeHtml(choice.id)}</span></td>
+        </tr>`;
+    }).join('');
+    const otherCount = Object.keys(draft.otherRestStops || {}).length;
+    const others = otherCount
+        ? `<div class="hint small" style="margin-top:2px;">${plural(otherCount, 'other route', 'other routes')}
+             keep their own rest lists; this checklist changes only this route.</div>`
+        : '';
+    return `<details class="duty-relief"${chosen ? ' open' : ''} style="margin-top:8px;">
+        <summary style="cursor:pointer;font-weight:600;">Rest allowed stops — where a split shift may rest
+            (<span id="dutyRestCount">${chosen} of ${choices.length} stops chosen</span>)</summary>
+        <div class="hint small" style="margin-top:4px;">
+            The default is <b>every end stop</b> of this route. A mid-route stop can also be chosen: the run
+            is then two shortened runs — <b>end stop → rest stop</b> and <b>rest stop → end stop</b> — split
+            by the time spent resting there. The rest is off-duty, so it does not count towards the shift,
+            and a driver may continue on the same bus or another one.
+        </div>
+        <table class="block-table">
+            <thead><tr><th></th><th>Stop</th></tr></thead>
+            <tbody>${rows}</tbody>
+        </table>
+        <div class="hint small" style="margin-top:2px;">
+            Untick a stop to forbid a rest there. An explicit empty list means no split shift at all on this route.
         </div>
         ${others}
     </details>`;
@@ -710,11 +777,13 @@ function computeReport(draft, context, extras) {
     try {
         const rules = {
             ...draft.values,
-            reliefStops: [...draft.reliefStops, ...draft.otherReliefStops]
+            reliefStops: [...draft.reliefStops, ...draft.otherReliefStops],
+            restStops: { ...draft.otherRestStops, [`${context.opKey}||${context.routeKey}`]: [...draft.restStops] }
         };
         extras.report = dutyReport(context.route, context.route.service, rules, {
             window: context.window,
             dayTypeId: state.activeDayTypeId,
+            routeKey: `${context.opKey}||${context.routeKey}`,
             // Verdict text is read by a person: name the stop the way the workspace names it.
             stopLabel: (id) => stopName(id)
         });
@@ -796,6 +865,11 @@ function paintLive(body, draft, context, extras) {
         const chosen = points.filter(choice => draft.reliefStops.includes(choice.id)).length;
         count.textContent = `${chosen} of ${points.length} relief points chosen`;
     }
+    const restCount = body.querySelector('#dutyRestCount');
+    if (restCount) {
+        const chosen = context.reliefChoices.filter(choice => draft.restStops.includes(choice.id)).length;
+        restCount.textContent = `${chosen} of ${context.reliefChoices.length} stops chosen`;
+    }
     // A `unit: 'rule'` row (the driver-change rule) is a read-out too: its sentence quotes the lunch
     // range and the relief points, so typing a new lunch must update it in place.
     for (const row of ruleTable.rows) {
@@ -824,6 +898,8 @@ function renderDuties(draft, context, extras) {
         ${rulesTableHtml(draft.values)}
         <div class="metric-label" style="margin-top:8px;">Relief stops (end stops and starting/ending boundaries)</div>
         ${reliefPickerHtml(draft, context)}
+        <div class="metric-label" style="margin-top:8px;">Rest allowed stops (split shift)</div>
+        ${restPickerHtml(draft, context)}
         <div id="dutyAdvisoryHost">${advisoriesHtml(draft.values)}</div>
     </details>`;
 
@@ -872,11 +948,14 @@ export function openDutyEditor(options = {}) {
     context.window = normalizeWindowArg(options.window);
     context.windowView = windowLabelFor(context.window);
 
-    const stored = draftFromStored(context.reliefChoices);
+    const routeKey = `${context.opKey}||${context.routeKey}`;
+    const stored = draftFromStored(context.reliefChoices, routeKey);
     const draft = {
         values: { ...stored.values },
         reliefStops: stored.reliefStops.slice(),
-        otherReliefStops: stored.otherReliefStops.slice()
+        otherReliefStops: stored.otherReliefStops.slice(),
+        restStops: stored.restStops.slice(),
+        otherRestStops: { ...stored.otherRestStops }
     };
     const extras = { report: null, error: null, selectedDutyId: null, openRunId: null };
 
@@ -896,7 +975,8 @@ export function openDutyEditor(options = {}) {
         if (list.length) return list[0];
         state.dutyRules = normalizeDutyRules({
             ...draft.values,
-            reliefStops: [...draft.reliefStops, ...draft.otherReliefStops]
+            reliefStops: [...draft.reliefStops, ...draft.otherReliefStops],
+            restStops: { ...draft.otherRestStops, [routeKey]: [...draft.restStops] }
         }, routeStopIdsIn(state.operators));
         // Record the tiny decision synchronously before the asynchronous workspace save: a reload
         // in the same breath must still find the relief tick the planner just made.
@@ -925,10 +1005,10 @@ export function openDutyEditor(options = {}) {
     const editField = (event) => {
         const field = event.target.dataset ? event.target.dataset.field : null;
         if (!field) return;
-        if (field === 'reliefStop') {
+        if (field === 'reliefStop' || field === 'restStop') {
             const id = event.target.dataset.stopId;
             if (!id) return;
-            const list = draft.reliefStops;
+            const list = field === 'reliefStop' ? draft.reliefStops : draft.restStops;
             const at = list.indexOf(id);
             if (event.target.checked && at < 0) list.push(id);
             else if (!event.target.checked && at >= 0) list.splice(at, 1);
@@ -952,7 +1032,7 @@ export function openDutyEditor(options = {}) {
         // A RELIEF TICK IS A DECISION, not a draft: saving it on the spot means the duty report and
         // the stored workspace change with the checkbox, and a page refresh keeps it. A numeric rule
         // still waits for Save, because half-typed values are not decisions.
-        if (field === 'reliefStop') {
+        if (field === 'reliefStop' || field === 'restStop') {
             const problem = commit();
             if (problem) {
                 if (typeof window.showModeToast === 'function') window.showModeToast('⚠️ ' + problem);

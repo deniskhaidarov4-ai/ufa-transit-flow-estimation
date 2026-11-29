@@ -189,6 +189,30 @@ check('every run belongs to exactly one block, and to exactly one duty', () => {
     });
 });
 
+check('a mid-route rest stop cuts the run at its stand, not by inventing travel', () => {
+    // sA -> sB -> sC, with sB standing 45 min. A rest at sB makes two shortened pieces: the first
+    // ends at sB on arrival, the second leaves after the stand. No minute of driving is added, and
+    // the bus stays one block/vehicle; only the driver's part is cut.
+    const run = timedRun('R1', 360, [60, 60], [45]);
+    const route = {
+        stopRefs: [{ id: 'sA' }, { id: 'sB' }, { id: 'sC' }],
+        startBoundaries: ['sA'], endBoundaries: ['sC']
+    };
+    const built = buildDuties([makeBlock('B1', 'V1', [run])],
+        { restStops: ['sB'], reliefStops: [] }, { route });
+    assert.equal(built.duties.length, 1, 'one bus day is one duty');
+    const duty = built.duties[0];
+    assert.equal(duty.parts.length, 2, `two pieces expected, got ${duty.parts.length}`);
+    assert.equal(duty.parts[0].toStopId, 'sB');
+    assert.equal(duty.parts[0].endMinute, 420, 'the first part ends at the arrival');
+    assert.equal(duty.parts[1].fromStopId, 'sB');
+    assert.equal(duty.parts[1].startMinute, 465, 'the second part leaves after the 45-min stand');
+    assert.equal(duty.rests[0].minutes, 45);
+    assert.equal(duty.rests[0].atMinute, 420, 'the rest is at the arrival, not at the departure');
+    assert.equal(duty.drivingMin, 120, 'the cut adds no driving');
+    return 'sA→sB 360-420, 45-min rest at 420, sB→sC 465-525';
+});
+
 check('a block is the whole of a bus day: no time cap, and one bus works one block', () => {
     return withFixture(TIMES, () => {
         // A full timetable is judged, never split for service end or meals, so the whole bus day
@@ -310,32 +334,23 @@ check('a 10-minute stand is inserted between runs when that alone resets the con
     return '5-min turn -> 10 min · one reset stand · later runs moved 5 min · no reset when unnecessary';
 });
 
-check('a generated day with no relief stop becomes more VEHICLES, never two drivers on one bus', () => {
+check('a generated day with no relief stop rests its driver at the default end stops', () => {
     return withFixture(TIMES, () => {
-        // The service end can split a late tail as well as the driver limit, so the count is not
-        // pinned to two. What must hold is that no duty borrows a second block: one block, one vehicle.
+        // The owner's default (2026-02-24): rest stops are the route's END STOPS, so the absence of a
+        // relief tick no longer forces another vehicle. One driver may rest at an end stop and carry
+        // on with another bus; the block still belongs to one bus, and no duty borrows a second bus.
         const report = dutyReport(loopRoute(), { ...LOOP_SERVICE, span: [360, 1500] }, { ...RULES, reliefStops: [] });
-        assert.equal(report.ok, true, 'the extra vehicles can each work a legal day: ' + reasonsOf(report));
+        assert.equal(report.ok, true, 'every driver works a legal day: ' + reasonsOf(report));
         assert.ok(report.blocks.length > 1, 'the over-long bus day is split into more than one block');
-        assert.equal(report.duties.length, report.blocks.length, 'one block is one vehicle, so one duty per block');
-        assert.ok(report.blocksSplitForRelief >= 1, 'the split is recorded, not silent');
-        assert.equal(report.duties.every(duty => duty.blockIds.length === 1), true,
-            'no duty may cover two vehicles: ' + report.duties.map(d => d.id + '=' + d.blockIds.join('+')).join(', '));
-        const [first, second] = report.duties;
-        // The cut sits at the first run the first driver may not take, which is a run BOUNDARY at an
-        // end stop (A or B on this loop), not necessarily the final A. What matters is that the next
-        // bus starts exactly where the last one stopped: no deadhead is invented.
-        assert.ok(['sA', 'sB'].includes(first.endStopId),
-            `the first shift ends at an end stop, got ${first.endStopId}`);
-        // Two blocks are two buses, so their times may overlap: a lunch placed before the head's
-        // last run can push that run past the tail's first departure. What must hold is that the
-        // tail starts at the stop where the head handed over, not that one bus waits for the other.
-        assert.ok(second.startMinute >= first.startMinute, 'the tail cannot be ordered before the head');
-        assert.equal(second.startStopId, first.endStopId, 'the next shift starts where the first stopped');
-        assert.notEqual(first.block, second.block, 'a driver change without relief is not the same block');
-        assert.notEqual(first.busIds[0], second.busIds[0], 'a second driver means a second vehicle');
-        assert.ok(/one block is one vehicle/.test(notesOf(report)), notesOf(report));
-        return 'no relief stop: two blocks, two buses, the split named';
+        assert.ok(report.duties.length <= report.runs.length,
+            `a rest never invents more drivers than runs (${report.duties.length} duties, ${report.runs.length} runs)`);
+        assert.equal(report.duties.every(duty => duty.runIds.length > 1), true,
+            'no one-run duty: ' + report.duties.filter(d => d.runIds.length === 1)
+                .map(d => d.id + ' = ' + d.runIds.join(',')).join(', '));
+        assert.equal(report.duties.every(duty => new Set(duty.busIds).size === duty.busIds.length), true,
+            'a duty never claims the same bus twice');
+        assert.ok(/rest-aware plan/.test(notesOf(report)), notesOf(report));
+        return `no relief tick: ${report.blocks.length} buses, ${report.duties.length} drivers, rests at the end stops`;
     });
 });
 
@@ -516,8 +531,11 @@ check('a day with no stand long enough is reported whole, with the overrun in mi
     const report = plan(blocks, { ...BIG_BLOCK, reliefStops: ['sA'] });
     assert.equal(report.duties.length, 1, 'no split is invented where no stand can host one');
     assert.ok(/cannot host a change/.test(notesOf(report)), notesOf(report));
-    assert.ok(/over the 600-min limit plus/.test(reasonsOf(report)), reasonsOf(report));
-    return '620-min day -> one duty, 20 min over, refusal named';
+    // The 20-min gap is a rest between parts (over the 10-min reset), so it is off-duty: the
+    // 620-min span is a 600-min shift, exactly at the ceiling. What remains over is the DAILY
+    // DRIVING total; the refusal still names its own limit in minutes.
+    assert.ok(/over the 540-min limit plus/.test(reasonsOf(report)), reasonsOf(report));
+    return '620-min day -> one duty, 600 min shift at the ceiling, 600 min driving over 540';
 });
 check('540 min driving plus two 45-min lunches spans 630 min but is a 540-min shift', () => {
     const blocks = [makeBlock('B1', 'V1', [timedRun('R1', 360, [180, 180, 180], [45, 45])])];
@@ -698,22 +716,25 @@ check('a 481-min span with a 45-min lunch is a 436-min shift and needs ONE lunch
     return '481-min span - 45-min lunch = 436-min shift -> one lunch';
 });
 
-check('a generated 580-min day is given TWO distinct lunches, not one', () => {
+check('a 580-min day with two 45-min rests has 490 worked minutes and ONE lunch', () => {
     return withFixture({ 'sA||sB': 80, 'sB||sA': 80 }, () => {
         // Three departures on the A-B-A loop with 80-minute legs: the bus day is 580 min, over the
         // 510-min second-lunch threshold. The break planner must create two stands, at two different
         // end stops, and the judgement must count both rather than over-provision a third. The old
         // 425-min fixture only passed because a later planner pass added a second stand to a day that
         // did not owe one; this fixture owes two by its own duration.
-        const report = dutyReport(loopRoute(), { mode: 'headway', headwayMin: 170, span: [360, 940] }, RULES);
+        const report = dutyReport(loopRoute(), { mode: 'headway', headwayMin: 170, span: [360, 940] }, RULES,
+            { optimizeRest: false });
         assert.equal(report.ok, true, reasonsOf(report));
         const duty = report.duties[0];
-        assert.equal(duty.lunchRequired, 2, `a ${duty.spanMin}-min duty owes two lunches`);
-        assert.equal(duty.lunches.length, 2, `two lunches required, got ${duty.lunches.length}`);
-        assert.notEqual(duty.lunches[0].atMinute, duty.lunches[1].atMinute, 'the two lunches are distinct stands');
+        assert.equal(duty.spanMin, 580);
+        assert.equal(duty.restBetweenPartsMin, 90, 'two 45-min rests between the parts');
+        assert.equal(duty.workedSpanMin, 490, 'the rests are off-duty time');
+        assert.equal(duty.lunchRequired, 1, `a ${duty.workedSpanMin}-min worked span owes one lunch`);
+        assert.equal(duty.lunches.length, 1, `one lunch required, got ${duty.lunches.length}`);
         assert.equal(report.duties.every(entry => entry.lunches.length >= entry.lunchRequired), true,
             'no duty may be left owing a lunch');
-        return `${duty.spanMin}-min day, ${duty.lunches.length} lunches at ${duty.lunches.map(l => l.atMinute).join(' and ')}`;
+        return `${duty.spanMin}-min day, ${duty.workedSpanMin} worked minutes, one lunch at ${duty.lunches[0].atMinute}`;
     });
 });
 
@@ -736,12 +757,12 @@ check('a split tail that still spans over 240 min is given its own lunch', () =>
     });
 });
 
-check('a two-lunch day with only ONE end stop becomes more than one bus, never a one-run duty', () => {
+check('two lunches at ONE end stop use two separate stands, never the same stand twice', () => {
     return withFixture(TIMES, () => {
-        // The loop calls at sA but sB is not an end stop. A day over 510 min owes two lunches, and
-        // there is only one stand that may host a meal. The legal answer is a second vehicle: the
-        // old planner put both lunches at sA and left the duty owing a stand, and the old split
-        // could cut off a single run. Neither may happen now.
+        // The loop calls at sA but sB is not an end stop. A day over 510 min owes two lunches. The
+        // bus calls at sA twice, so it can take the second lunch from a SECOND call/stand there;
+        // that is not the same stand twice. No extra vehicle is needed merely because the stop id
+        // is shared. A one-run duty is still forbidden.
         const route = loopRoute();
         route.stopRefs = [
             { id: 'sA', isEndStop: true, endStop: true },
@@ -757,11 +778,10 @@ check('a two-lunch day with only ONE end stop becomes more than one bus, never a
         assert.equal(report.duties.every(duty => duty.runIds.length > 1), true,
             'no single-run duty: ' + report.duties.filter(duty => duty.runIds.length === 1)
                 .map(duty => duty.id + ' = ' + duty.runIds.join(',')).join(', '));
-        assert.ok(report.blocks.length > 1, 'the one-stand two-lunch day must be split into more than one bus');
-        assert.equal(report.duties.every(duty => duty.lunchRequired <= 1), true,
-            'no surviving duty may still owe two lunches with only one stand: ' + report.duties
-                .filter(duty => duty.lunchRequired > 1).map(duty => duty.id + ' owes ' + duty.lunchRequired).join(', '));
-        assert.ok(report.duties.some(duty => duty.lunchRequired === 1), 'the fixture must still contain a duty that needs a lunch');
+        assert.equal(report.duties.every(duty => new Set(duty.lunches.map(lunch => lunch.atMinute)).size === duty.lunches.length), true,
+            'two lunches may never share one stand');
+        assert.equal(report.duties.every(duty => duty.lunchRequired <= 2), true, 'no duty owes more than two lunches');
+        assert.ok(report.duties.some(duty => duty.lunchRequired >= 1), 'the fixture must still contain a duty that needs a lunch');
         return `${report.blocks.length} blocks, ${report.duties.length} duties, no one-run duty, all lunches met`;
     });
 });
@@ -770,7 +790,7 @@ check('the rule table is the engine own numbers, one row per applied setting', (
     const table = dutyRuleTable();
     const applied = ['maxShiftMin', 'allow12hUrban', 'maxContinuousDrivingMin', 'shiftToleranceMin',
         'specialBreakMin', 'maxDailyDrivingMin', 'maxRestBetweenPartsMin', 'lunchThresholdMin',
-        'lunchMinMin', 'lunchMaxMin', 'secondLunchAfterMin', 'relief'];
+        'lunchMinMin', 'lunchMaxMin', 'secondLunchAfterMin', 'relief', 'rest'];
     assert.deepEqual(table.rows.map(row => row.key), applied, 'no applied setting is missing, none is extra');
     for (const row of table.rows) {
         if (row.unit === 'rule') {

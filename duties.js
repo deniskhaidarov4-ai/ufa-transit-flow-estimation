@@ -179,7 +179,7 @@ import { state } from './state.js';
 import { resolveService } from './operatingModel.js';
 import { expandDepartures, primaryStartBoundary, primaryEndBoundary } from './serviceSchedule.js';
 import { buildRouteProfile } from './routeProfile.js';
-import { routeDwell } from './stopDwell.js';
+import { routeDwell, endStopIds } from './stopDwell.js';
 
 export const DEFAULT_DUTY_RULES = Object.freeze({
     // THE OWNER'S SHIFT RULE SET (2026-02-20). Every number is a SETTING: it is applied by
@@ -203,6 +203,12 @@ export const DEFAULT_DUTY_RULES = Object.freeze({
     // Relief stops are where a DRIVER may change buses. This list is the ONLY stop rule left: the
     // block-boundary list went with the block cap, because a block now runs for the bus's whole day.
     reliefStops: Object.freeze([]),
+    // REST stops are where a split shift may take its rest between parts. `null` means the route's
+    // own end stops (the owner's default); an explicit array (including an empty one) is the list a
+    // planner chose. A rest stop is also a place a driver may hand the bus over, because the rest is
+    // the stand a change uses - but a change still needs `lunchMinMin` minutes, while a rest may be
+    // any length up to `maxRestBetweenPartsMin`.
+    restStops: null,
     // RETIRED, and NO LONGER PERSISTED (schema 19 carried them; schema 20 drops them). normalizeRules()
     // still fills them so the returned shape stays total for a caller that hands in an old in-memory
     // block, but nothing applies them and normalizeDutyRules() does not write them out.
@@ -293,6 +299,9 @@ export function normalizeRules(raw) {
         // The only stop rule left: where a DRIVER may change. There is no block-boundary list any
         // more, because a block has no time cap to cut it.
         reliefStops: [],
+        // Where a split shift may rest. `null` means the route's end stops, resolved by
+        // restStopsInForce(); an array is the planner's own list, including an empty one.
+        restStops: null,
         turnaroundMin: null,
         // RETIRED, TOLERATED, NOT APPLIED (schema 20 does not store them): a raw object that still
         // carries them does not crash and keeps its own figures, because an old in-memory block or a
@@ -314,11 +323,45 @@ export function normalizeRules(raw) {
             if (id && !rules.reliefStops.includes(id)) rules.reliefStops.push(id);
         }
     }
+    const restList = (list) => {
+        const out = [];
+        for (const raw of Array.isArray(list) ? list : []) {
+            const id = typeof raw === 'string' ? raw.trim() : '';
+            if (id && !out.includes(id)) out.push(id);
+        }
+        return out;
+    };
+    if (Array.isArray(src.restStops)) {
+        // A flat list is the legacy/global form: it applies to every route.
+        rules.restStops = restList(src.restStops);
+    } else if (src.restStops && typeof src.restStops === 'object') {
+        // Per-route form: { "op||route": ["stop", ...] }. An ABSENT route key means the owner's
+        // default (that route's end stops); an EMPTY array means the planner chose none.
+        rules.restStops = {};
+        for (const key of Object.keys(src.restStops)) {
+            if (Array.isArray(src.restStops[key])) rules.restStops[String(key)] = restList(src.restStops[key]);
+        }
+    }
     if (src.turnaroundMin !== null && src.turnaroundMin !== undefined && src.turnaroundMin !== '') {
         const turnaround = Number(src.turnaroundMin);
         if (Number.isFinite(turnaround) && turnaround >= 0) rules.turnaroundMin = turnaround;
     }
     return rules;
+}
+
+/**
+ * The REST stops in force for one route. `rules.restStops === null` is the owner's default: every
+ * end stop of the route, where the bus already stands and a driver can be relieved without moving
+ * the timetable. An explicit array is the planner's list (possibly empty).
+ */
+export function restStopsInForce(route, raw = DEFAULT_DUTY_RULES, routeKey = null) {
+    const rules = normalizeRules(raw);
+    if (Array.isArray(rules.restStops)) return rules.restStops.slice();
+    if (rules.restStops && typeof rules.restStops === 'object' && routeKey
+        && Object.prototype.hasOwnProperty.call(rules.restStops, String(routeKey))) {
+        return rules.restStops[String(routeKey)].slice();
+    }
+    return route ? endStopIds(route).map(String) : [];
 }
 
 /**
@@ -419,6 +462,20 @@ export const DUTY_RULE_SETTINGS = Object.freeze([
                 + rules.maxContinuousDrivingMin + ' min of driving, or the rest between parts (at most '
                 + rules.maxRestBetweenPartsMin + ' min) - so at least ' + rules.lunchMinMin + ' min at a '
                 + 'relief point. A day too long for one driver is split at such a stand. ' + stops + '.';
+        }
+    },
+    {
+        key: 'rest', label: 'Rest stops (split shift)', unit: 'rule', floor: 0,
+        what: 'where a driver may take the rest between the parts of one split shift',
+        verdict: (rules) => {
+            const list = Array.isArray(rules.restStops)
+                ? rules.restStops.length + ' stop' + (rules.restStops.length === 1 ? '' : 's') + ' chosen for every route'
+                : rules.restStops && typeof rules.restStops === 'object'
+                    ? Object.keys(rules.restStops).length + ' route' + (Object.keys(rules.restStops).length === 1 ? '' : 's') + ' with a chosen list; other routes use their end stops'
+                    : 'the end stops of each route (default)';
+            return 'a driver may rest for up to ' + rules.maxRestBetweenPartsMin
+                + ' min at a rest stop and then continue the same shift; the rest is off-duty time, so it does not count towards the '
+                + rules.maxShiftMin + '-min shift, while a lunch and every other stand still do. Rest stops: ' + list + '.';
         }
     }
 ]);
@@ -1035,7 +1092,7 @@ function driveStretches(run, fromIndex, toIndex) {
  * arrives there ends, the one who takes over starts, and the run is not cut out of the timetable —
  * the bus keeps its own clock.
  */
-function partOf(run, fromIndex, toIndex) {
+function partOf(run, fromIndex, toIndex, options = {}) {
     const times = Array.isArray(run && run.stopTimes) ? run.stopTimes : [];
     if (!times.length) {
         // A caller-supplied run with no timeline (a check, or an older caller): one stretch.
@@ -1061,9 +1118,14 @@ function partOf(run, fromIndex, toIndex) {
     // turnaround dwell, so using it would hide that stand from the shift clock and from any change
     // there. A piece cut inside a run still starts at the arrival, with `standBeforeMin` carrying the
     // dwell during which the driver changes.
+    const startsAfterStand = fromIndex > 0 && options.afterStand === true;
     const startMinute = fromIndex === 0 && Number.isFinite(Number(run.startMinute))
         ? Number(run.startMinute)
-        : from.arriveMinute;
+        : startsAfterStand
+            ? (Number.isFinite(Number(from.departMinute))
+                ? Number(from.departMinute)
+                : Number(from.arriveMinute) + (Number(from.dwellMin) || 0))
+            : from.arriveMinute;
     const legs = Array.isArray(run.legMinutes) ? run.legMinutes : [];
     let driveMinutes = 0;
     for (let i = fromIndex; i < toIndex; i++) driveMinutes += Number(legs[i]) || 0;
@@ -1078,7 +1140,7 @@ function partOf(run, fromIndex, toIndex) {
         const nextStop = times[i + 1];
         if (!stop || !nextStop) break;
         const leg = Number(legs[i]) || 0;
-        timeline.push({ type: 'drive', minutes: leg, atMinute: fromIndex === 0 && i === fromIndex ? startMinute : stop.arriveMinute, stopId: stop.stopId, toStopId: nextStop.stopId });
+        timeline.push({ type: 'drive', minutes: leg, atMinute: i === fromIndex ? startMinute : stop.arriveMinute, stopId: stop.stopId, toStopId: nextStop.stopId });
         const dwell = Number(nextStop.dwellMin) || 0;
         if (i + 1 < toIndex && dwell > 0) {
             timeline.push({ type: 'stand', minutes: dwell, atMinute: nextStop.arriveMinute, stopId: nextStop.stopId });
@@ -1099,7 +1161,10 @@ function partOf(run, fromIndex, toIndex) {
         longestDriveMin: stretches.longestDrive,
         // The bus's own stand at the stop this piece starts from, when the piece starts INSIDE a
         // run. A handover there happens during that stand, not after a run boundary.
-        standBeforeMin: fromIndex > 0 ? (Number(from.dwellMin) || 0) : 0,
+        standBeforeMin: fromIndex > 0 && !startsAfterStand ? (Number(from.dwellMin) || 0) : 0,
+        // The stand is at the ARRIVAL, even when the piece itself starts after it (a mid-route
+        // rest: the first part ends at the arrival and the second leaves after the rest).
+        restAtMinute: fromIndex > 0 ? from.arriveMinute : null,
         timeline
     };
 }
@@ -1451,6 +1516,12 @@ export function buildDuties(blocks, rules = {}, options = {}) {
     const generated = options.route
         ? options.serviceMode !== 'timetable'
         : options.serviceMode === 'headway' || options.serviceMode === 'fleet';
+    // THE REST-AWARE PLAN (owner, 2026-02-24). A generated service is planned from its RUNS, not
+    // block by block: a driver may work a run of one bus, rest at a rest stop, and work a run of
+    // another bus. That is what lets the engine prefer a daytime rest over inventing a short evening
+    // shift, and it is why one block can stay one vehicle while its driver changes.
+    const restStopSet = new Set(restStopsInForce(options.route, limits, options.routeKey));
+    const optimizeRest = generated && options.optimizeRest !== false && restStopSet.size > 0;
     const list = (Array.isArray(blocks) ? blocks : [])
         .filter(block => block && Array.isArray(block.runs) && block.runs.length)
         .slice()
@@ -1479,6 +1550,7 @@ export function buildDuties(blocks, rules = {}, options = {}) {
             split: false,
             gapMin: 0,
             restMin: 0,
+            restBetweenPartsMin: 0,
             rests: [],
             parts: [],
             timeline: [],
@@ -1520,8 +1592,9 @@ export function buildDuties(blocks, rules = {}, options = {}) {
             duty.startStopId = piece.fromStopId;
         } else {
             const rest = Math.max(0, Number(restMinutes) || 0);
-            duty.rests.push({ atMinute: piece.startMinute, afterStopId: duty.endStopId, minutes: rest });
-            duty.timeline.push({ type: 'stand', minutes: rest, atMinute: piece.startMinute, stopId: piece.fromStopId, betweenParts: true });
+            const restAt = piece.restAtMinute != null ? piece.restAtMinute : piece.startMinute;
+            duty.rests.push({ atMinute: restAt, afterStopId: duty.endStopId, minutes: rest });
+            duty.timeline.push({ type: 'stand', minutes: rest, atMinute: restAt, stopId: piece.fromStopId, betweenParts: true });
             duty.standingMinutes += rest;
         }
         duty.parts.push(piece);
@@ -1542,6 +1615,161 @@ export function buildDuties(blocks, rules = {}, options = {}) {
         return duty;
     }
 
+    // 1a. REST-AWARE DUTY PLAN. The old pass below starts from one block and only ever welds
+    //     ADJACENT duties, so a daytime gap with a short duty in between was invisible and the
+    //     evening always became a new short shift. This pass plans from the runs themselves: a
+    //     driver may take any run that starts where the previous one ended, after a rest of up to
+    //     maxRestBetweenPartsMin at a rest stop, on the same bus or another one. Rest is off-duty
+    //     time; the shift clock counts the parts and the ordinary stands, not the rest.
+    if (optimizeRest) {
+        const rows = [];
+        for (const block of list) {
+            for (const run of block.runs) {
+                const times = Array.isArray(run.stopTimes) ? run.stopTimes : [];
+                const last = times.length ? times.length - 1 : 0;
+                // A MID-ROUTE REST STOP CUTS THE RUN. At a loop's far terminus (or any nominated
+                // stop inside the run) the bus already stands; if that stand is non-zero, the run is
+                // two shortened pieces - end stop -> rest stop and rest stop -> end stop - separated
+                // by the scheduled stand. The bus and the timetable do not move: only the driver's
+                // part ends and the next part (possibly another driver's) starts after the rest.
+                const cuts = [];
+                for (let i = 1; i < last; i++) {
+                    const stop = times[i] || {};
+                    if (!restStopSet.has(String(stop.stopId))) continue;
+                    if (Math.round((Number(stop.dwellMin) || 0) * 60) > 0) cuts.push(i);
+                }
+                const bounds = [0, ...cuts, last];
+                for (let b = 0; b + 1 < bounds.length; b++) {
+                    const piece = partOf(run, bounds[b], bounds[b + 1], { afterStand: bounds[b] > 0 });
+                    const work = (piece.timeline || []).reduce((sum, event) => sum + (Number(event.minutes) || 0), 0);
+                    rows.push({ run, block, piece, work });
+                }
+            }
+        }
+        rows.sort((a, b) => (Number(a.piece.startMinute) - Number(b.piece.startMinute))
+            || (Number(a.piece.endMinute) - Number(b.piece.endMinute))
+            || compareIds(a.run.id, b.run.id));
+        const planned = [];
+        // A driver cannot take two lunches from the SAME stand, but two separate stands at one
+        // end stop are two lunches: a bus can call at the same terminus twice in a day. Count the
+        // qualifying stands, not the stop ids, so a legitimate second call is not refused as if it
+        // were the first one used twice.
+        const mealStandsFor = (duty, gapMinutes) => {
+            let stands = 0;
+            for (const rest of duty.rests || []) {
+                if (seconds(rest.minutes) >= seconds(limits.lunchMinMin)) stands += 1;
+            }
+            if (seconds(gapMinutes) >= seconds(limits.lunchMinMin)) stands += 1;
+            return stands;
+        };
+        const rowKey = (piece) => `${piece.runId}#${piece.fromIndex}-${piece.toIndex}`;
+        const rowByPart = new Map(rows.map(row => [rowKey(row.piece), row]));
+        const buildFromRows = (listRows) => {
+            const duty = newDuty(listRows[0].block);
+            duty.workMin = 0;
+            for (const row of listRows) {
+                const gap = duty.parts.length ? Number(row.piece.startMinute) - Number(duty.endMinute) : 0;
+                absorb(duty, row.block, row.piece, gap);
+                duty.workMin += row.work + (seconds(gap) > seconds(CONTINUOUS_RESET_MIN) ? 0 : gap);
+            }
+            return duty;
+        };
+        const legalDuty = (duty) => !exceeds(duty.drivingMin, limits.maxDailyDrivingMin)
+            && !exceeds(duty.workMin, limits.maxShiftMin)
+            && lunchesForSpan(duty.workMin, limits) <= mealStandsFor(duty, 0);
+        for (const row of rows) {
+            const run = row.run;
+            let best = null;
+            for (const duty of planned) {
+                if (duty.endStopId !== row.piece.fromStopId) continue;
+                const gap = Number(row.piece.startMinute) - Number(duty.endMinute);
+                if (gap < 0 || exceeds(gap, limits.maxRestBetweenPartsMin)) continue;
+                if (exceeds(duty.drivingMin + (Number(row.piece.driveMinutes) || 0), limits.maxDailyDrivingMin)) continue;
+                const nextWork = (Number(duty.workMin) || 0) + row.work
+                    + (seconds(gap) > seconds(CONTINUOUS_RESET_MIN) ? 0 : gap);
+                if (exceeds(nextWork, limits.maxShiftMin)) continue;
+                if (lunchesForSpan(nextWork, limits) > mealStandsFor(duty, gap)) continue;
+                // Prefer the driver who has ALREADY driven the most (best fit, so the day needs as
+                // few duties as possible), then the one who finishes latest. The first choice is
+                // the owner's minimisation: fill an existing shift before opening a new one. The
+                // tie keeps the rest short and the driver's own parts close together.
+                if (!best || duty.drivingMin > best.drivingMin
+                    || (duty.drivingMin === best.drivingMin && duty.endMinute > best.endMinute)) {
+                    best = duty;
+                }
+            }
+            if (!best) {
+                best = newDuty(row.block);
+                best.workMin = 0;
+                planned.push(best);
+            }
+            const gap = best.parts.length ? Number(row.piece.startMinute) - Number(best.endMinute) : 0;
+            absorb(best, row.block, row.piece, gap);
+            best.workMin = (Number(best.workMin) || 0) + row.work
+                + (seconds(gap) > seconds(CONTINUOUS_RESET_MIN) ? 0 : gap);
+        }
+        // A run no other driver could take must not be printed as a one-run duty: that is a bus
+        // nobody can work, not a shift. Try once more to append such a run to a finished duty; the
+        // same stop, rest, driving, shift and meal tests apply. If even that is impossible the
+        // run stays visible as its own duty and the verdict names why - dropping service to make
+        // the rota look tidy is never an option.
+        let mergedSingleton = true;
+        while (mergedSingleton) {
+            mergedSingleton = false;
+            for (let i = 0; i < planned.length && !mergedSingleton; i++) {
+                const single = planned[i];
+                if (single.parts.length !== 1) continue;
+                let placed = false;
+                for (const duty of planned) {
+                    if (duty === single || duty.endStopId !== single.startStopId) continue;
+                    const gap = Number(single.startMinute) - Number(duty.endMinute);
+                    if (gap < 0 || exceeds(gap, limits.maxRestBetweenPartsMin)) continue;
+                    if (exceeds(duty.drivingMin + single.drivingMin, limits.maxDailyDrivingMin)) continue;
+                    const nextWork = (Number(duty.workMin) || 0) + (Number(single.workMin) || 0)
+                        + (seconds(gap) > seconds(CONTINUOUS_RESET_MIN) ? 0 : gap);
+                    if (exceeds(nextWork, limits.maxShiftMin)) continue;
+                    if (lunchesForSpan(nextWork, limits) > mealStandsFor(duty, gap)) continue;
+                    const sourceBlock = list.find(block => block.id === single.block);
+                    if (!sourceBlock) continue;
+                    absorb(duty, sourceBlock, single.parts[0], gap);
+                    duty.workMin = nextWork;
+                    duties.splice(duties.indexOf(single), 1);
+                    planned.splice(i, 1);
+                    mergedSingleton = true;
+                    placed = true;
+                    break;
+                }
+                if (!placed) {
+                    // Rebalance rather than print a one-run duty: give the singleton the candidate's
+                    // last run and rebuild BOTH duties from their pieces. A 7-run duty that cannot
+                    // take the tail because that would owe a second lunch becomes 6 runs, and the
+                    // tail becomes a legal 2-run duty. No run is dropped and no block is cut.
+                    for (const duty of planned) {
+                        if (duty === single || duty.runIds.length < 3) continue;
+                        const candidateRows = duty.parts.map(part => rowByPart.get(rowKey(part))).filter(Boolean);
+                        const singleRow = rowByPart.get(rowKey(single.parts[0]));
+                        if (!singleRow || candidateRows.length < 3) continue;
+                        const lastRow = candidateRows.pop();
+                        const rebuiltA = buildFromRows(candidateRows);
+                        const rebuiltB = buildFromRows([lastRow, singleRow]);
+                        if (!legalDuty(rebuiltA) || !legalDuty(rebuiltB)) {
+                            duties.splice(duties.indexOf(rebuiltA), 1);
+                            duties.splice(duties.indexOf(rebuiltB), 1);
+                            continue;
+                        }
+                        duties.splice(duties.indexOf(duty), 1);
+                        duties.splice(duties.indexOf(single), 1);
+                        planned.splice(planned.indexOf(duty), 1);
+                        planned.splice(planned.indexOf(single), 1);
+                        planned.push(rebuiltA, rebuiltB);
+                        mergedSingleton = true;
+                        placed = true;
+                        break;
+                    }
+                }
+            }
+        }
+    } else {
     // 1. One block is one duty - the whole of the bus's day - UNTIL one driver can no longer do it.
     //    A day that breaks the shift limit or the daily driving limit is split at the stand the
     //    timetable already gives: the driver hands over during a lunch, the special break or the rest
@@ -1724,6 +1952,13 @@ export function buildDuties(blocks, rules = {}, options = {}) {
         }
         i++;
     }
+    }
+    if (optimizeRest) {
+        duties.sort((a, b) => (Number(a.startMinute) - Number(b.startMinute))
+            || (Number(a.endMinute) - Number(b.endMinute))
+            || compareIds(a.id, b.id));
+        duties.forEach((duty, index) => { duty.id = 'D' + (index + 1); });
+    }
 
     // 3. The figures and the refusals, once per duty, read off the shift's own timeline.
     for (const duty of duties) {
@@ -1737,6 +1972,18 @@ export function buildDuties(blocks, rules = {}, options = {}) {
         // it chains, is one continuous stint at the wheel.
         duty.split = duty.blockIds.length > 1;
         duty.restMin = duty.rests.reduce((max, rest) => Math.max(max, rest.minutes), 0);
+        // REST BETWEEN PARTS IS OFF-DUTY. A stand of 10 minutes or more is the rest the owner's
+        // split-shift rule allows; a shorter turnaround is ordinary on-duty waiting. Only the
+        // former comes off the shift clock, so a 07:00-23:00 day can be one driver's shift when
+        // its parts are separated by real rests. Lunch is excluded on top of this below.
+        duty.restBetweenPartsMin = duty.rests
+            .filter(rest => seconds(rest.minutes) > seconds(CONTINUOUS_RESET_MIN))
+            .reduce((sum, rest) => sum + (Number(rest.minutes) || 0), 0);
+        // Every gap over CONTINUOUS_RESET_MIN is off-duty rest between two parts: the rest-aware
+        // planner inserts those gaps deliberately, and the legacy path's welded blocks are apart by
+        // the same kind of stand. The shift clock counts the worked time, not the rest. (A stand
+        // INSIDE one run is not a part gap: it is a lunch/break and stays in the span.)
+        duty.workedSpanMin = Math.max(0, duty.spanMin - duty.restBetweenPartsMin);
 
         let continuous = 0;
         let longest = 0;
@@ -1761,7 +2008,7 @@ export function buildDuties(blocks, rules = {}, options = {}) {
         // LUNCH: required by the length of the shift, chosen from the stands the timetable gives.
         // One helper decides this for both the planner and the report, so a forced stand and the
         // meal it pays can never disagree about how many lunches the same shift owes.
-        const lunchRequired = lunchesForSpan(duty.spanMin, limits);
+        const lunchRequired = lunchesForSpan(duty.workedSpanMin, limits);
         const eligible = stands.filter(stand => seconds(stand.minutes) >= seconds(limits.lunchMinMin)
             && (!lunchStops || lunchStops.has(String(stand.stopId))));
         const lunches = [];
@@ -1795,10 +2042,6 @@ export function buildDuties(blocks, rules = {}, options = {}) {
         duty.lunches = lunches;
         duty.lunchMinutes = lunches.reduce((sum, lunch) => sum + lunch.minutes, 0);
         duty.lunchOwed = lunches.length < lunchRequired;
-        // THE SHIFT CLOCK EXCLUDES LUNCH. Special breaks and stands are on-duty time and count; the
-        // lunch is the driver's own break and does not. This is what makes "max shift" and "max daily
-        // driving" different limits rather than two spellings of one.
-        duty.shiftMin = Math.max(0, duty.spanMin - duty.lunchMinutes);
         duty.legalException = false;
 
         // A lunch is reported AS a lunch; every other stand of at least specialBreakMin is the
@@ -1834,6 +2077,14 @@ export function buildDuties(blocks, rules = {}, options = {}) {
         duty.breaks = breaks;
         duty.breakMinutes = breaks.reduce((sum, entry) => sum + entry.minutes, 0);
         duty.breakOwed = duty.lunchOwed || exceeds(longest, limits.maxContinuousDrivingMin);
+        // THE SHIFT CLOCK EXCLUDES LUNCH AND THE REST BETWEEN PARTS, but a gap that IS the lunch
+        // must not be taken off twice. A block split at a meal stand produces both a `rest` and a
+        // `lunch` at the same minute: `workedSpanMin` already removed every rest gap, so subtract
+        // only the lunch minutes that are NOT one of those gaps.
+        const lunchInsideRest = lunches
+            .filter(lunch => duty.rests.some(rest => Number(rest.atMinute) === Number(lunch.atMinute)))
+            .reduce((sum, lunch) => sum + (Number(lunch.minutes) || 0), 0);
+        duty.shiftMin = Math.max(0, duty.workedSpanMin - (duty.lunchMinutes - lunchInsideRest));
 
         if (lunchRequired > 0 && lunches.length) {
             notes.push('duty ' + duty.id + ': ' + (lunchRequired === 2 ? 'two lunches are required' : 'a lunch is required')
@@ -2270,7 +2521,18 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
     // would then change no duty and no run. The engine reports "no relief point" when the list is
     // empty, which is a fact the planner can act on.
 
-    const appliedRules = { ...limits, reliefStops: limits.reliefStops.slice() };
+    const restStopsForReport = restStopsInForce(route, limits, options.routeKey);
+    // A generated service with at least one rest stop is planned from its RUNS, not block by block:
+    // the planner may rest a driver at an end stop and continue on another bus, which is the whole
+    // point of the rest rule. It also means a block does NOT have to be split into another vehicle
+    // merely to give the bus a second driver.
+    const restAware = options.optimizeRest !== false && built.serviceMode !== 'timetable'
+        && restStopsForReport.length > 0;
+    const appliedRules = {
+        ...limits,
+        reliefStops: limits.reliefStops.slice(),
+        restStopsInForce: restStopsForReport.slice()
+    };
     const table = dutyRuleTable(limits).rows;
 
     if (built.reason) {
@@ -2333,11 +2595,24 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
     // One block is one VEHICLE (owner, 2026-02-24). When one driver cannot do a block's day and no
     // designated relief stop can host a change, the block is split into two buses BEFORE duties are
     // built. It is never legal to hand the same bus to a second driver at an un-nominated stop.
-    const relief = splitBlocksForRelief(blocks, limits, {
+    // A rest stop is also a place a driver can change: the bus already stands there, and the rest
+    // is the handover window. So the block splitter sees the union of the relief list and the rest
+    // list. A block that can split at one of those stands stays ONE VEHICLE; a block with no such
+    // stand becomes two buses, exactly as before. This is what keeps one block = one vehicle true
+    // while the duty planner is free to rest a driver and continue on another block.
+    const reliefLimits = restAware
+        ? { ...limits, reliefStops: [...new Set([...limits.reliefStops, ...restStopsForReport])] }
+        : limits;
+    const relief = splitBlocksForRelief(blocks, reliefLimits, {
         serviceMode: built.serviceMode,
         stopLabel: options.stopLabel
     });
     blocks = relief.blocks;
+    if (restAware) {
+        relief.notes.push('rest-aware plan: ' + restStopsForReport.length + ' rest stop'
+            + (restStopsForReport.length === 1 ? '' : 's')
+            + ' can host a split shift, so a driver may rest and continue without another vehicle');
+    }
     relief.splits += serviceSplits;
     relief.notes.push(...serviceNotes);
     // A split changes the question: each resulting tail is its own DRIVER's day, so it must be
@@ -2353,7 +2628,7 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
             autoBreak.placed += planned.placed;
             autoBreak.rests += Number(planned.rests) || 0;
             let changed = planned.placed > 0 || planned.rests > 0;
-            const again = splitBlocksForRelief(blocks, limits, {
+            const again = splitBlocksForRelief(blocks, reliefLimits, {
                 serviceMode: built.serviceMode,
                 stopLabel: options.stopLabel
             });
@@ -2366,7 +2641,11 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
             // A block may still owe TWO lunches with only ONE end stop to take them at. Moving a
             // departure cannot create a second distinct stand, so the only legal answer is another
             // bus: split at the last boundary whose head needs one lunch, then re-plan both tails.
-            const lunch = splitBlocksForLunch(blocks, route, limits);
+            // A rest-aware plan can take a second lunch from a second stand at the same end stop:
+            // the bus calls there twice, and two separate calls are two stands. Splitting the bus
+            // for a second STOP would add a vehicle the owner did not need, so the block splitter
+            // that exists only for one-stand/two-lunch days is not run on this path.
+            const lunch = restAware ? { blocks, splits: 0 } : splitBlocksForLunch(blocks, route, limits);
             if (lunch.splits) {
                 changed = true;
                 blocks = lunch.blocks;

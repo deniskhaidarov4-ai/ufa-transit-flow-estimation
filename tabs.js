@@ -1495,6 +1495,7 @@ export function buildVehicleRows(data) {
             try {
                 report = dutyReport(route, route.service, state.dutyRules || {}, {
                     dayTypeId: state.activeDayTypeId,
+                    routeKey: `${opKey}||${routeKey}`,
                     stopLabel: (id) => stopName(id)
                 });
             } catch (e) {

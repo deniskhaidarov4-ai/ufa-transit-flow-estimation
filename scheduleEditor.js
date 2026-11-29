@@ -471,7 +471,8 @@ function renderSchedule(draft) {
     let shiftReport = null;
     try {
         shiftReport = dutyReport(entry.route, svc, state.dutyRules || {}, {
-            dayTypeId: state.activeDayTypeId
+            dayTypeId: state.activeDayTypeId,
+            routeKey: `${entry.opKey}||${entry.routeKey}`
         });
         if (shiftReport && Array.isArray(shiftReport.runs)) shiftRuns = shiftReport.runs.length;
     } catch (error) {

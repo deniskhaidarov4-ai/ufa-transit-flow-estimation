@@ -312,6 +312,18 @@ const PAYLOAD_MIGRATIONS = {
         if (!payload || typeof payload !== 'object') return payload;
         splitRouteBoundaries(payload.operators);
         return payload;
+    },
+    // v23 -> v24: rest stops become a saved rule. The field is ADDITIVE and defaults to null,
+    // which is the owner's default (every route's end stops). A workspace that never opened the
+    // duty editor keeps null; an explicit list or per-route map is repaired by
+    // normalizeDutyRules() on load. No timetable, block or duty number moves.
+    23: (payload) => {
+        if (!payload || typeof payload !== 'object') return payload;
+        if (payload.dutyRules && typeof payload.dutyRules === 'object' && !Array.isArray(payload.dutyRules)
+            && !('restStops' in payload.dutyRules)) {
+            payload.dutyRules.restStops = null;
+        }
+        return payload;
     }
 };
 
@@ -652,6 +664,17 @@ export function repairRouteBoundaries(operators) {
  * invisible to a reader — all three mean "no figures typed yet, use the engine's uncalibrated
  * defaults" — and inventing a block would make an old workspace claim rules.
  */
+function restStopsForSave(raw, known) {
+    if (raw === null || raw === undefined) return null;
+    if (Array.isArray(raw)) return raw.filter(known);
+    if (typeof raw !== 'object') return null;
+    const out = {};
+    for (const key of Object.keys(raw)) {
+        if (Array.isArray(raw[key])) out[String(key)] = raw[key].filter(known);
+    }
+    return out;
+}
+
 export function normalizeDutyRules(raw, allowedStopIds = null) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
     const rules = normalizeRules(raw);
@@ -676,7 +699,11 @@ export function normalizeDutyRules(raw, allowedStopIds = null) {
         secondLunchAfterMin: rules.secondLunchAfterMin,
         // 2. The relief stops: where a change of driver may happen. Filtered to stops that exist on
         //    some route, and the ONLY stop list a duty has (schema 21).
-        reliefStops
+        reliefStops,
+        // 3. The rest stops (schema 24): where a split shift may take its off-duty rest. `null` is
+        //    the owner's default (the end stops of each route); an array is a legacy flat list; a
+        //    per-route map keeps each route's own list, including an explicit empty one.
+        restStops: restStopsForSave(rules.restStops, known)
         // RETIRED, NOT WRITTEN (schema 20): maxDutyMin, breakMin, breakAfterMin, maxGapMin. v17-v19
         // carried them for byte-shape stability while duties.js already ignored them; the panel
         // prints no row for any of them, so a stored key would be a field that lies about being a

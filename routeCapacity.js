@@ -392,7 +392,10 @@ export function buildRouteCapacity(opKey, routeKey, od) {
     // are both true, and this report must name the same runs the duty view shows.
     let shift = null;
     try {
-        const shiftReport = dutyReport(route, spec, state.dutyRules || {}, { dayTypeId: state.activeDayTypeId });
+        const shiftReport = dutyReport(route, spec, state.dutyRules || {}, {
+            dayTypeId: state.activeDayTypeId,
+            routeKey: `${opKey}||${routeKey}`
+        });
         if (shiftReport && Array.isArray(shiftReport.blocks) && shiftReport.blocks.length) {
             shift = {
                 vehicles: shiftReport.vehicles,
