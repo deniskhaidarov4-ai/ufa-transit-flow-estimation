@@ -3224,9 +3224,9 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
                 const minutes = offenders.map(entry => Number(entry.last.endMinute)).sort((a, b) => a - b);
                 const firstMinute = minutes[0];
                 const lastMinute = minutes[minutes.length - 1];
-                const when = firstMinute === lastMinute ? clock(firstMinute) : `${clock(firstMinute)}–${clock(lastMinute)}`;
+                const when = firstMinute === lastMinute ? `at ${clock(firstMinute)}` : `between ${clock(firstMinute)}–${clock(lastMinute)}`;
                 const verb = names.length === 1 ? 'finishes' : 'finish';
-                basicWarnings.push(`${who} ${verb} at ${stopText} between ${when} because the next call at the ending boundary would pass the ${label} (${clock(latestEndMinute)}). The fixed fleet is kept; ${open ? 'end the day later, extend the shift rules, or move E to this stop' : 'end the day later or move E to this stop'}.`);
+                basicWarnings.push(`${who} ${verb} at ${stopText} ${when} because the next call at the ending boundary would pass the ${label} (${clock(latestEndMinute)}). The fixed fleet is kept; ${open ? 'end the day later, extend the shift rules, or move E to this stop' : 'end the day later or move E to this stop'}.`);
             }
         }
         const startIds = new Set((Array.isArray(route.startBoundaries) ? route.startBoundaries : []).map(String));
