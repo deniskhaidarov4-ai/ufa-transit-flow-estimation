@@ -177,7 +177,7 @@
 
 import { state } from './state.js';
 import { resolveService } from './operatingModel.js';
-import { expandDepartures, primaryStartBoundary, primaryEndBoundary } from './serviceSchedule.js';
+import { expandDepartures, normalizeService, primaryStartBoundary, primaryEndBoundary, MIN_HEADWAY_MIN } from './serviceSchedule.js';
 import { buildRouteProfile } from './routeProfile.js';
 import { routeDwell, endStopIds } from './stopDwell.js';
 
@@ -587,6 +587,124 @@ function emptyRuns(reason, window) {
     };
 }
 
+function clockText(minute) {
+    const m = Math.round(Number(minute) || 0);
+    return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+}
+
+/**
+ * Peak-heavy Basic bands: the selected segment is the segment the planner wants served BEST, not
+ * the worst-served one. The base interval still runs the whole route; this helper fills the gaps
+ * AT that segment with short-turn runs between the enclosing starting and ending boundaries.
+ *
+ * A short-turn is only proposed from a declared S boundary to a declared E boundary, never from an
+ * ordinary end stop: a block may not begin where no starting boundary exists (the owner's earlier
+ * rule). When the marks cannot enclose the segment, the helper says which marks are missing rather
+ * than inventing an illegal shift.
+ */
+function basicPeakShortTurns(spec, entries, timeline, refs, options = {}) {
+    const svc = normalizeService(spec);
+    const out = { extras: [], bands: [], warnings: [] };
+    if (svc.mode !== 'basic' || !svc.peakBands.length) return out;
+    const span = options.span;
+    if (!Array.isArray(span) || !Number.isFinite(span[0]) || !Number.isFinite(span[1])) return out;
+    const fleet = Math.max(1, Number(svc.fleetSize) || 1);
+    const startSet = boundaryIndexSet(options.route, 'startBoundaries');
+    const endSet = boundaryIndexSet(options.route, 'endBoundaries');
+    const lastRef = refs.length - 1;
+    const focusRows = [];
+    for (let index = 0; index < svc.peakBands.length; index++) {
+        const band = svc.peakBands[index];
+        const summary = {
+            index, from: band.from, to: band.to, headwayMin: band.headwayMin,
+            legKey: band.legKey, fromStopId: null, toStopId: null, startStopId: null, endStopId: null,
+            extras: 0
+        };
+        out.bands.push(summary);
+        if (!band.legKey) continue;
+        const [focusFrom, focusTo] = String(band.legKey).split('||');
+        let focusIndex = -1;
+        for (let i = 0; i < lastRef; i++) {
+            if (String(refs[i].id) === focusFrom && String(refs[i + 1].id) === focusTo) {
+                focusIndex = i;
+                break;
+            }
+        }
+        if (focusIndex < 0) {
+            out.warnings.push('Peak period ' + clockText(band.from) + '-' + clockText(band.to)
+                + ': the selected segment is not in this route any more, so it cannot be short-turned.');
+            continue;
+        }
+        summary.fromStopId = focusFrom;
+        summary.toStopId = focusTo;
+        let startIndex = null;
+        for (let i = focusIndex; i >= 0; i--) {
+            if (startSet.has(i)) { startIndex = i; break; }
+        }
+        let endIndex = null;
+        for (let i = focusIndex + 1; i <= lastRef; i++) {
+            if (endSet.has(i)) { endIndex = i; break; }
+        }
+        if (startIndex == null || endIndex == null || endIndex <= startIndex) {
+            out.warnings.push('Peak period ' + clockText(band.from) + '-' + clockText(band.to)
+                + ': ' + (refs[focusIndex].id) + ' → ' + (refs[focusIndex + 1].id)
+                + ' needs an S boundary before it and an E boundary after it before a short-turn can start and end there.');
+            continue;
+        }
+        summary.startStopId = refs[startIndex].id;
+        summary.endStopId = refs[endIndex].id;
+        const focusOffset = Number(timeline[focusIndex].departMinute) - Number(timeline[0].departMinute);
+        const startOffset = Number(timeline[focusIndex].departMinute) - Number(timeline[startIndex].departMinute);
+        const endAfterFocus = Number(timeline[endIndex].arriveMinute) - Number(timeline[focusIndex].departMinute);
+        const shortCycle = Number(timeline[endIndex].arriveMinute) - Number(timeline[startIndex].departMinute);
+        const needed = Math.ceil((shortCycle * 2) / Math.max(MIN_HEADWAY_MIN, band.headwayMin) - 1e-9);
+        if (needed > fleet) {
+            out.warnings.push('Peak period ' + clockText(band.from) + '-' + clockText(band.to)
+                + ': a ' + band.headwayMin + '-min short-turn from ' + refs[startIndex].id + ' to ' + refs[endIndex].id
+                + ' needs about ' + needed + ' vehicles, but the fleet has ' + fleet + '. The base interval is kept.');
+            continue;
+        }
+        const basePassages = entries
+            .map(entry => entry.minute + focusOffset)
+            .filter(minute => minute >= band.from - 1e-9 && minute < band.to + 1e-9)
+            .sort((a, b) => a - b);
+        const passages = [];
+        let cursor = band.from;
+        for (const passage of basePassages) {
+            if (passage < cursor - 0.001) continue;
+            while (passage - cursor > band.headwayMin + 0.001) {
+                passages.push(cursor + band.headwayMin);
+                cursor += band.headwayMin;
+            }
+            cursor = passage;
+        }
+        while (cursor + band.headwayMin < band.to - 0.001) {
+            passages.push(cursor + band.headwayMin);
+            cursor += band.headwayMin;
+        }
+        for (const passage of passages) {
+            const departure = passage - startOffset;
+            const arrival = passage + endAfterFocus;
+            if (departure < span[0] - 1e-9 || arrival > span[1] + 1e-9) continue;
+            focusRows.push({ bandIndex: index, startIndex, endIndex, focusIndex, passage, departure, arrival });
+        }
+        summary.extras = focusRows.filter(row => row.bandIndex === index).length;
+    }
+    // Two overlapping bands can ask for the same minute twice. Keep one short-turn per start minute.
+    const seen = new Set();
+    for (const row of focusRows) {
+        const key = row.startIndex + ':' + Math.round(row.departure * 10);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.extras.push(row);
+    }
+    // The panel prints the number actually planned, after overlapping bands were deduplicated.
+    for (const band of out.bands) {
+        band.extras = out.extras.filter(row => row.bandIndex === band.index).length;
+    }
+    return out;
+}
+
 /**
  * One run per departure, timed from the route's own profile and standing time.
  *
@@ -708,11 +826,38 @@ export function buildRuns(route, service, options = {}) {
         : (Array.isArray(resolved.spec.span)
             ? resolved.spec.span.map(Number).filter(Number.isFinite)
             : null);
+    // The stored span ends at the LAST ARRIVAL AT AN ENDING BOUNDARY, not at the route's last
+    // stop: a route a→b→c→b→a with E at b must keep the 07:05 call at b even though the bus could
+    // continue to a. Find that index once, from the primary ending boundary.
+    const serviceEndId = generated ? primaryEndBoundary(route) : null;
+    let serviceEndIndex = refs.length - 1;
+    if (serviceEndId != null) {
+        for (let i = refs.length - 1; i >= 0; i--) {
+            if (String(refs[i].id) === String(serviceEndId)) { serviceEndIndex = i; break; }
+        }
+    }
+    // A blank Basic end reaches the end of the latest band, then one more real E-boundary call:
+    // the owner's rule is "at least the E-boundary that comes first after the latest band". The
+    // band minute alone can cut the last call that would have arrived there, so extend the span to
+    // the first primary-ending-boundary arrival at or after it. A shift-rule shortfall is still
+    // only a warning (basicPlan), never a silent shortening.
+    if (generated && serviceSpan && Number.isFinite(serviceSpan[1])
+        && resolved.spec.mode === 'basic' && resolved.spec.spanEndOpen) {
+        const bandEnds = (resolved.spec.peakBands || []).map(band => Number(band.to)).filter(Number.isFinite);
+        const bandEnd = bandEnds.length ? Math.max(...bandEnds) : null;
+        if (bandEnd != null && serviceEndIndex > 0) {
+            const endOffset = timelineFor(0)[serviceEndIndex].arriveMinute;
+            const nextSlot = expanded.out.find(minute => minute + endOffset >= bandEnd - 1e-9);
+            if (Number.isFinite(nextSlot)) {
+                serviceSpan[1] = Math.max(serviceSpan[1], nextSlot + endOffset);
+            }
+        }
+    }
     if (generated && serviceSpan && Number.isFinite(serviceSpan[1])) {
         const endLimit = serviceSpan[1];
         const fitting = chosen.filter((entry) => {
             const times = timelineFor(entry.minute);
-            return times[times.length - 1].arriveMinute <= endLimit + 1e-9;
+            return times[serviceEndIndex].arriveMinute <= endLimit + 1e-9;
         });
         if (!fitting.length) {
             return emptyRuns('the service window ends before the route can complete a run, so there is no last arrival inside it', window);
@@ -730,6 +875,40 @@ export function buildRuns(route, service, options = {}) {
         controlIndices.push(...[...controls].sort((a, b) => a - b));
     }
     const runs = [];
+    const baseTimeline = timelineFor(0);
+    const makeRun = (times, startIndex, endIndex, tripIndex, extra = {}) => {
+        if (!times.length || !(endIndex > startIndex)) return null;
+        // Exclude the dwell at the run's own end stop: that stand is the turnaround, exactly as it
+        // is for a full-route run, not minutes inside the journey.
+        const runStanding = times.slice(1, -1).reduce((sum, stop) => sum + (Number(stop.dwellMin) || 0), 0);
+        const runLegs = legMinutes.slice(startIndex, endIndex);
+        const runKm = legKm.slice(startIndex, endIndex);
+        const runTravel = runLegs.reduce((sum, minutes) => sum + (Number(minutes) || 0), 0);
+        const run = {
+            id: `R${runs.length + 1}`,
+            // A departure is ONE trip, even when the route turns it into several legs. Basic's
+            // fleet is dealt whole trips, never half-trips that would start a bus at the far end.
+            tripIndex,
+            startStopId: times[0].stopId,
+            endStopId: times[times.length - 1].stopId,
+            startMinute: times[0].departMinute,
+            // The bus reaches its end stop after this run's own path and standing. It does not
+            // include the stand at that end stop: that is turnaroundMinutes.
+            endMinute: times[times.length - 1].arriveMinute,
+            driveMinutes: runTravel,
+            // Distance is the sum of the profile links this leg covers. It is a RUN figure so a
+            // block, a duty and a vehicle can all be read without a second route calculation.
+            distanceKm: runKm.reduce((sum, km) => sum + (Number(km) || 0), 0),
+            standingMinutes: runStanding,
+            turnaroundMinutes: turnaroundAt(route, times[times.length - 1].stopId),
+            stopTimes: times,
+            legMinutes: runLegs,
+            legKm: runKm,
+            ...extra
+        };
+        runs.push(run);
+        return run;
+    };
     chosen.forEach((entry, tripIndex) => {
         const full = timelineFor(entry.minute);
         const spans = generated
@@ -743,36 +922,32 @@ export function buildRuns(route, service, options = {}) {
             // this, shifting a later leg for a lunch also moves the earlier leg's last stop, so the
             // run's endMinute and its own stop list disagree and the stand disappears from the duty.
             const times = full.slice(startIndex, endIndex + 1).map(stop => ({ ...stop }));
-            if (!times.length) continue;
-            // Exclude the dwell at the run's own end stop: that stand is the turnaround, exactly as it
-            // is for a full-route run, not minutes inside the journey.
-            const runStanding = times.slice(1, -1).reduce((sum, stop) => sum + (Number(stop.dwellMin) || 0), 0);
-            const runLegs = legMinutes.slice(startIndex, endIndex);
-            const runKm = legKm.slice(startIndex, endIndex);
-            const runTravel = runLegs.reduce((sum, minutes) => sum + (Number(minutes) || 0), 0);
-            runs.push({
-                id: `R${runs.length + 1}`,
-                // A departure is ONE trip, even when the route turns it into several legs. Basic's
-                // fleet is dealt whole trips, never half-trips that would start a bus at the far end.
-                tripIndex,
-                startStopId: times[0].stopId,
-                endStopId: times[times.length - 1].stopId,
-                startMinute: times[0].departMinute,
-                // The bus reaches its end stop after this run's own path and standing. It does not
-                // include the stand at that end stop: that is turnaroundMinutes.
-                endMinute: times[times.length - 1].arriveMinute,
-                driveMinutes: runTravel,
-                // Distance is the sum of the profile links this leg covers. It is a RUN figure so a
-                // block, a duty and a vehicle can all be read without a second route calculation.
-                distanceKm: runKm.reduce((sum, km) => sum + (Number(km) || 0), 0),
-                standingMinutes: runStanding,
-                turnaroundMinutes: turnaroundAt(route, times[times.length - 1].stopId),
-                stopTimes: times,
-                legMinutes: runLegs,
-                legKm: runKm
-            });
+            makeRun(times, startIndex, endIndex, tripIndex);
         }
     });
+    // PEAK-ONLY SHORT TURNS. A segment band is a promise about THAT segment, not the whole route.
+    // The base departures above still run end to end; these runs fill the segment's peak interval
+    // between the enclosing S and E boundaries, so the other sections keep the base frequency.
+    const peak = basicPeakShortTurns(resolved.spec, chosen, baseTimeline, refs, {
+        route,
+        span: serviceSpan
+    });
+    let nextTripIndex = chosen.length;
+    for (const row of peak.extras) {
+        const shift = row.passage - Number(baseTimeline[row.focusIndex].departMinute);
+        const times = baseTimeline.slice(row.startIndex, row.endIndex + 1).map(stop => ({
+            ...stop,
+            arriveMinute: Number(stop.arriveMinute) + shift,
+            departMinute: Number(stop.departMinute) + shift
+        }));
+        // A short-turn begins at the boundary, not during the standing it would have had on the
+        // incoming full run: the driver's clock starts when the bus leaves.
+        times[0].arriveMinute = times[0].departMinute;
+        makeRun(times, row.startIndex, row.endIndex, nextTripIndex++, {
+            shortTurn: true,
+            peakBandIndex: row.bandIndex
+        });
+    }
     if (!runs.length) return emptyRuns('every run ends at or before the stop it starts from, so none has a journey', window);
 
     return {
@@ -788,6 +963,7 @@ export function buildRuns(route, service, options = {}) {
         serviceMode: resolved.spec.mode || null,
         departuresPerDay: expanded.out.length,
         serviceSpan,
+        serviceSpanOpen: resolved.spec.mode === 'basic' && resolved.spec.spanEndOpen === true,
         // Basic is the one mode whose vehicle count is an INPUT, not the block count that falls out
         // of chaining. The report carries it so a plan that cannot use exactly that many buses can
         // say so instead of quietly parking one or adding a spare.
@@ -801,6 +977,8 @@ export function buildRuns(route, service, options = {}) {
         // panel that owns those inputs. The shift plan adds only what IT had to do, so merging the
         // two lists cannot print the same peak warning twice at two rounded cycle lengths.
         basicWarnings: [],
+        basicPeakBands: peak.bands,
+        basicPeakWarnings: peak.warnings,
         reason: null
     };
 }
@@ -1933,9 +2111,19 @@ export function buildDuties(blocks, rules = {}, options = {}) {
                 }
             }
             if (!best) {
-                best = newDuty(row.block);
-                best.workMin = 0;
-                planned.push(best);
+                // With no designated relief point, a driver cannot hand this bus over. Opening a
+                // second duty on the SAME block is the fault the owner reported (multiple duties in
+                // one block with no relief stop). Keep the run on the block's existing duty and let
+                // the overrun show in the verdict; the only legal alternative is another vehicle,
+                // which splitBlocksForRelief() has already decided before this pass.
+                if (limits.reliefStops.length === 0) {
+                    best = planned.find(duty => duty.blockIds.includes(row.block.id)) || null;
+                }
+                if (!best) {
+                    best = newDuty(row.block);
+                    best.workMin = 0;
+                    planned.push(best);
+                }
             }
             const gap = best.parts.length ? Number(row.piece.startMinute) - Number(best.endMinute) : 0;
             absorb(best, row.block, row.piece, gap);
@@ -2853,6 +3041,7 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
             window: built.window,
             basicFleetSize: built.basicFleetSize || null,
             basicWarnings: Array.isArray(built.basicWarnings) ? built.basicWarnings.slice() : [],
+            basicPeakBands: Array.isArray(built.basicPeakBands) ? built.basicPeakBands.slice() : [],
             verdict: { ok: false, reasons: [built.reason] },
             provenance: reportProvenance(built, limits)
         };
@@ -2994,7 +3183,10 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
     // Basic promises EXACTLY the vehicle count the planner typed. Splits are suppressed above, so
     // this is normally an equality; if the service day is too short to keep every bus busy, say so
     // rather than printing fewer vehicles and leaving the planner to discover it in Fleet.
-    const basicWarnings = Array.isArray(built.basicWarnings) ? built.basicWarnings.slice() : [];
+    const basicWarnings = [
+        ...(Array.isArray(built.basicWarnings) ? built.basicWarnings : []),
+        ...(Array.isArray(built.basicPeakWarnings) ? built.basicPeakWarnings : [])
+    ];
     const exactFleetWanted = built.basicFleetSize || built.exactFleetSize;
     if (exactFleetWanted && blocks.length !== exactFleetWanted) {
         const label = built.serviceMode === 'basic' ? 'Basic' : 'Fleet';
@@ -3013,11 +3205,28 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
             return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
         };
         if (endIds.size && Number.isFinite(latestEndMinute)) {
+            const open = built.serviceSpanOpen === true;
+            const label = open ? 'planned service end' : 'requested service end';
+            const offenders = [];
             for (const block of blocks) {
                 const last = block.runs && block.runs[block.runs.length - 1];
-                if (last && !endIds.has(String(last.endStopId))) {
-                    basicWarnings.push(`${block.id} finishes at ${last.endStopId} at ${clock(last.endMinute)} because the next call at the ending boundary would pass the requested service end (${clock(latestEndMinute)}). The fixed fleet is kept; end the day later or move E to this stop.`);
-                }
+                if (last && !endIds.has(String(last.endStopId))) offenders.push({ block, last });
+            }
+            if (offenders.length) {
+                const names = offenders.map(entry => entry.block.id);
+                const who = names.length <= 3
+                    ? names.join(', ')
+                    : `${names.slice(0, 3).join(', ')} and ${names.length - 3} more blocks`;
+                const stops = [...new Set(offenders.map(entry => entry.last.endStopId))];
+                const stopText = stops.length === 1
+                    ? stops[0]
+                    : `${stops.slice(0, 2).join(' and ')}${stops.length > 2 ? ` and ${stops.length - 2} more stops` : ''}`;
+                const minutes = offenders.map(entry => Number(entry.last.endMinute)).sort((a, b) => a - b);
+                const firstMinute = minutes[0];
+                const lastMinute = minutes[minutes.length - 1];
+                const when = firstMinute === lastMinute ? clock(firstMinute) : `${clock(firstMinute)}–${clock(lastMinute)}`;
+                const verb = names.length === 1 ? 'finishes' : 'finish';
+                basicWarnings.push(`${who} ${verb} at ${stopText} between ${when} because the next call at the ending boundary would pass the ${label} (${clock(latestEndMinute)}). The fixed fleet is kept; ${open ? 'end the day later, extend the shift rules, or move E to this stop' : 'end the day later or move E to this stop'}.`);
             }
         }
         const startIds = new Set((Array.isArray(route.startBoundaries) ? route.startBoundaries : []).map(String));
@@ -3129,8 +3338,10 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
         engineCuts,
         serviceSource: built.serviceSource,
         serviceMode: built.serviceMode,
+        serviceSpan: Array.isArray(built.serviceSpan) ? built.serviceSpan.slice() : null,
         basicFleetSize: built.basicFleetSize || null,
         basicWarnings,
+        basicPeakBands: Array.isArray(built.basicPeakBands) ? built.basicPeakBands.slice() : [],
         verdict,
         provenance: reportProvenance(built, limits)
     };

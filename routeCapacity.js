@@ -298,7 +298,7 @@ export function buildRouteCapacity(opKey, routeKey, od, options = {}) {
     }
 
     const cycleMinutes = clockTrack.cycleMinutes;
-    const expanded = expandDepartures(spec, { cycleMinutes });
+    const expanded = expandDepartures(spec, { cycleMinutes, rules: state.dutyRules || null });
     if (expanded.needsCycle) {
         return {
             available: false, routeKey,

@@ -221,8 +221,10 @@ export function normalizeService(raw) {
     const svc = (raw && typeof raw === 'object') ? raw : {};
     const mode = SERVICE_MODES.includes(svc.mode) ? svc.mode : 'headway';
 
+    // Do NOT map a null end through Number(): Number(null) is 0, which would turn "blank" into a
+    // finite 00:00 and make the open-end flag look false to everything downstream.
     const rawSpan = Array.isArray(svc.span) && svc.span.length === 2
-        ? svc.span.map(Number)
+        ? [Number(svc.span[0]), svc.span[1] == null ? null : Number(svc.span[1])]
         : null;
     const basicOpenEnd = mode === 'basic' && (!rawSpan || rawSpan[1] == null || !Number.isFinite(rawSpan[1]));
     let span = rawSpan
@@ -369,12 +371,24 @@ function basicEffectiveSpan(service, context = {}) {
     const start = svc.span[0];
     if (!svc.spanEndOpen) return svc.span.slice();
     const wall = basicWallMinutes(context.rules || {});
-    return [start, Math.min(MINUTES_PER_DAY, start + wall)];
+    // A derived end must never fall inside a declared time band. The owner's rule: at least the
+    // end of the latest band (and then to the first ending boundary after it, which buildRuns
+    // applies). If the shift rules cannot cover that spread, basicPlan warns; the planner may need
+    // a rest period or a designated relief stop. The day is not silently shortened under the band.
+    const latestBandEnd = svc.peakBands.length ? Math.max(...svc.peakBands.map(band => band.to)) : 0;
+    const wallEnd = start + wall;
+    const end = Math.max(wallEnd, latestBandEnd);
+    return [start, Math.min(MINUTES_PER_DAY, end)];
 }
 
 function basicTargetHeadway(service, minute, baseHeadway) {
     const svc = normalizeService(service);
     for (const band of svc.peakBands) {
+        // A segment band is NOT a whole-route promise. It is served by short-turn runs at the
+        // segment (duties.js), while every other section keeps the base interval. Applying it to
+        // every departure would demand the whole route's fleet at the peak interval -- exactly the
+        // reading the owner corrected.
+        if (band.legKey) continue;
         if (minute >= band.from && minute < band.to) return Math.max(baseHeadway, band.headwayMin);
     }
     return baseHeadway;
@@ -391,16 +405,28 @@ export function basicPlan(service, context = {}) {
         warnings.push('The route cycle time is not known yet, so the interval cannot be tied to the vehicle count.');
     }
     for (const band of svc.peakBands) {
+        // A segment band is served by a short-turn run AT the segment (duties.js). It does NOT
+        // promise the whole route that interval, so the old "add N buses to cover every trip"
+        // warning is wrong there. Keep it only for a whole-route band.
+        if (band.legKey) continue;
         const need = lowest == null ? null : Math.ceil(cycle / Math.max(MIN_HEADWAY_MIN, band.headwayMin) - 1e-9);
         if (need != null && need > (svc.fleetSize || 1)) {
             const from = minutesToTime(band.from);
             const to = minutesToTime(band.to);
-            warnings.push(`${from}-${to} asks for every ${band.headwayMin} min, but ${svc.fleetSize || 1} vehicle${(svc.fleetSize || 1) === 1 ? '' : 's'} on a ${Math.round(cycle)}-min cycle cannot beat ${lowest.toFixed(1)} min. Add ${need - (svc.fleetSize || 1)} vehicle${need - (svc.fleetSize || 1) === 1 ? '' : 's'} to run it.`);
+            warnings.push(`${from}-${to} asks for every ${band.headwayMin} min on the whole route, but ${svc.fleetSize || 1} vehicle${(svc.fleetSize || 1) === 1 ? '' : 's'} on a ${Math.round(cycle)}-min cycle cannot beat ${lowest.toFixed(1)} min. Add ${need - (svc.fleetSize || 1)} vehicle${need - (svc.fleetSize || 1) === 1 ? '' : 's'} to run it.`);
         }
     }
     const ruleEnd = basicEffectiveSpan(svc, context)[1];
-    if (!svc.spanEndOpen && ruleEnd > span[0] + basicWallMinutes(context.rules || {}) + 1e-9) {
-        warnings.push(`The last shift cannot stay out until ${minutesToTime(ruleEnd)} on ${svc.fleetSize || 1} vehicle${(svc.fleetSize || 1) === 1 ? '' : 's'} under the shift rules; the latest end this fleet can reach is ${minutesToTime(Math.round(span[0] + basicWallMinutes(context.rules || {})))}. Shorten the day, add vehicles, or designate relief stops.`);
+    const wallEnd = span[0] + basicWallMinutes(context.rules || {});
+    if (!svc.spanEndOpen && ruleEnd > wallEnd + 1e-9) {
+        warnings.push(`The last shift cannot stay out until ${minutesToTime(ruleEnd)} on ${svc.fleetSize || 1} vehicle${(svc.fleetSize || 1) === 1 ? '' : 's'} under the shift rules; the latest end this fleet can reach is ${minutesToTime(Math.round(wallEnd))}. Shorten the day, add vehicles, or designate relief stops.`);
+    }
+    // A blank end is derived, not requested. It must at least reach the end of the latest time
+    // band. If the shift rules stop the day sooner, say so ONCE, here, instead of pretending the
+    // derived minute was a value the planner typed.
+    const latestBandEnd = svc.peakBands.length ? Math.max(...svc.peakBands.map(band => band.to)) : null;
+    if (svc.spanEndOpen && latestBandEnd != null && latestBandEnd > wallEnd + 1e-9) {
+        warnings.push(`The latest time band ends at ${minutesToTime(latestBandEnd)}, but the shift rules from ${minutesToTime(span[0])} allow only until ${minutesToTime(Math.round(wallEnd))}. The day is planned past the shift-rule end so the last band and its following E-boundary call are served; the duty report will show the shift overrun. Apply a rest period or designate a relief stop if the band must be served to ${minutesToTime(latestBandEnd)}.`);
     }
     const out = [];
     if (span[1] > span[0]) {

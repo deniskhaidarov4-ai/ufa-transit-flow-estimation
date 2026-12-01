@@ -413,9 +413,7 @@ function reliefPickerHtml(draft, context) {
         : '';
     // Folded until somebody opens it: the checklist can be long, and the limits above it are what a
     // planner comes here to change.
-    return `<details class="duty-relief"${chosen ? ' open' : ''} style="margin-top:8px;">
-        <summary style="cursor:pointer;font-weight:600;">Relief stops — where a driver can change
-            (<span id="dutyReliefCount">${chosen} of ${choices.length} relief points chosen</span>)</summary>
+    return `<div>
         <div class="hint small" style="margin-top:4px;">
             A designated <b>end stop</b> or a <b>starting/ending boundary</b> can be a relief stop — the mark alone does not
             make it one. A change also needs a stand the timetable already gives at that stop: a lunch
@@ -432,7 +430,7 @@ function reliefPickerHtml(draft, context) {
             than handing the same bus over at a stop nobody nominated.
         </div>
         ${others}
-    </details>`;
+    </div>`;
 }
 
 function restPickerHtml(draft, context) {
@@ -462,9 +460,7 @@ function restPickerHtml(draft, context) {
         ? `<div class="hint small" style="margin-top:2px;">${plural(otherCount, 'other route', 'other routes')}
              keep their own rest lists; this checklist changes only this route.</div>`
         : '';
-    return `<details class="duty-relief"${chosen ? ' open' : ''} style="margin-top:8px;">
-        <summary style="cursor:pointer;font-weight:600;">Rest allowed stops — where a split shift may rest
-            (<span id="dutyRestCount">${chosen} of ${choices.length} stops chosen</span>)</summary>
+    return `<div>
         <div class="hint small" style="margin-top:4px;">
             The default is <b>every end stop</b> of this route. A mid-route stop can also be chosen: the run
             is then two shortened runs — <b>end stop → rest stop</b> and <b>rest stop → end stop</b> — split
@@ -479,7 +475,7 @@ function restPickerHtml(draft, context) {
             Untick a stop to forbid a rest there. An explicit empty list means no split shift at all on this route.
         </div>
         ${others}
-    </details>`;
+    </div>`;
 }
 
 function dutiesTableHtml(report, selectedDutyId = null, route = null) {
@@ -991,6 +987,9 @@ function renderDuties(draft, context, extras) {
         ? 'Saved in this workspace: <b>every number below</b> — the eleven shift rules — plus the relief stops. The verdict beside each one is the engine\'s own, for the value you see; <b>uncalibrated</b>, as no figure here is an agreement with the department.'
         : 'Nothing has been saved into this workspace yet: every number below is the <b>engine\'s 2.5.0 defaults</b>, and a figure is saved with the workspace the first time a planner changes one. All of it is a placeholder until the department supplies its figures.';
 
+    const reliefPoints = (context.reliefChoices || []).filter(choice => choice.isEndStop || choice.isBoundary);
+    const reliefChosen = reliefPoints.filter(choice => draft.reliefStops.includes(choice.id)).length;
+    const restChosen = (context.reliefChoices || []).filter(choice => draft.restStops.includes(choice.id)).length;
     const rulesBlock = `<details class="capacity-block" style="margin-bottom:8px;">
         <summary class="capacity-head" style="cursor:pointer;">
             <span class="capacity-title">Shift rules</span>
@@ -1000,11 +999,30 @@ function renderDuties(draft, context, extras) {
         <div class="hint small" style="margin:2px 0 4px;">${source}</div>
         <div id="dutyRuleSourceHost" class="hint small" style="margin:0 0 4px;">${escapeHtml(ruleSourceLine(draft.values))}</div>
         ${rulesTableHtml(draft.values)}
-        <div class="metric-label" style="margin-top:8px;">Relief stops (end stops and starting/ending boundaries)</div>
-        ${reliefPickerHtml(draft, context)}
-        <div class="metric-label" style="margin-top:8px;">Rest allowed stops (split shift)</div>
-        ${restPickerHtml(draft, context)}
         <div id="dutyAdvisoryHost">${advisoriesHtml(draft.values)}</div>
+    </details>`;
+
+    // The stop selectors are not shift rules: a relief point is where a driver may hand a bus over,
+    // and a rest stop is where a split shift may pause. They stay OUTSIDE the Shift rules fold and
+    // each stays folded by default, so opening the rules does not dump two long stop lists on the
+    // planner (owner, 2026-02-24).
+    const stopPickersBlock = `<details class="capacity-block duty-relief" style="margin-bottom:8px;">
+        <summary class="capacity-head" style="cursor:pointer;">
+            <span class="capacity-title">Relief stops</span>
+            <span id="dutyReliefCount" class="pattern-badge dim">${reliefChosen} of ${reliefPoints.length} relief points chosen</span>
+            <span class="pattern-badge dim" title="Fold or unfold this section; the ticks stay applied while folded">fold</span>
+        </summary>
+        <div class="hint small" style="margin:2px 0 4px;">A relief point is where a driver may hand the bus to another driver. With none chosen, one block is one driver's day.</div>
+        ${reliefPickerHtml(draft, context)}
+    </details>
+    <details class="capacity-block duty-relief" style="margin-bottom:8px;">
+        <summary class="capacity-head" style="cursor:pointer;">
+            <span class="capacity-title">Rest allowed stops (split shift)</span>
+            <span id="dutyRestCount" class="pattern-badge dim">${restChosen} of ${(context.reliefChoices || []).length} stops chosen</span>
+            <span class="pattern-badge dim" title="Fold or unfold this section; the ticks stay applied while folded">fold</span>
+        </summary>
+        <div class="hint small" style="margin:2px 0 4px;">A rest stop lets the SAME driver pause and continue on the same bus. It does not authorise a driver change.</div>
+        ${restPickerHtml(draft, context)}
     </details>`;
 
     const dayType = state.activeDayTypeId
@@ -1020,7 +1038,7 @@ function renderDuties(draft, context, extras) {
             ${escapeHtml(context.windowView.clock)}${context.window ? '' : ' (no period is selected)'}
         </div>`;
 
-    return `${rulesBlock}
+    return `${rulesBlock}${stopPickersBlock}
     <div class="capacity-block">
         ${head}
         <div id="dutyPlanHost">${planSectionHtml(context, extras)}</div>
@@ -1189,6 +1207,10 @@ export function openDutyEditor(options = {}) {
             paintLive(ui.body, draft, context, extras);
             return;
         }
+        // A control INSIDE a selectable row must own its click. Re-rendering the row on the same
+        // click that opens a native <select> closes the dropdown before a value can be chosen
+        // (owner, 2026-02-24). The select's own change handler still saves the model.
+        if (eventRow(event.target, 'select, input, textarea, option')) return;
         const legBtn = eventRow(event.target, '[data-run-leg]');
         if (legBtn) {
             // A leg filter is a view choice, not a plan edit: recreate the read-outs only, never
@@ -1207,6 +1229,8 @@ export function openDutyEditor(options = {}) {
     // The same rows are reachable from the keyboard: Enter or Space selects, as a button would.
     ui.body.addEventListener('keydown', (event) => {
         if (event.key !== 'Enter' && event.key !== ' ') return;
+        // Enter/Space belongs to the focused control (a model select, a checkbox, a rule input).
+        if (eventRow(event.target, 'select, input, textarea, option')) return;
         const runRow = eventRow(event.target, 'tr[data-run-id]');
         if (runRow) { event.preventDefault(); toggleRun(runRow.dataset.runId); return; }
         const dutyRow = eventRow(event.target, 'tr[data-duty-id]');

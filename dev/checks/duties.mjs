@@ -343,8 +343,11 @@ check('the planner refuses a join that would push the continuous clock over the 
     // would reach 400 min without a 10-min reset. The rest-aware plan must open a second duty.
     const first = makeRun('R1', 300, 200);
     const second = makeRun('R2', 505, 200);
+    // A relief point is designated so a second driver can lawfully take over at sA. Without one,
+    // the block is one driver's day and the continuous overrun is reported instead of inventing a
+    // handover (owner, 2026-02-24).
     const built = buildDuties([makeBlock('B1', 'V1', [first, second])],
-        { restStops: ['sA'], reliefStops: [], shiftToleranceMin: 0 }, { serviceMode: 'headway' });
+        { restStops: ['sA'], reliefStops: ['sA'], shiftToleranceMin: 0 }, { serviceMode: 'headway' });
     assert.equal(built.duties.length, 2,
         `a 400-min unbroken stint must make two duties, got ${built.duties.length}`);
     assert.equal(built.duties.every(duty => duty.longestContinuousMin <= 270), true,

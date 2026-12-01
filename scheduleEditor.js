@@ -615,6 +615,12 @@ function renderSchedule(draft) {
         ...(basic ? basic.warnings : []),
         ...(shiftReport && Array.isArray(shiftReport.basicWarnings) ? shiftReport.basicWarnings : [])
     ])];
+    // The field stays blank by design, but the owner must see the end the rules actually plan. The
+    // plan reaches the latest band and then the first E-boundary call at/after it, so the shift
+    // report's own serviceSpan is the honest placeholder when one is available.
+    const derivedEnd = basic && Array.isArray(basic.span)
+        ? Math.max(basic.span[1], Number(shiftReport && shiftReport.serviceSpan && shiftReport.serviceSpan[1]) || 0)
+        : (view.spanEndOpen ? null : view.span[1]);
     const legChoices = [];
     const seenLegs = new Set();
     for (const row of segmentRowsData) {
@@ -637,6 +643,30 @@ function renderSchedule(draft) {
             <td><input type="number" min="${MIN_HEADWAY_MIN}" step="1" value="${band.headwayMin}" data-field="peak-band" data-index="${i}" data-prop="headwayMin"> min</td>
             <td><button class="mini-btn danger" data-act="remove-peak-band" data-index="${i}">✕</button></td>
         </tr>`).join('');
+    const peakBandsReported = shiftReport && Array.isArray(shiftReport.basicPeakBands)
+        ? shiftReport.basicPeakBands
+        : [];
+    const stopNameById = new Map();
+    for (const ref of (Array.isArray(entry.route.stopRefs) ? entry.route.stopRefs : [])) {
+        if (ref && ref.id) stopNameById.set(String(ref.id), ref.name || ref.id);
+    }
+    const peakReadout = peakBandsReported.length
+        ? peakBandsReported.map(band => {
+            const focus = legChoices.find(choice => choice.key === band.legKey);
+            const from = minutesToTime(band.from);
+            const to = minutesToTime(band.to);
+            if (!band.legKey) {
+                return `${from}–${to}: the whole route asks for every ${band.headwayMin} min; the fixed fleet keeps its base interval, and the planner warns when it cannot meet that.`;
+            }
+            if (!band.startStopId) {
+                return `${from}–${to}: ${focus ? focus.label : band.legKey} — no legal short-turn yet; add a starting boundary before the segment and an ending boundary after it.`;
+            }
+            const startName = stopNameById.get(String(band.startStopId)) || band.startStopId;
+            const endName = stopNameById.get(String(band.endStopId)) || band.endStopId;
+            const count = Number(band.extras) || 0;
+            return `${from}–${to}: ${focus ? focus.label : band.legKey} gets ${count} peak-only short-turn run${count === 1 ? '' : 's'} from ${startName} to ${endName} at every ${band.headwayMin} min; the rest of the route keeps the base interval.`;
+        }).join('<br>')
+        : '';
     const travelMinutes = profile.path.totalMinutes;
     const stopRefs = Array.isArray(entry.route.stopRefs) ? entry.route.stopRefs : [];
     const isLoop = stopRefs.length > 1 && String(stopRefs[0].id) === String(stopRefs[stopRefs.length - 1].id);
@@ -711,13 +741,14 @@ function renderSchedule(draft) {
                     <label class="field-label">Start of first shift</label>
                     <input type="time" step="900" value="${minutesToTime(view.span[0])}" data-field="span-from">
                     <label class="field-label">End of the last shift</label>
-                    <input type="time" step="900" value="${view.spanEndOpen ? '' : minutesToTime(view.span[1])}" data-field="span-to" placeholder="from shift rules">
+                    <input type="time" step="900" value="${view.spanEndOpen ? '' : minutesToTime(view.span[1])}" data-field="span-to" placeholder="${view.spanEndOpen && derivedEnd != null ? `${minutesToTime(derivedEnd)} from shift rules` : 'from shift rules'}">
                     ${view.spanEndOpen ? '' : '<button class="mini-btn" data-act="clear-end" title="Let the shift rules set the end of the day">↺ derive</button>'}
                 </div>
                 <div class="hint small">
                     The first bus enters its first run at a starting boundary here; it is a shift start, not the
-                    first end-stop departure. Leave <b>End of the last shift</b> blank and the day ends when the shift rules
-                    say one vehicle can no longer stay out; fill it in only when the depot fixes the last shift.
+                    first end-stop departure. Leave <b>End of the last shift</b> blank and the day is derived: the shift rules,
+                    the latest time band, and the first E-boundary call after it. Fill it in only when the depot fixes the last shift.
+                    ${view.spanEndOpen && derivedEnd != null ? `<br><b>The rules currently plan until ${minutesToTime(derivedEnd)}</b> — at least the end of the latest time band and its next E-boundary call. A shorter shift rule is reported as a warning, never silently used as the requested end.` : ''}
                 </div>
                 <div class="editor-btn-row">
                     <label class="field-label">Vehicles</label>
@@ -734,15 +765,19 @@ function renderSchedule(draft) {
 
                 <div class="editor-col-title" style="margin-top:10px;">Peak-heavy intervals</div>
                 <div class="hint small">
-                    Leave a leg on <b>Whole route</b>, or pick the leg where the peak is worst. Every bus runs
-                    the whole trip, so Basic tightens every departure to meet that leg and names the buses it
-                    would need. The base interval above still applies outside every period.
+                    Leave a segment on <b>Whole route</b>, or pick the segment you want to serve <b>best</b>.
+                    It is the focus of the peak, not the worst-served part. Basic keeps the base interval
+                    over the whole route and adds peak-only short-turn runs at that segment: buses gather at
+                    the enclosing end stops and run the focus in the peak direction, while the rest of the route
+                    and the other direction are allowed to be less frequent. That is what a peak period is for. The
+                    base interval still applies outside every period.
                 </div>
                 ${(view.peakBands || []).length ? `
                 <table class="block-table">
-                    <thead><tr><th>From</th><th>To</th><th>Leg</th><th>Every</th><th></th></tr></thead>
+                    <thead><tr><th>From</th><th>To</th><th>Focus segment</th><th>Every</th><th></th></tr></thead>
                     <tbody>${peakBandRows}</tbody>
                 </table>` : '<div class="hint small">No peak-heavy periods: the base interval applies all day.</div>'}
+                ${peakReadout ? `<div class="hint small" style="border-left:3px solid #0d6efd;padding-left:8px;">${peakReadout}</div>` : ''}
                 <div class="editor-btn-row">
                     <button class="mini-btn" data-act="add-peak-band">＋ Add period</button>
                     ${(view.peakBands || []).length ? '<button class="mini-btn danger" data-act="clear-peak-bands">Clear periods</button>' : ''}

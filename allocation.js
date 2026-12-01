@@ -959,17 +959,26 @@ function solveAllocations(matrixOverride = null, options = {}) {
                 // and another in the report, and the headway a planner typed was not the headway the
                 // riders were charged for.
                 let cycleMinutes = options.cycleMinutes?.[routeKey];
-                if (serviceSpec.mode === 'fleet' && !(Number(cycleMinutes) > 0)) {
+                // Basic is fleet-derived too: its interval is cycle / fleet. Without the cycle the
+                // expansion returns no departures and the route silently drops out of allocation,
+                // which is why a route with a valid Basic service showed 0 boardings in Route
+                // insights (owner, 2026-02-24).
+                if ((serviceSpec.mode === 'fleet' || serviceSpec.mode === 'basic') && !(Number(cycleMinutes) > 0)) {
                     cycleMinutes = routeCycleMinutes(route);
                 }
-                const departureList = expandDepartures(serviceSpec, { cycleMinutes });
+                const departureList = expandDepartures(serviceSpec, { cycleMinutes, rules: state.dutyRules || null });
                 if (departureList.needsCycle) {
                     waitState = 'no-cycle';
                     waitFallbacks++;
                 } else {
+                    // A Basic blank end is a derived minute held in departureList.basic.span, not the
+                    // stored placeholder. Price the day over the span the runs actually serve.
+                    const servedSpan = departureList.basic && Array.isArray(departureList.basic.span)
+                        ? departureList.basic.span
+                        : serviceSpec.span;
                     const window = waitWindow || {
-                        startMin: serviceSpec.span[0],
-                        lengthMin: Math.max(1, serviceSpec.span[1] - serviceSpec.span[0])
+                        startMin: servedSpan[0],
+                        lengthMin: Math.max(1, servedSpan[1] - servedSpan[0])
                     };
                     const penalty = waitPenaltyMinutes(departureList.out, { ...window, beta });
                     waitPenalty = Number.isFinite(penalty) ? penalty : Infinity;

@@ -806,6 +806,31 @@ check('capacity', 'a window\'s riders become a head count per departure, and the
                 `a morning competitor can still carry riders refused earlier: ${earlyB.result.constraints.reassigned}`);
             assert(earlyB.result.constraints.rejected < 250,
                 `rejection must not ignore B's morning room: ${earlyB.result.constraints.rejected}`);
+
+            // A Basic route has no departures of its own: its interval is cycle / fleet. Allocation
+            // must derive that cycle, or it drops the route as "no-cycle" and Route insights shows
+            // zero boardings for a route that plainly runs (owner, 2026-02-24).
+            state.operators = {
+                Op: { visible: true, routes: {
+                    A: {
+                        category: 'current',
+                        stopRefs: [{ id: 'a1', isEndStop: true }, { id: 'a2', isEndStop: true }],
+                        service: { base: { mode: 'basic', span: [0, 600], fleetSize: 1, vehicleId: 'big' } }
+                    }
+                } }
+            };
+            state.allocatedCache = null;
+            state.rawODCache = null;
+            const basicPlaces = computePlaces();
+            const basicOrigin = basicPlaces.find(p => p.memberStopIds.includes('a1'));
+            const basicDestination = basicPlaces.find(p => p.memberStopIds.includes('a2'));
+            const basic = computeAllAllocations(
+                { [basicOrigin.id]: { [basicDestination.id]: 120 } },
+                { skipDwell: true, ignorePeriod: true }
+            );
+            const basicRoute = basic.perRoute['Op||A'];
+            assert(basicRoute && basicRoute.totalBoardings > 0,
+                `a Basic route must reach allocation with its cycle-derived departures: ${JSON.stringify(basicRoute || null)}`);
         } finally {
             Object.assign(state, saved);
         }
@@ -7589,6 +7614,89 @@ check('tab shell', 'the segment load view repaints through the ONE renderer that
         return 'calls window.recalculateModel once · reports failure instead of throwing · no renderer → false';
     } finally {
         window.recalculateModel = previous;
+    }
+});
+
+
+check('duties', 'a Basic peak segment is served best by short-turns between its enclosing boundaries', () => {
+    const fixture = dutyFixture();
+    try {
+        fixture.install({ startBoundaries: ['a'], endBoundaries: ['b'] });
+        const route = state.operators.Op.routes.R;
+        route.service = { base: {
+            mode: 'basic', span: [420, 600], spanEndOpen: false, headwayMin: 30, fleetSize: 6,
+            peakBands: [{ from: 390, to: 480, headwayMin: 5, legKey: 'a||b' }], vehicleId: null
+        }, byDayType: {} };
+        const report = dutyReport(route, route.service, normalizeRules({ reliefStops: [] }));
+        const band = (report.basicPeakBands || [])[0];
+        assert(band && band.extras > 0, `the focus segment must get peak-only runs, got ${JSON.stringify(band)}`);
+        assert(band.startStopId === 'a' && band.endStopId === 'b',
+            `the short-turn must run between the enclosing boundaries, got ${band.startStopId} → ${band.endStopId}`);
+        const short = report.runs.filter(run => run.shortTurn);
+        assert(short.length === band.extras, `reported ${band.extras} short-turns, found ${short.length}`);
+        assert(short.every(run => run.startStopId === 'a' && run.endStopId === 'b'),
+            'a short-turn must not be stretched over the whole route');
+        assert(report.runs.some(run => !run.shortTurn && run.startStopId === 'a'),
+            'the base all-day service must still leave the starting boundary');
+        return `${short.length} peak-only a→b runs inside 06:30-08:00; the rest of the route keeps its base interval`;
+    } finally {
+        fixture.restore();
+    }
+});
+
+check('service', 'a blank Basic end is derived past the latest time band and warns about the shift spread', () => {
+    const spec = normalizeService({
+        mode: 'basic', span: [300, null], spanEndOpen: true, headwayMin: 30, fleetSize: 2,
+        peakBands: [{ from: 1020, to: 1140, headwayMin: 20, legKey: null }]
+    });
+    const plan = basicPlan(spec, { cycleMinutes: 120, rules: DEFAULT_DUTY_RULES });
+    assert(plan.span[1] === 1140, `a blank end must reach the latest band (19:00), got ${plan.span[1]}`);
+    assert(plan.warnings.some(text => /19:00/.test(text) && /shift rules/.test(text)),
+        `the plan must warn that the rules cannot spread that far: ${plan.warnings.join(' | ')}`);
+    return 'blank 05:00 end derives 19:00 from the band, and the shift-rule gap is a warning';
+});
+
+check('duties', 'a blank Basic end reaches the first E-boundary call after the latest band', () => {
+    const fixture = dutyFixture();
+    try {
+        fixture.install({ startBoundaries: ['a'], endBoundaries: ['b'] });
+        const route = state.operators.Op.routes.R;
+        route.service = { base: {
+            mode: 'basic', span: [300, null], spanEndOpen: true, headwayMin: 30, fleetSize: 2,
+            peakBands: [{ from: 360, to: 420, headwayMin: 20, legKey: null }], vehicleId: null
+        }, byDayType: {} };
+        const report = dutyReport(route, route.service, normalizeRules({ reliefStops: [], maxShiftMin: 100 }));
+        assert(report.serviceSpan && report.serviceSpan[1] === 425,
+            `the blank end must reach the 07:05 E-boundary call, got ${JSON.stringify(report.serviceSpan)}`);
+        assert(report.runs.some(run => run.endStopId === 'b' && run.endMinute === 425),
+            `the run that makes the 07:05 E-boundary call must be kept, not trimmed at the band minute: ${JSON.stringify(report.runs.map(run => [run.startStopId, run.startMinute, run.endStopId, run.endMinute]))}`);
+        return 'band ends 07:00; the first E-boundary call at 07:05 is kept and reported';
+    } finally {
+        fixture.restore();
+    }
+});
+
+check('duties', 'with no relief stop a block never receives a second duty', () => {
+    const fixture = dutyFixture();
+    try {
+        fixture.install();
+        const route = state.operators.Op.routes.R;
+        route.service = { base: {
+            mode: 'basic', span: [300, 1380], spanEndOpen: false, headwayMin: 30, fleetSize: 2,
+            peakBands: [], vehicleId: null
+        }, byDayType: {} };
+        const report = dutyReport(route, route.service, normalizeRules({ reliefStops: [] }));
+        const counts = new Map();
+        for (const duty of report.duties) {
+            for (const blockId of duty.blockIds || []) counts.set(blockId, (counts.get(blockId) || 0) + 1);
+        }
+        assert(report.duties.length === report.blocks.length,
+            `one block is one driver's day without a relief point, got ${report.duties.length} duties for ${report.blocks.length} blocks`);
+        assert([...counts.values()].every(count => count === 1),
+            `a block received more than one duty: ${JSON.stringify([...counts])}`);
+        return 'two blocks, two duties, one duty per block when reliefStops is empty';
+    } finally {
+        fixture.restore();
     }
 });
 
