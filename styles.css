@@ -446,6 +446,13 @@ th { background: #f1f3f5; font-weight: 600; color: #495057; }
 .stop-schedule[open] { border-color: #ced4da; }
 .stop-schedule-summary { display: flex; align-items: baseline; gap: 8px; padding: 6px 9px; cursor: pointer; list-style-position: inside; font-size: 12px; }
 .stop-schedule-summary:hover { background: #f8f9fa; }
+/* Editor folds: "Time per segment" and the shift rules open on demand, so the day's consequences
+   stay visible while the long rule/segment tables stay folded until they are needed. */
+.fold-block { margin: 10px 0; border: 1px solid #e9ecef; border-radius: 6px; background: #fff; }
+.fold-block > summary { padding: 8px 10px; cursor: pointer; font-weight: 600; font-size: 12px; list-style-position: inside; }
+.fold-block > summary:hover { background: #f8f9fa; }
+.fold-block > *:not(summary) { margin-left: 10px; margin-right: 10px; }
+.fold-block > *:last-child { margin-bottom: 10px; }
 .stop-schedule-name { font-weight: 700; }
 .stop-schedule-count { margin-left: auto; color: #6c757d; font-variant-numeric: tabular-nums; }
 .stop-schedule-body { padding: 0 10px 10px 22px; }
@@ -512,6 +519,9 @@ th { background: #f1f3f5; font-weight: 600; color: #495057; }
 .report-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; }
 .report-figure { border: 1px solid #e9ecef; border-radius: 8px; padding: 8px 10px; background: #fff; }
 .report-figure-value { font-size: 19px; font-weight: 700; color: #0d6efd; line-height: 1.25; }
+.delta-badge { display: inline-block; margin-left: 6px; padding: 1px 5px; border-radius: 9px; font-size: 9.5px; font-weight: 700; vertical-align: middle; white-space: nowrap; letter-spacing: 0; }
+.delta-badge.is-up { color: #146c43; background: #d1e7dd; }
+.delta-badge.is-down { color: #842029; background: #f8d7da; }
 .report-figure-label { font-size: 10px; text-transform: uppercase; letter-spacing: .02em; color: #6c757d; font-weight: 700; }
 .report-figure-note { font-size: 11px; color: #6c757d; margin-top: 2px; }
 /* The report's own row filters, one per printed table: they hide rows inside a section, so they are

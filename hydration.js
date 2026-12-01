@@ -72,7 +72,7 @@ export function migrateStopDatabase(stops) {
 // The import is separate from the re-export on purpose: `export ... from` does NOT
 // create a local binding, and this module calls the migration itself at line ~94.
 import { migrateWorkspacePayload, normalizeDutyRules, normalizeRoutePricing, routeStopIdsIn } from './workspaceMigrations.js';
-import { normalizeScenarioBase, normalizeScenarios, normalizeScenarioBar } from './scenarioStore.js';
+import { normalizeScenarioBase, normalizeScenarios, normalizeScenarioBar, normalizeScenarioStatsBase } from './scenarioStore.js';
 import { applyPersistedOperatingModel } from './operatingModel.js';
 export { migrateWorkspacePayload };
 
@@ -243,6 +243,7 @@ export function applyHydratedWorkspace(parsed) {
     state.scenarioBase = normalizeScenarioBase(parsed.scenarioBase);
     state.scenarios = normalizeScenarios(parsed.scenarios, state.scenarioBase);
     state.scenarioBar = normalizeScenarioBar(parsed.scenarioBar, state.scenarios, state.scenarioBase);
+    state.scenarioStatsBase = normalizeScenarioStatsBase(parsed.scenarioStatsBase);
     state._migratedBeta0_2_3_1 = !!parsed._migratedBeta0_2_3_1;
 
     state.allocatedCache = { sig: null, perRoute: {}, summary: null };

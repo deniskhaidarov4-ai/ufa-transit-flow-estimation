@@ -26,8 +26,14 @@
 import { timeToMinutes, minutesToTime, snapMinutes, MINUTES_PER_DAY, DEFAULT_FLAT_WINDOW } from './demandProfiles.js';
 import { endStopIds } from './stopDwell.js';
 
-export const SERVICE_MODES = ['headway', 'timetable', 'fleet'];
+export const SERVICE_MODES = ['headway', 'timetable', 'fleet', 'basic'];
 export const DEFAULT_SERVICE_SPAN = [DEFAULT_FLAT_WINDOW[0], DEFAULT_FLAT_WINDOW[1]];
+// Basic is the owner's default planning mode: a first-shift start, an optional last-shift end and a
+// vehicle count. The end being blank means "derive it from the shift rules", and this fallback is
+// only a finite placeholder for code that needs a number before the rules are known; generation
+// replaces it with the rule-derived end.
+export const BASIC_DEFAULT_START = 7 * 60;
+export const BASIC_OPEN_END_FALLBACK = BASIC_DEFAULT_START + 540;
 // A guard against a mistyped headway ("0.01 min") generating an absurd departure list.
 export const MAX_DEPARTURES_PER_DIRECTION = 2000;
 export const MIN_HEADWAY_MIN = 1;
@@ -215,10 +221,23 @@ export function normalizeService(raw) {
     const svc = (raw && typeof raw === 'object') ? raw : {};
     const mode = SERVICE_MODES.includes(svc.mode) ? svc.mode : 'headway';
 
-    let span = Array.isArray(svc.span) && svc.span.length === 2
-        ? clampSpan(Number(svc.span[0]), Number(svc.span[1]))
+    const rawSpan = Array.isArray(svc.span) && svc.span.length === 2
+        ? svc.span.map(Number)
+        : null;
+    const basicOpenEnd = mode === 'basic' && (!rawSpan || rawSpan[1] == null || !Number.isFinite(rawSpan[1]));
+    let span = rawSpan
+        ? clampSpan(rawSpan[0], rawSpan[1])
         : DEFAULT_SERVICE_SPAN.slice();
-    if (!(span[1] > span[0])) span = DEFAULT_SERVICE_SPAN.slice();
+    if (!(span[1] > span[0])) {
+        if (mode === 'basic') {
+            span = [Number.isFinite(span[0]) ? span[0] : BASIC_DEFAULT_START, BASIC_OPEN_END_FALLBACK];
+        } else {
+            span = DEFAULT_SERVICE_SPAN.slice();
+        }
+    }
+    // A Basic day with an empty end is stored with a finite placeholder, and the flag is what the
+    // generator and the editor act on. Normalising again must not turn the open end into a promise.
+    const spanEndOpen = mode === 'basic' && (basicOpenEnd || svc.spanEndOpen === true);
 
     const headwayMin = Number.isFinite(Number(svc.headwayMin)) && Number(svc.headwayMin) >= MIN_HEADWAY_MIN
         ? Number(svc.headwayMin)
@@ -227,13 +246,14 @@ export function normalizeService(raw) {
     // 'fleet' mode: no target headway, just how many buses the depot can give this route. The
     // headway is then whatever those buses can sustain, which is cycle time / buses — see
     // fleetHeadwayMinutes. Kept as the raw count so a travel-time edit re-derives the frequency
-    // instead of leaving a stale one behind.
+    // instead of leaving a stale one behind. Basic uses the same count as its exact vehicle fleet.
     const fleetSize = Number.isFinite(Number(svc.fleetSize)) && Number(svc.fleetSize) >= 1
         ? Math.floor(Number(svc.fleetSize))
         : null;
 
-    // Band headways: each band is [from, to) with its own headway. Bands, when present,
-    // define the service span, so a contradictory span cannot survive normalisation.
+    // Band headways: each band is [from, to) with its own headway. The declared span is KEPT:
+    // the bands are exceptions inside the service day, not its definition. Setting an AM band must
+    // never shorten a 07:00-23:00 route to 07:00-09:00; uncovered hours run at the all-day headway.
     const bands = [];
     if (Array.isArray(svc.headwayBands)) {
         for (const raw of svc.headwayBands) {
@@ -246,7 +266,27 @@ export function normalizeService(raw) {
             bands.push({ from, to, headwayMin: h });
         }
         bands.sort((a, b) => a.from - b.from);
-        if (bands.length) span = [bands[0].from, bands[bands.length - 1].to];
+    }
+    // When a legacy band-only service declared no span, the bands ARE its day. A service that does
+    // declare a span keeps it (the owner's correction): bands are exceptions, never a span rewrite.
+    if (!rawSpan && bands.length && mode !== 'basic') {
+        span = clampSpan(bands[0].from, bands[bands.length - 1].to);
+    }
+    const peakBands = [];
+    if (Array.isArray(svc.peakBands)) {
+        for (const raw of svc.peakBands) {
+            if (!raw || typeof raw !== 'object') continue;
+            const from = Math.round(Math.max(0, Math.min(MINUTES_PER_DAY, Number(raw.from))));
+            const to = Math.round(Math.max(0, Math.min(MINUTES_PER_DAY, Number(raw.to))));
+            const h = Number(raw.headwayMin);
+            if (!Number.isFinite(from) || !Number.isFinite(to) || !(to > from)) continue;
+            if (!Number.isFinite(h) || h < MIN_HEADWAY_MIN) continue;
+            peakBands.push({
+                from, to, headwayMin: h,
+                legKey: typeof raw.legKey === 'string' && raw.legKey.trim() ? raw.legKey.trim() : null
+            });
+        }
+        peakBands.sort((a, b) => a.from - b.from);
     }
 
     const departures = normalizeDepartureList(svc.departures);
@@ -259,9 +299,11 @@ export function normalizeService(raw) {
         mode,
         vehicleId: (typeof svc.vehicleId === 'string' && svc.vehicleId) ? svc.vehicleId : null,
         span,
+        spanEndOpen,
         headwayMin,
-        fleetSize,
+        fleetSize: mode === 'basic' && !fleetSize ? 1 : fleetSize,
         headwayBands: bands,
+        peakBands,
         departures: records.minutes,
         departureStarts: records.starts,
         departureEnds: records.ends,
@@ -300,6 +342,89 @@ function departuresFromFleet(service, cycleMinutes) {
     return normalizeDepartureList(out);
 }
 
+// Basic is a fleet-constrained circulation. The fleet is the INPUT: N vehicles on a cycle of C
+// minutes cannot run more often than every C/N minutes at any moment, so that is the lowest interval
+// it can honestly promise. Peak-heavy bands may ask for a stronger interval; the request is clamped
+// to C/N and reported, rather than met by quietly putting extra buses on the road.
+export function basicCycleHeadway(service, cycleMinutes) {
+    const svc = normalizeService(service);
+    const buses = svc.fleetSize || 1;
+    const cycle = Number(cycleMinutes);
+    if (!(cycle > 0)) return null;
+    return cycle / buses;
+}
+
+// The wall-clock day a Basic service can cover when the end is blank. A driver's shift clock
+// excludes the meal, so the last bus can be out for maxShift plus one meal. This is the same
+// promise the duty engine judges; the exact last run is still read back from dutyReport().
+export function basicWallMinutes(rules = {}) {
+    const maxShift = Number(rules.maxShiftMin) > 0 ? Number(rules.maxShiftMin) : 600;
+    const lunch = Number(rules.lunchMinMin) > 0 ? Number(rules.lunchMinMin) : 30;
+    const threshold = Number(rules.lunchThresholdMin) > 0 ? Number(rules.lunchThresholdMin) : 240;
+    return maxShift + (maxShift > threshold ? lunch : 0);
+}
+
+function basicEffectiveSpan(service, context = {}) {
+    const svc = normalizeService(service);
+    const start = svc.span[0];
+    if (!svc.spanEndOpen) return svc.span.slice();
+    const wall = basicWallMinutes(context.rules || {});
+    return [start, Math.min(MINUTES_PER_DAY, start + wall)];
+}
+
+function basicTargetHeadway(service, minute, baseHeadway) {
+    const svc = normalizeService(service);
+    for (const band of svc.peakBands) {
+        if (minute >= band.from && minute < band.to) return Math.max(baseHeadway, band.headwayMin);
+    }
+    return baseHeadway;
+}
+
+export function basicPlan(service, context = {}) {
+    const svc = normalizeService(service);
+    const span = basicEffectiveSpan(svc, context);
+    const cycle = Number(context.cycleMinutes);
+    const lowest = basicCycleHeadway(svc, cycle);
+    const base = lowest == null ? Math.max(MIN_HEADWAY_MIN, svc.headwayMin || 15) : lowest;
+    const warnings = [];
+    if (svc.mode === 'basic' && !(cycle > 0)) {
+        warnings.push('The route cycle time is not known yet, so the interval cannot be tied to the vehicle count.');
+    }
+    for (const band of svc.peakBands) {
+        const need = lowest == null ? null : Math.ceil(cycle / Math.max(MIN_HEADWAY_MIN, band.headwayMin) - 1e-9);
+        if (need != null && need > (svc.fleetSize || 1)) {
+            const from = minutesToTime(band.from);
+            const to = minutesToTime(band.to);
+            warnings.push(`${from}-${to} asks for every ${band.headwayMin} min, but ${svc.fleetSize || 1} vehicle${(svc.fleetSize || 1) === 1 ? '' : 's'} on a ${Math.round(cycle)}-min cycle cannot beat ${lowest.toFixed(1)} min. Add ${need - (svc.fleetSize || 1)} vehicle${need - (svc.fleetSize || 1) === 1 ? '' : 's'} to run it.`);
+        }
+    }
+    const ruleEnd = basicEffectiveSpan(svc, context)[1];
+    if (!svc.spanEndOpen && ruleEnd > span[0] + basicWallMinutes(context.rules || {}) + 1e-9) {
+        warnings.push(`The last shift cannot stay out until ${minutesToTime(ruleEnd)} on ${svc.fleetSize || 1} vehicle${(svc.fleetSize || 1) === 1 ? '' : 's'} under the shift rules; the latest end this fleet can reach is ${minutesToTime(Math.round(span[0] + basicWallMinutes(context.rules || {})))}. Shorten the day, add vehicles, or designate relief stops.`);
+    }
+    const out = [];
+    if (span[1] > span[0]) {
+        let minute = span[0];
+        for (let guard = 0; guard < MAX_DEPARTURES_PER_DIRECTION && minute < span[1] - 1e-9; guard++) {
+            out.push(Math.round(minute));
+            const h = Math.max(MIN_HEADWAY_MIN, basicTargetHeadway(svc, minute, base));
+            minute += h;
+        }
+    }
+    return {
+        span,
+        departures: normalizeDepartureList(out),
+        baseHeadway: base,
+        lowestHeadway: lowest,
+        warnings,
+        openEnd: svc.spanEndOpen
+    };
+}
+
+function departuresFromBasic(service, context = {}) {
+    return basicPlan(service, context).departures;
+}
+
 // The generated modes expand DEPARTURE SLOTS from span[0]. The upper span is the last ARRIVAL,
 // and buildRuns() drops a slot whose journey would arrive after it; this function deliberately does
 // not know the running time, so a band's `to` stays a departure bound until that trim.
@@ -307,22 +432,28 @@ function departuresFromHeadway(service) {
     const { headwayMin, span, headwayBands } = service;
     const out = [];
     if (headwayBands.length) {
-        // A band is an explicit exception. Between two bands the route still runs at its ALL-DAY
-        // headway, so a hole in the band list is a frequency choice, not a gap in service. Without
-        // this, 07:00-09:00 every 8 and 17:00-19:00 every 8 left 09:00-17:00 with no bus at all,
-        // although those hours are inside the route's own service span. The gap is filled until the
-        // next band starts; the band itself still wins inside its own [from, to) window.
-        let cursor = headwayBands[0].from;
+        // A band is an explicit exception INSIDE the declared service day: before the first band,
+        // between bands and after the last one, the route runs at its all-day headway. The span is
+        // never rewritten to the first/last band, because a 07:00-23:00 route with an AM peak
+        // still serves the other fourteen hours.
+        let cursor = span[0];
         for (const band of headwayBands) {
-            if (band.from > cursor) {
-                for (let m = cursor; m < band.from && out.length < MAX_DEPARTURES_PER_DIRECTION; m += headwayMin) {
+            const bandFrom = Math.max(span[0], band.from);
+            const bandTo = Math.min(span[1], band.to);
+            if (bandTo <= cursor) continue;
+            if (bandFrom > cursor) {
+                for (let m = cursor; m < bandFrom && out.length < MAX_DEPARTURES_PER_DIRECTION; m += headwayMin) {
                     out.push(Math.round(m));
                 }
             }
-            for (let m = band.from; m < band.to && out.length < MAX_DEPARTURES_PER_DIRECTION; m += band.headwayMin) {
+            const from = Math.max(cursor, bandFrom);
+            for (let m = from; m < bandTo && out.length < MAX_DEPARTURES_PER_DIRECTION; m += band.headwayMin) {
                 out.push(Math.round(m));
             }
-            cursor = Math.max(cursor, band.to);
+            cursor = Math.max(cursor, bandTo);
+        }
+        for (let m = cursor; m < span[1] && out.length < MAX_DEPARTURES_PER_DIRECTION; m += headwayMin) {
+            out.push(Math.round(m));
         }
     } else {
         for (let m = span[0]; m < span[1] && out.length < MAX_DEPARTURES_PER_DIRECTION; m += headwayMin) {
@@ -337,7 +468,9 @@ export function expandDepartures(service, context = {}) {
     const svc = normalizeService(service);
     const out = svc.mode === 'timetable'
         ? svc.departures
-        : (svc.mode === 'fleet' ? departuresFromFleet(svc, context.cycleMinutes) : departuresFromHeadway(svc));
+        : (svc.mode === 'basic'
+            ? departuresFromBasic(svc, context)
+            : (svc.mode === 'fleet' ? departuresFromFleet(svc, context.cycleMinutes) : departuresFromHeadway(svc)));
     // ONE list of departures from the FIRST stop. A route's stop list already contains the way back
     // where there is one, so there is no second direction to expand (owner, 2026-02-19: "buses must
     // simply follow the stops of the route, there's no such thing as mirroring that you need to
@@ -357,7 +490,8 @@ export function expandDepartures(service, context = {}) {
         ends: timetable && Array.isArray(svc.departureEnds) ? svc.departureEnds : [],
         ret: out,
         assumedReturn: true,
-        needsCycle: svc.mode === 'fleet' && !(Number(context.cycleMinutes) > 0)
+        needsCycle: (svc.mode === 'fleet' || svc.mode === 'basic') && !(Number(context.cycleMinutes) > 0),
+        basic: svc.mode === 'basic' ? basicPlan(svc, context) : null
     };
 }
 
@@ -470,13 +604,16 @@ function gapStats(departures, span) {
 
 export function serviceStats(service, context = {}) {
     const svc = normalizeService(service);
-    const { out, ret, assumedReturn } = expandDepartures(svc, context);
-    const outGaps = gapStats(out, svc.span);
-    const retGaps = gapStats(ret, svc.span);
-    const spanMinutes = Math.max(0, svc.span[1] - svc.span[0]);
+    const { out, ret, assumedReturn, basic } = expandDepartures(svc, context);
+    const effectiveSpan = basic ? basic.span : svc.span;
+    const outGaps = gapStats(out, effectiveSpan);
+    const retGaps = gapStats(ret, effectiveSpan);
+    const spanMinutes = Math.max(0, effectiveSpan[1] - effectiveSpan[0]);
     return {
         mode: svc.mode,
-        span: svc.span,
+        span: effectiveSpan,
+        spanEndOpen: svc.spanEndOpen,
+        basicWarnings: basic ? basic.warnings : [],
         spanHours: spanMinutes / 60,
         vehicleId: svc.vehicleId,
         departures: out.length,
@@ -486,8 +623,8 @@ export function serviceStats(service, context = {}) {
         meanHeadway: outGaps.meanHeadway,
         maxGap: outGaps.maxGap,
         returnMaxGap: retGaps.maxGap,
-        expectedWaitOut: expectedWaitMinutes(out, svc.span),
-        expectedWaitReturn: expectedWaitMinutes(ret, svc.span)
+        expectedWaitOut: expectedWaitMinutes(out, effectiveSpan),
+        expectedWaitReturn: expectedWaitMinutes(ret, effectiveSpan)
     };
 }
 
@@ -509,6 +646,12 @@ export function validateService(service, context = {}) {
     }
     if (svc.mode === 'timetable' && svc.departures.length === 0) {
         errors.push('timetable mode has no departures');
+    }
+    if (svc.mode === 'basic') {
+        if (!(svc.fleetSize >= 1)) errors.push('basic mode needs at least one vehicle');
+        for (const [i, band] of svc.peakBands.entries()) {
+            if (band.headwayMin < MIN_HEADWAY_MIN) errors.push(`peak band ${i + 1} is faster than ${MIN_HEADWAY_MIN} min`);
+        }
     }
     // schema 22: a start/end is checked ONLY when the caller supplied the route. Without a route
     // there is nothing to check against, and guessing a boundary list would be worse than silence.

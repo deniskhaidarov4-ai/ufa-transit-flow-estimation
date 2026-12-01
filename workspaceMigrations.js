@@ -48,7 +48,7 @@ import { normalizeStopDwell, endStopIds } from './stopDwell.js';
 import { normalizeObservations } from './observations.js';
 import { normalizeRules } from './duties.js';
 import { MAX_START_BOUNDARIES, MAX_END_BOUNDARIES } from './serviceSchedule.js';
-import { normalizeScenarioBase, normalizeScenarios, normalizeScenarioBar } from './scenarioStore.js';
+import { normalizeScenarioBase, normalizeScenarios, normalizeScenarioBar, normalizeScenarioStatsBase } from './scenarioStore.js';
 
 // Each entry migrates a payload FROM the numbered version TO the next one.
 //
@@ -331,7 +331,12 @@ const PAYLOAD_MIGRATIONS = {
     // repair below normalises a present block on every load path, so this step deliberately moves
     // nothing; the version bump exists because the payload may now carry fields an older build would
     // not understand. No model number moves.
-    24: (payload) => payload
+    24: (payload) => payload,
+    // v25 -> v26: Baseline is permanent and scenarios are read against it. No old field needs
+    // reshaping; `blockVehicles`, Basic service fields and `scenarioStatsBase` are additive and
+    // absent means "route default", "not Basic" and "no Baseline snapshot yet". This step exists so
+    // a v25 payload can gain those fields without an older build misunderstanding them.
+    25: (payload) => payload
 };
 
 // Routes carry the operating model opt-in. Kept out of the version step so it also
@@ -467,10 +472,14 @@ export function migrateWorkspacePayload(parsed) {
         const bar = normalizeScenarioBar(parsed.scenarioBar, parsed.scenarios, scenarioBase);
         if (bar) parsed.scenarioBar = bar;
         else delete parsed.scenarioBar;
+        const stats = normalizeScenarioStatsBase(parsed.scenarioStatsBase);
+        if (stats) parsed.scenarioStatsBase = stats;
+        else delete parsed.scenarioStatsBase;
     } else {
         delete parsed.scenarioBase;
         delete parsed.scenarios;
         delete parsed.scenarioBar;
+        delete parsed.scenarioStatsBase;
     }
     return parsed;
 }

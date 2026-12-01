@@ -621,7 +621,7 @@ export function buildRuns(route, service, options = {}) {
         return emptyRuns(`no service is described for this route${on}, so it has no runs`, window);
     }
 
-    const expanded = expandDepartures(resolved.spec, { cycleMinutes });
+    const expanded = expandDepartures(resolved.spec, { cycleMinutes, rules: options.rules || null });
     if (expanded.needsCycle) return emptyRuns('fleet-derived service needs a cycle, and this route has none yet', window);
 
     // Keep the stored start/end aligned with each expansion entry, then apply the window to the SLOT
@@ -701,9 +701,13 @@ export function buildRuns(route, service, options = {}) {
     // expandDepartures() can only walk departure slots, so the final slot that comes back after
     // the upper bound is dropped here. Without this a route whose "to" is 23:00 departed at 23:00
     // and arrived at 01:06 — a service hour the planner never set.
-    const serviceSpan = Array.isArray(resolved.spec.span)
-        ? resolved.spec.span.map(Number).filter(Number.isFinite)
-        : null;
+    // Basic may have an open end: its generator owns the rule-derived span. Every other mode keeps
+    // reading the stored span, which is first departure and last arrival.
+    const serviceSpan = expanded.basic && Array.isArray(expanded.basic.span)
+        ? expanded.basic.span.map(Number).filter(Number.isFinite)
+        : (Array.isArray(resolved.spec.span)
+            ? resolved.spec.span.map(Number).filter(Number.isFinite)
+            : null);
     if (generated && serviceSpan && Number.isFinite(serviceSpan[1])) {
         const endLimit = serviceSpan[1];
         const fitting = chosen.filter((entry) => {
@@ -726,7 +730,7 @@ export function buildRuns(route, service, options = {}) {
         controlIndices.push(...[...controls].sort((a, b) => a - b));
     }
     const runs = [];
-    chosen.forEach((entry) => {
+    chosen.forEach((entry, tripIndex) => {
         const full = timelineFor(entry.minute);
         const spans = generated
             ? controlIndices.slice(0, -1).map((from, i) => [from, controlIndices[i + 1]])
@@ -748,6 +752,9 @@ export function buildRuns(route, service, options = {}) {
             const runTravel = runLegs.reduce((sum, minutes) => sum + (Number(minutes) || 0), 0);
             runs.push({
                 id: `R${runs.length + 1}`,
+                // A departure is ONE trip, even when the route turns it into several legs. Basic's
+                // fleet is dealt whole trips, never half-trips that would start a bus at the far end.
+                tripIndex,
                 startStopId: times[0].stopId,
                 endStopId: times[times.length - 1].stopId,
                 startMinute: times[0].departMinute,
@@ -781,6 +788,19 @@ export function buildRuns(route, service, options = {}) {
         serviceMode: resolved.spec.mode || null,
         departuresPerDay: expanded.out.length,
         serviceSpan,
+        // Basic is the one mode whose vehicle count is an INPUT, not the block count that falls out
+        // of chaining. The report carries it so a plan that cannot use exactly that many buses can
+        // say so instead of quietly parking one or adding a spare.
+        basicFleetSize: resolved.spec.mode === 'basic' ? (resolved.spec.fleetSize || 1) : null,
+        // Legacy fleet mode is the same promise: the depot gave N buses, so schedule around N.
+        // Basic is the visible mode for this; fleet survives only in older saved workspaces.
+        exactFleetSize: (resolved.spec.mode === 'basic' || resolved.spec.mode === 'fleet')
+            ? (Number(resolved.spec.fleetSize) >= 1 ? Math.floor(Number(resolved.spec.fleetSize)) : null)
+            : null,
+        // The service-plan warnings (peak asked for more than the fleet) belong to the route-service
+        // panel that owns those inputs. The shift plan adds only what IT had to do, so merging the
+        // two lists cannot print the same peak warning twice at two rounded cycle lengths.
+        basicWarnings: [],
         reason: null
     };
 }
@@ -830,6 +850,25 @@ export function assignBlocks(runs, rules = {}, options = {}) {
         .filter(run => run && Number.isFinite(run.startMinute) && Number.isFinite(run.endMinute))
         .slice()
         .sort(runOrder);
+
+    // Basic's vehicle count is an INPUT, not an answer. Runs are dealt to exactly that many buses in
+    // departure order; the interval they were generated at is cycle ÷ buses, so consecutive runs in
+    // one hand are one full cycle apart. This is the owner's rule: plan the work around the buses.
+    if (options.exactFleet != null && Number(options.exactFleet) >= 1) {
+        const fleet = Math.floor(Number(options.exactFleet));
+        const hands = Array.from({ length: fleet }, () => []);
+        const trips = new Map();
+        for (const run of sorted) {
+            const key = run.tripIndex == null ? `single:${run.id}` : `trip:${run.tripIndex}`;
+            if (!trips.has(key)) trips.set(key, []);
+            trips.get(key).push(run);
+        }
+        [...trips.values()].forEach((trip, index) => hands[index % fleet].push(...trip));
+        const bussed = hands.filter(list => list.length).map((list, index) => blockFromRuns(list, `V${index + 1}`));
+        bussed.sort((a, b) => runOrder(a.runs[0], b.runs[0]));
+        bussed.forEach((block, index) => { block.id = `B${index + 1}`; });
+        return bussed;
+    }
 
     const blocks = [];
     // One bus, one block: with no block cap there is no case in which the same bus starts a second
@@ -1284,6 +1323,10 @@ export function splitBlocksForRelief(blocks, rules = {}, options = {}) {
         ? { ...limits, reliefStops: options.cutStops }
         : limits;
     if (!generated) return { blocks: list, notes: [], splits: 0 };
+    // Basic has an exact fleet: the planner puts N vehicles on the route and works around that
+    // number. A split here would add an (N+1)th bus behind the planner's back, so Basic reports the
+    // constraint instead and leaves the block whole.
+    if (options.allowSplits === false) return { blocks: list, notes: [], splits: 0 };
     const seconds = (minutes) => Math.round((Number(minutes) || 0) * 60);
     const stopLabel = typeof options.stopLabel === 'function' ? options.stopLabel : (id) => id;
     const out = [];
@@ -1497,8 +1540,12 @@ function splitBlocksForServiceEnd(blocks, limits, latestEndMinute, route) {
 // been placed is not invented: it is removed together with the leg that would leave the bus at an
 // internal end stop. The loop always ends at a declared ENDING boundary, so a block never finishes
 // mid-route, and a block left with one run is removed rather than becoming a one-run duty.
-function trimBlocksAtServiceEnd(blocks, latestEndMinute, route) {
+function trimBlocksAtServiceEnd(blocks, latestEndMinute, route, options = {}) {
     const endLimit = Number(latestEndMinute);
+    // Basic owns a FIXED fleet: it may not drop a bus because the last E-boundary call lands one
+    // minute past the requested end. In that mode the trim stops at the latest end STOP inside the
+    // limit and the report names the boundary it could not reach; the block survives with its bus.
+    const allowAnyEndStop = options.allowAnyEndStop === true;
     if (!Number.isFinite(endLimit)) return { blocks: Array.isArray(blocks) ? blocks : [], runs: 0, blocksRemoved: 0, notes: [] };
     const endIds = new Set((Array.isArray(route && route.endBoundaries) ? route.endBoundaries : []).map(String));
     if (!endIds.size) {
@@ -1518,7 +1565,7 @@ function trimBlocksAtServiceEnd(blocks, latestEndMinute, route) {
         }
         while (kept.length) {
             const last = kept[kept.length - 1];
-            const wrongEnd = endIds.size > 0 && !endIds.has(String(last.endStopId));
+            const wrongEnd = !allowAnyEndStop && endIds.size > 0 && !endIds.has(String(last.endStopId));
             if (last.endMinute <= endLimit + 1e-9 && !wrongEnd) break;
             kept.pop();
             runs++;
@@ -2758,7 +2805,7 @@ function renumberBlocksDense(blocks) {
  */
 export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options = {}) {
     const limits = normalizeRules(rules);
-    const built = buildRuns(route, service, options);
+    const built = buildRuns(route, service, { ...options, rules: limits });
 
     // NO HIDDEN RELIEF POINTS. The rules relief list is the planner's checklist and nothing else: a
     // generated service does not silently adopt every end stop and boundary, because unticking one
@@ -2804,6 +2851,8 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
             forcedWaitMin: 0,
             turnaroundMinutes: null,
             window: built.window,
+            basicFleetSize: built.basicFleetSize || null,
+            basicWarnings: Array.isArray(built.basicWarnings) ? built.basicWarnings.slice() : [],
             verdict: { ok: false, reasons: [built.reason] },
             provenance: reportProvenance(built, limits)
         };
@@ -2821,14 +2870,21 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
         // runs are moved to the declared marks. The break planner keeps that block list: rebuilding
         // it after a lunch move could dissolve the very stand just placed.
         const latestEndMinute = built.serviceSpan && Number.isFinite(built.serviceSpan[1]) ? built.serviceSpan[1] : null;
-        blocks = assignBlocks(built.runs, limits, { latestEndMinute });
+        blocks = assignBlocks(built.runs, limits, {
+            latestEndMinute,
+            exactFleet: built.exactFleetSize || null
+        });
         applyGeneratedBlockBoundaries(blocks, route);
         // Split a tail that would cross the service end BEFORE any meal extends it. The tail is
         // then under the lunch threshold and gets no meal, so the last arrival stays put.
-        const service = splitBlocksForServiceEnd(blocks, limits, latestEndMinute, route);
-        blocks = service.blocks;
-        serviceSplits += service.splits;
-        serviceNotes.push(...service.notes);
+        // Basic never buys a tail its own vehicle: its fleet is fixed. The late run is trimmed below
+        // instead, and the warning says the day does not fit the requested service end.
+        if (!built.exactFleetSize) {
+            const service = splitBlocksForServiceEnd(blocks, limits, latestEndMinute, route);
+            blocks = service.blocks;
+            serviceSplits += service.splits;
+            serviceNotes.push(...service.notes);
+        }
         built.runs = blocks.flatMap(block => block.runs).sort(runOrder);
         autoBreak = planGeneratedBreaks(built.runs, limits, route, blocks);
         built.runs = autoBreak.runs;
@@ -2836,7 +2892,10 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
     const latestEndMinute = built.serviceMode !== 'timetable' && built.serviceSpan && Number.isFinite(built.serviceSpan[1])
         ? built.serviceSpan[1]
         : null;
-    blocks = autoBreak.blocks || blocks || assignBlocks(built.runs, limits, { latestEndMinute });
+    blocks = autoBreak.blocks || blocks || assignBlocks(built.runs, limits, {
+        latestEndMinute,
+        exactFleet: built.serviceMode === 'basic' ? built.basicFleetSize : null
+    });
     // One block is one VEHICLE (owner, 2026-02-24). When one driver cannot do a block's day and no
     // designated relief stop can host a change, the block is split into two buses BEFORE duties are
     // built. It is never legal to hand the same bus to a second driver at an un-nominated stop.
@@ -2849,7 +2908,8 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
         mealAware: restAware,
         cutStops: restAware ? [...new Set([...limits.reliefStops, ...restStopsForReport])] : undefined,
         route,
-        stopLabel: options.stopLabel
+        stopLabel: options.stopLabel,
+        allowSplits: !built.exactFleetSize
     });
     blocks = relief.blocks;
     if (restAware) {
@@ -2877,7 +2937,8 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
                 mealAware: restAware,
                 cutStops: restAware ? [...new Set([...limits.reliefStops, ...restStopsForReport])] : undefined,
                 route,
-                stopLabel: options.stopLabel
+                stopLabel: options.stopLabel,
+                allowSplits: !built.exactFleetSize
             });
             blocks = again.blocks;
             if (again.splits) {
@@ -2892,7 +2953,9 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
             // the bus calls there twice, and two separate calls are two stands. Splitting the bus
             // for a second STOP would add a vehicle the owner did not need, so the block splitter
             // that exists only for one-stand/two-lunch days is not run on this path.
-            const lunch = restAware ? { blocks, splits: 0 } : splitBlocksForLunch(blocks, route, limits);
+            const lunch = (restAware || !!built.exactFleetSize)
+                ? { blocks, splits: 0 }
+                : splitBlocksForLunch(blocks, route, limits);
             if (lunch.splits) {
                 changed = true;
                 blocks = lunch.blocks;
@@ -2904,12 +2967,20 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
         }
         autoBreak.blocks = blocks;
     }
+    // Re-apply the vehicle-day marks after every split and meal move. A block created later in the
+    // pipeline must still begin at a declared STARTING boundary and finish at an ENDING one; doing
+    // this only once, before the splits, is how a tail could start at an ordinary end stop.
+    if (built.serviceMode !== 'timetable') {
+        applyGeneratedBlockBoundaries(blocks, route);
+    }
     // After every meal move and split, a run can still arrive past the service end. A generated run
     // has no hand-written timetable to protect, so remove it rather than show a service that claims
     // to end at 21:15 and runs until 22:37. Drop back to an ENDING boundary and never leave a one-run
     // block behind.
     if (built.serviceMode !== 'timetable') {
-        const trimmed = trimBlocksAtServiceEnd(blocks, latestEndMinute, route);
+        const trimmed = trimBlocksAtServiceEnd(blocks, latestEndMinute, route, {
+            allowAnyEndStop: !!built.exactFleetSize
+        });
         blocks = trimmed.blocks;
         if (trimmed.runs) relief.notes.push(...trimmed.notes);
     }
@@ -2919,6 +2990,43 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
     if (blockIdRename.size) {
         relief.notes = relief.notes.map(note => String(note).replace(/\bB\d+\b/g,
             id => blockIdRename.get(id) || id));
+    }
+    // Basic promises EXACTLY the vehicle count the planner typed. Splits are suppressed above, so
+    // this is normally an equality; if the service day is too short to keep every bus busy, say so
+    // rather than printing fewer vehicles and leaving the planner to discover it in Fleet.
+    const basicWarnings = Array.isArray(built.basicWarnings) ? built.basicWarnings.slice() : [];
+    const exactFleetWanted = built.basicFleetSize || built.exactFleetSize;
+    if (exactFleetWanted && blocks.length !== exactFleetWanted) {
+        const label = built.serviceMode === 'basic' ? 'Basic' : 'Fleet';
+        basicWarnings.push(`${label} asked for ${exactFleetWanted} vehicle${exactFleetWanted === 1 ? '' : 's'}, but this day fills ${blocks.length}. `
+            + (blocks.length < exactFleetWanted
+                ? 'The service span or the peak bands leave some buses with no work; extend the day, tighten a peak band, or reduce the vehicle count.'
+                : 'The shift rules would need more buses than the fleet allows; shorten the day or add relief stops.'));
+    }
+    // A Basic block must begin at a declared starting boundary. The boundary pass above does this
+    // whenever a legal cut exists; when none does, name the block rather than let a shift appear to
+    // start at an ordinary end stop.
+    if (built.serviceMode === 'basic') {
+        const endIds = new Set((Array.isArray(route.endBoundaries) ? route.endBoundaries : []).map(String));
+        const clock = (minute) => {
+            const m = Math.round(Number(minute) || 0);
+            return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+        };
+        if (endIds.size && Number.isFinite(latestEndMinute)) {
+            for (const block of blocks) {
+                const last = block.runs && block.runs[block.runs.length - 1];
+                if (last && !endIds.has(String(last.endStopId))) {
+                    basicWarnings.push(`${block.id} finishes at ${last.endStopId} at ${clock(last.endMinute)} because the next call at the ending boundary would pass the requested service end (${clock(latestEndMinute)}). The fixed fleet is kept; end the day later or move E to this stop.`);
+                }
+            }
+        }
+        const startIds = new Set((Array.isArray(route.startBoundaries) ? route.startBoundaries : []).map(String));
+        for (const block of blocks) {
+            const first = block.runs && block.runs[0];
+            if (first && startIds.size && !startIds.has(String(first.startStopId))) {
+                basicWarnings.push(`${block.id} begins at ${first.startStopId}, which is not a declared starting boundary. Mark that stop as S, or give the day a legal boundary cut.`);
+            }
+        }
     }
     // The final safety valve: if a generated day still breaks the continuous-driving ceiling plus
     // the legal-exception tolerance, cut its final run at the last boundary that complies. The cut
@@ -3021,6 +3129,8 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
         engineCuts,
         serviceSource: built.serviceSource,
         serviceMode: built.serviceMode,
+        basicFleetSize: built.basicFleetSize || null,
+        basicWarnings,
         verdict,
         provenance: reportProvenance(built, limits)
     };

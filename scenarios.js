@@ -15,6 +15,7 @@ import { replaceWorkspacePayload } from './firebase.js';
 import { openScenarioZero } from './scenarioZero.js';
 import { getDemandRate } from './demandwiring.js';
 import {
+    BASELINE_ID,
     SCENARIO_MAX,
     applyModel,
     diffModel,
@@ -69,6 +70,8 @@ function workspaceMeta(payload) {
 }
 
 function currentLabel() {
+    // null is a working copy, not Baseline: after deleting the active scenario the live inputs are
+    // still those of the deleted scenario until the planner switches somewhere deliberately.
     return scenarioName(state.scenarios, state.scenarioBar?.activeId) || 'Working copy';
 }
 
@@ -109,6 +112,17 @@ function describeError(e) {
     return msg;
 }
 
+async function captureBaselineSnapshot() {
+    try {
+        const mod = await import('./tabs.js');
+        if (typeof mod.captureScenarioBaselineStats !== 'function') return null;
+        return await mod.captureScenarioBaselineStats();
+    } catch (e) {
+        console.warn('[scenario] Baseline stats snapshot unavailable', e);
+        return null;
+    }
+}
+
 async function saveAsScenario() {
     if (_busy || !canEdit()) return;
     const suggested = `Scenario ${state.scenarios.length + 1}`;
@@ -125,6 +139,10 @@ async function saveAsScenario() {
 
     try {
         setBusy(true);
+        if (!state.scenarioBase || state.scenarioBar?.activeId === BASELINE_ID) {
+            const snapshot = await captureBaselineSnapshot();
+            if (snapshot) state.scenarioStatsBase = snapshot;
+        }
         const base = ensureBase();
         const payload = buildWorkspacePayload();
         const model = currentModel(payload);
@@ -156,8 +174,47 @@ async function saveAsScenario() {
     }
 }
 
+// Baseline is the reference itself, so saving it means moving the reference to the model inputs on
+// screen. Existing scenario patches are ABSOLUTE overrides of individual keys, so they keep meaning
+// what they said: keys they pin stay pinned, everything else follows the new Baseline.
+async function saveBaseline() {
+    try {
+        setBusy(true);
+        const snapshot = await captureBaselineSnapshot();
+        if (snapshot) state.scenarioStatsBase = snapshot;
+        const payload = buildWorkspacePayload();
+        const base = currentModel(payload);
+        state.scenarioBase = base;
+        state.scenarios = normalizeScenarios(state.scenarios, base);
+        state.scenarioBar = normalizeScenarioBar({
+            activeId: BASELINE_ID,
+            previous: state.scenarioBar?.previous || null
+        }, state.scenarios, base);
+        _selectedId = BASELINE_ID;
+        const next = buildWorkspacePayload();
+        next.scenarioBase = base;
+        if (state.scenarios.length) next.scenarios = state.scenarios;
+        next.scenarioBar = state.scenarioBar;
+        await persist(next);
+        renderScenarioBar('Baseline updated to the model inputs on screen. Scenario deltas are measured against it.');
+    } catch (e) {
+        console.error('[scenario] baseline save failed', e);
+        alert('Baseline could not be updated: ' + describeError(e));
+    } finally {
+        setBusy(false);
+    }
+}
+
 async function saveActiveScenario() {
     if (_busy || !canEdit()) return;
+    if (state.scenarioBar?.activeId === BASELINE_ID) {
+        await saveBaseline();
+        return;
+    }
+    if (!state.scenarioBar?.activeId) {
+        renderScenarioBar('No scenario is active. Switch to Baseline or a saved scenario before saving.');
+        return;
+    }
     const active = state.scenarios.find(item => item.id === state.scenarioBar?.activeId);
     if (!active) return;
     try {
@@ -186,16 +243,26 @@ async function saveActiveScenario() {
 
 async function switchScenario(id) {
     if (_busy || !canEdit() || !id) return;
-    const target = state.scenarios.find(item => item.id === id);
-    if (!target) return;
-    if (id === state.scenarioBar?.activeId) { renderScenarioBar('That scenario is already active.'); return; }
-    if (!confirm(`Switch to "${target.name}"?\n\nThe current model inputs are kept as the rollback point.`)) return;
+    if (id === state.scenarioBar?.activeId) {
+        renderScenarioBar(id === BASELINE_ID ? 'Baseline is already active.' : 'That scenario is already active.');
+        return;
+    }
+    const target = id === BASELINE_ID ? null : state.scenarios.find(item => item.id === id);
+    if (id !== BASELINE_ID && !target) return;
+    const targetName = target ? target.name : 'Baseline';
+    if (!confirm(`Switch to "${targetName}"?\n\nThe current model inputs are kept as the rollback point.`)) return;
     try {
         setBusy(true);
         const base = ensureBase();
+        // Leaving Baseline is the one moment its reference numbers can be captured while they are
+        // still the live model. Doing it here means the deltas are ready on the first scenario open.
+        if (!state.scenarioBase || state.scenarioBar?.activeId === BASELINE_ID) {
+            const snapshot = await captureBaselineSnapshot();
+            if (snapshot) state.scenarioStatsBase = snapshot;
+        }
         const payload = buildWorkspacePayload();
         const current = currentModel(payload);
-        const targetModel = applyModel(base, target.patch);
+        const targetModel = target ? applyModel(base, target.patch) : applyModel(base, {});
         const previous = {
             activeId: state.scenarioBar?.activeId || null,
             label: currentLabel(),
@@ -206,7 +273,7 @@ async function switchScenario(id) {
         payload.scenarios = state.scenarios;
         payload.scenarioBar = normalizeScenarioBar({ activeId: id, previous }, state.scenarios, base);
         await persist(payload);
-        reloadWith(`Switched to "${target.name}". Roll back any time from the scenario bar.`);
+        reloadWith(`Switched to "${targetName}". Roll back any time from the scenario bar.`);
     } catch (e) {
         console.error('[scenario] switch failed', e);
         alert('The scenario could not be switched: ' + describeError(e));
@@ -246,6 +313,10 @@ async function rollbackScenario() {
 async function deleteScenario() {
     if (_busy || !canEdit()) return;
     const id = _selectedId || state.scenarioBar?.activeId;
+    if (id === BASELINE_ID) {
+        renderScenarioBar('Baseline is the reference and cannot be deleted. Save it to move the reference.');
+        return;
+    }
     const target = state.scenarios.find(item => item.id === id);
     if (!target) return;
     if (!confirm(`Delete the scenario "${target.name}"?\n\nThe workspace keeps the model inputs it has now; only the saved scenario is removed.`)) return;
@@ -256,19 +327,24 @@ async function deleteScenario() {
         if (state.scenarioBar?.activeId === id) state.scenarioBar.activeId = null;
         if (state.scenarioBar?.previous?.activeId === id) state.scenarioBar.previous.activeId = null;
         if (!state.scenarios.length) {
-            state.scenarioBase = null;
-            state.scenarioBar = null;
-            _selectedId = null;
+            // Baseline is permanent: deleting the last scenario keeps the reference so the bar can
+            // still show what every future scenario is measured against.
+            state.scenarioBase = base;
+            // The last scenario is gone but its model inputs are still on screen. Leave those as a
+            // working copy; Baseline remains saved and one Switch away, never silently overwritten.
+            state.scenarioBar = normalizeScenarioBar({ activeId: null, previous: null }, [], base);
+            _selectedId = BASELINE_ID;
         } else {
             state.scenarios = normalizeScenarios(state.scenarios, base);
             state.scenarioBar = normalizeScenarioBar(state.scenarioBar, state.scenarios, base);
-            _selectedId = state.scenarioBar?.activeId || state.scenarios[0].id;
+            _selectedId = state.scenarioBar?.activeId || BASELINE_ID;
         }
         const next = buildWorkspacePayload();
-        if (state.scenarioBase) next.scenarioBase = state.scenarioBase;
+        next.scenarioBase = state.scenarioBase;
         if (state.scenarios.length) next.scenarios = state.scenarios;
+        else delete next.scenarios;
         if (state.scenarioBar) next.scenarioBar = state.scenarioBar;
-        else { delete next.scenarioBar; delete next.scenarios; delete next.scenarioBase; }
+        else delete next.scenarioBar;
         await persist(next);
         renderScenarioBar(`Deleted "${target.name}".`);
     } catch (e) {
@@ -287,14 +363,16 @@ export function renderScenarioBar(message = '') {
     const activeId = state.scenarioBar?.activeId || null;
     const select = $('scenarioSelect');
     if (!select) return null;
-    const ids = state.scenarios.map(item => item.id);
-    if (!_selectedId || !ids.includes(_selectedId)) _selectedId = activeId || ids[0] || null;
+    const ids = [BASELINE_ID, ...state.scenarios.map(item => item.id)];
+    if (!_selectedId || !ids.includes(_selectedId)) {
+        _selectedId = activeId || (state.scenarios.length ? state.scenarios[0].id : BASELINE_ID);
+    }
     select.innerHTML = '';
-    const placeholder = document.createElement('option');
-    placeholder.value = '';
-    placeholder.textContent = state.scenarios.length ? 'Choose a scenario…' : 'No saved scenarios';
-    placeholder.disabled = true;
-    select.appendChild(placeholder);
+    const baseline = document.createElement('option');
+    baseline.value = BASELINE_ID;
+    baseline.textContent = (activeId === BASELINE_ID ? '\u25cf ' : '') + 'Baseline';
+    if (_selectedId === BASELINE_ID) baseline.selected = true;
+    select.appendChild(baseline);
     for (const item of state.scenarios) {
         const option = document.createElement('option');
         option.value = item.id;
@@ -302,18 +380,25 @@ export function renderScenarioBar(message = '') {
         if (item.id === _selectedId) option.selected = true;
         select.appendChild(option);
     }
-    select.disabled = !editable || !state.scenarios.length;
+    if (!state.scenarios.length) {
+        const empty = document.createElement('option');
+        empty.value = '';
+        empty.textContent = 'No saved scenarios yet';
+        empty.disabled = true;
+        select.appendChild(empty);
+    }
+    select.disabled = !editable;
     const hasSelection = !!_selectedId && ids.includes(_selectedId);
-    const active = state.scenarios.find(item => item.id === activeId);
+    const active = state.scenarios.find(item => item.id === activeId) || null;
     const previous = state.scenarioBar?.previous;
     const switchBtn = $('scenarioSwitchBtn');
     if (switchBtn) switchBtn.disabled = !editable || !hasSelection || _selectedId === activeId;
     const saveBtn = $('scenarioSaveBtn');
-    if (saveBtn) saveBtn.disabled = !editable || !active;
+    if (saveBtn) saveBtn.disabled = !editable || !activeId;
     const saveAsBtn = $('scenarioSaveAsBtn');
     if (saveAsBtn) saveAsBtn.disabled = !editable;
     const deleteBtn = $('scenarioDeleteBtn');
-    if (deleteBtn) deleteBtn.disabled = !editable || !hasSelection;
+    if (deleteBtn) deleteBtn.disabled = !editable || !hasSelection || _selectedId === BASELINE_ID;
     const rollbackBtn = $('scenarioRollbackBtn');
     if (rollbackBtn) rollbackBtn.disabled = !editable || !previous;
     const rateBtn = $('scenarioRateBtn');
@@ -323,7 +408,11 @@ export function renderScenarioBar(message = '') {
         const shown = _message;
         const baseNote = active
             ? `Active: ${active.name}. Edits stay in the working copy until you press Save. Patches cover routes, timetable, fleet, demand, costs and shift rules.`
-            : (state.scenarios.length ? 'Working copy — edits are not in a scenario until you save one.' : 'No scenarios yet. Scenario zero is the trip-rate band.');
+            : (activeId === BASELINE_ID
+                ? (state.scenarioBase
+                    ? 'Active: Baseline. Save Baseline to move the reference; every saved scenario shows its delta against it.'
+                    : 'Baseline — no saved reference yet. Save Baseline to start comparing scenarios against this day.')
+                : 'Working copy — no scenario is active. Choose Baseline or a saved scenario and Switch; Save will not overwrite either until you do.');
         note.textContent = shown ? `${shown} ${baseNote}` : baseNote;
         note.title = previous ? `Rollback point: ${previous.label}` : 'No rollback point yet';
     }

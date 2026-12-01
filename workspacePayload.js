@@ -18,7 +18,7 @@ import {
     normalizeActiveRouteBySubview,
     routeStopIdsIn
 } from './workspaceMigrations.js';
-import { normalizeScenarioBase, normalizeScenarios, normalizeScenarioBar } from './scenarioStore.js';
+import { normalizeScenarioBase, normalizeScenarios, normalizeScenarioBar, normalizeScenarioStatsBase } from './scenarioStore.js';
 
 export function buildWorkspacePayload() {
     // v7: persisted through the same normalisers the load path uses, so a saved
@@ -123,6 +123,8 @@ export function buildWorkspacePayload() {
         if (scenarios.length) payload.scenarios = scenarios;
         const bar = normalizeScenarioBar(state.scenarioBar, scenarios, scenarioBase);
         if (bar) payload.scenarioBar = bar;
+        const stats = normalizeScenarioStatsBase(state.scenarioStatsBase);
+        if (stats) payload.scenarioStatsBase = stats;
     }
     return payload;
 }

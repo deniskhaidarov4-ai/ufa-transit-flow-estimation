@@ -1,4 +1,4 @@
-// scenarioZero.js — 'scenario zero': the active plan measured across the trip-rate band.
+// scenarioZero.js — the Baseline rate band: the active plan measured across the trip-rate band.
 //
 // The demand rate is the one input that scales the whole matrix, so a single scenario is a point
 // estimate wearing a model's clothes. This surface re-solves the SAME plan at low / central / high
@@ -129,7 +129,7 @@ export function openScenarioZero() {
         } catch (e) {
             const message = e && e.message ? e.message : String(e);
             if (body) body.innerHTML = `<div class="scenario-zero-loading scenario-zero-warn">Could not measure the band: ${escapeHtml(message)}</div>`;
-            console.error('[scenario zero] measurement failed', e);
+            console.error('[baseline] rate-band measurement failed', e);
         }
     }, 0));
 }

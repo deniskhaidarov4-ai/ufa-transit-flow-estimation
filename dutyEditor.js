@@ -482,8 +482,34 @@ function restPickerHtml(draft, context) {
     </details>`;
 }
 
-function dutiesTableHtml(report, selectedDutyId = null) {
+function dutiesTableHtml(report, selectedDutyId = null, route = null) {
     const limits = report.rules;
+    const assignedModels = route && route.blockVehicles && typeof route.blockVehicles === 'object'
+        ? route.blockVehicles
+        : {};
+    const blockNumber = (id) => {
+        const match = /^B(\d+)$/.exec(String(id || ''));
+        return match ? Number(match[1]) : Number.MAX_SAFE_INTEGER;
+    };
+    const dutyNumber = (id) => {
+        const match = /^D(\d+)$/.exec(String(id || ''));
+        return match ? Number(match[1]) : Number.MAX_SAFE_INTEGER;
+    };
+    // Blocks first, then the duty number inside the block. The engine's own order is departure order,
+    // which interleaves two buses; a planner reading a vehicle's day wants its duties together.
+    const orderedDuties = report.duties.slice().sort((a, b) => {
+        const aBlock = Math.min(...(a.blockIds || []).map(blockNumber), Number.MAX_SAFE_INTEGER);
+        const bBlock = Math.min(...(b.blockIds || []).map(blockNumber), Number.MAX_SAFE_INTEGER);
+        return aBlock - bBlock || dutyNumber(a.id) - dutyNumber(b.id);
+    });
+    const modelSelect = (blockId) => {
+        const selected = assignedModels[blockId] || '';
+        return `<select data-field="block-vehicle" data-block-id="${escapeHtml(blockId)}" title="Vehicle model for ${escapeHtml(blockId)}; it follows the block across all of its duties"
+                    style="max-width:150px;font-size:11px;">
+            <option value="" ${selected ? '' : 'selected'}>Route default</option>
+            ${(state.vehicleLibrary || []).map(vehicle => `<option value="${escapeHtml(vehicle.id)}" ${selected === vehicle.id ? 'selected' : ''}>${escapeHtml(vehicle.name)}</option>`).join('')}
+        </select>`;
+    };
     const level = (value, limit) => value > limit + limits.shiftToleranceMin ? 'red'
         : value > limit ? 'yellow' : null;
     const distanceText = (entry) => {
@@ -495,7 +521,7 @@ function dutiesTableHtml(report, selectedDutyId = null) {
         const style = level === 'red' ? 'color:#dc3545;font-weight:700;' : 'color:#856404;font-weight:700;';
         return `<td style="${style}" title="${escapeHtml(title)}">${text}</td>`;
     };
-    const rows = report.duties.map(duty => {
+    const rows = orderedDuties.map(duty => {
         const daily = level((duty.drivingMin || 0), limits.maxDailyDrivingMin);
         const continuous = level((duty.longestContinuousMin || 0), limits.maxContinuousDrivingMin);
         const shift = level((duty.shiftMin || 0), limits.maxShiftMin);
@@ -540,7 +566,9 @@ function dutiesTableHtml(report, selectedDutyId = null) {
             aria-pressed="${selected ? 'true' : 'false'}" title="Select this duty to filter the runs below; click again to clear"
             style="cursor:pointer;${styles.join('')}">
             <td><b>${escapeHtml(duty.id)}</b></td>
-            <td>${escapeHtml((duty.blockIds || []).join(', ') || '—')}</td>
+            <td>${(duty.blockIds || []).length
+                ? duty.blockIds.map(blockId => `<div style="display:flex;align-items:center;gap:5px;margin:1px 0;"><b>${escapeHtml(blockId)}</b>${modelSelect(blockId)}</div>`).join('')
+                : '—'}</td>
             <td class="num" title="Distance of the runs this driver works, summed from the route profile's own link lengths">${distanceText(duty)}</td>
             <td>${escapeHtml(duty.runIds.join(', '))}</td>
             <td title="From when the driver is on duty">${clockLabel(duty.startMinute)}</td>
@@ -554,7 +582,7 @@ function dutiesTableHtml(report, selectedDutyId = null) {
     return `<div style="overflow-x:auto;"><table class="block-table">
         <thead><tr>
             <th title="A duty is a DRIVER shift">Duty</th>
-            <th title="A block is one vehicle's day; a shift may carry more than one when a bus is handed over">Block(s)</th>
+            <th title="A block is one vehicle's day; its model follows the block across all of its duties">Block(s) / vehicle model</th>
             <th title="Distance of the runs this driver works, from the route profile's link lengths">Distance</th>
             <th>Runs</th>
             <th title="From when the driver is on duty">From</th>
@@ -873,7 +901,7 @@ function planSectionHtml(context, extras) {
     if (!report.runs.length) return verdictHtml(report);
     return `${verdictHtml(report)}
         <div class="metric-label" style="margin-top:8px;">Duties (drivers)</div>
-        ${dutiesTableHtml(report, extras.selectedDutyId)}
+        ${dutiesTableHtml(report, extras.selectedDutyId, context.route)}
         <div class="metric-label" style="margin-top:8px;">Runs (${plural(report.runs.length, 'departure', 'departures')})</div>
         <div style="overflow-x:auto;">${runsTableHtml(report, extras.selectedDutyId, extras.openRunId, extras.runLegFilter)}</div>`;
 }
@@ -963,7 +991,7 @@ function renderDuties(draft, context, extras) {
         ? 'Saved in this workspace: <b>every number below</b> — the eleven shift rules — plus the relief stops. The verdict beside each one is the engine\'s own, for the value you see; <b>uncalibrated</b>, as no figure here is an agreement with the department.'
         : 'Nothing has been saved into this workspace yet: every number below is the <b>engine\'s 2.5.0 defaults</b>, and a figure is saved with the workspace the first time a planner changes one. All of it is a placeholder until the department supplies its figures.';
 
-    const rulesBlock = `<details class="capacity-block" open style="margin-bottom:8px;">
+    const rulesBlock = `<details class="capacity-block" style="margin-bottom:8px;">
         <summary class="capacity-head" style="cursor:pointer;">
             <span class="capacity-title">Shift rules</span>
             ${uncalibrated}
@@ -1081,6 +1109,19 @@ export function openDutyEditor(options = {}) {
     const editField = (event) => {
         const field = event.target.dataset ? event.target.dataset.field : null;
         if (!field) return;
+        if (field === 'block-vehicle') {
+            const blockId = event.target.dataset.blockId;
+            if (!blockId) return;
+            const route = context.route;
+            if (!route.blockVehicles || typeof route.blockVehicles !== 'object') route.blockVehicles = {};
+            const chosen = event.target.value || '';
+            if (chosen) route.blockVehicles[blockId] = chosen;
+            else delete route.blockVehicles[blockId];
+            if (!Object.keys(route.blockVehicles).length) delete route.blockVehicles;
+            saveWorkspace();
+            ui.refresh();
+            return;
+        }
         if (field === 'reliefStop' || field === 'restStop') {
             const id = event.target.dataset.stopId;
             if (!id) return;

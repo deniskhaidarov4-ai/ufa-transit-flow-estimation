@@ -124,14 +124,14 @@ import { DEFAULT_PERIODS, normalizePeriods, validatePeriods, periodSlots, period
 import { flatPeriodShares, mixShares, departureSlotShares, journeyShiftSlots } from './demandPeriods.js';
 import { SERVICE_MODES, MIN_HEADWAY_MIN, headwayService, normalizeService, expandDepartures,
          expectedWaitMinutes, waitWeight, waitPenaltyMinutes, runsServingStop, serviceStats, validateService, roundTripService,
-         fleetService, fleetHeadwayMinutes } from './serviceSchedule.js';
+         fleetService, fleetHeadwayMinutes, basicPlan, BASIC_DEFAULT_START } from './serviceSchedule.js';
 import { DEFAULT_PATTERN_ID, defaultPattern, defaultDayType, defaultOperatingModel,
          normalizeVehicle, normalizeVehicleLibrary, isUsableVehicle, validateVehicle,
          normalizeDayType, isCategoryEnabled, normalizeOperatingModel, normalizeRouteService,
          resolveService, resolvePatternFor, resolveBlocks, normalizeTargetLevel,
          findVehicle, findPattern, applyPersistedOperatingModel } from './operatingModel.js';
 import { buildWorkspacePayload } from './workspacePayload.js';
-import { applyModel, diffModel, makeScenario, modelFromPayload, normalizeScenarioBar, normalizeScenarioBase, normalizeScenarios, writeModelToPayload } from './scenarioStore.js';
+import { BASELINE_ID, applyModel, diffModel, makeScenario, modelFromPayload, normalizeScenarioBar, normalizeScenarioBase, normalizeScenarioStatsBase, normalizeScenarios, scenarioName, writeModelToPayload } from './scenarioStore.js';
 import { openPulseEditor } from './pulseEditor.js';
 import { openVehicleEditor } from './vehicleEditor.js';
 import { openObservationEditor } from './observationEditor.js';
@@ -1833,8 +1833,8 @@ check('route shape', 'a route is classified by how its places repeat, not by how
     return 'line, retraced corridor (boundary at the far end), one-way loop (no boundary), ring (no boundary)';
 });
 
-check('service', 'all three service modes expand to one departure list', () => {
-    assert(SERVICE_MODES.length === 3, `modes: ${SERVICE_MODES.join(',')}`);
+check('service', 'all four service modes expand to one departure list', () => {
+    assert(SERVICE_MODES.length === 4, `modes: ${SERVICE_MODES.join(',')}`);
     const h8 = headwayService(8, [7 * 60, 23 * 60], 'veh1');
     const stats = serviceStats(h8);
     assert(stats.departures === 120, `8 min over 16h gave ${stats.departures} departures`);
@@ -1872,7 +1872,23 @@ check('service', 'all three service modes expand to one departure list', () => {
     assert(gappedList.includes(540) && gappedList.includes(555) && gappedList.includes(645),
         `the 09:00-11:00 gap must be filled at 15 min: ${JSON.stringify(gappedList.slice(18, 30))}`);
     assert(!gappedList.includes(650), 'a band boundary must not leak a 15-min departure into the band');
-    return 'headway 120 departures, timetable sorted, bands merged, band gaps filled at All day';
+
+    // Basic: the vehicle count is the input, so the all-day interval is cycle ÷ buses. A peak band
+    // that asks for more frequency than the fleet can physically deliver is CLAMPED and reported,
+    // never allowed to invent extra buses.
+    assert(BASIC_DEFAULT_START === 420, 'Basic starts the first shift at 07:00');
+    const basic = basicPlan({
+        mode: 'basic', span: [420, 1020], spanEndOpen: false, fleetSize: 2, vehicleId: 'v',
+        peakBands: [{ from: 480, to: 540, headwayMin: 10 }]
+    }, { cycleMinutes: 80 });
+    assert(basic.baseHeadway === 40, `2 buses on an 80-min cycle give ${basic.baseHeadway}, expected 40`);
+    assert(basic.departures[0] === 420 && basic.departures[basic.departures.length - 1] < 1020,
+        `Basic span must stay 07:00-17:00, got ${basic.departures[0]}..${basic.departures[basic.departures.length - 1]}`);
+    const basicGaps = basic.departures.slice(1).map((m, i) => m - basic.departures[i]);
+    assert(basicGaps.every(gap => gap === 40),
+        `every Basic gap must be 40 min even inside the 10-min band: ${JSON.stringify(basicGaps.slice(0, 6))}`);
+    assert(basic.warnings.some(w => /Add 6 vehicles/.test(w)), `Basic warning must name the missing buses: ${basic.warnings.join(' | ')}`);
+    return 'headway 120 departures, timetable sorted, bands merged, band gaps filled at All day; Basic 40-min fleet interval, 10-min peak refused with 6 buses named';
 });
 
 check('service', 'fleet-derived headway: the buses are the input, the frequency is the answer', () => {
@@ -2603,8 +2619,8 @@ check('schema v10', 'standing time moves onto the end stops, and nothing else mo
     // The version pins move with every schema bump (v17 pinned 16, v18 pinned 17, v20 pins 20): what
     // this check is about is that each step's own payload transform is additive, not the current
     // version number.
-    assert(SCHEMA_VERSION === 25, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 25`);
-    assert(JSON.stringify(migrationVersions()) === '[4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24]', `migrations ${JSON.stringify(migrationVersions())}`);
+    assert(SCHEMA_VERSION === 26, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 26`);
+    assert(JSON.stringify(migrationVersions()) === '[4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25]', `migrations ${JSON.stringify(migrationVersions())}`);
 
     const before = {
         schemaVersion: 9,
@@ -2782,7 +2798,7 @@ check('schema v16', 'the observed loads get a home, and a workspace without one 
     // old payload has NO observations, so it must not gain a key — its load is byte-identical and no
     // model number can move, because nothing in the model reads the table.
     // (v21 pins this to 21 — the observation table itself still behaves exactly as below.)
-    assert(SCHEMA_VERSION === 25, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 25`);
+    assert(SCHEMA_VERSION === 26, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 26`);
 
     const legacy = migrateWorkspacePayload({
         schemaVersion: 15,
@@ -6003,7 +6019,7 @@ check('schema v17', 'the shift rules get a home, the v21 block has ONE shape, an
     // The compatibility promise is the v15/v16 one: an old payload has NO duty rules, so it must not
     // gain a block — a v16 file loads byte-identically and runs on the engine's defaults in memory,
     // which is what makes this bump arithmetic-neutral (nothing in the model reads the rules at all).
-    assert(SCHEMA_VERSION === 25, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 25`);
+    assert(SCHEMA_VERSION === 26, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 26`);
 
     const legacy = migrateWorkspacePayload({ schemaVersion: 16, stopDatabase: {}, operators: {} });
     assert(legacy.schemaVersion === SCHEMA_VERSION, `schemaVersion ${legacy.schemaVersion}`);
@@ -6113,7 +6129,7 @@ check('schema v17', 'the shift rules get a home, the v21 block has ONE shape, an
 // timetable already gives). The gate is the migration: a v20 payload keeps the ten settings at the
 // figures it had, loses exactly those three keys, and an ABSENT block stays absent.
 check('schema v21', 'a v20 payload keeps its ten shift rules, loses the block cap, the block stops and the relief stand, and nothing else moves', () => {
-    assert(SCHEMA_VERSION === 25, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 25`);
+    assert(SCHEMA_VERSION === 26, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 26`);
 
     const operators = { Op: { routes: { R: { stopRefs: [{ id: 'a' }, { id: 'b', isEndStop: true }] } } } };
     const v20 = migrateWorkspacePayload({
@@ -6184,7 +6200,7 @@ check('schema v21', 'a v20 payload keeps its ten shift rules, loses the block ca
 // is deleted. A route with no list gets the default pair (first stop starts, last stop ends). The
 // migration filters ids against the stops the route visits and never moves a minute.
 check('schema v23', 'a v22 boundary list splits into starting AND ending sets, the old key is deleted, and save/load moves no run', () => {
-    assert(SCHEMA_VERSION === 25, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 25`);
+    assert(SCHEMA_VERSION === 26, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 26`);
     const service = {
         mode: 'timetable', span: [420, 1380], vehicleId: 'v1',
         departures: [480, 420],
@@ -6247,7 +6263,7 @@ check('schema v23', 'a v22 boundary list splits into starting AND ending sets, t
 // explicit per-route map keeps each route's own list, including an empty one, and every id is
 // filtered to a stop that exists on some route. No timetable, block or duty figure moves.
 check('schema v24', 'a v23 workspace gains restStops=null, a per-route list survives deduped and filtered, and save/load moves nothing', () => {
-    assert(SCHEMA_VERSION === 25, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 25`);
+    assert(SCHEMA_VERSION === 26, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 26`);
     const operators = { Op: { routes: { R: { stopRefs: [{ id: 'a' }, { id: 'b', isEndStop: true }] } } } };
     const v23 = migrateWorkspacePayload({
         schemaVersion: 23, stopDatabase: {}, operators,
@@ -6322,6 +6338,23 @@ check('scenario registry', 'a registry needs its base, drops duplicate/nameless/
     return 'base required · malformed entries dropped · unknown fields stripped · rollback preserved';
 });
 
+check('scenario baseline', 'Baseline is a permanent target and a rollback target, while its stats snapshot is versioned', () => {
+    const base = normalizeScenarioBase({ demandRate: 2.0, operators: { Op: { routes: { R: { stopRefs: [{ id: 'a' }] } } } } });
+    const bar = normalizeScenarioBar({
+        activeId: BASELINE_ID,
+        previous: { activeId: BASELINE_ID, label: 'Baseline', patch: { demandRate: 2.0 } }
+    }, [], base);
+    assert(bar && bar.activeId === BASELINE_ID && bar.previous.activeId === BASELINE_ID,
+        'Baseline must survive both as the active target and as the rollback target: ' + JSON.stringify(bar));
+    assert(scenarioName([], BASELINE_ID) === 'Baseline', 'Baseline must be named even when it is not a row');
+    const snapshot = normalizeScenarioStatsBase({ version: 1, network: [], routes: [], routeHour: {} });
+    assert(snapshot && snapshot.version === 1, 'a v1 Baseline stats snapshot must load');
+    assert(normalizeScenarioStatsBase({ version: 2 }) === null, 'a snapshot version this build cannot read must be dropped, not half-used');
+    const applied = applyModel(base, { demandRate: 2.5 });
+    assert(base.demandRate === 2.0 && applied.demandRate === 2.5, 'a scenario patch must never move the Baseline inputs');
+    return 'Baseline active + rollback · named without a row · snapshot v1 only · base untouched';
+});
+
 check('scenario payload', 'v24 -> v25 keeps the rate and registry additive, and an untouched workspace gains no scenario key', () => {
     const plain = migrateWorkspacePayload({ schemaVersion: 24, stopDatabase: {}, operators: {} });
     assert(plain.schemaVersion === SCHEMA_VERSION, 'the migration must reach the current schema: ' + plain.schemaVersion);
@@ -6342,6 +6375,27 @@ check('scenario payload', 'v24 -> v25 keeps the rate and registry additive, and 
     const badRate = migrateWorkspacePayload({ schemaVersion: 24, stopDatabase: {}, operators: {}, demandRate: -1 });
     assert(!('demandRate' in badRate), 'a non-positive rate is not a model input and must be dropped');
     return 'additive v25 · rate/registry survive · absent stays absent · idempotent';
+});
+
+check('duties', 'Basic deals whole departures to exactly the vehicles asked for, and every block starts at S', () => {
+    const fixture = dutyFixture();
+    try {
+        fixture.install();
+        const route = state.operators.Op.routes.R;
+        const report = dutyReport(route, {
+            mode: 'basic', fleetSize: 2, span: [420, null], spanEndOpen: true, peakBands: [], vehicleId: null
+        }, normalizeRules({}));
+        assert(report.ok, `the Basic plan must build: ${report.verdict && report.verdict.reasons}`);
+        assert(report.vehicles === 2, `the vehicle input is 2, the plan used ${report.vehicles}`);
+        assert(report.blocks.length === 2, `2 vehicles must be 2 blocks, got ${report.blocks.length}`);
+        assert(report.blocks.every(block => block.startStopId === 'a'),
+            `every vehicle must enter at S, got ${report.blocks.map(block => block.startStopId).join(',')}`);
+        assert(!report.basicWarnings.some(w => /fills \d+/.test(w)),
+            `an exact 2-bus plan must not warn about a different fleet: ${report.basicWarnings.join(' | ')}`);
+        return '2 buses in, 2 blocks out, both enter at the starting boundary';
+    } finally {
+        fixture.restore();
+    }
 });
 
 // ── 2.5.0: the modal itself ────────────────────────────────────────
@@ -6487,12 +6541,11 @@ check('duties', 'the editor opens on the engine defaults, badged uncalibrated', 
         assert(/No planner has changed one/i.test(ruleSource.textContent),
             `the line must say nothing has been changed yet: ${ruleSource.textContent}`);
 
-        // The whole rule set is one foldable block (owner: "let's make the shift rules section
-        // foldable"). It starts open, because the figures are the reason a planner opens the panel;
-        // the native <details> element is the fold, so the values stay applied while it is shut.
+        // The whole rule set is one foldable block, folded by default so the plan is what a planner
+        // sees first. The native <details> element is the fold, so the values stay applied while shut.
         const rulesFold = modal.querySelector('details.capacity-block');
         assert(rulesFold && rulesFold.tagName === 'DETAILS', 'the shift rules must be a <details> block');
-        assert(rulesFold.open === true, 'the shift rules open by default');
+        assert(rulesFold.open === false, 'the shift rules must be folded by default');
         assert(/Shift rules/i.test(rulesFold.querySelector('summary').textContent),
             'the fold summary must name the section');
         rulesFold.open = false;
@@ -7124,6 +7177,8 @@ check('duties', 'typing a minute limit keeps the field, the focus and the half-t
     try {
         fixture.install();
         const ui = openDutyEditor();
+        const fold = ui.body.querySelector('details.capacity-block');
+        if (fold) fold.open = true;
         const input = ui.body.querySelector('[data-field="maxContinuousDrivingMin"]');
         assert(input, 'no continuous-driving field');
         input.focus();

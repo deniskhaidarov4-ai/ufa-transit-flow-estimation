@@ -146,7 +146,12 @@ export { POI_CATEGORIES };
 //      scenario, so a rate-only scenario costs one number instead of a second stop database.
 //      `scenarioBar` holds the active id and the one rollback point. All three are ADDITIVE and
 //      absent means "no scenario"; no model number moves.
-export const SCHEMA_VERSION = 25;
+// v26 = BASELINE IS PERMANENT, AND A SCENARIO IS READ AGAINST IT (owner, 2026-02-24). `scenarioBase`
+//      is now the Baseline rather than a disposable first-save snapshot, `blockVehicles` gives each
+//      planned block its own vehicle model, a Basic service is a route-service mode, and
+//      `scenarioStatsBase` is a compact Baseline stats snapshot (route figures, route × hour cells)
+//      used only to print red/green deltas. All additive; no model number moves.
+export const SCHEMA_VERSION = 26;
 
 /** The persisted deterrence shape a brand-new workspace starts with (no peak typed yet). */
 export function defaultDeterrence() {
@@ -339,6 +344,7 @@ export const state = {
     scenarioBase: null,
     scenarios: [],
     scenarioBar: null,
+    scenarioStatsBase: null,
     allocatedCache: { sig: null, perRoute: {}, summary: null },
     matrixView: 'allocated',
     _migratedBeta0_2_3_1: false,

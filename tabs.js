@@ -3148,25 +3148,71 @@ function pivotShownTotals(pivot, rows) {
     return { colTotals, grand: grand === null ? 0 : grand };
 }
 
+function baselinePivotFor(pivot, snapshot, keptRoutes, measureId) {
+    if (!snapshot || !snapshot.routeHour || pivot.rowDef.label !== 'Route' || pivot.colDef.label !== 'Hour') return null;
+    const byKey = new Map((snapshot.routes || []).map(r => [r.key, r]));
+    const records = [];
+    for (const route of keptRoutes) {
+        const key = `${route.opKey}||${route.routeKey}`;
+        const base = byKey.get(key);
+        // A route that did not exist in the Baseline, or whose current/proposed status changed,
+        // has no honest comparison cell.
+        if (!base || (base.category || 'current') !== (route.category || 'current')) continue;
+        const hours = snapshot.routeHour[key] || {};
+        // Seed every hour this pivot prints, including hours the Baseline route did not call at.
+        // An absent hour is a real zero, not "unknown": otherwise a new trip in that hour has no
+        // delta and the table looks as if nothing changed.
+        for (const hour of (Array.isArray(pivot.cols) ? pivot.cols : [])) {
+            // Pivot columns are printed labels ('07:00'), while the snapshot keys the numeric hour
+            // ('7'). Using the label here seeded NaN rows and compared every cell with zero.
+            const hourNumber = Number(String(hour).split(':')[0]);
+            if (!Number.isFinite(hourNumber)) continue;
+            const cell = hours[String(hourNumber)] || { in: 0, out: 0, onboard: 0, unmet: 0 };
+            records.push({
+                opKey: route.opKey,
+                routeKey: route.routeKey,
+                routeLabel: route.routeKey,
+                hour: hourNumber,
+                in: cell.in,
+                out: cell.out,
+                onboard: cell.onboard,
+                unmet: cell.unmet
+            });
+        }
+    }
+    return aggregatePivot(records, 'route', 'hour', measureId);
+}
+
 export function pivotTableHtml(pivot, { limit = 300 } = {}) {
+    const basePivot = pivot && pivot.baseline;
+    const baseCell = (row, col) => {
+        if (!basePivot) return undefined;
+        const cells = basePivot.cells.get(row);
+        return cells ? cells.get(col) : undefined;
+    };
+    const baseTotal = (row) => basePivot ? basePivot.rowTotals.get(row) : undefined;
+    const cellDelta = (value, base) => (base === undefined || value === undefined ? null : makeDelta(value, base));
     if (!pivot || !pivot.rows.length) {
         return '<div class="view-note">Nothing to cross-tabulate in this window.</div>';
     }
     const filtered = filteredPivotRows(pivot);
     const shownRows = filtered.rows.slice(0, limit);
     const totals = pivotShownTotals(pivot, shownRows);
+    const baseTotals = basePivot ? pivotShownTotals(basePivot, shownRows) : null;
     const rowLabel = `${pivot.rowDef.label} \\ ${pivot.colDef.label}`;
     const head = `<tr><th aria-sort="${statsSortAria(PIVOT_SORT, 'label')}">${statsSortButton(PIVOT_SORT, 'label', rowLabel)}</th>`
         + pivot.cols.map((c) => `<th class="num" aria-sort="${statsSortAria(PIVOT_SORT, `col:${c}`)}">${statsSortButton(PIVOT_SORT, `col:${c}`, c)}</th>`).join('')
         + `<th class="num" aria-sort="${statsSortAria(PIVOT_SORT, 'total')}">${statsSortButton(PIVOT_SORT, 'total', 'Total')}</th></tr>`;
     const body = shownRows.map((row) => {
         const cells = pivot.cells.get(row) || new Map();
+        const rowDelta = cellDelta(pivot.rowTotals.get(row), baseTotal(row));
         return `<tr><td>${escapeHtml(row)}</td>`
             + pivot.cols.map((col) => {
                 const v = cells.get(col);
-                return `<td class="num">${v === undefined ? '' : fmtInt(v)}</td>`;
+                const delta = cellDelta(v, baseCell(row, col));
+                return `<td class="num">${v === undefined ? '' : fmtInt(v)}${delta ? deltaBadge(delta) : ''}</td>`;
             }).join('')
-            + `<td class="num">${fmtInt(pivot.rowTotals.get(row))}</td></tr>`;
+            + `<td class="num">${fmtInt(pivot.rowTotals.get(row))}${rowDelta ? deltaBadge(rowDelta) : ''}</td></tr>`;
     }).join('');
     const trimmed = filtered.rows.length > shownRows.length;
     // The label says which rows the footer covers: a total that silently keeps covering hidden rows
@@ -3174,9 +3220,16 @@ export function pivotTableHtml(pivot, { limit = 300 } = {}) {
     const footLabel = filtered.hidden || trimmed
         ? `Total — ${shownRows.length} row${shownRows.length === 1 ? '' : 's'} shown`
         : 'Total';
+    // The footer covers the rows still printed, so its Baseline must cover the SAME rows. Using
+    // basePivot.grand under a threshold filter would compare a filtered total with an unfiltered
+    // one and call the difference a scenario change.
+    const baseShownGrand = baseTotals ? baseTotals.grand : null;
     const foot = `<tr><td>${escapeHtml(footLabel)}</td>`
-        + pivot.cols.map((col) => `<td class="num">${fmtInt(totals.colTotals.get(col))}</td>`).join('')
-        + `<td class="num">${fmtInt(totals.grand)}</td></tr>`;
+        + pivot.cols.map((col) => {
+            const delta = baseTotals ? makeDelta(totals.colTotals.get(col), baseTotals.colTotals.get(col)) : null;
+            return `<td class="num">${fmtInt(totals.colTotals.get(col))}${delta ? deltaBadge(delta) : ''}</td>`;
+        }).join('')
+        + `<td class="num">${fmtInt(totals.grand)}${baseTotals ? deltaBadge(makeDelta(totals.grand, baseShownGrand)) || '' : ''}</td></tr>`;
     const filters = `<div class="pivot-filters">
         <label class="stats-filter-check" title="Hides a row whose TOTAL is below this figure. No cell is recalculated: the footer is summed over the rows still printed.">
             Hide rows whose total is below <input type="number" id="pivotMinTotal" min="0" step="1" value="${escapeHtml(String(_pivotMinTotal))}">
@@ -3191,7 +3244,8 @@ export function pivotTableHtml(pivot, { limit = 300 } = {}) {
     return `${filters}${hiddenNote}${trimNote}<div class="pivot-scroll"><table class="pivot-table"><thead>${head}</thead><tbody>${body}</tbody><tfoot>${foot}</tfoot></table></div>
         <div class="view-note">${escapeHtml(pivot.measure.label)} · ${pivot.measure.agg === 'max' ? 'largest single departure at a stop' : 'records added together'}.
         Every cell is a sum of rows the route capacity table already printed.
-        ${PIVOT_SORT.key ? 'A header click sorts the rows by that column; a second click on the same one reverses it.' : 'Click a column header to sort the rows by it.'}</div>`;
+        ${PIVOT_SORT.key ? 'A header click sorts the rows by that column; a second click on the same one reverses it.' : 'Click a column header to sort the rows by it.'}
+        ${basePivot ? ' Small deltas are current minus the saved Baseline for the same route and hour; a route whose current/proposed status changed omits its cells.' : ''}</div>`;
 }
 
 // One pivot object, repainted on a header click or a threshold change. The aggregating is NOT redone
@@ -3284,6 +3338,7 @@ async function buildPivot(force = false) {
 
     let records = [];
     let note = '';
+    let keptRoutes = [];
     if (measure.periodSource) {
         const loaded = await loadPeriodRiders(force);
         if (seq !== _pivotSeq) return;
@@ -3312,7 +3367,7 @@ async function buildPivot(force = false) {
         }
         // One filter, applied to routes and to their rows, so the pivot cannot describe a network
         // different from the one the Routes tab and the report show.
-        const keptRoutes = filterStatsRoutes(data.routes);
+        keptRoutes = filterStatsRoutes(data.routes);
         records = filterStatsRecords(data.records, keptRoutes);
         note = `${data.period.label} (${data.period.clock}) · ${records.length.toLocaleString()} stop-call rows from ${keptRoutes.filter((r) => r.available).length} routes. ${statsFilterNote(data)}`;
         renderStatsFilters(data);
@@ -3320,6 +3375,13 @@ async function buildPivot(force = false) {
 
     if (seq !== _pivotSeq) return;
     const pivot = aggregatePivot(records, _pivot.rows, _pivot.cols, _pivot.measure);
+    const activeId = state.scenarioBar && state.scenarioBar.activeId;
+    const snapshot = state.scenarioStatsBase;
+    if (activeId && activeId !== 'baseline' && snapshot && snapshot.version
+        && !_pivot.measure.periodSource
+        && (!snapshot.period || !note || note.indexOf(snapshot.period) === 0)) {
+        pivot.baseline = baselinePivotFor(pivot, snapshot, keptRoutes, _pivot.measure);
+    }
     status.textContent = note;
     renderPivot(pivot);
 }
@@ -3355,6 +3417,115 @@ function networkSummary() {
     } catch (e) {
         return null;
     }
+}
+
+// ── Baseline deltas ───────────────────────────────────────────────────────────
+// A scenario is read against the Baseline the owner saved, not against an earlier scenario. The
+// snapshot is captured from the SAME collector the report uses, so a delta cannot be a second
+// calculation; it is current minus Baseline for a matching figure/route. When a route's category
+// differs (current vs proposed), the delta is omitted: two different statuses are not a change.
+function finiteText(text) {
+    const raw = String(text == null ? '' : text).replace(/\u00a0/g, ' ').trim();
+    if (!raw || raw === '—' || raw === '-') return null;
+    const cleaned = raw.replace(/,/g, '').replace(/[^0-9eE.+-]/g, '');
+    if (!cleaned) return null;
+    const n = Number(cleaned);
+    return Number.isFinite(n) ? n : null;
+}
+
+function makeDelta(current, baseline, { inverse = false } = {}) {
+    const a = Number(current);
+    const b = Number(baseline);
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
+    const diff = a - b;
+    if (Math.abs(diff) < 1e-9) return null;
+    const pct = Math.abs(b) > 1e-9 ? (diff / Math.abs(b)) * 100 : null;
+    return { diff, pct, good: inverse ? diff < 0 : diff > 0 };
+}
+
+function deltaBadge(delta) {
+    if (!delta) return '';
+    const cls = delta.good ? 'is-up' : 'is-down';
+    const text = `${delta.diff > 0 ? '+' : ''}${fmtDec(delta.diff, Math.abs(delta.diff) < 10 ? 1 : 0)}`
+        + (delta.pct == null ? '' : ` (${delta.pct > 0 ? '+' : ''}${delta.pct.toFixed(1)}%)`);
+    return `<span class="delta-badge ${cls}" title="Change against the saved Baseline for the same period and status">${escapeHtml(text)}</span>`;
+}
+
+function captureRouteHour(records = []) {
+    const out = {};
+    for (const row of records) {
+        if (!row || !row.routeKey || row.hour == null) continue;
+        const key = `${row.opKey}||${row.routeKey}`;
+        const hour = String(row.hour);
+        if (!out[key]) out[key] = {};
+        if (!out[key][hour]) out[key][hour] = { in: 0, out: 0, onboard: 0, unmet: 0 };
+        const cell = out[key][hour];
+        cell.in += Number(row.in) || 0;
+        cell.out += Number(row.out) || 0;
+        cell.onboard = Math.max(cell.onboard, Number(row.onboard) || 0);
+        cell.unmet += Number(row.unmet) || 0;
+    }
+    return out;
+}
+
+// Called by the scenario bar while Baseline is active, before a switch writes the target payload.
+// Returns a compact snapshot: per-route report figures plus the route × hour cells the default
+// pivot prints. It is deliberately not every raw stop call: that would multiply the payload by the
+// number of departures, while the figures the owner compares are route-level and the default pivot.
+export async function captureScenarioBaselineStats() {
+    const data = await collectAnswerData({ force: true });
+    if (!data || !data.ready) return null;
+    const keptRoutes = filterStatsRoutes(data.routes);
+    const keptRecords = filterStatsRecords(data.records, keptRoutes);
+    const figures = reportFigures(data);
+    return {
+        version: 1,
+        capturedAt: Date.now(),
+        period: data.period ? data.period.label : '',
+        network: figures.network.map(f => ({ label: f.label, value: f.value })),
+        assumptions: figures.assumptions.map(f => ({ label: f.label, value: f.value })),
+        routes: keptRoutes.map(r => ({
+            key: `${r.opKey}||${r.routeKey}`,
+            category: r.category || 'current',
+            riders: r.riders,
+            boardings: r.boardings,
+            peakLoad: r.peakLoad,
+            loadFactor: r.loadFactor,
+            unmet: r.unmet,
+            vehicles: r.vehicles
+        })),
+        routeHour: captureRouteHour(keptRecords)
+    };
+}
+
+function baselineForReport(data, figures, routes) {
+    const activeId = state.scenarioBar && state.scenarioBar.activeId;
+    const snapshot = state.scenarioStatsBase;
+    if (!activeId || activeId === 'baseline' || !snapshot || !snapshot.version) return null;
+    if (snapshot.period && data.period && snapshot.period !== data.period.label) return null;
+    const previous = new Map((snapshot.routes || []).map(r => [r.key, r]));
+    const network = new Map((snapshot.network || []).map(f => [f.label, finiteText(f.value)]));
+    for (const f of figures.network) {
+        f.delta = makeDelta(finiteText(f.value), network.get(f.label));
+    }
+    const assumptions = new Map((snapshot.assumptions || []).map(f => [f.label, finiteText(f.value)]));
+    for (const f of figures.assumptions) {
+        f.delta = makeDelta(finiteText(f.value), assumptions.get(f.label));
+    }
+    for (const row of routes) {
+        const key = `${row.opKey}||${row.routeKey}`;
+        const base = previous.get(key);
+        if (!base || (base.category || 'current') !== (row.category || 'current')) continue;
+        row.delta = {
+            riders: makeDelta(row.riders, base.riders),
+            boardings: makeDelta(row.boardings, base.boardings),
+            peakLoad: makeDelta(row.peakLoad, base.peakLoad),
+            loadFactor: makeDelta(row.loadFactor, base.loadFactor),
+            unmet: makeDelta(row.unmet, base.unmet, { inverse: true }),
+            vehicles: makeDelta(row.vehicles, base.vehicles)
+        };
+    }
+    return snapshot;
 }
 
 function reportFigures(data) {
@@ -3513,11 +3684,11 @@ export function reportHtml(model = {}) {
 
     const figureHtml = (f) => `<div class="report-figure">
         <div class="report-figure-label">${escapeHtml(f.label)}${provenanceBadge(f.prov, f.title || f.note)}</div>
-        <div class="report-figure-value">${escapeHtml(f.value)}</div>
+        <div class="report-figure-value">${escapeHtml(f.value)}${f.delta ? deltaBadge(f.delta) : ''}</div>
         ${f.note ? `<div class="report-figure-note">${escapeHtml(f.note)}</div>` : ''}
     </div>`;
 
-    const cell = (value, prov, title) => `<td class="num">${value == null ? '—' : escapeHtml(String(value))}${provenanceBadge(prov, title)}</td>`;
+    const cell = (value, prov, title, delta = null) => `<td class="num">${value == null ? '—' : escapeHtml(String(value))}${delta ? deltaBadge(delta) : ''}${provenanceBadge(prov, title)}</td>`;
 
     const routeSet = reportRouteRows(routeRows);
     const stopSet = reportStopRows(stopRows);
@@ -3548,12 +3719,12 @@ export function reportHtml(model = {}) {
                 }
                 const cost = routeCost(row);
                 return `<tr><td>${escapeHtml(row.routeKey)}</td>
-                    ${cell(fmtInt(row.riders), 'uncalibrated', 'Demand in the window, before capacity.')}
-                    ${cell(fmtInt(row.boardings), 'uncalibrated', 'People who actually got on a bus.')}
-                    ${cell(fmtInt(row.peakLoad), 'uncalibrated', 'Busiest single departure.')}
-                    ${cell(fmtDec(row.loadFactor), 'uncalibrated', 'Peak load ÷ seats.')}
-                    ${cell(row.unmet == null ? 'unknown' : fmtInt(row.unmet), 'uncalibrated', 'Riders this route\'s later departures could not absorb. Cross-route reassignment is reported in Diagnostics.')}
-                    ${cell(fmtInt(row.vehicles), 'assumed', 'Minimum fleet from the timetable, cycle and headway.')}
+                    ${cell(fmtInt(row.riders), 'uncalibrated', 'Demand in the window, before capacity.', row.delta && row.delta.riders)}
+                    ${cell(fmtInt(row.boardings), 'uncalibrated', 'People who actually got on a bus.', row.delta && row.delta.boardings)}
+                    ${cell(fmtInt(row.peakLoad), 'uncalibrated', 'Busiest single departure.', row.delta && row.delta.peakLoad)}
+                    ${cell(fmtDec(row.loadFactor), 'uncalibrated', 'Peak load ÷ seats.', row.delta && row.delta.loadFactor)}
+                    ${cell(row.unmet == null ? 'unknown' : fmtInt(row.unmet), 'uncalibrated', 'Riders this route\'s later departures could not absorb. Cross-route reassignment is reported in Diagnostics.', row.delta && row.delta.unmet)}
+                    ${cell(fmtInt(row.vehicles), 'assumed', 'Minimum fleet from the timetable, cycle and headway.', row.delta && row.delta.vehicles)}
                     ${cell(cost.text, cost.prov, cost.title)}
                     <td class="num">${escapeHtml(cost.recovery)}</td>
                 </tr>`;
@@ -3612,6 +3783,7 @@ export function reportHtml(model = {}) {
             displayDeparture(), assessLoad() and getNetworkSummary(). No number is recalculated for this page, and the cost
             column is the same window.getRouteOperatingCost() seam the Answers table reads.
             Unmet is what this route's later departures could not absorb; the network's final rejected counts are in Diagnostics.
+            ${model.baseline ? 'The small delta beside a figure is current minus the saved Baseline for the same period; a route whose current/proposed status differs omits it.' : ''}
         </div>`;
 }
 
@@ -3665,10 +3837,11 @@ export async function buildReport({ force = false } = {}) {
         if (seq !== _reportSeq) return;
         // The Stats filters are part of "the same numbers": a report printed with the visible
         // network's rows and the whole network's totals would be two networks in one page.
-        const keptRoutes = filterStatsRoutes(data.routes);
+        const keptRoutes = filterStatsRoutes(data.routes).map(route => ({ ...route }));
         const keptRecords = filterStatsRecords(data.records, keptRoutes);
         const stops = data.ready ? aggregateStops(keptRecords) : [];
         const figures = reportFigures(data);
+        const baseline = baselineForReport(data, figures, keptRoutes);
         if (keptRoutes.length !== data.routes.length) {
             figures.network.push(figure('Routes in view', keptRoutes.length.toLocaleString(), 'measured', statsFilterNote(data)));
         }
@@ -3682,14 +3855,17 @@ export async function buildReport({ force = false } = {}) {
             network: figures.network,
             assumptions: figures.assumptions,
             routeRows: keptRoutes,
-            stopRows: stops
+            stopRows: stops,
+            baseline
         });
         renderStatsFilters(data);
         if (metaEl) {
             metaEl.innerHTML = `${escapeHtml(data.period.label)} (${escapeHtml(data.period.clock)}) · `
                 + `${data.routeCount} route${data.routeCount === 1 ? '' : 's'}, ${data.stopCount.toLocaleString()} stop calls · `
                 + `${escapeHtml(statsFilterNote(data))} · `
-                + 'prints the same numbers the Routes tab and the route panel show.';
+                + (baseline
+                    ? `deltas are against the saved Baseline snapshot (${escapeHtml(new Date(baseline.capturedAt).toLocaleString())}); a route whose current/proposed status differs prints no delta.`
+                    : 'prints the same numbers the Routes tab and the route panel show.');
         }
     } catch (e) {
         console.error('Report failed:', e);

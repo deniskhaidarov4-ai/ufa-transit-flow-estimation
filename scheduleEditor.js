@@ -14,13 +14,13 @@
 // and a vehicle is not yet a result: unmet demand arrives in 2.4.3.
 
 import { state } from './state.js';
-import { normalizeService, serviceStats, validateService, expectedWaitMinutes, MIN_HEADWAY_MIN, expandDepartures, fleetHeadwayMinutes } from './serviceSchedule.js';
+import { normalizeService, serviceStats, validateService, expectedWaitMinutes, MIN_HEADWAY_MIN, expandDepartures, fleetHeadwayMinutes, basicPlan, basicWallMinutes } from './serviceSchedule.js';
 import { routeFleet } from './busKinematics.js';
 import { dutyReport } from './duties.js';
 import { routeCycleMinutes, serviceDayWindow } from './vehiclePositions.js';
 import { routeDwell, describeDwell, setStopDwell, DEFAULT_DWELL_MINUTES, MAX_DWELL_MINUTES, stopsMarkedAsEnd } from './stopDwell.js';
 import { SLOT_MINUTES, MINUTES_PER_DAY, timeToMinutes, minutesToTime, DEFAULT_FLAT_WINDOW } from './demandProfiles.js';
-import { findVehicle, normalizeTargetLevel, resolveService } from './operatingModel.js';
+import { findVehicle, resolveService } from './operatingModel.js';
 import { segmentRows, applySegmentTime, routesSharingLink } from './routeProfile.js';
 import { openEditor, editorHostHint } from './editorShell.js';
 import { escapeHtml } from './utils.js';
@@ -57,11 +57,97 @@ function timesToText(list) {
 
 function blankService() {
     return normalizeService({
-        mode: 'headway',
-        headwayMin: 15,
-        span: DEFAULT_FLAT_WINDOW,
+        mode: 'basic',
+        fleetSize: 1,
+        span: [7 * 60, null],
+        spanEndOpen: true,
         vehicleId: state.vehicleLibrary?.[0]?.id || null
     });
+}
+
+// Basic and Precise are two descriptions of the same day. Switching modes must never throw away
+// what the planner typed: a Precise timetable becomes a Basic day with a fleet estimated from its
+// departures, and a Basic day becomes the departure list the same fleet and bands already expand to.
+function basicFromService(svc, cycleMinutes) {
+    const source = normalizeService(svc);
+    if (source.mode === 'basic') return source;
+    const cycle = Number(cycleMinutes);
+    let fleetSize = source.fleetSize;
+    if (!fleetSize && cycle > 0) {
+        const stats = serviceStats(source, { cycleMinutes: cycle });
+        const average = Number(stats.meanHeadway);
+        fleetSize = average > 0 ? Math.max(1, Math.round(cycle / average)) : 1;
+    }
+    return normalizeService({
+        mode: 'basic',
+        vehicleId: source.vehicleId,
+        span: source.span.slice(),
+        spanEndOpen: false,
+        fleetSize: fleetSize || 1,
+        peakBands: (source.headwayBands || []).map(band => ({
+            from: band.from, to: band.to, headwayMin: band.headwayMin, legKey: null
+        }))
+    });
+}
+
+function preciseFromService(svc, cycleMinutes, rules = null, route = null) {
+    const source = normalizeService(svc);
+    if (source.mode === 'timetable') return source;
+    const expanded = expandDepartures(source, { cycleMinutes, rules });
+    // A Basic day with a blank end stores only a placeholder. Converting it to a timetable must use
+    // the day the fleet actually plans, or 16:00 would replace a 16:48 last arrival. The planned runs
+    // also say which departure slots survive the last-arrival trim; raw slots past that point would
+    // turn a 16:48 day into a 19:09 one.
+    let departures = expanded.out;
+    let spanEnd = source.span[1];
+    if (source.mode === 'basic' && route) {
+        // The duty report is the same trimmed, relief-aware day the Basic panel reads back. Raw
+        // expansions still contain slots whose run would arrive after the last arrival, so using
+        // them here would promise a 19:09 day that the shift planner never works.
+        const report = dutyReport(route, source, rules || {});
+        if (Array.isArray(report.runs) && report.runs.length) {
+            // One departure in Precise is one full route. Basic works end-stop legs, so take the
+            // outbound leg of each trip (a declared S boundary to a declared E boundary), not the
+            // return leg, whose start would appear as a second departure minutes later.
+            const starts = new Set(route.startBoundaries || []);
+            const ends = new Set(route.endBoundaries || []);
+            const firstStart = new Map();
+            for (const run of report.runs) {
+                if (!starts.has(run.startStopId) || !ends.has(run.endStopId)) continue;
+                const key = run.tripIndex == null ? run.id : run.tripIndex;
+                if (!firstStart.has(key) || run.startMinute < firstStart.get(key)) firstStart.set(key, run.startMinute);
+            }
+            if (firstStart.size) departures = [...firstStart.values()].sort((a, b) => a - b);
+            else {
+                for (const run of report.runs) {
+                    const key = run.tripIndex == null ? run.id : run.tripIndex;
+                    if (!firstStart.has(key) || run.startMinute < firstStart.get(key)) firstStart.set(key, run.startMinute);
+                }
+                departures = [...firstStart.values()].sort((a, b) => a - b);
+            }
+            // The box is the full route's last arrival, which is the return leg when the route loops.
+            const lastEnd = Math.max(...report.runs.map(run => Number(run.endMinute) || 0));
+            if (lastEnd > source.span[0]) spanEnd = lastEnd;
+        } else {
+            const planned = basicPlan(source, { cycleMinutes, rules: rules || {} });
+            spanEnd = planned.span[1];
+        }
+    }
+    const candidate = normalizeService({
+        mode: 'timetable',
+        vehicleId: source.vehicleId,
+        span: [source.span[0], spanEnd],
+        departures,
+        departuresReturn: source.departuresReturn || []
+    });
+    // A timetable's last arrival is the full route's, including the return leg. Ask the same report
+    // that will judge the converted day, rather than leaving the box at the Basic end-stop arrival.
+    if (source.mode === 'basic' && route) {
+        const check = dutyReport(route, candidate, rules || {});
+        const lastEnd = Math.max(0, ...(check.runs || []).map(run => Number(run.endMinute) || 0));
+        if (lastEnd > candidate.span[0]) candidate.span = [candidate.span[0], lastEnd];
+    }
+    return candidate;
 }
 
 // `preselect` is a {opKey, routeKey} route or nothing; the options form (used by the Routes tab's
@@ -89,21 +175,23 @@ export function openScheduleEditor(preselect = null, options = {}) {
     for (const entry of routes) {
         const key = `${entry.opKey}||${entry.routeKey}`;
         const resolved = resolveService(entry.route, state.activeDayTypeId);
+        const seed = clone(resolved.spec || blankService());
+        // The editor speaks Basic and Precise only. An older headway/fleet route opens as the Basic
+        // day that describes the same fleet and bands; its precise timetable still opens as Precise.
         draft.routeState[key] = {
-            targetLevel: normalizeTargetLevel(entry.route.targetLevel),
             // v12, per route: the fare system decides how many seconds a passenger costs at the door.
             // Inert for now — it is the answer this slice needs before dwell can reach a journey time.
             fareCollection: normalizeFareCollection(entry.route.fareCollection),
             // departuresReturn is DEPRECATED and no longer read or written: a route's stop list
             // already contains the way back, so a second departure list invented one.
-            service: clone(resolved.spec || blankService())
+            service: seed.mode === 'timetable' ? seed : basicFromService(seed, cycleFor(entry.route))
         };
     }
 
     const ui = openEditor({
         id: 'scheduleEditorModal',
         title: '🕐 Route service',
-        subtitle: 'Frequency and span for each route. All three entry methods produce the same timetable.',
+        subtitle: 'Frequency and span for each route. Basic and Precise describe the same day; Basic plans it from the buses you give it.',
         width: '940px',
         host,
         onCancel,
@@ -140,8 +228,8 @@ export function openScheduleEditor(preselect = null, options = {}) {
                 route.service = existing
                     ? { ...existing, base: spec }
                     : { base: spec, byDayType: {} };
-                if (draftEntry.targetLevel == null) delete route.targetLevel;
-                else route.targetLevel = draftEntry.targetLevel;
+                // The target-level selector is gone: a policy level is not a service input and the
+                // engine never read it. Any value an older workspace carries is left untouched.
                 // v12: fare collection belongs to the ROUTE (different routes, different practice).
                 route.fareCollection = normalizeFareCollection(draftEntry.fareCollection);
                 // Standing time is written straight onto the route by the field handler, because it
@@ -164,21 +252,29 @@ export function openScheduleEditor(preselect = null, options = {}) {
             selectActiveRoute(target.dataset.key);
             ui.refresh();
         } else if (act === 'set-mode') {
-            current.service.mode = target.dataset.mode;
-            // Switching modes must not destroy what the planner already typed in the other
-            // mode: the timetable text lives in its own field and is only normalised on save.
+            const entry = draft.routes.find(r => `${r.opKey}||${r.routeKey}` === draft.selectedKey);
+            if (!entry) return;
+            // Switching is a translation, not a reset: the fleet/bands and the timetable are two
+            // views of the same day, so each side is rebuilt from the other before the panel moves.
+            current.service = target.dataset.mode === 'basic'
+                ? basicFromService(current.service, cycleFor(entry.route))
+                : preciseFromService(current.service, cycleFor(entry.route), state.dutyRules || {}, entry.route);
             ui.refresh();
-        } else if (act === 'add-band') {
-            const bands = current.service.headwayBands || [];
-            const start = bands.length ? bands[bands.length - 1].to : DEFAULT_FLAT_WINDOW[0];
-            bands.push({ from: start, to: Math.min(1440, start + 120), headwayMin: 10 });
-            current.service.headwayBands = bands;
+        } else if (act === 'clear-end') {
+            current.service.spanEndOpen = true;
+            current.service.span = [current.service.span[0], null];
             ui.refresh();
-        } else if (act === 'remove-band') {
-            current.service.headwayBands.splice(Number(target.dataset.index), 1);
+        } else if (act === 'add-peak-band') {
+            const bands = current.service.peakBands || [];
+            const start = bands.length ? bands[bands.length - 1].to : 8 * 60;
+            bands.push({ from: start, to: Math.min(1439, start + 120), headwayMin: 10, legKey: null });
+            current.service.peakBands = bands;
             ui.refresh();
-        } else if (act === 'clear-bands') {
-            current.service.headwayBands = [];
+        } else if (act === 'remove-peak-band') {
+            current.service.peakBands.splice(Number(target.dataset.index), 1);
+            ui.refresh();
+        } else if (act === 'clear-peak-bands') {
+            current.service.peakBands = [];
             ui.refresh();
         } else if (act === 'preview') {
             const entry = draft.routes.find(r => `${r.opKey}||${r.routeKey}` === draft.selectedKey);
@@ -202,14 +298,23 @@ export function openScheduleEditor(preselect = null, options = {}) {
 
         if (field === 'vehicle') {
             svc.vehicleId = event.target.value || null;
-        } else if (field === 'target-level') {
-            current.targetLevel = normalizeTargetLevel(event.target.value);
         } else if (field === 'fare-collection') {
             current.fareCollection = normalizeFareCollection(event.target.value);
-        } else if (field === 'span-from' || field === 'span-to') {
+        } else if (field === 'span-from') {
             const minutes = timeToMinutes(event.target.value);
             if (!Number.isFinite(minutes)) return;
-            svc.span = field === 'span-from' ? [minutes, svc.span[1]] : [svc.span[0], minutes];
+            svc.span = [minutes, svc.spanEndOpen ? null : svc.span[1]];
+        } else if (field === 'span-to') {
+            const raw = String(event.target.value == null ? '' : event.target.value).trim();
+            if (!raw) {
+                svc.spanEndOpen = true;
+                svc.span = [svc.span[0], null];
+            } else {
+                const minutes = timeToMinutes(raw);
+                if (!Number.isFinite(minutes)) return;
+                svc.spanEndOpen = false;
+                svc.span = [svc.span[0], minutes];
+            }
         } else if (field === 'headway') {
             svc.headwayMin = Math.max(MIN_HEADWAY_MIN, Number(event.target.value) || MIN_HEADWAY_MIN);
         } else if (field === 'fleet-size') {
@@ -222,6 +327,16 @@ export function openScheduleEditor(preselect = null, options = {}) {
             if (!band) return;
             const prop = event.target.dataset.prop;
             if (prop === 'headwayMin') band.headwayMin = Math.max(MIN_HEADWAY_MIN, Number(event.target.value) || MIN_HEADWAY_MIN);
+            else {
+                const minutes = timeToMinutes(event.target.value);
+                if (Number.isFinite(minutes)) band[prop] = minutes;
+            }
+        } else if (field === 'peak-band') {
+            const band = svc.peakBands[Number(event.target.dataset.index)];
+            if (!band) return;
+            const prop = event.target.dataset.prop;
+            if (prop === 'headwayMin') band.headwayMin = Math.max(MIN_HEADWAY_MIN, Number(event.target.value) || MIN_HEADWAY_MIN);
+            else if (prop === 'legKey') band.legKey = event.target.value || null;
             else {
                 const minutes = timeToMinutes(event.target.value);
                 if (Number.isFinite(minutes)) band[prop] = minutes;
@@ -350,12 +465,20 @@ function serviceDayLine(route, svc, cycleMinutes, shiftReport = null, tripMinute
             : `the last bus leaves ${escapeHtml(nameOf(day.firstStopId))} at ${clock(lastDeparture)} and reaches ${escapeHtml(nameOf(day.endStopId))} at ${clock(lastArrival)}`)
         : `the last run starts at ${escapeHtml(nameOf(lastRun.startStopId))} at ${clock(lastDeparture)} and `
             + `${loop ? 'is back at' : 'reaches'} ${escapeHtml(nameOf(day.endStopId))} at ${clock(lastArrival)}`;
-    const pastWindow = plannedRuns && svc.mode !== 'timetable' && lastArrival > Number(svc.span[1]);
+    // A Basic day with no end box is not compared with the stored placeholder: the promise is the
+    // shift-rules limit, and the fleet/frequency decide where inside it the last run actually ends.
+    const openEnd = svc.mode === 'basic' && svc.spanEndOpen === true;
+    const openLimit = openEnd
+        ? Number(svc.span[0]) + basicWallMinutes((shiftReport && shiftReport.rules) || {})
+        : null;
+    const pastWindow = plannedRuns && svc.mode !== 'timetable' && !openEnd && lastArrival > Number(svc.span[1]);
+    const windowLine = openEnd
+        ? `The end box is blank, so the shift rules allow until ${clock(openLimit)}; the fleet and interval place the last arrival at ${clock(lastArrival)}.`
+        : 'The two boxes above are the service itself: the first departure at a start boundary and the last arrival at an end boundary.';
     return `<div class="hint small" id="serviceDayReadout" style="margin:-2px 0 8px;">
         Service runs <b>${clock(firstDeparture)} → ${clock(lastArrival)}</b>: ${lastRunLine}
         (${Math.round(Number.isFinite(tripMinutes) ? tripMinutes : day.travelMinutes)} min ${loop ? 'round trip' : 'run'}, ${runCount} run${runCount === 1 ? '' : 's'}).
-        ${farEnds ? `The latest call at the other end stop: ${farEnds}. ` : ''}The two boxes above are the service itself:
-        the first departure at a start boundary and the last arrival at an end boundary.
+        ${farEnds ? `The latest call at the other end stop: ${farEnds}. ` : ''}${windowLine}
         ${pastWindow ? `<b>The plan's last arrival is ${Math.round(lastArrival - Number(svc.span[1]))} min after the box</b>: the timetable says what it does; change the box or the plan to make them agree.` : ''}
     </div>`;
 }
@@ -448,7 +571,10 @@ function selectActiveRoute(key) {
 function renderSchedule(draft) {
     const entry = draft.routes.find(r => `${r.opKey}||${r.routeKey}` === draft.selectedKey);
     const current = draft.routeState[draft.selectedKey];
-    const svc = current.service;
+    // Read through normalizeService so a blank end or a missing fleet is shown as it will be saved;
+    // the draft itself stays untouched until the planner changes a field.
+    const svc = normalizeService(current.service);
+    const view = svc;
     const vehicles = state.vehicleLibrary || [];
 
     // Travel time per link, from routeProfile so the editor and the preview cannot disagree.
@@ -458,8 +584,11 @@ function renderSchedule(draft) {
     // there the fleet is the input and the frequency is the answer.
     const cycleMinutes = cycleFor(entry.route);
     const dwell = describeDwell(entry.route);
-    const stats = serviceStats(svc, { cycleMinutes });
-    const expanded = expandDepartures(svc, { cycleMinutes });
+    const stats = serviceStats(svc, { cycleMinutes, rules: state.dutyRules || {} });
+    const basic = svc.mode === 'basic'
+        ? basicPlan(svc, { cycleMinutes, rules: state.dutyRules || {} })
+        : null;
+    const expanded = expandDepartures(svc, { cycleMinutes, rules: state.dutyRules || {} });
     const fleet = routeFleet(expanded.out, profile.path, profile.speedKmH, dwell.totalMinutes);
     // "Runs" is the SHIFT PLANNER's count, not the number of entries in the departure list. A
     // generated route turns one departure into one run per end-stop-to-end-stop leg, and the shift
@@ -480,6 +609,34 @@ function renderSchedule(draft) {
     }
     const runCount = shiftRuns == null ? stats.departures : shiftRuns;
     const derivedHeadway = fleetHeadwayMinutes(svc.fleetSize, cycleMinutes);
+    // Warnings from the service plan AND from the shift plan: the interval may fit the fleet while
+    // the day's shifts still cannot use exactly that many buses. Both are shown in the same place.
+    const basicWarnings = [...new Set([
+        ...(basic ? basic.warnings : []),
+        ...(shiftReport && Array.isArray(shiftReport.basicWarnings) ? shiftReport.basicWarnings : [])
+    ])];
+    const legChoices = [];
+    const seenLegs = new Set();
+    for (const row of segmentRowsData) {
+        const key = `${row.fromStopId}||${row.toStopId}`;
+        if (seenLegs.has(key)) continue;
+        seenLegs.add(key);
+        legChoices.push({ key, label: `${row.fromName} → ${row.toName}` });
+    }
+    const peakBandRows = (view.peakBands || []).map((band, i) => `
+        <tr>
+            <td><input type="time" step="900" value="${minutesToTime(band.from)}" data-field="peak-band" data-index="${i}" data-prop="from"></td>
+            <td><input type="time" step="900" value="${minutesToTime(band.to)}" data-field="peak-band" data-index="${i}" data-prop="to"></td>
+            <td>
+                <select data-field="peak-band" data-index="${i}" data-prop="legKey">
+                    <option value="" ${!band.legKey ? 'selected' : ''}>Whole route</option>
+                    ${legChoices.map(choice => `<option value="${escapeHtml(choice.key)}" ${band.legKey === choice.key ? 'selected' : ''}>${escapeHtml(choice.label)}</option>`).join('')}
+                    ${band.legKey && !legChoices.some(choice => choice.key === band.legKey) ? `<option value="${escapeHtml(band.legKey)}" selected>${escapeHtml(band.legKey)}</option>` : ''}
+                </select>
+            </td>
+            <td><input type="number" min="${MIN_HEADWAY_MIN}" step="1" value="${band.headwayMin}" data-field="peak-band" data-index="${i}" data-prop="headwayMin"> min</td>
+            <td><button class="mini-btn danger" data-act="remove-peak-band" data-index="${i}">✕</button></td>
+        </tr>`).join('');
     const travelMinutes = profile.path.totalMinutes;
     const stopRefs = Array.isArray(entry.route.stopRefs) ? entry.route.stopRefs : [];
     const isLoop = stopRefs.length > 1 && String(stopRefs[0].id) === String(stopRefs[stopRefs.length - 1].id);
@@ -500,14 +657,6 @@ function renderSchedule(draft) {
     const vehicleOptions = vehicles.length
         ? vehicles.map(v => `<option value="${escapeHtml(v.id)}" ${v.id === svc.vehicleId ? 'selected' : ''}>${escapeHtml(v.name)} — ${v.seated}+${v.capacity - v.seated} seats</option>`).join('')
         : `<option value="">— no vehicles yet —</option>`;
-
-    const bandRows = (svc.headwayBands || []).map((b, i) => `
-        <tr>
-            <td><input type="time" step="900" value="${minutesToTime(b.from)}" data-field="band" data-index="${i}" data-prop="from"></td>
-            <td><input type="time" step="900" value="${minutesToTime(b.to)}" data-field="band" data-index="${i}" data-prop="to"></td>
-            <td><input type="number" min="${MIN_HEADWAY_MIN}" step="1" value="${b.headwayMin}" data-field="band" data-index="${i}" data-prop="headwayMin"> min</td>
-            <td><button class="mini-btn danger" data-act="remove-band" data-index="${i}">✕</button></td>
-        </tr>`).join('');
 
     const wait = stats.expectedWaitOut;
     const departurePreview = (svc.mode === 'timetable' ? svc.departures : [])
@@ -540,19 +689,13 @@ function renderSchedule(draft) {
             <div class="editor-col-title">${escapeHtml(entry.routeKey)} — <span class="dim">${escapeHtml(entry.opKey)}</span></div>
 
             <div class="tab-strip">
-                <button class="dir-tab ${svc.mode === 'headway' ? 'active' : ''}" data-act="set-mode" data-mode="headway">🔄 Simple circulation / headway</button>
-                <button class="dir-tab ${svc.mode === 'timetable' ? 'active' : ''}" data-act="set-mode" data-mode="timetable">📋 Full timetable</button>
-                <button class="dir-tab ${svc.mode === 'fleet' ? 'active' : ''}" data-act="set-mode" data-mode="fleet">🚌 Fleet-derived</button>
+                <button class="dir-tab ${svc.mode === 'basic' ? 'active' : ''}" data-act="set-mode" data-mode="basic">🕒 Basic</button>
+                <button class="dir-tab ${svc.mode === 'timetable' ? 'active' : ''}" data-act="set-mode" data-mode="timetable">📋 Precise</button>
             </div>
 
             <div class="editor-btn-row" style="margin-top:8px;">
                 <label class="field-label">Vehicle</label>
                 <select data-field="vehicle" style="flex:2;">${vehicleOptions}</select>
-                <label class="field-label">Target level</label>
-                <select data-field="target-level" style="flex:1;">
-                    <option value="" ${current.targetLevel == null ? 'selected' : ''}>— not set —</option>
-                    ${[1, 2, 3, 4, 5].map(l => `<option value="${l}" ${current.targetLevel === l ? 'selected' : ''}>level ${l}</option>`).join('')}
-                </select>
             </div>
 
             <div class="editor-btn-row">
@@ -563,50 +706,57 @@ function renderSchedule(draft) {
             </div>
             <div class="hint small" style="margin:-4px 0 6px;">${FARE_COLLECTION_HINTS[current.fareCollection]}</div>
 
-            <div class="editor-btn-row">
-                <label class="field-label">First departure</label>
-                <input type="time" step="900" value="${minutesToTime(svc.span[0])}" data-field="span-from">
-                <label class="field-label">Last arrival</label>
-                <input type="time" step="900" value="${minutesToTime(svc.span[1])}" data-field="span-to">
-            </div>
-            ${serviceDayLine(entry.route, svc, cycleMinutes, shiftReport, travelMinutes)}
-
-            ${dwellTable(entry, dwell)}
-            </div>
-
-            ${svc.mode === 'headway' ? `
+            ${svc.mode === 'basic' ? `
                 <div class="editor-btn-row">
-                    <label class="field-label">Every</label>
-                    <input type="number" min="${MIN_HEADWAY_MIN}" step="1" value="${svc.headwayMin}" data-field="headway" style="width:80px;">
-                    <span>minutes, all day</span>
+                    <label class="field-label">Start of first shift</label>
+                    <input type="time" step="900" value="${minutesToTime(view.span[0])}" data-field="span-from">
+                    <label class="field-label">End of the last shift</label>
+                    <input type="time" step="900" value="${view.spanEndOpen ? '' : minutesToTime(view.span[1])}" data-field="span-to" placeholder="from shift rules">
+                    ${view.spanEndOpen ? '' : '<button class="mini-btn" data-act="clear-end" title="Let the shift rules set the end of the day">↺ derive</button>'}
                 </div>
-                <div class="editor-col-title" style="margin-top:10px;">Different frequency by time band</div>
-                ${(svc.headwayBands || []).length ? `
-                <table class="block-table">
-                    <thead><tr><th>From</th><th>To</th><th>Every</th><th></th></tr></thead>
-                    <tbody>${bandRows}</tbody>
-                </table>` : '<div class="hint small">No bands: the single headway above applies across the whole span.</div>'}
-                <div class="editor-btn-row">
-                    <button class="mini-btn" data-act="add-band">＋ Add band</button>
-                    ${(svc.headwayBands || []).length ? '<button class="mini-btn danger" data-act="clear-bands">Clear bands</button>' : ''}
+                <div class="hint small">
+                    The first bus enters its first run at a starting boundary here; it is a shift start, not the
+                    first end-stop departure. Leave <b>End of the last shift</b> blank and the day ends when the shift rules
+                    say one vehicle can no longer stay out; fill it in only when the depot fixes the last shift.
                 </div>
-            ` : svc.mode === 'fleet' ? `
                 <div class="editor-btn-row">
-                    <label class="field-label">Buses on this route</label>
-                    <input type="number" min="1" step="1" value="${svc.fleetSize == null ? '' : svc.fleetSize}" data-field="fleet-size" style="width:80px;">
+                    <label class="field-label">Vehicles</label>
+                    <input type="number" min="1" step="1" value="${view.fleetSize == null ? 1 : view.fleetSize}" data-field="fleet-size" style="width:80px;">
                     <span>${derivedHeadway == null ? '— needs the cycle time' : `&rArr; every ${derivedHeadway.toFixed(1)} min`}</span>
                 </div>
                 <div class="hint small">
-                    Here the fleet is the input and the frequency is the answer. One bus out and back takes
-                    <b>${cycleMinutes == null ? '—' : Math.round(cycleMinutes) + ' min'}</b> including the standing time at the ends, so
-                    <b>${svc.fleetSize ? `${svc.fleetSize} bus${svc.fleetSize === 1 ? '' : 'es'}` : 'N buses'}</b> can leave every
-                    <b>${derivedHeadway == null ? '—' : derivedHeadway.toFixed(1) + ' min'}</b>. Change a link time or a terminus dwell and this
-                    number follows; it is never typed in. Use this when you know the buses and the depot cannot promise a frequency.
+                    This is the number of buses on the route all day, and every other plan works around it.
+                    A bus takes <b>${cycleMinutes == null ? '—' : Math.round(cycleMinutes) + ' min'}</b> per cycle including the
+                    standing time at the ends, so the base interval is <b>${basic == null || basic.baseHeadway == null ? '—' : basic.baseHeadway.toFixed(1) + ' min'}</b>.
+                    Basic never adds a bus to fix a shift: if a peak asks for more than this fleet, it says how many.
+                </div>
+                ${basicWarnings.length ? `<div class="hint small" style="color:#842029;border-left:3px solid #842029;padding-left:8px;">${basicWarnings.map(escapeHtml).join('<br>')}</div>` : ''}
+
+                <div class="editor-col-title" style="margin-top:10px;">Peak-heavy intervals</div>
+                <div class="hint small">
+                    Leave a leg on <b>Whole route</b>, or pick the leg where the peak is worst. Every bus runs
+                    the whole trip, so Basic tightens every departure to meet that leg and names the buses it
+                    would need. The base interval above still applies outside every period.
+                </div>
+                ${(view.peakBands || []).length ? `
+                <table class="block-table">
+                    <thead><tr><th>From</th><th>To</th><th>Leg</th><th>Every</th><th></th></tr></thead>
+                    <tbody>${peakBandRows}</tbody>
+                </table>` : '<div class="hint small">No peak-heavy periods: the base interval applies all day.</div>'}
+                <div class="editor-btn-row">
+                    <button class="mini-btn" data-act="add-peak-band">＋ Add period</button>
+                    ${(view.peakBands || []).length ? '<button class="mini-btn danger" data-act="clear-peak-bands">Clear periods</button>' : ''}
                 </div>
             ` : `
+                <div class="editor-btn-row">
+                    <label class="field-label">First departure</label>
+                    <input type="time" step="900" value="${minutesToTime(view.span[0])}" data-field="span-from">
+                    <label class="field-label">Last arrival</label>
+                    <input type="time" step="900" value="${minutesToTime(view.span[1])}" data-field="span-to">
+                </div>
                 <div class="editor-col-title" style="margin-top:10px;">Departure times from the first stop</div>
                 <textarea data-field="timetable" rows="3" style="width:100%;font-family:monospace;"
-                          placeholder="07:00 07:15 07:30 07:45">${escapeHtml(timesToText(svc.departures))}</textarea>
+                          placeholder="07:00 07:15 07:30 07:45">${escapeHtml(timesToText(view.departures))}</textarea>
                 <div class="hint small" style="margin-top:10px;">
                     Times are departures from the route's <b>first stop</b>. One departure is one full
                     traversal of the stop list, which already includes the way back where the route has one —
@@ -616,21 +766,28 @@ function renderSchedule(draft) {
                 </div>
                 ${departurePreview ? `<div class="hint small">First departures: ${escapeHtml(departurePreview)} …</div>` : ''}
             `}
+            ${serviceDayLine(entry.route, view, cycleMinutes, shiftReport, travelMinutes)}
 
-            <div class="editor-col-title" style="margin-top:12px;">Time per segment</div>
-            <div class="hint small">
-                Every link starts at length ÷ speed. Type a time where the road is slow or fast; leave it blank to keep the default.
-                A time typed here belongs to the link, so <b>every other route over the same two stops uses it too</b>.
-                ${travelMinutes == null ? '' : `This route takes <b>${travelMinutes.toFixed(0)} min</b> end to end from the links below.`}
-                ${profile.manual.manual ? `<b>${profile.manual.manual} of ${linkCount}</b> links have times you set.` : ''}
-                ${sharedLinks ? `<span class="dim">${sharedLinks} link(s) are also used by other routes.</span>` : ''}
+            ${dwellTable(entry, dwell)}
             </div>
-            <table class="block-table">
-                <thead><tr><th>Segment</th><th>Length</th><th>From speed</th><th>Your time (min)</th><th></th><th>Shared with</th></tr></thead>
-                <tbody>${segmentTableRows || '<tr><td colspan="6" class="hint">This route has no segments yet.</td></tr>'}</tbody>
-            </table>
+
+            <details class="fold-block">
+                <summary>Time per segment <span class="dim">${travelMinutes == null ? '' : '· ' + travelMinutes.toFixed(0) + ' min end to end'}</span></summary>
+                <div class="hint small">
+                    Every link starts at length ÷ speed. Type a time where the road is slow or fast; leave it blank to keep the default.
+                    A time typed here belongs to the link, so <b>every other route over the same two stops uses it too</b>.
+                    ${profile.manual.manual ? `<b>${profile.manual.manual} of ${linkCount}</b> links have times you set.` : ''}
+                    ${sharedLinks ? `<span class="dim">${sharedLinks} link(s) are also used by other routes.</span>` : ''}
+                </div>
+                <table class="block-table">
+                    <thead><tr><th>Segment</th><th>Length</th><th>From speed</th><th>Your time (min)</th><th></th><th>Shared with</th></tr></thead>
+                    <tbody>${segmentTableRows || '<tr><td colspan="6" class="hint">This route has no segments yet.</td></tr>'}</tbody>
+                </table>
+            </details>
 
             <div class="stat-strip">
+                ${svc.mode === 'basic' ? `<div class="stat" title="The planner's vehicle count is the fleet; Basic works every other decision around it"><span>Vehicles</span><strong>${shiftReport ? shiftReport.vehicles : '—'} / ${view.fleetSize || 1}</strong></div>` : ''}
+                ${svc.mode === 'basic' ? `<div class="stat" title="The shortest interval this fleet can sustain on this cycle"><span>Fastest interval</span><strong>${basic && basic.lowestHeadway != null ? basic.lowestHeadway.toFixed(1) + ' min' : '—'}</strong></div>` : ''}
                 <div class="stat" title="The shift planner's run count: one end-stop-to-end-stop leg is one run"><span>Runs</span><strong>${runCount}</strong></div>
                 <div class="stat" title="${isLoop ? 'The route returns to its first stop, so this is the full round trip: out, stand, back, stand.' : 'One end-to-end trip.'}"><span>${tripLabel}</span><strong>${travelMinutes == null ? '—' : travelMinutes.toFixed(0) + ' min'}</strong></div>
                 <div class="stat"><span>Average wait</span><strong>${wait == null ? '—' : wait.toFixed(1) + ' min'}</strong></div>
@@ -644,8 +801,9 @@ function renderSchedule(draft) {
                 ${shiftError ? '<span style="color:#842029;">The shift plan could not be built, so this is the raw departure count (' + escapeHtml(shiftError) + ').</span>' : ''}
                 A full cycle is ${fleet.cycleMinutes == null ? '—' : fleet.cycleMinutes.toFixed(0) + ' min'} (out, turn around, back, turn around),
                 the lap plus <b>${fleet.standingMinutes} min</b> of standing at end stops.
-                The vehicle count is deliberately not shown here: one block is one vehicle, and that block partition
-                belongs to shift planning and Fleet, where the same runs are assigned to buses and drivers.
+                ${svc.mode === 'basic'
+                    ? 'The vehicle count above is the planner\'s input, not a number this panel invents: one block is one vehicle, and Fleet shows the same blocks and duties.'
+                    : 'One block is one vehicle; that block partition belongs to shift planning and Fleet, where the runs are assigned to buses and drivers.'}
             </div>
             <div class="hint small">
                 Average wait is computed from the departures themselves: for perfectly regular service it is half the
