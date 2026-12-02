@@ -7,14 +7,25 @@ on:
       - main
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   sync-dev:
     if: github.ref == 'refs/heads/dev'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-        with:
-          lfs: true
+      - name: Fetch Git LFS objects (with HF repair)
+        run: |
+          git lfs install --local
+          if ! git lfs pull; then
+            git remote add hf https://huggingface.co/spaces/dhyder/ufa-transit-flow-estimation-dev || true
+            git fetch --depth=1 hf main
+            git lfs fetch hf FETCH_HEAD
+            git lfs checkout
+            git lfs push "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" "${{ github.ref_name }}"
+          fi
       - uses: huggingface/hub-sync@v0.3.0
         with:
           github_repo_id: ${{ github.repository }}
@@ -31,8 +42,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-        with:
-          lfs: true
+      - name: Fetch Git LFS objects (with HF repair)
+        run: |
+          git lfs install --local
+          if ! git lfs pull; then
+            git remote add hf https://huggingface.co/spaces/dhyder/ufa-transit-flow-estimation-dev || true
+            git fetch --depth=1 hf main
+            git lfs fetch hf FETCH_HEAD
+            git lfs checkout
+            git lfs push "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" "${{ github.ref_name }}"
+          fi
       - name: Use prod README header
         run: |
           if [ -f README.prod.md ]; then
