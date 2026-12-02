@@ -194,6 +194,63 @@ check('the bar is clamped to the service span, and time outside it is named', ()
     return `window ${timeline.start}-${timeline.end} · ${timeline.outside.length} blocks outside it`;
 });
 
+check('the draft is a second lane: the stand takes the stored length and the runs after it move', () => {
+    const roomy = {
+        startMinute: 360,
+        endMinute: 445,
+        parts: [part('R1', 'sA', 'sB', 360, 392), part('R2', 'sB', 'sA', 412, 445)],
+        breaks: [{ kind: 'lunch', afterStopId: 'sB', atMinute: 392, minutes: 20 }]
+    };
+    const timeline = build(roomy, { manual: { 392: 35 } });
+    const engineStand = timeline.blocks.filter(b => b.kind === 'lunch')[0];
+    const draftStand = timeline.draft.blocks.filter(b => b.kind === 'lunch')[0];
+    assert.equal(engineStand.minutes, 20, 'the engine\'s lane still says 20: a 20-min gap is a 20-min gap');
+    assert.equal(engineStand.requested, 35, 'and the request is recorded beside it');
+    assert.equal(draftStand.minutes, 35, 'the draft lane is the length the planner stored');
+    assert.equal(timeline.draft.shiftedBy, 15, 'the 15 min the gap could not hold is the push');
+    const engineRuns = timeline.blocks.filter(b => b.kind === 'run');
+    const draftRuns = timeline.draft.blocks.filter(b => b.kind === 'run');
+    assert.equal(engineRuns[1].start, 412, 'the engine\'s second run has not moved');
+    assert.equal(draftRuns[1].start, 427, 'the draft\'s second run has, by 15 min');
+    assert.equal(draftRuns[1].pushedBy, 15);
+    assert.equal(timeline.draftTotals.covered, timeline.totals.covered + 15, 'and the draft day is 15 min longer');
+    return 'engine 20 / draft 35 · the 06:52 run becomes 07:07';
+});
+
+check('a stand can be inserted where two runs leave no gap at all — in the draft lane only', () => {
+    // No gap between the runs: the engine has nothing to put there.
+    const tight = {
+        startMinute: 360,
+        endMinute: 425,
+        parts: [part('R1', 'sA', 'sB', 360, 392), part('R2', 'sB', 'sA', 392, 425)],
+        breaks: []
+    };
+    const before = build(tight);
+    assert.equal(before.blocks.filter(b => b.kind !== 'run').length, 0, 'the engine has no stand to draw');
+    assert.equal(before.draft.blocks.filter(b => b.kind !== 'run').length, 0, 'and neither has the draft');
+    const after = build(tight, { manual: { 392: 10 } });
+    assert.equal(after.blocks.filter(b => b.kind !== 'run').length, 0,
+        'the inserted stand must never appear in the ENGINE\'s lane');
+    const stand = after.draft.blocks.filter(b => b.kind !== 'run')[0];
+    assert.ok(stand, 'the draft lane draws it');
+    assert.equal(stand.inserted, true);
+    assert.equal(stand.minutes, 10);
+    assert.equal(stand.gap, 0);
+    assert.equal(after.draft.inserted, 1);
+    assert.equal(after.draft.shiftedBy, 10, 'the runs after it move by the whole stand');
+    assert.equal(after.draft.blocks.filter(b => b.kind === 'run')[1].start, 402);
+    assert.match(after.warnings.join(' '), /has no gap to sit in/, after.warnings.join(' '));
+    return 'inserted 10 min: engine unchanged, draft pushes the 06:32 departure to 06:42';
+});
+
+check('a stored length of 0 takes the stand out of both lanes', () => {
+    const timeline = build(DUTY, { manual: { 392: 0 } });
+    assert.equal(timeline.blocks.filter(b => b.kind !== 'run').length, 0, 'the engine lane drops it');
+    assert.equal(timeline.draft.blocks.filter(b => b.kind !== 'run').length, 0, 'and so does the draft');
+    assert.equal(timeline.draft.shiftedBy, 0, 'nothing moved');
+    return 'removed in both lanes';
+});
+
 const failed = results.filter(result => !result.ok);
 console.log(`\n${results.length - failed.length}/${results.length} checks passed`);
 if (failed.length) process.exitCode = 1;

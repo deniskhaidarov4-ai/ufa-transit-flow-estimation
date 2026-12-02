@@ -336,7 +336,20 @@ const PAYLOAD_MIGRATIONS = {
     // reshaping; `blockVehicles`, Basic service fields and `scenarioStatsBase` are additive and
     // absent means "route default", "not Basic" and "no Baseline snapshot yet". This step exists so
     // a v25 payload can gain those fields without an older build misunderstanding them.
-    25: (payload) => payload
+    25: (payload) => payload,
+    // v26 -> v27: the shift planner's stand lengths are ADDITIVE, a per-route map inside
+    // `dutyRules` (the v24 restStops precedent). A workspace that never touched the timeline keeps
+    // an empty map, which is also what an absent key means. Nothing here reaches the engine: the duty
+    // is still derived, and the stored lengths are painted beside it. No timetable or duty number
+    // moves.
+    26: (payload) => {
+        if (!payload || typeof payload !== 'object') return payload;
+        if (payload.dutyRules && typeof payload.dutyRules === 'object' && !Array.isArray(payload.dutyRules)
+            && !('manualStands' in payload.dutyRules)) {
+            payload.dutyRules.manualStands = {};
+        }
+        return payload;
+    }
 };
 
 // Routes carry the operating model opt-in. Kept out of the version step so it also
@@ -739,7 +752,13 @@ export function normalizeDutyRules(raw, allowedStopIds = null) {
         // 3. The rest stops (schema 24): where a split shift may take its off-duty rest. `null` is
         //    the owner's default (the end stops of each route); an array is a legacy flat list; a
         //    per-route map keeps each route's own list, including an explicit empty one.
-        restStops: restStopsForSave(rules.restStops, known)
+        restStops: restStopsForSave(rules.restStops, known),
+        // 4. The SHIFT PLANNER's stand lengths (schema 27). A per-route map of
+        //    { atMinute, minutes, stopId } — the planner's own lengths for the stands the engine
+        //    places, and any stand inserted where the runs leave no gap. They are stored BESIDE the
+        //    engine's plan, not folded into it: `dutyReport()` still derives the duty from the
+        //    timetable, and the timeline paints the two apart.
+        manualStands: manualStandsForSave(raw.manualStands)
         // RETIRED, NOT WRITTEN (schema 20): maxDutyMin, breakMin, breakAfterMin, maxGapMin. v17-v19
         // carried them for byte-shape stability while duties.js already ignored them; the panel
         // prints no row for any of them, so a stored key would be a field that lies about being a
@@ -891,6 +910,37 @@ function normalizeRouteStopDwell(payload) {
             else delete route.stopDwell;
         }
     }
+}
+
+// The planner's stand lengths, per route. Empty means "never touched", and an absent route key is
+// the same thing — so a workspace that never opened the timeline saves no extra bytes.
+function manualStandsForSave(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const out = {};
+    for (const key of Object.keys(raw)) {
+        const list = Array.isArray(raw[key]) ? raw[key] : [];
+        // One answer per minute, and the LATER one wins: that is what the panel's own writer does when
+        // a length is changed, so a hand-edited import cannot mean something the panel could not.
+        const byMinute = new Map();
+        for (const entry of list) {
+            if (!entry || typeof entry !== 'object') continue;
+            const atMinute = Math.round(Number(entry.atMinute));
+            if (!Number.isFinite(atMinute) || atMinute < 0 || atMinute > 1440) continue;
+            // 0 minutes is how the panel records "take this stand out": it is stored, not dropped,
+            // so a removed stand stays removed across a reload instead of coming back from the plan.
+            const minutes = Math.round(Number(entry.minutes));
+            if (!Number.isFinite(minutes) || minutes < 0 || minutes > 240) continue;
+            // The stop is a note, not an anchor: a stand is placed by its MINUTE (that is what the bar
+            // matches on), so a stop the route no longer visits must not cost the planner the length
+            // they set. `known` is deliberately not applied here, unlike the relief and rest stops,
+            // whose whole meaning is being a stop.
+            const stopId = typeof entry.stopId === 'string' ? entry.stopId.trim() : '';
+            byMinute.set(atMinute, { atMinute, minutes, stopId });
+        }
+        const clean = [...byMinute.values()].sort((a, b) => a.atMinute - b.atMinute);
+        if (clean.length) out[String(key)] = clean;
+    }
+    return out;
 }
 
 // Exposed for the harness so it can assert the version history has no holes.

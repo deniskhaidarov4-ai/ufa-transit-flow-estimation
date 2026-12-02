@@ -243,8 +243,29 @@ function draftFromStored(reliefChoices, routeKey = null) {
         reliefStops: applied.reliefStops.filter(id => here.has(id)),
         otherReliefStops: applied.reliefStops.filter(id => !here.has(id)),
         restStops,
-        otherRestStops
+        otherRestStops,
+        // The stored stand lengths, whole: this route's list is edited here, every other route's is
+        // carried through untouched, exactly as the rest stops are.
+        manualStands: storedManualStands()
     };
+}
+
+// `dutyRules.manualStands` as the workspace holds it (schema 27), or an empty map for a workspace that
+// has never touched the timeline. Copied, never referenced: the draft must not be able to mutate the
+// saved block it was seeded from.
+function storedManualStands() {
+    const raw = state.dutyRules && state.dutyRules.manualStands;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const out = {};
+    for (const key of Object.keys(raw)) {
+        if (!Array.isArray(raw[key])) continue;
+        out[key] = raw[key].map(stand => ({
+            atMinute: Math.round(Number(stand.atMinute)),
+            minutes: Math.round(Number(stand.minutes)) || 0,
+            stopId: String(stand.stopId || '')
+        }));
+    }
+    return out;
 }
 
 // One list of problems, shared by the banner (editorShell's validate) and by Save, so the button
@@ -915,7 +936,10 @@ function computeReport(draft, context, extras) {
         const rules = {
             ...draft.values,
             reliefStops: [...draft.reliefStops, ...draft.otherReliefStops],
-            restStops: { ...draft.otherRestStops, [`${context.opKey}||${context.routeKey}`]: [...draft.restStops] }
+            restStops: { ...draft.otherRestStops, [`${context.opKey}||${context.routeKey}`]: [...draft.restStops] },
+            // Carried into the report for completeness only: the engine ignores stand lengths, and the
+            // timeline reads them from the draft. Nothing in `dutyReport()` may depend on them.
+            manualStands: draft.manualStands
         };
         extras.report = dutyReport(context.route, context.route.service, rules, {
             window: context.window,
@@ -946,12 +970,47 @@ function advisoriesHtml(values) {
 // `dutyTimeline.js` (pure, and pinned by dev/checks/timeline.mjs); this half only paints it and
 // carries the planner's stand lengths.
 //
-// A length typed here is a DRAFT for the screen (see the note the bar prints): the engine derives a
-// duty from the timetable and the rules, and there is no stored duty for a length to live in yet.
-function timelineManual(extras, dutyId) {
-    const all = extras.manualBreaks && typeof extras.manualBreaks === 'object' ? extras.manualBreaks : {};
-    const forDuty = all[dutyId];
-    return forDuty && typeof forDuty === 'object' ? forDuty : {};
+// The lengths are SAVED with the workspace (schema 27, `dutyRules.manualStands`, per route), and they
+// are still a draft: the engine derives the duty from the timetable, so the bar paints two lanes —
+// the engine's plan and the planner's own lengths — and never presents one as the other.
+function routeStands(draft, routeKey) {
+    const all = draft && draft.manualStands && typeof draft.manualStands === 'object' ? draft.manualStands : {};
+    const list = all[routeKey];
+    return Array.isArray(list) ? list : [];
+}
+
+// What the geometry wants: { [atMinute]: minutes }. A 0 is kept, not dropped: it is how the panel
+// records "this stand is out", and it has to survive a reload as an answer, not as silence.
+function manualMapOf(draft, routeKey) {
+    const map = {};
+    for (const entry of routeStands(draft, routeKey)) map[String(entry.atMinute)] = Number(entry.minutes) || 0;
+    return map;
+}
+
+function writeStand(draft, routeKey, entry) {
+    const all = draft.manualStands && typeof draft.manualStands === 'object'
+        ? draft.manualStands
+        : (draft.manualStands = {});
+    const at = Math.round(Number(entry.atMinute));
+    const list = (Array.isArray(all[routeKey]) ? all[routeKey] : [])
+        .filter(stand => Math.round(Number(stand.atMinute)) !== at);
+    list.push({
+        atMinute: at,
+        minutes: Math.max(0, Math.round(Number(entry.minutes) || 0)),
+        stopId: String(entry.stopId || '')
+    });
+    list.sort((a, b) => a.atMinute - b.atMinute);
+    all[routeKey] = list;
+}
+
+// Does what the panel shows match what the workspace holds? Save is the only thing that writes, so the
+// bar has to be able to say "these lengths are not saved yet" without guessing.
+function standsAreStored(draft, routeKey) {
+    const saved = state.dutyRules && state.dutyRules.manualStands && typeof state.dutyRules.manualStands === 'object'
+        ? (state.dutyRules.manualStands[routeKey] || [])
+        : [];
+    const shape = list => list.map(stand => `${Math.round(Number(stand.atMinute))}:${Number(stand.minutes) || 0}`).join(',');
+    return shape(routeStands(draft, routeKey)) === shape(Array.isArray(saved) ? saved : []);
 }
 
 function clockOf(minute) {
@@ -959,12 +1018,12 @@ function clockOf(minute) {
     return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(((m % 60) + 60) % 60).padStart(2, '0');
 }
 
-function timelineHtml(context, extras) {
+function timelineHtml(draft, routeKey, context, extras) {
     const report = extras.report;
     const duty = (report.duties || []).find(entry => entry.id === extras.selectedDutyId);
     if (!duty) return '';
     const span = Array.isArray(report.serviceSpan) ? report.serviceSpan : null;
-    const manual = timelineManual(extras, duty.id);
+    const manual = manualMapOf(draft, routeKey);
     const timeline = buildDutyTimeline(duty, {
         spanStart: span ? span[0] : null,
         spanEnd: span ? span[1] : null,
@@ -981,25 +1040,71 @@ function timelineHtml(context, extras) {
         + (block.kind === 'run' ? 'color:#fff;' : 'color:#1b1b1b;border:1px solid rgba(0,0,0,.25);')
         + `font-size:10px;line-height:${block.row === 0 ? '22px' : '18px'};overflow:hidden;white-space:nowrap;padding:0 3px;box-sizing:border-box;"
         >${block.widthPct > 4 ? escapeHtml(block.kind === 'run' ? (block.runId || '') : block.minutes + '′') : ''}</div>`;
+    // The planner's lane: the same colours, but DASHED and never filled flat — a reader must be able to
+    // tell at a glance which bar the engine planned and which one is theirs.
+    const draftBox = block => {
+        const moved = block.kind === 'run' && block.pushedBy > 0;
+        const text = block.kind === 'run'
+            ? `${block.runId || ''}${moved ? ` +${block.pushedBy}′` : ''}`
+            : `${block.minutes}′${block.inserted ? ' new' : ''}`;
+        return `<div title="${escapeHtml(block.kind === 'run'
+            ? `${block.label}${moved ? ` · moved ${block.pushedBy} min later by your stands` : ' · where the timetable puts it'}`
+            : `${block.label} at ${clockOf(block.start)}${block.inserted ? ' · inserted, the timetable leaves no gap here' : ''}`)}"
+            style="position:absolute;left:${block.leftPct.toFixed(3)}%;width:${block.widthPct.toFixed(3)}%;`
+            + `top:${block.row === 0 ? '4px' : '30px'};height:${block.row === 0 ? '22px' : '18px'};`
+            + `background:${block.colour};opacity:.55;border-radius:3px;border:1px dashed #495057;`
+            + (block.kind === 'run' ? 'color:#fff;' : 'color:#1b1b1b;')
+            + `font-size:10px;line-height:${block.row === 0 ? '22px' : '18px'};overflow:hidden;white-space:nowrap;padding:0 3px;box-sizing:border-box;"
+            >${block.widthPct > 4 ? escapeHtml(text) : ''}</div>`;
+    };
     const bars = timeline.blocks.map(blockBox).join('');
+    const draftBars = timeline.draft.blocks.map(draftBox).join('');
+    const stored = standsAreStored(draft, routeKey);
+    const changed = timeline.draft.shiftedBy > 0 || timeline.draft.inserted > 0 || timeline.totals.manualMinutes > 0;
     // The stand controls sit BELOW the bar, not inside it: a 5-minute stand is under 1% of an
     // eighteen-hour day, and a button that narrow cannot be hit.
-    const stands = timeline.blocks.filter(block => block.kind !== 'run').map(block => {
+    const controlStands = [
+        ...timeline.blocks.filter(block => block.kind !== 'run'),
+        ...timeline.draft.blocks.filter(block => block.kind !== 'run' && block.inserted)
+    ];
+    const stands = controlStands.map(block => {
         const at = block.atMinute;
         // The control's value is what the planner ASKED FOR (`requested`), not what fits: otherwise a
         // stand pushed past its gap would stick at the gap and the next ＋ would do nothing.
-        const attrs = `data-tl="grow" data-duty="${escapeHtml(duty.id)}" data-at="${at}" data-minutes="${block.requested}"`;
+        const attrs = `data-tl="grow" data-at="${at}" data-stop="${escapeHtml(block.stopId || '')}" data-minutes="${block.requested}"`;
         return `<div class="hint small" style="display:flex;gap:6px;align-items:center;margin:2px 0;">
             <span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:${block.colour};"></span>
             <b>${escapeHtml(clockOf(block.start))}</b> ${escapeHtml(TIMELINE_KIND[block.kind].label)}
-            <b>${block.requested} min</b>${block.fits ? '' : ` <span style="color:#842029;">(only ${block.gap} min fit)</span>`}
-            <span class="dim">(gap ${block.gap} min${block.manual ? ', set by hand' : ''})</span>
+            <b>${block.requested} min</b>${block.fits ? '' : ` <span style="color:#842029;">(${block.inserted
+                ? 'inserted where the timetable leaves no gap'
+                : `only ${block.gap} min fit`})</span>`}
+            <span class="dim">(gap ${block.gap} min${block.manual ? ', set by you' : ''})</span>
             <button class="mini-btn" ${attrs.replace('data-tl="grow"', 'data-tl="shrink"')} title="Five minutes shorter">−</button>
             <button class="mini-btn" ${attrs} title="Five minutes longer">＋</button>
-            <button class="mini-btn" data-tl="remove" data-duty="${escapeHtml(duty.id)}" data-at="${at}" title="Take this stand out of the bar">✕</button>
-            ${block.manual ? `<button class="mini-btn" data-tl="reset" data-duty="${escapeHtml(duty.id)}" data-at="${at}" title="Back to the engine's own length">↺</button>` : ''}
+            <button class="mini-btn" data-tl="remove" data-at="${at}" data-stop="${escapeHtml(block.stopId || '')}" title="Take this stand out of the bar">✕</button>
+            ${block.manual ? `<button class="mini-btn" data-tl="reset" data-at="${at}" data-stop="${escapeHtml(block.stopId || '')}" title="Back to the engine's own length">↺</button>` : ''}
         </div>`;
     }).join('');
+    // Where the duty's runs meet with NO stand to lengthen, the only way in is to insert one. Two
+    // cases reach here, and both matter: two runs that touch (a run cut at a relief stop leaves its
+    // parts back to back), and a stand the planner took out with ✕ — which would otherwise be a
+    // one-way door, because removing the block removes its own ↺ with it.
+    const insertPoints = [];
+    (duty.parts || []).forEach((part, index) => {
+        const next = (duty.parts || [])[index + 1];
+        if (!next) return;
+        const at = Math.round(Number(part.endMinute));
+        if (controlStands.some(stand => Math.round(Number(stand.atMinute)) === at)) return;
+        const gap = Math.max(0, Math.round(Number(next.startMinute)) - at);
+        insertPoints.push({ at, stopId: part.toStopId || '', gap });
+    });
+    const inserts = insertPoints.map(point => `<div class="hint small" style="display:flex;gap:6px;align-items:center;margin:2px 0;">
+            <span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:#fff;border:1px dashed #495057;"></span>
+            <b>${escapeHtml(clockOf(point.at))}</b> ${point.gap > 0
+                ? `no stand (the ${point.gap}-min gap the engine left is unused)`
+                : 'no gap: the next run leaves at the same minute'}
+            <button class="mini-btn" data-tl="insert" data-at="${point.at}" data-stop="${escapeHtml(point.stopId)}" data-minutes="0" title="Insert a 5-minute stand here; the runs after it move">＋ insert stand</button>
+        </div>`).join('');
     const legend = [
         ['green / blue', 'the legs of the route'],
         [TRIMMED_COLOUR, 'a run the S or E boundary shortened'],
@@ -1014,22 +1119,35 @@ function timelineHtml(context, extras) {
             ${timeline.outside.map(o => `<div>⚠️ ${escapeHtml(String(o.block))}: ${escapeHtml(o.why)}</div>`).join('')}
         </div>`
         : '';
-    return `<div class="metric-label" style="margin-top:8px;">Timeline — duty ${escapeHtml(duty.id)}</div>
+    const savedNote = stored
+        ? `<span class="pattern-badge" title="These lengths are in this workspace's shift rules and come back when it is reopened.">saved with the workspace</span>`
+        : `<span class="pattern-badge" style="background:#fff3cd;color:#664d03;" title="Save the panel to keep these lengths; before that they live only on this screen.">not saved yet</span>`;
+    return `<div class="metric-label" style="margin-top:8px;">Timeline — duty ${escapeHtml(duty.id)} ${savedNote}</div>
         <div class="hint small">Every run is as wide as its travel time; the bar is clamped to the route's
         service span (${span ? escapeHtml(clockOf(span[0]) + '–' + clockOf(span[1])) : 'none declared'}).</div>
-        <div style="position:relative;height:54px;border:1px solid #dee2e6;border-radius:4px;background:#f8f9fa;margin:4px 0;">${bars}</div>
+        <div class="hint small" style="margin:4px 0 0;"><b>The engine's plan</b> — what the timetable and the rules derive.</div>
+        <div style="position:relative;height:54px;border:1px solid #dee2e6;border-radius:4px;background:#f8f9fa;margin:2px 0 4px;">${bars}</div>
+        <div class="hint small" style="margin:4px 0 0;"><b>Your draft</b> — the stand lengths saved with this workspace${changed
+            ? `; ${timeline.draft.shiftedBy > 0
+                ? `they move the later runs by up to ${timeline.draft.shiftedBy} min`
+                : 'they are not the engine\'s lengths'}`
+            : ' (none set: this is the engine\'s plan, followed)'}.</div>
+        <div style="position:relative;height:54px;border:1px dashed #adb5bd;border-radius:4px;background:#fff;margin:2px 0 4px;">${draftBars}</div>
         <div class="hint small" style="margin:2px 0 4px;">${legend}</div>
-        ${stands || '<div class="hint small">No stand between this duty\'s runs, so there is no gap to lengthen: the timetable leaves none.</div>'}
+        ${stands}${inserts}
+        ${stands || inserts ? '' : '<div class="hint small">No stand between this duty\'s runs, so there is no gap to lengthen: the timetable leaves none.</div>'}
         ${warnings}
         <div class="hint small" style="margin:2px 0 4px;">
-            <b>${timeline.totals.runMinutes}</b> min driven · <b>${timeline.totals.breakMinutes}</b> min stood ·
-            the duty covers <b>${timeline.totals.covered}</b> min.
-            These lengths are a draft for this screen: the engine's plan is unchanged and nothing is saved
-            (a stored manual duty is a workspace change, not taken yet).
+            Engine: <b>${timeline.totals.runMinutes}</b> min driven · <b>${timeline.totals.breakMinutes}</b> min stood ·
+            covers <b>${timeline.totals.covered}</b> min.
+            Draft: <b>${timeline.draftTotals.runMinutes}</b> min driven · <b>${timeline.draftTotals.breakMinutes}</b> min stood ·
+            covers <b>${timeline.draftTotals.covered}</b> min.
+            A length here is stored with the workspace and painted beside the plan, not inside it: the duty,
+            its runs and its legality are still the engine's.
         </div>`;
 }
 
-function planSectionHtml(context, extras) {
+function planSectionHtml(context, extras, draft) {
     if (extras.error) {
         return `<div class="hint small" style="color:#842029;background:#f8d7da;border:1px solid #f5c2c7;border-radius:5px;padding:6px 8px;">
                 ⛔ <b>The engine could not build a plan for this route.</b> ${escapeHtml(extras.error)}
@@ -1041,7 +1159,7 @@ function planSectionHtml(context, extras) {
     return `${verdictHtml(report)}
         <div class="metric-label" style="margin-top:8px;">Duties (drivers)</div>
         ${dutiesTableHtml(report, extras.selectedDutyId, context.route)}
-        ${extras.selectedDutyId ? timelineHtml(context, extras) : ''}
+        ${extras.selectedDutyId ? timelineHtml(draft, `${context.opKey}||${context.routeKey}`, context, extras) : ''}
         <div class="metric-label" style="margin-top:8px;">Runs (${plural(report.runs.length, 'departure', 'departures')})</div>
         <div style="overflow-x:auto;">${runsTableHtml(report, extras.selectedDutyId, extras.openRunId, extras.runLegFilter)}</div>`;
 }
@@ -1098,7 +1216,7 @@ function paintLive(body, draft, context, extras) {
     const ruleSource = body.querySelector('#dutyRuleSourceHost');
     if (ruleSource) ruleSource.textContent = ruleSourceLine(draft.values);
     const plan = body.querySelector('#dutyPlanHost');
-    if (plan) plan.innerHTML = planSectionHtml(context, extras);
+    if (plan) plan.innerHTML = planSectionHtml(context, extras, draft);
     const totals = body.querySelector('#dutyTotalsHost');
     if (totals) totals.innerHTML = totalsSectionHtml(extras.report);
     // The folded summary's count is a read-out too: ticking a box must not leave "0 of 90 chosen"
@@ -1187,7 +1305,7 @@ function renderDuties(draft, context, extras) {
     return `${rulesBlock}${stopPickersBlock}
     <div class="capacity-block">
         ${head}
-        <div id="dutyPlanHost">${planSectionHtml(context, extras)}</div>
+        <div id="dutyPlanHost">${planSectionHtml(context, extras, draft)}</div>
         <div class="metric-label" style="margin-top:10px;">Totals</div>
         <div id="dutyTotalsHost">${totalsSectionHtml(extras.report)}</div>
     </div>`;
@@ -1223,12 +1341,12 @@ export function openDutyEditor(options = {}) {
         reliefStops: stored.reliefStops.slice(),
         otherReliefStops: stored.otherReliefStops.slice(),
         restStops: stored.restStops.slice(),
-        otherRestStops: { ...stored.otherRestStops }
+        otherRestStops: { ...stored.otherRestStops },
+        // The timeline's stand lengths, per route (schema 27): { "op||route": [{ atMinute, minutes, stopId }] }.
+        // Seeded from the workspace, written back by Save, so reopening the panel finds them.
+        manualStands: stored.manualStands
     };
-    // `manualBreaks` is the timeline's own draft: { [dutyId]: { [atMinute]: minutes } }. It is not
-    // persisted (a stored manual duty is a schema change nobody has taken), so it lives exactly as
-    // long as this editor is open.
-    const extras = { report: null, error: null, selectedDutyId: null, openRunId: null, runLegFilter: 'all', manualBreaks: {} };
+    const extras = { report: null, error: null, selectedDutyId: null, openRunId: null, runLegFilter: 'all' };
 
     function problems() {
         return ruleProblems(draft.values);
@@ -1247,7 +1365,10 @@ export function openDutyEditor(options = {}) {
         state.dutyRules = normalizeDutyRules({
             ...draft.values,
             reliefStops: [...draft.reliefStops, ...draft.otherReliefStops],
-            restStops: { ...draft.otherRestStops, [routeKey]: [...draft.restStops] }
+            restStops: { ...draft.otherRestStops, [routeKey]: [...draft.restStops] },
+            // The planner's stand lengths ride the same save: one block, one click, one reload that
+            // finds both the rules and the bar the planner left behind.
+            manualStands: draft.manualStands
         }, routeStopIdsIn(state.operators));
         // Record the tiny decision synchronously before the asynchronous workspace save: a reload
         // in the same breath must still find the relief tick the planner just made.
@@ -1372,17 +1493,26 @@ export function openDutyEditor(options = {}) {
         }
         const tlBtn = eventRow(event.target, '[data-tl]');
         if (tlBtn) {
-            // A stand length is a draft for this screen: the click changes the bar the planner is
-            // looking at and nothing else — no save, no rule edit, no duty rebuilt.
-            const dutyId = tlBtn.dataset.duty;
-            const at = String(tlBtn.dataset.at);
+            // A stand length changes the PLANNER'S lane and nothing else: no rule edit, no duty
+            // rebuilt, no run re-timed by the engine. Save (the panel's own button) is what writes it
+            // into `dutyRules.manualStands`; until then the bar says "not saved yet".
+            const at = Math.round(Number(tlBtn.dataset.at));
+            const stopId = tlBtn.dataset.stop || '';
             const current = Number(tlBtn.dataset.minutes) || 0;
-            const map = extras.manualBreaks[dutyId] || (extras.manualBreaks[dutyId] = {});
             const action = tlBtn.dataset.tl;
-            if (action === 'remove') map[at] = 0;
-            else if (action === 'reset') delete map[at];
-            else if (action === 'shrink') map[at] = Math.max(0, current - 5);
-            else map[at] = current + 5;
+            const minutes = action === 'remove' ? 0
+                : action === 'reset' ? null
+                : action === 'shrink' ? Math.max(0, current - 5)
+                : current + 5;
+            if (minutes == null) {
+                // Back to the engine's own length: the entry is dropped, not set to the gap, so a
+                // later timetable change is followed instead of frozen at today's gap.
+                const all = draft.manualStands || {};
+                const list = Array.isArray(all[routeKey]) ? all[routeKey] : [];
+                all[routeKey] = list.filter(stand => Math.round(Number(stand.atMinute)) !== at);
+            } else {
+                writeStand(draft, routeKey, { atMinute: at, minutes, stopId });
+            }
             paintLive(ui.body, draft, context, extras);
             return;
         }

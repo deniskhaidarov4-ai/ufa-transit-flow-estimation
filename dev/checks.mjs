@@ -11,7 +11,7 @@
 
 import './env.mjs';                 // browser globals first: state.js assigns window.state
 import { state, SCHEMA_VERSION } from '../state.js';
-import { migrateWorkspacePayload } from '../workspaceMigrations.js';
+import { migrateWorkspacePayload, normalizeDutyRules } from '../workspaceMigrations.js';
 import { buildWorkspacePayload } from '../workspacePayload.js';
 import assert from 'node:assert/strict';
 import { buildDemandPlaceOD, setDeterrence, getDeterrence, setObservedTripKm, walkAccessKmInForce, setMaxAccessWalkKm } from '../demandwiring.js';
@@ -537,6 +537,41 @@ check('a scenario total is compared with the Baseline over the same network, not
     assert.ok(!foot.includes('+10'), 'and must not report the survivors\' delta as the network change');
     assert.ok(html.includes('+10'), 'while R1\'s own row still carries its own cell delta');
     return 'R1 100 now vs 150 in the Baseline with R2 switched off: footer -50, row +10';
+});
+
+check('a stand length is saved with the rules, migrates additively, and never reaches the engine', () => {
+    const key = 'opA||route1';
+    const rules = normalizeDutyRules({
+        manualStands: {
+            [key]: [
+                { atMinute: 392, minutes: 35, stopId: 'sB' },
+                { atMinute: 392, minutes: 20, stopId: 'sB' },   // a second answer for the same minute
+                { atMinute: 500, minutes: -5, stopId: 'sB' },   // impossible: dropped, not repaired
+                { atMinute: 640, minutes: 0, stopId: '' }       // "take this stand out" is an ANSWER
+            ],
+            'opA||route2': []
+        }
+    });
+    assert.deepEqual(rules.manualStands[key], [
+        { atMinute: 392, minutes: 20, stopId: 'sB' },
+        { atMinute: 640, minutes: 0, stopId: '' }
+    ], JSON.stringify(rules.manualStands));
+    assert.ok(!('opA||route2' in rules.manualStands), 'a route with no lengths stores no empty list');
+
+    // Saved, and read back the way a reload reads it.
+    state.dutyRules = rules;
+    const payload = buildWorkspacePayload();
+    assert.ok(payload.dutyRules && payload.dutyRules.manualStands, 'the payload must carry the lengths');
+    const reloaded = migrateWorkspacePayload(JSON.parse(JSON.stringify(payload)));
+    assert.deepEqual(reloaded.dutyRules.manualStands, rules.manualStands, 'a reload must find the same lengths');
+
+    // v26 -> v27 is additive: a rules block gains an empty map, a workspace with no rules gains nothing.
+    const from26 = migrateWorkspacePayload({ schemaVersion: 26, operators: {}, dutyRules: { maxShiftMin: 720 } });
+    assert.deepEqual(from26.dutyRules.manualStands, {}, 'an old rules block gains an empty map');
+    const untouched = migrateWorkspacePayload({ schemaVersion: 26, operators: {} });
+    assert.ok(!('dutyRules' in untouched), 'a workspace that never opened the panel gains no rules block');
+    state.dutyRules = null;
+    return 'duplicates collapsed, impossible lengths dropped, 0 kept as an answer · saved and reloaded · v26 additive';
 });
 
 const failed = results.filter(r => !r.ok);

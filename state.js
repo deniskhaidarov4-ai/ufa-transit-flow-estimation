@@ -152,7 +152,7 @@ export { POI_CATEGORIES };
 //      planned block its own vehicle model, a Basic service is a route-service mode, and
 //      `scenarioStatsBase` is a compact Baseline stats snapshot (route figures, route × hour cells)
 //      used only to print red/green deltas. All additive; no model number moves.
-export const SCHEMA_VERSION = 26;
+export const SCHEMA_VERSION = 27;
 
 /** The persisted deterrence shape a brand-new workspace starts with (no peak typed yet). */
 export function defaultDeterrence() {
