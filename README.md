@@ -52,10 +52,11 @@ origins to the browser, with separate module caches.
 ## Checking a change
 
 ```
-node dev/verify.mjs          # 99 modules parsed (88 linked), 14 model invariants
+node dev/verify.mjs          # 100 modules parsed (89 linked), 15 model invariants
 node --import ./dev/register.mjs dev/checks.mjs          # 14 model invariants
 node --import ./dev/register.mjs dev/checks/duties.mjs   # the shift planner: rules, blocks, duties, and the real workspace at scale — no browser needed
 node --import ./dev/register.mjs dev/checks/feasibility.mjs   # the planner's one verdict: binding constraint and ranked escapes
+node --import ./dev/register.mjs dev/checks/timeline.mjs      # the planner's bar: run widths, leg colours, boundary-shortened runs, stand kinds
 ```
 
 and, in the browser, `http://localhost:8352/devtests.html` — the full suite (227 checks; last recorded run 227 passed, 0 failed),
