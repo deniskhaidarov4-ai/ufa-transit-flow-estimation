@@ -950,6 +950,92 @@ check('two lunches at ONE end stop use two separate stands, never the same stand
     });
 });
 
+check('a lunch sits only at a designated rest stop, never at an end stop the planner left out', () => {
+    return withFixture(TIMES, () => {
+        // Owner, 2026-12-02: an end stop is where a bus can park, reset its ticket machines and turn
+        // around. It may have no meal accommodation at all, so a meal needs a REST stop. The
+        // rest-stop list defaults to the end stops, so this only bites when the planner narrows it.
+        const service = { mode: 'headway', headwayMin: 60, span: [360, 1320] };
+        const onlyB = dutyReport(loopRoute(), service, { ...RULES, reliefStops: [], restStops: ['sB'] });
+        assert.equal(onlyB.ok, true, reasonsOf(onlyB));
+        assert.ok(onlyB.lunchCount > 0, 'the fixture must still place meals');
+        const stops = onlyB.duties.flatMap(duty => duty.lunches.map(lunch => lunch.afterStopId));
+        assert.equal(stops.every(id => id === 'sB'), true,
+            'no meal at the end stop that is not a rest stop: ' + [...new Set(stops)].join(', '));
+        return onlyB.lunchCount + ' lunches, all at the nominated rest stop';
+    });
+});
+
+check('an empty rest-stop list places no meal and names the stop that would have hosted one', () => {
+    return withFixture(TIMES, () => {
+        const service = { mode: 'headway', headwayMin: 60, span: [360, 1320] };
+        const none = dutyReport(loopRoute(), service, { ...RULES, reliefStops: [], restStops: [] });
+        assert.equal(none.duties.every(duty => duty.lunches.length === 0), true,
+            'no stop is designated, so no meal may be claimed');
+        const owed = none.violations.filter(violation => violation.constraint === 'lunch');
+        assert.ok(owed.length > 0, 'the meal the shift owes is still reported, not silently dropped');
+        assert.ok(owed.every(violation => /not a designated rest stop/.test(violation.reason)),
+            owed[0].reason);
+        assert.ok(owed.some(violation => /\bsA\b/.test(violation.reason)),
+            'the refusal names the stand it could not use: ' + owed[0].reason);
+        return owed.length + ' meals reported unplaced, each naming its stop';
+    });
+});
+
+check('a rest stop that is not an end stop can host the meal at the stand it already has', () => {
+    return withFixture(TIMES, () => {
+        // A circular route with no end-stop marks at all: the bus stands at its own loop start, which
+        // is a block boundary but not an end stop. Owner, 2026-12-02: that stand may be a lunch.
+        const route = {
+            stopRefs: [{ id: 'sA' }, { id: 'sB' }, { id: 'sA' }],
+            stopDwell: { sA: 10, sB: 10 }, speedKmH: 18,
+            startBoundaries: ['sA'], endBoundaries: ['sA']
+        };
+        const report = dutyReport(route, { mode: 'headway', headwayMin: 60, span: [360, 1320] },
+            { ...RULES, reliefStops: [], restStops: ['sA'] });
+        assert.ok(report.lunchCount > 0, 'a rest stop with a real stand is enough: ' + reasonsOf(report));
+        const stops = [...new Set(report.duties.flatMap(duty => duty.lunches.map(lunch => lunch.afterStopId)))];
+        assert.deepEqual(stops, ['sA'], 'the meal sits at the nominated stop, got ' + stops.join(','));
+        assert.equal(report.duties.every(duty => duty.lunches.length >= duty.lunchRequired), true,
+            'every owed meal is placed');
+        return report.lunchCount + ' lunches at the loop start, no end stop marked';
+    });
+});
+
+check('a reset stand may sit at a rest stop that is not an end stop, and only where one is nominated', () => {
+    // The 10-min reset is a SHORT stand, so it may use an end stop or a rest stop. A loop with no
+    // end-stop marks anywhere proves the rest-stop half of that rule does the work.
+    const runOf = (id, start, from, to) => ({
+        id, startStopId: from, endStopId: to, startMinute: start, endMinute: start + 90,
+        driveMinutes: 90, standingMinutes: 0, turnaroundMinutes: 0, legMinutes: [90],
+        stopTimes: [
+            { stopId: from, arriveMinute: start, departMinute: start, dwellMin: 0 },
+            { stopId: to, arriveMinute: start + 90, departMinute: start + 90, dwellMin: 0 }
+        ]
+    });
+    const route = {
+        stopRefs: [{ id: 'sA' }, { id: 'sB' }, { id: 'sA' }],
+        stopDwell: { sA: 0, sB: 0 }, startBoundaries: ['sA'], endBoundaries: ['sA']
+    };
+    const build = () => ({
+        id: 'B1', busId: 'V1',
+        runs: [runOf('R1', 360, 'sA', 'sB'), runOf('R2', 455, 'sB', 'sA'),
+            runOf('R3', 550, 'sA', 'sB'), runOf('R4', 645, 'sB', 'sA')]
+    });
+    const limits = normalizeRules({ ...DEFAULT_DUTY_RULES, maxContinuousDrivingMin: 270, shiftToleranceMin: 0 });
+    const nominated = build();
+    const placed = insertGeneratedResetStands([nominated], { ...limits, restStops: ['sB'] }, route);
+    assert.equal(placed.placed, 1, 'a nominated rest stop may take the 10-min reset stand');
+    assert.equal(nominated.runs[3].startMinute - nominated.runs[2].endMinute, 10,
+        'the stand is exactly the 10-minute reset');
+    const unnamed = build();
+    const refused = insertGeneratedResetStands([unnamed], limits, route);
+    assert.equal(refused.placed, 0, 'without a nomination the same stand is refused');
+    assert.deepEqual(unnamed.runs.map(run => run.startMinute), [360, 455, 550, 645],
+        'and the refused case is left byte-for-byte alone');
+    return 'reset stand at an unmarked stop only when it is a rest stop';
+});
+
 check('the rule table is the engine own numbers, one row per applied setting', () => {
     const table = dutyRuleTable();
     const applied = ['maxShiftMin', 'allow12hUrban', 'maxContinuousDrivingMin', 'shiftToleranceMin',

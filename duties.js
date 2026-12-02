@@ -1876,11 +1876,13 @@ function splitBlocksForLunch(blocks, route, limits) {
 export function buildDuties(blocks, rules = {}, options = {}) {
     const limits = normalizeRules(rules);
     const stopLabel = typeof options.stopLabel === 'function' ? options.stopLabel : (id) => id;
-    // A lunch may only sit at a designated END STOP. A boundary without that mark is a garage
-    // movement, not a turn-around, so it cannot host the meal even when a stand exists there.
+    // A lunch may only sit at a designated REST stop (owner, 2026-12-02). An END stop is where a bus
+    // can park and where a short stand or a special break may happen, but it is not necessarily a
+    // place with meal accommodation; the rest-stop list is the planner's answer to that, and its
+    // default (restStopsInForce) is the route's end stops. A boundary with neither mark is a garage
+    // movement, not a turn-around, so it cannot host a meal even when a stand exists there.
     const lunchStops = options.route
-        ? new Set((Array.isArray(options.route.stopRefs) ? options.route.stopRefs : [])
-            .filter(ref => ref && ref.id && ref.isEndStop).map(ref => String(ref.id)))
+        ? new Set(restStopsInForce(options.route, limits, options.routeKey))
         : null;
     // A generated block is bounded by S and E when it is assembled. That is a boundary of the BUS's
     // day, not a licence to change DRIVER: a change still needs a designated relief stop (owner,
@@ -2627,10 +2629,20 @@ export function buildDuties(blocks, rules = {}, options = {}) {
             const range = limits.lunchMinMin + '-' + limits.lunchMaxMin;
             let reason;
             if (!lunches.length) {
-                reason = 'duty ' + duty.id + ' runs ' + mins(duty.spanMin) + ' min, over the '
-                    + limits.lunchThresholdMin + '-min lunch threshold, and the timetable gives no '
-                    + range + '-min stand for a lunch (the longest stand inside the duty is '
-                    + mins(longestStand) + ' min)';
+                // Say WHICH of the two reasons it is. A long-enough stand at a stop the planner did
+                // not nominate as a REST stop is not a meal stop (owner, 2026-12-02), and printing
+                // "the longest stand is 45 min" would read as if no stand existed at all.
+                const longEnough = stands.filter(stand => seconds(stand.minutes) >= seconds(limits.lunchMinMin));
+                const misplaced = [...new Set(longEnough.map(stand => stopLabel(stand.stopId)))];
+                reason = longEnough.length
+                    ? 'duty ' + duty.id + ' runs ' + mins(duty.spanMin) + ' min, over the '
+                        + limits.lunchThresholdMin + '-min lunch threshold, and every ' + range
+                        + '-min stand inside it is at ' + misplaced.join(', ') + ', which '
+                        + (misplaced.length === 1 ? 'is not a designated rest stop' : 'are not designated rest stops')
+                    : 'duty ' + duty.id + ' runs ' + mins(duty.spanMin) + ' min, over the '
+                        + limits.lunchThresholdMin + '-min lunch threshold, and the timetable gives no '
+                        + range + '-min stand for a lunch (the longest stand inside the duty is '
+                        + mins(longestStand) + ' min)';
             } else {
                 reason = 'duty ' + duty.id + ' runs ' + mins(duty.spanMin) + ' min, over the '
                     + limits.secondLunchAfterMin + '-min second-lunch threshold, and the only '
@@ -2692,9 +2704,15 @@ export function insertGeneratedResetStands(blocks, limits, route = null) {
     const resetSec = Math.round(CONTINUOUS_RESET_MIN * 60);
     const limitSec = Math.round((Number(limits.maxContinuousDrivingMin) || 0) * 60);
     if (!(limitSec > 0)) return { placed: 0, stops: [] };
-    const endStops = route
-        ? new Set((Array.isArray(route.stopRefs) ? route.stopRefs : [])
-            .filter(ref => ref && ref.id && ref.isEndStop).map(ref => String(ref.id)))
+    // A reset stand is a SHORT stand, so it may sit at any designated END stop or REST stop (owner,
+    // 2026-12-02). It is never inserted at a garage movement, and it only ever lengthens a gap the
+    // timetable already leaves at that stop: the bus is already standing there.
+    const standStops = route
+        ? new Set([
+            ...(Array.isArray(route.stopRefs) ? route.stopRefs : [])
+                .filter(ref => ref && ref.id && ref.isEndStop).map(ref => String(ref.id)),
+            ...restStopsInForce(route, limits)
+        ])
         : null;
     const seconds = (minutes) => Math.round((Number(minutes) || 0) * 60);
     const peakOfRun = (run, startSec) => {
@@ -2733,7 +2751,7 @@ export function insertGeneratedResetStands(blocks, limits, route = null) {
                 const afterReset = peakOfRun(next, 0);
                 if (withoutReset.peak <= limitSec || afterReset.peak > limitSec) continue;
                 const stopId = String(run.endStopId || '');
-                if (endStops && !endStops.has(stopId)) continue;
+                if (standStops && !standStops.has(stopId)) continue;
                 if (next.startStopId && stopId && String(next.startStopId) !== stopId) continue;
                 const addMinutes = (resetSec - gapSec) / 60;
                 if (!(addMinutes > 0)) continue;
@@ -2772,12 +2790,14 @@ function lunchesForSpan(spanMin, limits) {
     return 0;
 }
 
-function planGeneratedBreaks(runs, limits, route = null, prebuiltBlocks = null) {
+function planGeneratedBreaks(runs, limits, route = null, prebuiltBlocks = null, routeKey = null) {
     const working = Array.isArray(runs) ? runs.slice() : [];
     const blocks = Array.isArray(prebuiltBlocks) ? prebuiltBlocks : assignBlocks(working, limits);
-    const lunchStops = route
-        ? new Set((Array.isArray(route.stopRefs) ? route.stopRefs : []).filter(ref => ref && ref.id && ref.isEndStop).map(ref => String(ref.id)))
-        : null;
+    // Meals sit at REST stops, not at every end stop (owner, 2026-12-02): an end stop is a place to
+    // park and turn around, and it may have no meal accommodation at all. A rest stop that is not an
+    // end stop is still eligible, which is what makes a circular route with no end stops (a stand at
+    // its own loop start) plannable.
+    const lunchStops = route ? new Set(restStopsInForce(route, limits, routeKey)) : null;
     let placed = 0;
     for (const block of blocks) {
         const duration = block.endMinute - block.startMinute;
@@ -2802,7 +2822,7 @@ function planGeneratedBreaks(runs, limits, route = null, prebuiltBlocks = null) 
             const stand = Math.max(0, block.runs[i].startMinute - block.runs[i - 1].endMinute);
             if (stand >= targetStand) existingMeals.push({ index: i, stop: String(standStop) });
         }
-        // Successive lunches must sit at DIFFERENT end stops. If another end stop is available,
+        // Successive lunches must sit at DIFFERENT rest stops. If another rest stop is available,
         // prefer it even when the same stop is closer to the nominal target; otherwise a second
         // vehicle is the only legal answer and splitBlocksForLunch() makes that call.
         const usedLunchStops = new Set(existingMeals.map(meal => meal.stop));
@@ -2834,9 +2854,9 @@ function planGeneratedBreaks(runs, limits, route = null, prebuiltBlocks = null) 
             let bestOverIndex = -1;
             for (let i = previousIndex + 1; i < block.runs.length; i++) {
                 const run = block.runs[i];
-                // A lunch may use any stand at a designated END STOP, not only a driver-change
-                // point, and NEVER at a boundary that is not an end stop: boundaries are garage
-                // movements, end stops are turn-arounds. reliefStops governs a DRIVER change, not
+                // A lunch may use any stand at a designated REST stop, not only a driver-change
+                // point, and NEVER at a boundary that is neither a rest stop nor an end stop:
+                // such a boundary is a garage movement. reliefStops governs a DRIVER change, not
                 // the meal. Choose the boundary CLOSEST to the middle of the shift, so a late
                 // second lunch can still use a stand before the nominal target instead of being
                 // dropped for want of a boundary after it.
@@ -3596,7 +3616,7 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
             serviceNotes.push(...service.notes);
         }
         built.runs = blocks.flatMap(block => block.runs).sort(runOrder);
-        autoBreak = planGeneratedBreaks(built.runs, limits, route, blocks);
+        autoBreak = planGeneratedBreaks(built.runs, limits, route, blocks, options.routeKey);
         built.runs = autoBreak.runs;
     }
     const latestEndMinute = built.serviceMode !== 'timetable' && built.serviceSpan && Number.isFinite(built.serviceSpan[1])
@@ -3636,7 +3656,7 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
     // lengthen a tail past the shift limit, so split again and repeat, bounded.
     if (built.serviceMode !== 'timetable') {
         for (let pass = 0; pass < 4; pass++) {
-            const planned = planGeneratedBreaks(built.runs, limits, route, blocks);
+            const planned = planGeneratedBreaks(built.runs, limits, route, blocks, options.routeKey);
             built.runs = planned.runs;
             blocks = planned.blocks;
             autoBreak.placed += planned.placed;

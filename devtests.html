@@ -6952,8 +6952,13 @@ check('duties', 'unticking the only relief stop on a long day splits the VEHICLE
         let ui = openDutyEditor();
         // This gate is about the RELIEF path, so rest optimisation is switched off explicitly:
         // the default end-stop rest list would otherwise plan the same day from runs.
+        //
+        // It is switched off by nominating ONE rest stop, not by emptying the list: since owner
+        // 2026-12-02 a lunch may sit only at a rest stop, so an empty list means "no meal anywhere"
+        // and the day that results is illegal by design. A single loop-start rest stop keeps meals
+        // plannable while leaving too little room to rest the day into one driver's shift.
         ui.draft.reliefStops = [];
-        ui.draft.restStops = [];
+        ui.draft.restStops = ['a'];
         ui.refresh();
         const report = ui.report;
         assert(report.ok, 'two buses can each work a legal day: ' + report.verdict.reasons.join('; '));
@@ -6992,7 +6997,7 @@ check('duties', 'unticking the only relief stop on a long day splits the VEHICLE
     }
 });
 
-check('duties', 'a generated 580-min day with 90 min of rest has 490 worked minutes and ONE lunch', () => {
+check('duties', 'a generated 570-min day with 90 min of rest has 480 worked minutes and ONE lunch', () => {
     const fixture = dutyFixture();
     try {
         // The A-B-A loop with 80-minute legs and three 170-minute departures: the bus day is 585
@@ -7005,16 +7010,21 @@ check('duties', 'a generated 580-min day with 90 min of rest has 490 worked minu
             service: dutyService(170, [360, 940])
         });
         const ui = openDutyEditor();
-        // The lunch planner is what this gate pins, so the rest optimizer is explicitly off.
-        ui.draft.restStops = [];
+        // The lunch planner is what this gate pins. The rest optimizer is kept out of the way by
+        // nominating one rest stop rather than none: an empty rest list now means no meal may be
+        // placed at all (owner, 2026-12-02), which would make this an illegality test instead.
+        ui.draft.restStops = ['a'];
         ui.refresh();
         const report = ui.report;
         assert(report.ok, 'a 600-min day can be made legal: ' + report.verdict.reasons.join('; '));
         const duty = report.duties[0];
         assert(report.duties.length === 1, `one bus day, got ${report.duties.length} duties`);
-        assert(duty.spanMin === 580, `span ${duty.spanMin}`);
+        // One nominated rest stop at the loop start (not an empty list, which would forbid the meal
+        // outright): the engine also pads that turn with a 10-min reset stand, so the same day is
+        // 570 min with 480 worked minutes and still owes exactly ONE lunch.
+        assert(duty.spanMin === 570, `span ${duty.spanMin}`);
         assert(duty.restBetweenPartsMin === 90, `rest ${duty.restBetweenPartsMin}`);
-        assert(duty.workedSpanMin === 490, `worked ${duty.workedSpanMin}`);
+        assert(duty.workedSpanMin === 480, `worked ${duty.workedSpanMin}`);
         assert(duty.lunchRequired === 1, `a ${duty.workedSpanMin}-min worked span owes one lunch`);
         assert(duty.lunches.length === 1, `one lunch required, got ${duty.lunches.length}`);
         assert(report.duties.every(entry => entry.lunches.length >= entry.lunchRequired),
@@ -7032,7 +7042,9 @@ check('duties', 'a split tail that still spans over 240 min is given its own lun
         fixture.install({ service: dutyService(45, [300, 1340]) });
         const ui = openDutyEditor();
         ui.draft.reliefStops = [];
-        ui.draft.restStops = [];
+        // A rest stop is needed for the split tail's lunch to exist at all; the empty list would
+        // simply make every long duty illegal.
+        ui.draft.restStops = ['a'];
         ui.refresh();
         const report = ui.report;
         assert(report.ok, 'the split day must stay legal: ' + report.verdict.reasons.join('; '));
