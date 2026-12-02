@@ -60,8 +60,9 @@ export { POI_CATEGORIES };
 //      model: nothing in the demand chain, the allocation, the capacity report or the level
 //      projection reads it, so a workspace loaded through this step produces exactly the numbers it
 //      produced before. ABSENT on older payloads and left absent by the migration, so a v16 file
-//      loads byte-identically; absent also means "the planner has not typed the department's figures
-//      yet", and the view shows the engine's own DEFAULT_DUTY_RULES as UNCALIBRATED PLACEHOLDERS.
+//      loads byte-identically; absent also means "this workspace has not overridden the law's
+//      figures", and the view shows duties.DEFAULT_DUTY_RULES - the STATUTORY driver-hours limits,
+//      not placeholders - and says so.
 //      Never persisted with derived blocks or duties in it: those are recomputed from the rules.
 // v18 = PRICING travels with the workspace, and the shift rules gain their two pre-allocated slots.
 //      (a) `routePricing` is a map keyed `opKey||routeKey` whose value is a PARTIAL

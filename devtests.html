@@ -6491,7 +6491,7 @@ function dutyService(headwayMin, span) {
     };
 }
 
-check('duties', 'the editor opens on the engine defaults, badged uncalibrated', () => {
+check('duties', 'the editor opens on the statutory limits, badged statutory', () => {
     const fixture = dutyFixture();
     try {
         fixture.install();
@@ -6501,9 +6501,9 @@ check('duties', 'the editor opens on the engine defaults, badged uncalibrated', 
         const modal = document.getElementById('dutyEditorModal');
         assert(modal, 'no modal was rendered');
         const text = dutyModalText();
-        assert(/uncalibrated/i.test(text), `the badge must say uncalibrated: ${text.slice(0, 300)}`);
-        assert(/2\.5\.0 defaults/.test(text), 'the defaults must be named as 2.5.0 placeholders');
-        assert(/department supplies/.test(text), 'the source line must say these are not department figures');
+        assert(/statutory/i.test(text), `the badge must say statutory: ${text.slice(0, 300)}`);
+        assert(/statutory driver-hours limit/i.test(text), 'the source must name the statutory limits');
+        assert(/Nothing is saved into this workspace yet/.test(text), 'the source line must say no rule is saved here yet');
 
         // EVERY saved setting is a REAL input, prefilled with the figure the ENGINE resolved: the
         // eleven shift settings, and nothing else. Nothing the engine applies is read-only, and no
@@ -6561,7 +6561,7 @@ check('duties', 'the editor opens on the engine defaults, badged uncalibrated', 
         // untouched workspace every figure is still the engine's, and it says so.
         const ruleSource = modal.querySelector('#dutyRuleSourceHost');
         assert(ruleSource, 'the defaults/changed line is missing');
-        assert(/Engine defaults still in force/i.test(ruleSource.textContent),
+        assert(/Statutory limits still in force/i.test(ruleSource.textContent),
             `the line must name the defaults: ${ruleSource.textContent}`);
         assert(/No planner has changed one/i.test(ruleSource.textContent),
             `the line must say nothing has been changed yet: ${ruleSource.textContent}`);
@@ -6682,7 +6682,7 @@ check('duties', 'Save writes the rules into the workspace, Cancel changes nothin
         assert(lunchInput && Number(lunchInput.value) === 45,
             `the saved lunch minimum must come back, got ${lunchInput && lunchInput.value}`);
         assert(/Saved in this workspace/.test(dutyModalText()), 'the source line must say the rules are saved');
-        assert(/uncalibrated/i.test(dutyModalText()), 'saved figures are still the planner\'s, not the department\'s');
+        assert(/statutory default/i.test(dutyModalText()), 'a saved value replaces the statutory default for this workspace');
         const sourceLine = document.querySelector('#dutyEditorModal #dutyRuleSourceHost').textContent;
         assert(/Changed by a planner/i.test(sourceLine), `the line must name the changed figures: ${sourceLine}`);
         assert(/lunch minimum 45 min/.test(sourceLine), `the changed lunch minimum must be named: ${sourceLine}`);

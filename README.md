@@ -52,10 +52,13 @@ origins to the browser, with separate module caches.
 ## Checking a change
 
 ```
-node dev/verify.mjs          # 94 modules parsed (83 linked), 14 model invariants — no browser needed
+node dev/verify.mjs          # 99 modules parsed (88 linked), 14 model invariants
+node --import ./dev/register.mjs dev/checks.mjs          # 14 model invariants
+node --import ./dev/register.mjs dev/checks/duties.mjs   # the shift planner: rules, blocks, duties, and the real workspace at scale — no browser needed
+node --import ./dev/register.mjs dev/checks/feasibility.mjs   # the planner's one verdict: binding constraint and ranked escapes
 ```
 
-and, in the browser, `http://localhost:8352/devtests.html` — the full suite (171 checks),
+and, in the browser, `http://localhost:8352/devtests.html` — the full suite (227 checks; last recorded run 227 passed, 0 failed),
 which is the authority for model behaviour. It also pins the golden accessor digests, so an
 unintended change in how the grids are read fails loudly.
 
@@ -67,8 +70,16 @@ acceptance gates. Read it before changing anything that produces a number a plan
 
 ## Status
 
-The 2.4.x wave is on the dev Space at schema 18: the observation store, duty engine, the day
-animation, validation/cost readout, per-route cost, the six-tab shell (Map / Routes / Stops /
-Stats / Calibration / Demand distribution) and one vehicle engine whose markers show the load
-level at each position. Production remains on 2.4.3.4 (schema 15) until the owner promotes it.
+Two builds are live, and the dev Space runs ahead of production.
+
+| Build | Commit | Schema | Carries |
+|---|---|---|---|
+| Production | `951e18e` | 24 | the 2.4.3 to 2.4.7 run and the accepted shift planner: per-stop capacity and unmet demand, the six-tab shell, route block boundaries, the rest-aware duty model |
+| dev Space | `df5851b` | 26 | all of the above, plus constrained reassignment (2.4.5), the scenario store (2.5.1) and the Wave 9 review corrections |
+
+Local `main` is the dev commit. A workspace saved at schema 26 still loads on production, but the
+app warns that the file is newer than the build and features it needs may misbehave, so export and
+import on the build you mean to use. No version tag was created for either build; the last release
+tag is `v2.4.2` at `82eb4a1`.
+
 Gate (b) — observed `5+` rows — is still open by design; no synthetic data is used.

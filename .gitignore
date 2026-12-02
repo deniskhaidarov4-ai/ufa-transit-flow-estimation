@@ -12,6 +12,7 @@ Thumbs.db
 # (owner's rule, see AGENTS.md protocol block). The HANDOFF-* line remains only as a guard
 # so a file from an older session can never reach a public Space.
 AGENTS.md
+AGENTS_HISTORY.md
 ROADMAP.md
 HANDOFF-*.md
 

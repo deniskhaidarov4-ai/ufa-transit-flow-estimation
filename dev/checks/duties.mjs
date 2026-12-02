@@ -22,10 +22,12 @@
 import '../env.mjs';                 // browser globals first: state.js assigns window.state
 import { registerHooks } from 'node:module';
 import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
 
 registerHooks(await import('../cdnstub.mjs'));
 
 const { state } = await import('../../state.js');
+const { applyHydratedWorkspace } = await import('../../hydration.js');
 const { assignBlocks, buildDuties, dutyReport, dutyRuleTable, normalizeRules, insertGeneratedResetStands, splitBlocksForRelief, DEFAULT_DUTY_RULES } = await import('../../duties.js');
 
 const results = [];
@@ -1136,6 +1138,99 @@ check('the report writes nothing into the workspace', () => {
         assert.equal(JSON.stringify([state.stopDatabase, state.segmentTimes, state.dutyRules]), before);
         return 'state unchanged';
     });
+});
+
+// The live workspace: the planner at scale, not in a five-stop fixture.
+//
+// Everything above runs on fabricated routes. The defect class that kept recurring through 2.5.0 (a
+// run counted in two blocks, a duty driving two buses, a one-run duty, an owed lunch, ids with holes)
+// is only visible on a real day, and a five-stop fixture cannot show it. This block runs the engine
+// over the whole baseline workspace when that export is present.
+//
+// The export is user data and is gitignored, so a checkout without it SKIPS rather than fails: a
+// green suite must never depend on a file the repository does not carry.
+const BASELINE_EXPORT = new URL('../../workspace_Baseline_model_2026-11-24.json', import.meta.url);
+
+let baselineCache = null;
+function baselineAtScale() {
+    if (!existsSync(BASELINE_EXPORT)) return null;
+    if (baselineCache) return baselineCache;
+    applyHydratedWorkspace(JSON.parse(readFileSync(BASELINE_EXPORT, 'utf8')));
+    // The operator with the most scheduled routes, so no Cyrillic name is hard-coded here.
+    let operatorName = null;
+    let most = -1;
+    for (const [name, operator] of Object.entries(state.operators || {})) {
+        const count = Object.values(operator.routes || {}).filter(route => route && route.service).length;
+        if (count > most) { most = count; operatorName = name; }
+    }
+    const reports = [];
+    const started = performance.now();
+    for (const [routeKey, route] of Object.entries(state.operators[operatorName].routes)) {
+        if (!route || !route.service) continue;
+        reports.push({
+            routeKey: String(routeKey),
+            report: dutyReport(route, route.service, DEFAULT_DUTY_RULES, {
+                routeKey: `${operatorName}||${routeKey}`,
+                dayTypeId: state.activeDayTypeId
+            })
+        });
+    }
+    baselineCache = { operatorName, reports, elapsedMs: performance.now() - started };
+    return baselineCache;
+}
+
+check('at scale every run is in exactly one block, and one block is one bus', () => {
+    const scale = baselineAtScale();
+    if (!scale) return 'skipped: the baseline workspace export is not in this checkout (gitignored user data)';
+    const problems = [];
+    let runs = 0;
+    let blocks = 0;
+    let duties = 0;
+    for (const { routeKey, report } of scale.reports) {
+        runs += report.runs.length;
+        blocks += report.blocks.length;
+        duties += report.duties.length;
+        const placed = new Map();
+        for (const block of report.blocks) {
+            if (!block.runs.length) problems.push(`route ${routeKey}: ${block.id} carries no runs`);
+            for (const run of block.runs) placed.set(run.id, (placed.get(run.id) || 0) + 1);
+        }
+        for (const [runId, count] of placed) {
+            if (count !== 1) problems.push(`route ${routeKey}: run ${runId} sits in ${count} blocks`);
+        }
+        if (report.duties.length !== report.blocks.length) {
+            problems.push(`route ${routeKey}: ${report.duties.length} duties for ${report.blocks.length} blocks`);
+        }
+        for (const duty of report.duties) {
+            if ((duty.blockIds || []).length !== 1) {
+                problems.push(`route ${routeKey}: ${duty.id} drives ${duty.blockIds.length} buses`);
+            }
+            if ((duty.runIds || []).length === 1) problems.push(`route ${routeKey}: ${duty.id} is a one-run duty`);
+            if ((duty.lunchRequired || 0) > (duty.lunches || []).length) {
+                problems.push(`route ${routeKey}: ${duty.id} owes a lunch`);
+            }
+        }
+    }
+    assert.deepEqual(problems, [], problems.join(' | '));
+    assert.ok(runs > 900, `the workspace should carry a whole day, got ${runs} runs`);
+    return `${scale.reports.length} routes: ${runs} runs -> ${blocks} blocks -> ${duties} duties, one bus and one driver each`;
+});
+
+check('the route the statutory limits cannot cover is named, never silently fixed', () => {
+    const scale = baselineAtScale();
+    if (!scale) return 'skipped: the baseline workspace export is not in this checkout (gitignored user data)';
+    const failing = scale.reports.filter(({ report }) => !report.verdict.ok).map(({ routeKey }) => routeKey);
+    assert.deepEqual(failing, ['74'],
+        `only route 74 is expected to be unplannable under the statutory limits, got ${JSON.stringify(failing)}`);
+    const seventyFour = scale.reports.find(({ routeKey }) => routeKey === '74').report;
+    assert.equal(seventyFour.violations.length, 10,
+        `route 74 should report its 10 over-limit duties, got ${seventyFour.violations.length}`);
+    assert.match(String(seventyFour.violations[0].reason),
+        /drives 648 min .*540-min limit plus the 60-min/,
+        `the first violation must name the limit it breaks: ${seventyFour.violations[0].reason}`);
+    assert.ok(scale.elapsedMs < 4000,
+        `the whole network planned in ${Math.round(scale.elapsedMs)} ms, over the 4000 ms budget`);
+    return `route 74: 10 duties over the 540-min limit, reported not repaired; ${Math.round(scale.elapsedMs)} ms for the network`;
 });
 
 const failed = results.filter(result => !result.ok);

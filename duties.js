@@ -112,7 +112,11 @@
 //
 // API
 //   DEFAULT_DUTY_RULES
-//        The uncalibrated defaults. Frozen; normalizeRules() copies.
+//        The STATUTORY driver-hours limits — the law's numbers, applied whenever a workspace has
+//        not saved its own. They are not a placeholder and not a calibration: 600-min shift (720
+//        only under the urban 12-hour opt-in), 270 min continuous driving, 540 min daily driving, a
+//        45-min special break, 30-120 min lunches, 180 min rest between parts. Frozen;
+//        normalizeRules() copies. A workspace that saves dutyRules overrides any of them there.
 //   normalizeRules(raw) -> the applied rules, defaults filled in, junk dropped. Never throws.
 //        Fields: maxShiftMin, allow12hUrban, maxContinuousDrivingMin, specialBreakMin,
 //        maxDailyDrivingMin, maxRestBetweenPartsMin, lunchThresholdMin, lunchMinMin, lunchMaxMin,
@@ -163,11 +167,24 @@
 //        relabelled as the special break. `verdict.notes` carries what the engine did that a planner
 //        has to know even when nothing is illegal (a lunch chosen, a gap that is two duties), and
 //        `verdict.reasons` what is illegal, in minutes.
-//        violations: [{ reason, block, duty }]
+//        violations: [{ reason, block, duty, constraint, value, limit }]
+//        `constraint` is the SETTING the duty broke (`maxShiftMin`, `maxDailyDrivingMin`,
+//        `maxContinuousDrivingMin`, `lunch`), with the figure and the limit it was judged against,
+//        so a caller can group the cascade without parsing English.
 //   dutyReport(route, service, rules, { window, dayTypeId })
 //        -> { ok, runs, blocks, duties, vehicles, drivers, paidHours, drivenHours, violations,
 //             rules, ruleTable, longestContinuousMin, longestStintMin, longestShiftMin,
-//             lunchCount, lunchMinutes, forcedWaitMin, turnaroundMinutes, window, verdict, provenance }
+//             lunchCount, lunchMinutes, forcedWaitMin, turnaroundMinutes, window, verdict, provenance,
+//             feasibility }
+//        `feasibility` is the ONE verdict object: which constraint binds, what else is broken, and
+//        the ranked escapes. There is deliberately no second entry point for it —
+//        `serviceSchedule.basicPlan()` builds the timetable, this builds the plan, and the verdict
+//        belongs to the plan, so it rides on this report rather than on a sibling function.
+//   basicPlan(route, service, rules, options)
+//        The same report, under the name the planner panel reads. Its contract is that the report
+//        always carries `feasibility`, so a caller who wants "is this day possible, and what do I
+//        change" reads one object instead of walking `violations`, `basicWarnings` and `notes` in
+//        parallel and deciding for itself which sentence matters.
 //
 //
 // PURE: reads the workspace only through the modules that already own it (routeProfile.js reads the
@@ -182,10 +199,10 @@ import { buildRouteProfile } from './routeProfile.js';
 import { routeDwell, endStopIds } from './stopDwell.js';
 
 export const DEFAULT_DUTY_RULES = Object.freeze({
-    // THE OWNER'S SHIFT RULE SET (2026-02-20). Every number is a SETTING: it is applied by
-    // normalizeRules() and printed, with its verdict, by dutyRuleTable(). These are the figures the
-    // owner restated, labelled uncalibrated until the department supplies its own. There is no
-    // vehicle-side time cap among them: the block limit was retired with schema 21.
+    // THE STATUTORY SHIFT RULE SET. Every number is a SETTING: it is applied by normalizeRules() and
+    // printed, with its verdict, by dutyRuleTable(). These are the LAW'S driver-hours limits, not a
+    // calibration and not a placeholder; a workspace may override any of them for itself. There is
+    // no vehicle-side time cap among them: the block limit was retired with schema 21.
     maxShiftMin: 600,
     allow12hUrban: false,
     maxContinuousDrivingMin: 270,
@@ -2578,7 +2595,7 @@ export function buildDuties(blocks, rules = {}, options = {}) {
             if (over <= 0) return 'ok';
             return over <= limits.shiftToleranceMin ? 'exception' : 'violation';
         };
-        const point = (label, value, limit, extra) => {
+        const point = (label, value, limit, extra, key) => {
             const state = limitState(value, limit);
             if (state === 'ok') return;
             const over = mins(value - limit);
@@ -2586,21 +2603,24 @@ export function buildDuties(blocks, rules = {}, options = {}) {
                 const reason = 'duty ' + duty.id + ' ' + label + ' by ' + over + ' min, inside the '
                     + limits.shiftToleranceMin + '-min legal-exception tolerance on the ' + limit + '-min limit';
                 duty.legalException = true;
-                exceptions.push({ reason, block: duty.block, duty: duty.id });
+                exceptions.push({ reason, block: duty.block, duty: duty.id, constraint: key, value, limit });
                 return;
             }
             violations.push({ reason: 'duty ' + duty.id + ' ' + label + ' by ' + over + ' min, over the '
                 + limit + '-min limit plus the ' + limits.shiftToleranceMin + '-min legal-exception tolerance'
-                + (extra ? '; ' + extra : ''), block: duty.block, duty: duty.id });
+                + (extra ? '; ' + extra : ''), block: duty.block, duty: duty.id,
+                // The key, the figure and the limit it was judged against: the feasibility object
+                // groups on these, so it never re-parses a sentence to find out what went wrong.
+                constraint: key, value, limit });
         };
         // The shift clock EXCLUDES lunch minutes (duty.shiftMin), while daily driving counts every
         // driven minute and no break reduces it.
         point('runs ' + mins(duty.shiftMin) + ' min of shift time (lunch excluded)', duty.shiftMin, limits.maxShiftMin,
-            (!limits.allow12hUrban && !exceeds(duty.shiftMin, MAX_SHIFT_12H_MIN)) ? 'a 12-hour urban shift would cover it, but allow_12h_urban is not opted in here' : '');
+            (!limits.allow12hUrban && !exceeds(duty.shiftMin, MAX_SHIFT_12H_MIN)) ? 'a 12-hour urban shift would cover it, but allow_12h_urban is not opted in here' : '', 'maxShiftMin');
         point('drives ' + mins(duty.drivingMin) + ' min inside the shift', duty.drivingMin, limits.maxDailyDrivingMin,
-            'breaks do not reduce this total');
+            'breaks do not reduce this total', 'maxDailyDrivingMin');
         point('drives ' + mins(duty.longestContinuousMin) + ' min with no ' + limits.specialBreakMin + '-min stand',
-            duty.longestContinuousMin, limits.maxContinuousDrivingMin, '');
+            duty.longestContinuousMin, limits.maxContinuousDrivingMin, '', 'maxContinuousDrivingMin');
         // 5. Lunch, and the second lunch.
         if (duty.lunchOwed) {
             const longestStand = stands.reduce((max, stand) => Math.max(max, Number(stand.minutes) || 0), 0);
@@ -2616,7 +2636,8 @@ export function buildDuties(blocks, rules = {}, options = {}) {
                     + limits.secondLunchAfterMin + '-min second-lunch threshold, and the only '
                     + range + '-min stand (at ' + stopLabel(lunches[0].afterStopId) + ') is already the first lunch; a second lunch needs another stand';
             }
-            violations.push({ reason, block: duty.block, duty: duty.id });
+            violations.push({ reason, block: duty.block, duty: duty.id,
+                constraint: 'lunch', value: duty.spanMin, limit: lunches.length ? limits.secondLunchAfterMin : limits.lunchThresholdMin });
         }
     }
 
@@ -2983,13 +3004,498 @@ function renumberBlocksDense(blocks) {
     return map;
 }
 
+// ── Feasibility: one verdict, one binding constraint, ranked escapes ──────────────
+//
+// A route's day can be impossible for three unrelated reasons, and the report used to say so in
+// three unrelated ways: `violations` (one per duty — ten on route 74), `basicWarnings` (the fleet,
+// the requested service end, a block beginning at the wrong boundary) and `verdict.notes` (what the
+// engine did). A planner reading that has to work out which of the dozen sentences is the one that
+// matters and what to change. This is the prototype of ONE object that answers both questions:
+//
+//     { ok, verdict, binding, also, escapes }
+//
+// `binding` is the constraint that must be dealt with first, named by its own key and carrying the
+// arithmetic that makes it bind. `also` holds every other breached constraint in the same shape, so
+// no warning is lost. `escapes` is a RANKED list of changes, cheapest first: a change of driver at a
+// stand the timetable already gives costs no vehicle; another vehicle costs one; relaxing a
+// statutory limit is the owner's decision and ranks last.
+//
+// The ORDER is a decision, not a score, and it says what the panel should ask first:
+//   1. the fleet   — with the wrong number of buses there is no day to judge, only a different day;
+//   2. the rules   — a statutory breach cannot be "declared away", so it outranks a shape question;
+//   3. the end     — the only one whose cheapest escape is to accept the plan and restate the end.
+// A constraint that can always be accepted last, or that is only a shape choice, must not be allowed
+// to hide an illegal shift behind it.
+//
+// An escape is a CANDIDATE until it has been re-planned: `buildFeasibility()` is pure and cannot try
+// one, so `verifyEscapes()` below builds the hypothetical day and marks what actually happened. Until
+// then an escape carries no `works` flag, and nothing should present it as advice that will work.
+//
+// The numbers inside `binding` are the engine's own. `excess` is in the constraint's OWN unit:
+// minutes for the rules (measured against the limit PLUS the legal-exception tolerance, which is what
+// a violation is) and for the service end, vehicles for the fleet.
+
+const FEASIBILITY_ORDER = Object.freeze(['fleet', 'rules', 'serviceEnd']);
+
+const RULE_LABEL = Object.freeze({
+    maxShiftMin: 'shift time',
+    maxDailyDrivingMin: 'daily driving',
+    maxContinuousDrivingMin: 'continuous driving',
+    lunch: 'the lunch rule',
+    other: 'the timetable'
+});
+
+const feasRound = (value) => Math.round((Number(value) || 0) * 10) / 10;
+
+function feasClock(minute) {
+    const m = Math.round(Number(minute) || 0);
+    const hours = Math.floor(m / 60);
+    const minutes = ((m % 60) + 60) % 60;
+    return String(hours).padStart(2, '0') + ':' + String(minutes).padStart(2, '0');
+}
+
+function vehicleWord(count) {
+    return count + ' vehicle' + (Math.abs(count) === 1 ? '' : 's');
+}
+
+// The stands a driver could actually change at, longest first. A stand is a candidate only when it
+// is long enough to be a lunch on its own: that is the floor the engine applies to a handover.
+function handoverOffers(duty, limits) {
+    const floor = Number(limits.lunchMinMin) || 0;
+    const taken = new Set((Array.isArray(limits.reliefStops) ? limits.reliefStops : []).map(String));
+    const seen = new Map();
+    for (const entry of Array.isArray(duty && duty.breaks) ? duty.breaks : []) {
+        if (!entry || !entry.afterStopId) continue;
+        if ((Number(entry.minutes) || 0) < floor) continue;
+        if (taken.has(String(entry.afterStopId))) continue;
+        const previous = seen.get(String(entry.afterStopId));
+        if (!previous || Number(entry.minutes) > Number(previous.minutes)) seen.set(String(entry.afterStopId), entry);
+    }
+    return [...seen.values()].sort((a, b) => Number(b.minutes) - Number(a.minutes));
+}
+
+function ruleEscapes(group, duties, limits, stopLabel, canSetFleet) {
+    const out = [];
+    const key = group.key;
+    // 1. A driver change at a stand the timetable already gives: no new vehicle, no extra minute.
+    const duty = (Array.isArray(duties) ? duties : []).find(entry => entry && entry.id === group.worstDuty);
+    const offers = handoverOffers(duty, limits);
+    if (offers.length) {
+        out.push({
+            id: 'designate-relief',
+            label: 'Designate a relief stop',
+            detail: 'the worst duty already stands ' + feasRound(offers[0].minutes) + ' min at '
+                + stopLabel(offers[0].afterStopId) + ', enough for a change of driver; a second driver takes over there',
+            change: { rules: { reliefStops: [...new Set([...limits.reliefStops.map(String), String(offers[0].afterStopId)])] } },
+            cost: 'no new vehicle'
+        });
+    }
+    // 2. Another bus: the day's work is shared by one more driver. Only where the planner SETS the
+    //    fleet. A headway day derives its buses from the cycle and the frequency, so "one more bus"
+    //    is not a knob it has: offering it there would be a suggestion nothing can carry out.
+    if (canSetFleet) {
+        out.push({
+            id: 'add-vehicle',
+            label: 'Add a vehicle',
+            detail: 'the work is split across one more bus and driver; the fleet here is the planner\'s input, '
+                + 'so the day is regenerated at the new count',
+            change: { fleetPlus: 1 },
+            cost: '+1 vehicle'
+        });
+    }
+    // 3. The 12-hour urban shift, where the breach is the shift clock and it would fit.
+    if (key === 'maxShiftMin' && !limits.allow12hUrban && Number(group.worst) <= MAX_SHIFT_12H_MIN) {
+        out.push({
+            id: 'allow-12h',
+            label: 'Opt in to 12-hour urban shifts',
+            detail: 'the worst duty runs ' + feasRound(group.worst) + ' min, inside the 720-min ceiling the opt-in allows',
+            change: { rules: { allow12hUrban: true, maxShiftMin: MAX_SHIFT_12H_MIN } },
+            cost: 'owner decision: a longer day'
+        });
+    }
+    // 4. Last, because it is the one change that is not a fact about the day but a decision about the
+    //    law: raise the limit the duty broke, by exactly the minutes it is short. NOT offered for the
+    //    shift clock: its ceiling is clamped to 600 min unless the 12-hour opt-in is on (and to 720
+    //    with it), so "raise the shift limit to 670" is a change normalizeRules() would silently put
+    //    back. The opt-in above is the escape that dimension actually has.
+    if (key !== 'maxShiftMin' && Number.isFinite(Number(group.limit))) {
+        const needed = Math.ceil(Number(group.limit) + Math.max(0, Number(group.excess) || 0));
+        out.push({
+            id: 'raise-limit',
+            label: 'Raise the ' + group.label + ' limit to ' + needed + ' min',
+            detail: 'the statutory limit is the department\'s to relax, not the engine\'s; this is the smallest '
+                + 'figure that clears the worst duty',
+            change: { rules: { [key]: needed } },
+            cost: 'owner decision: relaxes a statutory limit'
+        });
+    }
+    return out;
+}
+
+function fleetEscapes(binding, cycleMinutes) {
+    const requested = Math.floor(Number(binding.limit) || 0);
+    const used = Math.floor(Number(binding.worst) || 0);
+    const out = [];
+    if (used < requested) {
+        // The day, not the fleet, is what is short: one idle bus needs one more cycle of work, and
+        // that is a fact about the span rather than about the count. Asking for fewer buses is the
+        // other way out, but it is NOT an exact change: Basic derives the interval as cycle ÷ fleet,
+        // so a smaller fleet is a different day and has to be planned again to see what it fills.
+        const cycle = Number(cycleMinutes);
+        if (cycle > 0) {
+            out.push({
+                id: 'lengthen-day',
+                label: 'Extend the service span by about ' + Math.ceil(cycle * (requested - used)) + ' min',
+                detail: 'one full cycle of work per idle vehicle',
+                change: { serviceEndPlusMin: Math.ceil(cycle * (requested - used)) },
+                cost: 'longer day, same fleet'
+            });
+        }
+        out.push({
+            id: 'trim-fleet',
+            label: 'Ask for ' + vehicleWord(used) + ' instead of ' + requested,
+            detail: 'the day fills ' + vehicleWord(used) + ', so ' + vehicleWord(requested - used)
+                + (requested - used === 1 ? ' has' : ' have') + ' no work; at a smaller fleet the interval is '
+                + 'longer, so the plan has to be built again to see what it fills',
+            change: { fleet: used },
+            cost: 'no new vehicle'
+        });
+    } else {
+        out.push({
+            id: 'add-vehicle',
+            label: 'Add ' + vehicleWord(used - requested),
+            detail: 'the day needs ' + used + ' blocks; Basic regenerates the interval at the higher fleet, '
+                + 'so the plan has to be built again at that count',
+            change: { fleet: used },
+            cost: '+' + (used - requested) + ' vehicle' + (used - requested === 1 ? '' : 's')
+        });
+        out.push({
+            id: 'shorten-day',
+            label: 'Shorten the service span',
+            detail: 'less work needs fewer buses',
+            change: { serviceEndMinusMin: 30 },
+            cost: 'shorter day, same fleet'
+        });
+    }
+    return out;
+}
+
+function serviceEndEscapes(binding) {
+    const requested = Number(binding.limit) || 0;
+    const lastArrival = Number(binding.worst) || 0;
+    const out = [];
+    if (lastArrival > requested) {
+        const late = Math.ceil(lastArrival - requested);
+        out.push({
+            id: 'extend-end',
+            label: 'Move the service end ' + late + ' min later',
+            detail: 'the last arrival is ' + feasClock(lastArrival) + ', ' + late + ' min past the requested end',
+            change: { serviceEnd: Math.round(lastArrival) },
+            cost: 'later end'
+        });
+        out.push({
+            id: 'end-earlier',
+            label: 'Keep the requested end and drop the late run',
+            detail: 'the day would finish at or before ' + feasClock(requested),
+            change: { trimLateRuns: true },
+            cost: 'one departure fewer'
+        });
+        return out;
+    }
+    const short = Math.ceil(Number(binding.excess) || 0);
+    if (short > 0) {
+        // The exact amount the end has to move is not the shortfall: the last bus still has to
+        // travel from where it stopped to the ending boundary. So the change says "later", and the
+        // reason says by how much at least, rather than pretending to a figure it cannot compute.
+        out.push({
+            id: 'extend-end',
+            label: 'Move the service end later',
+            detail: 'the last bus stops at ' + feasClock(lastArrival) + ', ' + short + ' min before the '
+                + 'requested ' + feasClock(requested) + ', because the call at the ending boundary would '
+                + 'pass it; the end has to move far enough to admit that call',
+            change: { serviceEndPlusMin: short },
+            cost: 'later end'
+        });
+        out.push({
+            id: 'add-vehicle',
+            label: 'Add a vehicle for the tail',
+            detail: 'a bus that starts later can serve the end of the day at the boundary the others cannot reach',
+            change: { fleetPlus: 1 },
+            cost: '+1 vehicle'
+        });
+        out.push({
+            id: 'accept-earlier-end',
+            label: 'Declare the end at ' + feasClock(lastArrival),
+            detail: 'keep the plan and stop claiming the day runs to ' + feasClock(requested),
+            change: { serviceEnd: Math.round(lastArrival) },
+            cost: 'shorter day'
+        });
+    }
+    return out;
+}
+
+/**
+ * The one feasibility verdict for a route's day. Pure, and derived only from what the plan already
+ * measured: no re-planning, no clock, no round trip through the timetable.
+ *
+ * `violations` must carry `constraint` / `value` / `limit` (buildDuties writes them). `fleet` is
+ * `{ requested, used }` or null when the mode does not promise an exact count; `serviceEnd` is
+ * `{ requested, lastArrival, trimmedRuns, shortfallMin }` or null when the end is derived rather
+ * than requested.
+ */
+function buildFeasibility(input) {
+    const limits = input && input.limits ? input.limits : DEFAULT_DUTY_RULES;
+    const violations = Array.isArray(input && input.violations) ? input.violations : [];
+    const duties = Array.isArray(input && input.duties) ? input.duties : [];
+    const tolerance = Number(limits.shiftToleranceMin) || 0;
+    const candidates = [];
+
+    // 1. The driver rules, grouped by the limit each violation names. Grouping is the whole point:
+    //    ten duties over the same 540-min limit are ONE constraint, not ten warnings.
+    const groups = new Map();
+    for (const violation of violations) {
+        const key = typeof violation.constraint === 'string' && violation.constraint ? violation.constraint : 'other';
+        const value = Number(violation.value);
+        const limit = Number(violation.limit);
+        const group = groups.get(key) || {
+            kind: 'rules', key, label: RULE_LABEL[key] || key, tolerance,
+            limit, worst: value, worstDuty: violation.duty || null, affected: 0, reason: violation.reason
+        };
+        group.affected += 1;
+        if (Number.isFinite(limit)) group.limit = limit;
+        if (Number.isFinite(value) && (!Number.isFinite(group.worst) || value > group.worst)) {
+            group.worst = value;
+            group.worstDuty = violation.duty || group.worstDuty;
+            group.reason = violation.reason;
+        }
+        groups.set(key, group);
+    }
+    for (const group of groups.values()) {
+        group.excess = feasRound((Number(group.worst) || 0) - (Number(group.limit) || 0) - tolerance);
+        group.detail = group.affected + ' of ' + duties.length + ' dut' + (duties.length === 1 ? 'y' : 'ies')
+            + (group.affected === 1 ? ' exceeds ' : ' exceed ') + feasRound(group.limit)
+            + ' min + ' + tolerance + ' min tolerance; the worst runs ' + feasRound(group.worst)
+            + ' min, ' + feasRound(group.excess) + ' min past the ceiling';
+        candidates.push(group);
+    }
+
+    // 2. The fleet. Basic/Fleet promise EXACTLY the vehicles the planner typed, so a mismatch is a
+    //    constraint of its own rather than a footnote in `basicWarnings`.
+    const fleet = input && input.fleet ? input.fleet : null;
+    if (fleet && Number.isFinite(Number(fleet.requested)) && Number.isFinite(Number(fleet.used))
+        && Math.floor(Number(fleet.requested)) !== Math.floor(Number(fleet.used))) {
+        const requested = Math.floor(Number(fleet.requested));
+        const used = Math.floor(Number(fleet.used));
+        candidates.push({
+            kind: 'fleet', key: 'fleetSize', label: 'the fleet',
+            limit: requested, worst: used, tolerance: 0, excess: Math.abs(requested - used),
+            affected: Math.abs(requested - used),
+            detail: used < requested
+                ? 'the day fills ' + vehicleWord(used) + ' of the ' + requested + ' asked for, so '
+                    + vehicleWord(requested - used) + (requested - used === 1 ? ' has' : ' have') + ' no work'
+                : 'the day needs ' + vehicleWord(used) + ', ' + (used - requested) + ' more than the '
+                    + requested + ' asked for',
+            reason: 'the fixed fleet does not cover the generated day'
+        });
+    }
+
+    // 3. The requested service end. A day that stops short of the end the planner asked for is the
+    //    wrong day before it is an illegal one, so it binds ahead of the driver rules.
+    const end = input && input.serviceEnd ? input.serviceEnd : null;
+    if (end && Number.isFinite(Number(end.requested))) {
+        const requested = Number(end.requested);
+        const lastArrival = Number(end.lastArrival) || 0;
+        const trimmed = Number(end.trimmedRuns) || 0;
+        // A generated service ALWAYS stops a little before the end: a departure has to arrive by the
+        // requested minute, so trimming the last one is the normal shape of the day, not a failure.
+        // What binds is the bus that cannot reach the ending boundary at all (it finishes at an
+        // internal end stop because the call at E would pass it), or an arrival past E.
+        const shortfall = Math.max(0, Number(end.shortfallMin) || 0);
+        const late = Math.max(0, lastArrival - requested);
+        if (shortfall > 0 || late > 0) {
+            candidates.push({
+                kind: 'serviceEnd', key: 'serviceEnd', label: 'the service end',
+                limit: requested, worst: lastArrival, tolerance: 0,
+                excess: feasRound(late > 0 ? late : shortfall),
+                affected: trimmed > 0 ? trimmed : 1,
+                detail: late > 0
+                    ? 'the last arrival is ' + feasClock(lastArrival) + ', ' + feasRound(late) + ' min past the requested end ' + feasClock(requested)
+                    : 'the day stops at ' + feasClock(lastArrival) + ', ' + feasRound(shortfall)
+                        + ' min before the requested end ' + feasClock(requested) + ': the next call at the '
+                        + 'ending boundary would arrive past it, so no bus reaches E as asked',
+                reason: 'the requested service end cannot be met by this plan'
+            });
+        }
+    }
+
+    // One binding constraint, chosen by the order above; everything else is kept in `also`.
+    // Within the driver rules the one that binds is the one the plan is FURTHEST past, measured
+    // against the limit plus the tolerance; equal excess keeps the engine's own order. Across the
+    // kinds the order above decides, because those constraints are not comparable in minutes.
+    const ruleRank = candidates
+        .filter(candidate => candidate.kind === 'rules')
+        .sort((a, b) => (b.excess - a.excess));
+    const ordered = FEASIBILITY_ORDER.flatMap(kind => kind === 'rules'
+        ? ruleRank
+        : candidates.filter(candidate => candidate.kind === kind));
+    const binding = ordered[0] || null;
+    // `also` keeps EVERY other breached constraint, including a second driver-hours limit, so the
+    // grouping never swallows a distinct fact.
+    const also = ordered.slice(1);
+    const escapes = binding
+                    ? (binding.kind === 'fleet' ? fleetEscapes(binding, input && input.cycleMinutes)
+            : binding.kind === 'serviceEnd' ? serviceEndEscapes(binding)
+                : ruleEscapes(binding, duties, limits,
+                    typeof (input && input.stopLabel) === 'function' ? input.stopLabel : (id) => id,
+                    Boolean(input && input.fleet)))
+            .map((escape, index) => ({ ...escape, rank: index + 1 }))
+        : [];
+
+    return {
+        ok: binding === null,
+        // Red, yellow, green. Yellow is the legal exception: the plan is legal only because the
+        // engine invoked the tolerance, which is a fact the planner owes an answer about.
+        verdict: binding ? 'infeasible' : (input && input.legalException ? 'exception' : 'feasible'),
+        binding,
+        also,
+        escapes,
+        // Said out loud, so the panel never has to imply it: the escapes are for the binding
+        // constraint only, and applying one is the planner's decision, not the engine's.
+        addresses: binding ? binding.kind : null
+    };
+}
+
+// ── Do the escapes actually work? ─────────────────────────────────
+//
+// An escape is a claim about a plan nobody has built yet, and a claim can be false: a handover is
+// only legal if the SECOND driver's own day passes every rule, one more bus only helps where the
+// planner sets the fleet, and an end that moves is a different day. So the ranking is not the last
+// word. `verifyEscapes()` re-plans each candidate and says what actually happened. It is the only
+// place a hypothetical day is built, and it is opt-in (`options.verifyEscapes`) because it costs
+// one plan per escape.
+
+// The service shape a `change` speaks about, in the form the plan actually reads: a plain service
+// spec, or a service PATTERN ({ base, byDayType }) whose base and per-day overrides both get it.
+function patchServiceSpec(spec, patch) {
+    if (!spec || typeof spec !== 'object') return spec;
+    const next = { ...spec };
+    if (patch.fleet || patch.fleetPlus) {
+        const current = Math.max(1, Math.floor(Number(spec.fleetSize) || 1));
+        next.fleetSize = patch.fleet
+            ? Math.max(1, Math.floor(Number(patch.fleet)))
+            : current + Math.floor(Number(patch.fleetPlus) || 0);
+    }
+    const span = Array.isArray(spec.span) ? spec.span : null;
+    if (span && Number.isFinite(Number(span[0]))) {
+        const from = Number(span[0]);
+        const to = Number(span[1]);
+        if (Number.isFinite(to)) {
+            if (patch.serviceEndPlusMin) next.span = [from, to + Number(patch.serviceEndPlusMin)];
+            else if (patch.serviceEndMinusMin) next.span = [from, to - Number(patch.serviceEndMinusMin)];
+            else if (patch.serviceEnd != null) next.span = [from, Number(patch.serviceEnd)];
+        } else if (patch.serviceEnd != null) {
+            // An open end is a Basic promise, not a number: pinning it IS the change.
+            next.span = [from, Number(patch.serviceEnd)];
+            next.spanEndOpen = false;
+        }
+    }
+    return next;
+}
+
+function patchService(service, change) {
+    if (!change || typeof change !== 'object') return service;
+    const patch = {
+        fleet: change.fleet,
+        fleetPlus: change.fleetPlus,
+        serviceEnd: change.serviceEnd,
+        serviceEndPlusMin: change.serviceEndPlusMin,
+        serviceEndMinusMin: change.serviceEndMinusMin
+    };
+    if (service && typeof service === 'object' && service.base) {
+        const byDayType = {};
+        for (const [key, value] of Object.entries(service.byDayType || {})) {
+            byDayType[key] = patchServiceSpec(value, patch);
+        }
+        return { ...service, base: patchServiceSpec(service.base, patch), byDayType };
+    }
+    return patchServiceSpec(service, patch);
+}
+
+/**
+ * Re-plan each escape and report what happened: `works` is true only when the re-planned day has no
+ * binding constraint left, and `after` carries the verdict, the binding that remains and the cost in
+ * drivers and buses. Escapes that cannot clear the constraint keep their place, marked, because
+ * "this was tried and did not clear it" is information the planner needs.
+ */
+export function verifyEscapes(route, service, rules, report, options = {}) {
+    const feasibility = report && report.feasibility;
+    const escapes = feasibility && Array.isArray(feasibility.escapes) ? feasibility.escapes : [];
+    const beforeDrivers = Number(report && report.drivers) || 0;
+    const beforeVehicles = Number(report && report.vehicles) || 0;
+    const verified = [];
+    for (const escape of escapes) {
+        const change = escape && escape.change ? escape.change : {};
+        const mechanical = Boolean(change.rules || change.fleet || change.fleetPlus
+            || change.serviceEnd != null || change.serviceEndPlusMin || change.serviceEndMinusMin);
+        if (!mechanical) {
+            verified.push({
+                ...escape, works: null, after: null,
+                note: 'the engine has no mechanical way to try this one, so it is not verified'
+            });
+            continue;
+        }
+        let after = null;
+        try {
+            const nextRules = change.rules ? { ...(rules || {}), ...change.rules } : rules;
+            after = dutyReport(route, patchService(service, change), nextRules,
+                { ...options, verifyEscapes: false });
+        } catch (error) {
+            verified.push({
+                ...escape, works: null, after: null,
+                note: 're-planning it failed: ' + ((error && error.message) || String(error))
+            });
+            continue;
+        }
+        const next = after.feasibility;
+        const works = Boolean(next && next.ok);
+        const drivers = Number(after.drivers) || 0;
+        const vehicles = Number(after.vehicles) || 0;
+        const beforeKey = feasibility.binding ? feasibility.binding.key : null;
+        const afterKey = next && next.binding ? next.binding.key : null;
+        verified.push({
+            ...escape,
+            works,
+            after: {
+                verdict: next ? next.verdict : null,
+                binding: next && next.binding ? next.binding.kind + '/' + next.binding.key : null,
+                drivers,
+                vehicles,
+                driversDelta: drivers - beforeDrivers,
+                vehiclesDelta: vehicles - beforeVehicles
+            },
+            // Say WHICH limit the re-plan landed on, so "still there" and "moved on to the next
+            // one" are never confused: an escape can clear the shift clock and leave the daily
+            // driving total broken, and the planner needs to know it is not finished.
+            note: works
+                ? 're-planned: nothing binds any more'
+                : afterKey === beforeKey
+                    ? 're-planned: the same limit still binds'
+                    : `re-planned: it clears this one, but ${next && next.binding ? next.binding.label : 'another limit'} still binds`
+        });
+    }
+    // A ranking that puts something that cannot fire first is worse than no ranking. Working
+    // escapes move to the front in their original order; the rest follow, marked.
+    const ordered = verified.slice().sort((a, b) => Number(b.works === true) - Number(a.works === true));
+    return ordered.map((escape, index) => ({ ...escape, rank: index + 1 }));
+}
+
 /**
  * Everything 2.5.0 has to say about one route's day: the runs, which bus works them, which driver
  * works each duty, the hours that costs, and why any of it is illegal.
  *
  * `rules` is echoed as applied (defaults included) so a reader never has to guess a limit, and
- * `provenance` labels those numbers uncalibrated — they are this version's placeholders, not the
- * department's agreement.
+ * `provenance` labels those numbers statutory: they are the law's driver-hours limits, applied
+ * until this workspace saves its own values in their place.
  */
 export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options = {}) {
     const limits = normalizeRules(rules);
@@ -3043,6 +3549,21 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
             basicWarnings: Array.isArray(built.basicWarnings) ? built.basicWarnings.slice() : [],
             basicPeakBands: Array.isArray(built.basicPeakBands) ? built.basicPeakBands.slice() : [],
             verdict: { ok: false, reasons: [built.reason] },
+            // A day that could not be generated at all has no constraint to rank: the service itself
+            // is what is impossible, so that is the binding one and there is nothing to escape to
+            // except a different service definition.
+            feasibility: {
+                ok: false,
+                verdict: 'infeasible',
+                binding: {
+                    kind: 'service', key: 'no-runs', label: 'the timetable',
+                    limit: null, worst: 0, tolerance: 0, excess: 0, affected: 1,
+                    detail: built.reason, reason: built.reason
+                },
+                also: [],
+                escapes: [],
+                addresses: 'service'
+            },
             provenance: reportProvenance(built, limits)
         };
     }
@@ -3166,11 +3687,17 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
     // has no hand-written timetable to protect, so remove it rather than show a service that claims
     // to end at 21:15 and runs until 22:37. Drop back to an ENDING boundary and never leave a one-run
     // block behind.
+    // What the service-end passes had to remove, kept for the feasibility verdict: a day that ends
+    // before the end the planner asked for is a different problem from an illegal shift, and the
+    // report has to be able to say which one it has.
+    const serviceTrim = { runs: 0, blocksRemoved: 0 };
     if (built.serviceMode !== 'timetable') {
         const trimmed = trimBlocksAtServiceEnd(blocks, latestEndMinute, route, {
             allowAnyEndStop: !!built.exactFleetSize
         });
         blocks = trimmed.blocks;
+        serviceTrim.runs = Number(trimmed.runs) || 0;
+        serviceTrim.blocksRemoved = Number(trimmed.blocksRemoved) || 0;
         if (trimmed.runs) relief.notes.push(...trimmed.notes);
     }
     // The trim can delete a late one-run block, so the pre-trim B/V ids are no longer a readable
@@ -3198,6 +3725,7 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
     // A Basic block must begin at a declared starting boundary. The boundary pass above does this
     // whenever a legal cut exists; when none does, name the block rather than let a shift appear to
     // start at an ordinary end stop.
+    let boundaryShortfallMin = 0;
     if (built.serviceMode === 'basic') {
         const endIds = new Set((Array.isArray(route.endBoundaries) ? route.endBoundaries : []).map(String));
         const clock = (minute) => {
@@ -3213,6 +3741,12 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
                 if (last && !endIds.has(String(last.endStopId))) offenders.push({ block, last });
             }
             if (offenders.length) {
+                // How far the day stopped short of the end the planner asked for: the largest gap
+                // left between a bus's last arrival and that end. The feasibility verdict reads it.
+                for (const entry of offenders) {
+                    boundaryShortfallMin = Math.max(boundaryShortfallMin,
+                        Math.max(0, latestEndMinute - (Number(entry.last.endMinute) || 0)));
+                }
                 const names = offenders.map(entry => entry.block.id);
                 const who = names.length <= 3
                     ? names.join(', ')
@@ -3291,6 +3825,39 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
     verdict.legalException = exceptions.length > 0;
     const paidMinutes = duties.reduce((sum, duty) => sum + duty.paidMin, 0);
     const drivenMinutes = duties.reduce((sum, duty) => sum + duty.drivingMin, 0);
+    // THE FEASIBILITY VERDICT: one object, built from what this plan already measured. It never
+    // re-plans and never guesses; every figure in it is one the duties above carry.
+    const lastArrivalMinute = blocks.reduce((max, block) => Math.max(max, Number(block.endMinute) || 0), 0);
+    const requestedEnd = Number.isFinite(latestEndMinute) && built.serviceSpanOpen !== true
+        ? latestEndMinute
+        : null;
+    const feasibility = buildFeasibility({
+        limits,
+        violations,
+        duties,
+        stopLabel: options.stopLabel,
+        legalException: exceptions.length > 0,
+        fleet: exactFleetWanted ? { requested: exactFleetWanted, used: blocks.length } : null,
+        serviceEnd: requestedEnd == null ? null : {
+            requested: requestedEnd,
+            lastArrival: lastArrivalMinute,
+            trimmedRuns: serviceTrim.runs,
+            shortfallMin: boundaryShortfallMin
+        },
+        cycleMinutes: built.cycleMinutes
+    });
+    // The escapes are candidates until they are tried. The panel asks for the verified list, which
+    // costs one plan per escape; a bulk report (every route in the workspace) does not, and gets the
+    // candidates with no `works` flag rather than a slower answer nobody reads.
+    const vehiclesTotal = new Set(blocks.map(block => block.busId)).size;
+    if (options.verifyEscapes === true && feasibility.escapes.length) {
+        feasibility.escapes = verifyEscapes(route, service, limits, {
+            feasibility,
+            drivers: duties.length,
+            vehicles: vehiclesTotal
+        }, { ...options, verifyEscapes: false });
+        feasibility.escapesVerified = true;
+    }
 
     return {
         ok: verdict.ok,
@@ -3342,10 +3909,15 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
         basicFleetSize: built.basicFleetSize || null,
         basicWarnings,
         basicPeakBands: Array.isArray(built.basicPeakBands) ? built.basicPeakBands.slice() : [],
+        serviceTrim,
+        // One verdict, one binding constraint, ranked escapes. `basicWarnings` above stays for the
+        // panel that prints them, but nothing has to read a dozen sentences to learn what to change.
+        feasibility,
         verdict,
         provenance: reportProvenance(built, limits)
     };
 }
+
 
 function reportProvenance(built, limits) {
     return {
@@ -3378,11 +3950,12 @@ function reportProvenance(built, limits) {
                     : 'No relief point is declared, so a change of driver is refused.')
         },
         rules: {
-            badge: 'uncalibrated',
-            detail: '2.5.0 default shift rules (max shift 600, 12-hour opt-in off, continuous driving 270, '
-                + 'special break 45, daily driving 540, rest between parts 180, lunch 240/30-120, second '
-                + 'lunch 480); the department has not supplied its own numbers yet. They are saved with '
-                + 'the workspace (schema 23), so a figure typed in the panel is still there after a reload.'
+            badge: 'statutory',
+            detail: 'the statutory driver-hours limits (max shift 600, 12-hour urban opt-in off, '
+                + 'continuous driving 270, special break 45, daily driving 540, rest between parts 180, '
+                + 'lunch 240/30-120, second lunch 480). They are the law\'s numbers, not a calibration. '
+                + 'They are saved with the workspace, so a figure typed in the panel is still there after '
+                + 'a reload and overrides the default for this workspace.'
         },
         paid: {
             badge: 'assumption',

@@ -11,8 +11,10 @@
 //      editor's one mutator and is found again after a reload; the value printed beside each input is
 //      the figure the ENGINE resolved (duties.dutyRuleTable()), never a second copy, so the panel and
 //      the plan cannot disagree. Ranges are enforced, not trusted: a 720-min shift is refused unless
-//      the 12-hour opt-in is on, and the lunch window is 30-120 with min <= max. Every number is
-//      badged UNCALIBRATED until the department supplies its own figures.
+//      the 12-hour opt-in is on, and the lunch window is 30-120 with min <= max. The numbers are the
+//      STATUTORY driver-hours limits, so they are badged `statutory` until a planner saves this
+//      workspace's own values; the badge then says `saved in workspace`. Neither state is a
+//      calibration, and neither is called a placeholder.
 //
 //   2. THE PLAN. Runs → blocks → duties, the breaks, the driving and spread each duty costs, and the
 //      engine's verdict with its reasons.
@@ -334,8 +336,8 @@ function ruleSourceLine(values) {
     const defaulted = numeric.filter(row => row.value === row.default);
     const named = row => `${row.label.toLowerCase()} ${shownValue(row.value)}`;
     const kept = defaulted.length
-        ? `Engine defaults still in force (uncalibrated): ${defaulted.map(named).join(', ')}.`
-        : 'Nothing here is still an engine default.';
+        ? `Statutory limits still in force: ${defaulted.map(named).join(', ')}.`
+        : 'Nothing here is still a statutory default.';
     const moved = changed.length
         ? `Changed by a planner in this workspace: ${changed.map(named).join(', ')}.`
         : 'No planner has changed one in this workspace yet.';
@@ -776,6 +778,52 @@ function autoBreakHtml(report) {
         + '</div>';
 }
 
+// ONE verdict, not a cascade. `feasibility` names the constraint that binds, keeps the other
+// breaches beside it, and lists the escapes in the order they should be tried — each one RE-PLANNED
+// by the engine, so an escape that does not actually clear the limit is marked rather than
+// recommended. The per-duty reasons stay below as the evidence for it, not as a second opinion.
+function escapeOutcomeHtml(escape) {
+    const after = escape.after;
+    const mark = escape.works === true ? '✅' : escape.works === false ? '❌' : '❔';
+    const cost = [];
+    if (after) {
+        cost.push(`drivers ${after.driversDelta >= 0 ? '+' : ''}${after.driversDelta}`);
+        cost.push(`buses ${after.vehiclesDelta >= 0 ? '+' : ''}${after.vehiclesDelta}`);
+    }
+    return `<li style="margin-bottom:4px;">${mark} <b>${escapeHtml(escape.label)}</b>
+        <span class="dim">(${escapeHtml(escape.cost)})</span>
+        — ${escapeHtml(escape.detail)}.
+        <span class="dim">${escapeHtml(String(escape.note || 'not re-planned'))}${cost.length ? ' · ' + escapeHtml(cost.join(', ')) : ''}.</span>
+    </li>`;
+}
+
+function feasibilityHtml(report) {
+    const f = report.feasibility;
+    if (!f || f.ok) return '';
+    const b = f.binding || {};
+    const also = Array.isArray(f.also) ? f.also : [];
+    const escapes = Array.isArray(f.escapes) ? f.escapes : [];
+    const alsoHtml = also.length
+        ? `<div style="margin-top:4px;">Also breached, but not the one to answer first: ${also.map(entry =>
+            `<b>${escapeHtml(entry.label)}</b> (${escapeHtml(String(entry.detail))})`).join('; ')}.</div>`
+        : '';
+    const escapesHtml = escapes.length
+        ? `<div style="margin-top:6px;"><b>What would clear it, cheapest first</b>
+             <span class="dim">(each one re-planned by the engine: ✅ clears the limit, ❌ re-planned and it does not)</span>
+             <ol style="margin:3px 0 0 18px;padding:0;">${escapes.map(escapeOutcomeHtml).join('')}</ol>
+             <div class="dim">Nothing above has been applied. An escape is a change for you to make in the
+             controls beside this panel; the plan below is still the one that breaks.</div></div>`
+        : `<div style="margin-top:6px;" class="dim">No escape is available inside this day: every one the engine
+            can try leaves the constraint where it is, so the answer is a different service, not a different wording.</div>`;
+    return `<div class="hint small" style="color:#842029;background:#f8d7da;border:1px solid #f5c2c7;border-radius:5px;padding:6px 8px;margin-bottom:6px;">
+            ⛔ <b>One constraint binds this day: ${escapeHtml(String(b.label || b.kind || 'the plan'))}.</b>
+            ${escapeHtml(String(b.detail || b.reason || ''))}
+            ${f.escapesVerified ? '' : '<span class="dim">(the escapes below were not re-planned)</span>'}
+            ${alsoHtml}
+            ${escapesHtml}
+        </div>`;
+}
+
 function verdictHtml(report) {
     const notes = Array.isArray(report.verdict && report.verdict.notes) ? report.verdict.notes : [];
     const noteList = notes.length
@@ -814,9 +862,10 @@ function verdictHtml(report) {
             </div>`;
     }
     const reasons = report.violations.map(v => `<li>${escapeHtml(v.reason)}</li>`);
-    return `<div class="hint small" style="color:#842029;background:#f8d7da;border:1px solid #f5c2c7;border-radius:5px;padding:6px 8px;">
-            ⚠️ <b>The engine cannot cover this route legally with these rules.</b> The plan below is the work that has to
-            be done, with the reasons it breaks a limit — the minutes are named so the size of the breach is visible:
+    return `${feasibilityHtml(report)}
+        <div class="hint small" style="color:#842029;background:#f8d7da;border:1px solid #f5c2c7;border-radius:5px;padding:6px 8px;">
+            ⚠️ <b>The plan below is the work that has to be done.</b> The per-duty reasons it breaks a limit are
+            listed with the minutes, so the size of the breach is visible:
             ${foldableListHtml(reasons)}
             ${noteList}
             ${autoBreakHtml(report)}
@@ -872,7 +921,10 @@ function computeReport(draft, context, extras) {
             dayTypeId: state.activeDayTypeId,
             routeKey: `${context.opKey}||${context.routeKey}`,
             // Verdict text is read by a person: name the stop the way the workspace names it.
-            stopLabel: (id) => stopName(id)
+            stopLabel: (id) => stopName(id),
+            // The panel shows escape ranking, so it pays for the re-plans: an escape that cannot
+            // clear the constraint is marked rather than recommended. One plan per escape.
+            verifyEscapes: true
         });
     } catch (e) {
         extras.error = (e && e.message) || String(e);
@@ -982,10 +1034,12 @@ function paintLive(body, draft, context, extras) {
 function renderDuties(draft, context, extras) {
     computeReport(draft, context, extras);
 
-    const uncalibrated = `<span class="pattern-badge warn" title="2.5.0 placeholders: the department has not supplied its own shift limits yet, so no figure on this screen is an agreement.">uncalibrated</span>`;
+    const ruleBadge = state.dutyRules
+        ? `<span class="pattern-badge dim" title="These are the values saved in this workspace. Where one differs from the statutory default, this workspace's value applies.">saved in workspace</span>`
+        : `<span class="pattern-badge" title="The statutory driver-hours limits: the law's numbers, applied until a planner saves this workspace's own values.">statutory</span>`;
     const source = state.dutyRules
-        ? 'Saved in this workspace: <b>every number below</b> — the eleven shift rules — plus the relief stops. The verdict beside each one is the engine\'s own, for the value you see; <b>uncalibrated</b>, as no figure here is an agreement with the department.'
-        : 'Nothing has been saved into this workspace yet: every number below is the <b>engine\'s 2.5.0 defaults</b>, and a figure is saved with the workspace the first time a planner changes one. All of it is a placeholder until the department supplies its figures.';
+        ? 'Saved in this workspace: <b>every number below</b> — the eleven shift rules — plus the relief stops. The verdict beside each one is the engine\'s own, for the value you see; a saved value replaces the statutory default for this workspace.'
+        : 'Nothing is saved into this workspace yet: every number below is the <b>statutory driver-hours limit</b> the engine applies by default. The first change a planner saves is stored with the workspace and replaces the default from then on.';
 
     const reliefPoints = (context.reliefChoices || []).filter(choice => choice.isEndStop || choice.isBoundary);
     const reliefChosen = reliefPoints.filter(choice => draft.reliefStops.includes(choice.id)).length;
@@ -993,7 +1047,7 @@ function renderDuties(draft, context, extras) {
     const rulesBlock = `<details class="capacity-block" style="margin-bottom:8px;">
         <summary class="capacity-head" style="cursor:pointer;">
             <span class="capacity-title">Shift rules</span>
-            ${uncalibrated}
+            ${ruleBadge}
             <span class="pattern-badge dim" title="Fold or unfold this section; the values stay applied while folded">fold</span>
         </summary>
         <div class="hint small" style="margin:2px 0 4px;">${source}</div>
@@ -1110,7 +1164,7 @@ export function openDutyEditor(options = {}) {
     const ui = openEditor({
         id: 'dutyEditorModal',
         title: '🧑‍✈️ Duties & shifts',
-        subtitle: 'The shift rule set the engine applies, saved with this workspace, and the plan it produces. Uncalibrated: 2.5.0 placeholders until the department supplies its own figures.',
+        subtitle: 'The shift rule set the engine applies, saved with this workspace, and the plan it produces. The statutory driver-hours limits by default; a value saved here overrides them for this workspace.',
         width: '980px',
         host: hosted,
         onCancel: options.onCancel || null,
