@@ -285,7 +285,7 @@
         <!-- 3-Way Mode Toggle: map interaction belongs with the map options above, not below the route list. -->
         <div class="mode-toggle-container">
             <button id="mode_default" class="mode-btn active" onclick="window.setInteractionMode('default')">🖱️ Default</button>
-            <button id="mode_addStop" class="mode-btn" onclick="window.setInteractionMode('addStop')">📍 Add Stop</button>
+            <button id="mode_addStop" class="mode-btn" title="Add a stop by clicking the map, and move one by dragging it. Outside this mode a stop cannot be dragged, so a zoomed-out map cannot move the network by accident." onclick="window.setInteractionMode('addStop')">📍 Add / Move Stop</button>
             <button id="mode_inspectGrid" class="mode-btn" onclick="window.setInteractionMode('inspectGrid')">🔍 Inspect Grid</button>
         </div>
 

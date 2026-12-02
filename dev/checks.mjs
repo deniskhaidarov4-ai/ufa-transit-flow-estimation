@@ -23,6 +23,7 @@ import { periodWindows, activePeriodId } from '../allocation.js';
 import { perDepartureLoads, departureWeights, windowCapacity } from '../capacityLoads.js';
 import { vehicleCapacities, levelBands, levelLabels, assessLoad } from '../demandLevels.js';
 import { DEFAULT_PERIODS } from '../periods.js';
+import { aggregatePivot, baselinePivotFor, pivotTableHtml } from '../tabs.js';
 
 const results = [];
 function check(name, fn) {
@@ -496,6 +497,46 @@ check('capacity reaches the allocation: each departure carries a head count, and
     assert.ok(vehicles > 30 && loads > 1000, `grid too thin: ${vehicles} vehicles / ${loads} loads`);
     assert.ok(windowCapacity(3, vehicle).places === 120, 'book capacity is departures x places');
     return `${r.totals.boarded.toFixed(0)} boarded + ${r.totals.unmet.toFixed(0)} unmet + ${r.totals.spilled.toFixed(0)} spilled; ${vehicles} vehicles / ${loads} loads tile the scale`;
+});
+
+check('a scenario total is compared with the Baseline over the same network, not just the surviving rows', () => {
+    // Two routes in view, both running in the Baseline. The scenario switches R2 to proposed, so it
+    // has no service and no row in the table. The footer used to sum the Baseline over the rows still
+    // printed, which dropped R2's whole volume out of the comparison and made the total read as
+    // GROWTH. The Baseline side of the footer now covers every route in view the Baseline ran.
+    const measure = 'boardings';
+    const pivot = aggregatePivot(
+        [{ opKey: 'op', routeKey: 'R1', routeLabel: 'R1', hour: 7, in: 100, out: 90, onboard: 40, unmet: 0 }],
+        'route', 'hour', measure
+    );
+    const snapshot = {
+        version: 1,
+        period: null,
+        routes: [{ key: 'op||R1', category: 'current' }, { key: 'op||R2', category: 'current' }],
+        routeHour: {
+            'op||R1': { 7: { in: 90, out: 80, onboard: 30, unmet: 0 } },
+            'op||R2': { 7: { in: 60, out: 60, onboard: 20, unmet: 0 } }
+        }
+    };
+    const keptRoutes = [
+        { opKey: 'op', routeKey: 'R1', category: 'current' },
+        { opKey: 'op', routeKey: 'R2', category: 'proposed' }
+    ];
+    pivot.baseline = baselinePivotFor(pivot, snapshot, keptRoutes, measure);
+    assert.deepEqual([...pivot.baseline.rows], ['R1'],
+        'a route whose current/proposed status changed has no honest comparison CELL');
+    const all = baselinePivotFor(pivot, snapshot, keptRoutes, measure, { includeStatusChanged: true });
+    pivot.baselineAll = all;
+    pivot.baselineOnlyRows = all.rows.filter(row => !pivot.rows.includes(row));
+    assert.deepEqual(pivot.baselineOnlyRows, ['R2'], 'but the footer is told which route it no longer runs');
+    const html = pivotTableHtml(pivot);
+    const foot = html.slice(html.indexOf('<tfoot>'), html.indexOf('</tfoot>'));
+    // 100 boardings now against 150 in the Baseline: the network lost 50. Summed over the surviving
+    // row alone the same table printed +10 — the bug the owner reported.
+    assert.ok(foot.includes('-50'), 'the footer must report the loss against the whole network');
+    assert.ok(!foot.includes('+10'), 'and must not report the survivors\' delta as the network change');
+    assert.ok(html.includes('+10'), 'while R1\'s own row still carries its own cell delta');
+    return 'R1 100 now vs 150 in the Baseline with R2 switched off: footer -50, row +10';
 });
 
 const failed = results.filter(r => !r.ok);

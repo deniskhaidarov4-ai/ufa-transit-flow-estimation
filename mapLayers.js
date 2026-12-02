@@ -17,6 +17,7 @@ import { partnerZoneFlows, partnerCellColour } from './desireLines.js';
 import { computePlaces, getPlaceName, placeKey } from './places.js';
 import { buildPlacePartition, placeRole, placeTileColour, placePopupHtml, placeRoleCounts, placeTradeFlows, PLACE_ROLE_RGB, SKEW_TOLERANCE } from './placesLayer.js';
 import { routeLayerKey, isDemandLayer, isPlacesLayer } from './layerKeys.js';
+import { getInteractionMode } from './interactionMode.js';
 import { routeCapacityReport } from './routeCapacity.js';
 import { busColourForLevel } from './busStyle.js';
 
@@ -996,8 +997,16 @@ export function drawAllRoutes() {
                 }
                 else { const icon = s.stopType === "tram" ? tramIcon : busIcon; marker = L.marker([s.lat, s.lon], { icon: icon }).addTo(globalMarkerLayer); }
 
+                // MOVING A STOP IS A MODE (owner, 2026-12-03). Dragging used to be live whenever the
+                // workspace was editable, so a zoomed-out map moved a stop whenever the pointer
+                // slipped — and with it every segment override touching that stop. The marker can
+                // only be dragged in the add/move-stop mode; the handler stays attached either way, so
+                // leaving the mode cannot leave a half-wired marker behind.
                 if (canEditGlobally) {
-                    if (marker.dragging) marker.dragging.enable();
+                    if (marker.dragging) {
+                        if (getInteractionMode() === 'addStop') marker.dragging.enable();
+                        else marker.dragging.disable();
+                    }
                     marker.on('dragend', function(e) {
                         const newLatLng = e.target.getLatLng();
                         const stop = state.stopDatabase[id];
@@ -1068,7 +1077,7 @@ export function drawAllRoutes() {
                         }
                         if (window.refreshAffectedSegments) window.refreshAffectedSegments(id);
                     });
-                } else { if (marker.dragging) marker.dragging.disable(); }
+                } else if (marker.dragging) marker.dragging.disable();
 
                 let popupHTML = s.isWaypoint
                     ? `<b>${escapeHtml(s.name || 'Waypoint')}</b> (Waypoint)<br>`

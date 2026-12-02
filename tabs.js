@@ -3148,7 +3148,7 @@ function pivotShownTotals(pivot, rows) {
     return { colTotals, grand: grand === null ? 0 : grand };
 }
 
-function baselinePivotFor(pivot, snapshot, keptRoutes, measureId) {
+export function baselinePivotFor(pivot, snapshot, keptRoutes, measureId, { includeStatusChanged = false } = {}) {
     if (!snapshot || !snapshot.routeHour || pivot.rowDef.label !== 'Route' || pivot.colDef.label !== 'Hour') return null;
     const byKey = new Map((snapshot.routes || []).map(r => [r.key, r]));
     const records = [];
@@ -3156,8 +3156,11 @@ function baselinePivotFor(pivot, snapshot, keptRoutes, measureId) {
         const key = `${route.opKey}||${route.routeKey}`;
         const base = byKey.get(key);
         // A route that did not exist in the Baseline, or whose current/proposed status changed,
-        // has no honest comparison cell.
-        if (!base || (base.category || 'current') !== (route.category || 'current')) continue;
+        // has no honest comparison cell. The FOOTER is the exception (2026-12-03): a switched route
+        // must still contribute its Baseline volume, or the total's delta is the survivors' delta and
+        // a scenario that switched a route off reads as ridership GROWING.
+        if (!base) continue;
+        if (!includeStatusChanged && (base.category || 'current') !== (route.category || 'current')) continue;
         const hours = snapshot.routeHour[key] || {};
         // Seed every hour this pivot prints, including hours the Baseline route did not call at.
         // An absent hour is a real zero, not "unknown": otherwise a new trip in that hour has no
@@ -3199,6 +3202,16 @@ export function pivotTableHtml(pivot, { limit = 300 } = {}) {
     const shownRows = filtered.rows.slice(0, limit);
     const totals = pivotShownTotals(pivot, shownRows);
     const baseTotals = basePivot ? pivotShownTotals(basePivot, shownRows) : null;
+    // The FOOTER's Baseline covers a wider population than the rows printed: every route in view the
+    // Baseline ran, including the ones this scenario switched off and which therefore have no current
+    // row at all. Summing the Baseline over the current rows alone is what made a switched-off route
+    // look like growth in the total — its whole Baseline volume fell out of the comparison.
+    const baseAll = pivot.baselineAll || null;
+    const baseCoverRows = baseAll
+        ? [...shownRows, ...(pivot.baselineOnlyRows || []).filter(row => !shownRows.includes(row))]
+        : shownRows;
+    const baseFoot = baseAll ? pivotShownTotals(baseAll, baseCoverRows) : baseTotals;
+    const lostRows = baseAll ? (pivot.baselineOnlyRows || []).length : 0;
     const rowLabel = `${pivot.rowDef.label} \\ ${pivot.colDef.label}`;
     const head = `<tr><th aria-sort="${statsSortAria(PIVOT_SORT, 'label')}">${statsSortButton(PIVOT_SORT, 'label', rowLabel)}</th>`
         + pivot.cols.map((c) => `<th class="num" aria-sort="${statsSortAria(PIVOT_SORT, `col:${c}`)}">${statsSortButton(PIVOT_SORT, `col:${c}`, c)}</th>`).join('')
@@ -3220,16 +3233,22 @@ export function pivotTableHtml(pivot, { limit = 300 } = {}) {
     const footLabel = filtered.hidden || trimmed
         ? `Total — ${shownRows.length} row${shownRows.length === 1 ? '' : 's'} shown`
         : 'Total';
-    // The footer covers the rows still printed, so its Baseline must cover the SAME rows. Using
-    // basePivot.grand under a threshold filter would compare a filtered total with an unfiltered
-    // one and call the difference a scenario change.
-    const baseShownGrand = baseTotals ? baseTotals.grand : null;
+    // A total the scenario no longer prints rows for still has a Baseline, and the footer says so
+    // rather than leaving the reader to wonder where the negative delta came from.
+    const lostNote = lostRows
+        ? `<div class="view-note">${escapeHtml(`${lostRows} route${lostRows === 1 ? '' : 's'} in view ran in the Baseline and produces no rows in this scenario; its Baseline volume is counted in the footer, so the total's delta is the change in the network, not in the survivors.`)}</div>`
+        : '';
+    // The footer covers the rows still printed, so its Baseline must cover those rows at least:
+    // using basePivot.grand under a threshold filter would compare a filtered total with an
+    // unfiltered one and call the difference a scenario change. `baseFoot` (defined above) adds the
+    // routes the scenario no longer runs, which the printed table cannot show and the total must.
+    const baseShownGrand = baseFoot ? baseFoot.grand : null;
     const foot = `<tr><td>${escapeHtml(footLabel)}</td>`
         + pivot.cols.map((col) => {
-            const delta = baseTotals ? makeDelta(totals.colTotals.get(col), baseTotals.colTotals.get(col)) : null;
+            const delta = baseFoot ? makeDelta(totals.colTotals.get(col), baseFoot.colTotals.get(col)) : null;
             return `<td class="num">${fmtInt(totals.colTotals.get(col))}${delta ? deltaBadge(delta) : ''}</td>`;
         }).join('')
-        + `<td class="num">${fmtInt(totals.grand)}${baseTotals ? deltaBadge(makeDelta(totals.grand, baseShownGrand)) || '' : ''}</td></tr>`;
+        + `<td class="num">${fmtInt(totals.grand)}${baseFoot ? deltaBadge(makeDelta(totals.grand, baseShownGrand)) || '' : ''}</td></tr>`;
     const filters = `<div class="pivot-filters">
         <label class="stats-filter-check" title="Hides a row whose TOTAL is below this figure. No cell is recalculated: the footer is summed over the rows still printed.">
             Hide rows whose total is below <input type="number" id="pivotMinTotal" min="0" step="1" value="${escapeHtml(String(_pivotMinTotal))}">
@@ -3241,7 +3260,7 @@ export function pivotTableHtml(pivot, { limit = 300 } = {}) {
     const trimNote = trimmed
         ? `<div class="view-note">${escapeHtml(`Showing the first ${shownRows.length} of ${filtered.rows.length} ${pivot.rowDef.label.toLowerCase()} rows in the order chosen; the rest are not printed.`)}</div>`
         : '';
-    return `${filters}${hiddenNote}${trimNote}<div class="pivot-scroll"><table class="pivot-table"><thead>${head}</thead><tbody>${body}</tbody><tfoot>${foot}</tfoot></table></div>
+    return `${filters}${hiddenNote}${trimNote}${lostNote}<div class="pivot-scroll"><table class="pivot-table"><thead>${head}</thead><tbody>${body}</tbody><tfoot>${foot}</tfoot></table></div>
         <div class="view-note">${escapeHtml(pivot.measure.label)} · ${pivot.measure.agg === 'max' ? 'largest single departure at a stop' : 'records added together'}.
         Every cell is a sum of rows the route capacity table already printed.
         ${PIVOT_SORT.key ? 'A header click sorts the rows by that column; a second click on the same one reverses it.' : 'Click a column header to sort the rows by it.'}
@@ -3381,6 +3400,12 @@ async function buildPivot(force = false) {
         && !_pivot.measure.periodSource
         && (!snapshot.period || !note || note.indexOf(snapshot.period) === 0)) {
         pivot.baseline = baselinePivotFor(pivot, snapshot, keptRoutes, _pivot.measure);
+        // The footer compares TOTALS, so its Baseline has to be the same population as the scenario's:
+        // every route in view that the Baseline ran, including the ones this scenario switched off.
+        // Their current contribution is nothing, which is exactly what the delta should say.
+        const all = baselinePivotFor(pivot, snapshot, keptRoutes, _pivot.measure, { includeStatusChanged: true });
+        pivot.baselineAll = all;
+        pivot.baselineOnlyRows = all ? all.rows.filter(row => !pivot.rows.includes(row)) : [];
     }
     status.textContent = note;
     renderPivot(pivot);
