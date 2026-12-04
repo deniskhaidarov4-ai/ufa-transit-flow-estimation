@@ -9,8 +9,8 @@
 //   * a run block is as wide as its TRAVEL TIME, so two runs of 32 and 33 min differ by 3%;
 //   * a run's colour is its LEG — green one direction, blue the other, and on a closed loop the
 //     successive trips alternate;
-//   * a run that is not a full declared S -> E run is YELLOW, because that is the shape a planner has
-//     to see at a glance;
+//   * a run the ENGINE SHORTENED is YELLOW — a boundary trim, a meal cut or a peak short turn — and a
+//     full generated leg stays green/blue even when it starts at an end stop rather than at S;
 //   * stands are RED for a lunch, ORANGE for a special break and AMBER for a stand or a rest between
 //     parts;
 //   * a stand's length is adjustable, and the totals follow it — driving does not change, the shift
@@ -19,7 +19,7 @@
 //     drawn as if the route ran later than it does.
 
 import assert from 'node:assert/strict';
-import { buildDutyTimeline, LEG_COLOURS, TRIMMED_COLOUR } from '../../dutyTimeline.js';
+import { buildDutyTimeline, LEG_COLOURS, TRIMMED_COLOUR, TIMELINE_KIND } from '../../dutyTimeline.js';
 
 const results = [];
 function check(name, fn) {
@@ -98,23 +98,73 @@ check('a closed loop has no direction to read, so the legs are the successive tr
     return 'loop: green, blue, green';
 });
 
-check('a run the S or E boundary shortened is yellow, and a full S -> E run is not', () => {
+check('a run the ENGINE shortened is yellow, and a whole leg of a loop is not — however it starts', () => {
+    // The owner's bug (2026-12-04): route 226 declares S and E at the loop start, so every leg of the
+    // day (loop start -> far end, far end -> loop start) was painted yellow even though none of them
+    // was cut. Yellow must mean CUT, not "does not look like S -> E".
     const duty = {
         startMinute: 380,
         endMinute: 500,
         parts: [
-            part('R1', 'sA', 'sB', 380, 412),   // full declared S -> E
-            part('R2', 'sB', 'sA', 420, 453),   // full declared S -> E the other way
-            part('R3', 'sC', 'sA', 470, 500)    // starts at an interior stop, not at S
+            part('R1', 'sA', 'sB', 380, 412),   // whole leg, not cut
+            part('R2', 'sB', 'sA', 420, 453),   // whole leg the other way, not cut
+            { ...part('R3', 'sC', 'sA', 470, 500), startTrimmed: true }  // the engine cut this one
         ],
         breaks: []
     };
     const runs = blocksOf(build(duty), 'run');
-    assert.equal(runs[0].trimmed, false, 'a declared full run is not shortened');
-    assert.equal(runs[2].trimmed, true, 'a run that does not start at S is shortened by the boundary');
+    assert.equal(runs[0].trimmed, false, 'a whole leg is not shortened');
+    assert.equal(runs[1].trimmed, false, 'and neither is the leg that starts at the far end');
+    assert.equal(runs[2].trimmed, true, 'a run the engine CUT is shortened');
     assert.equal(runs[2].colour, TRIMMED_COLOUR, 'and it is yellow, not a leg colour');
     assert.notEqual(runs[0].colour, TRIMMED_COLOUR);
-    return 'short-turn run painted yellow';
+    // A meal cut marks its two halves; a peak short turn marks itself.
+    const meal = blocksOf(build({
+        ...duty,
+        parts: [
+            { ...part('R1', 'sA', 'sB', 380, 392), endTrimmed: true },
+            { ...part('R2', 'sB', 'sA', 400, 430), startTrimmed: true }
+        ]
+    }), 'run');
+    assert.deepEqual(meal.map(run => run.trimmed), [true, true], 'both halves of a meal cut are yellow');
+    const turn = blocksOf(build({ ...duty, parts: [{ ...part('R1', 'sA', 'sB', 380, 412), shortTurn: true }] }), 'run');
+    assert.equal(turn[0].trimmed, true, 'a peak short turn is yellow');
+    return 'whole legs keep their colour · a boundary/meal cut and a short turn are yellow';
+});
+
+check('a run and a stand carry their start and end clock, so a block names both ends', () => {
+    const runs = blocksOf(build(), 'run');
+    assert.equal(runs[0].spanText, '06:00–06:32', runs[0].spanText);
+    const lunch = blocksOf(build(), 'lunch')[0];
+    assert.equal(lunch.spanText, '06:32–06:42', lunch.spanText);
+    return 'run 06:00–06:32 · lunch 06:32–06:42';
+});
+
+check('a stand the planner adds says WHAT it is, and a lunch can exist where the engine placed none', () => {
+    // An inserted stand with a kind: the draft lane paints it as a lunch, not an unlabelled gap.
+    const tight = {
+        startMinute: 360,
+        endMinute: 425,
+        parts: [part('R1', 'sA', 'sB', 360, 392), part('R2', 'sB', 'sA', 392, 425)],
+        breaks: []
+    };
+    const added = build(tight, { manual: { 392: { minutes: 45, kind: 'lunch' } } });
+    const stand = added.draft.blocks.filter(block => block.kind !== 'run')[0];
+    assert.ok(stand, 'the draft draws it');
+    assert.equal(stand.kind, 'lunch');
+    assert.equal(stand.colour, TIMELINE_KIND.lunch.colour, 'red, because it is a lunch');
+    assert.equal(stand.minutes, 45);
+    assert.equal(added.blocks.filter(block => block.kind !== 'run').length, 0,
+        'the engine lane still has no stand at that minute');
+    // Changing the kind of an EXISTING stand keeps its length and recolours it.
+    const special = build(DUTY, { manual: { 392: { minutes: 10, kind: 'special' } } });
+    const relabelled = blocksOf(special, 'special')[0];
+    assert.ok(relabelled, 'the 10-min stand is now an orange special break');
+    assert.equal(relabelled.minutes, 10);
+    // A bare number still means "just the length", and keeps the engine's kind.
+    const bare = build(DUTY, { manual: { 392: 12 } });
+    assert.ok(blocksOf(bare, 'lunch').length === 1, 'the bare length keeps the engine\'s lunch');
+    return 'lunch added where there was no gap · a special break relabels a stand · a bare number keeps the kind';
 });
 
 check('the stand between two runs carries its kind: lunch red, special break orange, stand amber', () => {

@@ -600,6 +600,9 @@ function renderSchedule(draft) {
     let shiftReport = null;
     try {
         shiftReport = dutyReport(entry.route, svc, state.dutyRules || {}, {
+            // The service pane PLANS the day it is describing, so it reads the repaired plan (a day
+            // cut in the middle when the shift clock cannot cover it), not the unrepaired one.
+            shiftCuts: true,
             dayTypeId: state.activeDayTypeId,
             routeKey: `${entry.opKey}||${entry.routeKey}`
         });

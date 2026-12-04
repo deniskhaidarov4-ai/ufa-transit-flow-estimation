@@ -410,6 +410,9 @@ export function buildRouteCapacity(opKey, routeKey, od, options = {}) {
     let shift = null;
     try {
         const shiftReport = dutyReport(route, spec, state.dutyRules || {}, {
+            // The route-insights panel is where a planner judges a route, so it reads the same
+            // repaired day the shifts panel plans (a day cut in the middle to fit its shift clock).
+            shiftCuts: true,
             dayTypeId: state.activeDayTypeId,
             routeKey: `${opKey}||${routeKey}`
         });

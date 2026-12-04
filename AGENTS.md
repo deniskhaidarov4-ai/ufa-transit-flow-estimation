@@ -34,7 +34,7 @@ resolve. Where history and this file disagree, this file wins.
 |---|---|---|
 | Production Space | `951e18e` | 24 |
 | dev Space (auto-deployed from GitHub `dev`) | `df5851b` + the timeline and rest-stop work | 27 |
-| GitHub `dev` / local `dev` | the rest-stop commit | 27 |
+| GitHub `dev` / local `dev` | the shift-cut commit (supersedes the dev Space until pushed) | 28 |
 | GitHub `main` / local `main` | `df5851b` | 26 — one promotion behind `dev` |
 
 `SCHEMA_VERSION` lives in `state.js`. The last release tag is **`v2.4.2`** at `82eb4a1`; production
@@ -48,16 +48,17 @@ numbers and were not re-run while the documentation was reconciled:
 - `devtests-departures.html` **30/30**, `devtests-animation-panel.html` **11/11**.
 - `node dev/verify.mjs` **100/100 parsed · 89 linked · 11 browser-only · 0 broken**.
 - `node --import ./dev/register.mjs dev/checks.mjs` **16/16** model invariants.
-- `node --import ./dev/register.mjs dev/checks/duties.mjs` **63/63** — the shift planner, including
-  two checks against the whole baseline workspace and the mid-run meal cut.
+- `node --import ./dev/register.mjs dev/checks/duties.mjs` **65/65** — the shift planner, including
+  two checks against the whole baseline workspace, the mid-run meal cut, the midday shift cut and
+  the panel path that asks for it.
 - `node --import ./dev/register.mjs dev/checks/feasibility.mjs` **11/11** — the planner's one verdict:
   binding constraint and ranked escapes across fleet, service end and rules, route 74 itself, and
   the escapes re-planned so a dead one cannot be recommended.
-- `node --import ./dev/register.mjs dev/checks/timeline.mjs` **11/11** — the shift planner's bar:
-  a run as wide as its travel time, legs green/blue, boundary-shortened runs yellow, stand kinds
-  red/orange/amber, an editable stand length, the service-span clamp, and the two lanes (the draft
-takes the stored length and moves the runs after it; an inserted stand never enters the engine's
-  lane).
+- `node --import ./dev/register.mjs dev/checks/timeline.mjs` **13/13** — the shift planner's bar:
+  a run as wide as its travel time, legs green/blue, **only a cut run yellow**, stand kinds
+  red/orange/amber, the `HH:MM–HH:MM` on both runs and stands, an editable stand length and kind, the
+  service-span clamp, and the two lanes (the draft takes the stored length and moves the runs after
+  it; an inserted stand never enters the engine's lane).
 
 **What production does NOT carry.** Production is one promotion behind. Dev-only, until the owner
 names production: constrained reassignment (2.4.5, `25e41bf` + `a7afacb`), the scenario store
@@ -68,8 +69,14 @@ are not there.** A brief that depends on any of those has to run on dev.
 
 **The shift planner, in one paragraph.** `dutyReport()` builds runs, assigns blocks at the exact
 fleet, normalises boundaries, places meals, splits for service end and relief, renumbers densely and
-builds duties. It **reports** what the statutory limits cannot cover; it never invents a relief point
-or a shorter day. On the baseline workspace 7 of 8 service routes plan clean and **route 74 cannot
+builds duties. By default it **reports** what the statutory limits cannot cover; it never invents a relief point
+or a shorter day. One repair is opt-in: `dutyReport(route, service, rules, { shiftCuts: true })`
+(the duty panel, the route-capacity pane and the route-service pane ask for it) takes whole
+out-and-back trips out of the middle of a day whose SHIFT clock is over the limit and leaves the
+resulting gap as a stand at a rest stop, which the meal pass then fills. It is a deliberate cut to
+daytime service, not a violation: `report.shiftCuts`, `shiftCutMin`, `shiftCutStops`,
+`shiftCutFrom`/`shiftCutTo` count it and `verdict.notes` says so. Bulk read-outs and the
+feasibility suite keep the old verdict, which is why route 74 still reads as unplannable there. On the baseline workspace 7 of 8 service routes plan clean and **route 74 cannot
 be covered** — 10 of its duties would drive 648 min against the 540-min daily driving limit plus the
 60-min tolerance. Covering it needs a designated relief stop or another vehicle, which is the
 owner's decision. `dev/checks/duties.mjs` pins that case at scale. "Accepted" means the owner took
@@ -77,22 +84,33 @@ the engine, not that every route is legal.
 
 **The manual timeline.** Selecting a duty paints **two lanes** above the runs table, and they are
 never presented as one. The **engine's plan** (solid): every run as wide as its travel time,
-green/blue by leg (on a closed loop the successive trips alternate), **yellow** when the run does
-not go from a declared S boundary to a declared E boundary, stands in red (lunch), orange (special
-break) or amber (stand / rest between parts), clamped to the route's service span with any run
-outside it named. The **planner's draft** (dashed): the stand lengths saved with the workspace, with
+green/blue by leg (on a closed loop the successive trips alternate), stands in red (lunch), orange
+(special break) or amber (stand / rest between parts), clamped to the route's service span with any
+run outside it named. Every run and every stand carries its own `HH:MM–HH:MM`.
+
+**Yellow means CUT, not shape.** A run is yellow only when the ENGINE actually shortened it: a
+trim at the declared S/E boundary, a cut at the service end, a meal cut, a peak short turn, or a
+part of a hand-written timetable run. That is carried by `startTrimmed` / `endTrimmed` /
+`shortTurn` / `partial` on the block, never by asking "does this run go from S to E?" — on a loop
+whose `startBoundaries` and `endBoundaries` are both the same stop every generated leg failed that
+question and an entire duty painted yellow (owner's screenshot, 2026-12-03). A full generated
+out-and-back leg stays green or blue. The **planner's draft** (dashed): the stand lengths saved with the workspace, with
 every later run drawn where those lengths push it and by how much (`Run R16 +15′`).
 
-A length is stored, and still a draft. `dutyRules.manualStands` (schema 27) is a per-route map of
-`{ atMinute, minutes, stopId }` keyed by the minute the stand BEGINS, written by the panel's own Save
+A length is stored, and still a draft. `dutyRules.manualStands` (schema 28) is a per-route map of
+`{ atMinute, minutes, stopId, kind }` keyed by the minute the stand BEGINS (`kind` is
+`stand`/`rest`/`lunch`/`special`, added by migration 27 and optional: an entry that omits it is a
+bare length, and the engine's own kind wins over it), written by the panel's own Save
 and read back on open; 0 is stored, because "take this stand out" is an answer. The engine ignores
 the block — `dutyReport()` derives the duty and its legality from the timetable — so a length can
 exceed its gap: the engine's lane keeps the gap, the draft lane takes the length and the runs after
 it move, with a warning naming the departure that would leave late. A stand the engine did not place
 can be **inserted** at a boundary where two runs meet (a run cut at a relief stop leaves its parts
 back to back) or where a stand was removed — which is also how ✕ stays reversible, since removing a
-stand removes its own ↺ with it. `dev/checks/timeline.mjs` pins the geometry, both lanes and the
-insert (11/11).
+stand removes its own ↺ with it. The insert offers all three kinds (a 10-min rest, a lunch at
+`lunchMinMin`, a special break at `specialBreakMin`), and ✕ / ＋ / − are one minute each so a stand
+the timetable does not really leave room for is visible in its own `(only N min fit)` note.
+`dev/checks/timeline.mjs` pins the geometry, both lanes, the labels and the insert (13/13).
 
 **Which stop may hold which stand** (owner, 2026-12-02). An END stop is a place a bus can park, reset
 the ticket machines and turn around, so it can hold a regular turnaround stand, a reset stand and a
@@ -159,12 +177,13 @@ that throws, the node run cannot), the three node commands above as the fast fil
 **Remotes are SSH** (`git@hf.co:spaces/...`): no tokens, no credential store. `origin` is production,
 `dev` is the dev Space. Never put a token in a remote URL — `.git/config` is public in the Space.
 
-**Migration chain is schema 5 → 27**, keys 4–26 in `PAYLOAD_MIGRATIONS`, each step documented as
+**Migration chain is schema 5 → 28**, keys 4–27 in `PAYLOAD_MIGRATIONS`, each step documented as
 arithmetic-neutral and pinned by a harness check. A schema bump updates three things in the **same
 commit**: `SCHEMA_VERSION`, the `schema v10` migration-list pin in `devtests.html`, and — when the
 new field is a MODEL constant — `withoutModelConstantAdditions()`, the stripper the older migration
 gates compare through. A bump that leaves the stripper alone makes every earlier gate fail on a
-payload that is correct. A `dutyRules`-only field (v24 `restStops`, v27 `manualStands`) needs no
+payload that is correct. A `dutyRules`-only field (v24 `restStops`, v27 `manualStands`, v28 its
+`kind`) needs no
 stripper change, but it DOES need the exact-shape literals in `devtests.html` ("the v21 block must be
 written in one shape") extended in the same commit — a key the shape pin does not know is a failing
 gate, not a silent extra.
@@ -212,7 +231,7 @@ pasted back by hand. Two of them no longer fit, and are restated below.
 
 ## 3. Architecture (verified import graph)
 
-    state.js      Hub — imported by 13 files. SCHEMA_VERSION=26, POI_CATEGORIES,
+    state.js      Hub — imported by 13 files. SCHEMA_VERSION=28, POI_CATEGORIES,
                   getAttractionMass(stop), stopPoiCount, copyPoiFields, zeroPoiFields.
                   v6 also owns the per-category ghost/attraction scale: DEFAULT_GHOST_POP_SCALE,
                   defaultGhostPopScale(), normalizeGhostPopScale() (the only safe way to load

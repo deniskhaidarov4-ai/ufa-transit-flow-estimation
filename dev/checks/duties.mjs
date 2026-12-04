@@ -28,7 +28,7 @@ registerHooks(await import('../cdnstub.mjs'));
 
 const { state } = await import('../../state.js');
 const { applyHydratedWorkspace } = await import('../../hydration.js');
-const { assignBlocks, buildDuties, dutyReport, dutyRuleTable, normalizeRules, insertGeneratedResetStands, splitBlocksForRelief, DEFAULT_DUTY_RULES } = await import('../../duties.js');
+const { assignBlocks, buildDuties, dutyReport, dutyRuleTable, normalizeRules, insertGeneratedResetStands, splitBlocksForRelief, cutRunsForShiftClock, DEFAULT_DUTY_RULES } = await import('../../duties.js');
 
 const results = [];
 function check(name, fn) {
@@ -1104,6 +1104,81 @@ check('a stop nobody nominated is neither a meal stop nor a reason to cut a run'
         assert.equal(report.violations.some(violation => violation.constraint === 'lunch'), true,
             'the meal it owes is still reported, not silently created');
         return 'no cut, meal reported unplaced';
+    });
+});
+
+check('a shift over its clock is made legal by cutting the middle of the day, and the cut is reported', () => {
+    // 27 runs of 20 min with an 8-min gap: 540 min at the wheel (at the daily limit) and 748 min on
+    // duty. Extending a stand cannot fix that — a stand is already excluded from the shift clock — so
+    // the owner's answer is to take runs out of the MIDDLE of the day and let the driver rest there.
+    const route = {
+        stopRefs: [{ id: 'sA' }, { id: 'sB' }],
+        stopDwell: { sA: 8, sB: 8 },
+        startBoundaries: ['sA'], endBoundaries: ['sA']
+    };
+    const runs = [];
+    for (let i = 0; i < 27; i++) {
+        const start = 360 + i * 28;
+        runs.push({
+            id: 'R' + (i + 1),
+            startStopId: 'sA', endStopId: 'sA',
+            startMinute: start, endMinute: start + 20,
+            driveMinutes: 20, standingMinutes: 0, turnaroundMinutes: 8
+        });
+    }
+    const block = {
+        id: 'B1', busId: 'V1', runs,
+        startStopId: 'sA', endStopId: 'sA',
+        startMinute: runs[0].startMinute, endMinute: runs[runs.length - 1].endMinute,
+        driveMinutes: 540, distanceKm: 0, standingMinutes: 0, turnaroundMinutes: 8
+    };
+    const limits = normalizeRules({ reliefStops: [], restStops: ['sA'] });
+    const firstId = block.runs[0].id;
+    const lastId = block.runs[block.runs.length - 1].id;
+    const cut = cutRunsForShiftClock([block], limits, route);
+    assert.equal(cut.blocks, 1, 'the block was over its clock');
+    assert.ok(cut.runs > 0, 'runs were taken out of the middle');
+    assert.equal(cut.stops[0], 'sA', 'the rest sits at the nominated rest stop');
+    assert.equal(block.runs[0].id, firstId, 'the first run of the day stays');
+    assert.equal(block.runs[block.runs.length - 1].id, lastId, 'and so does the last');
+    // The clock the engine will judge: span minus the stands long enough to be a rest.
+    const shift = (() => {
+        let minutes = 0;
+        block.runs.forEach((run, i) => {
+            minutes += run.driveMinutes;
+            if (i > 0) {
+                const gap = run.startMinute - block.runs[i - 1].endMinute;
+                if (gap < 10) minutes += gap;
+            }
+        });
+        return minutes;
+    })();
+    assert.ok(shift <= limits.maxShiftMin, `the shift must fit: ${shift} against ${limits.maxShiftMin}`);
+    assert.equal(!!block.runs.find(run => run.id === 'R1'), true, 'R1 is still there');
+    return `${cut.runs} runs out (${cut.minutes} min of driving) · shift ${shift} min · rest at sA`;
+});
+
+check('the SHIFT PLANNER asks for the repair: a 13-hour fixed-fleet day plans legal with a midday cut', () => {
+    // The same day feasibility.mjs pins as "reported, not repaired" becomes a plausible plan once the
+    // PLANNER asks for it (`shiftCuts: true`, which the shifts panel passes): the middle of the day is
+    // taken out, and the report names the runs, the minutes and the window.
+    const service = { mode: 'basic', fleetSize: 1, span: [360, 1180], spanEndOpen: false };
+    const rules = { reliefStops: [], shiftToleranceMin: 60, restStops: ['sA'] };
+    return withFixture(TIMES, () => {
+    const reported = dutyReport(loopRoute(), service, rules);
+    assert.ok('shiftCuts' in reported, 'the report carries the cut fields: ' + Object.keys(reported).join(','));
+    assert.equal(reported.ok, false, 'a bulk read-out still REPORTS the overlong shift');
+    assert.equal(reported.shiftCuts, 0, 'and cuts nothing');
+    const planned = dutyReport(loopRoute(), service, rules, { shiftCuts: true });
+    assert.equal(planned.ok, true, reasonsOf(planned));
+    assert.ok(planned.shiftCuts > 0, 'the planner\'s day was made legal by cutting runs');
+    assert.ok(planned.shiftCutMin > 0, 'the driving it took out is counted');
+    assert.ok(planned.shiftCutWindow && planned.shiftCutWindow.fromMinute < planned.shiftCutWindow.toMinute,
+        'and the window it left is named');
+    assert.ok(planned.duties.every(duty => duty.shiftMin <= 600), 'no duty is over the shift clock any more');
+    assert.ok(planned.verdict.notes.some(note => /middle of the day/.test(note)),
+        'the plan says what it took out: ' + planned.verdict.notes.join(' | '));
+    return `${planned.shiftCuts} runs out (${planned.shiftCutMin} min of driving) · ${planned.duties.length} duty · legal`;
     });
 });
 

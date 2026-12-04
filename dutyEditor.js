@@ -262,7 +262,8 @@ function storedManualStands() {
         out[key] = raw[key].map(stand => ({
             atMinute: Math.round(Number(stand.atMinute)),
             minutes: Math.round(Number(stand.minutes)) || 0,
-            stopId: String(stand.stopId || '')
+            stopId: String(stand.stopId || ''),
+            kind: TIMELINE_KIND[stand.kind] ? stand.kind : null
         }));
     }
     return out;
@@ -793,6 +794,16 @@ function autoBreakHtml(report) {
             + plural(rests, '10-minute stand', '10-minute stands')
             + ' at an end stop between runs, moving that run and the rest of its block later.');
     }
+    const shiftCuts = Number(report.shiftCuts) || 0;
+    if (shiftCuts) {
+        const window = report.shiftCutWindow;
+        parts.push('To bring the SHIFT clock under its limit without another vehicle the engine took '
+            + plural(shiftCuts, 'run', 'runs') + ' (' + (Number(report.shiftCutMin) || 0) + ' min of driving) out of the middle of the day'
+            + (window ? ` between ${clockLabel(window.fromMinute)} and ${clockLabel(window.toMinute)}` : '')
+            + (Array.isArray(report.shiftCutStops) && report.shiftCutStops.length
+                ? `, resting at ${report.shiftCutStops.join(', ')}` : '')
+            + ': that is a deliberate cut to the daytime service, not a violation, and the runs table shows it');
+    }
     return '<div class="hint small" style="color:#664d03;background:#fff3cd;border:1px solid #ffecb5;border-radius:5px;padding:6px 8px;margin-bottom:6px;">'
         + '🍽️ <b>This is a generated timetable (headway or fleet).</b> ' + parts.join(' ')
         + ' The runs table below shows the moved times. '
@@ -942,6 +953,9 @@ function computeReport(draft, context, extras) {
             manualStands: draft.manualStands
         };
         extras.report = dutyReport(context.route, context.route.service, rules, {
+            // The panel PLANS the route's day, so it may cut the middle of a day that cannot fit its
+            // shift clock; the cut is reported in the bar and in the runs table.
+            shiftCuts: true,
             window: context.window,
             dayTypeId: state.activeDayTypeId,
             routeKey: `${context.opKey}||${context.routeKey}`,
@@ -983,7 +997,14 @@ function routeStands(draft, routeKey) {
 // records "this stand is out", and it has to survive a reload as an answer, not as silence.
 function manualMapOf(draft, routeKey) {
     const map = {};
-    for (const entry of routeStands(draft, routeKey)) map[String(entry.atMinute)] = Number(entry.minutes) || 0;
+    for (const entry of routeStands(draft, routeKey)) {
+        map[String(entry.atMinute)] = {
+            minutes: Number(entry.minutes) || 0,
+            // A stand the planner added may also say WHAT it is: a gap rest, a lunch or a special
+            // break. Older entries carry no kind and keep the engine's own.
+            kind: TIMELINE_KIND[entry.kind] ? entry.kind : null
+        };
+    }
     return map;
 }
 
@@ -997,7 +1018,8 @@ function writeStand(draft, routeKey, entry) {
     list.push({
         atMinute: at,
         minutes: Math.max(0, Math.round(Number(entry.minutes) || 0)),
-        stopId: String(entry.stopId || '')
+        stopId: String(entry.stopId || ''),
+        kind: TIMELINE_KIND[entry.kind] ? entry.kind : null
     });
     list.sort((a, b) => a.atMinute - b.atMinute);
     all[routeKey] = list;
@@ -1009,7 +1031,7 @@ function standsAreStored(draft, routeKey) {
     const saved = state.dutyRules && state.dutyRules.manualStands && typeof state.dutyRules.manualStands === 'object'
         ? (state.dutyRules.manualStands[routeKey] || [])
         : [];
-    const shape = list => list.map(stand => `${Math.round(Number(stand.atMinute))}:${Number(stand.minutes) || 0}`).join(',');
+    const shape = list => list.map(stand => `${Math.round(Number(stand.atMinute))}:${Number(stand.minutes) || 0}:${stand.kind || ''}`).join(',');
     return shape(routeStands(draft, routeKey)) === shape(Array.isArray(saved) ? saved : []);
 }
 
@@ -1032,8 +1054,8 @@ function timelineHtml(draft, routeKey, context, extras) {
         manual
     });
     const blockBox = block => `<div title="${escapeHtml(block.kind === 'run'
-        ? `${block.label}${block.trimmed ? ' · shortened by the S/E boundary' : ''}`
-        : `${block.label} at ${clockOf(block.start)}${block.fits ? '' : ' · does not fit the gap'}`)}"
+        ? `${block.label} · ${block.spanText}${block.trimmed ? ' · shortened by the engine' : ''}`
+        : `${block.label} at ${clockOf(block.start)}–${clockOf(block.start + block.minutes)}${block.fits ? '' : ' · does not fit the gap'}`)}"
         style="position:absolute;left:${block.leftPct.toFixed(3)}%;width:${block.widthPct.toFixed(3)}%;`
         + `top:${block.row === 0 ? '4px' : '30px'};height:${block.row === 0 ? '22px' : '18px'};`
         + `background:${block.colour};border-radius:3px;`
@@ -1048,8 +1070,8 @@ function timelineHtml(draft, routeKey, context, extras) {
             ? `${block.runId || ''}${moved ? ` +${block.pushedBy}′` : ''}`
             : `${block.minutes}′${block.inserted ? ' new' : ''}`;
         return `<div title="${escapeHtml(block.kind === 'run'
-            ? `${block.label}${moved ? ` · moved ${block.pushedBy} min later by your stands` : ' · where the timetable puts it'}`
-            : `${block.label} at ${clockOf(block.start)}${block.inserted ? ' · inserted, the timetable leaves no gap here' : ''}`)}"
+            ? `${block.label} · ${block.spanText}${moved ? ` · moved ${block.pushedBy} min later by your stands` : ' · where the timetable puts it'}`
+            : `${block.label} at ${clockOf(block.start)}–${clockOf(block.start + block.minutes)}${block.inserted ? ' · inserted, the timetable leaves no gap here' : ''}`)}"
             style="position:absolute;left:${block.leftPct.toFixed(3)}%;width:${block.widthPct.toFixed(3)}%;`
             + `top:${block.row === 0 ? '4px' : '30px'};height:${block.row === 0 ? '22px' : '18px'};`
             + `background:${block.colour};opacity:.55;border-radius:3px;border:1px dashed #495057;`
@@ -1067,20 +1089,28 @@ function timelineHtml(draft, routeKey, context, extras) {
         ...timeline.blocks.filter(block => block.kind !== 'run'),
         ...timeline.draft.blocks.filter(block => block.kind !== 'run' && block.inserted)
     ];
+    // WHAT a stand is, editable: a gap rest, a lunch or a special break. The engine's own kind is
+    // shown when the planner has not chosen one; choosing one stores it with the length, so "add a
+    // lunch here" survives a reload instead of being an unlabelled 45 minutes.
+    const kindChoices = ['stand', 'rest', 'lunch', 'special'];
+    const kindSelect = (block, at) => `<select data-tl-kind="${at}" data-at="${at}" data-stop="${escapeHtml(block.stopId || '')}" data-minutes="${block.requested}" title="What this stand is" style="font-size:11px;padding:1px 2px;">
+        ${kindChoices.map(kind => `<option value="${kind}" ${block.kind === kind ? 'selected' : ''}>${escapeHtml(TIMELINE_KIND[kind].label)}</option>`).join('')}
+    </select>`;
     const stands = controlStands.map(block => {
         const at = block.atMinute;
         // The control's value is what the planner ASKED FOR (`requested`), not what fits: otherwise a
         // stand pushed past its gap would stick at the gap and the next ＋ would do nothing.
-        const attrs = `data-tl="grow" data-at="${at}" data-stop="${escapeHtml(block.stopId || '')}" data-minutes="${block.requested}"`;
-        return `<div class="hint small" style="display:flex;gap:6px;align-items:center;margin:2px 0;">
+        const attrs = `data-tl="grow" data-at="${at}" data-stop="${escapeHtml(block.stopId || '')}" data-minutes="${block.requested}" data-kind="${escapeHtml(block.kind || '')}"`;
+        return `<div class="hint small" style="display:flex;gap:6px;align-items:center;margin:2px 0;flex-wrap:wrap;">
             <span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:${block.colour};"></span>
-            <b>${escapeHtml(clockOf(block.start))}</b> ${escapeHtml(TIMELINE_KIND[block.kind].label)}
+            <b>${escapeHtml(clockOf(block.start))}–${escapeHtml(clockOf(block.start + block.minutes))}</b>
+            ${kindSelect(block, at)}
             <b>${block.requested} min</b>${block.fits ? '' : ` <span style="color:#842029;">(${block.inserted
                 ? 'inserted where the timetable leaves no gap'
                 : `only ${block.gap} min fit`})</span>`}
             <span class="dim">(gap ${block.gap} min${block.manual ? ', set by you' : ''})</span>
-            <button class="mini-btn" ${attrs.replace('data-tl="grow"', 'data-tl="shrink"')} title="Five minutes shorter">−</button>
-            <button class="mini-btn" ${attrs} title="Five minutes longer">＋</button>
+            <button class="mini-btn" ${attrs.replace('data-tl="grow"', 'data-tl="shrink"')} title="One minute shorter">−</button>
+            <button class="mini-btn" ${attrs} title="One minute longer">＋</button>
             <button class="mini-btn" data-tl="remove" data-at="${at}" data-stop="${escapeHtml(block.stopId || '')}" title="Take this stand out of the bar">✕</button>
             ${block.manual ? `<button class="mini-btn" data-tl="reset" data-at="${at}" data-stop="${escapeHtml(block.stopId || '')}" title="Back to the engine's own length">↺</button>` : ''}
         </div>`;
@@ -1098,16 +1128,22 @@ function timelineHtml(draft, routeKey, context, extras) {
         const gap = Math.max(0, Math.round(Number(next.startMinute)) - at);
         insertPoints.push({ at, stopId: part.toStopId || '', gap });
     });
-    const inserts = insertPoints.map(point => `<div class="hint small" style="display:flex;gap:6px;align-items:center;margin:2px 0;">
+    const rules = (extras.report && extras.report.rules) || {};
+    const insertDefaults = {
+        rest: 10,
+        lunch: Math.max(15, Number(rules.lunchMinMin) || 45),
+        special: Math.max(15, Number(rules.specialBreakMin) || 45)
+    };
+    const inserts = insertPoints.map(point => `<div class="hint small" style="display:flex;gap:6px;align-items:center;margin:2px 0;flex-wrap:wrap;">
             <span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:#fff;border:1px dashed #495057;"></span>
             <b>${escapeHtml(clockOf(point.at))}</b> ${point.gap > 0
                 ? `no stand (the ${point.gap}-min gap the engine left is unused)`
                 : 'no gap: the next run leaves at the same minute'}
-            <button class="mini-btn" data-tl="insert" data-at="${point.at}" data-stop="${escapeHtml(point.stopId)}" data-minutes="0" title="Insert a 5-minute stand here; the runs after it move">＋ insert stand</button>
+            ${['rest', 'lunch', 'special'].map(kind => `<button class="mini-btn" data-tl="insert" data-kind="${kind}" data-at="${point.at}" data-stop="${escapeHtml(point.stopId)}" data-minutes="${insertDefaults[kind]}" title="Insert a ${insertDefaults[kind]}-minute ${escapeHtml(TIMELINE_KIND[kind].label)} here; the runs after it move">＋ ${escapeHtml(TIMELINE_KIND[kind].label)}</button>`).join(' ')}
         </div>`).join('');
     const legend = [
         ['green / blue', 'the legs of the route'],
-        [TRIMMED_COLOUR, 'a run the S or E boundary shortened'],
+        [TRIMMED_COLOUR, 'a run the engine shortened (boundary, meal cut or short turn)'],
         [TIMELINE_KIND.lunch.colour, 'lunch'],
         [TIMELINE_KIND.special.colour, 'special break'],
         [TIMELINE_KIND.stand.colour, 'stand / rest between parts']
@@ -1395,6 +1431,25 @@ export function openDutyEditor(options = {}) {
     // One delegated handler per event, because refresh() replaces the body's innerHTML and
     // per-element listeners would vanish with it (the editorShell contract).
     const editField = (event) => {
+        // "What is this stand?" — a kind change keeps the length the planner already set, so turning
+        // a 45-min stand into a lunch does not silently change how long it is.
+        const kindAt = event.target && event.target.dataset ? event.target.dataset.tlKind : null;
+        if (kindAt != null && event.target.value) {
+            const at = Math.round(Number(kindAt));
+            const kind = event.target.value;
+            if (TIMELINE_KIND[kind]) {
+                const current = routeStands(draft, routeKey)
+                    .find(stand => Math.round(Number(stand.atMinute)) === at) || null;
+                writeStand(draft, routeKey, {
+                    atMinute: at,
+                    minutes: current ? current.minutes : Math.max(1, Number(event.target.dataset.minutes) || 0),
+                    stopId: current ? current.stopId : (event.target.dataset.stop || ''),
+                    kind
+                });
+                paintLive(ui.body, draft, context, extras);
+            }
+            return;
+        }
         const field = event.target.dataset ? event.target.dataset.field : null;
         if (!field) return;
         if (field === 'block-vehicle') {
@@ -1500,10 +1555,13 @@ export function openDutyEditor(options = {}) {
             const stopId = tlBtn.dataset.stop || '';
             const current = Number(tlBtn.dataset.minutes) || 0;
             const action = tlBtn.dataset.tl;
+            // ONE minute at a time: a stand is a planner's decision in minutes, not in fives.
             const minutes = action === 'remove' ? 0
                 : action === 'reset' ? null
-                : action === 'shrink' ? Math.max(0, current - 5)
-                : current + 5;
+                : action === 'insert' ? Math.max(1, current)
+                : action === 'shrink' ? Math.max(0, current - 1)
+                : current + 1;
+            const kind = tlBtn.dataset.kind || null;
             if (minutes == null) {
                 // Back to the engine's own length: the entry is dropped, not set to the gap, so a
                 // later timetable change is followed instead of frozen at today's gap.
@@ -1511,7 +1569,7 @@ export function openDutyEditor(options = {}) {
                 const list = Array.isArray(all[routeKey]) ? all[routeKey] : [];
                 all[routeKey] = list.filter(stand => Math.round(Number(stand.atMinute)) !== at);
             } else {
-                writeStand(draft, routeKey, { atMinute: at, minutes, stopId });
+                writeStand(draft, routeKey, { atMinute: at, minutes, stopId, kind });
             }
             paintLive(ui.body, draft, context, extras);
             return;

@@ -349,6 +349,38 @@ const PAYLOAD_MIGRATIONS = {
             payload.dutyRules.manualStands = {};
         }
         return payload;
+    },
+    // v27 -> v28: a stand length may also say WHAT the planner made it — a gap rest, a lunch or a
+    // special break — because the timeline lets a planner add one of those where the engine placed
+    // nothing. The length is unchanged; an entry that carries no kind keeps the engine's own, so
+    // every v27 stand reads exactly as it did. No timetable, block or duty number moves.
+    27: (payload) => {
+        if (!payload || typeof payload !== 'object') return payload;
+        const rules = payload.dutyRules;
+        const map = rules && typeof rules === 'object' && !Array.isArray(rules) ? rules.manualStands : null;
+        if (!map || typeof map !== 'object' || Array.isArray(map)) return payload;
+        const kinds = new Set(['stand', 'rest', 'lunch', 'special']);
+        for (const key of Object.keys(map)) {
+            if (!Array.isArray(map[key])) { delete map[key]; continue; }
+            const clean = [];
+            for (const entry of map[key]) {
+                if (!entry || typeof entry !== 'object') continue;
+                const atMinute = Math.round(Number(entry.atMinute));
+                const minutes = Math.round(Number(entry.minutes));
+                if (!Number.isFinite(atMinute) || !Number.isFinite(minutes)) continue;
+                const stand = {
+                    atMinute,
+                    minutes: Math.max(0, Math.min(240, minutes)),
+                    stopId: typeof entry.stopId === 'string' ? entry.stopId : ''
+                };
+                if (kinds.has(entry.kind)) stand.kind = entry.kind;
+                clean.push(stand);
+            }
+            clean.sort((a, b) => a.atMinute - b.atMinute);
+            if (clean.length) map[key] = clean;
+            else delete map[key];
+        }
+        return payload;
     }
 };
 
@@ -753,8 +785,8 @@ export function normalizeDutyRules(raw, allowedStopIds = null) {
         //    the owner's default (the end stops of each route); an array is a legacy flat list; a
         //    per-route map keeps each route's own list, including an explicit empty one.
         restStops: restStopsForSave(rules.restStops, known),
-        // 4. The SHIFT PLANNER's stand lengths (schema 27). A per-route map of
-        //    { atMinute, minutes, stopId } — the planner's own lengths for the stands the engine
+        // 4. The SHIFT PLANNER's stand lengths (schema 27, kinds since 28). A per-route map of
+        //    { atMinute, minutes, stopId, kind? } — the planner's own lengths for the stands the engine
         //    places, and any stand inserted where the runs leave no gap. They are stored BESIDE the
         //    engine's plan, not folded into it: `dutyReport()` still derives the duty from the
         //    timetable, and the timeline paints the two apart.
@@ -914,6 +946,8 @@ function normalizeRouteStopDwell(payload) {
 
 // The planner's stand lengths, per route. Empty means "never touched", and an absent route key is
 // the same thing — so a workspace that never opened the timeline saves no extra bytes.
+const MANUAL_STAND_KINDS = new Set(['stand', 'rest', 'lunch', 'special']);
+
 function manualStandsForSave(raw) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
     const out = {};
@@ -935,7 +969,11 @@ function manualStandsForSave(raw) {
             // they set. `known` is deliberately not applied here, unlike the relief and rest stops,
             // whose whole meaning is being a stop.
             const stopId = typeof entry.stopId === 'string' ? entry.stopId.trim() : '';
-            byMinute.set(atMinute, { atMinute, minutes, stopId });
+            const clean = { atMinute, minutes, stopId };
+            // schema 28: WHAT the planner made this stand (a gap rest, a lunch, a special break).
+            // Absent means "keep the engine's own kind", which is how every v27 stand reads.
+            if (MANUAL_STAND_KINDS.has(entry.kind)) clean.kind = entry.kind;
+            byMinute.set(atMinute, clean);
         }
         const clean = [...byMinute.values()].sort((a, b) => a.atMinute - b.atMinute);
         if (clean.length) out[String(key)] = clean;

@@ -939,7 +939,10 @@ export function buildRuns(route, service, options = {}) {
             // this, shifting a later leg for a lunch also moves the earlier leg's last stop, so the
             // run's endMinute and its own stop list disagree and the stand disappears from the duty.
             const times = full.slice(startIndex, endIndex + 1).map(stop => ({ ...stop }));
-            makeRun(times, startIndex, endIndex, tripIndex);
+            // A hand-written timetable may start or finish a run away from the route's own first
+            // and last stop. That is a partial run the planner typed, and the timeline must say so.
+            const partial = !generated && (startIndex > 0 || endIndex < refs.length - 1);
+            makeRun(times, startIndex, endIndex, tripIndex, partial ? { partial: true } : {});
         }
     });
     // PEAK-ONLY SHORT TURNS. A segment band is a promise about THAT segment, not the whole route.
@@ -1159,6 +1162,10 @@ function trimRunStart(run, atIndex) {
     const times = run.stopTimes.slice(atIndex);
     const legs = run.legMinutes.slice(atIndex);
     const km = (Array.isArray(run.legKm) ? run.legKm : []).slice(atIndex);
+    // A boundary cut is the ONLY reason a run is painted yellow on the timeline: record it on the
+    // run itself, so a run that happens to start mid-route for another reason is not called
+    // "shortened". (A generated leg of a loop starts at an end stop, not at S, and is a full run.)
+    run.startTrimmed = true;
     run.stopTimes = times;
     run.legMinutes = legs;
     run.legKm = km;
@@ -1173,6 +1180,7 @@ function trimRunEnd(run, atIndex, route) {
     const times = run.stopTimes.slice(0, atIndex + 1);
     const legs = run.legMinutes.slice(0, atIndex);
     const km = (Array.isArray(run.legKm) ? run.legKm : []).slice(0, atIndex);
+    run.endTrimmed = true;
     run.stopTimes = times;
     run.legMinutes = legs;
     run.legKm = km;
@@ -1399,6 +1407,13 @@ function partOf(run, fromIndex, toIndex, options = {}) {
         // The stand is at the ARRIVAL, even when the piece itself starts after it (a mid-route
         // rest: the first part ends at the arrival and the second leaves after the rest).
         restAtMinute: fromIndex > 0 ? from.arriveMinute : null,
+        // Yellow is a CUT, not a shape: a part is shortened only when the run under it was cut at a
+        // boundary (or when the run is a peak short turn / a hand-written partial run). A generated
+        // leg of a loop that starts at an end stop is a whole run and keeps its leg colour.
+        startTrimmed: fromIndex === 0 && run.startTrimmed === true,
+        endTrimmed: toIndex === times.length - 1 && run.endTrimmed === true,
+        shortTurn: run.shortTurn === true,
+        partial: run.partial === true,
         timeline
     };
 }
@@ -2841,7 +2856,9 @@ function splitRunForMeal(route, run, stopIndex, addMinutes) {
         stopTimes: headTimes,
         legMinutes: headLegs,
         legKm: headKm,
-        mealCut: 'head'
+        mealCut: 'head',
+        // The head ends at a stop the bus only passes, not at its own end stop: it IS shortened.
+        endTrimmed: true
     };
     const tail = {
         ...run,
@@ -2858,7 +2875,8 @@ function splitRunForMeal(route, run, stopIndex, addMinutes) {
         stopTimes: tailTimes,
         legMinutes: tailLegs,
         legKm: tailKm,
-        mealCut: 'tail'
+        mealCut: 'tail',
+        startTrimmed: true
     };
     return [head, tail];
 }
@@ -3063,6 +3081,100 @@ function planGeneratedBreaks(runs, limits, route = null, prebuiltBlocks = null, 
  * run may begin, not where one may finish. An end stop without the ending mark is a turn-around,
  * not a place to cut the service short.
  */
+/**
+ * The shift clock a block would carry if one driver worked it: everything between sign-on and
+ * sign-off EXCEPT the stands that are long enough to be a rest between parts (and the lunch, which
+ * buildDuties() removes separately). This is the same arithmetic buildDuties() uses (`workedSpanMin =
+ * span - rests`), so a repair made here is measured by the clock that will judge it.
+ */
+function blockShiftMinutes(block, resetMin = CONTINUOUS_RESET_MIN) {
+    const runs = Array.isArray(block && block.runs) ? block.runs : [];
+    let minutes = 0;
+    for (let i = 0; i < runs.length; i++) {
+        minutes += Number(runs[i].driveMinutes) || 0;
+        if (i === 0) continue;
+        const gap = Number(runs[i].startMinute) - Number(runs[i - 1].endMinute);
+        if (gap < resetMin) minutes += Math.max(0, gap);
+    }
+    return minutes;
+}
+
+/**
+ * REPLACE DAYTIME DRIVING WITH A GAP REST, NOT A VIOLATION (owner, 2026-12-04).
+ *
+ * A fixed-fleet day cannot add a bus and a route with no relief point cannot hand a bus over, so a
+ * block whose shift clock runs past maxShift used to end as a red violation. The owner's answer: the
+ * engine may CUT THE MIDDLE OF THE DAY — take the runs nearest midday out of this bus's day, so the
+ * driver is off duty for that stretch — and it must say so. A stand alone cannot do it: a longer
+ * stand is already excluded from the shift clock, so only removing work shortens it.
+ *
+ * The rules of the cut:
+ *   - only MIDDLE runs: the first and last stay, so the service span the planner asked for is not
+ *     quietly shortened at its ends;
+ *   - the hole left behind is a REST, so it is bounded by maxRestBetweenPartsMin (a longer pause is
+ *     two duties, not one longer one);
+ *   - the bus must be standing at a REST stop where the hole begins, because that is where the owner
+ *     allows a split shift to pause;
+ *   - runs are removed until the shift clock fits, bounded by the block's own length;
+ *   - the daily-driving clock is NOT touched by this: a rest cannot un-drive a minute, so a block
+ *     over its driving limit remains a relief/vehicle problem and the report says so.
+ */
+export function cutRunsForShiftClock(blocks, limits, route, routeKey = null) {
+    const list = Array.isArray(blocks) ? blocks : [];
+    const restStops = route ? new Set(restStopsInForce(route, limits, routeKey)) : new Set();
+    const cap = Math.max(0, Number(limits.maxRestBetweenPartsMin) || 0);
+    const maxShift = Number(limits.maxShiftMin);
+    const out = { blocks: 0, runs: 0, minutes: 0, stops: [], fromMinute: null, toMinute: null };
+    if (!(cap > 0) || !(maxShift > 0)) return out;
+    const reset = CONTINUOUS_RESET_MIN;
+    for (const block of list) {
+        const runs = Array.isArray(block.runs) ? block.runs : [];
+        if (runs.length < 3) continue;
+        if (!(blockShiftMinutes(block, reset) > maxShift)) continue;
+        const initialLength = runs.length;
+        let guard = 0;
+        while (blockShiftMinutes(block, reset) > maxShift && guard++ < 64) {
+            const middle = (Number(block.startMinute) + Number(block.endMinute)) / 2;
+            // A bus cannot be teleported: taking ONE leg out of a two-way day would leave the next
+            // run starting at the other end. Cut a whole OUT-AND-BACK (or a loop run), so the bus
+            // ends where it began, and the hole is a stand at ONE stop — the rest stop it rests at.
+            let pick = null;
+            for (let i = 1; i < runs.length - 2; i++) {
+                const first = runs[i];
+                const second = runs[i + 1];
+                const returns = String(second.endStopId) === String(first.startStopId)
+                    && String(second.startStopId) === String(first.endStopId);
+                const loopRun = String(first.startStopId) === String(first.endStopId);
+                if (!returns && !loopRun) continue;
+                const stopId = String(runs[i - 1].endStopId || '');
+                if (String(first.startStopId) !== stopId) continue;
+                if (restStops.size && !restStops.has(stopId)) continue;
+                const last = loopRun ? i : i + 1;
+                const hole = Number(runs[last + 1].startMinute) - Number(runs[i - 1].endMinute);
+                if (!(hole > 0) || hole > cap) continue;
+                const distance = Math.abs(Number(first.startMinute) - middle);
+                if (!pick || distance < pick.distance) pick = { index: i, stopId, hole, distance, count: loopRun ? 1 : 2 };
+            }
+            if (!pick) break;
+            const removed = runs.splice(pick.index, pick.count);
+            for (const run of removed) {
+                out.runs += 1;
+                out.minutes += Number(run.driveMinutes) || 0;
+                const from = Number(run.startMinute);
+                const to = Number(run.endMinute);
+                if (out.fromMinute == null || from < out.fromMinute) out.fromMinute = from;
+                if (out.toMinute == null || to > out.toMinute) out.toMinute = to;
+            }
+            if (!out.stops.includes(pick.stopId)) out.stops.push(pick.stopId);
+        }
+        if (runs.length < initialLength) {
+            out.blocks += 1;
+            recomputeBlock(block, route);
+        }
+    }
+    return out;
+}
+
 function cutFinalRunAtCompliantBoundary(block, route, limits) {
     const runs = block && Array.isArray(block.runs) ? block.runs : [];
     if (!runs.length) return null;
@@ -3123,6 +3235,7 @@ function cutFinalRunAtCompliantBoundary(block, route, limits) {
     lastRun.stopTimes = keptTimes;
     lastRun.legMinutes = keptLegs;
     lastRun.legKm = keptKm;
+    lastRun.endTrimmed = true;
     block.distanceKm = runs.reduce((sum, run) => sum + (Number(run && run.distanceKm) || 0), 0);
     block.endMinute = lastRun.endMinute;
     block.endStopId = lastRun.endStopId;
@@ -3726,7 +3839,10 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
     // Headway and fleet are GENERATED services: the duty engine may move a departure later to make
     // a legal lunch, because there is no hand-written timetable to contradict. A full timetable is
     // the planner's own text; it is never moved here, only judged below.
-    let autoBreak = { placed: 0, rests: 0, cuts: 0, cutStops: [], blocks: null };
+    let autoBreak = {
+        placed: 0, rests: 0, cuts: 0, cutStops: [], blocks: null,
+        shiftCuts: 0, shiftCutMin: 0, shiftCutStops: [], shiftCutFrom: null, shiftCutTo: null
+    };
     let blocks = null;
     let serviceSplits = 0;
     const serviceNotes = [];
@@ -3751,7 +3867,9 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
             serviceNotes.push(...service.notes);
         }
         built.runs = blocks.flatMap(block => block.runs).sort(runOrder);
-        autoBreak = planGeneratedBreaks(built.runs, limits, route, blocks, options.routeKey);
+        // The planner returns its own { runs, placed, rests, cuts }, so MERGE: the report's own
+        // bookkeeping (the shift-cut figures) must survive the first planning pass.
+        autoBreak = { ...autoBreak, ...planGeneratedBreaks(built.runs, limits, route, blocks, options.routeKey) };
         built.runs = autoBreak.runs;
     }
     const latestEndMinute = built.serviceMode !== 'timetable' && built.serviceSpan && Number.isFinite(built.serviceSpan[1])
@@ -3791,6 +3909,24 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
     // lengthen a tail past the shift limit, so split again and repeat, bounded.
     if (built.serviceMode !== 'timetable') {
         for (let pass = 0; pass < 4; pass++) {
+            // A day that cannot fit its SHIFT clock is repaired FIRST, so the meal pass below sees
+            // the cut day and re-places its lunch in the rest the cut left, instead of losing the
+            // meal together with the removed run.
+            let cutNow = null;
+            if (options.shiftCuts === true) {
+                cutNow = cutRunsForShiftClock(blocks, limits, route, options.routeKey);
+                autoBreak.shiftCuts += cutNow.runs;
+                autoBreak.shiftCutMin += cutNow.minutes;
+                for (const stopId of cutNow.stops) {
+                    if (!autoBreak.shiftCutStops.includes(stopId)) autoBreak.shiftCutStops.push(stopId);
+                }
+                if (cutNow.fromMinute != null) {
+                    autoBreak.shiftCutFrom = autoBreak.shiftCutFrom == null
+                        ? cutNow.fromMinute : Math.min(autoBreak.shiftCutFrom, cutNow.fromMinute);
+                    autoBreak.shiftCutTo = autoBreak.shiftCutTo == null
+                        ? cutNow.toMinute : Math.max(autoBreak.shiftCutTo, cutNow.toMinute);
+                }
+            }
             const planned = planGeneratedBreaks(built.runs, limits, route, blocks, options.routeKey);
             built.runs = planned.runs;
             blocks = planned.blocks;
@@ -3800,7 +3936,7 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
             for (const stopId of Array.isArray(planned.cutStops) ? planned.cutStops : []) {
                 if (!autoBreak.cutStops.includes(stopId)) autoBreak.cutStops.push(stopId);
             }
-            let changed = planned.placed > 0 || planned.rests > 0;
+            let changed = planned.placed > 0 || planned.rests > 0 || Boolean(cutNow && cutNow.runs);
             const again = splitBlocksForRelief(blocks, limits, {
                 serviceMode: built.serviceMode,
                 mealAware: restAware,
@@ -3844,6 +3980,22 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
                 + autoBreak.cutStops.join(', ') + ': the bus stands there mid-run and each cut leaves '
                 + 'two shortened runs, painted yellow on the timeline');
         }
+    }
+    // A shift that is still too long (a fixed fleet, or nowhere to hand the bus over) is made legal
+    // by REST, not reported: extend the stand at a rest stop nearest midday by the excess, and move
+    // the rest of the block later. This runs AFTER the meal and split passes, so a day that another
+    // vehicle can cover is never padded.
+    // The cut is a PLANNER'S DECISION, so it is opt-in for the screens that plan a route's day
+    // (`shiftCuts: true`): a bulk read-out that has no one looking at it still reports the overlong
+    // shift rather than cancelling service. The panel says what was taken out, and when.
+    if (autoBreak.shiftCuts) {
+        relief.notes.push('the shift clock was over ' + limits.maxShiftMin + ' min, so the engine took '
+            + autoBreak.shiftCuts + ' run' + (autoBreak.shiftCuts === 1 ? '' : 's')
+            + ' out of the middle of the day'
+            + (autoBreak.shiftCutFrom != null
+                ? ' (' + clockText(autoBreak.shiftCutFrom) + '–' + clockText(autoBreak.shiftCutTo) + ')' : '')
+            + ' and left a rest at ' + autoBreak.shiftCutStops.join(', ')
+            + ': a deliberate cut to the daytime service, not a violation');
     }
     // Re-apply the vehicle-day marks after every split and meal move. A block created later in the
     // pipeline must still begin at a declared STARTING boundary and finish at an ENDING one; doing
@@ -4068,6 +4220,14 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
         // timetable mode by definition: that mode is judged, never edited.
         autoBreaksPlaced: autoBreak.placed,
         autoRestsPlaced: autoBreak.rests,
+        // How many runs the engine had to TAKE OUT of the middle of a day to bring the SHIFT clock
+        // under maxShift, their driving minutes, the rest they left and where. This is a real cut to
+        // the daytime service and the report says so; the plan is legal because of it.
+        shiftCuts: autoBreak.shiftCuts,
+        shiftCutMin: autoBreak.shiftCutMin,
+        shiftCutStops: autoBreak.shiftCutStops.slice(),
+        shiftCutWindow: autoBreak.shiftCutFrom == null ? null
+            : { fromMinute: autoBreak.shiftCutFrom, toMinute: autoBreak.shiftCutTo },
         // How many meals needed a run CUT at a rest stop the bus only passes through, and where. A
         // cut leaves two shortened runs (yellow on the timeline); zero on a day whose rest stops are
         // places the bus already stands at.

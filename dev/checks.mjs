@@ -547,14 +547,18 @@ check('a stand length is saved with the rules, migrates additively, and never re
                 { atMinute: 392, minutes: 35, stopId: 'sB' },
                 { atMinute: 392, minutes: 20, stopId: 'sB' },   // a second answer for the same minute
                 { atMinute: 500, minutes: -5, stopId: 'sB' },   // impossible: dropped, not repaired
-                { atMinute: 640, minutes: 0, stopId: '' }       // "take this stand out" is an ANSWER
+                { atMinute: 640, minutes: 0, stopId: '' },      // "take this stand out" is an ANSWER
+                { atMinute: 700, minutes: 45, stopId: 'sA', kind: 'lunch' },    // schema 28: what it is
+                { atMinute: 720, minutes: 30, stopId: 'sA', kind: 'nonsense' }  // unknown kind is dropped
             ],
             'opA||route2': []
         }
     });
     assert.deepEqual(rules.manualStands[key], [
         { atMinute: 392, minutes: 20, stopId: 'sB' },
-        { atMinute: 640, minutes: 0, stopId: '' }
+        { atMinute: 640, minutes: 0, stopId: '' },
+        { atMinute: 700, minutes: 45, stopId: 'sA', kind: 'lunch' },
+        { atMinute: 720, minutes: 30, stopId: 'sA' }
     ], JSON.stringify(rules.manualStands));
     assert.ok(!('opA||route2' in rules.manualStands), 'a route with no lengths stores no empty list');
 
@@ -570,6 +574,24 @@ check('a stand length is saved with the rules, migrates additively, and never re
     assert.deepEqual(from26.dutyRules.manualStands, {}, 'an old rules block gains an empty map');
     const untouched = migrateWorkspacePayload({ schemaVersion: 26, operators: {} });
     assert.ok(!('dutyRules' in untouched), 'a workspace that never opened the panel gains no rules block');
+
+    // v27 -> v28 is ADDITIVE inside the list: a length may say what the planner made it, and an entry
+    // that does not is still just a length (the engine's own kind). Unknown keys are dropped.
+    const from27 = migrateWorkspacePayload({
+        schemaVersion: 27, operators: {},
+        dutyRules: {
+            manualStands: {
+                'opA||r': [
+                    { atMinute: 392, minutes: 35, stopId: 'sB', kind: 'lunch', junk: 1 },
+                    { atMinute: 500, minutes: 10, stopId: 'sB' }
+                ]
+            }
+        }
+    });
+    assert.deepEqual(from27.dutyRules.manualStands['opA||r'], [
+        { atMinute: 392, minutes: 35, stopId: 'sB', kind: 'lunch' },
+        { atMinute: 500, minutes: 10, stopId: 'sB' }
+    ], JSON.stringify(from27.dutyRules.manualStands));
     state.dutyRules = null;
     return 'duplicates collapsed, impossible lengths dropped, 0 kept as an answer · saved and reloaded · v26 additive';
 });

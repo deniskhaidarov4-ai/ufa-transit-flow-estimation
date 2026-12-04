@@ -23,8 +23,9 @@
 //   * a run is GREEN on one leg and BLUE on the next — a leg is a direction of travel, and on a
 //     closed loop (every run starts and ends at the same stop) the legs are the successive trips, so
 //     the bar alternates and a reader can count circuits;
-//   * a run that does not run from a declared S boundary to a declared E boundary is YELLOW: it is a
-//     short-turn or a run the boundaries shortened;
+//   * a run the ENGINE SHORTENED is YELLOW: a boundary trim, a service-end cut, a meal cut, or a
+//     deliberate peak short turn. A full generated leg keeps its leg colour even when it starts at
+//     an end stop rather than at a declared S boundary — a loop's legs are whole runs;
 //   * lunch RED, special break ORANGE, an ordinary stand or rest between parts AMBER, and a stand the
 //     planner inserted is outlined rather than filled, because the timetable has no room for it.
 
@@ -53,12 +54,6 @@ function stopPositions(route) {
     return order;
 }
 
-function boundarySets(route) {
-    const starts = new Set((Array.isArray(route && route.startBoundaries) ? route.startBoundaries : []).map(String));
-    const ends = new Set((Array.isArray(route && route.endBoundaries) ? route.endBoundaries : []).map(String));
-    return { starts, ends };
-}
-
 function clockText(minute) {
     const m = Math.round(Number(minute) || 0);
     return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(((m % 60) + 60) % 60).padStart(2, '0');
@@ -70,9 +65,10 @@ function clockText(minute) {
  * `duty` is a `dutyReport().duties[]` entry. `options`:
  *   spanStart / spanEnd  the route's service span, in minutes; the bar is CLAMPED to it;
  *   route                for the stop order and the declared S/E boundaries;
- *   manual               { [atMinute]: minutes } — the planner's stored stand lengths, keyed by the
- *                        minute the stand begins. 0 means "take it out"; a key at a minute where two
- *                        runs leave no gap INSERTS a stand there;
+ *   manual               { [atMinute]: minutes } or { [atMinute]: { minutes, kind } } — the planner's
+ *                        stored stand lengths, keyed by the minute the stand begins. 0 means "take it
+ *                        out"; a key at a minute where two runs leave no gap INSERTS a stand there.
+ *                        `kind` ('rest' | 'lunch' | 'special') re-labels the stand the planner chose;
  *   runs                 optional map/array of the report's runs, for the trip index.
  *
  * Returns { start, end, spanStart, spanEnd, blocks, draft, totals, draftTotals, outside, warnings }.
@@ -82,8 +78,20 @@ export function buildDutyTimeline(duty, options = {}) {
     const spanEnd = Number.isFinite(Number(options.spanEnd)) ? Math.round(Number(options.spanEnd)) : null;
     const route = options.route || null;
     const positions = stopPositions(route);
-    const { starts, ends } = boundarySets(route);
     const manual = options.manual && typeof options.manual === 'object' ? options.manual : {};
+    // A stored length may carry a KIND ("make this one a lunch"), and a bare number is the older
+    // shape: accept both, because a workspace saved before the kind existed must still load.
+    const manualEntry = (key) => {
+        const raw = manual[String(key)];
+        if (raw === undefined || raw === null) return null;
+        if (typeof raw === 'object') {
+            return {
+                minutes: Math.max(0, num(raw.minutes)),
+                kind: TIMELINE_KIND[raw.kind] ? raw.kind : null
+            };
+        }
+        return { minutes: Math.max(0, num(raw)), kind: null };
+    };
     const parts = Array.isArray(duty && duty.parts) ? duty.parts.slice() : [];
     const declaredBreaks = Array.isArray(duty && duty.breaks) ? duty.breaks : [];
     const warnings = [];
@@ -108,11 +116,11 @@ export function buildDutyTimeline(duty, options = {}) {
     const end = spanEnd == null ? lastEnd : Math.min(spanEnd, lastEnd);
     const window = Math.max(1, end - start);
     const pct = (minute) => Math.max(0, Math.min(100, ((num(minute) - start) / window) * 100));
-    const trimmedAt = (fromStopId, toStopId) => {
-        const from = String(fromStopId || '');
-        const to = String(toStopId || '');
-        return (starts.size > 0 && !starts.has(from)) || (ends.size > 0 && !ends.has(to));
-    };
+    // YELLOW MEANS CUT, NOT SHAPE (owner, 2026-12-04). A run is shortened only when the engine
+    // actually cut it: a boundary trim, a service-end cut, a meal cut, or a deliberate peak short
+    // turn / partial hand-written run. A generated leg that starts at an end stop instead of S is a
+    // WHOLE run of the route and keeps its leg colour — painting every leg of a loop yellow was the
+    // bug this replaces.
 
     const engineBlocks = [];
     const draftBlocks = [];
@@ -127,9 +135,12 @@ export function buildDutyTimeline(duty, options = {}) {
         const partStart = num(part.startMinute);
         const partEnd = num(part.endMinute);
         const minutes = Math.max(0, partEnd - partStart);
-        const trimmed = trimmedAt(from, to);
         const sameStop = from === to || positions.get(from) === positions.get(to);
         const run = runsById.get(String(part.runId || ''));
+        const trimmed = Boolean(part.startTrimmed === true || part.endTrimmed === true
+            || part.shortTurn === true || part.partial === true
+            || (run && (run.startTrimmed === true || run.endTrimmed === true
+                || run.shortTurn === true || run.partial === true)));
         const legKey = sameStop
             ? (tripTurn++ % 2 === 0 ? 'out' : 'back')
             : (positions.get(from) < positions.get(to) ? 'out' : 'back');
@@ -148,6 +159,7 @@ export function buildDutyTimeline(duty, options = {}) {
             leg: legKey,
             trimmed,
             label: `Run ${part.runId || index + 1} · ${minutes} min`,
+            spanText: clockText(partStart) + '–' + clockText(partEnd),
             fromStopId: from,
             toStopId: to,
             tripIndex: run && run.tripIndex != null ? run.tripIndex : null,
@@ -180,12 +192,13 @@ export function buildDutyTimeline(duty, options = {}) {
         // length saved before this rule existed is not silently dropped.
         const atMinute = gapStart;
         const stopId = (declared && declared.afterStopId) || part.toStopId || '';
-        const askedAt = manual[String(gapStart)] !== undefined
-            ? manual[String(gapStart)]
-            : (declared ? manual[String(num(declared.atMinute))] : undefined);
-        const manualMinutes = askedAt === undefined ? null : Math.max(0, num(askedAt));
+        const askedAt = manualEntry(gapStart)
+            || (declared ? manualEntry(num(declared.atMinute)) : null);
+        const manualMinutes = askedAt ? askedAt.minutes : null;
         const requested = manualMinutes == null ? gap : manualMinutes;
-        const kind = declared && TIMELINE_KIND[declared.kind] ? declared.kind : 'stand';
+        // A kind the planner chose wins over the engine's own; a bare length keeps the engine's.
+        const kind = (askedAt && askedAt.kind)
+            || (declared && TIMELINE_KIND[declared.kind] ? declared.kind : 'stand');
 
         // NOTHING THERE IN THE ENGINE. A gap of zero has no stand and no width; the planner may still
         // put one in, and that is the whole point of the insert control. It exists only in the draft.
@@ -210,6 +223,7 @@ export function buildDutyTimeline(duty, options = {}) {
                     leftPct: pct(partEnd + shift),
                     widthPct: Math.max(0.4, (requested / window) * 100),
                     colour: TIMELINE_KIND[kind].colour,
+                    spanText: clockText(partEnd + shift) + '–' + clockText(partEnd + shift + requested),
                     label: TIMELINE_KIND[kind].label + ' ' + requested + ' min (inserted)'
                 });
                 warnings.push('the ' + TIMELINE_KIND[kind].label + ' inserted at ' + clockText(atMinute)
@@ -240,6 +254,7 @@ export function buildDutyTimeline(duty, options = {}) {
             leftPct: pct(gapStart),
             widthPct: Math.max(0.4, (engineShown / window) * 100),
             colour: TIMELINE_KIND[kind].colour,
+            spanText: clockText(gapStart) + '–' + clockText(gapStart + engineShown),
             label: TIMELINE_KIND[kind].label + ' ' + engineShown + ' min',
             editable: true
         });
@@ -263,6 +278,7 @@ export function buildDutyTimeline(duty, options = {}) {
             leftPct: pct(partEnd + shift),
             widthPct: Math.max(0.4, (requested / window) * 100),
             colour: TIMELINE_KIND[kind].colour,
+            spanText: clockText(partEnd + shift) + '–' + clockText(partEnd + shift + requested),
             label: TIMELINE_KIND[kind].label + ' ' + requested + ' min'
         });
         if (overhang > 0) {
