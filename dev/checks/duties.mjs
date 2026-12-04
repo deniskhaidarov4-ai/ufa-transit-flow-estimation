@@ -536,18 +536,27 @@ check('a generated block starts at S and ends at E without inventing an S-to-E r
     });
 });
 
-check('a rest longer than 180 min is TWO duties, and the report says so', () => {
-    const blocks = [
+check('a rest longer than 180 min joins no two drivers, but is one driver resting with the bus at any length', () => {
+    // TWO VEHICLES: a 200-min gap is not one shift, so the report keeps them apart and says why. This
+    // is what the 180-min rule governs - welding a change of driver/vehicle, not the same seat.
+    const two = plan([
         makeBlock('B1', 'V1', [makeRun('R1', 360, 200)]),
-        makeBlock('B2', 'V1', [makeRun('R2', 760, 200)])      // 200-min gap
-    ];
-    const report = plan(blocks);
-    assert.equal(report.duties.length, 2, 'a 200-min gap between parts is not one shift');
-    assert.equal(report.duties.every(duty => duty.blockIds.length === 1), true);
-    assert.ok(/over the 180-min rest between parts/.test(notesOf(report)),
-        'the note names the rest rule: ' + notesOf(report));
-    assert.ok(/two duties/.test(notesOf(report)), 'and it says two duties');
-    return '200-min gap -> 2 duties';
+        makeBlock('B2', 'V2', [makeRun('R2', 760, 200)])
+    ]);
+    assert.equal(two.duties.length, 2, 'a 200-min gap before a change of bus is not one shift');
+    assert.ok(/over the 180-min rest between parts/.test(notesOf(two)),
+        'the note names the rest rule: ' + notesOf(two));
+    assert.ok(/two duties/.test(notesOf(two)), 'and it says two duties');
+    // ONE BUS: the same 200-min gap is the same driver resting with the same vehicle. It is off-duty
+    // at any length (a long midday gap rest is exactly this), so it is one shift and does not count.
+    const one = plan([
+        makeBlock('B1', 'V1', [makeRun('R1', 360, 200)]),
+        makeBlock('B2', 'V1', [makeRun('R2', 760, 200)])
+    ]);
+    assert.equal(one.duties.length, 1, 'one driver, one bus: the long rest is a rest between parts');
+    assert.equal(one.duties[0].rests[0].minutes, 200, 'and the rest is reported at its full length');
+    assert.equal(Math.round(one.duties[0].shiftMin), 400, 'the rest does not count towards the shift clock');
+    return 'two buses: 2 duties · one bus: 1 duty, 200-min rest, 400-min clock';
 });
 
 check('the same bus welds across a block boundary with no relief stop and no handover', () => {
@@ -1234,14 +1243,11 @@ check('the SHIFT PLANNER asks for the repair: a 13-hour fixed-fleet day plans le
     assert.ok(planned.shiftCutMin > 0, 'the driving it took out is counted');
     assert.ok(planned.shiftCutWindow && planned.shiftCutWindow.fromMinute < planned.shiftCutWindow.toMinute,
         'and the window it left is named');
-    // The cut stops when the working clock fits; the duty clock may still sit inside the 60-min
-    // legal-exception tolerance (a 10-min stand is on duty, a lunch is not). That is a legal plan,
-    // reported yellow - never a shift over the ceiling itself.
-    assert.ok(planned.duties.every(duty => duty.shiftMin <= 600 + 60),
-        'no duty is over the shift clock plus the legal-exception tolerance any more: '
+    // The cut keeps taking runs until the DUTY's own clock is under the limit, not merely inside
+    // the legal-exception tolerance: a 10-min stand is on duty just as it is for the duty clock.
+    assert.ok(planned.duties.every(duty => duty.shiftMin <= 600),
+        'no duty is over the shift clock any more: '
         + planned.duties.map(duty => Math.round(duty.shiftMin)).join(','));
-    assert.ok(planned.duties.every(duty => duty.shiftMin <= 600) || planned.exceptions.length > 0,
-        'a duty inside the tolerance is reported as the exception it is');
     assert.ok(planned.verdict.notes.some(note => /middle of the day/.test(note)),
         'the plan says what it took out: ' + planned.verdict.notes.join(' | '));
     // WHAT THE CUT COSTS: the widest gap between two departures at one stop, 10:00–16:00. The cut is

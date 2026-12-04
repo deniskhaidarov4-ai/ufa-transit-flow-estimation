@@ -36,7 +36,7 @@ resolve. Where history and this file disagree, this file wins.
 |---|---|---|
 | Production Space | `951e18e` | 24 |
 | dev Space (auto-deployed from GitHub `dev`) | the latest `dev` push — the Action redeploys it | 28 |
-| GitHub `dev` / local `dev` | this commit (on top of `92d50dd`: fleet default, then gap rests for long days and E-boundary endings) | 28 |
+| GitHub `dev` / local `dev` | this commit (on top of `92d50dd` and `93ba9d1`: fleet default, gap rests, E-boundary endings, then the rest rule and the duty-clock cut) | 28 |
 | GitHub `main` / local `main` | `df5851b` | 26 — one promotion behind `dev` |
 
 `SCHEMA_VERSION` lives in `state.js`. The last release tag is **`v2.4.2`** at `82eb4a1`; production
@@ -117,11 +117,24 @@ middle runs out whenever the shift clock is over `maxShiftMin`, even when the on
 offers is longer than `maxRestBetweenPartsMin` — on a long cycle (100-min trips) every candidate hole
 is 220–300 min, and refusing those left 815-minute driving days standing. The hole is a rest at a rest
 stop: it is off-duty, so the shift clock does not count it, and the report names the window. The loop
-bound now includes a three-run day's middle run. The service-end trim runs BEFORE the cut (when the
+bound now includes a three-run day's middle run, and the cut's clock is the DUTY's own: a 10-minute
+stand is on duty for both (`blockShiftMinutes()` counts a gap of exactly the reset length, matching
+`workedSpanMin = span − (gaps > 10)`), so the cut keeps taking runs until `duty.shiftMin` is under
+`maxShiftMin` instead of stopping inside the 60-min tolerance. On the baseline the longest duty is
+now 581 min, not 635. The service-end trim runs BEFORE the cut (when the
 screen asks for cuts), so the cut never removes work next to a last run the trim would delete — that
 combination emptied a whole route's day while the report said `ok`. A cut is drawn on the timeline as
 a **gap rest** in its own purple (`TIMELINE_KIND['shift-cut']`, `#6f42c1`), labelled and not editable,
 with a legend entry; it is not painted as an ordinary stand.
+
+**180 min is the cap on a rest before a CHANGE, not on one driver's own pause.** A gap inside one
+bus's day is the same driver waiting with the same vehicle, so it is off-duty at any length and the
+shift clock does not count it — that is what makes a 306-min midday gap rest legal on one shift.
+`maxRestBetweenPartsMin` still governs whether the engine will WELD two separate duties (a change of
+driver/bus) into one shift: a longer gap there is reported as two duties. The weld now applies the cap
+to `!sameBus` only, which is what the rule text says, and the rule row's verdict states both halves.
+`dev/checks/duties.mjs` pins them: two buses with a 200-min gap are two duties; one bus with the same
+gap is one duty, a 200-min rest and a 400-min clock.
 
 **A generated day ends on an ENDING boundary, fleet or no fleet.** The service-end trim's
 "any end stop" carve-out belongs to Basic alone (`allowAnyEndStop: serviceMode === 'basic'`). Tying it

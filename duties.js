@@ -223,8 +223,9 @@ export const DEFAULT_DUTY_RULES = Object.freeze({
     // REST stops are where a split shift may take its rest between parts. `null` means the route's
     // own end stops (the owner's default); an explicit array (including an empty one) is the list a
     // planner chose. A rest stop is also a place a driver may hand the bus over, because the rest is
-    // the stand a change uses - but a change still needs `lunchMinMin` minutes, while a rest may be
-    // any length up to `maxRestBetweenPartsMin`.
+    // the stand a change uses - but a change still needs `lunchMinMin` minutes AND a gap no longer
+    // than `maxRestBetweenPartsMin`. A rest the SAME driver takes on the SAME bus is off-duty at any
+    // length, which is what a long midday gap rest is.
     restStops: null,
     // RETIRED, and NO LONGER PERSISTED (schema 19 carried them; schema 20 drops them). normalizeRules()
     // still fills them so the returned shape stays total for a caller that hands in an old in-memory
@@ -431,8 +432,13 @@ export const DUTY_RULE_SETTINGS = Object.freeze([
     },
     {
         key: 'maxRestBetweenPartsMin', label: 'Max rest between parts', unit: 'min', floor: 0,
-        what: 'the longest rest that may sit between two parts of one shift; longer is two duties',
-        verdict: (rules) => rules.maxRestBetweenPartsMin + ' min - a longer gap between parts is not one shift, so the engine reports two duties instead of joining them.'
+        what: 'the longest gap the engine will JOIN into one shift when the parts are not already one bus\'s day '
+            + '(a change of driver/vehicle); a gap inside one bus\'s own day is a rest the same driver takes, '
+            + 'at any length',
+        verdict: (rules) => rules.maxRestBetweenPartsMin + ' min - a longer gap is not joined, so the engine reports two duties instead '
+            + 'of welding them. A gap INSIDE one bus\'s day is the same driver resting with the same vehicle: it is '
+            + 'off-duty at any length, the shift clock does not count it, and a long midday gap rest is '
+            + 'exactly that - which is why a cut day stays legal without a second driver.'
     },
     {
         key: 'lunchThresholdMin', label: 'Lunch threshold', unit: 'min', floor: 0,
@@ -1973,8 +1979,10 @@ function splitBlocksForLunch(blocks, route, limits) {
  * forbid one driver doing the whole block, and then a change of bus at a relief stop starts a second duty.
  *
  * Consecutive duties are welded into one shift while:
- *   * the rest between the parts is no longer than `maxRestBetweenPartsMin` (180) - a longer gap is
- *     TWO duties, and the report says so instead of silently joining them;
+ *   * joining them would not put a gap longer than `maxRestBetweenPartsMin` (180) in front of a change
+ *     of driver/bus - a longer gap there is TWO duties, and the report says so. A gap INSIDE one bus's
+ *     day (the same driver resting with the same vehicle, including the hole a shift cut leaves) is a
+ *     rest at any length: it is off-duty, so the shift clock does not count it;
  *   * the whole shift stays inside `maxShiftMin` (600, or 720 only with `allow12hUrban`);
  *   * the whole shift stays inside `maxDailyDrivingMin` (540);
  *   * a change of DRIVER happens at a designated RELIEF stop AND the stand at the junction is at least
@@ -2484,7 +2492,10 @@ export function buildDuties(blocks, rules = {}, options = {}) {
         const combinedDrive = current.drivingMin + next.drivingMin;
         const blockers = [];
         if (rawGap < 0) blockers.push('overlap');
-        else if (exceeds(rest, limits.maxRestBetweenPartsMin)) blockers.push('rest');
+        // The rest cap guards a CHANGE of driver/bus, not the same driver waiting with the same
+        // vehicle: that gap is already inside one block and is reported as a rest between parts at
+        // whatever length the timetable (or a shift cut) leaves.
+        else if (!sameBus && exceeds(rest, limits.maxRestBetweenPartsMin)) blockers.push('rest');
         if (exceeds(combinedSpan, limits.maxShiftMin)) blockers.push('shift');
         if (exceeds(combinedDrive, limits.maxDailyDrivingMin)) blockers.push('driving');
         if (!sameBus) {
@@ -3258,7 +3269,11 @@ function blockShiftMinutes(block, resetMin = CONTINUOUS_RESET_MIN) {
         minutes += Number(runs[i].driveMinutes) || 0;
         if (i === 0) continue;
         const gap = Number(runs[i].startMinute) - Number(runs[i - 1].endMinute);
-        if (gap < resetMin) minutes += Math.max(0, gap);
+        // A stand of EXACTLY the reset length is ON DUTY, the same way buildDuties() counts it:
+        // `workedSpanMin = span - (gaps > CONTINUOUS_RESET_MIN)`. Excluding a 10-min stand here made
+        // the cut stop one clock short of the duty's own, leaving 635-min shifts inside the 60-min
+        // tolerance instead of taking the runs that fit.
+        if (gap <= resetMin) minutes += Math.max(0, gap);
     }
     return minutes;
 }
