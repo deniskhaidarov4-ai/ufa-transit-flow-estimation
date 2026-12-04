@@ -2,29 +2,26 @@
 
 ## Working rules (permanent — read before touching anything)
 
-**Architecture and testing.** This is a browser-only static web app: no build step, no bundler, no
+**Architecture and testing.** Browser-only static web app: no build step, no bundler, no
 `package.json`. Handle all file reading, editing and testing yourself — including
-`node dev/linkcheck.mjs` — and never ask the user to edit a code file by hand.
+`node dev/linkcheck.mjs` — and never ask the user to edit a code file by hand. When the Playwright
+MCP browser tool is available, after any UI or model change start `node dev/serve.mjs` and check
+`devtests.html` (plus `devtests-departures.html` / `devtests-animation-panel.html` if relevant) via
+`window.__RESULT` and console errors, then stop the server before reporting done.
 
-**Playwright MCP verification.** When the Playwright MCP browser tool is available, after any UI or
-model change start `node dev/serve.mjs`, open `devtests.html` (plus `devtests-departures.html` /
-`devtests-animation-panel.html` when the change is relevant to them), read the pass/fail counts from
-`window.__RESULT` and check the console for errors, then **stop the server before reporting done**.
-
-**Deployment pipeline (GitHub → Hugging Face).** `origin` is the GitHub repository. A push to the
-**`dev`** branch auto-deploys to the dev Hugging Face Space through `.github/workflows/sync-hf.yml`;
-a push to **`main`** auto-deploys to the production Space through the same workflow (using
-`README.prod.md` as the Space card). The `dev` git remote that points straight at
-`git@hf.co:spaces/...` is legacy — do not push to it.
+**Deployment pipeline (GitHub → Hugging Face).** `origin` is the GitHub repository. A push to
+**`dev`** auto-deploys to the dev Hugging Face Space through `.github/workflows/sync-hf.yml`; a push
+to **`main`** auto-deploys to production the same way (Space card `README.prod.md`). Never push
+directly to a Hugging Face remote — always work through GitHub; the `dev` remote pointing straight at
+`git@hf.co:spaces/...` is legacy, do not use it.
 
 **Strict rules.**
 
-- Never push directly to a Hugging Face remote; always work through GitHub.
 - Never delete the `dev` branch, `.github/workflows/sync-hf.yml` or `README.prod.md`.
-- Always do normal development, commits and pushes on `dev` only.
-- Touch `main` only when the user explicitly says "push to prod" (or "promote to prod"). When they
-do: merge `dev` into `main` on GitHub (or open a dev → main Pull Request and merge it) so GitHub
-  Actions deploys to production, then switch back to `dev`.
+- Do normal development, commits and pushes on `dev` only.
+- Touch `main` only when the user explicitly says "push to prod" (or "promote to prod"): merge `dev`
+  into `main` on GitHub (or open a dev → main PR and merge it) so GitHub Actions deploys to
+  production, then switch back to `dev`.
 
 Read this first. It exists so a new thread starts already knowing the project.
 
