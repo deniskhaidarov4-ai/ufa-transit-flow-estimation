@@ -35,8 +35,8 @@ resolve. Where history and this file disagree, this file wins.
 | Where | Commit | Schema |
 |---|---|---|
 | Production Space | `951e18e` | 24 |
-| dev Space (auto-deployed from GitHub `dev`) | `8672b0b` — the Action redeploys it | 28 |
-| GitHub `dev` / local `dev` | this commit (on top of `8672b0b`: the fleet default for every generated service) | 28 |
+| dev Space (auto-deployed from GitHub `dev`) | the latest `dev` push — the Action redeploys it | 28 |
+| GitHub `dev` / local `dev` | `92d50dd` + this note (the fleet default for every generated service) | 28 |
 | GitHub `main` / local `main` | `df5851b` | 26 — one promotion behind `dev` |
 
 `SCHEMA_VERSION` lives in `state.js`. The last release tag is **`v2.4.2`** at `82eb4a1`; production
