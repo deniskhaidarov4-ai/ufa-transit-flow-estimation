@@ -3275,8 +3275,10 @@ function blockShiftMinutes(block, resetMin = CONTINUOUS_RESET_MIN) {
  * The rules of the cut:
  *   - only MIDDLE runs: the first and last stay, so the service span the planner asked for is not
  *     quietly shortened at its ends;
- *   - the hole left behind is a REST, so it is bounded by maxRestBetweenPartsMin (a longer pause is
- *     two duties, not one longer one);
+ *   - the hole left behind is a REST. The rest is off-duty time, so the shift clock does not count it
+ *     and the report names the pause. The hole is NOT capped by maxRestBetweenPartsMin: on a long
+ *     cycle the only hole the timetable offers is usually longer than that, and refusing the cut left
+ *     815-minute driving days standing. The pause is reported for what it is, however long.
  *   - the bus must be standing at a REST stop where the hole begins, because that is where the owner
  *     allows a split shift to pause;
  *   - runs are removed until the shift clock fits, bounded by the block's own length;
@@ -3370,7 +3372,10 @@ export function cutRunsForShiftClock(blocks, limits, route, routeKey = null) {
             // run starting at the other end. Cut a whole OUT-AND-BACK (or a loop run), so the bus
             // ends where it began, and the hole is a stand at ONE stop — the rest stop it rests at.
             let pick = null;
-            for (let i = 1; i < runs.length - 2; i++) {
+            // A loop run needs ONE run to stay after it; an out-and-back pair needs TWO. Cutting at
+            // `runs.length - 2` was therefore legal for a loop and was skipped, so a three-run day
+            // (the middle run wanted) could never be cut at all.
+            for (let i = 1; i < runs.length - 1; i++) {
                 const first = runs[i];
                 const second = runs[i + 1];
                 const returns = String(second.endStopId) === String(first.startStopId)
@@ -3381,8 +3386,12 @@ export function cutRunsForShiftClock(blocks, limits, route, routeKey = null) {
                 if (String(first.startStopId) !== stopId) continue;
                 if (restStops.size && !restStops.has(stopId)) continue;
                 const last = loopRun ? i : i + 1;
+                if (last + 1 >= runs.length) continue;
                 const hole = Number(runs[last + 1].startMinute) - Number(runs[i - 1].endMinute);
-                if (!(hole > 0) || hole > cap) continue;
+                // No upper bound on the HOLE: a long pause is two duties, not a reason to keep an
+                // illegal day. `cap` still has to be set, because a day with no rest between parts
+                // at all may not be cut into pieces.
+                if (!(hole > 0)) continue;
                 const distance = Math.abs(Number(first.startMinute) - middle);
                 // Price the window by the widest daytime headway the route is LEFT with, not by the
                 // extra gap this one hole opens: a hole that swallows a stop's existing wide gap can
@@ -4190,12 +4199,34 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
     }
 relief.splits += serviceSplits;
     relief.notes.push(...serviceNotes);
+    // What the service-end passes had to remove, kept for the feasibility verdict: a day that ends
+    // before the end the planner asked for is a different problem from an illegal shift, and the
+    // report has to be able to say which one it has. Declared here because the trim now runs twice:
+    // once BEFORE the shift cut (below) and once after every meal move.
+    const serviceTrim = { runs: 0, blocksRemoved: 0 };
     // A split changes the question: each resulting tail is its own DRIVER's day, so it must be
     // checked for lunch on its own. The first planning pass ran on the PRE-SPLIT blocks and cannot
     // know where the cut will fall; without this second pass a 250-min tail can reach the report with
     // no meal at all even though the same engine has just proved it can force one. Adding a stand can
     // lengthen a tail past the shift limit, so split again and repeat, bounded.
     if (built.serviceMode !== 'timetable') {
+        // Settle the service END before the shift cut looks at the day. The cut may only take runs
+        // from the MIDDLE, so a last run that the service-end trim would remove afterwards must not
+        // be the run a cut keeps: cutting next to it left two runs, the trim popped the late one, the
+        // block fell below two runs and the route's whole day vanished while the report said `ok`.
+        // Trimming here also means the cut prices the day that will actually be served.
+        // Only the screens that actually cut get the early trim: a read-out must keep judging the day
+        // the planner asked for, or a feasibility verdict would shift under a different flag.
+        if (options.shiftCuts === true) {
+            applyGeneratedBlockBoundaries(blocks, route);
+            const earlyTrim = trimBlocksAtServiceEnd(blocks, latestEndMinute, route, {
+                allowAnyEndStop: built.serviceMode === 'basic'
+            });
+            blocks = earlyTrim.blocks;
+            serviceTrim.runs += Number(earlyTrim.runs) || 0;
+            serviceTrim.blocksRemoved += Number(earlyTrim.blocksRemoved) || 0;
+            if (earlyTrim.runs) relief.notes.push(...earlyTrim.notes);
+        }
         for (let pass = 0; pass < 4; pass++) {
             // A day that cannot fit its SHIFT clock is repaired FIRST, so the meal pass below sees
             // the cut day and re-places its lunch in the rest the cut left, instead of losing the
@@ -4339,14 +4370,17 @@ relief.splits += serviceSplits;
     // What the service-end passes had to remove, kept for the feasibility verdict: a day that ends
     // before the end the planner asked for is a different problem from an illegal shift, and the
     // report has to be able to say which one it has.
-    const serviceTrim = { runs: 0, blocksRemoved: 0 };
     if (built.serviceMode !== 'timetable') {
+        // Every generated service now owns a fixed fleet (a stored count, or the default one), so
+        // "fixed fleet" can no longer decide this: it would let every legacy day finish at an
+        // internal end stop. Only Basic keeps the documented carve-out, because its fleet is the
+        // planner's own number and the report names the boundary it could not reach.
         const trimmed = trimBlocksAtServiceEnd(blocks, latestEndMinute, route, {
-            allowAnyEndStop: !!built.exactFleetSize
+            allowAnyEndStop: built.serviceMode === 'basic'
         });
         blocks = trimmed.blocks;
-        serviceTrim.runs = Number(trimmed.runs) || 0;
-        serviceTrim.blocksRemoved = Number(trimmed.blocksRemoved) || 0;
+        serviceTrim.runs += Number(trimmed.runs) || 0;
+        serviceTrim.blocksRemoved += Number(trimmed.blocksRemoved) || 0;
         if (trimmed.runs) relief.notes.push(...trimmed.notes);
     }
     // The trim can delete a late one-run block, so the pre-trim B/V ids are no longer a readable

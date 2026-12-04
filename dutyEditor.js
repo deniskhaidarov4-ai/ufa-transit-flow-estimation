@@ -1182,7 +1182,8 @@ function timelineHtml(draft, routeKey, context, extras) {
         [TRIMMED_COLOUR, 'a run the engine shortened (boundary, meal cut or short turn)'],
         [TIMELINE_KIND.lunch.colour, 'lunch'],
         [TIMELINE_KIND.special.colour, 'special break'],
-        [TIMELINE_KIND.stand.colour, 'stand / rest between parts']
+        [TIMELINE_KIND.stand.colour, 'stand / rest between parts'],
+        [TIMELINE_KIND['shift-cut'].colour, 'gap rest (runs the engine cut to fit the shift)']
     ].map(([colour, label]) => `<span style="display:inline-flex;gap:4px;align-items:center;margin-right:10px;">
         <span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:${colour};"></span>${escapeHtml(label)}</span>`).join('');
     const warnings = (timeline.warnings.length || timeline.outside.length)

@@ -36,7 +36,7 @@ resolve. Where history and this file disagree, this file wins.
 |---|---|---|
 | Production Space | `951e18e` | 24 |
 | dev Space (auto-deployed from GitHub `dev`) | the latest `dev` push — the Action redeploys it | 28 |
-| GitHub `dev` / local `dev` | `92d50dd` + this note (the fleet default for every generated service) | 28 |
+| GitHub `dev` / local `dev` | this commit (on top of `92d50dd`: fleet default, then gap rests for long days and E-boundary endings) | 28 |
 | GitHub `main` / local `main` | `df5851b` | 26 — one promotion behind `dev` |
 
 `SCHEMA_VERSION` lives in `state.js`. The last release tag is **`v2.4.2`** at `82eb4a1`; production
@@ -50,12 +50,15 @@ numbers and were not re-run while the documentation was reconciled:
 - `devtests-departures.html` **30/30**, `devtests-animation-panel.html` **11/11**.
 - `node dev/verify.mjs` **100/100 parsed · 89 linked · 11 browser-only · 0 broken**.
 - `node --import ./dev/register.mjs dev/checks.mjs` **16/16** model invariants.
-- `node --import ./dev/register.mjs dev/checks/duties.mjs` **68/68** — the shift planner, including
+- `node --import ./dev/register.mjs dev/checks/duties.mjs` **69/69** — the shift planner, including
   two checks against the whole baseline workspace, the default ONE bus naming the departures it
   cannot drive, the mid-run meal cut, the shift cut that takes the
   window leaving the least daytime service unserved (not the one nearest noon), the
   span-versus-shift-clock distinction (a 3-hour gap rest keeps a long span legal), the biggest
-  daytime headway and the meal proposal, and the panel path that asks for the cut.
+  daytime headway and the meal proposal, the cut of a long-cycle day whose only hole is over 180 min,
+  and the panel path that asks for the cut.
+- `node --import ./dev/register.mjs dev/checks/timeline.mjs` **15/15** — the duty bar's geometry and
+  colours, including the engine's gap rest in its own colour and with a label.
 - `node --import ./dev/register.mjs dev/checks/feasibility.mjs` **11/11** — the planner's one verdict:
   binding constraint and ranked escapes across fleet, service end and rules, the uncovered
   departures at scale, and the escapes re-planned so a dead one cannot be recommended.
@@ -108,6 +111,22 @@ fleet … 15 vehicles would serve the whole day". On the baseline workspace rout
 2 and 1) plan every trip and bind on the driver rules, and the six routes with no fleet number report
 their uncovered departures (route 74: 46 uncovered, 15 buses). A fixed fleet also means
 `splitBlocksForRelief()` may not invent a spare bus: an over-long duty is reported, not repaired.
+
+**A long day is repaired by a GAP REST** (owner, 2026-12-04). `cutRunsForShiftClock()` may take the
+middle runs out whenever the shift clock is over `maxShiftMin`, even when the only hole the timetable
+offers is longer than `maxRestBetweenPartsMin` — on a long cycle (100-min trips) every candidate hole
+is 220–300 min, and refusing those left 815-minute driving days standing. The hole is a rest at a rest
+stop: it is off-duty, so the shift clock does not count it, and the report names the window. The loop
+bound now includes a three-run day's middle run. The service-end trim runs BEFORE the cut (when the
+screen asks for cuts), so the cut never removes work next to a last run the trim would delete — that
+combination emptied a whole route's day while the report said `ok`. A cut is drawn on the timeline as
+a **gap rest** in its own purple (`TIMELINE_KIND['shift-cut']`, `#6f42c1`), labelled and not editable,
+with a legend entry; it is not painted as an ordinary stand.
+
+**A generated day ends on an ENDING boundary, fleet or no fleet.** The service-end trim's
+"any end stop" carve-out belongs to Basic alone (`allowAnyEndStop: serviceMode === 'basic'`). Tying it
+to `exactFleetSize` let every legacy `headway` route — which now has a fleet by default — finish at an
+internal end stop. On the baseline every block of every route ends on its E boundary.
 
 **The manual timeline.** Selecting a duty paints **two lanes** above the runs table, and they are
 never presented as one. The **engine's plan** (solid): every run as wide as its travel time,

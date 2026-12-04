@@ -229,6 +229,28 @@ check('the stand between two runs carries its kind: lunch red, special break ora
     return 'red / orange / amber, and an undeclared gap is a stand';
 });
 
+check('a gap rest the engine cut is painted in its own colour, with its own label', () => {
+    // The engine removed the runs between 402 and 485 and recorded the pause as a shift-cut rest.
+    // It is not a stand, a lunch or a special break, and the bar has to show that.
+    const cut = build({
+        startMinute: 360,
+        endMinute: 560,
+        parts: [part('R1', 'sA', 'sB', 360, 392), part('R2', 'sB', 'sA', 485, 560)],
+        breaks: [],
+        rests: [{ kind: 'shift-cut', atMinute: 392, afterStopId: 'sB', minutes: 93, fromMinute: 402, toMinute: 485 }]
+    });
+    const gap = blocksOf(cut, 'shift-cut')[0];
+    assert.ok(gap, 'the gap rest is drawn: ' + cut.blocks.map(block => block.kind).join(','));
+    assert.equal(gap.colour, TIMELINE_KIND['shift-cut'].colour, 'the gap rest has its own colour');
+    assert.notEqual(gap.colour, TIMELINE_KIND.stand.colour, 'and it is not painted as an ordinary stand');
+    assert.notEqual(gap.colour, TIMELINE_KIND.lunch.colour, 'nor as a lunch');
+    assert.equal(gap.minutes, 93, 'its length is the hole the cut left');
+    assert.equal(gap.start, 392, 'drawn from the arrival');
+    assert.equal(gap.editable, false, 'the planner cannot relabel an engine cut');
+    assert.match(gap.label, /shift cut 93 min/, 'the bar says what it is: ' + gap.label);
+    return 'purple #6f42c1 - 93 min - not editable';
+});
+
 check('a stand can be lengthened and removed, and the bar follows without inventing a second shift clock', () => {
     // A day with room to stand: 20 minutes between the two runs.
     const roomy = {

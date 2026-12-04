@@ -1234,7 +1234,14 @@ check('the SHIFT PLANNER asks for the repair: a 13-hour fixed-fleet day plans le
     assert.ok(planned.shiftCutMin > 0, 'the driving it took out is counted');
     assert.ok(planned.shiftCutWindow && planned.shiftCutWindow.fromMinute < planned.shiftCutWindow.toMinute,
         'and the window it left is named');
-    assert.ok(planned.duties.every(duty => duty.shiftMin <= 600), 'no duty is over the shift clock any more');
+    // The cut stops when the working clock fits; the duty clock may still sit inside the 60-min
+    // legal-exception tolerance (a 10-min stand is on duty, a lunch is not). That is a legal plan,
+    // reported yellow - never a shift over the ceiling itself.
+    assert.ok(planned.duties.every(duty => duty.shiftMin <= 600 + 60),
+        'no duty is over the shift clock plus the legal-exception tolerance any more: '
+        + planned.duties.map(duty => Math.round(duty.shiftMin)).join(','));
+    assert.ok(planned.duties.every(duty => duty.shiftMin <= 600) || planned.exceptions.length > 0,
+        'a duty inside the tolerance is reported as the exception it is');
     assert.ok(planned.verdict.notes.some(note => /middle of the day/.test(note)),
         'the plan says what it took out: ' + planned.verdict.notes.join(' | '));
     // WHAT THE CUT COSTS: the widest gap between two departures at one stop, 10:00–16:00. The cut is
@@ -1249,6 +1256,24 @@ check('the SHIFT PLANNER asks for the repair: a 13-hour fixed-fleet day plans le
         `the cut never worsens the widest daytime gap (${head.minutes} against ${reported.daytimeHeadway.minutes})`);
     return `${planned.shiftCuts} runs out (${planned.shiftCutMin} min of driving) · biggest daytime headway ${head.minutes} min at ${head.stopId} · legal`;
     });
+});
+
+check('a long cycle is cut even when the only hole the timetable offers is longer than a rest between parts', () => {
+    // The shape the live routes have: one bus, three 216-min loop runs, a 45-min turnaround. Any
+    // cut leaves a hole well over maxRestBetweenPartsMin (180), so the old cap refused them all and
+    // an 864-min driving day stayed as it was, reported as a violation.
+    const route = loopRoute();
+    const block = makeBlock('B1', 'V1', [
+        makeRun('R1', 420, 216), makeRun('R2', 681, 216), makeRun('R3', 942, 216)
+    ]);
+    const cut = cutRunsForShiftClock([block], normalizeRules(RULES), route);
+    assert.equal(cut.runs, 1, 'the middle run is taken out: ' + JSON.stringify(cut));
+    assert.equal(block.runs.length, 2, 'the first and last runs stay, so the service span is not shortened');
+    assert.equal(cut.shiftCuts.length, 1, 'one gap rest is recorded for the timeline');
+    assert.ok(cut.shiftCuts[0].minutes > 180,
+        'the hole is longer than a rest between parts, and is kept anyway: ' + cut.shiftCuts[0].minutes);
+    assert.equal(cut.shiftCuts[0].atMinute, 636, 'the gap rest begins when the bus arrives');
+    return '3-run day -> middle run cut - ' + cut.shiftCuts[0].minutes + '-min hole kept as the gap rest';
 });
 
 check('the cut keeps the widest daytime headway it can, so it takes the window another bus covers', () => {
