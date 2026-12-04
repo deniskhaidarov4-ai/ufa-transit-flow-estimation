@@ -3185,9 +3185,69 @@ function blockShiftMinutes(block, resetMin = CONTINUOUS_RESET_MIN) {
  *   - the bus must be standing at a REST stop where the hole begins, because that is where the owner
  *     allows a split shift to pause;
  *   - runs are removed until the shift clock fits, bounded by the block's own length;
+ *   - among the eligible holes, the one that leaves the LEAST daytime service unserved is chosen —
+ *     the price of a cut is the widest 10:00–16:00 gap it opens at a stop, measured against every
+ *     bus's departures on the route, not how near it sits to noon (ties keep the old preference);
  *   - the daily-driving clock is NOT touched by this: a rest cannot un-drive a minute, so a block
  *     over its driving limit remains a relief/vehicle problem and the report says so.
  */
+/**
+ * Which runs depart where, for the whole route: the engine needs the OTHER buses' calls to price a
+ * cut, because a stop another bus still serves loses nothing when this one stops calling there.
+ */
+function departurePicture(blocks) {
+    const byStop = new Map();
+    for (const block of Array.isArray(blocks) ? blocks : []) {
+        for (const run of Array.isArray(block && block.runs) ? block.runs : []) {
+            const stopId = String(run.startStopId || run.fromStopId || '');
+            const at = Math.round(Number(run.startMinute));
+            if (!stopId || !Number.isFinite(at)) continue;
+            if (!byStop.has(stopId)) byStop.set(stopId, []);
+            byStop.get(stopId).push({ minute: at, runId: String(run.id || '') });
+        }
+    }
+    for (const list of byStop.values()) list.sort((a, b) => a.minute - b.minute);
+    return byStop;
+}
+
+/**
+ * WHAT A HOLE WOULD COST: the widest stretch at any ONE stop that the removal would leave with no
+ * departure, between the calls that stay — read from the whole route, so a stop another bus still
+ * calls at costs nothing. The daytime window only bounds a quiet end of the day: a hole at 08:00
+ * costs its own gap, it is not free for sitting outside 10:00–16:00, or every cut would land in the
+ * peak. This is the measure the report prints as `daytimeHeadway`, which is why a cut is chosen by
+ * it instead of by distance from noon.
+ */
+function daytimeLossOfRemoval(picture, removedRuns) {
+    const removedIds = new Set();
+    const removedAt = new Map();
+    for (const run of removedRuns) {
+        const stopId = String(run.startStopId || run.fromStopId || '');
+        const at = Math.round(Number(run.startMinute));
+        removedIds.add(String(run.id || ''));
+        if (!stopId || !Number.isFinite(at)) continue;
+        if (!removedAt.has(stopId)) removedAt.set(stopId, []);
+        removedAt.get(stopId).push(at);
+    }
+    let loss = 0;
+    for (const [stopId, times] of removedAt) {
+        const kept = (picture.get(stopId) || []).filter(entry => !removedIds.has(entry.runId));
+        for (const at of times) {
+            let prev = null;
+            let next = null;
+            for (const entry of kept) {
+                if (entry.minute < at) prev = entry.minute;
+                else { next = entry.minute; break; }
+            }
+            const from = prev == null ? DAYTIME_WINDOW.fromMinute : prev;
+            const to = next == null ? Math.max(DAYTIME_WINDOW.toMinute, from) : next;
+            const gap = Math.max(0, to - from);
+            if (gap > loss) loss = gap;
+        }
+    }
+    return loss;
+}
+
 export function cutRunsForShiftClock(blocks, limits, route, routeKey = null) {
     const list = Array.isArray(blocks) ? blocks : [];
     const restStops = route ? new Set(restStopsInForce(route, limits, routeKey)) : new Set();
@@ -3204,6 +3264,9 @@ export function cutRunsForShiftClock(blocks, limits, route, routeKey = null) {
         let guard = 0;
         while (blockShiftMinutes(block, reset) > maxShift && guard++ < 64) {
             const middle = (Number(block.startMinute) + Number(block.endMinute)) / 2;
+            // Refreshed each pass: the holes just cut are no longer service, and the price of the next
+            // hole depends on what the route still runs.
+            const picture = departurePicture(list);
             // A bus cannot be teleported: taking ONE leg out of a two-way day would leave the next
             // run starting at the other end. Cut a whole OUT-AND-BACK (or a loop run), so the bus
             // ends where it began, and the hole is a stand at ONE stop — the rest stop it rests at.
@@ -3222,7 +3285,12 @@ export function cutRunsForShiftClock(blocks, limits, route, routeKey = null) {
                 const hole = Number(runs[last + 1].startMinute) - Number(runs[i - 1].endMinute);
                 if (!(hole > 0) || hole > cap) continue;
                 const distance = Math.abs(Number(first.startMinute) - middle);
-                if (!pick || distance < pick.distance) pick = { index: i, stopId, hole, distance, count: loopRun ? 1 : 2 };
+                // Cost the window by the daytime service it takes away, not by its distance from noon.
+                // Ties keep the middle-of-day preference, so the choice stays stable and predictable.
+                const loss = daytimeLossOfRemoval(picture, loopRun ? [first] : [first, second]);
+                const better = !pick || loss < pick.loss
+                    || (loss === pick.loss && distance < pick.distance);
+                if (better) pick = { index: i, stopId, hole, distance, loss, count: loopRun ? 1 : 2 };
             }
             if (!pick) break;
             const removed = runs.splice(pick.index, pick.count);

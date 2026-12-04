@@ -1239,6 +1239,79 @@ check('the SHIFT PLANNER asks for the repair: a 13-hour fixed-fleet day plans le
     });
 });
 
+check('the cut takes the daytime window it can best afford, not the one nearest noon', () => {
+    // OWNER (2026-12-04): the price of a cut is daytime service, so choose the hole that leaves the
+    // least of 10:00–16:00 unserved. Bus B1 runs sA every 30 min from 06:00 to 16:00 — one removal
+    // takes its clock from 625 to 590, so the hole is a single window and the choice is visible. B2
+    // already calls at sA every 4 min from 13:30 to 14:30. A hole among B2's calls leaves ~34 min
+    // unserved; a hole at 11:07 (the geometric middle of B1's day) leaves the full 60-min B1
+    // headway. The old rule cut at the middle; this one has to cut at 14:00.
+    const route = {
+        stopRefs: [{ id: 'sA' }, { id: 'sB' }],
+        stopDwell: { sA: 8, sB: 8 },
+        startBoundaries: ['sA'], endBoundaries: ['sA']
+    };
+    const limits = normalizeRules({ reliefStops: [], restStops: ['sA'] });
+    const b1 = [];
+    for (let start = 360; start <= 960; start += 30) {
+        b1.push({
+            id: 'A' + (b1.length + 1), startStopId: 'sA', endStopId: 'sA',
+            startMinute: start, endMinute: start + 25,
+            driveMinutes: 25, standingMinutes: 0, turnaroundMinutes: 5
+        });
+    }
+    const b2 = [];
+    for (let start = 810; start <= 870; start += 4) {
+        b2.push({
+            id: 'C' + (b2.length + 1), startStopId: 'sA', endStopId: 'sA',
+            startMinute: start, endMinute: start + 3,
+            driveMinutes: 3, standingMinutes: 0, turnaroundMinutes: 1
+        });
+    }
+    const clockOf = (runs) => runs.reduce((sum, run, i) => {
+        let minutes = sum + run.driveMinutes;
+        if (i > 0) {
+            const gap = run.startMinute - runs[i - 1].endMinute;
+            if (gap < 10) minutes += gap;
+        }
+        return minutes;
+    }, 0);
+    const block = {
+        id: 'B1', busId: 'V1', runs: b1,
+        startStopId: 'sA', endStopId: 'sA',
+        startMinute: b1[0].startMinute, endMinute: b1[b1.length - 1].endMinute,
+        driveMinutes: b1.reduce((sum, run) => sum + run.driveMinutes, 0),
+        distanceKm: 0, standingMinutes: 0, turnaroundMinutes: 5
+    };
+    const other = {
+        id: 'B2', busId: 'V2', runs: b2,
+        startStopId: 'sA', endStopId: 'sA',
+        startMinute: b2[0].startMinute, endMinute: b2[b2.length - 1].endMinute,
+        driveMinutes: b2.reduce((sum, run) => sum + run.driveMinutes, 0), distanceKm: 0,
+        standingMinutes: 0, turnaroundMinutes: 1
+    };
+    const before = clockOf(b1);
+    assert.ok(before > limits.maxShiftMin, `B1 really is over the clock: ${before} of ${limits.maxShiftMin}`);
+    const middle = (block.startMinute + block.endMinute) / 2;
+    const twinBlock = JSON.parse(JSON.stringify(block));
+    const cut = cutRunsForShiftClock([block, other], limits, route);
+    assert.equal(cut.blocks, 1, 'B1 is the block that had to be cut');
+    assert.equal(cut.runs, 1, 'one removal is all the clock needs');
+    assert.ok(cut.fromMinute >= 810,
+        `the hole sits where B2 already runs (13:30–14:30): ${cut.fromMinute}`);
+    assert.ok(cut.fromMinute > middle + 60,
+        `and not at the geometric middle (${Math.round(middle)}): it starts at ${cut.fromMinute}`);
+    // The same day with NO other bus has no cheap window at all, and there the old preference stands:
+    // the hole starts at the middle, which is what makes the 14:00 start above a priced choice.
+    const plain = cutRunsForShiftClock([twinBlock], limits, route);
+    assert.equal(plain.runs, 1, 'the same block is cut either way');
+    assert.ok(plain.fromMinute <= 690,
+        `with nobody else on the route the hole starts at the middle (${plain.fromMinute})`);
+    const shift = clockOf(block.runs);
+    assert.ok(shift <= limits.maxShiftMin, `and the shift clock now fits: ${shift} of ${limits.maxShiftMin}`);
+    return `${cut.runs} run out at ${cut.fromMinute} (B2 covers 810–870; alone it opens ${plain.fromMinute}) · middle ${Math.round(middle)} · shift ${before} → ${shift}`;
+});
+
 check('a meal still owed names the stand that could become one, and what growing it costs', () => {
     // Eight 20-min loop runs 40 min apart: a 300-min day, so one lunch is owed, and every stand is
     // 20 min — too short for the 30-min minimum. Nothing is cut and no run moves; the duty NAMES the

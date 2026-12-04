@@ -48,8 +48,9 @@ numbers and were not re-run while the documentation was reconciled:
 - `devtests-departures.html` **30/30**, `devtests-animation-panel.html` **11/11**.
 - `node dev/verify.mjs` **100/100 parsed · 89 linked · 11 browser-only · 0 broken**.
 - `node --import ./dev/register.mjs dev/checks.mjs` **16/16** model invariants.
-- `node --import ./dev/register.mjs dev/checks/duties.mjs` **67/67** — the shift planner, including
-  two checks against the whole baseline workspace, the mid-run meal cut, the midday shift cut, the
+- `node --import ./dev/register.mjs dev/checks/duties.mjs` **68/68** — the shift planner, including
+  two checks against the whole baseline workspace, the mid-run meal cut, the shift cut that takes the
+  window leaving the least daytime service unserved (not the one nearest noon), the
   span-versus-shift-clock distinction (a 3-hour gap rest keeps a long span legal), the biggest
   daytime headway and the meal proposal, and the panel path that asks for the cut.
 - `node --import ./dev/register.mjs dev/checks/feasibility.mjs` **11/11** — the planner's one verdict:
@@ -75,7 +76,14 @@ builds duties. By default it **reports** what the statutory limits cannot cover;
 or a shorter day. One repair is opt-in: `dutyReport(route, service, rules, { shiftCuts: true })`
 (the duty panel, the route-capacity pane and the route-service pane ask for it) takes whole
 out-and-back trips out of the middle of a day whose SHIFT clock is over the limit and leaves the
-resulting gap as a stand at a rest stop, which the meal pass then fills. It is a deliberate cut to
+resulting gap as a stand at a rest stop, which the meal pass then fills. Which hole it takes is
+chosen by cost, not geometry: `daytimeLossOfRemoval()` prices each eligible window by the widest
+stretch it would leave unserved at any one stop, between the departures that stay and across every
+bus on the route (a stop another bus still calls at costs nothing), and the cheapest wins — ties
+keep the old nearest-noon preference. The 10:00–16:00 window only bounds a quiet end of the day;
+a hole at 08:00 costs its own gap, because a cost clipped to daytime would make every early and
+late window free and put the cut in the peak. `dev/checks/duties.mjs` pins that choice with a second bus covering
+the morning, so the good window is nowhere near the geometric middle. It is a deliberate cut to
 daytime service, not a violation: `report.shiftCuts`, `shiftCutMin`, `shiftCutStops`,
 `shiftCutFrom`/`shiftCutTo` count it and `verdict.notes` says so. Bulk read-outs and the
 feasibility suite keep the old verdict, which is why route 74 still reads as unplannable there. On the baseline workspace 7 of 8 service routes plan clean and **route 74 cannot
