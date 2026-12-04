@@ -35,8 +35,8 @@ resolve. Where history and this file disagree, this file wins.
 | Where | Commit | Schema |
 |---|---|---|
 | Production Space | `951e18e` | 24 |
-| dev Space (auto-deployed from GitHub `dev`) | `09ba070` — pushed 2026-12-04, the Action redeploys it | 28 |
-| GitHub `dev` / local `dev` | `09ba070` (the shift planner's cut, its published cost, and the least-loss window) | 28 |
+| dev Space (auto-deployed from GitHub `dev`) | `8672b0b` — the Action redeploys it | 28 |
+| GitHub `dev` / local `dev` | this commit (on top of `8672b0b`: the fleet default for every generated service) | 28 |
 | GitHub `main` / local `main` | `df5851b` | 26 — one promotion behind `dev` |
 
 `SCHEMA_VERSION` lives in `state.js`. The last release tag is **`v2.4.2`** at `82eb4a1`; production
@@ -51,13 +51,14 @@ numbers and were not re-run while the documentation was reconciled:
 - `node dev/verify.mjs` **100/100 parsed · 89 linked · 11 browser-only · 0 broken**.
 - `node --import ./dev/register.mjs dev/checks.mjs` **16/16** model invariants.
 - `node --import ./dev/register.mjs dev/checks/duties.mjs` **68/68** — the shift planner, including
-  two checks against the whole baseline workspace, the mid-run meal cut, the shift cut that takes the
+  two checks against the whole baseline workspace, the default ONE bus naming the departures it
+  cannot drive, the mid-run meal cut, the shift cut that takes the
   window leaving the least daytime service unserved (not the one nearest noon), the
   span-versus-shift-clock distinction (a 3-hour gap rest keeps a long span legal), the biggest
   daytime headway and the meal proposal, and the panel path that asks for the cut.
 - `node --import ./dev/register.mjs dev/checks/feasibility.mjs` **11/11** — the planner's one verdict:
-  binding constraint and ranked escapes across fleet, service end and rules, route 74 itself, and
-  the escapes re-planned so a dead one cannot be recommended.
+  binding constraint and ranked escapes across fleet, service end and rules, the uncovered
+  departures at scale, and the escapes re-planned so a dead one cannot be recommended.
 - `node --import ./dev/register.mjs dev/checks/timeline.mjs` **14/14** — the shift planner's bar:
   a run as wide as its travel time, legs green/blue, **only a cut run yellow**, stand kinds
   red/orange/amber, the `HH:MM–HH:MM` on both runs and stands, an editable stand length and kind, a
@@ -92,12 +93,21 @@ the cut lands inside a second bus's cover (never at the geometric middle) and le
 daytime headway no worse than the uncut day's, and the 13-hour fixed-fleet day now reports 110 both
 before and after the cut. It is a deliberate cut to
 daytime service, not a violation: `report.shiftCuts`, `shiftCutMin`, `shiftCutStops`,
-`shiftCutFrom`/`shiftCutTo` count it and `verdict.notes` says so. Bulk read-outs and the
-feasibility suite keep the old verdict, which is why route 74 still reads as unplannable there. On the baseline workspace 7 of 8 service routes plan clean and **route 74 cannot
-be covered** — 10 of its duties would drive 648 min against the 540-min daily driving limit plus the
-60-min tolerance. Covering it needs a designated relief stop or another vehicle, which is the
-owner's decision. `dev/checks/duties.mjs` pins that case at scale. "Accepted" means the owner took
-the engine, not that every route is legal.
+`shiftCutFrom`/`shiftCutTo` count it and `verdict.notes` says so. `dev/checks/duties.mjs` pins that
+case at scale. "Accepted" means the owner took the engine, not that every route is legal.
+
+**A generated service is planned around a FLEET** (owner, 2026-12-04). `buildRuns()` sets
+`exactFleetSize` from the stored `fleetSize`, or to the default **ONE bus** when the route never had a
+number — which is every route saved before Basic existed (`mode: 'headway'`, 07:00–23:00, no fleet).
+`dealTripsToFleet()` hands each whole trip to a bus that is free at its departure AND standing at the
+stop it leaves from; a trip no bus can take is returned as **unserved**, never overlapped onto a busy
+bus and never given a spare vehicle. `report.unservedDepartures` lists the minutes, `basicWarnings`
+says how many, when, and how many vehicles would drive the whole day, and the feasibility verdict
+binds on `fleet/fleetSize` — "46 departures of the timetable have no bus at the default one-vehicle
+fleet … 15 vehicles would serve the whole day". On the baseline workspace routes 9 and 10 (fleets of
+2 and 1) plan every trip and bind on the driver rules, and the six routes with no fleet number report
+their uncovered departures (route 74: 46 uncovered, 15 buses). A fixed fleet also means
+`splitBlocksForRelief()` may not invent a spare bus: an over-long duty is reported, not repaired.
 
 **The manual timeline.** Selecting a duty paints **two lanes** above the runs table, and they are
 never presented as one. The **engine's plan** (solid): every run as wide as its travel time,

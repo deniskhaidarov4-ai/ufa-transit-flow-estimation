@@ -299,7 +299,9 @@ check('applying an escape changes the verdict: the fleet and the end are exact c
 
 check('a clean plan says so: feasible, no binding constraint, no escapes', () => {
     return withFixture(TIMES, () => {
-        const report = plan({ mode: 'headway', headwayMin: 30, span: [360, 1160] });
+        // A generated service is planned around a fleet; this one has enough buses that no departure
+        // is left without one, which is what "clean" now means.
+        const report = plan({ mode: 'headway', headwayMin: 30, span: [360, 1160], fleetSize: 6 });
         const f = report.feasibility;
         assert.equal(report.violations.length, 0);
         assert.equal(f.ok, true);
@@ -316,7 +318,7 @@ check('a clean plan says so: feasible, no binding constraint, no escapes', () =>
 // through ten violation strings. The export is gitignored user data, so a checkout without it SKIPS.
 const BASELINE_EXPORT = new URL('../../workspace_Baseline_model_2026-11-24.json', import.meta.url);
 
-check('at scale the one unplannable route names its constraint, and the other seven do not', () => {
+check('at scale a legacy route with no fleet names the departures it cannot drive', () => {
     if (!existsSync(BASELINE_EXPORT)) return 'skipped: the baseline workspace export is not in this checkout (gitignored user data)';
     applyHydratedWorkspace(JSON.parse(readFileSync(BASELINE_EXPORT, 'utf8')));
     let operatorName = null;
@@ -334,28 +336,33 @@ check('at scale the one unplannable route names its constraint, and the other se
             verifyEscapes: true
         }));
     }
+    // Every route in this workspace was saved before a fleet was an input, so every one is planned
+    // around the default ONE bus and reports what that bus cannot drive. None of them is repaired by
+    // inventing vehicles, and no route reads as feasible on a timetable it does not serve.
     const infeasible = [...reports.entries()].filter(([, report]) => !report.feasibility.ok)
         .map(([routeKey]) => routeKey);
-    assert.deepEqual(infeasible, ['74'], `only route 74 is expected to be unplannable, got ${JSON.stringify(infeasible)}`);
+    assert.deepEqual(infeasible.slice().sort(), [...reports.keys()].slice().sort(),
+        `every legacy route must report its shortfall, got ${JSON.stringify(infeasible)}`);
     const f = reports.get('74').feasibility;
     assert.equal(f.verdict, 'infeasible');
-    assert.equal(f.binding.kind, 'rules', `binding kind is ${f.binding.kind}`);
-    assert.equal(f.binding.key, 'maxDailyDrivingMin', `binding key is ${f.binding.key}`);
-    assert.equal(f.binding.limit, 540, 'the daily-driving limit it breaks');
-    assert.equal(f.binding.worst, 648, `the worst duty drives ${f.binding.worst} min`);
-    assert.equal(f.binding.excess, 48, '48 min past 540 + 60');
-    assert.equal(f.binding.affected, 10, `ten duties carry it, got ${f.binding.affected}`);
-    assert.equal(f.escapes[0].id, 'designate-relief', 'and its cheapest escape is a relief stop, not a bus');
-    // Route 74 is a HEADWAY day: its fleet is a result of the cycle and the frequency, not a knob,
-    // so "add a vehicle" is not on the list at all. The relief stop is, and the re-plan proves it:
-    // the second driver takes the work over at the stand and the day comes out clean.
+    assert.equal(f.binding.kind, 'fleet', `binding kind is ${f.binding.kind}`);
+    assert.equal(f.binding.key, 'fleetSize', `binding key is ${f.binding.key}`);
+    assert.equal(f.binding.limit, 1, 'the owner\u2019s default is ONE bus');
+    assert.equal(f.binding.worst, 15, `fifteen buses would drive it, verdict says ${f.binding.worst}`);
+    assert.equal(f.binding.excess, 46, `46 departures have no bus, verdict says ${f.binding.excess}`);
+    assert.equal(f.binding.affected, 46, `departures affected: ${f.binding.affected}`);
+    assert.match(String(f.binding.detail), /46 departures of the timetable have no bus/);
+    // The escapes are a bigger fleet or a shorter day; each one is re-planned, so a change that does
+    // not clear the shortfall is marked rather than recommended.
     assert.equal(f.escapesVerified, true);
-    assert.ok(!f.escapes.some(escape => escape.id === 'add-vehicle'),
-        'a headway day has no fleet to add one to');
-    assert.equal(f.escapes[0].works, true, `the relief stop must actually clear it: ${JSON.stringify(f.escapes[0].after)}`);
-    assert.equal(f.escapes[0].after.binding, null);
-    assert.equal(f.escapes[0].after.vehiclesDelta, 0, 'and it costs no bus');
-    return `route 74 · rules/maxDailyDrivingMin · 10 duties at ${f.binding.worst} vs 540 + 60 · relief stop verified (+${f.escapes[0].after.driversDelta} drivers) · ${reports.size - 1} routes feasible`;
+    assert.ok(f.escapes.some(escape => escape.id === 'add-vehicle'),
+        `a fleet shortfall must offer more vehicles: ${f.escapes.map(escape => escape.id).join(', ')}`);
+    assert.equal(f.escapes.every(escape => typeof escape.works === 'boolean'), true,
+        'every escape was re-planned');
+    // A route that DOES carry a fleet binds on the driver rules, not on the bus count.
+    const withFleet = reports.get('9').feasibility;
+    assert.equal(withFleet.binding.kind, 'rules', `route 9 has a fleet, so it binds ${withFleet.binding.kind}`);
+    return `route 74 · fleet/fleetSize · 46 departures on the default one bus, 15 would drive them · every legacy route names its shortfall`;
 });
 
 const failed = results.filter(result => !result.ok);

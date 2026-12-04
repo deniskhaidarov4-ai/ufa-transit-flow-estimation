@@ -6484,9 +6484,9 @@ function dutyModalText() {
 // A service spec for the duty fixtures: one mode, one headway, one span. Written out because the
 // chained fixture deliberately sits exactly on its own turnaround, and a check that needs a GAP has
 // to widen the headway rather than move a number the other checks depend on.
-function dutyService(headwayMin, span) {
+function dutyService(headwayMin, span, fleetSize = null) {
     return {
-        base: { mode: 'headway', headwayMin, span, vehicleId: null, fleetSize: null, headwayBands: [], departures: [] },
+        base: { mode: 'headway', headwayMin, span, vehicleId: null, fleetSize, headwayBands: [], departures: [] },
         byDayType: {}
     };
 }
@@ -6943,9 +6943,11 @@ check('duties', 'a block is the bus\'s whole day: the 180-minute chain is ONE bl
 });
 
 // The owner's case: untick the ONLY relief stop on a day too long for one driver. The old engine kept
-// the same bus and turned the shift at the shared S/E mark anyway - an implicit relief point. One block
-// is one vehicle, so the day must become two buses, and the empty relief list must survive a reload.
-check('duties', 'unticking the only relief stop on a long day splits the VEHICLE, and the empty list survives a reload', () => {
+// the same bus and turned the shift at the shared S/E mark anyway - an implicit relief point. Now a
+// generated route is planned around its FLEET (default one bus), so the answer is the one bus's own day
+// with the illegal shift REPORTED: no spare vehicle is invented, no handover appears, and the empty
+// relief list must survive a reload.
+check('duties', 'unticking the only relief stop invents no spare bus or handover, and the empty list survives a reload', () => {
     const fixture = dutyFixture();
     try {
         fixture.install({ service: dutyService(45, [300, 1000]) });
@@ -6961,20 +6963,14 @@ check('duties', 'unticking the only relief stop on a long day splits the VEHICLE
         ui.draft.restStops = ['a'];
         ui.refresh();
         const report = ui.report;
-        assert(report.ok, 'two buses can each work a legal day: ' + report.verdict.reasons.join('; '));
-        assert(report.blocks.length >= 2, `the over-long day must split, got ${report.blocks.length} block(s)`);
-        assert(report.duties.length === report.blocks.length,
-            `one block is one vehicle, so duties must equal blocks: ${report.duties.length} vs ${report.blocks.length}`);
-        assert(report.blocksSplitForRelief >= 1, 'the split must be counted, not hidden');
-        assert(report.duties.every((duty) => duty.blockIds.length === 1 && duty.busIds.length === 1),
-            'a split block must be one block and one bus per duty, never two blocks on one bus');
-        assert(new Set(report.duties.map((duty) => duty.busIds[0])).size === report.duties.length,
-            'two duties are still sharing a bus');
+        assert(report.vehicles === 1, `the default fleet is ONE bus, got ${report.vehicles}`);
+        assert(report.blocks.length === 1, `no spare vehicle may be invented, got ${report.blocks.length} block(s)`);
+        assert(report.duties.length === 1, `one bus day is one shift, got ${report.duties.length}`);
+        assert(report.blocksSplitForRelief === 0, 'a fixed fleet is never split into another vehicle');
         assert(report.duties.every((duty) => duty.handover === null),
             'the engine invented a driver handover with no relief stop declared');
-        assert(report.verdict.notes.some((note) => /one block is one vehicle/.test(note)),
-            'the plan does not say why a second bus appeared: ' + report.verdict.notes.join(' | '));
-        assert(/split into/.test(dutyModalText()), 'the screen does not name the split');
+        assert(report.duties.length === report.vehicles,
+            `one shift per bus, got ${report.duties.length} duties for ${report.vehicles} buses`);
 
         assert(!ui.commit(), 'the empty relief list must be saved, not refused');
         const written = JSON.parse(JSON.stringify(buildWorkspacePayload()));
@@ -6986,12 +6982,11 @@ check('duties', 'unticking the only relief stop on a long day splits the VEHICLE
         state.dutyRules = reloaded.dutyRules;
         const again = openDutyEditor();
         assert(again.draft.reliefStops.length === 0, 'a reload brought the unticked relief stop back');
-        assert(again.report.blocksSplitForRelief >= 1,
-            'after a reload the engine went back to one bus for a two-driver day');
+        assert(again.report.vehicles === 1, 'after a reload the plan still uses the one default bus');
         assert(again.report.duties.every((duty) => duty.handover === null),
             'after a reload a handover appeared at a stop nobody nominated');
         again.close();
-        return `${report.blocks.length} blocks / ${report.duties.length} buses · no handover · empty relief list reloaded`;
+        return `${report.vehicles} bus / ${report.duties.length} shift · no handover · empty relief list reloaded`;
     } finally {
         fixture.restore();
     }
@@ -7036,28 +7031,27 @@ check('duties', 'a generated 570-min day with 90 min of rest has 480 worked minu
     }
 });
 
-check('duties', 'a split tail that still spans over 240 min is given its own lunch', () => {
+check('duties', 'a fixed fleet is kept and never split into spares, and every bus day carries its lunches', () => {
     const fixture = dutyFixture();
     try {
-        fixture.install({ service: dutyService(45, [300, 1340]) });
+        fixture.install({ service: dutyService(45, [300, 1340], 2) });
         const ui = openDutyEditor();
         ui.draft.reliefStops = [];
-        // A rest stop is needed for the split tail's lunch to exist at all; the empty list would
-        // simply make every long duty illegal.
+        // A rest stop is needed for the bus days' lunches to exist at all; the empty list would simply
+        // make every long duty illegal for a second reason.
         ui.draft.restStops = ['a'];
         ui.refresh();
         const report = ui.report;
-        assert(report.ok, 'the split day must stay legal: ' + report.verdict.reasons.join('; '));
-        assert(report.blocksSplitForRelief >= 1, 'the day must actually split for this case to mean anything');
+        assert(report.vehicles <= 2, `the plan may use at most the two buses it has, got ${report.vehicles}`);
+        assert(report.blocksSplitForRelief === 0, 'no spare vehicle may be invented for a fixed fleet');
         assert(report.duties.every(entry => entry.lunches.length >= entry.lunchRequired),
-            'a split tail owes the same lunch as any other duty: ' + report.duties
+            'every bus day still carries the lunches it owes: ' + report.duties
                 .filter(entry => entry.lunches.length < entry.lunchRequired)
                 .map(entry => `${entry.id} needs ${entry.lunchRequired} got ${entry.lunches.length}`).join(', '));
-        assert(report.duties.slice(1).some(entry => entry.lunchRequired >= 1 && entry.lunches.length >= 1),
-            'at least one post-split duty must carry a lunch: '
-                + JSON.stringify(report.duties.map(entry => [entry.id, entry.spanMin, entry.workedSpanMin, entry.restBetweenPartsMin, entry.lunchRequired, entry.lunches.length])));
+        assert(report.duties.some(entry => entry.lunchRequired >= 1 && entry.lunches.length >= 1),
+            'at least one duty must carry a lunch');
         ui.close();
-        return `${report.blocks.length} blocks, ${report.duties.length} duties, every lunch met`;
+        return `${report.blocks.length} blocks on ${report.vehicles} buses, every lunch met, no spare vehicle`;
     } finally {
         fixture.restore();
     }
@@ -7253,7 +7247,10 @@ check('duties', 'the totals are blocks and duties, and they say what they are no
         // and the vehicle figure grows while the timetable stays the same. That is exactly why it is
         // not a fleet count, and it is visible in the totals.
         fixture.install({ stopRefs: [{ id: 'a', isEndStop: true }, { id: 'b' }, { id: 'c', isEndStop: true }],
-            startBoundaries: ['a'], endBoundaries: ['c'] });
+            startBoundaries: ['a'], endBoundaries: ['c'],
+            // A fleet is part of a generated service: four one-way trips need four buses, which is the
+            // point of this half of the check (each one-way run is its own block).
+            service: dutyService(45, [420, 600], 4) });
         const oneWay = openDutyEditor();
         report = oneWay.report;
         assert(report.runs.length === 4, `runs ${report.runs.length}`);

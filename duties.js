@@ -939,12 +939,17 @@ export function buildRuns(route, service, options = {}) {
         basicFleetSize: resolved.spec.mode === 'basic' ? (resolved.spec.fleetSize || 1) : null,
         // Legacy fleet mode is the same promise: the depot gave N buses, so schedule around N.
         // Basic is the visible mode for this; fleet survives only in older saved workspaces.
-        // A headway route with no fleet number is NOT forced onto one bus here (that would drop
-        // departures a single bus cannot serve); it keeps interval-chaining, and `exactFleetWanted`
-        // below reports the default of one bus against the buses the day actually needs.
-        exactFleetSize: (resolved.spec.mode === 'basic' || resolved.spec.mode === 'fleet')
-            ? (Number(resolved.spec.fleetSize) >= 1 ? Math.floor(Number(resolved.spec.fleetSize)) : null)
-            : null,
+        // EVERY generated service is planned around a fleet (owner, 2026-12-04): a stored fleetSize
+        // is honoured, and a route that never had one — every route saved before Basic existed is
+        // `headway` with no fleet — is planned with the default of ONE bus. A trip that this fleet
+        // cannot reach without overlapping another is NOT quietly given a vehicle of its own (that is
+        // how a 15-min legacy route used to be planned as 62 buses); it is left unserved and named.
+        exactFleetSize: resolved.spec.mode === 'timetable'
+            ? null
+            : (Number(resolved.spec.fleetSize) >= 1 ? Math.floor(Number(resolved.spec.fleetSize)) : 1),
+        // True when the fleet above is the engine's default rather than a number the planner typed,
+        // so the report can say so instead of pretending a vehicle count was asked for.
+        fleetDefaulted: resolved.spec.mode !== 'timetable' && !(Number(resolved.spec.fleetSize) >= 1),
         // The service-plan warnings (peak asked for more than the fleet) belong to the route-service
         // panel that owns those inputs. The shift plan adds only what IT had to do, so merging the
         // two lists cannot print the same peak warning twice at two rounded cycle lengths.
@@ -1023,15 +1028,18 @@ function runOrder(a, b) {
  * A bus drives one trip per cycle, so a time window staffed by `perWindow = ceil(cycle / interval)`
  * buses sustains the base interval with no overlap. The day splits into `W = ceil(daySpan / shiftCeiling)`
  * contiguous time windows; if `fleet >= W * perWindow` each window gets its own `perWindow` buses and
- * the LAST window ends at the day's last arrival = the service end (late-anchored shifts). If the fleet
- * is too small, the plain round-robin deal is used (every bus one trip per cycle, none overlapping); the
- * day then simply spans more than one shift and the feasibility verdict reports it. No trip is ever dropped.
+ * the LAST window ends at the day's last arrival = the service end (late-anchored shifts).
  *
- * Returns the list of per-bus run lists.
+ * Otherwise the trips are dealt greedily to the buses that are actually free, in time order. A trip
+ * no bus can take is returned as UNSERVED: it is never overlapped onto a busy bus and never given a
+ * vehicle the fleet does not have. That distinction is the whole point of the default-one-bus rule —
+ * the plan is what this fleet can drive, and the report names the departures it cannot.
+ *
+ * Returns `{ blocks, unserved, minimumFleet }`, where `blocks` is the list of per-bus run lists.
  */
 function dealTripsToFleet(trips, fleet, limits, options) {
     const n = trips.length;
-    if (!n) return [];
+    if (!n) return { blocks: [], unserved: [], minimumFleet: Math.max(1, fleet) };
     const cycle = Number(options && options.cycleMinutes) > 0 ? Number(options.cycleMinutes) : 0;
     let minGap = Infinity;
     for (let i = 1; i < n; i++) {
@@ -1049,8 +1057,12 @@ function dealTripsToFleet(trips, fleet, limits, options) {
     const dayEnd = Number(trips[n - 1][trips[n - 1].length - 1].endMinute);
     const windows = Math.max(1, Math.ceil((dayEnd - dayStart) / spanCeiling - 1e-9));
     const needed = windows * perWindow;
+    // A whole trip is an out-and-back: it may only be handed to a bus standing at the stop it leaves
+    // from. An older one-way route has no way back in its leg list, so a bus can drive one of its
+    // trips and nothing after it — the greedy deal below discovers that instead of pretending.
+    const loopTrips = trips.every(trip => String(trip[0].startStopId) === String(trip[trip.length - 1].endStopId));
 
-    if (fleet >= needed && windows > 1) {
+    if (loopTrips && fleet >= needed && windows > 1) {
         // Late-anchored windows: split the ordered trips into `windows` contiguous time windows,
         // then deal each window's trips round-robin to its own `perWindow` buses (no overlap).
         const blocks = [];
@@ -1074,14 +1086,41 @@ function dealTripsToFleet(trips, fleet, limits, options) {
             group.forEach((trip, index) => hands[index % perWindow].push(...trip));
             for (const hand of hands) if (hand.length) blocks.push(hand);
         }
-        return blocks;
+        return { blocks, unserved: [], minimumFleet: fleet };
     }
 
-    // Fleet too small to stagger (or the day fits one window): the plain round-robin deal, one trip
-    // per cycle per bus, never overlapping. A day longer than one shift is reported, not repaired.
-    const hands = Array.from({ length: Math.max(1, fleet) }, () => []);
-    trips.forEach((trip, index) => hands[index % hands.length].push(...trip));
-    return hands.filter(hand => hand.length);
+    const greedy = (size) => {
+        const hands = Array.from({ length: Math.max(1, size) }, () => ({ runs: [], freeAt: -Infinity, atStopId: null }));
+        const unserved = [];
+        for (const trip of trips) {
+            const first = trip[0];
+            const last = trip[trip.length - 1];
+            const startsAt = String(first.startStopId);
+            const start = Number(first.startMinute);
+            let best = null;
+            for (const hand of hands) {
+                if (hand.freeAt > start + 1e-9) continue;
+                if (hand.atStopId != null && hand.atStopId !== startsAt) continue;
+                if (!best || hand.freeAt > best.freeAt) best = hand;
+            }
+            if (!best) { unserved.push(trip); continue; }
+            best.runs.push(...trip);
+            best.freeAt = Number(last.endMinute);
+            best.atStopId = String(last.endStopId);
+        }
+        return { blocks: hands.map(hand => hand.runs).filter(list => list.length), unserved };
+    };
+
+    const dealt = greedy(fleet);
+    let minimumFleet = Math.max(1, fleet);
+    if (dealt.unserved.length) {
+        // The smallest fleet that would serve every trip, so an escape can name a real number instead
+        // of a guess. Bounded by the trip count: one vehicle per trip always serves them all.
+        for (let size = Math.max(1, fleet) + 1; size <= n; size++) {
+            if (!greedy(size).unserved.length) { minimumFleet = size; break; }
+        }
+    }
+    return { blocks: dealt.blocks, unserved: dealt.unserved, minimumFleet };
 }
 
 export function assignBlocks(runs, rules = {}, options = {}) {
@@ -1116,10 +1155,14 @@ export function assignBlocks(runs, rules = {}, options = {}) {
             .map(list => list.slice().sort(runOrder))
             .sort((a, b) => runOrder(a[0], b[0]));
         const dealt = dealTripsToFleet(ordered, fleet, limits, options);
-        const bussed = dealt
+        const bussed = dealt.blocks
             .map((list, index) => blockFromRuns(list, `V${index + 1}`))
             .sort((a, b) => runOrder(a.runs[0], b.runs[0]));
         bussed.forEach((block, index) => { block.id = `B${index + 1}`; });
+        // Trips this fleet cannot drive are part of the answer, not something to hide behind a spare
+        // bus: the report reads these lists and names the departures.
+        bussed.unservedTrips = dealt.unserved;
+        bussed.unservedFleet = dealt.minimumFleet;
         return bussed;
     }
 
@@ -3756,10 +3799,27 @@ function buildFeasibility(input) {
         candidates.push(group);
     }
 
-    // 2. The fleet. Basic/Fleet promise EXACTLY the vehicles the planner typed, so a mismatch is a
-    //    constraint of its own rather than a footnote in `basicWarnings`.
+    // 2. The fleet. Every generated service promises EXACTLY the vehicles it has (a stored count, or
+    //    the default one), so a mismatch — or trips no bus can drive — is a constraint of its own
+    //    rather than a footnote in `basicWarnings`.
     const fleet = input && input.fleet ? input.fleet : null;
-    if (fleet && Number.isFinite(Number(fleet.requested)) && Number.isFinite(Number(fleet.used))
+    const unserved = fleet ? Math.max(0, Math.floor(Number(fleet.unserved) || 0)) : 0;
+    if (fleet && unserved > 0) {
+        // Not enough vehicles for the TIMETABLE, which is a different fault from a fixed fleet the day
+        // cannot fill: raising the count is the only exact repair, and the plan already worked out
+        // the smallest fleet that would serve every departure.
+        const requested = Math.max(1, Math.floor(Number(fleet.requested) || 1));
+        const needed = Math.max(requested + 1, Math.floor(Number(fleet.needed) || 0));
+        candidates.push({
+            kind: 'fleet', key: 'fleetSize', label: 'the fleet',
+            limit: requested, worst: needed, tolerance: 0, excess: unserved, affected: unserved,
+            detail: unserved + ' departure' + (unserved === 1 ? '' : 's') + ' of the timetable '
+                + (unserved === 1 ? 'has' : 'have') + ' no bus at the '
+                + (fleet.defaulted ? 'default one-vehicle' : requested + '-vehicle') + ' fleet: one bus cannot '
+                + 'be in two places at once, and ' + needed + ' vehicles would serve the whole day',
+            reason: 'the service asks for more trips than the fleet can drive'
+        });
+    } else if (fleet && Number.isFinite(Number(fleet.requested)) && Number.isFinite(Number(fleet.used))
         && Math.floor(Number(fleet.requested)) !== Math.floor(Number(fleet.used))) {
         const requested = Math.floor(Number(fleet.requested));
         const used = Math.floor(Number(fleet.used));
@@ -4064,6 +4124,10 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
         shiftCutGaps: []
     };
     let blocks = null;
+    // Departures the plan's fleet cannot drive without two trips sharing a bus at once. Filled from
+    // the fleet deal, named in the report — never repaired by inventing a vehicle.
+    let unservedTrips = [];
+    let unservedFleet = null;
     let serviceSplits = 0;
     const serviceNotes = [];
     if (built.serviceMode !== 'timetable') {
@@ -4076,6 +4140,8 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
             exactFleet: built.exactFleetSize || null,
             cycleMinutes: built.cycleMinutes
         });
+        unservedTrips = Array.isArray(blocks.unservedTrips) ? blocks.unservedTrips : [];
+        unservedFleet = Number(blocks.unservedFleet) > 0 ? Number(blocks.unservedFleet) : null;
         applyGeneratedBlockBoundaries(blocks, route);
         // Split a tail that would cross the service end BEFORE any meal extends it. The tail is
         // then under the lunch threshold and gets no meal, so the last arrival stays put.
@@ -4297,14 +4363,15 @@ relief.splits += serviceSplits;
         ...(Array.isArray(built.basicWarnings) ? built.basicWarnings : []),
         ...(Array.isArray(built.basicPeakWarnings) ? built.basicPeakWarnings : [])
     ];
-    // The fleet the plan was asked to use. Basic/fleet carry it explicitly; a headway route with no
-    // fleet number keeps interval-chaining (it serves every departure) and gets a yellow note below —
-    // the default of one bus is reported against the buses the day actually needs, not as a red binding.
+    // The fleet the plan was planned around. EVERY generated service has one now: a stored fleetSize,
+    // or the owner's default of ONE bus. The count is taken from busId (the definition of a vehicle),
+    // not from the number of blocks, because a relief split can make two blocks out of one bus.
     const exactFleetWanted = built.basicFleetSize || built.exactFleetSize;
-    if (exactFleetWanted && blocks.length !== exactFleetWanted) {
+    const vehiclesTotal = new Set(blocks.map(block => block.busId)).size;
+    if (exactFleetWanted && !built.fleetDefaulted && vehiclesTotal !== exactFleetWanted) {
         const label = built.serviceMode === 'basic' ? 'Basic' : 'Fleet';
-        basicWarnings.push(`${label} asked for ${exactFleetWanted} vehicle${exactFleetWanted === 1 ? '' : 's'}, but this day fills ${blocks.length}. `
-            + (blocks.length < exactFleetWanted
+        basicWarnings.push(`${label} asked for ${exactFleetWanted} vehicle${exactFleetWanted === 1 ? '' : 's'}, but this day fills ${vehiclesTotal}. `
+            + (vehiclesTotal < exactFleetWanted
                 ? 'The service span or the peak bands leave some buses with no work; extend the day, tighten a peak band, or reduce the vehicle count.'
                 : 'The shift rules would need more buses than the fleet allows; shorten the day or add relief stops.'));
     }
@@ -4435,7 +4502,15 @@ relief.splits += serviceSplits;
         duties,
         stopLabel: options.stopLabel,
         legalException: exceptions.length > 0,
-        fleet: exactFleetWanted ? { requested: exactFleetWanted, used: blocks.length } : null,
+        fleet: exactFleetWanted
+            ? {
+                requested: exactFleetWanted,
+                used: vehiclesTotal,
+                unserved: unservedTrips.length,
+                needed: unservedFleet,
+                defaulted: built.fleetDefaulted === true
+            }
+            : null,
         serviceEnd: requestedEnd == null ? null : {
             requested: requestedEnd,
             lastArrival: lastArrivalMinute,
@@ -4451,19 +4526,25 @@ relief.splits += serviceSplits;
             + feasClock(requestedEnd) + ' — within the route\u2019s worst departure gap of '
             + feasRound(worstDepartureGap) + ' min, so the plan is accepted as close enough.');
     }
-    // A headway route with no fleet number is treated as a default of ONE bus (owner, 2026-12-04).
-    // The chained plan still serves every departure; when that takes more than one bus, say so — the
-    // default bus cannot cover the day alone — as a yellow note, not a red binding.
-    if (built.serviceMode === 'headway' && !built.exactFleetSize && blocks.length > 1) {
-        const buses = new Set(blocks.map(block => block.busId)).size;
-        basicWarnings.push('No fleet was set for this route, so the default is ONE bus; the chained day '
-            + 'actually needs ' + buses + ' buses. Set a fleet to plan around a fixed number, or accept the '
-            + 'chained plan (the default bus alone cannot cover the service span).');
+    // DEPARTURES THIS FLEET CANNOT DRIVE (owner, 2026-12-04). A legacy route with no fleet number is
+    // planned around ONE bus, and a bus can only be in one place at a time. Trips it cannot reach are
+    // not overlapped onto it and not given a spare vehicle: they are named here and in the verdict.
+    if (unservedTrips.length) {
+        const minutes = unservedTrips.map(trip => Math.round(Number(trip[0].startMinute))).filter(Number.isFinite);
+        const span = minutes.length
+            ? ' (' + clockText(Math.min(...minutes)) + '–' + clockText(Math.max(...minutes)) + ')'
+            : '';
+        basicWarnings.push((built.fleetDefaulted
+                ? 'No fleet was set for this route, so the plan uses the default of ONE bus. '
+                : 'The fleet cannot drive the whole timetable: ')
+            + unservedTrips.length + ' departure' + (unservedTrips.length === 1 ? '' : 's') + span
+            + ' ' + (unservedTrips.length === 1 ? 'has' : 'have') + ' no bus without two trips sharing one at the same time.'
+            + (unservedFleet ? ' ' + unservedFleet + ' vehicles would serve the whole day.' : '')
+            + ' Set a fleet, lengthen the interval, or shorten the day.');
     }
     // The escapes are candidates until they are tried. The panel asks for the verified list, which
     // costs one plan per escape; a bulk report (every route in the workspace) does not, and gets the
     // candidates with no `works` flag rather than a slower answer nobody reads.
-    const vehiclesTotal = new Set(blocks.map(block => block.busId)).size;
     if (options.verifyEscapes === true && feasibility.escapes.length) {
         feasibility.escapes = verifyEscapes(route, service, limits, {
             feasibility,
@@ -4477,9 +4558,12 @@ relief.splits += serviceSplits;
         ok: verdict.ok,
         runs: built.runs,
         blocks,
+        // The departures (minutes at the route's first stop) this fleet could not serve. Empty on a
+        // plan whose fleet covers the whole timetable; the panel and the verdict name them otherwise.
+        unservedDepartures: unservedTrips.map(trip => Math.round(Number(trip[0].startMinute))).filter(Number.isFinite),
         duties,
-        // Distinct physical buses. With no block cap a bus works exactly one block, so this equals
-        // `blocks.length`; the count is still taken from busId, because THAT is the definition.
+        // Distinct physical buses. The count is taken from busId, never from `blocks.length`: one bus
+        // can work more than one block when the day is split, and a block is a stint, not a vehicle.
         vehicles: new Set(blocks.map(block => block.busId)).size,
         drivers: duties.length,
         // How many one-bus days had to become two buses because no designated relief stop could
