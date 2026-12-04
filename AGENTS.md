@@ -33,8 +33,8 @@ resolve. Where history and this file disagree, this file wins.
 | Where | Commit | Schema |
 |---|---|---|
 | Production Space | `951e18e` | 24 |
-| dev Space (auto-deployed from GitHub `dev`) | `df5851b` + the timeline and rest-stop work | 27 |
-| GitHub `dev` / local `dev` | the shift-cut commit (supersedes the dev Space until pushed) | 28 |
+| dev Space (auto-deployed from GitHub `dev`) | `09ba070` — pushed 2026-12-04, the Action redeploys it | 28 |
+| GitHub `dev` / local `dev` | `09ba070` (the shift planner's cut, its published cost, and the least-loss window) | 28 |
 | GitHub `main` / local `main` | `df5851b` | 26 — one promotion behind `dev` |
 
 `SCHEMA_VERSION` lives in `state.js`. The last release tag is **`v2.4.2`** at `82eb4a1`; production
