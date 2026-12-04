@@ -1299,7 +1299,15 @@ function recomputeBlock(block, route) {
 export function applyGeneratedBlockBoundaries(blocks, route) {
     const starts = boundaryIndexSet(route, 'startBoundaries');
     const ends = boundaryIndexSet(route, 'endBoundaries');
-    if (!starts.size && !ends.size) return blocks;
+    // Fallback: if no explicit endBoundaries, use stops marked as isEndStop
+    let endIndices = ends;
+    if (!ends.size && Array.isArray(route && route.stopRefs)) {
+        endIndices = new Set();
+        for (const ref of route.stopRefs) {
+            if (ref && ref.isEndStop && ref.id) endIndices.add(String(ref.id));
+        }
+    }
+    if (!starts.size && !endIndices.size) return blocks;
 
     for (const block of blocks) {
         const original = block.runs.slice();
@@ -1318,13 +1326,13 @@ export function applyGeneratedBlockBoundaries(blocks, route) {
             }
         }
 
-        if (ends.size) {
+        if (endIndices.size) {
             outerEnd:
             for (let r = block.runs.length - 1; r >= 0; r--) {
                 const run = block.runs[r];
                 const times = Array.isArray(run.stopTimes) ? run.stopTimes : [];
                 for (let i = times.length - 1; i > 0; i--) {
-                    if (!ends.has(times[i].index)) continue;
+                    if (!endIndices.has(times[i].index)) continue;
                     // Never cut a block back to (or before) the boundary it started at: that would
                     // turn an ending mark into a zero-minute run, the very failure this replaces.
                     if ((Number(times[i].arriveMinute) || 0) <= (Number(block.startMinute) || 0)) continue;
@@ -4114,7 +4122,7 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
             + (restStopsForReport.length === 1 ? '' : 's')
             + ' can host a split shift, so a driver may rest and continue without another vehicle');
     }
-    relief.splits += serviceSplits;
+relief.splits += serviceSplits;
     relief.notes.push(...serviceNotes);
     // A split changes the question: each resulting tail is its own DRIVER's day, so it must be
     // checked for lunch on its own. The first planning pass ran on the PRE-SPLIT blocks and cannot
@@ -4190,7 +4198,6 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
             }
             if (!changed) break;
         }
-        autoBreak.blocks = blocks;
         if (autoBreak.cuts > 0) {
             // Say it out loud: the bus was stopped in the middle of a run, because the only rest stop
             // it passes is mid-route. Both halves are shortened runs (the timeline paints them
@@ -4200,7 +4207,44 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
                 + autoBreak.cutStops.join(', ') + ': the bus stands there mid-run and each cut leaves '
                 + 'two shortened runs, painted yellow on the timeline');
         }
+    } else if (options.shiftCuts === true) {
+        // Timetable mode: only run shift cuts, no meal planning (runs are fixed)
+        for (let pass = 0; pass < 2; pass++) {
+            const cutNow = cutRunsForShiftClock(blocks, limits, route, options.routeKey);
+            if (!cutNow.runs) break;
+            autoBreak.shiftCuts += cutNow.runs;
+            autoBreak.shiftCutMin += cutNow.minutes;
+            for (const stopId of cutNow.stops) {
+                if (!autoBreak.shiftCutStops.includes(stopId)) autoBreak.shiftCutStops.push(stopId);
+            }
+            if (cutNow.fromMinute != null) {
+                autoBreak.shiftCutFrom = autoBreak.shiftCutFrom == null
+                    ? cutNow.fromMinute : Math.min(autoBreak.shiftCutFrom, cutNow.fromMinute);
+                autoBreak.shiftCutTo = autoBreak.shiftCutTo == null
+                    ? cutNow.toMinute : Math.max(autoBreak.shiftCutTo, cutNow.toMinute);
+            }
+            if (Array.isArray(cutNow.shiftCuts) && cutNow.shiftCuts.length) {
+                for (const gap of cutNow.shiftCuts) {
+                    autoBreak.shiftCutGaps.push(gap);
+                }
+            }
+            // After cutting runs, re-run relief splits as the blocks changed
+            const again = splitBlocksForRelief(blocks, limits, {
+                serviceMode: built.serviceMode,
+                mealAware: restAware,
+                cutStops: restAware ? [...new Set([...limits.reliefStops, ...restStopsForReport])] : undefined,
+                route,
+                stopLabel: options.stopLabel,
+                allowSplits: !built.exactFleetSize
+            });
+            blocks = again.blocks;
+            if (again.splits) {
+                relief.splits += again.splits;
+                relief.notes.push(...again.notes);
+            }
+        }
     }
+    autoBreak.blocks = blocks;
     // A shift that is still too long (a fixed fleet, or nowhere to hand the bus over) is made legal
     // by REST, not reported: extend the stand at a rest stop nearest midday by the excess, and move
     // the rest of the block later. This runs AFTER the meal and split passes, so a day that another
