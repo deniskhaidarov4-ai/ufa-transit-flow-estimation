@@ -1227,25 +1227,27 @@ check('the SHIFT PLANNER asks for the repair: a 13-hour fixed-fleet day plans le
     assert.ok(planned.duties.every(duty => duty.shiftMin <= 600), 'no duty is over the shift clock any more');
     assert.ok(planned.verdict.notes.some(note => /middle of the day/.test(note)),
         'the plan says what it took out: ' + planned.verdict.notes.join(' | '));
-    // WHAT THE CUT COSTS: the widest gap between two departures at one stop, 10:00–16:00.
+    // WHAT THE CUT COSTS: the widest gap between two departures at one stop, 10:00–16:00. The cut is
+    // CHOSEN by that number, so it is not allowed to make the printed figure worse than the uncut
+    // day's — this was 150 (at sB) when the price was the extra gap each hole opened.
     assert.ok(reported.daytimeHeadway && reported.daytimeHeadway.minutes > 0,
         'the bulk read-out measures the biggest daytime headway too');
     const head = planned.daytimeHeadway;
     assert.ok(head && head.fromMinute >= 600 && head.toMinute <= 960,
         'the answer sits inside the daytime window: ' + JSON.stringify(head));
-    assert.ok(head.minutes >= reported.daytimeHeadway.minutes,
-        `the cut never shrinks the widest daytime gap (${head.minutes} against ${reported.daytimeHeadway.minutes})`);
+    assert.ok(head.minutes <= reported.daytimeHeadway.minutes,
+        `the cut never worsens the widest daytime gap (${head.minutes} against ${reported.daytimeHeadway.minutes})`);
     return `${planned.shiftCuts} runs out (${planned.shiftCutMin} min of driving) · biggest daytime headway ${head.minutes} min at ${head.stopId} · legal`;
     });
 });
 
-check('the cut takes the daytime window it can best afford, not the one nearest noon', () => {
-    // OWNER (2026-12-04): the price of a cut is daytime service, so choose the hole that leaves the
-    // least of 10:00–16:00 unserved. Bus B1 runs sA every 30 min from 06:00 to 16:00 — one removal
+check('the cut keeps the widest daytime headway it can, so it takes the window another bus covers', () => {
+    // OWNER (2026-12-04): the price of a cut is the widest 10:00–16:00 gap the day is LEFT with, not
+    // the extra gap the hole opens. Bus B1 runs sA every 30 min from 06:00 to 16:00 — one removal
     // takes its clock from 625 to 590, so the hole is a single window and the choice is visible. B2
-    // already calls at sA every 4 min from 13:30 to 14:30. A hole among B2's calls leaves ~34 min
-    // unserved; a hole at 11:07 (the geometric middle of B1's day) leaves the full 60-min B1
-    // headway. The old rule cut at the middle; this one has to cut at 14:00.
+    // already calls at sA every 4 min from 13:30 to 14:30, so a hole there leaves the 30-min figure
+    // B1 already had; a hole at 11:07 (the geometric middle) or at 10:00 makes it 60. The old rule
+    // cut at the middle (making it worse); this one has to cut inside B2's cover.
     const route = {
         stopRefs: [{ id: 'sA' }, { id: 'sB' }],
         stopDwell: { sA: 8, sB: 8 },
@@ -1293,23 +1295,43 @@ check('the cut takes the daytime window it can best afford, not the one nearest 
     const before = clockOf(b1);
     assert.ok(before > limits.maxShiftMin, `B1 really is over the clock: ${before} of ${limits.maxShiftMin}`);
     const middle = (block.startMinute + block.endMinute) / 2;
+    // The same measure the report prints: widest gap between two departures at sA, 10:00–16:00.
+    const widest = (runs) => {
+        const times = runs
+            .map(run => Math.round(Number(run.startMinute)))
+            .filter(at => at >= 600 && at <= 960)
+            .sort((a, b) => a - b);
+        let best = 0;
+        for (let i = 1; i < times.length; i++) best = Math.max(best, times[i] - times[i - 1]);
+        return best;
+    };
+    // The whole route, as the report reads it: B1's calls and B2's.
+    const beforeWidest = widest([...b1, ...b2]);
     const twinBlock = JSON.parse(JSON.stringify(block));
     const cut = cutRunsForShiftClock([block, other], limits, route);
     assert.equal(cut.blocks, 1, 'B1 is the block that had to be cut');
     assert.equal(cut.runs, 1, 'one removal is all the clock needs');
-    assert.ok(cut.fromMinute >= 810,
+    assert.ok(cut.fromMinute >= 810 && cut.fromMinute <= 870,
         `the hole sits where B2 already runs (13:30–14:30): ${cut.fromMinute}`);
+    // WHAT THE PRICE BUYS: the widest daytime gap after the cut is the one the day already had.
+    const afterWidest = widest([...block.runs, ...other.runs]);
+    assert.equal(afterWidest, beforeWidest,
+        `the cut leaves the widest daytime headway untouched (${afterWidest} against ${beforeWidest})`);
     assert.ok(cut.fromMinute > middle + 60,
         `and not at the geometric middle (${Math.round(middle)}): it starts at ${cut.fromMinute}`);
-    // The same day with NO other bus has no cheap window at all, and there the old preference stands:
-    // the hole starts at the middle, which is what makes the 14:00 start above a priced choice.
+    // The same day with NO other bus has no window that keeps the figure: every hole raises the real
+    // gap to 60, and the printed 10:00–16:00 figure only sees a hole whose earlier call is inside
+    // the window. So the cheapest windows are the ones it cannot see (10:00, where 09:30 is
+    // dropped) — never the geometric middle, whose 60-min hole the figure would print.
     const plain = cutRunsForShiftClock([twinBlock], limits, route);
     assert.equal(plain.runs, 1, 'the same block is cut either way');
     assert.ok(plain.fromMinute <= 690,
-        `with nobody else on the route the hole starts at the middle (${plain.fromMinute})`);
+        `with nobody else on the route the hole sits at the window edge (${plain.fromMinute})`);
+    assert.ok(Math.abs(plain.fromMinute - middle) > 30,
+        `and not at the geometric middle (${Math.round(middle)})`);
     const shift = clockOf(block.runs);
     assert.ok(shift <= limits.maxShiftMin, `and the shift clock now fits: ${shift} of ${limits.maxShiftMin}`);
-    return `${cut.runs} run out at ${cut.fromMinute} (B2 covers 810–870; alone it opens ${plain.fromMinute}) · middle ${Math.round(middle)} · shift ${before} → ${shift}`;
+    return `${cut.runs} run out at ${cut.fromMinute} (B2 covers 810–870) · widest daytime ${beforeWidest} → ${afterWidest} · alone it opens ${plain.fromMinute} · shift ${before} → ${shift}`;
 });
 
 check('a meal still owed names the stand that could become one, and what growing it costs', () => {

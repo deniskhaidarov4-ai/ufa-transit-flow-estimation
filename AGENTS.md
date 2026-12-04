@@ -77,13 +77,18 @@ or a shorter day. One repair is opt-in: `dutyReport(route, service, rules, { shi
 (the duty panel, the route-capacity pane and the route-service pane ask for it) takes whole
 out-and-back trips out of the middle of a day whose SHIFT clock is over the limit and leaves the
 resulting gap as a stand at a rest stop, which the meal pass then fills. Which hole it takes is
-chosen by cost, not geometry: `daytimeLossOfRemoval()` prices each eligible window by the widest
-stretch it would leave unserved at any one stop, between the departures that stay and across every
-bus on the route (a stop another bus still calls at costs nothing), and the cheapest wins — ties
-keep the old nearest-noon preference. The 10:00–16:00 window only bounds a quiet end of the day;
-a hole at 08:00 costs its own gap, because a cost clipped to daytime would make every early and
-late window free and put the cut in the peak. `dev/checks/duties.mjs` pins that choice with a second bus covering
-the morning, so the good window is nowhere near the geometric middle. It is a deliberate cut to
+chosen by cost, not geometry: `headwayAfterRemoval()` prices each eligible window by the widest
+10:00–16:00 headway the day is **left** with at any one stop, between the departures that stay and
+across every bus on the route (a stop another bus still calls at costs nothing), and the cheapest
+wins. It is the resulting figure, not the extra gap the one hole opens: pricing the hole let a cut
+that swallowed a stop's existing wide gap look cheap while the printed `daytimeHeadway` got worse
+(110 → 150 min on the pinned 13-hour day). Equal prices go to the window that leaves the smaller
+gap over the whole day — the printed figure drops departures outside 10:00–16:00, so without that
+second key a hole at 09:30 or 10:00 would be free and the choice would drift to the window's edge
+or the peak — and then to the nearest noon, as before. `dev/checks/duties.mjs` pins both halves:
+the cut lands inside a second bus's cover (never at the geometric middle) and leaves the widest
+daytime headway no worse than the uncut day's, and the 13-hour fixed-fleet day now reports 110 both
+before and after the cut. It is a deliberate cut to
 daytime service, not a violation: `report.shiftCuts`, `shiftCutMin`, `shiftCutStops`,
 `shiftCutFrom`/`shiftCutTo` count it and `verdict.notes` says so. Bulk read-outs and the
 feasibility suite keep the old verdict, which is why route 74 still reads as unplannable there. On the baseline workspace 7 of 8 service routes plan clean and **route 74 cannot

@@ -3185,9 +3185,13 @@ function blockShiftMinutes(block, resetMin = CONTINUOUS_RESET_MIN) {
  *   - the bus must be standing at a REST stop where the hole begins, because that is where the owner
  *     allows a split shift to pause;
  *   - runs are removed until the shift clock fits, bounded by the block's own length;
- *   - among the eligible holes, the one that leaves the LEAST daytime service unserved is chosen —
- *     the price of a cut is the widest 10:00–16:00 gap it opens at a stop, measured against every
- *     bus's departures on the route, not how near it sits to noon (ties keep the old preference);
+ *   - among the eligible holes, the one that leaves the SMALLEST widest daytime headway is chosen —
+ *     the price of a cut is the worst 10:00–16:00 gap that is left at any one stop once it has been
+ *     taken, measured against every bus's departures on the route, not how near it sits to noon.
+ *     Pricing the EXTRA hole instead was wrong: it preferred a hole that merges into a stop's
+ *     existing wide gap over a small hole somewhere already well served, and made the printed
+ *     `daytimeHeadway` worse. Equal prices go to the smaller gap over the whole day (the printed
+ *     figure cannot see a hole that straddles the window's edge), then to the middle of the day;
  *   - the daily-driving clock is NOT touched by this: a rest cannot un-drive a minute, so a block
  *     over its driving limit remains a relief/vehicle problem and the report says so.
  */
@@ -3211,41 +3215,41 @@ function departurePicture(blocks) {
 }
 
 /**
- * WHAT A HOLE WOULD COST: the widest stretch at any ONE stop that the removal would leave with no
- * departure, between the calls that stay — read from the whole route, so a stop another bus still
- * calls at costs nothing. The daytime window only bounds a quiet end of the day: a hole at 08:00
- * costs its own gap, it is not free for sitting outside 10:00–16:00, or every cut would land in the
- * peak. This is the measure the report prints as `daytimeHeadway`, which is why a cut is chosen by
- * it instead of by distance from noon.
+ * WHAT A HOLE WOULD LEAVE BEHIND, in two numbers.
+ *
+ * `worst` is the widest 10:00–16:00 gap between two departures that STAY, at any ONE stop — the same
+ * thing `daytimeHeadway()` prints for the finished plan, read from the whole route, so a stop another
+ * bus still calls at keeps its own headway. That is what a cut is priced by: the worst the day is
+ * left with, not the extra gap this one hole opens (a hole that swallows a stop's existing wide gap
+ * can look cheap that way while making the printed figure worse).
+ *
+ * `allDay` is the same widest gap with NO window at all: every departure counts, the way a passenger
+ * feels the day. It is only a tie-break, but an essential one. The printed figure drops every
+ * departure outside 10:00–16:00, so without it a hole at 09:30 is free for every window in the
+ * middle of the day (the figure cannot see the gap) and the choice drifts to the window's edge, or
+ * to the peak, for no reason a passenger would recognise.
  */
-function daytimeLossOfRemoval(picture, removedRuns) {
-    const removedIds = new Set();
-    const removedAt = new Map();
-    for (const run of removedRuns) {
-        const stopId = String(run.startStopId || run.fromStopId || '');
-        const at = Math.round(Number(run.startMinute));
-        removedIds.add(String(run.id || ''));
-        if (!stopId || !Number.isFinite(at)) continue;
-        if (!removedAt.has(stopId)) removedAt.set(stopId, []);
-        removedAt.get(stopId).push(at);
-    }
-    let loss = 0;
-    for (const [stopId, times] of removedAt) {
-        const kept = (picture.get(stopId) || []).filter(entry => !removedIds.has(entry.runId));
-        for (const at of times) {
-            let prev = null;
-            let next = null;
-            for (const entry of kept) {
-                if (entry.minute < at) prev = entry.minute;
-                else { next = entry.minute; break; }
-            }
-            const from = prev == null ? DAYTIME_WINDOW.fromMinute : prev;
-            const to = next == null ? Math.max(DAYTIME_WINDOW.toMinute, from) : next;
-            const gap = Math.max(0, to - from);
-            if (gap > loss) loss = gap;
+function headwayAfterRemoval(picture, removedRuns, window = DAYTIME_WINDOW) {
+    const gone = Array.isArray(removedRuns) ? removedRuns : [];
+    const removedIds = new Set(gone.map(run => String(run && run.id || '')));
+    let worst = null;
+    let allDay = null;
+    const note = (gap, stopId, fromMinute, toMinute) => {
+        if (!allDay || gap > allDay.minutes) allDay = { minutes: gap, stopId, fromMinute, toMinute };
+        if (fromMinute < window.fromMinute || toMinute > window.toMinute) return;
+        if (!worst || gap > worst.minutes) worst = { minutes: gap, stopId, fromMinute, toMinute };
+    };
+    for (const [stopId, entries] of picture) {
+        let previous = null;
+        for (const entry of entries) {
+            if (removedIds.has(entry.runId)) continue;
+            // Exactly `daytimeHeadway()` for `worst`: a departure outside the window is not in the
+            // figure at all, so neither end of a counted gap may sit outside it.
+            if (previous != null) note(entry.minute - previous, stopId, previous, entry.minute);
+            previous = entry.minute;
         }
     }
-    return loss;
+    return { worst, allDay };
 }
 
 export function cutRunsForShiftClock(blocks, limits, route, routeKey = null) {
@@ -3285,12 +3289,18 @@ export function cutRunsForShiftClock(blocks, limits, route, routeKey = null) {
                 const hole = Number(runs[last + 1].startMinute) - Number(runs[i - 1].endMinute);
                 if (!(hole > 0) || hole > cap) continue;
                 const distance = Math.abs(Number(first.startMinute) - middle);
-                // Cost the window by the daytime service it takes away, not by its distance from noon.
-                // Ties keep the middle-of-day preference, so the choice stays stable and predictable.
-                const loss = daytimeLossOfRemoval(picture, loopRun ? [first] : [first, second]);
-                const better = !pick || loss < pick.loss
-                    || (loss === pick.loss && distance < pick.distance);
-                if (better) pick = { index: i, stopId, hole, distance, loss, count: loopRun ? 1 : 2 };
+                // Price the window by the widest daytime headway the route is LEFT with, not by the
+                // extra gap this one hole opens: a hole that swallows a stop's existing wide gap can
+                // look cheap while making the printed daytimeHeadway worse. Equal prices go to the
+                // smaller gap over the whole day (the printed figure cannot see past the window's
+                // edge), then to the middle of the day, so the choice stays stable and predictable.
+                const after = headwayAfterRemoval(picture, loopRun ? [first] : [first, second]);
+                const cost = after.worst ? after.worst.minutes : 0;
+                const day = after.allDay ? after.allDay.minutes : 0;
+                const better = !pick || cost < pick.cost
+                    || (cost === pick.cost && day < pick.day)
+                    || (cost === pick.cost && day === pick.day && distance < pick.distance);
+                if (better) pick = { index: i, stopId, hole, distance, cost, day, count: loopRun ? 1 : 2 };
             }
             if (!pick) break;
             const removed = runs.splice(pick.index, pick.count);
