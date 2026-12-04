@@ -48,9 +48,10 @@ numbers and were not re-run while the documentation was reconciled:
 - `devtests-departures.html` **30/30**, `devtests-animation-panel.html` **11/11**.
 - `node dev/verify.mjs` **100/100 parsed · 89 linked · 11 browser-only · 0 broken**.
 - `node --import ./dev/register.mjs dev/checks.mjs` **16/16** model invariants.
-- `node --import ./dev/register.mjs dev/checks/duties.mjs` **65/65** — the shift planner, including
-  two checks against the whole baseline workspace, the mid-run meal cut, the midday shift cut and
-  the panel path that asks for it.
+- `node --import ./dev/register.mjs dev/checks/duties.mjs` **67/67** — the shift planner, including
+  two checks against the whole baseline workspace, the mid-run meal cut, the midday shift cut, the
+  span-versus-shift-clock distinction (a 3-hour gap rest keeps a long span legal), the biggest
+  daytime headway and the meal proposal, and the panel path that asks for the cut.
 - `node --import ./dev/register.mjs dev/checks/feasibility.mjs` **11/11** — the planner's one verdict:
   binding constraint and ranked escapes across fleet, service end and rules, route 74 itself, and
   the escapes re-planned so a dead one cannot be recommended.
@@ -120,7 +121,18 @@ but shorter than that floor is drawn as what it is (amber stand) and the bar say
 **still owed** — the same thing the engine already concludes, since `duties.js` counts a stand
 as a meal only from `lunchMinMin` up. Without those options the kind stays a plain label, which is
 what an older caller gets.
-`dev/checks/timeline.mjs` pins the geometry, both lanes, the labels and the insert (13/13).
+`dev/checks/timeline.mjs` pins the geometry, both lanes, the labels and the insert (14/14).
+
+**A meal's length is a rule, not a label** (owner, 2026-12-04). The union note prints the biggest
+daytime headway (`report.daytimeHeadway`, 10:00–16:00, widest gap between two departures at one stop)
+instead of the number of runs a cut removed, and a duty whose meal is still owed carries a
+`mealProposal` naming the stand that could be grown to `lunchMinMin` and how many minutes the runs
+after it would move. It is a proposal: nothing is applied, because moving a departure is the
+planner's decision.
+
+The period note prints ONE number — what the window's own solve cost (`periodSelector.js`). It used
+to print "(whole day N ms)" beside it, but the day was already in `state.allocatedCache` when it was
+timed, so it read ~1 ms against a cold period solve of seconds.
 
 **Which stop may hold which stand** (owner, 2026-12-02). An END stop is a place a bus can park, reset
 the ticket machines and turn around, so it can hold a regular turnaround stand, a reset stand and a

@@ -1012,6 +1012,37 @@ function compareIds(a, b) {
     return left < right ? -1 : 1;
 }
 
+// THE BIGGEST HEADWAY IN THE DAYTIME WINDOW (owner, 2026-12-04): "just simply tell the biggest
+// headway during daytime." A headway is only a headway at ONE stop, so departures are grouped by the
+// stop they leave and the answer is the widest gap between two successive departures there, inside
+// the daytime window, across every bus the day runs. The window is the shipped Daytime period
+// (periods.js DEFAULT_PERIODS: 10:00–16:00); no trailing gap to 16:00 counts, because the service is
+// allowed to end.
+const DAYTIME_WINDOW = Object.freeze({ fromMinute: 10 * 60, toMinute: 16 * 60 });
+
+function daytimeHeadway(runs, window = DAYTIME_WINDOW) {
+    const byStop = new Map();
+    for (const run of Array.isArray(runs) ? runs : []) {
+        const stopId = String(run.startStopId || run.fromStopId || '');
+        const at = Math.round(Number(run.startMinute));
+        if (!stopId || !Number.isFinite(at)) continue;
+        if (at < window.fromMinute || at > window.toMinute) continue;
+        if (!byStop.has(stopId)) byStop.set(stopId, []);
+        byStop.get(stopId).push(at);
+    }
+    let best = null;
+    for (const [stopId, times] of byStop) {
+        times.sort((a, b) => a - b);
+        for (let i = 1; i < times.length; i++) {
+            const gap = times[i] - times[i - 1];
+            if (!best || gap > best.minutes) {
+                best = { minutes: gap, stopId, fromMinute: times[i - 1], toMinute: times[i] };
+            }
+        }
+    }
+    return best;
+}
+
 function runOrder(a, b) {
     return (a.startMinute - b.startMinute)
         || (a.endMinute - b.endMinute)
@@ -2537,6 +2568,35 @@ export function buildDuties(blocks, rules = {}, options = {}) {
         duty.lunches = lunches;
         duty.lunchMinutes = lunches.reduce((sum, lunch) => sum + lunch.minutes, 0);
         duty.lunchOwed = lunches.length < lunchRequired;
+        // A MEAL THE DAY COULD STILL HAVE WITHOUT CUTTING A RUN (owner, 2026-12-04). When a meal is
+        // still owed after the planner has placed everything it could, name the stand that could
+        // BECOME one and what growing it costs: every later run of that bus moves later. Reported as a
+        // proposal, never applied — moving a departure is the planner's call, not the engine's.
+        duty.mealProposal = null;
+        if (duty.lunchOwed) {
+            const restCap = Math.max(0, Number(limits.maxRestBetweenPartsMin) || 0);
+            const need = Number(limits.lunchMinMin) || 0;
+            let best = null;
+            if (need > 0 && need <= restCap) {
+                for (const stand of stands) {
+                    const minutes = Number(stand.minutes) || 0;
+                    if (!(minutes > 0) || minutes >= need) continue;
+                    if (lunchStops && !lunchStops.has(String(stand.stopId))) continue;
+                    if (used.has(stand)) continue;   // never grow a stand that already pays a meal
+                    if (!best || minutes > (Number(best.minutes) || 0)) best = stand;
+                }
+            }
+            if (best) {
+                const fromMinutes = Number(best.minutes) || 0;
+                duty.mealProposal = {
+                    atMinute: best.atMinute,
+                    afterStopId: best.stopId,
+                    fromMinutes,
+                    toMinutes: need,
+                    movesLaterRunsMin: Math.max(0, need - fromMinutes)
+                };
+            }
+        }
         duty.legalException = false;
 
         // A lunch is reported AS a lunch; every other stand of at least specialBreakMin is the
@@ -2580,6 +2640,15 @@ export function buildDuties(blocks, rules = {}, options = {}) {
             .filter(lunch => duty.rests.some(rest => Number(rest.atMinute) === Number(lunch.atMinute)))
             .reduce((sum, lunch) => sum + (Number(lunch.minutes) || 0), 0);
         duty.shiftMin = Math.max(0, duty.workedSpanMin - (duty.lunchMinutes - lunchInsideRest));
+
+        if (duty.mealProposal) {
+            notes.push('duty ' + duty.id + ': the lunch is still owed — the '
+                + mins(duty.mealProposal.fromMinutes) + ' stand at '
+                + stopLabel(duty.mealProposal.afterStopId) + ' (' + clockText(duty.mealProposal.atMinute)
+                + ') could be grown to the ' + mins(duty.mealProposal.toMinutes)
+                + ' minimum, which moves the runs after it ' + mins(duty.mealProposal.movesLaterRunsMin)
+                + ' later');
+        }
 
         if (lunchRequired > 0 && lunches.length) {
             notes.push('duty ' + duty.id + ': ' + (lunchRequired === 2 ? 'two lunches are required' : 'a lunch is required')
@@ -4228,6 +4297,12 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
         shiftCutStops: autoBreak.shiftCutStops.slice(),
         shiftCutWindow: autoBreak.shiftCutFrom == null ? null
             : { fromMinute: autoBreak.shiftCutFrom, toMinute: autoBreak.shiftCutTo },
+        // The widest gap between two successive departures at any one stop, 10:00–16:00, after every
+        // cut the day needed. Null when no stop has two departures in the window.
+        daytimeHeadway: daytimeHeadway(orderedRuns),
+        // Duties whose meal is still owed but which have a stand that could be grown into one. Each
+        // carries its own `mealProposal`; this is the count, for a panel that does not walk duties.
+        mealProposals: duties.filter(duty => duty && duty.mealProposal).length,
         // How many meals needed a run CUT at a rest stop the bus only passes through, and where. A
         // cut leaves two shortened runs (yellow on the timeline); zero on a day whose rest stops are
         // places the bus already stands at.

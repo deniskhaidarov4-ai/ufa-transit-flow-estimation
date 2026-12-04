@@ -8,15 +8,15 @@
 // Two honesty rules are built into the readout:
 //   - The chosen window is SHOWN with its clock, not just its name, because "Evening peak" means
 //     nothing to a planner who cannot see that it is 16:00–19:00 in this workspace.
-//   - The cost of the selected window is measured and printed beside the daily cost. A period is a
-//     second solve, not a filter, and the person who has to wait for it deserves to know by how much.
+//   - The cost of the selected window is measured and printed. A period is a second solve, not a
+//     filter, and the person who has to wait for it deserves to know what it cost. The note used to
+//     print "(whole day N ms)" beside it, which was a lie: the day was already cached by the time it
+//     was measured, so it always read ~1 ms against a cold period solve of seconds. Only one number
+//     is honest here, so only that one is printed.
 import { state } from './state.js';
 import { setPeriod, activePeriodId, periodWindows, getNetworkSummary } from './allocation.js';
 
 let lastCost = null;
-// The daily solve is the yardstick. Measuring it on every switch would spend more time proving
-// the comparison than making it, so it is measured once per session and reused.
-let _dailyMs = null;
 
 function clockLabel(minutes) {
     const total = ((Math.round(Number(minutes) || 0) % 1440) + 1440) % 1440;
@@ -74,7 +74,7 @@ function renderPeriodNote(note, active, windows) {
         : active;
     const riders = summary ? ` · <b>${formatCount(summary.totalServed)}</b> riders in this window` : '';
     const cost = lastCost && lastCost.id === active
-        ? ` · solved in ${Math.round(lastCost.ms)} ms (whole day ${Math.round(lastCost.dailyMs)} ms)`
+        ? ` · solved in ${Math.round(lastCost.ms)} ms, this window alone`
         : '';
     note.innerHTML = `${head}${riders}${cost}`
         + `<br><span style="color:#6c757d;">Route choice follows this window's own departures; the day is unchanged.</span>`;
@@ -108,17 +108,9 @@ export async function choosePeriod(id) {
         renderPeriodSelector();
         return null;
     }
-    // The daily figure is what everything is compared against, so it is measured on the SAME code
-    // path, once, rather than quoted from a different run.
-    let dailyMs = _dailyMs;
-    if (next !== 'daily' && dailyMs == null) {
-        const dailyStart = performance.now();
-        setPeriod('daily');
-        try { getNetworkSummary(); } catch (e) { /* the cost is reported either way */ }
-        dailyMs = performance.now() - dailyStart;
-        _dailyMs = dailyMs;
-    }
-
+    // ONE solve, one number. The old code also timed a "whole day" run to compare against, but the
+    // day was already in `state.allocatedCache` by then, so that figure was a cache hit (1 ms) beside
+    // a cold period solve (seconds) and read as if a window cost thousands of times the whole day.
     setPeriod(next);
     const start = performance.now();
     let summary = null;
@@ -128,7 +120,7 @@ export async function choosePeriod(id) {
         console.error('Period solve failed:', e);
     }
     const ms = performance.now() - start;
-    lastCost = next === 'daily' ? null : { id: next, ms, dailyMs: dailyMs ?? ms };
+    lastCost = next === 'daily' ? null : { id: next, ms };
 
     renderPeriodSelector();
     try {
@@ -138,7 +130,7 @@ export async function choosePeriod(id) {
         console.warn('Period redraw failed:', e);
     }
     window.saveState?.();
-    return { id: next, ms, dailyMs, summary };
+    return { id: next, ms, summary };
 }
 
 export function initPeriodSelector() {

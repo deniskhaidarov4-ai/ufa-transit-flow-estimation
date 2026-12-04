@@ -1158,6 +1158,55 @@ check('a shift over its clock is made legal by cutting the middle of the day, an
     return `${cut.runs} runs out (${cut.minutes} min of driving) · shift ${shift} min · rest at sA`;
 });
 
+check('a long SPAN is not an overlong shift: the gap rest is off the clock, so nothing is cut', () => {
+    // OWNER'S POINT (2026-12-04): first departure to last arrival is naturally longer than one shift,
+    // because a split day's gap rest does not count - 12 h of shift plus a 3 h gap is a legal 15 h
+    // span. The cut therefore keys on the SHIFT clock, not the span, and a day like this is untouched.
+    const runs = [];
+    const add = (start, count) => {
+        for (let i = 0; i < count; i++) {
+            const at = start + i * 33;
+            runs.push({
+                id: 'R' + (runs.length + 1), startStopId: 'sA', endStopId: 'sA',
+                startMinute: at, endMinute: at + 25,
+                driveMinutes: 25, standingMinutes: 0, turnaroundMinutes: 8
+            });
+        }
+        return start + count * 33 - 8;
+    };
+    const firstHalfEnd = add(360, 10);
+    const secondStart = firstHalfEnd + 180;   // a 3-hour gap rest: NOT part of the shift clock
+    add(secondStart, 8);
+    const block = {
+        id: 'B1', busId: 'V1', runs,
+        startStopId: 'sA', endStopId: 'sA',
+        startMinute: runs[0].startMinute, endMinute: runs[runs.length - 1].endMinute,
+        driveMinutes: 450, distanceKm: 0, standingMinutes: 0, turnaroundMinutes: 8
+    };
+    const span = block.endMinute - block.startMinute;
+    assert.ok(span > DEFAULT_DUTY_RULES.maxShiftMin, 'the span really is longer than one shift: ' + span);
+    const route = {
+        stopRefs: [{ id: 'sA' }, { id: 'sB' }],
+        stopDwell: { sA: 8, sB: 8 },
+        startBoundaries: ['sA'], endBoundaries: ['sA']
+    };
+    const limits = normalizeRules({ reliefStops: [], restStops: ['sA'] });
+    const cut = cutRunsForShiftClock([block], limits, route);
+    assert.equal(cut.blocks, 0, 'the span alone must not trigger a cut');
+    assert.equal(cut.runs, 0, 'and no run is taken out');
+    // What the engine judges: driving plus the short gaps, which is what `shiftMin` reports.
+    let shift = 0;
+    block.runs.forEach((run, i) => {
+        shift += run.driveMinutes;
+        if (i > 0) {
+            const gap = run.startMinute - block.runs[i - 1].endMinute;
+            if (gap < 10) shift += gap;
+        }
+    });
+    assert.ok(shift <= limits.maxShiftMin, `the shift clock must fit: ${shift} of ${limits.maxShiftMin}`);
+    return `span ${span} min · shift clock ${shift} min · no cut`;
+});
+
 check('the SHIFT PLANNER asks for the repair: a 13-hour fixed-fleet day plans legal with a midday cut', () => {
     // The same day feasibility.mjs pins as "reported, not repaired" becomes a plausible plan once the
     // PLANNER asks for it (`shiftCuts: true`, which the shifts panel passes): the middle of the day is
@@ -1178,8 +1227,44 @@ check('the SHIFT PLANNER asks for the repair: a 13-hour fixed-fleet day plans le
     assert.ok(planned.duties.every(duty => duty.shiftMin <= 600), 'no duty is over the shift clock any more');
     assert.ok(planned.verdict.notes.some(note => /middle of the day/.test(note)),
         'the plan says what it took out: ' + planned.verdict.notes.join(' | '));
-    return `${planned.shiftCuts} runs out (${planned.shiftCutMin} min of driving) · ${planned.duties.length} duty · legal`;
+    // WHAT THE CUT COSTS: the widest gap between two departures at one stop, 10:00–16:00.
+    assert.ok(reported.daytimeHeadway && reported.daytimeHeadway.minutes > 0,
+        'the bulk read-out measures the biggest daytime headway too');
+    const head = planned.daytimeHeadway;
+    assert.ok(head && head.fromMinute >= 600 && head.toMinute <= 960,
+        'the answer sits inside the daytime window: ' + JSON.stringify(head));
+    assert.ok(head.minutes >= reported.daytimeHeadway.minutes,
+        `the cut never shrinks the widest daytime gap (${head.minutes} against ${reported.daytimeHeadway.minutes})`);
+    return `${planned.shiftCuts} runs out (${planned.shiftCutMin} min of driving) · biggest daytime headway ${head.minutes} min at ${head.stopId} · legal`;
     });
+});
+
+check('a meal still owed names the stand that could become one, and what growing it costs', () => {
+    // Eight 20-min loop runs 40 min apart: a 300-min day, so one lunch is owed, and every stand is
+    // 20 min — too short for the 30-min minimum. Nothing is cut and no run moves; the duty NAMES the
+    // stand that could be grown, because moving a departure is the planner's decision, not the engine's.
+    const runs = [];
+    for (let i = 0; i < 11; i++) {
+        const start = 360 + i * 45;
+        runs.push({
+            id: 'R' + (i + 1), startStopId: 'sA', endStopId: 'sA',
+            startMinute: start, endMinute: start + 25,
+            driveMinutes: 25, standingMinutes: 0, turnaroundMinutes: 8
+        });
+    }
+    const built = buildDuties([makeBlock('B1', 'V1', runs)],
+        { restStops: ['sA'], reliefStops: [], shiftToleranceMin: 0 }, { serviceMode: 'headway' });
+    const duty = built.duties[0];
+    assert.equal(duty.lunchRequired, 1, `a ${duty.workedSpanMin}-min working day owes one lunch`);
+    assert.equal(duty.lunchOwed, true, 'and none of its 20-min stands can pay it');
+    assert.ok(duty.mealProposal, 'so the duty names one: ' + JSON.stringify(duty.mealProposal));
+    assert.equal(duty.mealProposal.fromMinutes, 20, 'the stand it uses is the longest it has');
+    assert.equal(duty.mealProposal.toMinutes, 30, 'grown to the lunch minimum, not past it');
+    assert.equal(duty.mealProposal.movesLaterRunsMin, 10, 'and the cost is the 10 min the later runs move');
+    assert.equal(duty.lunches.length, 0, 'the proposal is NOT applied: the day still owes the meal');
+    assert.ok(built.verdict.notes.some(note => /still owed/.test(note)),
+        'the note says it: ' + built.verdict.notes.join(' | '));
+    return '20-min stand → grown to 30 min, later runs move 10 · the meal is still owed until the planner saves it';
 });
 
 check('the rule table is the engine own numbers, one row per applied setting', () => {

@@ -797,11 +797,18 @@ function autoBreakHtml(report) {
     const shiftCuts = Number(report.shiftCuts) || 0;
     if (shiftCuts) {
         const window = report.shiftCutWindow;
+        // What the cut COSTS is the only thing that matters to a planner: the widest daytime gap it
+        // leaves at one stop. The run count stays in the report (`report.shiftCuts`) for the audit.
+        const head = report.daytimeHeadway;
         parts.push('To bring the SHIFT clock under its limit without another vehicle the engine took '
             + plural(shiftCuts, 'run', 'runs') + ' (' + (Number(report.shiftCutMin) || 0) + ' min of driving) out of the middle of the day'
             + (window ? ` between ${clockLabel(window.fromMinute)} and ${clockLabel(window.toMinute)}` : '')
             + (Array.isArray(report.shiftCutStops) && report.shiftCutStops.length
                 ? `, resting at ${report.shiftCutStops.join(', ')}` : '')
+            + '. The biggest daytime headway (10:00–16:00) is now '
+            + (head && head.minutes != null
+                ? `${head.minutes} min at ${head.stopId}, ${clockLabel(head.fromMinute)}→${clockLabel(head.toMinute)}`
+                : 'not measurable, because no stop has two departures in that window')
             + ': that is a deliberate cut to the daytime service, not a violation, and the runs table shows it');
     }
     return '<div class="hint small" style="color:#664d03;background:#fff3cd;border:1px solid #ffecb5;border-radius:5px;padding:6px 8px;margin-bottom:6px;">'
