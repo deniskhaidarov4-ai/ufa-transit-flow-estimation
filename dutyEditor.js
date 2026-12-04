@@ -1134,12 +1134,19 @@ function timelineHtml(draft, routeKey, context, extras) {
         lunch: Math.max(15, Number(rules.lunchMinMin) || 45),
         special: Math.max(15, Number(rules.specialBreakMin) || 45)
     };
+    // Inserting AT a gap must not create the very warning the panel then shows (\"only 5 min fit\"):
+    // the length is the default or the gap, whichever is shorter. A zero gap is the one case where
+    // the stand is MEANT to push the runs after it, so the default stands there.
+    const insertLength = (kind, gap) => (gap > 0 ? Math.min(insertDefaults[kind], gap) : insertDefaults[kind]);
     const inserts = insertPoints.map(point => `<div class="hint small" style="display:flex;gap:6px;align-items:center;margin:2px 0;flex-wrap:wrap;">
             <span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:#fff;border:1px dashed #495057;"></span>
             <b>${escapeHtml(clockOf(point.at))}</b> ${point.gap > 0
                 ? `no stand (the ${point.gap}-min gap the engine left is unused)`
                 : 'no gap: the next run leaves at the same minute'}
-            ${['rest', 'lunch', 'special'].map(kind => `<button class="mini-btn" data-tl="insert" data-kind="${kind}" data-at="${point.at}" data-stop="${escapeHtml(point.stopId)}" data-minutes="${insertDefaults[kind]}" title="Insert a ${insertDefaults[kind]}-minute ${escapeHtml(TIMELINE_KIND[kind].label)} here; the runs after it move">＋ ${escapeHtml(TIMELINE_KIND[kind].label)}</button>`).join(' ')}
+            ${['rest', 'lunch', 'special'].map(kind => {
+                const minutes = insertLength(kind, point.gap);
+                return `<button class="mini-btn" data-tl="insert" data-kind="${kind}" data-at="${point.at}" data-stop="${escapeHtml(point.stopId)}" data-minutes="${minutes}" title="Insert a ${minutes}-minute ${escapeHtml(TIMELINE_KIND[kind].label)} here${point.gap > 0 && minutes < insertDefaults[kind] ? ` (the ${point.gap}-min gap is all the timetable leaves)` : '; the runs after it move'}">＋ ${escapeHtml(TIMELINE_KIND[kind].label)}</button>`;
+            }).join(' ')}
         </div>`).join('');
     const legend = [
         ['green / blue', 'the legs of the route'],
