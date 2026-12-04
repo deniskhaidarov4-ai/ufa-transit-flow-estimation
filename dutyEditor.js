@@ -1117,12 +1117,12 @@ function timelineHtml(draft, routeKey, context, extras) {
             <span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:${block.colour};"></span>
             <b>${escapeHtml(clockOf(block.start))}–${escapeHtml(clockOf(block.start + block.minutes))}</b>
             ${kindSelect(block, at)}
-            <b>${block.requested} min</b>${block.fits ? '' : ` <span style="color:#842029;">(${block.inserted
-                ? 'inserted where the timetable leaves no gap'
-                : `only ${block.gap} min fit`})</span>`}
-            <span class="dim">(gap ${block.gap} min${block.manual ? ', set by you' : ''})</span>
+            <input type="number" data-tl="set" data-at="${at}" data-stop="${escapeHtml(block.stopId || '')}" data-kind="${escapeHtml(block.kind || '')}" value="${block.requested}"
+                   min="0" max="180" step="5" style="width:56px;" title="Set exact minutes">
+            <button class="mini-btn" ${attrs.replace('data-tl="grow"', 'data-tl="shrink5"')} title="Five minutes shorter">−5</button>
             <button class="mini-btn" ${attrs.replace('data-tl="grow"', 'data-tl="shrink"')} title="One minute shorter">−</button>
             <button class="mini-btn" ${attrs} title="One minute longer">＋</button>
+            <button class="mini-btn" ${attrs.replace('data-tl="grow"', 'data-tl="grow5"')} title="Five minutes longer">+5</button>
             <button class="mini-btn" data-tl="remove" data-at="${at}" data-stop="${escapeHtml(block.stopId || '')}" title="Take this stand out of the bar">✕</button>
             ${block.manual ? `<button class="mini-btn" data-tl="reset" data-at="${at}" data-stop="${escapeHtml(block.stopId || '')}" title="Back to the engine's own length">↺</button>` : ''}
         </div>`;
@@ -1143,17 +1143,24 @@ function timelineHtml(draft, routeKey, context, extras) {
     const rules = (extras.report && extras.report.rules) || {};
     const insertDefaults = {
         rest: 10,
-        lunch: Math.max(15, Number(rules.lunchMinMin) || 45),
-        special: Math.max(15, Number(rules.specialBreakMin) || 45)
+        lunch: Number(rules.lunchMinMin) || 30,
+        special: Number(rules.specialBreakMin) || 45
     };
-    // Inserting AT a gap must not create the very warning the panel then shows (\"only 5 min fit\"):
-    // the length is the default or the gap, whichever is shorter. A zero gap is the one case where
-    // the stand is MEANT to push the runs after it, so the default stands there.
-    const insertLength = (kind, gap) => (gap > 0 ? Math.min(insertDefaults[kind], gap) : insertDefaults[kind]);
-    // What the RULES require for the kind, so a 5-minute gap is never offered as a 5-minute lunch.
+    // Inserting AT a gap: for rest, use the shorter of default/gap. For lunch/special, always use
+    // at least the rule minimum (kindNeeds), pushing later runs. A zero gap means the stand is
+    // MEANT to push the runs after it, so the default stands there.
     const kindNeeds = {
-        lunch: Math.max(0, Number(rules.lunchMinMin) || 0),
-        special: Math.max(0, Number(rules.specialBreakMin) || 0)
+        lunch: Number(rules.lunchMinMin) || 30,
+        special: Number(rules.specialBreakMin) || 45
+    };
+    const insertLength = (kind, gap) => {
+        const defaultLen = insertDefaults[kind];
+        const minLen = kindNeeds[kind] || 0;
+        if (kind === 'lunch' || kind === 'special') {
+            // Always at least the rule minimum for lunch/special
+            return Math.max(minLen, gap > 0 ? Math.min(defaultLen, gap) : defaultLen);
+        }
+        return gap > 0 ? Math.min(defaultLen, gap) : defaultLen;
     };
     const inserts = insertPoints.map(point => `<div class="hint small" style="display:flex;gap:6px;align-items:center;margin:2px 0;flex-wrap:wrap;">
             <span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:#fff;border:1px dashed #495057;"></span>
@@ -1479,6 +1486,24 @@ export function openDutyEditor(options = {}) {
             }
             return;
         }
+        // "Set exact minutes" — number input on a stand control.
+        const tlAction = event.target && event.target.dataset ? event.target.dataset.tl : null;
+        if (tlAction === 'set' && event.target.value !== '') {
+            const at = Math.round(Number(event.target.dataset.at));
+            const stopId = event.target.dataset.stop || '';
+            const kind = event.target.dataset.kind || null;
+            const minutes = Math.max(0, Math.round(Number(event.target.value) || 0));
+            if (minutes === 0) {
+                // Remove the stand
+                const all = draft.manualStands || {};
+                const list = Array.isArray(all[routeKey]) ? all[routeKey] : [];
+                all[routeKey] = list.filter(stand => Math.round(Number(stand.atMinute)) !== at);
+            } else {
+                writeStand(draft, routeKey, { atMinute: at, minutes, stopId, kind });
+            }
+            paintLive(ui.body, draft, context, extras);
+            return;
+        }
         const field = event.target.dataset ? event.target.dataset.field : null;
         if (!field) return;
         if (field === 'block-vehicle') {
@@ -1584,10 +1609,12 @@ export function openDutyEditor(options = {}) {
             const stopId = tlBtn.dataset.stop || '';
             const current = Number(tlBtn.dataset.minutes) || 0;
             const action = tlBtn.dataset.tl;
-            // ONE minute at a time: a stand is a planner's decision in minutes, not in fives.
+            // One minute at a time; five minutes for the coarse buttons.
             const minutes = action === 'remove' ? 0
                 : action === 'reset' ? null
                 : action === 'insert' ? Math.max(1, current)
+                : action === 'shrink5' ? Math.max(0, current - 5)
+                : action === 'grow5' ? current + 5
                 : action === 'shrink' ? Math.max(0, current - 1)
                 : current + 1;
             const kind = tlBtn.dataset.kind || null;

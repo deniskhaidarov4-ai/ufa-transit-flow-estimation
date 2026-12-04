@@ -2770,6 +2770,26 @@ export function buildDuties(blocks, rules = {}, options = {}) {
         legalException: exceptions.length > 0,
         notes
     };
+
+    // Add shift-cut rests to duties (from cutRunsForShiftClock)
+    const shiftCutGaps = Array.isArray(options.shiftCutGaps) ? options.shiftCutGaps : [];
+    if (shiftCutGaps.length) {
+        for (const gap of shiftCutGaps) {
+            // Find the duty that contains this gap's time
+            const duty = duties.find(d => Number(d.startMinute) <= Number(gap.atMinute) && Number(d.endMinute) >= Number(gap.atMinute));
+            if (duty) {
+                duty.rests.push({
+                    kind: 'shift-cut',
+                    atMinute: Number(gap.atMinute),
+                    afterStopId: String(gap.stopId || ''),
+                    minutes: Number(gap.minutes) || 0,
+                    fromMinute: Number.isFinite(gap.fromMinute) ? Number(gap.fromMinute) : null,
+                    toMinute: Number.isFinite(gap.toMinute) ? Number(gap.toMinute) : null
+                });
+            }
+        }
+    }
+
     return { duties, violations, exceptions, verdict };
 }
 
@@ -3281,7 +3301,7 @@ export function cutRunsForShiftClock(blocks, limits, route, routeKey = null) {
     const restStops = route ? new Set(restStopsInForce(route, limits, routeKey)) : new Set();
     const cap = Math.max(0, Number(limits.maxRestBetweenPartsMin) || 0);
     const maxShift = Number(limits.maxShiftMin);
-    const out = { blocks: 0, runs: 0, minutes: 0, stops: [], fromMinute: null, toMinute: null };
+    const out = { blocks: 0, runs: 0, minutes: 0, stops: [], fromMinute: null, toMinute: null, shiftCuts: [] };
     if (!(cap > 0) || !(maxShift > 0)) return out;
     const reset = CONTINUOUS_RESET_MIN;
     for (const block of list) {
@@ -3328,6 +3348,16 @@ export function cutRunsForShiftClock(blocks, limits, route, routeKey = null) {
             }
             if (!pick) break;
             const removed = runs.splice(pick.index, pick.count);
+            // Record the shift-cut gap as a stand for the timeline
+            const gapStart = Number(runs[pick.index - 1].endMinute);
+            out.shiftCuts.push({
+                kind: 'shift-cut',
+                atMinute: gapStart,
+                stopId: pick.stopId,
+                minutes: pick.hole,
+                fromMinute: pick.distance ? Number(removed[0].startMinute) : null,
+                toMinute: pick.distance ? Number(removed[removed.length - 1].endMinute) : null
+            });
             for (const run of removed) {
                 out.runs += 1;
                 out.minutes += Number(run.driveMinutes) || 0;
@@ -4022,7 +4052,8 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
     // the planner's own text; it is never moved here, only judged below.
     let autoBreak = {
         placed: 0, rests: 0, cuts: 0, cutStops: [], blocks: null,
-        shiftCuts: 0, shiftCutMin: 0, shiftCutStops: [], shiftCutFrom: null, shiftCutTo: null
+        shiftCuts: 0, shiftCutMin: 0, shiftCutStops: [], shiftCutFrom: null, shiftCutTo: null,
+        shiftCutGaps: []
     };
     let blocks = null;
     let serviceSplits = 0;
@@ -4109,6 +4140,12 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
                     autoBreak.shiftCutTo = autoBreak.shiftCutTo == null
                         ? cutNow.toMinute : Math.max(autoBreak.shiftCutTo, cutNow.toMinute);
                 }
+                // Accumulate detailed shift-cut gaps for the timeline
+                if (Array.isArray(cutNow.shiftCuts) && cutNow.shiftCuts.length) {
+                    for (const gap of cutNow.shiftCuts) {
+                        autoBreak.shiftCutGaps.push(gap);
+                    }
+                }
             }
             const planned = planGeneratedBreaks(built.runs, limits, route, blocks, options.routeKey);
             built.runs = planned.runs;
@@ -4183,9 +4220,8 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
     // Re-apply the vehicle-day marks after every split and meal move. A block created later in the
     // pipeline must still begin at a declared STARTING boundary and finish at an ENDING one; doing
     // this only once, before the splits, is how a tail could start at an ordinary end stop.
-    if (built.serviceMode !== 'timetable') {
-        applyGeneratedBlockBoundaries(blocks, route);
-    }
+    // For timetable mode, this is the FIRST application of boundaries (no early pass runs).
+    applyGeneratedBlockBoundaries(blocks, route);
     // After every meal move and split, a run can still arrive past the service end. A generated run
     // has no hand-written timetable to protect, so remove it rather than show a service that claims
     // to end at 21:15 and runs until 22:37. Drop back to an ENDING boundary and never leave a one-run
@@ -4306,7 +4342,8 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
         cut.runId = runIdMap.get(cut.runId) || cut.runId;
     }
     const { duties, violations, exceptions, verdict } = buildDuties(blocks, limits, {
-        ...options, route, serviceMode: built.serviceMode
+        ...options, route, serviceMode: built.serviceMode,
+        shiftCutGaps: autoBreak.shiftCutGaps
     });
     // A duty's distance is the sum of the runs it actually works, not the whole block: a block can
     // hold two duties when a designated relief stop hosts a change, and each driver drives only part.

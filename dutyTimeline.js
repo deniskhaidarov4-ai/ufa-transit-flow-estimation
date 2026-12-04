@@ -34,7 +34,8 @@ export const TIMELINE_KIND = Object.freeze({
     lunch: { label: 'lunch', colour: '#dc3545' },
     special: { label: 'special break', colour: '#fd7e14' },
     rest: { label: 'rest between parts', colour: '#c98a1b' },
-    stand: { label: 'stand', colour: '#c98a1b' }
+    stand: { label: 'stand', colour: '#c98a1b' },
+    'shift-cut': { label: 'shift cut', colour: '#6f42c1' }
 });
 
 export const LEG_COLOURS = Object.freeze({ out: '#198754', back: '#0d6efd' });
@@ -101,6 +102,8 @@ export function buildDutyTimeline(duty, options = {}) {
     };
     const parts = Array.isArray(duty && duty.parts) ? duty.parts.slice() : [];
     const declaredBreaks = Array.isArray(duty && duty.breaks) ? duty.breaks : [];
+    // Shift-cut rests come from cutRunsForShiftClock via buildDuties
+    const shiftCutRests = Array.isArray(duty && duty.rests) ? duty.rests.filter(r => r && r.kind === 'shift-cut') : [];
     const warnings = [];
     // Does the DUTY still owe a meal? A stand that cannot be a lunch only leaves the meal owed when
     // the day has not got one elsewhere; otherwise the honest note is "this is not a lunch".
@@ -202,32 +205,47 @@ export function buildDutyTimeline(duty, options = {}) {
         const gapEnd = num(next.startMinute);
         const gap = Math.max(0, gapEnd - gapStart);
         const declared = declaredBreaks.find(entry => num(entry.atMinute) >= gapStart && num(entry.atMinute) <= gapEnd);
+        const shiftCut = shiftCutRests.find(entry => num(entry.atMinute) >= gapStart && num(entry.atMinute) <= gapEnd);
         // A stand is keyed by the minute it BEGINS — the run's arrival — not by the minute the engine
         // recorded it (which can be the next departure). The engine's own minute is still accepted so a
         // length saved before this rule existed is not silently dropped.
         const atMinute = gapStart;
-        const stopId = (declared && declared.afterStopId) || part.toStopId || '';
-        const askedAt = manualEntry(gapStart)
-            || (declared ? manualEntry(num(declared.atMinute)) : null);
-        const manualMinutes = askedAt ? askedAt.minutes : null;
-        const requested = manualMinutes == null ? gap : manualMinutes;
-        // A kind the planner chose wins over the engine's own; a bare length keeps the engine's. A
-        // kind whose length is below the rule's floor is NOT honoured: the stand is drawn as what it
-        // really is, and the bar says the meal is still owed.
-        const askedKind = askedAt ? askedAt.kind : null;
-        const floor = askedKind ? (kindFloor[askedKind] || 0) : 0;
-        const tooShortForKind = Boolean(askedKind) && floor > 0 && requested < floor;
-        const kind = (!tooShortForKind && askedKind)
-            || (declared && TIMELINE_KIND[declared.kind] ? declared.kind : 'stand');
-        if (tooShortForKind) {
-            const askedLabel = askedKind === 'lunch' ? 'lunch' : 'special break';
-            warnings.push('the ' + askedLabel + ' asked for at ' + clockText(atMinute)
-                + ' is ' + requested + ' min, under the ' + floor + '-min minimum in the shift rules, so it'
-                + ' is a ' + TIMELINE_KIND[kind].label + ', not a ' + askedLabel
-                + (askedKind === 'lunch'
-                    ? (mealStillOwed ? ': the lunch is STILL OWED' : ': the duty\'s meal is elsewhere in the day')
-                    : (specialPlaced ? ': the duty\'s special break is elsewhere in the day'
-                        : ': the special break is STILL OWED')));
+        const stopId = (shiftCut && shiftCut.afterStopId) || (declared && declared.afterStopId) || part.toStopId || '';
+        
+        let requested = gap;
+        let kind;
+        let manualMinutes = null;
+        let isShiftCut = false;
+        
+        if (shiftCut) {
+            // Shift-cut rests come from the engine's shift-clock cut — they have fixed kind and length
+            kind = 'shift-cut';
+            requested = num(shiftCut.minutes) || 0;
+            manualMinutes = requested;  // treat as manual so it's not editable
+            isShiftCut = true;
+        } else {
+            const askedAt = manualEntry(gapStart)
+                || (declared ? manualEntry(num(declared.atMinute)) : null);
+            manualMinutes = askedAt ? askedAt.minutes : null;
+            requested = manualMinutes == null ? gap : manualMinutes;
+            // A kind the planner chose wins over the engine's own; a bare length keeps the engine's. A
+            // kind whose length is below the rule's floor is NOT honoured: the stand is drawn as what it
+            // really is, and the bar says the meal is still owed.
+            const askedKind = askedAt ? askedAt.kind : null;
+            const floor = askedKind ? (kindFloor[askedKind] || 0) : 0;
+            const tooShortForKind = Boolean(askedKind) && floor > 0 && requested < floor;
+            kind = (!tooShortForKind && askedKind)
+                || (declared && TIMELINE_KIND[declared.kind] ? declared.kind : 'stand');
+            if (tooShortForKind) {
+                const askedLabel = askedKind === 'lunch' ? 'lunch' : 'special break';
+                warnings.push('the ' + askedLabel + ' asked for at ' + clockText(atMinute)
+                    + ' is ' + requested + ' min, under the ' + floor + '-min minimum in the shift rules, so it'
+                    + ' is a ' + TIMELINE_KIND[kind].label + ', not a ' + askedLabel
+                    + (askedKind === 'lunch'
+                        ? (mealStillOwed ? ': the lunch is STILL OWED' : ': the duty\'s meal is elsewhere in the day')
+                        : (specialPlaced ? ': the duty\'s special break is elsewhere in the day'
+                            : ': the special break is STILL OWED')));
+            }
         }
 
         // NOTHING THERE IN THE ENGINE. A gap of zero has no stand and no width; the planner may still
@@ -266,57 +284,103 @@ export function buildDutyTimeline(duty, options = {}) {
 
         if (manualMinutes === 0) return;   // the planner took the engine's stand out
 
-        const engineShown = Math.min(requested, gap);
-        engineBlocks.push({
-            kind,
-            row: 1,
-            id: `break:${atMinute}`,
-            atMinute,
-            stopId,
-            start: gapStart,
-            end: gapStart + engineShown,
-            minutes: engineShown,
-            requested,
-            gap,
-            fits: requested <= gap,
-            manual: manualMinutes != null,
-            inserted: false,
-            leftPct: pct(gapStart),
-            widthPct: Math.max(0.4, (engineShown / window) * 100),
-            colour: TIMELINE_KIND[kind].colour,
-            spanText: clockText(gapStart) + '–' + clockText(gapStart + engineShown),
-            label: TIMELINE_KIND[kind].label + ' ' + engineShown + ' min',
-            editable: true
-        });
-        // …and in the planner's lane the stand takes the length asked for, come what may.
-        const overhang = Math.max(0, requested - gap);
-        draftBlocks.push({
-            kind,
-            row: 1,
-            id: `draft-break:${atMinute}`,
-            atMinute,
-            stopId,
-            engineMinutes: gap,
-            start: partEnd + shift,
-            end: partEnd + shift + requested,
-            minutes: requested,
-            requested,
-            gap,
-            fits: overhang === 0,
-            inserted: false,
-            manual: manualMinutes != null,
-            leftPct: pct(partEnd + shift),
-            widthPct: Math.max(0.4, (requested / window) * 100),
-            colour: TIMELINE_KIND[kind].colour,
-            spanText: clockText(partEnd + shift) + '–' + clockText(partEnd + shift + requested),
-            label: TIMELINE_KIND[kind].label + ' ' + requested + ' min'
-        });
-        if (overhang > 0) {
-            warnings.push('the ' + TIMELINE_KIND[kind].label + ' at ' + clockText(atMinute) + ' is ' + requested
-                + ' min but the timetable leaves ' + gap + ' min: the draft moves the ' + clockText(gapEnd)
-                + ' departure ' + overhang + ' min later');
+        if (isShiftCut) {
+            // Shift-cut: engine already made this cut, show full length in both lanes, no overhang
+            engineBlocks.push({
+                kind,
+                row: 1,
+                id: `break:${atMinute}`,
+                atMinute,
+                stopId,
+                start: gapStart,
+                end: gapStart + requested,
+                minutes: requested,
+                requested,
+                gap,
+                fits: true,
+                manual: true,
+                inserted: false,
+                leftPct: pct(gapStart),
+                widthPct: Math.max(0.4, (requested / window) * 100),
+                colour: TIMELINE_KIND[kind].colour,
+                spanText: clockText(gapStart) + '–' + clockText(gapStart + requested),
+                label: TIMELINE_KIND[kind].label + ' ' + requested + ' min',
+                editable: false
+            });
+            draftBlocks.push({
+                kind,
+                row: 1,
+                id: `draft-break:${atMinute}`,
+                atMinute,
+                stopId,
+                engineMinutes: gap,
+                start: partEnd + shift,
+                end: partEnd + shift + requested,
+                minutes: requested,
+                requested,
+                gap,
+                fits: true,
+                inserted: false,
+                manual: true,
+                leftPct: pct(partEnd + shift),
+                widthPct: Math.max(0.4, (requested / window) * 100),
+                colour: TIMELINE_KIND[kind].colour,
+                spanText: clockText(partEnd + shift) + '–' + clockText(partEnd + shift + requested),
+                label: TIMELINE_KIND[kind].label + ' ' + requested + ' min'
+            });
+        } else {
+            const engineShown = Math.min(requested, gap);
+            engineBlocks.push({
+                kind,
+                row: 1,
+                id: `break:${atMinute}`,
+                atMinute,
+                stopId,
+                start: gapStart,
+                end: gapStart + engineShown,
+                minutes: engineShown,
+                requested,
+                gap,
+                fits: requested <= gap,
+                manual: manualMinutes != null,
+                inserted: false,
+                leftPct: pct(gapStart),
+                widthPct: Math.max(0.4, (engineShown / window) * 100),
+                colour: TIMELINE_KIND[kind].colour,
+                spanText: clockText(gapStart) + '–' + clockText(gapStart + engineShown),
+                label: TIMELINE_KIND[kind].label + ' ' + engineShown + ' min',
+                editable: true
+            });
+            // …and in the planner's lane the stand takes the length asked for, come what may.
+            const overhang = Math.max(0, requested - gap);
+            draftBlocks.push({
+                kind,
+                row: 1,
+                id: `draft-break:${atMinute}`,
+                atMinute,
+                stopId,
+                engineMinutes: gap,
+                start: partEnd + shift,
+                end: partEnd + shift + requested,
+                minutes: requested,
+                requested,
+                gap,
+                fits: overhang === 0,
+                inserted: false,
+                manual: manualMinutes != null,
+                leftPct: pct(partEnd + shift),
+                widthPct: Math.max(0.4, (requested / window) * 100),
+                colour: TIMELINE_KIND[kind].colour,
+                spanText: clockText(partEnd + shift) + '–' + clockText(partEnd + shift + requested),
+                label: TIMELINE_KIND[kind].label + ' ' + requested + ' min'
+            });
+            if (overhang > 0) {
+                warnings.push('the ' + TIMELINE_KIND[kind].label + ' at ' + clockText(atMinute) + ' is ' + requested
+                    + ' min but the timetable leaves ' + gap + ' min: the draft moves the ' + clockText(gapEnd)
+                    + ' departure ' + overhang + ' min later');
+            }
+            shift += overhang;
         }
-        shift += overhang;
     });
 
     const totalsOf = (blocks) => {
