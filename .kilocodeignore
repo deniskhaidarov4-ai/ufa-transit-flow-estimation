@@ -1,0 +1,30 @@
+# Dependencies and build output
+node_modules/
+dist/
+
+# Minified assets
+*.min.js
+*.min.css
+
+# Lock files
+package-lock.json
+
+# Logs
+*.log
+.httpd.log
+.httpd2.log
+.httpd3.log
+
+# Media / binary assets
+*.png
+*.jpg
+*.jpeg
+*.svg
+*.webp
+*.ico
+*.gif
+
+# Large multi-megabyte Ufa JSON datasets (keep small config JSONs)
+ufa_population.json
+ufa_osm_baseline.json
+workspace_*.json
