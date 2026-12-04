@@ -6,6 +6,11 @@
 `package.json`. Handle all file reading, editing and testing yourself — including
 `node dev/linkcheck.mjs` — and never ask the user to edit a code file by hand.
 
+**Playwright MCP verification.** When the Playwright MCP browser tool is available, after any UI or
+model change start `node dev/serve.mjs`, open `devtests.html` (plus `devtests-departures.html` /
+`devtests-animation-panel.html` when the change is relevant to them), read the pass/fail counts from
+`window.__RESULT` and check the console for errors, then **stop the server before reporting done**.
+
 **Deployment pipeline (GitHub → Hugging Face).** `origin` is the GitHub repository. A push to the
 **`dev`** branch auto-deploys to the dev Hugging Face Space through `.github/workflows/sync-hf.yml`;
 a push to **`main`** auto-deploys to the production Space through the same workflow (using

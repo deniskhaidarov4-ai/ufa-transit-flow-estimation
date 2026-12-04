@@ -15,6 +15,9 @@ package-lock.json
 .httpd2.log
 .httpd3.log
 
+# Playwright MCP artifacts
+.playwright-mcp/
+
 # Media / binary assets
 *.png
 *.jpg
