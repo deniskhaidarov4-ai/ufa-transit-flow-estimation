@@ -1036,6 +1036,77 @@ check('a reset stand may sit at a rest stop that is not an end stop, and only wh
     return 'reset stand at an unmarked stop only when it is a rest stop';
 });
 
+check('a meal the bus can only take mid-run cuts the run there, and both halves are shortened runs', () => {
+    return withFixture({ 'sA||sX': 20, 'sX||sB': 20, 'sB||sX': 20, 'sX||sA': 20 }, () => {
+        // A circular route with no end stops and ONE rest stop the bus only PASSES: there is no stand
+        // and no run boundary there, so the stand has to be created by stopping the run at it
+        // (owner, 2026-12-02). Both halves are then runs that do not go S to E - which is exactly how
+        // the timeline already paints a shortened run.
+        const route = {
+            stopRefs: [{ id: 'sA' }, { id: 'sX' }, { id: 'sB' }, { id: 'sX' }, { id: 'sA' }],
+            stopDwell: { sA: 5, sB: 5, sX: 0 },
+            startBoundaries: ['sA'], endBoundaries: ['sA']
+        };
+        const service = { mode: 'headway', headwayMin: 90, span: [360, 1200] };
+        const report = dutyReport(route, service, { reliefStops: [], shiftToleranceMin: 0, restStops: ['sX'] });
+        assert.equal(report.ok, true, reasonsOf(report));
+        assert.equal(report.mealCuts, 1, `one meal needed a cut, got ${report.mealCuts}`);
+        assert.deepEqual(report.mealCutStops, ['sX'], 'the cut must sit at the nominated rest stop');
+        assert.equal(report.lunchCount, 1, 'the meal the cut created must be reported as a lunch');
+        assert.equal(report.duties.some(duty => duty.lunches.some(lunch => lunch.afterStopId === 'sX')), true,
+            'the lunch must sit at the rest stop the bus was stopped at');
+        const cut = report.runs.filter(run => run.mealCut);
+        assert.equal(cut.length, 2, `a cut leaves exactly two halves, got ${cut.length}`);
+        assert.deepEqual(cut.map(run => [run.startStopId, run.endStopId]), [['sA', 'sX'], ['sX', 'sA']],
+            'the bus must be stopped AT the rest stop: one half ends there, the next leaves from there');
+        const fullRun = (run) => route.startBoundaries.includes(String(run.startStopId))
+            && route.endBoundaries.includes(String(run.endStopId));
+        assert.equal(cut.every(run => !fullRun(run)), true,
+            'both halves are shortened runs, so the timeline paints them yellow');
+        const stand = cut[1].startMinute - cut[0].endMinute;
+        assert.ok(stand >= 45, `the stand created at the cut must be a meal long, got ${stand} min`);
+        assert.ok(report.verdict.notes.some(note => /CUT/.test(note) && /sX/.test(note)),
+            'the plan must say a run was cut, and where: ' + notesOf(report));
+        return `1 cut at sX · ${stand}-min stand · ${report.runs.length} runs, two of them shortened`;
+    });
+});
+
+check('a rest stop the bus already stands at takes the meal without cutting a run', () => {
+    return withFixture({ 'sA||sX': 20, 'sX||sB': 20, 'sB||sX': 20, 'sX||sA': 20 }, () => {
+        const route = {
+            stopRefs: [{ id: 'sA' }, { id: 'sX' }, { id: 'sB' }, { id: 'sX' }, { id: 'sA' }],
+            stopDwell: { sA: 5, sB: 5, sX: 0 },
+            startBoundaries: ['sA'], endBoundaries: ['sA']
+        };
+        const service = { mode: 'headway', headwayMin: 90, span: [360, 1200] };
+        const report = dutyReport(route, service, { reliefStops: [], shiftToleranceMin: 0, restStops: ['sA'] });
+        assert.equal(report.ok, true, reasonsOf(report));
+        assert.equal(report.mealCuts, 0, 'a stand the bus already has needs no cut');
+        assert.equal(report.runs.length, 9, `the day must keep its ${9} runs, got ${report.runs.length}`);
+        assert.equal(report.runs.some(run => run.mealCut), false, 'no run may be marked as cut');
+        assert.equal(report.duties.some(duty => duty.lunches.some(lunch => lunch.afterStopId === 'sA')), true,
+            'the meal sits at the stop the bus already stands at');
+        return '1 lunch at sA, no run cut';
+    });
+});
+
+check('a stop nobody nominated is neither a meal stop nor a reason to cut a run', () => {
+    return withFixture({ 'sA||sX': 20, 'sX||sB': 20, 'sB||sX': 20, 'sX||sA': 20 }, () => {
+        const route = {
+            stopRefs: [{ id: 'sA' }, { id: 'sX' }, { id: 'sB' }, { id: 'sX' }, { id: 'sA' }],
+            stopDwell: { sA: 5, sB: 5, sX: 0 },
+            startBoundaries: ['sA'], endBoundaries: ['sA']
+        };
+        const service = { mode: 'headway', headwayMin: 90, span: [360, 1200] };
+        const report = dutyReport(route, service, { reliefStops: [], shiftToleranceMin: 0, restStops: [] });
+        assert.equal(report.mealCuts, 0, 'the engine must not cut a run at a stop nobody nominated');
+        assert.equal(report.runs.length, 9, `and the day keeps its runs, got ${report.runs.length}`);
+        assert.equal(report.violations.some(violation => violation.constraint === 'lunch'), true,
+            'the meal it owes is still reported, not silently created');
+        return 'no cut, meal reported unplaced';
+    });
+});
+
 check('the rule table is the engine own numbers, one row per applied setting', () => {
     const table = dutyRuleTable();
     const applied = ['maxShiftMin', 'allow12hUrban', 'maxContinuousDrivingMin', 'shiftToleranceMin',

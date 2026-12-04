@@ -2790,6 +2790,100 @@ function lunchesForSpan(spanMin, limits) {
     return 0;
 }
 
+/**
+ * Cut ONE run at a REST stop it passes through, so the bus can stand there for a meal (owner,
+ * 2026-12-02).
+ *
+ * A circular route with no end stops may nominate a stop in the MIDDLE of its run as a rest stop,
+ * and the bus passes it without ever standing there. Rather than invent a stand at a garage
+ * movement or report a meal nobody can take, the engine stops the bus AT that stop: the run becomes
+ * two runs of the same trip, the bus stands between them, and every later run of the block moves by
+ * the minutes the stand needed. Neither half then runs from a declared S boundary to a declared E
+ * boundary, which is exactly the rule the timeline already uses to paint a shortened run YELLOW — so
+ * the cut is visible without a second colour scheme.
+ *
+ * The stand keeps whatever dwell the timetable already gives that stop; only the shortfall is added.
+ * Returns null when the stop is the run's own start or end (that is a boundary, and the caller plans
+ * a boundary stand instead), or when the run has no stop list to cut.
+ */
+function splitRunForMeal(route, run, stopIndex, addMinutes) {
+    const times = Array.isArray(run && run.stopTimes) ? run.stopTimes : [];
+    const legs = Array.isArray(run && run.legMinutes) ? run.legMinutes : [];
+    const km = Array.isArray(run && run.legKm) ? run.legKm : [];
+    if (!(addMinutes > 0)) return null;
+    if (stopIndex <= 0 || stopIndex >= times.length - 1) return null;
+    if (legs.length < times.length - 1) return null;
+    const sum = (list) => list.reduce((total, value) => total + (Number(value) || 0), 0);
+    const dwellInside = (list) => list.slice(1, -1)
+        .reduce((total, stop) => total + (Number(stop && stop.dwellMin) || 0), 0);
+    const headTimes = times.slice(0, stopIndex + 1).map(stop => ({ ...stop }));
+    const tailTimes = times.slice(stopIndex).map(stop => {
+        const copy = { ...stop };
+        if (Number.isFinite(copy.arriveMinute)) copy.arriveMinute += addMinutes;
+        if (Number.isFinite(copy.departMinute)) copy.departMinute += addMinutes;
+        return copy;
+    });
+    const headLegs = legs.slice(0, stopIndex);
+    const tailLegs = legs.slice(stopIndex);
+    const headKm = km.slice(0, stopIndex);
+    const tailKm = km.slice(stopIndex);
+    const head = {
+        ...run,
+        id: run.id + 'a',
+        endStopId: String((headTimes[headTimes.length - 1] || {}).stopId || ''),
+        endMinute: Number((headTimes[headTimes.length - 1] || {}).arriveMinute),
+        driveMinutes: sum(headLegs),
+        distanceKm: sum(headKm),
+        standingMinutes: dwellInside(headTimes),
+        // A stop the bus merely passes is not a turn-around: the cut adds nothing to the block's
+        // turnaround minutes of its own.
+        turnaroundMinutes: 0,
+        stopTimes: headTimes,
+        legMinutes: headLegs,
+        legKm: headKm,
+        mealCut: 'head'
+    };
+    const tail = {
+        ...run,
+        id: run.id + 'b',
+        startStopId: String((tailTimes[0] || {}).stopId || ''),
+        startMinute: Number((tailTimes[0] || {}).departMinute),
+        // The tail ends at the SAME stop the run did, by exactly the minutes added at the cut: the
+        // spread would otherwise carry the old arrival and the block would appear to end early.
+        endMinute: Number(run.endMinute) + addMinutes,
+        departureMinute: Number.isFinite(run.departureMinute) ? run.departureMinute + addMinutes : run.departureMinute,
+        driveMinutes: sum(tailLegs),
+        distanceKm: sum(tailKm),
+        standingMinutes: dwellInside(tailTimes),
+        stopTimes: tailTimes,
+        legMinutes: tailLegs,
+        legKm: tailKm,
+        mealCut: 'tail'
+    };
+    return [head, tail];
+}
+
+/**
+ * The rest stop nearest the middle of the day that the block PASSES without standing there, and the
+ * minutes its stand is short. Null when every rest stop the block passes already has a long-enough
+ * stand (that stand is a meal already) or there is no rest stop inside any run.
+ */
+function nearestMidRunMealStop(block, target, lunchStops, usedStops) {
+    if (!lunchStops || !lunchStops.size) return null;
+    let best = null;
+    for (let runIndex = 0; runIndex < block.runs.length; runIndex++) {
+        const times = Array.isArray(block.runs[runIndex].stopTimes) ? block.runs[runIndex].stopTimes : [];
+        for (let stopIndex = 1; stopIndex < times.length - 1; stopIndex++) {
+            const stopId = String((times[stopIndex] && times[stopIndex].stopId) || '');
+            if (!stopId || !lunchStops.has(stopId) || usedStops.has(stopId)) continue;
+            const minute = Number(times[stopIndex].arriveMinute) || 0;
+            const distance = Math.abs(minute - target);
+            if (!best || distance < best.distance) best = { runIndex, stopIndex, stopId, minute, distance };
+        }
+    }
+    return best;
+}
+
 function planGeneratedBreaks(runs, limits, route = null, prebuiltBlocks = null, routeKey = null) {
     const working = Array.isArray(runs) ? runs.slice() : [];
     const blocks = Array.isArray(prebuiltBlocks) ? prebuiltBlocks : assignBlocks(working, limits);
@@ -2799,6 +2893,10 @@ function planGeneratedBreaks(runs, limits, route = null, prebuiltBlocks = null, 
     // its own loop start) plannable.
     const lunchStops = route ? new Set(restStopsInForce(route, limits, routeKey)) : null;
     let placed = 0;
+    // Runs the engine had to CUT at a rest stop the bus only passes through, and where. Reported, not
+    // hidden: each cut leaves two shortened runs in the day.
+    let cuts = 0;
+    const cutStops = [];
     for (const block of blocks) {
         const duration = block.endMinute - block.startMinute;
         if (!(duration > limits.lunchThresholdMin)) { block.lunchStops = []; continue; }
@@ -2822,12 +2920,23 @@ function planGeneratedBreaks(runs, limits, route = null, prebuiltBlocks = null, 
             const stand = Math.max(0, block.runs[i].startMinute - block.runs[i - 1].endMinute);
             if (stand >= targetStand) existingMeals.push({ index: i, stop: String(standStop) });
         }
+        // A stand the timetable already leaves INSIDE a run (a mid-route dwell at a rest stop) is a
+        // real stand too: once it is as long as a meal it IS the meal, and no run needs cutting.
+        for (let r = 0; r < block.runs.length; r++) {
+            const times = Array.isArray(block.runs[r].stopTimes) ? block.runs[r].stopTimes : [];
+            for (let k = 1; k < times.length - 1; k++) {
+                const stopId = String((times[k] && times[k].stopId) || '');
+                if (!stopId || (lunchStops && !lunchStops.has(stopId))) continue;
+                if ((Number(times[k].dwellMin) || 0) < targetStand) continue;
+                existingMeals.push({ index: r + 1, stop: stopId });
+            }
+        }
         // Successive lunches must sit at DIFFERENT rest stops. If another rest stop is available,
         // prefer it even when the same stop is closer to the nominal target; otherwise a second
         // vehicle is the only legal answer and splitBlocksForLunch() makes that call.
         const usedLunchStops = new Set(existingMeals.map(meal => meal.stop));
         const placedLunchStops = existingMeals.slice(0, breaks).map(meal => meal.stop);
-        let previousIndex = existingMeals.length ? existingMeals[existingMeals.length - 1].index : 0;
+        let previousIndex = existingMeals.length ? Math.max(...existingMeals.map(meal => meal.index)) : 0;
         // A meal must reset the continuous-driving clock BEFORE the legal ceiling. The nominal
         // one-third/two-thirds target can sit after that point on a block of long runs, and a lunch
         // there would leave 343 driving minutes on the clock even though the meal exists. Use the
@@ -2883,7 +2992,30 @@ function planGeneratedBreaks(runs, limits, route = null, prebuiltBlocks = null, 
             // still place one at the closest boundary so the report can name the overrun rather than
             // silently drop the obligation.
             if (index <= 0) index = bestAnyIndex > 0 ? bestAnyIndex : bestOverIndex;
-            if (index <= 0) continue;
+            if (index <= 0) {
+                // NO stand at a rest stop anywhere in the block — the bus PASSES rest stops without
+                // ever standing at one. Cut the run at the rest stop nearest the meal's place in the
+                // day, stand there, and let the tail carry on: both halves are shortened runs, and
+                // the timeline already paints those yellow.
+                const cut = route ? nearestMidRunMealStop(block, target, lunchStops, usedLunchStops) : null;
+                if (!cut) continue;
+                const times = block.runs[cut.runIndex].stopTimes;
+                const dwell = Math.max(0, Number(times[cut.stopIndex].dwellMin) || 0);
+                const addMinutes = targetStand - dwell;
+                const pieces = splitRunForMeal(route, block.runs[cut.runIndex], cut.stopIndex, addMinutes);
+                if (!pieces) continue;
+                block.runs.splice(cut.runIndex, 1, pieces[0], pieces[1]);
+                for (let i = cut.runIndex + 2; i < block.runs.length; i++) shiftRunLater(block.runs[i], addMinutes);
+                recomputeBlock(block, route);
+                usedLunchStops.add(cut.stopId);
+                placedLunchStops.push(cut.stopId);
+                cutStops.push(cut.stopId);
+                cuts += 1;
+                placed += 1;
+                // The block's run list changed, so where its remaining meals fall is no longer known
+                // here. Stop this block's meal loop; the next pass re-counts it from the new runs.
+                break;
+            }
             previousIndex = index;
             const chosenStop = block.runs[index - 1] ? block.runs[index - 1].endStopId : null;
             usedLunchStops.add(String(chosenStop));
@@ -2913,7 +3045,10 @@ function planGeneratedBreaks(runs, limits, route = null, prebuiltBlocks = null, 
     // use is only 5-6 minutes. Add the reset stands after the meals are fixed, so a meal is never
     // moved by a reset and the reset is never counted as one of the owed meals.
     const resetStands = insertGeneratedResetStands(blocks, limits, route);
-    return { runs: working, blocks, placed, rests: resetStands.placed };
+    // A cut replaced one run with two, so the snapshot handed in no longer describes the day. Return
+    // the blocks' own runs then, in the order the day happens, or the new run would be lost.
+    const outRuns = cuts ? blocks.flatMap(block => block.runs).sort(runOrder) : working;
+    return { runs: outRuns, blocks, placed, rests: resetStands.placed, cuts, cutStops };
 }
 
 /**
@@ -3591,7 +3726,7 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
     // Headway and fleet are GENERATED services: the duty engine may move a departure later to make
     // a legal lunch, because there is no hand-written timetable to contradict. A full timetable is
     // the planner's own text; it is never moved here, only judged below.
-    let autoBreak = { placed: 0, rests: 0, blocks: null };
+    let autoBreak = { placed: 0, rests: 0, cuts: 0, cutStops: [], blocks: null };
     let blocks = null;
     let serviceSplits = 0;
     const serviceNotes = [];
@@ -3661,6 +3796,10 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
             blocks = planned.blocks;
             autoBreak.placed += planned.placed;
             autoBreak.rests += Number(planned.rests) || 0;
+            autoBreak.cuts += Number(planned.cuts) || 0;
+            for (const stopId of Array.isArray(planned.cutStops) ? planned.cutStops : []) {
+                if (!autoBreak.cutStops.includes(stopId)) autoBreak.cutStops.push(stopId);
+            }
             let changed = planned.placed > 0 || planned.rests > 0;
             const again = splitBlocksForRelief(blocks, limits, {
                 serviceMode: built.serviceMode,
@@ -3696,6 +3835,15 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
             if (!changed) break;
         }
         autoBreak.blocks = blocks;
+        if (autoBreak.cuts > 0) {
+            // Say it out loud: the bus was stopped in the middle of a run, because the only rest stop
+            // it passes is mid-route. Both halves are shortened runs (the timeline paints them
+            // yellow), and the minutes after the stand move with it.
+            relief.notes.push(autoBreak.cuts + ' meal' + (autoBreak.cuts === 1 ? '' : 's')
+                + ' had no stand at any rest stop the bus calls at, so the run was CUT at '
+                + autoBreak.cutStops.join(', ') + ': the bus stands there mid-run and each cut leaves '
+                + 'two shortened runs, painted yellow on the timeline');
+        }
     }
     // Re-apply the vehicle-day marks after every split and meal move. A block created later in the
     // pipeline must still begin at a declared STARTING boundary and finish at an ENDING one; doing
@@ -3920,6 +4068,11 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
         // timetable mode by definition: that mode is judged, never edited.
         autoBreaksPlaced: autoBreak.placed,
         autoRestsPlaced: autoBreak.rests,
+        // How many meals needed a run CUT at a rest stop the bus only passes through, and where. A
+        // cut leaves two shortened runs (yellow on the timeline); zero on a day whose rest stops are
+        // places the bus already stands at.
+        mealCuts: autoBreak.cuts,
+        mealCutStops: autoBreak.cutStops.slice(),
         // Boundary cuts the engine had to make, in the order they happened. Empty on a day that
         // already fitted; full timetable mode never cuts, because that timetable is the planner's.
         engineCuts,

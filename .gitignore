@@ -7,11 +7,12 @@
 Thumbs.db
 .DS_Store
 
-# Session notes — local only, never published to the public Space repo.
-# AGENTS.md and ROADMAP.md are the documents; task chats must not create handoff files
-# (owner's rule, see AGENTS.md protocol block). The HANDOFF-* line remains only as a guard
-# so a file from an older session can never reach a public Space.
-AGENTS.md
+# Session notes.
+# AGENTS.md is TRACKED (owner, 2026-12-02): it carries the permanent working and deployment rules
+# and must exist at the root of the dev branch. It is safe to track because the deploy workflow
+# excludes it from the public Space (see .github/workflows/sync-hf.yml). AGENTS_HISTORY.md and
+# ROADMAP.md stay local only: they are working documents, not published files. Task chats must not
+# create handoff files either (owner's rule); the HANDOFF-* line remains only as a guard.
 AGENTS_HISTORY.md
 ROADMAP.md
 HANDOFF-*.md
