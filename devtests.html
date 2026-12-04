@@ -7630,27 +7630,23 @@ check('tab shell', 'the segment load view repaints through the ONE renderer that
 });
 
 
-check('duties', 'a Basic peak segment is served best by short-turns between its enclosing boundaries', () => {
+check('duties', 'a Basic peak segment is met by re-timing runs through it, never by adding runs', () => {
     const fixture = dutyFixture();
     try {
         fixture.install({ startBoundaries: ['a'], endBoundaries: ['b'] });
         const route = state.operators.Op.routes.R;
         route.service = { base: {
-            mode: 'basic', span: [420, 600], spanEndOpen: false, headwayMin: 30, fleetSize: 6,
+            mode: 'basic', span: [360, 600], spanEndOpen: false, headwayMin: 30, fleetSize: 6,
             peakBands: [{ from: 390, to: 480, headwayMin: 5, legKey: 'a||b' }], vehicleId: null
         }, byDayType: {} };
         const report = dutyReport(route, route.service, normalizeRules({ reliefStops: [] }));
         const band = (report.basicPeakBands || [])[0];
-        assert(band && band.extras > 0, `the focus segment must get peak-only runs, got ${JSON.stringify(band)}`);
-        assert(band.startStopId === 'a' && band.endStopId === 'b',
-            `the short-turn must run between the enclosing boundaries, got ${band.startStopId} → ${band.endStopId}`);
-        const short = report.runs.filter(run => run.shortTurn);
-        assert(short.length === band.extras, `reported ${band.extras} short-turns, found ${short.length}`);
-        assert(short.every(run => run.startStopId === 'a' && run.endStopId === 'b'),
-            'a short-turn must not be stretched over the whole route');
-        assert(report.runs.some(run => !run.shortTurn && run.startStopId === 'a'),
-            'the base all-day service must still leave the starting boundary');
-        return `${short.length} peak-only a→b runs inside 06:30-08:00; the rest of the route keeps its base interval`;
+        assert(band && band.reTimed > 0, `the focus segment must be re-timed, got ${JSON.stringify(band)}`);
+        assert(!report.runs.some(run => run.shortTurn),
+            'a peak band must re-time existing runs, never add short-turn runs');
+        assert(report.runs.every(run => !run.peakBandIndex || run.shortTurn),
+            'a peak band must not tag a base run as a peak extra');
+        return `${band.reTimed} runs re-timed through a→b inside 06:30-08:00; no runs added`;
     } finally {
         fixture.restore();
     }

@@ -416,11 +416,10 @@ export function basicPlan(service, context = {}) {
             warnings.push(`${from}-${to} asks for every ${band.headwayMin} min on the whole route, but ${svc.fleetSize || 1} vehicle${(svc.fleetSize || 1) === 1 ? '' : 's'} on a ${Math.round(cycle)}-min cycle cannot beat ${lowest.toFixed(1)} min. Add ${need - (svc.fleetSize || 1)} vehicle${need - (svc.fleetSize || 1) === 1 ? '' : 's'} to run it.`);
         }
     }
-    const ruleEnd = basicEffectiveSpan(svc, context)[1];
+    // The old "the latest end this fleet can reach is …" warning is retired: under the default-1 +
+    // report model the feasibility verdict names the binding constraint and the manual "derive" button
+    // sets the end. basicPlan no longer guesses a reachable end here.
     const wallEnd = span[0] + basicWallMinutes(context.rules || {});
-    if (!svc.spanEndOpen && ruleEnd > wallEnd + 1e-9) {
-        warnings.push(`The last shift cannot stay out until ${minutesToTime(ruleEnd)} on ${svc.fleetSize || 1} vehicle${(svc.fleetSize || 1) === 1 ? '' : 's'} under the shift rules; the latest end this fleet can reach is ${minutesToTime(Math.round(wallEnd))}. Shorten the day, add vehicles, or designate relief stops.`);
-    }
     // A blank end is derived, not requested. It must at least reach the end of the latest time
     // band. If the shift rules stop the day sooner, say so ONCE, here, instead of pretending the
     // derived minute was a value the planner typed.

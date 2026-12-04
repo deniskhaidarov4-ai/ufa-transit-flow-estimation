@@ -119,21 +119,20 @@ check('a day that cannot be planned reports ONE verdict, the binding constraint,
     });
 });
 
-check('a legal day that stops short of the requested end names the END, not a shift rule', () => {
+check('a small early-end shortfall within the worst gap is accepted, not reported', () => {
     return withFixture(TIMES, () => {
-        // Two buses, 400-900. Every duty is legal (390 and 357 min of driving, no lunch owed); the
-        // day simply cannot reach the ending boundary at 15:00, so the last bus stops at 14:40.
+        // Two buses, 400-900. Every duty is legal; the day stops ~20 min before 15:00, which is
+        // inside the route's worst departure gap (~33 min at this interval). The plan was simply
+        // not precise enough, so it is accepted (yellow/orange), not reported as the wrong day.
         const report = plan(basicDay(2, 400, 900));
         const f = report.feasibility;
         assert.deepEqual(report.violations, [], 'this fixture must break NO driver rule');
-        assert.equal(f.verdict, 'infeasible', `the day is not the day asked for: ${f.verdict}`);
-        assert.equal(f.binding.kind, 'serviceEnd', `binding kind is ${f.binding.kind}`);
-        assert.equal(f.binding.limit, 900, 'the requested end, in minutes');
-        assert.equal(f.binding.worst, 880, 'the last arrival, in minutes');
-        assert.equal(f.binding.excess, 20, '20 min short of the end');
-        assert.match(f.binding.detail, /stops at 14:40, 20 min before the requested end 15:00/, f.binding.detail);
-        assert.equal(f.addresses, 'serviceEnd');
-        return '0 violations · serviceEnd · day ends 14:40 against 15:00';
+        assert.equal(f.verdict, 'feasible', `a shortfall within the worst gap is close enough: ${f.verdict}`);
+        assert.equal(f.binding, null, 'nothing binds');
+        assert.equal(f.acceptedEarlyEnd, true, 'the early end is accepted, not a binding');
+        assert.ok(report.basicWarnings.some(text => /accepted as close enough/.test(text)),
+            `the panel says why: ${JSON.stringify(report.basicWarnings)}`);
+        return '0 violations · feasible · early end accepted within the worst gap';
     });
 });
 
@@ -168,14 +167,15 @@ check('an illegal shift is never hidden behind a day that merely ends early', ()
         assert.equal(f.binding.kind, 'rules', `binding kind is ${f.binding.kind}`);
         assert.equal(f.binding.key, 'maxShiftMin');
         assert.equal(f.binding.excess, 112, '772 against 600 + 60');
-        // Nothing is swallowed: the daily-driving total is still broken as well, and the end miss is
-        // still a fact. Both sit in `also`, each with its own arithmetic.
+        // Nothing is swallowed: the daily-driving total is still broken as well, and it sits in
+        // `also`. The 18-min end miss is now WITHIN the worst gap, so it is accepted (yellow), not
+        // a second breach — the panel carries it as a warning instead.
         assert.deepEqual(f.also.map(entry => entry.kind + '/' + entry.key),
-            ['rules/maxDailyDrivingMin', 'serviceEnd/serviceEnd'],
+            ['rules/maxDailyDrivingMin'],
             `every other breach is kept: ${kindsOf(report)}`);
         assert.equal(f.also[0].excess, 82, '682 driving against 540 + 60');
-        assert.equal(f.also[1].excess, 18, 'and the end miss keeps its own arithmetic');
-        return 'rules first (112 over), daily driving (82) and the end (18 short) kept in also';
+        assert.equal(f.acceptedEarlyEnd, true, 'the 18-min end miss is accepted, not a breach');
+        return 'rules first (112 over), daily driving (82) kept in also · end miss accepted';
     });
 });
 
@@ -287,12 +287,13 @@ check('applying an escape changes the verdict: the fleet and the end are exact c
         assert.equal(lengthened.vehicles, 4, 'and all four buses now have work');
 
         const endReport = plan(basicDay(2, 400, 900));
-        const accept = endReport.feasibility.escapes.find(escape => escape.id === 'accept-earlier-end');
-        const accepted = plan(basicDay(2, 400, accept.change.serviceEnd));
-        assert.equal(accepted.feasibility.verdict, 'feasible',
-            `declaring the end at ${accept.change.serviceEnd} must plan cleanly: ${accepted.feasibility.binding && accepted.feasibility.binding.detail}`);
-        assert.equal(accepted.serviceSpan[1], accept.change.serviceEnd, 'the day now ends where the plan ends');
-        return 'lengthen-day → feasible at 4 buses · accept-earlier-end → feasible';
+        // The 20-min early end is now within the worst gap, so it is accepted rather than offered
+        // an "accept-earlier-end" escape: a close-enough day needs no escape at all.
+        assert.equal(endReport.feasibility.acceptedEarlyEnd, true,
+            'a shortfall within the worst gap is accepted, so no end escape is offered');
+        assert.ok(!endReport.feasibility.escapes.some(escape => escape.id === 'accept-earlier-end'),
+            'and no accept-earlier-end escape is offered for an accepted day');
+        return 'lengthen-day → feasible at 4 buses · small early end accepted (no escape needed)';
     });
 });
 
