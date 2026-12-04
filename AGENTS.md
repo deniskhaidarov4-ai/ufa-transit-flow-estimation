@@ -54,9 +54,10 @@ numbers and were not re-run while the documentation was reconciled:
 - `node --import ./dev/register.mjs dev/checks/feasibility.mjs` **11/11** — the planner's one verdict:
   binding constraint and ranked escapes across fleet, service end and rules, route 74 itself, and
   the escapes re-planned so a dead one cannot be recommended.
-- `node --import ./dev/register.mjs dev/checks/timeline.mjs` **13/13** — the shift planner's bar:
+- `node --import ./dev/register.mjs dev/checks/timeline.mjs` **14/14** — the shift planner's bar:
   a run as wide as its travel time, legs green/blue, **only a cut run yellow**, stand kinds
-  red/orange/amber, the `HH:MM–HH:MM` on both runs and stands, an editable stand length and kind, the
+  red/orange/amber, the `HH:MM–HH:MM` on both runs and stands, an editable stand length and kind, a
+  stand too short for the rules keeping its own label instead of borrowing the meal's, the
   service-span clamp, and the two lanes (the draft takes the stored length and moves the runs after
   it; an inserted stand never enters the engine's lane).
 
@@ -109,7 +110,16 @@ can be **inserted** at a boundary where two runs meet (a run cut at a relief sto
 back to back) or where a stand was removed — which is also how ✕ stays reversible, since removing a
 stand removes its own ↺ with it. The insert offers all three kinds (a 10-min rest, a lunch at
 `lunchMinMin`, a special break at `specialBreakMin`), and ✕ / ＋ / − are one minute each so a stand
-the timetable does not really leave room for is visible in its own `(only N min fit)` note.
+the timetable does not really leave room for is visible in its own `(only N min fit)` note. An
+insert takes the default length **or the gap it lands in, whichever is shorter** (a zero gap keeps
+the default, because there the stand is meant to push the runs after it).
+
+**A short stand cannot borrow a meal's label.** The panel passes the rules' `lunchMinMin` and
+`specialBreakMin` to the timeline as `mealMin` / `specialMin`; a stand the planner typed as a lunch
+but shorter than that floor is drawn as what it is (amber stand) and the bar says the lunch is
+**still owed** — the same thing the engine already concludes, since `duties.js` counts a stand
+as a meal only from `lunchMinMin` up. Without those options the kind stays a plain label, which is
+what an older caller gets.
 `dev/checks/timeline.mjs` pins the geometry, both lanes, the labels and the insert (13/13).
 
 **Which stop may hold which stand** (owner, 2026-12-02). An END stop is a place a bus can park, reset

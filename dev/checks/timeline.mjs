@@ -167,6 +167,49 @@ check('a stand the planner adds says WHAT it is, and a lunch can exist where the
     return 'lunch added where there was no gap · a special break relabels a stand · a bare number keeps the kind';
 });
 
+check('a stand too short for the rule is a stand, and the bar says the meal is still owed', () => {
+    // A duty that OWES a meal: the point of the note is that a 5-min stand does not pay it.
+    const tight = {
+        startMinute: 360,
+        endMinute: 425,
+        parts: [part('R1', 'sA', 'sB', 360, 392), part('R2', 'sB', 'sA', 392, 425)],
+        breaks: [],
+        lunchRequired: 1,
+        lunches: []
+    };
+    const floors = { mealMin: 30, specialMin: 45 };
+    const standsOf = (frame) => frame.draft.blocks.filter(block => block.kind !== 'run');
+
+    const short = build(tight, { ...floors, manual: { 392: { minutes: 5, kind: 'lunch' } } });
+    const five = standsOf(short)[0];
+    assert.ok(five, 'the draft still draws the stand');
+    assert.equal(five.kind, 'stand', 'a 5-min gap is not a lunch');
+    assert.equal(five.colour, TIMELINE_KIND.stand.colour, 'amber, not red');
+    assert.ok(short.warnings.some(note => /STILL OWED/.test(note) && /5 min/.test(note)),
+        'the bar must say the meal is owed: ' + short.warnings.join(' | '));
+
+    const atFloor = build(tight, { ...floors, manual: { 392: { minutes: 30, kind: 'lunch' } } });
+    assert.equal(standsOf(atFloor)[0].kind, 'lunch', 'at the minimum it IS a lunch');
+    assert.ok(!atFloor.warnings.some(note => /STILL OWED/.test(note)), 'and nothing is owed');
+
+    const shortSpecial = build(tight, { ...floors, manual: { 392: { minutes: 20, kind: 'special' } } });
+    assert.equal(standsOf(shortSpecial)[0].kind, 'stand', 'a 20-min stand is not the 45-min special break');
+    assert.ok(shortSpecial.warnings.some(note => /STILL OWED/.test(note) && /special break/.test(note)),
+        shortSpecial.warnings.join(' | '));
+
+    // A duty whose meal is already placed says so, instead of claiming a debt it does not have.
+    const fed = build({ ...tight, lunches: [{ minutes: 45 }] }, { ...floors, manual: { 392: { minutes: 5, kind: 'lunch' } } });
+    assert.equal(standsOf(fed)[0].kind, 'stand', 'still not a lunch');
+    assert.ok(!fed.warnings.some(note => /STILL OWED/.test(note)), 'nothing is owed on that duty');
+    assert.ok(fed.warnings.some(note => /meal is elsewhere/.test(note)),
+        'the note names the truth: ' + fed.warnings.join(' | '));
+
+    // With no floor passed (an older caller) nothing changes: the kind is a label, as before.
+    const noFloor = build(tight, { manual: { 392: { minutes: 5, kind: 'lunch' } } });
+    assert.equal(standsOf(noFloor)[0].kind, 'lunch', 'a caller that states no minimum keeps the old behaviour');
+    return '5-min lunch → stand + still owed · 30 min → lunch · 20-min special → stand';
+});
+
 check('the stand between two runs carries its kind: lunch red, special break orange, stand amber', () => {
     const withKind = (kind) => build({
         ...DUTY,

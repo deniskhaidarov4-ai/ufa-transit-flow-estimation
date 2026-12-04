@@ -1046,12 +1046,17 @@ function timelineHtml(draft, routeKey, context, extras) {
     if (!duty) return '';
     const span = Array.isArray(report.serviceSpan) ? report.serviceSpan : null;
     const manual = manualMapOf(draft, routeKey);
+    const ltRules = report.rules || {};
     const timeline = buildDutyTimeline(duty, {
         spanStart: span ? span[0] : null,
         spanEnd: span ? span[1] : null,
         route: context.route,
         runs: report.runs,
-        manual
+        manual,
+        // What a meal or a special break NEEDS, straight from the shift rules: a shorter stand keeps
+        // its own label and the bar says the meal is still owed.
+        mealMin: Number(ltRules.lunchMinMin) || 0,
+        specialMin: Number(ltRules.specialBreakMin) || 0
     });
     const blockBox = block => `<div title="${escapeHtml(block.kind === 'run'
         ? `${block.label} · ${block.spanText}${block.trimmed ? ' · shortened by the engine' : ''}`
@@ -1138,6 +1143,11 @@ function timelineHtml(draft, routeKey, context, extras) {
     // the length is the default or the gap, whichever is shorter. A zero gap is the one case where
     // the stand is MEANT to push the runs after it, so the default stands there.
     const insertLength = (kind, gap) => (gap > 0 ? Math.min(insertDefaults[kind], gap) : insertDefaults[kind]);
+    // What the RULES require for the kind, so a 5-minute gap is never offered as a 5-minute lunch.
+    const kindNeeds = {
+        lunch: Math.max(0, Number(rules.lunchMinMin) || 0),
+        special: Math.max(0, Number(rules.specialBreakMin) || 0)
+    };
     const inserts = insertPoints.map(point => `<div class="hint small" style="display:flex;gap:6px;align-items:center;margin:2px 0;flex-wrap:wrap;">
             <span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:#fff;border:1px dashed #495057;"></span>
             <b>${escapeHtml(clockOf(point.at))}</b> ${point.gap > 0
@@ -1145,7 +1155,12 @@ function timelineHtml(draft, routeKey, context, extras) {
                 : 'no gap: the next run leaves at the same minute'}
             ${['rest', 'lunch', 'special'].map(kind => {
                 const minutes = insertLength(kind, point.gap);
-                return `<button class="mini-btn" data-tl="insert" data-kind="${kind}" data-at="${point.at}" data-stop="${escapeHtml(point.stopId)}" data-minutes="${minutes}" title="Insert a ${minutes}-minute ${escapeHtml(TIMELINE_KIND[kind].label)} here${point.gap > 0 && minutes < insertDefaults[kind] ? ` (the ${point.gap}-min gap is all the timetable leaves)` : '; the runs after it move'}">＋ ${escapeHtml(TIMELINE_KIND[kind].label)}</button>`;
+                const needs = kindNeeds[kind] || 0;
+                const tooShort = needs > 0 && minutes < needs;
+                const title = tooShort
+                    ? `Insert ${minutes} min of stand here: a ${escapeHtml(TIMELINE_KIND[kind].label)} needs ${needs} min, so this would stay a plain stand and the ${kind === 'lunch' ? 'lunch' : 'special break'} is still owed`
+                    : `Insert a ${minutes}-minute ${escapeHtml(TIMELINE_KIND[kind].label)} here${point.gap > 0 && minutes < insertDefaults[kind] ? ` (the ${point.gap}-min gap is all the timetable leaves)` : '; the runs after it move'}`;
+                return `<button class="mini-btn" data-tl="insert" data-kind="${kind}" data-at="${point.at}" data-stop="${escapeHtml(point.stopId)}" data-minutes="${minutes}" title="${title}">＋ ${escapeHtml(TIMELINE_KIND[kind].label)}</button>`;
             }).join(' ')}
         </div>`).join('');
     const legend = [

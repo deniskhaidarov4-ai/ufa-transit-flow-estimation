@@ -79,6 +79,13 @@ export function buildDutyTimeline(duty, options = {}) {
     const route = options.route || null;
     const positions = stopPositions(route);
     const manual = options.manual && typeof options.manual === 'object' ? options.manual : {};
+    // The RULE'S OWN MINIMUM for a meal or a special break, so a short stand cannot borrow the label.
+    // A 5-minute gap is a stand; calling it a lunch would tell a reader the meal is covered when it is
+    // not, and the MEAL pass (duties.js) counts a stand only from `lunchMinMin` up.
+    const kindFloor = {
+        lunch: Math.max(0, num(options.mealMin)),
+        special: Math.max(0, num(options.specialMin))
+    };
     // A stored length may carry a KIND ("make this one a lunch"), and a bare number is the older
     // shape: accept both, because a workspace saved before the kind existed must still load.
     const manualEntry = (key) => {
@@ -95,6 +102,14 @@ export function buildDutyTimeline(duty, options = {}) {
     const parts = Array.isArray(duty && duty.parts) ? duty.parts.slice() : [];
     const declaredBreaks = Array.isArray(duty && duty.breaks) ? duty.breaks : [];
     const warnings = [];
+    // Does the DUTY still owe a meal? A stand that cannot be a lunch only leaves the meal owed when
+    // the day has not got one elsewhere; otherwise the honest note is "this is not a lunch".
+    const mealsRequired = Math.max(0, num(duty && duty.lunchRequired));
+    const mealsPlaced = Array.isArray(duty && duty.lunches) ? duty.lunches.length : 0;
+    const mealStillOwed = mealsRequired > mealsPlaced;
+    const specialPlaced = (Array.isArray(duty && duty.breaks) ? duty.breaks : []).some(entry =>
+        entry && entry.kind === 'special'
+        && num(entry.minutes) >= Math.max(1, num(options.specialMin)));
 
     if (!parts.length) {
         return {
@@ -196,9 +211,24 @@ export function buildDutyTimeline(duty, options = {}) {
             || (declared ? manualEntry(num(declared.atMinute)) : null);
         const manualMinutes = askedAt ? askedAt.minutes : null;
         const requested = manualMinutes == null ? gap : manualMinutes;
-        // A kind the planner chose wins over the engine's own; a bare length keeps the engine's.
-        const kind = (askedAt && askedAt.kind)
+        // A kind the planner chose wins over the engine's own; a bare length keeps the engine's. A
+        // kind whose length is below the rule's floor is NOT honoured: the stand is drawn as what it
+        // really is, and the bar says the meal is still owed.
+        const askedKind = askedAt ? askedAt.kind : null;
+        const floor = askedKind ? (kindFloor[askedKind] || 0) : 0;
+        const tooShortForKind = Boolean(askedKind) && floor > 0 && requested < floor;
+        const kind = (!tooShortForKind && askedKind)
             || (declared && TIMELINE_KIND[declared.kind] ? declared.kind : 'stand');
+        if (tooShortForKind) {
+            const askedLabel = askedKind === 'lunch' ? 'lunch' : 'special break';
+            warnings.push('the ' + askedLabel + ' asked for at ' + clockText(atMinute)
+                + ' is ' + requested + ' min, under the ' + floor + '-min minimum in the shift rules, so it'
+                + ' is a ' + TIMELINE_KIND[kind].label + ', not a ' + askedLabel
+                + (askedKind === 'lunch'
+                    ? (mealStillOwed ? ': the lunch is STILL OWED' : ': the duty\'s meal is elsewhere in the day')
+                    : (specialPlaced ? ': the duty\'s special break is elsewhere in the day'
+                        : ': the special break is STILL OWED')));
+        }
 
         // NOTHING THERE IN THE ENGINE. A gap of zero has no stand and no width; the planner may still
         // put one in, and that is the whole point of the insert control. It exists only in the draft.
