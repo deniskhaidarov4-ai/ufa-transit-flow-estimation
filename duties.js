@@ -1100,7 +1100,12 @@ function dealTripsToFleet(trips, fleet, limits, options) {
         for (let w = 0; w < grouped.length; w++) {
             const handsCount = perWindowBase + (w >= grouped.length - spare ? 1 : 0);
             const hands = Array.from({ length: handsCount }, () => []);
-            grouped[w].forEach((trip, index) => hands[index % handsCount].push(...trip));
+            const group = grouped[w];
+            const chunkSize = Math.ceil(group.length / handsCount);
+            group.forEach((trip, index) => {
+                const handIndex = Math.min(handsCount - 1, Math.floor(index / chunkSize));
+                hands[handIndex].push(...trip);
+            });
             for (const hand of hands) if (hand.length) blocks.push(hand);
         }
         return { blocks, unserved: [], minimumFleet: fleet };
