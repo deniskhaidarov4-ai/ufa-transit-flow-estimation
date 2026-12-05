@@ -349,6 +349,16 @@ export function openScheduleEditor(preselect = null, options = {}) {
                 svc.spanEndOpen = false;
                 svc.span = [start, clock < start ? clock + MINUTES_PER_DAY : clock];
             }
+        } else if (field === 'span-next-day') {
+            // The end is tomorrow's clock. Checking it makes the day cross midnight even when the two
+            // clock times are the same (05:00 to 05:00 next day is a full 24-hour service); unchecking
+            // it keeps the end on today, which validation refuses only when it equals the start.
+            const endClock = Number(svc.span[1]);
+            if (Number.isFinite(endClock)) {
+                const clock = ((Math.round(endClock) % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY;
+                svc.spanEndOpen = false;
+                svc.span = [svc.span[0], event.target.checked ? clock + MINUTES_PER_DAY : clock];
+            }
         } else if (field === 'headway') {
             svc.headwayMin = Math.max(MIN_HEADWAY_MIN, Number(event.target.value) || MIN_HEADWAY_MIN);
         } else if (field === 'fleet-size') {
@@ -653,7 +663,10 @@ function renderSchedule(draft) {
         shiftError = (error && error.message) || String(error);
     }
     const runCount = shiftRuns == null ? stats.departures : shiftRuns;
-    const derivedHeadway = fleetHeadwayMinutes(svc.fleetSize, cycleMinutes);
+    // A staggered day is not served by the whole fleet at once, so "every X min" must come from the
+    // plan's own waves instead of cycle / fleet (route 74: 5.8 min shown against a real 11.6).
+    const staggeredHeadway = basic && basic.waves > 1 && basic.lowestHeadway != null ? basic.lowestHeadway : null;
+    const derivedHeadway = staggeredHeadway != null ? staggeredHeadway : fleetHeadwayMinutes(svc.fleetSize, cycleMinutes);
     // Warnings from the service plan AND from the shift plan: the interval may fit the fleet while
     // the day's shifts still cannot use exactly that many buses. Both are shown in the same place.
     const basicWarnings = [...new Set([
@@ -793,6 +806,7 @@ function renderSchedule(draft) {
                     <input type="time" step="900" value="${minutesToTime(spanStart)}" data-field="span-from">
                     <label class="field-label">End of the last shift</label>
                     <input type="time" step="900" value="${spanEndRaw == null ? '' : clockOfDay(spanEndRaw)}" data-field="span-to" placeholder="${view.spanEndOpen && derivedEnd != null ? `${clockOfDay(derivedEnd)} from shift rules` : 'from shift rules'}"><span class="hint small">${spanEndRaw == null ? '' : spanEndSuffix(spanEndRaw)}</span>
+                    ${view.spanEndOpen ? '' : `<label class="hint small" title="The end is tomorrow's clock: 05:00 to 05:00 next day is a full 24-hour service"><input type="checkbox" data-field="span-next-day" ${spanEndRaw != null && spanEndRaw >= MINUTES_PER_DAY ? 'checked' : ''}> next day</label>`}
                     ${view.spanEndOpen ? '' : '<button class="mini-btn" data-act="clear-end" title="Let the shift rules set the end of the day">↺ derive</button>'}
                 </div>
                 <div class="hint small">
@@ -839,6 +853,7 @@ function renderSchedule(draft) {
                     <input type="time" step="900" value="${minutesToTime(view.span[0])}" data-field="span-from">
                     <label class="field-label">Last arrival</label>
                     <input type="time" step="900" value="${spanEndRaw == null ? '' : clockOfDay(spanEndRaw)}" data-field="span-to"><span class="hint small">${spanEndRaw == null ? '' : spanEndSuffix(spanEndRaw)}</span>
+                    <label class="hint small" title="The end is tomorrow's clock: 05:00 to 05:00 next day is a full 24-hour service"><input type="checkbox" data-field="span-next-day" ${spanEndRaw != null && spanEndRaw >= MINUTES_PER_DAY ? 'checked' : ''}> next day</label>
                 </div>
                 <div class="editor-col-title" style="margin-top:10px;">Departure times from the first stop</div>
                 <textarea data-field="timetable" rows="3" style="width:100%;font-family:monospace;"
@@ -873,7 +888,7 @@ function renderSchedule(draft) {
 
             <div class="stat-strip">
                 ${svc.mode === 'basic' ? `<div class="stat" title="The planner's vehicle count is the fleet; Basic works every other decision around it"><span>Vehicles</span><strong>${shiftReport ? shiftReport.vehicles : '—'} / ${view.fleetSize || 1}</strong></div>` : ''}
-                ${svc.mode === 'basic' ? `<div class="stat" title="The shortest interval this fleet can sustain on this cycle"><span>Fastest interval</span><strong>${basic && basic.lowestHeadway != null ? basic.lowestHeadway.toFixed(1) + ' min' : '—'}</strong></div>` : ''}
+                ${svc.mode === 'basic' ? `<div class="stat" title="${staggeredHeadway != null ? 'The interval the staggered day actually runs at: the fleet is split across ' + basic.waves + ' waves, so only the widest wave is on the road at once' : 'The shortest interval this fleet can sustain on this cycle'}"><span>Fastest interval</span><strong>${basic && basic.lowestHeadway != null ? basic.lowestHeadway.toFixed(1) + ' min' : '—'}</strong></div>` : ''}
                 <div class="stat" title="The shift planner's run count: one end-stop-to-end-stop leg is one run"><span>Runs</span><strong>${runCount}</strong></div>
                 <div class="stat" title="${isLoop ? 'The route returns to its first stop, so this is the full round trip: out, stand, back, stand.' : 'One end-to-end trip.'}"><span>${tripLabel}</span><strong>${travelMinutes == null ? '—' : travelMinutes.toFixed(0) + ' min'}</strong></div>
                 <div class="stat"><span>Average wait</span><strong>${wait == null ? '—' : wait.toFixed(1) + ' min'}</strong></div>

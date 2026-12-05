@@ -462,7 +462,14 @@ export function staggeredFleetPlan(service, context = {}) {
     // Every wave is ONE LEGAL SHIFT long, and consecutive waves OVERLAP BY AT LEAST ONE CYCLE so the
     // handover itself is never a hole: on one shared grid the change of bus is invisible in the
     // timetable. The first wave opens the day, the last closes it.
-    const length = Math.min(legalShift, daySpan);
+    //
+    // A wave is as long as the bus can legally WORK, not as long as its driving limit: with 720-min
+    // shifts and a 660-min driving day, a 221-min lap lets one bus do THREE laps (663 min of clock,
+    // 648 of driving). Sizing the window to the tighter driving limit cut every bus to two laps and
+    // left a third of the fleet in the garage (route 74: 35 of 38 buses, 68 runs).
+    const shiftWall = Number(rules.maxShiftMin) > 0 ? Number(rules.maxShiftMin) : 600;
+    const lapsPerBus = cycle > 0 ? Math.max(1, Math.floor(shiftWall / cycle - 1e-9)) : 1;
+    const length = Math.min(daySpan, Math.max(legalShift, Math.min(shiftWall, lapsPerBus * cycle)));
     const step = cycle > 0 && length - cycle > 0 ? length - cycle : length;
     let waves = Math.max(2, Math.ceil((daySpan - length) / step - 1e-9) + 1);
     waves = Math.min(waves, buses);
@@ -501,9 +508,15 @@ export function staggeredFleetPlan(service, context = {}) {
         }
     }
     if (holeFrom != null && span[1] - holeFrom >= 1) holes.push({ from: holeFrom, to: span[1] });
+    // The interval the staggered day actually runs at: the widest wave's buses, each on a cycle.
+    // `lowestHeadway` (cycle / fleet) is the interval ALL the buses running at once would give, which
+    // a staggered day never runs - the panel must show the one the plan really uses.
+    const widestWave = Math.max(1, ...perWave);
+    const servedHeadway = cycle > 0 ? cycle / widestWave : null;
     return {
         span, shifts, busesPerWave: perWave, ceilingMin: ceiling, holes,
-        buses, lengthMin: Math.round(length), staggered: true, waves
+        buses, lengthMin: Math.round(length), staggered: true, waves,
+        lapsPerBus, servedHeadway
     };
 }
 
@@ -613,7 +626,9 @@ export function basicPlan(service, context = {}) {
         span,
         departures: out,
         baseHeadway: base,
-        lowestHeadway: lowest,
+        // What the day is actually served at. Basic with one shift is cycle / fleet; a staggered day
+        // is cycle / the buses of the widest wave, because the fleet is split across waves.
+        lowestHeadway: plan.staggered && plan.servedHeadway != null ? plan.servedHeadway : lowest,
         warnings,
         openEnd: svc.spanEndOpen,
         // The staggered windows the day is planned around: one per bus, in clock order. `holes` are
