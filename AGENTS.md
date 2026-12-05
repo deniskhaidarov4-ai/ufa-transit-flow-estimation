@@ -114,17 +114,20 @@ their uncovered departures (route 74: 46 uncovered, 15 buses). A fixed fleet als
 worked, not parked: `dealTripsToFleet()` gives the spare buses to the late-anchored windows and spreads
 each window's trips over all of its buses, so 13 assigned buses plan 13 blocks (owner, 2026-12-06).
 
-**A driver is not a vehicle: a fixed fleet's long day is shared between DRIVERS** (owner, 2026-12-06).
-With no spare bus and a block whose day passes `maxDailyDrivingMin` or `maxShiftMin`, the rest-aware
-planner opens a SECOND duty on the SAME block at a REST stop (where the bus already stands) instead of
-welding an over-limit run onto the first driver and reporting an illegal shift. `latestForBlock` keeps
-the bus's day a sequence (an older duty may never resume behind a newer one), `rowsChain()` and
-`overlapsPlanned()` stop a rebuild or a merge from giving one bus two overlapping drivers, and every
-driver change is named in `verdict.notes`. A change at a stop that is NOT a rest stop still needs a
-designated relief point, exactly as before; `optimizeRest: false` (bulk/legacy readers) keeps the old
-one-driver-per-block report, which is what the feasibility fixtures are about. On route 226 with a
-13-bus fleet this turns 13 illegal bus-days (816 driving min each) into 28 legal duties on the same 13
-buses.
+**A block is NEVER split between duties without a relief stop** (owner, 2026-12-06, reversing the
+same-day shared-driver reading). With no designated relief point, one block is one VEHICLE and one
+DRIVER's day: `buildDuties()` will not open a SECOND duty on a block that already has one. The
+rest-aware fallback keeps the run on that block's latest duty, so a long layover stays inside the same
+driver's shift and the overrun is REPORTED (`maxDailyDrivingMin` / `maxShiftMin` in the verdict)
+instead of being handed to another driver at a stop nobody nominated. The only legal repair is another
+vehicle, which `splitBlocksForRelief()` decides before this pass and a fixed fleet may refuse. A
+change of DRIVER still needs a designated relief stop and a stand of at least `lunchMinMin`, exactly as
+before; `latestForBlock` keeps the bus's day a sequence, `rowsChain()` and `overlapsPlanned()` stop a
+rebuild or a merge from giving one bus two overlapping drivers, and every driver change is named in
+`verdict.notes`. `optimizeRest: false` (bulk/legacy readers) keeps the block-by-block report, which is
+what the feasibility fixtures are about. On route 226 with a 13-bus fleet this is 13 duties on 13
+blocks, one block and one driver each (two at 816 driving min, eleven at 612), and the verdict names
+them as over the daily limit — not 28 duties at a stop no relief point authorises.
 
 **A long day is repaired by ONE GAP REST of at most 180 min** (owner, 2026-12-05, replacing the
 uncapped same-bus rest of 2026-12-04). A split shift takes one rest between its parts, of up to three
