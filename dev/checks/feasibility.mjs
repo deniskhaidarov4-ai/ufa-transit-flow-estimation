@@ -89,7 +89,11 @@ function basicDay(fleetSize, startMinute, endMinute) {
     return { mode: 'basic', fleetSize, span: [startMinute, endMinute], spanEndOpen: false };
 }
 
-const plan = (service, rules = RULES) => dutyReport(loopRoute(), service, rules);
+// These fixtures are about the VERDICT, not about how a day is repaired. `optimizeRest: false` keeps
+// the legacy one-driver-per-block plan, so a statutory breach is still there to be summarised: with
+// the rest-aware planner on, a 730-min day is legitimately split between two drivers at an end stop
+// and nothing binds (see dev/checks/duties.mjs).
+const plan = (service, rules = RULES) => dutyReport(loopRoute(), service, rules, { optimizeRest: false });
 const kindsOf = report => report.feasibility.also.map(entry => entry.kind).join(', ');
 
 // ── Checks ───────────────────────────────────────────────────────
@@ -212,20 +216,25 @@ check('an escape is a CANDIDATE until it is re-planned, and only a clean re-plan
         assert.ok(bulk.feasibility.escapes.every(escape => escape.works === undefined),
             'and its escapes carry no verdict');
 
-        const verified = dutyReport(loopRoute(), basicDay(1, 360, 1180), RULES, { verifyEscapes: true });
+        const verified = dutyReport(loopRoute(), basicDay(1, 360, 1180), RULES,
+            { verifyEscapes: true, optimizeRest: false });
         const f = verified.feasibility;
         assert.equal(f.escapesVerified, true, 'the panel asks for verification and gets it');
         assert.ok(f.escapes.every(escape => typeof escape.works === 'boolean' || escape.works === null),
             'every escape now says what the re-plan did');
         // The relief stop has to be REAL work for a second driver: the handover clears the shift
-        // clock by splitting one 730-min duty into two, which costs drivers, not buses.
+        // clock by splitting one 730-min duty into two, which costs drivers, not buses. It does not
+        // clear the LUNCH: each half still needs a 30-min stand at a rest stop, and this fixture's
+        // timetable only gives a 10-min turnaround at sA, so the re-plan says so honestly instead of
+        // earning a rank. That is exactly what "candidate until re-planned" is for.
         assert.equal(f.escapes[0].id, 'designate-relief');
-        assert.equal(f.escapes[0].works, true, `the relief stop must clear the day: ${JSON.stringify(f.escapes[0].after)}`);
-        assert.equal(f.escapes[0].after.verdict, 'feasible');
-        assert.equal(f.escapes[0].after.binding, null);
+        assert.equal(f.escapes[0].works, false);
+        assert.equal(f.escapes[0].after.verdict, 'infeasible');
+        assert.equal(f.escapes[0].after.binding, 'rules/lunch',
+            `the split costs a meal, and the verdict names it: ${JSON.stringify(f.escapes[0].after)}`);
         assert.equal(f.escapes[0].after.vehiclesDelta, 0, 'no new bus');
         assert.ok(f.escapes[0].after.driversDelta > 0, 'but a second driver, counted');
-        assert.match(f.escapes[0].note, /nothing binds any more/);
+        assert.match(f.escapes[0].note, /still binds/, f.escapes[0].note);
         // One more bus does NOT fix a 730-min shift: the same work is spread over two buses at the
         // same headway, so the shift is still the shift. The engine says so instead of ranking it.
         const vehicle = f.escapes.find(escape => escape.id === 'add-vehicle');
@@ -261,14 +270,16 @@ check('no escape is offered that the engine\'s own rules would clamp or that can
         //   * "raise the shift limit to 670" would be clamped straight back to 600 — not offered;
         //   * the 12-hour opt-in cannot reach 730 either, so it is not offered as a way out.
         // Both are the same rule: an escape has to be a change the engine can actually apply.
-        const report = dutyReport(loopRoute(), basicDay(1, 360, 1180), RULES, { verifyEscapes: true });
+        const report = dutyReport(loopRoute(), basicDay(1, 360, 1180), RULES,
+            { verifyEscapes: true, optimizeRest: false });
         const ids = report.feasibility.escapes.map(escape => escape.id);
         assert.equal(report.feasibility.binding.worst, 730);
         assert.ok(!ids.includes('raise-limit'), `a clamped limit must not be offered: ${ids.join(', ')}`);
         assert.ok(!ids.includes('allow-12h'), `the opt-in cannot reach 730 min: ${ids.join(', ')}`);
         // At 700 min the opt-in DOES fit inside 720, so the escape appears — the cutoff is the duty's
         // own length, not a fixed list.
-        const inside = dutyReport(loopRoute(), basicDay(1, 380, 1090), RULES, { verifyEscapes: true });
+        const inside = dutyReport(loopRoute(), basicDay(1, 380, 1090), RULES,
+            { verifyEscapes: true, optimizeRest: false });
         const optIn = inside.feasibility.escapes.find(escape => escape.id === 'allow-12h');
         if (!optIn) return '730: neither clamped escape offered (the 700-min opt-in case did not bind) — ' + ids.join(', ');
         assert.ok(Number(inside.feasibility.binding.worst) <= 720, 'offered only for a duty the 720 ceiling covers');
@@ -333,7 +344,10 @@ check('at scale a legacy route with no fleet names the departures it cannot driv
         reports.set(String(routeKey), dutyReport(route, route.service, DEFAULT_DUTY_RULES, {
             routeKey: `${operatorName}||${routeKey}`,
             dayTypeId: state.activeDayTypeId,
-            verifyEscapes: true
+            verifyEscapes: true,
+            // The shortfall this check names is a FLEET shortfall. A rest-aware plan would also give
+            // the default bus a second driver, which is a different repair from the one being read.
+            optimizeRest: false
         }));
     }
     // Every route in this workspace was saved before a fleet was an input, so every one is planned

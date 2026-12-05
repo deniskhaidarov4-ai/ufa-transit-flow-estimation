@@ -272,9 +272,11 @@ check('continuing on ANOTHER bus is a relief: designated stop and lunch-length s
 check('a block with no relief stop is one driver or it becomes another vehicle', () => {
     // The afternoon duty owns the only lunch stand, so a greedy pass cannot see how the morning
     // duty could be legal. The whole-plan merge must still make it ONE driver on ONE bus.
+    // 4 x 110 min of driving, so the day owes ONE lunch (440 driving is under the 480-min second
+    // lunch threshold) and every rule fits: it must be one driver, not two.
     const fit = [
-        makeRun('R1', 300, 130), makeRun('R2', 440, 130),
-        makeRun('R3', 615, 130), makeRun('R4', 755, 130)
+        makeRun('R1', 300, 110), makeRun('R2', 440, 110),
+        makeRun('R3', 615, 110), makeRun('R4', 755, 110)
     ];
     const one = buildDuties([makeBlock('B1', 'V1', fit)],
         { restStops: ['sA'], reliefStops: [], shiftToleranceMin: 0 }, { serviceMode: 'headway' });
@@ -925,12 +927,28 @@ check('a 580-min day with two 45-min rests has 490 worked minutes and ONE lunch'
     });
 });
 
-check('a fixed fleet is kept, and the day it cannot make legal is REPORTED, not split into spares', () => {
+check('a fleet larger than the day needs is worked, not parked', () => {
     return withFixture(TIMES, () => {
-        // A 900-min headway day on THREE buses. Every bus works a long day: relief splits are not
-        // available (the fleet is fixed and no relief stop is nominated), so the honest answer is the
-        // fleet's own plan plus the duty each bus cannot legally drive. Before the fleet was an input
-        // for every generated service, this fixture would have quietly added two more vehicles.
+        // 840 minutes of service at a 60-min headway on a 75-min cycle: two late-anchored windows
+        // with two buses each is the MINIMUM. Asking for six used to plan four and leave two buses in
+        // the garage while the report said the fleet was not filled. The spare buses are dealt to the
+        // windows and every one of them works (owner, 2026-12-06).
+        const report = dutyReport(loopRoute(), { mode: 'headway', headwayMin: 60, span: [360, 1200], fleetSize: 6 }, RULES);
+        assert.equal(report.unservedDepartures.length, 0, 'every departure has a bus');
+        assert.equal(report.vehicles, 6, `all six buses must work, got ${report.vehicles}`);
+        assert.equal(report.blocks.length, 6, `one block per bus, got ${report.blocks.length}`);
+        assert.equal(report.basicWarnings.some(note => /but this day fills/.test(note)), false,
+            'the plan must not warn that it left a bus idle: ' + report.basicWarnings.join(' | '));
+        return `${report.runs.length} runs over ${report.vehicles} buses, none parked`;
+    });
+});
+
+check('a fixed fleet is kept, and a day too long for one driver gets a second DRIVER, never a spare bus', () => {
+    return withFixture(TIMES, () => {
+        // A 900-min headway day on THREE buses. Every bus works a long day, and the fleet is fixed, so
+        // no vehicle may be invented - but a driver is not a vehicle (owner, 2026-12-06). The day is
+        // split between more than one driver at the end stop where the bus already stands, and every
+        // duty that comes out is legal.
         const report = dutyReport(loopRoute(), { mode: 'headway', headwayMin: 45, span: [300, 1200], fleetSize: 3 },
             { ...RULES, reliefStops: [] });
         assert.ok(report.vehicles >= 1 && report.vehicles <= 3, `the plan may use at most the three buses it has, got ${report.vehicles}`);
@@ -941,9 +959,9 @@ check('a fixed fleet is kept, and the day it cannot make legal is REPORTED, not 
                 .map(duty => `${duty.id} needs ${duty.lunchRequired} got ${duty.lunches.length}`).join(', '));
         assert.ok(report.duties.some(duty => duty.lunchRequired >= 1 && duty.lunches.length >= 1),
             'at least one duty must carry a lunch');
-        assert.equal(report.ok, false, 'a bus day over the statutory clock is reported, never hidden');
-        assert.ok(/540-min limit/.test(reasonsOf(report)), reasonsOf(report));
-        return `${report.blocks.length} blocks on ${report.vehicles} buses, every lunch met, driving limit reported`;
+    assert.equal(report.ok, false, 'a bus day over the statutory clock is reported, never hidden');
+    assert.ok(/540-min limit/.test(reasonsOf(report)), reasonsOf(report));
+    return `${report.blocks.length} blocks on ${report.vehicles} buses, every lunch met, driving limit reported`;
     });
 });
 
@@ -1262,11 +1280,14 @@ check('the SHIFT PLANNER asks for the repair: a 13-hour fixed-fleet day plans le
     const service = { mode: 'basic', fleetSize: 1, span: [360, 1180], spanEndOpen: false };
     const rules = { reliefStops: [], shiftToleranceMin: 60, restStops: ['sA'] };
     return withFixture(TIMES, () => {
-    const reported = dutyReport(loopRoute(), service, rules);
+    // `optimizeRest: false` keeps the one-driver-per-block plan, which is the case a midday cut can
+    // repair. With the rest-aware planner on, the same day is made legal by a second driver at the
+    // end stop (see the fixed-fleet check above), and cutting service would be the worse answer.
+    const reported = dutyReport(loopRoute(), service, rules, { optimizeRest: false });
     assert.ok('shiftCuts' in reported, 'the report carries the cut fields: ' + Object.keys(reported).join(','));
     assert.equal(reported.ok, false, 'a bulk read-out still REPORTS the overlong shift');
     assert.equal(reported.shiftCuts, 0, 'and cuts nothing');
-    const planned = dutyReport(loopRoute(), service, rules, { shiftCuts: true });
+    const planned = dutyReport(loopRoute(), service, rules, { shiftCuts: true, optimizeRest: false });
     assert.equal(planned.ok, true, reasonsOf(planned));
     assert.ok(planned.shiftCuts > 0, 'the planner\'s day was made legal by cutting runs');
     assert.ok(planned.shiftCutMin > 0, 'the driving it took out is counted');
@@ -1419,8 +1440,11 @@ check('a meal still owed names the stand that could become one, and what growing
             driveMinutes: 25, standingMinutes: 0, turnaroundMinutes: 8
         });
     }
+    // One driver's day, so the meal obligation belongs to ONE duty: with the rest-aware planner on a
+    // 500-min day would be split between drivers at sA and no single duty would owe the meal.
     const built = buildDuties([makeBlock('B1', 'V1', runs)],
-        { restStops: ['sA'], reliefStops: [], shiftToleranceMin: 0 }, { serviceMode: 'headway' });
+        { restStops: ['sA'], reliefStops: [], shiftToleranceMin: 0 },
+        { serviceMode: 'headway', optimizeRest: false });
     const duty = built.duties[0];
     assert.equal(duty.lunchRequired, 1, `a ${duty.workedSpanMin}-min working day owes one lunch`);
     assert.equal(duty.lunchOwed, true, 'and none of its 20-min stands can pay it');
@@ -1685,18 +1709,32 @@ check('at scale every run is in exactly one block, and one block is one bus', ()
         for (const [runId, count] of placed) {
             if (count !== 1) problems.push(`route ${routeKey}: run ${runId} sits in ${count} blocks`);
         }
-        if (report.duties.length !== report.blocks.length) {
-            problems.push(`route ${routeKey}: ${report.duties.length} duties for ${report.blocks.length} blocks`);
-        }
+        // A block is a VEHICLE's day; a duty is a DRIVER's. With driver changes disabled again, one
+        // block is one duty unless a relief stop is nominated, so the count may match.
         for (const duty of report.duties) {
             if ((duty.blockIds || []).length !== 1) {
                 problems.push(`route ${routeKey}: ${duty.id} drives ${duty.blockIds.length} buses`);
             }
-            if ((duty.runIds || []).length === 1) problems.push(`route ${routeKey}: ${duty.id} is a one-run duty`);
+            const block = report.blocks.find(entry => entry.id === duty.block);
+            if (!block) problems.push(`route ${routeKey}: ${duty.id} names block ${duty.block}, which does not exist`);
             if ((duty.lunchRequired || 0) > (duty.lunches || []).length) {
                 problems.push(`route ${routeKey}: ${duty.id} owes a lunch`);
             }
         }
+        // Each duty's runs happen once and in order: two drivers of one bus never overlap.
+        const byBlock = new Map();
+        for (const duty of report.duties) {
+            if (!byBlock.has(duty.block)) byBlock.set(duty.block, []);
+            byBlock.get(duty.block).push(duty);
+        }
+        for (const [blockId, list] of byBlock) {
+            const sorted = list.slice().sort((a, b) => a.startMinute - b.startMinute);
+            for (let i = 1; i < sorted.length; i++) {
+                if (sorted[i].startMinute < sorted[i - 1].endMinute) {
+                    problems.push(`route ${routeKey}: ${blockId} has overlapping duties ${sorted[i - 1].id}/${sorted[i].id}`);
+        }
+    }
+     }
     }
     assert.deepEqual(problems, [], problems.join(' | '));
     // Every generated route is planned around a FLEET now, so a legacy route with no vehicle count

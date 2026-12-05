@@ -247,7 +247,7 @@ check('a gap rest the engine cut is painted in its own colour, with its own labe
     assert.equal(gap.minutes, 93, 'its length is the hole the cut left');
     assert.equal(gap.start, 392, 'drawn from the arrival');
     assert.equal(gap.editable, false, 'the planner cannot relabel an engine cut');
-    assert.match(gap.label, /shift cut 93 min/, 'the bar says what it is: ' + gap.label);
+    assert.match(gap.label, /gap rest 93 min/, 'the bar says what it is: ' + gap.label);
     return 'purple #6f42c1 - 93 min - not editable';
 });
 
@@ -384,6 +384,27 @@ check('a stand can be inserted where two runs leave no gap at all — in the dra
     assert.equal(after.draft.blocks.filter(b => b.kind === 'run')[1].start, 402);
     assert.match(after.warnings.join(' '), /has no gap to sit in/, after.warnings.join(' '));
     return 'inserted 10 min: engine unchanged, draft pushes the 06:32 departure to 06:42';
+});
+
+check('a gap rest can be INSERTED by the planner, not only cut by the engine', () => {
+    // The engine cuts a gap rest when it removes runs. The planner may also add one where two runs
+    // meet, which is how a split shift is written by hand; it is a stored length with the kind, so it
+    // survives a save, and it lives in the draft lane because the engine planned no pause there.
+    const tight = {
+        startMinute: 360,
+        endMinute: 425,
+        parts: [part('R1', 'sA', 'sB', 360, 392), part('R2', 'sB', 'sA', 392, 425)],
+        breaks: []
+    };
+    const after = build(tight, { manual: { 392: { minutes: 30, kind: 'shift-cut' } } });
+    assert.equal(after.blocks.filter(b => b.kind !== 'run').length, 0, 'the engine lane gains nothing');
+    const gap = after.draft.blocks.filter(b => b.kind === 'shift-cut')[0];
+    assert.ok(gap, 'the draft lane draws the gap rest: ' + after.draft.blocks.map(b => b.kind).join(','));
+    assert.equal(gap.colour, TIMELINE_KIND['shift-cut'].colour, 'in its own purple');
+    assert.equal(gap.minutes, 30, 'at the length the planner set');
+    assert.equal(gap.inserted, true, 'as an inserted pause');
+    assert.equal(after.draft.shiftedBy, 30, 'and the later runs move by it');
+    return '30-min gap rest inserted, purple, draft lane only';
 });
 
 check('a stored length of 0 takes the stand out of both lanes', () => {

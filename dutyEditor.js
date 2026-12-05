@@ -1106,7 +1106,7 @@ function timelineHtml(draft, routeKey, context, extras) {
     // WHAT a stand is, editable: a gap rest, a lunch or a special break. The engine's own kind is
     // shown when the planner has not chosen one; choosing one stores it with the length, so "add a
     // lunch here" survives a reload instead of being an unlabelled 45 minutes.
-    const kindChoices = ['stand', 'rest', 'lunch', 'special'];
+    const kindChoices = ['stand', 'rest', 'lunch', 'special', 'shift-cut'];
     const kindSelect = (block, at) => `<select data-tl-kind="${at}" data-at="${at}" data-stop="${escapeHtml(block.stopId || '')}" data-minutes="${block.requested}" title="What this stand is" style="font-size:11px;padding:1px 2px;">
         ${kindChoices.map(kind => `<option value="${kind}" ${block.kind === kind ? 'selected' : ''}>${escapeHtml(TIMELINE_KIND[kind].label)}</option>`).join('')}
     </select>`;
@@ -1143,10 +1143,14 @@ function timelineHtml(draft, routeKey, context, extras) {
         insertPoints.push({ at, stopId: part.toStopId || '', gap });
     });
     const rules = (extras.report && extras.report.rules) || {};
+    const restCap = Number(rules.maxRestBetweenPartsMin) || 180;
     const insertDefaults = {
         rest: 10,
         lunch: Number(rules.lunchMinMin) || 30,
-        special: Number(rules.specialBreakMin) || 45
+        special: Number(rules.specialBreakMin) || 45,
+        // A gap rest is the shift's ONE rest between its parts, so its default is the ordinary
+        // half-hour pause and it may never be longer than the rest cap.
+        'shift-cut': Math.min(restCap, 30)
     };
     // Inserting AT a gap: for rest, use the shorter of default/gap. For lunch/special, always use
     // at least the rule minimum (kindNeeds), pushing later runs. A zero gap means the stand is
@@ -1162,6 +1166,11 @@ function timelineHtml(draft, routeKey, context, extras) {
             // Always at least the rule minimum for lunch/special
             return Math.max(minLen, gap > 0 ? Math.min(defaultLen, gap) : defaultLen);
         }
+        if (kind === 'shift-cut') {
+            // A gap rest takes the gap it lands in, capped by the rules' rest between parts; a zero
+            // gap keeps the default, because there the pause is meant to push the later runs.
+            return gap > 0 ? Math.min(defaultLen, Math.min(gap, restCap)) : defaultLen;
+        }
         return gap > 0 ? Math.min(defaultLen, gap) : defaultLen;
     };
     const inserts = insertPoints.map(point => `<div class="hint small" style="display:flex;gap:6px;align-items:center;margin:2px 0;flex-wrap:wrap;">
@@ -1169,7 +1178,7 @@ function timelineHtml(draft, routeKey, context, extras) {
             <b>${escapeHtml(clockOf(point.at))}</b> ${point.gap > 0
                 ? `no stand (the ${point.gap}-min gap the engine left is unused)`
                 : 'no gap: the next run leaves at the same minute'}
-            ${['rest', 'lunch', 'special'].map(kind => {
+            ${['rest', 'lunch', 'special', 'shift-cut'].map(kind => {
                 const minutes = insertLength(kind, point.gap);
                 const needs = kindNeeds[kind] || 0;
                 const tooShort = needs > 0 && minutes < needs;
@@ -1185,7 +1194,7 @@ function timelineHtml(draft, routeKey, context, extras) {
         [TIMELINE_KIND.lunch.colour, 'lunch'],
         [TIMELINE_KIND.special.colour, 'special break'],
         [TIMELINE_KIND.stand.colour, 'stand / rest between parts'],
-        [TIMELINE_KIND['shift-cut'].colour, 'gap rest (runs the engine cut to fit the shift)']
+        [TIMELINE_KIND['shift-cut'].colour, 'gap rest (a split-shift pause; the engine cuts one, or you add one)']
     ].map(([colour, label]) => `<span style="display:inline-flex;gap:4px;align-items:center;margin-right:10px;">
         <span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:${colour};"></span>${escapeHtml(label)}</span>`).join('');
     const warnings = (timeline.warnings.length || timeline.outside.length)
@@ -1464,7 +1473,7 @@ export function openDutyEditor(options = {}) {
         render: () => renderDuties(draft, context, extras),
         validate: () => problems(),
         onSave: () => commit(),
-        saveLabel: 'Save shift rules'
+        saveLabel: 'Save rules & stand lengths'
     });
 
     // One delegated handler per event, because refresh() replaces the body's innerHTML and

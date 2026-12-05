@@ -50,7 +50,7 @@ numbers and were not re-run while the documentation was reconciled:
 - `devtests-departures.html` **30/30**, `devtests-animation-panel.html` **11/11**.
 - `node dev/verify.mjs` **100/100 parsed · 89 linked · 11 browser-only · 0 broken**.
 - `node --import ./dev/register.mjs dev/checks.mjs` **16/16** model invariants.
-- `node --import ./dev/register.mjs dev/checks/duties.mjs` **70/70** — the shift planner, including
+- `node --import ./dev/register.mjs dev/checks/duties.mjs` **71/71** — the shift planner, including
   two checks against the whole baseline workspace, the default ONE bus naming the departures it
   cannot drive, the mid-run meal cut, the shift cut that takes the
   window leaving the least daytime service unserved (not the one nearest noon), the
@@ -61,7 +61,7 @@ numbers and were not re-run while the documentation was reconciled:
 - `node --import ./dev/register.mjs dev/checks/feasibility.mjs` **11/11** — the planner's one verdict:
   binding constraint and ranked escapes across fleet, service end and rules, the uncovered
   departures at scale, and the escapes re-planned so a dead one cannot be recommended.
-- `node --import ./dev/register.mjs dev/checks/timeline.mjs` **16/16** — the shift planner's bar:
+- `node --import ./dev/register.mjs dev/checks/timeline.mjs` **17/17** — the shift planner's bar:
   a run as wide as its travel time, legs green/blue, **only a cut run yellow**, stand kinds
   red/orange/amber, the engine's gap rest in its own colour and with a label, a lunch painted at most
   two hours with the rest of the stand amber, the `HH:MM–HH:MM` on both runs and stands, an editable
@@ -110,7 +110,21 @@ binds on `fleet/fleetSize` — "46 departures of the timetable have no bus at th
 fleet … 15 vehicles would serve the whole day". On the baseline workspace routes 9 and 10 (fleets of
 2 and 1) plan every trip and bind on the driver rules, and the six routes with no fleet number report
 their uncovered departures (route 74: 46 uncovered, 15 buses). A fixed fleet also means
-`splitBlocksForRelief()` may not invent a spare bus: an over-long duty is reported, not repaired.
+`splitBlocksForRelief()` may not invent a spare bus. A fleet larger than the day's minimum is still
+worked, not parked: `dealTripsToFleet()` gives the spare buses to the late-anchored windows and spreads
+each window's trips over all of its buses, so 13 assigned buses plan 13 blocks (owner, 2026-12-06).
+
+**A driver is not a vehicle: a fixed fleet's long day is shared between DRIVERS** (owner, 2026-12-06).
+With no spare bus and a block whose day passes `maxDailyDrivingMin` or `maxShiftMin`, the rest-aware
+planner opens a SECOND duty on the SAME block at a REST stop (where the bus already stands) instead of
+welding an over-limit run onto the first driver and reporting an illegal shift. `latestForBlock` keeps
+the bus's day a sequence (an older duty may never resume behind a newer one), `rowsChain()` and
+`overlapsPlanned()` stop a rebuild or a merge from giving one bus two overlapping drivers, and every
+driver change is named in `verdict.notes`. A change at a stop that is NOT a rest stop still needs a
+designated relief point, exactly as before; `optimizeRest: false` (bulk/legacy readers) keeps the old
+one-driver-per-block report, which is what the feasibility fixtures are about. On route 226 with a
+13-bus fleet this turns 13 illegal bus-days (816 driving min each) into 28 legal duties on the same 13
+buses.
 
 **A long day is repaired by ONE GAP REST of at most 180 min** (owner, 2026-12-05, replacing the
 uncapped same-bus rest of 2026-12-04). A split shift takes one rest between its parts, of up to three

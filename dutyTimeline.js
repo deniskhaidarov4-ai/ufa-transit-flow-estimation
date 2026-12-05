@@ -35,7 +35,7 @@ export const TIMELINE_KIND = Object.freeze({
     special: { label: 'special break', colour: '#fd7e14' },
     rest: { label: 'rest between parts', colour: '#c98a1b' },
     stand: { label: 'stand', colour: '#c98a1b' },
-    'shift-cut': { label: 'shift cut', colour: '#6f42c1' }
+    'shift-cut': { label: 'gap rest', colour: '#6f42c1' }
 });
 
 export const LEG_COLOURS = Object.freeze({ out: '#198754', back: '#0d6efd' });
