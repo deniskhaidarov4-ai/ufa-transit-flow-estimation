@@ -7681,7 +7681,7 @@ check('duties', 'a blank Basic end reaches the first E-boundary call after the l
     }
 });
 
-check('duties', 'a fixed fleet\u2019s long day is shared between DRIVERS, never between vehicles', () => {
+check('duties', 'a fixed fleet\u2019s long day is reported, never split between drivers without a relief stop', () => {
     const fixture = dutyFixture();
     try {
         fixture.install();
@@ -7691,19 +7691,15 @@ check('duties', 'a fixed fleet\u2019s long day is shared between DRIVERS, never 
             peakBands: [], vehicleId: null
         }, byDayType: {} };
         const report = dutyReport(route, route.service, normalizeRules({ reliefStops: [] }));
-        // The fleet is fixed and no relief stop is named, but a driver is not a vehicle (owner,
-        // 2026-12-06): an 18-hour bus day is worked by more than one driver at an end stop where the
-        // bus already stands, and every duty that comes out stays inside the shift clock.
-        assert(report.duties.length > report.blocks.length,
-            `an 18-hour day must be shared, got ${report.duties.length} duties for ${report.blocks.length} blocks`);
+        // An 18-hour bus day and no relief point: the block is ONE driver's day, so the over-long day
+        // must be REPORTED. It is never shared between two drivers at an un-nominated stop.
+        assert(report.duties.length === report.blocks.length,
+            `each block must be one duty, got ${report.duties.length} duties for ${report.blocks.length} blocks`);
         assert(report.duties.every(duty => (duty.blockIds || []).length === 1),
-            `a change of driver must never change the bus: ${JSON.stringify(report.duties.map(duty => duty.blockIds))}`);
-        // A duty inside the legal-exception tolerance is YELLOW, not a breach. (This fixture has no
-        // stand anywhere, so the meals it owes cannot be placed and the report says so; that is a
-        // timetable fact, not a duty split.)
-        assert(report.duties.every(duty => duty.shiftMin <= report.rules.maxShiftMin + report.rules.shiftToleranceMin),
-            `every duty must fit the shift clock or its tolerance: ${report.duties.map(duty => Math.round(duty.shiftMin)).join(',')}`);
-        return `${report.blocks.length} blocks on ${report.vehicles} buses, ${report.duties.length} legal drivers`;
+            `a duty must name exactly one bus: ${JSON.stringify(report.duties.map(duty => duty.blockIds))}`);
+        assert(report.ok === false,
+            'an 18-hour bus day cannot be legal for one driver, so it must be reported');
+        return `${report.blocks.length} blocks, ${report.duties.length} duties, over-long day reported`;
     } finally {
         fixture.restore();
     }

@@ -1074,11 +1074,9 @@ function dealTripsToFleet(trips, fleet, limits, options) {
     // trips and nothing after it — the greedy deal below discovers that instead of pretending.
     const loopTrips = trips.every(trip => String(trip[0].startStopId) === String(trip[trip.length - 1].endStopId));
 
-    if (loopTrips && windows > 1 && fleet >= windows) {
+    if (loopTrips && fleet >= needed && windows > 1) {
         // Late-anchored windows: split the ordered trips into `windows` contiguous time windows,
-        // then deal each window's trips round-robin to its own buses (no overlap).
-        // Approach 3: No single bus covers the whole service window on long routes;
-        // early buses end in the afternoon, late buses start later.
+        // then deal each window's trips round-robin to its own `perWindow` buses (no overlap).
         const blocks = [];
         const cuts = [];
         for (let w = 1; w < windows; w++) cuts.push(dayStart + (dayEnd - dayStart) * w / windows);
@@ -1095,17 +1093,13 @@ function dealTripsToFleet(trips, fleet, limits, options) {
             current.push(trip);
         }
         if (current.length) grouped.push(current);
-        const perWindowBase = Math.max(1, Math.floor(fleet / windows));
-        const spare = Math.max(0, fleet - perWindowBase * windows);
         for (let w = 0; w < grouped.length; w++) {
-            const handsCount = perWindowBase + (w >= grouped.length - spare ? 1 : 0);
+            const spare = Math.max(0, fleet - perWindow * windows);
+            const perWindowExtra = Math.floor(spare / Math.max(1, grouped.length));
+            const remainder = spare - perWindowExtra * grouped.length;
+            const handsCount = perWindow + perWindowExtra + (w >= grouped.length - remainder ? 1 : 0);
             const hands = Array.from({ length: handsCount }, () => []);
-            const group = grouped[w];
-            const chunkSize = Math.ceil(group.length / handsCount);
-            group.forEach((trip, index) => {
-                const handIndex = Math.min(handsCount - 1, Math.floor(index / chunkSize));
-                hands[handIndex].push(...trip);
-            });
+            grouped[w].forEach((trip, index) => hands[index % handsCount].push(...trip));
             for (const hand of hands) if (hand.length) blocks.push(hand);
         }
         return { blocks, unserved: [], minimumFleet: fleet };
@@ -2296,11 +2290,15 @@ export function buildDuties(blocks, rules = {}, options = {}) {
                 // …but never across a gap that ENDS a shift: a pause longer than the rest cap, or
                 // a second gap rest, is the next driver's day even with no relief point to name.
                 if (limits.reliefStops.length === 0) {
-                    best = planned.find(duty => duty.blockIds.includes(row.block.id)
-                        && duty.endStopId === row.piece.fromStopId
-                        && Number(row.piece.startMinute) - Number(duty.endMinute) >= 0
-                        && !exceeds(Number(row.piece.startMinute) - Number(duty.endMinute), limits.maxRestBetweenPartsMin)
-                        && gapRestCount(duty, Number(row.piece.startMinute) - Number(duty.endMinute)) <= 1) || null;
+                    // One block is one VEHICLE and, with no relief point, one DRIVER's day: the run
+                    // never opens a second duty on a block that already has one. A long layover is
+                    // kept inside the same driver's duty (and reported), rather than handing the bus
+                    // to another driver at an un-nominated stop.
+                    const sameBlockDuties = planned.filter(duty => duty.blockIds.includes(row.block.id));
+                    if (sameBlockDuties.length) {
+                        best = sameBlockDuties.reduce((latest, duty) =>
+                            Number(duty.endMinute) > Number(latest.endMinute) ? duty : latest);
+                    }
                 }
                 if (!best) {
                     best = newDuty(row.block);

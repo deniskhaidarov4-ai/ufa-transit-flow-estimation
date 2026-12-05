@@ -943,24 +943,24 @@ check('a fleet larger than the day needs is worked, not parked', () => {
     });
 });
 
-check('a fixed fleet is kept, and a day too long for one driver gets a second DRIVER, never a spare bus', () => {
+check('a fixed fleet is kept, and an over-long day is reported, never split between drivers', () => {
     return withFixture(TIMES, () => {
-        // A 900-min headway day on THREE buses. Every bus works a long day, and the fleet is fixed, so
-        // no vehicle may be invented - but a driver is not a vehicle (owner, 2026-12-06). The day is
-        // split between more than one driver at the end stop where the bus already stands, and every
-        // duty that comes out is legal.
+        // A 900-min headway day on THREE buses. The fleet is fixed, so no vehicle may be invented;
+        // and with no relief point named, a block is also ONE driver's day. Three buses cannot cover
+        // this day without one of them spanning it, so the overrun is REPORTED rather than hidden by
+        // opening a second driver on the same bus.
         const report = dutyReport(loopRoute(), { mode: 'headway', headwayMin: 45, span: [300, 1200], fleetSize: 3 },
             { ...RULES, reliefStops: [] });
         assert.ok(report.vehicles >= 1 && report.vehicles <= 3, `the plan may use at most the three buses it has, got ${report.vehicles}`);
         assert.equal(report.blocksSplitForRelief, 0, 'no spare vehicle may be invented for a fixed fleet');
-        assert.equal(report.duties.every(duty => duty.lunches.length >= duty.lunchRequired), true,
-            'every bus day still carries the lunches it owes: ' + report.duties
-                .filter(duty => duty.lunches.length < duty.lunchRequired)
-                .map(duty => `${duty.id} needs ${duty.lunchRequired} got ${duty.lunches.length}`).join(', '));
-        assert.ok(report.duties.some(duty => duty.lunchRequired >= 1 && duty.lunches.length >= 1),
-            'at least one duty must carry a lunch');
-    assert.equal(report.ok, true, reasonsOf(report));
-    return `${report.blocks.length} blocks on ${report.vehicles} buses, every lunch met, legal via staggered windows`;
+        assert.equal(report.duties.length, report.blocks.length,
+            `every block must be one duty, got ${report.duties.length} duties for ${report.blocks.length} blocks`);
+        assert.equal(report.duties.every(duty => (duty.blockIds || []).length === 1), true,
+            'no duty may span two blocks');
+        assert.equal(report.ok, false, 'an over-long bus day must be reported, not faked legal');
+        assert.ok((report.verdict.reasons || []).some(reason => /drives|shift/i.test(reason)),
+            'the verdict must name the limit that binds: ' + reasonsOf(report));
+        return `${report.blocks.length} blocks on ${report.vehicles} buses, one duty per block, overrun reported`;
     });
 });
 
