@@ -1074,9 +1074,11 @@ function dealTripsToFleet(trips, fleet, limits, options) {
     // trips and nothing after it — the greedy deal below discovers that instead of pretending.
     const loopTrips = trips.every(trip => String(trip[0].startStopId) === String(trip[trip.length - 1].endStopId));
 
-    if (loopTrips && fleet >= needed && windows > 1) {
+    if (loopTrips && windows > 1 && fleet >= windows) {
         // Late-anchored windows: split the ordered trips into `windows` contiguous time windows,
-        // then deal each window's trips round-robin to its own `perWindow` buses (no overlap).
+        // then deal each window's trips round-robin to its own buses (no overlap).
+        // Approach 3: No single bus covers the whole service window on long routes;
+        // early buses end in the afternoon, late buses start later.
         const blocks = [];
         const cuts = [];
         for (let w = 1; w < windows; w++) cuts.push(dayStart + (dayEnd - dayStart) * w / windows);
@@ -1093,11 +1095,10 @@ function dealTripsToFleet(trips, fleet, limits, options) {
             current.push(trip);
         }
         if (current.length) grouped.push(current);
+        const perWindowBase = Math.max(1, Math.floor(fleet / windows));
+        const spare = Math.max(0, fleet - perWindowBase * windows);
         for (let w = 0; w < grouped.length; w++) {
-            const spare = Math.max(0, fleet - perWindow * windows);
-            const perWindowExtra = Math.floor(spare / Math.max(1, grouped.length));
-            const remainder = spare - perWindowExtra * grouped.length;
-            const handsCount = perWindow + perWindowExtra + (w >= grouped.length - remainder ? 1 : 0);
+            const handsCount = perWindowBase + (w >= grouped.length - spare ? 1 : 0);
             const hands = Array.from({ length: handsCount }, () => []);
             grouped[w].forEach((trip, index) => hands[index % handsCount].push(...trip));
             for (const hand of hands) if (hand.length) blocks.push(hand);
