@@ -251,6 +251,34 @@ check('a gap rest the engine cut is painted in its own colour, with its own labe
     return 'purple #6f42c1 - 93 min - not editable';
 });
 
+check('a lunch is painted at most two hours, and the rest of the stand is a stand', () => {
+    // The engine records the meal's own minutes inside a long stand; a planner can store a longer
+    // lunch. Neither may be painted as a three-hour meal (owner, 2026-12-05).
+    const longDuty = {
+        startMinute: 360,
+        endMinute: 630,
+        parts: [part('R1', 'sA', 'sB', 360, 420), part('R2', 'sB', 'sA', 570, 630)],
+        breaks: [{ kind: 'lunch', afterStopId: 'sB', atMinute: 420, minutes: 120, stoodMin: 150 }]
+    };
+    const long = build(longDuty, { spanStart: 300, spanEnd: 700, mealMax: 120 });
+    const lunches = blocksOf(long, 'lunch');
+    assert.equal(lunches.length, 1, 'one lunch is painted');
+    assert.equal(lunches[0].minutes, 120, 'and it is two hours long: ' + lunches[0].label);
+    const rest = long.blocks.filter(block => block.kind === 'stand' && block.atMinute === 420)[0];
+    assert.ok(rest, 'the rest of the 150-min stand is painted: ' + long.blocks.map(block => block.kind).join(','));
+    assert.equal(rest.minutes, 30, 'as the stand it is');
+    assert.equal(rest.colour, TIMELINE_KIND.stand.colour, 'amber, not red');
+    // A stored lunch longer than the maximum is capped the same way, and the bar says so.
+    const stored = build({ ...longDuty, breaks: [] },
+        { spanStart: 300, spanEnd: 700, mealMax: 120, manual: { 420: { minutes: 180, kind: 'lunch' } } });
+    const red = blocksOf(stored, 'lunch')[0];
+    assert.equal(red.minutes, 120, 'a stored 180-min lunch is painted as 120: ' + red.label);
+    assert.equal(stored.draft.blocks.filter(block => block.kind === 'lunch')[0].minutes, 120,
+        'in the draft lane too');
+    assert.match(stored.warnings.join(' '), /at most 120 min/, 'and the bar says so: ' + stored.warnings.join(' | '));
+    return 'engine 150-min stand -> 120 lunch + 30 stand · stored 180 -> 120 + 60';
+});
+
 check('a stand can be lengthened and removed, and the bar follows without inventing a second shift clock', () => {
     // A day with room to stand: 20 minutes between the two runs.
     const roomy = {

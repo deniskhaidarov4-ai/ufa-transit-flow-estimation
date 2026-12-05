@@ -36,7 +36,7 @@ resolve. Where history and this file disagree, this file wins.
 |---|---|---|
 | Production Space | `951e18e` | 24 |
 | dev Space (auto-deployed from GitHub `dev`) | the latest `dev` push — the Action redeploys it | 28 |
-| GitHub `dev` / local `dev` | this commit (on top of `92d50dd` and `93ba9d1`: fleet default, gap rests, E-boundary endings, then the rest rule and the duty-clock cut) | 28 |
+| GitHub `dev` / local `dev` | this commit (on top of `92d50dd`, `93ba9d1` and `1b1d514`: fleet default, gap rests, E-boundary endings, the duty-clock cut, then ONE capped rest between parts and the two-hour lunch) | 28 |
 | GitHub `main` / local `main` | `df5851b` | 26 — one promotion behind `dev` |
 
 `SCHEMA_VERSION` lives in `state.js`. The last release tag is **`v2.4.2`** at `82eb4a1`; production
@@ -50,24 +50,24 @@ numbers and were not re-run while the documentation was reconciled:
 - `devtests-departures.html` **30/30**, `devtests-animation-panel.html` **11/11**.
 - `node dev/verify.mjs` **100/100 parsed · 89 linked · 11 browser-only · 0 broken**.
 - `node --import ./dev/register.mjs dev/checks.mjs` **16/16** model invariants.
-- `node --import ./dev/register.mjs dev/checks/duties.mjs` **69/69** — the shift planner, including
+- `node --import ./dev/register.mjs dev/checks/duties.mjs` **70/70** — the shift planner, including
   two checks against the whole baseline workspace, the default ONE bus naming the departures it
   cannot drive, the mid-run meal cut, the shift cut that takes the
   window leaving the least daytime service unserved (not the one nearest noon), the
   span-versus-shift-clock distinction (a 3-hour gap rest keeps a long span legal), the biggest
-  daytime headway and the meal proposal, the cut of a long-cycle day whose only hole is over 180 min,
-  and the panel path that asks for the cut.
-- `node --import ./dev/register.mjs dev/checks/timeline.mjs` **15/15** — the duty bar's geometry and
-  colours, including the engine's gap rest in its own colour and with a label.
+  daytime headway and the meal proposal, one rest between parts (a 200-min pause is two duties on
+  either seat, a second long gap splits a duty), the refusal to leave a hole over 180 min as a gap
+  rest, and the panel path that asks for the cut.
 - `node --import ./dev/register.mjs dev/checks/feasibility.mjs` **11/11** — the planner's one verdict:
   binding constraint and ranked escapes across fleet, service end and rules, the uncovered
   departures at scale, and the escapes re-planned so a dead one cannot be recommended.
-- `node --import ./dev/register.mjs dev/checks/timeline.mjs` **14/14** — the shift planner's bar:
+- `node --import ./dev/register.mjs dev/checks/timeline.mjs` **16/16** — the shift planner's bar:
   a run as wide as its travel time, legs green/blue, **only a cut run yellow**, stand kinds
-  red/orange/amber, the `HH:MM–HH:MM` on both runs and stands, an editable stand length and kind, a
-  stand too short for the rules keeping its own label instead of borrowing the meal's, the
-  service-span clamp, and the two lanes (the draft takes the stored length and moves the runs after
-  it; an inserted stand never enters the engine's lane).
+  red/orange/amber, the engine's gap rest in its own colour and with a label, a lunch painted at most
+  two hours with the rest of the stand amber, the `HH:MM–HH:MM` on both runs and stands, an editable
+  stand length and kind, a stand too short for the rules keeping its own label instead of borrowing
+  the meal's, the service-span clamp, and the two lanes (the draft takes the stored length and moves
+  the runs after it; an inserted stand never enters the engine's lane).
 
 **What production does NOT carry.** Production is one promotion behind. Dev-only, until the owner
 names production: constrained reassignment (2.4.5, `25e41bf` + `a7afacb`), the scenario store
@@ -112,29 +112,30 @@ fleet … 15 vehicles would serve the whole day". On the baseline workspace rout
 their uncovered departures (route 74: 46 uncovered, 15 buses). A fixed fleet also means
 `splitBlocksForRelief()` may not invent a spare bus: an over-long duty is reported, not repaired.
 
-**A long day is repaired by a GAP REST** (owner, 2026-12-04). `cutRunsForShiftClock()` may take the
-middle runs out whenever the shift clock is over `maxShiftMin`, even when the only hole the timetable
-offers is longer than `maxRestBetweenPartsMin` — on a long cycle (100-min trips) every candidate hole
-is 220–300 min, and refusing those left 815-minute driving days standing. The hole is a rest at a rest
-stop: it is off-duty, so the shift clock does not count it, and the report names the window. The loop
-bound now includes a three-run day's middle run, and the cut's clock is the DUTY's own: a 10-minute
-stand is on duty for both (`blockShiftMinutes()` counts a gap of exactly the reset length, matching
-`workedSpanMin = span − (gaps > 10)`), so the cut keeps taking runs until `duty.shiftMin` is under
-`maxShiftMin` instead of stopping inside the 60-min tolerance. On the baseline the longest duty is
-now 581 min, not 635. The service-end trim runs BEFORE the cut (when the
-screen asks for cuts), so the cut never removes work next to a last run the trim would delete — that
-combination emptied a whole route's day while the report said `ok`. A cut is drawn on the timeline as
-a **gap rest** in its own purple (`TIMELINE_KIND['shift-cut']`, `#6f42c1`), labelled and not editable,
+**A long day is repaired by ONE GAP REST of at most 180 min** (owner, 2026-12-05, replacing the
+uncapped same-bus rest of 2026-12-04). A split shift takes one rest between its parts, of up to three
+hours: a longer pause, or a SECOND long pause, is the next driver's day — on the same bus as much as
+across a change of driver. Two purple gap rests in one duty were the reported bug; the cap and the
+one-rest rule are what make it unreachable. `cutRunsForShiftClock()` now works on the SHIFTS inside
+a bus's day (`shiftWindows()`: a gap over the cap, or a second gap over a lunch, ends a shift). A
+window that is still over `maxShiftMin` may take ONE hole, and that hole grows from its smallest size
+up to `maxRestBetweenPartsMin`, stopping at the first size that brings the clock under the limit; a
+hole the timetable could only offer longer than the cap is not taken, and the day is reported as the
+violation (or as two duties) it is. The cut's clock is the DUTY's own: a 10-minute stand is on duty
+for both (`runsShiftMinutes()` counts a gap of exactly the reset length, matching `workedSpanMin =
+span − (gaps > 10)`). The service-end trim runs BEFORE the cut (when the screen asks for cuts), so the
+cut never removes work next to a last run the trim would delete. A cut is drawn on the timeline as a
+**gap rest** in its own purple (`TIMELINE_KIND['shift-cut']`, `#6f42c1`), labelled and not editable,
 with a legend entry; it is not painted as an ordinary stand.
 
-**180 min is the cap on a rest before a CHANGE, not on one driver's own pause.** A gap inside one
-bus's day is the same driver waiting with the same vehicle, so it is off-duty at any length and the
-shift clock does not count it — that is what makes a 306-min midday gap rest legal on one shift.
-`maxRestBetweenPartsMin` still governs whether the engine will WELD two separate duties (a change of
-driver/bus) into one shift: a longer gap there is reported as two duties. The weld now applies the cap
-to `!sameBus` only, which is what the rule text says, and the rule row's verdict states both halves.
-`dev/checks/duties.mjs` pins them: two buses with a 200-min gap are two duties; one bus with the same
-gap is one duty, a 200-min rest and a 400-min clock.
+**Lunches are at most two hours, and a shift under 480 min of DRIVING owes one.** `lunchMaxMin`
+(120) is the longest a lunch is REPORTED; a longer stand hosts the meal for its first 120 min and the
+timeline paints the rest of it amber as the stand it is (`buildDutyTimeline`'s `mealMax`, passed by
+the panel), with a warning when a stored length exceeds it. The second lunch keys on driving
+(`lunchesForSpan(span, limits, driving)`), not on a span built out of stands. `dev/checks/duties.mjs`
+pins the rules: a 200-min pause is two duties on either seat, exactly 180 is one duty with a 400-min
+clock, a second 140-min gap splits a duty, a 150-min stand still buys a 120-min lunch, and a hole
+over 180 is never left as one shift's gap rest.
 
 **A generated day ends on an ENDING boundary, fleet or no fleet.** The service-end trim's
 "any end stop" carve-out belongs to Basic alone (`allowAnyEndStop: serviceMode === 'basic'`). Tying it

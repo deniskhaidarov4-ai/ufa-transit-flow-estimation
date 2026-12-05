@@ -383,6 +383,52 @@ export function buildDutyTimeline(duty, options = {}) {
         }
     });
 
+    // A LUNCH IS AT MOST TWO HOURS (owner, 2026-12-05). The engine records the meal's own length
+    // (`duty.breaks[].minutes`) inside a longer stand, and a planner can store a longer one; the bar
+    // never paints more than the rule's maximum red. The rest of that stand is drawn as the stand it
+    // is, so a 150-min stand with a 120-min lunch reads as 120 lunch + 30 stand, not as a 2.5-hour
+    // meal. `mealMax` is the rules' lunchMaxMin, passed by the panel.
+    const mealMax = Math.max(0, num(options.mealMax));
+    let cappedLunch = 0;
+    const capMeals = (list) => {
+        if (!(mealMax > 0)) return list;
+        const out = [];
+        for (const block of list) {
+            if (block.kind !== 'lunch' || block.minutes <= mealMax) { out.push(block); continue; }
+            cappedLunch = Math.max(cappedLunch, block.minutes);
+            const rest = block.minutes - mealMax;
+            out.push({
+                ...block,
+                minutes: mealMax,
+                end: block.start + mealMax,
+                widthPct: Math.max(0.4, (mealMax / window) * 100),
+                spanText: clockText(block.start) + '–' + clockText(block.start + mealMax),
+                label: TIMELINE_KIND.lunch.label + ' ' + mealMax + ' min'
+            });
+            out.push({
+                ...block,
+                kind: 'stand',
+                id: block.id + ':stand',
+                start: block.start + mealMax,
+                end: block.end,
+                minutes: rest,
+                leftPct: pct(block.start + mealMax),
+                widthPct: Math.max(0.4, (rest / window) * 100),
+                colour: TIMELINE_KIND.stand.colour,
+                spanText: clockText(block.start + mealMax) + '–' + clockText(block.end),
+                label: TIMELINE_KIND.stand.label + ' ' + rest + ' min',
+                editable: false
+            });
+        }
+        return out;
+    };
+    const engineOut = capMeals(engineBlocks);
+    const draftOut = capMeals(draftBlocks);
+    if (cappedLunch > mealMax) {
+        warnings.push('a lunch is at most ' + mealMax + ' min in the shift rules: the ' + cappedLunch
+            + '-min stand is painted as a ' + mealMax + '-min lunch and the rest of it as a stand');
+    }
+
     const totalsOf = (blocks) => {
         const runMinutes = blocks.filter(b => b.kind === 'run').reduce((sum, b) => sum + b.minutes, 0);
         const breakBlocks = blocks.filter(b => b.kind !== 'run');
@@ -398,17 +444,17 @@ export function buildDutyTimeline(duty, options = {}) {
         end,
         spanStart,
         spanEnd,
-        blocks: engineBlocks,
-        draft: { blocks: draftBlocks, shiftedBy: shift, inserted },
+        blocks: engineOut,
+        draft: { blocks: draftOut, shiftedBy: shift, inserted },
         outside,
         warnings,
         totals: {
-            ...totalsOf(engineBlocks),
+            ...totalsOf(engineOut),
             // How much of the listed stands the planner moved by hand, so the panel can say whether
             // what it paints is still the engine's plan.
-            manualMinutes: engineBlocks.filter(b => b.kind !== 'run' && b.manual)
+            manualMinutes: engineOut.filter(b => b.kind !== 'run' && b.manual)
                 .reduce((sum, b) => sum + b.minutes, 0)
         },
-        draftTotals: totalsOf(draftBlocks)
+        draftTotals: totalsOf(draftOut)
     };
 }

@@ -11,9 +11,10 @@
 //   * MAX SHIFT 600 min, and 720 ONLY when the workspace opts in with allow12hUrban;
 //   * MAX CONTINUOUS DRIVING 270 min, reset only by a real (>= 45 min) stand;
 //   * MAX DAILY DRIVING 540 min inside one shift, whatever the breaks;
-//   * MAX REST BETWEEN PARTS 180 min — a longer gap is TWO duties, reported as such;
+//   * MAX REST BETWEEN PARTS 180 min, and ONE per shift — a longer gap, or a second long gap, is
+//     TWO duties, reported as such, whatever the seat;
 //   * LUNCH on a shift over 240 min, 30-120 min chosen from a stand the timetable gives, and a
-//     SECOND LUNCH over 480 min; the lunch is a lunch, never the special break;
+//     SECOND LUNCH over 480 min of DRIVING; the lunch is a lunch, never the special break;
 //   * RELIEF: a change of driver needs a designated relief stop AND a stand of at least the special
 //     break (45 min) at the junction - a lunch, the special break or the rest between parts. The
 //     change costs no minutes of its own (handoverMin 0). A block has NO time cap: it is the bus's
@@ -536,9 +537,10 @@ check('a generated block starts at S and ends at E without inventing an S-to-E r
     });
 });
 
-check('a rest longer than 180 min joins no two drivers, but is one driver resting with the bus at any length', () => {
-    // TWO VEHICLES: a 200-min gap is not one shift, so the report keeps them apart and says why. This
-    // is what the 180-min rule governs - welding a change of driver/vehicle, not the same seat.
+check('a split shift takes ONE rest between parts of at most 180 min, on the same bus too', () => {
+    // THE REST CAP IS THE SHIFT'S OWN, NOT JUST THE HANDOVER'S (owner, 2026-12-05): a shift may hold
+    // one rest between its parts of up to three hours. A longer pause is a second shift, even when
+    // the same driver keeps the same bus - a 4-hour midday gap is not a break between two parts.
     const two = plan([
         makeBlock('B1', 'V1', [makeRun('R1', 360, 200)]),
         makeBlock('B2', 'V2', [makeRun('R2', 760, 200)])
@@ -547,16 +549,41 @@ check('a rest longer than 180 min joins no two drivers, but is one driver restin
     assert.ok(/over the 180-min rest between parts/.test(notesOf(two)),
         'the note names the rest rule: ' + notesOf(two));
     assert.ok(/two duties/.test(notesOf(two)), 'and it says two duties');
-    // ONE BUS: the same 200-min gap is the same driver resting with the same vehicle. It is off-duty
-    // at any length (a long midday gap rest is exactly this), so it is one shift and does not count.
+    // ONE BUS, the same 200-min gap: still two duties, because the PAUSE itself is over the cap.
     const one = plan([
         makeBlock('B1', 'V1', [makeRun('R1', 360, 200)]),
         makeBlock('B2', 'V1', [makeRun('R2', 760, 200)])
     ]);
-    assert.equal(one.duties.length, 1, 'one driver, one bus: the long rest is a rest between parts');
-    assert.equal(one.duties[0].rests[0].minutes, 200, 'and the rest is reported at its full length');
-    assert.equal(Math.round(one.duties[0].shiftMin), 400, 'the rest does not count towards the shift clock');
-    return 'two buses: 2 duties · one bus: 1 duty, 200-min rest, 400-min clock';
+    assert.equal(one.duties.length, 2, 'a 200-min pause is over the 180-min rest cap, whatever the seat');
+    assert.ok(/over the 180-min rest between parts/.test(notesOf(one)),
+        'and the note says so: ' + notesOf(one));
+    // THREE HOURS EXACTLY is the longest a single rest may be: that one IS one shift, off the clock.
+    const legal = plan([
+        makeBlock('B1', 'V1', [makeRun('R1', 360, 200)]),
+        makeBlock('B2', 'V1', [makeRun('R2', 740, 200)])
+    ]);
+    assert.equal(legal.duties.length, 1, 'a 180-min rest is the split shift one rest: ' + notesOf(legal));
+    assert.equal(legal.duties[0].rests[0].minutes, 180, 'and it is reported at its full length');
+    assert.equal(Math.round(legal.duties[0].shiftMin), 400, 'the rest does not count towards the shift clock');
+    return '200 min -> 2 duties on either seat · exactly 180 -> 1 duty, 180-min rest, 400-min clock';
+});
+
+check('one duty never carries TWO rests between parts', () => {
+    // THE COMPLAINT (owner, 2026-12-05): two purple gap rests inside one shift. Two long gaps on one
+    // bus are two shifts, and each part takes at most one rest between its own parts.
+    const report = plan([
+        makeBlock('B1', 'V1', [makeRun('R1', 360, 120), makeRun('R2', 620, 120)]),
+        makeBlock('B2', 'V1', [makeRun('R3', 880, 120), makeRun('R4', 1140, 120)])
+    ]);
+    assert.equal(report.duties.length, 2, 'the second long gap is another shift: '
+        + report.duties.map(duty => duty.runIds.join('+')).join(' | '));
+    assert.ok(/ONE rest between parts/.test(notesOf(report)),
+        'and the note says why: ' + notesOf(report));
+    for (const duty of report.duties) {
+        const long = (duty.rests || []).filter(rest => rest.minutes > 120);
+        assert.ok(long.length <= 1, `a duty holds one rest between parts, not ${long.length}: ` + duty.id);
+    }
+    return 'two 140-min gaps on one bus -> 2 duties, one rest between parts each';
 });
 
 check('the same bus welds across a block boundary with no relief stop and no handover', () => {
@@ -825,6 +852,8 @@ check('a shift over 240 min requires a lunch, chosen inside 30-120 and reported 
 });
 
 check('the lunch length is chosen inside the range, capped at the maximum', () => {
+    // TWO HOURS IS THE LONGEST LUNCH (owner, 2026-12-05), so a long stand buys the maximum, never its
+    // own length: the rest of the stand belongs to the shift, not to the meal.
     const blocks = [makeBlock('B1', 'V1', [timedRun('R1', 360, [100, 100], [200])])];
     const report = plan(blocks);
     const duty = report.duties[0];
@@ -1264,22 +1293,24 @@ check('the SHIFT PLANNER asks for the repair: a 13-hour fixed-fleet day plans le
     });
 });
 
-check('a long cycle is cut even when the only hole the timetable offers is longer than a rest between parts', () => {
-    // The shape the live routes have: one bus, three 216-min loop runs, a 45-min turnaround. Any
-    // cut leaves a hole well over maxRestBetweenPartsMin (180), so the old cap refused them all and
-    // an 864-min driving day stayed as it was, reported as a violation.
+check('a hole longer than a rest between parts is not left as one shift gap rest', () => {
+    // The shape the live routes have: one bus, three 216-min loop runs, a 45-min turnaround. Every
+    // hole this day can offer is over the 180-min rest cap, so NO hole is taken: the engine does not
+    // invent a four-hour pause inside one shift to make the day look legal (owner, 2026-12-05).
     const route = loopRoute();
     const block = makeBlock('B1', 'V1', [
         makeRun('R1', 420, 216), makeRun('R2', 681, 216), makeRun('R3', 942, 216)
     ]);
     const cut = cutRunsForShiftClock([block], normalizeRules(RULES), route);
-    assert.equal(cut.runs, 1, 'the middle run is taken out: ' + JSON.stringify(cut));
-    assert.equal(block.runs.length, 2, 'the first and last runs stay, so the service span is not shortened');
-    assert.equal(cut.shiftCuts.length, 1, 'one gap rest is recorded for the timeline');
-    assert.ok(cut.shiftCuts[0].minutes > 180,
-        'the hole is longer than a rest between parts, and is kept anyway: ' + cut.shiftCuts[0].minutes);
-    assert.equal(cut.shiftCuts[0].atMinute, 636, 'the gap rest begins when the bus arrives');
-    return '3-run day -> middle run cut - ' + cut.shiftCuts[0].minutes + '-min hole kept as the gap rest';
+    assert.equal(cut.runs, 0, 'no run is taken out: ' + JSON.stringify(cut));
+    assert.equal(cut.shiftCuts.length, 0, 'and no gap rest is recorded');
+    assert.equal(block.runs.length, 3, 'the day keeps its runs');
+    // The day is still a job for two drivers, and the report says so: at a relief point it becomes
+    // two duties; with none it stays one duty and the overrun is reported, never papered over.
+    const split = plan([makeBlock('B1', 'V1', block.runs)]);
+    assert.equal(split.duties.length, 2, 'the day holds two shifts: '
+        + split.duties.map(duty => duty.runIds.join('+')).join(' | '));
+    return '3-run 648-min driving day: no cut, no gap rest, two duties';
 });
 
 check('the cut keeps the widest daytime headway it can, so it takes the window another bus covers', () => {

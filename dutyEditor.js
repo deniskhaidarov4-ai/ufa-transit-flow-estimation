@@ -1063,6 +1063,8 @@ function timelineHtml(draft, routeKey, context, extras) {
         // What a meal or a special break NEEDS, straight from the shift rules: a shorter stand keeps
         // its own label and the bar says the meal is still owed.
         mealMin: Number(ltRules.lunchMinMin) || 0,
+        // …and the MOST a lunch may be painted: a longer stand is a stand with a meal inside it.
+        mealMax: Number(ltRules.lunchMaxMin) || 0,
         specialMin: Number(ltRules.specialBreakMin) || 0
     });
     const blockBox = block => `<div title="${escapeHtml(block.kind === 'run'

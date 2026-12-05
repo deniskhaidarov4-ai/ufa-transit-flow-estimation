@@ -74,13 +74,15 @@
 //     the driver owes the 45-min special break before more driving.
 //   * MAX DAILY DRIVING is 540 min: the total driving inside one shift, whatever the breaks and
 //     however the shift is split. Breaks do not reduce it.
-//   * MAX REST BETWEEN PARTS is 180 min: a shift may be split, but a longer gap between its parts is
-//     TWO duties, not one shift. The engine reports two duties rather than silently joining them.
+//   * MAX REST BETWEEN PARTS is 180 min, and a shift takes ONE of them: a longer gap between its
+//     parts, or a second long gap, is TWO duties, not one shift - whatever the seat, because the
+//     pause itself is what the rule caps (owner, 2026-12-05). The engine reports two duties rather
+//     than silently joining them, and the shift clock does not count the one rest it may take.
 //   * LUNCH: a span longer than `lunchThresholdMin` (240) needs a lunch of `lunchMinMin`-`lunchMaxMin`
-//     (30-120) minutes, and a SHIFT longer than `secondLunchAfterMin` (480) after at least the minimum
-//     first lunch needs a SECOND lunch. The duration is CHOSEN inside the range from a stand the
-//     timetable already gives, and the lunch is reported as a lunch — never relabelled as the special
-//     break.
+//     (30-120) minutes, and a shift with more than `secondLunchAfterMin` (480) minutes of DRIVING
+//     after at least the minimum first lunch needs a SECOND lunch. A lunch is at most two hours long:
+//     a longer stand hosts the meal for its first `lunchMaxMin` minutes and the rest is a stand. The
+//     lunch is reported as a lunch — never relabelled as the special break.
 //   * RELIEF: a change of driver happens during a stand the timetable already gives and nowhere else,
 //     so it may only sit at a designated relief stop, during a lunch, the special break, or the rest
 //     between parts. It costs no extra minutes beyond that stand. A change of DRIVER needs a designated
@@ -224,8 +226,8 @@ export const DEFAULT_DUTY_RULES = Object.freeze({
     // own end stops (the owner's default); an explicit array (including an empty one) is the list a
     // planner chose. A rest stop is also a place a driver may hand the bus over, because the rest is
     // the stand a change uses - but a change still needs `lunchMinMin` minutes AND a gap no longer
-    // than `maxRestBetweenPartsMin`. A rest the SAME driver takes on the SAME bus is off-duty at any
-    // length, which is what a long midday gap rest is.
+    // than `maxRestBetweenPartsMin` - and a shift takes only one rest between its parts, on the same
+    // bus as much as across a change of driver.
     restStops: null,
     // RETIRED, and NO LONGER PERSISTED (schema 19 carried them; schema 20 drops them). normalizeRules()
     // still fills them so the returned shape stays total for a caller that hands in an old in-memory
@@ -432,13 +434,11 @@ export const DUTY_RULE_SETTINGS = Object.freeze([
     },
     {
         key: 'maxRestBetweenPartsMin', label: 'Max rest between parts', unit: 'min', floor: 0,
-        what: 'the longest gap the engine will JOIN into one shift when the parts are not already one bus\'s day '
-            + '(a change of driver/vehicle); a gap inside one bus\'s own day is a rest the same driver takes, '
-            + 'at any length',
+        what: 'the longest rest between the parts of one split shift, and a shift takes only ONE of them',
         verdict: (rules) => rules.maxRestBetweenPartsMin + ' min - a longer gap is not joined, so the engine reports two duties instead '
-            + 'of welding them. A gap INSIDE one bus\'s day is the same driver resting with the same vehicle: it is '
-            + 'off-duty at any length, the shift clock does not count it, and a long midday gap rest is '
-            + 'exactly that - which is why a cut day stays legal without a second driver.'
+            + 'of welding them, and the same holds for a SECOND long gap. It applies to the same bus as much as to a '
+            + 'change of driver: the pause itself is what the rule caps. The one rest is off-duty, so the shift '
+            + 'clock does not count it; a cut day that cannot fit inside one such rest is reported, not papered over.'
     },
     {
         key: 'lunchThresholdMin', label: 'Lunch threshold', unit: 'min', floor: 0,
@@ -496,7 +496,7 @@ export const DUTY_RULE_SETTINGS = Object.freeze([
                 : rules.restStops && typeof rules.restStops === 'object'
                     ? Object.keys(rules.restStops).length + ' route' + (Object.keys(rules.restStops).length === 1 ? '' : 's') + ' with a chosen list; other routes use their end stops'
                     : 'the end stops of each route (default)';
-            return 'a driver may rest for up to ' + rules.maxRestBetweenPartsMin
+            return 'a driver may rest ONCE for up to ' + rules.maxRestBetweenPartsMin
                 + ' min at a rest stop and then continue the same shift; the rest is off-duty time, so it does not count towards the '
                 + rules.maxShiftMin + '-min shift, while a lunch and every other stand still do. Rest stops: ' + list + '.';
         }
@@ -2040,6 +2040,18 @@ export function buildDuties(blocks, rules = {}, options = {}) {
 
     const seconds = (minutes) => Math.round((Number(minutes) || 0) * 60);
     const exceeds = (value, limit) => seconds(value) > seconds(limit);
+    // ONE GAP REST PER SHIFT (owner, 2026-12-05). A stand longer than a lunch is the rest between
+    // the parts of a split shift, and a split shift takes only ONE of those - no longer than
+    // `maxRestBetweenPartsMin` (three hours). A second long gap is another driver's day, not one
+    // shift; counting it here is what keeps two purple 'gap rest' stands out of one duty.
+    const gapRestCount = (duty, extraMinutes = 0) => {
+        let count = 0;
+        for (const rest of (duty && duty.rests) || []) {
+            if (seconds(rest.minutes) > seconds(limits.lunchMaxMin)) count += 1;
+        }
+        if (seconds(extraMinutes) > seconds(limits.lunchMaxMin)) count += 1;
+        return count;
+    };
     const mins = (value) => {
         const n = Math.round((Number(value) || 0) * 10) / 10;
         return Number.isInteger(n) ? String(n) : n.toFixed(1);
@@ -2230,7 +2242,7 @@ export function buildDuties(blocks, rules = {}, options = {}) {
         };
         const legalDuty = (duty) => !exceeds(duty.drivingMin, limits.maxDailyDrivingMin)
             && !exceeds(duty.workMin, limits.maxShiftMin)
-            && lunchesForSpan(duty.workMin, limits) <= mealStandsFor(duty, 0)
+            && lunchesForSpan(duty.workMin, limits, duty.drivingMin) <= mealStandsFor(duty, 0)
             && !zeroCrossBlock(duty)
             && !crossBusIllegal(duty)
             && !continuousOver(duty.timeline);
@@ -2241,6 +2253,7 @@ export function buildDuties(blocks, rules = {}, options = {}) {
                 if (duty.endStopId !== row.piece.fromStopId) continue;
                 const gap = Number(row.piece.startMinute) - Number(duty.endMinute);
                 if (gap < 0 || exceeds(gap, limits.maxRestBetweenPartsMin)) continue;
+                if (gapRestCount(duty, gap) > 1) continue;
                 const previous = duty.parts[duty.parts.length - 1];
                 if (!busChangeLegal(previous, row.piece, gap)) continue;
                 if (continuousOver(duty.timeline.concat([{ type: 'stand', minutes: gap }], row.piece.timeline || []))) continue;
@@ -2248,7 +2261,7 @@ export function buildDuties(blocks, rules = {}, options = {}) {
                 const nextWork = (Number(duty.workMin) || 0) + row.work
                     + (seconds(gap) > seconds(CONTINUOUS_RESET_MIN) ? 0 : gap);
                 if (exceeds(nextWork, limits.maxShiftMin)) continue;
-                if (lunchesForSpan(nextWork, limits) > mealStandsFor(duty, gap)) continue;
+                if (lunchesForSpan(nextWork, limits, duty.drivingMin + (Number(row.piece.driveMinutes) || 0)) > mealStandsFor(duty, gap)) continue;
                 // Prefer the driver who has ALREADY driven the most (best fit, so the day needs as
                 // few duties as possible), then the one who finishes latest. The first choice is
                 // the owner's minimisation: fill an existing shift before opening a new one. The
@@ -2264,8 +2277,14 @@ export function buildDuties(blocks, rules = {}, options = {}) {
                 // one block with no relief stop). Keep the run on the block's existing duty and let
                 // the overrun show in the verdict; the only legal alternative is another vehicle,
                 // which splitBlocksForRelief() has already decided before this pass.
+                // …but never across a gap that ENDS a shift: a pause longer than the rest cap, or
+                // a second gap rest, is the next driver's day even with no relief point to name.
                 if (limits.reliefStops.length === 0) {
-                    best = planned.find(duty => duty.blockIds.includes(row.block.id)) || null;
+                    best = planned.find(duty => duty.blockIds.includes(row.block.id)
+                        && duty.endStopId === row.piece.fromStopId
+                        && Number(row.piece.startMinute) - Number(duty.endMinute) >= 0
+                        && !exceeds(Number(row.piece.startMinute) - Number(duty.endMinute), limits.maxRestBetweenPartsMin)
+                        && gapRestCount(duty, Number(row.piece.startMinute) - Number(duty.endMinute)) <= 1) || null;
                 }
                 if (!best) {
                     best = newDuty(row.block);
@@ -2294,6 +2313,7 @@ export function buildDuties(blocks, rules = {}, options = {}) {
                     if (duty === single || duty.endStopId !== single.startStopId) continue;
                     const gap = Number(single.startMinute) - Number(duty.endMinute);
                     if (gap < 0 || exceeds(gap, limits.maxRestBetweenPartsMin)) continue;
+                    if (gapRestCount(duty, gap) > 1) continue;
                     const previous = duty.parts[duty.parts.length - 1];
                     if (!busChangeLegal(previous, single.parts[0], gap)) continue;
                     if (continuousOver(duty.timeline.concat([{ type: 'stand', minutes: gap }], single.parts[0].timeline || []))) continue;
@@ -2301,7 +2321,7 @@ export function buildDuties(blocks, rules = {}, options = {}) {
                     const nextWork = (Number(duty.workMin) || 0) + (Number(single.workMin) || 0)
                         + (seconds(gap) > seconds(CONTINUOUS_RESET_MIN) ? 0 : gap);
                     if (exceeds(nextWork, limits.maxShiftMin)) continue;
-                    if (lunchesForSpan(nextWork, limits) > mealStandsFor(duty, gap)) continue;
+                    if (lunchesForSpan(nextWork, limits, duty.drivingMin + single.drivingMin) > mealStandsFor(duty, gap)) continue;
                     const sourceBlock = list.find(block => block.id === single.block);
                     if (!sourceBlock) continue;
                     absorb(duty, sourceBlock, single.parts[0], gap);
@@ -2360,6 +2380,7 @@ export function buildDuties(blocks, rules = {}, options = {}) {
                     if (first.endStopId !== second.startStopId) continue;
                     const gap = Number(second.startMinute) - Number(first.endMinute);
                     if (gap < 0 || exceeds(gap, limits.maxRestBetweenPartsMin)) continue;
+                    if (gapRestCount(first, gap) > 1) continue;
                     const firstRows = first.parts.map(part => rowByPart.get(rowKey(part))).filter(Boolean);
                     const secondRows = second.parts.map(part => rowByPart.get(rowKey(part))).filter(Boolean);
                     if (firstRows.length !== first.parts.length || secondRows.length !== second.parts.length) continue;
@@ -2492,10 +2513,12 @@ export function buildDuties(blocks, rules = {}, options = {}) {
         const combinedDrive = current.drivingMin + next.drivingMin;
         const blockers = [];
         if (rawGap < 0) blockers.push('overlap');
-        // The rest cap guards a CHANGE of driver/bus, not the same driver waiting with the same
-        // vehicle: that gap is already inside one block and is reported as a rest between parts at
-        // whatever length the timetable (or a shift cut) leaves.
-        else if (!sameBus && exceeds(rest, limits.maxRestBetweenPartsMin)) blockers.push('rest');
+        // ONE GAP REST, AT MOST THREE HOURS, WHATEVER THE SEAT (owner, 2026-12-05). A split shift
+        // takes one rest between its parts of up to maxRestBetweenPartsMin. A longer gap is not one
+        // shift even when the same bus stands at the stop, and neither is a second long gap: that is
+        // the next driver's day (the old same-bus exemption is what put two purple stands in one duty).
+        else if (exceeds(rest, limits.maxRestBetweenPartsMin)) blockers.push('rest');
+        else if (seconds(rest) > seconds(limits.lunchMaxMin) && gapRestCount(current) >= 1) blockers.push('restCount');
         if (exceeds(combinedSpan, limits.maxShiftMin)) blockers.push('shift');
         if (exceeds(combinedDrive, limits.maxDailyDrivingMin)) blockers.push('driving');
         if (!sameBus) {
@@ -2553,6 +2576,10 @@ export function buildDuties(blocks, rules = {}, options = {}) {
         } else if (blockers[0] === 'driving') {
             notes.push(at + ' would drive ' + mins(combinedDrive) + ' min in one shift, over the '
                 + limits.maxDailyDrivingMin + '-min daily driving limit, so they are two duties');
+        } else if (blockers[0] === 'restCount') {
+            notes.push(at + ' are ' + mins(rest) + ' min apart, and one shift takes only ONE rest between parts '
+                + '(up to ' + limits.maxRestBetweenPartsMin + ' min); the earlier part already has its own, '
+                + 'so they are two duties');
         } else if (blockers[0] === 'reliefStop') {
             notes.push(at + ' are ' + mins(rest) + ' min apart, but a driver cannot join the second block at '
                 + stopLabel(next.startStopId) + ' because it is not a designated relief stop');
@@ -2620,7 +2647,10 @@ export function buildDuties(blocks, rules = {}, options = {}) {
         // LUNCH: required by the length of the shift, chosen from the stands the timetable gives.
         // One helper decides this for both the planner and the report, so a forced stand and the
         // meal it pays can never disagree about how many lunches the same shift owes.
-        const lunchRequired = lunchesForSpan(duty.workedSpanMin, limits);
+        const lunchRequired = lunchesForSpan(duty.workedSpanMin, limits, duty.drivingMin);
+        // A lunch is at least lunchMinMin long and is REPORTED at most lunchMaxMin long: a stand
+        // longer than that is the shift's rest between parts, and the meal inside it is the two hours
+        // the rules allow (the timeline paints the lunch red and the rest of the stand amber).
         const eligible = stands.filter(stand => seconds(stand.minutes) >= seconds(limits.lunchMinMin)
             && (!lunchStops || lunchStops.has(String(stand.stopId))));
         const lunches = [];
@@ -2839,16 +2869,20 @@ export function buildDuties(blocks, rules = {}, options = {}) {
         for (const gap of shiftCutGaps) {
             // Find the duty that contains this gap's time
             const duty = duties.find(d => Number(d.startMinute) <= Number(gap.atMinute) && Number(d.endMinute) >= Number(gap.atMinute));
-            if (duty) {
-                duty.rests.push({
-                    kind: 'shift-cut',
-                    atMinute: Number(gap.atMinute),
-                    afterStopId: String(gap.stopId || ''),
-                    minutes: Number(gap.minutes) || 0,
-                    fromMinute: Number.isFinite(gap.fromMinute) ? Number(gap.fromMinute) : null,
-                    toMinute: Number.isFinite(gap.toMinute) ? Number(gap.toMinute) : null
-                });
-            }
+            if (!duty) continue;
+            const atMinute = Number(gap.atMinute);
+            const minutes = Number(gap.minutes) || 0;
+            // The hole is usually ALREADY one of the duty's own rest gaps: buildDuties() absorbed it
+            // as a stand between two parts. Mark THAT stand instead of recording the same pause
+            // twice, so a reader (and the timeline) still counts ONE rest here.
+            const existing = (duty.rests || []).find(rest => Number(rest.atMinute) === atMinute
+                && Number(rest.minutes) === minutes);
+            const entry = existing || { atMinute, afterStopId: String(gap.stopId || ''), minutes };
+            entry.kind = 'shift-cut';
+            entry.afterStopId = entry.afterStopId || String(gap.stopId || '');
+            entry.fromMinute = Number.isFinite(gap.fromMinute) ? Number(gap.fromMinute) : null;
+            entry.toMinute = Number.isFinite(gap.toMinute) ? Number(gap.toMinute) : null;
+            if (!existing) duty.rests.push(entry);
         }
     }
 
@@ -2972,9 +3006,14 @@ export function insertGeneratedResetStands(blocks, limits, route = null) {
  * The block list is built ONCE and kept: re-partitioning after a move could dissolve the stand that
  * was just placed, leaving a report that claims a break no bus ever takes.
  */
-function lunchesForSpan(spanMin, limits) {
+function lunchesForSpan(spanMin, limits, drivingMin = null) {
     const asSeconds = (minutes) => Math.round((Number(minutes) || 0) * 60);
     const spanSeconds = asSeconds(spanMin);
+    // A SHIFT UNDER `secondLunchAfterMin` OF DRIVING OWES AT MOST ONE LUNCH (owner, 2026-12-05): a
+    // long span made of stands and gap rests is not a long day at the wheel.
+    if (drivingMin != null && asSeconds(drivingMin) <= asSeconds(limits.secondLunchAfterMin)) {
+        return spanSeconds > asSeconds(limits.lunchThresholdMin) ? 1 : 0;
+    }
     if (spanSeconds > asSeconds(limits.secondLunchAfterMin) + asSeconds(limits.lunchMinMin)) return 2;
     if (spanSeconds > asSeconds(limits.lunchThresholdMin)) return 1;
     return 0;
@@ -3257,22 +3296,40 @@ function planGeneratedBreaks(runs, limits, route = null, prebuiltBlocks = null, 
  * not a place to cut the service short.
  */
 /**
- * The shift clock a block would carry if one driver worked it: everything between sign-on and
- * sign-off EXCEPT the stands that are long enough to be a rest between parts (and the lunch, which
- * buildDuties() removes separately). This is the same arithmetic buildDuties() uses (`workedSpanMin =
- * span - rests`), so a repair made here is measured by the clock that will judge it.
+ * THE SHIFTS INSIDE ONE BUS'S DAY. A gap longer than the rest cap ENDS a shift, and so does a second
+ * gap longer than a lunch, because a split shift takes only one rest between its parts (owner,
+ * 2026-12-05). Each window is a [from, to) range of run indices that one driver could actually work.
  */
-function blockShiftMinutes(block, resetMin = CONTINUOUS_RESET_MIN) {
-    const runs = Array.isArray(block && block.runs) ? block.runs : [];
-    let minutes = 0;
-    for (let i = 0; i < runs.length; i++) {
-        minutes += Number(runs[i].driveMinutes) || 0;
-        if (i === 0) continue;
+function shiftWindows(runs, capMin, mealMaxMin) {
+    const windows = [];
+    let from = 0;
+    let longGaps = 0;
+    for (let i = 1; i < runs.length; i++) {
         const gap = Number(runs[i].startMinute) - Number(runs[i - 1].endMinute);
-        // A stand of EXACTLY the reset length is ON DUTY, the same way buildDuties() counts it:
-        // `workedSpanMin = span - (gaps > CONTINUOUS_RESET_MIN)`. Excluding a 10-min stand here made
-        // the cut stop one clock short of the duty's own, leaving 635-min shifts inside the 60-min
-        // tolerance instead of taking the runs that fit.
+        if (gap > capMin || (gap > mealMaxMin && longGaps >= 1)) {
+            windows.push({ from, to: i });
+            from = i;
+            longGaps = 0;
+            continue;
+        }
+        if (gap > mealMaxMin) longGaps += 1;
+    }
+    windows.push({ from, to: runs.length });
+    return windows;
+}
+
+/**
+ * The shift clock one driver would carry over runs[from..to): driving plus every stand short enough
+ * to stay on duty. This is the same arithmetic buildDuties() uses (`workedSpanMin = span - rests`),
+ * so a repair made here is measured by the clock that will judge it.
+ */
+function runsShiftMinutes(runs, from, to, resetMin = CONTINUOUS_RESET_MIN) {
+    let minutes = 0;
+    for (let i = from; i < to; i++) {
+        minutes += Number(runs[i].driveMinutes) || 0;
+        if (i === from) continue;
+        const gap = Number(runs[i].startMinute) - Number(runs[i - 1].endMinute);
+        // A stand of EXACTLY the reset length is ON DUTY, the same way buildDuties() counts it.
         if (gap <= resetMin) minutes += Math.max(0, gap);
     }
     return minutes;
@@ -3290,13 +3347,14 @@ function blockShiftMinutes(block, resetMin = CONTINUOUS_RESET_MIN) {
  * The rules of the cut:
  *   - only MIDDLE runs: the first and last stay, so the service span the planner asked for is not
  *     quietly shortened at its ends;
- *   - the hole left behind is a REST. The rest is off-duty time, so the shift clock does not count it
- *     and the report names the pause. The hole is NOT capped by maxRestBetweenPartsMin: on a long
- *     cycle the only hole the timetable offers is usually longer than that, and refusing the cut left
- *     815-minute driving days standing. The pause is reported for what it is, however long.
+ *   - the hole left behind is the shift's ONE rest between parts: off-duty, so the shift clock does
+ *     not count it, and no longer than maxRestBetweenPartsMin (owner, 2026-12-05). A hole the
+ *     timetable could only offer longer than that is not this shift's rest - the pause would be a
+ *     second shift - so no cut is taken there;
+ *   - ONE hole per shift window: a duty never carries two gap rests (two purple stands);
  *   - the bus must be standing at a REST stop where the hole begins, because that is where the owner
  *     allows a split shift to pause;
- *   - runs are removed until the shift clock fits, bounded by the block's own length;
+ *   - runs are removed until the shift clock fits, but only inside that one hole;
  *   - among the eligible holes, the one that leaves the SMALLEST widest daytime headway is chosen —
  *     the price of a cut is the worst 10:00–16:00 gap that is left at any one stop once it has been
  *     taken, measured against every bus's departures on the route, not how near it sits to noon.
@@ -3368,6 +3426,9 @@ export function cutRunsForShiftClock(blocks, limits, route, routeKey = null) {
     const list = Array.isArray(blocks) ? blocks : [];
     const restStops = route ? new Set(restStopsInForce(route, limits, routeKey)) : new Set();
     const cap = Math.max(0, Number(limits.maxRestBetweenPartsMin) || 0);
+    // A stand longer than a lunch is a rest between parts, so this is where a window's one gap rest
+    // starts counting; a shift may hold only one.
+    const mealCap = Math.max(0, Number(limits.lunchMaxMin) || 0);
     const maxShift = Number(limits.maxShiftMin);
     const out = { blocks: 0, runs: 0, minutes: 0, stops: [], fromMinute: null, toMinute: null, shiftCuts: [] };
     if (!(cap > 0) || !(maxShift > 0)) return out;
@@ -3375,22 +3436,45 @@ export function cutRunsForShiftClock(blocks, limits, route, routeKey = null) {
     for (const block of list) {
         const runs = Array.isArray(block.runs) ? block.runs : [];
         if (runs.length < 3) continue;
-        if (!(blockShiftMinutes(block, reset) > maxShift)) continue;
         const initialLength = runs.length;
+        // ONE GAP REST PER SHIFT (owner, 2026-12-05). A window takes at most ONE hole, and that hole
+        // must itself be a legal rest - no longer than the rest cap - so a day never ends up with
+        // two purple stands or a four-hour pause inside one shift.
+        const holed = new Set();
         let guard = 0;
-        while (blockShiftMinutes(block, reset) > maxShift && guard++ < 64) {
-            const middle = (Number(block.startMinute) + Number(block.endMinute)) / 2;
+        while (guard++ < 8) {
+            const windows = shiftWindows(runs, cap, mealCap);
+            let target = null;
+            let key = '';
+            for (const window of windows) {
+                key = String((runs[window.from] && runs[window.from].id) || window.from);
+                if (holed.has(key)) continue;
+                if (window.to - window.from < 3) continue;
+                if (!(runsShiftMinutes(runs, window.from, window.to, reset) > maxShift)) continue;
+                target = window;
+                break;
+            }
+            if (!target) break;
+            const middle = (Number(runs[target.from].startMinute) + Number(runs[target.to - 1].endMinute)) / 2;
             // Refreshed each pass: the holes just cut are no longer service, and the price of the next
             // hole depends on what the route still runs.
             const picture = departurePicture(list);
+            // How many rests between parts this window ALREADY has: a second long gap is another
+            // driver's day, so the hole may not become one.
+            let longGaps = 0;
+            for (let i = target.from + 1; i < target.to; i++) {
+                if (Number(runs[i].startMinute) - Number(runs[i - 1].endMinute) > mealCap) longGaps += 1;
+            }
             // A bus cannot be teleported: taking ONE leg out of a two-way day would leave the next
             // run starting at the other end. Cut a whole OUT-AND-BACK (or a loop run), so the bus
             // ends where it began, and the hole is a stand at ONE stop — the rest stop it rests at.
+            //
+            // THE HOLE GROWS ONLY AS FAR AS IT MUST. It starts at its smallest size, widens inside
+            // the rest cap, and stops at the first size that brings the shift clock under the limit:
+            // a hole wider than that buys a wider daytime gap for nothing, and one still over the
+            // cap is not this shift's rest at all (owner, 2026-12-05).
             let pick = null;
-            // A loop run needs ONE run to stay after it; an out-and-back pair needs TWO. Cutting at
-            // `runs.length - 2` was therefore legal for a loop and was skipped, so a three-run day
-            // (the middle run wanted) could never be cut at all.
-            for (let i = 1; i < runs.length - 1; i++) {
+            for (let i = target.from + 1; i < target.to - 1; i++) {
                 const first = runs[i];
                 const second = runs[i + 1];
                 const returns = String(second.endStopId) === String(first.startStopId)
@@ -3400,28 +3484,51 @@ export function cutRunsForShiftClock(blocks, limits, route, routeKey = null) {
                 const stopId = String(runs[i - 1].endStopId || '');
                 if (String(first.startStopId) !== stopId) continue;
                 if (restStops.size && !restStops.has(stopId)) continue;
-                const last = loopRun ? i : i + 1;
-                if (last + 1 >= runs.length) continue;
-                const hole = Number(runs[last + 1].startMinute) - Number(runs[i - 1].endMinute);
-                // No upper bound on the HOLE: a long pause is two duties, not a reason to keep an
-                // illegal day. `cap` still has to be set, because a day with no rest between parts
-                // at all may not be cut into pieces.
-                if (!(hole > 0)) continue;
-                const distance = Math.abs(Number(first.startMinute) - middle);
-                // Price the window by the widest daytime headway the route is LEFT with, not by the
-                // extra gap this one hole opens: a hole that swallows a stop's existing wide gap can
-                // look cheap while making the printed daytimeHeadway worse. Equal prices go to the
-                // smaller gap over the whole day (the printed figure cannot see past the window's
-                // edge), then to the middle of the day, so the choice stays stable and predictable.
-                const after = headwayAfterRemoval(picture, loopRun ? [first] : [first, second]);
-                const cost = after.worst ? after.worst.minutes : 0;
-                const day = after.allDay ? after.allDay.minutes : 0;
-                const better = !pick || cost < pick.cost
-                    || (cost === pick.cost && day < pick.day)
-                    || (cost === pick.cost && day === pick.day && distance < pick.distance);
-                if (better) pick = { index: i, stopId, hole, distance, cost, day, count: loopRun ? 1 : 2 };
+                // Out-and-back pairs are removed two at a time, so the hole grows by two runs.
+                const step = loopRun ? 1 : 2;
+                const gone = [];
+                for (let k = i; k < target.to; k += step) {
+                    // One run must stay after the hole for the bus to finish its day on.
+                    if (k + step >= target.to) break;
+                    const head = runs[k];
+                    if (k > i) {
+                        if (String(head.startStopId) !== String(runs[k - 1].endStopId)) break;
+                        if (step === 2 && !(String(runs[k + 1].endStopId) === String(head.startStopId)
+                            && String(runs[k + 1].startStopId) === String(head.endStopId))) break;
+                    }
+                    for (let g = 0; g < step; g++) gone.push(runs[k + g]);
+                    const after = runs[k + step];
+                    const hole = Number(after.startMinute) - Number(runs[i - 1].endMinute);
+                    // THE HOLE IS THE SHIFT'S ONE REST BETWEEN PARTS: at most
+                    // maxRestBetweenPartsMin, and not a second long gap for a window that has one.
+                    if (!(hole > 0) || hole > cap) break;
+                    if (hole > mealCap && longGaps >= 1) break;
+                    // The clock the day would keep: the window's own runs minus the ones taken out,
+                    // with the new hole too long to be on duty. Measured, not estimated - a hole can
+                    // swallow the short stands around it, which is worth minutes the arithmetic misses.
+                    const holeRuns = new Set(gone);
+                    const kept = runs.slice(target.from, target.to).filter(run => !holeRuns.has(run));
+                    const rest = runsShiftMinutes(kept, 0, kept.length, reset);
+                    if (Math.round(rest * 60) > Math.round(maxShift * 60)) continue;
+                    const distance = Math.abs(Number(first.startMinute) - middle);
+                    // Price the window by the widest daytime headway the route is LEFT with, not by
+                    // the extra gap this one hole opens: a hole that swallows a stop's existing wide
+                    // gap can look cheap while making the printed daytimeHeadway worse. Equal prices
+                    // go to the smaller gap over the whole day (the printed figure cannot see past
+                    // the window's edge), then to the middle of the day.
+                    const priced = headwayAfterRemoval(picture, gone.slice());
+                    const cost = priced.worst ? priced.worst.minutes : 0;
+                    const day = priced.allDay ? priced.allDay.minutes : 0;
+                    const better = !pick || cost < pick.cost
+                        || (cost === pick.cost && day < pick.day)
+                        || (cost === pick.cost && day === pick.day && distance < pick.distance);
+                    if (better) {
+                        pick = { index: i, stopId, hole, distance, cost, day, count: gone.length };
+                    }
+                    break;   // this hole is as small as it can be while the shift fits
+                }
             }
-            if (!pick) break;
+            if (!pick) { holed.add(key); continue; }
             const removed = runs.splice(pick.index, pick.count);
             // Record the shift-cut gap as a stand for the timeline
             const gapStart = Number(runs[pick.index - 1].endMinute);
@@ -3442,6 +3549,7 @@ export function cutRunsForShiftClock(blocks, limits, route, routeKey = null) {
                 if (out.toMinute == null || to > out.toMinute) out.toMinute = to;
             }
             if (!out.stops.includes(pick.stopId)) out.stops.push(pick.stopId);
+            holed.add(key);
         }
         if (runs.length < initialLength) {
             out.blocks += 1;
