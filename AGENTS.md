@@ -124,10 +124,17 @@ reported 40 buses filling only 34. `staggeredFleetPlan()` (serviceSchedule.js) d
 a designated relief stop exists, when the fleet is ONE bus, or when the day fits ONE LEGAL SHIFT —
 and the wave trigger is the shift WALL (`basicWallMinutes`, `maxShiftMin` + the meal it owes), not
 the tighter daily driving limit, so a 600-min day that fits one shift keeps its uniform timetable.
-Past that day the fleet is split into waves of `min(maxShiftMin, maxDailyDrivingMin)` — one legal
-duty — the first opening at the first service minute and the last closing at the service end, each
-wave starting `length - cycle` so consecutive waves OVERLAP by at least one cycle (the handover is
-never a hole). The fleet is dealt evenly across the waves (`evenSplit`: 40 buses over 3 waves is
+Past that day the fleet is split into waves — one legal duty each — the first opening at the first
+service minute and the last closing at the service end, each wave starting `length - cycle` so
+consecutive waves OVERLAP by at least one cycle (the handover is never a hole). A wave's window is
+the bus's WALL clock: `laps x cycle` (as many laps as `maxShiftMin` allows) PLUS the meals those
+laps owe (`owedMealMinutes()`: one lunch past `lunchThresholdMin`, a second past
+`secondLunchAfterMin` of driving, each at `lunchMinMin`), capped by the day itself. The shift CLOCK
+a duty is judged on stays meal-excluded; only the window grows, because a 3-lap duty that is legal
+on the clock still needs somewhere to eat. Route 74's real 05:00-00:43 day is why: 3 x 221 = 663
+left the meals nowhere, so a 663 window forced a THIRD wave of 13/13/12 at a 17-min interval; the
+723 min a 3-lap day needs makes two waves of 19 at 11.6, 83 departures, 38/38 buses and 0
+violations. Removing the meals from the window silently reintroduces the three-wave regression. The fleet is dealt evenly across the waves (`evenSplit`: 40 buses over 3 waves is
 14+13+13; 50 is 17+17+16). `staggeredDepartures()` then lays ONE grid over the whole day at
 `cycle / the buses of the widest wave`, starting at the first service minute, and gives each slot to
 a free bus whose own wave window covers the trip start to finish, balanced across the wave's seats.

@@ -425,6 +425,23 @@ function legalShiftMinutes(rules) {
     return Math.max(1, Math.min(shift, driving));
 }
 
+// The wall-clock minutes a wave's bus owes OUTSIDE its shift clock. A shift clock excludes the
+// meal, so a bus that can legally drive its laps still needs room to eat them; sizing the window to
+// `laps x cycle` alone left a 3-lap day no room for the lunches it owes (route 74: 3 x 221 = 663).
+// On the real 05:00-00:43 day that short window forced a THIRD wave and a 17-min interval, while
+// the 723 min a 3-lap duty actually needs makes two waves of 19 at 11.6. The meal rule is the duty
+// engine's own (duties.js `lunchesForSpan`): the second lunch appears once the shift's driving
+// passes `secondLunchAfterMin`, and each lunch is at least `lunchMinMin`. Only the OWED minimum is
+// reserved - the planner may grow a lunch from a stand the timetable already gives, and a window
+// that always reserved `lunchMaxMin` would invent slack the day does not have.
+function owedMealMinutes(shiftClockMin, rules = {}) {
+    const lunch = Number(rules.lunchMinMin) > 0 ? Number(rules.lunchMinMin) : 30;
+    const threshold = Number(rules.lunchThresholdMin) > 0 ? Number(rules.lunchThresholdMin) : 240;
+    const second = Number(rules.secondLunchAfterMin) > 0 ? Number(rules.secondLunchAfterMin) : 480;
+    const meals = shiftClockMin > second + lunch ? 2 : (shiftClockMin > threshold ? 1 : 0);
+    return meals * lunch;
+}
+
 function evenSplit(total, groups) {
     const out = [];
     const base = Math.floor(total / groups);
@@ -469,7 +486,12 @@ export function staggeredFleetPlan(service, context = {}) {
     // left a third of the fleet in the garage (route 74: 35 of 38 buses, 68 runs).
     const shiftWall = Number(rules.maxShiftMin) > 0 ? Number(rules.maxShiftMin) : 600;
     const lapsPerBus = cycle > 0 ? Math.max(1, Math.floor(shiftWall / cycle - 1e-9)) : 1;
-    const length = Math.min(daySpan, Math.max(legalShift, Math.min(shiftWall, lapsPerBus * cycle)));
+    // The window is the bus's WALL clock: the laps it can drive plus the meals those laps owe. The
+    // shift CLOCK a duty is judged on stays laps x cycle (the meal is excluded there), so this adds
+    // no work to the day - it only gives a 3-lap duty somewhere to eat without its third lap being
+    // pushed out of its own window.
+    const owedMeals = owedMealMinutes(lapsPerBus * cycle, rules);
+    const length = Math.min(daySpan, Math.max(legalShift, Math.min(shiftWall, lapsPerBus * cycle) + owedMeals));
     const step = cycle > 0 && length - cycle > 0 ? length - cycle : length;
     let waves = Math.max(2, Math.ceil((daySpan - length) / step - 1e-9) + 1);
     waves = Math.min(waves, buses);

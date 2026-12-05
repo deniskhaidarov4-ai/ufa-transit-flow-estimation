@@ -957,8 +957,10 @@ check('a Basic fleet is staggered in waves: first duty opens the day, last one c
         assert.equal(report.fleetShifts.length, 2, `two staggered waves, got ${report.fleetShifts.length}`);
         assert.equal(report.fleetShifts[0].start, span[0], 'the first wave opens at the first service minute');
         assert.equal(report.fleetShifts[1].end, span[1], 'the last wave ends at the service end');
-        assert.ok(report.fleetShifts.every(shift => shift.end - shift.start <= 540),
-            `every wave is one legal shift: ${JSON.stringify(report.fleetShifts)}`);
+        // The WINDOW is the bus's wall clock: its legal shift plus the meals that shift owes, which
+        // the shift clock excludes. The legality of the duty itself is asserted below on `shiftMin`.
+        assert.ok(report.fleetShifts.every(shift => shift.end - shift.start <= 540 + 2 * DEFAULT_DUTY_RULES.lunchMinMin),
+            `every wave is one legal shift plus the meals it owes: ${JSON.stringify(report.fleetShifts)}`);
         assert.equal(report.unservedDepartures.length, 0, 'a staggered timetable must be driveable: ' + report.unservedDepartures.join(','));
         assert.equal(report.duties.length, 3, `every bus in the fleet must work, got ${report.duties.length} duties`);
         const longest = Math.max(...report.duties.map(duty => Number(duty.shiftMin) || 0));
@@ -1015,6 +1017,65 @@ check('an 18-hour day splits a big fleet into overlapping waves: every bus works
             notes.push(`${fleet}/${fleet} buses over ${report.fleetShifts.length} waves, longest duty ${longest} min, gaps ${narrowest}-${widest}`);
         }
         return notes.join('; ');
+    });
+});
+
+check('a 3-lap overnight day gets wave room for its meals: 38 buses, two waves, every bus worked', () => {
+    // ROUTE 74's REAL DAY (owner, 2026-12-06): 05:00 to 00:43 next morning, a 221-min lap, 38 buses,
+    // 720/660 rules and no relief stop. A 3-lap duty drives 648 min, so it OWES two lunches (648 is
+    // past secondLunchAfterMin 480) which the shift clock excludes: the bus needs 663 + 60 = 723 min
+    // of WALL clock. Sizing the wave at laps x cycle (663) left the meals nowhere and split the fleet
+    // into THREE waves of 13/13/12 at a 17-min interval; with the meals in the window the day needs
+    // two waves of 19 and runs at cycle/19 = 11.6 min, with 05:00 and 00:43 still covered.
+    return withFixture({ 'sA||sX': 108, 'sX||sA': 108 }, () => {
+        // One run per departure: the mid-route stop is not an end stop, so the bus turns at sA only.
+        const route = {
+            stopRefs: [{ id: 'sA', isEndStop: true }, { id: 'sX', isEndStop: false }, { id: 'sA', isEndStop: true }],
+            stopDwell: { sX: 5 },
+            speedKmH: 18,
+            startBoundaries: ['sA'],
+            endBoundaries: ['sA']
+        };
+        const service = { mode: 'basic', fleetSize: 38, span: [300, 1483], spanEndOpen: false, peakBands: [] };
+        const rules = {
+            reliefStops: [], shiftToleranceMin: 0, allow12hUrban: true,
+            maxShiftMin: 720, maxDailyDrivingMin: 660, maxContinuousDrivingMin: 270,
+            lunchThresholdMin: 240, lunchMinMin: 30, secondLunchAfterMin: 480
+        };
+        const plan = basicPlan(service, { cycleMinutes: 221, rules });
+        assert.equal(plan.shifts.length, 2, `a 3-lap day with meals needs TWO waves, got ${plan.shifts.length}`);
+        assert.equal(JSON.stringify(plan.busesPerWave), '[19,19]', `the fleet is split evenly, got ${JSON.stringify(plan.busesPerWave)}`);
+        assert.equal(plan.shifts[0].start, 300, 'the first wave opens at 05:00');
+        assert.equal(plan.shifts[plan.shifts.length - 1].end, 1483, 'the last wave closes at 00:43 next day');
+        assert.ok(plan.shifts.every(shift => shift.lengthMin >= 663 + 60 - 1e-9),
+            `each window carries the two lunches a 3-lap duty owes: ${JSON.stringify(plan.shifts.map(s => s.lengthMin))}`);
+        assert.ok(Math.abs(plan.lowestHeadway - 221 / 19) < 1e-9,
+            `the interval is cycle / widest wave, got ${plan.lowestHeadway}`);
+        assert.equal(plan.departures.length, 83, `the day runs 83 departures, got ${plan.departures.length}`);
+        assert.equal(plan.departures[0], 300, 'the first departure is 05:00');
+        const report = dutyReport(route, service, rules);
+        assert.equal(report.ok, true, reasonsOf(report));
+        assert.equal(report.violations.length, 0, 'the plan must be legal: ' + report.violations.map(v => v.constraint).join(','));
+        assert.equal(report.vehicles, 38, `all 38 buses are used, got ${report.vehicles}`);
+        assert.equal(report.duties.length, 38, `38 buses, 38 duties, got ${report.duties.length}`);
+        assert.equal(report.blocks.length, 38, `one block per bus, got ${report.blocks.length}`);
+        assert.equal(report.unservedDepartures.length, 0,
+            `every departure must have a bus: ${report.unservedDepartures.slice(0, 6)}`);
+        assert.ok(report.duties.every(duty => (Number(duty.shiftMin) || 0) <= 720),
+            'every duty must fit the 720-min shift clock: '
+            + Math.max(...report.duties.map(duty => Math.round(duty.shiftMin))));
+        assert.ok(report.duties.every(duty => (Number(duty.drivingMin) || 0) <= 660),
+            'every duty must fit the 660-min driving day: '
+            + Math.max(...report.duties.map(duty => Math.round(duty.drivingMin || 0))));
+        // A 3-lap duty is now reachable inside a window: 648 min of driving, the meals excluded from
+        // the clock. At least one bus must work three laps, or the window is not doing its job.
+        const threeLap = report.duties.filter(duty => (duty.runIds || []).length >= 3).length;
+        assert.ok(threeLap >= 1, `the wider window must let a bus work 3 laps, got ${threeLap}`);
+        const lastArrival = Math.max(...report.blocks.map(block => Number(block.endMinute) || 0));
+        assert.ok(lastArrival > 1440, `the day must run past midnight, last arrival ${lastArrival}`);
+        assert.ok(lastArrival <= 1483, `and inside the declared 00:43 end, last arrival ${lastArrival}`);
+        return `${report.duties.length}/${report.vehicles} buses · ${plan.departures.length} departures at ${(221 / 19).toFixed(1)} min · `
+            + `${threeLap} bus(es) on 3 laps · last arrival ${Math.round(lastArrival)} · legal`;
     });
 });
 
