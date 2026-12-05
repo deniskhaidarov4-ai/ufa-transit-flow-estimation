@@ -442,7 +442,7 @@ function reliefPickerHtml(draft, context) {
         <div class="hint small" style="margin-top:4px;">
             A designated <b>end stop</b> or a <b>starting/ending boundary</b> can be a relief stop — the mark alone does not
             make it one. A change also needs a stand the timetable already gives at that stop: a lunch
-            (${draft.lunchMinMin || 30}–${draft.lunchMaxMin || 120} min), the special break, or the rest between parts. A day too long for one
+            (${draft.lunchMinMin || LUNCH_RANGE.min}–${draft.lunchMaxMin || LUNCH_RANGE.max} min), the special break, or the rest between parts. A day too long for one
             driver is split at such a stand, on the same bus — but only when the stop is nominated here.
         </div>
         <table class="block-table">

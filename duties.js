@@ -255,7 +255,12 @@ export const MAX_SHIFT_12H_MIN = 720;
 // instead of being trusted to whichever surface last wrote the block. Clamped rather than refused
 // here for the same reason the shift ceiling is: a payload that cannot be read must still load, and
 // the verdict text says a figure was moved.
-export const LUNCH_RANGE = Object.freeze({ min: 30, max: 120 });
+// The bounds ARE the defaults (the law's numbers), read from one place: a default moved outside this
+// range would be clamped on every load and reported as a reduction nobody asked for.
+export const LUNCH_RANGE = Object.freeze({
+    min: DEFAULT_DUTY_RULES.lunchMinMin,
+    max: DEFAULT_DUTY_RULES.lunchMaxMin
+});
 
 
 // How much of a duty's spread is paid. The engine has no pay rules from the department, so it reports
@@ -469,8 +474,9 @@ export const DUTY_RULE_SETTINGS = Object.freeze([
     },
     {
         key: 'secondLunchAfterMin', label: 'Second lunch after', unit: 'min', floor: 0,
-        what: 'a shift longer than this needs a second lunch',
-        verdict: (rules) => 'a shift longer than ' + rules.secondLunchAfterMin + ' min needs a second lunch, from a different stand.'
+        what: 'a shift with more DRIVING than this needs a second lunch',
+        verdict: (rules) => 'a shift with more than ' + rules.secondLunchAfterMin + ' min of DRIVING needs a second lunch, '
+            + 'from a different stand; up to ' + rules.secondLunchAfterMin + ' min of driving keeps at most one.'
     },
     {
         key: 'relief', label: 'Driver change (relief)', unit: 'rule', floor: 0,
@@ -1055,9 +1061,9 @@ function dealTripsToFleet(trips, fleet, limits, options) {
     const perWindow = (cycle > 0 && Number.isFinite(minGap) && minGap > 0)
         ? Math.max(1, Math.ceil(cycle / minGap - 1e-9))
         : Math.max(1, fleet);
-    const maxShift = Number(limits.maxShiftMin) > 0 ? Number(limits.maxShiftMin) : 600;
-    const lunch = Number(limits.lunchMinMin) > 0 ? Number(limits.lunchMinMin) : 30;
-    const threshold = Number(limits.lunchThresholdMin) > 0 ? Number(limits.lunchThresholdMin) : 240;
+    const maxShift = Number(limits.maxShiftMin) > 0 ? Number(limits.maxShiftMin) : DEFAULT_DUTY_RULES.maxShiftMin;
+    const lunch = Number(limits.lunchMinMin) > 0 ? Number(limits.lunchMinMin) : DEFAULT_DUTY_RULES.lunchMinMin;
+    const threshold = Number(limits.lunchThresholdMin) > 0 ? Number(limits.lunchThresholdMin) : DEFAULT_DUTY_RULES.lunchThresholdMin;
     const spanCeiling = maxShift + (maxShift > threshold ? lunch : 0);
     const dayStart = Number(trips[0][0].startMinute);
     const dayEnd = Number(trips[n - 1][trips[n - 1].length - 1].endMinute);
@@ -1994,7 +2000,7 @@ function splitBlocksForLunch(blocks, route, limits) {
  * Then the legality judgement, per duty, on a drive/stand timeline: continuous driving (270) resets
  * at any stand or lunch of at least CONTINUOUS_RESET_MIN (10); a shift over `lunchThresholdMin` (240) needs a
  * lunch of `lunchMinMin`-`lunchMaxMin` (30-120) chosen from a stand the timetable gives, and a shift
- * over `secondLunchAfterMin` (480) needs a second lunch.
+ * with more than `secondLunchAfterMin` (480) minutes of DRIVING needs a second lunch.
  *
  * Nothing is forced and no minute is invented: when a rule cannot be met the report names the
  * minutes and the stop, and the verdict is not ok.
