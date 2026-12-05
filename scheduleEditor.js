@@ -19,7 +19,7 @@ import { routeFleet } from './busKinematics.js';
 import { dutyReport } from './duties.js';
 import { routeCycleMinutes, serviceDayWindow } from './vehiclePositions.js';
 import { routeDwell, describeDwell, setStopDwell, DEFAULT_DWELL_MINUTES, MAX_DWELL_MINUTES, stopsMarkedAsEnd } from './stopDwell.js';
-import { SLOT_MINUTES, MINUTES_PER_DAY, timeToMinutes, minutesToTime, DEFAULT_FLAT_WINDOW } from './demandProfiles.js';
+import { SLOT_MINUTES, MINUTES_PER_DAY, timeToMinutes, minutesToTime, clockOfDay, DEFAULT_FLAT_WINDOW } from './demandProfiles.js';
 import { findVehicle, resolveService } from './operatingModel.js';
 import { segmentRows, applySegmentTime, routesSharingLink } from './routeProfile.js';
 import { openEditor, editorHostHint } from './editorShell.js';
@@ -41,19 +41,33 @@ function routeEntries() {
     return out;
 }
 
+// A timetable may run past midnight: "05:00 … 23:45 00:15 00:45" is one day, not a list that goes
+// backwards. A time earlier than the one before it is therefore the NEXT day (+1440), which is how
+// 00:15 becomes 1455 and still sorts after 23:45.
 function parseTimes(text) {
     if (!text) return [];
+    let previous = null;
     return String(text)
         .split(/[\s,;]+/)
         .map(t => t.trim())
         .filter(Boolean)
         .map(t => timeToMinutes(t))
-        .filter(n => Number.isFinite(n));
+        .filter(n => Number.isFinite(n))
+        .map(n => {
+            let minute = n;
+            if (previous != null && minute < previous) minute += MINUTES_PER_DAY;
+            previous = minute;
+            return minute;
+        });
 }
 
 function timesToText(list) {
-    return (list || []).map(m => minutesToTime(m)).join(' ');
+    return (list || []).map(m => clockOfDay(m)).join(' ');
 }
+
+// A service day may end after midnight (05:00-01:00 is stored as 05:00 to 25:00). The box shows the
+// clock time a passenger reads, and says so when that clock is the next day's.
+const spanEndSuffix = (minute) => (Number.isFinite(Number(minute)) && Number(minute) >= MINUTES_PER_DAY ? ' (+1d)' : '');
 
 function blankService() {
     return normalizeService({
@@ -265,13 +279,28 @@ export function openScheduleEditor(preselect = null, options = {}) {
             current.service.span = [current.service.span[0], null];
             ui.refresh();
         } else if (act === 'add-peak-band') {
-            const bands = current.service.peakBands || [];
-            const start = bands.length ? bands[bands.length - 1].to : 8 * 60;
-            bands.push({ from: start, to: Math.min(1439, start + 120), headwayMin: 10, legKey: null });
+            const bands = Array.isArray(current.service.peakBands) ? current.service.peakBands.slice() : [];
+            // Where the last period ended, so periods sit side by side instead of stacking. A day that
+            // is already full starts the new one at 08:00 rather than creating an empty period
+            // (from === to), which normalization would drop without telling anyone.
+            const lastEnd = bands.reduce((max, band) => Math.max(max, Number(band.to) || 0), 0);
+            const start = bands.length && lastEnd > 0 && lastEnd < MINUTES_PER_DAY ? lastEnd : 8 * 60;
+            const end = Math.min(MINUTES_PER_DAY, start + 120);
+            bands.push({
+                from: Math.round(start),
+                to: Math.round(end > start ? end : start + 60),
+                headwayMin: 10,
+                legKey: null
+            });
             current.service.peakBands = bands;
             ui.refresh();
         } else if (act === 'remove-peak-band') {
-            current.service.peakBands.splice(Number(target.dataset.index), 1);
+            const bands = Array.isArray(current.service.peakBands) ? current.service.peakBands.slice() : [];
+            const index = Number(target.dataset.index);
+            if (Number.isInteger(index) && index >= 0 && index < bands.length) {
+                bands.splice(index, 1);
+                current.service.peakBands = bands;
+            }
             ui.refresh();
         } else if (act === 'clear-peak-bands') {
             current.service.peakBands = [];
@@ -310,10 +339,15 @@ export function openScheduleEditor(preselect = null, options = {}) {
                 svc.spanEndOpen = true;
                 svc.span = [svc.span[0], null];
             } else {
-                const minutes = timeToMinutes(raw);
-                if (!Number.isFinite(minutes)) return;
+                const clock = timeToMinutes(raw);
+                if (!Number.isFinite(clock)) return;
+                const start = Number(svc.span[0]);
+                // An end EARLIER than the start is the next morning: 05:00 to 01:00 is 05:00 to 25:00,
+                // one service day that runs past midnight. Only an END EQUAL TO THE START is invalid,
+                // and it is stored as typed so the validation error can name it instead of the box
+                // silently snapping to some other day.
                 svc.spanEndOpen = false;
-                svc.span = [svc.span[0], minutes];
+                svc.span = [start, clock < start ? clock + MINUTES_PER_DAY : clock];
             }
         } else if (field === 'headway') {
             svc.headwayMin = Math.max(MIN_HEADWAY_MIN, Number(event.target.value) || MIN_HEADWAY_MIN);
@@ -575,6 +609,14 @@ function renderSchedule(draft) {
     // the draft itself stays untouched until the planner changes a field.
     const svc = normalizeService(current.service);
     const view = svc;
+    // The two span boxes show what the planner typed, not the normalized fallback: a day typed as
+    // 05:00-05:00 must stay on screen for the validation error to make sense. Everything else reads
+    // the normalized `svc`.
+    const rawSpan = Array.isArray(current.service.span) ? current.service.span : null;
+    const spanStart = rawSpan && Number.isFinite(Number(rawSpan[0])) ? Number(rawSpan[0]) : view.span[0];
+    const spanEndRaw = rawSpan && rawSpan[1] != null && Number.isFinite(Number(rawSpan[1]))
+        ? Number(rawSpan[1])
+        : (current.service.spanEndOpen ? null : view.span[1]);
     const vehicles = state.vehicleLibrary || [];
 
     // Travel time per link, from routeProfile so the editor and the preview cannot disagree.
@@ -632,10 +674,15 @@ function renderSchedule(draft) {
         seenLegs.add(key);
         legChoices.push({ key, label: `${row.fromName} → ${row.toName}` });
     }
-    const peakBandRows = (view.peakBands || []).map((band, i) => `
+    // Rows come from the DRAFT array, never from the normalized copy the numbers use. The change
+    // handler writes `peakBands[index]`, so the index on screen must be the index in the array that is
+    // written: drawing the normalized (sorted, invalid-dropped) copy is what made a second period
+    // edit the wrong band and ✕ delete the wrong row.
+    const draftPeakBands = Array.isArray(current.service.peakBands) ? current.service.peakBands : [];
+    const peakBandRows = draftPeakBands.map((band, i) => `
         <tr>
-            <td><input type="time" step="900" value="${minutesToTime(band.from)}" data-field="peak-band" data-index="${i}" data-prop="from"></td>
-            <td><input type="time" step="900" value="${minutesToTime(band.to)}" data-field="peak-band" data-index="${i}" data-prop="to"></td>
+            <td><input type="time" step="900" value="${clockOfDay(band.from)}" data-field="peak-band" data-index="${i}" data-prop="from">${spanEndSuffix(band.from)}</td>
+            <td><input type="time" step="900" value="${clockOfDay(band.to)}" data-field="peak-band" data-index="${i}" data-prop="to">${spanEndSuffix(band.to)}</td>
             <td>
                 <select data-field="peak-band" data-index="${i}" data-prop="legKey">
                     <option value="" ${!band.legKey ? 'selected' : ''}>Whole route</option>
@@ -743,9 +790,9 @@ function renderSchedule(draft) {
             ${svc.mode === 'basic' ? `
                 <div class="editor-btn-row">
                     <label class="field-label">Start of first shift</label>
-                    <input type="time" step="900" value="${minutesToTime(view.span[0])}" data-field="span-from">
+                    <input type="time" step="900" value="${minutesToTime(spanStart)}" data-field="span-from">
                     <label class="field-label">End of the last shift</label>
-                    <input type="time" step="900" value="${view.spanEndOpen ? '' : minutesToTime(view.span[1])}" data-field="span-to" placeholder="${view.spanEndOpen && derivedEnd != null ? `${minutesToTime(derivedEnd)} from shift rules` : 'from shift rules'}">
+                    <input type="time" step="900" value="${spanEndRaw == null ? '' : clockOfDay(spanEndRaw)}" data-field="span-to" placeholder="${view.spanEndOpen && derivedEnd != null ? `${clockOfDay(derivedEnd)} from shift rules` : 'from shift rules'}"><span class="hint small">${spanEndRaw == null ? '' : spanEndSuffix(spanEndRaw)}</span>
                     ${view.spanEndOpen ? '' : '<button class="mini-btn" data-act="clear-end" title="Let the shift rules set the end of the day">↺ derive</button>'}
                 </div>
                 <div class="hint small">
@@ -776,7 +823,7 @@ function renderSchedule(draft) {
                     and the other direction are allowed to be less frequent. That is what a peak period is for. The
                     base interval still applies outside every period.
                 </div>
-                ${(view.peakBands || []).length ? `
+                ${draftPeakBands.length ? `
                 <table class="block-table">
                     <thead><tr><th>From</th><th>To</th><th>Focus segment</th><th>Every</th><th></th></tr></thead>
                     <tbody>${peakBandRows}</tbody>
@@ -784,14 +831,14 @@ function renderSchedule(draft) {
                 ${peakReadout ? `<div class="hint small" style="border-left:3px solid #0d6efd;padding-left:8px;">${peakReadout}</div>` : ''}
                 <div class="editor-btn-row">
                     <button class="mini-btn" data-act="add-peak-band">＋ Add period</button>
-                    ${(view.peakBands || []).length ? '<button class="mini-btn danger" data-act="clear-peak-bands">Clear periods</button>' : ''}
+                    ${draftPeakBands.length ? '<button class="mini-btn danger" data-act="clear-peak-bands">Clear periods</button>' : ''}
                 </div>
             ` : `
                 <div class="editor-btn-row">
                     <label class="field-label">First departure</label>
                     <input type="time" step="900" value="${minutesToTime(view.span[0])}" data-field="span-from">
                     <label class="field-label">Last arrival</label>
-                    <input type="time" step="900" value="${minutesToTime(view.span[1])}" data-field="span-to">
+                    <input type="time" step="900" value="${spanEndRaw == null ? '' : clockOfDay(spanEndRaw)}" data-field="span-to"><span class="hint small">${spanEndRaw == null ? '' : spanEndSuffix(spanEndRaw)}</span>
                 </div>
                 <div class="editor-col-title" style="margin-top:10px;">Departure times from the first stop</div>
                 <textarea data-field="timetable" rows="3" style="width:100%;font-family:monospace;"

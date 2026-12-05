@@ -45,14 +45,15 @@ has run untagged builds since `d6ae36d`, so tagging is an owner decision that ha
 **Gates on this tree.** These are the last recorded runs; the browser counts are the harness's own
 numbers and were not re-run while the documentation was reconciled:
 
-- `devtests.html` **227/0** — the authority for model behaviour, and it pins the golden accessor
-  digests. Run it in a real browser before believing any count.
+- `devtests.html` **228/0** — the authority for model behaviour, and it pins the golden accessor
+  digests (including an overnight 05:00-01:00 service day). Run it in a real browser before believing any count.
 - `devtests-departures.html` **30/30**, `devtests-animation-panel.html` **11/11**.
 - `node dev/verify.mjs` **100/100 parsed · 89 linked · 11 browser-only · 0 broken**.
 - `node --import ./dev/register.mjs dev/checks.mjs` **16/16** model invariants.
-- `node --import ./dev/register.mjs dev/checks/duties.mjs` **73/73** — the shift planner, including
+- `node --import ./dev/register.mjs dev/checks/duties.mjs` **74/74** — the shift planner, including
   the staggered waves (a 3-bus 14-hour day; an 18-hour day at 40 and 50 buses, all worked, none
-  spanning the day, every duty legal, the shared grid smooth across the handover), including
+  spanning the day, every duty legal, the shared grid smooth across the handover), an overnight day
+  whose post-midnight departures chain into legal duties and whose span survives a reload, including
   two checks against the whole baseline workspace, the default ONE bus naming the departures it
   cannot drive, the mid-run meal cut, the shift cut that takes the
   window leaving the least daytime service unserved (not the one nearest noon), the
@@ -143,6 +144,25 @@ worked, and an 18-hour day with 40 and 50 buses as 40/40 and 50/50 duties over t
 duty legal (longest 505 min), no bus spanning the day and the shared grid smooth (gaps 5-11 and 4-5).
 Route 226 as a Basic 4-bus day: departures 05:15 to 19:19, every duty 418 min. A fleet that cannot
 reach across the day leaves real `fleetShiftHoles`, named in the report, rather than a fabricated bus.
+
+**A service day may run past midnight** (owner, 2026-12-05). 05:00 to 01:00 is ONE day: the span is
+STORED IN MINUTES PAST MIDNIGHT (`[300, 1500]`), an end earlier than the start is the next morning,
+and the whole day is capped at 24 hours. `clampSpan()` wraps an earlier clock onto the next day and
+never past `start + 1440`; `normalizeDepartureList()`, the departure records and `departureSlotOf()`
+accept up to `MAX_SPAN_END` (two days) instead of 1440; `basicEffectiveSpan()` caps a derived end at
+`start + 24 h`; `validateService()` refuses an end EQUAL to the start and a day over 24 hours using
+the RAW values (normalization would otherwise swallow them); `waitWeight()` folds a post-midnight
+departure back into the day's clock. The editor shows the end as the clock a passenger reads
+(`clockOfDay()` in demandProfiles.js) with a `(+1d)` marker, the timetable box turns `00:15` after
+`23:45` into 1455 instead of going backwards, and the service read-out says "00:32 next day". The
+duty engine needs no change: 1440+ minutes are ordinary minutes, and a run at 1485 is an afternoon
+run that ends at 25:xxx.
+
+**A service day's periods are edited against the DRAFT array, never the normalized copy.** The peak
+intervals panel draws its rows from `current.service.peakBands`; `normalizeService()` sorts and drops
+invalid rows, so drawing those while the change handler wrote by index made a second period edit the
+wrong band and ✕ delete the wrong row. "Add period" starts where the last one ended and never
+creates a zero-length period.
 
 **A block is NEVER split between duties without a relief stop** (owner, 2026-12-06, reversing the
 same-day shared-driver reading). With no designated relief point, one block is one VEHICLE and one

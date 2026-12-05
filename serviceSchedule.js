@@ -105,9 +105,18 @@ export function primaryEndBoundary(route) {
     return best;
 }
 
+// A service day may run past midnight: 05:00 to 01:00 means the next morning, i.e. 05:00 to 25:00
+// in minutes. The end is therefore allowed above 1440 (up to two days), an end EARLIER than the start
+// is wrapped onto the next day, and the whole day is capped at 24 hours. An end EQUAL to the start is
+// left as it is - a zero-length day is invalid, and `validateService()` says so on the raw values
+// instead of quietly replacing it with a default.
+export const MAX_SPAN_END = MINUTES_PER_DAY * 2;
+
 function clampSpan(from, to) {
     const f = Math.max(0, Math.min(MINUTES_PER_DAY, Number.isFinite(from) ? from : DEFAULT_SERVICE_SPAN[0]));
-    const t = Math.max(0, Math.min(MINUTES_PER_DAY, Number.isFinite(to) ? to : DEFAULT_SERVICE_SPAN[1]));
+    let t = Math.max(0, Math.min(MAX_SPAN_END, Number.isFinite(to) ? to : DEFAULT_SERVICE_SPAN[1]));
+    if (t < f) t += MINUTES_PER_DAY;
+    t = Math.min(t, f + MINUTES_PER_DAY);
     return [Math.floor(f), Math.ceil(t)];
 }
 
@@ -121,7 +130,7 @@ function normalizeDepartureList(list) {
     for (const raw of list) {
         const n = typeof raw === 'number' ? raw : timeToMinutes(raw);
         if (!Number.isFinite(n)) continue;
-        const minute = Math.round(Math.max(0, Math.min(MINUTES_PER_DAY, n)));
+        const minute = Math.round(Math.max(0, Math.min(MAX_SPAN_END, n)));
         if (seen.has(minute)) continue;
         seen.add(minute);
         out.push(minute);
@@ -145,7 +154,7 @@ function normalizeDepartureRecords(svc) {
         const raw = rawDepartures[i];
         const n = typeof raw === 'number' ? raw : timeToMinutes(raw);
         if (!Number.isFinite(n)) continue;
-        const minute = Math.round(Math.max(0, Math.min(MINUTES_PER_DAY, n)));
+        const minute = Math.round(Math.max(0, Math.min(MAX_SPAN_END, n)));
         records.push({
             minute,
             start: boundaryId(rawStarts[i]),
@@ -186,7 +195,7 @@ export function departureSlotOf(timeAtStop, offsetMinutes) {
     const n = typeof timeAtStop === 'number' ? timeAtStop : timeToMinutes(timeAtStop);
     const offset = Number(offsetMinutes);
     if (!Number.isFinite(n) || !Number.isFinite(offset)) return null;
-    return Math.round(Math.max(0, Math.min(MINUTES_PER_DAY, n - offset)));
+    return Math.round(Math.max(0, Math.min(MAX_SPAN_END, n - offset)));
 }
 
 export function timeAtStopOf(slot, offsetMinutes) {
@@ -260,8 +269,10 @@ export function normalizeService(raw) {
     if (Array.isArray(svc.headwayBands)) {
         for (const raw of svc.headwayBands) {
             if (!raw || typeof raw !== 'object') continue;
-            const from = Math.round(Math.max(0, Math.min(MINUTES_PER_DAY, Number(raw.from))));
-            const to = Math.round(Math.max(0, Math.min(MINUTES_PER_DAY, Number(raw.to))));
+            // A band sits inside the service day, which may itself run past midnight, so its minutes
+            // may too (a 23:30-00:30 peak on a 05:00-01:00 day is 1410-1470).
+            const from = Math.round(Math.max(0, Math.min(MAX_SPAN_END, Number(raw.from))));
+            const to = Math.round(Math.max(0, Math.min(MAX_SPAN_END, Number(raw.to))));
             const h = Number(raw.headwayMin);
             if (!Number.isFinite(from) || !Number.isFinite(to) || !(to > from)) continue;
             if (!Number.isFinite(h) || h < MIN_HEADWAY_MIN) continue;
@@ -278,8 +289,8 @@ export function normalizeService(raw) {
     if (Array.isArray(svc.peakBands)) {
         for (const raw of svc.peakBands) {
             if (!raw || typeof raw !== 'object') continue;
-            const from = Math.round(Math.max(0, Math.min(MINUTES_PER_DAY, Number(raw.from))));
-            const to = Math.round(Math.max(0, Math.min(MINUTES_PER_DAY, Number(raw.to))));
+            const from = Math.round(Math.max(0, Math.min(MAX_SPAN_END, Number(raw.from))));
+            const to = Math.round(Math.max(0, Math.min(MAX_SPAN_END, Number(raw.to))));
             const h = Number(raw.headwayMin);
             if (!Number.isFinite(from) || !Number.isFinite(to) || !(to > from)) continue;
             if (!Number.isFinite(h) || h < MIN_HEADWAY_MIN) continue;
@@ -378,7 +389,7 @@ function basicEffectiveSpan(service, context = {}) {
     const latestBandEnd = svc.peakBands.length ? Math.max(...svc.peakBands.map(band => band.to)) : 0;
     const wallEnd = start + wall;
     const end = Math.max(wallEnd, latestBandEnd);
-    return [start, Math.min(MINUTES_PER_DAY, end)];
+    return [start, Math.min(start + MINUTES_PER_DAY, end)];
 }
 
 function basicTargetHeadway(service, minute, baseHeadway) {
@@ -531,6 +542,9 @@ function staggeredDepartures(plan, cycleMinutes, service) {
             if (at < hand.start - 1e-9) continue;
             if (at + cycle > hand.end + 1e-9) continue;
             if (hand.freeAt > at + 1e-9) continue;
+            // Balanced by turns first, then the window that ends soonest. Balancing first matters:
+            // preferring the earliest window outright let a slot near the service end go unserved
+            // when the only bus that could take it was already out.
             if (!best || hand.runs < best.runs || (hand.runs === best.runs && hand.end < best.end)) best = hand;
         }
         if (best) {
@@ -594,7 +608,8 @@ export function basicPlan(service, context = {}) {
     // genuinely needs several staggered shifts is planned from windows.
     const out = plan.staggered && cycle > 0
         ? staggeredDepartures(plan, cycle, svc)
-        : uniformBasicDepartures(svc, span, base);    return {
+        : uniformBasicDepartures(svc, span, base);
+    return {
         span,
         departures: out,
         baseHeadway: base,
@@ -716,25 +731,34 @@ export function expandDepartures(service, context = {}) {
     };
 }
 
-// E[wait] = Σ gap² / (2 × span) over gaps that tile the span. For perfectly regular
-// service this is exactly headway/2; irregular service scores worse, correctly.
+// E[wait] = Σ gap² / (2 × T) over the gaps BETWEEN SUCCESSIVE DEPARTURES, with T = last − first.
+// For perfectly regular service this is exactly headway/2; irregular service scores worse, correctly.
+//
+// The dead time between the last departure and the end of the span is NOT one of those gaps (owner,
+// 2026-12-05). The span ends at the last ARRIVAL, so on a long day that is hours after the last
+// departure: counting it as one giant gap is what made a Basic 50-bus 18-hour day report a 26-min
+// average wait beside a 9-min worst gap - an average can never exceed the worst gap it is built
+// from. `gapStats()` (the panel's Worst gap) already measures departure-to-departure, and the two
+// figures sit in the same strip, so they must share one frame.
 export function expectedWaitMinutes(departures, span) {
-    const list = Array.isArray(departures) ? departures.slice().sort((a, b) => a - b) : [];
-    if (!list.length) return null;
-    const from = Number.isFinite(span && span[0]) ? span[0] : list[0];
-    const to = Number.isFinite(span && span[1]) ? span[1] : list[list.length - 1];
-    const spanLength = to - from;
+    const from = Number.isFinite(span && span[0]) ? span[0] : -Infinity;
+    const to = Number.isFinite(span && span[1]) ? span[1] : Infinity;
+    const list = (Array.isArray(departures) ? departures : [])
+        .map(Number)
+        .filter(d => Number.isFinite(d) && d >= from && d <= to)
+        .sort((a, b) => a - b);
+    if (list.length < 2) return null;
+    const first = list[0];
+    const last = list[list.length - 1];
+    const spanLength = last - first;
     if (!(spanLength > 0)) return null;
     let sumSquares = 0;
-    let prev = from;
+    let prev = first;
     for (const d of list) {
-        const cur = Math.max(from, Math.min(to, d));
-        const gap = cur - prev;
+        const gap = d - prev;
         sumSquares += gap * gap;
-        prev = Math.max(prev, cur);
+        prev = d;
     }
-    const tail = to - prev;
-    sumSquares += tail * tail;
     return sumSquares / (2 * spanLength);
 }
 
@@ -760,6 +784,9 @@ export function waitWeight(departures, { startMin = 0, lengthMin = MINUTES_PER_D
     const list = (Array.isArray(departures) ? departures : [])
         .map(Number)
         .filter(d => Number.isFinite(d) && d >= 0)
+        // An overnight service schedules 01:00 as 1500 minutes. To a rider it is one o'clock, so it
+        // belongs in the day's own window at 60: a departure past midnight is wrapped into [0, 1440).
+        .map(d => d >= MINUTES_PER_DAY ? d - MINUTES_PER_DAY : d)
         .sort((x, y) => x - y);
     if (!list.length) return 0;
 
@@ -869,6 +896,23 @@ export function validateService(service, context = {}) {
         errors.push(`unknown mode "${service && service.mode}"`);
     }
     if (!(svc.span[1] > svc.span[0])) errors.push('service span is empty');
+    // The RAW values, before clamping: an end equal to the start is a zero-length day and a day over
+    // 24 hours is a multi-day timetable — both are refused here, because normalization would
+    // otherwise replace them with the default day and the planner would never be told.
+    const rawSpan = Array.isArray(service && service.span) ? service.span : null;
+    if (rawSpan && rawSpan[1] != null && !(service && service.spanEndOpen === true)) {
+        const rawFrom = Number(rawSpan[0]);
+        const rawTo = Number(rawSpan[1]);
+        if (Number.isFinite(rawFrom) && Number.isFinite(rawTo)) {
+            if (rawTo === rawFrom) errors.push('the service end must be a different time from its start');
+            const length = rawTo > rawFrom
+                ? rawTo - rawFrom
+                : (rawTo === rawFrom ? 0 : rawTo + MINUTES_PER_DAY - rawFrom);
+            if (length > MINUTES_PER_DAY + 1e-9) {
+                errors.push('a service day cannot be longer than 24 hours (the latest end is the start time again)');
+            }
+        }
+    }
     if (svc.mode === 'headway') {
         if (svc.headwayBands.length) {
             for (const [i, band] of svc.headwayBands.entries()) {

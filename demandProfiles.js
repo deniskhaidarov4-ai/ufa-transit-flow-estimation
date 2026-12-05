@@ -62,6 +62,23 @@ export function minutesToTime(value) {
 
 // Snap to the nearest slot boundary. 08:53 snaps forward to 09:00 (8 of 15 minutes
 // past the 08:45 grid line, so 09:00 is nearer); 08:52 snaps back to 08:45.
+// The clock a minute reads as on a real timetable. `minutesToTime` keeps the arithmetic (24:00 is a
+// legitimate model minute and 25:00 is past midnight), while a service day that runs past midnight
+// needs the time a passenger sees: 1500 minutes is 01:00, the next morning.
+export function clockOfDay(value) {
+    const n = Math.round(Number(value));
+    if (!Number.isFinite(n)) return '--:--';
+    const wrapped = ((n % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY;
+    return minutesToTime(wrapped);
+}
+
+// How many days past the first one a minute falls (0 for a normal clock time, 1 for 01:00 next day).
+export function dayOffsetOf(value) {
+    const n = Math.round(Number(value));
+    if (!Number.isFinite(n)) return 0;
+    return Math.floor(n / MINUTES_PER_DAY);
+}
+
 export function snapMinutes(value) {
     const n = Number(value);
     if (!Number.isFinite(n)) return NaN;

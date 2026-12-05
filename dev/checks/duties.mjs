@@ -30,7 +30,7 @@ registerHooks(await import('../cdnstub.mjs'));
 const { state } = await import('../../state.js');
 const { applyHydratedWorkspace } = await import('../../hydration.js');
 const { assignBlocks, buildDuties, dutyReport, dutyRuleTable, normalizeRules, insertGeneratedResetStands, splitBlocksForRelief, cutRunsForShiftClock, DEFAULT_DUTY_RULES } = await import('../../duties.js');
-const { basicPlan } = await import('../../serviceSchedule.js');
+const { basicPlan, normalizeService, expandDepartures } = await import('../../serviceSchedule.js');
 
 const results = [];
 function check(name, fn) {
@@ -1015,6 +1015,41 @@ check('an 18-hour day splits a big fleet into overlapping waves: every bus works
             notes.push(`${fleet}/${fleet} buses over ${report.fleetShifts.length} waves, longest duty ${longest} min, gaps ${narrowest}-${widest}`);
         }
         return notes.join('; ');
+    });
+});
+
+check('an overnight service day plans past midnight, and the span survives a reload', () => {
+    return withFixture(TIMES, () => {
+        // 05:00 to 02:00 the next morning on a 75-min loop. 1440 is 24:00 and 1485 is 24:45: those
+        // departures are ordinary runs of the same service day, not entries that wrap onto the
+        // previous morning or fall outside a 24:00 ceiling. The span is stored in minutes past
+        // midnight, so reloading it must not shorten the day back to 24:00.
+        const service = {
+            mode: 'timetable', fleetSize: 3, span: [300, 1560], spanEndOpen: false,
+            departures: [300, 1440, 1485]
+        };
+        const report = dutyReport(loopRoute(), service, { ...RULES, reliefStops: [] });
+        assert.equal(report.unservedDepartures.length, 0,
+            `every overnight departure must be driven: ${report.unservedDepartures.slice(0, 6)}`);
+        assert.equal(report.runs.length, 3, `three departures, three runs, got ${report.runs.length}`);
+        const latest = Math.max(...report.runs.map(run => Number(run.endMinute)));
+        assert.ok(latest > 1440, `the last run must finish after midnight, got ${latest}`);
+        assert.ok(latest <= 1560, `the last run must finish inside the declared day, got ${latest}`);
+        assert.ok(report.duties.every(duty => (duty.parts || []).length > 0), 'no duty may be empty');
+        assert.ok(report.duties.every(duty => (Number(duty.shiftMin) || 0) <= 600),
+            `every overnight shift must be legal, longest ${Math.max(...report.duties.map(d => Math.round(d.shiftMin)))}`);
+        assert.ok(report.ok, reasonsOf(report));
+        // A headway day over the same span expands to departures after 24:00, and its last arrival
+        // is the span end rather than a 24:00 clamp.
+        const nightly = normalizeService({ mode: 'headway', headwayMin: 15, span: [300, 60], vehicleId: 'v' });
+        assert.equal(JSON.stringify(nightly.span), '[300,1500]', '05:00-01:00 is one day that ends at 25:00');
+        const list = expandDepartures(nightly).out;
+        assert.ok(list.some(minute => minute >= 1440), `a 01:00 service must schedule after midnight: ${list.slice(-3)}`);
+        // Reload through JSON, exactly as a workspace does.
+        const back = normalizeService(JSON.parse(JSON.stringify(service)));
+        assert.equal(JSON.stringify(back.span), '[300,1560]', `the span must survive a reload, got ${JSON.stringify(back.span)}`);
+        assert.equal(JSON.stringify(back.departures), '[300,1440,1485]', `the departures must survive a reload, got ${JSON.stringify(back.departures)}`);
+        return `05:00-02:00 next day: ${report.duties.length} duties, last run ends ${latest}, ${list.filter(m => m >= 1440).length} departures after 24:00`;
     });
 });
 

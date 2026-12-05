@@ -1960,7 +1960,39 @@ check('service', 'waiting time is computed from the departures, not assumed', ()
     const regular = expectedWaitMinutes([0, 10, 20, 30, 40, 50], [0, 60]);
     const bunched = expectedWaitMinutes([0, 5, 10, 15, 20, 50], [0, 60]);
     assert(bunched > regular + 1, `bunched ${bunched} must wait longer than regular ${regular}`);
+    // The dead time after the LAST departure is not a gap between buses: the span ends at the last
+    // arrival, hours later on a long day. Counting it made a Basic 50-bus 18-hour day print a 26-min
+    // average wait beside a 9-min worst gap, which cannot happen for an average over those gaps.
+    const gapsOnly = expectedWaitMinutes([420, 432, 445, 470], [420, 1380]);
+    assert(close(gapsOnly, 9.38, 0.01), `wait over 12/13/25-min gaps = ${gapsOnly}`);
+    assert(expectedWaitMinutes([420], [420, 1380]) === null, 'one departure is no interval at all, not a wait');
     return `regular ${regular.toFixed(1)} min vs bunched ${bunched.toFixed(1)} min`;
+});
+
+check('service', 'an overnight service day runs past midnight', () => {
+    // 05:00 to 01:00 is ONE day that passes midnight: 05:00 to 25:00 in minutes, not a backwards
+    // span and not a day that stops at 24:00. Buses leave after 24:00 and the last arrival is 25:45.
+    const overnight = normalizeService({ mode: 'headway', headwayMin: 15, span: [300, 60], vehicleId: 'v' });
+    assert(JSON.stringify(overnight.span) === '[300,1500]', `05:00-01:00 must be 300..1500, got ${JSON.stringify(overnight.span)}`);
+    const list = expandDepartures(overnight).out;
+    const afterMidnight = list.filter(minute => minute >= 1440);
+    assert(afterMidnight.length > 0, `an overnight day must schedule after 24:00: ${JSON.stringify(list.slice(-4))}`);
+    assert(afterMidnight.every(minute => minute < 1500), `no departure may sit past the last arrival: ${JSON.stringify(afterMidnight)}`);
+    assert(list[0] === 300 && list[list.length - 1] === 1485, `departures ${list[0]}..${list[list.length - 1]}`);
+    // The span is stored in minutes past midnight, so a reload must not shorten it back to 24:00.
+    const reloaded = normalizeService(JSON.parse(JSON.stringify(overnight)));
+    assert(JSON.stringify(reloaded.span) === '[300,1500]', `overnight span must survive a reload, got ${JSON.stringify(reloaded.span)}`);
+    assert(JSON.stringify(reloaded.departures) === JSON.stringify(overnight.departures), 'the departure list must survive a reload');
+    // A zero-length day and a day longer than 24 hours are both refused, by the RAW values.
+    const zero = validateService({ mode: 'headway', headwayMin: 15, span: [300, 300], vehicleId: 'v' });
+    assert(zero.errors.some(e => /must be a different time/.test(e)), `05:00-05:00 must be refused: ${zero.errors.join(' | ')}`);
+    const tooLong = validateService({ mode: 'headway', headwayMin: 15, span: [0, 1500], vehicleId: 'v' });
+    assert(tooLong.errors.some(e => /longer than 24 hours/.test(e)), `a 25-hour day must be refused: ${tooLong.errors.join(' | ')}`);
+    assert(!tooLong.errors.some(e => /must be a different time/.test(e)), 'the 24-hour refusal is not the equal-end one');
+    // A full 24 hours IS allowed: the latest legal end is the start time again, the next day.
+    const full = normalizeService({ mode: 'headway', headwayMin: 60, span: [0, 1440], vehicleId: 'v' });
+    assert(JSON.stringify(full.span) === '[0,1440]', `a 24-hour day must be kept, got ${JSON.stringify(full.span)}`);
+    return `05:00-01:00 → ${list.length} departures, ${afterMidnight.length} after 24:00, last ${list[list.length - 1]}`;
 });
 
 check('service', 'validation catches what the editor must block', () => {
