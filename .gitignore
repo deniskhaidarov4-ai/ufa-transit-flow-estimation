@@ -38,3 +38,10 @@ dev/_*.mjs
 dev/_out*.txt
 dev/generate_synthetic.py
 dev/*.tmp
+
+# Agent scratch space: local tool settings, copied browser profiles, captured output and
+# one-off probe modules. Never source, never published.
+.kilo/
+.playwright-mcp/
+out.txt
+dev/tmp_*.mjs

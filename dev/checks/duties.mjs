@@ -30,6 +30,7 @@ registerHooks(await import('../cdnstub.mjs'));
 const { state } = await import('../../state.js');
 const { applyHydratedWorkspace } = await import('../../hydration.js');
 const { assignBlocks, buildDuties, dutyReport, dutyRuleTable, normalizeRules, insertGeneratedResetStands, splitBlocksForRelief, cutRunsForShiftClock, DEFAULT_DUTY_RULES } = await import('../../duties.js');
+const { basicPlan } = await import('../../serviceSchedule.js');
 
 const results = [];
 function check(name, fn) {
@@ -943,37 +944,77 @@ check('a fleet larger than the day needs is worked, not parked', () => {
     });
 });
 
-check('a Basic fleet is staggered: first duty opens the day, last one closes it, none spans it', () => {
+check('a Basic fleet is staggered in waves: first duty opens the day, last one closes it, none spans it', () => {
     return withFixture(TIMES, () => {
-        // A 14-hour service on THREE buses, each limited to a shift of 600 + 30 min. The owner's
-        // rule (2026-12-06): the first duty takes the very first departure, the last duty ends at the
-        // service end, and the rest are laid between them - so no bus is out from 06:00 to 20:00 and
-        // the headway comes from how many of those windows are open at each minute.
+        // A 14-hour service on THREE buses, no relief stop, a legal day of min(600 shift, 540 driving)
+        // = 540. The owner's rule (2026-12-06): the day splits into ceil(840/540) = 2 waves of one
+        // legal shift each, the first opening the day and the last closing it, and the three buses are
+        // dealt across them (2 + 1) - so no bus is out from 06:00 to 20:00 and each wave runs at
+        // cycle / its own buses.
         const span = [360, 1200];
-        // No relief point: one block is one bus AND one driver's day, so the count below is the
-        // staggered window count, not a driver change on the same bus.
         const report = dutyReport(loopRoute(), { mode: 'basic', fleetSize: 3, span, spanEndOpen: false, peakBands: [] },
             { ...RULES, reliefStops: [] });
-        assert.equal(report.fleetShifts.length, 3, `one window per bus, got ${report.fleetShifts.length}`);
-        assert.equal(report.fleetShifts[0].start, span[0], 'the first duty opens at the first service minute');
-        assert.equal(report.fleetShifts[2].end, span[1], 'the last duty ends at the service end');
+        assert.equal(report.fleetShifts.length, 2, `two staggered waves, got ${report.fleetShifts.length}`);
+        assert.equal(report.fleetShifts[0].start, span[0], 'the first wave opens at the first service minute');
+        assert.equal(report.fleetShifts[1].end, span[1], 'the last wave ends at the service end');
+        assert.ok(report.fleetShifts.every(shift => shift.end - shift.start <= 540),
+            `every wave is one legal shift: ${JSON.stringify(report.fleetShifts)}`);
         assert.equal(report.unservedDepartures.length, 0, 'a staggered timetable must be driveable: ' + report.unservedDepartures.join(','));
-        assert.ok(report.duties.length >= 2, `the day needs more than one duty, got ${report.duties.length}`);
+        assert.equal(report.duties.length, 3, `every bus in the fleet must work, got ${report.duties.length} duties`);
         const longest = Math.max(...report.duties.map(duty => Number(duty.shiftMin) || 0));
-        assert.ok(longest <= 630, `no duty may exceed the 600+30-min shift ceiling, longest ${longest}`);
+        assert.ok(longest <= 540, `no duty may exceed the 540-min legal shift, longest ${longest}`);
         assert.ok(longest < span[1] - span[0], `no duty may span the whole service day, longest ${longest}`);
+        // Both waves carry work: the early one before the second opens, the late one after the first
+        // closes.
         const runStarts = report.runs.map(run => run.startMinute).sort((a, b) => a - b);
-        const gaps = runStarts.slice(1).map((minute, index) => minute - runStarts[index]).filter(gap => gap > 0);
-        // Dense where all three windows overlap (from the last window's start until the first ends),
-        // sparse once only one bus is still out.
-        const inOverlap = gaps.filter((gap, index) => runStarts[index] >= 570 && runStarts[index] < 900);
-        const atEdge = gaps.filter((gap, index) => runStarts[index] < 465);
-        const median = (list) => list.slice().sort((a, b) => a - b)[Math.floor(list.length / 2)];
-        assert.ok(inOverlap.length && atEdge.length, 'the day must have both an overlap and an edge');
-        assert.ok(median(inOverlap) < median(atEdge),
-            `the overlap must be denser than the edge (${median(inOverlap)} vs ${median(atEdge)})`);
+        assert.ok(runStarts[0] === span[0], `the day starts with the first wave, got ${runStarts[0]}`);
+        assert.ok(runStarts.some(minute => minute < 660), 'the early wave drives before the late one opens');
+        assert.ok(runStarts.some(minute => minute >= 900), 'the late wave drives after the early one closes');
         assert.equal(report.duties.length, report.blocks.length, 'one block, one duty');
-        return `${report.duties.length} staggered duties ${report.fleetShifts.map(s => s.start + '-' + s.end).join(' ')}, headway ${median(inOverlap)} in the overlap vs ${median(atEdge)} at the edge`;
+        return `${report.duties.length} buses over ${report.fleetShifts.length} waves ${report.fleetShifts.map(s => s.start + '-' + s.end).join(' ')}, longest duty ${longest} min`;
+    });
+});
+
+check('an 18-hour day splits a big fleet into overlapping waves: every bus works, none spans the day', () => {
+    return withFixture(TIMES, () => {
+        // 05:00-23:00 with no relief stop: one legal shift (600 min + the meal) cannot cover 18 hours,
+        // so the day is split into overlapping waves on ONE shared departure grid. Every bus of the
+        // fleet must be worked (40/40 and 50/50), no bus may cover the whole day, and every duty must
+        // be inside the statutory limits. The grid keeps the interval smooth across a handover - a
+        // dropped slot may double it, never quadruple it.
+        const span = [300, 1380];
+        const notes = [];
+        for (const fleet of [40, 50]) {
+            const service = { mode: 'basic', fleetSize: fleet, span, spanEndOpen: false, peakBands: [] };
+            const report = dutyReport(loopRoute(), service, { ...RULES, reliefStops: [] });
+            assert.equal(report.unservedDepartures.length, 0,
+                `${fleet} buses must drive every departure, ${report.unservedDepartures.length} unserved: ${report.unservedDepartures.slice(0, 6)}`);
+            assert.equal(report.duties.length, fleet, `${fleet} buses must all work, got ${report.duties.length} duties`);
+            assert.equal(report.blocks.length, fleet, `one block per bus, got ${report.blocks.length}`);
+            assert.equal(report.vehicles, fleet, `the fleet must be kept, got ${report.vehicles} vehicles`);
+            assert.ok(report.duties.every(duty => (duty.parts || []).length > 0), 'no bus may be left in the garage');
+            const longest = Math.max(...report.duties.map(duty => Number(duty.shiftMin) || 0));
+            assert.ok(longest <= 600, `every shift must be legal, longest ${longest} min`);
+            const driving = Math.max(...report.duties.map(duty => Number(duty.drivingMin) || 0));
+            assert.ok(driving <= 540, `every driving day must be legal, longest ${driving} min`);
+            assert.ok(longest < span[1] - span[0], `no bus may cover the whole 18-hour day, longest ${longest} min`);
+            assert.ok(report.fleetShifts.length >= 2, `an 18-hour day needs waves, got ${report.fleetShifts.length}`);
+            assert.equal(report.fleetShifts[0].start, span[0], 'the first wave opens the day');
+            assert.equal(report.fleetShifts[report.fleetShifts.length - 1].end, span[1], 'the last wave closes it');
+            assert.ok(report.fleetShifts.every(shift => shift.end - shift.start <= 600), 'every wave is one legal shift');
+            // The generated timetable itself: one shared grid across the whole day, so the interval
+            // rises at most to a multiple of itself where a wave ends, never to a handover hole.
+            const plan = basicPlan(service, { cycleMinutes: 75, rules: { ...RULES, reliefStops: [] } });
+            assert.equal(plan.shifts[0].start, span[0], 'the grid starts with the first wave');
+            assert.equal(plan.shifts[plan.shifts.length - 1].end, span[1], 'and runs to the service end');
+            const gaps = plan.departures.slice(1).map((minute, index) => minute - plan.departures[index]).filter(gap => gap > 0);
+            const widest = Math.max(...gaps);
+            const narrowest = Math.min(...gaps);
+            assert.ok(widest <= 3 * narrowest,
+                `the shared grid must stay smooth across the handoff, gaps ${narrowest}-${widest}`);
+            notes.push(`${fleet}/${fleet} buses over ${report.fleetShifts.length} waves, longest duty ${longest} min, gaps ${narrowest}-${widest}`);
+        }
+        return notes.join('; ');
     });
 });
 

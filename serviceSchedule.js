@@ -394,92 +394,95 @@ function basicTargetHeadway(service, minute, baseHeadway) {
     return baseHeadway;
 }
 
-// ── STAGGERED FLEET SHIFTS ──────────────────────────────────────
+// ── STAGGERED FLEET WAVES ───────────────────────────────────────
 //
-// A service day longer than one driver's shift cannot be worked by N buses that all leave at the
-// first departure and all come home at the last: that is one illegal day per bus, and the evening
-// trips are the ones with nobody left to drive them. THE FLEET IS STAGGERED INSTEAD (owner,
-// 2026-12-06): the first duty starts at the first service minute, the last ends at the last one, and
-// the rest are laid between them, each one shift-ceiling long (the driver's max shift plus the meal
-// it owes). Early duties cover the morning, late ones the evening; where they overlap the frequency
-// is higher, and a declared peak attracts windows onto itself.
+// A service day longer than one legal shift cannot be worked by N buses that all leave at the first
+// departure and all come home at the last: that is one illegal day per bus, the evening trips are the
+// ones with nobody left to drive, and the report shows 40 buses filling only 34. THE FLEET IS
+// STAGGERED IN WAVES INSTEAD (owner, 2026-12-06): the day splits into W = ceil(daySpan / legalShift)
+// waves, each one legal shift long, the first opening at the first service minute and the last
+// closing at the service end. The fleet is dealt evenly across the waves (40 buses over 2 waves is
+// 20 + 20), and each wave runs at cycle / busesInWave - the interval ITS OWN buses can hold - instead
+// of assuming all N buses run simultaneously for 18 hours.
 //
-// The frequency at a minute is then whatever the buses ACTUALLY ON THE ROAD can sustain - cycle /
-// buses-out - not the route's full cycle divided by the whole fleet. That is the headway the owner
-// asked for: derived from covering the day, not from the full cycle, dense where shifts overlap and
-// sparse at the edges. Where the fleet cannot cover the day (N x ceiling < span) the uncovered
-// minutes are returned as `holes` and named in the report: an honest daytime gap is a better answer
-// than pretending the buses work a 16-hour day.
+// With a designated relief stop, or a day that fits inside one shift, nothing is staggered and the
+// interval stays cycle / fleetSize: a driver may hand over, or one shift covers the day.
+function legalShiftMinutes(rules) {
+    const limits = rules || {};
+    const shift = Number(limits.maxShiftMin) > 0 ? Number(limits.maxShiftMin) : 600;
+    const driving = Number(limits.maxDailyDrivingMin) > 0 ? Number(limits.maxDailyDrivingMin) : 540;
+    return Math.max(1, Math.min(shift, driving));
+}
+
+function evenSplit(total, groups) {
+    const out = [];
+    const base = Math.floor(total / groups);
+    const remainder = total - base * groups;
+    for (let i = 0; i < groups; i++) out.push(base + (i < remainder ? 1 : 0));
+    return out;
+}
+
 export function staggeredFleetPlan(service, context = {}) {
     const svc = normalizeService(service);
     const span = basicEffectiveSpan(svc, context);
+    const rules = context.rules || {};
     const buses = Math.max(1, Math.floor(Number(svc.fleetSize) || 1));
-    const ceiling = Math.max(1, basicWallMinutes(context.rules || {}));
-    const spanLength = Math.max(0, span[1] - span[0]);
-    const shifts = [];
-    if (!(spanLength > 0)) return { span, shifts, ceilingMin: ceiling, holes: [], buses, lengthMin: 0 };
-    const length = Math.max(1, Math.min(ceiling, spanLength));
-    // One bus, or a day that fits inside one shift: there is nothing to stagger. The service is
-    // generated exactly as before - a single window is not a plan, and a day that fits one shift
-    // needs no second one - so those days keep their uniform timetable and their report.
-    // A derived end (`spanEndOpen`) is the shift rule's own longest legal day, and it is extended to
-    // the next E-boundary call by buildRuns: that day IS one shift, so there is nothing to stagger.
-    if (buses === 1 || length >= spanLength - 1e-9 || (svc.mode === 'basic' && svc.spanEndOpen)) {
-        return { span, shifts: [], ceilingMin: ceiling, holes: [], buses, lengthMin: Math.round(spanLength), staggered: false };
-    }
-    // The starts are spread EVENLY IN WEIGHTED TIME. Every minute weighs 1 and a minute a declared
-    // peak covers weighs 4, so equal steps through the cumulative weight are shorter in clock time
-    // inside a peak: the fleet clusters there and thins where the day is quiet, exactly the "peaks
-    // specified by the user" rule. With no peaks declared every minute weighs the same and this is a
-    // plain even spread - first duty at the first service minute, last ending at the service end.
-    const steps = Math.ceil(spanLength) + 1;
-    const weight = new Float64Array(steps).fill(1);
-    for (const band of svc.peakBands) {
-        const from = Math.max(span[0], band.from);
-        const to = Math.min(span[1], band.to);
-        for (let minute = from; minute < to; minute++) weight[Math.round(minute - span[0])] = 4;
-    }
-    const cumulative = new Float64Array(steps);
-    let running = 0;
-    for (let i = 0; i < steps; i++) {
-        running += weight[i];
-        cumulative[i] = running;
-    }
-    const lastStart = span[1] - length;
-    const lastIndex = Math.max(0, Math.min(steps - 1, Math.round(lastStart - span[0])));
-    const spreadTotal = cumulative[lastIndex];
-    const startAtWeight = (target) => {
-        let index = 0;
-        while (index < lastIndex && cumulative[index] < target - 1e-9) index++;
-        return span[0] + index;
+    const ceiling = Math.max(1, basicWallMinutes(rules));
+    const daySpan = Math.max(0, span[1] - span[0]);
+    const legalShift = legalShiftMinutes(rules);
+    const reliefStops = Array.isArray(rules.reliefStops) ? rules.reliefStops : [];
+    const quiet = {
+        span, shifts: [], busesPerWave: [], ceilingMin: ceiling, holes: [],
+        buses, lengthMin: Math.round(daySpan), staggered: false, waves: 1
     };
-    const starts = new Array(buses);
-    for (let i = 0; i < buses; i++) {
-        const target = buses === 1 ? 0 : spreadTotal * i / (buses - 1);
-        // Order is guaranteed by the cumulative map; the clamp only guards a rounding tie.
-        const at = i === 0 ? span[0] : (i === buses - 1 ? lastStart : startAtWeight(target));
-        starts[i] = i > 0 ? Math.max(at, starts[i - 1]) : at;
+    if (!(daySpan > 0)) return quiet;
+    // A relief stop lets one bus's day be handed to a second driver, so the fleet does not have to be
+    // split across the day. A day inside one shift needs one wave. A derived end is already the shift
+    // rule's own longest day.
+    // The wave trigger is the SHIFT WALL (maxShiftMin + the meal it owes), not the tighter daily
+    // driving limit: a day that fits inside one legal shift keeps the uniform timetable, and only a
+    // day that genuinely outruns a driver's day is split into waves (owner, 2026-12-06).
+    const wall = Math.max(1, basicWallMinutes(rules));
+    if (buses === 1 || reliefStops.length || daySpan <= wall + 1e-9
+        || (svc.mode === 'basic' && svc.spanEndOpen)) {
+        return quiet;
     }
+    const cycle = Number(context.cycleMinutes) > 0 ? Number(context.cycleMinutes) : 0;
+    // Every wave is ONE LEGAL SHIFT long, and consecutive waves OVERLAP BY AT LEAST ONE CYCLE so the
+    // handover itself is never a hole: on one shared grid the change of bus is invisible in the
+    // timetable. The first wave opens the day, the last closes it.
+    const length = Math.min(legalShift, daySpan);
+    const step = cycle > 0 && length - cycle > 0 ? length - cycle : length;
+    let waves = Math.max(2, Math.ceil((daySpan - length) / step - 1e-9) + 1);
+    waves = Math.min(waves, buses);
+    if (waves < 2) return quiet;
+    const perWave = evenSplit(buses, waves);
+    const shifts = [];
+    for (let w = 0; w < waves; w++) {
+        const raw = w === waves - 1 ? span[1] - length : span[0] + w * step;
+        const start = Math.min(Math.max(raw, w === 0 ? span[0] : shifts[w - 1].start), span[1] - length);
+        shifts.push({
+            index: w,
+            start: Math.round(start),
+            end: Math.round(Math.min(span[1], start + length)),
+            lengthMin: Math.round(length),
+            buses: perWave[w]
+        });
+    }
+    // The minutes no wave covers: only possible when W waves of one shift each cannot reach across
+    // the day, which the ceiling above makes impossible, but the interval must stay honest.
+    const steps = Math.ceil(daySpan) + 1;
     const cover = new Float64Array(steps);
-    for (const start of starts) {
-        const from = Math.max(0, Math.round(start - span[0]));
+    for (const shift of shifts) {
+        const from = Math.max(0, Math.round(shift.start - span[0]));
         const to = Math.min(steps, from + Math.round(length));
         for (let i = from; i < to; i++) cover[i] += 1;
     }
-    for (let i = 0; i < buses; i++) {
-        shifts.push({
-            index: i,
-            start: Math.round(starts[i]),
-            end: Math.round(Math.min(span[1], starts[i] + length)),
-            lengthMin: Math.round(length)
-        });
-    }
-    // The minutes no bus is on the road, as intervals a planner can read.
     const holes = [];
     let holeFrom = null;
     for (let i = 0; i < steps; i++) {
-        const minute = span[0] + i;
         const bare = cover[i] < 0.5;
+        const minute = span[0] + i;
         if (bare && holeFrom == null) holeFrom = minute;
         if (!bare && holeFrom != null) {
             if (minute - holeFrom >= 1) holes.push({ from: holeFrom, to: minute });
@@ -487,75 +490,58 @@ export function staggeredFleetPlan(service, context = {}) {
         }
     }
     if (holeFrom != null && span[1] - holeFrom >= 1) holes.push({ from: holeFrom, to: span[1] });
-    return { span, shifts, ceilingMin: ceiling, holes, buses, lengthMin: Math.round(length), staggered: true };
+    return {
+        span, shifts, busesPerWave: perWave, ceilingMin: ceiling, holes,
+        buses, lengthMin: Math.round(length), staggered: true, waves
+    };
 }
 
-// The departure list a staggered fleet can actually drive.
-//
-// The day is walked on the FINEST interval the whole fleet can sustain - cycle / buses - and a slot
-// is kept only when a bus whose shift covers it is free and still has a full cycle to run. Near the
-// edges only one or two windows are open, so most slots drop out and the timetable thins to exactly
-// the interval those buses can hold (cycle, cycle/2, ...). In the middle every bus is out and every
-// slot is driven. The result is smooth WHERE THE FLEET IS DENSE, sparser toward the ends, and
-// driveable by construction: no departure is promised that a shift cannot finish.
+// ONE SHARED GRID for the whole day. The interval is cycle / the buses of the largest wave - the
+// most any one shift can hold - and every slot on it is given to a free bus whose own shift window
+// covers it start to finish. So wave 1 takes the early slots and finishes in the afternoon, wave 2
+// takes the next ones through the service end, and because both read the same grid the handover is
+// invisible: no 60/20 bunching, one steady interval from the first departure to the last.
 function staggeredDepartures(plan, cycleMinutes, service) {
     const svc = service || {};
-    const { span, shifts } = plan;
+    const { span, shifts, busesPerWave } = plan;
     const cycle = Number(cycleMinutes);
     if (!(cycle > 0) || !Array.isArray(shifts) || !shifts.length) return [];
-    const buses = shifts.length;
-    // A SHARED GRID, ANCHORED AT THE END OF SERVICE. The grid's spacing is cycle / buses - what the
-    // whole fleet sustains together - and it is counted BACKWARDS from the last minute a bus can
-    // still leave and arrive by the service end, so the last duty really works to the last
-    // departure instead of the day dying a cycle early. Each slot is given to a bus whose own shift
-    // covers it and which is free (one trip per cycle), balanced so no window is starved. Where few
-    // windows are open most slots are refused and the interval widens in multiples of the spacing;
-    // where all of them are open every slot is driven. That is the headway derived from covering the
-    // day rather than from the full cycle.
-    const step = cycle / buses;
-    const lastDeparture = span[1] - cycle;
-    const slots = [];
-    for (let k = 0; slots.length < MAX_DEPARTURES_PER_DIRECTION; k++) {
-        const at = lastDeparture - k * step;
-        if (at < span[0] - 1e-9) break;
-        slots.push(at);
-        if (!(step > 0)) break;
-    }
-    // The first service minute is served whatever the grid says: that is the duty the owner anchors
-    // the morning on. The end-anchored grid can otherwise start up to one spacing later.
-    slots.push(span[0]);
-    slots.sort((a, b) => a - b);
-    const hands = shifts.map(shift => ({
-        start: Number(shift.start), end: Number(shift.end), freeAt: Number(shift.start), runs: 0
-    }));
+    const widestWave = Math.max(1, ...(Array.isArray(busesPerWave) ? busesPerWave : []).map(n => Number(n) || 1));
+    const headway = Math.max(MIN_HEADWAY_MIN, cycle / widestWave);
+    const hands = [];
+    shifts.forEach((shift, index) => {
+        const count = Math.max(1, Number(Array.isArray(busesPerWave) ? busesPerWave[index] : 1) || 1);
+        for (let seat = 0; seat < count; seat++) {
+            hands.push({
+                index,
+                start: Number(shift.start),
+                end: Number(shift.end),
+                freeAt: Number(shift.start),
+                runs: 0
+            });
+        }
+    });
     const out = [];
-    for (const at of slots) {
-        const minute = Math.round(at);
+    for (let at = span[0]; at + cycle <= span[1] + 1e-9; ) {
         if (out.length >= MAX_DEPARTURES_PER_DIRECTION) break;
-        if (out.length && minute <= out[out.length - 1]) continue;
+        // A slot needs a bus of the wave whose shift covers the whole trip. Hands are balanced, so a
+        // wave spreads its turns over all of its buses instead of loading the first one.
         let best = null;
         for (const hand of hands) {
-            if (minute < hand.start - 1e-9) continue;
-            // The bus must be able to finish the trip and turn around inside its own shift.
-            if (hand.end < at + cycle - 1e-9) continue;
+            if (at < hand.start - 1e-9) continue;
+            if (at + cycle > hand.end + 1e-9) continue;
             if (hand.freeAt > at + 1e-9) continue;
             if (!best || hand.runs < best.runs || (hand.runs === best.runs && hand.end < best.end)) best = hand;
         }
-        if (!best) continue;
-        out.push(minute);
-        best.runs++;
-        best.freeAt = at + cycle;
+        if (best) {
+            out.push(Math.round(at));
+            best.runs++;
+            best.freeAt = at + cycle;
+        }
+        // The grid is stepped even when a slot drops, so the rhythm never bunches.
+        at += Math.max(MIN_HEADWAY_MIN, basicTargetHeadway(svc, Math.round(at), headway));
     }
-    // A declared band may ask for a SLOWER interval than the fleet can hold; it never promises a
-    // faster one. Thin the grid where a band is in force so the promise is not quietly exceeded.
-    const kept = [];
-    for (const minute of normalizeDepartureList(out)) {
-        const previous = kept.length ? kept[kept.length - 1] : null;
-        const bandHeadway = basicTargetHeadway(svc, minute, 0);
-        if (previous != null && bandHeadway > 0 && minute - previous < bandHeadway - 1e-9) continue;
-        kept.push(minute);
-    }
-    return kept;
+    return normalizeDepartureList(out);
 }
 
 function uniformBasicDepartures(svc, span, base) {
@@ -608,8 +594,7 @@ export function basicPlan(service, context = {}) {
     // genuinely needs several staggered shifts is planned from windows.
     const out = plan.staggered && cycle > 0
         ? staggeredDepartures(plan, cycle, svc)
-        : uniformBasicDepartures(svc, span, base);
-    return {
+        : uniformBasicDepartures(svc, span, base);    return {
         span,
         departures: out,
         baseHeadway: base,
@@ -621,6 +606,10 @@ export function basicPlan(service, context = {}) {
         // day); the assignment never invents work for a bus outside its window. Empty on a day that
         // fits one shift, which keeps the uniform plan.
         shifts: plan.staggered ? plan.shifts : null,
+        // How many buses each staggered wave works (40 buses over 2 waves is 20 + 20). Null when the
+        // day is not staggered, so the assignment keeps the old fleet-wide plan.
+        busesPerWave: plan.staggered ? plan.busesPerWave : null,
+        waves: plan.waves || 1,
         ceilingMin: plan.ceilingMin,
         lengthMin: plan.lengthMin,
         holes: plan.holes
@@ -674,6 +663,7 @@ export function expandDepartures(service, context = {}) {
     const svc = normalizeService(service);
     let out;
     let shifts = null;
+    let busesPerWave = null;
     let holes = null;
     let ceilingMin = null;
     let basic = null;
@@ -683,6 +673,7 @@ export function expandDepartures(service, context = {}) {
         basic = basicPlan(svc, context);
         out = basic.departures;
         shifts = basic.shifts;
+        busesPerWave = basic.busesPerWave;
         holes = basic.holes;
         ceilingMin = basic.ceilingMin;
     } else if (svc.mode === 'fleet') {
@@ -715,9 +706,11 @@ export function expandDepartures(service, context = {}) {
         assumedReturn: true,
         needsCycle: (svc.mode === 'fleet' || svc.mode === 'basic') && !(Number(context.cycleMinutes) > 0),
         basic,
-        // The staggered shift windows (one per bus) every generated fleet day is planned around, and
-        // the minutes no bus covers. Null for a hand-written timetable, whose shifts are the plan.
+        // The staggered shift waves every generated fleet day is planned around (one window per wave,
+        // with the buses each wave works), and the minutes no bus covers. Null for a hand-written
+        // timetable, whose shifts are the plan.
         shifts,
+        busesPerWave,
         holes,
         ceilingMin
     };
