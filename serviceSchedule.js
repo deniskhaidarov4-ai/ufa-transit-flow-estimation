@@ -613,17 +613,26 @@ export function waitPenaltyMinutes(departures, options = {}) {
 
 function gapStats(departures, span) {
     const list = Array.isArray(departures) ? departures.slice().sort((a, b) => a - b) : [];
-    if (!list.length) return { maxGap: null, meanHeadway: null };
+    if (!list.length) return { maxGap: null, meanHeadway: null, maxGapFrom: null, maxGapTo: null };
     let maxGap = 0;
+    let maxFrom = null;
+    let maxTo = null;
     let prev = Number.isFinite(span && span[0]) ? span[0] : list[0];
-    for (const d of list) { maxGap = Math.max(maxGap, d - prev); prev = d; }
+    let prevIsSpanStart = !list.includes(prev);
+    for (const d of list) {
+        const gap = d - prev;
+        if (gap > maxGap) { maxGap = gap; maxFrom = prev; maxTo = d; }
+        prev = d;
+    }
     const spanLength = (Number.isFinite(span && span[1]) ? span[1] : list[list.length - 1]) -
         (Number.isFinite(span && span[0]) ? span[0] : list[0]);
     return {
         maxGap,
         meanHeadway: list.length > 1 || spanLength > 0
             ? (spanLength > 0 ? spanLength / list.length : null)
-            : null
+            : null,
+        maxGapFrom: maxFrom,
+        maxGapTo: maxTo
     };
 }
 
@@ -646,8 +655,12 @@ export function serviceStats(service, context = {}) {
         assumedReturn,
         departuresPerHour: spanMinutes > 0 ? out.length / (spanMinutes / 60) : null,
         meanHeadway: outGaps.meanHeadway,
-        maxGap: outGaps.maxGap,
-        returnMaxGap: retGaps.maxGap,
+         maxGap: outGaps.maxGap,
+         maxGapFrom: outGaps.maxGapFrom,
+         maxGapTo: outGaps.maxGapTo,
+         returnMaxGap: retGaps.maxGap,
+         returnMaxGapFrom: retGaps.maxGapFrom,
+         returnMaxGapTo: retGaps.maxGapTo,
         expectedWaitOut: expectedWaitMinutes(out, effectiveSpan),
         expectedWaitReturn: expectedWaitMinutes(ret, effectiveSpan)
     };

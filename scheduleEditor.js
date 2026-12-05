@@ -829,7 +829,7 @@ function renderSchedule(draft) {
                 <div class="stat" title="The shift planner's run count: one end-stop-to-end-stop leg is one run"><span>Runs</span><strong>${runCount}</strong></div>
                 <div class="stat" title="${isLoop ? 'The route returns to its first stop, so this is the full round trip: out, stand, back, stand.' : 'One end-to-end trip.'}"><span>${tripLabel}</span><strong>${travelMinutes == null ? '—' : travelMinutes.toFixed(0) + ' min'}</strong></div>
                 <div class="stat"><span>Average wait</span><strong>${wait == null ? '—' : wait.toFixed(1) + ' min'}</strong></div>
-                <div class="stat"><span>Worst gap</span><strong>${stats.maxGap == null ? '—' : stats.maxGap + ' min'}</strong></div>
+                 <div class="stat"><span>Worst gap</span><strong>${stats.maxGap == null ? '—' : stats.maxGap + ' min' + (stats.maxGapFrom != null ? ' (' + Math.floor(stats.maxGapFrom/60).toString().padStart(2,'0') + ':' + String(stats.maxGapFrom%60).padStart(2,'0') + '–' + Math.floor(stats.maxGapTo/60).toString().padStart(2,'0') + ':' + String(stats.maxGapTo%60).padStart(2,'0') + ')' : '')}</strong></div>
                 <div class="stat"><span>Span</span><strong>${stats.spanHours.toFixed(1)} h</strong></div>
                 <div class="stat"><span>Full cycle</span><strong>${fleet.cycleMinutes == null ? '—' : fleet.cycleMinutes.toFixed(0) + ' min'}</strong></div>
             </div>
