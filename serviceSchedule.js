@@ -326,10 +326,10 @@ export function fleetHeadwayMinutes(fleetSize, cycleMinutes) {
     return cycle / buses;
 }
 
-function departuresFromFleet(service, cycleMinutes) {
-    const headway = fleetHeadwayMinutes(service.fleetSize, cycleMinutes);
+function departuresFromFleet(service, context = {}) {
+    const headway = fleetHeadwayMinutes(service.fleetSize, context.cycleMinutes);
     if (headway == null) return [];
-    const { span } = service;
+    const { span } = normalizeService(service);
     const out = [];
     // k * headway rather than repeated addition, so a fractional headway cannot drift
     // (17.5 minutes repeated 40 times is not the same as 40 x 17.5).
@@ -394,9 +394,186 @@ function basicTargetHeadway(service, minute, baseHeadway) {
     return baseHeadway;
 }
 
-export function basicPlan(service, context = {}) {
+// ── STAGGERED FLEET SHIFTS ──────────────────────────────────────
+//
+// A service day longer than one driver's shift cannot be worked by N buses that all leave at the
+// first departure and all come home at the last: that is one illegal day per bus, and the evening
+// trips are the ones with nobody left to drive them. THE FLEET IS STAGGERED INSTEAD (owner,
+// 2026-12-06): the first duty starts at the first service minute, the last ends at the last one, and
+// the rest are laid between them, each one shift-ceiling long (the driver's max shift plus the meal
+// it owes). Early duties cover the morning, late ones the evening; where they overlap the frequency
+// is higher, and a declared peak attracts windows onto itself.
+//
+// The frequency at a minute is then whatever the buses ACTUALLY ON THE ROAD can sustain - cycle /
+// buses-out - not the route's full cycle divided by the whole fleet. That is the headway the owner
+// asked for: derived from covering the day, not from the full cycle, dense where shifts overlap and
+// sparse at the edges. Where the fleet cannot cover the day (N x ceiling < span) the uncovered
+// minutes are returned as `holes` and named in the report: an honest daytime gap is a better answer
+// than pretending the buses work a 16-hour day.
+export function staggeredFleetPlan(service, context = {}) {
     const svc = normalizeService(service);
     const span = basicEffectiveSpan(svc, context);
+    const buses = Math.max(1, Math.floor(Number(svc.fleetSize) || 1));
+    const ceiling = Math.max(1, basicWallMinutes(context.rules || {}));
+    const spanLength = Math.max(0, span[1] - span[0]);
+    const shifts = [];
+    if (!(spanLength > 0)) return { span, shifts, ceilingMin: ceiling, holes: [], buses, lengthMin: 0 };
+    const length = Math.max(1, Math.min(ceiling, spanLength));
+    // One bus, or a day that fits inside one shift: there is nothing to stagger. The service is
+    // generated exactly as before - a single window is not a plan, and a day that fits one shift
+    // needs no second one - so those days keep their uniform timetable and their report.
+    // A derived end (`spanEndOpen`) is the shift rule's own longest legal day, and it is extended to
+    // the next E-boundary call by buildRuns: that day IS one shift, so there is nothing to stagger.
+    if (buses === 1 || length >= spanLength - 1e-9 || (svc.mode === 'basic' && svc.spanEndOpen)) {
+        return { span, shifts: [], ceilingMin: ceiling, holes: [], buses, lengthMin: Math.round(spanLength), staggered: false };
+    }
+    // The starts are spread EVENLY IN WEIGHTED TIME. Every minute weighs 1 and a minute a declared
+    // peak covers weighs 4, so equal steps through the cumulative weight are shorter in clock time
+    // inside a peak: the fleet clusters there and thins where the day is quiet, exactly the "peaks
+    // specified by the user" rule. With no peaks declared every minute weighs the same and this is a
+    // plain even spread - first duty at the first service minute, last ending at the service end.
+    const steps = Math.ceil(spanLength) + 1;
+    const weight = new Float64Array(steps).fill(1);
+    for (const band of svc.peakBands) {
+        const from = Math.max(span[0], band.from);
+        const to = Math.min(span[1], band.to);
+        for (let minute = from; minute < to; minute++) weight[Math.round(minute - span[0])] = 4;
+    }
+    const cumulative = new Float64Array(steps);
+    let running = 0;
+    for (let i = 0; i < steps; i++) {
+        running += weight[i];
+        cumulative[i] = running;
+    }
+    const lastStart = span[1] - length;
+    const lastIndex = Math.max(0, Math.min(steps - 1, Math.round(lastStart - span[0])));
+    const spreadTotal = cumulative[lastIndex];
+    const startAtWeight = (target) => {
+        let index = 0;
+        while (index < lastIndex && cumulative[index] < target - 1e-9) index++;
+        return span[0] + index;
+    };
+    const starts = new Array(buses);
+    for (let i = 0; i < buses; i++) {
+        const target = buses === 1 ? 0 : spreadTotal * i / (buses - 1);
+        // Order is guaranteed by the cumulative map; the clamp only guards a rounding tie.
+        const at = i === 0 ? span[0] : (i === buses - 1 ? lastStart : startAtWeight(target));
+        starts[i] = i > 0 ? Math.max(at, starts[i - 1]) : at;
+    }
+    const cover = new Float64Array(steps);
+    for (const start of starts) {
+        const from = Math.max(0, Math.round(start - span[0]));
+        const to = Math.min(steps, from + Math.round(length));
+        for (let i = from; i < to; i++) cover[i] += 1;
+    }
+    for (let i = 0; i < buses; i++) {
+        shifts.push({
+            index: i,
+            start: Math.round(starts[i]),
+            end: Math.round(Math.min(span[1], starts[i] + length)),
+            lengthMin: Math.round(length)
+        });
+    }
+    // The minutes no bus is on the road, as intervals a planner can read.
+    const holes = [];
+    let holeFrom = null;
+    for (let i = 0; i < steps; i++) {
+        const minute = span[0] + i;
+        const bare = cover[i] < 0.5;
+        if (bare && holeFrom == null) holeFrom = minute;
+        if (!bare && holeFrom != null) {
+            if (minute - holeFrom >= 1) holes.push({ from: holeFrom, to: minute });
+            holeFrom = null;
+        }
+    }
+    if (holeFrom != null && span[1] - holeFrom >= 1) holes.push({ from: holeFrom, to: span[1] });
+    return { span, shifts, ceilingMin: ceiling, holes, buses, lengthMin: Math.round(length), staggered: true };
+}
+
+// The departure list a staggered fleet can actually drive.
+//
+// The day is walked on the FINEST interval the whole fleet can sustain - cycle / buses - and a slot
+// is kept only when a bus whose shift covers it is free and still has a full cycle to run. Near the
+// edges only one or two windows are open, so most slots drop out and the timetable thins to exactly
+// the interval those buses can hold (cycle, cycle/2, ...). In the middle every bus is out and every
+// slot is driven. The result is smooth WHERE THE FLEET IS DENSE, sparser toward the ends, and
+// driveable by construction: no departure is promised that a shift cannot finish.
+function staggeredDepartures(plan, cycleMinutes, service) {
+    const svc = service || {};
+    const { span, shifts } = plan;
+    const cycle = Number(cycleMinutes);
+    if (!(cycle > 0) || !Array.isArray(shifts) || !shifts.length) return [];
+    const buses = shifts.length;
+    // A SHARED GRID, ANCHORED AT THE END OF SERVICE. The grid's spacing is cycle / buses - what the
+    // whole fleet sustains together - and it is counted BACKWARDS from the last minute a bus can
+    // still leave and arrive by the service end, so the last duty really works to the last
+    // departure instead of the day dying a cycle early. Each slot is given to a bus whose own shift
+    // covers it and which is free (one trip per cycle), balanced so no window is starved. Where few
+    // windows are open most slots are refused and the interval widens in multiples of the spacing;
+    // where all of them are open every slot is driven. That is the headway derived from covering the
+    // day rather than from the full cycle.
+    const step = cycle / buses;
+    const lastDeparture = span[1] - cycle;
+    const slots = [];
+    for (let k = 0; slots.length < MAX_DEPARTURES_PER_DIRECTION; k++) {
+        const at = lastDeparture - k * step;
+        if (at < span[0] - 1e-9) break;
+        slots.push(at);
+        if (!(step > 0)) break;
+    }
+    // The first service minute is served whatever the grid says: that is the duty the owner anchors
+    // the morning on. The end-anchored grid can otherwise start up to one spacing later.
+    slots.push(span[0]);
+    slots.sort((a, b) => a - b);
+    const hands = shifts.map(shift => ({
+        start: Number(shift.start), end: Number(shift.end), freeAt: Number(shift.start), runs: 0
+    }));
+    const out = [];
+    for (const at of slots) {
+        const minute = Math.round(at);
+        if (out.length >= MAX_DEPARTURES_PER_DIRECTION) break;
+        if (out.length && minute <= out[out.length - 1]) continue;
+        let best = null;
+        for (const hand of hands) {
+            if (minute < hand.start - 1e-9) continue;
+            // The bus must be able to finish the trip and turn around inside its own shift.
+            if (hand.end < at + cycle - 1e-9) continue;
+            if (hand.freeAt > at + 1e-9) continue;
+            if (!best || hand.runs < best.runs || (hand.runs === best.runs && hand.end < best.end)) best = hand;
+        }
+        if (!best) continue;
+        out.push(minute);
+        best.runs++;
+        best.freeAt = at + cycle;
+    }
+    // A declared band may ask for a SLOWER interval than the fleet can hold; it never promises a
+    // faster one. Thin the grid where a band is in force so the promise is not quietly exceeded.
+    const kept = [];
+    for (const minute of normalizeDepartureList(out)) {
+        const previous = kept.length ? kept[kept.length - 1] : null;
+        const bandHeadway = basicTargetHeadway(svc, minute, 0);
+        if (previous != null && bandHeadway > 0 && minute - previous < bandHeadway - 1e-9) continue;
+        kept.push(minute);
+    }
+    return kept;
+}
+
+function uniformBasicDepartures(svc, span, base) {
+    const out = [];
+    if (!(span[1] > span[0])) return out;
+    let minute = span[0];
+    for (let guard = 0; guard < MAX_DEPARTURES_PER_DIRECTION && minute < span[1] - 1e-9; guard++) {
+        out.push(Math.round(minute));
+        const h = Math.max(MIN_HEADWAY_MIN, basicTargetHeadway(svc, minute, base));
+        minute += h;
+    }
+    return normalizeDepartureList(out);
+}
+
+export function basicPlan(service, context = {}) {
+    const svc = normalizeService(service);
+    const plan = staggeredFleetPlan(svc, context);
+    const span = plan.span;
     const cycle = Number(context.cycleMinutes);
     const lowest = basicCycleHeadway(svc, cycle);
     const base = lowest == null ? Math.max(MIN_HEADWAY_MIN, svc.headwayMin || 15) : lowest;
@@ -427,22 +604,26 @@ export function basicPlan(service, context = {}) {
     if (svc.spanEndOpen && latestBandEnd != null && latestBandEnd > wallEnd + 1e-9) {
         warnings.push(`The latest time band ends at ${minutesToTime(latestBandEnd)}, but the shift rules from ${minutesToTime(span[0])} allow only until ${minutesToTime(Math.round(wallEnd))}. The day is planned past the shift-rule end so the last band and its following E-boundary call are served; the duty report will show the shift overrun. Apply a rest period or designate a relief stop if the band must be served to ${minutesToTime(latestBandEnd)}.`);
     }
-    const out = [];
-    if (span[1] > span[0]) {
-        let minute = span[0];
-        for (let guard = 0; guard < MAX_DEPARTURES_PER_DIRECTION && minute < span[1] - 1e-9; guard++) {
-            out.push(Math.round(minute));
-            const h = Math.max(MIN_HEADWAY_MIN, basicTargetHeadway(svc, minute, base));
-            minute += h;
-        }
-    }
+    // A day that fits one shift, or a one-bus route, keeps the uniform timetable: only a day that
+    // genuinely needs several staggered shifts is planned from windows.
+    const out = plan.staggered && cycle > 0
+        ? staggeredDepartures(plan, cycle, svc)
+        : uniformBasicDepartures(svc, span, base);
     return {
         span,
-        departures: normalizeDepartureList(out),
+        departures: out,
         baseHeadway: base,
         lowestHeadway: lowest,
         warnings,
-        openEnd: svc.spanEndOpen
+        openEnd: svc.spanEndOpen,
+        // The staggered windows the day is planned around: one per bus, in clock order. `holes` are
+        // the minutes no bus covers (only possible when N x the shift ceiling is shorter than the
+        // day); the assignment never invents work for a bus outside its window. Empty on a day that
+        // fits one shift, which keeps the uniform plan.
+        shifts: plan.staggered ? plan.shifts : null,
+        ceilingMin: plan.ceilingMin,
+        lengthMin: plan.lengthMin,
+        holes: plan.holes
     };
 }
 
@@ -491,11 +672,28 @@ function departuresFromHeadway(service) {
 // The single expansion every downstream number is computed from.
 export function expandDepartures(service, context = {}) {
     const svc = normalizeService(service);
-    const out = svc.mode === 'timetable'
-        ? svc.departures
-        : (svc.mode === 'basic'
-            ? departuresFromBasic(svc, context)
-            : (svc.mode === 'fleet' ? departuresFromFleet(svc, context.cycleMinutes) : departuresFromHeadway(svc)));
+    let out;
+    let shifts = null;
+    let holes = null;
+    let ceilingMin = null;
+    let basic = null;
+    if (svc.mode === 'timetable') {
+        out = svc.departures;
+    } else if (svc.mode === 'basic') {
+        basic = basicPlan(svc, context);
+        out = basic.departures;
+        shifts = basic.shifts;
+        holes = basic.holes;
+        ceilingMin = basic.ceilingMin;
+    } else if (svc.mode === 'fleet') {
+        // Legacy fleet mode keeps its one uniform fleet-derived headway: it is a read-out of what
+        // the depot's buses can sustain on the full cycle, not a shift plan. Staggering is the Basic
+        // (and visible) mode's job.
+        out = departuresFromFleet(svc, context);
+        ceilingMin = null;
+    } else {
+        out = departuresFromHeadway(svc);
+    }
     // ONE list of departures from the FIRST stop. A route's stop list already contains the way back
     // where there is one, so there is no second direction to expand (owner, 2026-02-19: "buses must
     // simply follow the stops of the route, there's no such thing as mirroring that you need to
@@ -516,7 +714,12 @@ export function expandDepartures(service, context = {}) {
         ret: out,
         assumedReturn: true,
         needsCycle: (svc.mode === 'fleet' || svc.mode === 'basic') && !(Number(context.cycleMinutes) > 0),
-        basic: svc.mode === 'basic' ? basicPlan(svc, context) : null
+        basic,
+        // The staggered shift windows (one per bus) every generated fleet day is planned around, and
+        // the minutes no bus covers. Null for a hand-written timetable, whose shifts are the plan.
+        shifts,
+        holes,
+        ceilingMin
     };
 }
 

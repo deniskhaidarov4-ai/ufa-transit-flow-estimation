@@ -222,26 +222,27 @@ check('an escape is a CANDIDATE until it is re-planned, and only a clean re-plan
         assert.equal(f.escapesVerified, true, 'the panel asks for verification and gets it');
         assert.ok(f.escapes.every(escape => typeof escape.works === 'boolean' || escape.works === null),
             'every escape now says what the re-plan did');
-        // The relief stop has to be REAL work for a second driver: the handover clears the shift
-        // clock by splitting one 730-min duty into two, which costs drivers, not buses. It does not
-        // clear the LUNCH: each half still needs a 30-min stand at a rest stop, and this fixture's
-        // timetable only gives a 10-min turnaround at sA, so the re-plan says so honestly instead of
-        // earning a rank. That is exactly what "candidate until re-planned" is for.
-        assert.equal(f.escapes[0].id, 'designate-relief');
-        assert.equal(f.escapes[0].works, false);
-        assert.equal(f.escapes[0].after.verdict, 'infeasible');
-        assert.equal(f.escapes[0].after.binding, 'rules/lunch',
-            `the split costs a meal, and the verdict names it: ${JSON.stringify(f.escapes[0].after)}`);
-        assert.equal(f.escapes[0].after.vehiclesDelta, 0, 'no new bus');
-        assert.ok(f.escapes[0].after.driversDelta > 0, 'but a second driver, counted');
-        assert.match(f.escapes[0].note, /still binds/, f.escapes[0].note);
-        // One more bus does NOT fix a 730-min shift: the same work is spread over two buses at the
-        // same headway, so the shift is still the shift. The engine says so instead of ranking it.
+        // One more bus NOW fixes a 730-min day: the fleet is staggered (2026-12-06), so the second
+        // bus works a different window instead of sharing every departure, and both duties fit.
         const vehicle = f.escapes.find(escape => escape.id === 'add-vehicle');
-        assert.equal(vehicle.works, false, 'an escape that does not fire must be marked, not recommended');
-        assert.match(vehicle.note, /same limit still binds/, vehicle.note);
-        assert.equal(f.escapes[0].rank, 1, 'the working escape keeps rank 1');
-        return 'designate-relief ✅ (+' + f.escapes[0].after.driversDelta + ' drivers) · add-vehicle ❌';
+        assert.equal(vehicle.works, true, 'a staggered second bus clears the shift clock');
+        assert.equal(vehicle.after.verdict, 'feasible', JSON.stringify(vehicle.after));
+        assert.equal(vehicle.after.vehicles, 2, 'two buses, two windows');
+        assert.equal(vehicle.rank, 1, 'the working escape is ranked first');
+        // The relief stop is still only a CANDIDATE: the handover clears the shift clock by splitting
+        // one 730-min duty into two, which costs drivers, not buses, and it does not clear the LUNCH:
+        // each half still needs a 30-min stand at a rest stop, and this fixture's timetable only
+        // gives a 10-min turnaround at sA. The re-plan says so honestly instead of earning a rank.
+        const relief = f.escapes.find(escape => escape.id === 'designate-relief');
+        assert.ok(relief, 'the relief escape is offered: ' + f.escapes.map(e => e.id).join(', '));
+        assert.equal(relief.works, false);
+        assert.equal(relief.after.verdict, 'infeasible');
+        assert.equal(relief.after.binding, 'rules/lunch',
+            `the split costs a meal, and the verdict names it: ${JSON.stringify(relief.after)}`);
+        assert.equal(relief.after.vehiclesDelta, 0, 'no new bus');
+        assert.ok(relief.after.driversDelta > 0, 'but a second driver, counted');
+        assert.match(relief.note, /still binds/, relief.note);
+        return 'add-vehicle ✅ (2 staggered buses) · designate-relief ❌ (lunch still binds)';
     });
 });
 

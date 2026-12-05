@@ -50,7 +50,7 @@ numbers and were not re-run while the documentation was reconciled:
 - `devtests-departures.html` **30/30**, `devtests-animation-panel.html` **11/11**.
 - `node dev/verify.mjs` **100/100 parsed · 89 linked · 11 browser-only · 0 broken**.
 - `node --import ./dev/register.mjs dev/checks.mjs` **16/16** model invariants.
-- `node --import ./dev/register.mjs dev/checks/duties.mjs` **71/71** — the shift planner, including
+- `node --import ./dev/register.mjs dev/checks/duties.mjs` **72/72** — the shift planner, including
   two checks against the whole baseline workspace, the default ONE bus naming the departures it
   cannot drive, the mid-run meal cut, the shift cut that takes the
   window leaving the least daytime service unserved (not the one nearest noon), the
@@ -113,6 +113,26 @@ their uncovered departures (route 74: 46 uncovered, 15 buses). A fixed fleet als
 `splitBlocksForRelief()` may not invent a spare bus. A fleet larger than the day's minimum is still
 worked, not parked: `dealTripsToFleet()` gives the spare buses to the late-anchored windows and spreads
 each window's trips over all of its buses, so 13 assigned buses plan 13 blocks (owner, 2026-12-06).
+
+**A generated fleet day is planned as STAGGERED SHIFTS, and the headway follows the buses on the road**
+(owner, 2026-12-06). A service day longer than one driver's shift can no longer be "N buses at
+cycle / N all day": that is one illegal day per bus and it left the evening trips with nobody left to
+drive. `staggeredFleetPlan()` (serviceSchedule.js) lays the fleet out as one window per bus, each
+`maxShiftMin` + one meal long, the FIRST opening at the first service minute and the LAST closing at
+the service end; the rest are spread evenly in WEIGHTED time (a declared peak counts four, so the
+fleet clusters there). `staggeredDepartures()` then walks a shared grid spaced `cycle / buses`,
+anchored at the last minute a bus can leave and still arrive by the service end (plus the first
+service minute), and keeps a slot only when a bus whose window covers it is free and can finish the
+trip inside its own shift. So the interval at a minute is what the buses actually ON THE ROAD can
+hold - dense where the windows overlap, widening in multiples of the spacing toward the edges - and
+no departure is promised that no shift can drive. `dealTripsToFleet()` deals whole trips inside
+these windows (balanced across them, never outside its own shift), and `report.fleetShifts`,
+`fleetShiftHoles` and each block's `shiftStart`/`shiftEnd` expose the answer; `dev/checks/duties.mjs`
+pins a 3-bus 14-hour day as three staggered duties (first at the service start, last at its end, none
+spanning the day, denser in the overlap than at the edge). Route 226 as a Basic 4-bus day: windows
+05:15-15:45 and 10:45-21:15 plus two between, departures 05:15 to 19:19, every duty 418 min. A fleet
+that cannot reach across the day leaves real `fleetShiftHoles`, named in the report, rather than a
+fabricated bus.
 
 **A block is NEVER split between duties without a relief stop** (owner, 2026-12-06, reversing the
 same-day shared-driver reading). With no designated relief point, one block is one VEHICLE and one

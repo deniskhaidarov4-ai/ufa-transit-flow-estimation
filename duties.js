@@ -968,6 +968,12 @@ export function buildRuns(route, service, options = {}) {
         basicWarnings: [],
         basicPeakBands: peak.bands,
         basicPeakWarnings: peak.warnings,
+        // The staggered shift windows the departures above were derived from: one per bus, in clock
+        // order, with the minutes no bus covers. The assignment may not put a trip outside its bus's
+        // window, so a bus never works past its own shift.
+        fleetWindows: Array.isArray(expanded.shifts) ? expanded.shifts : null,
+        fleetWindowCeilingMin: expanded.ceilingMin || null,
+        fleetWindowHoles: Array.isArray(expanded.holes) ? expanded.holes : [],
         reason: null
     };
 }
@@ -1051,7 +1057,7 @@ function runOrder(a, b) {
  */
 function dealTripsToFleet(trips, fleet, limits, options) {
     const n = trips.length;
-    if (!n) return { blocks: [], unserved: [], minimumFleet: Math.max(1, fleet) };
+    if (!n) return { blocks: [], unserved: [], minimumFleet: Math.max(1, fleet), windows: [] };
     const cycle = Number(options && options.cycleMinutes) > 0 ? Number(options.cycleMinutes) : 0;
     let minGap = Infinity;
     for (let i = 1; i < n; i++) {
@@ -1074,9 +1080,93 @@ function dealTripsToFleet(trips, fleet, limits, options) {
     // trips and nothing after it — the greedy deal below discovers that instead of pretending.
     const loopTrips = trips.every(trip => String(trip[0].startStopId) === String(trip[trip.length - 1].endStopId));
 
+    // The no-window fallback below needs this: the smallest fleet that drives every trip, used to
+    // name a real number when a plan leaves departures unserved.
+    const greedy = (size) => {
+        const hands = Array.from({ length: Math.max(1, size) }, () => ({ runs: [], freeAt: -Infinity, atStopId: null }));
+        const unserved = [];
+        for (const trip of trips) {
+            const first = trip[0];
+            const last = trip[trip.length - 1];
+            const startsAt = String(first.startStopId);
+            const start = Number(first.startMinute);
+            let best = null;
+            for (const hand of hands) {
+                if (hand.freeAt > start + 1e-9) continue;
+                if (hand.atStopId != null && hand.atStopId !== startsAt) continue;
+                if (!best || hand.freeAt > best.freeAt) best = hand;
+            }
+            if (!best) { unserved.push(trip); continue; }
+            best.runs.push(...trip);
+            best.freeAt = Number(last.endMinute);
+            best.atStopId = String(last.endStopId);
+        }
+        return { blocks: hands.map(hand => hand.runs).filter(list => list.length), unserved };
+    };
+
+    // STAGGERED WINDOWS (owner, 2026-12-06). The service generator lays the fleet out as one shift
+    // per bus - the first at the first departure, the last ending at the service end - and derived
+    // the departures from how many of those buses are on the road at each minute. The trips are dealt
+    // inside those windows here: a trip goes only to a bus whose window covers it AND whose shift
+    // ends late enough to finish it, preferring the window that ends soonest so the late-anchored
+    // shifts stay free for the late trips. No bus is ever given work outside its own shift.
+    const shifts = Array.isArray(options && options.fleetWindows) ? options.fleetWindows : null;
+    if (loopTrips && shifts && shifts.length) {
+        const hands = shifts.map((shift, index) => ({
+            runs: [],
+            freeAt: -Infinity,
+            atStopId: null,
+            window: { index, start: Number(shift.start), end: Number(shift.end) }
+        }));
+        const unserved = [];
+        for (const trip of trips) {
+            const first = trip[0];
+            const last = trip[trip.length - 1];
+            const startsAt = String(first.startStopId);
+            const start = Number(first.startMinute);
+            const end = Number(last.endMinute);
+            let best = null;
+            for (const hand of hands) {
+                if (start < hand.window.start - 1e-9) continue;
+                if (end > hand.window.end + 1e-9) continue;
+                if (hand.freeAt > start + 1e-9) continue;
+                if (hand.atStopId != null && hand.atStopId !== startsAt) continue;
+                // Balance the windows: the bus with the fewest trips so far takes it, so one early
+                // window cannot swallow the day and leave a late one idle. Ties go to the window that
+                // ends soonest (best fit), keeping the late-anchored shifts free for late trips.
+                if (!best
+                    || hand.runs.length < best.runs.length
+                    || (hand.runs.length === best.runs.length && hand.window.end < best.window.end)
+                    || (hand.runs.length === best.runs.length && hand.window.end === best.window.end
+                        && hand.freeAt > best.freeAt)) {
+                    best = hand;
+                }
+            }
+            if (!best) { unserved.push(trip); continue; }
+            best.runs.push(...trip);
+            best.freeAt = end;
+            best.atStopId = String(last.endStopId);
+        }
+        const blocks = [];
+        const windows = [];
+        for (const hand of hands) {
+            if (!hand.runs.length) continue;
+            blocks.push(hand.runs);
+            windows.push(hand.window);
+        }
+        let minimumFleet = Math.max(1, fleet);
+        if (unserved.length) {
+            for (let size = Math.max(1, fleet) + 1; size <= n; size++) {
+                if (!greedy(size).unserved.length) { minimumFleet = size; break; }
+            }
+        }
+        return { blocks, unserved, minimumFleet, windows };
+    }
+
+    // No staggered windows (a hand-typed headway with a fleet, or a timetable): keep the late-anchored
+    // contiguous windows the owner asked for on 2026-12-06, so a day longer than one shift is worked
+    // by successive crews rather than one bus spanning all of it.
     if (loopTrips && fleet >= needed && windows > 1) {
-        // Late-anchored windows: split the ordered trips into `windows` contiguous time windows,
-        // then deal each window's trips round-robin to its own `perWindow` buses (no overlap).
         const blocks = [];
         const cuts = [];
         for (let w = 1; w < windows; w++) cuts.push(dayStart + (dayEnd - dayStart) * w / windows);
@@ -1102,30 +1192,8 @@ function dealTripsToFleet(trips, fleet, limits, options) {
             grouped[w].forEach((trip, index) => hands[index % handsCount].push(...trip));
             for (const hand of hands) if (hand.length) blocks.push(hand);
         }
-        return { blocks, unserved: [], minimumFleet: fleet };
+        return { blocks, unserved: [], minimumFleet: fleet, windows: null };
     }
-
-    const greedy = (size) => {
-        const hands = Array.from({ length: Math.max(1, size) }, () => ({ runs: [], freeAt: -Infinity, atStopId: null }));
-        const unserved = [];
-        for (const trip of trips) {
-            const first = trip[0];
-            const last = trip[trip.length - 1];
-            const startsAt = String(first.startStopId);
-            const start = Number(first.startMinute);
-            let best = null;
-            for (const hand of hands) {
-                if (hand.freeAt > start + 1e-9) continue;
-                if (hand.atStopId != null && hand.atStopId !== startsAt) continue;
-                if (!best || hand.freeAt > best.freeAt) best = hand;
-            }
-            if (!best) { unserved.push(trip); continue; }
-            best.runs.push(...trip);
-            best.freeAt = Number(last.endMinute);
-            best.atStopId = String(last.endStopId);
-        }
-        return { blocks: hands.map(hand => hand.runs).filter(list => list.length), unserved };
-    };
 
     const dealt = greedy(fleet);
     let minimumFleet = Math.max(1, fleet);
@@ -1136,7 +1204,7 @@ function dealTripsToFleet(trips, fleet, limits, options) {
             if (!greedy(size).unserved.length) { minimumFleet = size; break; }
         }
     }
-    return { blocks: dealt.blocks, unserved: dealt.unserved, minimumFleet };
+    return { blocks: dealt.blocks, unserved: dealt.unserved, minimumFleet, windows: null };
 }
 
 export function assignBlocks(runs, rules = {}, options = {}) {
@@ -1172,13 +1240,23 @@ export function assignBlocks(runs, rules = {}, options = {}) {
             .sort((a, b) => runOrder(a[0], b[0]));
         const dealt = dealTripsToFleet(ordered, fleet, limits, options);
         const bussed = dealt.blocks
-            .map((list, index) => blockFromRuns(list, `V${index + 1}`))
+            .map((list, index) => {
+                const block = blockFromRuns(list, `V${index + 1}`);
+                const window = dealt.windows && dealt.windows[index];
+                if (window) {
+                    block.shiftStart = window.start;
+                    block.shiftEnd = window.end;
+                }
+                return block;
+            })
             .sort((a, b) => runOrder(a.runs[0], b.runs[0]));
         bussed.forEach((block, index) => { block.id = `B${index + 1}`; });
         // Trips this fleet cannot drive are part of the answer, not something to hide behind a spare
         // bus: the report reads these lists and names the departures.
         bussed.unservedTrips = dealt.unserved;
         bussed.unservedFleet = dealt.minimumFleet;
+        // The staggered windows actually worked, in the same order as the blocks.
+        bussed.fleetShifts = dealt.windows || null;
         return bussed;
     }
 
@@ -4284,7 +4362,8 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
         blocks = assignBlocks(built.runs, limits, {
             latestEndMinute,
             exactFleet: built.exactFleetSize || null,
-            cycleMinutes: built.cycleMinutes
+            cycleMinutes: built.cycleMinutes,
+            fleetWindows: built.fleetWindows
         });
         unservedTrips = Array.isArray(blocks.unservedTrips) ? blocks.unservedTrips : [];
         unservedFleet = Number(blocks.unservedFleet) > 0 ? Number(blocks.unservedFleet) : null;
@@ -4311,7 +4390,8 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
     blocks = autoBreak.blocks || blocks || assignBlocks(built.runs, limits, {
         latestEndMinute,
         exactFleet: built.exactFleetSize || null,
-        cycleMinutes: built.cycleMinutes
+        cycleMinutes: built.cycleMinutes,
+        fleetWindows: built.fleetWindows
     });
     // One block is one VEHICLE (owner, 2026-02-24). When one driver cannot do a block's day and no
     // designated relief stop can host a change, the block is split into two buses BEFORE duties are
@@ -4534,6 +4614,18 @@ relief.splits += serviceSplits;
         ...(Array.isArray(built.basicWarnings) ? built.basicWarnings : []),
         ...(Array.isArray(built.basicPeakWarnings) ? built.basicPeakWarnings : [])
     ];
+    // A staggered fleet can leave minutes with no bus at all when N shifts do not reach across the
+    // day. That is a real gap in the timetable and it is named here, once, with its length.
+    const staggeredClock = (minute) => {
+        const m = Math.round(Number(minute) || 0);
+        return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+    };
+    const staggeredBuses = Number(built.exactFleetSize) >= 1 ? Math.floor(Number(built.exactFleetSize)) : 1;
+    for (const hole of Array.isArray(built.fleetWindowHoles) ? built.fleetWindowHoles : []) {
+        basicWarnings.push(`No bus is on the road ${staggeredClock(hole.from)}–${staggeredClock(hole.to)}: `
+            + `${staggeredBuses} shift${staggeredBuses === 1 ? '' : 's'} cannot reach across the whole service day. `
+            + 'Add a vehicle, extend the shift rules, or accept the daytime gap.');
+    }
     // The fleet the plan was planned around. EVERY generated service has one now: a stored fleetSize,
     // or the owner's default of ONE bus. The count is taken from busId (the definition of a vehicle),
     // not from the number of blocks, because a relief split can make two blocks out of one bus.
@@ -4733,6 +4825,13 @@ relief.splits += serviceSplits;
         // plan whose fleet covers the whole timetable; the panel and the verdict name them otherwise.
         unservedDepartures: unservedTrips.map(trip => Math.round(Number(trip[0].startMinute))).filter(Number.isFinite),
         duties,
+        // The staggered shift windows the fleet was laid out in: one per bus, in clock order, the
+        // first starting at the first service minute and the last ending at the service end. A block
+        // carries the window it actually worked as `shiftStart`/`shiftEnd`.
+        fleetShifts: (Array.isArray(built.fleetWindows) ? built.fleetWindows : [])
+            .map((shift, index) => ({ index, start: shift.start, end: shift.end })),
+        // Minutes no bus covers, where N x the shift ceiling is shorter than the service day.
+        fleetShiftHoles: Array.isArray(built.fleetWindowHoles) ? built.fleetWindowHoles.slice() : [],
         // Distinct physical buses. The count is taken from busId, never from `blocks.length`: one bus
         // can work more than one block when the day is split, and a block is a stint, not a vehicle.
         vehicles: new Set(blocks.map(block => block.busId)).size,

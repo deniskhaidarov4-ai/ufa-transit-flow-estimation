@@ -7687,12 +7687,14 @@ check('duties', 'a fixed fleet\u2019s long day is reported, never split between 
         fixture.install();
         const route = state.operators.Op.routes.R;
         route.service = { base: {
-            mode: 'basic', span: [300, 1380], spanEndOpen: false, headwayMin: 30, fleetSize: 2,
+            mode: 'basic', span: [300, 1380], spanEndOpen: false, headwayMin: 30, fleetSize: 1,
             peakBands: [], vehicleId: null
         }, byDayType: {} };
         const report = dutyReport(route, route.service, normalizeRules({ reliefStops: [] }));
-        // An 18-hour bus day and no relief point: the block is ONE driver's day, so the over-long day
-        // must be REPORTED. It is never shared between two drivers at an un-nominated stop.
+        // An 18-hour bus day on ONE bus and no relief point: there is no window to stagger onto, so
+        // the block is ONE driver's day and the over-long day must be REPORTED. It is never shared
+        // between two drivers at an un-nominated stop. (With two or more buses the fleet is staggered
+        // across the day instead, and neither bus works the whole 18 hours.)
         assert(report.duties.length === report.blocks.length,
             `each block must be one duty, got ${report.duties.length} duties for ${report.blocks.length} blocks`);
         assert(report.duties.every(duty => (duty.blockIds || []).length === 1),

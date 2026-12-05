@@ -943,6 +943,40 @@ check('a fleet larger than the day needs is worked, not parked', () => {
     });
 });
 
+check('a Basic fleet is staggered: first duty opens the day, last one closes it, none spans it', () => {
+    return withFixture(TIMES, () => {
+        // A 14-hour service on THREE buses, each limited to a shift of 600 + 30 min. The owner's
+        // rule (2026-12-06): the first duty takes the very first departure, the last duty ends at the
+        // service end, and the rest are laid between them - so no bus is out from 06:00 to 20:00 and
+        // the headway comes from how many of those windows are open at each minute.
+        const span = [360, 1200];
+        // No relief point: one block is one bus AND one driver's day, so the count below is the
+        // staggered window count, not a driver change on the same bus.
+        const report = dutyReport(loopRoute(), { mode: 'basic', fleetSize: 3, span, spanEndOpen: false, peakBands: [] },
+            { ...RULES, reliefStops: [] });
+        assert.equal(report.fleetShifts.length, 3, `one window per bus, got ${report.fleetShifts.length}`);
+        assert.equal(report.fleetShifts[0].start, span[0], 'the first duty opens at the first service minute');
+        assert.equal(report.fleetShifts[2].end, span[1], 'the last duty ends at the service end');
+        assert.equal(report.unservedDepartures.length, 0, 'a staggered timetable must be driveable: ' + report.unservedDepartures.join(','));
+        assert.ok(report.duties.length >= 2, `the day needs more than one duty, got ${report.duties.length}`);
+        const longest = Math.max(...report.duties.map(duty => Number(duty.shiftMin) || 0));
+        assert.ok(longest <= 630, `no duty may exceed the 600+30-min shift ceiling, longest ${longest}`);
+        assert.ok(longest < span[1] - span[0], `no duty may span the whole service day, longest ${longest}`);
+        const runStarts = report.runs.map(run => run.startMinute).sort((a, b) => a - b);
+        const gaps = runStarts.slice(1).map((minute, index) => minute - runStarts[index]).filter(gap => gap > 0);
+        // Dense where all three windows overlap (from the last window's start until the first ends),
+        // sparse once only one bus is still out.
+        const inOverlap = gaps.filter((gap, index) => runStarts[index] >= 570 && runStarts[index] < 900);
+        const atEdge = gaps.filter((gap, index) => runStarts[index] < 465);
+        const median = (list) => list.slice().sort((a, b) => a - b)[Math.floor(list.length / 2)];
+        assert.ok(inOverlap.length && atEdge.length, 'the day must have both an overlap and an edge');
+        assert.ok(median(inOverlap) < median(atEdge),
+            `the overlap must be denser than the edge (${median(inOverlap)} vs ${median(atEdge)})`);
+        assert.equal(report.duties.length, report.blocks.length, 'one block, one duty');
+        return `${report.duties.length} staggered duties ${report.fleetShifts.map(s => s.start + '-' + s.end).join(' ')}, headway ${median(inOverlap)} in the overlap vs ${median(atEdge)} at the edge`;
+    });
+});
+
 check('a fixed fleet is kept, and an over-long day is reported, never split between drivers', () => {
     return withFixture(TIMES, () => {
         // A 900-min headway day on THREE buses. The fleet is fixed, so no vehicle may be invented;
