@@ -722,8 +722,9 @@ function renderSchedule(draft) {
             <div class="editor-col-title">${escapeHtml(entry.routeKey)} — <span class="dim">${escapeHtml(entry.opKey)}</span></div>
 
             <div class="tab-strip">
-                <button class="dir-tab ${svc.mode === 'basic' ? 'active' : ''}" data-act="set-mode" data-mode="basic">🕒 Basic</button>
-                <button class="dir-tab ${svc.mode === 'timetable' ? 'active' : ''}" data-act="set-mode" data-mode="timetable">📋 Precise</button>
+                 <button class="dir-tab ${svc.mode === 'basic' ? 'active' : ''}" data-act="set-mode" data-mode="basic">🕒 Basic</button>
+                 <button class="dir-tab ${svc.mode === 'timetable' ? 'active' : ''}" data-act="set-mode" data-mode="timetable">📋 Precise</button>
+                 ${svc.mode === 'basic' ? '<span class="hint small" style="margin-left:8px;">planner may auto-compress to legal shifts</span>' : ''}
             </div>
 
             <div class="editor-btn-row" style="margin-top:8px;">
