@@ -547,13 +547,19 @@ export function staggeredFleetPlan(service, context = {}) {
 // covers it start to finish. So wave 1 takes the early slots and finishes in the afternoon, wave 2
 // takes the next ones through the service end, and because both read the same grid the handover is
 // invisible: no 60/20 bunching, one steady interval from the first departure to the last.
-function staggeredDepartures(plan, cycleMinutes, service) {
+function staggeredDepartures(plan, cycleMinutes, service, options = {}) {
     const svc = service || {};
     const { span, shifts, busesPerWave } = plan;
     const cycle = Number(cycleMinutes);
     if (!(cycle > 0) || !Array.isArray(shifts) || !shifts.length) return [];
     const widestWave = Math.max(1, ...(Array.isArray(busesPerWave) ? busesPerWave : []).map(n => Number(n) || 1));
     const headway = Math.max(MIN_HEADWAY_MIN, cycle / widestWave);
+    // THE OUTBOUND LEG. A bus whose wave is ending does not have to come all the way back: it can
+    // drive the leg it starts and pull in from the far terminus. The grid needs the leg's own length
+    // to offer that last departure (owner, 2026-12-07). A caller that knows the route's first leg
+    // passes it in; otherwise half a cycle is the honest estimate, since a turn-around sits at both
+    // ends and the two legs differ only by their own running time.
+    const firstLeg = Number(options.firstLegMinutes) > 0 ? Number(options.firstLegMinutes) : cycle / 2;
     const hands = [];
     shifts.forEach((shift, index) => {
         const count = Math.max(1, Number(Array.isArray(busesPerWave) ? busesPerWave[index] : 1) || 1);
@@ -570,25 +576,45 @@ function staggeredDepartures(plan, cycleMinutes, service) {
     const out = [];
     for (let at = span[0]; at + cycle <= span[1] + 1e-9; ) {
         if (out.length >= MAX_DEPARTURES_PER_DIRECTION) break;
-        // A slot needs a bus of the wave whose shift covers the whole trip. Hands are balanced, so a
-        // wave spreads its turns over all of its buses instead of loading the first one.
+        // A slot needs a bus of the wave whose shift covers the trip — or at least the leg it starts,
+        // for the bus whose window is closing. Hands are balanced, so a wave spreads its turns over
+        // all of its buses instead of loading the first one.
         let best = null;
         for (const hand of hands) {
             if (at < hand.start - 1e-9) continue;
-            if (at + cycle > hand.end + 1e-9) continue;
             if (hand.freeAt > at + 1e-9) continue;
-            // Balanced by turns first, then the window that ends soonest. Balancing first matters:
-            // preferring the earliest window outright let a slot near the service end go unserved
-            // when the only bus that could take it was already out.
-            if (!best || hand.runs < best.runs || (hand.runs === best.runs && hand.end < best.end)) best = hand;
+            const whole = at + cycle <= hand.end + 1e-9;
+            const legOnly = at + firstLeg <= hand.end + 1e-9;
+            if (!whole && !legOnly) continue;
+            if (!best) { best = { hand, whole }; continue; }
+            // A bus that can finish the WHOLE trip always wins: a pull-in from the far terminus is the
+            // fallback, not the plan. Then the window that ends SOONEST, because a wave that is about
+            // to go home must take its turns now — balancing first gave the overlap's slots to the
+            // late wave, and the early one went home without using its last cycle, which is how a
+            // dense overlap left a hole behind it. Turns break ties.
+            if (whole !== best.whole) { if (whole) best = { hand, whole }; continue; }
+            if (hand.end < best.hand.end - 1e-9
+                || (Math.abs(hand.end - best.hand.end) <= 1e-9 && hand.runs < best.hand.runs)) best = { hand, whole };
         }
         if (best) {
             out.push(Math.round(at));
-            best.runs++;
-            best.freeAt = at + cycle;
+            best.hand.runs++;
+            // A hand that could only finish the leg ends its day at the far terminus, so it may not
+            // be counted as available again: the dealer would refuse the next slot (the bus is at the
+            // wrong stop) and the departure would come back as unserved.
+            best.hand.freeAt = best.whole ? at + cycle : Number.POSITIVE_INFINITY;
         }
-        // The grid is stepped even when a slot drops, so the rhythm never bunches.
-        at += Math.max(MIN_HEADWAY_MIN, basicTargetHeadway(svc, Math.round(at), headway));
+        // THE PACE IS THE BUSES ON DUTY HERE (owner, 2026-12-07). A wave overlap puts both waves on
+        // the road at once, and stepping at cycle / widest wave all day left the second wave paid but
+        // idle while the day ran at a single-wave interval. Step at cycle / the buses whose own shift
+        // can hold a WHOLE trip from here — the rhythm their cycles can actually sustain — never
+        // longer than the band's own target: the overlap tightens and the tail relaxes back to
+        // cycle / widest wave. A hand that could only finish the leg is not counted, because it buys
+        // one departure, not a rotation, and pacing on it starves the day a cycle later.
+        const able = hands.reduce((count, hand) => (at >= hand.start - 1e-9 && at + cycle <= hand.end + 1e-9 ? count + 1 : count), 0);
+        const base = Math.max(MIN_HEADWAY_MIN, basicTargetHeadway(svc, Math.round(at), headway));
+        const pace = able > 0 ? cycle / able : base;
+        at += Math.max(MIN_HEADWAY_MIN, Math.min(base, pace));
     }
     return normalizeDepartureList(out);
 }
@@ -642,7 +668,7 @@ export function basicPlan(service, context = {}) {
     // A day that fits one shift, or a one-bus route, keeps the uniform timetable: only a day that
     // genuinely needs several staggered shifts is planned from windows.
     const out = plan.staggered && cycle > 0
-        ? staggeredDepartures(plan, cycle, svc)
+        ? staggeredDepartures(plan, cycle, svc, context)
         : uniformBasicDepartures(svc, span, base);
     return {
         span,

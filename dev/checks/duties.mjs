@@ -29,7 +29,7 @@ registerHooks(await import('../cdnstub.mjs'));
 
 const { state } = await import('../../state.js');
 const { applyHydratedWorkspace } = await import('../../hydration.js');
-const { assignBlocks, buildDuties, dutyReport, dutyRuleTable, normalizeRules, insertGeneratedResetStands, splitBlocksForRelief, cutRunsForShiftClock, DEFAULT_DUTY_RULES } = await import('../../duties.js');
+const { assignBlocks, buildDuties, dutyReport, dutyRuleTable, normalizeRules, insertGeneratedResetStands, splitBlocksForRelief, cutRunsForShiftClock, headwayPicture, DEFAULT_DUTY_RULES } = await import('../../duties.js');
 const { basicPlan, normalizeService, expandDepartures } = await import('../../serviceSchedule.js');
 
 const results = [];
@@ -1076,8 +1076,18 @@ check('an 18-hour day splits a big fleet into overlapping waves: every bus works
             const gaps = plan.departures.slice(1).map((minute, index) => minute - plan.departures[index]).filter(gap => gap > 0);
             const widest = Math.max(...gaps);
             const narrowest = Math.min(...gaps);
-            assert.ok(widest <= 3 * narrowest,
-                `the shared grid must stay smooth across the handoff, gaps ${narrowest}-${widest}`);
+            // The grid TIGHTENS where both waves are on duty (owner, 2026-12-07: the overlap must not
+            // leave paid buses idle), so it is no longer one rate all day. What may never happen is a
+            // handover hole: no gap may be wider than the widest wave's own interval.
+            const waveInterval = 75 / Math.max(...plan.busesPerWave);
+            assert.ok(widest <= waveInterval + 1.5,
+                `no handover hole: gaps ${narrowest}-${widest}, widest wave interval ${waveInterval.toFixed(1)}`);
+            assert.ok(narrowest < waveInterval,
+                `the overlap must use both waves' buses, not step at the widest wave: gaps ${narrowest}-${widest}`);
+            // A wave's last bus finishes the leg it starts instead of losing the whole trip, so some
+            // block ends at the far terminus rather than back at its own start.
+            assert.ok(report.blocks.some(block => String(block.endStopId) !== String(block.startStopId)),
+                'a closing wave must be allowed to finish its outbound leg and pull in from there');
             notes.push(`${fleet}/${fleet} buses over ${report.fleetShifts.length} waves, longest duty ${longest} min, gaps ${narrowest}-${widest}`);
         }
         return notes.join('; ');
@@ -1115,7 +1125,9 @@ check('a 3-lap overnight day gets wave room for its meals: 38 buses, two waves, 
             `each window carries the two lunches a 3-lap duty owes: ${JSON.stringify(plan.shifts.map(s => s.lengthMin))}`);
         assert.ok(Math.abs(plan.lowestHeadway - 221 / 19) < 1e-9,
             `the interval is cycle / widest wave, got ${plan.lowestHeadway}`);
-        assert.equal(plan.departures.length, 83, `the day runs 83 departures, got ${plan.departures.length}`);
+        // 87 since the grid tightens while both waves are on duty (owner, 2026-12-07): the overlap's
+        // buses are used instead of being parked at the single-wave interval.
+        assert.equal(plan.departures.length, 87, `the day runs 87 departures, got ${plan.departures.length}`);
         assert.equal(plan.departures[0], 300, 'the first departure is 05:00');
         const report = dutyReport(route, service, rules);
         assert.equal(report.ok, true, reasonsOf(report));
@@ -1546,6 +1558,33 @@ check('the SHIFT PLANNER asks for the repair: a 13-hour fixed-fleet day plans le
         `the cut never worsens the widest daytime gap (${head.minutes} against ${reported.daytimeHeadway.minutes})`);
     return `${planned.shiftCuts} runs out (${planned.shiftCutMin} min of driving) · biggest daytime headway ${head.minutes} min at ${head.stopId} · legal`;
     });
+});
+
+check('the report says how even the day is: the widest gap, its stop, and the holes over 1.5x the interval', () => {
+    // Hand-built runs, no planning: one stop with a regular 12-min rhythm and a 76-min hole, a second
+    // stop whose only two departures sit 100 min apart, and a garage run that is not a departure.
+    const run = (id, startStopId, startMinute) => ({
+        id, startStopId, endStopId: startStopId, startMinute, endMinute: startMinute + 30,
+        driveMinutes: 30, standingMinutes: 0, turnaroundMinutes: 0
+    });
+    const picture = headwayPicture([
+        run('a1', 'sA', 600), run('a2', 'sA', 612), run('a3', 'sA', 624),
+        run('a4', 'sA', 700), run('a5', 'sA', 712),
+        run('b1', 'sB', 600), run('b2', 'sB', 700),
+        { ...run('g1', 'sA', 660), garage: true }
+    ]);
+    assert.equal(picture.intervalMin, 12, `the plan's own rhythm is the median gap, got ${picture.intervalMin}`);
+    assert.equal(picture.worst.minutes, 100, `the widest gap is sB's 100, got ${JSON.stringify(picture.worst)}`);
+    assert.equal(picture.worst.stopId, 'sB', 'and the report names the stop it happened at');
+    assert.equal(picture.worst.fromMinute, 600);
+    assert.equal(picture.worst.toMinute, 700, 'the window is both ends of the gap, not just its width');
+    assert.equal(picture.holeCount, 2, `76 and 100 are both holes, got ${JSON.stringify(picture.holes)}`);
+    assert.deepEqual(picture.holes.map(hole => hole.minutes), [100, 76], 'worst first');
+    assert.equal(picture.holeMinutes, 88 + 64, `excess over the interval: ${picture.holeMinutes}`);
+    assert.equal(picture.stops[0].stopId, 'sB', 'the per-stop list reads worst first');
+    assert.equal(picture.stops.find(stop => stop.stopId === 'sA').departures, 5,
+        'a garage run is not a departure: ' + JSON.stringify(picture.stops));
+    return 'interval 12 (median) · worst 100 at sB 600-700 · 2 holes, 152 min of excess · garage run excluded';
 });
 
 check('a hole longer than a rest between parts is not left as one shift gap rest', () => {

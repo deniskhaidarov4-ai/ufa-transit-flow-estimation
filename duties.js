@@ -716,6 +716,15 @@ export function buildRuns(route, service, options = {}) {
     if (!Number.isFinite(travelMinutes) || !(travelMinutes > 0)) {
         return emptyRuns('this route has no drivable path, so its runs have no travel time', window);
     }
+    // THE OUTBOUND LEG's minutes: from the route's first stop to the first end stop after it. The
+    // departure grid uses it to let the bus whose wave is closing finish the leg it starts instead of
+    // losing the whole trip because the return lap would pass its window (owner, 2026-12-07).
+    const firstEndIndex = refs.findIndex((ref, index) => index > 0 && ref && ref.isEndStop);
+    const firstLegMinutes = firstEndIndex > 0
+        ? (Array.isArray(profile.links) ? profile.links : [])
+            .slice(0, firstEndIndex)
+            .reduce((sum, link) => sum + (Number(link.minutes) || 0), 0)
+        : null;
 
     const dwell = routeDwell(route);
     const cycleMinutes = travelMinutes + dwell.totalMinutes;
@@ -731,7 +740,11 @@ export function buildRuns(route, service, options = {}) {
         return emptyRuns(`no service is described for this route${on}, so it has no runs`, window);
     }
 
-    const expanded = expandDepartures(resolved.spec, { cycleMinutes, rules: options.rules || null });
+    const expanded = expandDepartures(resolved.spec, {
+        cycleMinutes,
+        rules: options.rules || null,
+        firstLegMinutes
+    });
     if (expanded.needsCycle) return emptyRuns('fleet-derived service needs a cycle, and this route has none yet', window);
 
     // Keep the stored start/end aligned with each expansion entry, then apply the window to the SLOT
@@ -1021,6 +1034,81 @@ function daytimeHeadway(runs, window = DAYTIME_WINDOW) {
     return best;
 }
 
+// A HOLE IS A HEADWAY THE DAY DID NOT INTEND (owner, 2026-12-07). One number cannot say whether a
+// timetable is even: the widest gap says nothing about how many there are, and a day with one 90-min
+// hole reads the same as a day with six of them. A hole is a gap wider than one and a half times the
+// plan's OWN interval, measured per stop between successive departures the plan makes (garage runs
+// are not departures), and the interval is the median gap of the finished plan — the rhythm it
+// actually runs at, not the one the spec asked for.
+const HEADWAY_HOLE_FACTOR = 1.5;
+
+function medianOf(list) {
+    const sorted = list.slice().sort((a, b) => a - b);
+    if (!sorted.length) return null;
+    const middle = Math.floor(sorted.length / 2);
+    return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+export function headwayPicture(runs) {
+    const byStop = new Map();
+    for (const run of Array.isArray(runs) ? runs : []) {
+        if (run.garage) continue;
+        const stopId = String(run.startStopId || run.fromStopId || '');
+        const at = Math.round(Number(run.startMinute));
+        if (!stopId || !Number.isFinite(at)) continue;
+        if (!byStop.has(stopId)) byStop.set(stopId, []);
+        byStop.get(stopId).push(at);
+    }
+    const gaps = [];
+    const stops = [];
+    let worst = null;
+    for (const [stopId, times] of byStop) {
+        times.sort((a, b) => a - b);
+        let stopWorst = null;
+        for (let i = 1; i < times.length; i++) {
+            const minutes = times[i] - times[i - 1];
+            gaps.push(minutes);
+            const gap = { minutes, stopId, fromMinute: times[i - 1], toMinute: times[i] };
+            if (!stopWorst || gap.minutes > stopWorst.minutes) stopWorst = gap;
+            if (!worst || gap.minutes > worst.minutes) worst = gap;
+        }
+        stops.push({
+            stopId,
+            departures: times.length,
+            firstMinute: times[0],
+            lastMinute: times[times.length - 1],
+            worstGapMin: stopWorst ? stopWorst.minutes : null,
+            fromMinute: stopWorst ? stopWorst.fromMinute : null,
+            toMinute: stopWorst ? stopWorst.toMinute : null
+        });
+    }
+    const intervalMin = medianOf(gaps);
+    const holes = [];
+    if (intervalMin != null) {
+        for (const [stopId, times] of byStop) {
+            for (let i = 1; i < times.length; i++) {
+                const minutes = times[i] - times[i - 1];
+                if (minutes > intervalMin * HEADWAY_HOLE_FACTOR + 1e-9) {
+                    holes.push({ stopId, fromMinute: times[i - 1], toMinute: times[i], minutes });
+                }
+            }
+        }
+        holes.sort((a, b) => b.minutes - a.minutes);
+    }
+    stops.sort((a, b) => (b.worstGapMin || 0) - (a.worstGapMin || 0));
+    return {
+        // The rhythm the plan actually runs at (median headway), and the holes it opens against it.
+        intervalMin,
+        departures: stops.reduce((sum, stop) => sum + stop.departures, 0),
+        stopCount: stops.length,
+        worst,
+        holes,
+        holeCount: holes.length,
+        holeMinutes: holes.reduce((sum, hole) => sum + Math.max(0, hole.minutes - intervalMin), 0),
+        stops
+    };
+}
+
 function runOrder(a, b) {
     return (a.startMinute - b.startMinute)
         || (a.endMinute - b.endMinute)
@@ -1152,34 +1240,49 @@ function dealTripsToFleet(trips, fleet, limits, options) {
         const unserved = [];
         for (const trip of trips) {
             const first = trip[0];
-            const last = trip[trip.length - 1];
             const startsAt = String(first.startStopId);
             const start = Number(first.startMinute);
-            const end = Number(last.endMinute);
             let best = null;
             for (const hand of hands) {
                 if (start < hand.window.start - 1e-9) continue;
-                if (end > hand.window.end + 1e-9) continue;
                 if (hand.freeAt > start + 1e-9) continue;
                 if (hand.atStopId != null && hand.atStopId !== startsAt) continue;
-                // Balance the windows: the bus with the fewest trips so far takes it, so one early
-                // window cannot swallow the day and leave a late one idle. Ties go to the window that
-                // ends soonest (best fit), keeping the late-anchored shifts free for late trips.
-                if (!best
-                    || hand.runs.length < best.runs.length
-                    || (hand.runs.length === best.runs.length && hand.window.end < best.window.end)
-                    || (hand.runs.length === best.runs.length && hand.window.end === best.window.end
-                        && hand.freeAt > best.freeAt)) {
-                    best = hand;
+                // THE LEGS THIS BUS CAN FINISH (owner, 2026-12-07). A bus near the end of its wave does
+                // not have to come all the way back: it drives the legs that fit its own window and
+                // pulls in from there, instead of the whole trip being lost because the return lap
+                // would pass its shift. The outbound departure a passenger reads is kept.
+                let fit = 0;
+                for (const leg of trip) {
+                    if (Number(leg.endMinute) > hand.window.end + 1e-9) break;
+                    fit += 1;
+                }
+                if (!fit) continue;
+                const whole = fit === trip.length;
+                if (!best) { best = { hand, fit, whole }; continue; }
+                if (whole !== best.whole) { if (whole) best = { hand, fit, whole }; continue; }
+                if (fit > best.fit) { best = { hand, fit, whole }; continue; }
+                if (fit < best.fit) continue;
+                // THE SAME ORDER THE GRID USED, or the two disagree and a departure comes back
+                // unserved: the window that ends SOONEST takes the turn (a wave about to go home must
+                // use its last cycle), and turns break ties. This mirrors staggeredDepartures().
+                if (hand.window.end < best.hand.window.end - 1e-9
+                    || (Math.abs(hand.window.end - best.hand.window.end) <= 1e-9
+                        && hand.runs.length < best.hand.runs.length)) {
+                    best = { hand, fit, whole };
                 }
             }
             if (!best) { unserved.push(trip); continue; }
-            best.runs.push(...trip);
+            const taken = best.whole ? trip : trip.slice(0, best.fit);
+            best.hand.runs.push(...taken);
             // The bus is free only after it has turned around, exactly as assignBlocks() counts it.
             // Leaving the turnaround out made a window look fuller than it was and under-counted the
             // buses it needed (40 buses filling only 34).
-            best.freeAt = end + tripTurnaround(trip);
-            best.atStopId = String(last.endStopId);
+            const lastTaken = taken[taken.length - 1];
+            const turn = best.whole
+                ? tripTurnaround(trip)
+                : (limits.turnaroundMin != null ? Number(limits.turnaroundMin) : (Number(lastTaken.turnaroundMinutes) || 0));
+            best.hand.freeAt = Number(lastTaken.endMinute) + turn;
+            best.hand.atStopId = String(lastTaken.endStopId);
         }
         const blocks = [];
         const windows = [];
@@ -5074,6 +5177,10 @@ relief.splits += serviceSplits;
         // The widest gap between two successive departures at any one stop, 10:00–16:00, after every
         // cut the day needed. Null when no stop has two departures in the window.
         daytimeHeadway: daytimeHeadway(orderedRuns),
+        // The whole headway picture, per stop: the widest gap with its stop and window, the plan's own
+        // interval (median headway), and every gap wider than 1.5 x that interval. `daytimeHeadway`
+        // stays the 10:00-16:00 figure the feasibility verdict and the rule notes read.
+        headway: headwayPicture(orderedRuns),
         // Duties whose meal is still owed but which have a stand that could be grown into one. Each
         // carries its own `mealProposal`; this is the count, for a panel that does not walk duties.
         mealProposals: duties.filter(duty => duty && duty.mealProposal).length,

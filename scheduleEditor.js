@@ -636,11 +636,20 @@ function renderSchedule(draft) {
     // there the fleet is the input and the frequency is the answer.
     const cycleMinutes = cycleFor(entry.route);
     const dwell = describeDwell(entry.route);
-    const stats = serviceStats(svc, { cycleMinutes, rules: state.dutyRules || {} });
-    const basic = svc.mode === 'basic'
-        ? basicPlan(svc, { cycleMinutes, rules: state.dutyRules || {} })
+    // The outbound leg, from the same profile the cycle uses: the shift planner passes it too, so a
+    // wave's last bus finishes the leg it starts in both readings instead of losing the trip.
+    const firstEndIndex = (Array.isArray(entry.route.stopRefs) ? entry.route.stopRefs : [])
+        .findIndex((ref, index) => index > 0 && ref && ref.isEndStop);
+    const firstLegMinutes = firstEndIndex > 0
+        ? (Array.isArray(profile.links) ? profile.links : [])
+            .slice(0, firstEndIndex)
+            .reduce((sum, link) => sum + (Number(link.minutes) || 0), 0)
         : null;
-    const expanded = expandDepartures(svc, { cycleMinutes, rules: state.dutyRules || {} });
+    const stats = serviceStats(svc, { cycleMinutes, rules: state.dutyRules || {}, firstLegMinutes });
+    const basic = svc.mode === 'basic'
+        ? basicPlan(svc, { cycleMinutes, rules: state.dutyRules || {}, firstLegMinutes })
+        : null;
+    const expanded = expandDepartures(svc, { cycleMinutes, rules: state.dutyRules || {}, firstLegMinutes });
     const fleet = routeFleet(expanded.out, profile.path, profile.speedKmH, dwell.totalMinutes);
     // "Runs" is the SHIFT PLANNER's count, not the number of entries in the departure list. A
     // generated route turns one departure into one run per end-stop-to-end-stop leg, and the shift
@@ -668,7 +677,16 @@ function renderSchedule(draft) {
     // list, not the wait from the span start to the first departure (neither is a headway), and not the
     // first stop alone, which understated the day (Route 39: 64 min at the terminus, 89 min at the far
     // end stop, owner, 2026-12-07). Garage runs are not departures, so they never fill a hole.
+    // The shift report carries the whole picture now (worst gap, its stop, the plan's own interval
+    // and the gaps over 1.5 x it), so the pane reads ONE figure instead of deriving a second one.
+    const headway = shiftReport && shiftReport.headway ? shiftReport.headway : null;
     const worstGap = (() => {
+        if (headway && headway.worst) {
+            const best = { ...headway.worst };
+            const stop = state.stopDatabase && state.stopDatabase[best.stopId];
+            best.stopName = (stop && stop.name) || best.stopId;
+            return best;
+        }
         const byStop = new Map();
         for (const run of (shiftReport && Array.isArray(shiftReport.runs) ? shiftReport.runs : [])) {
             if (!run || run.garage === true) continue;
@@ -692,6 +710,28 @@ function renderSchedule(draft) {
             return best;
         }
         return stats.maxGap == null ? null : { minutes: stats.maxGap, from: stats.maxGapFrom, to: stats.maxGapTo };
+    })();
+    // The stat's own sentence: the widest gap and where it is, the rhythm the plan actually runs at,
+    // and the worst holes by name. All of it comes from the report, so the pane and the duty plan can
+    // never disagree about which stop lost its departures.
+    const holeTitle = (() => {
+        const parts = ['The largest headway of the day: the widest interval between two departures the plan makes at one stop'
+            + (worstGap && worstGap.stopName ? ' — here at ' + worstGap.stopName : '') + ' (garage runs excluded)'];
+        if (headway && headway.intervalMin != null) {
+            parts.push('the plan runs at about ' + Math.round(headway.intervalMin) + ' min');
+        }
+        const holes = headway && Array.isArray(headway.holes) ? headway.holes.slice(0, 4) : [];
+        if (holes.length) {
+            parts.push(holes.length + ' of ' + headway.holeCount + ' hole' + (headway.holeCount === 1 ? '' : 's')
+                + ' over 1.5× that interval: '
+                + holes.map(hole => {
+                    const stop = state.stopDatabase && state.stopDatabase[hole.stopId];
+                    const name = (stop && stop.name) || hole.stopId;
+                    return hole.minutes + ' min at ' + name + ' (' + clockOfDay(hole.fromMinute)
+                        + '–' + clockOfDay(hole.toMinute) + ')';
+                }).join('; '));
+        }
+        return escapeHtml(parts.join(' · '));
     })();
     // A staggered day is not served by the whole fleet at once, so "every X min" must come from the
     // plan's own waves instead of cycle / fleet (route 74: 5.8 min shown against a real 11.6).
@@ -922,7 +962,7 @@ function renderSchedule(draft) {
                 <div class="stat" title="The shift planner's run count: one end-stop-to-end-stop leg is one run"><span>Runs</span><strong>${runCount}</strong></div>
                 <div class="stat" title="${isLoop ? 'The route returns to its first stop, so this is the full round trip: out, stand, back, stand.' : 'One end-to-end trip.'}"><span>${tripLabel}</span><strong>${travelMinutes == null ? '—' : travelMinutes.toFixed(0) + ' min'}</strong></div>
                 <div class="stat"><span>Average wait</span><strong>${wait == null ? '—' : wait.toFixed(1) + ' min'}</strong></div>
-                 <div class="stat" title="The largest headway of the day: the widest interval between two departures the plan makes at one stop${worstGap && worstGap.stopName ? ' — here at ' + escapeHtml(worstGap.stopName) : ''} (garage runs excluded)"><span>Worst gap</span><strong>${worstGap == null ? '—' : worstGap.minutes + ' min' + (worstGap.from != null ? ' (' + clockOfDay(worstGap.from) + '–' + clockOfDay(worstGap.to) + ')' : '')}</strong></div>
+                 <div class="stat" title="${holeTitle}"><span>Worst gap</span><strong>${worstGap == null ? '—' : worstGap.minutes + ' min' + (worstGap.from != null ? ' (' + clockOfDay(worstGap.from) + '–' + clockOfDay(worstGap.to) + ')' : '')}${headway && headway.holeCount ? ' · ' + headway.holeCount + ' hole' + (headway.holeCount === 1 ? '' : 's') : ''}</strong></div>
                 <div class="stat"><span>Span</span><strong>${stats.spanHours.toFixed(1)} h</strong></div>
                 <div class="stat"><span>Full cycle</span><strong>${fleet.cycleMinutes == null ? '—' : fleet.cycleMinutes.toFixed(0) + ' min'}</strong></div>
             </div>

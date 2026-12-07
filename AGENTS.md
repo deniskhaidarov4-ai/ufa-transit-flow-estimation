@@ -50,9 +50,11 @@ numbers and were not re-run while the documentation was reconciled:
 - `devtests-departures.html` **30/30**, `devtests-animation-panel.html` **11/11**.
 - `node dev/verify.mjs` **100/100 parsed · 89 linked · 11 browser-only · 0 broken**.
 - `node --import ./dev/register.mjs dev/checks.mjs` **17/17** model invariants.
-- `node --import ./dev/register.mjs dev/checks/duties.mjs` **76/76** — the shift planner, including
+- `node --import ./dev/register.mjs dev/checks/duties.mjs` **77/77** — the shift planner, including
   the staggered waves (a 3-bus 14-hour day; an 18-hour day at 40 and 50 buses, all worked, none
-  spanning the day, every duty legal, the shared grid smooth across the handover), an overnight day
+  spanning the day, every duty legal, no handover hole and the overlap tighter than the widest wave's
+  own interval), the headway picture (median interval, the widest gap with its stop and window, every
+  hole over 1.5× the interval, a garage run excluded from the departures), an overnight day
   whose post-midnight departures chain into legal duties and whose span survives a reload, including
   two checks against the whole baseline workspace, the default ONE bus naming the departures it
   cannot drive, the mid-run meal cut, the shift cut that takes the
@@ -133,13 +135,25 @@ laps owe (`owedMealMinutes()`: one lunch past `lunchThresholdMin`, a second past
 a duty is judged on stays meal-excluded; only the window grows, because a 3-lap duty that is legal
 on the clock still needs somewhere to eat. Route 74's real 05:00-00:43 day is why: 3 x 221 = 663
 left the meals nowhere, so a 663 window forced a THIRD wave of 13/13/12 at a 17-min interval; the
-723 min a 3-lap day needs makes two waves of 19 at 11.6, 83 departures, 38/38 buses and 0
+723 min a 3-lap day needs makes two waves of 19 at 11.6, 87 departures, 38/38 buses and 0
 violations. Removing the meals from the window silently reintroduces the three-wave regression. The fleet is dealt evenly across the waves (`evenSplit`: 40 buses over 3 waves is
-14+13+13; 50 is 17+17+16). `staggeredDepartures()` then lays ONE grid over the whole day at
-`cycle / the buses of the widest wave`, starting at the first service minute, and gives each slot to
-a free bus whose own wave window covers the trip start to finish, balanced across the wave's seats.
-So wave 1 takes the early slots and finishes in the afternoon, the next wave takes the following ones
-through the service end, and the interval stays steady across the handoff instead of bunching.
+14+13+13; 50 is 17+17+16). `staggeredDepartures()` then lays ONE grid over the whole day, starting at the first service minute,
+and gives each slot to a free bus whose own wave window can hold the trip. **The step is the buses
+able to work that minute** (owner, 2026-12-07): `cycle / the hands whose window still fits a whole
+trip from here`, never longer than the band's own target and never shorter than `MIN_HEADWAY_MIN`.
+So the overlap between two waves really runs at the interval both waves' buses can hold (Route 39,
+23 buses over 12+11: 12.3 min outside the overlap, about 6 inside it) instead of leaving the second
+wave paid but parked at the single-wave interval, and the tail relaxes back. A hand that could only
+finish the leg is NOT counted, because it buys one departure and not a rotation, and pacing on it
+starves the day a cycle later. **A wave may finish its last leg** (owner, 2026-12-07): a bus whose
+window is closing takes a slot when its OWN WINDOW can hold the leg (`firstLegMinutes`, passed by
+`buildRuns()` from the first end stop after the start, half a cycle when a caller does not know it),
+and pulls in from the far terminus — `dealTripsToFleet()` deals that prefix of the trip, so the
+outbound departure a passenger reads is kept instead of the whole trip being lost. Slots go to the
+window that ends SOONEST first, then to the fewest turns, in both `staggeredDepartures()` and
+`dealTripsToFleet()` — the two must agree or a departure comes back as unserved, and it is the early
+wave's last cycle that pays for the overlap. The interval stays steady instead of bunching, and no
+gap is wider than the widest wave's own interval.
 `dealTripsToFleet()` deals whole trips inside those wave windows, balanced across them, never outside
 the bus's own shift, and advances a bus's `freeAt` by the TURNAROUND it owes at the stop it arrived
 at (`limits.turnaroundMin`, else the run's own), matching `assignBlocks()`. A window's bus count is
@@ -148,7 +162,20 @@ by dividing the cycle by the smallest departure gap, which broke on 2-3-min roun
 `report.fleetShifts`, `fleetShiftHoles` and each block's `shiftStart`/`shiftEnd` expose the answer.
 `dev/checks/duties.mjs` pins a 3-bus 14-hour day as two overlapping waves with all three buses
 worked, and an 18-hour day with 40 and 50 buses as 40/40 and 50/50 duties over three waves, every
-duty legal (longest 505 min), no bus spanning the day and the shared grid smooth (gaps 5-11 and 4-5).
+duty legal (longest 505 min), no bus spanning the day, no handover hole (no gap wider than the widest
+wave's own interval), the overlap tighter than that interval, and a block ending at the far terminus
+because its wave was allowed to finish the leg.
+
+**The report says how even the day is, not just how wide its worst gap is** (owner, 2026-12-07).
+`report.headway` (`headwayPicture()` in duties.js) carries the whole picture: the plan's OWN interval
+(the median gap between successive departures at a stop — the rhythm it really runs at, not the one
+the spec asked for), the widest gap with its stop and both ends, every gap wider than 1.5× that
+interval as a `hole`, `holeCount`, the `holeMinutes` of excess, and a per-stop list sorted worst
+first. Garage runs are not departures. `report.daytimeHeadway` stays the 10:00–16:00 figure the
+feasibility verdict and the rule notes read; the two are different questions and are never
+interchanged. The route-service pane's **Worst gap** stat reads the report (so the pane and the
+shift plan cannot disagree about which stop lost its departures) and shows `N holes` beside the
+figure, naming the four worst holes with stop and window in its tooltip.
 Route 226 as a Basic 4-bus day: departures 05:15 to 19:19, every duty 418 min. A fleet that cannot
 reach across the day leaves real `fleetShiftHoles`, named in the report, rather than a fabricated bus.
 
