@@ -999,6 +999,8 @@ const DAYTIME_WINDOW = Object.freeze({ fromMinute: 10 * 60, toMinute: 16 * 60 })
 function daytimeHeadway(runs, window = DAYTIME_WINDOW) {
     const byStop = new Map();
     for (const run of Array.isArray(runs) ? runs : []) {
+        // A garage run is not a departure: the bus passes S at a clock minute that no passenger boards.
+        if (run.garage) continue;
         const stopId = String(run.startStopId || run.fromStopId || '');
         const at = Math.round(Number(run.startMinute));
         if (!stopId || !Number.isFinite(at)) continue;
@@ -1457,58 +1459,193 @@ function recomputeBlock(block, route) {
     block.blockMinutes = Math.max(0, block.spreadMinutes);
 }
 
+let garageSequence = 0;
+
+/**
+ * One DEADHEAD run: the bus travels along the loop from one stop index to another with no passengers
+ * and no timetable slot, so a block can begin at S and finish at E without a passenger leg being cut.
+ *
+ * Forward only, along the stop list (wrapping at its duplicated last stop), because that is the
+ * direction the route's own link times describe. Returns null when the walk is not possible (an
+ * open route whose target lies behind the start), and the caller then keeps the old trim.
+ */
+function garageRun(route, profile, refs, fromIndex, toIndex, tag) {
+    if (!Array.isArray(refs) || refs.length < 3 || fromIndex == null || toIndex == null) return null;
+    if (!(fromIndex >= 0) || !(toIndex >= 0)) return null;
+    const linkCount = refs.length - 1;
+    const closed = String(refs[0].id) === String(refs[refs.length - 1].id);
+    const target = Number(toIndex) >= linkCount ? 0 : Number(toIndex);
+    let i = Number(fromIndex) >= linkCount ? 0 : Number(fromIndex);
+    if (!closed && target <= i) return null;
+    const times = [{ index: i, stopId: refs[i].id, arriveMinute: 0, dwellMin: 0, departMinute: 0 }];
+    const legMinutes = [];
+    const legKm = [];
+    let minute = 0;
+    let guard = 0;
+    while (i !== target && guard++ < linkCount) {
+        const link = profile && Array.isArray(profile.links) ? profile.links[i % linkCount] : null;
+        const minutes = Number(link && link.minutes) || 0;
+        const km = Number(link && link.km) || 0;
+        legMinutes.push(minutes);
+        legKm.push(km);
+        minute += minutes;
+        i = (i + 1) % linkCount;
+        times.push({ index: i, stopId: refs[i].id, arriveMinute: minute, dwellMin: 0, departMinute: minute });
+    }
+    if (!legMinutes.length || i !== target) return null;
+    return {
+        id: `G${++garageSequence}`,
+        // A garage run carries nobody and serves no stop: it is the bus going to and from the depot.
+        garage: true,
+        garageTag: tag,
+        tripIndex: null,
+        startStopId: times[0].stopId,
+        endStopId: times[times.length - 1].stopId,
+        startMinute: times[0].departMinute,
+        endMinute: times[times.length - 1].arriveMinute,
+        driveMinutes: legMinutes.reduce((sum, value) => sum + value, 0),
+        distanceKm: legKm.reduce((sum, value) => sum + value, 0),
+        standingMinutes: 0,
+        turnaroundMinutes: turnaroundAt(route, times[times.length - 1].stopId),
+        stopTimes: times,
+        legMinutes,
+        legKm
+    };
+}
+
+function refIndexOf(refs, stopId) {
+    if (stopId == null || !Array.isArray(refs)) return -1;
+    return refs.findIndex(ref => String(ref && ref.id) === String(stopId));
+}
+
+/**
+ * The first run of a block that passes one of `indices`, and where in that run it happens.
+ *
+ * `times[i].index` is the stop's place in the route's own list, so a route that lists its terminus
+ * twice (a bidirectional route typed as a loop) is answered by index, not by stop id.
+ */
+function firstBoundaryCrossing(runs, indices) {
+    for (let r = 0; r < runs.length; r++) {
+        const times = Array.isArray(runs[r] && runs[r].stopTimes) ? runs[r].stopTimes : [];
+        for (let i = 0; i < times.length - 1; i++) {
+            if (indices.has(times[i].index)) return { run: r, at: i };
+        }
+    }
+    return null;
+}
+
+/**
+ * The last run that passes one of `indices` after the bus has begun its day, and where.
+ *
+ * The `afterMinute` guard stops an ending mark being cut back to (or before) the starting mark,
+ * which would turn E into a zero-minute run.
+ */
+function lastBoundaryCrossing(runs, indices, afterMinute) {
+    for (let r = runs.length - 1; r >= 0; r--) {
+        const times = Array.isArray(runs[r] && runs[r].stopTimes) ? runs[r].stopTimes : [];
+        for (let i = times.length - 1; i > 0; i--) {
+            if (!indices.has(times[i].index)) continue;
+            if ((Number(times[i].arriveMinute) || 0) <= afterMinute) continue;
+            return { run: r, at: i };
+        }
+    }
+    return null;
+}
+
 /**
  * Apply the route's declared starting/ending boundaries to an assembled generated block.
  *
- * The first run is moved forward to the earliest starting-boundary call that still leaves a journey;
- * runs wholly before it are dropped. The last run is moved forward to the LATEST ending-boundary call
- * in it (so the block uses as much of the available work as it can) and later runs are dropped. A
- * block that would become empty is left alone rather than silently deleted.
+ * A boundary belongs to the bus's DAY, so it must not delete work the fleet dealt to that bus. The
+ * head either trims the block's OWN first run at S (nothing is lost but the part before the mark) or,
+ * when whole legs sit before S, sends a GARAGE RUN from S to the first departure so every leg is
+ * driven whole. The tail finishes the block's legs and drives home to E when it still reaches E inside
+ * the service end; only what cannot fit is cut at the ending mark.
+ *
+ * A block that cannot be walked round from S (an open route, or no S/E in its stop list) keeps the
+ * plain trim, so no block ever begins in the middle of the route.
  */
-export function applyGeneratedBlockBoundaries(blocks, route) {
+export function applyGeneratedBlockBoundaries(blocks, route, options = {}) {
     const starts = boundaryIndexSet(route, 'startBoundaries');
     const ends = boundaryIndexSet(route, 'endBoundaries');
-    // Fallback: if no explicit endBoundaries, use stops marked as isEndStop
-    let endIndices = ends;
-    if (!ends.size && Array.isArray(route && route.stopRefs)) {
-        endIndices = new Set();
-        for (const ref of route.stopRefs) {
-            if (ref && ref.isEndStop && ref.id) endIndices.add(String(ref.id));
-        }
-    }
+    // With no explicit endBoundaries the route's own end stops are the endings.
+    const endIndices = ends.size ? ends : new Set(
+        (Array.isArray(route && route.stopRefs) ? route.stopRefs : [])
+            .filter(ref => ref && ref.isEndStop && ref.id).map(ref => String(ref.id))
+    );
     if (!starts.size && !endIndices.size) return blocks;
+
+    const refs = Array.isArray(route && route.stopRefs) ? route.stopRefs : [];
+    const sAt = refIndexOf(refs, primaryStartBoundary(route));
+    const eAt = refIndexOf(refs, primaryEndBoundary(route));
+    const serviceEnd = options && options.latestEndMinute != null && Number.isFinite(Number(options.latestEndMinute))
+        ? Number(options.latestEndMinute)
+        : null;
+    const canDeadhead = refs.length > 2 && sAt >= 0 && eAt >= 0;
+    let profile = null;
+    const deadhead = (from, to, tag) => {
+        if (!canDeadhead || !(from >= 0) || !(to >= 0)) return null;
+        if (profile == null) profile = buildRouteProfile(route);
+        return garageRun(route, profile, refs, from, to, tag);
+    };
 
     for (const block of blocks) {
         const original = block.runs.slice();
 
-        if (starts.size) {
-            outerStart:
-            for (let r = 0; r < block.runs.length; r++) {
-                const run = block.runs[r];
-                const times = Array.isArray(run.stopTimes) ? run.stopTimes : [];
-                for (let i = 0; i < times.length - 1; i++) {
-                    if (!starts.has(times[i].index)) continue;
-                    if (r > 0) block.runs = block.runs.slice(r);
-                    if (i > 0) trimRunStart(run, i);
-                    break outerStart;
-                }
+        // ── HEAD: the bus leaves the depot at S ────────────────────────────────────────────────
+        // A crossing inside the block's own first run costs only the part before S, so that run is
+        // trimmed. A crossing further in means whole legs sit before S; the bus deadheads to the start
+        // of the first one instead, because slicing them off is how a three-trip block became a
+        // two-trip one with two half-legs and two half-driven departures (Route 39, 2026-12-07).
+        const head = starts.size ? firstBoundaryCrossing(block.runs, starts) : null;
+        if (head && head.run > 0) {
+            const first = block.runs[0];
+            const pull = deadhead(sAt, refIndexOf(refs, first.startStopId), 'pull-out');
+            if (pull) {
+                shiftRunLater(pull, (Number(first.startMinute) || 0) - pull.endMinute);
+                block.runs.unshift(pull);
+                block.startStopId = pull.startStopId;
+                block.startMinute = pull.startMinute;
+            } else {
+                block.runs = block.runs.slice(head.run);
+                if (head.at > 0) trimRunStart(block.runs[0], head.at);
             }
+        } else if (head && head.at > 0) {
+            trimRunStart(block.runs[head.run], head.at);
         }
 
-        if (endIndices.size) {
-            outerEnd:
-            for (let r = block.runs.length - 1; r >= 0; r--) {
-                const run = block.runs[r];
-                const times = Array.isArray(run.stopTimes) ? run.stopTimes : [];
-                for (let i = times.length - 1; i > 0; i--) {
-                    if (!endIndices.has(times[i].index)) continue;
-                    // Never cut a block back to (or before) the boundary it started at: that would
-                    // turn an ending mark into a zero-minute run, the very failure this replaces.
-                    if ((Number(times[i].arriveMinute) || 0) <= (Number(block.startMinute) || 0)) continue;
-                    block.runs = block.runs.slice(0, r + 1);
-                    if (i < times.length - 1) trimRunEnd(run, i, route);
-                    break outerEnd;
-                }
+        // ── TAIL: the bus reaches E ────────────────────────────────────────────────────────────
+        const tail = endIndices.size
+            ? lastBoundaryCrossing(block.runs, endIndices, Number(block.startMinute) || 0)
+            : null;
+        let tailPlaced = false;
+        if (tail && tail.run < block.runs.length - 1) {
+            // Ending on E here would delete whole legs. Finish them and drive home instead, provided
+            // the bus still gets back inside the service end: that end bounds SERVICE, but a day that
+            // runs well past the requested finish is not an answer either.
+            const lastRun = block.runs[block.runs.length - 1];
+            const lastAt = refIndexOf(refs, lastRun.endStopId);
+            const closesLoop = lastAt === 0 || lastAt === refs.length - 1;
+            const home = closesLoop ? deadhead(lastAt, eAt, 'pull-in') : null;
+            const homeEnd = home ? (Number(lastRun.endMinute) || 0) + home.driveMinutes : Infinity;
+            if (home && homeEnd <= (serviceEnd == null ? Infinity : serviceEnd) + 1e-9) {
+                shiftRunLater(home, (Number(lastRun.endMinute) || 0) - home.startMinute);
+                block.runs.push(home);
+                tailPlaced = true;
+            }
+        }
+        if (!tailPlaced && tail) {
+            block.runs = block.runs.slice(0, tail.run + 1);
+            const cutRun = block.runs[tail.run];
+            if (tail.at < cutRun.stopTimes.length - 1) trimRunEnd(cutRun, tail.at, route);
+            tailPlaced = true;
+        }
+        if (!tailPlaced && block.runs.length) {
+            // No run of this block crosses E at all: drive home from where it finishes.
+            const lastRun = block.runs[block.runs.length - 1];
+            const home = deadhead(refIndexOf(refs, lastRun.endStopId), eAt, 'pull-in');
+            if (home) {
+                shiftRunLater(home, (Number(lastRun.endMinute) || 0) - home.startMinute);
+                block.runs.push(home);
             }
         }
 
@@ -2007,6 +2144,10 @@ function trimBlocksAtServiceEnd(blocks, latestEndMinute, route, options = {}) {
         }
         while (kept.length) {
             const last = kept[kept.length - 1];
+            // A trailing garage run is the bus going home, not a departure. The service end bounds
+            // SERVICE, so the deadhead may finish after it; dropping it would leave the block ending
+            // at an internal end stop instead of its E boundary.
+            if (last.garage) break;
             const wrongEnd = !allowAnyEndStop && endIds.size > 0 && !endIds.has(String(last.endStopId));
             if (last.endMinute <= endLimit + 1e-9 && !wrongEnd) break;
             kept.pop();
@@ -4400,7 +4541,7 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
         });
         unservedTrips = Array.isArray(blocks.unservedTrips) ? blocks.unservedTrips : [];
         unservedFleet = Number(blocks.unservedFleet) > 0 ? Number(blocks.unservedFleet) : null;
-        applyGeneratedBlockBoundaries(blocks, route);
+        applyGeneratedBlockBoundaries(blocks, route, { latestEndMinute });
         // Split a tail that would cross the service end BEFORE any meal extends it. The tail is
         // then under the lunch threshold and gets no meal, so the last arrival stays put.
         // Basic never buys a tail its own vehicle: its fleet is fixed. The late run is trimmed below
@@ -4469,7 +4610,7 @@ relief.splits += serviceSplits;
         // Only the screens that actually cut get the early trim: a read-out must keep judging the day
         // the planner asked for, or a feasibility verdict would shift under a different flag.
         if (options.shiftCuts === true) {
-            applyGeneratedBlockBoundaries(blocks, route);
+            applyGeneratedBlockBoundaries(blocks, route, { latestEndMinute });
             const earlyTrim = trimBlocksAtServiceEnd(blocks, latestEndMinute, route, {
                 allowAnyEndStop: built.serviceMode === 'basic'
             });
@@ -4613,7 +4754,7 @@ relief.splits += serviceSplits;
     // pipeline must still begin at a declared STARTING boundary and finish at an ENDING one; doing
     // this only once, before the splits, is how a tail could start at an ordinary end stop.
     // For timetable mode, this is the FIRST application of boundaries (no early pass runs).
-    applyGeneratedBlockBoundaries(blocks, route);
+    applyGeneratedBlockBoundaries(blocks, route, { latestEndMinute });
     // After every meal move and split, a run can still arrive past the service end. A generated run
     // has no hand-written timetable to protect, so remove it rather than show a service that claims
     // to end at 21:15 and runs until 22:37. Drop back to an ENDING boundary and never leave a one-run
@@ -4756,8 +4897,18 @@ relief.splits += serviceSplits;
     // A duty's distance is the sum of the runs it actually works, not the whole block: a block can
     // hold two duties when a designated relief stop hosts a change, and each driver drives only part.
     const kmByRun = new Map(built.runs.map(run => [run.id, Number(run.distanceKm) || 0]));
+    // A GARAGE RUN IS NOT REVENUE. The bus between the depot (S/E) and the route is driven, paid and
+    // counted on the shift clock, but it carries nobody and serves no stop, so every service figure
+    // (revenue km, revenue driving hours) is read with it taken out. `deadheadKm` names it instead of
+    // hiding it inside a block's total.
+    const garageById = new Map(built.runs.filter(run => run && run.garage === true).map(run => [run.id, run]));
     for (const duty of duties) {
-        duty.distanceKm = duty.runIds.reduce((sum, id) => sum + (kmByRun.get(id) || 0), 0);
+        const ids = Array.isArray(duty.runIds) ? duty.runIds : [];
+        duty.distanceKm = ids.reduce((sum, id) => sum + (kmByRun.get(id) || 0), 0);
+        const garageIds = ids.filter(id => garageById.has(id));
+        duty.deadheadKm = garageIds.reduce((sum, id) => sum + (Number(garageById.get(id).distanceKm) || 0), 0);
+        duty.deadheadMin = garageIds.reduce((sum, id) => sum + (Number(garageById.get(id).driveMinutes) || 0), 0);
+        duty.revenueKm = Math.max(0, duty.distanceKm - duty.deadheadKm);
     }
     if (relief.notes.length) verdict.notes.push(...relief.notes);
     for (const cut of engineCuts) {
@@ -4776,6 +4927,9 @@ relief.splits += serviceSplits;
     verdict.legalException = exceptions.length > 0;
     const paidMinutes = duties.reduce((sum, duty) => sum + duty.paidMin, 0);
     const drivenMinutes = duties.reduce((sum, duty) => sum + duty.drivingMin, 0);
+    const deadheadKm = duties.reduce((sum, duty) => sum + (Number(duty.deadheadKm) || 0), 0);
+    const deadheadMin = duties.reduce((sum, duty) => sum + (Number(duty.deadheadMin) || 0), 0);
+    const revenueKm = duties.reduce((sum, duty) => sum + (Number(duty.revenueKm) || 0), 0);
     // THE FEASIBILITY VERDICT: one object, built from what this plan already measured. It never
     // re-plans and never guesses; every figure in it is one the duties above carry.
     const lastArrivalMinute = blocks.reduce((max, block) => Math.max(max, Number(block.endMinute) || 0), 0);
@@ -4875,6 +5029,13 @@ relief.splits += serviceSplits;
         blocksSplitForRelief: relief.splits,
         paidHours: paidMinutes / 60,
         drivenHours: drivenMinutes / 60,
+        // NON-REVENUE RUNNING, named rather than buried: the pull-out from S and the pull-in to E.
+        // `revenueKm` / `revenueDrivenHours` are the service figures with it taken out; `distanceKm`
+        // on a duty and `drivenHours` here still include it, because the bus really drives it.
+        deadheadKm,
+        deadheadMin,
+        revenueKm,
+        revenueDrivenHours: Math.max(0, drivenMinutes - deadheadMin) / 60,
         violations,
         // Yellow legal exceptions: these are NOT violations. The report can be ok while this list
         // is non-empty, and the UI must paint those rows yellow rather than red.

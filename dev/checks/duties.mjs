@@ -540,6 +540,70 @@ check('a generated block starts at S and ends at E without inventing an S-to-E r
     });
 });
 
+check('a loop whose S and E sit mid-leg keeps every departure instead of deleting whole legs', () => {
+    // THE OWNER'S ROUTE 39 (2026-12-07): a bidirectional route is typed as a loop, so its terminus is
+    // the first AND the last stop. S lies on the return half and E on the outbound half, so a block's
+    // first and last WHOLE legs sit outside the marks. The old boundary pass sliced them away — a
+    // 25.3 km duty that reached the terminus without completing a leg — and those departures ran in
+    // halves while the report stayed silent. The bus now runs to and from the garage instead.
+    const times = {};
+    const stops = {};
+    for (let i = 0; i < 8; i++) {
+        times[`s${i}||s${(i + 1) % 8}`] = 10;
+        stops[`s${i}`] = { id: `s${i}`, name: `s${i}`, lat: 54.70 + i * 0.001, lon: 55.90 + i * 0.001 };
+    }
+    times['s8||s0'] = 10;
+    return withFixture(times, () => {
+        // withFixture() installs its own stop dictionary, so the loop's stops go in on top of it.
+        const restored = state.stopDatabase;
+        state.stopDatabase = { ...restored, ...stops };
+        try {
+            const refs = [];
+            for (let i = 0; i < 8; i++) refs.push({ id: `s${i}`, isEndStop: i === 4 });
+            refs.push({ id: 's0', isEndStop: true });     // the loop closes on its terminus
+            const route = { stopRefs: refs, startBoundaries: ['s6'], endBoundaries: ['s2'], speedKmH: 18 };
+            const service = { mode: 'basic', fleetSize: 2, span: [360, 540], headwayMin: 60 };
+            const report = dutyReport(route, service, DEFAULT_DUTY_RULES);
+
+            assert.ok(report.blocks.length >= 1, 'the fixture must plan a day');
+            assert.equal(report.unservedDepartures.length, 0, 'no departure is left without a bus');
+            for (const block of report.blocks) {
+                const shape = block.runs
+                    .map(run => (run.garage ? 'G' : 'R') + run.startStopId + '->' + run.endStopId).join(' ');
+                assert.equal(block.startStopId, 's6', `${block.id} must begin at the starting boundary`);
+                assert.equal(block.endStopId, 's2', `${block.id} must end at the ending boundary`);
+                assert.equal(block.runs[0].garage, true,
+                    `${block.id} must leave the garage rather than start a passenger leg at S: ${shape}`);
+            }
+
+            const byTrip = new Map();
+            for (const run of report.runs) {
+                if (run.garage) continue;
+                if (!byTrip.has(run.tripIndex)) byTrip.set(run.tripIndex, []);
+                byTrip.get(run.tripIndex).push(run);
+            }
+            // The HEAD is the bug this pins: the old pass deleted the outbound leg of every departure
+            // that began a block, so those trips ran only from S onwards. A tail leg may still be given
+            // up where the service end cuts it — that is the span — but no first leg is ever lost.
+            const orphaned = [...byTrip.entries()]
+                .filter(([, list]) => !list.some(run => run.startStopId === 's0'))
+                .map(([trip]) => `trip ${trip}`);
+            assert.deepEqual(orphaned, [], 'every departure keeps its first leg: ' + orphaned.join(', '));
+
+            const whole = run => run && !run.garage && !run.startTrimmed && !run.endTrimmed;
+            assert.equal(
+                report.duties.every(duty => duty.runIds.some(id => whole(report.runs.find(run => run.id === id)))),
+                true,
+                'no duty is made only of boundary-cut mileage'
+            );
+            return `${report.blocks.length} blocks, ${byTrip.size} departures left whole, `
+                + `${report.runs.filter(run => run.garage).length} garage runs`;
+        } finally {
+            state.stopDatabase = restored;
+        }
+    });
+});
+
 check('a split shift takes ONE rest between parts of at most 180 min, on the same bus too', () => {
     // THE REST CAP IS THE SHIFT'S OWN, NOT JUST THE HANDOVER'S (owner, 2026-12-05): a shift may hold
     // one rest between its parts of up to three hours. A longer pause is a second shift, even when

@@ -35,7 +35,9 @@ export const TIMELINE_KIND = Object.freeze({
     special: { label: 'special break', colour: '#fd7e14' },
     rest: { label: 'rest between parts', colour: '#c98a1b' },
     stand: { label: 'stand', colour: '#c98a1b' },
-    'shift-cut': { label: 'gap rest', colour: '#6f42c1' }
+    'shift-cut': { label: 'gap rest', colour: '#6f42c1' },
+    // Non-revenue: the bus going between the depot and the route. Not a cut, not a passenger leg.
+    garage: { label: 'garage run', colour: '#6c757d' }
 });
 
 export const LEG_COLOURS = Object.freeze({ out: '#198754', back: '#0d6efd' });
@@ -155,6 +157,7 @@ export function buildDutyTimeline(duty, options = {}) {
         const minutes = Math.max(0, partEnd - partStart);
         const sameStop = from === to || positions.get(from) === positions.get(to);
         const run = runsById.get(String(part.runId || ''));
+        const garage = Boolean((run && run.garage === true) || part.garage === true);
         const trimmed = Boolean(part.startTrimmed === true || part.endTrimmed === true
             || part.shortTurn === true || part.partial === true
             || (run && (run.startTrimmed === true || run.endTrimmed === true
@@ -162,7 +165,9 @@ export function buildDutyTimeline(duty, options = {}) {
         const legKey = sameStop
             ? (tripTurn++ % 2 === 0 ? 'out' : 'back')
             : (positions.get(from) < positions.get(to) ? 'out' : 'back');
-        const colour = trimmed ? TRIMMED_COLOUR : (LEG_COLOURS[legKey] || LEG_COLOURS.out);
+        const colour = garage
+            ? TIMELINE_KIND.garage.colour
+            : (trimmed ? TRIMMED_COLOUR : (LEG_COLOURS[legKey] || LEG_COLOURS.out));
         const baseRun = {
             kind: 'run',
             row: 0,
@@ -176,7 +181,10 @@ export function buildDutyTimeline(duty, options = {}) {
             colour,
             leg: legKey,
             trimmed,
-            label: `Run ${part.runId || index + 1} · ${minutes} min`,
+            garage,
+            label: garage
+                ? `Garage ${part.runId || index + 1} · ${minutes} min`
+                : `Run ${part.runId || index + 1} · ${minutes} min`,
             spanText: clockText(partStart) + '–' + clockText(partEnd),
             fromStopId: from,
             toStopId: to,
@@ -184,8 +192,10 @@ export function buildDutyTimeline(duty, options = {}) {
             editable: false
         };
         engineBlocks.push(baseRun);
-        if (spanStart != null && partStart < spanStart) outside.push({ block: baseRun.id, why: 'starts before the service span' });
-        if (spanEnd != null && partEnd > spanEnd) outside.push({ block: baseRun.id, why: 'ends after the service span' });
+        // A garage run is expected to sit just outside the service span: the bus leaves before the
+        // first departure and gets home after the last arrival. Only passenger work is named.
+        if (!garage && spanStart != null && partStart < spanStart) outside.push({ block: baseRun.id, why: 'starts before the service span' });
+        if (!garage && spanEnd != null && partEnd > spanEnd) outside.push({ block: baseRun.id, why: 'ends after the service span' });
 
         // The same run in the planner's lane: it sits later by however much the stands before it
         // pushed the day.

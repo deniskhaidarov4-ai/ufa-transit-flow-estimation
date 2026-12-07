@@ -24,6 +24,7 @@ import { perDepartureLoads, departureWeights, windowCapacity } from '../capacity
 import { vehicleCapacities, levelBands, levelLabels, assessLoad } from '../demandLevels.js';
 import { DEFAULT_PERIODS } from '../periods.js';
 import { aggregatePivot, baselinePivotFor, pivotTableHtml } from '../tabs.js';
+import { serviceStats } from '../serviceSchedule.js';
 
 const results = [];
 function check(name, fn) {
@@ -594,6 +595,18 @@ check('a stand length is saved with the rules, migrates additively, and never re
     ], JSON.stringify(from27.dutyRules.manualStands));
     state.dutyRules = null;
     return 'duplicates collapsed, impossible lengths dropped, 0 kept as an answer · saved and reloaded · v26 additive';
+});
+
+check('the worst gap is a headway between two departures, not the wait before the first one', () => {
+    // The owner read "Worst gap" against the runs list and got two different numbers (2026-12-07). The
+    // old figure counted the wait from the span start to the first departure, which is not a headway.
+    const two = serviceStats({ mode: 'timetable', departures: [420, 450], span: [360, 540] });
+    assert.equal(two.maxGap, 30, `the 30-min headway, not the 60-min wait before the first departure: ${two.maxGap}`);
+    assert.equal(two.maxGapFrom, 420);
+    assert.equal(two.maxGapTo, 450);
+    const one = serviceStats({ mode: 'timetable', departures: [420], span: [360, 540] });
+    assert.equal(one.maxGap, null, 'a single departure has no headway at all');
+    return 'two departures 30 min apart -> 30 min (was 60); one departure -> —';
 });
 
 const failed = results.filter(r => !r.ok);

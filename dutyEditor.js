@@ -913,6 +913,11 @@ function verdictHtml(report) {
 }
 
 function totalsHtml(report) {
+    // A garage run is driven and paid but serves nobody, so it is named here rather than left inside the
+    // driving total where the owner could not see it (2026-12-07).
+    const deadheadKm = Number(report.deadheadKm) || 0;
+    const deadheadHours = (Number(report.deadheadMin) || 0) / 60;
+    const revenueKm = Number(report.revenueKm);
     return `<div class="metrics-grid">
             <div class="metric-card">
                 <div class="metric-label">Buses (distinct)</div>
@@ -933,6 +938,12 @@ function totalsHtml(report) {
                 <div class="metric-label">Driven hours</div>
                 <div class="metric-value">${report.drivenHours.toFixed(1)}</div>
                 <div class="hint small">wheels turning, from the route's own travel time</div>
+            </div>
+            <div class="metric-card">
+                <div class="metric-label">Non-revenue running</div>
+                <div class="metric-value">${deadheadKm.toFixed(1)} km</div>
+                <div class="hint small">${deadheadHours.toFixed(1)} h at the garage ends, no passengers — inside the two
+                    figures on the left, out of the service ones${Number.isFinite(revenueKm) ? ` (${revenueKm.toFixed(1)} km in service)` : ''}</div>
             </div>
         </div>
         <div class="hint small" style="margin-top:2px;">

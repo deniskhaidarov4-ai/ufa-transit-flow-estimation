@@ -49,8 +49,8 @@ numbers and were not re-run while the documentation was reconciled:
   digests (including an overnight 05:00-01:00 service day). Run it in a real browser before believing any count.
 - `devtests-departures.html` **30/30**, `devtests-animation-panel.html` **11/11**.
 - `node dev/verify.mjs` **100/100 parsed · 89 linked · 11 browser-only · 0 broken**.
-- `node --import ./dev/register.mjs dev/checks.mjs` **16/16** model invariants.
-- `node --import ./dev/register.mjs dev/checks/duties.mjs` **74/74** — the shift planner, including
+- `node --import ./dev/register.mjs dev/checks.mjs` **17/17** model invariants.
+- `node --import ./dev/register.mjs dev/checks/duties.mjs` **76/76** — the shift planner, including
   the staggered waves (a 3-bus 14-hour day; an 18-hour day at 40 and 50 buses, all worked, none
   spanning the day, every duty legal, the shared grid smooth across the handover), an overnight day
   whose post-midnight departures chain into legal duties and whose span survives a reload, including
@@ -211,10 +211,25 @@ pins the rules: a 200-min pause is two duties on either seat, exactly 180 is one
 clock, a second 140-min gap splits a duty, a 150-min stand still buys a 120-min lunch, and a hole
 over 180 is never left as one shift's gap rest.
 
-**A generated day ends on an ENDING boundary, fleet or no fleet.** The service-end trim's
-"any end stop" carve-out belongs to Basic alone (`allowAnyEndStop: serviceMode === 'basic'`). Tying it
-to `exactFleetSize` let every legacy `headway` route — which now has a fleet by default — finish at an
-internal end stop. On the baseline every block of every route ends on its E boundary.
+**A block begins at S and ends at E, and neither mark may delete a departure.** A boundary belongs to
+the bus's DAY, not to a run. `applyGeneratedBlockBoundaries()` (owner, 2026-12-07) sends a **garage
+run** — a deadhead with no passengers, no timetable slot and no stop served — from S to wherever the
+block's first departure leaves, and keeps every leg the fleet dealt that bus whole. Before this, the
+first run was trimmed forward to S and every run before it was dropped, which on a bidirectional route
+typed as a loop (terminus listed at index 0 AND last, S on the return half, E on the outbound half)
+deleted one whole leg at each end of every block: on Route 39 that was 46 of the 180 legs the fleet was
+dealt and the outbound leg of 23 departures, while `unservedDepartures` stayed empty because the TRIP
+had been assigned. A crossing inside the block's own first run is still trimmed (nothing is lost but
+the part before the mark), and a route that cannot be walked round from S keeps the plain trim. At the
+tail the bus finishes its legs and drives home to E when that still lands inside the service end;
+otherwise the last leg is cut at E, because the span ends at that call. Deadheads are reported rather
+than buried — `report.deadheadKm`, `report.deadheadMin`, `report.revenueKm`,
+`report.revenueDrivenHours`, and `deadheadKm`/`deadheadMin`/`revenueKm` on a duty — they count on the
+shift and driving clocks, are kept out of the revenue figures, and paint grey (`TIMELINE_KIND.garage`)
+on the timeline. **A generated day ends on an ENDING boundary, fleet or no fleet.** The service-end
+trim's "any end stop" carve-out belongs to Basic alone (`allowAnyEndStop: serviceMode === 'basic'`).
+Tying it to `exactFleetSize` let every legacy `headway` route — which now has a fleet by default —
+finish at an internal end stop. On the baseline every block of every route ends on its E boundary.
 
 **The manual timeline.** Selecting a duty paints **two lanes** above the runs table, and they are
 never presented as one. The **engine's plan** (solid): every run as wide as its travel time,

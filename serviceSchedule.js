@@ -874,15 +874,16 @@ export function waitPenaltyMinutes(departures, options = {}) {
 function gapStats(departures, span) {
     const list = Array.isArray(departures) ? departures.slice().sort((a, b) => a - b) : [];
     if (!list.length) return { maxGap: null, meanHeadway: null, maxGapFrom: null, maxGapTo: null };
-    let maxGap = 0;
+    // A HEADWAY IS THE INTERVAL BETWEEN TWO DEPARTURES (owner, 2026-12-07). The wait from the span
+    // start to the first departure and the gap from the last departure to the span end are not
+    // headways: counting the leading one made "Worst gap" disagree with the runs list, which shows
+    // departures only.
+    let maxGap = list.length > 1 ? 0 : null;
     let maxFrom = null;
     let maxTo = null;
-    let prev = Number.isFinite(span && span[0]) ? span[0] : list[0];
-    let prevIsSpanStart = !list.includes(prev);
-    for (const d of list) {
-        const gap = d - prev;
-        if (gap > maxGap) { maxGap = gap; maxFrom = prev; maxTo = d; }
-        prev = d;
+    for (let i = 1; i < list.length; i++) {
+        const gap = list[i] - list[i - 1];
+        if (maxGap == null || gap > maxGap) { maxGap = gap; maxFrom = list[i - 1]; maxTo = list[i]; }
     }
     const spanLength = (Number.isFinite(span && span[1]) ? span[1] : list[list.length - 1]) -
         (Number.isFinite(span && span[0]) ? span[0] : list[0]);

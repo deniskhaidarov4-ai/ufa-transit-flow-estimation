@@ -663,6 +663,29 @@ function renderSchedule(draft) {
         shiftError = (error && error.message) || String(error);
     }
     const runCount = shiftRuns == null ? stats.departures : shiftRuns;
+    // WORST GAP is the widest interval between two departures the PLAN actually makes at the route's
+    // first stop, read off the same runs the count above comes from — not a gap in the service spec's
+    // own list, and not the wait from the span start to the first departure, which is not a headway
+    // (owner, 2026-12-07).
+    const worstGap = (() => {
+        const firstStopId = entry.route && Array.isArray(entry.route.stopRefs) && entry.route.stopRefs[0]
+            ? entry.route.stopRefs[0].id
+            : null;
+        const minutes = shiftReport && Array.isArray(shiftReport.runs) && firstStopId != null
+            ? shiftReport.runs
+                .filter(run => run && run.garage !== true && String(run.startStopId) === String(firstStopId))
+                .map(run => Math.round(Number(run.startMinute)))
+                .filter(Number.isFinite)
+                .sort((a, b) => a - b)
+            : [];
+        let best = null;
+        for (let i = 1; i < minutes.length; i++) {
+            const gap = minutes[i] - minutes[i - 1];
+            if (!best || gap > best.minutes) best = { minutes: gap, from: minutes[i - 1], to: minutes[i] };
+        }
+        if (best) return best;
+        return stats.maxGap == null ? null : { minutes: stats.maxGap, from: stats.maxGapFrom, to: stats.maxGapTo };
+    })();
     // A staggered day is not served by the whole fleet at once, so "every X min" must come from the
     // plan's own waves instead of cycle / fleet (route 74: 5.8 min shown against a real 11.6).
     const staggeredHeadway = basic && basic.waves > 1 && basic.lowestHeadway != null ? basic.lowestHeadway : null;
@@ -892,7 +915,7 @@ function renderSchedule(draft) {
                 <div class="stat" title="The shift planner's run count: one end-stop-to-end-stop leg is one run"><span>Runs</span><strong>${runCount}</strong></div>
                 <div class="stat" title="${isLoop ? 'The route returns to its first stop, so this is the full round trip: out, stand, back, stand.' : 'One end-to-end trip.'}"><span>${tripLabel}</span><strong>${travelMinutes == null ? '—' : travelMinutes.toFixed(0) + ' min'}</strong></div>
                 <div class="stat"><span>Average wait</span><strong>${wait == null ? '—' : wait.toFixed(1) + ' min'}</strong></div>
-                 <div class="stat"><span>Worst gap</span><strong>${stats.maxGap == null ? '—' : stats.maxGap + ' min' + (stats.maxGapFrom != null ? ' (' + Math.floor(stats.maxGapFrom/60).toString().padStart(2,'0') + ':' + String(stats.maxGapFrom%60).padStart(2,'0') + '–' + Math.floor(stats.maxGapTo/60).toString().padStart(2,'0') + ':' + String(stats.maxGapTo%60).padStart(2,'0') + ')' : '')}</strong></div>
+                 <div class="stat" title="The largest headway of the day: the widest interval between two departures the plan actually makes from this route's first stop (garage runs excluded)"><span>Worst gap</span><strong>${worstGap == null ? '—' : worstGap.minutes + ' min' + (worstGap.from != null ? ' (' + clockOfDay(worstGap.from) + '–' + clockOfDay(worstGap.to) + ')' : '')}</strong></div>
                 <div class="stat"><span>Span</span><strong>${stats.spanHours.toFixed(1)} h</strong></div>
                 <div class="stat"><span>Full cycle</span><strong>${fleet.cycleMinutes == null ? '—' : fleet.cycleMinutes.toFixed(0) + ' min'}</strong></div>
             </div>
