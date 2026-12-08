@@ -50,8 +50,11 @@ numbers and were not re-run while the documentation was reconciled:
 - `devtests-departures.html` **30/30**, `devtests-animation-panel.html` **11/11**.
 - `node dev/verify.mjs` **100/100 parsed · 89 linked · 11 browser-only · 0 broken**.
 - `node --import ./dev/register.mjs dev/checks.mjs` **17/17** model invariants.
-- `node --import ./dev/register.mjs dev/checks/duties.mjs` **77/77** — the shift planner, including
-  the staggered waves (a 3-bus 14-hour day; an 18-hour day at 40 and 50 buses, all worked, none
+- `node --import ./dev/register.mjs dev/checks/duties.mjs` **81/81** — the shift planner, including
+  the meal plan on the real 23-bus Route 39 day (no two crews eating at one stop inside one
+  interval, the widest gap under the 89/104-min holes the midpoint rule left, no stop losing a
+  departure, every duty legal and every block leaving from S), the staggered waves (a 3-bus 14-hour
+  day; an 18-hour day at 40 and 50 buses, all worked, none
   spanning the day, every duty legal, no handover hole and the overlap tighter than the widest wave's
   own interval), the headway picture (median interval, the widest gap with its stop and window, every
   hole over 1.5× the interval, a garage run excluded from the departures), an overnight day
@@ -178,6 +181,25 @@ shift plan cannot disagree about which stop lost its departures) and shows `N ho
 figure, naming the four worst holes with stop and window in its tooltip.
 Route 226 as a Basic 4-bus day: departures 05:15 to 19:19, every duty 418 min. A fleet that cannot
 reach across the day leaves real `fleetShiftHoles`, named in the report, rather than a fabricated bus.
+
+**A meal goes where the fleet has cover, and costs no stop a departure** (owner, 2026-12-08). The
+lunch used to be pinned to the exact middle of each block, so every bus of a wave reached the same
+clock minute at the same stop and the stop lost its beat for the length of the clump: Route 39's 23
+lunches sat in two windows and left a 101-min hole at stop_15 17:14–18:55. The boundary is now chosen
+inside the middle third of the block by the day it LEAVES: `planGeneratedBreaks()` prices every legal
+candidate by the widest gap and the hole-minutes (gaps over 1.5× the plan's own interval, plus 12 min
+per hole) the finished day would carry if that boundary took the meal — the same "price the resulting
+figure, not the extra gap" rule `headwayAfterRemoval()` uses for a shift cut — and uses the departures
+OTHER blocks make at that stop during the stand as the tie-break, before the distance to the middle.
+So the meal is bought where another bus is already calling, which is what keeps the stop served while
+a crew eats. Nothing is invented: the meal is still a stand this bus takes, never a relief crew, and a
+handover is still only offered as an `escape` the planner must nominate. A candidate whose shift would
+push the block's tail past the service end is skipped, because that tail is trimmed and the meal used
+to vanish with it (two Route 39 duties were left owing a lunch before that guard). On the real 23-bus
+Route 39 day: 27 meals, closest pair at one stop 12 min apart (one interval); worst gap 101 → 64 min,
+excess 368 → 271 min, 9 → 10 holes, and stop_15/stop_47 keep 76/73 departures — 149 runs, every duty
+legal, every block leaving from S. The midpoint rule is what `dev/checks/duties.mjs` compares against,
+so a regression to "eat at the middle" shows up as the 89/104-min holes coming back.
 
 **A service day may run past midnight** (owner, 2026-12-05). 05:00 to 01:00 is ONE day: the span is
 STORED IN MINUTES PAST MIDNIGHT (`[300, 1500]`), an end earlier than the start is the next morning,

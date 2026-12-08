@@ -2036,6 +2036,111 @@ check('a route with no fleet number names the departures one bus cannot drive', 
     return `route 74: 46 departures have no bus at the default one, 15 would drive them; ${Math.round(scale.elapsedMs)} ms for the network`;
 });
 
+// ── THE MEAL GOES WHERE THE FLEET HAS COVER, PINNED ON ROUTE 39 (owner, 2026-12-08) ───────────
+//
+// The lunch used to be pinned to the exact middle of each block, so every bus of a wave ate at the
+// same clock minute and the stop that lost its beat carried a 100-min hole (23 lunches in two
+// windows: 101 min at stop_15 17:14-18:55). The meal now takes the boundary inside the middle third
+// that leaves the day evenest, priced by the widest gap and the hole-minutes the day is LEFT with,
+// with the departures other buses make there as a tie-break. These four checks pin the four things
+// the owner asked to lock down, on the real 23-bus day.
+const ROUTE39_SPEC = Object.freeze({ mode: 'basic', fleetSize: 23, span: [360, 1385], spanEndOpen: false, peakBands: [] });
+
+let route39Cache = null;
+function route39Day() {
+    const scale = baselineAtScale();
+    if (!scale) return null;
+    if (route39Cache) return route39Cache;
+    const route = state.operators[scale.operatorName].routes['39'];
+    assert.ok(route, 'the baseline workspace must carry route 39');
+    route39Cache = {
+        route,
+        operatorName: scale.operatorName,
+        report: dutyReport(route, ROUTE39_SPEC, DEFAULT_DUTY_RULES, {
+            routeKey: `${scale.operatorName}||39`, dayTypeId: state.activeDayTypeId
+        })
+    };
+    return route39Cache;
+}
+
+check("a wave's meals never come due at one stop inside one interval", () => {
+    const day = route39Day();
+    if (!day) return 'skipped: the baseline workspace export is not in this checkout (gitignored user data)';
+    const report = day.report;
+    const meals = [];
+    for (const duty of report.duties) {
+        for (const lunch of duty.lunches || []) {
+            meals.push({ at: Math.round(Number(lunch.atMinute)), stop: String(lunch.afterStopId || lunch.stopId || '') });
+        }
+    }
+    assert.ok(meals.length >= 20, `the day owes a meal per duty, got ${meals.length}`);
+    meals.sort((a, b) => a.at - b.at);
+    const interval = Number(report.headway.intervalMin) || 0;
+    const clashes = [];
+    let closest = Infinity;
+    for (let i = 1; i < meals.length; i++) {
+        if (meals[i].stop !== meals[i - 1].stop) continue;
+        const gap = meals[i].at - meals[i - 1].at;
+        if (gap < closest) closest = gap;
+        if (gap < interval - 1e-9) clashes.push(`${meals[i - 1].at}->${meals[i].at} at ${meals[i].stop}`);
+    }
+    assert.deepEqual(clashes, [], `two crews must not stand for a meal at one stop inside one interval: ${clashes.join(', ')}`);
+    return `${meals.length} meals · closest pair at one stop ${closest} min apart · one interval is ${interval} min`;
+});
+
+check('buying the meal where the fleet has cover keeps the 89/104-min holes off the day', () => {
+    const day = route39Day();
+    if (!day) return 'skipped: the baseline workspace export is not in this checkout (gitignored user data)';
+    const picture = day.report.headway;
+    assert.ok(picture.worst && picture.worst.minutes > 0, 'the day has a widest gap');
+    assert.ok(picture.worst.minutes < 89,
+        `the widest gap must stay under the 89-min hole this fixture used to carry, got ${picture.worst.minutes}`);
+    assert.ok((picture.holes || []).every(hole => hole.minutes < 104),
+        'and no 104-min hole may come back: ' + JSON.stringify(picture.holes));
+    // PINNED: the day the cost rule now buys (was worst 101 at stop_15 17:14-18:55, 9 holes, 368 min).
+    assert.ok(picture.worst.minutes <= 65,
+        `pinned at 64 min, got ${picture.worst.minutes} at ${picture.worst.stopId}`);
+    assert.ok(picture.holeMinutes <= 285, `pinned at 271 min of excess, got ${Math.round(picture.holeMinutes)}`);
+    return `worst ${picture.worst.minutes} min at ${picture.worst.stopId} · ${picture.holeCount} holes · `
+        + `${Math.round(picture.holeMinutes)} min of excess (the midpoint rule left 101 / 9 / 368)`;
+});
+
+check('a meal costs no stop a departure it had', () => {
+    const day = route39Day();
+    if (!day) return 'skipped: the baseline workspace export is not in this checkout (gitignored user data)';
+    const counts = new Map();
+    for (const run of day.report.runs) {
+        if (run.garage) continue;
+        const stopId = String(run.startStopId || '');
+        counts.set(stopId, (counts.get(stopId) || 0) + 1);
+    }
+    // Both termini keep the departures the meal-free plan gave them: the meal MOVES a departure, it
+    // never removes one. These two figures are the day's own (76 + 73 = 149); a regression that
+    // dropped a trip to buy a meal shows up here before it shows up in a headway picture.
+    assert.equal(counts.get('stop_15'), 76, `stop_15 keeps its 76 departures, got ${counts.get('stop_15')}`);
+    assert.equal(counts.get('stop_47'), 73, `stop_47 keeps its 73 departures, got ${counts.get('stop_47')}`);
+    assert.equal(counts.size, 2, 'the day serves the two termini and no invented stop: ' + JSON.stringify([...counts.keys()]));
+    return 'stop_15 76 · stop_47 73 · 149 departures, none bought by a meal';
+});
+
+check('every duty is still green and every block still leaves from the starting boundary', () => {
+    const day = route39Day();
+    if (!day) return 'skipped: the baseline workspace export is not in this checkout (gitignored user data)';
+    const report = day.report;
+    assert.deepEqual(report.violations, [], 'the meal plan may not cost a duty its legality: '
+        + JSON.stringify(report.violations));
+    const cap = Number(DEFAULT_DUTY_RULES.maxShiftMin) + (Number(DEFAULT_DUTY_RULES.shiftToleranceMin) || 0);
+    const longest = report.duties.reduce((most, duty) => Math.max(most, Number(duty.workedSpanMin) || 0), 0);
+    assert.ok(longest <= cap, `every duty fits the shift clock, longest ${longest} against ${cap}`);
+    const start = String((day.route.startBoundaries || [])[0] || '');
+    const starts = new Set(report.blocks.map(block => String(block.runs[0].startStopId)));
+    assert.deepEqual([...starts], [start], `every block leaves from the S boundary ${start}: ${[...starts].join(', ')}`);
+    const garage = report.runs.filter(run => run.garage).length;
+    assert.equal(Number(report.deadheadKm) >= 0, true, 'the deadhead is reported, never hidden');
+    return `${report.duties.length} duties, longest ${longest} min of a ${cap} clock · every block leaves ${start} · `
+        + `${garage} garage runs, ${Math.round(Number(report.deadheadKm) || 0)} km of deadhead`;
+});
+
 const failed = results.filter(result => !result.ok);
 console.log(`\n${results.length - failed.length}/${results.length} checks passed`);
 if (failed.length) process.exitCode = 1;

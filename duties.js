@@ -3484,7 +3484,11 @@ function nearestMidRunMealStop(block, target, lunchStops, usedStops) {
     return best;
 }
 
-function planGeneratedBreaks(runs, limits, route = null, prebuiltBlocks = null, routeKey = null) {
+function planGeneratedBreaks(runs, limits, route = null, prebuiltBlocks = null, routeKey = null, options = {}) {
+    // The service end, so a meal is never planned onto a tail that is then trimmed away (which used
+    // to look like a free meal: the shift fell outside the span and the stand vanished with the run).
+    const latestEndMinute = options && Number.isFinite(Number(options.latestEndMinute))
+        ? Number(options.latestEndMinute) : null;
     const working = Array.isArray(runs) ? runs.slice() : [];
     const blocks = Array.isArray(prebuiltBlocks) ? prebuiltBlocks : assignBlocks(working, limits);
     // Meals sit at REST stops, not at every end stop (owner, 2026-12-02): an end stop is a place to
@@ -3492,6 +3496,77 @@ function planGeneratedBreaks(runs, limits, route = null, prebuiltBlocks = null, 
     // end stop is still eligible, which is what makes a circular route with no end stops (a stand at
     // its own loop start) plannable.
     const lunchStops = route ? new Set(restStopsInForce(route, limits, routeKey)) : null;
+    // A MEAL GOES WHERE THE FLEET CAN AFFORD IT (owner, 2026-12-08). The boundary was chosen by its
+    // distance to the middle of the block, and every block of a wave is the same shape, so each wave's
+    // crews ate one after another at the same stop and the stop lost its beat for the length of the
+    // clump: on Route 39 23 lunches sat in two windows and left a 101-min hole. A stand costs the
+    // timetable nothing when other buses still call at that stop while the bus is eating, so each
+    // candidate boundary is priced by the departures OTHER blocks make at that stop during the meal.
+    // The meal then sits where the day has cover — in the overlap between two waves, where both
+    // waves' buses are on the road — and never needs a relief crew the rules did not nominate.
+    const departureIndex = new Map();
+    const indexDepartures = () => {
+        departureIndex.clear();
+        for (const other of blocks) {
+            for (const run of other.runs) {
+                const stopId = String(run.startStopId || '');
+                if (!stopId) continue;
+                if (!departureIndex.has(stopId)) departureIndex.set(stopId, []);
+                departureIndex.get(stopId).push({ minute: Number(run.startMinute), blockId: other.id });
+            }
+        }
+        for (const list of departureIndex.values()) list.sort((a, b) => a.minute - b.minute);
+    };
+    const coverAt = (stopId, from, to, block) => {
+        const list = departureIndex.get(String(stopId));
+        if (!list || !(to > from)) return 0;
+        let count = 0;
+        for (const entry of list) {
+            if (entry.minute < from) continue;
+            if (entry.minute > to) break;
+            if (entry.blockId !== block.id) count += 1;
+        }
+        return count;
+    };
+    // WHAT THE DAY LOOKS LIKE IF THIS BOUNDARY TAKES THE MEAL. The meal moves every later run of one
+    // block by the minutes its stand is short, so the cost of a boundary is the widest hole the day is
+    // LEFT with at any one stop — the same "price the resulting figure, not the extra gap" rule
+    // headwayAfterRemoval() uses for a shift cut. Cover alone was not enough: it notices that another
+    // bus still calls at the stop, not that 23 buses eating in the same two hours leaves the evening
+    // short, and the clump simply moved from 17:00 to 19:00.
+    const worstGapIfShifted = (probeBlock, shiftFrom, shiftAdd) => {
+        const byStop = new Map();
+        for (const other of blocks) {
+            const runs = other.runs;
+            const shift = other === probeBlock ? Number(shiftAdd) || 0 : 0;
+            for (let i = 0; i < runs.length; i++) {
+                const stopId = String(runs[i].startStopId || '');
+                if (!stopId) continue;
+                const minute = Number(runs[i].startMinute) + (shift && i >= shiftFrom ? shift : 0);
+                if (!byStop.has(stopId)) byStop.set(stopId, []);
+                byStop.get(stopId).push(minute);
+            }
+        }
+        const gaps = [];
+        for (const list of byStop.values()) {
+            list.sort((a, b) => a - b);
+            for (let i = 1; i < list.length; i++) gaps.push(list[i] - list[i - 1]);
+        }
+        if (!gaps.length) return { worst: 0, excess: 0 };
+        const sorted = gaps.slice().sort((a, b) => a - b);
+        const middle = Math.floor(sorted.length / 2);
+        const interval = sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+        let worst = 0;
+        let excess = 0;
+        let holes = 0;
+        for (const gap of gaps) {
+            if (gap > worst) worst = gap;
+            const over = gap - interval * 1.5;
+            if (over > 1e-9) { excess += over; holes += 1; }
+        }
+        return { worst, excess, holes };
+    };
+    indexDepartures();
     let placed = 0;
     // Runs the engine had to CUT at a rest stop the bus only passes through, and where. Reported, not
     // hidden: each cut leaves two shortened runs in the day.
@@ -3555,43 +3630,70 @@ function planGeneratedBreaks(runs, limits, route = null, prebuiltBlocks = null, 
         };
         for (let n = existingMeals.length + 1; n <= breaks; n++) {
             const target = block.startMinute + (duration * n) / (breaks + 1);
-            let index = -1;
-            let bestUnusedDistance = Infinity;
-            let bestAnyDistance = Infinity;
-            let bestAnyIndex = -1;
-            let bestOverDistance = Infinity;
-            let bestOverIndex = -1;
+            let chosen = null;
+            let chosenUnused = null;
+            let outside = null;
+            let outsideUnused = null;
+            // The old fallback, kept as the LAST resort: the boundary nearest the middle of the block,
+            // whatever the continuous clock says, so a block with no legal stand still gets the meal
+            // the report then names (instead of silently keeping no meal at all).
+            let nearest = null;
+            // A meal belongs in the MIDDLE of the block: the cost rule decides which boundary inside
+            // that band leaves the day evenest, not that a driver should eat at 18:55 because it moves
+            // the fewest runs. The band is the middle third, the same place the old target looked.
+            const bandFrom = block.startMinute + duration / 3;
+            const bandTo = block.startMinute + (duration * 2) / 3;
+            // More cover first, then the boundary nearest the middle of the shift: the target still
+            // decides WHERE in the block the meal belongs, and the fleet decides between boundaries
+            // that keep the day even.
+            // The cost is the day's own evenness: every hole costs its excess minutes PLUS a fixed
+            // 12 min, so one 60-min hole is worth four 30-min ones rather than being free. Then the
+            // widest single gap, then cover, then the boundary nearest the middle of the shift.
+            const costOf = (candidate) => candidate.excess + 12 * candidate.holes;
+            const better = (candidate, current) => !current
+                || costOf(candidate) < costOf(current) - 1e-9
+                || (Math.abs(costOf(candidate) - costOf(current)) <= 1e-9
+                    && (candidate.worstGap < current.worstGap - 1e-9
+                        || (Math.abs(candidate.worstGap - current.worstGap) <= 1e-9
+                            && (candidate.cover > current.cover
+                                || (candidate.cover === current.cover && candidate.distance < current.distance)))));
             for (let i = previousIndex + 1; i < block.runs.length; i++) {
                 const run = block.runs[i];
                 // A lunch may use any stand at a designated REST stop, not only a driver-change
                 // point, and NEVER at a boundary that is neither a rest stop nor an end stop:
                 // such a boundary is a garage movement. reliefStops governs a DRIVER change, not
-                // the meal. Choose the boundary CLOSEST to the middle of the shift, so a late
-                // second lunch can still use a stand before the nominal target instead of being
-                // dropped for want of a boundary after it.
+                // the meal.
                 const standStop = block.runs[i - 1] ? block.runs[i - 1].endStopId : null;
                 if (lunchStops && !lunchStops.has(String(standStop))) continue;
                 const distance = Math.abs(run.startMinute - target);
-                if (drivingBefore(i) > driveCeiling) {
-                    if (distance < bestOverDistance) {
-                        bestOverDistance = distance;
-                        bestOverIndex = i;
-                    }
-                    continue;
-                }
-                if (distance < bestAnyDistance) {
-                    bestAnyDistance = distance;
-                    bestAnyIndex = i;
-                }
-                if (!usedLunchStops.has(String(standStop)) && distance < bestUnusedDistance) {
-                    bestUnusedDistance = distance;
-                    index = i;
+                if (!nearest || distance < nearest.distance) nearest = { i, distance };
+                if (drivingBefore(i) > driveCeiling) continue;
+                const previous = block.runs[i - 1];
+                const stand = Math.max(0, Number(run.startMinute) - Number(previous.endMinute));
+                const shortfall = Math.max(0, targetStand - stand);
+                // A boundary near the END of the block shifts almost nothing — but the minutes it adds
+                // land past the service end, where the tail is trimmed and the meal disappears with it.
+                const shiftedEnd = Number(block.runs[block.runs.length - 1].endMinute) + shortfall;
+                if (latestEndMinute != null && shiftedEnd > latestEndMinute + 1e-9) continue;
+                // The bus is away from this stop from the minute it arrives until it leaves the meal,
+                // so the cover that matters is the departures other blocks make in that window.
+                const cover = coverAt(standStop, Number(previous.endMinute), Number(run.startMinute) + shortfall, block);
+                const cost = worstGapIfShifted(block, i, shortfall);
+                const candidate = { i, distance, cover, worstGap: cost.worst, excess: cost.excess, holes: cost.holes };
+                const unused = !usedLunchStops.has(String(standStop));
+                if (run.startMinute >= bandFrom - 1e-9 && run.startMinute <= bandTo + 1e-9) {
+                    if (better(candidate, chosen)) chosen = candidate;
+                    if (unused && better(candidate, chosenUnused)) chosenUnused = candidate;
+                } else {
+                    if (better(candidate, outside)) outside = candidate;
+                    if (unused && better(candidate, outsideUnused)) outsideUnused = candidate;
                 }
             }
+            const picked = chosenUnused || chosen || outsideUnused || outside;
+            let index = picked ? picked.i : (nearest ? nearest.i : -1);
             // If every stand is over the continuous ceiling, there is no legal meal on this block;
             // still place one at the closest boundary so the report can name the overrun rather than
             // silently drop the obligation.
-            if (index <= 0) index = bestAnyIndex > 0 ? bestAnyIndex : bestOverIndex;
             if (index <= 0) {
                 // NO stand at a rest stop anywhere in the block — the bus PASSES rest stops without
                 // ever standing at one. Cut the run at the rest stop nearest the meal's place in the
@@ -3607,6 +3709,7 @@ function planGeneratedBreaks(runs, limits, route = null, prebuiltBlocks = null, 
                 block.runs.splice(cut.runIndex, 1, pieces[0], pieces[1]);
                 for (let i = cut.runIndex + 2; i < block.runs.length; i++) shiftRunLater(block.runs[i], addMinutes);
                 recomputeBlock(block, route);
+                indexDepartures();
                 usedLunchStops.add(cut.stopId);
                 placedLunchStops.push(cut.stopId);
                 cutStops.push(cut.stopId);
@@ -3638,6 +3741,8 @@ function planGeneratedBreaks(runs, limits, route = null, prebuiltBlocks = null, 
             block.spreadMinutes = block.endMinute - block.startMinute;
             block.blockMinutes = Math.max(0, block.spreadMinutes);
             placed += 1;
+            // The runs moved, so where the fleet has cover moved with them.
+            indexDepartures();
         }
         block.lunchStops = placedLunchStops;
     }
@@ -4658,7 +4763,7 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
         built.runs = blocks.flatMap(block => block.runs).sort(runOrder);
         // The planner returns its own { runs, placed, rests, cuts }, so MERGE: the report's own
         // bookkeeping (the shift-cut figures) must survive the first planning pass.
-        autoBreak = { ...autoBreak, ...planGeneratedBreaks(built.runs, limits, route, blocks, options.routeKey) };
+        autoBreak = { ...autoBreak, ...planGeneratedBreaks(built.runs, limits, route, blocks, options.routeKey, { latestEndMinute }) };
         built.runs = autoBreak.runs;
     }
     const latestEndMinute = built.serviceMode !== 'timetable' && built.serviceSpan && Number.isFinite(built.serviceSpan[1])
@@ -4747,7 +4852,7 @@ relief.splits += serviceSplits;
                     }
                 }
             }
-            const planned = planGeneratedBreaks(built.runs, limits, route, blocks, options.routeKey);
+            const planned = planGeneratedBreaks(built.runs, limits, route, blocks, options.routeKey, { latestEndMinute });
             built.runs = planned.runs;
             blocks = planned.blocks;
             autoBreak.placed += planned.placed;

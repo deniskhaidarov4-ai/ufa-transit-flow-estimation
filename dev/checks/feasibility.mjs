@@ -100,9 +100,12 @@ const kindsOf = report => report.feasibility.also.map(entry => entry.kind).join(
 
 check('a day that cannot be planned reports ONE verdict, the binding constraint, and its numbers', () => {
     return withFixture(TIMES, () => {
-        // One bus, 13 hours of service: its own shift runs 730 min against the 600-min ceiling plus
+        // One bus, 13 hours of service: its own shift runs 707 min against the 600-min ceiling plus
         // the 60-min tolerance. Two limits are broken (shift and daily driving), which is exactly the
-        // cascade this object replaces: one binds, the other is kept in `also`.
+        // cascade this object replaces: one binds, the other is kept in `also`. The exact length is
+        // the meal's: since 2026-12-08 the meal takes the boundary inside the middle third that leaves
+        // the day evenest, and that boundary's turnaround is longer, so the same day is 23 min shorter
+        // than when the meal was pinned to the exact midpoint.
         const report = plan(basicDay(1, 360, 1180));
         const f = report.feasibility;
         assert.equal(report.violations.length, 2, `the cascade must still exist underneath: ${report.violations.length} violations`);
@@ -114,12 +117,12 @@ check('a day that cannot be planned reports ONE verdict, the binding constraint,
         assert.equal(f.binding.key, 'maxShiftMin', `binding key is ${f.binding.key}`);
         assert.equal(f.binding.limit, 600, 'the limit it names is the shift ceiling');
         assert.equal(f.binding.tolerance, 60, 'and the tolerance it was judged with');
-        assert.equal(f.binding.worst, 730, `the worst duty runs ${f.binding.worst} min`);
-        assert.equal(f.binding.excess, 70, '70 min past 600 + 60');
+        assert.equal(f.binding.worst, 707, `the worst duty runs ${f.binding.worst} min`);
+        assert.equal(f.binding.excess, 47, '47 min past 600 + 60');
         assert.equal(f.binding.affected, 1, 'one duty carries it');
-        assert.match(f.binding.detail, /730 min, 70 min past the ceiling/, f.binding.detail);
+        assert.match(f.binding.detail, /707 min, 47 min past the ceiling/, f.binding.detail);
         assert.equal(f.addresses, 'rules', 'the escapes address the rules, not the fleet');
-        return '1 verdict · rules/maxShiftMin · 730 min vs 600 + 60';
+        return '1 verdict · rules/maxShiftMin · 707 min vs 600 + 60';
     });
 });
 
@@ -164,13 +167,13 @@ check('a fleet the day cannot fill is named as the fleet, in vehicles rather tha
 
 check('an illegal shift is never hidden behind a day that merely ends early', () => {
     return withFixture(TIMES, () => {
-        // 360-1240: the duty is 772 min (illegal) AND the last bus stops 18 min before the end. Both
+        // 360-1240: the duty is 762 min (illegal) AND the last bus stops 18 min before the end. Both
         // are real; the rules bind, because a statutory breach cannot be accepted the way a shape can.
         const report = plan(basicDay(1, 360, 1240));
         const f = report.feasibility;
         assert.equal(f.binding.kind, 'rules', `binding kind is ${f.binding.kind}`);
         assert.equal(f.binding.key, 'maxShiftMin');
-        assert.equal(f.binding.excess, 112, '772 against 600 + 60');
+        assert.equal(f.binding.excess, 102, '762 against 600 + 60');
         // Nothing is swallowed: the daily-driving total is still broken as well, and it sits in
         // `also`. The 18-min end miss is now WITHIN the worst gap, so it is accepted (yellow), not
         // a second breach — the panel carries it as a warning instead.
@@ -179,7 +182,7 @@ check('an illegal shift is never hidden behind a day that merely ends early', ()
             `every other breach is kept: ${kindsOf(report)}`);
         assert.equal(f.also[0].excess, 82, '682 driving against 540 + 60');
         assert.equal(f.acceptedEarlyEnd, true, 'the 18-min end miss is accepted, not a breach');
-        return 'rules first (112 over), daily driving (82) kept in also · end miss accepted';
+        return 'rules first (102 over), daily driving (82) kept in also · end miss accepted';
     });
 });
 
@@ -188,13 +191,18 @@ check('the escapes are ranked, and the cheapest one is not a vehicle', () => {
         const report = plan(basicDay(1, 360, 1180));
         const escapes = report.feasibility.escapes;
         assert.ok(escapes.length >= 2, `two escapes expected, got ${escapes.length}`);
-        assert.deepEqual(escapes.map(escape => escape.rank), [1, 2], 'ranks are dense and ordered');
+        assert.deepEqual(escapes.map(escape => escape.rank), escapes.map((escape, index) => index + 1),
+            'ranks are dense and ordered');
         assert.equal(escapes[0].id, 'designate-relief', `the free escape comes first: ${escapes[0].id}`);
         assert.equal(escapes[0].cost, 'no new vehicle');
         assert.deepEqual(escapes[0].change.rules.reliefStops, ['sB'],
             'the stop it names is the one the worst duty already stands at long enough to change driver there');
         assert.equal(escapes[1].id, 'add-vehicle', 'then one more vehicle');
         assert.equal(escapes[1].cost, '+1 vehicle');
+        // The 12-hour opt-in is a real candidate on this day (707 fits inside 720) and ranks last,
+        // because a re-plan finds the DAILY DRIVING limit still binding — a change the engine can
+        // apply, offered without pretending it works.
+        assert.equal(escapes[2].id, 'allow-12h', `a reachable limit is still offered last: ${escapes[2].id}`);
         // NO DEAD ESCAPE. "Raise the shift limit to 670" is not a change this engine can carry out:
         // normalizeRules() clamps the shift clock to 600 unless the 12-hour opt-in is on, so the
         // suggestion would silently undo itself. The opt-in is that dimension's real escape, and it
@@ -222,27 +230,30 @@ check('an escape is a CANDIDATE until it is re-planned, and only a clean re-plan
         assert.equal(f.escapesVerified, true, 'the panel asks for verification and gets it');
         assert.ok(f.escapes.every(escape => typeof escape.works === 'boolean' || escape.works === null),
             'every escape now says what the re-plan did');
-        // One more bus NOW fixes a 730-min day: the fleet is staggered (2026-12-06), so the second
-        // bus works a different window instead of sharing every departure, and both duties fit.
+        // A relief stop NOW clears this day: the meal leaves a legal 45-min stand at sB, so the
+        // handover splits one long duty into two at a stop the rules already accept, and it costs a
+        // driver rather than a bus. It earns rank 1 on being cheaper, not on being suggested.
+        const relief = f.escapes.find(escape => escape.id === 'designate-relief');
+        assert.ok(relief, 'the relief escape is offered: ' + f.escapes.map(e => e.id).join(', '));
+        assert.equal(relief.works, true, `the handover must re-plan cleanly: ${JSON.stringify(relief.after)}`);
+        assert.equal(relief.rank, 1, 'the working, cheaper escape is ranked first');
+        assert.equal(relief.after.vehiclesDelta, 0, 'no new bus');
+        assert.ok(relief.after.driversDelta > 0, 'but a second driver, counted');
+        // One more bus ALSO fixes the day: the fleet is staggered (2026-12-06), so the second bus
+        // works a different window instead of sharing every departure, and both duties fit.
         const vehicle = f.escapes.find(escape => escape.id === 'add-vehicle');
         assert.equal(vehicle.works, true, 'a staggered second bus clears the shift clock');
         assert.equal(vehicle.after.verdict, 'feasible', JSON.stringify(vehicle.after));
         assert.equal(vehicle.after.vehicles, 2, 'two buses, two windows');
-        assert.equal(vehicle.rank, 1, 'the working escape is ranked first');
-        // The relief stop is still only a CANDIDATE: the handover clears the shift clock by splitting
-        // one 730-min duty into two, which costs drivers, not buses, and it does not clear the LUNCH:
-        // each half still needs a 30-min stand at a rest stop, and this fixture's timetable only
-        // gives a 10-min turnaround at sA. The re-plan says so honestly instead of earning a rank.
-        const relief = f.escapes.find(escape => escape.id === 'designate-relief');
-        assert.ok(relief, 'the relief escape is offered: ' + f.escapes.map(e => e.id).join(', '));
-        assert.equal(relief.works, false);
-        assert.equal(relief.after.verdict, 'infeasible');
-        assert.equal(relief.after.binding, 'rules/lunch',
-            `the split costs a meal, and the verdict names it: ${JSON.stringify(relief.after)}`);
-        assert.equal(relief.after.vehiclesDelta, 0, 'no new bus');
-        assert.ok(relief.after.driversDelta > 0, 'but a second driver, counted');
-        assert.match(relief.note, /still binds/, relief.note);
-        return 'add-vehicle ✅ (2 staggered buses) · designate-relief ❌ (lunch still binds)';
+        assert.equal(vehicle.rank, 2, 'ranked behind the free one');
+        // AN ESCAPE THAT DOES NOT WORK IS MARKED, NEVER RECOMMENDED. The 12-hour opt-in fits the
+        // shift clock here but not the daily driving total, and the re-plan is what says so.
+        const optIn = f.escapes.find(escape => escape.id === 'allow-12h');
+        assert.ok(optIn, 'the opt-in is a candidate: ' + f.escapes.map(e => e.id).join(', '));
+        assert.equal(optIn.works, false, 'it does not clear the day');
+        assert.equal(optIn.after.binding, 'rules/maxDailyDrivingMin',
+            `the re-plan names what still binds: ${JSON.stringify(optIn.after)}`);
+        return 'designate-relief ✅ rank 1 · add-vehicle ✅ rank 2 · allow-12h ❌ (daily driving binds)';
     });
 });
 
@@ -267,25 +278,25 @@ check('a re-plan that cannot fire is the one the planner is spared: asking for f
 
 check('no escape is offered that the engine\'s own rules would clamp or that cannot reach the duty', () => {
     return withFixture(TIMES, () => {
-        // A 730-min duty. The shift clock's ceiling is 600 without the opt-in and 720 with it, so:
+        // A 762-min duty. The shift clock's ceiling is 600 without the opt-in and 720 with it, so:
         //   * "raise the shift limit to 670" would be clamped straight back to 600 — not offered;
-        //   * the 12-hour opt-in cannot reach 730 either, so it is not offered as a way out.
+        //   * the 12-hour opt-in cannot reach 762 either, so it is not offered as a way out.
         // Both are the same rule: an escape has to be a change the engine can actually apply.
-        const report = dutyReport(loopRoute(), basicDay(1, 360, 1180), RULES,
+        const report = dutyReport(loopRoute(), basicDay(1, 360, 1240), RULES,
             { verifyEscapes: true, optimizeRest: false });
         const ids = report.feasibility.escapes.map(escape => escape.id);
-        assert.equal(report.feasibility.binding.worst, 730);
+        assert.equal(report.feasibility.binding.worst, 762);
         assert.ok(!ids.includes('raise-limit'), `a clamped limit must not be offered: ${ids.join(', ')}`);
-        assert.ok(!ids.includes('allow-12h'), `the opt-in cannot reach 730 min: ${ids.join(', ')}`);
-        // At 700 min the opt-in DOES fit inside 720, so the escape appears — the cutoff is the duty's
+        assert.ok(!ids.includes('allow-12h'), `the opt-in cannot reach 762 min: ${ids.join(', ')}`);
+        // At 707 min the opt-in DOES fit inside 720, so the escape appears — the cutoff is the duty's
         // own length, not a fixed list.
-        const inside = dutyReport(loopRoute(), basicDay(1, 380, 1090), RULES,
+        const inside = dutyReport(loopRoute(), basicDay(1, 360, 1180), RULES,
             { verifyEscapes: true, optimizeRest: false });
         const optIn = inside.feasibility.escapes.find(escape => escape.id === 'allow-12h');
-        if (!optIn) return '730: neither clamped escape offered (the 700-min opt-in case did not bind) — ' + ids.join(', ');
+        assert.ok(optIn, 'the 707-min day offers the opt-in: ' + inside.feasibility.escapes.map(e => e.id).join(', '));
         assert.ok(Number(inside.feasibility.binding.worst) <= 720, 'offered only for a duty the 720 ceiling covers');
         assert.equal(typeof optIn.works, 'boolean', 'and it was re-planned like every other escape');
-        return '730: no raise-limit, no allow-12h · 700-min opt-in offered and re-planned (' + optIn.works + ')';
+        return '762: no raise-limit, no allow-12h · 707-min opt-in offered and re-planned (' + optIn.works + ')';
     });
 });
 
