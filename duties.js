@@ -3856,6 +3856,29 @@ function planGeneratedBreaks(runs, limits, route = null, prebuiltBlocks = null, 
     // to look like a free meal: the shift fell outside the span and the stand vanished with the run).
     const latestEndMinute = options && Number.isFinite(Number(options.latestEndMinute))
         ? Number(options.latestEndMinute) : null;
+    // PEAK WINDOWS (the app's periods when supplied, else the usual morning/evening peaks): a meal
+    // whose stand lies mostly inside a peak is not booked there — the bus works the peak and eats
+    // after it. The deal already honours this when it BOOKS a stand; this pass used to re-plant the
+    // meal at 16:00 because it priced only headway cover, peak or not.
+    const peakWindows = (() => {
+        const raw = options && Array.isArray(options.peakWindows) ? options.peakWindows : null;
+        if (!raw || !raw.length) return [[420, 540], [960, 1140]];
+        const out = [];
+        for (const w of raw) {
+            const a = Array.isArray(w) ? Number(w[0]) : Number(w && (w.from != null ? w.from : w.fromMin));
+            const b = Array.isArray(w) ? Number(w[1]) : Number(w && (w.to != null ? w.to : w.toMin));
+            if (Number.isFinite(a) && Number.isFinite(b) && b > a) out.push([a, b]);
+        }
+        return out.length ? out : [[420, 540], [960, 1140]];
+    })();
+    const peakOverlap = (start, end) => {
+        let total = 0;
+        for (const [a, b] of peakWindows) {
+            const lo = Math.max(start, a), hi = Math.min(end, b);
+            if (hi > lo) total += hi - lo;
+        }
+        return total;
+    };
     const working = Array.isArray(runs) ? runs.slice() : [];
     const blocks = Array.isArray(prebuiltBlocks) ? prebuiltBlocks : assignBlocks(working, limits);
     // Meals sit at REST stops, not at every end stop (owner, 2026-12-02): an end stop is a place to
@@ -4023,7 +4046,12 @@ function planGeneratedBreaks(runs, limits, route = null, prebuiltBlocks = null, 
             const standStop = block.runs[i - 1] ? block.runs[i - 1].endStopId : null;
             if (lunchStops && !lunchStops.has(String(standStop))) continue;
             const stand = Math.max(0, block.runs[i].startMinute - block.runs[i - 1].endMinute);
-            if (stand >= targetStand) existingMeals.push({ index: i, stop: String(standStop) });
+            if (stand < targetStand) continue;
+            // A stand that lies mostly in a peak is idle time, not the meal: the driver still owes
+            // the meal, and it is planted where the peak is not. Counting it here would leave the
+            // lunch sitting at 16:00 with the report believing the meal was taken.
+            if (peakOverlap(Number(block.runs[i - 1].endMinute), Number(block.runs[i - 1].endMinute) + targetStand) > targetStand / 2) continue;
+            existingMeals.push({ index: i, stop: String(standStop) });
         }
         // A stand the timetable already leaves INSIDE a run (a mid-route dwell at a rest stop) is a
         // real stand too: once it is as long as a meal it IS the meal, and no run needs cutting.
@@ -4079,7 +4107,10 @@ function planGeneratedBreaks(runs, limits, route = null, prebuiltBlocks = null, 
             // The cost is the day's own evenness: every hole costs its excess minutes PLUS a fixed
             // 12 min, so one 60-min hole is worth four 30-min ones rather than being free. Then the
             // widest single gap, then cover, then the boundary nearest the middle of the shift.
-            const costOf = (candidate) => candidate.excess + 12 * candidate.holes;
+            const costOf = (candidate) => candidate.excess + 12 * candidate.holes
+                // A meal mostly inside a peak is priced out of the choice entirely while any
+                // boundary outside the peak exists; the headway cost still decides among the rest.
+                + (candidate.peak > targetStand / 2 ? 100000 : candidate.peak * 2);
             const better = (candidate, current) => !current
                 || costOf(candidate) < costOf(current) - 1e-9
                 || (Math.abs(costOf(candidate) - costOf(current)) <= 1e-9
@@ -4111,7 +4142,8 @@ function planGeneratedBreaks(runs, limits, route = null, prebuiltBlocks = null, 
                 // so the cover that matters is the departures other blocks make in that window.
                 const cover = coverAt(standStop, Number(previous.endMinute), Number(run.startMinute) + shortfall, block);
                 const cost = worstGapIfShifted(block, i, shortfall);
-                const candidate = { i, distance, cover, worstGap: cost.worst, excess: cost.excess, holes: cost.holes };
+                const peak = peakOverlap(Number(previous.endMinute), Number(previous.endMinute) + targetStand);
+                const candidate = { i, distance, cover, worstGap: cost.worst, excess: cost.excess, holes: cost.holes, peak };
                 const unused = !usedLunchStops.has(String(standStop));
                 if (run.startMinute >= bandFrom - 1e-9 && run.startMinute <= bandTo + 1e-9) {
                     if (better(candidate, chosen)) chosen = candidate;
@@ -5193,7 +5225,7 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
         });
         unservedTrips = Array.isArray(blocks.unservedTrips) ? blocks.unservedTrips : [];
         unservedFleet = Number(blocks.unservedFleet) > 0 ? Number(blocks.unservedFleet) : null;
-        applyGeneratedBlockBoundaries(blocks, route, { latestEndMinute });
+        applyGeneratedBlockBoundaries(blocks, route, { latestEndMinute, peakWindows: options.peakWindows });
         // Split a tail that would cross the service end BEFORE any meal extends it. The tail is
         // then under the lunch threshold and gets no meal, so the last arrival stays put.
         // Basic never buys a tail its own vehicle: its fleet is fixed. The late run is trimmed below
@@ -5207,7 +5239,7 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
         built.runs = blocks.flatMap(block => block.runs).sort(runOrder);
         // The planner returns its own { runs, placed, rests, cuts }, so MERGE: the report's own
         // bookkeeping (the shift-cut figures) must survive the first planning pass.
-        autoBreak = { ...autoBreak, ...planGeneratedBreaks(built.runs, limits, route, blocks, options.routeKey, { latestEndMinute }) };
+        autoBreak = { ...autoBreak, ...planGeneratedBreaks(built.runs, limits, route, blocks, options.routeKey, { latestEndMinute, peakWindows: options.peakWindows }) };
         built.runs = autoBreak.runs;
     }
     const latestEndMinute = built.serviceMode !== 'timetable' && built.serviceSpan && Number.isFinite(built.serviceSpan[1])
@@ -5263,7 +5295,7 @@ relief.splits += serviceSplits;
         // Only the screens that actually cut get the early trim: a read-out must keep judging the day
         // the planner asked for, or a feasibility verdict would shift under a different flag.
         if (options.shiftCuts === true) {
-            applyGeneratedBlockBoundaries(blocks, route, { latestEndMinute });
+            applyGeneratedBlockBoundaries(blocks, route, { latestEndMinute, peakWindows: options.peakWindows });
             const earlyTrim = trimBlocksAtServiceEnd(blocks, latestEndMinute, route, {
                 allowAnyEndStop: built.serviceMode === 'basic'
             });
@@ -5297,7 +5329,7 @@ relief.splits += serviceSplits;
                     }
                 }
             }
-            const planned = planGeneratedBreaks(built.runs, limits, route, blocks, options.routeKey, { latestEndMinute });
+            const planned = planGeneratedBreaks(built.runs, limits, route, blocks, options.routeKey, { latestEndMinute, peakWindows: options.peakWindows });
             built.runs = planned.runs;
             blocks = planned.blocks;
             autoBreak.placed += planned.placed;
@@ -5410,7 +5442,7 @@ relief.splits += serviceSplits;
     // pipeline must still begin at a declared STARTING boundary and finish at an ENDING one; doing
     // this only once, before the splits, is how a tail could start at an ordinary end stop.
     // For timetable mode, this is the FIRST application of boundaries (no early pass runs).
-    applyGeneratedBlockBoundaries(blocks, route, { latestEndMinute });
+    applyGeneratedBlockBoundaries(blocks, route, { latestEndMinute, peakWindows: options.peakWindows });
     // After every meal move and split, a run can still arrive past the service end. A generated run
     // has no hand-written timetable to protect, so remove it rather than show a service that claims
     // to end at 21:15 and runs until 22:37. Drop back to an ENDING boundary and never leave a one-run
