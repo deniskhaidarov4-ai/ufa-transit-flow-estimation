@@ -50,7 +50,7 @@ numbers and were not re-run while the documentation was reconciled:
 - `devtests-departures.html` **30/30**, `devtests-animation-panel.html` **11/11**.
 - `node dev/verify.mjs` **100/100 parsed · 89 linked · 11 browser-only · 0 broken**.
 - `node --import ./dev/register.mjs dev/checks.mjs` **17/17** model invariants.
-- `node --import ./dev/register.mjs dev/checks/duties.mjs` **85/85** — the shift planner, including
+- `node --import ./dev/register.mjs dev/checks/duties.mjs` **86/86** — the shift planner, including
   the meal plan on the real 23-bus Route 39 day (no two crews eating at one stop inside one
   interval, the widest gap under the 89/104-min holes the midpoint rule left, no stop losing a
   departure, every duty legal and every block leaving from S), the staggered waves (a 3-bus 14-hour
@@ -70,7 +70,8 @@ numbers and were not re-run while the documentation was reconciled:
   most 15 min rescues a trip on a cloned trip without mutating the timetable, a trip no bus can
   legally reach is named `unserved` undelayed instead of overlapped onto a busy bus, a meal
   overlapped by more than 15 min of peak is not booked in the deal, and a 17-hour day at 23 buses
-  deals every departure inside its wave window with its meals off the peak.
+  deals every departure inside its wave window with its meals off the peak, and the panel path
+  (`shiftCuts: true`) plans the same Route 39 day as the plain report.
 - `node --import ./dev/register.mjs dev/checks/feasibility.mjs` **11/11** — the planner's one verdict:
   binding constraint and ranked escapes across fleet, service end and rules, the uncovered
   departures at scale, and the escapes re-planned so a dead one cannot be recommended.
@@ -193,6 +194,22 @@ meal pass later places or reports it; its own stand-recognition keeps the looser
 carries `meals: []` uniformly. `DEFAULT_DUTY_RULES.maxRestBetweenPartsMin` stays **180**, not the
 brief's 300: the brief's figure is this 180 plus a lunch stand, which the shift clock excludes
 separately, and the 180 cap is pinned by the split-shift checks.
+
+**The panel path and the plain path plan the SAME day** (owner, 2026-12-09). The app's panes call
+`dutyReport(..., { shiftCuts: true })`; the checks call it plain. On Route 39 those once diverged
+by four runs (146 plain, 142 via the panel): in the cuts order the service-end trim runs before
+the meal pass, later runs move, and the final `applyGeneratedBlockBoundaries()` then sliced the
+trailing finishing outbound of four evening blocks because its last E-crossing sat in the previous
+(return) run. The tail guard now keeps dealt legs that follow a finished E-crossing
+(`tail.at >= crossingRun.stopTimes.length - 1`) in both orders; a mid-run E-crossing keeps the
+existing garage-home/slice behaviour. `dev/checks/duties.mjs` pins the agreement (146 runs both
+ways, `shiftCuts == 0` — the divergence was never a shift cut being taken). The companion
+consequence lands in `boundaryShortfallMin`: keeping a wave's finishing leg makes that block end
+off E mid-day, so the shortfall is now measured from the day's LAST arrival and only offenders
+inside the final cycle (`built.cycleMinutes`) count — an early wave pulling in at the far
+terminus no longer binds `serviceEnd` on a day whose last wave reaches E. The loop fixture pins
+both halves (a 5-min-early offender in the final cycle still accepted within the worst gap; the
+first-wave finish at 966 against an 1117 last arrival does not bind).
 
 **The report says how even the day is, not just how wide its worst gap is** (owner, 2026-12-07).
 `report.headway` (`headwayPicture()` in duties.js) carries the whole picture: the plan's OWN interval

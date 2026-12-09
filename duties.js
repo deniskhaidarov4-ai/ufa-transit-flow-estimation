@@ -1991,18 +1991,31 @@ export function applyGeneratedBlockBoundaries(blocks, route, options = {}) {
             : null;
         let tailPlaced = false;
         if (tail && tail.run < block.runs.length - 1) {
-            // Ending on E here would delete whole legs. Finish them and drive home instead, provided
-            // the bus still gets back inside the service end: that end bounds SERVICE, but a day that
-            // runs well past the requested finish is not an answer either.
-            const lastRun = block.runs[block.runs.length - 1];
-            const lastAt = refIndexOf(refs, lastRun.endStopId);
-            const closesLoop = lastAt === 0 || lastAt === refs.length - 1;
-            const home = closesLoop ? deadhead(lastAt, eAt, 'pull-in') : null;
-            const homeEnd = home ? (Number(lastRun.endMinute) || 0) + home.driveMinutes : Infinity;
-            if (home && homeEnd <= (serviceEnd == null ? Infinity : serviceEnd) + 1e-9) {
-                shiftRunLater(home, (Number(lastRun.endMinute) || 0) - home.startMinute);
-                block.runs.push(home);
+            const crossingRun = block.runs[tail.run];
+            if (tail.at >= (crossingRun.stopTimes ? crossingRun.stopTimes.length - 1 : 0)) {
+                // The crossing run ENDS at E: the day reached E cleanly at a run boundary, and the
+                // legs after it are whole dealt legs starting at E — a wave finishing its last leg at
+                // the far terminus. Slicing them off here made the answer depend on the ORDER the
+                // passes ran in: where the service-end trim popped the late return first (the plain
+                // path), the finishing leg survived; where boundaries ran again after that trim (the
+                // shift-cut path), it was sliced away with the runs behind it. Route 39 lost four
+                // evening departures that way (146 runs in the checks, 142 in the panels). Keep the
+                // legs; the service-end trim still bounds the service itself.
                 tailPlaced = true;
+            } else {
+                // Ending on E here would delete whole legs. Finish them and drive home instead, provided
+                // the bus still gets back inside the service end: that end bounds SERVICE, but a day that
+                // runs well past the requested finish is not an answer either.
+                const lastRun = block.runs[block.runs.length - 1];
+                const lastAt = refIndexOf(refs, lastRun.endStopId);
+                const closesLoop = lastAt === 0 || lastAt === refs.length - 1;
+                const home = closesLoop ? deadhead(lastAt, eAt, 'pull-in') : null;
+                const homeEnd = home ? (Number(lastRun.endMinute) || 0) + home.driveMinutes : Infinity;
+                if (home && homeEnd <= (serviceEnd == null ? Infinity : serviceEnd) + 1e-9) {
+                    shiftRunLater(home, (Number(lastRun.endMinute) || 0) - home.startMinute);
+                    block.runs.push(home);
+                    tailPlaced = true;
+                }
             }
         }
         if (!tailPlaced && tail) {
@@ -5556,26 +5569,42 @@ relief.splits += serviceSplits;
                 if (last && !endIds.has(String(last.endStopId))) offenders.push({ block, last });
             }
             if (offenders.length) {
-                // How far the day stopped short of the end the planner asked for: the largest gap
-                // left between a bus's last arrival and that end. The feasibility verdict reads it.
-                for (const entry of offenders) {
-                    boundaryShortfallMin = Math.max(boundaryShortfallMin,
-                        Math.max(0, latestEndMinute - (Number(entry.last.endMinute) || 0)));
+                // How far the day stopped short of the end the planner asked for: the gap between
+                // the day's LAST arrival and that end. The feasibility verdict reads it. Only an
+                // offender in the day's final cycle counts: with staggered waves an early wave
+                // legitimately finishes its last leg at the far terminus hours before the day
+                // ends (the loop fixture's first bus, ending at sB at 966 against a 1180 end the
+                // second bus reaches at 1117), and measuring the shortfall from that bus would
+                // bind serviceEnd on a day whose last wave served the end as asked. An offender
+                // inside the final cycle still counts — the next call at E would pass the end —
+                // but the shortfall is the day's own last-arrival miss, the same figure the
+                // accepted-early-end warning prints.
+                const dayLastEnd = blocks.reduce((max, block) => {
+                    const last = block.runs && block.runs[block.runs.length - 1];
+                    return Math.max(max, last ? (Number(last.endMinute) || 0) : 0);
+                }, 0);
+                const cycle = Number(built.cycleMinutes) || 0;
+                const lateOffenders = offenders.filter(entry =>
+                    (Number(entry.last.endMinute) || 0) >= dayLastEnd - cycle - 1e-9);
+                if (lateOffenders.length) {
+                    boundaryShortfallMin = Math.max(0, latestEndMinute - dayLastEnd);
                 }
-                const names = offenders.map(entry => entry.block.id);
+                const names = lateOffenders.map(entry => entry.block.id);
                 const who = names.length <= 3
                     ? names.join(', ')
                     : `${names.slice(0, 3).join(', ')} and ${names.length - 3} more blocks`;
-                const stops = [...new Set(offenders.map(entry => entry.last.endStopId))];
+                const stops = [...new Set(lateOffenders.map(entry => entry.last.endStopId))];
                 const stopText = stops.length === 1
                     ? stops[0]
                     : `${stops.slice(0, 2).join(' and ')}${stops.length > 2 ? ` and ${stops.length - 2} more stops` : ''}`;
-                const minutes = offenders.map(entry => Number(entry.last.endMinute)).sort((a, b) => a - b);
+                const minutes = lateOffenders.map(entry => Number(entry.last.endMinute)).sort((a, b) => a - b);
                 const firstMinute = minutes[0];
                 const lastMinute = minutes[minutes.length - 1];
                 const when = firstMinute === lastMinute ? `at ${clock(firstMinute)}` : `between ${clock(firstMinute)}–${clock(lastMinute)}`;
                 const verb = names.length === 1 ? 'finishes' : 'finish';
-                basicWarnings.push(`${who} ${verb} at ${stopText} ${when} because the next call at the ending boundary would pass the ${label} (${clock(latestEndMinute)}). The fixed fleet is kept; ${open ? 'end the day later, extend the shift rules, or move E to this stop' : 'end the day later or move E to this stop'}.`);
+                if (lateOffenders.length) {
+                    basicWarnings.push(`${who} ${verb} at ${stopText} ${when} because the next call at the ending boundary would pass the ${label} (${clock(latestEndMinute)}). The fixed fleet is kept; ${open ? 'end the day later, extend the shift rules, or move E to this stop' : 'end the day later or move E to this stop'}.`);
+                }
             }
         }
         const startIds = new Set((Array.isArray(route.startBoundaries) ? route.startBoundaries : []).map(String));

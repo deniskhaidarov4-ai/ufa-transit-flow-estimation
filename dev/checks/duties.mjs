@@ -2189,6 +2189,24 @@ check('every duty is still green and every block still leaves from the starting 
         + `${garage} garage runs, ${Math.round(Number(report.deadheadKm) || 0)} km of deadhead`;
 });
 
+check('the panel path (shiftCuts) plans the same Route 39 day as the plain report', () => {
+    const day = route39Day();
+    if (!day) return 'skipped: the baseline workspace export is not in this checkout (gitignored user data)';
+    // The Shifts and route-service panes both pass shiftCuts:true; the checks above pass nothing.
+    // The paths must not disagree about the day when no cut is taken: the cut path applies the
+    // boundaries and service-end trim BEFORE the meal passes, and that order used to slice the
+    // evening wave's finishing legs at the final boundaries pass (142 runs here, 146 in the
+    // plain report, 144 in the app on the owner's workspace).
+    const cuts = dutyReport(day.route, ROUTE39_SPEC, DEFAULT_DUTY_RULES, {
+        routeKey: `${day.operatorName}||39`, dayTypeId: state.activeDayTypeId, shiftCuts: true
+    });
+    assert.equal(cuts.shiftCuts, 0, 'no shift cut is taken on this day, so nothing may be removed for one');
+    assert.equal(cuts.runs.length, day.report.runs.length,
+        `the panel path keeps every run the plain report keeps: ${cuts.runs.length} vs ${day.report.runs.length}`);
+    assert.equal(cuts.runs.length, 146, `the day runs 146 legs in the panel too, got ${cuts.runs.length}`);
+    return `${cuts.runs.length} runs via shiftCuts:true · identical to the plain report`;
+});
+
 // ── THE DEAL ITSELF (2026-12-09 rewrite): soft delay rescues, the rest is named ──────────────
 
 check('a soft delay of at most 15 min rescues a trip without mutating the timetable it was dealt', () => {
