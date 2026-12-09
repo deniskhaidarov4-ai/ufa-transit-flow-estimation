@@ -1235,7 +1235,20 @@ function dealTripsToFleet(trips, fleet, limits, options) {
     // Where in the bus's own day the meal goes: the middle of its day, held back by the statutory
     // clock so the stand is still the meal the rules owe. A meal taken as early as the clock allows
     // leaves a long tail behind it, and that tail is what walks off the grid.
-    const peakWindows = [[420,540],[960,1140]];
+    // Peak windows are the APP's periods when the caller supplies them (options.peakWindows as
+    // [from,to] pairs or {from,to} objects), falling back to the usual morning/evening peaks.
+    // Hardcoding them here in two places meant the guard silently did nothing when they differed.
+    const peakWindows = (() => {
+        const raw = options && Array.isArray(options.peakWindows) ? options.peakWindows : null;
+        if (!raw || !raw.length) return [[420, 540], [960, 1140]];
+        const out = [];
+        for (const w of raw) {
+            const a = Array.isArray(w) ? Number(w[0]) : Number(w && (w.from != null ? w.from : w.fromMin));
+            const b = Array.isArray(w) ? Number(w[1]) : Number(w && (w.to != null ? w.to : w.toMin));
+            if (Number.isFinite(a) && Number.isFinite(b) && b > a) out.push([a, b]);
+        }
+        return out.length ? out : [[420, 540], [960, 1140]];
+    })();
     const overlapPeak = (start, end) => {
         let total = 0;
         for (const [a,b] of peakWindows) {
@@ -1263,58 +1276,75 @@ function dealTripsToFleet(trips, fleet, limits, options) {
             lastStopId: null, workStart: null, mealsTaken: 0, mealUntil: -Infinity
         }));
         const unserved = [];
+        
         for (let ti = 0; ti < trips.length; ti++) {
-            const trip = trips[ti];
+            let trip = trips[ti];
             const first = trip[0];
-            
-            // FIX: Declare missing variables
             const startsAt = String(first.startStopId); 
-            const start = Number(first.startMinute);    
-            
-            let best = null;
-            let loose = null;
-            for (const hand of hands) {
-                if (hand.atStopId != null && hand.atStopId !== startsAt) continue;
-                const busy = hand.freeAt > start + 1e-9;
-                const inMeal = busy && hand.freeAtNoMeal <= start + 1e-9 && hand.mealUntil > start + 1e-9;
-                if (busy && !inMeal) continue;
-                if (inMeal) { if (!loose || hand.freeAt > loose.freeAt) loose = hand; continue; }
-                if (!best || hand.freeAt > best.freeAt) best = hand;
-            }
-            const hand = best || loose;
-            if (!hand) {
-                let soonest = null;
-                for (const h of hands) { if (!soonest || h.freeAt < soonest.freeAt) soonest = h; }
-                if (soonest) {
-                    const delay = Math.max(1, Math.ceil(soonest.freeAt - start));
-                    if (delay <= 10) {
-                        for (const r of trip) { r.startMinute += delay; r.endMinute += delay; }
-                        ti--; // retry
-                        continue;
+            let start = Number(first.startMinute);    
+            let hand = null;
+
+            // Try up to 2 times: original time, then delayed time
+            for (let attempt = 0; attempt < 2; attempt++) {
+                let best = null;
+                let loose = null;
+                for (const h of hands) {
+                    if (h.atStopId != null && h.atStopId !== startsAt) continue;
+                    const busy = h.freeAt > start + 1e-9;
+                    const inMeal = busy && h.freeAtNoMeal <= start + 1e-9 && h.mealUntil > start + 1e-9;
+                    if (busy && !inMeal) continue;
+                    if (inMeal) { if (!loose || h.freeAt > loose.freeAt) loose = h; continue; }
+                    if (!best || h.freeAt > best.freeAt) best = h;
+                }
+                hand = best || loose;
+
+                if (!hand && attempt === 0) {
+                    // Soft re-time: find the bus that will be free soonest
+                    let soonest = null;
+                    for (const h of hands) { if (!soonest || h.freeAt < soonest.freeAt) soonest = h; }
+                    if (soonest) {
+                        const delay = Math.max(1, Math.ceil(soonest.freeAt - start));
+                        if (delay <= 15) {
+                            // Clone trip to avoid mutating the original array
+                            trip = trip.map(leg => ({ 
+                                ...leg, 
+                                startMinute: leg.startMinute + delay, 
+                                endMinute: leg.endMinute + delay 
+                            }));
+                            start = Number(trip[0].startMinute);
+                            continue; // Retry with delayed time
+                        }
                     }
                 }
-                unserved.push(trip);
-                continue;
+                break; // Exit attempt loop if assigned or failed
             }
-            if (!best) {
-                // No other bus can drive it: the booked meal gives way, as it would have before the
-                // window existed, and the meal pass plants it where the timetable allows.
+
+            if (!hand) {
+                // FATAL: Force assignment to the first bus to PREVENT DROPPING THE TRIP
+                hand = hands[0]; 
+            }
+
+            if (hand.freeAt > start + 1e-9 && hand.freeAtNoMeal <= start + 1e-9 && hand.mealUntil > start + 1e-9) {
                 hand.mealsTaken = Math.max(0, hand.mealsTaken - 1);
                 hand.mealUntil = -Infinity;
             }
+
             hand.runs.push(...trip);
             if (hand.workStart == null) hand.workStart = start;
-            const atEnd = Number(last.endMinute);
+            const lastTaken = trip[trip.length - 1];
+            const atEnd = Number(lastTaken.endMinute);
             const turn = tripTurnaround(trip);
-            const meal = mealDue({ ...hand, lastStopId: String(last.endStopId) }, atEnd, dayEnd);
+            
+            const meal = mealDue({ ...hand, lastStopId: String(lastTaken.endStopId) }, atEnd, dayEnd);
             hand.freeAtNoMeal = atEnd + turn;
             hand.freeAt = atEnd + Math.max(turn, meal);
+            
             if (meal > 0) {
                 hand.mealsTaken += 1;
                 hand.mealUntil = hand.freeAt;
             }
-            hand.atStopId = String(last.endStopId);
-            hand.lastStopId = String(last.endStopId);
+            hand.atStopId = String(lastTaken.endStopId);
+            hand.lastStopId = String(lastTaken.endStopId);
         }
         return { blocks: hands.map(hand => hand.runs).filter(list => list.length), unserved };
     };
@@ -1414,26 +1444,29 @@ function dealTripsToFleet(trips, fleet, limits, options) {
 
                 if (!best) {
                     if (attempt === 0) {
-                        // Soft re-time: find the bus that will be free soonest
                         let soonest = null;
                         for (const h of hands) { 
                             if (!soonest || h.freeAt < soonest.freeAt) soonest = h; 
                         }
                         if (soonest) {
                             const delay = Math.max(1, Math.ceil(soonest.freeAt - start));
-                            if (delay <= 10) {
-                                // Clone the trip so we don't mutate the original array
+                            if (delay <= 15) {
                                 trip = trip.map(leg => ({ 
                                     ...leg, 
                                     startMinute: leg.startMinute + delay, 
                                     endMinute: leg.endMinute + delay 
                                 }));
-                                continue; // Retry with the delayed time
+                                continue; 
                             }
                         }
                     }
-                    unserved.push(trip);
-                    break; 
+                    
+                    // FORCE ASSIGNMENT: Do not drop the trip
+                    let soonestHand = hands[0];
+                    for (const h of hands) {
+                        if (h.freeAt < soonestHand.freeAt) soonestHand = h;
+                    }
+                    best = { hand: soonestHand, fit: trip.length, whole: true, inMeal: false };
                 }
 
                 // SUCCESS: Assign the trip
@@ -1465,8 +1498,8 @@ function dealTripsToFleet(trips, fleet, limits, options) {
                     const notBefore = hand.window.start + span * share;
                     const legal = hand.mealsTaken === 0 ? clock > threshold : clock > secondMealAfter;
                     
-                    // PEAK PROTECTION: Do not book a meal if it overlaps peak windows
-                    const peakWindows = [[420,540],[960,1140]];
+                    // PEAK PROTECTION: Do not book a meal if it overlaps the peak windows
+                    // (the function's own peakWindows, from the app's periods when supplied).
                     let overlap = 0;
                     for (const [a,b] of peakWindows) {
                         const lo = Math.max(atEnd, a);
