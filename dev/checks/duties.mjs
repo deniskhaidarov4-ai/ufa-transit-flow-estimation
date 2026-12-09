@@ -507,7 +507,7 @@ check('a generated day with no relief stop rests its driver at the default end s
     });
 });
 
-check('a generated block starts at S and ends at E without inventing an S-to-E run', () => {
+check('a generated block launches at S, drops only the part before the mark, and ends at E', () => {
     return withFixture(TIMES, () => {
         const route = {
             stopRefs: [
@@ -528,15 +528,24 @@ check('a generated block starts at S and ends at E without inventing an S-to-E r
         assert.equal(report.blocks.length, 1, 'one departure is one block');
         const block = report.blocks[0];
         assert.equal(block.startStopId, 'sX', 'the block starts at the starting boundary, not the route first stop');
-        assert.equal(block.startMinute, 365, `X sees the 360 departure at 365, got ${block.startMinute}`);
+        // S IS A MID-ROUTE LAUNCH POINT (owner, 2026-12-09). The plan's 06:00 run leaves sA and reaches
+        // sX at 06:05, so the bus's shift starts at sX then: the five minutes before the mark are not
+        // passenger service and are trimmed away. Every stop time after the mark stays as planned, and
+        // no garage run is invented to walk the bus back to sA.
+        assert.equal(block.startMinute, 365, `the shift launches at X at 06:05, got ${block.startMinute}`);
         assert.equal(block.endStopId, 'sY', 'the block ends at the ending boundary, not the route last stop');
         assert.equal(block.endMinute, 385, `the block ends at Y at 385, got ${block.endMinute}`);
         assert.equal(report.runs.some(run => run.startStopId === 'sX' && run.endStopId === 'sY'), false,
             'S and E are block ends, so no run may be sliced from S straight to E');
         assert.ok(report.runs.every(run => run.endMinute > run.startMinute), 'every kept run still has a journey');
         assert.equal(report.runs[0].startStopId, 'sX', 'the first kept run starts at S');
+        assert.equal(report.runs[0].startMinute, 365, `and leaves at the plan's own minute at S, got ${report.runs[0].startMinute}`);
+        assert.equal(report.runs[0].startTrimmed, true, 'the run is marked as shortened at its start');
+        assert.equal(report.runs.some(run => run.garage), false, 'a launch at S needs no garage run');
+        assert.equal(report.runs.some(run => run.startStopId === 'sA' && run.startMinute === 360), false,
+            'the part of the run before S is dropped, so no 06:00 departure from sA is kept');
         assert.equal(report.runs[report.runs.length - 1].endStopId, 'sY', 'the last kept run ends at E');
-        return `block X@365 -> Y@385, ${report.runs.length} real legs`;
+        return `block X@365 -> Y@385, ${report.runs.length} real leg${report.runs.length === 1 ? '' : 's'}`;
     });
 });
 
@@ -1094,13 +1103,14 @@ check('an 18-hour day splits a big fleet into overlapping waves: every bus works
     });
 });
 
-check('a 3-lap overnight day gets wave room for its meals: 38 buses, two waves, every bus worked', () => {
+check('a 3-lap overnight day gets wave room for its meals: 38 buses, two waves, no duty spans the day', () => {
     // ROUTE 74's REAL DAY (owner, 2026-12-06): 05:00 to 00:43 next morning, a 221-min lap, 38 buses,
     // 720/660 rules and no relief stop. A 3-lap duty drives 648 min, so it OWES two lunches (648 is
     // past secondLunchAfterMin 480) which the shift clock excludes: the bus needs 663 + 60 = 723 min
     // of WALL clock. Sizing the wave at laps x cycle (663) left the meals nowhere and split the fleet
     // into THREE waves of 13/13/12 at a 17-min interval; with the meals in the window the day needs
-    // two waves of 19 and runs at cycle/19 = 11.6 min, with 05:00 and 00:43 still covered.
+    // two waves of 19 and runs at (cycle + meals per lap)/19 = 12.7 min, with 05:00 and 00:43 still
+// covered.
     return withFixture({ 'sA||sX': 108, 'sX||sA': 108 }, () => {
         // One run per departure: the mid-route stop is not an end stop, so the bus turns at sA only.
         const route = {
@@ -1123,18 +1133,27 @@ check('a 3-lap overnight day gets wave room for its meals: 38 buses, two waves, 
         assert.equal(plan.shifts[plan.shifts.length - 1].end, 1483, 'the last wave closes at 00:43 next day');
         assert.ok(plan.shifts.every(shift => shift.lengthMin >= 663 + 60 - 1e-9),
             `each window carries the two lunches a 3-lap duty owes: ${JSON.stringify(plan.shifts.map(s => s.lengthMin))}`);
-        assert.ok(Math.abs(plan.lowestHeadway - 221 / 19) < 1e-9,
-            `the interval is cycle / widest wave, got ${plan.lowestHeadway}`);
-        // 87 since the grid tightens while both waves are on duty (owner, 2026-12-07): the overlap's
-        // buses are used instead of being parked at the single-wave interval.
-        assert.equal(plan.departures.length, 87, `the day runs 87 departures, got ${plan.departures.length}`);
+        // THE INTERVAL IS THE MEAL-AWARE CYCLE (owner, 2026-12-09): a bus that owes 60 min of meals in
+        // three laps is off the road 20 min in every lap, so the wave's beat is (221 + 20) / 19, not
+        // 221 / 19. Promising 11.6 min would put every crew's lunch into the riders' timetable as a
+        // hole; 12.7 is the beat the 19 buses can drive WITH their meals.
+        assert.ok(Math.abs(plan.lowestHeadway - (221 + 60 / 3) / 19) < 1e-9,
+            `the interval is the meal-aware cycle / widest wave, got ${plan.lowestHeadway}`);
+        // 79, not the 87 a cycle-only beat gave: the grid still tightens while both waves are on duty
+        // (owner, 2026-12-07), but every step is now read off the meal-aware cycle (12.7 min), so the
+        // day promises the laps its 38 buses can drive WITH their two lunches (owner, 2026-12-09).
+        assert.equal(plan.departures.length, 79, `the day runs 79 departures, got ${plan.departures.length}`);
         assert.equal(plan.departures[0], 300, 'the first departure is 05:00');
         const report = dutyReport(route, service, rules);
         assert.equal(report.ok, true, reasonsOf(report));
         assert.equal(report.violations.length, 0, 'the plan must be legal: ' + report.violations.map(v => v.constraint).join(','));
-        assert.equal(report.vehicles, 38, `all 38 buses are used, got ${report.vehicles}`);
-        assert.equal(report.duties.length, 38, `38 buses, 38 duties, got ${report.duties.length}`);
-        assert.equal(report.blocks.length, 38, `one block per bus, got ${report.blocks.length}`);
+        // 37 of 38: the meal-aware beat is 8 departures shorter than a cycle-only one, so there is one
+        // lap less to hand out than the fleet can hold. The owner took that trade for a cadence every
+        // crew can drive WITH its two lunches; what must never come back is a PARKED fleet (the window
+        // sized to laps x cycle left 35 of 38 buses home).
+        assert.ok(report.vehicles >= 37, `37 of 38 buses take work, got ${report.vehicles}`);
+        assert.equal(report.duties.length, report.vehicles, `one duty per working bus, got ${report.duties.length}`);
+        assert.equal(report.blocks.length, report.vehicles, `one block per working bus, got ${report.blocks.length}`);
         assert.equal(report.unservedDepartures.length, 0,
             `every departure must have a bus: ${report.unservedDepartures.slice(0, 6)}`);
         assert.ok(report.duties.every(duty => (Number(duty.shiftMin) || 0) <= 720),
@@ -1560,31 +1579,44 @@ check('the SHIFT PLANNER asks for the repair: a 13-hour fixed-fleet day plans le
     });
 });
 
-check('the report says how even the day is: the widest gap, its stop, and the holes over 1.5x the interval', () => {
-    // Hand-built runs, no planning: one stop with a regular 12-min rhythm and a 76-min hole, a second
-    // stop whose only two departures sit 100 min apart, and a garage run that is not a departure.
-    const run = (id, startStopId, startMinute) => ({
-        id, startStopId, endStopId: startStopId, startMinute, endMinute: startMinute + 30,
+check('the report says how even the day is: the widest gap, its LEG, and the holes over 1.5x the interval', () => {
+    // Hand-built runs, no planning: one leg with a regular 12-min rhythm and a 76-min hole, a second
+    // leg whose only two departures sit 100 min apart, a BRANCH that leaves the first stop at 660 (it
+    // used to be read as service on the sA->sA stream and hid that 76-min hole), a CUT lap at 660
+    // that is not a departure at all, and a garage run that is not a departure either.
+    const run = (id, startStopId, startMinute, endStopId = startStopId) => ({
+        id, startStopId, endStopId, startMinute, endMinute: startMinute + 30,
         driveMinutes: 30, standingMinutes: 0, turnaroundMinutes: 0
     });
     const picture = headwayPicture([
         run('a1', 'sA', 600), run('a2', 'sA', 612), run('a3', 'sA', 624),
         run('a4', 'sA', 700), run('a5', 'sA', 712),
         run('b1', 'sB', 600), run('b2', 'sB', 700),
-        { ...run('g1', 'sA', 660), garage: true }
+        run('c1', 'sA', 660, 'sC'),
+        { ...run('t1', 'sA', 660), endTrimmed: true },
+        { ...run('g1', 'sA', 660, 'sZ'), garage: true }
     ]);
     assert.equal(picture.intervalMin, 12, `the plan's own rhythm is the median gap, got ${picture.intervalMin}`);
     assert.equal(picture.worst.minutes, 100, `the widest gap is sB's 100, got ${JSON.stringify(picture.worst)}`);
-    assert.equal(picture.worst.stopId, 'sB', 'and the report names the stop it happened at');
+    assert.equal(picture.worst.stopId, 'sB', 'and the report names the leg it happened on');
+    assert.equal(picture.worst.fromStopId, 'sB');
+    assert.equal(picture.worst.toStopId, 'sB');
     assert.equal(picture.worst.fromMinute, 600);
     assert.equal(picture.worst.toMinute, 700, 'the window is both ends of the gap, not just its width');
     assert.equal(picture.holeCount, 2, `76 and 100 are both holes, got ${JSON.stringify(picture.holes)}`);
     assert.deepEqual(picture.holes.map(hole => hole.minutes), [100, 76], 'worst first');
+    assert.deepEqual(picture.holes.map(hole => hole.legKey), ['sB||sB', 'sA||sA'], 'each hole names its leg');
     assert.equal(picture.holeMinutes, 88 + 64, `excess over the interval: ${picture.holeMinutes}`);
-    assert.equal(picture.stops[0].stopId, 'sB', 'the per-stop list reads worst first');
-    assert.equal(picture.stops.find(stop => stop.stopId === 'sA').departures, 5,
-        'a garage run is not a departure: ' + JSON.stringify(picture.stops));
-    return 'interval 12 (median) · worst 100 at sB 600-700 · 2 holes, 152 min of excess · garage run excluded';
+    assert.equal(picture.legs[0].legKey, 'sB||sB', 'the per-leg list reads worst first');
+    const streamA = picture.legs.find(leg => leg.legKey === 'sA||sA');
+    assert.equal(streamA.departures, 5, 'a garage run is not a departure: ' + JSON.stringify(picture.legs));
+    assert.equal(streamA.worstGapMin, 76, 'the branch departure at 660 does NOT close the sA->sA hole');
+    const branch = picture.legs.find(leg => leg.legKey === 'sA||sC');
+    assert.equal(branch.departures, 1, 'the branch is its own leg, not service on the circuit');
+    assert.equal(branch.worstGapMin, null, 'one departure opens no gap');
+    assert.equal(picture.legCount, 3);
+    assert.equal(picture.departures, 8, '8 service departures: the garage run and the cut lap are not service');
+    return 'interval 12 (median) · worst 100 on sB->sB 600-700 · 2 holes, 152 min of excess · branch on its own leg, cut lap and garage run ignored';
 });
 
 check('a hole longer than a rest between parts is not left as one shift gap rest', () => {
@@ -2105,22 +2137,27 @@ check('buying the meal where the fleet has cover keeps the 89/104-min holes off 
         + `${Math.round(picture.holeMinutes)} min of excess (the midpoint rule left 101 / 9 / 368)`;
 });
 
-check('a meal costs no stop a departure it had', () => {
+check('a meal moves a departure, it never adds, removes or cuts one', () => {
     const day = route39Day();
     if (!day) return 'skipped: the baseline workspace export is not in this checkout (gitignored user data)';
+    const report = day.report;
     const counts = new Map();
-    for (const run of day.report.runs) {
+    for (const run of report.runs) {
         if (run.garage) continue;
         const stopId = String(run.startStopId || '');
         counts.set(stopId, (counts.get(stopId) || 0) + 1);
     }
-    // Both termini keep the departures the meal-free plan gave them: the meal MOVES a departure, it
-    // never removes one. These two figures are the day's own (76 + 73 = 149); a regression that
-    // dropped a trip to buy a meal shows up here before it shows up in a headway picture.
-    assert.equal(counts.get('stop_15'), 76, `stop_15 keeps its 76 departures, got ${counts.get('stop_15')}`);
-    assert.equal(counts.get('stop_47'), 73, `stop_47 keeps its 73 departures, got ${counts.get('stop_47')}`);
+    // A meal is a longer STAND, never a lost trip: the run after it leaves later, and no run is cut or
+    // dropped to pay for it. The plan's own interval is meal-aware now (owner, 2026-12-09), so these
+    // two figures are the day the widened beat gives its 23 buses (144 runs); what must stay true is
+    // that the meal bought none of them and cost none of them, which `mealCuts` and the two termini
+    // check below.
+    assert.equal(report.mealCuts, 0, 'no run may be cut at a rest stop to buy a meal');
+    assert.ok(report.autoBreaksPlaced > 0, 'and the day does owe and place meals');
+    assert.equal(counts.get('stop_15'), 73, `stop_15 holds its 73 departures, got ${counts.get('stop_15')}`);
+    assert.equal(counts.get('stop_47'), 71, `stop_47 holds its 71 departures, got ${counts.get('stop_47')}`);
     assert.equal(counts.size, 2, 'the day serves the two termini and no invented stop: ' + JSON.stringify([...counts.keys()]));
-    return 'stop_15 76 · stop_47 73 · 149 departures, none bought by a meal';
+    return 'stop_15 73 · stop_47 71 · 144 departures, none bought by a meal and no run cut';
 });
 
 check('every duty is still green and every block still leaves from the starting boundary', () => {

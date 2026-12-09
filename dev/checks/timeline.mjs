@@ -7,8 +7,8 @@
 // what a bar can get wrong silently:
 //
 //   * a run block is as wide as its TRAVEL TIME, so two runs of 32 and 33 min differ by 3%;
-//   * a run's colour is its LEG — green one direction, blue the other, and on a closed loop the
-//     successive trips alternate;
+//   * a run's colour is its LEG — green one direction, blue the other, and a closed loop is ONE leg,
+//     so identical complete circuits share one colour (they used to alternate by run order);
 //   * a run the ENGINE SHORTENED is YELLOW — a boundary trim, a meal cut or a peak short turn — and a
 //     full generated leg stays green/blue even when it starts at an end stop rather than at S;
 //   * stands are RED for a lunch, ORANGE for a special break and AMBER for a stand or a rest between
@@ -81,7 +81,10 @@ check('a run is coloured by its leg: green one way, blue the other', () => {
     return 'sA->sB green · sB->sA blue';
 });
 
-check('a closed loop has no direction to read, so the legs are the successive trips and they alternate', () => {
+check('a closed loop is ONE leg, so identical circuits share one colour (owner, 2026-12-08)', () => {
+    // Route 74 is a single circuit: every run of the day leaves the loop start and comes back to it.
+    // The bar used to alternate green/blue by run order, so two identical complete circuits of one
+    // duty were painted differently and the colour said nothing about the work being driven.
     const duty = {
         startMinute: 400,
         endMinute: 530,
@@ -93,9 +96,10 @@ check('a closed loop has no direction to read, so the legs are the successive tr
         breaks: []
     };
     const runs = blocksOf(build(duty), 'run');
-    assert.deepEqual(runs.map(run => run.leg), ['out', 'back', 'out'], 'a loop alternates instead of repeating one colour');
-    assert.notEqual(runs[0].colour, runs[1].colour);
-    return 'loop: green, blue, green';
+    assert.deepEqual(runs.map(run => run.leg), ['out', 'out', 'out'], 'a circuit is one leg, not an alternating pair');
+    assert.equal(new Set(runs.map(run => run.colour)).size, 1, 'identical complete circuits must share one colour');
+    assert.equal(runs[0].colour, LEG_COLOURS.out);
+    return 'loop: one colour for every circuit';
 });
 
 check('a run the ENGINE shortened is yellow, and a whole leg of a loop is not — however it starts', () => {

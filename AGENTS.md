@@ -56,8 +56,9 @@ numbers and were not re-run while the documentation was reconciled:
   departure, every duty legal and every block leaving from S), the staggered waves (a 3-bus 14-hour
   day; an 18-hour day at 40 and 50 buses, all worked, none
   spanning the day, every duty legal, no handover hole and the overlap tighter than the widest wave's
-  own interval), the headway picture (median interval, the widest gap with its stop and window, every
-  hole over 1.5× the interval, a garage run excluded from the departures), an overnight day
+  own interval), the headway picture (median interval, the widest gap with its leg and window,
+  every hole over 1.5× the interval, a branch read on its own leg, a garage run excluded from the
+  departures), an overnight day
   whose post-midnight departures chain into legal duties and whose span survives a reload, including
   two checks against the whole baseline workspace, the default ONE bus naming the departures it
   cannot drive, the mid-run meal cut, the shift cut that takes the
@@ -171,16 +172,38 @@ because its wave was allowed to finish the leg.
 
 **The report says how even the day is, not just how wide its worst gap is** (owner, 2026-12-07).
 `report.headway` (`headwayPicture()` in duties.js) carries the whole picture: the plan's OWN interval
-(the median gap between successive departures at a stop — the rhythm it really runs at, not the one
-the spec asked for), the widest gap with its stop and both ends, every gap wider than 1.5× that
-interval as a `hole`, `holeCount`, the `holeMinutes` of excess, and a per-stop list sorted worst
-first. Garage runs are not departures. `report.daytimeHeadway` stays the 10:00–16:00 figure the
+(the median gap between successive departures — the rhythm it really runs at, not the one
+the spec asked for), the widest gap with its LEG and both ends, every gap wider than 1.5× that
+interval as a `hole`, `holeCount`, the `holeMinutes` of excess, and a per-leg list sorted worst
+first. **A hole is a gap on a LEG, not at a stop** (owner, 2026-12-08): a leg is the stop pair a run
+connects, keyed `fromStopId||toStopId` — the same unit the timeline colours a run by. A stop id alone
+mixed departures that go to different places, so on branched route 39 a `stop_15 → stop_90` run was
+read as service on the `stop_15 → stop_47` circuit: it hid a real gap and invented a 0-min one. Every
+hole and the widest-gap figure now carry `legKey`, `fromStopId` and `toStopId`, and each run is read
+on its own direction and branch. Nothing about the grid, the deal or the rules changed. Garage runs are not departures, and neither is a TRIMMED run (owner, 2026-12-09): a run cut short by the shift clock, a meal or the service end starts on the grid but stops mid-route, so its minute is a planning edge, not a headway the route promises. Route 39's four cut laps (986, 1286, 1298, 1310 from stop_15) used to form a leg of their own and read as a 300-min hole; a trimmed run now neither sets the interval nor opens, closes or fills a gap, and the meal planner's own price (`worstGapIfShifted()`) reads the same one-leg, service-only picture. A short turn and a typed partial run are real service and stay. `report.daytimeHeadway` stays the 10:00–16:00 figure the
 feasibility verdict and the rule notes read; the two are different questions and are never
 interchanged. The route-service pane's **Worst gap** stat reads the report (so the pane and the
 shift plan cannot disagree about which stop lost its departures) and shows `N holes` beside the
 figure, naming the four worst holes with stop and window in its tooltip.
 Route 226 as a Basic 4-bus day: departures 05:15 to 19:19, every duty 418 min. A fleet that cannot
 reach across the day leaves real `fleetShiftHoles`, named in the report, rather than a fabricated bus.
+
+**A meal is time the fleet does not have, so the beat pays for it** (owner, 2026-12-09). A wave's
+bus is off the road for the meals it owes, `M` minutes in `L` laps, which is `M / L` minutes in every
+cycle. `staggeredDepartures()` and `staggeredFleetPlan().servedHeadway` lay the grid on that longer
+cycle, so the interval they promise is one the fleet can drive WITH its meals: `cycle / buses`
+assumed a bus that never eats, and a 12-min beat that ignores lunch turns every crew's meal into a
+44-min hole and a 0-min pair. On the dev-branch workspace Route 39 moves from a 12.2-min beat to
+about 13.3 (`192 laps, worst 52, 9 holes` instead of `200 laps, worst 56, 11 holes`), and Route 226's
+bursts lose both 0-min pairs. Route 74's overnight fixture runs at 12.7 min instead of 11.6 and gives
+79 departures, with 37 of its 38 buses worked — one lap less to hand out, and the price of a cadence
+every crew can keep. The one-shift path and the feasibility verdict's `cycle / fleet` contract stay
+as they were: that figure is a geometric fact about N vehicles and a C-min cycle, not a timetable
+promise, and every rule note and escape is read off it. The wider beat does NOT remove every pair on
+one minute: on Route 39 one meal boundary leaves two laps at 17:39, and no other eligible boundary
+avoids one (a collision price of 24 or even 200 min moved the pair rather than removing it, so that
+price was not kept). Removing it needs the departures re-dealt to buses after the meals; that was
+measured at 200 → 122–138 laps on this day, which is why it was not taken.
 
 **A meal goes where the fleet has cover, and costs no stop a departure** (owner, 2026-12-08). The
 lunch used to be pinned to the exact middle of each block, so every bus of a wave reached the same
@@ -196,9 +219,9 @@ a crew eats. Nothing is invented: the meal is still a stand this bus takes, neve
 handover is still only offered as an `escape` the planner must nominate. A candidate whose shift would
 push the block's tail past the service end is skipped, because that tail is trimmed and the meal used
 to vanish with it (two Route 39 duties were left owing a lunch before that guard). On the real 23-bus
-Route 39 day: 27 meals, closest pair at one stop 12 min apart (one interval); worst gap 101 → 64 min,
-excess 368 → 271 min, 9 → 10 holes, and stop_15/stop_47 keep 76/73 departures — 149 runs, every duty
-legal, every block leaving from S. The midpoint rule is what `dev/checks/duties.mjs` compares against,
+Route 39 day: 26 meals, closest pair at one stop 13 min apart (one interval); worst gap 101 → 54 min,
+excess 368 → 209 min, 9 → 6 holes, and stop_15/stop_47 keep 73/71 departures — 144 runs, no run cut
+for a meal, every duty legal, every block leaving from S. The midpoint rule is what `dev/checks/duties.mjs` compares against,
 so a regression to "eat at the middle" shows up as the 89/104-min holes coming back.
 
 **A service day may run past midnight** (owner, 2026-12-05). 05:00 to 01:00 is ONE day: the span is
@@ -260,6 +283,34 @@ pins the rules: a 200-min pause is two duties on either seat, exactly 180 is one
 clock, a second 140-min gap splits a duty, a 150-min stand still buys a 120-min lunch, and a hole
 over 180 is never left as one shift's gap rest.
 
+**S is a LAUNCH POINT, and the part before it is not service** (owner, 2026-12-09). A start boundary
+is the stop closest to the garage, so a shift may begin mid-route: a run that would leave its previous
+stop at 04:42 reaches S at 05:00, and the 18 minutes before the mark are shift work, not passenger
+service. When S falls inside a block's first run, `applyGeneratedBlockBoundaries()` trims that run
+forward to S (`startTrimmed`, yellow on the timeline, and out of the headway picture). Every stop time
+the plan gave a rider stays exactly as it was; the only departure that disappears is the one before S,
+and the block's first departure is the plan's own minute at S. THIS IS WHY A ROUTE CARRIES SEVERAL S
+MARKS: the blocks of one wave launch at the same clock minute at different places on the route, so
+their far-end departures differ too. (A first run that sits ENTIRELY before S keeps the garage run
+described in the next paragraph, because there the mark would delete whole legs, not a few minutes.)
+On the dev-branch workspace Route 74 launches 34 of its 46 service runs at `stop_215`, `stop_160` or
+`stop_258` and keeps 12 whole laps, so the full-lap leg `stop_141||stop_141` reads its widest gap at
+260 min: that is the leg-by-leg truth about loop departures from `stop_141`, not a lost departure.
+
+**A meal sets the bus into a free slot** (owner, 2026-12-09). The stand a meal needs moves every later
+run of the block by the minutes it is short, and that move does not know the beat: on Route 39 a stand
+14 minutes short moved a departure from 916 to 930, the very minute a bus of the other wave already
+leaves on the same leg. Two buses went out together, so the extra paid departure bought nothing and a
+same-minute pair sat in the report. `separateCollidingRuns()` now reads the finished day by LEG (the
+same key the report uses, trimmed and garage runs out) and, wherever two runs leave the same stop
+within 3 minutes, lengthens the LATER one's last stand by the fewest minutes that clears it — a meal
+when the meal sits there, so a meal may be a few minutes longer than the 45-min minimum. A lengthened
+tail must not land one of the block's LATER meals inside another crew's meal at that stop (the beat is
+read from the departures at the stop), and a repair that would run past the service end is left alone.
+Nothing is cut, added or dropped: the runs keep their legs, blocks and order. On the dev-branch
+workspace Route 39 now has no same-minute pair and no gap under 3 min (worst 53 min, 9 holes, 242 min
+of excess), and its meals stay at 45-47 min.
+
 **A block begins at S and ends at E, and neither mark may delete a departure.** A boundary belongs to
 the bus's DAY, not to a run. `applyGeneratedBlockBoundaries()` (owner, 2026-12-07) sends a **garage
 run** — a deadhead with no passengers, no timetable slot and no stop served — from S to wherever the
@@ -282,7 +333,9 @@ finish at an internal end stop. On the baseline every block of every route ends 
 
 **The manual timeline.** Selecting a duty paints **two lanes** above the runs table, and they are
 never presented as one. The **engine's plan** (solid): every run as wide as its travel time,
-green/blue by leg (on a closed loop the successive trips alternate), stands in red (lunch), orange
+green/blue by the leg it DRIVES — a leg is the stop pair it connects, so identical complete circuits of a
+closed loop (route 74 is one circuit, `stop_141` to `stop_141`) share one colour instead of
+alternating by run order (owner, 2026-12-08) — stands in red (lunch), orange
 (special break) or amber (stand / rest between parts), clamped to the route's service span with any
 run outside it named. Every run and every stand carries its own `HH:MM–HH:MM`.
 

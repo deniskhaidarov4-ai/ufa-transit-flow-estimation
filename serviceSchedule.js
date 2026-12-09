@@ -418,8 +418,7 @@ function basicTargetHeadway(service, minute, baseHeadway) {
 //
 // With a designated relief stop, or a day that fits inside one shift, nothing is staggered and the
 // interval stays cycle / fleetSize: a driver may hand over, or one shift covers the day.
-function legalShiftMinutes(rules) {
-    const limits = rules || {};
+function legalShiftMinutes(rules) {    const limits = rules || {};
     const shift = Number(limits.maxShiftMin) > 0 ? Number(limits.maxShiftMin) : 600;
     const driving = Number(limits.maxDailyDrivingMin) > 0 ? Number(limits.maxDailyDrivingMin) : 540;
     return Math.max(1, Math.min(shift, driving));
@@ -436,10 +435,15 @@ function legalShiftMinutes(rules) {
 // that always reserved `lunchMaxMin` would invent slack the day does not have.
 function owedMealMinutes(shiftClockMin, rules = {}) {
     const lunch = Number(rules.lunchMinMin) > 0 ? Number(rules.lunchMinMin) : 30;
+    const special = Number(rules.specialBreakMin) > 0 ? Number(rules.specialBreakMin) : 45;
+    // THE MEAL THE ENGINE ACTUALLY PLACES. A stand only counts as the meal from
+    // `max(lunchMinMin, specialBreakMin)` up, so that is the time the bus is off the road; reserving
+    // the bare `lunchMinMin` promised 30 min of lunch and then took 45, and the fleet came up short.
+    const meal = Math.max(lunch, special);
     const threshold = Number(rules.lunchThresholdMin) > 0 ? Number(rules.lunchThresholdMin) : 240;
     const second = Number(rules.secondLunchAfterMin) > 0 ? Number(rules.secondLunchAfterMin) : 480;
-    const meals = shiftClockMin > second + lunch ? 2 : (shiftClockMin > threshold ? 1 : 0);
-    return meals * lunch;
+    const meals = shiftClockMin > second + meal ? 2 : (shiftClockMin > threshold ? 1 : 0);
+    return meals * meal;
 }
 
 function evenSplit(total, groups) {
@@ -533,8 +537,11 @@ export function staggeredFleetPlan(service, context = {}) {
     // The interval the staggered day actually runs at: the widest wave's buses, each on a cycle.
     // `lowestHeadway` (cycle / fleet) is the interval ALL the buses running at once would give, which
     // a staggered day never runs - the panel must show the one the plan really uses.
+    // The interval the staggered day really runs at, meals included: the cycle each bus must cover
+    // grows by the meal minutes it owes per lap, and the widest wave's buses share that cycle.
     const widestWave = Math.max(1, ...perWave);
-    const servedHeadway = cycle > 0 ? cycle / widestWave : null;
+    const mealPerLap = cycle > 0 ? owedMealMinutes(lapsPerBus * cycle, rules) / lapsPerBus : 0;
+    const servedHeadway = cycle > 0 ? (cycle + mealPerLap) / widestWave : null;
     return {
         span, shifts, busesPerWave: perWave, ceilingMin: ceiling, holes,
         buses, lengthMin: Math.round(length), staggered: true, waves,
@@ -553,7 +560,14 @@ function staggeredDepartures(plan, cycleMinutes, service, options = {}) {
     const cycle = Number(cycleMinutes);
     if (!(cycle > 0) || !Array.isArray(shifts) || !shifts.length) return [];
     const widestWave = Math.max(1, ...(Array.isArray(busesPerWave) ? busesPerWave : []).map(n => Number(n) || 1));
-    const headway = Math.max(MIN_HEADWAY_MIN, cycle / widestWave);
+    // A LUNCH IS TIME THE FLEET DOES NOT HAVE (owner, 2026-12-09). `cycle / buses` assumes every bus
+    // is on the road from its first departure to its last, but a bus that owes `M` minutes of meal in
+    // a day of `L` laps is off the road `M / L` minutes in every cycle. The grid is laid on THAT
+    // cycle, so the interval it promises is one the fleet can drive WITH its meals: a 12-min beat
+    // that a lunch turns into a 44-min hole and a 0-min pair is not a promise, it is a wish.
+    const laps = Math.max(1, Number(plan.lapsPerBus) || 1);
+    const mealPerLap = owedMealMinutes(laps * cycle, options.rules || {}) / laps;
+    const headway = Math.max(MIN_HEADWAY_MIN, (cycle + mealPerLap) / widestWave);
     // THE OUTBOUND LEG. A bus whose wave is ending does not have to come all the way back: it can
     // drive the leg it starts and pull in from the far terminus. The grid needs the leg's own length
     // to offer that last departure (owner, 2026-12-07). A caller that knows the route's first leg
@@ -613,7 +627,9 @@ function staggeredDepartures(plan, cycleMinutes, service, options = {}) {
         // one departure, not a rotation, and pacing on it starves the day a cycle later.
         const able = hands.reduce((count, hand) => (at >= hand.start - 1e-9 && at + cycle <= hand.end + 1e-9 ? count + 1 : count), 0);
         const base = Math.max(MIN_HEADWAY_MIN, basicTargetHeadway(svc, Math.round(at), headway));
-        const pace = able > 0 ? cycle / able : base;
+        // The buses on duty here owe their meals too: an overlap does not make a lunch free, so the
+        // tighter overlap beat is read off the same meal-aware cycle as the grid.
+        const pace = able > 0 ? (cycle + mealPerLap) / able : base;
         at += Math.max(MIN_HEADWAY_MIN, Math.min(base, pace));
     }
     return normalizeDepartureList(out);
@@ -637,6 +653,10 @@ export function basicPlan(service, context = {}) {
     const span = plan.span;
     const cycle = Number(context.cycleMinutes);
     const lowest = basicCycleHeadway(svc, cycle);
+    // A one-shift day keeps the bare `cycle / fleet` geometry: there the interval is also the
+    // feasibility contract (N vehicles on a C-min cycle cannot beat C/N), and the owner's verdicts are
+    // read off it. Only the STAGGERED plan widens its beat for the meals a committed wave owes
+    // (owner, 2026-12-09); see staggeredDepartures().
     const base = lowest == null ? Math.max(MIN_HEADWAY_MIN, svc.headwayMin || 15) : lowest;
     const warnings = [];
     if (svc.mode === 'basic' && !(cycle > 0)) {

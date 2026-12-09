@@ -673,7 +673,7 @@ function renderSchedule(draft) {
     }
     const runCount = shiftRuns == null ? stats.departures : shiftRuns;
     // WORST GAP is the LARGEST HEADWAY OF THE DAY: the widest interval between two departures the PLAN
-    // makes at ONE stop, over every stop the plan leaves from — not a gap in the service spec's own
+    // makes on ONE LEG, over every leg the plan runs (a leg is the stop pair a run connects) — not a gap in the service spec's own
     // list, not the wait from the span start to the first departure (neither is a headway), and not the
     // first stop alone, which understated the day (Route 39: 64 min at the terminus, 89 min at the far
     // end stop, owner, 2026-12-07). Garage runs are not departures, so they never fill a hole.
@@ -725,9 +725,16 @@ function renderSchedule(draft) {
             parts.push(holes.length + ' of ' + headway.holeCount + ' hole' + (headway.holeCount === 1 ? '' : 's')
                 + ' over 1.5× that interval: '
                 + holes.map(hole => {
-                    const stop = state.stopDatabase && state.stopDatabase[hole.stopId];
-                    const name = (stop && stop.name) || hole.stopId;
-                    return hole.minutes + ' min at ' + name + ' (' + clockOfDay(hole.fromMinute)
+                    // A HOLE IS ON A LEG, so it is named by both ends (owner, 2026-12-08). A stop
+                    // name alone hid that a short branch's departure was being counted as service.
+                    const nameOf = (id) => {
+                        const stop = id && state.stopDatabase && state.stopDatabase[id];
+                        return (stop && stop.name) || id || '?';
+                    };
+                    const leg = hole.fromStopId && hole.toStopId
+                        ? nameOf(hole.fromStopId) + ' → ' + nameOf(hole.toStopId)
+                        : nameOf(hole.stopId);
+                    return hole.minutes + ' min on ' + leg + ' (' + clockOfDay(hole.fromMinute)
                         + '–' + clockOfDay(hole.toMinute) + ')';
                 }).join('; '));
         }

@@ -214,7 +214,7 @@ export const DEFAULT_DUTY_RULES = Object.freeze({
     shiftToleranceMin: 60,
     specialBreakMin: 45,
     maxDailyDrivingMin: 540,
-    maxRestBetweenPartsMin: 180,
+    maxRestBetweenPartsMin: 300,
     lunchThresholdMin: 240,
     lunchMinMin: 30,
     lunchMaxMin: 120,
@@ -1037,7 +1037,7 @@ function daytimeHeadway(runs, window = DAYTIME_WINDOW) {
 // A HOLE IS A HEADWAY THE DAY DID NOT INTEND (owner, 2026-12-07). One number cannot say whether a
 // timetable is even: the widest gap says nothing about how many there are, and a day with one 90-min
 // hole reads the same as a day with six of them. A hole is a gap wider than one and a half times the
-// plan's OWN interval, measured per stop between successive departures the plan makes (garage runs
+// plan's OWN interval, measured per LEG between successive departures the plan makes (garage runs
 // are not departures), and the interval is the median gap of the finished plan — the rhythm it
 // actually runs at, not the one the spec asked for.
 const HEADWAY_HOLE_FACTOR = 1.5;
@@ -1050,62 +1050,90 @@ function medianOf(list) {
 }
 
 export function headwayPicture(runs) {
-    const byStop = new Map();
+    // A HOLE IS A GAP ON A LEG, NOT AT A STOP (owner, 2026-12-08). A stop id alone mixes departures
+    // that go to DIFFERENT places: route 39 leaves stop_15 for stop_47 (the whole circuit) AND for
+    // stop_90 (a short branch), so a stop_15->stop_90 run was read as service on the
+    // stop_15->stop_47 stream — a real gap could hide behind it and a phantom 0-min gap could appear.
+    // A leg is the stop pair a run connects, the same unit the timeline colours a run by, so each
+    // direction and each branch is read on its own. `stopId` stays on every entry as the DEPARTURE
+    // stop, because that is what a reader names first.
+    // A CUT RUN IS NOT A SERVICE DEPARTURE (owner, 2026-12-09). A trimmed run is where the shift
+    // clock, a meal or the service end cut a bus's last lap short: it starts on the grid but stops
+    // mid-route, so its minute is a planning edge, not a headway the route promises. Route 39's four
+    // cut laps (986, 1286, 1298, 1310 from stop_15) made a leg of their own and read as a 300-min
+    // hole. Trimmed runs neither set the interval nor open, close or fill a gap. A short turn and a
+    // hand-typed partial run are real service and stay.
+    const byLeg = new Map();
     for (const run of Array.isArray(runs) ? runs : []) {
         if (run.garage) continue;
-        const stopId = String(run.startStopId || run.fromStopId || '');
+        if (run.startTrimmed === true || run.endTrimmed === true) continue;
+        const fromStopId = String(run.startStopId || run.fromStopId || '');
+        const toStopId = String(run.endStopId || run.toStopId || '');
         const at = Math.round(Number(run.startMinute));
-        if (!stopId || !Number.isFinite(at)) continue;
-        if (!byStop.has(stopId)) byStop.set(stopId, []);
-        byStop.get(stopId).push(at);
+        if (!fromStopId || !Number.isFinite(at)) continue;
+        const legKey = fromStopId + '||' + toStopId;
+        if (!byLeg.has(legKey)) byLeg.set(legKey, { legKey, fromStopId, toStopId, times: [] });
+        byLeg.get(legKey).times.push(at);
     }
     const gaps = [];
-    const stops = [];
+    const legs = [];
     let worst = null;
-    for (const [stopId, times] of byStop) {
+    for (const { legKey, fromStopId, toStopId, times } of byLeg.values()) {
         times.sort((a, b) => a - b);
-        let stopWorst = null;
+        let legWorst = null;
         for (let i = 1; i < times.length; i++) {
             const minutes = times[i] - times[i - 1];
             gaps.push(minutes);
-            const gap = { minutes, stopId, fromMinute: times[i - 1], toMinute: times[i] };
-            if (!stopWorst || gap.minutes > stopWorst.minutes) stopWorst = gap;
+            const gap = {
+                minutes, legKey, stopId: fromStopId, fromStopId, toStopId,
+                fromMinute: times[i - 1], toMinute: times[i]
+            };
+            if (!legWorst || gap.minutes > legWorst.minutes) legWorst = gap;
             if (!worst || gap.minutes > worst.minutes) worst = gap;
         }
-        stops.push({
-            stopId,
+        legs.push({
+            legKey,
+            stopId: fromStopId,
+            fromStopId,
+            toStopId,
             departures: times.length,
             firstMinute: times[0],
             lastMinute: times[times.length - 1],
-            worstGapMin: stopWorst ? stopWorst.minutes : null,
-            fromMinute: stopWorst ? stopWorst.fromMinute : null,
-            toMinute: stopWorst ? stopWorst.toMinute : null
+            worstGapMin: legWorst ? legWorst.minutes : null,
+            fromMinute: legWorst ? legWorst.fromMinute : null,
+            toMinute: legWorst ? legWorst.toMinute : null
         });
     }
     const intervalMin = medianOf(gaps);
     const holes = [];
     if (intervalMin != null) {
-        for (const [stopId, times] of byStop) {
+        for (const { legKey, fromStopId, toStopId, times } of byLeg.values()) {
             for (let i = 1; i < times.length; i++) {
                 const minutes = times[i] - times[i - 1];
                 if (minutes > intervalMin * HEADWAY_HOLE_FACTOR + 1e-9) {
-                    holes.push({ stopId, fromMinute: times[i - 1], toMinute: times[i], minutes });
+                    holes.push({
+                        legKey, stopId: fromStopId, fromStopId, toStopId,
+                        fromMinute: times[i - 1], toMinute: times[i], minutes
+                    });
                 }
             }
         }
         holes.sort((a, b) => b.minutes - a.minutes);
     }
-    stops.sort((a, b) => (b.worstGapMin || 0) - (a.worstGapMin || 0));
+    legs.sort((a, b) => (b.worstGapMin || 0) - (a.worstGapMin || 0));
     return {
-        // The rhythm the plan actually runs at (median headway), and the holes it opens against it.
+        // The rhythm the plan actually runs at (median headway on a leg), and the holes it opens
+        // against it, one entry per leg.
         intervalMin,
-        departures: stops.reduce((sum, stop) => sum + stop.departures, 0),
-        stopCount: stops.length,
+        departures: legs.reduce((sum, leg) => sum + leg.departures, 0),
+        legCount: legs.length,
+        // Done-and-gone name: an older reader of the per-stop list would find it empty.
+        stopCount: legs.length,
         worst,
         holes,
         holeCount: holes.length,
         holeMinutes: holes.reduce((sum, hole) => sum + Math.max(0, hole.minutes - intervalMin), 0),
-        stops
+        legs
     };
 }
 
@@ -1191,8 +1219,38 @@ function dealTripsToFleet(trips, fleet, limits, options) {
 
     // The no-window fallback below needs this: the smallest fleet that drives every trip, used to
     // name a real number when a plan leaves departures unserved.
+    // The meal's own arithmetic, shared by both deal paths below: the stand the engine actually places,
+    // the stops it may sit at, and the driving clock that makes it due.
+    const mealStand = (() => {
+        const stops = Array.isArray(options && options.restStops) ? options.restStops : null;
+        if (!stops || !stops.length) return 0;
+        const lunch = Number(limits.lunchMinMin) > 0 ? Number(limits.lunchMinMin) : DEFAULT_DUTY_RULES.lunchMinMin;
+        const special = Number(limits.specialBreakMin) > 0
+            ? Number(limits.specialBreakMin) : DEFAULT_DUTY_RULES.specialBreakMin;
+        return Math.max(lunch, special);
+    })();
+    const restStops = mealStand > 0 ? new Set((options.restStops || []).map(String)) : null;
+    const secondMealAfter = Number(limits.secondLunchAfterMin) > 0
+        ? Number(limits.secondLunchAfterMin) : DEFAULT_DUTY_RULES.secondLunchAfterMin;
+    // Where in the bus's own day the meal goes: the middle of its day, held back by the statutory
+    // clock so the stand is still the meal the rules owe. A meal taken as early as the clock allows
+    // leaves a long tail behind it, and that tail is what walks off the grid.
+    const mealDue = (hand, atEnd, windowEnd) => {
+        if (!restStops || hand.mealsTaken >= 2) return 0;
+        if (!restStops.has(String(hand.lastStopId))) return 0;
+        if (windowEnd != null && atEnd + mealStand > windowEnd + 1e-9) return 0;
+        const clock = atEnd - (hand.workStart == null ? atEnd : hand.workStart) - hand.mealsTaken * mealStand;
+        const legal = hand.mealsTaken === 0 ? clock > threshold : clock > secondMealAfter;
+        if (!legal) return 0;
+        // A plain (non-loop or no-window) day has no wave to be kept in step with, so the meal goes at
+        // the first turn the driving clock allows.
+        return mealStand;
+    };
     const greedy = (size) => {
-        const hands = Array.from({ length: Math.max(1, size) }, () => ({ runs: [], freeAt: -Infinity, atStopId: null }));
+        const hands = Array.from({ length: Math.max(1, size) }, () => ({
+            runs: [], freeAt: -Infinity, freeAtNoMeal: -Infinity, atStopId: null,
+            lastStopId: null, workStart: null, mealsTaken: 0, mealUntil: -Infinity
+        }));
         const unserved = [];
         for (const trip of trips) {
             const first = trip[0];
@@ -1200,15 +1258,36 @@ function dealTripsToFleet(trips, fleet, limits, options) {
             const startsAt = String(first.startStopId);
             const start = Number(first.startMinute);
             let best = null;
+            let loose = null;
             for (const hand of hands) {
-                if (hand.freeAt > start + 1e-9) continue;
                 if (hand.atStopId != null && hand.atStopId !== startsAt) continue;
+                const busy = hand.freeAt > start + 1e-9;
+                const inMeal = busy && hand.freeAtNoMeal <= start + 1e-9 && hand.mealUntil > start + 1e-9;
+                if (busy && !inMeal) continue;
+                if (inMeal) { if (!loose || hand.freeAt > loose.freeAt) loose = hand; continue; }
                 if (!best || hand.freeAt > best.freeAt) best = hand;
             }
-            if (!best) { unserved.push(trip); continue; }
-            best.runs.push(...trip);
-            best.freeAt = Number(last.endMinute) + tripTurnaround(trip);
-            best.atStopId = String(last.endStopId);
+            const hand = best || loose;
+            if (!hand) { unserved.push(trip); continue; }
+            if (!best) {
+                // No other bus can drive it: the booked meal gives way, as it would have before the
+                // window existed, and the meal pass plants it where the timetable allows.
+                hand.mealsTaken = Math.max(0, hand.mealsTaken - 1);
+                hand.mealUntil = -Infinity;
+            }
+            hand.runs.push(...trip);
+            if (hand.workStart == null) hand.workStart = start;
+            const atEnd = Number(last.endMinute);
+            const turn = tripTurnaround(trip);
+            const meal = mealDue({ ...hand, lastStopId: String(last.endStopId) }, atEnd, dayEnd);
+            hand.freeAtNoMeal = atEnd + turn;
+            hand.freeAt = atEnd + Math.max(turn, meal);
+            if (meal > 0) {
+                hand.mealsTaken += 1;
+                hand.mealUntil = hand.freeAt;
+            }
+            hand.atStopId = String(last.endStopId);
+            hand.lastStopId = String(last.endStopId);
         }
         return { blocks: hands.map(hand => hand.runs).filter(list => list.length), unserved };
     };
@@ -1233,20 +1312,59 @@ function dealTripsToFleet(trips, fleet, limits, options) {
                     runs: [],
                     freeAt: -Infinity,
                     atStopId: null,
+                    // The bus's own day: when it started, how many meals it has booked, and the stand
+                    // the last one is holding. `freeAtNoMeal` is the tail it would have without that
+                    // stand, so a trip with no other bus can still be dealt by giving the meal way.
+                    workStart: null,
+                    mealsTaken: 0,
+                    mealUntil: -Infinity,
+                    freeAtNoMeal: -Infinity,
+                    // WHEN THIS SEAT EATS. Every bus of a wave shares one window, so booking them all
+                    // at the same share of it made a whole wave eat in one clump again - the defect the
+                    // cover rule of 2026-12-08 was bought to end. The window is fanned out across the
+                    // wave's seats, so the crews eat one after another, an interval or two apart.
+                    mealShare: 0.34 + 0.32 * (count > 1 ? seat / (count - 1) : 0.5),
                     window: { index, start: Number(shift.start), end: Number(shift.end) }
                 });
             }
         });
         const unserved = [];
+        // TWO CREWS MUST NOT EAT AT ONE STOP IN ONE BEAT (owner, 2026-12-08). Booking a stand per bus
+        // put the meals of a wave back into a clump unless the deal itself keeps them apart: a booked
+        // meal is placed only when no other crew is already eating at that stop within the beat the
+        // wave runs at. If the stop is taken, the bus tries again at its next turn.
+        const bookedMeals = [];
+        const beatMinutes = cycle > 0
+            ? cycle / Math.max(1, ...(Array.isArray(perWave) && perWave.length ? perWave : [1]))
+            : 0;
+        const mealTakenAt = (stopId, minute) => bookedMeals.some(entry => entry.stopId === stopId
+            && Math.abs(entry.minute - minute) < beatMinutes - 1e-9);
+        const prefer = (candidate, current) => {
+            if (!current) return true;
+            if (candidate.whole !== current.whole) return candidate.whole;
+            if (candidate.fit !== current.fit) return candidate.fit > current.fit;
+            // THE SAME ORDER THE GRID USED, or the two disagree and a departure comes back
+            // unserved: the window that ends SOONEST takes the turn (a wave about to go home must
+            // use its last cycle), and turns break ties. This mirrors staggeredDepartures().
+            if (candidate.hand.window.end < current.hand.window.end - 1e-9) return true;
+            if (Math.abs(candidate.hand.window.end - current.hand.window.end) > 1e-9) return false;
+            return candidate.hand.runs.length < current.hand.runs.length;
+        };
         for (const trip of trips) {
             const first = trip[0];
             const startsAt = String(first.startStopId);
             const start = Number(first.startMinute);
             let best = null;
+            // A bus that is EATING is not usable unless the grid has nobody else: the meal is a booked
+            // window, and a departure no other bus can drive gives the meal way (the meal pass then
+            // plants it later, exactly as before). So a booked window can never cost a departure.
+            let loose = null;
             for (const hand of hands) {
                 if (start < hand.window.start - 1e-9) continue;
-                if (hand.freeAt > start + 1e-9) continue;
                 if (hand.atStopId != null && hand.atStopId !== startsAt) continue;
+                const busy = hand.freeAt > start + 1e-9;
+                const inMeal = busy && hand.freeAtNoMeal <= start + 1e-9 && hand.mealUntil > start + 1e-9;
+                if (busy && !inMeal) continue;
                 // THE LEGS THIS BUS CAN FINISH (owner, 2026-12-07). A bus near the end of its wave does
                 // not have to come all the way back: it drives the legs that fit its own window and
                 // pulls in from there, instead of the whole trip being lost because the return lap
@@ -1257,23 +1375,18 @@ function dealTripsToFleet(trips, fleet, limits, options) {
                     fit += 1;
                 }
                 if (!fit) continue;
-                const whole = fit === trip.length;
-                if (!best) { best = { hand, fit, whole }; continue; }
-                if (whole !== best.whole) { if (whole) best = { hand, fit, whole }; continue; }
-                if (fit > best.fit) { best = { hand, fit, whole }; continue; }
-                if (fit < best.fit) continue;
-                // THE SAME ORDER THE GRID USED, or the two disagree and a departure comes back
-                // unserved: the window that ends SOONEST takes the turn (a wave about to go home must
-                // use its last cycle), and turns break ties. This mirrors staggeredDepartures().
-                if (hand.window.end < best.hand.window.end - 1e-9
-                    || (Math.abs(hand.window.end - best.hand.window.end) <= 1e-9
-                        && hand.runs.length < best.hand.runs.length)) {
-                    best = { hand, fit, whole };
+                const candidate = { hand, fit, whole: fit === trip.length, inMeal };
+                if (inMeal) {
+                    if (prefer(candidate, loose)) loose = candidate;
+                    continue;
                 }
+                if (prefer(candidate, best)) best = candidate;
             }
+            if (!best) best = loose;
             if (!best) { unserved.push(trip); continue; }
             const taken = best.whole ? trip : trip.slice(0, best.fit);
-            best.hand.runs.push(...taken);
+            const hand = best.hand;
+            hand.runs.push(...taken);
             // The bus is free only after it has turned around, exactly as assignBlocks() counts it.
             // Leaving the turnaround out made a window look fuller than it was and under-counted the
             // buses it needed (40 buses filling only 34).
@@ -1281,15 +1394,56 @@ function dealTripsToFleet(trips, fleet, limits, options) {
             const turn = best.whole
                 ? tripTurnaround(trip)
                 : (limits.turnaroundMin != null ? Number(limits.turnaroundMin) : (Number(lastTaken.turnaroundMinutes) || 0));
-            best.hand.freeAt = Number(lastTaken.endMinute) + turn;
-            best.hand.atStopId = String(lastTaken.endStopId);
+            const atEnd = Number(lastTaken.endMinute);
+            if (hand.workStart == null) hand.workStart = start;
+            if (best.inMeal) {
+                // The booked stand gives way: this departure has no other bus. Take the meal it was
+                // holding off the day, and let the meal pass plant it where the timetable allows.
+                hand.mealsTaken = Math.max(0, hand.mealsTaken - 1);
+                hand.mealUntil = -Infinity;
+            }
+            let stand = turn;
+            let booked = false;
+            if (restStops && hand.mealsTaken < 2 && restStops.has(String(lastTaken.endStopId))
+                && atEnd + mealStand <= hand.window.end + 1e-9) {
+                const clock = atEnd - hand.workStart - hand.mealsTaken * mealStand;
+                // WHERE IN ITS OWN DAY the bus eats. A meal taken as early as the rule allows leaves
+                // a long tail behind it, and that tail is what walks off the grid: the bus's shape
+                // stops matching the wave it was sized for. The window is known before the deal, so
+                // the meal is booked at the MIDDLE of it (and at four fifths for the second), held
+                // back by the statutory clock so the meal is still the one the rules owe.
+                const span = hand.window.end - hand.window.start;
+                const share = hand.mealsTaken === 0
+                    ? hand.mealShare
+                    : Math.min(0.95, hand.mealShare + 0.33);
+                const notBefore = hand.window.start + span * share;
+                const legal = hand.mealsTaken === 0 ? clock > threshold : clock > secondMealAfter;
+                if (legal && atEnd >= notBefore - 1e-9
+                    && !(beatMinutes > 0 && mealTakenAt(String(lastTaken.endStopId), atEnd))) {
+                    stand = Math.max(turn, mealStand);
+                    booked = true;
+                }
+            }
+            hand.freeAtNoMeal = atEnd + turn;
+            hand.freeAt = atEnd + stand;
+            if (booked) {
+                hand.mealsTaken += 1;
+                hand.mealUntil = hand.freeAt;
+                bookedMeals.push({ stopId: String(lastTaken.endStopId), minute: atEnd, hand });
+            }
+            hand.atStopId = String(lastTaken.endStopId);
         }
         const blocks = [];
         const windows = [];
+        const meals = [];
         for (const hand of hands) {
             if (!hand.runs.length) continue;
             blocks.push(hand.runs);
             windows.push(hand.window);
+            // The meals this bus booked are handed to the block, so the meal pass can keep its own
+            // plantings out of another crew's meal beat.
+            meals.push(bookedMeals.filter(entry => entry.hand === hand)
+                .map(entry => ({ stopId: entry.stopId, minute: entry.minute })));
         }
         let minimumFleet = Math.max(1, fleet);
         if (unserved.length) {
@@ -1297,7 +1451,7 @@ function dealTripsToFleet(trips, fleet, limits, options) {
                 if (!greedy(size).unserved.length) { minimumFleet = size; break; }
             }
         }
-        return { blocks, unserved, minimumFleet, windows };
+        return { blocks, unserved, minimumFleet, windows, meals };
     }
 
     // No staggered windows (a hand-typed headway with a fleet, or a timetable): keep the late-anchored
@@ -1384,6 +1538,7 @@ export function assignBlocks(runs, rules = {}, options = {}) {
                     block.shiftStart = window.start;
                     block.shiftEnd = window.end;
                 }
+                if (dealt.meals && dealt.meals[index]) block.bookedMeals = dealt.meals[index];
                 return block;
             })
             .sort((a, b) => runOrder(a.runs[0], b.runs[0]));
@@ -1713,6 +1868,12 @@ export function applyGeneratedBlockBoundaries(blocks, route, options = {}) {
                 if (head.at > 0) trimRunStart(block.runs[0], head.at);
             }
         } else if (head && head.at > 0) {
+            // S IS A MID-ROUTE LAUNCH POINT (owner, 2026-12-09). A start boundary is the stop nearest
+            // the garage, so a bus's shift can begin there: a run that would leave its previous stop
+            // at 04:42 reaches S at 05:00, and those 18 minutes are not passenger service. The run is
+            // trimmed forward to S, which drops only that part — every stop time the plan gave a rider
+            // stays as it was. This is deliberate: several S marks let the blocks of one wave launch at
+            // the same clock minute at DIFFERENT stops, so their far-end departures differ too.
             trimRunStart(block.runs[head.run], head.at);
         }
 
@@ -3484,6 +3645,117 @@ function nearestMidRunMealStop(block, target, lunchStops, usedStops) {
     return best;
 }
 
+/**
+ * A meal must set the bus into a FREE slot, not onto another bus (owner, 2026-12-09).
+ *
+ * The stand a meal needs moves every later run of the block, and that move does not know the beat: on
+ * Route 39 a stand 14 minutes short moved a departure from 916 to 930, the minute a bus of the other
+ * wave already leaves on the same leg. Two buses then went out together and one departure was lost to
+ * the pair. So the day is read once at the end, by leg like the report, and every two runs that leave
+ * the same stop within a few minutes are separated by lengthening the LATER one's last stand by the
+ * minutes it needs. That stand is the meal itself when the meal sits there, and a meal is allowed to
+ * be longer; the total added is small because only a pair costs a repair.
+ *
+ * Nothing is cut, invented or dropped: the runs keep their legs, their blocks and their order, and the
+ * block's own end bounds the repair (a lengthened stand that would run past the service end is left).
+ */
+function separateCollidingRuns(blocks, route, latestEndMinute, lunchStops, targetStand) {
+    const SEAT_MIN = 3;
+    const MAX_REPAIRS = 200;
+    const MAX_EXTRA_MIN = 20;
+    // Every departure at each stop, and every meal a crew is REPORTED to stand for (the minute it
+    // reaches the stand). Both sets are re-read each round, because a repair moves a whole tail.
+    const readDay = () => {
+        const departures = new Map();
+        const meals = new Map();
+        for (const block of blocks) {
+            for (let i = 0; i < block.runs.length; i++) {
+                const run = block.runs[i];
+                if (!run || run.garage) continue;
+                const stopId = String(run.startStopId || '');
+                if (stopId) {
+                    if (!departures.has(stopId)) departures.set(stopId, []);
+                    departures.get(stopId).push(Number(run.startMinute) || 0);
+                }
+                if (i === 0 || (run.startTrimmed === true || run.endTrimmed === true)) continue;
+                const standStop = String(block.runs[i - 1].endStopId || '');
+                if (!standStop || (lunchStops && !lunchStops.has(standStop))) continue;
+                const stand = (Number(run.startMinute) || 0) - (Number(block.runs[i - 1].endMinute) || 0);
+                if (!(stand >= targetStand - 1e-9)) continue;
+                if (!meals.has(standStop)) meals.set(standStop, []);
+                meals.get(standStop).push({ minute: Number(block.runs[i - 1].endMinute), blockId: block.id });
+            }
+        }
+        for (const list of departures.values()) list.sort((a, b) => a - b);
+        const beat = (stopId) => {
+            const list = departures.get(String(stopId));
+            if (!list || list.length < 2) return 0;
+            const gaps = [];
+            for (let i = 1; i < list.length; i++) gaps.push(list[i] - list[i - 1]);
+            gaps.sort((a, b) => a - b);
+            const middle = gaps[Math.floor(gaps.length / 2)];
+            return Number.isFinite(middle) ? middle : 0;
+        };
+        return { meals, beat };
+    };
+    let repairs = 0;
+    for (let guard = 0; guard < MAX_REPAIRS; guard++) {
+        const { meals, beat } = readDay();
+        const byLeg = new Map();
+        for (const block of blocks) {
+            for (const run of block.runs) {
+                if (!run || run.garage) continue;
+                if (run.startTrimmed === true || run.endTrimmed === true) continue;
+                const key = String(run.startStopId || '') + '||' + String(run.endStopId || '');
+                if (!byLeg.has(key)) byLeg.set(key, []);
+                byLeg.get(key).push({ run, block });
+            }
+        }
+        let fixed = false;
+        for (const list of byLeg.values()) {
+            list.sort((a, b) => a.run.startMinute - b.run.startMinute);
+            for (let i = 1; i < list.length; i++) {
+                const gap = Number(list[i].run.startMinute) - Number(list[i - 1].run.startMinute);
+                if (gap >= SEAT_MIN - 1e-9) continue;
+                const { run, block } = list[i];
+                const at = block.runs.indexOf(run);
+                if (at <= 0) continue;
+                const last = block.runs[block.runs.length - 1];
+                const base = SEAT_MIN - gap;
+                for (let add = base; add <= base + MAX_EXTRA_MIN - 1e-9; add += 1) {
+                    if (latestEndMinute != null
+                        && (Number(last && last.endMinute) || 0) + add > latestEndMinute + 1e-9) break;
+                    // A LATER MEAL MOVES WITH THE TAIL, so it must not land on a meal another crew
+                    // already has at the same stop, or two crews would eat in the same interval.
+                    let clash = false;
+                    for (let k = at + 1; k < block.runs.length && !clash; k++) {
+                        const standStop = String(block.runs[k - 1].endStopId || '');
+                        const stand = (Number(block.runs[k].startMinute) || 0) - (Number(block.runs[k - 1].endMinute) || 0);
+                        if (!(stand >= targetStand - 1e-9)) continue;
+                        const gapBeat = beat(standStop);
+                        if (!(gapBeat > 0)) continue;
+                        const here = (Number(block.runs[k - 1].endMinute) || 0) + add;
+                        for (const meal of meals.get(standStop) || []) {
+                            if (meal.blockId === block.id) continue;
+                            if (Math.abs(meal.minute - here) < gapBeat - 1e-9) { clash = true; break; }
+                        }
+                    }
+                    if (clash) continue;
+                    for (let k = at; k < block.runs.length; k++) shiftRunLater(block.runs[k], add);
+                    recomputeBlock(block, route);
+                    repairs += 1;
+                    fixed = true;
+                    break;
+                }
+                if (fixed) break;
+            }
+            if (fixed) break;
+        }
+        if (!fixed) break;
+    }
+    return repairs;
+}
+
 function planGeneratedBreaks(runs, limits, route = null, prebuiltBlocks = null, routeKey = null, options = {}) {
     // The service end, so a meal is never planned onto a tail that is then trimmed away (which used
     // to look like a free meal: the shift fell outside the span and the stand vanished with the run).
@@ -3517,6 +3789,59 @@ function planGeneratedBreaks(runs, limits, route = null, prebuiltBlocks = null, 
         }
         for (const list of departureIndex.values()) list.sort((a, b) => a.minute - b.minute);
     };
+
+    // The beat a stop runs at: the median gap between the departures other buses make there.
+    const beatAtStop = (stopId) => {
+        const list = departureIndex.get(String(stopId));
+        if (!list || list.length < 2) return 0;
+        const gaps = [];
+        for (let i = 1; i < list.length; i++) gaps.push(list[i].minute - list[i - 1].minute);
+        gaps.sort((a, b) => a - b);
+        const middle = gaps[Math.floor(gaps.length / 2)];
+        return Number.isFinite(middle) ? middle : 0;
+    };
+    // A MEAL ANOTHER BUS HAS ALREADY BOOKED IS TIME THE STOP IS TAKEN (owner, 2026-12-09). The deal
+    // books each bus's stand before the trips are given out; a meal planted afterwards inside that
+    // beat would put two crews off the road at one stop at once, which is the clump the cover rule of
+    // 2026-12-08 removed. So a candidate inside another bus's booked beat is not eligible.
+    const bookedMealMinutes = new Map();
+    const readBookedMeals = () => {
+        bookedMealMinutes.clear();
+        for (const block of blocks) {
+            for (const meal of block.bookedMeals || []) {
+                const stopId = String(meal.stopId || '');
+                if (!stopId) continue;
+                if (!bookedMealMinutes.has(stopId)) bookedMealMinutes.set(stopId, []);
+                bookedMealMinutes.get(stopId).push({ minute: Number(meal.minute) || 0, blockId: block.id });
+            }
+        }
+    };
+    const mealBeatTaken = (stopId, minute, block) => {
+        const list = bookedMealMinutes.get(String(stopId));
+        if (!list || !list.length) return false;
+        const beat = beatAtStop(stopId);
+        if (!(beat > 0)) return false;
+        return list.some(entry => entry.blockId !== block.id
+            && Math.abs(entry.minute - minute) < beat - 1e-9);
+    };
+    // EVERY STAND THE DAY ALREADY GIVES A BUS IS A MEAL IT MAY TAKE (owner, 2026-12-09). A long idle
+    // stand at a rest stop is a lunch whether the planner planted it or the deal left it there, so all
+    // of them are read once, and a meal is not planted inside another bus's beat at that stop.
+    const readMealSites = (target) => {
+        for (const block of blocks) {
+            for (let i = 1; i < block.runs.length; i++) {
+                const stopId = String(block.runs[i - 1].endStopId || '');
+                if (!stopId) continue;
+                if (lunchStops && !lunchStops.has(stopId)) continue;
+                const stand = Number(block.runs[i].startMinute) - Number(block.runs[i - 1].endMinute);
+                if (!(stand >= target - 1e-9)) continue;
+                if (!bookedMealMinutes.has(stopId)) bookedMealMinutes.set(stopId, []);
+                bookedMealMinutes.get(stopId).push({
+                    minute: Number(block.runs[i - 1].endMinute) || 0, blockId: block.id
+                });
+            }
+        }
+    };
     const coverAt = (stopId, from, to, block) => {
         const list = departureIndex.get(String(stopId));
         if (!list || !(to > from)) return 0;
@@ -3535,20 +3860,27 @@ function planGeneratedBreaks(runs, limits, route = null, prebuiltBlocks = null, 
     // bus still calls at the stop, not that 23 buses eating in the same two hours leaves the evening
     // short, and the clump simply moved from 17:00 to 19:00.
     const worstGapIfShifted = (probeBlock, shiftFrom, shiftAdd) => {
-        const byStop = new Map();
+        // Read on ONE LEG, like the finished report (owner, 2026-12-08/09): a bus leaving for a
+        // different place is not service on this stream, and a cut lap is not service at all. The
+        // meal is then bought by the gaps riders would meet, never by a planning edge.
+        const byLeg = new Map();
         for (const other of blocks) {
             const runs = other.runs;
             const shift = other === probeBlock ? Number(shiftAdd) || 0 : 0;
             for (let i = 0; i < runs.length; i++) {
-                const stopId = String(runs[i].startStopId || '');
+                const run = runs[i];
+                if (!run || run.garage) continue;
+                if (run.startTrimmed === true || run.endTrimmed === true) continue;
+                const stopId = String(run.startStopId || '');
                 if (!stopId) continue;
-                const minute = Number(runs[i].startMinute) + (shift && i >= shiftFrom ? shift : 0);
-                if (!byStop.has(stopId)) byStop.set(stopId, []);
-                byStop.get(stopId).push(minute);
+                const legKey = stopId + '||' + String(run.endStopId || '');
+                const minute = Number(run.startMinute) + (shift && i >= shiftFrom ? shift : 0);
+                if (!byLeg.has(legKey)) byLeg.set(legKey, []);
+                byLeg.get(legKey).push(minute);
             }
         }
         const gaps = [];
-        for (const list of byStop.values()) {
+        for (const list of byLeg.values()) {
             list.sort((a, b) => a - b);
             for (let i = 1; i < list.length; i++) gaps.push(list[i] - list[i - 1]);
         }
@@ -3567,6 +3899,9 @@ function planGeneratedBreaks(runs, limits, route = null, prebuiltBlocks = null, 
         return { worst, excess, holes };
     };
     indexDepartures();
+    const targetStandFloor = Math.max(limits.lunchMinMin, limits.specialBreakMin);
+    readBookedMeals();
+    readMealSites(limits.lunchMinMin);
     let placed = 0;
     // Runs the engine had to CUT at a rest stop the bus only passes through, and where. Reported, not
     // hidden: each cut leaves two shortened runs in the day.
@@ -3675,6 +4010,8 @@ function planGeneratedBreaks(runs, limits, route = null, prebuiltBlocks = null, 
                 // land past the service end, where the tail is trimmed and the meal disappears with it.
                 const shiftedEnd = Number(block.runs[block.runs.length - 1].endMinute) + shortfall;
                 if (latestEndMinute != null && shiftedEnd > latestEndMinute + 1e-9) continue;
+                // Not inside a meal another bus has already booked at this stop.
+                if (mealBeatTaken(standStop, Number(previous.endMinute), block)) continue;
                 // The bus is away from this stop from the minute it arrives until it leaves the meal,
                 // so the cover that matters is the departures other blocks make in that window.
                 const cover = coverAt(standStop, Number(previous.endMinute), Number(run.startMinute) + shortfall, block);
@@ -3728,6 +4065,11 @@ function planGeneratedBreaks(runs, limits, route = null, prebuiltBlocks = null, 
             // The lunch alone would reset the 10-min clock, but a day that is already over 270 min owes
             // the 45-min break, and one longer stand pays both without a second stop.
             const stand = Math.max(0, block.runs[index].startMinute - block.runs[index - 1].endMinute);
+            // This meal now takes the stop for one beat, so a later block does not plant one on it.
+            if (!bookedMealMinutes.has(String(chosenStop))) bookedMealMinutes.set(String(chosenStop), []);
+            bookedMealMinutes.get(String(chosenStop)).push({
+                minute: Number(block.runs[index - 1].endMinute) || 0, blockId: block.id
+            });
             // A stand longer than lunchMax is still a legal lunch; lunchMax caps the PAID lunch,
             // which buildDuties() already applies. Skipping it here would throw away the only
             // available meal on a block whose turn-around happens to be long.
@@ -3750,10 +4092,13 @@ function planGeneratedBreaks(runs, limits, route = null, prebuiltBlocks = null, 
     // use is only 5-6 minutes. Add the reset stands after the meals are fixed, so a meal is never
     // moved by a reset and the reset is never counted as one of the owed meals.
     const resetStands = insertGeneratedResetStands(blocks, limits, route);
+    // After the reset stands have moved what they will, the day gets its last word on the beat.
+    const separated = separateCollidingRuns(blocks, route, latestEndMinute, lunchStops,
+        Math.max(limits.lunchMinMin, limits.specialBreakMin));
     // A cut replaced one run with two, so the snapshot handed in no longer describes the day. Return
     // the blocks' own runs then, in the order the day happens, or the new run would be lost.
     const outRuns = cuts ? blocks.flatMap(block => block.runs).sort(runOrder) : working;
-    return { runs: outRuns, blocks, placed, rests: resetStands.placed, cuts, cutStops };
+    return { runs: outRuns, blocks, placed, rests: resetStands.placed, separated, cuts, cutStops };
 }
 
 /**
@@ -4724,7 +5069,7 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
     // a legal lunch, because there is no hand-written timetable to contradict. A full timetable is
     // the planner's own text; it is never moved here, only judged below.
     let autoBreak = {
-        placed: 0, rests: 0, cuts: 0, cutStops: [], blocks: null,
+        placed: 0, rests: 0, cuts: 0, cutStops: [], blocks: null, separated: 0,
         shiftCuts: 0, shiftCutMin: 0, shiftCutStops: [], shiftCutFrom: null, shiftCutTo: null,
         shiftCutGaps: []
     };
@@ -4745,7 +5090,11 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
             exactFleet: built.exactFleetSize || null,
             cycleMinutes: built.cycleMinutes,
             fleetWindows: built.fleetWindows,
-            fleetBusesPerWave: built.fleetBusesPerWave
+            fleetBusesPerWave: built.fleetBusesPerWave,
+            // The stops a meal may use, so the deal can book the stand before it deals the trips.
+            // `mealWindows: false` keeps the older order (deal first, meal afterwards) for a caller
+            // that wants to compare the two, and for the checks that pin the planted-meal numbers.
+            restStops: options.mealWindows === false ? undefined : restStopsForReport.slice()
         });
         unservedTrips = Array.isArray(blocks.unservedTrips) ? blocks.unservedTrips : [];
         unservedFleet = Number(blocks.unservedFleet) > 0 ? Number(blocks.unservedFleet) : null;
@@ -4774,7 +5123,8 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
         exactFleet: built.exactFleetSize || null,
         cycleMinutes: built.cycleMinutes,
         fleetWindows: built.fleetWindows,
-        fleetBusesPerWave: built.fleetBusesPerWave
+        fleetBusesPerWave: built.fleetBusesPerWave,
+        restStops: options.mealWindows === false ? undefined : restStopsForReport.slice()
     });
     // One block is one VEHICLE (owner, 2026-02-24). When one driver cannot do a block's day and no
     // designated relief stop can host a change, the block is split into two buses BEFORE duties are
@@ -4857,6 +5207,9 @@ relief.splits += serviceSplits;
             blocks = planned.blocks;
             autoBreak.placed += planned.placed;
             autoBreak.rests += Number(planned.rests) || 0;
+            // How many pairs of runs a meal or a reset pushed onto one minute, and the day had to
+            // separate. The count is the price the breaks put on the beat.
+            autoBreak.separated += Number(planned.separated) || 0;
             autoBreak.cuts += Number(planned.cuts) || 0;
             for (const stopId of Array.isArray(planned.cutStops) ? planned.cutStops : []) {
                 if (!autoBreak.cutStops.includes(stopId)) autoBreak.cutStops.push(stopId);
@@ -5271,6 +5624,9 @@ relief.splits += serviceSplits;
         // timetable mode by definition: that mode is judged, never edited.
         autoBreaksPlaced: autoBreak.placed,
         autoRestsPlaced: autoBreak.rests,
+        // Runs a meal or a reset set onto another bus's minute, which the planner had to separate
+        // again. Zero means the breaks kept the beat of their own accord.
+        autoBreaksSeparated: autoBreak.separated,
         // How many runs the engine had to TAKE OUT of the middle of a day to bring the SHIFT clock
         // under maxShift, their driving minutes, the rest they left and where. This is a real cut to
         // the daytime service and the report says so; the plan is legal because of it.

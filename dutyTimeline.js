@@ -19,10 +19,11 @@
 // A stand can also be INSERTED where two runs leave no gap at all: the engine has nothing there, the
 // draft does, and the runs after it move. Neither lane is ever presented as the other.
 //
-// COLOURS, from the owner's brief (2026-12-03):
-//   * a run is GREEN on one leg and BLUE on the next — a leg is a direction of travel, and on a
-//     closed loop (every run starts and ends at the same stop) the legs are the successive trips, so
-//     the bar alternates and a reader can count circuits;
+// COLOURS, from the owner's brief (2026-12-03, restated 2026-12-08):
+//   * a run takes the colour of the LEG IT DRIVES — a leg is a direction of travel, identified by the
+//     stops it connects. The same leg gets the same colour wherever it appears in the day, so two
+//     identical complete circuits of a closed loop (route 74 is one circuit, stop_141 to stop_141)
+//     are one colour, not green then blue by run order;
 //   * a run the ENGINE SHORTENED is YELLOW: a boundary trim, a service-end cut, a meal cut, or a
 //     deliberate peak short turn. A full generated leg keeps its leg colour even when it starts at
 //     an end stop rather than at a declared S boundary — a loop's legs are whole runs;
@@ -145,7 +146,6 @@ export function buildDutyTimeline(duty, options = {}) {
     const engineBlocks = [];
     const draftBlocks = [];
     const outside = [];
-    let tripTurn = 0;
     let shift = 0;              // minutes the draft has pushed the day so far
     let inserted = 0;
 
@@ -162,8 +162,13 @@ export function buildDutyTimeline(duty, options = {}) {
             || part.shortTurn === true || part.partial === true
             || (run && (run.startTrimmed === true || run.endTrimmed === true
                 || run.shortTurn === true || run.partial === true)));
+        // A RUN IS COLOURED BY THE LEG IT DRIVES, NOT BY ITS TURN (owner, 2026-12-08). The bar used
+        // to alternate green/blue whenever a run started and ended at the same stop, so on route 74
+        // — one circuit, stop_141 to stop_141 all day — two identical complete circuits in one duty
+        // were painted in two colours, and the first run of every duty was green whatever it drove.
+        // A leg is the stop pair it connects: the same pair is the same colour wherever it sits.
         const legKey = sameStop
-            ? (tripTurn++ % 2 === 0 ? 'out' : 'back')
+            ? 'out'
             : (positions.get(from) < positions.get(to) ? 'out' : 'back');
         const colour = garage
             ? TIMELINE_KIND.garage.colour
