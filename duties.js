@@ -1254,6 +1254,10 @@ function dealTripsToFleet(trips, fleet, limits, options) {
         // Peak-aware: if more than half the meal falls in peak, delay
         const mealStart = atEnd;
         const mealEnd = atEnd + mealStand;
+        const pw = [[420,540],[960,1140]];
+        let inPeak = false;
+        for (const [a,b] of pw) if (mealStart >= a-1e-9 && mealStart <= b+1e-9) inPeak = true;
+        if (inPeak) return 0;
         if (overlapPeak(mealStart, mealEnd) > mealStand / 2) return 0;
         return mealStand;
     };
@@ -1471,7 +1475,7 @@ function dealTripsToFleet(trips, fleet, limits, options) {
                 const legal = hand.mealsTaken === 0 ? clock > threshold : clock > secondMealAfter;
                 if (legal && atEnd >= notBefore - 1e-9
                     && !(beatMinutes > 0 && mealTakenAt(String(lastTaken.endStopId), atEnd))
-                    && (function(){const pw=[[420,540],[960,1140]];let ov=0;for(const [a,b] of pw){const lo=Math.max(atEnd,a),hi=Math.min(atEnd+mealStand,b);if(hi>lo)ov+=hi-lo;} return ov <= mealStand/2;})()) {
+                    && (function(){const pw=[[420,540],[960,1140]];let inPeak=false;for(const [a,b] of pw){if(atEnd>=a-1e-9 && atEnd<=b+1e-9)inPeak=true;} let ov=0;for(const [a,b] of pw){const lo=Math.max(atEnd,a),hi=Math.min(atEnd+mealStand,b);if(hi>lo)ov+=hi-lo;} return !inPeak && ov <= mealStand/2;})()) {
                     stand = Math.max(turn, mealStand);
                     booked = true;
                 }
