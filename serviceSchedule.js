@@ -502,9 +502,49 @@ export function staggeredFleetPlan(service, context = {}) {
     if (waves < 2) return quiet;
     const perWave = evenSplit(buses, waves);
     const shifts = [];
+    // RETURN TO THE ROAD AT THE EVENING PEAK, NOT THIRTY MINUTES INTO IT (owner, 2026-12-09): the
+    // even step puts a returning wave wherever the arithmetic lands, and a wave that opens at 16:30
+    // leaves the first half hour of the evening peak to the previous wave alone. When a returning
+    // wave's raw start sits within an hour of the evening peak start, snap THAT wave to the peak
+    // start — but only where the geometry still holds: starts stay ordered, coverage stays
+    // continuous on both sides (the previous wave still covers the snapped start, the next wave
+    // still opens before the snapped wave ends, and the last wave still closes the day). One wave
+    // moves, by at most an hour; everything else keeps its even step.
+    const EVENING_PEAK_START = Number(context.eveningPeakStartMin) > 0
+        ? Number(context.eveningPeakStartMin) : 960;
+    const rawStart = (w) => (w === waves - 1 ? span[1] - length : span[0] + w * step);
+    let snapWave = -1;
+    if (EVENING_PEAK_START > span[0] && EVENING_PEAK_START < span[1]) {
+        let bestDelta = Infinity;
+        for (let w = 1; w < waves; w++) {
+            const raw = rawStart(w);
+            const delta = Math.abs(raw - EVENING_PEAK_START);
+            if (!(delta <= 60) || delta >= bestDelta) continue;
+            const prevStart = rawStart(w - 1);
+            if (EVENING_PEAK_START < prevStart - 1e-9) continue;
+            // Coverage stays continuous into the snapped start...
+            if (EVENING_PEAK_START > prevStart + length + 1e-9) continue;
+            if (w === waves - 1) {
+                // ...and the last wave still closes the day: it may only start LATER than its raw
+                // start, never earlier (an earlier start would leave the tail past its end bare).
+                if (EVENING_PEAK_START < raw - 1e-9) continue;
+            } else if (rawStart(w + 1) > EVENING_PEAK_START + length + 1e-9) {
+                // The next wave must still open before this one ends.
+                continue;
+            }
+            if (w < waves - 1 && EVENING_PEAK_START > rawStart(w + 1) + 1e-9) continue;
+            snapWave = w;
+            bestDelta = delta;
+        }
+    }
     for (let w = 0; w < waves; w++) {
-        const raw = w === waves - 1 ? span[1] - length : span[0] + w * step;
-        const start = Math.min(Math.max(raw, w === 0 ? span[0] : shifts[w - 1].start), span[1] - length);
+        const raw = w === snapWave ? EVENING_PEAK_START
+            : (w === waves - 1 ? span[1] - length : span[0] + w * step);
+        // The cap is the day's last legal start — except for a snapped LAST wave, which may start
+        // at the peak start past that cap: its end clamps to the service end either way, so the
+        // window only shortens, never lengthens past one legal shift.
+        const cap = w === snapWave ? Math.max(span[1] - length, EVENING_PEAK_START) : span[1] - length;
+        const start = Math.min(Math.max(raw, w === 0 ? span[0] : shifts[w - 1].start), cap);
         shifts.push({
             index: w,
             start: Math.round(start),
