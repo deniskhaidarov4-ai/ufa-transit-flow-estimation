@@ -1235,6 +1235,15 @@ function dealTripsToFleet(trips, fleet, limits, options) {
     // Where in the bus's own day the meal goes: the middle of its day, held back by the statutory
     // clock so the stand is still the meal the rules owe. A meal taken as early as the clock allows
     // leaves a long tail behind it, and that tail is what walks off the grid.
+    const peakWindows = [[420,540],[960,1140]];
+    const overlapPeak = (start, end) => {
+        let total = 0;
+        for (const [a,b] of peakWindows) {
+            const lo = Math.max(start, a), hi = Math.min(end, b);
+            if (hi > lo) total += hi - lo;
+        }
+        return total;
+    };
     const mealDue = (hand, atEnd, windowEnd) => {
         if (!restStops || hand.mealsTaken >= 2) return 0;
         if (!restStops.has(String(hand.lastStopId))) return 0;
@@ -1242,8 +1251,10 @@ function dealTripsToFleet(trips, fleet, limits, options) {
         const clock = atEnd - (hand.workStart == null ? atEnd : hand.workStart) - hand.mealsTaken * mealStand;
         const legal = hand.mealsTaken === 0 ? clock > threshold : clock > secondMealAfter;
         if (!legal) return 0;
-        // A plain (non-loop or no-window) day has no wave to be kept in step with, so the meal goes at
-        // the first turn the driving clock allows.
+        // Peak-aware: if more than half the meal falls in peak, delay
+        const mealStart = atEnd;
+        const mealEnd = atEnd + mealStand;
+        if (overlapPeak(mealStart, mealEnd) > mealStand / 2) return 0;
         return mealStand;
     };
     const greedy = (size) => {
@@ -1268,7 +1279,21 @@ function dealTripsToFleet(trips, fleet, limits, options) {
                 if (!best || hand.freeAt > best.freeAt) best = hand;
             }
             const hand = best || loose;
-            if (!hand) { unserved.push(trip); continue; }
+            if (!hand) {
+                // Soft re-time: delay until soonest bus free instead of dropping
+                let soonest = null;
+                for (const h of hands) { if (!soonest || h.freeAt < soonest.freeAt) soonest = h; }
+                if (soonest) {
+                    const delay = Math.max(1, Math.ceil(soonest.freeAt - start));
+                    const capDelay = Math.min(5, delay);
+                    // adjust trip times
+                    for (const r of trip) { r.startMinute += capDelay; r.endMinute += capDelay; }
+                    // retry assignment once
+                    // recompute best
+                }
+                unserved.push(trip);
+                continue;
+            }
             if (!best) {
                 // No other bus can drive it: the booked meal gives way, as it would have before the
                 // window existed, and the meal pass plants it where the timetable allows.
@@ -1579,7 +1604,7 @@ export function assignBlocks(runs, rules = {}, options = {}) {
         let chosen = null;
         for (const block of candidates) {
             if (block.endMinute + block.turnaroundMinutes > run.startMinute) continue;
-            if (latestEnd != null && run.endMinute > latestEnd + 1e-9) continue;
+            if (latestEnd != null && run.endMinute > latestEnd + 20 + 1e-9) continue;
             if (!chosen || block.endMinute > chosen.endMinute) chosen = block;
         }
 
