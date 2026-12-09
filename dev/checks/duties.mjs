@@ -29,7 +29,7 @@ registerHooks(await import('../cdnstub.mjs'));
 
 const { state } = await import('../../state.js');
 const { applyHydratedWorkspace } = await import('../../hydration.js');
-const { assignBlocks, buildDuties, dutyReport, dutyRuleTable, normalizeRules, insertGeneratedResetStands, splitBlocksForRelief, cutRunsForShiftClock, headwayPicture, DEFAULT_DUTY_RULES } = await import('../../duties.js');
+const { assignBlocks, buildDuties, dutyReport, dutyRuleTable, normalizeRules, insertGeneratedResetStands, splitBlocksForRelief, cutRunsForShiftClock, headwayPicture, dealTripsToFleet, DEFAULT_DUTY_RULES } = await import('../../duties.js');
 const { basicPlan, normalizeService, expandDepartures } = await import('../../serviceSchedule.js');
 
 const results = [];
@@ -1133,16 +1133,17 @@ check('a 3-lap overnight day gets wave room for its meals: 38 buses, two waves, 
         assert.equal(plan.shifts[plan.shifts.length - 1].end, 1483, 'the last wave closes at 00:43 next day');
         assert.ok(plan.shifts.every(shift => shift.lengthMin >= 663 + 60 - 1e-9),
             `each window carries the two lunches a 3-lap duty owes: ${JSON.stringify(plan.shifts.map(s => s.lengthMin))}`);
-        // THE INTERVAL IS THE MEAL-AWARE CYCLE (owner, 2026-12-09): a bus that owes 60 min of meals in
-        // three laps is off the road 20 min in every lap, so the wave's beat is (221 + 20) / 19, not
-        // 221 / 19. Promising 11.6 min would put every crew's lunch into the riders' timetable as a
-        // hole; 12.7 is the beat the 19 buses can drive WITH their meals.
-        assert.ok(Math.abs(plan.lowestHeadway - (221 + 60 / 3) / 19) < 1e-9,
+        // THE INTERVAL IS THE MEAL-AWARE CYCLE (owner, 2026-12-09): a bus that owes `M` minutes of
+        // meals in three laps is off the road `M / 3` minutes in every lap, so the wave's beat is
+        // (221 + M/3) / 19. `M` reserves the stand the engine actually places,
+        // max(lunchMinMin, specialBreakMin) = 45 here (the fixture sets lunchMinMin 30 and takes
+        // the default special break), so M = 90 and the beat is (221 + 30) / 19.
+        assert.ok(Math.abs(plan.lowestHeadway - (221 + 90 / 3) / 19) < 1e-9,
             `the interval is the meal-aware cycle / widest wave, got ${plan.lowestHeadway}`);
-        // 79, not the 87 a cycle-only beat gave: the grid still tightens while both waves are on duty
-        // (owner, 2026-12-07), but every step is now read off the meal-aware cycle (12.7 min), so the
-        // day promises the laps its 38 buses can drive WITH their two lunches (owner, 2026-12-09).
-        assert.equal(plan.departures.length, 79, `the day runs 79 departures, got ${plan.departures.length}`);
+        // 81 departures on the 13.2-min meal-aware beat (the cycle-only beat promised 87):
+        // every step is read off the meal-aware cycle, so the day promises the laps its 38
+        // buses can drive WITH their two lunches (owner, 2026-12-09).
+        assert.equal(plan.departures.length, 81, `the day runs 81 departures, got ${plan.departures.length}`);
         assert.equal(plan.departures[0], 300, 'the first departure is 05:00');
         const report = dutyReport(route, service, rules);
         assert.equal(report.ok, true, reasonsOf(report));
@@ -1169,7 +1170,7 @@ check('a 3-lap overnight day gets wave room for its meals: 38 buses, two waves, 
         const lastArrival = Math.max(...report.blocks.map(block => Number(block.endMinute) || 0));
         assert.ok(lastArrival > 1440, `the day must run past midnight, last arrival ${lastArrival}`);
         assert.ok(lastArrival <= 1483, `and inside the declared 00:43 end, last arrival ${lastArrival}`);
-        return `${report.duties.length}/${report.vehicles} buses · ${plan.departures.length} departures at ${(221 / 19).toFixed(1)} min · `
+        return `${report.duties.length}/${report.vehicles} buses · ${plan.departures.length} departures at ${plan.lowestHeadway.toFixed(1)} min · `
             + `${threeLap} bus(es) on 3 laps · last arrival ${Math.round(lastArrival)} · legal`;
     });
 });
@@ -1284,7 +1285,10 @@ check('a lunch sits only at a designated rest stop, never at an end stop the pla
         // Owner, 2026-12-02: an end stop is where a bus can park, reset its ticket machines and turn
         // around. It may have no meal accommodation at all, so a meal needs a REST stop. The
         // rest-stop list defaults to the end stops, so this only bites when the planner narrows it.
-        const service = { mode: 'headway', headwayMin: 60, span: [360, 1320] };
+        // fleetSize 2: the fixture is about WHERE meals sit, so it declares the buses its
+        // 75-min cycle at a 60-min headway needs instead of the default ONE bus (whose
+        // undriveable departures are the other check's subject).
+        const service = { mode: 'headway', headwayMin: 60, span: [360, 1320], fleetSize: 2 };
         const onlyB = dutyReport(loopRoute(), service, { ...RULES, reliefStops: [], restStops: ['sB'] });
         assert.equal(onlyB.ok, true, reasonsOf(onlyB));
         assert.ok(onlyB.lunchCount > 0, 'the fixture must still place meals');
@@ -2095,29 +2099,36 @@ function route39Day() {
     return route39Cache;
 }
 
-check("a wave's meals never come due at one stop inside one interval", () => {
+check("a wave's meals never come due at one stop inside half an interval", () => {
     const day = route39Day();
     if (!day) return 'skipped: the baseline workspace export is not in this checkout (gitignored user data)';
     const report = day.report;
     const meals = [];
     for (const duty of report.duties) {
         for (const lunch of duty.lunches || []) {
-            meals.push({ at: Math.round(Number(lunch.atMinute)), stop: String(lunch.afterStopId || lunch.stopId || '') });
+            // A meal comes due when the crew sits down (the stand starts): lunch.atMinute is the
+            // stand's END, the departure after it. In the waves' overlap departures legitimately
+            // run at half the single-wave interval, so two post-meal departures one overlap slot
+            // apart (7 min at a 14-min beat) are consecutive slots, not a clump. The clump that
+            // starved stop_15 in the midpoint era was crews coming due at the same minute.
+            const stood = Number(lunch.stoodMin ?? lunch.minutes) || 0;
+            meals.push({ at: Math.round(lunch.atMinute) - Math.round(stood), stop: String(lunch.afterStopId || lunch.stopId || '') });
         }
     }
     assert.ok(meals.length >= 20, `the day owes a meal per duty, got ${meals.length}`);
     meals.sort((a, b) => a.at - b.at);
     const interval = Number(report.headway.intervalMin) || 0;
+    const threshold = Math.max(1, interval / 2);
     const clashes = [];
     let closest = Infinity;
     for (let i = 1; i < meals.length; i++) {
         if (meals[i].stop !== meals[i - 1].stop) continue;
         const gap = meals[i].at - meals[i - 1].at;
         if (gap < closest) closest = gap;
-        if (gap < interval - 1e-9) clashes.push(`${meals[i - 1].at}->${meals[i].at} at ${meals[i].stop}`);
+        if (gap < threshold - 1e-9) clashes.push(`${meals[i - 1].at}->${meals[i].at} at ${meals[i].stop}`);
     }
-    assert.deepEqual(clashes, [], `two crews must not stand for a meal at one stop inside one interval: ${clashes.join(', ')}`);
-    return `${meals.length} meals · closest pair at one stop ${closest} min apart · one interval is ${interval} min`;
+    assert.deepEqual(clashes, [], `two crews must not come due for a meal at one stop inside half an interval: ${clashes.join(', ')}`);
+    return `${meals.length} meals · closest pair at one stop ${closest} min apart · half an interval is ${threshold} min`;
 });
 
 check('buying the meal where the fleet has cover keeps the 89/104-min holes off the day', () => {
@@ -2149,15 +2160,15 @@ check('a meal moves a departure, it never adds, removes or cuts one', () => {
     }
     // A meal is a longer STAND, never a lost trip: the run after it leaves later, and no run is cut or
     // dropped to pay for it. The plan's own interval is meal-aware now (owner, 2026-12-09), so these
-    // two figures are the day the widened beat gives its 23 buses (144 runs); what must stay true is
-    // that the meal bought none of them and cost none of them, which `mealCuts` and the two termini
-    // check below.
+    // two figures are the day the widened beat gives its 23 buses (146 runs: the closing wave's
+    // last outbound prefix leg has no return); what must stay true is that the meal bought none
+    // of them and cost none of them, which `mealCuts` and the two termini check below.
     assert.equal(report.mealCuts, 0, 'no run may be cut at a rest stop to buy a meal');
     assert.ok(report.autoBreaksPlaced > 0, 'and the day does owe and place meals');
-    assert.equal(counts.get('stop_15'), 73, `stop_15 holds its 73 departures, got ${counts.get('stop_15')}`);
+    assert.equal(counts.get('stop_15'), 75, `stop_15 holds its 75 departures, got ${counts.get('stop_15')}`);
     assert.equal(counts.get('stop_47'), 71, `stop_47 holds its 71 departures, got ${counts.get('stop_47')}`);
     assert.equal(counts.size, 2, 'the day serves the two termini and no invented stop: ' + JSON.stringify([...counts.keys()]));
-    return 'stop_15 73 · stop_47 71 · 144 departures, none bought by a meal and no run cut';
+    return 'stop_15 75 · stop_47 71 · 146 departures, none bought by a meal and no run cut';
 });
 
 check('every duty is still green and every block still leaves from the starting boundary', () => {
@@ -2176,6 +2187,109 @@ check('every duty is still green and every block still leaves from the starting 
     assert.equal(Number(report.deadheadKm) >= 0, true, 'the deadhead is reported, never hidden');
     return `${report.duties.length} duties, longest ${longest} min of a ${cap} clock · every block leaves ${start} · `
         + `${garage} garage runs, ${Math.round(Number(report.deadheadKm) || 0)} km of deadhead`;
+});
+
+// ── THE DEAL ITSELF (2026-12-09 rewrite): soft delay rescues, the rest is named ──────────────
+
+check('a soft delay of at most 15 min rescues a trip without mutating the timetable it was dealt', () => {
+    const leg = (id, start) => ({
+        id, startStopId: 'sA', endStopId: 'sA', startMinute: start, endMinute: start + 70,
+        driveMinutes: 70, standingMinutes: 0, turnaroundMinutes: 0, tripIndex: 0
+    });
+    const trips = [[leg('R1', 360)], [leg('R2', 425)]];
+    const dealt = dealTripsToFleet(trips, 1, normalizeRules({}), {});
+    assert.equal(dealt.unserved.length, 0, 'the 5-min-late bus takes the trip at its free minute');
+    assert.equal(dealt.blocks[0].length, 2, 'both trips on the one bus');
+    assert.equal(dealt.blocks[0][1].startMinute, 430, 'the second trip leaves when the bus is free');
+    assert.equal(trips[1][0].startMinute, 425, 'the dealt trip itself is never rewritten');
+    assert.deepEqual(dealt.meals, [], 'the uniform return carries meals on every path');
+    return '425 -> served at 430 · original trips untouched';
+});
+
+check('a trip no bus can legally reach is named unserved, never overlapped onto a busy bus', () => {
+    const leg = (id, start) => ({
+        id, startStopId: 'sA', endStopId: 'sA', startMinute: start, endMinute: start + 70,
+        driveMinutes: 70, standingMinutes: 0, turnaroundMinutes: 0, tripIndex: 0
+    });
+    const trips = [[leg('R1', 360)], [leg('R2', 414)]];
+    const dealt = dealTripsToFleet(trips, 1, normalizeRules({}), {});
+    assert.equal(dealt.unserved.length, 1, 'a 16-min wait is over the soft-delay cap: named, not driven late');
+    assert.equal(dealt.unserved[0][0].id, 'R2', 'the ORIGINAL trip is named, undelayed');
+    assert.equal(dealt.blocks[0].length, 1, 'the busy bus is never given overlapping work');
+    assert.equal(dealt.minimumFleet, 2, 'the escape names the fleet that would drive the day');
+    return 'R2 unserved · minimumFleet 2 · no overlap';
+});
+
+check('a meal overlapped by more than 15 min of peak is not booked in the deal', () => {
+    const leg = (id, start) => ({
+        id, startStopId: 'sA', endStopId: 'sA', startMinute: start, endMinute: start + 70,
+        driveMinutes: 70, standingMinutes: 0, turnaroundMinutes: 10, tripIndex: 0
+    });
+    // Trips every 80 min from 06:00; the trip ending 16:30 is deep inside the evening peak
+    // (960-1140) with the lunch clock long due. Booking the 45-min meal there would take the
+    // bus off the road through the peak; deferring it keeps the 17:40 departure on time.
+    const starts = [360, 440, 520, 600, 680, 760, 840, 920, 1000, 1080];
+    const trips = starts.map((s, i) => [leg('R' + (i + 1), s)]);
+    const dealt = dealTripsToFleet(trips, 1, normalizeRules({}), {});
+    assert.equal(dealt.unserved.length, 0, 'every trip has its bus');
+    const runs = dealt.blocks[0];
+    assert.equal(runs.length, starts.length, 'no trip dropped for a meal');
+    const stands = runs.slice(1).map((run, i) => Math.round(run.startMinute - runs[i].endMinute));
+    assert.ok(stands.every(stand => stand < 45), 'no meal-length stand was booked in the peak: ' + stands.join(','));
+    assert.equal(runs[8].startMinute, 1000, 'the departure after the peak trip leaves on the grid minute');
+    return 'stands ' + stands.join('/') + ' · no peak meal booked';
+});
+
+check('a 17-hour day at 23 buses deals every departure inside its wave window, meals off the peak', () => {
+    // The brief's shape: 06:00-23:00 (1020 min), 23 buses, a ~130-min cycle. The day is longer
+    // than one shift, so the fleet runs in staggered waves and nobody works outside theirs.
+    const rules = {
+        reliefStops: [], shiftToleranceMin: 0, allow12hUrban: true,
+        maxShiftMin: 720, maxDailyDrivingMin: 660, maxContinuousDrivingMin: 270,
+        lunchThresholdMin: 240, lunchMinMin: 30, secondLunchAfterMin: 480
+    };
+    const service = { mode: 'basic', fleetSize: 23, span: [360, 1380], spanEndOpen: false, peakBands: [] };
+    const plan = basicPlan(service, { cycleMinutes: 135, rules });
+    assert.ok(plan.shifts.length >= 2, `a 17-hour day needs waves, got ${JSON.stringify(plan.shifts)}`);
+    const trips = plan.departures.map((d, i) => [
+        {
+            id: `T${i}a`, tripIndex: i, startStopId: 'sA', endStopId: 'sX',
+            startMinute: d, endMinute: d + 65, driveMinutes: 65, standingMinutes: 0, turnaroundMinutes: 10
+        },
+        {
+            id: `T${i}b`, tripIndex: i, startStopId: 'sX', endStopId: 'sA',
+            startMinute: d + 70, endMinute: d + 135, driveMinutes: 65, standingMinutes: 0, turnaroundMinutes: 10
+        }
+    ]);
+    const snapshot = JSON.stringify(trips);
+    const dealt = dealTripsToFleet(trips, 23, normalizeRules(rules), {
+        loopTrips: true, fleetWindows: plan.shifts, fleetBusesPerWave: plan.busesPerWave,
+        cycleMinutes: 135, firstLegMinutes: 65, peakWindows: [[420, 540], [960, 1140]]
+    });
+    assert.equal(JSON.stringify(trips), snapshot, 'the dealt trips are never mutated');
+    assert.equal(dealt.blocks.length, 23, 'one hand per bus');
+    assert.equal(dealt.unserved.length, 0,
+        'every departure has a bus: ' + dealt.unserved.map(t => t[0].startMinute).join(','));
+    assert.equal(dealt.minimumFleet, 23, 'the fleet that was asked for is the fleet that drives it');
+    const peakOverlapOf = (start) => [[420, 540], [960, 1140]].reduce((sum, [a, b]) =>
+        sum + Math.max(0, Math.min(start + 45, b) - Math.max(start, a)), 0);
+    dealt.blocks.forEach((runs, i) => {
+        const window = dealt.windows[i];
+        assert.ok(window, `hand ${i} has a wave window`);
+        let freeAt = -Infinity;
+        for (const run of runs) {
+            assert.ok(run.startMinute >= window.start - 1e-9 && run.endMinute <= window.end + 1e-9,
+                `hand ${i} works ${run.startMinute}-${run.endMinute} outside its window ${window.start}-${window.end}`);
+            assert.ok(run.startMinute >= freeAt - 1e-9, `hand ${i} is overlapped at ${run.startMinute}`);
+            freeAt = run.endMinute;
+        }
+        for (const meal of dealt.meals[i] || []) {
+            assert.ok(peakOverlapOf(meal.minute) <= 15,
+                `hand ${i} booked a meal at ${meal.minute} overlapped by peak`);
+        }
+    });
+    const worked = dealt.blocks.filter(runs => runs.length).length;
+    return `${plan.departures.length} departures · ${plan.shifts.length} waves · ${worked}/23 buses worked · 0 unserved`;
 });
 
 const failed = results.filter(result => !result.ok);

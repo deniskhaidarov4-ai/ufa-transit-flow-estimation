@@ -50,7 +50,7 @@ numbers and were not re-run while the documentation was reconciled:
 - `devtests-departures.html` **30/30**, `devtests-animation-panel.html` **11/11**.
 - `node dev/verify.mjs` **100/100 parsed · 89 linked · 11 browser-only · 0 broken**.
 - `node --import ./dev/register.mjs dev/checks.mjs` **17/17** model invariants.
-- `node --import ./dev/register.mjs dev/checks/duties.mjs` **81/81** — the shift planner, including
+- `node --import ./dev/register.mjs dev/checks/duties.mjs` **85/85** — the shift planner, including
   the meal plan on the real 23-bus Route 39 day (no two crews eating at one stop inside one
   interval, the widest gap under the 89/104-min holes the midpoint rule left, no stop losing a
   departure, every duty legal and every block leaving from S), the staggered waves (a 3-bus 14-hour
@@ -66,7 +66,11 @@ numbers and were not re-run while the documentation was reconciled:
   span-versus-shift-clock distinction (a 3-hour gap rest keeps a long span legal), the biggest
   daytime headway and the meal proposal, one rest between parts (a 200-min pause is two duties on
   either seat, a second long gap splits a duty), the refusal to leave a hole over 180 min as a gap
-  rest, and the panel path that asks for the cut.
+  rest, the panel path that asks for the cut, and the deal itself (2026-12-09): a soft delay of at
+  most 15 min rescues a trip on a cloned trip without mutating the timetable, a trip no bus can
+  legally reach is named `unserved` undelayed instead of overlapped onto a busy bus, a meal
+  overlapped by more than 15 min of peak is not booked in the deal, and a 17-hour day at 23 buses
+  deals every departure inside its wave window with its meals off the peak.
 - `node --import ./dev/register.mjs dev/checks/feasibility.mjs` **11/11** — the planner's one verdict:
   binding constraint and ranked escapes across fleet, service end and rules, the uncovered
   departures at scale, and the escapes re-planned so a dead one cannot be recommended.
@@ -135,11 +139,13 @@ service minute and the last closing at the service end, each wave starting `leng
 consecutive waves OVERLAP by at least one cycle (the handover is never a hole). A wave's window is
 the bus's WALL clock: `laps x cycle` (as many laps as `maxShiftMin` allows) PLUS the meals those
 laps owe (`owedMealMinutes()`: one lunch past `lunchThresholdMin`, a second past
-`secondLunchAfterMin` of driving, each at `lunchMinMin`), capped by the day itself. The shift CLOCK
+`secondLunchAfterMin` of driving, each at the stand the engine actually places,
+`max(lunchMinMin, specialBreakMin)`), capped by the day itself. The shift CLOCK
 a duty is judged on stays meal-excluded; only the window grows, because a 3-lap duty that is legal
 on the clock still needs somewhere to eat. Route 74's real 05:00-00:43 day is why: 3 x 221 = 663
 left the meals nowhere, so a 663 window forced a THIRD wave of 13/13/12 at a 17-min interval; the
-723 min a 3-lap day needs makes two waves of 19 at 11.6, 87 departures, 38/38 buses and 0
+723 min a 3-lap day needs makes two waves of 19 (81 departures on the meal-aware beat below, at
+least 37 of 38 buses worked) and 0
 violations. Removing the meals from the window silently reintroduces the three-wave regression. The fleet is dealt evenly across the waves (`evenSplit`: 40 buses over 3 waves is
 14+13+13; 50 is 17+17+16). `staggeredDepartures()` then lays ONE grid over the whole day, starting at the first service minute,
 and gives each slot to a free bus whose own wave window can hold the trip. **The step is the buses
@@ -170,6 +176,24 @@ duty legal (longest 505 min), no bus spanning the day, no handover hole (no gap 
 wave's own interval), the overlap tighter than that interval, and a block ending at the far terminus
 because its wave was allowed to finish the leg.
 
+**The deal itself** (owner, 2026-12-09 rewrite of `dealTripsToFleet()`, now exported so the node
+checks can pin it directly). Macro allocation is still upstream — wave windows and buses per wave
+from `staggeredFleetPlan`, the one shared grid from `staggeredDepartures` — and the deal only
+assigns whole trips inside them. Within the deal: a greedily/staggered trip no bus can take on
+time may be **soft-delayed by at most 15 min**, on the earliest-freeing bus standing at the trip's
+start stop (and, staggered, whose window still fits the delayed trip at least through its first
+leg); the delay clones the trip legs, so the dealt timetable is never mutated. A trip still
+unreachable is returned **undelayed in `unserved`** — the old force-assign onto `hands[0]` (which
+overlapped a busy bus and reported nothing) is gone from both paths; "force-assign in peak, drop
+nothing" was rejected in favour of naming the departure, because a silently overlapped bus is a
+second lie on top of the missing one. Peak meals use ONE predicate in both deal paths,
+`mealHitsPeak`: a meal overlapped by **more than 15 min** of peak is not booked in the deal (the
+meal pass later places or reports it; its own stand-recognition keeps the looser
+`> targetStand/2` line, deliberately). Every return path — empty, chunk/greedy and staggered —
+carries `meals: []` uniformly. `DEFAULT_DUTY_RULES.maxRestBetweenPartsMin` stays **180**, not the
+brief's 300: the brief's figure is this 180 plus a lunch stand, which the shift clock excludes
+separately, and the 180 cap is pinned by the split-shift checks.
+
 **The report says how even the day is, not just how wide its worst gap is** (owner, 2026-12-07).
 `report.headway` (`headwayPicture()` in duties.js) carries the whole picture: the plan's OWN interval
 (the median gap between successive departures — the rhythm it really runs at, not the one
@@ -193,17 +217,17 @@ bus is off the road for the meals it owes, `M` minutes in `L` laps, which is `M 
 cycle. `staggeredDepartures()` and `staggeredFleetPlan().servedHeadway` lay the grid on that longer
 cycle, so the interval they promise is one the fleet can drive WITH its meals: `cycle / buses`
 assumed a bus that never eats, and a 12-min beat that ignores lunch turns every crew's meal into a
-44-min hole and a 0-min pair. On the dev-branch workspace Route 39 moves from a 12.2-min beat to
-about 13.3 (`192 laps, worst 52, 9 holes` instead of `200 laps, worst 56, 11 holes`), and Route 226's
-bursts lose both 0-min pairs. Route 74's overnight fixture runs at 12.7 min instead of 11.6 and gives
-79 departures, with 37 of its 38 buses worked — one lap less to hand out, and the price of a cadence
+44-min hole and a 0-min pair. On the dev-branch workspace the real 23-bus Route 39 day now runs at
+a 14-min plan interval (`worst 48, 7 holes, 170 min of excess` — the pinned picture in
+`dev/checks/duties.mjs`), and Route 226's
+bursts lose both 0-min pairs. Route 74's overnight fixture runs at 13.2 min instead of 11.6 and gives
+81 departures, with at least 37 of its 38 buses worked — the meal-aware beat is 8 departures shorter
+than a cycle-only one, and the price of a cadence
 every crew can keep. The one-shift path and the feasibility verdict's `cycle / fleet` contract stay
 as they were: that figure is a geometric fact about N vehicles and a C-min cycle, not a timetable
-promise, and every rule note and escape is read off it. The wider beat does NOT remove every pair on
-one minute: on Route 39 one meal boundary leaves two laps at 17:39, and no other eligible boundary
-avoids one (a collision price of 24 or even 200 min moved the pair rather than removing it, so that
-price was not kept). Removing it needs the departures re-dealt to buses after the meals; that was
-measured at 200 → 122–138 laps on this day, which is why it was not taken.
+promise, and every rule note and escape is read off it. The wider beat does NOT by itself remove
+every same-minute pair a meal boundary can create; that last step is `separateCollidingRuns()`
+(below), which lengthens the later stand instead of re-dealing the day.
 
 **A meal goes where the fleet has cover, and costs no stop a departure** (owner, 2026-12-08). The
 lunch used to be pinned to the exact middle of each block, so every bus of a wave reached the same
@@ -219,8 +243,10 @@ a crew eats. Nothing is invented: the meal is still a stand this bus takes, neve
 handover is still only offered as an `escape` the planner must nominate. A candidate whose shift would
 push the block's tail past the service end is skipped, because that tail is trimmed and the meal used
 to vanish with it (two Route 39 duties were left owing a lunch before that guard). On the real 23-bus
-Route 39 day: 26 meals, closest pair at one stop 13 min apart (one interval); worst gap 101 → 54 min,
-excess 368 → 209 min, 9 → 6 holes, and stop_15/stop_47 keep 73/71 departures — 144 runs, no run cut
+Route 39 day: 25 meals, closest pair of stand starts at one stop 8 min apart (the half-interval the
+overlap legitimately runs at is 7 min, measured on stand STARTS, because `atMinute` is the stand's
+end); worst gap 101 → 48 min,
+excess 368 → 170 min, 9 → 7 holes, and stop_15/stop_47 keep 75/71 departures — 146 runs, no run cut
 for a meal, every duty legal, every block leaving from S. The midpoint rule is what `dev/checks/duties.mjs` compares against,
 so a regression to "eat at the middle" shows up as the 89/104-min holes coming back.
 
@@ -307,9 +333,12 @@ within 3 minutes, lengthens the LATER one's last stand by the fewest minutes tha
 when the meal sits there, so a meal may be a few minutes longer than the 45-min minimum. A lengthened
 tail must not land one of the block's LATER meals inside another crew's meal at that stop (the beat is
 read from the departures at the stop), and a repair that would run past the service end is left alone.
+The lengthened stand ITSELF is checked end to end for the same reason: its end moves towards the next
+crew's meal end, which is how two lunches came to sit 7 min apart at stop_15 while their starts stayed
+a full beat apart.
 Nothing is cut, added or dropped: the runs keep their legs, blocks and order. On the dev-branch
-workspace Route 39 now has no same-minute pair and no gap under 3 min (worst 53 min, 9 holes, 242 min
-of excess), and its meals stay at 45-47 min.
+workspace Route 39 now has no same-minute pair and no gap under 3 min (worst 48 min, 7 holes, 170 min
+of excess after the end-to-end meal check settled it), and its meals stay at 45-47 min.
 
 **A block begins at S and ends at E, and neither mark may delete a departure.** A boundary belongs to
 the bus's DAY, not to a run. `applyGeneratedBlockBoundaries()` (owner, 2026-12-07) sends a **garage
