@@ -130,9 +130,12 @@ test('a break inside the peak turns the verdict panel yellow', async ({ page }) 
   await expect(panel).toContainText('BREAKS_IN_PEAK_PERIOD');
 });
 
+// A 2-hour stand at the far terminus gives the authoring controls room: a 60-min split and the
+// planner's meal both fit inside it, so the 12-hour day stays 12 hours.
+const SPLIT_FIXTURE = { dutyRules: { allow12hUrban: true, maxShiftMin: 720 }, dwell: { a: 5, c: 120 } };
+
 test('a legal 12 h split shift is authored, shown green and saved', async ({ page }) => {
-  const rules = { allow12hUrban: true, maxShiftMin: 720 };
-  await boot(page, BASIC({ span: [420, 1140] }), { dutyRules: rules });
+  await boot(page, BASIC({ span: [420, 1140] }), SPLIT_FIXTURE);
   await page.locator('#dutyPlanHost tr[data-duty-id]').first().click();
 
   const splitButton = page.locator('button[data-tl="split"]');
@@ -161,8 +164,7 @@ test('a legal 12 h split shift is authored, shown green and saved', async ({ pag
 });
 
 test('a split break that starts too late is a SPLIT_SHIFT_BREAK_TOO_LATE error', async ({ page }) => {
-  const rules = { allow12hUrban: true, maxShiftMin: 720 };
-  await boot(page, BASIC({ span: [420, 1140] }), { dutyRules: rules });
+  await boot(page, BASIC({ span: [420, 1140] }), SPLIT_FIXTURE);
   await page.locator('#dutyPlanHost tr[data-duty-id]').first().click();
   await page.locator('button[data-tl="split"]').first().click();
 

@@ -38,7 +38,9 @@ const DUTY = {
     ],
     lunches: [{ atMinute: 600, minutes: 45, afterStopId: 'sB' }],
     breaks: [],
-    rests: [{ atMinute: 645, minutes: 90, afterStopId: 'sB', kind: 'rest' }]
+    // A DECLARED split shift: only a rest marked `split` (or a stand authored in the bar) makes the
+    // day a split shift. An ordinary rest between runs does not.
+    rests: [{ atMinute: 645, minutes: 90, afterStopId: 'sB', kind: 'split' }]
 };
 const RUNS = [
     { id: 'R1', driveMinutes: 120 },
@@ -83,6 +85,23 @@ check('the workspace rules are mapped field by field, with the 12-hour opt-in as
     assert.equal(custom.drivingBreak.totalMinutes, 30);
     assert.equal(custom.mealBreak.minMinutes, 20);
     return 'opt-in ceiling respected';
+});
+
+check('an ordinary rest between runs is a break, never a split shift', () => {
+    const duty = {
+        id: 'D-REST',
+        parts: [
+            { runId: 'R1', startMinute: 420, endMinute: 540 },
+            { runId: 'R2', startMinute: 660, endMinute: 780 }
+        ],
+        lunches: [],
+        breaks: [],
+        rests: [{ atMinute: 660, minutes: 120, kind: 'rest' }]
+    };
+    const summary = validateDutyReport({ runs: [], duties: [duty], basicPeakBands: [] }, {});
+    assert.equal(summary.duties[0].metrics.splitShiftBreakMinutes, 0,
+        'a 120-min rest must not declare a split shift');
+    assert.equal(summary.duties[0].metrics.drivingBreakMinutes, 120, 'the rest is a break');
 });
 
 check('a split shift is legal, and its long rest is read as the split-shift break', () => {
@@ -149,6 +168,54 @@ check('the timeline shades the peak and marks an off-peak rest', () => {
 check('minutes map to ISO on one fixed day, including past midnight', () => {
     assert.equal(minutesToIso(420), '2026-01-05T07:00:00.000Z');
     assert.equal(minutesToIso(1500), '2026-01-06T01:00:00.000Z');
+});
+
+check('a lunch recorded at the next departure lands in the gap BEFORE it', () => {
+    // The planner records a stand at the minute the bus leaves again. Here the 50-min lunch is
+    // recorded at 09:50, and the second run also starts at 09:50: the meal is 09:00-09:50, not
+    // 09:50-10:40 (which the second run covers, so the meal used to vanish and the duty was
+    // reported as MEAL_BREAK_TOO_SHORT with 0 min of meal).
+    const duty = {
+        id: 'D-LUNCH-AT-DEPARTURE',
+        parts: [
+            { runId: 'R1', startMinute: 420, endMinute: 540, fromStopId: 'sA', toStopId: 'sB' },
+            { runId: 'R2', startMinute: 590, endMinute: 720, fromStopId: 'sB', toStopId: 'sA' }
+        ],
+        lunches: [{ atMinute: 590, minutes: 50, afterStopId: 'sB' }],
+        breaks: [],
+        rests: []
+    };
+    const runs = [{ id: 'R1', driveMinutes: 120 }, { id: 'R2', driveMinutes: 130 }];
+    const shift = mapLegacyToShift(duty, { runs });
+    const meal = shift.segments.find(segment => segment.kind === 'meal');
+    assert.ok(meal, 'the lunch must survive the mapping');
+    assert.equal(meal.start, minutesToIso(540), 'the meal must start when the first part ends');
+    assert.equal(meal.end, minutesToIso(590), 'the meal must end when the next run starts');
+    const summary = validateDutyReport({ runs, duties: [duty], basicPeakBands: [] }, {});
+    assert.equal(summary.duties[0].metrics.mealMinutes, 50);
+    assert.ok(!summary.duties[0].findings.some(f => f.code === 'MEAL_BREAK_TOO_SHORT'),
+        summary.duties[0].findings.map(f => f.code).join(', '));
+    return 'meal 09:00-09:50, 50 min counted';
+});
+
+check('a lunch recorded at its own start still runs forwards', () => {
+    // The other shape: no run starts at the meal's minute, so the record is the stand's start.
+    const duty = {
+        id: 'D-LUNCH-AT-START',
+        parts: [
+            { runId: 'R1', startMinute: 420, endMinute: 540 },
+            { runId: 'R2', startMinute: 660, endMinute: 780 }
+        ],
+        lunches: [{ atMinute: 570, minutes: 45 }],
+        breaks: [],
+        rests: []
+    };
+    const shift = mapLegacyToShift(duty, { runs: [{ id: 'R1', driveMinutes: 120 }, { id: 'R2', driveMinutes: 120 }] });
+    const meal = shift.segments.find(segment => segment.kind === 'meal');
+    assert.ok(meal, 'the lunch must be mapped');
+    assert.equal(meal.start, minutesToIso(570));
+    assert.equal(meal.end, minutesToIso(615));
+    return 'meal 09:30-10:15';
 });
 
 check('a REAL planner report maps duty for duty, with no unreadable duty', () => {

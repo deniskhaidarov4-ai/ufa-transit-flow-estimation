@@ -103,37 +103,56 @@ export function mapLegacyToShift(duty, options = {}) {
         add('otherWork', start + drive, end);
     }
 
+    // A STAND IS RECORDED AT THE MINUTE THE BUS LEAVES AGAIN. When that minute is the start of the
+    // next run, the stand belongs to the gap that ENDS there, not to the minutes after it. Reading it
+    // forwards put every meal on top of the following run, where the merger trimmed it away and the
+    // duty came back as MEAL_BREAK_TOO_SHORT with 0 min of meal (the bug this fixes).
+    const partStarts = new Set();
+    let dayStart = Number.POSITIVE_INFINITY;
+    for (const part of parts) {
+        const start = Math.round(Number(part.startMinute));
+        if (!Number.isFinite(start)) continue;
+        partStarts.add(start);
+        dayStart = Math.min(dayStart, start);
+    }
+    const standWindow = (at, minutes) => {
+        const start = Math.round(Number(at));
+        const length = Math.round(Number(minutes));
+        if (!Number.isFinite(start) || !Number.isFinite(length) || length <= 0) return null;
+        if (partStarts.has(start) && start - length >= dayStart) {
+            return { start: start - length, end: start };
+        }
+        return { start, end: start + length };
+    };
+
     for (const lunch of duty.lunches || []) {
-        const at = Number(lunch && lunch.atMinute);
-        const minutes = Number(lunch && lunch.minutes);
-        if (Number.isFinite(at) && Number.isFinite(minutes)) add('meal', at, at + minutes);
+        const window = standWindow(lunch && lunch.atMinute, lunch && lunch.minutes);
+        if (window) add('meal', window.start, window.end);
     }
     for (const brk of duty.breaks || []) {
         if (!brk || brk.kind === 'lunch') continue;
-        const at = Number(brk.atMinute);
-        const minutes = Number(brk.minutes);
-        if (Number.isFinite(at) && Number.isFinite(minutes)) add('break', at, at + minutes);
+        const window = standWindow(brk.atMinute, brk.minutes);
+        if (window) add('break', window.start, window.end);
     }
     for (const rest of duty.rests || []) {
-        const at = Number(rest && rest.atMinute);
-        const minutes = Number(rest && rest.minutes);
-        if (!Number.isFinite(at) || !Number.isFinite(minutes) || minutes <= 0) continue;
-        // A shift-cut is the planner's own repair inside one shift, not a declared split shift.
-        add(rest && rest.kind === 'shift-cut' ? 'break' : 'splitShiftBreak', at, at + minutes);
+        const window = standWindow(rest && rest.atMinute, rest && rest.minutes);
+        if (!window) continue;
+        // The planner's `rests` are ordinary stands between runs (and its own shift-cut repair), not
+        // a declared split shift. Only a rest the planner actually marked as a split, or a stand
+        // authored in the bar, may make the day a split shift; counting every stand as one inflated
+        // the split-shift break to 9 h on a real route.
+        // A stand of at least the 10-minute reset is a BREAK (it counts as a break part and can
+        // stand in for a meal); a shorter turnaround keeps the driver on duty and is `otherWork`, so
+        // it is not reported as a 5-min break part.
+        const length = window.end - window.start;
+        const kind = rest && rest.kind === 'split' ? 'splitShiftBreak'
+            : rest && rest.kind === 'shift-cut' ? 'break'
+                : length >= 10 ? 'break' : 'otherWork';
+        add(kind, window.start, window.end);
     }
 
-    // The planner's own stands, plus the ones the planner typed in the bar. A stand the planner
-    // stored as `split` is the split-shift break the validator judges; `lunch` is a meal, and any
-    // other kind is a break. This is what makes the panel's verdict follow a hand edit.
-    for (const stand of options.stands || []) {
-        const at = Number(stand && stand.atMinute);
-        const minutes = Number(stand && stand.minutes);
-        if (!Number.isFinite(at) || !Number.isFinite(minutes) || minutes <= 0) continue;
-        const kind = stand.kind === 'split' ? 'splitShiftBreak'
-            : stand.kind === 'lunch' ? 'meal'
-                : 'break';
-        add(kind, at, at + minutes);
-    }
+    // The planner's own stands are added above. The stands the PLANNER TYPED in the bar are applied
+    // after the day is merged, because they change it: see `insertAuthoredStand`.
 
     if (!pieces.length) return { id, segments: [] };
 
@@ -148,14 +167,65 @@ export function mapLegacyToShift(duty, options = {}) {
         cursor = piece.end;
     }
 
+    let timeline = merged;
+    for (const stand of authoredStands(options.stands)) {
+        timeline = insertAuthoredStand(timeline, stand);
+    }
+
     return {
         id,
-        segments: merged.map(piece => ({
+        segments: timeline.map(piece => ({
             kind: piece.kind,
             start: minutesToIso(piece.start),
             end: minutesToIso(piece.end)
         }))
     };
+}
+
+function authoredStands(raw) {
+    const out = [];
+    for (const stand of raw || []) {
+        const at = Math.round(Number(stand && stand.atMinute));
+        const minutes = Math.round(Number(stand && stand.minutes));
+        if (!Number.isFinite(at) || !Number.isFinite(minutes) || minutes <= 0) continue;
+        out.push({
+            at,
+            minutes,
+            kind: stand.kind === 'split' ? 'splitShiftBreak'
+                : stand.kind === 'lunch' ? 'meal'
+                    : 'break'
+        });
+    }
+    return out.sort((a, b) => a.at - b.at);
+}
+
+/**
+ * One stand the planner typed, inserted into the day. It fills the idle time it lands in first; only
+ * the part that does not fit pushes the rest of the day later. A stand dropped into a run cuts that
+ * run in two. This is the draft lane's own arithmetic, so the verdict judges the bar the planner sees
+ * instead of quietly trimming the stand away.
+ */
+function insertAuthoredStand(list, stand) {
+    const at = stand.at;
+    const index = list.findIndex(piece => piece.start <= at && at < piece.end);
+    if (index < 0) return list;
+    const piece = list[index];
+    // Idle time a stand may fill: an unused gap, or a rest the planner already left there (the
+    // authored stand replaces that rest, so the day does not grow). A meal is NOT overwritten.
+    const idle = piece.kind === 'otherWork' || piece.kind === 'break';
+    const available = idle ? Math.max(0, piece.end - at) : 0;
+    const overhang = Math.max(0, stand.minutes - available);
+    const out = list.slice(0, index);
+    if (piece.start < at) out.push({ kind: piece.kind, start: piece.start, end: at });
+    out.push({ kind: stand.kind, start: at, end: at + stand.minutes });
+    const tailStart = at + stand.minutes;
+    const tailEnd = piece.end + overhang;
+    if (tailEnd > tailStart) out.push({ kind: piece.kind, start: tailStart, end: tailEnd });
+    for (const rest of list.slice(index + 1)) {
+        out.push({ kind: rest.kind, start: rest.start + overhang, end: rest.end + overhang });
+    }
+    out.sort((a, b) => a.start - b.start || a.end - b.end);
+    return out;
 }
 
 /** One duty, judged. Returns the validator result and the shift that was judged. */
