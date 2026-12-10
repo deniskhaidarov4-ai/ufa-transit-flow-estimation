@@ -7,8 +7,9 @@
 //
 // A DUTY IS A CONTAINER. The mapper fills every minute between the first start and the last end:
 // a run's driving time is `driving`, the rest of its span is `otherWork`, a lunch is `meal`, a
-// special break is `break`, a rest between parts is `splitShiftBreak`, and any uncovered minute is
-// `otherWork`. That gives the validator a contiguous, ordered shift, as it requires.
+// special break is `break`, a stand of at least 10 min is `break`, a shorter turnaround is
+// `otherWork`, a declared split is `splitShiftBreak`, and any uncovered minute is `otherWork`.
+// That gives the validator a contiguous, ordered shift, as it requires.
 
 import {
     validateShift,
@@ -18,6 +19,9 @@ import {
 // One fixed UTC day, so a minute past midnight is still an ordinary minute and the browser and Node
 // agree on the ISO strings. Only differences of minutes matter to the validator.
 const BASE_UTC = Date.UTC(2026, 0, 5, 0, 0, 0);
+
+// The planner's CONTINUOUS_RESET_MIN: a stand this long resets its continuous-driving clock.
+const CONTINUOUS_RESET_MIN = 10;
 
 export function minutesToIso(minute) {
     const m = Math.round(Number(minute) || 0);
@@ -43,7 +47,14 @@ export function shiftRulesFromDutyRules(raw = {}) {
     // The city/suburban rule allows one more hour of driving in a split shift.
     rules.maxDrivingMinutesWhenSplitShift = Math.max(rules.maxDrivingMinutes, integer(source.maxDailyDrivingMin, 540) + 60);
     rules.drivingBreak.triggerAfterDrivingMinutes = Math.max(1, integer(source.maxContinuousDrivingMin, 270));
-    rules.drivingBreak.totalMinutes = Math.max(1, integer(source.specialBreakMin, 45));
+    // The workspace resets the continuous-driving clock at ANY stand of CONTINUOUS_RESET_MIN or more
+    // (shiftPlanner.js), and owes the `specialBreakMin` break only when no such stand comes. The
+    // library instead accumulates break parts up to `totalMinutes` before it resets, so the bridge
+    // sets that total to the reset length. With the library's own 45-min total the panel flagged
+    // every real duty: a 28-min and a 27-min stand two hours apart never added up before 270 min of
+    // driving, while the planner called the same day legal.
+    rules.drivingBreak.totalMinutes = CONTINUOUS_RESET_MIN;
+    rules.drivingBreak.minPartMinutes = CONTINUOUS_RESET_MIN;
     rules.splitShift.maxBreakTotalMinutes = Math.max(1, integer(source.maxRestBetweenPartsMin, 180));
     rules.mealBreak.requiredIfShiftExceedsMinutes = Math.max(1, integer(source.lunchThresholdMin, 240));
     rules.mealBreak.minMinutes = Math.max(1, integer(source.lunchMinMin, 30));

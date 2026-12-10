@@ -82,9 +82,48 @@ check('the workspace rules are mapped field by field, with the 12-hour opt-in as
     assert.equal(opted.maxShiftMinutes, 720);
     const custom = shiftRulesFromDutyRules({ maxShiftMin: 480, specialBreakMin: 30, lunchMinMin: 20 });
     assert.equal(custom.maxShiftMinutes, 480);
-    assert.equal(custom.drivingBreak.totalMinutes, 30);
+    // The break TOTAL is the workspace reset length (10), not `specialBreakMin`: the planner resets
+    // the clock at any stand that long, and owes the 45-min break only when no stand comes.
+    assert.equal(custom.drivingBreak.totalMinutes, 10);
+    assert.equal(custom.drivingBreak.minPartMinutes, 10);
     assert.equal(custom.mealBreak.minMinutes, 20);
     return 'opt-in ceiling respected';
+});
+
+check('one stand of 10 min or more resets the continuous-driving clock', () => {
+    // The workspace rule (shiftPlanner.js): ANY stand of CONTINUOUS_RESET_MIN (10) or more resets the
+    // clock; the 45-min special break is owed only when NO such stand comes. A real Route 39 duty has
+    // 5-, 27- and 28-min stands and must not be flagged: at a 45-min accumulated total it was.
+    const runs = [{ id: 'R1', driveMinutes: 140 }, { id: 'R2', driveMinutes: 140 }];
+    // 280 min of driving with a 28-min stand at the turn: the stand resets the clock.
+    const day = {
+        id: 'D-RESET',
+        parts: [
+            { runId: 'R1', startMinute: 360, endMinute: 500 },
+            { runId: 'R2', startMinute: 533, endMinute: 673 }
+        ],
+        lunches: [], breaks: [],
+        rests: [{ atMinute: 500, minutes: 28, afterStopId: 'sB' }]
+    };
+    const reset = validateDutyReport({ runs, duties: [day], basicPeakBands: [] }, {}).duties[0];
+    assert.ok(!reset.findings.some(f => f.code === 'DRIVING_BREAK_TOO_LATE'),
+        'a 28-min stand must reset the clock: ' + reset.findings.map(f => f.code).join(', '));
+
+    // Control: the same 280 min of driving with only a 5-min turnaround there is still late.
+    const short = {
+        ...day,
+        id: 'D-NO-RESET',
+        parts: [
+            { runId: 'R1', startMinute: 360, endMinute: 500 },
+            { runId: 'R2', startMinute: 505, endMinute: 645 }
+        ],
+        rests: [{ atMinute: 500, minutes: 5, afterStopId: 'sB' }]
+    };
+    const late = validateDutyReport({ runs, duties: [short], basicPeakBands: [] }, {}).duties[0];
+    assert.ok(late.findings.some(f => f.code === 'DRIVING_BREAK_TOO_LATE'),
+        '280 min of driving with only a 5-min pause must be flagged: '
+        + late.findings.map(f => f.code).join(', '));
+    return '28-min stand resets; 5-min pause does not';
 });
 
 check('an ordinary rest between runs is a break, never a split shift', () => {
@@ -246,6 +285,11 @@ check('a REAL planner report maps duty for duty, with no unreadable duty', () =>
             const codes = entry.findings.map(f => f.code);
             assert.ok(!codes.includes('SHIFT_EMPTY'), `${entry.dutyId} mapped to an empty shift`);
             assert.ok(!codes.includes('VALIDATION_FAILED'), `${entry.dutyId} could not be validated`);
+            // The planner's own day must not come back late on the driving clock: it resets at any
+            // stand of 10 min or more, and a reporting rule stricter than the planner's turned every
+            // duty on the owner's 7-duty day red.
+            assert.ok(!codes.includes('DRIVING_BREAK_TOO_LATE'),
+                `${entry.dutyId} flagged late although the planner planned the stands`);
         }
         return `${report.duties.length} duties mapped from the real report`;
     } finally {
