@@ -504,6 +504,16 @@ function restPickerHtml(draft, context) {
     </div>`;
 }
 
+// The RULES cell names EVERY code on the row, in the same order as the banner above it. It used to
+// print only the first error, so a duty with two errors showed one code in the row and two in the
+// banner — the shelf said one thing and the row another.
+function rowCodes(findings, severity) {
+    const codes = [...new Set((findings || [])
+        .filter(finding => finding && finding.severity === severity)
+        .map(finding => finding.code || 'rule'))];
+    return codes.length ? codes.join(' · ') : (severity === 'error' ? 'rule' : 'check');
+}
+
 function dutiesTableHtml(report, selectedDutyId = null, route = null, validation = null) {
     const limits = report.rules;
     const validationFor = (id) => (validation && validation.byId ? validation.byId[id] : null);
@@ -590,9 +600,9 @@ function dutiesTableHtml(report, selectedDutyId = null, route = null, validation
             <td>${Math.round(duty.shiftMin || 0) + ' min'}</td>
             <td>${bits.join(' · ')}</td>
             <td>${hasError
-                ? `<span style="color:#dc3545;font-weight:700;">⛔ ${escapeHtml((issue.findings.find(f => f.severity === 'error') || {}).code || 'rule')}</span>`
+                ? `<span style="color:#dc3545;font-weight:700;">⛔ ${escapeHtml(rowCodes(issue.findings, 'error'))}</span>`
                 : hasWarning
-                    ? `<span style="color:#856404;font-weight:700;">⚠️ ${escapeHtml((issue.findings[0] || {}).code || 'check')}</span>`
+                    ? `<span style="color:#856404;font-weight:700;">⚠️ ${escapeHtml(rowCodes(issue.findings, 'warning'))}</span>`
                     : (issue ? '✅' : '—')}</td>
         </tr>`;
     }).join('');

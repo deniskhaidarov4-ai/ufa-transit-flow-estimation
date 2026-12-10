@@ -215,6 +215,11 @@ export function mapLegacyToShift(duty, options = {}) {
     for (const stand of authoredStands(options.stands)) {
         timeline = insertAuthoredStand(timeline, stand, mealFloor);
     }
+    // A meal longer than `lunchMaxMin` is a meal plus the break it really is. The planner's own
+    // rests were capped above, but a lunch RECORDED longer than the limit (the bar lets a planner
+    // type any length) came straight through and the panel named it: "the meal lasts 3 h 2 min;
+    // the limit is 2 h" under a row whose lunch was 49 min. Cap every meal, wherever it came from.
+    timeline = capMealLengths(timeline, mealMax);
 
     return {
         id,
@@ -273,6 +278,20 @@ function insertAuthoredStand(list, stand, mealFloor = 30) {
         out.push({ kind: rest.kind, start: rest.start + overhang, end: rest.end + overhang });
     }
     out.sort((a, b) => a.start - b.start || a.end - b.end);
+    return out;
+}
+
+/** `meal` keeps the first `mealMax` minutes; the rest of the stand becomes the break it is. */
+function capMealLengths(list, mealMax) {
+    const out = [];
+    for (const piece of list) {
+        if (piece.kind === 'meal' && piece.end - piece.start > mealMax) {
+            out.push({ kind: 'meal', start: piece.start, end: piece.start + mealMax });
+            out.push({ kind: 'break', start: piece.start + mealMax, end: piece.end });
+        } else {
+            out.push(piece);
+        }
+    }
     return out;
 }
 

@@ -178,6 +178,10 @@ test('a split break that starts too late is a SPLIT_SHIFT_BREAK_TOO_LATE error',
   await expect(panel).toContainText('SPLIT_SHIFT_BREAK_TOO_LATE');
   // The banner counts DUTIES, not findings: one duty with several errors is one duty.
   await expect(panel).toContainText('1 duty breaks the shift rules');
+  // The RULES cell must name every code the banner lists, not just the first one.
+  const cell = await page.locator('#dutyPlanHost tr[data-duty-id]').first().locator('td').last().innerText();
+  const bannerCodes = new Set((await panel.innerText()).match(/\b[A-Z][A-Z_]{5,}\b/g) || []);
+  for (const code of bannerCodes) expect(cell, code).toContain(code);
 });
 
 test('the legacy harness runs with zero failures', async ({ page }) => {

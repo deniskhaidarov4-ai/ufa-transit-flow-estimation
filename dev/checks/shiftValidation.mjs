@@ -147,6 +147,28 @@ check('a long stand hosts a 2 h meal, not the whole stand', () => {
     return '182-min stand -> 2 h meal + 62-min break';
 });
 
+check('a lunch RECORDED longer than the meal limit is capped, not reported', () => {
+    // The planner's rests were capped, but a lunch typed in the bar came straight through: a real
+    // duty with a 3 h 02 min lunch sat under a row that listed a 49-min lunch and the panel said
+    // "the meal lasts 3 h 2 min; the limit is 2 h".
+    const duty = {
+        id: 'D-LONG-LUNCH',
+        parts: [
+            { runId: 'R1', startMinute: 420, endMinute: 600 },
+            { runId: 'R2', startMinute: 900, endMinute: 1080 }
+        ],
+        lunches: [{ atMinute: 900, minutes: 182 }],
+        breaks: [], rests: [],
+        shiftMin: 480
+    };
+    const summary = validateDutyReport({ runs: [], duties: [duty], basicPeakBands: [] }, {});
+    const entry = summary.duties[0];
+    assert.equal(entry.metrics.mealMinutes, 120, 'the meal is capped at lunchMaxMin');
+    assert.ok(!entry.findings.some(f => f.code === 'MEAL_BREAK_TOO_LONG'),
+        entry.findings.map(f => f.message).join(' | '));
+    return 'a 182-min lunch counts as 120 min of meal, with no MEAL_BREAK_TOO_LONG';
+});
+
 check('the shift the rules judge is the one the table prints', () => {
     // The library measures the shift from its first segment to its last, so a long stand sits inside
     // it. The planner's SHIFT column — and `maxShiftMin` — excludes a lunch and a stand between
