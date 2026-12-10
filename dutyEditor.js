@@ -1,6 +1,6 @@
 // dutyEditor.js — Duties & shifts: the department's shift rules, and the engine's own plan.
 //
-// The planner (shiftPlanner.js) answers the two questions nothing else in the model answers:
+// 2.5.0's engine (duties.js) already answers the two questions nothing else in the model answers:
 // which VEHICLE works which run of a route, and whether that work can be given to a DRIVER without
 // breaking a limit. This module is the visible half — a modal opened from the route-insights panel —
 // and it does exactly two things:
@@ -56,8 +56,7 @@ import { openEditor, resolveEditorHost, editorHostHint } from './editorShell.js'
 import { escapeHtml } from './utils.js';
 import { saveWorkspace } from './persistence.js';
 import { rememberDutyRules } from './pendingDutyRules.js';
-import { dutyReport, dutyRuleTable, normalizeRules, MAX_SHIFT_MIN, MAX_SHIFT_12H_MIN, LUNCH_RANGE } from './shiftPlanner.js';
-import { validateDutyReport } from './shiftValidation.js';
+import { dutyReport, dutyRuleTable, normalizeRules, MAX_SHIFT_MIN, MAX_SHIFT_12H_MIN, LUNCH_RANGE } from './duties.js';
 import { buildDutyTimeline, TIMELINE_KIND, LEG_COLOURS, TRIMMED_COLOUR } from './dutyTimeline.js';
 import { normalizeDutyRules, routeStopIdsIn } from './workspaceMigrations.js';
 import { DEFAULT_PERIODS } from './periods.js';
@@ -504,19 +503,8 @@ function restPickerHtml(draft, context) {
     </div>`;
 }
 
-// The RULES cell names EVERY code on the row, in the same order as the banner above it. It used to
-// print only the first error, so a duty with two errors showed one code in the row and two in the
-// banner — the shelf said one thing and the row another.
-function rowCodes(findings, severity) {
-    const codes = [...new Set((findings || [])
-        .filter(finding => finding && finding.severity === severity)
-        .map(finding => finding.code || 'rule'))];
-    return codes.length ? codes.join(' · ') : (severity === 'error' ? 'rule' : 'check');
-}
-
-function dutiesTableHtml(report, selectedDutyId = null, route = null, validation = null) {
+function dutiesTableHtml(report, selectedDutyId = null, route = null) {
     const limits = report.rules;
-    const validationFor = (id) => (validation && validation.byId ? validation.byId[id] : null);
     const assignedModels = route && route.blockVehicles && typeof route.blockVehicles === 'object'
         ? route.blockVehicles
         : {};
@@ -543,14 +531,25 @@ function dutiesTableHtml(report, selectedDutyId = null, route = null, validation
             ${(state.vehicleLibrary || []).map(vehicle => `<option value="${escapeHtml(vehicle.id)}" ${selected === vehicle.id ? 'selected' : ''}>${escapeHtml(vehicle.name)}</option>`).join('')}
         </select>`;
     };
+    const level = (value, limit) => value > limit + limits.shiftToleranceMin ? 'red'
+        : value > limit ? 'yellow' : null;
     const distanceText = (entry) => {
         const km = Number(entry && entry.distanceKm);
         return Number.isFinite(km) ? km.toFixed(1) + ' km' : '—';
     };
+    const cell = (level, text, title) => {
+        if (!level) return `<td>${text}</td>`;
+        const style = level === 'red' ? 'color:#dc3545;font-weight:700;' : 'color:#856404;font-weight:700;';
+        return `<td style="${style}" title="${escapeHtml(title)}">${text}</td>`;
+    };
     const rows = orderedDuties.map(duty => {
-        const issue = validationFor(duty.id);
-        const hasError = Boolean(issue && issue.findings.some(f => f.severity === 'error'));
-        const hasWarning = Boolean(issue && issue.findings.some(f => f.severity === 'warning'));
+        const daily = level((duty.drivingMin || 0), limits.maxDailyDrivingMin);
+        const continuous = level((duty.longestContinuousMin || 0), limits.maxContinuousDrivingMin);
+        const shift = level((duty.shiftMin || 0), limits.maxShiftMin);
+        const overDaily = daily === 'red';
+        const overContinuous = continuous === 'red';
+        const overShift = shift === 'red';
+        const excepted = duty.legalException === true;
         const bits = [];
         for (const lunch of duty.lunches || []) {
             bits.push(`lunch ${Math.round(lunch.minutes)} min at ${clockLabel(lunch.atMinute)} (${stopName(lunch.afterStopId)})`
@@ -577,12 +576,12 @@ function dutiesTableHtml(report, selectedDutyId = null, route = null, validation
         if (!bits.length) bits.push('— none');
         const selected = selectedDutyId === duty.id;
         const classes = [
-            (hasError || hasWarning) ? 'row-warn' : '',
+            (duty.breakOwed || excepted || daily || continuous || shift) ? 'row-warn' : '',
             'duty-row',
             selected ? 'duty-row-selected' : ''
         ].filter(Boolean).join(' ');
         const styles = [];
-        if (hasError) styles.push('background:#f8d7da;');
+        if (overDaily || overContinuous || overShift) styles.push('background:#f8d7da;');
         if (selected) styles.push('box-shadow:inset 3px 0 0 #0d6efd;background:#e7f1ff;');
         return `<tr class="${classes}" data-duty-id="${escapeHtml(duty.id)}" tabindex="0" role="button"
             aria-pressed="${selected ? 'true' : 'false'}" title="Select this duty to filter the runs below; click again to clear"
@@ -595,15 +594,10 @@ function dutiesTableHtml(report, selectedDutyId = null, route = null, validation
             <td>${escapeHtml(duty.runIds.join(', '))}</td>
             <td title="From when the driver is on duty">${clockLabel(duty.startMinute)}</td>
             <td>${clockLabel(duty.endMinute)}</td>
-            <td>${Math.round(duty.drivingMin) + ' min'}</td>
-            <td>${Math.round(duty.longestContinuousMin || 0) + ' min'}</td>
-            <td>${Math.round(duty.shiftMin || 0) + ' min'}</td>
+            ${cell(daily, Math.round(duty.drivingMin) + ' min', 'Against the max daily driving limit (' + limits.maxDailyDrivingMin + ' min inside one shift; yellow within ' + limits.shiftToleranceMin + ' min tolerance)')}
+            ${cell(continuous, Math.round(duty.longestContinuousMin || 0) + ' min', 'Against the max continuous driving limit (' + limits.maxContinuousDrivingMin + ' min since a stand or lunch of 10 min or more; yellow within ' + limits.shiftToleranceMin + ' min tolerance)')}
+            ${cell(shift, Math.round(duty.shiftMin || 0) + ' min', 'Against the max shift limit (' + limits.maxShiftMin + ' min, lunch excluded; yellow within ' + limits.shiftToleranceMin + ' min tolerance)')}
             <td>${bits.join(' · ')}</td>
-            <td>${hasError
-                ? `<span style="color:#dc3545;font-weight:700;">⛔ ${escapeHtml(rowCodes(issue.findings, 'error'))}</span>`
-                : hasWarning
-                    ? `<span style="color:#856404;font-weight:700;">⚠️ ${escapeHtml(rowCodes(issue.findings, 'warning'))}</span>`
-                    : (issue ? '✅' : '—')}</td>
         </tr>`;
     }).join('');
     return `<div style="overflow-x:auto;"><table class="block-table">
@@ -618,7 +612,6 @@ function dutiesTableHtml(report, selectedDutyId = null, route = null, validation
             <th title="The longest stretch since a stand or lunch of 10 min or more, against the continuous-driving limit">Continuous</th>
             <th title="Shift time on duty, LUNCH EXCLUDED, against the max shift limit; yellow within the legal-exception tolerance">Shift</th>
             <th title="Lunches (chosen from real stands), special breaks, rests and driver changes">Lunch &amp; breaks</th>
-            <th title="The roster-first validator (shifts/): hard rules first, then where the breaks sit">Rules</th>
         </tr></thead>
         <tbody>${rows}</tbody>
     </table></div>`;
@@ -771,56 +764,152 @@ function runsTableHtml(report, selectedDutyId = null, openRunId = null, runLegFi
     </table>`;
 }
 
-// ── SHIFT RULES: the roster-first validator (`shifts/`) ─────────────────────
-// The plan above is still the engine's. The legality statement is not: every duty is mapped into the
-// validator's Segment model and judged against the hard rules first, then scored for where its
-// breaks sit. A hard error is red, a legal day with breaks in the peak is yellow, a clean day is
-// green. This replaces the old verdict/feasibility cascade that came from the planner.
-function validationHtml(extras) {
-    const v = extras.validation;
-    if (!v) return '';
-    if (v.error) {
-        return `<div class="hint small shift-validation shift-validation-error" style="color:#842029;background:#f8d7da;border:1px solid #f5c2c7;border-radius:5px;padding:6px 8px;margin-bottom:6px;">
-            ⛔ <b>The shift validator could not read this plan.</b> ${escapeHtml(String(v.error))}
-        </div>`;
-    }
-    const errors = [];
-    const warnings = [];
-    for (const entry of v.duties || []) {
-        for (const finding of entry.findings || []) {
-            (finding.severity === 'error' ? errors : warnings).push({ dutyId: entry.dutyId, ...finding });
-        }
-    }
-    const line = finding => `<li><b>${escapeHtml(String(finding.dutyId))}</b> · ${escapeHtml(finding.message)} `
-        + `<span class="dim">(${escapeHtml(finding.code)})</span></li>`;
-    const score = Number(v.score) || 0;
-    const peak = warnings.filter(finding => finding.code === 'BREAKS_IN_PEAK_PERIOD');
-    const other = warnings.filter(finding => finding.code !== 'BREAKS_IN_PEAK_PERIOD');
-    const scoreLine = `Break score <b>${score}</b> — ${Math.round(Number(v.offPeakBreakMinutes) || 0)} min off peak, `
-        + `${Math.round(Number(v.peakBreakMinutes) || 0)} min in peak.`;
-    if (errors.length) {
-        // Count the DUTIES, not the findings: one duty with three errors is one duty.
-        const errorDuties = new Set(errors.map(finding => finding.dutyId));
-        const rest = errors.length > 8 ? `<div class="dim">… and ${errors.length - 8} more.</div>` : '';
-        return `<div class="hint small shift-validation shift-validation-error" style="color:#842029;background:#f8d7da;border:1px solid #f5c2c7;border-radius:5px;padding:6px 8px;margin-bottom:6px;">
-            ⛔ <b>${plural(errorDuties.size, 'duty breaks', 'duties break')} the shift rules.</b>
-            <ul style="margin:4px 0 0 16px;padding:0;">${errors.slice(0, 8).map(line).join('')}</ul>${rest}
-        </div>`;
-    }
-    if (peak.length || score < 0) {
-        return `<div class="hint small shift-validation shift-validation-warning" style="color:#664d03;background:#fff3cd;border:1px solid #ffecb5;border-radius:5px;padding:6px 8px;margin-bottom:6px;">
-            ⚠️ <b>Legal, but the breaks sit in the busy hours.</b> ${scoreLine}
-            Move a break out of a peak period: the same day scores higher and the service keeps its drivers moving.
-            ${peak.length ? `<ul style="margin:4px 0 0 16px;padding:0;">${peak.slice(0, 6).map(line).join('')}</ul>` : ''}
-            ${other.length ? `<ul style="margin:2px 0 0 16px;padding:0;">${other.slice(0, 4).map(line).join('')}</ul>` : ''}
-        </div>`;
-    }
-    const otherList = other.length
-        ? `<ul style="margin:4px 0 0 16px;padding:0;">${other.slice(0, 6).map(line).join('')}</ul>`
+// A route with no relief point breaks a limit before every run, so one route can produce ninety
+// reasons. The first few are what a planner acts on; the rest stay one click away, counted, never
+// dropped. Nothing is filtered out of the plan — the table still names every forced stand.
+function foldableListHtml(items, limit = 8) {
+    const head = items.slice(0, limit).join('');
+    const rest = items.slice(limit);
+    const tail = rest.length ? `<li class="dim">… and ${rest.length} more, below.</li>` : '';
+    const fold = rest.length
+        ? `<details style="margin-top:4px;"><summary style="cursor:pointer;">Show the other ${rest.length}</summary>
+             <ul style="margin:4px 0 0 16px;padding:0;">${rest.join('')}</ul></details>`
         : '';
-    return `<div class="hint small shift-validation shift-validation-ok" style="color:#0f5132;background:#d1e7dd;border:1px solid #badbcc;border-radius:5px;padding:6px 8px;margin-bottom:6px;">
-        ✅ <b>Every duty is inside the shift rules.</b> ${scoreLine}${otherList}
-    </div>`;
+    return `<ul style="margin:4px 0 0 16px;padding:0;">${head}${tail}</ul>${fold}`;
+}
+
+function autoBreakHtml(report) {
+    if (!report) return '';
+    const meals = Number(report.autoBreaksPlaced) || 0;
+    const rests = Number(report.autoRestsPlaced) || 0;
+    if (!meals && !rests) return '';
+    const parts = [];
+    if (meals) {
+        parts.push('To meet the lunch and special-break rules the engine placed '
+            + plural(meals, 'stand', 'stands')
+            + ' and moved that run and the rest of its block later, so a driver can actually take them.');
+    }
+    if (rests) {
+        parts.push('To reset the continuous-driving clock before its limit the engine inserted '
+            + plural(rests, '10-minute stand', '10-minute stands')
+            + ' at an end stop between runs, moving that run and the rest of its block later.');
+    }
+    const shiftCuts = Number(report.shiftCuts) || 0;
+    if (shiftCuts) {
+        const window = report.shiftCutWindow;
+        // What the cut COSTS is the only thing that matters to a planner: the widest daytime gap it
+        // leaves at one stop. The run count stays in the report (`report.shiftCuts`) for the audit.
+        const head = report.daytimeHeadway;
+        parts.push('To bring the SHIFT clock under its limit without another vehicle the engine took '
+            + plural(shiftCuts, 'run', 'runs') + ' (' + (Number(report.shiftCutMin) || 0) + ' min of driving) out of the middle of the day'
+            + (window ? ` between ${clockLabel(window.fromMinute)} and ${clockLabel(window.toMinute)}` : '')
+            + (Array.isArray(report.shiftCutStops) && report.shiftCutStops.length
+                ? `, resting at ${report.shiftCutStops.join(', ')}` : '')
+            + '. The biggest daytime headway (10:00–16:00) is now '
+            + (head && head.minutes != null
+                ? `${head.minutes} min at ${head.stopId}, ${clockLabel(head.fromMinute)}→${clockLabel(head.toMinute)}`
+                : 'not measurable, because no stop has two departures in that window')
+            + ': that is a deliberate cut to the daytime service, not a violation, and the runs table shows it');
+    }
+    return '<div class="hint small" style="color:#664d03;background:#fff3cd;border:1px solid #ffecb5;border-radius:5px;padding:6px 8px;margin-bottom:6px;">'
+        + '🍽️ <b>This is a generated timetable (headway or fleet).</b> ' + parts.join(' ')
+        + ' The runs table below shows the moved times. '
+        + 'A <b>full timetable</b> is never edited this way: that mode only reports whether the schedule complies.'
+        + '</div>';
+}
+
+// ONE verdict, not a cascade. `feasibility` names the constraint that binds, keeps the other
+// breaches beside it, and lists the escapes in the order they should be tried — each one RE-PLANNED
+// by the engine, so an escape that does not actually clear the limit is marked rather than
+// recommended. The per-duty reasons stay below as the evidence for it, not as a second opinion.
+function escapeOutcomeHtml(escape) {
+    const after = escape.after;
+    const mark = escape.works === true ? '✅' : escape.works === false ? '❌' : '❔';
+    const cost = [];
+    if (after) {
+        cost.push(`drivers ${after.driversDelta >= 0 ? '+' : ''}${after.driversDelta}`);
+        cost.push(`buses ${after.vehiclesDelta >= 0 ? '+' : ''}${after.vehiclesDelta}`);
+    }
+    return `<li style="margin-bottom:4px;">${mark} <b>${escapeHtml(escape.label)}</b>
+        <span class="dim">(${escapeHtml(escape.cost)})</span>
+        — ${escapeHtml(escape.detail)}.
+        <span class="dim">${escapeHtml(String(escape.note || 'not re-planned'))}${cost.length ? ' · ' + escapeHtml(cost.join(', ')) : ''}.</span>
+    </li>`;
+}
+
+function feasibilityHtml(report) {
+    const f = report.feasibility;
+    if (!f || f.ok) return '';
+    const b = f.binding || {};
+    const also = Array.isArray(f.also) ? f.also : [];
+    const escapes = Array.isArray(f.escapes) ? f.escapes : [];
+    const alsoHtml = also.length
+        ? `<div style="margin-top:4px;">Also breached, but not the one to answer first: ${also.map(entry =>
+            `<b>${escapeHtml(entry.label)}</b> (${escapeHtml(String(entry.detail))})`).join('; ')}.</div>`
+        : '';
+    const escapesHtml = escapes.length
+        ? `<div style="margin-top:6px;"><b>What would clear it, cheapest first</b>
+             <span class="dim">(each one re-planned by the engine: ✅ clears the limit, ❌ re-planned and it does not)</span>
+             <ol style="margin:3px 0 0 18px;padding:0;">${escapes.map(escapeOutcomeHtml).join('')}</ol>
+             <div class="dim">Nothing above has been applied. An escape is a change for you to make in the
+             controls beside this panel; the plan below is still the one that breaks.</div></div>`
+        : `<div style="margin-top:6px;" class="dim">No escape is available inside this day: every one the engine
+            can try leaves the constraint where it is, so the answer is a different service, not a different wording.</div>`;
+    return `<div class="hint small" style="color:#842029;background:#f8d7da;border:1px solid #f5c2c7;border-radius:5px;padding:6px 8px;margin-bottom:6px;">
+            ⛔ <b>One constraint binds this day: ${escapeHtml(String(b.label || b.kind || 'the plan'))}.</b>
+            ${escapeHtml(String(b.detail || b.reason || ''))}
+            ${f.escapesVerified ? '' : '<span class="dim">(the escapes below were not re-planned)</span>'}
+            ${alsoHtml}
+            ${escapesHtml}
+        </div>`;
+}
+
+function verdictHtml(report) {
+    const notes = Array.isArray(report.verdict && report.verdict.notes) ? report.verdict.notes : [];
+    const noteList = notes.length
+        ? `<div style="margin-top:6px;"><b>What the engine had to do to keep the plan legal</b> (it cannot ask, so it
+             says what it did, even when the answer above is "inside these rules"):
+             ${foldableListHtml(notes.map(n => `<li>${escapeHtml(n)}</li>`))}</div>`
+        : '';
+    if (!report.runs.length) {
+        const reason = (report.violations[0] && report.violations[0].reason)
+            || report.verdict.reasons[0]
+            || 'the engine produced no runs for this route';
+        return `<div class="hint small" style="color:#842029;background:#f8d7da;border:1px solid #f5c2c7;border-radius:5px;padding:6px 8px;">
+                ⛔ <b>No plan can be built for this route.</b> ${escapeHtml(reason)}
+            </div>
+            <div class="hint small" style="margin-top:4px;">
+                This is a refusal, not an empty timetable: nothing here invents a departure, a turnaround or a
+                driver to have something to show. A route with no service is a route with no service.
+            </div>`;
+    }
+    if (report.ok && report.legalException) {
+        const exceptions = (report.exceptions || []).map(e => `<li>${escapeHtml(e.reason)}</li>`);
+        return `<div class="hint small" style="color:#664d03;background:#fff3cd;border:1px solid #ffecb5;border-radius:5px;padding:6px 8px;">
+                🟡 <b>The plan is legal only by using the legal exception.</b> Each duty below is inside the limit PLUS
+                the ${escapeHtml(String(report.rules.shiftToleranceMin))}-min tolerance, so it is flagged yellow, not red:
+                ${foldableListHtml(exceptions)}
+                ${noteList}
+                ${autoBreakHtml(report)}
+            </div>`;
+    }
+    if (report.ok) {
+        return `<div class="hint small" style="color:#0f5132;background:#d1e7dd;border:1px solid #badbcc;border-radius:5px;padding:6px 8px;">
+                ✅ <b>The engine covers this route inside these rules.</b> ${plural(report.runs.length, 'run', 'runs')} worked by
+                ${plural(report.blocks.length, 'block', 'blocks')} and ${plural(report.duties.length, 'duty', 'duties')}, with no violation.
+                ${noteList}
+                ${autoBreakHtml(report)}
+            </div>`;
+    }
+    const reasons = report.violations.map(v => `<li>${escapeHtml(v.reason)}</li>`);
+    return `${feasibilityHtml(report)}
+        <div class="hint small" style="color:#842029;background:#f8d7da;border:1px solid #f5c2c7;border-radius:5px;padding:6px 8px;">
+            ⚠️ <b>The plan below is the work that has to be done.</b> The per-duty reasons it breaks a limit are
+            listed with the minutes, so the size of the breach is visible:
+            ${foldableListHtml(reasons)}
+            ${noteList}
+            ${autoBreakHtml(report)}
+        </div>`;
 }
 
 function totalsHtml(report) {
@@ -894,28 +983,8 @@ function computeReport(draft, context, extras) {
             // clear the constraint is marked rather than recommended. One plan per escape.
             verifyEscapes: true
         });
-        // The plan is the engine's. The legality statement is the roster-first validator's: every
-        // duty is mapped to a contiguous Shift and judged against the rules in `shifts/`.
-        extras.validation = null;
-        try {
-            extras.validation = validateDutyReport(extras.report, {
-                legacyRules: extras.report.rules,
-                peaks: extras.report.basicPeakBands || [],
-                // A hand-authored stand (the split-shift break included) is judged with the duty it
-                // belongs to, so the panel's verdict follows the bar in real time.
-                stands: routeStands(draft, `${context.opKey}||${context.routeKey}`),
-                standsDutyId: extras.selectedDutyId
-            });
-        } catch (validationError) {
-            extras.validation = {
-                error: (validationError && validationError.message) || String(validationError),
-                duties: [], byId: {}, errorCount: 1, warningCount: 0, score: 0,
-                peakBreakMinutes: 0, offPeakBreakMinutes: 0
-            };
-        }
     } catch (e) {
         extras.error = (e && e.message) || String(e);
-        extras.validation = null;
     }
 }
 
@@ -1007,20 +1076,14 @@ function timelineHtml(draft, routeKey, context, extras) {
         mealMin: Number(ltRules.lunchMinMin) || 0,
         // …and the MOST a lunch may be painted: a longer stand is a stand with a meal inside it.
         mealMax: Number(ltRules.lunchMaxMin) || 0,
-        specialMin: Number(ltRules.specialBreakMin) || 0,
-        // The service's peak bands, so a break can be steered into the off-peak window the score
-        // rewards. They come from the same plan the headway table reads.
-        peaks: (report.basicPeakBands || []).map(band => ({
-            startMinute: Number(band.from), endMinute: Number(band.to)
-        }))
+        specialMin: Number(ltRules.specialBreakMin) || 0
     });
-    const blockBox = block => `<div class="tl-block ${block.kind === 'run' ? 'tl-run' : 'tl-rest'}${block.kind !== 'run' && block.inPeak === false ? ' off-peak-rest' : ''}${block.inPeak === true ? ' in-peak-rest' : ''}${block.kind === 'split' ? ' tl-split' : ''}" title="${escapeHtml(block.kind === 'run'
+    const blockBox = block => `<div title="${escapeHtml(block.kind === 'run'
         ? `${block.label} · ${block.spanText}${block.trimmed ? ' · shortened by the engine' : ''}`
         : `${block.label} at ${clockOf(block.start)}–${clockOf(block.start + block.minutes)}${block.fits ? '' : ' · does not fit the gap'}`)}"
         style="position:absolute;left:${block.leftPct.toFixed(3)}%;width:${block.widthPct.toFixed(3)}%;`
         + `top:${block.row === 0 ? '4px' : '30px'};height:${block.row === 0 ? '22px' : '18px'};`
         + `background:${block.colour};border-radius:3px;`
-        + (block.kind !== 'run' && block.inPeak === false ? 'box-shadow:0 0 0 2px #20c997 inset;' : '')
         + (block.kind === 'run' ? 'color:#fff;' : 'color:#1b1b1b;border:1px solid rgba(0,0,0,.25);')
         + `font-size:10px;line-height:${block.row === 0 ? '22px' : '18px'};overflow:hidden;white-space:nowrap;padding:0 3px;box-sizing:border-box;"
         >${block.widthPct > 4 ? escapeHtml(block.kind === 'run' ? (block.runId || '') : block.minutes + '′') : ''}</div>`;
@@ -1042,34 +1105,8 @@ function timelineHtml(draft, routeKey, context, extras) {
             >${block.widthPct > 4 ? escapeHtml(text) : ''}</div>`;
     };
     const bars = timeline.blocks.map(blockBox).join('');
-    // A split shift is AUTHORED here: the planner never invents one, so the button offers the
-    // largest gap between two runs, inserts a 60-min split-shift break and lets the validator say
-    // whether it is legal. The break's start and length are editable with the controls below.
-    const splitPoint = (() => {
-        const parts = duty.parts || [];
-        let best = null;
-        for (let i = 0; i + 1 < parts.length; i += 1) {
-            const at = Math.round(Number(parts[i].endMinute));
-            const gap = Math.round(Number(parts[i + 1].startMinute)) - at;
-            if (!best || gap > best.gap) best = { at, gap, stopId: parts[i].toStopId || '' };
-        }
-        return best;
-    })();
-    const alreadySplit = (timeline.blocks || []).some(block => block.kind === 'split');
-    const splitControl = splitPoint && !alreadySplit
-        ? `<div class="hint small" style="display:flex;gap:6px;align-items:center;margin:4px 0;flex-wrap:wrap;">
-            <span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:${TIMELINE_KIND.split.colour};"></span>
-            <b>Split this shift</b> — a separate break between two working parts.
-            <button class="mini-btn" data-tl="split" data-at="${splitPoint.at}" data-stop="${escapeHtml(splitPoint.stopId)}" data-minutes="60"
-                title="Insert a 60-min split-shift break at ${clockOf(splitPoint.at)}; the runs after it move later in your draft">⑃ Split at ${clockOf(splitPoint.at)}</button>
-            <span class="dim">it must start within 5 h of the shift start and last at most 3 h</span>
-        </div>` : '';
     const draftBars = timeline.draft.blocks.map(draftBox).join('');
     const stored = standsAreStored(draft, routeKey);
-    // Peak shading sits BEHIND the bars in both lanes, so a break that falls inside a peak is
-    // visible where it sits. A rest block outside a peak is outlined green by blockBox.
-    const peakShade = (timeline.peaks || []).map(peak => `<div class="tl-peak" title="Peak period ${clockOf(peak.start)}–${clockOf(peak.end)}"
-        style="position:absolute;top:0;bottom:0;left:${peak.leftPct.toFixed(3)}%;width:${peak.widthPct.toFixed(3)}%;background:rgba(220,53,69,.12);"></div>`).join('');
     const changed = timeline.draft.shiftedBy > 0 || timeline.draft.inserted > 0 || timeline.totals.manualMinutes > 0;
     // The stand controls sit BELOW the bar, not inside it: a 5-minute stand is under 1% of an
     // eighteen-hour day, and a button that narrow cannot be hit.
@@ -1080,7 +1117,7 @@ function timelineHtml(draft, routeKey, context, extras) {
     // WHAT a stand is, editable: a gap rest, a lunch or a special break. The engine's own kind is
     // shown when the planner has not chosen one; choosing one stores it with the length, so "add a
     // lunch here" survives a reload instead of being an unlabelled 45 minutes.
-    const kindChoices = ['stand', 'rest', 'lunch', 'special', 'split', 'shift-cut'];
+    const kindChoices = ['stand', 'rest', 'lunch', 'special', 'shift-cut'];
     const kindSelect = (block, at) => `<select data-tl-kind="${at}" data-at="${at}" data-stop="${escapeHtml(block.stopId || '')}" data-minutes="${block.requested}" title="What this stand is" style="font-size:11px;padding:1px 2px;">
         ${kindChoices.map(kind => `<option value="${kind}" ${block.kind === kind ? 'selected' : ''}>${escapeHtml(TIMELINE_KIND[kind].label)}</option>`).join('')}
     </select>`;
@@ -1093,11 +1130,6 @@ function timelineHtml(draft, routeKey, context, extras) {
             <span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:${block.colour};"></span>
             <b>${escapeHtml(clockOf(block.start))}–${escapeHtml(clockOf(block.start + block.minutes))}</b>
             ${kindSelect(block, at)}
-            ${block.kind === 'split' ? `<label class="hint small" style="display:inline-flex;gap:3px;align-items:center;"
-                title="Move the split-shift break; its length is set beside it and the second part starts when it ends">start
-                <input type="time" data-tl="move" data-at="${at}" data-stop="${escapeHtml(block.stopId || '')}"
-                    data-minutes="${block.requested}" value="${escapeHtml(clockOf(block.start))}"
-                    style="font-size:11px;padding:1px 2px;"></label>` : ''}
             <input type="number" data-tl="set" data-at="${at}" data-stop="${escapeHtml(block.stopId || '')}" data-kind="${escapeHtml(block.kind || '')}" value="${block.requested}"
                    min="0" max="180" step="5" style="width:56px;" title="Set exact minutes">
             <button class="mini-btn" ${attrs.replace('data-tl="grow"', 'data-tl="shrink5"')} title="Five minutes shorter">−5</button>
@@ -1173,9 +1205,7 @@ function timelineHtml(draft, routeKey, context, extras) {
         [TIMELINE_KIND.lunch.colour, 'lunch'],
         [TIMELINE_KIND.special.colour, 'special break'],
         [TIMELINE_KIND.stand.colour, 'stand / rest between parts'],
-        [TIMELINE_KIND['shift-cut'].colour, 'gap rest (a split-shift pause; the engine cuts one, or you add one)'],
-        [TIMELINE_KIND.split.colour, 'split-shift break'],
-        ['rgba(220,53,69,.18)', 'peak period (a break here scores worse)']
+        [TIMELINE_KIND['shift-cut'].colour, 'gap rest (a split-shift pause; the engine cuts one, or you add one)']
     ].map(([colour, label]) => `<span style="display:inline-flex;gap:4px;align-items:center;margin-right:10px;">
         <span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:${colour};"></span>${escapeHtml(label)}</span>`).join('');
     const warnings = (timeline.warnings.length || timeline.outside.length)
@@ -1191,17 +1221,16 @@ function timelineHtml(draft, routeKey, context, extras) {
         <div class="hint small">Every run is as wide as its travel time; the bar is clamped to the route's
         service span (${span ? escapeHtml(clockOf(span[0]) + '–' + clockOf(span[1])) : 'none declared'}).</div>
         <div class="hint small" style="margin:4px 0 0;"><b>The engine's plan</b> — what the timetable and the rules derive.</div>
-        <div style="position:relative;height:54px;border:1px solid #dee2e6;border-radius:4px;background:#f8f9fa;margin:2px 0 4px;">${peakShade}${bars}</div>
+        <div style="position:relative;height:54px;border:1px solid #dee2e6;border-radius:4px;background:#f8f9fa;margin:2px 0 4px;">${bars}</div>
         <div class="hint small" style="margin:4px 0 0;"><b>Your draft</b> — the stand lengths saved with this workspace${changed
             ? `; ${timeline.draft.shiftedBy > 0
                 ? `they move the later runs by up to ${timeline.draft.shiftedBy} min`
                 : 'they are not the engine\'s lengths'}`
             : ' (none set: this is the engine\'s plan, followed)'}.</div>
-        <div style="position:relative;height:54px;border:1px dashed #adb5bd;border-radius:4px;background:#fff;margin:2px 0 4px;">${peakShade}${draftBars}</div>
+        <div style="position:relative;height:54px;border:1px dashed #adb5bd;border-radius:4px;background:#fff;margin:2px 0 4px;">${draftBars}</div>
         <div class="hint small" style="margin:2px 0 4px;">${legend}</div>
         ${stands}${inserts}
-        ${splitControl}
-        ${stands || inserts || splitControl ? '' : '<div class="hint small">No stand between this duty\'s runs, so there is no gap to lengthen: the timetable leaves none.</div>'}
+        ${stands || inserts ? '' : '<div class="hint small">No stand between this duty\'s runs, so there is no gap to lengthen: the timetable leaves none.</div>'}
         ${warnings}
         <div class="hint small" style="margin:2px 0 4px;">
             Engine: <b>${timeline.totals.runMinutes}</b> min driven · <b>${timeline.totals.breakMinutes}</b> min stood ·
@@ -1221,16 +1250,10 @@ function planSectionHtml(context, extras, draft) {
     }
     const report = extras.report;
     if (!report) return '';
-    if (!report.runs.length) {
-        const reasons = (report.violations || []).map(v => `<li>${escapeHtml(v.reason)}</li>`).join('');
-        return `<div class="hint small" style="color:#842029;background:#f8d7da;border:1px solid #f5c2c7;border-radius:5px;padding:6px 8px;">
-                ⛔ <b>No plan can be built for this route.</b> The timetable or the fleet leaves no run inside these rules.
-                ${reasons ? `<ul style="margin:4px 0 0 16px;padding:0;">${reasons}</ul>` : ''}
-            </div>`;
-    }
-    return `${validationHtml(extras)}
+    if (!report.runs.length) return verdictHtml(report);
+    return `${verdictHtml(report)}
         <div class="metric-label" style="margin-top:8px;">Duties (drivers)</div>
-        ${dutiesTableHtml(report, extras.selectedDutyId, context.route, extras.validation)}
+        ${dutiesTableHtml(report, extras.selectedDutyId, context.route)}
         ${extras.selectedDutyId ? timelineHtml(draft, `${context.opKey}||${context.routeKey}`, context, extras) : ''}
         <div class="metric-label" style="margin-top:8px;">Runs (${plural(report.runs.length, 'departure', 'departures')})</div>
         <div style="overflow-x:auto;">${runsTableHtml(report, extras.selectedDutyId, extras.openRunId, extras.runLegFilter)}</div>`;
@@ -1366,7 +1389,7 @@ function renderDuties(draft, context, extras) {
         : '';
     const head = `<div class="capacity-head">
             <span class="capacity-title">Runs → blocks → duties</span>
-            <span class="pattern-badge dim" title="The plan below comes from shiftPlanner.js; the legality and the break score come from the validator in shifts/">engine</span>
+            <span class="pattern-badge dim" title="Every figure below comes from duties.js's own report">engine</span>
             ${dayType}
         </div>
         <div class="hint small" style="margin:2px 0 6px;">
@@ -1418,7 +1441,7 @@ export function openDutyEditor(options = {}) {
         // Seeded from the workspace, written back by Save, so reopening the panel finds them.
         manualStands: stored.manualStands
     };
-    const extras = { report: null, error: null, validation: null, selectedDutyId: null, openRunId: null, runLegFilter: 'all' };
+    const extras = { report: null, error: null, selectedDutyId: null, openRunId: null, runLegFilter: 'all' };
 
     function problems() {
         return ruleProblems(draft.values);
@@ -1481,25 +1504,6 @@ export function openDutyEditor(options = {}) {
                     minutes: current ? current.minutes : Math.max(1, Number(event.target.dataset.minutes) || 0),
                     stopId: current ? current.stopId : (event.target.dataset.stop || ''),
                     kind
-                });
-                paintLive(ui.body, draft, context, extras);
-            }
-            return;
-        }
-        // "Move the split-shift break" — a time input; the length stays, the parts re-time around it.
-        if (event.target.dataset && event.target.dataset.tl === 'move' && event.target.value) {
-            const from = Math.round(Number(event.target.dataset.at));
-            const [hours, mins] = String(event.target.value).split(':').map(Number);
-            if (Number.isFinite(hours) && Number.isFinite(mins)) {
-                const all = draft.manualStands || {};
-                const list = Array.isArray(all[routeKey]) ? all[routeKey] : [];
-                const current = list.find(stand => Math.round(Number(stand.atMinute)) === from) || null;
-                all[routeKey] = list.filter(stand => Math.round(Number(stand.atMinute)) !== from);
-                writeStand(draft, routeKey, {
-                    atMinute: hours * 60 + mins,
-                    minutes: current ? current.minutes : (Number(event.target.dataset.minutes) || 60),
-                    stopId: current ? current.stopId : (event.target.dataset.stop || ''),
-                    kind: 'split'
                 });
                 paintLive(ui.body, draft, context, extras);
             }
@@ -1620,16 +1624,6 @@ export function openDutyEditor(options = {}) {
             return;
         }
         const tlBtn = eventRow(event.target, '[data-tl]');
-        if (tlBtn && tlBtn.dataset.tl === 'split') {
-            writeStand(draft, routeKey, {
-                atMinute: Math.round(Number(tlBtn.dataset.at)),
-                minutes: Math.max(1, Number(tlBtn.dataset.minutes) || 60),
-                stopId: tlBtn.dataset.stop || '',
-                kind: 'split'
-            });
-            paintLive(ui.body, draft, context, extras);
-            return;
-        }
         if (tlBtn) {
             // A stand length changes the PLANNER'S lane and nothing else: no rule edit, no duty
             // rebuilt, no run re-timed by the engine. Save (the panel's own button) is what writes it

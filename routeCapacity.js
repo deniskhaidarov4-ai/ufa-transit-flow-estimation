@@ -24,7 +24,7 @@ import { findVehicle, resolveService } from './operatingModel.js';
 import { expandDepartures } from './serviceSchedule.js';
 import { buildRouteProfile } from './routeProfile.js';
 import { routeFleet } from './busKinematics.js';
-import { dutyReport } from './shiftPlanner.js';
+import { dutyReport } from './duties.js';
 import { buildTrack, routeRunClock } from './vehiclePositions.js';
 import { vehicleCapacities, assessLoad } from './demandLevels.js';
 import { DEFAULT_PERIODS } from './periods.js';

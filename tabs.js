@@ -56,7 +56,7 @@ import { validateObservations } from './loadValidation.js';
 import { mountAnimationPanel } from './animationPanel.js';
 import { simulationMinute } from './simulationClock.js';
 import { syncActiveEditors, mountedEditor } from './tabEditors.js';
-import { dutyReport } from './shiftPlanner.js';
+import { dutyReport } from './duties.js';
 
 export const TABS = ['map', 'routes', 'stops', 'vehicles', 'places', 'stats', 'calibration', 'demandDistribution'];
 

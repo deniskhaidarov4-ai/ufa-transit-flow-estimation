@@ -16,7 +16,7 @@
 import { state } from './state.js';
 import { normalizeService, serviceStats, validateService, expectedWaitMinutes, MIN_HEADWAY_MIN, expandDepartures, fleetHeadwayMinutes, basicPlan, basicWallMinutes } from './serviceSchedule.js';
 import { routeFleet } from './busKinematics.js';
-import { dutyReport } from './shiftPlanner.js';
+import { dutyReport } from './duties.js';
 import { routeCycleMinutes, serviceDayWindow } from './vehiclePositions.js';
 import { routeDwell, describeDwell, setStopDwell, DEFAULT_DWELL_MINUTES, MAX_DWELL_MINUTES, stopsMarkedAsEnd } from './stopDwell.js';
 import { SLOT_MINUTES, MINUTES_PER_DAY, timeToMinutes, minutesToTime, clockOfDay, DEFAULT_FLAT_WINDOW } from './demandProfiles.js';

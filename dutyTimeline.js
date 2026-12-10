@@ -35,9 +35,6 @@ export const TIMELINE_KIND = Object.freeze({
     lunch: { label: 'lunch', colour: '#dc3545' },
     special: { label: 'special break', colour: '#fd7e14' },
     rest: { label: 'rest between parts', colour: '#c98a1b' },
-    // A split-shift break is a long rest between the two parts of one working day. It is not an
-    // ordinary stand and not a meal, so it gets its own colour (the `shifts/` SegmentKind).
-    split: { label: 'split-shift break', colour: '#0dcaf0' },
     stand: { label: 'stand', colour: '#c98a1b' },
     'shift-cut': { label: 'gap rest', colour: '#6f42c1' },
     // Non-revenue: the bus going between the depot and the route. Not a cut, not a passenger leg.
@@ -76,12 +73,9 @@ function clockText(minute) {
  *                        stored stand lengths, keyed by the minute the stand begins. 0 means "take it
  *                        out"; a key at a minute where two runs leave no gap INSERTS a stand there.
  *                        `kind` ('rest' | 'lunch' | 'special') re-labels the stand the planner chose;
- *   runs                 optional map/array of the report's runs, for the trip index;
- *   peaks                [{ startMinute, endMinute }] — the service's peak periods. Each stand and
- *                        break block is marked `inPeak`, and the bar returns clipped `peaks` geometry
- *                        so the panel can shade them and encourage off-peak breaks.
+ *   runs                 optional map/array of the report's runs, for the trip index.
  *
- * Returns { start, end, spanStart, spanEnd, blocks, draft, totals, draftTotals, outside, peaks, warnings }.
+ * Returns { start, end, spanStart, spanEnd, blocks, draft, totals, draftTotals, outside, warnings }.
  */
 export function buildDutyTimeline(duty, options = {}) {
     const spanStart = Number.isFinite(Number(options.spanStart)) ? Math.round(Number(options.spanStart)) : null;
@@ -450,26 +444,6 @@ export function buildDutyTimeline(duty, options = {}) {
             + '-min stand is painted as a ' + mealMax + '-min lunch and the rest of it as a stand');
     }
 
-    // PEAK PERIODS (shifts/ library). The bar shades them, and every rest block says whether it sits
-    // inside one, so the panel can push a break into the off-peak window the score rewards.
-    const peakBands = (Array.isArray(options.peaks) ? options.peaks : [])
-        .map(peak => ({
-            start: Math.max(start, num(peak.startMinute)),
-            end: Math.min(end, num(peak.endMinute))
-        }))
-        .filter(peak => peak.end > peak.start)
-        .map(peak => ({
-            ...peak,
-            leftPct: pct(peak.start),
-            widthPct: Math.max(0.4, ((peak.end - peak.start) / window) * 100)
-        }));
-    const markPeak = (list) => list.map(block => ({
-        ...block,
-        inPeak: block.kind === 'run'
-            ? false
-            : peakBands.some(peak => block.start < peak.end && block.end > peak.start)
-    }));
-
     const totalsOf = (blocks) => {
         const runMinutes = blocks.filter(b => b.kind === 'run').reduce((sum, b) => sum + b.minutes, 0);
         const breakBlocks = blocks.filter(b => b.kind !== 'run');
@@ -485,9 +459,8 @@ export function buildDutyTimeline(duty, options = {}) {
         end,
         spanStart,
         spanEnd,
-        blocks: markPeak(engineOut),
-        draft: { blocks: markPeak(draftOut), shiftedBy: shift, inserted },
-        peaks: peakBands,
+        blocks: engineOut,
+        draft: { blocks: draftOut, shiftedBy: shift, inserted },
         outside,
         warnings,
         totals: {
