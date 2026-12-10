@@ -147,6 +147,30 @@ check('a long stand hosts a 2 h meal, not the whole stand', () => {
     return '182-min stand -> 2 h meal + 62-min break';
 });
 
+check('the shift the rules judge is the one the table prints', () => {
+    // The library measures the shift from its first segment to its last, so a long stand sits inside
+    // it. The planner's SHIFT column — and `maxShiftMin` — excludes a lunch and a stand between
+    // parts. The panel printed both, so a 559-min row was headed by a 14 h 10 min verdict.
+    const duty = {
+        id: 'D-CLOCK',
+        parts: [
+            { runId: 'R1', startMinute: 420, endMinute: 600 },
+            { runId: 'R2', startMinute: 1080, endMinute: 1290 }
+        ],
+        lunches: [{ atMinute: 1080, minutes: 45 }],
+        breaks: [], rests: [],
+        shiftMin: 559
+    };
+    const summary = validateDutyReport({ runs: [], duties: [duty], basicPeakBands: [] }, {});
+    const entry = summary.duties[0];
+    assert.equal(entry.metrics.shiftMinutes, 559, 'the metric is the planner clock');
+    assert.ok(!entry.findings.some(f => f.code === 'SHIFT_TOO_LONG'),
+        'a 559-min shift clock must not be judged as 14 h 30 min: '
+        + entry.findings.map(f => f.code).join(', '));
+    assert.equal(entry.valid, true, entry.findings.map(f => f.message).join(' | '));
+    return 'shift clock 559 min, wall span 870 min, no SHIFT_TOO_LONG';
+});
+
 check('an ordinary rest between runs is a break, never a split shift', () => {
     const duty = {
         id: 'D-REST',

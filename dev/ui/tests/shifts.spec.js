@@ -176,6 +176,8 @@ test('a split break that starts too late is a SPLIT_SHIFT_BREAK_TOO_LATE error',
   const panel = page.locator('.shift-validation');
   await expect(panel).toHaveClass(/shift-validation-error/);
   await expect(panel).toContainText('SPLIT_SHIFT_BREAK_TOO_LATE');
+  // The banner counts DUTIES, not findings: one duty with several errors is one duty.
+  await expect(panel).toContainText('1 duty breaks the shift rules');
 });
 
 test('the legacy harness runs with zero failures', async ({ page }) => {

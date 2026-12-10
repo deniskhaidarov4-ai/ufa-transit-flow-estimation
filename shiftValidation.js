@@ -289,7 +289,9 @@ export function validateDuty(duty, options = {}) {
     });
     const peaks = Array.isArray(options.peakPeriods) ? options.peakPeriods : [];
     const day = peaks.length ? { shift, context: { peakPeriods: peaks } } : { shift };
-    return { shift, result: validateShift(day, rules) };
+    const result = validateShift(day, rules);
+    applyShiftClock(result, duty, rules);
+    return { shift, result };
 }
 
 /**
@@ -361,6 +363,39 @@ export function validateDutyReport(report, options = {}) {
         offPeakBreakMinutes,
         valid: errorCount === 0
     };
+}
+
+/** `14 h 10 min` / `45 min` — the same units the library uses in its messages. */
+function formatShift(minutes) {
+    const value = Math.max(0, Math.round(Number(minutes) || 0));
+    const hours = Math.floor(value / 60);
+    const rest = value % 60;
+    if (!hours) return `${rest} min`;
+    return rest ? `${hours} h ${rest} min` : `${hours} h`;
+}
+
+/**
+ * The library measures a shift from its first segment to its last, so every stand is inside it. The
+ * planner's SHIFT column (and its `maxShiftMin` rule) uses the SHIFT CLOCK instead: a lunch and a
+ * long stand between parts are not shift time. The same panel printed both figures — "the shift
+ * lasts 14 h 10 min" above a row that said 559 min — so the verdict now uses the planner's own
+ * clock, which is the one the table shows and the one the rules are written against.
+ */
+function applyShiftClock(result, duty, rules) {
+    const shiftMin = Math.round(Number(duty && duty.shiftMin));
+    if (!Number.isFinite(shiftMin) || shiftMin <= 0 || !result || !result.metrics) return;
+    result.metrics.shiftMinutes = shiftMin;
+    const index = (result.findings || []).findIndex(finding => finding.code === 'SHIFT_TOO_LONG');
+    if (index < 0) return;
+    if (shiftMin <= rules.maxShiftMinutes) {
+        result.findings.splice(index, 1);
+    } else {
+        const finding = result.findings[index];
+        finding.actual = shiftMin;
+        finding.message = `The shift lasts ${formatShift(shiftMin)}; the limit is `
+            + `${formatShift(rules.maxShiftMinutes)}.`;
+    }
+    result.valid = result.findings.every(finding => finding.severity !== 'error');
 }
 
 /** The roster-level score the panel quotes. Same numbers, named for the caller's question. */

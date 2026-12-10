@@ -789,9 +789,11 @@ function validationHtml(extras) {
     const scoreLine = `Break score <b>${score}</b> — ${Math.round(Number(v.offPeakBreakMinutes) || 0)} min off peak, `
         + `${Math.round(Number(v.peakBreakMinutes) || 0)} min in peak.`;
     if (errors.length) {
+        // Count the DUTIES, not the findings: one duty with three errors is one duty.
+        const errorDuties = new Set(errors.map(finding => finding.dutyId));
         const rest = errors.length > 8 ? `<div class="dim">… and ${errors.length - 8} more.</div>` : '';
         return `<div class="hint small shift-validation shift-validation-error" style="color:#842029;background:#f8d7da;border:1px solid #f5c2c7;border-radius:5px;padding:6px 8px;margin-bottom:6px;">
-            ⛔ <b>${plural(errors.length, 'duty breaks', 'duties break')} the shift rules.</b>
+            ⛔ <b>${plural(errorDuties.size, 'duty breaks', 'duties break')} the shift rules.</b>
             <ul style="margin:4px 0 0 16px;padding:0;">${errors.slice(0, 8).map(line).join('')}</ul>${rest}
         </div>`;
     }
