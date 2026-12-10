@@ -31,7 +31,7 @@ registerHooks(await import('../cdnstub.mjs'));
 
 const { state } = await import('../../state.js');
 const { applyHydratedWorkspace } = await import('../../hydration.js');
-const { dutyReport, DEFAULT_DUTY_RULES } = await import('../../duties.js');
+const { dutyReport, DEFAULT_DUTY_RULES } = await import('../../shiftPlanner.js');
 
 const results = [];
 function check(name, fn) {

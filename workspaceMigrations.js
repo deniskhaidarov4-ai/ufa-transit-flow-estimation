@@ -46,7 +46,7 @@ import { normalizeSegmentTimes } from './segmentTimes.js';
 import { normalizeFareCollection } from './dwellModel.js';
 import { normalizeStopDwell, endStopIds } from './stopDwell.js';
 import { normalizeObservations } from './observations.js';
-import { normalizeRules } from './duties.js';
+import { normalizeRules } from './shiftPlanner.js';
 import { MAX_START_BOUNDARIES, MAX_END_BOUNDARIES } from './serviceSchedule.js';
 import { normalizeScenarioBase, normalizeScenarios, normalizeScenarioBar, normalizeScenarioStatsBase } from './scenarioStore.js';
 
@@ -359,7 +359,7 @@ const PAYLOAD_MIGRATIONS = {
         const rules = payload.dutyRules;
         const map = rules && typeof rules === 'object' && !Array.isArray(rules) ? rules.manualStands : null;
         if (!map || typeof map !== 'object' || Array.isArray(map)) return payload;
-        const kinds = new Set(['stand', 'rest', 'lunch', 'special']);
+        const kinds = new Set(['stand', 'rest', 'lunch', 'special', 'split']);
         for (const key of Object.keys(map)) {
             if (!Array.isArray(map[key])) { delete map[key]; continue; }
             const clean = [];
@@ -946,7 +946,7 @@ function normalizeRouteStopDwell(payload) {
 
 // The planner's stand lengths, per route. Empty means "never touched", and an absent route key is
 // the same thing — so a workspace that never opened the timeline saves no extra bytes.
-const MANUAL_STAND_KINDS = new Set(['stand', 'rest', 'lunch', 'special']);
+const MANUAL_STAND_KINDS = new Set(['stand', 'rest', 'lunch', 'special', 'split']);
 
 function manualStandsForSave(raw) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};

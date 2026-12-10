@@ -137,7 +137,8 @@ import { openVehicleEditor } from './vehicleEditor.js';
 import { openObservationEditor } from './observationEditor.js';
 import { openDutyEditor, runLegOptions, runsForLeg } from './dutyEditor.js';
 import * as dutyModule from './dutyEditor.js';
-import { dutyReport, normalizeRules, DEFAULT_DUTY_RULES } from './duties.js';
+import { dutyReport, normalizeRules, DEFAULT_DUTY_RULES } from './shiftPlanner.js';
+import { mapLegacyToShift, validateDutyReport } from './shiftValidation.js';
 import { observationKey, normalizeObservation, normalizeObservations, listObservations,
          coverage, routeLegs, validateObservation } from './observations.js';
 import { hasSaveHandler } from './persistence.js';
@@ -6462,6 +6463,53 @@ check('duties', 'Basic deals whole departures to exactly the vehicles asked for,
     }
 });
 
+check('shift validation', 'a planner duty maps to a contiguous Shift and the new validator judges it', () => {
+    const duty = {
+        id: 'VD1',
+        parts: [
+            { runId: 'VR1', startMinute: 420, endMinute: 600, fromStopId: 'a', toStopId: 'c' },
+            { runId: 'VR2', startMinute: 750, endMinute: 900, fromStopId: 'c', toStopId: 'a' }
+        ],
+        lunches: [{ atMinute: 600, minutes: 45, afterStopId: 'c' }],
+        breaks: [],
+        rests: [{ atMinute: 645, minutes: 90, afterStopId: 'c', kind: 'rest' }]
+    };
+    const runs = [{ id: 'VR1', driveMinutes: 120 }, { id: 'VR2', driveMinutes: 150 }];
+    const shift = mapLegacyToShift(duty, { runs });
+    assert(shift.segments.length >= 4, 'the mapper must produce segments, got ' + shift.segments.length);
+    for (let i = 1; i < shift.segments.length; i++) {
+        assert(shift.segments[i].start === shift.segments[i - 1].end,
+            'the mapped segments must be contiguous at ' + i);
+    }
+    const summary = validateDutyReport({ runs, duties: [duty], basicPeakBands: [] },
+        { legacyRules: { allow12hUrban: true, maxShiftMin: 720 } });
+    assert(summary.valid, 'the split duty must be legal, got '
+        + summary.duties[0].findings.map(f => f.code).join(', '));
+    return 'contiguous · one valid split duty';
+});
+
+check('shift scoring', 'the same duty scores higher when its breaks sit outside the peak', () => {
+    const duty = {
+        id: 'VD2',
+        parts: [
+            { runId: 'VR1', startMinute: 420, endMinute: 600, fromStopId: 'a', toStopId: 'c' },
+            { runId: 'VR2', startMinute: 750, endMinute: 900, fromStopId: 'c', toStopId: 'a' }
+        ],
+        lunches: [{ atMinute: 600, minutes: 45 }],
+        breaks: [], rests: []
+    };
+    const runs = [{ id: 'VR1', driveMinutes: 120 }, { id: 'VR2', driveMinutes: 150 }];
+    const inside = validateDutyReport({ runs, duties: [duty], basicPeakBands: [{ from: 420, to: 645 }] },
+        { legacyRules: { allow12hUrban: true } });
+    const outside = validateDutyReport({ runs, duties: [duty], basicPeakBands: [{ from: 960, to: 1020 }] },
+        { legacyRules: { allow12hUrban: true } });
+    assert(inside.score < outside.score, 'an off-peak lunch must score higher: '
+        + inside.score + ' vs ' + outside.score);
+    assert(inside.duties[0].findings.some(f => f.code === 'BREAKS_IN_PEAK_PERIOD'),
+        'a lunch in the peak must raise the warning');
+    return 'off-peak scores higher · peak warning raised';
+});
+
 // ── 2.5.0: the modal itself ────────────────────────────────────────
 // The modal drives `state`, so the fixture is snapshotted and restored. A-B-C-B-A with ten-minute
 // links: four departures 45 minutes apart, 40 minutes of driving and 5 minutes of standing at the
@@ -6920,7 +6968,8 @@ check('duties', 'a legal route shows the runs, blocks and duties the engine buil
         const text = dutyModalText();
         for (const run of report.runs) assert(text.includes(run.id), `run ${run.id} is missing from the table`);
         assert(text.includes(duty.block) && text.includes(duty.id), 'the block and duty ids must be on screen');
-        assert(/covers this route inside these rules/i.test(text), 'a legal plan must say so');
+        // The legality statement is the roster-first validator's now, not the planner's verdict.
+        assert(/inside the shift rules/i.test(text), 'a legal plan must say so: the validator panel is missing');
         // Runs are numbered in departure order, and the distance is the route profile's own link
         // lengths summed over the runs the DRIVER works, not the whole block.
         assert(report.runs.map((run) => run.id).join(',') === 'R1,R2,R3,R4,R5,R6,R7,R8',

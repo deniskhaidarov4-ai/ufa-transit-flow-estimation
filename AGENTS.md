@@ -32,6 +32,13 @@ resolve. Where history and this file disagree, this file wins.
 
 ## Current state (2026-12-02)
 
+> 2026-12-10: `duties.js` is now **`shiftPlanner.js`** (planning only). Legality and the off-peak
+> break score come from the roster-first library in **`shifts/`** (TypeScript, compiled to
+> `shifts/dist`, reached through `shiftValidation.js`). The Shifts panel shows those findings; the
+> planner's own verdict/feasibility UI is gone. A split shift can be AUTHORED on the bar (Split
+> this shift), and the panel is checked headlessly: `cd dev/ui && npm test` runs Playwright against
+> `dev/serve.mjs` and also runs `devtests.html`.
+
 | Where | Commit | Schema |
 |---|---|---|
 | Production Space | `951e18e` | 24 |

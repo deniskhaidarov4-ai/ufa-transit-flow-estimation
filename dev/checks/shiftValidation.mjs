@@ -1,0 +1,192 @@
+// shiftValidation.mjs — the bridge from the planner's duty report to the `shifts/` validator.
+//
+//     node --import ./dev/register.mjs dev/checks/shiftValidation.mjs
+//
+// The fixtures are fabricated here: a small duty with two driving parts, a lunch and a split-shift
+// break. Nothing is written to a workspace.
+
+import '../env.mjs';
+import assert from 'node:assert/strict';
+
+const {
+    mapLegacyToShift, shiftRulesFromDutyRules, validateDutyReport, scoreRoster, minutesToIso
+} = await import('../../shiftValidation.js');
+const { validateShift } = await import('../../shifts/dist/index.js');
+const { buildDutyTimeline } = await import('../../dutyTimeline.js');
+const { state } = await import('../../state.js');
+const { dutyReport } = await import('../../shiftPlanner.js');
+
+const results = [];
+function check(name, fn) {
+    try {
+        const note = fn();
+        results.push({ name, ok: true });
+        console.log(`  ok    ${name}${note ? '  — ' + note : ''}`);
+    } catch (error) {
+        results.push({ name, ok: false });
+        console.error(`  FAIL  ${name}\n        ${error.message}`);
+    }
+}
+
+// 07:00-10:00 the first part (2 h driving), 10:00-10:45 lunch, 10:45-12:15 the split-shift
+// break, then the second part 12:30-15:00 (2.5 h driving). Every minute between is otherWork.
+const DUTY = {
+    id: 'D1',
+    parts: [
+        { runId: 'R1', startMinute: 420, endMinute: 600, fromStopId: 'sA', toStopId: 'sB' },
+        { runId: 'R2', startMinute: 750, endMinute: 900, fromStopId: 'sB', toStopId: 'sA' }
+    ],
+    lunches: [{ atMinute: 600, minutes: 45, afterStopId: 'sB' }],
+    breaks: [],
+    rests: [{ atMinute: 645, minutes: 90, afterStopId: 'sB', kind: 'rest' }]
+};
+const RUNS = [
+    { id: 'R1', driveMinutes: 120 },
+    { id: 'R2', driveMinutes: 150 }
+];
+const LEGAL_RULES = { allow12hUrban: true, maxShiftMin: 720 };
+
+check('the mapper returns ordered, contiguous, half-open segments', () => {
+    const shift = mapLegacyToShift(DUTY, { runs: RUNS });
+    assert.ok(shift.segments.length >= 4, `segments ${shift.segments.length}`);
+    for (let i = 1; i < shift.segments.length; i += 1) {
+        assert.equal(shift.segments[i].start, shift.segments[i - 1].end,
+            `segment ${i} must start where ${i - 1} ends`);
+        assert.ok(Date.parse(shift.segments[i].end) > Date.parse(shift.segments[i].start),
+            `segment ${i} must have a positive length`);
+    }
+    const kinds = shift.segments.map(segment => segment.kind);
+    assert.ok(kinds.includes('driving'), kinds.join(','));
+    assert.ok(kinds.includes('meal'), kinds.join(','));
+    assert.ok(kinds.includes('splitShiftBreak'), kinds.join(','));
+    assert.ok(kinds.includes('otherWork'), 'every uncovered minute is otherWork');
+    return `${shift.segments.length} segments`;
+});
+
+check('an empty duty is mapped, and the validator reports SHIFT_EMPTY instead of throwing', () => {
+    const shift = mapLegacyToShift({ id: 'D0', parts: [] }, {});
+    assert.deepEqual(shift.segments, []);
+    const result = validateShift({ shift });
+    assert.equal(result.valid, false);
+    assert.equal(result.findings[0].code, 'SHIFT_EMPTY');
+});
+
+check('the workspace rules are mapped field by field, with the 12-hour opt-in as the ceiling', () => {
+    const base = shiftRulesFromDutyRules({});
+    assert.equal(base.maxShiftMinutes, 600);
+    assert.equal(base.maxDrivingMinutes, 540);
+    assert.equal(base.drivingBreak.triggerAfterDrivingMinutes, 270);
+    const opted = shiftRulesFromDutyRules({ allow12hUrban: true, maxShiftMin: 720 });
+    assert.equal(opted.maxShiftMinutes, 720);
+    const custom = shiftRulesFromDutyRules({ maxShiftMin: 480, specialBreakMin: 30, lunchMinMin: 20 });
+    assert.equal(custom.maxShiftMinutes, 480);
+    assert.equal(custom.drivingBreak.totalMinutes, 30);
+    assert.equal(custom.mealBreak.minMinutes, 20);
+    return 'opt-in ceiling respected';
+});
+
+check('a split shift is legal, and its long rest is read as the split-shift break', () => {
+    const report = { runs: RUNS, duties: [DUTY], basicPeakBands: [] };
+    const summary = validateDutyReport(report, { legacyRules: LEGAL_RULES });
+    const entry = summary.byId.D1;
+    assert.equal(summary.valid, true, entry.findings.map(f => f.code + ': ' + f.message).join(' | '));
+    assert.equal(entry.metrics.splitShiftBreakMinutes, 90);
+    assert.equal(entry.metrics.drivingMinutes, 270);
+    assert.equal(entry.metrics.mealMinutes, 45);
+    return `valid, ${entry.metrics.splitShiftBreakMinutes} min split break`;
+});
+
+check('breaks in the peak lose the score, and the warning names the duty', () => {
+    const peaks = [{ from: 420, to: 645 }];
+    const inside = validateDutyReport({ runs: RUNS, duties: [DUTY], basicPeakBands: peaks },
+        { legacyRules: LEGAL_RULES });
+    // Peaks after the whole duty: the same rests are now all off peak.
+    const outside = validateDutyReport({ runs: RUNS, duties: [DUTY], basicPeakBands: [{ from: 900, to: 960 }] },
+        { legacyRules: LEGAL_RULES });
+    assert.ok(inside.score < outside.score, `${inside.score} must be below ${outside.score}`);
+    assert.ok(inside.byId.D1.findings.some(f => f.code === 'BREAKS_IN_PEAK_PERIOD'));
+    assert.ok(!outside.byId.D1.findings.some(f => f.code === 'BREAKS_IN_PEAK_PERIOD'));
+    return `${inside.score} vs ${outside.score}`;
+});
+
+check('scoreRoster returns the same totals the panel prints', () => {
+    const report = { runs: RUNS, duties: [DUTY], basicPeakBands: [] };
+    const summary = validateDutyReport(report, { legacyRules: LEGAL_RULES });
+    const score = scoreRoster(report, { legacyRules: LEGAL_RULES });
+    assert.equal(score.score, summary.score);
+    assert.equal(score.peakBreakMinutes, summary.peakBreakMinutes);
+    assert.equal(score.offPeakBreakMinutes, summary.offPeakBreakMinutes);
+});
+
+check('the timeline shades the peak and marks an off-peak rest', () => {
+    const duty = {
+        id: 'D9',
+        parts: [
+            { runId: 'R1', startMinute: 420, endMinute: 510, fromStopId: 'sA', toStopId: 'sB' },
+            { runId: 'R2', startMinute: 600, endMinute: 690, fromStopId: 'sB', toStopId: 'sA' }
+        ],
+        lunches: [{ atMinute: 510, minutes: 45 }],
+        // The planner's own report lists a lunch in BOTH lists: `lunches` for the meal rule and
+        // `breaks` for the bar. The timeline reads `breaks` for what to draw.
+        breaks: [{ atMinute: 510, minutes: 45, kind: 'lunch' }],
+        rests: []
+    };
+    const timeline = buildDutyTimeline(duty, {
+        spanStart: 420, spanEnd: 690, runs: RUNS,
+        peaks: [{ startMinute: 420, endMinute: 510 }]
+    });
+    assert.equal(timeline.peaks.length, 1, 'one peak band is drawn');
+    const meal = timeline.blocks.find(block => block.kind === 'lunch');
+    assert.ok(meal, 'the lunch is drawn');
+    assert.equal(meal.inPeak, false, 'the 08:30 lunch is outside the 07:00-08:30 peak');
+    const run = timeline.blocks.find(block => block.kind === 'run');
+    assert.equal(run.inPeak, false, 'a run is never counted as a break in the peak');
+    const draftMeal = timeline.draft.blocks.find(block => block.kind === 'lunch');
+    assert.ok(draftMeal && draftMeal.inPeak === false, 'the draft lane carries the same mark');
+    return `${timeline.peaks.length} peak band`;
+});
+
+check('minutes map to ISO on one fixed day, including past midnight', () => {
+    assert.equal(minutesToIso(420), '2026-01-05T07:00:00.000Z');
+    assert.equal(minutesToIso(1500), '2026-01-06T01:00:00.000Z');
+});
+
+check('a REAL planner report maps duty for duty, with no unreadable duty', () => {
+    // The same fixture shape the planner checks use: A-B-A with typed link times, so the report's
+    // duties carry real parts, lunches, breaks and rests rather than hand-built ones.
+    const stops = state.stopDatabase;
+    const segmentTimes = state.segmentTimes;
+    state.stopDatabase = {
+        sA: { id: 'sA', name: 'A', lat: 54.70, lon: 55.90 },
+        sB: { id: 'sB', name: 'B', lat: 54.74, lon: 55.97 }
+    };
+    state.segmentTimes = { 'sA||sB': 32, 'sB||sA': 33 };
+    try {
+        const route = {
+            stopRefs: [{ id: 'sA', isEndStop: true }, { id: 'sB', isEndStop: true }, { id: 'sA', isEndStop: true }],
+            stopDwell: { sA: 10, sB: 0 },
+            speedKmH: 18,
+            startBoundaries: ['sA'],
+            endBoundaries: ['sA']
+        };
+        const service = { mode: 'headway', headwayMin: 100, span: [360, 1360], fleetSize: 2 };
+        const report = dutyReport(route, service, { reliefStops: ['sA'], shiftToleranceMin: 0 });
+        assert.ok(report.duties.length > 0, 'the fixture must plan at least one duty');
+        const summary = validateDutyReport(report, { peaks: report.basicPeakBands || [] });
+        assert.equal(summary.duties.length, report.duties.length, 'one validation entry per duty');
+        for (const entry of summary.duties) {
+            assert.ok(entry.metrics, `${entry.dutyId} must carry metrics`);
+            const codes = entry.findings.map(f => f.code);
+            assert.ok(!codes.includes('SHIFT_EMPTY'), `${entry.dutyId} mapped to an empty shift`);
+            assert.ok(!codes.includes('VALIDATION_FAILED'), `${entry.dutyId} could not be validated`);
+        }
+        return `${report.duties.length} duties mapped from the real report`;
+    } finally {
+        state.stopDatabase = stops;
+        state.segmentTimes = segmentTimes;
+    }
+});
+
+const failed = results.filter(entry => !entry.ok).length;
+console.log(`\n${results.length - failed}/${results.length} shift-validation checks passed`);
+if (failed) process.exit(1);

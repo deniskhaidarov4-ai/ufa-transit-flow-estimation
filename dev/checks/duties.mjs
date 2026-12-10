@@ -29,7 +29,7 @@ registerHooks(await import('../cdnstub.mjs'));
 
 const { state } = await import('../../state.js');
 const { applyHydratedWorkspace } = await import('../../hydration.js');
-const { assignBlocks, buildDuties, dutyReport, dutyRuleTable, normalizeRules, insertGeneratedResetStands, splitBlocksForRelief, cutRunsForShiftClock, headwayPicture, dealTripsToFleet, DEFAULT_DUTY_RULES } = await import('../../duties.js');
+const { assignBlocks, buildDuties, dutyReport, dutyRuleTable, normalizeRules, insertGeneratedResetStands, splitBlocksForRelief, cutRunsForShiftClock, headwayPicture, dealTripsToFleet, DEFAULT_DUTY_RULES } = await import('../../shiftPlanner.js');
 const { basicPlan, normalizeService, expandDepartures } = await import('../../serviceSchedule.js');
 
 const results = [];

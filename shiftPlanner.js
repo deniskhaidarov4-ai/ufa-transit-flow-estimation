@@ -1,4 +1,10 @@
-// duties.js — which bus works which run, and whether a driver can legally drive it.
+// shiftPlanner.js — the shift PLANNER: which bus works which run, and the day it threads.
+//
+// The old duties.js is gone. Its planning code moved here unchanged. Its job of JUDGING a duty is now
+// the roster-first library in `shifts/`, reached through `shiftValidation.js`: every duty is mapped
+// into the validator's Segment model and checked against the hard rules, then scored for breaks in
+// or out of the peak. Do not add a new legality rule here — a rule belongs in
+// `shifts/src/rules.ts`, and the Shifts panel reads that verdict.
 //
 // 2.5.0 asks two questions nothing else in the model answers: which VEHICLE works which run of a
 // route, and whether that work can be given to a DRIVER without breaking a limit. Nothing here
