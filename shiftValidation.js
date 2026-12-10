@@ -136,6 +136,12 @@ export function mapLegacyToShift(duty, options = {}) {
         return { start, end: start + length };
     };
 
+    let dayEnd = Number.NEGATIVE_INFINITY;
+    for (const part of parts) {
+        const end = Math.round(Number(part.endMinute));
+        if (Number.isFinite(end)) dayEnd = Math.max(dayEnd, end);
+    }
+
     for (const lunch of duty.lunches || []) {
         const window = standWindow(lunch && lunch.atMinute, lunch && lunch.minutes);
         if (window) add('meal', window.start, window.end);
@@ -145,9 +151,36 @@ export function mapLegacyToShift(duty, options = {}) {
         const window = standWindow(brk.atMinute, brk.minutes);
         if (window) add('break', window.start, window.end);
     }
-    for (const rest of duty.rests || []) {
-        const window = standWindow(rest && rest.atMinute, rest && rest.minutes);
-        if (!window) continue;
+
+    // A LONG STAND HOSTS A MEAL OF AT MOST `lunchMaxMin`, not the whole stand (the project's rule:
+    // "a longer stand hosts the meal for its first 120 min"). When the planner recorded no lunch at
+    // all, the validator falls back to the longest break and read a 3 h 02 min stand as a 3 h 02 min
+    // meal, which the rules then refused as MEAL_BREAK_TOO_LONG. Name the meal here instead: the
+    // first `mealMax` minutes, with the rest of the stand left as the break it is.
+    const restWindows = (duty.rests || [])
+        .map(rest => ({ rest, window: standWindow(rest && rest.atMinute, rest && rest.minutes) }))
+        .filter(entry => entry.window);
+    const mealMin = Math.max(1, Math.round(Number(options.mealMinMinutes) || 30));
+    const mealMax = Math.max(mealMin, Math.round(Number(options.mealMaxMinutes) || 120));
+    const mealAfter = Math.max(1, Math.round(Number(options.mealRequiredAfterMinutes) || 240));
+    let mealWindow = null;
+    if (!(duty.lunches || []).length
+        && Number.isFinite(dayEnd) && Number.isFinite(dayStart) && dayEnd - dayStart > mealAfter) {
+        const longest = restWindows
+            .filter(entry => !(entry.rest && entry.rest.kind === 'split'))
+            .filter(entry => entry.window.end - entry.window.start >= mealMin)
+            .sort((a, b) => (b.window.end - b.window.start) - (a.window.end - a.window.start))[0];
+        if (longest) mealWindow = longest.window;
+    }
+
+    for (const { rest, window } of restWindows) {
+        const length = window.end - window.start;
+        if (mealWindow && window.start === mealWindow.start && window.end === mealWindow.end) {
+            const meal = Math.min(length, mealMax);
+            add('meal', window.start, window.start + meal);
+            if (length > meal) add('break', window.start + meal, window.end);
+            continue;
+        }
         // The planner's `rests` are ordinary stands between runs (and its own shift-cut repair), not
         // a declared split shift. Only a rest the planner actually marked as a split, or a stand
         // authored in the bar, may make the day a split shift; counting every stand as one inflated
@@ -155,7 +188,6 @@ export function mapLegacyToShift(duty, options = {}) {
         // A stand of at least the 10-minute reset is a BREAK (it counts as a break part and can
         // stand in for a meal); a shorter turnaround keeps the driver on duty and is `otherWork`, so
         // it is not reported as a 5-min break part.
-        const length = window.end - window.start;
         const kind = rest && rest.kind === 'split' ? 'splitShiftBreak'
             : rest && rest.kind === 'shift-cut' ? 'break'
                 : length >= 10 ? 'break' : 'otherWork';
@@ -178,9 +210,10 @@ export function mapLegacyToShift(duty, options = {}) {
         cursor = piece.end;
     }
 
+    const mealFloor = Math.max(1, Math.round(Number(options.mealMinMinutes) || 30));
     let timeline = merged;
     for (const stand of authoredStands(options.stands)) {
-        timeline = insertAuthoredStand(timeline, stand);
+        timeline = insertAuthoredStand(timeline, stand, mealFloor);
     }
 
     return {
@@ -216,15 +249,19 @@ function authoredStands(raw) {
  * run in two. This is the draft lane's own arithmetic, so the verdict judges the bar the planner sees
  * instead of quietly trimming the stand away.
  */
-function insertAuthoredStand(list, stand) {
+function insertAuthoredStand(list, stand, mealFloor = 30) {
     const at = stand.at;
     const index = list.findIndex(piece => piece.start <= at && at < piece.end);
     if (index < 0) return list;
     const piece = list[index];
     // Idle time a stand may fill: an unused gap, or a rest the planner already left there (the
-    // authored stand replaces that rest, so the day does not grow). A meal is NOT overwritten.
+    // authored stand replaces that rest, so the day does not grow). A MEAL may be filled too, but
+    // only down to the shortest legal meal: a split break that eats the whole lunch would replace
+    // one finding with another.
     const idle = piece.kind === 'otherWork' || piece.kind === 'break';
-    const available = idle ? Math.max(0, piece.end - at) : 0;
+    const available = idle
+        ? Math.max(0, piece.end - at)
+        : piece.kind === 'meal' ? Math.max(0, piece.end - at - mealFloor) : 0;
     const overhang = Math.max(0, stand.minutes - available);
     const out = list.slice(0, index);
     if (piece.start < at) out.push({ kind: piece.kind, start: piece.start, end: at });
@@ -244,7 +281,12 @@ export function validateDuty(duty, options = {}) {
     const rules = options.rules && options.rules.maxShiftMinutes
         ? options.rules
         : shiftRulesFromDutyRules(options.legacyRules || {});
-    const shift = mapLegacyToShift(duty, options);
+    const shift = mapLegacyToShift(duty, {
+        ...options,
+        mealMinMinutes: rules.mealBreak.minMinutes,
+        mealMaxMinutes: rules.mealBreak.maxMinutes,
+        mealRequiredAfterMinutes: rules.mealBreak.requiredIfShiftExceedsMinutes
+    });
     const peaks = Array.isArray(options.peakPeriods) ? options.peakPeriods : [];
     const day = peaks.length ? { shift, context: { peakPeriods: peaks } } : { shift };
     return { shift, result: validateShift(day, rules) };

@@ -126,6 +126,27 @@ check('one stand of 10 min or more resets the continuous-driving clock', () => {
     return '28-min stand resets; 5-min pause does not';
 });
 
+check('a long stand hosts a 2 h meal, not the whole stand', () => {
+    // No lunch was recorded, so the longest break stands in for the meal. A 3 h 02 min gap rest must
+    // give a 2 h meal (lunchMaxMin) plus a break of the rest, not a 3 h 02 min meal that the rules
+    // reject as MEAL_BREAK_TOO_LONG.
+    const duty = {
+        id: 'D-LONG-STAND',
+        parts: [
+            { runId: 'R1', startMinute: 420, endMinute: 540 },
+            { runId: 'R2', startMinute: 722, endMinute: 840 }
+        ],
+        lunches: [], breaks: [],
+        rests: [{ atMinute: 722, minutes: 182, afterStopId: 'sB' }]
+    };
+    const summary = validateDutyReport({ runs: [], duties: [duty], basicPeakBands: [] }, {});
+    const entry = summary.duties[0];
+    assert.equal(entry.metrics.mealMinutes, 120, 'the meal is capped at lunchMaxMin');
+    assert.ok(!entry.findings.some(f => f.code === 'MEAL_BREAK_TOO_LONG'),
+        entry.findings.map(f => f.code).join(', '));
+    return '182-min stand -> 2 h meal + 62-min break';
+});
+
 check('an ordinary rest between runs is a break, never a split shift', () => {
     const duty = {
         id: 'D-REST',
@@ -140,7 +161,8 @@ check('an ordinary rest between runs is a break, never a split shift', () => {
     const summary = validateDutyReport({ runs: [], duties: [duty], basicPeakBands: [] }, {});
     assert.equal(summary.duties[0].metrics.splitShiftBreakMinutes, 0,
         'a 120-min rest must not declare a split shift');
-    assert.equal(summary.duties[0].metrics.drivingBreakMinutes, 120, 'the rest is a break');
+    // The day is over the meal line and no lunch was recorded, so the 120-min rest is the meal.
+    assert.equal(summary.duties[0].metrics.mealMinutes, 120, 'the rest hosts the meal');
 });
 
 check('a split shift is legal, and its long rest is read as the split-shift break', () => {
