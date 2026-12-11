@@ -39,6 +39,12 @@ import { openScheduleEditor } from './scheduleEditor.js';
 // render rows, so the browser cannot be frozen by a workspace that arrived from somewhere else.
 const MAX_RENDERED_ROWS = 400;
 
+function activeDayName() {
+    const list = Array.isArray(state.dayTypes) ? state.dayTypes : [];
+    const day = list.find(d => d && d.id === state.activeDayTypeId);
+    return day && day.name ? day.name : 'this day';
+}
+
 function routeEntries() {
     const out = [];
     for (const opKey of Object.keys(state.operators || {})) {
@@ -100,7 +106,7 @@ export function boundaryChoices(route) {
     const track = stopOffsetsOfRoute(route);
     const firstId = refs.length ? refs[0].id : null;
     const lastId = refs.length ? refs[refs.length - 1].id : null;
-    const ends = endStopIds(route).filter(id => id && track.stopIds.includes(id));
+    const ends = track ? endStopIds(route).filter(id => id && track.stopIds.includes(id)) : [];
     if (!track || track.stopIds.length < 2) {
         return { usable: false, firstId, lastId, startChoices: firstId ? [firstId] : [], endChoices: lastId ? [lastId] : [], endStopIds: ends, declared: [], stopIds: [], offsets: [] };
     }
@@ -250,6 +256,8 @@ function collectProblems(draft) {
         const spec = normalizeService({
             ...current.spec,
             mode: 'timetable',
+            // An all-days save writes the base, which never says "this day has no service".
+            noService: draft.saveScope === 'day' && current.noService === true,
             departures: got.records.map(record => record.minute),
             departureStarts: got.records.map(record => record.start),
             departureEnds: got.records.map(record => record.end)
@@ -299,14 +307,23 @@ function renderRows(current, choices) {
     return times.map((text, index) => {
         const startId = current.starts[index] || choices.firstId;
         const endId = current.ends[index] || choices.lastId;
-        const startOptions = startIds.map(id => option(id, startId, 'start')).join('');
+        // A run written from the duties may end at a stop that is not a declared ending boundary
+        // (the precise editor lets any stop be a point). Show it as it is instead of silently
+        // snapping the select to the first legal option: the data and the screen must agree.
+        let startOptions = startIds.map(id => option(id, startId, 'start')).join('');
+        if (!startIds.includes(startId)) {
+            startOptions += '<option value="' + escapeHtml(startId) + '" selected>' + escapeHtml(stopName(startId)) + ' (not a starting boundary)</option>';
+        }
         const startAt = choices.stopIds.indexOf(startId);
-        const endOptions = endIds.map(id => {
+        let endOptions = endIds.map(id => {
             const at = choices.stopIds.lastIndexOf(id);
             const bad = Number.isFinite(startAt) && Number.isFinite(at) && at <= startAt;
             return '<option value="' + escapeHtml(id) + '"' + (id === endId ? ' selected' : '') + (bad ? ' disabled' : '') + '>' +
                 escapeHtml(stopName(id)) + roleLabel(id, 'end') + (bad ? ' — not after From' : '') + '</option>';
         }).join('');
+        if (!endIds.includes(endId)) {
+            endOptions += '<option value="' + escapeHtml(endId) + '" selected>' + escapeHtml(stopName(endId)) + ' (not an ending boundary)</option>';
+        }
         const unserved = unservedWords(choices, current.starts[index], current.ends[index]);
         const endOffset = offsetForStop(choices, endId, 'end');
         const arrival = endOffset == null ? null : timeAtStopOf(current.slots[index], endOffset);
@@ -410,6 +427,12 @@ function renderDepartures(draft, ui) {
     const legs = legsOf(entry.route);
     const choices = boundaryChoices(entry.route);
     const isDerived = current.derived;
+    const dayName = activeDayName();
+    const noService = current.noService === true;
+    // This day has a schedule of its own, so it can also give it back to the base.
+    const ownDay = current.source === 'dayType';
+    // A day with no service has nothing to type; the checkbox is the way back to a timetable.
+    const locked = isDerived || noService;
     const defaultFrom = choices.startChoices.includes(draft.fromStopId) ? draft.fromStopId : choices.firstId;
     const defaultTo = choices.endChoices.includes(draft.toStopId) ? draft.toStopId : choices.lastId;
     const declared = choices.declared || [];
@@ -454,13 +477,18 @@ function renderDepartures(draft, ui) {
 
     const standNote = standsNote(current, choices);
     const derivedBanner = isDerived ? (
-        '<div class="hint small" style="border-left:3px solid #6c757d;padding:6px 8px;margin:6px 0;">' +
+        current.spec.dutiesMode === true
+            ? ('<div class="hint small" style="border-left:3px solid #6c757d;padding:6px 8px;margin:6px 0;">' +
+                'These times come from the <b>duties</b> written in <b>Routes › Shifts</b>: each row is a run of one of them. ' +
+                'They are read-only here so the two views cannot disagree — edit the duties to change them.' +
+              '</div>')
+            : ('<div class="hint small" style="border-left:3px solid #6c757d;padding:6px 8px;margin:6px 0;">' +
             'These times are DERIVED from the ' + escapeHtml(current.spec.mode) + ' service above' +
             (current.spec.mode === 'fleet' ? ' (' + (current.spec.fleetSize || 0) + ' buses on a ' +
                 (current.cycleMinutes ? Math.round(current.cycleMinutes) + '-minute cycle' : 'cycle that cannot be derived') + ')' : '') +
             '. They are read-only: editing the expansion of a frequency would silently turn it into a timetable.' +
             ' <button type="button" data-act="make-timetable" style="margin-top:4px;">Edit these ' + current.times.length + ' times as a timetable</button>' +
-        '</div>') : '';
+        '</div>')) : '';
 
     return `
         <div class="field-row" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
@@ -468,6 +496,22 @@ function renderDepartures(draft, ui) {
             <select id="departureRouteSelect" style="min-width:240px;">${routeOptions}</select>
             <span class="hint small">${escapeHtml(current.spec.mode)} · ${escapeHtml(summarySlots(current.slots, current.spec))}</span>
         </div>
+        <div class="field-row" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:#f6f7f9;padding:6px 8px;border-radius:6px;margin:4px 0;">
+            <label class="field-label">Save for</label>
+            <select data-field="save-scope">
+                <option value="day" ${draft.saveScope !== 'all' ? 'selected' : ''}>This day only — ${escapeHtml(dayName)}</option>
+                <option value="all" ${draft.saveScope === 'all' ? 'selected' : ''}>All days — base schedule</option>
+            </select>
+            ${draft.saveScope === 'all' ? '' : `<label class="hint small"><input type="checkbox" data-field="no-service" ${noService ? 'checked' : ''}> No service on ${escapeHtml(dayName)}</label>`}
+            ${ownDay ? `<button type="button" class="mini-btn" data-act="use-base" title="Delete this day's own schedule; the day uses the base schedule again">↺ Use the base schedule on ${escapeHtml(dayName)}</button>` : ''}
+        </div>
+        <div class="hint small">
+            ${draft.saveScope === 'all'
+                ? 'The base schedule is used by every day type that has no schedule of its own.'
+                    + (ownDay ? ` <b>${escapeHtml(dayName)} has its own schedule, so it keeps it.</b> Use the base button to give it back.` : '')
+                : `These times are saved only for <b>${escapeHtml(dayName)}</b>. Other day types keep their own schedule or the base.`}
+        </div>
+        ${noService ? `<div class="hint small" style="border-left:3px solid #842029;padding:6px 8px;margin:6px 0;color:#842029;"><b>No service on ${escapeHtml(dayName)}.</b> The route is not planned that day. Untick the box to give it a timetable.</div>` : ''}
         <div class="hint small" style="margin:4px 0 2px;">Times are the slot at the route's first stop; each row's time is the clock at its own From stop.</div>
         ${legRows}
         ${derivedBanner}
@@ -475,13 +519,15 @@ function renderDepartures(draft, ui) {
         ${warnings}
         <table class="dep-table" style="margin-top:6px;">
             <thead><tr><th style="width:38px;">#</th><th>From</th><th>Leaves From</th><th>To</th><th title="When this run reaches its To stop, from the route's own travel time">Arrives</th><th style="width:110px;">Row</th></tr></thead>
-            <tbody>${renderRows(current, choices)}</tbody>
+            <tbody>${noService
+                ? '<tr><td colspan="6" class="hint small">No service on ' + escapeHtml(dayName) + ' — untick the box to show the times again.</td></tr>'
+                : renderRows(current, choices)}</tbody>
         </table>
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">
-            <button type="button" data-act="add" ${isDerived ? 'disabled' : ''}>+ Add departure</button>
-            <button type="button" data-act="sort" ${isDerived ? 'disabled' : ''}>Sort</button>
-            <button type="button" data-act="toggle-paste" ${isDerived ? 'disabled' : ''}>Paste times…</button>
-            <button type="button" data-act="clear" ${isDerived ? 'disabled' : ''}>Clear</button>
+            <button type="button" data-act="add" ${locked ? 'disabled' : ''}>+ Add departure</button>
+            <button type="button" data-act="sort" ${locked ? 'disabled' : ''}>Sort</button>
+            <button type="button" data-act="toggle-paste" ${locked ? 'disabled' : ''}>Paste times…</button>
+            <button type="button" data-act="clear" ${locked ? 'disabled' : ''}>Clear</button>
         </div>
         <div id="departurePasteWrap" style="display:none;margin-top:6px;">
             <div class="hint small">One time per cell, or a list: 07:05, 07:20 07:35 or 0705 0720. Colons are optional in a 3- or 4-digit time.
@@ -518,7 +564,8 @@ export function openDepartureEditor(preselect = null, options = {}) {
         selectedKey: initial.opKey + '||' + initial.routeKey,
         routeState: {},
         fromStopId: null,
-        toStopId: null
+        toStopId: null,
+        saveScope: 'day'
     };
     for (const entry of routes) {
         const resolved = specFor(entry);
@@ -538,9 +585,14 @@ export function openDepartureEditor(preselect = null, options = {}) {
             times: display,
             starts,
             ends,
-            derived: times.derived,
+            // A precise service written by its duties is read-only here: the timetable is the union of
+            // the runs typed in Routes › Shifts, and editing it as a flat list would disagree.
+            derived: times.derived || resolved.spec.dutiesMode === true,
             needsCycle: Boolean(times.needsCycle),
             cycleMinutes: times.cycleMinutes,
+            // "No service on this day": a weekend route. Its own flag, so an empty table is not read
+            // as a timetable someone forgot to type.
+            noService: resolved.spec.noService === true,
             edited: false
         };
     }
@@ -560,24 +612,35 @@ export function openDepartureEditor(preselect = null, options = {}) {
         render: renderDepartures,
         validate: (d) => collectProblems(d),
         onSave: (d) => {
+            const dayId = state.activeDayTypeId || 'default';
+            const scope = d.saveScope === 'all' ? 'all' : 'day';
             let written = 0;
             for (const entry of d.routes) {
                 const key = entry.opKey + '||' + entry.routeKey;
                 const current = d.routeState[key];
                 if (!current || !current.edited) continue;
                 const got = recordsOf(current, entry.route);
+                const noService = scope === 'day' && current.noService === true;
                 const spec = normalizeService({
                     ...current.spec,
                     mode: 'timetable',
-                    departures: got.records.map(record => record.minute),
-                    departureStarts: got.records.map(record => record.start),
-                    departureEnds: got.records.map(record => record.end)
+                    noService,
+                    departures: noService ? [] : got.records.map(record => record.minute),
+                    departureStarts: noService ? [] : got.records.map(record => record.start),
+                    departureEnds: noService ? [] : got.records.map(record => record.end)
                 });
                 delete spec.assumedReturn;
                 const existing = entry.route.service && typeof entry.route.service === 'object' && 'base' in entry.route.service
                     ? entry.route.service
                     : null;
-                entry.route.service = existing ? { ...existing, base: spec } : { base: spec, byDayType: {} };
+                const bare = !existing && entry.route.service && typeof entry.route.service === 'object' ? entry.route.service : null;
+                if (scope === 'all') {
+                    entry.route.service = existing ? { ...existing, base: spec } : { base: spec, byDayType: {} };
+                } else {
+                    const byDayType = { ...(existing ? existing.byDayType : {}) };
+                    byDayType[dayId] = spec;
+                    entry.route.service = { base: (existing ? existing.base : bare) || null, byDayType };
+                }
                 written += 1;
             }
             if (!written) return null;
@@ -623,6 +686,19 @@ export function openDepartureEditor(preselect = null, options = {}) {
     ui.body.addEventListener('change', (event) => {
         const target = event.target;
         if (!target) return;
+        if (target.dataset && target.dataset.field === 'save-scope') {
+            draft.saveScope = target.value === 'all' ? 'all' : 'day';
+            redraw();
+            return;
+        }
+        if (target.dataset && target.dataset.field === 'no-service') {
+            const cur = current();
+            if (!cur) return;
+            cur.noService = target.checked;
+            cur.edited = true;
+            redraw();
+            return;
+        }
         if (target.id === 'departureRouteSelect') {
             draft.selectedKey = target.value;
             const selected = draft.routes.find(r => r.opKey + '||' + r.routeKey === draft.selectedKey);
@@ -750,6 +826,49 @@ export function openDepartureEditor(preselect = null, options = {}) {
 
         const choices = boundaryChoices(routeFor());
 
+        if (act === 'use-base') {
+            // Delete this day's own schedule, not overwrite it: the day falls back to the base, and a
+            // later base edit shows here too. An empty wrapper is dropped, so the route reads as one
+            // schedule again.
+            const entry = draft.routes.find(r => r.opKey + '||' + r.routeKey === draft.selectedKey);
+            if (!entry) return;
+            const dayId = state.activeDayTypeId || 'default';
+            const existing = entry.route.service && typeof entry.route.service === 'object' && 'base' in entry.route.service
+                ? entry.route.service
+                : null;
+            if (existing) {
+                const byDayType = { ...(existing.byDayType || {}) };
+                delete byDayType[dayId];
+                entry.route.service = Object.keys(byDayType).length || existing.base
+                    ? { base: existing.base || null, byDayType }
+                    : null;
+            }
+            saveWorkspace();
+            if (typeof window !== 'undefined' && typeof window.refreshTabViews === 'function') {
+                try { window.refreshTabViews(); } catch (e) { /* the shell debounces and owns this */ }
+            }
+            // The draft still holds the deleted schedule: reload it from the route's base, so the
+            // table shows what the day now runs instead of values that no longer exist.
+            const resolved = specFor(entry);
+            const times = timesOf(resolved.spec, entry.route);
+            const after = boundaryChoices(entry.route);
+            cur.spec = resolved.spec;
+            cur.source = resolved.source;
+            cur.slots = times.list.map(Number);
+            cur.starts = alignedSpans(times.starts, times.list.length);
+            cur.ends = alignedSpans(times.ends, times.list.length);
+            cur.times = times.list.map((slot, i) => {
+                const offset = offsetForStop(after, cur.starts[i] || after.firstId, 'start');
+                return minutesToTime(offset == null ? slot : timeAtStopOf(slot, offset));
+            });
+            cur.derived = times.derived || resolved.spec.dutiesMode === true;
+            cur.needsCycle = Boolean(times.needsCycle);
+            cur.cycleMinutes = times.cycleMinutes;
+            cur.noService = resolved.spec.noService === true;
+            cur.edited = false;
+            redraw();
+            return;
+        }
         if (act === 'make-timetable') {
             const times = timesOf(cur.spec, routeFor());
             cur.spec = normalizeService({ ...cur.spec, mode: 'timetable', departures: times.list });

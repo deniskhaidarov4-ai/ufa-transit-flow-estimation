@@ -35,8 +35,8 @@ resolve. Where history and this file disagree, this file wins.
 | Where | Commit | Schema |
 |---|---|---|
 | Production Space | `951e18e` | 24 |
-| dev Space (auto-deployed from GitHub `dev`) | the latest `dev` push — the Action redeploys it | 28 |
-| GitHub `dev` / local `dev` | this commit (on top of `92d50dd`, `93ba9d1` and `1b1d514`: fleet default, gap rests, E-boundary endings, the duty-clock cut, then ONE capped rest between parts and the two-hour lunch) | 28 |
+| dev Space (auto-deployed from GitHub `dev`) | the latest `dev` push — the Action redeploys it | 29 |
+| GitHub `dev` / local `dev` | this commit (on top of `92d50dd`, `93ba9d1` and `1b1d514`: fleet default, gap rests, E-boundary endings, the duty-clock cut, then ONE capped rest between parts and the two-hour lunch) | 29 |
 | GitHub `main` / local `main` | `df5851b` | 26 — one promotion behind `dev` |
 
 `SCHEMA_VERSION` lives in `state.js`. The last release tag is **`v2.4.2`** at `82eb4a1`; production
@@ -45,12 +45,14 @@ has run untagged builds since `d6ae36d`, so tagging is an owner decision that ha
 **Gates on this tree.** These are the last recorded runs; the browser counts are the harness's own
 numbers and were not re-run while the documentation was reconciled:
 
-- `devtests.html` **228/0** — the authority for model behaviour, and it pins the golden accessor
+- `devtests.html` **230/0** — the authority for model behaviour, and it pins the golden accessor
   digests (including an overnight 05:00-01:00 service day). Run it in a real browser before believing any count.
-- `devtests-departures.html` **30/30**, `devtests-animation-panel.html` **11/11**.
-- `node dev/verify.mjs` **100/100 parsed · 89 linked · 11 browser-only · 0 broken**.
+- `devtests-departures.html` **35/35**, `devtests-animation-panel.html` **11/11**.
+- `node dev/verify.mjs` **101/101 parsed · 90 linked · 11 browser-only · 0 broken**.
 - `node --import ./dev/register.mjs dev/checks.mjs` **17/17** model invariants.
-- `node --import ./dev/register.mjs dev/checks/duties.mjs` **86/86** — the shift planner, including
+- `node --import ./dev/register.mjs dev/checks/duties.mjs` **89/89** — the shift planner, including
+  a typed day's own fleet (3 buses worked as 4+4+4, a fleet too small names the departures it
+  cannot drive, a blank fleet stays derived), including
   the meal plan on the real 23-bus Route 39 day (no two crews eating at one stop inside one
   interval, the widest gap under the 89/104-min holes the midpoint rule left, no stop losing a
   departure, every duty legal and every block leaving from S), the staggered waves (a 3-bus 14-hour
@@ -75,6 +77,9 @@ numbers and were not re-run while the documentation was reconciled:
 - `node --import ./dev/register.mjs dev/checks/feasibility.mjs` **11/11** — the planner's one verdict:
   binding constraint and ranked escapes across fleet, service end and rules, the uncovered
   departures at scale, and the escapes re-planned so a dead one cannot be recommended.
+- `node --import ./dev/register.mjs dev/checks/manualDuties.mjs` **22/22** — the precise duty model:
+  time parsing, the union a duty set makes, mid-route slot conversion, and the copy of a generated
+  day's duties (garage runs out, same minute from different stops kept, an exact repeat counted).
 - `node --import ./dev/register.mjs dev/checks/timeline.mjs` **17/17** — the shift planner's bar:
   a run as wide as its travel time, legs green/blue, **only a cut run yellow**, stand kinds
   red/orange/amber, the engine's gap rest in its own colour and with a label, a lunch painted at most
@@ -112,6 +117,40 @@ before and after the cut. It is a deliberate cut to
 daytime service, not a violation: `report.shiftCuts`, `shiftCutMin`, `shiftCutStops`,
 `shiftCutFrom`/`shiftCutTo` count it and `verdict.notes` says so. `dev/checks/duties.mjs` pins that
 case at scale. "Accepted" means the owner took the engine, not that every route is legal.
+
+**A generated day's duties can be taken over** (owner, 2026-12-11). A Basic (or headway/fleet)
+timetable has duties as a RESULT. The Shifts panel shows a card with one action, "Edit these duties as
+a precise timetable": it copies the plan's duties into the draft's manual duty list
+(`manualDuties.js` `dutiesFromPlan()`), skips the garage runs (they carry no passenger), and keeps
+every run's clock — a mid-route start becomes the slot at the route's first stop through the same
+`departureSlotOf()` conversion the departure table uses. Nothing is written until Save, and Save then
+stores a PRECISE timetable (`mode: 'timetable'`, `dutiesMode: true`) in the spec the day is running —
+a day-type override when there is one, the base otherwise — dropping Basic's peak bands, bands and
+open end. The plan below the list is built from the draft's duties once the copy is made, so the
+panel never shows the old generated day under the new duty list, and the Save button says it now
+writes the duties. **A departure is a RUN, not a minute** (owner, 2026-12-11): `recordsFromDuties()`
+keys its dedupe on the minute AND the FROM and TO stops, so two buses that leave at the same minute
+from different stops stay two departures. Keying on the minute alone dropped one of them, and a
+copied generated day silently lost a service that way. Only an exact repeat of one run is one
+departure, and the copy counts those and says so. `devtests.html` pins the whole path, including the
+same-minute pair.
+
+**A precise day may name its own fleet** (owner, 2026-12-11). Precise mode has a **Vehicles** box.
+Blank means DERIVED: the typed departures are chained and the plan works out how many buses they
+need (`exactFleetSize: null`, the plain chaining path, unchanged). Set a number and the departure
+list is DEALT across exactly that many buses by `dealTimetableToFleet()` (in `assignBlocks`, entered
+from the report's `serviceMode: 'timetable'`): whole trips only, the bus standing at the stop with
+the fewest runs so far takes the trip, so a fleet larger than the day needs is spread over all of it.
+This deal never re-times a run, never books a meal and never staggers — it only decides which bus
+drives what. A departure no bus can reach in time is named in `unservedTrips` and reported, exactly
+as a generated day names an uncovered departure; it is never put on a bus that is already out. The
+copy that takes over a generated day DROPS the old fleet, so the precise day is derived from its own
+runs and is not re-dealt onto spare buses behind the planner's back.
+
+**Pasting times in Precise mode ADDS them** (owner, 2026-12-11). The box holds the whole departure
+list, so a paste used to replace the day with the clipboard. A paste now joins the departures
+already there (same minute skipped, per-run From/To spans of the old runs kept). The box is still the
+list: clearing it and saving takes times out, and the departures table deletes one run at a time.
 
 **A generated service is planned around a FLEET** (owner, 2026-12-04). `buildRuns()` sets
 `exactFleetSize` from the stored `fleetSize`, or to the default **ONE bus** when the route never had a
@@ -494,7 +533,7 @@ that throws, the node run cannot), the three node commands above as the fast fil
 **Remotes are SSH** (`git@hf.co:spaces/...`): no tokens, no credential store. `origin` is production,
 `dev` is the dev Space. Never put a token in a remote URL — `.git/config` is public in the Space.
 
-**Migration chain is schema 5 → 28**, keys 4–27 in `PAYLOAD_MIGRATIONS`, each step documented as
+**Migration chain is schema 5 → 29**, keys 4–28 in `PAYLOAD_MIGRATIONS`, each step documented as
 arithmetic-neutral and pinned by a harness check. A schema bump updates three things in the **same
 commit**: `SCHEMA_VERSION`, the `schema v10` migration-list pin in `devtests.html`, and — when the
 new field is a MODEL constant — `withoutModelConstantAdditions()`, the stripper the older migration
@@ -548,7 +587,7 @@ pasted back by hand. Two of them no longer fit, and are restated below.
 
 ## 3. Architecture (verified import graph)
 
-    state.js      Hub — imported by 13 files. SCHEMA_VERSION=28, POI_CATEGORIES,
+    state.js      Hub — imported by 13 files. SCHEMA_VERSION=29, POI_CATEGORIES,
                   getAttractionMass(stop), stopPoiCount, copyPoiFields, zeroPoiFields.
                   v6 also owns the per-category ghost/attraction scale: DEFAULT_GHOST_POP_SCALE,
                   defaultGhostPopScale(), normalizeGhostPopScale() (the only safe way to load

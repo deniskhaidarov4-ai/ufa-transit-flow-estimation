@@ -1948,6 +1948,73 @@ check('assignBlocks alone chains a whole day into one block, whatever its length
     });
 });
 
+// A PRECISE day given a fleet (owner, 2026-12-11): the typed departures are DEALT across that many
+// buses instead of chained into as many as the day happens to need. Same fleet, whole trips, no
+// re-timing and no spare bus.
+check('a typed day given a fleet is spread across exactly that many buses', () => {
+    return withFixture(TIMES, () => {
+        const runs = [];
+        for (let i = 0; i < 12; i++) {
+            const start = 360 + i * 30;
+            runs.push({
+                id: `R${i}`, tripIndex: i, startStopId: 'sA', endStopId: 'sA',
+                startMinute: start, endMinute: start + 20, turnaroundMinutes: 5,
+                driveMinutes: 20, standingMinutes: 0
+            });
+        }
+        const three = assignBlocks(runs, {}, { exactFleet: 3, serviceMode: 'timetable' });
+        assert.equal(three.length, 3, `three buses must be worked, got ${three.length}`);
+        assert.deepEqual(three.map(block => block.runs.length), [4, 4, 4],
+            `the twelve departures must spread evenly: ${three.map(block => block.runs.length)}`);
+        assert.equal(new Set(three.map(block => block.busId)).size, 3, 'one bus per block');
+        assert.equal(three.unservedTrips.length, 0, 'every typed departure is driven');
+        const times = three.flatMap(block => block.runs.map(run => run.startMinute)).sort((a, b) => a - b);
+        assert.deepEqual(times, runs.map(run => run.startMinute), 'no departure is re-timed');
+        const two = assignBlocks(runs, {}, { exactFleet: 2, serviceMode: 'timetable' });
+        assert.deepEqual(two.map(block => block.runs.length), [6, 6],
+            `two buses must take six each: ${two.map(block => block.runs.length)}`);
+        return '3 buses → 4+4+4 · 2 buses → 6+6, every time kept';
+    });
+});
+
+check('a typed day whose fleet is too small names the departures it cannot drive', () => {
+    return withFixture(TIMES, () => {
+        const runs = [];
+        for (let i = 0; i < 6; i++) {
+            const start = 360 + i * 5;
+            runs.push({
+                id: `R${i}`, tripIndex: i, startStopId: 'sA', endStopId: 'sA',
+                startMinute: start, endMinute: start + 20, turnaroundMinutes: 0,
+                driveMinutes: 20, standingMinutes: 0
+            });
+        }
+        const blocks = assignBlocks(runs, {}, { exactFleet: 1, serviceMode: 'timetable' });
+        assert.equal(blocks.length, 1, 'one bus is the fleet');
+        const driven = blocks[0].runs.length;
+        assert.equal(blocks.unservedTrips.length, 4, `four departures cannot fit, got ${blocks.unservedTrips.length}`);
+        assert.equal(driven + blocks.unservedTrips.length, 6, 'no departure is lost: each is driven or named');
+        const minutes = blocks.unservedTrips.map(trip => trip[0].startMinute).join(',');
+        assert.equal(minutes, '365,370,375,385', `the named minutes must be the ones that do not fit: ${minutes}`);
+        return `1 bus drives ${driven}, names ${blocks.unservedTrips.length}`;
+    });
+});
+
+check('the shift plan honours a precise day’s own fleet', () => {
+    return withFixture(TIMES, () => {
+        const departures = [];
+        for (let i = 0; i < 8; i++) departures.push(6 * 60 + i * 30);
+        const span = [6 * 60, 22 * 60];
+        const report = dutyReport(loopRoute(), { mode: 'timetable', departures, span, fleetSize: 3 }, RULES);
+        assert.equal(report.vehicles, 3, `three buses must be worked, got ${report.vehicles}`);
+        assert.equal(report.blocks.length, 3, `three blocks, got ${report.blocks.length}`);
+        assert.equal(report.unservedDepartures.length, 0, 'every typed departure is still driven');
+        const derived = dutyReport(loopRoute(), { mode: 'timetable', departures, span }, RULES);
+        assert.equal(derived.blocks.length, derived.vehicles, 'the derived count is the blocks the day needs');
+        assert.equal(derived.unservedDepartures.length, 0, 'a derived fleet never leaves a departure unserved');
+        return `fleet 3 → 3 buses · blank → ${derived.vehicles} derived`;
+    });
+});
+
 check('the report writes nothing into the workspace', () => {
     return withFixture(TIMES, () => {
         const before = JSON.stringify([state.stopDatabase, state.segmentTimes, state.dutyRules]);

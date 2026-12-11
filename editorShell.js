@@ -64,6 +64,9 @@ export function openEditor({
 }) {
     const mountHost = resolveEditorHost(host);
     const inline = Boolean(mountHost);
+    // The label may be a function: a panel whose Save does something different after a mode change
+    // (the Shifts panel writes a timetable once its duties are edited) must say so on the button.
+    const saveText = () => (typeof saveLabel === 'function' ? saveLabel() : saveLabel);
     const existing = document.getElementById(id);
     if (existing) existing.remove();
 
@@ -80,7 +83,7 @@ export function openEditor({
             <div class="editor-banner" style="display:none;"></div>
             <div class="modal-actions" style="margin-top:10px;">
                 <button class="cancel-btn editor-cancel" style="flex:1;" title="Discard these changes and reload this view from the workspace">Revert</button>
-                <button class="confirm-btn editor-save" style="flex:2;">${saveLabel}</button>
+                <button class="confirm-btn editor-save" style="flex:2;">${saveText()}</button>
             </div>`;
     } else {
         root.className = 'modal-overlay show editor-overlay';
@@ -92,7 +95,7 @@ export function openEditor({
                 <div class="editor-banner" style="display:none;"></div>
                 <div class="modal-actions" style="margin-top:10px;">
                     <button class="cancel-btn editor-cancel" style="flex:1;">Cancel</button>
-                    <button class="confirm-btn editor-save" style="flex:2;">${saveLabel}</button>
+                    <button class="confirm-btn editor-save" style="flex:2;">${saveText()}</button>
                 </div>
             </div>`;
     }
@@ -167,7 +170,7 @@ export function openEditor({
             banner.innerHTML = problems.map(p => `⚠️ ${escapeHtml(p)}`).join('<br>');
             saveBtn.disabled = true;
             saveBtn.style.opacity = '0.5';
-            saveBtn.textContent = saveLabel;
+            saveBtn.textContent = saveText();
         } else {
             banner.style.display = 'none';
             // Reset the class as well as hiding: leaving `bad` on a hidden element means the
@@ -176,7 +179,7 @@ export function openEditor({
             banner.innerHTML = '';
             saveBtn.disabled = false;
             saveBtn.style.opacity = '1';
-            saveBtn.textContent = saveLabel;
+            saveBtn.textContent = saveText();
         }
         if (!soft) restoreFocus(focusSnap);
         // Save is also the "there is a problem" affordance when something is wrong but the

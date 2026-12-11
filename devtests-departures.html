@@ -80,6 +80,7 @@ what refuses a bad list. No map, no Leaflet, no demand model.</div>
 import { state } from "./state.js";
 import { registerSaveState } from "./persistence.js";
 import { openDepartureEditor, parseCells, legsOf, boundaryChoices } from "./departureEditor.js";
+import { openScheduleEditor } from "./scheduleEditor.js";
 import { normalizeService, validateService, expandDepartures, fleetService, departureSlotOf, timeAtStopOf, runsServingStop, MAX_START_BOUNDARIES, MAX_END_BOUNDARIES, boundaryRefusal } from "./serviceSchedule.js";
 import { buildTrack, stopOffsetsOfRoute } from "./vehiclePositions.js";
 import { migrateWorkspacePayload } from "./workspaceMigrations.js";
@@ -358,12 +359,13 @@ async function run() {
         commit(cells()[0], "08:00");
         assert(cells()[0].value === "08:00", `the typed clock must stay 08:00, got ${cells()[0].value}`);
         saveButton().click();
-        const base = state.operators.Op.routes["Route Mid"].service.base;
-        assert(base.departureStarts[0] === "a2", `the saved start must be a2, got ${JSON.stringify(base.departureStarts)}`);
+        // The table saves to the ACTIVE day's spec, not the base (schema 29).
+        const day = state.operators.Op.routes["Route Mid"].service.byDayType[state.activeDayTypeId || "default"];
+        assert(day.departureStarts[0] === "a2", `the saved start must be a2, got ${JSON.stringify(day.departureStarts)}`);
         const expectedSlot = departureSlotOf(480, offset);
-        assert(base.departures[0] === expectedSlot, `08:00 at a2 is slot ${expectedSlot}, got ${base.departures[0]}`);
-        assert(Math.round(timeAtStopOf(base.departures[0], offset)) === 480, "the slot must read back as 08:00 at a2");
-        return `08:00 at a2 → slot ${base.departures[0]} (offset ${offset.toFixed(2)}) → 08:00`;
+        assert(day.departures[0] === expectedSlot, `08:00 at a2 is slot ${expectedSlot}, got ${day.departures[0]}`);
+        assert(Math.round(timeAtStopOf(day.departures[0], offset)) === 480, "the slot must read back as 08:00 at a2");
+        return `08:00 at a2 → slot ${day.departures[0]} (offset ${offset.toFixed(2)}) → 08:00`;
     });
 
     await record("starts and ends stay paired with their minute through sort and dedupe", () => {
@@ -507,19 +509,24 @@ async function run() {
         mount("Route A");
         typeInto(cells()[2], "09:15");
         const before = JSON.stringify(state.operators.Op.routes["Route A"].service);
+        const service0 = state.operators.Op.routes["Route A"].service;
+        const baseBefore = JSON.stringify(service0.base);
         saveButton().click();
         assert(saved, "the save seam must have been called");
         const service = state.operators.Op.routes["Route A"].service;
         assert(service && service.base, "the service wrapper must keep its base key");
-        assert(service.base.mode === "timetable", `the saved mode must be timetable, got ${service.base.mode}`);
-        assert(service.base.departures.join(",") === "420,450,555", `the edited list must be saved in order, got ${service.base.departures.join(",")}`);
-        assert(service.byDayType && typeof service.byDayType === "object", "the byDayType map must still be there");
-        const expected = Object.keys(normalizeService(service.base)).sort();
-        const written = Object.keys(service.base).sort();
+        assert(JSON.stringify(service.base) === baseBefore, "a this-day save must leave the base untouched");
+        // The table saves to the ACTIVE day's spec (schema 29).
+        const day = service.byDayType[state.activeDayTypeId || "default"];
+        assert(day, "the active day must get its own service");
+        assert(day.mode === "timetable", `the saved mode must be timetable, got ${day.mode}`);
+        assert(day.departures.join(",") === "420,450,555", `the edited list must be saved in order, got ${day.departures.join(",")}`);
+        const expected = Object.keys(normalizeService(day)).sort();
+        const written = Object.keys(day).sort();
         const missing = expected.filter(key => !written.includes(key));
         assert(written.every(key => expected.includes(key)), `the saved object must not invent a field, got ${written.join(",")}`);
         assert(missing.join(",") === "assumedReturn", `the only key normalizeService emits and we drop is the deprecated assumedReturn, missing: ${missing.join(",")}`);
-        assert(!("assumedReturn" in service.base), "the deprecated assumedReturn field must not be written back");
+        assert(!("assumedReturn" in day), "the deprecated assumedReturn field must not be written back");
         assert(JSON.stringify(service) !== before, "the save must have changed the stored service");
         return `${expected.length} keys, all from normalizeService · departures 420,450,555`;
     });
@@ -565,9 +572,9 @@ async function run() {
         assert(cells()[0].value === expected, `the cell must show the clock at a2 (${expected}), got ${cells()[0].value}`);
         assert(state.operators.Op.routes["Route Mid"].stopRefs.map(r => r.id).join(",") === before, "changing From must never reorder the route");
         saveButton().click();
-        const base = state.operators.Op.routes["Route Mid"].service.base;
-        assert(base.departureStarts[0] === "a2", `the saved start must be a2, got ${JSON.stringify(base.departureStarts)}`);
-        assert(base.departureEnds[0] == null, "the default To is the last stop, stored as null");
+        const day = state.operators.Op.routes["Route Mid"].service.byDayType[state.activeDayTypeId || "default"];
+        assert(day.departureStarts[0] === "a2", `the saved start must be a2, got ${JSON.stringify(day.departureStarts)}`);
+        assert(day.departureEnds[0] == null, "the default To is the last stop, stored as null");
         return "a2 chosen · route order unchanged · start saved, To null (last stop)";
     });
 
@@ -582,8 +589,8 @@ async function run() {
         assert(/does not serve/.test(modal), "the row must say it is not full-route");
         assert(/after: Gamma, Delta/.test(modal), `the unserved stops must be named in words, got: ${modal.slice(modal.indexOf("does not serve"), modal.indexOf("does not serve") + 100)}`);
         saveButton().click();
-        const base = state.operators.Op.routes["Route Mid"].service.base;
-        assert(base.departureEnds[0] === "a2", `the early end must be saved, got ${JSON.stringify(base.departureEnds)}`);
+        const day = state.operators.Op.routes["Route Mid"].service.byDayType[state.activeDayTypeId || "default"];
+        assert(day.departureEnds[0] === "a2", `the early end must be saved, got ${JSON.stringify(day.departureEnds)}`);
         return "To = a2 · note says after: Gamma, Delta · end saved";
     });
 
@@ -629,6 +636,122 @@ async function run() {
         assert(ui.followActiveRoute() === false, "asking again must be a no-op, not a second repaint");
         state.activeRouteName = "Route A";
         return "write → selectRoute(Op, Route B) once · read → the table follows Route Loop, then stops";
+    });
+
+    await record("All days writes the base and leaves this day's own schedule alone", () => {
+        mount("Route A");
+        const dayKey = state.activeDayTypeId || "default";
+        const service0 = state.operators.Op.routes["Route A"].service;
+        const dayBefore = JSON.stringify(service0.byDayType[dayKey]);
+        const scope = host.querySelector('[data-field="save-scope"]');
+        assert(scope, "the table must offer a save scope");
+        commit(scope, "all");
+        typeInto(cells()[2], "09:30");
+        saveButton().click();
+        const service = state.operators.Op.routes["Route A"].service;
+        assert(service.base.departures.join(",") === "420,450,570", `the base must take the edit, got ${service.base.departures.join(",")}`);
+        assert(JSON.stringify(service.byDayType[dayKey]) === dayBefore, "an all-days save must not rewrite this day's spec");
+        return "all days → base 420,450,570 · this day unchanged";
+    });
+
+    await record("No service on this day is saved as an empty day-type timetable", () => {
+        mount("Route A");
+        const dayKey = state.activeDayTypeId || "default";
+        const service0 = state.operators.Op.routes["Route A"].service;
+        const baseBefore = JSON.stringify(service0.base);
+        const box = host.querySelector('[data-field="no-service"]');
+        assert(box, "the table must offer a no-service box");
+        box.checked = true;
+        box.dispatchEvent(new Event("change", { bubbles: true }));
+        assert(cells().length === 0, "a no-service day must show no rows");
+        assert(byAct("add").disabled, "Add must be disabled while the day has no service");
+        saveButton().click();
+        const service = state.operators.Op.routes["Route A"].service;
+        assert(service.byDayType[dayKey].noService === true, "the day must record no service");
+        assert(service.byDayType[dayKey].departures.length === 0, "a no-service day has no departures");
+        assert(JSON.stringify(service.base) === baseBefore, "the base must not change");
+        assert(validateService(service.byDayType[dayKey]).ok, "a no-service day must be a legal service");
+        return "day noService=true, 0 departures, base unchanged";
+    });
+
+    await record("the day's own schedule can be removed so the day falls back to the base", () => {
+        // The fixture has no day type yet, so name one: the day override is keyed by that id.
+        state.activeDayTypeId = "default";
+        const dayKey = "default";
+        state.operators.Op.routes["Route A"].service = {
+            base: { mode: "timetable", departures: [420, 450], span: [420, 1380], vehicleId: "v1" },
+            byDayType: { [dayKey]: { mode: "timetable", departures: [480, 510], span: [480, 1380], vehicleId: "v1" } }
+        };
+        mount("Route A");
+        assert(values().join(",") === "08:00,08:30", `the day's own schedule must show first, got ${values().join(",")}`);
+        const useBase = byAct("use-base");
+        assert(useBase, "a day with its own schedule must offer a way back to the base");
+        useBase.click();
+        const service = state.operators.Op.routes["Route A"].service;
+        assert(!service.byDayType[dayKey], "the day's own schedule must be deleted");
+        assert(service.base.departures.join(",") === "420,450", "the base must be untouched");
+        assert(values().join(",") === "07:00,07:30", `the table must show the base again, got ${values().join(",")}`);
+        assert(!byAct("use-base"), "a day on the base has nothing to remove");
+        state.activeDayTypeId = null;
+        return "day spec deleted · base 420,450 shown again";
+    });
+
+    await record("Route service also removes the day's own schedule", () => {
+        state.activeDayTypeId = "default";
+        state.operators.Op.routes["Route A"].service = {
+            base: { mode: "timetable", departures: [420, 450], span: [420, 1380], vehicleId: "v1" },
+            byDayType: { default: { mode: "timetable", departures: [480, 510], span: [480, 1380], vehicleId: "v1" } }
+        };
+        const rulesHost = document.createElement("div");
+        document.body.appendChild(rulesHost);
+        const rules = openScheduleEditor({ opKey: "Op", routeKey: "Route A" }, { host: rulesHost });
+        const modal = rulesHost.querySelector("#scheduleEditorModal");
+        assert(modal, "the route service editor must open");
+        const times = modal.querySelector('[data-field="timetable"]');
+        assert(times && times.value.indexOf("08:00") === 0, `the day's own times must show first, got ${times && times.value}`);
+        const remove = modal.querySelector('[data-act="remove-day-override"]');
+        assert(remove, "a day with its own schedule must offer to remove it");
+        remove.click();
+        assert(/will use the base/i.test(rulesHost.textContent), "removing must say the day will use the base");
+        rulesHost.querySelector(".editor-save").click();
+        const service = state.operators.Op.routes["Route A"].service;
+        assert(!service.byDayType.default, "the day's own schedule must be deleted");
+        assert(service.base.departures.join(",") === "420,450", "the base must be untouched");
+        try { rules && rules.close && rules.close(); } catch (e) { /* already gone */ }
+        rulesHost.remove();
+        state.activeDayTypeId = null;
+        return "day spec deleted · base 420,450 kept";
+    });
+
+    await record("Route service: pasting times adds to the precise list, never replaces it", () => {
+        state.activeDayTypeId = null;
+        state.operators.Op.routes["Route A"].service = {
+            base: { mode: "timetable", departures: [420, 450], span: [420, 1380], vehicleId: "v1" },
+            byDayType: {}
+        };
+        const host2 = document.createElement("div");
+        document.body.appendChild(host2);
+        const ui = openScheduleEditor({ opKey: "Op", routeKey: "Route A" }, { host: host2 });
+        const modal = host2.querySelector("#scheduleEditorModal");
+        const box = modal.querySelector('[data-field="timetable"]');
+        assert(box, "precise mode must show the times box");
+        assert(box.value === "07:00 07:30", 'the box must hold the day, got ' + box.value);
+        const fleet = modal.querySelector('[data-field="fleet-size"]');
+        assert(fleet, "precise mode must offer the Vehicles box");
+        assert(fleet.value === "", 'the fleet starts blank, derived, got ' + fleet.value);
+        const transfer = new DataTransfer();
+        transfer.setData("text/plain", "09:00 09:30");
+        const paste = new ClipboardEvent("paste", { clipboardData: transfer, bubbles: true, cancelable: true });
+        box.dispatchEvent(paste);
+        assert(box.value === "07:00 07:30 09:00 09:30", 'the paste must add to the list, got ' + box.value);
+        host2.querySelector(".editor-save").click();
+        // The editor saves to the active day by default, and the fixture has no day type: key 'default'.
+        const saved = state.operators.Op.routes["Route A"].service.byDayType[state.activeDayTypeId || "default"];
+        assert(saved && saved.departures.join(",") === "420,450,540,570",
+            'the saved day must keep both lists, got ' + (saved ? saved.departures.join(",") : "nothing"));
+        try { ui && ui.close && ui.close(); } catch (e) { /* already gone */ }
+        host2.remove();
+        return "07:00 07:30 + pasted 09:00 09:30 -> 420,450,540,570";
     });
 
     const failed = results.filter(r => !r.ok);

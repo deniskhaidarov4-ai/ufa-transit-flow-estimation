@@ -188,6 +188,67 @@ function boundaryId(raw) {
     return id || null;
 }
 
+// MANUAL DUTIES (precise mode). A duty is a list of runs, and each run is a departure minute at a
+// FROM point plus a TO point. The precise timetable is the UNION of every duty's run minutes, so a
+// duty written in the Shifts panel is what the Route service table shows. `minute` is a slot at the
+// route's first stop, converted from the typed clock at the FROM stop by the editor.
+function normalizeDutyRuns(raw) {
+    const out = [];
+    const seen = new Set();
+    for (const rawRun of Array.isArray(raw) ? raw : []) {
+        if (!rawRun || typeof rawRun !== 'object') continue;
+        const n = typeof rawRun.minute === 'number' ? rawRun.minute : timeToMinutes(rawRun.minute);
+        if (!Number.isFinite(n)) continue;
+        const minute = Math.round(Math.max(0, Math.min(MAX_SPAN_END, n)));
+        const from = boundaryId(rawRun.from);
+        const to = boundaryId(rawRun.to);
+        const key = `${minute}\u0000${from || ''}\u0000${to || ''}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({ minute, from, to });
+        if (out.length >= MAX_DEPARTURES_PER_DIRECTION) break;
+    }
+    out.sort((a, b) => a.minute - b.minute);
+    return out;
+}
+
+export function normalizeManualDuties(raw) {
+    if (!Array.isArray(raw)) return [];
+    const out = [];
+    raw.slice(0, MAX_DEPARTURES_PER_DIRECTION).forEach((duty, index) => {
+        const id = duty && typeof duty.id === 'string' && duty.id.trim() ? duty.id.trim() : `D${index + 1}`;
+        out.push({ id, runs: normalizeDutyRuns(duty && duty.runs) });
+    });
+    return out;
+}
+
+// The timetable a set of duties describes: every run, in time order. A duty with no runs adds
+// nothing, which is how an empty table means an empty timetable rather than an old one.
+//
+// A DEPARTURE IS A RUN, NOT A MINUTE (owner, 2026-12-11). Two buses that leave at the same minute
+// from DIFFERENT stops are two departures on the route; keying the dedupe on the minute alone
+// dropped one of them, and a copied generated day silently lost a service that way. Only an exact
+// repeat (same minute, same FROM, same TO) is one departure.
+function recordsFromDuties(duties) {
+    const list = [];
+    for (const duty of duties) for (const run of duty.runs) list.push(run);
+    list.sort((a, b) => a.minute - b.minute);
+    const seen = new Set();
+    const minutes = [];
+    const starts = [];
+    const ends = [];
+    for (const run of list) {
+        const key = `${run.minute}\u0000${run.from || ''}\u0000${run.to || ''}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        minutes.push(run.minute);
+        starts.push(run.from);
+        ends.push(run.to);
+    }
+    const any = starts.some(Boolean) || ends.some(Boolean);
+    return { minutes, starts: any ? starts : [], ends: any ? ends : [] };
+}
+
 // THE ONE conversion pair between a slot (minutes at the route's first stop) and the clock at a stop.
 // `offsetMinutes` comes from vehiclePositions.stopOffsetsOfRoute().offsets — never from a second
 // arithmetic path, because a typed time and a displayed time must round-trip to the same slot.
@@ -250,10 +311,11 @@ export function normalizeService(raw) {
     // generator and the editor act on. Normalising again must not turn the open end into a promise.
     const spanEndOpen = mode === 'basic' && (basicOpenEnd || svc.spanEndOpen === true);
 
-    const headwayMin = Number.isFinite(Number(svc.headwayMin)) && Number(svc.headwayMin) >= MIN_HEADWAY_MIN
-        ? Number(svc.headwayMin)
-        : 15;
+    const headwayExplicit = Number.isFinite(Number(svc.headwayMin)) && Number(svc.headwayMin) >= MIN_HEADWAY_MIN
+    const headwayMin = headwayExplicit ? Number(svc.headwayMin) : 15;
 
+    // headwayExplicit is true only when the owner typed headwayMin; defaulted 15 otherwise.
+    // basicPlan uses this to decide whether to derive headway from span/fleet.
     // 'fleet' mode: no target headway, just how many buses the depot can give this route. The
     // headway is then whatever those buses can sustain, which is cycle time / buses — see
     // fleetHeadwayMinutes. Kept as the raw count so a travel-time edit re-derives the frequency
@@ -303,12 +365,27 @@ export function normalizeService(raw) {
     }
 
     const departures = normalizeDepartureList(svc.departures);
-    const records = mode === 'timetable'
-        ? normalizeDepartureRecords(svc)
-        : { minutes: departures, starts: [], ends: [] };
+    // A DAY WITH NO SERVICE. A day-type override may say the route does not run that day (weekend
+    // routes). The flag is explicit so the timetable is not read as "forgot to type times", and it
+    // forces the departure list empty whatever else the four fields hold.
+    const noService = svc.noService === true;
+    // PRECISE MODE DUTIES. `dutiesMode` marks a service whose timetable is WRITTEN by its duties
+    // rather than read from `departures`. The flag is stored on the normalised service, so
+    // normalising a normalised timetable a second time keeps its departures instead of reading a
+    // duty list as "no runs" and wiping them.
+    const duties = mode === 'timetable' && !noService ? normalizeManualDuties(svc.duties) : [];
+    const dutiesMode = !noService && mode === 'timetable'
+        && (svc.dutiesMode === true || (Array.isArray(svc.duties) && svc.dutiesMode !== false));
+    const records = noService
+        ? { minutes: [], starts: [], ends: [] }
+        : (dutiesMode
+            ? recordsFromDuties(duties)
+            : (mode === 'timetable'
+                ? normalizeDepartureRecords(svc)
+                : { minutes: departures, starts: [], ends: [] }));
     const rawReturn = normalizeDepartureList(svc.departuresReturn);
 
-    return {
+    const result = {
         mode,
         vehicleId: (typeof svc.vehicleId === 'string' && svc.vehicleId) ? svc.vehicleId : null,
         span,
@@ -323,8 +400,18 @@ export function normalizeService(raw) {
         departuresReturn: rawReturn,
         // True when the return direction was not described separately and is assumed to
         // mirror the outbound list. The UI must show this rather than imply measurement.
-        assumedReturn: rawReturn.length === 0
+        assumedReturn: rawReturn.length === 0,
+        headwayExplicit: headwayExplicit
     };
+    // The duty fields are written ONLY when the input carried them or when the service is genuinely
+    // driven by its duties. A plain headway/basic/timetable service therefore normalises to exactly
+    // the shape it always had, so saving it cannot change an old workspace's payload.
+    if (mode === 'timetable' && (dutiesMode || Array.isArray(svc.duties))) {
+        result.duties = duties;
+        result.dutiesMode = dutiesMode;
+    }
+    if (noService) result.noService = true;
+    return result;
 }
 
 // The headway a given fleet can sustain: the cycle is one lap out and back plus the standing time
@@ -693,11 +780,15 @@ export function basicPlan(service, context = {}) {
     const span = plan.span;
     const cycle = Number(context.cycleMinutes);
     const lowest = basicCycleHeadway(svc, cycle);
+    const spanMinutes = Number.isFinite(svc.span[0]) && Number.isFinite(svc.span[1])
+        ? svc.span[1] - svc.span[0] : 0;
+    const fleet = Number.isFinite(svc.fleetSize) && svc.fleetSize >= 1 ? svc.fleetSize : 1;
+    const baseWhenNoCycle = Math.max(MIN_HEADWAY_MIN, Math.round(spanMinutes / fleet / 5));
     // A one-shift day keeps the bare `cycle / fleet` geometry: there the interval is also the
     // feasibility contract (N vehicles on a C-min cycle cannot beat C/N), and the owner's verdicts are
     // read off it. Only the STAGGERED plan widens its beat for the meals a committed wave owes
     // (owner, 2026-12-09); see staggeredDepartures().
-    const base = lowest == null ? Math.max(MIN_HEADWAY_MIN, svc.headwayMin || 15) : lowest;
+    const base = lowest == null ? (svc.headwayExplicit ? Math.max(MIN_HEADWAY_MIN, svc.headwayMin) : baseWhenNoCycle) : lowest;
     const warnings = [];
     if (svc.mode === 'basic' && !(cycle > 0)) {
         warnings.push('The route cycle time is not known yet, so the interval cannot be tied to the vehicle count.');
@@ -1016,6 +1107,9 @@ export function serviceStats(service, context = {}) {
 export function validateService(service, context = {}) {
     const errors = [];
     const svc = normalizeService(service);
+    // "No service on this day" is a complete, legal description. It is not an empty timetable
+    // someone forgot to fill in, so the empty-list rule below does not apply to it.
+    if (svc.noService === true) return { ok: true, errors };
     if (!SERVICE_MODES.includes((service && service.mode) || 'headway')) {
         errors.push(`unknown mode "${service && service.mode}"`);
     }

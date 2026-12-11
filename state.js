@@ -152,7 +152,12 @@ export { POI_CATEGORIES };
 //      planned block its own vehicle model, a Basic service is a route-service mode, and
 //      `scenarioStatsBase` is a compact Baseline stats snapshot (route figures, route × hour cells)
 //      used only to print red/green deltas. All additive; no model number moves.
-export const SCHEMA_VERSION = 28;
+// v29 = MANUAL DUTIES ON A PRECISE SERVICE (owner, 2026-12-11). A precise timetable may now be
+//      written from duties: `duties` is a list of runs and `dutiesMode: true` marks the service as
+//      duty-driven, so the departure list is the union of the runs. Both fields are ADDITIVE and an
+//      old payload has neither, so it loads unchanged and keeps its departure list. No model number
+//      moves.
+export const SCHEMA_VERSION = 29;
 
 /** The persisted deterrence shape a brand-new workspace starts with (no peak typed yet). */
 export function defaultDeterrence() {

@@ -47,7 +47,7 @@ import { normalizeFareCollection } from './dwellModel.js';
 import { normalizeStopDwell, endStopIds } from './stopDwell.js';
 import { normalizeObservations } from './observations.js';
 import { normalizeRules } from './duties.js';
-import { MAX_START_BOUNDARIES, MAX_END_BOUNDARIES } from './serviceSchedule.js';
+import { MAX_START_BOUNDARIES, MAX_END_BOUNDARIES, normalizeManualDuties } from './serviceSchedule.js';
 import { normalizeScenarioBase, normalizeScenarios, normalizeScenarioBar, normalizeScenarioStatsBase } from './scenarioStore.js';
 
 // Each entry migrates a payload FROM the numbered version TO the next one.
@@ -381,7 +381,15 @@ const PAYLOAD_MIGRATIONS = {
             else delete map[key];
         }
         return payload;
-    }
+    },
+    // v28 -> v29: a precise service may be written by its DUTIES, not only by its departure list.
+    // `duties` (a list of runs) and `dutiesMode` are ADDITIVE, and the timetable is the union of the
+    // run minutes when the mode is on. A day-type override may also say `noService: true` (a route
+    // that does not run on that day). An old payload has none of these keys, so it loads unchanged
+    // and keeps its departure list; the repair runs on every load path (repairServiceSpansFor) and is
+    // where the flags are normalised. No departure minute, block or duty number moves for a payload
+    // that never used the features.
+    28: (payload) => payload
 };
 
 // Routes carry the operating model opt-in. Kept out of the version step so it also
@@ -672,12 +680,40 @@ function repairServiceSpans(route, spec) {
     }
 }
 
+// The manual duties of a PRECISE service (schema 29). A service whose timetable is written by its
+// duties carries `duties` and `dutiesMode: true`; every other service must carry neither, because an
+// absent pair is exactly how every workspace saved before v29 reads. The array is normalised (runs
+// clamped, deduped, sorted) and the departure list is derived from it by normalizeService, so a load
+// cannot leave the two views disagreeing.
+function repairServiceDuties(spec) {
+    if (!spec || typeof spec !== 'object') return;
+    // "No service on this day" is a legal day-type override (weekend routes). It is the only flag
+    // that may stand without a timetable, and it excludes duties: a day with no service has no runs.
+    if (spec.noService !== true) delete spec.noService;
+    if (spec.noService === true) {
+        delete spec.duties;
+        delete spec.dutiesMode;
+        return;
+    }
+    if (spec.mode !== 'timetable' || spec.dutiesMode !== true) {
+        delete spec.duties;
+        delete spec.dutiesMode;
+        return;
+    }
+    spec.duties = normalizeManualDuties(spec.duties);
+    spec.dutiesMode = true;
+}
+
 function repairServiceSpansFor(route) {
     if (!route || !('service' in route)) return;
     const normalised = normalizeRouteService(route.service);
     if (!normalised) { delete route.service; return; }
     repairServiceSpans(route, normalised.base);
-    for (const id of Object.keys(normalised.byDayType)) repairServiceSpans(route, normalised.byDayType[id]);
+    repairServiceDuties(normalised.base);
+    for (const id of Object.keys(normalised.byDayType)) {
+        repairServiceSpans(route, normalised.byDayType[id]);
+        repairServiceDuties(normalised.byDayType[id]);
+    }
     route.service = normalised;
 }
 

@@ -3511,13 +3511,21 @@ export async function captureScenarioBaselineStats() {
         assumptions: figures.assumptions.map(f => ({ label: f.label, value: f.value })),
         routes: keptRoutes.map(r => ({
             key: `${r.opKey}||${r.routeKey}`,
+            opKey: r.opKey,
+            routeKey: r.routeKey,
             category: r.category || 'current',
             riders: r.riders,
             boardings: r.boardings,
             peakLoad: r.peakLoad,
             loadFactor: r.loadFactor,
             unmet: r.unmet,
-            vehicles: r.vehicles
+            vehicles: r.vehicles,
+            costPerPax: (() => {
+                try {
+                    const c = routeOperatingCost(r.opKey, r.routeKey, data.capacityReports && data.capacityReports.get(`${r.opKey}||${r.routeKey}`));
+                    return c && c.ok === true && Number.isFinite(Number(c.costPerCarriedPassenger)) ? Number(c.costPerCarriedPassenger) : null;
+                } catch (e) { return null; }
+            })()
         })),
         routeHour: captureRouteHour(keptRecords)
     };
@@ -3700,6 +3708,114 @@ export function reportStopRows(rows) {
     return { rows: shown, hidden: ordered.length - shown.length, total: ordered.length };
 }
 
+// ── Wave 10 (2.5.2) · scenario comparison: Baseline vs current/saved ──────────
+// One function builds the rows, one renders them, one serialises them to CSV — so the
+// Report table, the downloadable export and the devtests check cannot disagree about a
+// delta. Deltas are current minus Baseline for the SAME route and the SAME status
+// (current vs proposed): when the category differs the delta is omitted, exactly as
+// baselineForReport() does for the figures above. Baseline lives in
+// state.scenarioStatsBase (captured by captureScenarioBaselineStats()); its route rows
+// are keyed opKey||routeKey with top-level figures.
+export function scenarioMetrics(routes, baselineSnapshot = state.scenarioStatsBase) {
+    const baseRoutes = Array.isArray(baselineSnapshot && baselineSnapshot.routes) ? baselineSnapshot.routes : [];
+    const byKey = new Map();
+    for (const r of baseRoutes) {
+        if (!r) continue;
+        const key = r.key || (r.opKey != null && r.routeKey != null ? `${r.opKey}||${r.routeKey}` : null);
+        if (key) byKey.set(key, r);
+    }
+    const num = (v) => (v === null || v === undefined || v === '' ? null : (Number.isFinite(Number(v)) ? Number(v) : null));
+    const rows = [];
+    for (const route of Array.isArray(routes) ? routes : []) {
+        if (!route) continue;
+        const key = `${route.opKey}||${route.routeKey}`;
+        const baseRoute = byKey.get(key) || null;
+        const sameStatus = Boolean(baseRoute) && (baseRoute.category || 'current') === (route.category || 'current');
+        const base = sameStatus ? {
+            unmet: num(baseRoute.unmet),
+            loadFactor: num(baseRoute.loadFactor),
+            vehicles: num(baseRoute.vehicles),
+            costPerPax: num(baseRoute.costPerPax)
+        } : { unmet: null, loadFactor: null, vehicles: null, costPerPax: null };
+        let currentCost = num(route.costPerPax);
+        if (currentCost === null) {
+            try {
+                const c = routeOperatingCost(route.opKey, route.routeKey);
+                if (c && c.ok === true) currentCost = num(c.costPerCarriedPassenger);
+            } catch (e) { currentCost = null; }
+        }
+        const current = {
+            unmet: num(route.unmet),
+            loadFactor: num(route.loadFactor),
+            vehicles: num(route.vehicles),
+            costPerPax: currentCost
+        };
+        const delta = (a, b) => (a !== null && b !== null ? a - b : null);
+        rows.push({
+            opKey: route.opKey, routeKey: route.routeKey, key,
+            category: route.category || 'current',
+            hasBaseline: Boolean(baseRoute),
+            unmetBase: base.unmet, unmetCurrent: current.unmet, unmetDelta: delta(current.unmet, base.unmet),
+            loadFactorBase: base.loadFactor, loadFactorCurrent: current.loadFactor, loadFactorDelta: delta(current.loadFactor, base.loadFactor),
+            vehiclesBase: base.vehicles, vehiclesCurrent: current.vehicles, vehiclesDelta: delta(current.vehicles, base.vehicles),
+            costPerPaxBase: base.costPerPax, costPerPaxCurrent: current.costPerPax, costPerPaxDelta: delta(current.costPerPax, base.costPerPax)
+        });
+    }
+    return rows;
+}
+
+export function scenarioComparisonCsv(rows) {
+    const esc = (v) => {
+        const text = v === null || v === undefined ? '' : String(v);
+        return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+    };
+    const head = ['Op/Route', 'Operator', 'Route', 'Metric',
+        'Baseline (unmet)', 'Current (unmet)', 'Delta (unmet)',
+        'Baseline (load factor)', 'Current (load factor)', 'Delta (load factor)',
+        'Baseline (vehicles)', 'Current (vehicles)', 'Delta (vehicles)',
+        'Baseline (cost per carried pax)', 'Current (cost per carried pax)', 'Delta (cost per carried pax)'];
+    const lines = [head.join(',')];
+    for (const r of Array.isArray(rows) ? rows : []) {
+        lines.push([
+            `${r.opKey}||${r.routeKey}`, r.opKey, r.routeKey, 'comparison',
+            r.unmetBase, r.unmetCurrent, r.unmetDelta,
+            r.loadFactorBase, r.loadFactorCurrent, r.loadFactorDelta,
+            r.vehiclesBase, r.vehiclesCurrent, r.vehiclesDelta,
+            r.costPerPaxBase, r.costPerPaxCurrent, r.costPerPaxDelta
+        ].map(esc).join(','));
+    }
+    return lines.join('\n') + '\n';
+}
+
+export function comparisonTableHtml(rows, meta = {}) {
+    if (!Array.isArray(rows) || !rows.length) return '<p class="view-note">No routes with metrics found for the selected window.</p>';
+    const fmt = (v, d = 2) => (v === null || v === undefined ? '—' : Number(v).toFixed(d));
+    const fmtIntOr = (v) => (v === null || v === undefined ? '—' : fmtInt(v));
+    const fmtDelta = (v, d = 2) => (v === null || v === undefined ? '—' : `Δ${Number(v).toFixed(d)}`);
+    const thead = `<thead><tr>
+        <th>Op/Route</th>
+        <th class="num">Unmet (Base / Current / Δ)</th>
+        <th class="num">Load Factor (Base / Current / Δ)</th>
+        <th class="num">Vehicles (Base / Current / Δ)</th>
+        <th class="num">Cost/Pax (Base / Current / Δ)</th>
+      </tr></thead>`;
+    const tbody = rows.map((r) => `<tr>
+        <td>${escapeHtml(r.opKey)}||${escapeHtml(r.routeKey)}</td>
+        <td class="num">${fmtIntOr(r.unmetBase)} / ${fmtIntOr(r.unmetCurrent)} / ${fmtDelta(r.unmetDelta, 0)}</td>
+        <td class="num">${fmt(r.loadFactorBase)} / ${fmt(r.loadFactorCurrent)} / ${fmtDelta(r.loadFactorDelta)}</td>
+        <td class="num">${fmtIntOr(r.vehiclesBase)} / ${fmtIntOr(r.vehiclesCurrent)} / ${fmtDelta(r.vehiclesDelta, 0)}</td>
+        <td class="num">${fmt(r.costPerPaxBase)} / ${fmt(r.costPerPaxCurrent)} / ${fmtDelta(r.costPerPaxDelta)}</td>
+      </tr>`).join('');
+    return `<div class="answers-scroll"><table class="answers-table report-table" data-report-table="scenario-comparison">${thead}<tbody>${tbody}</tbody></table></div>`;
+}
+
+export function addScenarioComparisonToReport(model = {}) {
+    const rows = scenarioMetrics(model.routeRows || []);
+    model.scenarioComparison = rows;
+    model.scenarioComparisonCsv = scenarioComparisonCsv(rows);
+    return rows;
+}
+
 export function reportHtml(model = {}) {
     const meta = model.meta || {};
     const network = Array.isArray(model.network) ? model.network : [];
@@ -3802,6 +3918,7 @@ export function reportHtml(model = {}) {
         ${routeTable}
         ${stopTable}
         <div class="report-section"><h3>Assumptions</h3><div class="report-grid">${assumptions.map(figureHtml).join('')}</div></div>
+        ${Array.isArray(model.scenarioComparison) && model.scenarioComparison.length ? `<div class="report-section"><h3>Scenario Comparison: Baseline vs Saved Scenarios</h3>${model.baseline ? '' : '<div class="view-note">No saved Baseline snapshot yet — Baseline columns show — until a scenario is saved from Baseline.</div>'}${comparisonTableHtml(model.scenarioComparison)}</div>` : ''}
         <div class="report-foot">
             ${meta.generatedAt ? `Generated ${escapeHtml(meta.generatedAt)} · ` : ''}${meta.workspace ? `Workspace ${escapeHtml(meta.workspace)} · ` : ''}${meta.period ? `Period ${escapeHtml(meta.period)}` : ''}
             <br>Every figure above is the same function's output as the Answers tabs and the route panel: routeCapacityReport(),
@@ -3871,7 +3988,7 @@ export async function buildReport({ force = false } = {}) {
             figures.network.push(figure('Routes in view', keptRoutes.length.toLocaleString(), 'measured', statsFilterNote(data)));
         }
         const now = new Date();
-        renderReport({
+        const _reportModel = {
             meta: {
                 generatedAt: now.toLocaleString(),
                 workspace: state.activeWorkspaceId ? String(state.activeWorkspaceId).slice(0, 12) : 'local',
@@ -3882,7 +3999,9 @@ export async function buildReport({ force = false } = {}) {
             routeRows: keptRoutes,
             stopRows: stops,
             baseline
-        });
+        };
+        addScenarioComparisonToReport(_reportModel);
+        renderReport(_reportModel);
         renderStatsFilters(data);
         if (metaEl) {
             metaEl.innerHTML = `${escapeHtml(data.period.label)} (${escapeHtml(data.period.clock)}) · `
@@ -4428,6 +4547,21 @@ export function initTabs() {
         group.querySelectorAll('.subview-btn').forEach((btn) => {
             btn.addEventListener('click', () => switchSubview(name, btn.dataset.subview));
         });
+    });
+
+    document.getElementById('scenarioComparisonDownload')?.addEventListener('click', () => {
+        const rows = _lastReport && Array.isArray(_lastReport.scenarioComparison) ? _lastReport.scenarioComparison : [];
+        if (!rows.length) return;
+        const csv = (_lastReport && _lastReport.scenarioComparisonCsv) || scenarioComparisonCsv(rows);
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `scenario_comparison_${new Date().toISOString().slice(0, 10)}.csv`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
     });
 
     document.getElementById('reportPrintBtn')?.addEventListener('click', () => {

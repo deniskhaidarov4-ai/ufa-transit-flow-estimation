@@ -150,7 +150,7 @@ import { TABS, SUBVIEWS, SUBVIEW_DEFAULTS, applyTab, applySubview, reportHtml,
          placeTableHtml, vehicleFleetHtml, vehicleTableSort, sortedVehicleRows, filteredVehicleRows, vehicleTableFilter, stopTableHtml, stopScheduleHtml, plannedStopEvents, stopTableSort, sortedStopRows, orderStatsRows, cellSortValue, pivotTableSort, sortedPivotRows, routePricingKey, getRoutePricing, getRoutePricingRaw, setRoutePricing,
          assumptionsForRoute, defaultStatsFilters, getStatsFilters, setStatsFilters,
          filterStatsRoutes, filterStatsRecords, statsFilterCounts, statsFilterNote,
-         aggregatePivot, demandHideProposed, setDemandHideProposed, repaintSegmentLoadView } from './tabs.js';
+         aggregatePivot, demandHideProposed, setDemandHideProposed, repaintSegmentLoadView, scenarioMetrics, comparisonTableHtml, scenarioComparisonCsv, addScenarioComparisonToReport, collectAnswerData } from './tabs.js';
 import { GATE_ID } from './loadValidation.js';
 import { buildRoutePath, tripMinutes, previewSummary, peakConcurrency, routeMinutes,
          routeFleet } from './busKinematics.js';
@@ -1076,6 +1076,69 @@ check('capacity', 'the panel report takes capacity from the vehicle and the flee
 
     Object.assign(state, saved);
     return `12 departures x 40 places = 480, ${Math.round(report.loads.totals.unmet)} left behind, fleet ${report.fleet.vehicles} = ceil(${report.fleet.cycleMinutes}/15)`;
+});
+
+// ── Wave 10 (2.5.2): side-by-side scenario comparison ──────────────────────────
+// Baseline vs current/saved scenarios, with deltas for unmet demand, load factor,
+// vehicles and cost per carried passenger. The functions under test are the app's own
+// (tabs.js); this check pins their arithmetic and the status-change rule.
+check('scenario 2.5.2 deterministic', 'scenarioMetrics/comparisonTableHtml/scenarioComparisonCsv match Baseline deltas', () => {
+    const fakeRoutes = [
+        { opKey: 'Op', routeKey: 'R', category: 'current', unmet: 15, loadFactor: 0.8, vehicles: 5, costPerPax: 30 },
+        { opKey: 'Op', routeKey: 'P', category: 'proposed', unmet: 0, loadFactor: 0.5, vehicles: 2, costPerPax: null },
+    ];
+    const fakeBase = { version: 1, routes: [
+        { key: 'Op||R', category: 'current', unmet: 10, loadFactor: 0.6, vehicles: 4, costPerPax: 25 },
+        { key: 'Op||P', category: 'current', unmet: 20, loadFactor: 0.4, vehicles: 3, costPerPax: 20 },
+    ]};
+    const rows = scenarioMetrics(fakeRoutes, fakeBase);
+    assert(rows.length === 2, 'one row per route');
+    const r = rows[0];
+    assert(r.unmetDelta === 5 && r.vehiclesDelta === 1 && r.costPerPaxDelta === 5
+        && Math.abs(r.loadFactorDelta - 0.2) < 1e-9, JSON.stringify(r));
+    // A status change (current vs proposed) omits the delta rather than inventing one.
+    assert(rows[1].unmetDelta === null && rows[1].unmetBase === null,
+        'status-changed route prints no Baseline delta');
+    const html = comparisonTableHtml(rows);
+    assert(html.includes('Op/Route') && html.includes('Δ') && html.includes('Cost/Pax'), 'table headers');
+    const csv = scenarioComparisonCsv(rows);
+    assert(csv.indexOf('Op/Route') === 0 && csv.includes('Op||R') && csv.includes('Delta (unmet)'), 'csv shape');
+    const model = { routeRows: fakeRoutes };
+    addScenarioComparisonToReport(model);
+    assert(Array.isArray(model.scenarioComparison) && model.scenarioComparison.length === 2, 'report model rows');
+    assert(model.scenarioComparisonCsv.indexOf('Op/Route') === 0, 'report model csv');
+    return 'R deltas +5 unmet, +0.20 load, +1 vehicle, +5 cost/pax; status-change delta omitted';
+});
+
+// Integration: a workspace with saved scenarios shows real deltas; otherwise it skips.
+checkAsync('scenario 2.5.2', 'scenario comparison shows Baseline vs saved scenarios deltas', async () => {
+    if (!state.scenarios || state.scenarios.length === 0) {
+        return 'skipped: no scenarios saved';
+    }
+    if (!state.scenarioStatsBase) {
+        return 'skipped: no Baseline stats snapshot';
+    }
+    const { routes } = await collectAnswerData();
+    if (!routes || routes.length === 0) {
+        return 'skipped: no routes in current window';
+    }
+    const rows = scenarioMetrics(routes);
+    if (!rows || rows.length === 0) {
+        return 'no comparison rows generated';
+    }
+    const hasDeltas = rows.some(r => r.unmetDelta !== null || r.loadFactorDelta !== null
+        || r.vehiclesDelta !== null || r.costPerPaxDelta !== null);
+    if (!hasDeltas) {
+        throw new Error('No deltas computed — Baseline stats may be empty or routes may not match');
+    }
+    const html = comparisonTableHtml(rows);
+    if (!html.includes('Op/Route')) {
+        throw new Error('Comparison table missing expected column headers');
+    }
+    if (!html.includes('Δ')) {
+        throw new Error('Comparison table missing delta values');
+    }
+    return `generated ${rows.length} comparison rows with deltas`;
 });
 
 // ── The clock along one run ──────────────────────────────────
