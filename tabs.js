@@ -4567,8 +4567,15 @@ function tableToCsv(table) {
 function injectTableCsvButtons(root) {
     if (typeof document === 'undefined') return;
     const scope = root || document;
-    const containers = scope.querySelectorAll('.answers-scroll, .pivot-scroll');
-    containers.forEach((c) => {
+    // Collect candidate containers: scroll wrappers plus the direct parent of every table,
+    // so duties/modals/editors get a button too.
+    const set = new Set();
+    scope.querySelectorAll('.answers-scroll, .pivot-scroll').forEach((c) => set.add(c));
+    scope.querySelectorAll('table').forEach((t) => {
+        const p = t.parentElement;
+        if (p && p !== document.body && !p.closest('table')) set.add(p);
+    });
+    set.forEach((c) => {
         if (c.querySelector('.csv-export-btn')) return;
         const table = c.querySelector('table');
         if (!table) return;
