@@ -348,7 +348,9 @@ export function setupRealtimeListener() {
     }, (error) => { console.error("Listener error:", error); });
 }
 
-let _signedOutByUser = false;
+const _skipAnonymousOnLoad = (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('ufa_skip_anonymous') === '1');
+if (_skipAnonymousOnLoad && typeof sessionStorage !== 'undefined') sessionStorage.removeItem('ufa_skip_anonymous');
+let _signedOutByUser = _skipAnonymousOnLoad;
 
 export function initAuth() {
     document.getElementById('loginBtn').addEventListener('click', async () => {
@@ -356,7 +358,11 @@ export function initAuth() {
         status.style.color = "#6c757d"; status.innerText = "Logging in...";
         try { await signInWithEmailAndPassword(auth, email, pass); } catch (e) { status.style.color = "#dc3545"; status.innerText = "Error: " + e.message; }
     });
-    document.getElementById('logoutBtn').addEventListener('click', async () => { _signedOutByUser = true; await signOut(auth); });
+    document.getElementById('logoutBtn').addEventListener('click', async () => {
+        sessionStorage.setItem('ufa_skip_anonymous', '1');
+        try { await signOut(auth); } catch (e) { console.warn('Sign-out failed:', e); }
+        window.location.reload();
+    });
     
     const guestBtn = document.getElementById('guestLoginBtn');
     if (guestBtn) {
