@@ -4564,6 +4564,37 @@ function tableToCsv(table) {
     return rows.join('\n') + '\n';
 }
 
+function tableExportName(table) {
+    if (!table) return 'table';
+    let raw = table.getAttribute('data-report-table') || table.id || '';
+    if (!raw) {
+        const classes = Array.from(table.classList || []);
+        const specific = classes.find((c) => !/^(answers-table|block-table|report-table|matrix-table|pivot-table|diag-table|dep-table|capacity-table|confusion-table|vehicle-table|stops-table|places-table|scenario-zero-table|segments-edit-table)$/i.test(c));
+        if (specific) raw = specific;
+    }
+    if (!raw) {
+        const section = table.closest('section, .report-section, .tab-panel, .panel, .modal, .editor, .answers-scroll, .pivot-scroll');
+        const heading = section ? section.querySelector('h1, h2, h3, h4, .section-title') : null;
+        if (heading) raw = heading.textContent;
+    }
+    if (!raw) {
+        let el = table.parentElement;
+        while (el && el !== document.body) {
+            let prev = el.previousElementSibling;
+            while (prev) {
+                if (/^H[1-6]$/.test(prev.tagName)) { raw = prev.textContent; break; }
+                prev = prev.previousElementSibling;
+            }
+            if (raw) break;
+            el = el.parentElement;
+        }
+    }
+    let name = String(raw || '').trim().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '_').replace(/^_+|_+$/g, '');
+    if (!name) name = 'table';
+    if (name.length > 48) name = name.slice(0, 48).replace(/_+$/g, '');
+    return name;
+}
+
 function injectTableCsvButtons(root) {
     if (typeof document === 'undefined') return;
     const scope = root || document;
@@ -4595,7 +4626,7 @@ function injectTableCsvButtons(root) {
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
-            a.download = 'table_export_' + new Date().toISOString().slice(0, 10) + '.csv';
+            a.download = tableExportName(t) + '_' + new Date().toISOString().slice(0, 10) + '.csv';
             document.body.appendChild(a);
             a.click();
             a.remove();
