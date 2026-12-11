@@ -71,9 +71,19 @@ acceptance gates. Read it before changing anything that produces a number a plan
 
 ## Access and roles
 
-- Unlogged viewers use **anonymous sign-in**, not public workspace reads. This keeps a user id for audit and matches the existing signed-in read policy.
-- CSV export is gated by role: unlogged/anonymous viewers (role `viewer`) cannot export; signed-in owner, planner and editor accounts can.
-- Roles are stored as `state.currentUserRole` (`owner`, `planner`, `editor`, `viewer`).
+- Unlogged viewers use **anonymous sign-in**, not public workspace reads. This keeps a
+  user id for audit and matches the existing signed-in read policy. On load, a session
+  with no persisted account is signed in anonymously (role `viewer`); the owner can
+  sign out of the guest session to reach the login form and sign in with email and
+  password.
+- A viewer may also choose "Continue as viewer (guest)" in the login dialog.
+- Roles are resolved **per workspace** from the workspace document (`ownerId`,
+  `editors`, and an optional `access` map), not from a blanket account role:
+  `owner`, `planner`, `editor`, or `viewer`. Editing and saving follow
+  `isViewingShared` / `canEditWorkspace()`.
+- CSV export is gated by that per-workspace role: viewers (including anonymous/guest
+  sessions) cannot export; owner, planner and editor accounts can.
+- Roles are exposed as `state.currentUserRole` (`owner`, `planner`, `editor`, `viewer`).
 
 ## Status
 

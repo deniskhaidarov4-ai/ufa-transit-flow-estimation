@@ -12,7 +12,7 @@ import { updateStorageMeter } from './storageMeter.js';
 import { readPendingDutyRules, clearPendingDutyRules } from './pendingDutyRules.js';
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut, setPersistence, browserLocalPersistence } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { getAuth, signInWithEmailAndPassword, signInAnonymously, onAuthStateChanged, signOut, setPersistence, browserLocalPersistence } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { getFirestore, doc, setDoc, getDoc, getDocs, collection, query, where, updateDoc, onSnapshot, deleteDoc, writeBatch } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 // v2.3.11.5: config moved to firebaseProject.js and selected by hostname, so a
@@ -197,19 +197,32 @@ export function setupRealtimeListener() {
             const docData = docSnap.data(); 
             state.currentWorkspaceOwnerId = docData.ownerId; 
             state.currentWorkspaceEditors = docData.editors || [];
-            const isOwner = docData.ownerId === state.currentUserId; 
-            const isEditor = state.currentWorkspaceEditors.includes(state.currentUserEmail);
-            if (isOwner || isEditor) { 
-                state.isViewingShared = false; 
-                document.getElementById('userStatusBar').style.display = 'flex'; 
-                document.getElementById('inviteBtn').style.display = isOwner ? 'inline-block' : 'none'; 
+            // Per-workspace access: owner / editor / planner from the document,
+            // not a blanket role assigned at sign-in. Falls back to the legacy
+            // ownerId + editors fields when no `access` map exists.
+            const accessMap = (docData.access && typeof docData.access === 'object' && !Array.isArray(docData.access)) ? docData.access : null;
+            const accessRole = accessMap
+                ? (accessMap[state.currentUserId] || (state.currentUserEmail ? accessMap[state.currentUserEmail] : null))
+                : null;
+            const isOwner = docData.ownerId === state.currentUserId || accessRole === 'owner';
+            const isEditor = state.currentWorkspaceEditors.includes(state.currentUserEmail)
+                || accessRole === 'editor' || accessRole === 'planner';
+            if (isOwner || isEditor) {
+                state.isViewingShared = false;
+                document.getElementById('userStatusBar').style.display = 'flex';
+                document.getElementById('inviteBtn').style.display = isOwner ? 'inline-block' : 'none';
+                state.currentUserRole = isOwner ? 'owner' : (accessRole === 'planner' ? 'planner' : 'editor');
             }
-            else { 
-                state.isViewingShared = true; 
-                document.getElementById('userStatusBar').style.display = 'none'; 
-                const banner = document.getElementById('shareStatusBanner'); 
-                banner.style.display = 'block'; banner.className = ''; banner.innerText = "👁️ Read-Only View"; 
+            else {
+                state.isViewingShared = true;
+                document.getElementById('userStatusBar').style.display = 'none';
+                const banner = document.getElementById('shareStatusBanner');
+                banner.style.display = 'block'; banner.className = ''; banner.innerText = "👁️ Read-Only View";
+                state.currentUserRole = accessRole === 'viewer' ? 'viewer' : (state.currentUserRole === 'owner' ? state.currentUserRole : 'viewer');
+                // A viewer of a shared workspace keeps the viewer role.
+                if (!accessRole || accessRole === 'viewer') state.currentUserRole = 'viewer';
             }
+            if (typeof window.refreshTableCsvExport === 'function') window.refreshTableCsvExport();
             
             const decodeStarted = performance.now();
             let parsed;
@@ -335,23 +348,52 @@ export function setupRealtimeListener() {
     }, (error) => { console.error("Listener error:", error); });
 }
 
+let _signedOutByUser = false;
+
 export function initAuth() {
     document.getElementById('loginBtn').addEventListener('click', async () => {
         const email = document.getElementById('authEmail').value; const pass = document.getElementById('authPassword').value; const status = document.getElementById('authStatus');
         status.style.color = "#6c757d"; status.innerText = "Logging in...";
         try { await signInWithEmailAndPassword(auth, email, pass); } catch (e) { status.style.color = "#dc3545"; status.innerText = "Error: " + e.message; }
     });
-    document.getElementById('logoutBtn').addEventListener('click', async () => { await signOut(auth); window.location.href = window.location.pathname; });
+    document.getElementById('logoutBtn').addEventListener('click', async () => { _signedOutByUser = true; await signOut(auth); });
     
+    const guestBtn = document.getElementById('guestLoginBtn');
+    if (guestBtn) {
+        guestBtn.addEventListener('click', async () => {
+            const status = document.getElementById('authStatus');
+            if (status) { status.style.color = "#6c757d"; status.innerText = "Signing in as viewer..."; }
+            try { await signInAnonymously(auth); }
+            catch (e) { if (status) { status.style.color = "#dc3545"; status.innerText = "Error: " + e.message; } }
+        });
+    }
+
     onAuthStateChanged(auth, (user) => {
         if (user) {
-            document.getElementById('authModal').classList.remove('show'); document.getElementById('userStatusBar').style.display = 'flex';
+            document.getElementById('authModal')?.classList.remove('show');
+            document.getElementById('userStatusBar').style.display = 'flex';
             state.currentUserId = user.uid; state.currentUserEmail = user.email; state.isFirebaseReady = true;
-            state.currentUserRole = user.isAnonymous ? 'viewer' : (user.email === 'deniskhaidarov4@gmail.com' ? 'owner' : 'editor');
+            // No blanket editor role: real per-workspace access is resolved in
+            // setupRealtimeListener. Default to viewer/owner for the account itself.
+            state.currentUserRole = user.isAnonymous ? 'viewer'
+                : (user.email === 'deniskhaidarov4@gmail.com' ? 'owner' : 'viewer');
             if (typeof window.refreshTableCsvExport === 'function') window.refreshTableCsvExport();
             window.loadWorkspaceList();
+        } else if (!_signedOutByUser) {
+            // Unlogged viewer: anonymous sign-in, not public workspace reads.
+            signInAnonymously(auth).catch((e) => {
+                console.warn('Anonymous sign-in failed:', e);
+                document.getElementById('authModal')?.classList.add('show');
+                document.getElementById('userStatusBar').style.display = 'none';
+                state.currentUserId = null;
+                state.currentUserEmail = null;
+                state.currentUserRole = 'viewer';
+                if (typeof window.refreshTableCsvExport === 'function') window.refreshTableCsvExport();
+            });
         } else {
-            document.getElementById('authModal').classList.add('show'); document.getElementById('userStatusBar').style.display = 'none';
+            _signedOutByUser = false;
+            document.getElementById('authModal')?.classList.add('show');
+            document.getElementById('userStatusBar').style.display = 'none';
             state.currentUserId = null;
             state.currentUserEmail = null;
             state.currentUserRole = 'viewer';
@@ -368,8 +410,11 @@ export async function loadWorkspaceList() {
     try {
         const qOwn = query(collection(db, "workspaces"), where("ownerId", "==", state.currentUserId));
         const snapOwn = await getDocs(qOwn);
-        const qEditor = query(collection(db, "workspaces"), where("editors", "array-contains", state.currentUserEmail));
-        const snapEditor = await getDocs(qEditor);
+        let snapEditor = { docs: [] };
+        if (state.currentUserEmail) {
+            const qEditor = query(collection(db, "workspaces"), where("editors", "array-contains", state.currentUserEmail));
+            snapEditor = await getDocs(qEditor);
+        }
         
         // The dropdown must not read chunks just to show a name. New saves
         // carry `name` on the document; older workspaces fall back to decoding
@@ -413,7 +458,7 @@ export async function loadWorkspaceList() {
             } catch (e) { console.warn("Recovery attempt failed for", cid, e); }
         }
 
-        if (state.allMyWorkspaces.length === 0 && !workspaceUrlId) {
+        if (state.allMyWorkspaces.length === 0 && !workspaceUrlId && state.currentUserEmail) {
             const newId = 'ws_' + Math.random().toString(36).substr(2, 9) + Date.now().toString(36);
             const defaultOperators = { "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, creator: state.currentUserEmail || "", category: "current", color: "#0d6efd", annualRidership: 0 } } } };
             const initialData = JSON.stringify({ schemaVersion: SCHEMA_VERSION, workspaceName: "My First Workspace", operators: defaultOperators, stopDatabase: {}, segmentCache: {}, inventoryMode: false });

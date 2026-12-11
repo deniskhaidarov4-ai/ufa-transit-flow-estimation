@@ -4565,9 +4565,11 @@ function tableToCsv(table) {
 }
 
 function canExportCsv() {
-    // CSV export is gated by role: unlogged/anonymous viewers are read-only and
-    // cannot export. Logged-in accounts (owner/planner/editor) can.
-    return !!(state && state.currentUserRole && state.currentUserRole !== 'viewer');
+    // CSV export is gated by per-workspace access: a read-only viewer (including
+    // an anonymous/guest session) cannot export; owner, planner and editor can.
+    if (!state || state.isViewingShared) return false;
+    const role = state.currentUserRole;
+    return role === 'owner' || role === 'planner' || role === 'editor';
 }
 
 function downloadCsv(csv, filename) {

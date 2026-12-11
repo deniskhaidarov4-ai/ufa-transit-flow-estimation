@@ -69,10 +69,14 @@ service cloud.firestore {
     // `in` operator, which raises an error on a non-list and would otherwise
     // surface as a confusing permission-denied.
     function isEditor(existing) {
-      return signedIn()
-        && existing.editors is list
-        && emailOf() != null
-        && emailOf() in existing.editors;
+      return signedIn() && (
+        (existing.editors is list
+          && emailOf() != null
+          && emailOf() in existing.editors)
+        || (existing.access is map
+          && request.auth.uid in existing.access
+          && existing.access[request.auth.uid] in ['owner', 'planner', 'editor'])
+      );
     }
 
     match /workspaces/{workspaceId} {
