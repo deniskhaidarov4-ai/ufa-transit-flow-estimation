@@ -30,6 +30,12 @@ import { FARE_COLLECTION_MODES, FARE_COLLECTION_LABELS, FARE_COLLECTION_HINTS, n
 
 function clone(value) { return JSON.parse(JSON.stringify(value)); }
 
+function activeDayName() {
+    const list = Array.isArray(state.dayTypes) ? state.dayTypes : [];
+    const day = list.find(d => d && d.id === state.activeDayTypeId);
+    return day && day.name ? day.name : 'this day';
+}
+
 function routeEntries() {
     const out = [];
     for (const opKey of Object.keys(state.operators || {})) {
@@ -185,7 +191,8 @@ export function openScheduleEditor(preselect = null, options = {}) {
         ? (routes.find(r => r.opKey === preselect.opKey && r.routeKey === preselect.routeKey) || routes[0])
         : (routes.find(r => r.opKey === state.activeOperatorName && r.routeKey === state.activeRouteName) || routes[0]);
 
-    const draft = { routes, selectedKey: `${initial.opKey}||${initial.routeKey}`, routeState: {} };
+    // day = write only the active day's spec; all = write the base every day falls back to.
+    const draft = { routes, selectedKey: `${initial.opKey}||${initial.routeKey}`, routeState: {}, saveScope: 'day' };
     for (const entry of routes) {
         const key = `${entry.opKey}||${entry.routeKey}`;
         const resolved = resolveService(entry.route, state.activeDayTypeId);
@@ -198,7 +205,13 @@ export function openScheduleEditor(preselect = null, options = {}) {
             fareCollection: normalizeFareCollection(entry.route.fareCollection),
             // departuresReturn is DEPRECATED and no longer read or written: a route's stop list
             // already contains the way back, so a second departure list invented one.
-            service: seed.mode === 'timetable' ? seed : basicFromService(seed, cycleFor(entry.route))
+            service: seed.mode === 'timetable' ? seed : basicFromService(seed, cycleFor(entry.route)),
+            // Only a route the planner actually changed is written, so opening this pane cannot pin
+            // every route's schedule into the chosen day type.
+            dirty: false,
+            // "Remove this day's schedule": delete this day's own spec so the day uses the base again.
+            // Only a day that has its own spec can be removed.
+            removeOverride: false
         };
     }
 
@@ -214,34 +227,71 @@ export function openScheduleEditor(preselect = null, options = {}) {
         render: renderSchedule,
         validate: (d) => {
             const problems = [];
-            const current = d.routeState[d.selectedKey];
-            if (!current) return problems;
-            const result = validateService(current.service, { cycleMinutes: cycleFor(d.routes.find(r => `${r.opKey}||${r.routeKey}` === d.selectedKey)?.route) });
-            for (const err of result.errors) problems.push(err);
-            if (current.service.vehicleId && !findVehicle(state.vehicleLibrary, current.service.vehicleId)) {
-                problems.push('The selected vehicle no longer exists. Add it in the vehicles editor.');
-            }
-            if (!state.vehicleLibrary || !state.vehicleLibrary.length) {
-                problems.push('There are no vehicles yet. Add one in the vehicles editor before saving a service.');
+            const scope = d.saveScope === 'all' ? 'all' : 'day';
+            // Every changed route is written, so every changed route is checked: a valid route on
+            // screen must not hide an invalid one behind it.
+            const dirty = d.routes.filter(entry => {
+                const entryState = d.routeState[`${entry.opKey}||${entry.routeKey}`];
+                return entryState && entryState.dirty;
+            });
+            for (const entry of dirty) {
+                const current = d.routeState[`${entry.opKey}||${entry.routeKey}`];
+                // Removing this day's schedule writes no service at all: there is nothing to check.
+                if (scope === 'day' && current.removeOverride) continue;
+                // A route with no service that day needs no vehicle: it does not run.
+                const noService = current.service.noService === true;
+                const prefix = dirty.length > 1 ? `${entry.routeKey}: ` : '';
+                const result = validateService(current.service, { cycleMinutes: cycleFor(entry.route) });
+                for (const err of result.errors) problems.push(prefix + err);
+                if (!noService && current.service.vehicleId && !findVehicle(state.vehicleLibrary, current.service.vehicleId)) {
+                    problems.push(prefix + 'The selected vehicle no longer exists. Add it in the vehicles editor.');
+                }
+                if (!noService && (!state.vehicleLibrary || !state.vehicleLibrary.length)) {
+                    problems.push(prefix + 'There are no vehicles yet. Add one in the vehicles editor before saving a service.');
+                }
             }
             return problems;
         },
         onSave: (d) => {
+            const dayId = state.activeDayTypeId || 'default';
+            const scope = d.saveScope === 'all' ? 'all' : 'day';
             for (const entry of d.routes) {
                 const key = `${entry.opKey}||${entry.routeKey}`;
                 const draftEntry = d.routeState[key];
-                if (!draftEntry) continue;
+                if (!draftEntry || !draftEntry.dirty) continue;
                 const route = entry.route;
                 const existing = route.service && typeof route.service === 'object' && 'base' in route.service
                     ? route.service
                     : null;
+                const bare = !existing && route.service && typeof route.service === 'object' ? route.service : null;
+                if (scope === 'day' && draftEntry.removeOverride) {
+                    // The day gives its schedule back and falls back to the base. An empty wrapper is
+                    // dropped so the route reads as one schedule again.
+                    const byDayType = { ...(existing ? existing.byDayType : {}) };
+                    delete byDayType[dayId];
+                    route.service = Object.keys(byDayType).length || (existing ? existing.base : bare)
+                        ? { base: (existing ? existing.base : bare) || null, byDayType }
+                        : null;
+                    route.fareCollection = normalizeFareCollection(draftEntry.fareCollection);
+                    continue;
+                }
                 const spec = normalizeService(draftEntry.service);
                 // Deliberately NOT touched: departuresReturn is deprecated. Writing an empty list
                 // here would quietly erase what an older workspace still holds.
                 delete spec.assumedReturn;
-                route.service = existing
-                    ? { ...existing, base: spec }
-                    : { base: spec, byDayType: {} };
+                if (scope === 'all') {
+                    // The base is what every day without its own schedule uses, so it never carries
+                    // "this day has no service".
+                    delete spec.noService;
+                    route.service = existing
+                        ? { ...existing, base: spec }
+                        : { base: spec, byDayType: {} };
+                } else {
+                    const base = existing ? existing.base : bare;
+                    const byDayType = { ...(existing ? existing.byDayType : {}) };
+                    byDayType[dayId] = spec;
+                    route.service = { base: base || null, byDayType };
+                }
                 // The target-level selector is gone: a policy level is not a service input and the
                 // engine never read it. Any value an older workspace carries is left untouched.
                 // v12: fare collection belongs to the ROUTE (different routes, different practice).
@@ -260,6 +310,11 @@ export function openScheduleEditor(preselect = null, options = {}) {
         const act = target.dataset.act;
         const current = draft.routeState[draft.selectedKey];
 
+        // Any edit to the schedule itself cancels a pending "remove this day's schedule".
+        if (['set-mode', 'clear-end', 'add-peak-band', 'remove-peak-band', 'clear-peak-bands'].includes(act)) {
+            current.removeOverride = false;
+        }
+
         if (act === 'select-route') {
             draft.selectedKey = target.dataset.key;
             // The app's ONE active route follows the picker, so the map and the other views do too.
@@ -268,6 +323,8 @@ export function openScheduleEditor(preselect = null, options = {}) {
         } else if (act === 'set-mode') {
             const entry = draft.routes.find(r => `${r.opKey}||${r.routeKey}` === draft.selectedKey);
             if (!entry) return;
+            current.dirty = true;
+            delete current.service.noService;
             // Switching is a translation, not a reset: the fleet/bands and the timetable are two
             // views of the same day, so each side is rebuilt from the other before the panel moves.
             current.service = target.dataset.mode === 'basic'
@@ -277,8 +334,11 @@ export function openScheduleEditor(preselect = null, options = {}) {
         } else if (act === 'clear-end') {
             current.service.spanEndOpen = true;
             current.service.span = [current.service.span[0], null];
+            delete current.service.noService;
+            current.dirty = true;
             ui.refresh();
         } else if (act === 'add-peak-band') {
+            delete current.service.noService;
             const bands = Array.isArray(current.service.peakBands) ? current.service.peakBands.slice() : [];
             // Where the last period ended, so periods sit side by side instead of stacking. A day that
             // is already full starts the new one at 08:00 rather than creating an empty period
@@ -293,17 +353,27 @@ export function openScheduleEditor(preselect = null, options = {}) {
                 legKey: null
             });
             current.service.peakBands = bands;
+            current.dirty = true;
             ui.refresh();
         } else if (act === 'remove-peak-band') {
+            delete current.service.noService;
             const bands = Array.isArray(current.service.peakBands) ? current.service.peakBands.slice() : [];
             const index = Number(target.dataset.index);
             if (Number.isInteger(index) && index >= 0 && index < bands.length) {
                 bands.splice(index, 1);
                 current.service.peakBands = bands;
+                current.dirty = true;
             }
             ui.refresh();
         } else if (act === 'clear-peak-bands') {
             current.service.peakBands = [];
+            delete current.service.noService;
+            current.dirty = true;
+            ui.refresh();
+        } else if (act === 'remove-day-override') {
+            // Arm or cancel the removal. It is applied on Save, like every other change here.
+            current.removeOverride = !current.removeOverride;
+            current.dirty = true;
             ui.refresh();
         } else if (act === 'preview') {
             const entry = draft.routes.find(r => `${r.opKey}||${r.routeKey}` === draft.selectedKey);
@@ -319,11 +389,67 @@ export function openScheduleEditor(preselect = null, options = {}) {
         }
     });
 
+    // PASTING TIMES ADDS THEM (owner, 2026-12-11). The precise box holds the whole list, so a paste
+    // used to REPLACE the day's timetable with whatever was on the clipboard. A paste now joins the
+    // departures already there. The box is still the list: clear it and save to take times out, and
+    // the departures table is where a run is deleted one by one.
+    ui.body.addEventListener('paste', (event) => {
+        const box = event.target;
+        if (!box || box.dataset.field !== 'timetable') return;
+        const pasted = parseTimes(event.clipboardData ? event.clipboardData.getData('text') : '');
+        const current = draft.routeState[draft.selectedKey];
+        if (!pasted.length || !current) return;
+        const svc = current.service;
+        const records = (Array.isArray(svc.departures) ? svc.departures : []).map((minute, index) => ({
+            minute: Number(minute),
+            start: (Array.isArray(svc.departureStarts) && svc.departureStarts[index]) || null,
+            end: (Array.isArray(svc.departureEnds) && svc.departureEnds[index]) || null
+        })).filter(record => Number.isFinite(record.minute));
+        const added = pasted.filter(minute => !records.some(record => record.minute === minute));
+        if (!added.length) return;
+        event.preventDefault();
+        for (const minute of added) records.push({ minute, start: null, end: null });
+        records.sort((a, b) => a.minute - b.minute);
+        svc.departures = records.map(record => record.minute);
+        svc.departureStarts = records.map(record => record.start);
+        svc.departureEnds = records.map(record => record.end);
+        box.value = timesToText(svc.departures);
+        current.dirty = true;
+        current.removeOverride = false;
+        delete svc.noService;
+        ui.refresh();
+    });
+
     ui.body.addEventListener('change', (event) => {
         const field = event.target.dataset.field;
         if (!field) return;
         const current = draft.routeState[draft.selectedKey];
         const svc = current.service;
+
+        if (field === 'save-scope') {
+            draft.saveScope = event.target.value === 'all' ? 'all' : 'day';
+            ui.refresh();
+            return;
+        }
+        if (field === 'no-service') {
+            if (event.target.checked) svc.noService = true;
+            else delete svc.noService;
+            current.removeOverride = false;
+            current.dirty = true;
+            ui.refresh();
+            return;
+        }
+        // A change to the service itself is what makes this route worth writing. Fare collection and
+        // stop dwelling are route fields written in place, not a reason to pin a day override.
+        const serviceField = ['vehicle', 'span-from', 'span-to', 'span-next-day', 'headway', 'fleet-size', 'band', 'peak-band', 'timetable'].includes(field);
+        if (serviceField) {
+            current.dirty = true;
+            // Typing a schedule is a schedule for this day, not a request to delete it.
+            current.removeOverride = false;
+            // Typing a schedule while "no service" is ticked gives the day service again, instead of
+            // saving times the flag would silently throw away.
+            delete svc.noService;
+        }
 
         if (field === 'vehicle') {
             svc.vehicleId = event.target.value || null;
@@ -619,6 +745,11 @@ function renderSchedule(draft) {
     // the draft itself stays untouched until the planner changes a field.
     const svc = normalizeService(current.service);
     const view = svc;
+    const dayName = activeDayName();
+    const noService = current.service.noService === true;
+    // This day has a schedule of its own, so it can also give it back to the base.
+    const ownDay = resolveService(entry.route, state.activeDayTypeId).source === 'dayType';
+    const removing = current.removeOverride === true;
     // The two span boxes show what the planner typed, not the normalized fallback: a day typed as
     // 05:00-05:00 must stay on screen for the validation error to make sense. Everything else reads
     // the normalized `svc`.
@@ -672,6 +803,11 @@ function renderSchedule(draft) {
         shiftError = (error && error.message) || String(error);
     }
     const runCount = shiftRuns == null ? stats.departures : shiftRuns;
+    // The fleet a precise day really needs: the buses the shift plan fills. A blank Vehicles box on a
+    // precise day means this number, and the chaining decides it.
+    const plannedFleet = shiftReport && Number(shiftReport.vehicles) >= 1
+        ? Math.floor(Number(shiftReport.vehicles))
+        : null;
     // WORST GAP is the LARGEST HEADWAY OF THE DAY: the widest interval between two departures the PLAN
     // makes on ONE LEG, over every leg the plan runs (a leg is the stop pair a run connects) — not a gap in the service spec's own
     // list, not the wait from the span start to the first departure (neither is a headway), and not the
@@ -858,6 +994,24 @@ function renderSchedule(draft) {
         <section class="editor-col-right">
             <div class="editor-col-title">${escapeHtml(entry.routeKey)} — <span class="dim">${escapeHtml(entry.opKey)}</span></div>
 
+            <div class="editor-btn-row" style="margin-bottom:4px;background:#f6f7f9;padding:6px 8px;border-radius:6px;">
+                <label class="field-label">Save for</label>
+                <select data-field="save-scope">
+                    <option value="day" ${draft.saveScope !== 'all' ? 'selected' : ''}>This day only — ${escapeHtml(dayName)}</option>
+                    <option value="all" ${draft.saveScope === 'all' ? 'selected' : ''}>All days — base schedule</option>
+                </select>
+                ${draft.saveScope === 'all' ? '' : `<label class="hint small" style="margin-left:8px;"><input type="checkbox" data-field="no-service" ${noService ? 'checked' : ''}> No service on ${escapeHtml(dayName)}</label>`}
+                ${ownDay && draft.saveScope !== 'all' ? `<button type="button" class="mini-btn " data-act="remove-day-override" title="Delete this day's own schedule; the day uses the base schedule again">${removing ? '↺ Keep this day\'s schedule' : '🗑 Remove this day\'s schedule'}</button>` : ''}
+            </div>
+            <div class="hint small">
+                ${draft.saveScope === 'all'
+                    ? 'The base schedule is used by every day type that has no schedule of its own.'
+                        + (ownDay ? ` <b>${escapeHtml(dayName)} has its own schedule, so it keeps it.</b> Remove it there to make the base apply.` : '')
+                    : `This schedule is saved only for <b>${escapeHtml(dayName)}</b>. Other day types keep their own schedule or the base.`}
+            </div>
+            ${removing ? `<div class="hint small" style="border-left:3px solid #8a6d3b;padding:6px 8px;margin:6px 0;color:#8a6d3b;"><b>${escapeHtml(dayName)} will use the base schedule.</b> Save to delete this day's own schedule. The values below are not saved for this day.</div>` : ''}
+            ${noService ? `<div class="hint small" style="border-left:3px solid #842029;padding:6px 8px;margin:6px 0;color:#842029;"><b>No service on ${escapeHtml(dayName)}.</b> The route is not planned that day. Untick the box to give it a schedule.</div>` : ''}
+
             <div class="tab-strip">
                  <button class="dir-tab ${svc.mode === 'basic' ? 'active' : ''}" data-act="set-mode" data-mode="basic">🕒 Basic</button>
                  <button class="dir-tab ${svc.mode === 'timetable' ? 'active' : ''}" data-act="set-mode" data-mode="timetable">📋 Precise</button>
@@ -940,9 +1094,27 @@ function renderSchedule(draft) {
                     traversal of the stop list, which already includes the way back where the route has one —
                     so there is nothing to enter for the other direction. A loop worked in both directions is
                     <b>two routes</b>. Editing this list clears every per-run From/To span: use the departures
-                    table for runs that start or end mid-route.
+                    table for runs that start or end mid-route. <b>Pasting times adds them</b> to the list;
+                    clear the box to start again.
                 </div>
                 ${departurePreview ? `<div class="hint small">First departures: ${escapeHtml(departurePreview)} …</div>` : ''}
+                <div class="editor-btn-row">
+                    <label class="field-label">Vehicles</label>
+                    <input type="number" min="1" step="1" style="width:80px;" data-field="fleet-size"
+                           value="${view.fleetSize == null ? '' : view.fleetSize}"
+                           placeholder="${plannedFleet == null ? '' : plannedFleet}">
+                    <span class="hint small">${view.fleetSize == null
+                        ? (plannedFleet == null
+                            ? 'derived from the departures once the day can be planned'
+                            : `derived from these departures: ${plannedFleet} bus${plannedFleet === 1 ? '' : 'es'}`)
+                        : `these departures are assigned to ${view.fleetSize} bus${view.fleetSize === 1 ? '' : 'es'}`}</span>
+                </div>
+                <div class="hint small">
+                    Leave <b>Vehicles</b> blank and the fleet comes from the departures: the plan works out how
+                    many buses they need. Set a number and the engine gives these typed departures to exactly
+                    that many buses, and spreads the day across all of them. A departure no bus can reach in
+                    time is named under the plan; it is never put on a bus that is already out.
+                </div>
             `}
             ${serviceDayLine(entry.route, view, cycleMinutes, shiftReport, travelMinutes)}
 
