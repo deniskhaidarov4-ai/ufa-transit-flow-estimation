@@ -261,6 +261,7 @@ export const state = {
     allMyWorkspaces: [],
     currentWorkspaceOwnerId: null,
     currentWorkspaceEditors: [],
+    currentWorkspaceAccess: null,
     activeUnsubscribe: null, 
     _isSavingDebounced: false,
     pendingFetches: 0,

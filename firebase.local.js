@@ -324,6 +324,7 @@ export async function loadWorkspaceList() {
     state.activeWorkspaceId = WS_ID;
     state.currentWorkspaceOwnerId = DEV_USER;
     state.currentWorkspaceEditors = [];
+    state.currentWorkspaceAccess = { [DEV_USER]: 'owner' };
     state.isViewingShared = false;
     state.isFirebaseReady = true;
     localStorage.setItem('myWorkspaceId', WS_ID);

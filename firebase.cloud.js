@@ -142,6 +142,7 @@ export async function saveState(force = false) {
             await writeWorkspaceRecord(savedWorkspaceId, encoded, {
                 ownerId: state.currentWorkspaceOwnerId,
                 editors: state.currentWorkspaceEditors,
+                access: state.currentWorkspaceAccess,
                 name: workspaceName
             });
             if (seq === _saveSeq) clearPendingDutyRules(savedWorkspaceId);
@@ -195,8 +196,9 @@ export function setupRealtimeListener() {
             state.isHydrated = false;
 
             const docData = docSnap.data(); 
-            state.currentWorkspaceOwnerId = docData.ownerId; 
+            state.currentWorkspaceOwnerId = docData.ownerId;
             state.currentWorkspaceEditors = docData.editors || [];
+            state.currentWorkspaceAccess = (docData.access && typeof docData.access === 'object' && !Array.isArray(docData.access)) ? docData.access : null;
             // Resolve one role for this workspace from the document. Owner/editors
             // fields are the legacy source; an optional `access` map (keyed by uid
             // or email) overrides when present.

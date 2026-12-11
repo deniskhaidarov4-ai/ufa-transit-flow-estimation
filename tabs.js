@@ -58,7 +58,7 @@ import { simulationMinute } from './simulationClock.js';
 import { syncActiveEditors, mountedEditor } from './tabEditors.js';
 import { dutyReport } from './duties.js';
 
-export const TABS = ['map', 'routes', 'stops', 'vehicles', 'places', 'stats', 'calibration', 'demandDistribution'];
+export const TABS = ['map', 'routes', 'stops', 'vehicles', 'places', 'stats', 'calibration', 'demandDistribution', 'roles'];
 
 // Every tab that has views, in the order its sub-view buttons appear. A tab without an entry has no
 // sub-view nav at all (Map). The first entry is the view its button opens on.
@@ -4479,6 +4479,7 @@ function activateTab(id, subview = null) {
         try { window.onCalibrationView?.(currentSubview()); } catch (e) { console.error('Calibration view hook failed:', e); }
     }
     if (_activeTab === 'stats' && currentSubview() === 'demand') openDiagnosticsOnce();
+    if (_activeTab === 'roles') { try { window.renderRolesUsers?.(); } catch (e) { console.error(e); } }
     ensureTabData(false);
     syncActiveEditors(_activeTab, currentSubview());
     return _activeTab;

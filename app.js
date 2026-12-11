@@ -5,6 +5,7 @@ import './busy.js';
 import { map, drawAllRoutes } from './map.js';
 import { recalculateModel, solveBeta0 } from './math.js';
 import { initTabs } from './tabs.js';
+import { renderRolesUsers } from './rolesUsers.js';
 import { getNetworkSummary, getProposedMaximalDemand } from './allocation.js';
 import { loadPopulationGrid } from './grid.js';
 import { loadBaselineGrid, computeEffectiveGrids } from './baseline.js';
@@ -813,6 +814,7 @@ Promise.allSettled([loadPopulationGrid(), loadBaselineGrid()]).then(async (resul
 updateUI();
 // 2.4.7: wire the tab shell after the map and the panels exist. Only the Map tab paints now;
 // Answers/Diagnostics/Report compute when their tab is first opened.
+window.renderRolesUsers = renderRolesUsers;
 initTabs();
 try { initPeriodSelector(); } catch (e) { console.error('Period selector failed to start:', e); }
 window.recalculateModel = recalculateModel;
