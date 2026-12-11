@@ -88,7 +88,7 @@ async function createBlankWorkspaceInDb(name) {
 }
 
 window.forkWorkspace = async function() {
-    if (!state.currentUserId) return alert("Please log in first.");
+    if (!state.currentUserId || !state.currentUserEmail) return alert("Please log in with an account to fork a workspace.");
     if (!state.isFirebaseReady || !state.activeWorkspaceId) return alert("Workspace not loaded.");
     const sourceName = state.allMyWorkspaces.find(w => w.id === state.activeWorkspaceId)?.name || "Workspace";
     const userInput = prompt("Name for the forked workspace:", sourceName + " (Copy)");
@@ -110,7 +110,7 @@ window.forkWorkspace = async function() {
 };
 
 window.createEmptyWorkspace = async function() {
-    if (!state.currentUserId) return alert("Please log in first.");
+    if (!state.currentUserId || !state.currentUserEmail) return alert("Please log in with an account to create a workspace.");
     if (!state.isFirebaseReady) return alert("Not ready.");
     const userInput = prompt("Name for the new workspace:", "Untitled Workspace");
     if (userInput === null) return;
