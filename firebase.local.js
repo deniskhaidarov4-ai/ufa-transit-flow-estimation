@@ -434,6 +434,7 @@ export function initAuth() {
 
     state.currentUserId = DEV_USER;
     state.currentUserEmail = DEV_EMAIL;
+    state.currentUserRole = 'owner';
     state.isFirebaseReady = true;
 
     document.getElementById('authModal')?.classList.remove('show');

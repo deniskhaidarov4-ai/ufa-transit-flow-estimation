@@ -347,10 +347,15 @@ export function initAuth() {
         if (user) {
             document.getElementById('authModal').classList.remove('show'); document.getElementById('userStatusBar').style.display = 'flex';
             state.currentUserId = user.uid; state.currentUserEmail = user.email; state.isFirebaseReady = true;
+            state.currentUserRole = user.isAnonymous ? 'viewer' : (user.email === 'deniskhaidarov4@gmail.com' ? 'owner' : 'editor');
+            if (typeof window.refreshTableCsvExport === 'function') window.refreshTableCsvExport();
             window.loadWorkspaceList();
         } else {
             document.getElementById('authModal').classList.add('show'); document.getElementById('userStatusBar').style.display = 'none';
             state.currentUserId = null;
+            state.currentUserEmail = null;
+            state.currentUserRole = 'viewer';
+            if (typeof window.refreshTableCsvExport === 'function') window.refreshTableCsvExport();
         }
     });
 }

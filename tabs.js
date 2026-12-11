@@ -4564,6 +4564,12 @@ function tableToCsv(table) {
     return rows.join('\n') + '\n';
 }
 
+function canExportCsv() {
+    // CSV export is gated by role: unlogged/anonymous viewers are read-only and
+    // cannot export. Logged-in accounts (owner/planner/editor) can.
+    return !!(state && state.currentUserRole && state.currentUserRole !== 'viewer');
+}
+
 function downloadCsv(csv, filename) {
     if (!csv || !csv.trim()) return false;
     const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' });
@@ -4612,6 +4618,11 @@ function tableExportName(table) {
 
 function injectTableCsvButtons(root) {
     if (typeof document === 'undefined') return;
+    if (!canExportCsv()) {
+        // Remove any buttons injected earlier if the role no longer allows export.
+        document.querySelectorAll('.csv-export-btn').forEach((b) => b.remove());
+        return;
+    }
     const scope = root || document;
     // Collect candidate containers: scroll wrappers plus the direct parent of every table,
     // so duties/modals/editors get a button too.
@@ -4678,6 +4689,11 @@ export function initTabs() {
     });
 
     document.getElementById('scenarioComparisonDownload')?.addEventListener('click', () => {
+        if (!canExportCsv()) {
+            if (typeof window.showModeToast === 'function') window.showModeToast('CSV export requires a signed-in account.');
+            else alert('CSV export requires a signed-in account.');
+            return;
+        }
         const btn = document.getElementById('scenarioComparisonDownload');
         const rows = _lastReport && Array.isArray(_lastReport.scenarioComparison) ? _lastReport.scenarioComparison : [];
         if (!rows.length) {
@@ -4699,6 +4715,8 @@ export function initTabs() {
 
     // Generic CSV export for any table: inject a small button into the corner of every
     // scrollable table container, so the export is available wherever a table is shown.
+    window.canExportCsv = canExportCsv;
+    window.refreshTableCsvExport = () => injectTableCsvButtons(document);
     initTableCsvExport();
 
     const measureSel = document.getElementById('pivotMeasure');

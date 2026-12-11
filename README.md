@@ -69,6 +69,12 @@ unintended change in how the grids are read fails loudly.
 demand model, the period/waiting/dwell behaviour, the schema and migration chain, baselines and
 acceptance gates. Read it before changing anything that produces a number a planner will quote.
 
+## Access and roles
+
+- Unlogged viewers use **anonymous sign-in**, not public workspace reads. This keeps a user id for audit and matches the existing signed-in read policy.
+- CSV export is gated by role: unlogged/anonymous viewers (role `viewer`) cannot export; signed-in owner, planner and editor accounts can.
+- Roles are stored as `state.currentUserRole` (`owner`, `planner`, `editor`, `viewer`).
+
 ## Status
 
 Two builds are live, and the dev Space runs ahead of production.

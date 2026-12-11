@@ -236,6 +236,7 @@ const _operatingModelDefaults = defaultOperatingModel();
 export const state = {
     currentUserId: null,
     currentUserEmail: null,
+    currentUserRole: 'viewer',
     isViewingShared: false,
     activeWorkspaceId: null,
     stopDatabase: {}, 
