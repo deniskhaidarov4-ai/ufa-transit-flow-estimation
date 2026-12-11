@@ -4544,6 +4544,71 @@ function renderAnswersPeriodNote() {
     }
 }
 
+// ── Generic CSV export for any table ─────────────────────────────────────────
+// Injects a small "📊 CSV" button into the corner of every scrollable table container,
+// so the export is available wherever a table is shown (routes, stops, vehicles, pivot,
+// report, duties runs, …) without each view having to wire its own button.
+function tableToCsv(table) {
+    if (!table) return '';
+    const rows = [];
+    table.querySelectorAll('tr').forEach((tr) => {
+        const cells = tr.querySelectorAll('th, td');
+        if (!cells.length) return;
+        const vals = Array.from(cells).map((c) => {
+            let t = (c.textContent || '').replace(/\s+/g, ' ').trim();
+            if (/[",\n]/.test(t)) t = '"' + t.replace(/"/g, '""') + '"';
+            return t;
+        });
+        rows.push(vals.join(','));
+    });
+    return rows.join('\n') + '\n';
+}
+
+function injectTableCsvButtons(root) {
+    if (typeof document === 'undefined') return;
+    const scope = root || document;
+    const containers = scope.querySelectorAll('.answers-scroll, .pivot-scroll');
+    containers.forEach((c) => {
+        if (c.querySelector('.csv-export-btn')) return;
+        const table = c.querySelector('table');
+        if (!table) return;
+        if (getComputedStyle(c).position === 'static') c.style.position = 'relative';
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'csv-export-btn mini-btn';
+        btn.textContent = '📊 CSV';
+        btn.style.cssText = 'position:absolute; top:4px; right:6px; z-index:5; font-size:11px; padding:2px 6px; line-height:1;';
+        c.appendChild(btn);
+        btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const t = c.querySelector('table');
+            const csv = tableToCsv(t);
+            if (!csv.trim()) return;
+            const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'table_export_' + new Date().toISOString().slice(0, 10) + '.csv';
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            const orig = btn.textContent;
+            btn.textContent = '✓';
+            setTimeout(() => { btn.textContent = orig; }, 1500);
+        });
+    });
+}
+
+let _tableCsvObserver = null;
+function initTableCsvExport() {
+    if (typeof document === 'undefined') return;
+    injectTableCsvButtons(document);
+    if (_tableCsvObserver) return;
+    _tableCsvObserver = new MutationObserver(() => injectTableCsvButtons(document));
+    _tableCsvObserver.observe(document.body, { childList: true, subtree: true });
+}
+
 export function initTabs() {
     if (typeof document === 'undefined') return;
 
@@ -4590,6 +4655,10 @@ export function initTabs() {
     document.getElementById('reportPrintBtn')?.addEventListener('click', () => {
         if (typeof window.print === 'function') window.print();
     });
+
+    // Generic CSV export for any table: inject a small button into the corner of every
+    // scrollable table container, so the export is available wherever a table is shown.
+    initTableCsvExport();
 
     const measureSel = document.getElementById('pivotMeasure');
     if (measureSel) {
