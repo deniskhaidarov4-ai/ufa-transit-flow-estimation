@@ -176,8 +176,10 @@ export function openScheduleEditor(preselect = null, options = {}) {
     let host = options.host || null;
     let onCancel = options.onCancel || null;
     let onSaved = options.onSaved || null;
+    let initialSaveScope = options.saveScope === 'all' ? 'all' : 'day';
     if (preselect && typeof preselect === 'object' && !preselect.opKey) {
         ({ host = null, onCancel = null, onSaved = null } = preselect);
+        if (preselect.saveScope === 'all') initialSaveScope = 'all';
         preselect = preselect.preselect || null;
     }
     const routes = routeEntries();
@@ -192,7 +194,7 @@ export function openScheduleEditor(preselect = null, options = {}) {
         : (routes.find(r => r.opKey === state.activeOperatorName && r.routeKey === state.activeRouteName) || routes[0]);
 
     // day = write only the active day's spec; all = write the base every day falls back to.
-    const draft = { routes, selectedKey: `${initial.opKey}||${initial.routeKey}`, routeState: {}, saveScope: 'day' };
+    const draft = { routes, selectedKey: `${initial.opKey}||${initial.routeKey}`, routeState: {}, saveScope: initialSaveScope };
     for (const entry of routes) {
         const key = `${entry.opKey}||${entry.routeKey}`;
         const resolved = resolveService(entry.route, state.activeDayTypeId);

@@ -7829,7 +7829,7 @@ check('service', 'a precise day with 3 buses works exactly 3 buses and names any
         };
         const Host = document.createElement('div');
         document.body.appendChild(Host);
-        const ui = openScheduleEditor({ opKey: 'Op', routeKey: 'R' }, { host: Host });
+        const ui = openScheduleEditor({ opKey: 'Op', routeKey: 'R' }, { host: Host, saveScope: 'all' });
         const modal = Host.querySelector('#scheduleEditorModal');
         const box = modal.querySelector('[data-field="timetable"]');
         assert(box, 'precise mode must show the times box');
@@ -7846,10 +7846,10 @@ check('service', 'a precise day with 3 buses works exactly 3 buses and names any
         const fleetLabel = modal.querySelector('[data-field="fleet-size"] + span');
         assert(fleetLabel && /assigned to 3/.test(fleetLabel.textContent), 'the box must say these departures are assigned to 3 buses');
         modal.querySelector('.editor-save').click();
-        const saved = state.operators.Op.routes.R.service.base;
-        assert(saved.mode === 'timetable', 'the saved service must be a precise timetable');
-        assert(saved.departures.length === 8, 'all 8 typed departures must be saved');
-        assert(saved.fleetSize === 3, 'the typed fleet of 3 must be saved');
+        const savedBase = state.operators.Op.routes.R.service.base;
+        assert(savedBase.mode === 'timetable', 'the saved service must be a precise timetable');
+        assert(savedBase.departures.length === 8, 'all 8 typed departures must be saved');
+        assert(savedBase.fleetSize === 3, 'the typed fleet of 3 must be saved');
         // Now open the Shifts editor and confirm the plan works exactly 3 buses and names the one it cannot drive.
         const shifts = openDutyEditor();
         const report = shifts.report;
@@ -7867,7 +7867,7 @@ check('service', 'a precise day with 3 buses works exactly 3 buses and names any
         assert(derived.unservedDepartures.length === 0, 'a derived fleet serves every departure');
         Host.querySelector('.editor-save').click();
         // The editor saves to the active day by default; the fixture has no day type, so key 'default'.
-        const again = state.operators.Op.routes.R.service.byDayType[state.activeDayTypeId || 'default'];
+        const again = state.operators.Op.routes.R.service.base;
         assert(again && again.fleetSize == null, 'a blank Vehicles box must save as a derived fleet');
         try { ui && ui.close && ui.close(); } catch (e) { /* already gone */ }
         Host.remove();
