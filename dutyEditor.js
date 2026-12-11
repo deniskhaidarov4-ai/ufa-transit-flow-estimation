@@ -61,6 +61,10 @@ import { buildDutyTimeline, TIMELINE_KIND, LEG_COLOURS, TRIMMED_COLOUR } from '.
 import { normalizeDutyRules, routeStopIdsIn } from './workspaceMigrations.js';
 import { DEFAULT_PERIODS } from './periods.js';
 import { endStopIds } from './stopDwell.js';
+import { resolveService } from './operatingModel.js';
+import { normalizeService } from './serviceSchedule.js';
+import { boundaryChoices } from './departureEditor.js';
+import { manualDutiesHtml, dutiesFromPlan, nextDutyId, parseTimeList, slotOfDeparture, MAX_MANUAL_DUTIES } from './manualDuties.js';
 
 // EVERY setting THIS WORKSPACE saves (schema 21), in the engine's own reading order: the ten shift
 // settings, and nothing else. Each one is an input that Save persists through normalizeDutyRules();
@@ -196,6 +200,28 @@ function routeContext() {
         window: null,
         windowView: windowLabelFor(null)
     };
+}
+
+// The service the Shifts draft's duties describe, ready to store or to plan: a PRECISE timetable
+// whatever the route ran before, because from then on the duties are the source. Basic's own inputs
+// go (the peak bands and an open end describe a timetable nobody reads any more); the vehicle and the
+// span stay, since they still belong to the route's day.
+function adoptedServiceSpec(context, draft) {
+    const resolved = resolveService(context.route, state.activeDayTypeId);
+    const raw = { ...((resolved && resolved.spec) || {}) };
+    delete raw.noService;
+    // The copied duties ARE the day; the fleet that planned them is not carried over, so the precise
+    // day is derived from its own runs and cannot be re-dealt onto spare buses behind the planner.
+    delete raw.fleetSize;
+    return normalizeService({
+        ...raw,
+        mode: 'timetable',
+        duties: draft.duties,
+        dutiesMode: true,
+        headwayBands: [],
+        peakBands: [],
+        spanEndOpen: false
+    });
 }
 
 // The rules in force, as the editor presents them: the engine's defaults when nothing has been
@@ -970,7 +996,11 @@ function computeReport(draft, context, extras) {
             // timeline reads them from the draft. Nothing in `dutyReport()` may depend on them.
             manualStands: draft.manualStands
         };
-        extras.report = dutyReport(context.route, context.route.service, rules, {
+        // After the planner takes over a generated day, the panel plans the draft's duties rather
+        // than the old generated spec, so the plan below the duty list already describes the day
+        // being edited. Before that click, nothing changes.
+        const service = draft.adopted ? adoptedServiceSpec(context, draft) : context.route.service;
+        extras.report = dutyReport(context.route, service, rules, {
             // The panel PLANS the route's day, so it may cut the middle of a day that cannot fit its
             // shift clock; the cut is reported in the bar and in the runs table.
             shiftCuts: true,
@@ -1336,6 +1366,71 @@ function paintLive(body, draft, context, extras) {
     }
 }
 
+// WHY THE "Edit these duties as a precise timetable" BUTTON IS DISABLED
+// The button is always shown (never silently absent), greyed out with a reason when it cannot be used:
+// - the day is already Precise (serviceMode === 'timetable') — the duties are already the timetable;
+// - there is no generated plan to copy yet (dutyCount === 0);
+// - the duties were already copied in this editor session (draft.adopted === true).
+function adoptPlanReasonHtml(reason) {
+    return `<div class="hint small" data-adopt-reason style="margin-top:4px;color:#664d03;background:#fff3cd;border:1px solid #ffecb5;border-radius:5px;padding:4px 6px;">${escapeHtml(reason)}</div>`;
+}
+function disabledAdoptButton(reason) {
+    return `<div class="editor-btn-row" style="margin-top:4px;"><button class="mini-btn" disabled data-adopt-disabled="1" title="${escapeHtml(reason)}">✎ Edit these duties as a precise timetable</button></div>`;
+}
+
+// THE GENERATED DAY CAN BE TAKEN OVER (owner, 2026-12-11). A Basic (or headway, or fleet) timetable
+// has duties as a RESULT. This card is the way from that result to an input: one click copies the
+// plan's duties into the manual list, the panel switches to precise mode, and Save writes them as the
+// timetable. Nothing is re-timed, and garage runs are left out.
+function adoptPlanHtml(context, extras, draft) {
+    const report = extras.report;
+    const dutyCount = report && Array.isArray(report.duties) ? report.duties.length : 0;
+    const runCount = report && Array.isArray(report.runs)
+        ? report.runs.filter(run => run && !run.garage).length
+        : 0;
+    const modeName = context.serviceMode === 'basic' ? 'Basic' : 'the generator';
+    if (context.serviceMode === 'timetable') {
+        const reason = 'This day is already a precise timetable, so there are no generated duties to copy. Edit the duties below directly.';
+        return `<div class="capacity-block" style="border-left:3px solid #6c757d;">
+            <div class="capacity-head"><span class="capacity-title">Editing the duties</span><span class="pattern-badge dim" title="Precise keeps the runs you write">precise</span></div>
+            <div class="hint small" style="margin:2px 0 6px;">These duties are already the timetable. You can change each run's time, From stop and To stop below.</div>
+            ${disabledAdoptButton(reason)}
+            ${adoptPlanReasonHtml(reason)}
+        </div>`;
+    }
+    if (!dutyCount) {
+        const reason = 'No generated duties to copy yet. Give the route a working day (Basic or headway with a span) first, then this button becomes active.';
+        return `<div class="capacity-block" style="border-left:3px solid #6c757d;">
+            <div class="capacity-head"><span class="capacity-title">Editing the duties</span></div>
+            <div class="hint small" style="margin:2px 0 6px;">
+                This route's timetable is generated by ${escapeHtml(modeName)}, so its duties are a
+                result. There is no plan to copy yet, so there are no duties to edit: give the route a
+                working day first.
+            </div>
+            ${disabledAdoptButton(reason)}
+            ${adoptPlanReasonHtml(reason)}
+        </div>`;
+    }
+    const changed = draft.adopted === true;
+    return `<div class="capacity-block" style="border-left:3px solid #0d6efd;">
+        <div class="capacity-head">
+            <span class="capacity-title">Editing the duties</span>
+            <span class="pattern-badge dim" title="Basic works the timetable out for you; precise keeps the runs you write">generated</span>
+        </div>
+        <div class="hint small" style="margin:2px 0 6px;">
+            This route's timetable is generated by ${escapeHtml(modeName)}, so its <b>${dutyCount}</b>
+            dut${dutyCount === 1 ? 'y' : 'ies'} (${runCount} run${runCount === 1 ? '' : 's'}) are a result, not an input.
+            ${changed
+                ? 'They are copied into the duty list below. Edit them there, then Save: the day becomes a <b>precise</b> timetable.'
+                : `Copy them into a precise timetable to change them by hand. Every run keeps its time; from then on these duties are the timetable.`}
+            Garage runs are not copied, because they carry no passenger.
+        </div>
+        ${changed
+            ? disabledAdoptButton('Duties have already been copied into the duty list below. Edit them there, then Save.') + adoptPlanReasonHtml('Duties have already been copied into the duty list below. Edit them there, then Save: the day becomes a precise timetable.')
+            : '<div class="editor-btn-row" style="margin-top:4px;"><button class="mini-btn" data-md="adopt-plan">✎ Edit these duties as a precise timetable</button></div>'}
+    </div>`;
+}
+
 function renderDuties(draft, context, extras) {
     computeReport(draft, context, extras);
 
@@ -1365,6 +1460,17 @@ function renderDuties(draft, context, extras) {
     // and a rest stop is where a split shift may pause. They stay OUTSIDE the Shift rules fold and
     // each stays folded by default, so opening the rules does not dump two long stop lists on the
     // planner (owner, 2026-02-24).
+    const manualBlock = context.serviceMode === 'timetable'
+        ? manualDutiesHtml(draft, {
+            choices: context.choices,
+            nameOf: stopName,
+            rules: draft.values,
+            editDutyId: extras.editDutyId,
+            error: extras.mdError,
+            note: extras.mdNote,
+            existingDepartures: context.serviceMode === 'timetable' ? (context.specDepartures || 0) : 0
+        })
+        : adoptPlanHtml(context, extras, draft);
     const stopPickersBlock = `<details class="capacity-block duty-relief" style="margin-bottom:8px;">
         <summary class="capacity-head" style="cursor:pointer;">
             <span class="capacity-title">Relief stops</span>
@@ -1397,7 +1503,7 @@ function renderDuties(draft, context, extras) {
             ${escapeHtml(context.windowView.clock)}${context.window ? '' : ' (no period is selected)'}
         </div>`;
 
-    return `${rulesBlock}${stopPickersBlock}
+    return `${rulesBlock}${stopPickersBlock}${manualBlock}
     <div class="capacity-block">
         ${head}
         <div id="dutyPlanHost">${planSectionHtml(context, extras, draft)}</div>
@@ -1429,6 +1535,13 @@ export function openDutyEditor(options = {}) {
     context.window = normalizeWindowArg(options.window);
     context.windowView = windowLabelFor(context.window);
 
+    // PRECISE MODE: the resolved service says whether this route is a timetable, and the duty list is
+    // seeded from the service's own `duties` array so the Shifts editor and the service table agree.
+    const resolvedSpec = normalizeService((resolveService(context.route, state.activeDayTypeId).spec) || {});
+    context.serviceMode = resolvedSpec.mode;
+    context.specDepartures = resolvedSpec.departures.length;
+    context.choices = boundaryChoices(context.route);
+
     const routeKey = `${context.opKey}||${context.routeKey}`;
     const stored = draftFromStored(context.reliefChoices, routeKey);
     const draft = {
@@ -1439,9 +1552,16 @@ export function openDutyEditor(options = {}) {
         otherRestStops: { ...stored.otherRestStops },
         // The timeline's stand lengths, per route (schema 27): { "op||route": [{ atMinute, minutes, stopId }] }.
         // Seeded from the workspace, written back by Save, so reopening the panel finds them.
-        manualStands: stored.manualStands
+        manualStands: stored.manualStands,
+        // The hand-written duties of a precise service. `dutiesTouched` is false until the planner
+        // adds or edits one, so merely opening the panel never rewrites an existing timetable.
+        duties: (resolvedSpec.duties || []).map((duty) => ({ id: duty.id, runs: duty.runs.map((run) => ({ ...run })) })),
+        dutiesTouched: false,
+        // True once a generated day's duties were copied into the list: the plan below and the Save
+        // button then describe a PRECISE timetable, even before the save happens.
+        adopted: false
     };
-    const extras = { report: null, error: null, selectedDutyId: null, openRunId: null, runLegFilter: 'all' };
+    const extras = { report: null, error: null, selectedDutyId: null, openRunId: null, runLegFilter: 'all', editDutyId: null, mdError: null, mdNote: null };
 
     function problems() {
         return ruleProblems(draft.values);
@@ -1468,6 +1588,30 @@ export function openDutyEditor(options = {}) {
         // Record the tiny decision synchronously before the asynchronous workspace save: a reload
         // in the same breath must still find the relief tick the planner just made.
         rememberDutyRules(state.activeWorkspaceId, state.dutyRules);
+        // The precise timetable is written from the duties, and only when the planner changed them:
+        // opening the panel must not turn a converted timetable into an empty one.
+        if (draft.dutiesTouched) {
+            const existing = context.route.service && typeof context.route.service === 'object' && 'base' in context.route.service
+                ? context.route.service
+                : null;
+            // Write to the spec this route is actually RUNNING today: a day-type override when the
+            // active day type has one, the base spec otherwise. Both Shifts and the Route service
+            // tab read the resolved spec, so writing the base under a day-type override would make
+            // the two views disagree. A day that said "no service" starts running the day the
+            // planner gives it duties.
+            const resolved = resolveService(context.route, state.activeDayTypeId);
+            const spec = adoptedServiceSpec(context, draft);
+            if (resolved.source === 'dayType' && existing) {
+                context.route.service = {
+                    ...existing,
+                    byDayType: { ...existing.byDayType, [state.activeDayTypeId]: spec }
+                };
+            } else {
+                context.route.service = existing
+                    ? { ...existing, base: spec }
+                    : { base: spec, byDayType: {} };
+            }
+        }
         saveWorkspace();
         return null;
     }
@@ -1484,12 +1628,28 @@ export function openDutyEditor(options = {}) {
         render: () => renderDuties(draft, context, extras),
         validate: () => problems(),
         onSave: () => commit(),
-        saveLabel: 'Save rules & stand lengths'
+        saveLabel: () => (context.serviceMode === 'timetable'
+            ? 'Save rules, duties & stand lengths'
+            : 'Save rules & stand lengths')
     });
 
     // One delegated handler per event, because refresh() replaces the body's innerHTML and
     // per-element listeners would vanish with it (the editorShell contract).
     const editField = (event) => {
+        // A run's FROM/TO point changed in the manual duties editor.
+        const runSelect = event.target && event.target.closest ? event.target.closest('[data-md-run]') : null;
+        if (runSelect) {
+            const duty = manualDuty(runSelect.dataset.dutyId);
+            const index = Number(runSelect.dataset.index);
+            const run = duty && Number.isInteger(index) ? duty.runs[index] : null;
+            if (run) {
+                if (runSelect.dataset.mdRun === 'from') run.from = runSelect.value || null;
+                else run.to = runSelect.value || null;
+                draft.dutiesTouched = true;
+                ui.refresh();
+            }
+            return;
+        }
         // "What is this stand?" — a kind change keeps the length the planner already set, so turning
         // a 45-min stand into a lunch does not silently change how long it is.
         const kindAt = event.target && event.target.dataset ? event.target.dataset.tlKind : null;
@@ -1602,7 +1762,115 @@ export function openDutyEditor(options = {}) {
         const element = target && typeof target.closest === 'function' ? target.closest(selector) : null;
         return element || null;
     };
+    // ── Manual duties (precise mode) ────────────────────────────────
+    // Add, edit and delete duties; paste times into the open duty. The draft is the source until
+    // Save, which writes it into the route's service and so into the precise timetable.
+    const manualDuty = (id) => (draft.duties || []).find((duty) => duty.id === id) || null;
+    const handleManualClick = (act, element) => {
+        const id = element.dataset.dutyId || null;
+        if (act === 'adopt-plan') {
+            // Copy the generated plan's duties into the list and switch this day to precise mode.
+            // The write happens on Save, so a planner who changes their mind closes the panel and
+            // the generated timetable is untouched.
+            const built = dutiesFromPlan(extras.report, context.choices);
+            if (!built.duties.length) {
+                extras.mdError = 'The plan has no runs to copy into duties.';
+                ui.refresh();
+                return true;
+            }
+            draft.duties = built.duties;
+            draft.dutiesTouched = true;
+            draft.adopted = true;
+            // The panel now edits a precise timetable, so the duty list and the plan below it must
+            // both describe the copied day.
+            context.serviceMode = 'timetable';
+            context.specDepartures = 0;
+            extras.editDutyId = built.duties[0].id;
+            extras.mdError = null;
+            extras.mdNote = built.merged
+                ? `${built.merged} duplicate run${built.merged === 1 ? '' : 's'} (the same minute and the same stops as another) will be one departure. Runs at the same minute from different stops stay separate.`
+                : null;
+            ui.refresh();
+            return true;
+        }
+        if (act === 'add-duty') {
+            if ((draft.duties || []).length >= MAX_MANUAL_DUTIES) return true;
+            const created = nextDutyId(draft.duties);
+            draft.duties.push({ id: created, runs: [] });
+            draft.dutiesTouched = true;
+            extras.editDutyId = created;
+            extras.mdError = null;
+            ui.refresh();
+            return true;
+        }
+        if (act === 'close-duty') {
+            extras.editDutyId = null;
+            extras.mdError = null;
+            ui.refresh();
+            return true;
+        }
+        if (act === 'edit-duty') {
+            extras.editDutyId = extras.editDutyId === id ? null : id;
+            extras.mdError = null;
+            ui.refresh();
+            return true;
+        }
+        if (act === 'delete-duty') {
+            const at = (draft.duties || []).findIndex((duty) => duty.id === id);
+            if (at < 0) return true;
+            draft.duties.splice(at, 1);
+            if (extras.editDutyId === id) extras.editDutyId = null;
+            draft.dutiesTouched = true;
+            ui.refresh();
+            return true;
+        }
+        if (act === 'remove-run') {
+            const duty = manualDuty(id);
+            const index = Number(element.dataset.index);
+            if (!duty || !Number.isInteger(index)) return true;
+            duty.runs.splice(index, 1);
+            draft.dutiesTouched = true;
+            ui.refresh();
+            return true;
+        }
+        if (act === 'add-times') {
+            const duty = manualDuty(id);
+            if (!duty) return true;
+            const textarea = ui.body.querySelector('#mdTimes');
+            const from = ui.body.querySelector('#mdFrom') ? ui.body.querySelector('#mdFrom').value : null;
+            const to = ui.body.querySelector('#mdTo') ? ui.body.querySelector('#mdTo').value : null;
+            const parsed = parseTimeList(textarea ? textarea.value : '');
+            if (!parsed.minutes.length) {
+                extras.mdError = parsed.bad.length
+                    ? `These are not times: ${parsed.bad.join(', ')}. Use 07:05 or 0705.`
+                    : 'No times to add. Paste one or more departure times first.';
+                ui.refresh();
+                return true;
+            }
+            const seen = new Set(duty.runs.map((run) => `${run.minute}|${run.from || ''}|${run.to || ''}`));
+            let added = 0;
+            for (const minutesAtFrom of parsed.minutes) {
+                const minute = slotOfDeparture(minutesAtFrom, context.choices, from || null);
+                const key = `${minute}|${from || ''}|${to || ''}`;
+                if (seen.has(key)) continue;
+                seen.add(key);
+                duty.runs.push({ minute, from: from || null, to: to || null });
+                added += 1;
+            }
+            duty.runs.sort((a, b) => a.minute - b.minute);
+            draft.dutiesTouched = true;
+            extras.mdError = parsed.bad.length
+                ? `${added} added; ignored: ${parsed.bad.join(', ')}.`
+                : (added ? null : 'All of those times were already in the duty.');
+            ui.refresh();
+            return true;
+        }
+        return false;
+    };
+
     ui.body.addEventListener('click', (event) => {
+        const mdEl = eventRow(event.target, '[data-md]');
+        if (mdEl && handleManualClick(mdEl.dataset.md, mdEl)) return;
         if (eventRow(event.target, '[data-clear-duty]')) {
             extras.selectedDutyId = null;
             extras.openRunId = null;
