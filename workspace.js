@@ -3,7 +3,7 @@ import { defaultOperatingModel, applyPersistedOperatingModel } from './operating
 import { saveState, buildWorkspacePayload, migrateStopDatabase, getWorkspaceDoc, setWorkspaceDoc, deleteWorkspaceDoc, writeWorkspacePayload } from './firebase.js';
 import { migrateWorkspacePayload } from './hydration.js';
 import { normalizeDutyRules, normalizeRoutePricing, routeStopIdsIn } from './workspaceMigrations.js';
-import { normalizeScenarioBase, normalizeScenarios, normalizeScenarioBar } from './scenarioStore.js';
+import { normalizeScenarioBase, normalizeScenarios, normalizeScenarioBar, normalizeScenarioStatsBase } from './scenarioStore.js';
 import { encodeWorkspaceData } from './workspaceCodec.js';
 import { syncSlidersToDOM } from './ui.js';
 import { normalizeDeterrence } from './demandmodel.js';
@@ -291,6 +291,7 @@ window.importWorkspace = function(e) {
             state.scenarioBase = normalizeScenarioBase(parsed.scenarioBase);
             state.scenarios = normalizeScenarios(parsed.scenarios, state.scenarioBase);
             state.scenarioBar = normalizeScenarioBar(parsed.scenarioBar, state.scenarios, state.scenarioBase);
+            state.scenarioStatsBase = normalizeScenarioStatsBase(parsed.scenarioStatsBase);
             state._migratedBeta0_2_3_1 = !!parsed._migratedBeta0_2_3_1;
             state.ghostPopScale = normalizeGhostPopScale(parsed.ghostPopScale);
             // v16: an imported file with no observations table is an empty one (absent reads as

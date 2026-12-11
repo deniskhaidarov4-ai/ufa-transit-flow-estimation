@@ -3716,8 +3716,14 @@ export function reportStopRows(rows) {
 // baselineForReport() does for the figures above. Baseline lives in
 // state.scenarioStatsBase (captured by captureScenarioBaselineStats()); its route rows
 // are keyed opKey||routeKey with top-level figures.
-export function scenarioMetrics(routes, baselineSnapshot = state.scenarioStatsBase) {
-    const baseRoutes = Array.isArray(baselineSnapshot && baselineSnapshot.routes) ? baselineSnapshot.routes : [];
+export function scenarioMetrics(routes, baselineSnapshot = state.scenarioStatsBase, currentPeriodLabel = null) {
+    // Period matching: a Baseline snapshot captured for a different window is not comparable,
+    // so it is dropped rather than printing deltas across two different windows.
+    let snapshot = baselineSnapshot;
+    if (snapshot && snapshot.period && currentPeriodLabel && String(snapshot.period) !== String(currentPeriodLabel)) {
+        snapshot = null;
+    }
+    const baseRoutes = Array.isArray(snapshot && snapshot.routes) ? snapshot.routes : [];
     const byKey = new Map();
     for (const r of baseRoutes) {
         if (!r) continue;
@@ -3809,10 +3815,12 @@ export function comparisonTableHtml(rows, meta = {}) {
     return `<div class="answers-scroll"><table class="answers-table report-table" data-report-table="scenario-comparison">${thead}<tbody>${tbody}</tbody></table></div>`;
 }
 
-export function addScenarioComparisonToReport(model = {}) {
-    const rows = scenarioMetrics(model.routeRows || []);
+export function addScenarioComparisonToReport(model = {}, currentPeriodLabel = null) {
+    const rows = scenarioMetrics(model.routeRows || [], state.scenarioStatsBase, currentPeriodLabel);
     model.scenarioComparison = rows;
     model.scenarioComparisonCsv = scenarioComparisonCsv(rows);
+    // Keep the snapshot period on the model so the Report note can say which window it covers.
+    model.scenarioBaselinePeriod = (state.scenarioStatsBase && state.scenarioStatsBase.period) ? state.scenarioStatsBase.period : null;
     return rows;
 }
 
@@ -3918,7 +3926,13 @@ export function reportHtml(model = {}) {
         ${routeTable}
         ${stopTable}
         <div class="report-section"><h3>Assumptions</h3><div class="report-grid">${assumptions.map(figureHtml).join('')}</div></div>
-        ${Array.isArray(model.scenarioComparison) && model.scenarioComparison.length ? `<div class="report-section"><h3>Scenario Comparison: Baseline vs Saved Scenarios</h3>${model.baseline ? '' : '<div class="view-note">No saved Baseline snapshot yet — Baseline columns show — until a scenario is saved from Baseline.</div>'}${comparisonTableHtml(model.scenarioComparison)}</div>` : ''}
+        ${Array.isArray(model.scenarioComparison) && model.scenarioComparison.length ? `<div class="report-section"><h3>Scenario Comparison: Baseline vs Saved Scenarios</h3>${(() => {
+        const snapPeriod = model.scenarioBaselinePeriod || null;
+        const curPeriod = model.meta && model.meta.period ? String(model.meta.period).split(' ')[0] : '';
+        if (!snapPeriod) return '<div class="view-note">No saved Baseline snapshot yet — Baseline columns show — until a scenario is saved from Baseline.</div>';
+        if (snapPeriod && curPeriod && String(snapPeriod) !== String(curPeriod)) return `<div class="view-note">Baseline snapshot covers period ${escapeHtml(snapPeriod)} (current: ${escapeHtml(curPeriod)}) — Baseline columns show the saved figures, deltas omitted.</div>`;
+        return '';
+    })()}${comparisonTableHtml(model.scenarioComparison)}</div>` : ''}
         <div class="report-foot">
             ${meta.generatedAt ? `Generated ${escapeHtml(meta.generatedAt)} · ` : ''}${meta.workspace ? `Workspace ${escapeHtml(meta.workspace)} · ` : ''}${meta.period ? `Period ${escapeHtml(meta.period)}` : ''}
             <br>Every figure above is the same function's output as the Answers tabs and the route panel: routeCapacityReport(),
@@ -4000,7 +4014,7 @@ export async function buildReport({ force = false } = {}) {
             stopRows: stops,
             baseline
         };
-        addScenarioComparisonToReport(_reportModel);
+        addScenarioComparisonToReport(_reportModel, data.period.label);
         renderReport(_reportModel);
         renderStatsFilters(data);
         if (metaEl) {
@@ -4550,8 +4564,13 @@ export function initTabs() {
     });
 
     document.getElementById('scenarioComparisonDownload')?.addEventListener('click', () => {
+        const btn = document.getElementById('scenarioComparisonDownload');
         const rows = _lastReport && Array.isArray(_lastReport.scenarioComparison) ? _lastReport.scenarioComparison : [];
-        if (!rows.length) return;
+        if (!rows.length) {
+            if (typeof window.showModeToast === 'function') window.showModeToast('No comparison data to export yet.');
+            else alert('No comparison data to export yet.');
+            return;
+        }
         const csv = (_lastReport && _lastReport.scenarioComparisonCsv) || scenarioComparisonCsv(rows);
         const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
         const url = URL.createObjectURL(blob);
@@ -4562,6 +4581,10 @@ export function initTabs() {
         a.click();
         a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
+        const orig = btn ? btn.textContent : '';
+        if (btn) btn.textContent = '✓ Downloaded';
+        setTimeout(() => { if (btn) btn.textContent = orig || '📊 CSV'; }, 2000);
+        if (typeof window.showModeToast === 'function') window.showModeToast('Scenario comparison CSV downloaded.');
     });
 
     document.getElementById('reportPrintBtn')?.addEventListener('click', () => {
