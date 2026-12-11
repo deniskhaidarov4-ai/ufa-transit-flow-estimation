@@ -52,7 +52,12 @@ service cloud.firestore {
     }
 
     function isOwner(existing) {
-      return signedIn() && request.auth.uid == existing.ownerId;
+      return signedIn() && (
+        request.auth.uid == existing.ownerId
+        || (existing.access is map
+            && request.auth.uid in existing.access
+            && existing.access[request.auth.uid] == 'owner')
+      );
     }
 
     // Checks the STORED document, never the incoming one. `is list` guards the
@@ -83,7 +88,9 @@ service cloud.firestore {
       allow update: if (isOwner(resource.data) || isEditor(resource.data))
         && request.resource.data.ownerId == resource.data.ownerId
         && (isOwner(resource.data)
-            || request.resource.data.editors == resource.data.editors);
+            || request.resource.data.editors == resource.data.editors)
+        && (isOwner(resource.data)
+            || request.resource.data.access == resource.data.access);
 
       allow delete: if isOwner(resource.data);
 
@@ -100,12 +107,18 @@ service cloud.firestore {
         allow create, update: if signedIn()
           && (request.auth.uid == get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId
               || (emailOf() != null
-                  && emailOf() in get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.editors));
+                  && emailOf() in get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.editors)
+              || (get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.access is map
+                  && request.auth.uid in get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.access
+                  && get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.access[request.auth.uid] in ['owner', 'planner', 'editor']));
 
         allow delete: if signedIn()
           && (request.auth.uid == get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId
               || (emailOf() != null
-                  && emailOf() in get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.editors));
+                  && emailOf() in get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.editors)
+              || (get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.access is map
+                  && request.auth.uid in get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.access
+                  && get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.access[request.auth.uid] in ['owner', 'planner', 'editor']));
       }
     }
 
