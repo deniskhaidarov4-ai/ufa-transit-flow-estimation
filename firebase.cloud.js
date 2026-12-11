@@ -197,30 +197,30 @@ export function setupRealtimeListener() {
             const docData = docSnap.data(); 
             state.currentWorkspaceOwnerId = docData.ownerId; 
             state.currentWorkspaceEditors = docData.editors || [];
-            // Per-workspace access: owner / editor / planner from the document,
-            // not a blanket role assigned at sign-in. Falls back to the legacy
-            // ownerId + editors fields when no `access` map exists.
+            // Resolve one role for this workspace from the document. Owner/editors
+            // fields are the legacy source; an optional `access` map (keyed by uid
+            // or email) overrides when present.
             const accessMap = (docData.access && typeof docData.access === 'object' && !Array.isArray(docData.access)) ? docData.access : null;
             const accessRole = accessMap
                 ? (accessMap[state.currentUserId] || (state.currentUserEmail ? accessMap[state.currentUserEmail] : null))
                 : null;
-            const isOwner = docData.ownerId === state.currentUserId || accessRole === 'owner';
-            const isEditor = state.currentWorkspaceEditors.includes(state.currentUserEmail)
-                || accessRole === 'editor' || accessRole === 'planner';
-            if (isOwner || isEditor) {
-                state.isViewingShared = false;
-                document.getElementById('userStatusBar').style.display = 'flex';
-                document.getElementById('inviteBtn').style.display = isOwner ? 'inline-block' : 'none';
-                state.currentUserRole = isOwner ? 'owner' : (accessRole === 'planner' ? 'planner' : 'editor');
+            let workspaceRole = 'viewer';
+            if (docData.ownerId === state.currentUserId || accessRole === 'owner') workspaceRole = 'owner';
+            else if (state.currentWorkspaceEditors.includes(state.currentUserEmail)
+                     || accessRole === 'editor' || accessRole === 'planner') {
+                workspaceRole = accessRole === 'planner' ? 'planner' : 'editor';
+            } else if (accessRole === 'viewer') {
+                workspaceRole = 'viewer';
             }
-            else {
-                state.isViewingShared = true;
-                document.getElementById('userStatusBar').style.display = 'none';
-                const banner = document.getElementById('shareStatusBanner');
-                banner.style.display = 'block'; banner.className = ''; banner.innerText = "👁️ Read-Only View";
-                state.currentUserRole = accessRole === 'viewer' ? 'viewer' : (state.currentUserRole === 'owner' ? state.currentUserRole : 'viewer');
-                // A viewer of a shared workspace keeps the viewer role.
-                if (!accessRole || accessRole === 'viewer') state.currentUserRole = 'viewer';
+            state.currentUserRole = workspaceRole;
+            const canEdit = workspaceRole === 'owner' || workspaceRole === 'planner' || workspaceRole === 'editor';
+            state.isViewingShared = !canEdit;
+            document.getElementById('userStatusBar').style.display = canEdit ? 'flex' : 'none';
+            document.getElementById('inviteBtn').style.display = workspaceRole === 'owner' ? 'inline-block' : 'none';
+            const banner = document.getElementById('shareStatusBanner');
+            if (banner) {
+                banner.style.display = canEdit ? 'none' : 'block';
+                if (!canEdit) { banner.className = ''; banner.innerText = '👁️ Read-Only View'; }
             }
             if (typeof window.refreshTableCsvExport === 'function') window.refreshTableCsvExport();
             
@@ -476,16 +476,31 @@ export async function loadWorkspaceList() {
             state.allMyWorkspaces.push({ id: workspaceUrlId, name: "Shared Workspace", role: 'viewer' });
         }
 
-        select.innerHTML = ""; 
+        select.innerHTML = "";
         state.allMyWorkspaces.forEach(ws => { const opt = document.createElement('option'); opt.value = ws.id; opt.innerText = ws.name; select.appendChild(opt); });
 
         if (workspaceUrlId) { state.activeWorkspaceId = workspaceUrlId; state.isViewingShared = false; }
         else if (localStorage.getItem('myWorkspaceId') && state.allMyWorkspaces.find(w => w.id === localStorage.getItem('myWorkspaceId'))) { state.activeWorkspaceId = localStorage.getItem('myWorkspaceId'); state.isViewingShared = false; }
         else if (state.allMyWorkspaces.length > 0) { state.activeWorkspaceId = state.allMyWorkspaces[0].id; state.isViewingShared = false; }
 
-        select.value = state.activeWorkspaceId; 
-        localStorage.setItem('myWorkspaceId', state.activeWorkspaceId);
-        setupRealtimeListener();
+        // Anonymous guest with no shared link and no workspaces: nothing to load.
+        // Show a clear read-only state instead of trying to open a missing workspace.
+        if (!state.activeWorkspaceId && !state.currentUserEmail) {
+            state.isViewingShared = true;
+            state.currentUserRole = 'viewer';
+            const banner = document.getElementById('shareStatusBanner');
+            if (banner) { banner.style.display = 'block'; banner.className = ''; banner.innerText = '👁️ Read-Only Guest — open a shared workspace link to view a plan.'; }
+            const status = document.getElementById('userStatusBar');
+            if (status) status.style.display = 'none';
+            if (typeof window.refreshTableCsvExport === 'function') window.refreshTableCsvExport();
+            return;
+        }
+
+        if (state.activeWorkspaceId) {
+            select.value = state.activeWorkspaceId;
+            localStorage.setItem('myWorkspaceId', state.activeWorkspaceId);
+            setupRealtimeListener();
+        }
     } catch (e) { console.error(e); select.innerHTML = "<option value=''>Error</option>"; }
 }
 
