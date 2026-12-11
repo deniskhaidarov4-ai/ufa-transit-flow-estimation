@@ -4564,35 +4564,50 @@ function tableToCsv(table) {
     return rows.join('\n') + '\n';
 }
 
+function downloadCsv(csv, filename) {
+    if (!csv || !csv.trim()) return false;
+    const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return true;
+}
+
 function tableExportName(table) {
     if (!table) return 'table';
     let raw = table.getAttribute('data-report-table') || table.id || '';
     if (!raw) {
-        const classes = Array.from(table.classList || []);
-        const specific = classes.find((c) => !/^(answers-table|block-table|report-table|matrix-table|pivot-table|diag-table|dep-table|capacity-table|confusion-table|vehicle-table|stops-table|places-table|scenario-zero-table|segments-edit-table)$/i.test(c));
-        if (specific) raw = specific;
+        // Use the first class that is not a generic layout class.
+        const generic = /^(answers-table|block-table|report-table|matrix-table|pivot-table|diag-table|dep-table|capacity-table)$/i;
+        const cls = Array.from(table.classList || []).find((c) => c && !generic.test(c));
+        if (cls) raw = cls;
     }
     if (!raw) {
-        const section = table.closest('section, .report-section, .tab-panel, .panel, .modal, .editor, .answers-scroll, .pivot-scroll');
+        const section = table.closest('section, .report-section, .tab-panel, .panel, .modal, .editor');
         const heading = section ? section.querySelector('h1, h2, h3, h4, .section-title') : null;
         if (heading) raw = heading.textContent;
     }
     if (!raw) {
+        // Walk up to the nearest preceding heading.
         let el = table.parentElement;
-        while (el && el !== document.body) {
+        while (el && el !== document.body && !raw) {
             let prev = el.previousElementSibling;
-            while (prev) {
-                if (/^H[1-6]$/.test(prev.tagName)) { raw = prev.textContent; break; }
+            while (prev && !raw) {
+                if (/^H[1-6]$/.test(prev.tagName)) raw = prev.textContent;
                 prev = prev.previousElementSibling;
             }
-            if (raw) break;
             el = el.parentElement;
         }
     }
     let name = String(raw || '').trim().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '_').replace(/^_+|_+$/g, '');
     if (!name) name = 'table';
     if (name.length > 48) name = name.slice(0, 48).replace(/_+$/g, '');
-    return name;
+    return name || 'table';
 }
 
 function injectTableCsvButtons(root) {
@@ -4621,16 +4636,7 @@ function injectTableCsvButtons(root) {
             e.stopPropagation();
             const t = c.querySelector('table');
             const csv = tableToCsv(t);
-            if (!csv.trim()) return;
-            const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = tableExportName(t) + '_' + new Date().toISOString().slice(0, 10) + '.csv';
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
-            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            if (!downloadCsv(csv, tableExportName(t) + '_' + new Date().toISOString().slice(0, 10) + '.csv')) return;
             const orig = btn.textContent;
             btn.textContent = '✓';
             setTimeout(() => { btn.textContent = orig; }, 1500);
@@ -4643,7 +4649,12 @@ function initTableCsvExport() {
     if (typeof document === 'undefined') return;
     injectTableCsvButtons(document);
     if (_tableCsvObserver) return;
-    _tableCsvObserver = new MutationObserver(() => injectTableCsvButtons(document));
+    let pending = false;
+    _tableCsvObserver = new MutationObserver(() => {
+        if (pending) return;
+        pending = true;
+        setTimeout(() => { pending = false; injectTableCsvButtons(document); }, 50);
+    });
     _tableCsvObserver.observe(document.body, { childList: true, subtree: true });
 }
 
@@ -4675,15 +4686,7 @@ export function initTabs() {
             return;
         }
         const csv = (_lastReport && _lastReport.scenarioComparisonCsv) || scenarioComparisonCsv(rows);
-        const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `scenario_comparison_${new Date().toISOString().slice(0, 10)}.csv`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        downloadCsv(csv, `scenario_comparison_${new Date().toISOString().slice(0, 10)}.csv`);
         const orig = btn ? btn.textContent : '';
         if (btn) btn.textContent = '✓ Downloaded';
         setTimeout(() => { if (btn) btn.textContent = orig || '📊 CSV'; }, 2000);
