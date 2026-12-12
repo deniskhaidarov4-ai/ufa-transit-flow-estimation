@@ -19,7 +19,8 @@ import {
 } from './globalRoles.js';
 
 // Overwatch is automatic, so the owner assigns only these two.
-const ASSIGNABLE = ['owner', 'editor'];
+// Viewer is also assignable so the owner can demote an editor/planner to viewer.
+const ASSIGNABLE = ['owner', 'editor', 'viewer'];
 
 let _status = '';
 let _rosterRequested = false;

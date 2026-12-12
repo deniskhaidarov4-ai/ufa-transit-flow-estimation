@@ -19,7 +19,7 @@
 // the role: 'workspace' (an explicit grant), 'global' (applied automatically), 'guest' or
 // 'default' (a read-only viewer).
 export const GLOBAL_ROLES = ['app_owner', 'planner', 'collector'];
-export const WORKSPACE_ROLES = ['owner', 'editor', 'overwatch'];
+export const WORKSPACE_ROLES = ['owner', 'editor', 'overwatch', 'viewer'];
 
 export const GLOBAL_LABEL = {
     app_owner: 'App owner',
@@ -30,7 +30,7 @@ export const WORKSPACE_LABEL = {
     owner: 'Workspace owner',
     editor: 'Editor',
     overwatch: 'Overwatch',
-    viewer: 'Viewer (read-only)'
+    viewer: 'Viewer'
 };
 
 // The role a global role holds on every workspace that does not name it.
