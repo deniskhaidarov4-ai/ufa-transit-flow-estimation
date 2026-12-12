@@ -73,10 +73,13 @@ acceptance gates. Read it before changing anything that produces a number a plan
 
 - Unlogged viewers use **anonymous sign-in**, not public workspace reads. This keeps a
   user id for audit and matches the existing signed-in read policy. On load, a session
-  with no persisted account is signed in anonymously (role `viewer`); the owner can
-  sign out of the guest session to reach the login form and sign in with email and
-  password.
-- A viewer may also choose "Continue as viewer (guest)" in the login dialog.
+  with no persisted account is signed in anonymously (role `viewer`).
+- The login dialog stays open over an anonymous session. It closes only when the
+  visitor picks "Continue as viewer (guest)" or an email login succeeds, so the
+  automatic guest sign-in never takes the email form away while it is being typed in.
+- **Log Out is always reachable.** It sits in its own session bar above the banner, outside
+  the editor status bar, which is hidden in read-only mode. A guest or viewer can therefore
+  leave the guest session and reach the login form at any time.
 - Roles are resolved **per workspace** from the workspace document (`ownerId`,
   `editors`, and an optional `access` map), not from a blanket account role:
   `owner`, `planner`, `editor`, or `viewer`. Editing and saving follow

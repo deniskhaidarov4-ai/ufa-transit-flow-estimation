@@ -189,11 +189,17 @@
                 <button id="globalLockBtn" title="Lock Entire Workspace">🔓 Lock All</button>
                 <button id="shareBtn" title="Copy Share Link">🔗 Share</button>
                 <button id="inviteBtn" title="Invite Editor">👥 Invite</button>
-                <button id="logoutBtn">Log Out</button>
             </div>
         </div>
 
         <div id="shareStatusBanner"></div>
+
+        <!-- Always visible while a session exists, so a guest or viewer can log out
+             even when the editor status bar above is hidden in read-only mode. -->
+        <div id="sessionBar" style="display: none;">
+            <span id="sessionIdentity">👤 Viewer</span>
+            <button id="logoutBtn">Log Out</button>
+        </div>
         <div id="populationErrorBanner" class="error-banner" style="display:none;">⚠️ Population data failed to load. Showing placeholder estimates — do not rely on these numbers.</div>
         
         <div id="voronoiPendingBanner" style="display:none; background: #fff3cd; color: #664d03; padding: 8px 10px; border-radius: 6px; font-size: 12px; font-weight: bold; border-left: 4px solid #ffc107; margin-bottom: 8px;">

@@ -353,6 +353,10 @@ export function setupRealtimeListener() {
 const _skipAnonymousOnLoad = (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('ufa_skip_anonymous') === '1');
 if (_skipAnonymousOnLoad && typeof sessionStorage !== 'undefined') sessionStorage.removeItem('ufa_skip_anonymous');
 let _signedOutByUser = _skipAnonymousOnLoad;
+// True once the visitor chooses the guest button. The dialog stays open for an
+// anonymous session until then, so the automatic sign-in cannot take the email
+// form away while someone is typing in it.
+let _guestChosen = false;
 
 export function initAuth() {
     document.getElementById('loginBtn').addEventListener('click', async () => {
@@ -369,16 +373,33 @@ export function initAuth() {
     const guestBtn = document.getElementById('guestLoginBtn');
     if (guestBtn) {
         guestBtn.addEventListener('click', async () => {
+            if (auth.currentUser && auth.currentUser.isAnonymous) {
+                _guestChosen = true;
+                document.getElementById('authModal')?.classList.remove('show');
+                return;
+            }
             const status = document.getElementById('authStatus');
             if (status) { status.style.color = "#6c757d"; status.innerText = "Signing in as viewer..."; }
-            try { await signInAnonymously(auth); }
-            catch (e) { if (status) { status.style.color = "#dc3545"; status.innerText = "Error: " + e.message; } }
+            try {
+                await signInAnonymously(auth);
+                _guestChosen = true;
+                document.getElementById('authModal')?.classList.remove('show');
+            } catch (e) { if (status) { status.style.color = "#dc3545"; status.innerText = "Error: " + e.message; } }
         });
     }
 
     onAuthStateChanged(auth, (user) => {
         if (user) {
-            document.getElementById('authModal')?.classList.remove('show');
+            // Only an identified account closes the login dialog on its own. An
+            // anonymous session leaves it open until the visitor picks the guest
+            // button, so the email form stays usable while the sign-in lands.
+            if (!user.isAnonymous || _guestChosen) {
+                document.getElementById('authModal')?.classList.remove('show');
+            }
+            const sessionBar = document.getElementById('sessionBar');
+            if (sessionBar) sessionBar.style.display = 'flex';
+            const sessionIdentity = document.getElementById('sessionIdentity');
+            if (sessionIdentity) sessionIdentity.innerText = '👤 ' + (user.email || 'Guest viewer');
             document.getElementById('userStatusBar').style.display = 'flex';
             state.currentUserId = user.uid; state.currentUserEmail = user.email; state.isFirebaseReady = true;
             // No blanket editor role: real per-workspace access is resolved in
@@ -393,6 +414,8 @@ export function initAuth() {
                 console.warn('Anonymous sign-in failed:', e);
                 document.getElementById('authModal')?.classList.add('show');
                 document.getElementById('userStatusBar').style.display = 'none';
+                const sessionBar = document.getElementById('sessionBar');
+                if (sessionBar) sessionBar.style.display = 'none';
                 state.currentUserId = null;
                 state.currentUserEmail = null;
                 state.currentUserRole = 'viewer';
@@ -400,8 +423,11 @@ export function initAuth() {
             });
         } else {
             _signedOutByUser = false;
+            _guestChosen = false;
             document.getElementById('authModal')?.classList.add('show');
             document.getElementById('userStatusBar').style.display = 'none';
+            const sessionBar = document.getElementById('sessionBar');
+            if (sessionBar) sessionBar.style.display = 'none';
             state.currentUserId = null;
             state.currentUserEmail = null;
             state.currentUserRole = 'viewer';

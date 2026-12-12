@@ -440,6 +440,10 @@ export function initAuth() {
 
     document.getElementById('authModal')?.classList.remove('show');
     document.getElementById('userStatusBar')?.style && (document.getElementById('userStatusBar').style.display = 'flex');
+    const sessionBar = document.getElementById('sessionBar');
+    if (sessionBar) sessionBar.style.display = 'flex';
+    const sessionIdentity = document.getElementById('sessionIdentity');
+    if (sessionIdentity) sessionIdentity.innerText = '👤 ' + DEV_EMAIL;
     document.getElementById('inviteBtn')?.style && (document.getElementById('inviteBtn').style.display = 'inline-block');
 
     loadWorkspaceList();
