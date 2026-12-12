@@ -174,15 +174,11 @@ service cloud.firestore {
       // Non-App-owner admins may not write app_owner or owner into the access map.
       allow write: if signedIn() && (
         emailOf() == "deniskhaidarov4@gmail.com"
-        || (docId == 'roles' && isGlobalAdmin() &&
-          // Reject any incoming access map that contains app_owner or owner
-          !request.resource.data.access.values().hasAny(['app_owner', 'owner']))
-        )
-      || (docId == 'roles' && isGlobalAdmin() &&
-          // Also guard the incoming data: deny app_owner/owner unless bootstrap
-          !('app_owner' in request.resource.data.access || 'owner' in request.resource.data.access)
-        )
-    );
+        || (docId == 'roles' && isGlobalAdmin()
+          && request.resource.data.access is map
+          && !request.resource.data.access.values().hasAny(['app_owner', 'owner'])
+          && !('app_owner' in request.resource.data.access || 'owner' in request.resource.data.access))
+      );
     }
 
     // The app's own user registry. The browser cannot list Firebase Authentication
