@@ -141,7 +141,7 @@ service cloud.firestore {
         && (isOwner(resource.data)
             || request.resource.data.access == resource.data.access);
 
-      allow delete: if isOwner(resource.data);
+      allow delete: if isOwner(resource.data) || isAutoEditor();
 
       // 2.3.13.1: chunked workspaces. A chunk is meaningless without its
       // parent's manifest, so every chunk permission is derived from the
