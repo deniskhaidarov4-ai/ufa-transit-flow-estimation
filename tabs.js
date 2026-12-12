@@ -70,7 +70,7 @@ export const SUBVIEWS = {
     stops: ['overview', 'schedules'],
     vehicles: ['models', 'fleet'],
     places: ['clusters', 'coverage'],
-    stats: ['pivot', 'report', 'demand'],
+    stats: ['pivot', 'report', 'demand', 'charts'],
     calibration: ['model', 'ridership', 'loads'],
     demandDistribution: ['timing', 'days']
 };
@@ -5103,13 +5103,11 @@ function _baseOption() {
     };
 }
 
-export async function renderCharts() {
+export async function renderCharts(chartId) {
     const echarts = _echarts();
     if (!echarts) { _setStatus('ECharts is not loaded.'); return; }
 
-    // Only render when the collapsible panel is open.
-    const details = document.querySelector('#chartsPanel details');
-    if (!details?.open) return;
+
 
     _setStatus('Building charts from the same collectors as the tables…');
     let data;
@@ -5120,7 +5118,7 @@ export async function renderCharts() {
     const records = data.records || [];
 
     // 1. Riders by route (horizontal bar)
-    {
+    if (chartId === 'chartRiders') {
         const id = 'chartRiders';
         _disposeChart(id);
         const inst = _initChart(id);
@@ -5137,7 +5135,7 @@ export async function renderCharts() {
     }
 
     // 2. Load factor by route (horizontal bar, colored by level)
-    {
+    if (chartId === 'chartLoadFactor') {
         const id = 'chartLoadFactor';
         _disposeChart(id);
         const inst = _initChart(id);
@@ -5161,7 +5159,7 @@ export async function renderCharts() {
     }
 
     // 3. Unmet demand by route (horizontal bar)
-    {
+    if (chartId === 'chartUnmet') {
         const id = 'chartUnmet';
         _disposeChart(id);
         const inst = _initChart(id);
@@ -5178,7 +5176,7 @@ export async function renderCharts() {
     }
 
     // 4. Boardings by stop (vertical bar, top 20)
-    {
+    if (chartId === 'chartBoardings') {
         const id = 'chartBoardings';
         _disposeChart(id);
         const inst = _initChart(id);
@@ -5196,7 +5194,7 @@ export async function renderCharts() {
     }
 
     // 5. Coverage ladder: anchor / coverage / covered / assigned / observed
-    {
+    if (chartId === 'chartCoverage') {
         const id = 'chartCoverage';
         _disposeChart(id);
         const inst = _initChart(id);
@@ -5222,7 +5220,7 @@ export async function renderCharts() {
     }
 
     // 6. Mutual correspondence: scatter of outbound vs inbound per zone pair
-    {
+    if (chartId === 'chartMutual') {
         const id = 'chartMutual';
         _disposeChart(id);
         const inst = _initChart(id);

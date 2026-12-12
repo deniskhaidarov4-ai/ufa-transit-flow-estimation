@@ -675,22 +675,6 @@
                     <div class="subview-panel" data-subview="demand" role="tabpanel" aria-label="Demand diagnostics" aria-hidden="true">
 <!-- 2.4.7: the demand diagnostics LADDER is a view, so it lives here. Its element ids are unchanged
      (diagnostics.js still owns every number in it) and the `show` class it adds is inert on a panel. -->
-                        <div class="subview-panel" data-subview="charts" role="tabpanel" aria-label="Charts" aria-hidden="true">
-                        <header class="view-head" style="margin-top:0;">
-                            <div id="chartsMeta" class="view-note">Loading charts…</div>
-                            <button id="chartsRefreshBtn" class="mini-btn">↻ Rebuild</button>
-                            <button id="chartsPrintBtn" class="mini-btn">🖨️ Print</button>
-                        </header>
-                        <div id="chartsHost" class="view-note"></div>
-                        <div class="chart-requests" style="margin-top:12px;"></div>
-                        <button id="requestRidersBtn" class="action-btn secondary small" style="width:100%;margin-top:6px;" onclick="requestChart('chartRiders')">Riders by route</button>
-                        <button id="requestLoadFactorBtn" class="action-btn secondary small" style="width:100%;margin-top:6px;" onclick="requestChart('chartLoadFactor')">Load factor by route</button>
-                        <button id="requestUnmetBtn" class="action-btn secondary small" style="width:100%;margin-top:6px;" onclick="requestChart('chartUnmet')">Unmet demand by route</button>
-                        <button id="requestBoardingsBtn" class="action-btn secondary small" style="width:100%;margin-top:6px;" onclick="requestChart('chartBoardings')">Boardings by stop (top 20)</button>
-                        <button id="requestCoverageBtn" class="action-btn secondary small" style="width:100%;margin-top:6px;" onclick="requestChart('chartCoverage')">Coverage ladder</button>
-                        <button id="requestMutualBtn" class="action-btn secondary small" style="width:100%;margin-top:6px;" onclick="requestChart('chartMutual')">Mutual correspondence</button>
-                    </div>
-
                     <!-- 2.4.7: the demand diagnostics LADDER is a view, so it lives here. Its element ids are unchanged
      (diagnostics.js still owns every number in it) and the `show` class it adds is inert on a panel. -->
                         <div id="diagnosticsModal" class="tab-view diagnostics-view">
@@ -731,40 +715,22 @@
                         </div>
                     </div>
 
-                    <!-- Wave 14: ECharts views over the tab collectors, in a collapsible panel. -->
-                    <section id="chartsPanel" class="charts-panel" aria-label="Charts">
-                        <details open>
-                            <summary class="charts-summary">📊 Charts <span class="hint small">— ECharts views over the same collectors</span></summary>
-                            <div class="charts-controls">
-                                <button id="chartsRefreshBtn" class="mini-btn">↻ Rebuild charts</button>
-                                <button id="chartsPrintBtn" class="mini-btn">🖨️ Print charts</button>
-                            </div>
-                            <div id="chartsStatus" class="view-note"></div>
-                            <div class="chart-block"><div class="chart-title">Riders by route <span class="prov-badge prov-uncalibrated" title="Demand model is not calibrated (Phase 3/4).">uncalibrated</span></div><div id="chartRiders" class="chart-host"></div></div>
-                            <div class="chart-block"><div class="chart-title">Load factor by route <span class="prov-badge prov-uncalibrated" title="Demand model is not calibrated (Phase 3/4).">uncalibrated</span></div><div id="chartLoadFactor" class="chart-host"></div></div>
-                            <div class="chart-block"><div class="chart-title">Unmet demand by route <span class="prov-badge prov-uncalibrated" title="Demand model is not calibrated (Phase 3/4).">uncalibrated</span></div><div id="chartUnmet" class="chart-host"></div></div>
-                            <div class="chart-block"><div class="chart-title">Boardings by stop (top 20) <span class="prov-badge prov-uncalibrated" title="Demand model is not calibrated (Phase 3/4).">uncalibrated</span></div><div id="chartBoardings" class="chart-host"></div></div>
-                            <div class="chart-block"><div class="chart-title">Coverage ladder <span class="prov-badge prov-uncalibrated" title="Demand model is not calibrated (Phase 3/4).">uncalibrated</span></div><div id="chartCoverage" class="chart-host"></div></div>
-                            <div class="chart-block"><div class="chart-title">Mutual correspondence <span class="prov-badge prov-uncalibrated" title="Outbound vs inbound demand per zone pair">uncalibrated</span></div><div id="chartMutual" class="chart-host"></div></div>
-                        </details>
-                    </section>
-                </div>
-            </section>
-
-            <section id="tabPanel-calibration" class="tab-panel" data-tab="calibration" role="tabpanel" aria-labelledby="tabBtn-calibration" aria-hidden="true">
-                <div class="answers-page">
-                    <header class="view-head">
-                        <div>
-                            <h2>Calibration</h2>
-                            <div class="view-note">The assumptions the model runs on, and the one place it is checked against counts. <b>Uncalibrated</b> is the honest state of every magnitude here: nothing in this tab tunes a number from an observation, and the observed-loads view says so beside each route.</div>
-                        </div>
-                    </header>
-
-                    <nav class="subview-nav" data-subview-group="calibration" aria-label="Calibration view">
-                        <button class="subview-btn is-active" data-subview="model" role="tab" aria-selected="true">Calibrate model</button>
-                        <button class="subview-btn" data-subview="ridership" role="tab" aria-selected="false">Ridership calibration</button>
-                        <button class="subview-btn" data-subview="loads" role="tab" aria-selected="false">Observed loads</button>
-                    </nav>
+                    <!-- Wave 14: ECharts views as a subview, not a foldable panel -->
+                    <div class="subview-panel" data-subview="charts" role="tabpanel" aria-label="Charts" aria-hidden="true">
+                        <header class="view-head" style="margin-top:0;">
+                            <div id="chartsMeta" class="view-note">Loading charts...</div>
+                            <button id="chartsRefreshBtn" class="mini-btn">&#8635; Rebuild</button>
+                            <button id="chartsPrintBtn" class="mini-btn">&#128424; Print</button>
+                        </header>
+                        <div id="chartsHost" class="view-note"></div>
+                        <div class="chart-requests" style="margin-top:12px;"></div>
+                        <button id="requestRidersBtn" class="action-btn secondary small" style="width:100%;margin-top:6px;" onclick="requestChart('chartRiders')">Riders by route</button>
+                        <button id="requestLoadFactorBtn" class="action-btn secondary small" style="width:100%;margin-top:6px;" onclick="requestChart('chartLoadFactor')">Load factor by route</button>
+                        <button id="requestUnmetBtn" class="action-btn secondary small" style="width:100%;margin-top:6px;" onclick="requestChart('chartUnmet')">Unmet demand by route</button>
+                        <button id="requestBoardingsBtn" class="action-btn secondary small" style="width:100%;margin-top:6px;" onclick="requestChart('chartBoardings')">Boardings by stop (top 20)</button>
+                        <button id="requestCoverageBtn" class="action-btn secondary small" style="width:100%;margin-top:6px;" onclick="requestChart('chartCoverage')">Coverage ladder</button>
+                        <button id="requestMutualBtn" class="action-btn secondary small" style="width:100%;margin-top:6px;" onclick="requestChart('chartMutual')">Mutual correspondence</button>
+                    </div>
 
                     <div class="subview-panel is-active" data-subview="model" role="tabpanel" aria-label="Calibrate model">
                         <!-- Moved from the calibration modal. The id `calibrationModal` stays because app.js
