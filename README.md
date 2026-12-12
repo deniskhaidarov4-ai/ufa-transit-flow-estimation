@@ -101,10 +101,15 @@ acceptance gates. Read it before changing anything that produces a number a plan
 - **The panel lists the roles stored on this workspace, not the project's Firebase accounts.**
   A browser cannot list Firebase Authentication accounts (that needs the Admin SDK), so each
   signed-in user records itself in the `users` collection (`uid`, `email`, `lastSeen`), and the
-  panel's *known users* table reads that registry. This needs the `/users` rules published. An
-  account named in neither tier can open a shared link but stays a read-only viewer. A grant
-  that exists only in the older `editors` list is shown as an `editor` row, so a save cannot
-  drop it.
+  panel's *known users* table reads that registry. This needs the `/users` rules published.
+  **Only a global roles admin may read that registry**, because it shows every account's email and
+  uid; the panel hides it, and the rules deny it. The global-role column is shown to the workspace
+  owner and a global admin, never to a planner reading another owner's workspace. An account named
+  in neither tier can open a shared link but stays a read-only viewer. A grant that exists only in
+  the older `editors` list is shown as an `editor` row, so a save cannot drop it.
+- **Global admins are a list, not one address.** `config/roles.admins` holds the emails; a global
+  admin may edit `config/roles`, which is how a second admin is added. The bootstrap address
+  `deniskhaidarov4@gmail.com` always keeps the right, so the list can never be emptied by mistake.
 - **A role change saves at once.** Add, Remove and a role change write `access`/`editors` to the
   workspace document immediately and the panel says `Saved.` or `Not saved: <reason>`; there is
   nothing to remember to press. Email matching ignores case. A shared link shows the workspace's

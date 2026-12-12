@@ -103,7 +103,7 @@ import { cellSkew, tourFlows, partnerZoneFlows, partnerCellColour } from './desi
 import { placeRole, placeTileColour, nearestPlaceIndex, buildPlacePartition, placeRoleCounts, placeTradeFlows, placePopupHtml, PLACE_ROLE_RGB, SKEW_TOLERANCE } from './placesLayer.js';
 import { anchorPeakMinutes, meanTourLengthKm, calibrationReport } from './calibration.js';
 import { encodeWorkspaceData, decodeWorkspaceData, encodeWorkspaceForStorage, decodeChunkedWorkspace, isChunkedManifest, sha256Hex, byteLength, describeStorageUsage, workspaceDocumentPatch, FIRESTORE_DOC_LIMIT, FIRESTORE_SAFE_BYTES, SHARD_THRESHOLD_BYTES, DEFAULT_CHUNK_CHARS } from './workspaceCodec.js';
-import { mergeEditorsIntoAccess } from './rolesUsers.js';
+import { mergeEditorsIntoAccess, panelVisibility } from './rolesUsers.js';
 import { rolesTabAllowed } from './tabs.js';
 import { resolveRole, globalRoleFor, lookupRole } from './globalRoles.js';
 import { workspaceHref, shareHref } from './workspaceUrl.js';
@@ -4558,6 +4558,26 @@ async function tabShellSuites() {
             state.currentUserRole = saved.role; state.isViewingShared = saved.shared;
             state.roleSource = saved.source; state.isGlobalAdmin = saved.admin;
         }
+    });
+
+    // The user registry lists every account's email and uid, and the global-role
+    // column shows an app-wide grant. Neither is for a planner reading someone else's
+    // workspace, and neither is ever for a viewer.
+    check('access', 'the registry and the global column stay with the owner and the global admin', () => {
+        const owner = panelVisibility({ canSee: true, isGlobalAdmin: false, canManageWorkspace: true });
+        assert(owner.seeGlobalColumn === true, 'the workspace owner may see the global column');
+        assert(owner.seeRoster === false, 'the workspace owner may not read the app-wide registry');
+        assert(owner.seeGlobalSection === false, 'the workspace owner may not edit the app-wide roles');
+        const partner = panelVisibility({ canSee: true, isGlobalAdmin: false, canManageWorkspace: false });
+        assert(partner.seeGlobalColumn === false && partner.seeRoster === false && partner.seeGlobalSection === false,
+            'a planner on another owner’s workspace must see neither: ' + JSON.stringify(partner));
+        const admin = panelVisibility({ canSee: true, isGlobalAdmin: true, canManageWorkspace: true });
+        assert(admin.seeGlobalColumn && admin.seeRoster && admin.seeGlobalSection && admin.seeAdmins,
+            'a global admin may see everything: ' + JSON.stringify(admin));
+        const viewer = panelVisibility({ canSee: false, isGlobalAdmin: false, canManageWorkspace: false });
+        assert(viewer.canSee === false && viewer.seeRoster === false && viewer.seeGlobalColumn === false,
+            'a viewer must see nothing');
+        return 'owner: no registry; planner elsewhere: neither; admin: all; viewer: none';
     });
 
     // The two tiers resolve in one place, and the answer names its source.

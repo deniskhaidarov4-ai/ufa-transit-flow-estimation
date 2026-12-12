@@ -73,6 +73,22 @@ service cloud.firestore {
     // Checks the STORED document, never the incoming one. `is list` guards the
     // `in` operator, which raises an error on a non-list and would otherwise
     // surface as a confusing permission-denied.
+    // Who may read the app's user registry and edit the app-wide roles: the
+    // emails in config/roles.admins, read from the STORED document. The project
+    // owner address is a permanent bootstrap so the list can always be seeded.
+    function globalAdminEmails() {
+      return (
+        exists(/databases/$(database)/documents/config/roles)
+        && 'admins' in get(/databases/$(database)/documents/config/roles).data
+        && get(/databases/$(database)/documents/config/roles).data.admins is list
+      ) ? get(/databases/$(database)/documents/config/roles).data.admins : [];
+    }
+
+    function isGlobalAdmin() {
+      return signedIn() && emailOf() != null
+        && emailOf() in globalAdminEmails();
+    }
+
     function isEditor(existing) {
       return signedIn() && (
         (existing.editors is list
@@ -134,15 +150,21 @@ service cloud.firestore {
 
     match /config/{docId} {
       allow read: if signedIn();
-      allow write: if signedIn() && emailOf() == "deniskhaidarov4@gmail.com";
+      // The bootstrap address, or any admin already in the list: that is how a
+      // second global admin is added without editing the rules again.
+      allow write: if signedIn() && (
+        emailOf() == "deniskhaidarov4@gmail.com"
+        || (docId == 'roles' && isGlobalAdmin())
+      );
     }
 
     // The app's own user registry. The browser cannot list Firebase Authentication
     // accounts (that needs the Admin SDK), so each signed-in user records itself
-    // here, and the Roles panel reads the list. A user may write only its own row,
-    // and only the uid it is signed in as and the email it authenticated with.
+    // here. A user may write only its own row, and only the uid it is signed in as
+    // and the email it authenticated with. Reading the list shows every account's
+    // email and uid, so it is for a global roles admin only — never for a viewer.
     match /users/{uid} {
-      allow read: if signedIn();
+      allow read: if signedIn() && isGlobalAdmin();
       allow create, update: if signedIn()
         && request.auth.uid == uid
         && request.resource.data.email == emailOf();

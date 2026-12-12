@@ -52,6 +52,19 @@ function escapeHtml(s) {
     return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
+// Who may see what. The app-wide user registry shows every account's email and
+// uid, and the global-role column shows an app-wide grant, so neither is offered to
+// a planner reading someone else's workspace or to any viewer.
+export function panelVisibility({ canSee = false, isGlobalAdmin = false, canManageWorkspace = false } = {}) {
+    return {
+        canSee: !!canSee,
+        seeGlobalSection: !!isGlobalAdmin,
+        seeGlobalColumn: !!(canManageWorkspace || isGlobalAdmin),
+        seeRoster: !!isGlobalAdmin,
+        seeAdmins: !!isGlobalAdmin
+    };
+}
+
 function roleOptions(selected) {
     return ROLES.map((r) => `<option value="${r}" ${r === selected ? 'selected' : ''}>${r}</option>`).join('');
 }
@@ -132,6 +145,7 @@ export function renderRolesUsers() {
     // rows and only a global admin edits the app-wide ones.
     const canSee = canManageWorkspace || canManageGlobal
         || state.currentUserRole === 'owner' || state.currentUserRole === 'planner';
+    const vis = panelVisibility({ canSee, isGlobalAdmin: canManageGlobal, canManageWorkspace });
     if (!canSee) {
         host.innerHTML = '<div class="view-note">Roles &amp; Users is available to the workspace owner and to app-wide planners.</div>';
         return;
@@ -144,8 +158,9 @@ export function renderRolesUsers() {
 
     const am = accessMap();
     const gm = globalMap();
-    const roster = Array.isArray(state.userRoster) ? state.userRoster : [];
-    fetchRosterOnce();
+    // The registry is read only by a global roles admin; the rules deny everyone else.
+    const roster = vis.seeRoster && Array.isArray(state.userRoster) ? state.userRoster : [];
+    if (vis.seeRoster) fetchRosterOnce();
 
     const known = new Set();
     const knownOptions = [];
@@ -164,7 +179,7 @@ export function renderRolesUsers() {
         const g = globalRoleFor(gm, key, key.includes('@') ? key : null);
         return `<tr>
             <td>${escapeHtml(key)}</td>
-            <td>${g ? escapeHtml(g) : '—'}</td>
+            ${vis.seeGlobalColumn ? `<td>${g ? escapeHtml(g) : '—'}</td>` : ''}
             <td>${canManageWorkspace
                 ? `<select class="ru-role" data-key="${escapeHtml(key)}">${roleOptions(role)}</select>`
                 : escapeHtml(role)}</td>
@@ -188,6 +203,34 @@ export function renderRolesUsers() {
             <td><code>${escapeHtml(r.uid || '')}</code></td>
             <td>${r.lastSeen ? new Date(Number(r.lastSeen)).toLocaleDateString() : '—'}</td>
         </tr>`).join('');
+
+    // The registry is for a global roles admin only: it shows every account's email
+    // and uid, so a workspace owner who is not a global admin does not get it either.
+    const rosterSection = vis.seeRoster ? `
+            <h3 style="margin-top:22px;">Known users</h3>
+            <div class="view-note">Accounts that have signed in to this app and recorded themselves. The browser cannot list the Firebase Authentication accounts directly; this registry is the app's own record, with the uid and the email. Only a global roles admin can read it.</div>
+            ${_rosterError ? `<div class="view-note">${escapeHtml(_rosterError)}</div>` : ''}
+            ${_rosterLoading ? '<div class="view-note">Loading the user list…</div>' : `
+            <table class="ru-table" style="width:100%; border-collapse:collapse;">
+                <thead><tr><th>Email</th><th>UID</th><th>Last seen</th></tr></thead>
+                <tbody>${rosterRows || '<tr><td colspan="3" class="view-note">No accounts recorded yet.</td></tr>'}</tbody>
+            </table>`}` : '';
+
+    const adminRows = (Array.isArray(state.globalRolesAdmins) ? state.globalRolesAdmins : []).map((email) => `<tr>
+            <td>${escapeHtml(email)}</td>
+            <td><button class="mini-btn ru-admin-remove" data-email="${escapeHtml(email)}">Remove</button></td>
+        </tr>`).join('');
+    const adminsSection = vis.seeAdmins ? `
+            <h3 style="margin-top:22px;">Global roles admin</h3>
+            <div class="view-note">An admin may edit the app-wide roles and this list. The project owner address (deniskhaidarov4@gmail.com) always keeps the right, so the list can never be emptied by mistake.</div>
+            ${adminRows ? `<table class="ru-table" style="width:100%; border-collapse:collapse;">
+                <thead><tr><th>Admin email</th><th></th></tr></thead>
+                <tbody>${adminRows}</tbody>
+            </table>` : '<div class="view-note">No extra admins yet.</div>'}
+            <div style="margin-top:10px; display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+                <input id="ruNewAdmin" type="email" placeholder="new admin email" style="flex:1; min-width:180px;" />
+                <button class="mini-btn" id="ruAddAdminBtn">Add admin</button>
+            </div>` : '';
 
     host.innerHTML = `
         <div class="answers-page">
@@ -224,8 +267,8 @@ export function renderRolesUsers() {
                 This list is the workspace's roles, not the project's Firebase accounts.
             </div>
             <table class="ru-table" style="width:100%; border-collapse:collapse;">
-                <thead><tr><th>Account</th><th>Global role</th><th>Workspace role</th><th></th></tr></thead>
-                <tbody>${workspaceRows || '<tr><td colspan="4" class="view-note">No workspace roles yet.</td></tr>'}</tbody>
+                <thead><tr><th>Account</th>${vis.seeGlobalColumn ? '<th>Global role</th>' : ''}<th>Workspace role</th><th></th></tr></thead>
+                <tbody>${workspaceRows || `<tr><td colspan="${vis.seeGlobalColumn ? 4 : 3}" class="view-note">No workspace roles yet.</td></tr>`}</tbody>
             </table>
             ${canManageWorkspace ? `<div style="margin-top:10px; display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
                 <input id="ruNewKey" list="ruKnownUsers" type="text" placeholder="email or uid" style="flex:1; min-width:180px;" />
@@ -234,14 +277,8 @@ export function renderRolesUsers() {
                 <button class="mini-btn" id="ruSaveBtn">Save roles</button>
             </div>` : ''}
 
-            <h3 style="margin-top:22px;">Known users</h3>
-            <div class="view-note">Accounts that have signed in to this app and recorded themselves. The browser cannot list the Firebase Authentication accounts directly; this registry is the app's own record, with the uid and the email.</div>
-            ${_rosterError ? `<div class="view-note">${escapeHtml(_rosterError)}</div>` : ''}
-            ${_rosterLoading ? '<div class="view-note">Loading the user list…</div>' : `
-            <table class="ru-table" style="width:100%; border-collapse:collapse;">
-                <thead><tr><th>Email</th><th>UID</th><th>Last seen</th></tr></thead>
-                <tbody>${rosterRows || '<tr><td colspan="3" class="view-note">No accounts recorded yet.</td></tr>'}</tbody>
-            </table>`}
+            ${rosterSection}
+            ${adminsSection}
             <div id="ruStatus" class="view-note" style="margin-top:12px;">${escapeHtml(_status)}</div>
             ${datalist}
         </div>
@@ -303,4 +340,25 @@ export function renderRolesUsers() {
     }
     const saveBtn = host.querySelector('#ruSaveBtn');
     if (saveBtn) saveBtn.addEventListener('click', () => { persistWorkspaceRoles(); });
+
+    const addAdminBtn = host.querySelector('#ruAddAdminBtn');
+    if (addAdminBtn) {
+        addAdminBtn.addEventListener('click', () => {
+            const email = (host.querySelector('#ruNewAdmin')?.value || '').trim().toLowerCase();
+            if (!email || !email.includes('@')) { _status = 'Type an admin email first.'; renderRolesUsers(); return; }
+            if (!state.globalRolesAdmins.some(a => String(a).toLowerCase() === email)) {
+                state.globalRolesAdmins = [...state.globalRolesAdmins, email];
+            }
+            persistGlobalRoles().then((ok) => {
+                if (ok) { const input = document.getElementById('ruNewAdmin'); if (input) input.value = ''; }
+            });
+        });
+    }
+    host.querySelectorAll('.ru-admin-remove').forEach((btn) => {
+        btn.addEventListener('click', (e) => {
+            const email = String(e.target.dataset.email || '').toLowerCase();
+            state.globalRolesAdmins = state.globalRolesAdmins.filter(a => String(a).toLowerCase() !== email);
+            persistGlobalRoles();
+        });
+    });
 }
