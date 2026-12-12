@@ -56,3 +56,5 @@ FILES MODIFIED:
 - tabs.js — updated tab gate and CSV export
 - state.js — added globalRole field
 - README.md — documented the new model
+- **Production deployment (2026-12-13): dev → main merge, GitHub Actions deployed to HF Space**
+

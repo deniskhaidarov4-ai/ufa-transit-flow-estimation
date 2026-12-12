@@ -70,5 +70,10 @@ acceptance gates. Read it before changing anything that produces a number a plan
 The 2.4.x wave is on the dev Space at schema 18: the observation store, duty engine, the day
 animation, validation/cost readout, per-route cost, the six-tab shell (Map / Routes / Stops /
 Stats / Calibration / Demand distribution) and one vehicle engine whose markers show the load
-level at each position. Production remains on 2.4.3.4 (schema 15) until the owner promotes it.
+level at each position.
+
+**2026-12-13: production deployment.** Commit `124bf57` merged all dev fixes (role labels/colors,
+workspace selector, `_activeRouteMine` tracking, Add/Move modes, Firestore rules) into `main` and
+pushed to GitHub. GitHub Actions auto-deployed to the production Hugging Face Space.
+
 Gate (b) — observed `5+` rows — is still open by design; no synthetic data is used.

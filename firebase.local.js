@@ -261,6 +261,31 @@ let _saveSeq = 0;
 // flushSave() so a checkbox decision cannot be lost to an immediate page reload.
 let _pendingCommit = null;
 
+// --- Wave 13: hisTory (local) ---
+// Record local saves to the same store shape so the History tab works on both.
+function recordHistoryLocal(encoded, workspaceId) {
+    try {
+        const store = readStore();
+        let currentHistory = store[workspaceId]?.history || [];
+        const newEntry = {
+            seq: encoded.seq || Date.now(),
+            timestamp: Date.now(),
+            mode: encoded.mode,
+            envelopeSha: encoded.sha256,
+            envelope: encoded.envelope
+        };
+        currentHistory.push(newEntry);
+        if (currentHistory.length > 50) {
+            currentHistory = currentHistory.slice(-50);
+        }
+        store[workspaceId] = { ...(store[workspaceId] || {}), history: currentHistory };
+        writeStore(store);
+    } catch (e) {
+        console.warn("[history] local record failed:", e);
+    }
+}
+// -----------------------------------
+
 async function hydrateFromStore() {
     const snap = await getWorkspaceDoc(WS_ID);
     if (!snap.exists()) return;
@@ -437,6 +462,9 @@ export async function saveState(force = false) {
                 editors: [],
                 name: payload.workspaceName || 'Local Dev Workspace'
             });
+            // --- Wave 13: record history (local) ---
+            recordHistoryLocal(encoded, WS_ID);
+            // -----------------------------------
             if (seq === _saveSeq) clearPendingDutyRules(WS_ID);
             state._cloudStopCount = Object.keys(state.stopDatabase).length;
             const savedBytes = encoded.bytes;

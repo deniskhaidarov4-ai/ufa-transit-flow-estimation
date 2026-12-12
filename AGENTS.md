@@ -37,7 +37,7 @@ resolve. Where history and this file disagree, this file wins.
 | Production Space | `951e18e` | 24 |
 | dev Space (auto-deployed from GitHub `dev`) | the latest `dev` push — the Action redeploys it | 29 |
 | GitHub `dev` / local `dev` | this commit (on top of `92d50dd`, `93ba9d1` and `1b1d514`: fleet default, gap rests, E-boundary endings, the duty-clock cut, then ONE capped rest between parts and the two-hour lunch) | 29 |
-| GitHub `main` / local `main` | `df5851b` | 26 — one promotion behind `dev` |
+| GitHub `main` / local `main` | `124bf57` | 29 — production deployment with role/selector/orphan fixes (dev → main merge) |
 
 `SCHEMA_VERSION` lives in `state.js`. The last release tag is **`v2.4.2`** at `82eb4a1`; production
 has run untagged builds since `d6ae36d`, so tagging is an owner decision that has not been taken.

@@ -151,6 +151,9 @@ export async function saveState(force = false) {
                 name: workspaceName
             });
             if (seq === _saveSeq) clearPendingDutyRules(savedWorkspaceId);
+            // --- Wave 13: record history ---
+            recordHistory(encoded, savedWorkspaceId);
+            // -----------------------------------
             state._cloudStopCount = Object.keys(state.stopDatabase).length;
             updateStorageMeter(encoded.bytes, 'saved', {
                 mode: encoded.mode === 'chunks' ? 'chunks' : 'single',
@@ -190,7 +193,46 @@ export function flushSave() {
     clearTimeout(window.saveTimeout);
     commit();
     return true;
+}/**
+ * Wave 13: record history in cloud (Firestore) backend.
+ * Stores one history entry per save in the workspace document's access.map history array.
+ * Max 50 entries kept, oldest dropped when exceeded.
+ * Each entry: {seq, timestamp, mode, envelopeSha, envelope}
+ */
+export async function recordHistory(encoded, workspaceId) {
+    try {
+        const db = getFirestore();
+        const workspaceDoc = doc(db, "workspaces", workspaceId);
+        const snap = await getDoc(workspaceDoc);
+        if (!snap.exists()) { console.warn("[history] workspace document not found:", workspaceId); return; }
+        const docData = snap.data();
+        let history = docData.access && typeof docData.access === 'object' && !Array.isArray(docData.access)
+            ? docData.history
+            : [];
+        // Ensure history is an array
+        if (!Array.isArray(history)) history = [];
+        // Add new entry at the beginning (newest first)
+        const newEntry = {
+            seq: encoded.seq || Date.now(),
+            timestamp: Date.now(),
+            mode: encoded.mode,
+            envelopeSha: encoded.sha256,
+            envelope: encoded.envelope
+        };
+        history.unshift(newEntry);
+        // Keep max 50 entries, drop oldest
+        if (history.length > 50) history = history.slice(0, 50);
+        // Merge history back into access map, preserving other fields
+        const updatedAccess = { ...docData.access };
+        updatedAccess.history = history;
+        await setDoc(workspaceDoc, { access: updatedAccess }, { merge: true });
+        console.log("[history] recorded entry seq", newEntry.seq, "for workspace", workspaceId);
+    } catch (e) {
+        console.warn("[history] cloud record failed:", e);
+    }
 }
+
+
 
 export function setupRealtimeListener() {
     if (state.activeUnsubscribe) state.activeUnsubscribe();

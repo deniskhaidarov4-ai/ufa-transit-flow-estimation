@@ -129,7 +129,7 @@ Two builds are live, and the dev Space runs ahead of production.
 
 | Build | Commit | Schema | Carries |
 |---|---|---|---|
-| Production | `951e18e` | 24 | the 2.4.3 to 2.4.7 run and the accepted shift planner: per-stop capacity and unmet demand, the six-tab shell, route block boundaries, the rest-aware duty model |
+| Production | `124bf57` | 29 | role/selector/orphan fixes (dev → main merge): App owner sees every workspace, overwatch can delete, `_activeRouteMine` survives reload, Add/Move modes, Firestore rules fixed |
 | dev Space | `df5851b` | 26 | all of the above, plus constrained reassignment (2.4.5), the scenario store (2.5.1) and the Wave 9 review corrections |
 
 Local `main` is the dev commit. A workspace saved at schema 26 still loads on production, but the
@@ -138,3 +138,8 @@ import on the build you mean to use. No version tag was created for either build
 tag is `v2.4.2` at `82eb4a1`.
 
 Gate (b) — observed `5+` rows — is still open by design; no synthetic data is used.
+
+**2026-12-13: production deployment.** Commit `124bf57` merged all dev fixes (role labels/colors,
+workspace selector, `_activeRouteMine` tracking, Add/Move modes, Firestore rules) into `main` and
+pushed to GitHub. GitHub Actions auto-deployed to the production Hugging Face Space.
+

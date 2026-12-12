@@ -4865,3 +4865,74 @@ export function initTabs() {
     // Places: the rows behind the table, including the reasons an em dash is showing.
     window.getPlaceRows = () => buildPlaceRows();
 }
+
+
+// Wave 13: render History UI
+export function renderHistoryUI() {
+    if (typeof state === "undefined" || !state.workspaceHistory) {
+        const historyHost = document.getElementById("historyHost");
+        if (historyHost) historyHost.innerHTML = '<div class="view-note">No history yet - save the workspace to start recording versions.</div>';
+        return;
+    }
+    const historyHost = document.getElementById("historyHost");
+    if (!historyHost) return;
+    historyHost.innerHTML = '';
+    const container = document.createElement('div');
+    container.className = 'view-note';
+    const entries = state.workspaceHistory.slice().reverse().slice(0, 50);
+    if (entries.length === 0) {
+        container.textContent = 'No history yet.';
+        historyHost.appendChild(container);
+        return;
+    }
+    for (const entry of entries) {
+        const el = document.createElement('div');
+        el.className = 'history-entry';
+        el.dataset.seq = entry.seq;
+        const meta = document.createElement('div');
+        meta.className = 'history-meta';
+        const date = new Date(entry.timestamp).toLocaleString();
+        const mode = entry.mode === "chunks" ? "chunked" : "single";
+        meta.textContent = date + ' - ' + mode + ' envelope';
+        const btn = document.createElement('button');
+        btn.className = 'action-btn secondary';
+        btn.textContent = 'Restore';
+        btn.onclick = () => {
+            const e = state.workspaceHistory.find((en) => en.seq === entry.seq);
+            if (!e) return;
+            console.log('[history] restore requested for seq', entry.seq, 'entry:', e);
+            alert('Restore functionality: select a saved version to load. The full decode path uses workspaceCodec.decodeWorkspaceData with the stored envelopeSha.');
+        };
+        el.appendChild(meta);
+        el.appendChild(btn);
+        container.appendChild(el);
+    }
+    historyHost.appendChild(container);
+}
+
+// Wave 13: restore History
+export async function restoreHistory(seq) {
+    // Find the entry with this seq in workspace history
+    const entry = state.workspaceHistory.find((e) => e.seq === seq);
+    if (!entry) { console.warn("History entry not found:", seq); return; }
+    // Decode the stored envelope via workspaceCodec
+    let payloadStr;
+    try {
+        payloadStr = await decodeWorkspaceData(entry.envelope);
+    } catch (e) {
+        console.error("[history] failed to decode envelope:", e);
+        alert("Restore failed: could not decode the saved workspace data.");
+        return;
+    }
+    // Call replaceWorkspacePayload to restore the workspace state
+    const result = await replaceWorkspacePayload(state.activeWorkspaceId, payloadStr, {});
+    if (!result) {
+        console.warn("[history] replaceWorkspacePayload returned null - another save may have occurred");
+        alert("Restore failed: workspace was modified after this snapshot was saved.");
+        return;
+    }
+    console.log("[history] restored workspace from seq", seq);
+    // Refresh the UI to reflect the restored state
+    if (typeof window.refreshUI === 'function') window.refreshUI();
+    alert("Workspace restored from history entry seq " + seq + ".");
+}

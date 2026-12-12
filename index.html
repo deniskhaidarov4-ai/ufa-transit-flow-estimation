@@ -391,6 +391,8 @@
             <button id="tabBtn-demandDistribution" class="tab-btn" data-tab="demandDistribution" role="tab" aria-selected="false" aria-controls="tabPanel-demandDistribution">🧭 Demand distribution</button>
             <!-- Owner only, revealed by refreshRolesTab() once the session resolves. -->
             <button id="tabBtn-roles" class="tab-btn" data-tab="roles" role="tab" aria-selected="false" aria-controls="tabPanel-roles" style="display: none;">👥 Roles & Users</button>
+            <!-- Owner only, revealed by refreshRolesTab() once the session resolves. -->
+            <button id="tabBtn-history" class="tab-btn" data-tab="history" role="tab" aria-selected="false" aria-controls="tabPanel-history" style="display: none;">📜 History</button>
         </nav>
 
         <!-- 2.5.1 — the scenario bar. It sits between the tabs and the panels so a scenario is a
@@ -883,6 +885,10 @@
             </section>
             <section id="tabPanel-roles" class="tab-panel" data-tab="roles" role="tabpanel" aria-labelledby="tabBtn-roles" aria-hidden="true">
                 <div id="rolesUsersHost" class="editor-host"><div class="view-note">Loading roles…</div></div>
+            </section>
+                <!-- Owner only, revealed by refreshRolesTab() once the session resolves. -->
+            <section id="tabPanel-history" class="tab-panel" data-tab="history" role="tabpanel" aria-labelledby="tabBtn-history" aria-hidden="true">
+                <div id="historyHost" class="editor-host"><div class="view-note">Loading history…</div></div>
             </section>
         </div>
     </div>
