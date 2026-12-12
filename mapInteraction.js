@@ -9,6 +9,7 @@ import { bumpStopVersion, recalculateModel } from './math.js';
 import { drawAllRoutes } from './mapLayers.js';
 import { openGridInspector } from './mapInspector.js';
 import { getInteractionMode } from './interactionMode.js';
+import { queueHistoryAction } from './firebase.js';
 
 map.on('click', async (e) => {
     if (state.drawingMode) {
@@ -53,6 +54,7 @@ map.on('click', async (e) => {
         isWaypoint: makeWaypoint, stopType: "bus", dataVersion: 0
     };
     zeroPoiFields(state.stopDatabase[newId]);
+    queueHistoryAction('stop_add', { stopId: newId, stopName: state.stopDatabase[newId].name });
 
     if (hasMyRoute) {
         const activeRoute = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName];

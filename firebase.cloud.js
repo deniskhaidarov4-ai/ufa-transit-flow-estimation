@@ -152,7 +152,7 @@ export async function saveState(force = false) {
             });
             if (seq === _saveSeq) clearPendingDutyRules(savedWorkspaceId);
             // --- Wave 13: record history ---
-            recordHistory(encoded, savedWorkspaceId);
+            recordHistorySave(encoded, savedWorkspaceId);
             // -----------------------------------
             state._cloudStopCount = Object.keys(state.stopDatabase).length;
             updateStorageMeter(encoded.bytes, 'saved', {
@@ -206,7 +206,23 @@ let _historySeq = 0;
  * of a near-1 MiB document cannot live inside that same document.
  * Each entry: {seq, timestamp, mode, envelopeSha, envelope}
  */
-export async function recordHistory(workspaceId, actionType, actionData = {}) {
+let _pendingHistoryAction = null;
+
+/** Queue the action that caused the next save. The save writes it with the
+ *  snapshot fields in one entry, so the log can say both what changed and
+ *  restore that save. The last queued action before a save wins. */
+export function queueHistoryAction(actionType, actionData = {}) {
+    if (!actionType) return;
+    _pendingHistoryAction = { id: actionType, ...actionData };
+}
+
+/** Kept name for older callers: an action-only call now just queues the
+ *  action for the next save to carry. */
+export function recordHistory(workspaceId, actionType, actionData = {}) {
+    queueHistoryAction(actionType, actionData);
+}
+
+export async function recordHistorySave(encoded, workspaceId) {
     try {
         if (!db || !workspaceId) return;
         const workspaceDoc = doc(db, 'workspaces', workspaceId);
@@ -217,27 +233,24 @@ export async function recordHistory(workspaceId, actionType, actionData = {}) {
         // Adopt legacy entries from access.history once, then delete that key.
         const legacy = docData.access && Array.isArray(docData.access.history) ? docData.access.history : null;
         if (legacy && !history.length) history = legacy.slice();
-        // Build simple log entry.
         const now = Date.now();
-        let entry;
-        if (actionType === 'stop_add') {
-            entry = { id: 'stop_add', stopId: actionData.stopId, timestamp: now };
-        } else if (actionType === 'stop_remove') {
-            entry = { id: 'stop_remove', stopId: actionData.stopId, routeKey: actionData.routeKey, timestamp: now };
-        } else if (actionType === 'route_create') {
-            entry = { id: 'route_create', routeKey: actionData.routeKey, operator: actionData.operator, timestamp: now };
-        } else if (actionType === 'stop_remove_from_route') {
-            entry = { id: 'stop_remove_from_route', stopId: actionData.stopId, routeKey: actionData.routeKey, timestamp: now };
-        } else if (actionType === 'stop_rename') {
-            // Keep only the latest rename per stopId; drop older entries with same stopId.
-            history = history.filter((e) => !(e.id === 'stop_rename' && e.stopId === actionData.stopId));
-            entry = { id: 'stop_rename', stopId: actionData.stopId, oldName: actionData.oldName, newName: actionData.newName, timestamp: now };
-        } else {
-            // Generic fallback: store a minimal signature.
-            entry = { id: actionType, timestamp: now, ...actionData };
+        const keepEnvelope = Boolean(encoded && encoded.mode !== 'chunks' && encoded.envelope
+            && (encoded.bytes || 0) <= 150000);
+        const action = _pendingHistoryAction;
+        _pendingHistoryAction = null;
+        // Keep only the latest rename per stop; drop older ones.
+        if (action && action.id === 'stop_rename' && action.stopId) {
+            history = history.filter((e) => !(e.id === 'stop_rename' && e.stopId === action.stopId));
         }
+        const entry = {
+            ...(action || { id: 'save' }),
+            seq: now * 100 + (_historySeq++ % 100),
+            timestamp: now,
+            mode: (encoded && encoded.mode) || 'single',
+            envelopeSha: (encoded && encoded.sha256) || null,
+            envelope: keepEnvelope ? encoded.envelope : null
+        };
         history.unshift(entry);
-        // Keep at most 50 entries; each is tiny (no envelope copy).
         history = history.slice(0, 50);
         const fields = { history };
         if (legacy) {
@@ -251,7 +264,7 @@ export async function recordHistory(workspaceId, actionType, actionData = {}) {
             try { window.refreshHistoryTab?.(); window.renderHistoryUI?.(); }
             catch (e) { console.error('History refresh after save failed:', e); }
         }
-        console.log('[history] recorded entry seq', entry.timestamp, 'for workspace', workspaceId);
+        console.log('[history] recorded save seq', entry.seq, 'for workspace', workspaceId);
     } catch (e) {
         console.warn('[history] cloud record failed:', e);
     }

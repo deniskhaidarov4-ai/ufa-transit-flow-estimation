@@ -1,6 +1,6 @@
 import { state } from './state.js';
 import { map, updateAllLayerVisibilities, drawAllRoutes } from './map.js';
-import { saveState } from './firebase.js';
+import { saveState, queueHistoryAction } from './firebase.js';
 import { normalizeRouteService } from './operatingModel.js';
 
 window.selectRoute = function(op, rte) {
@@ -90,7 +90,7 @@ window.forkRoute = function(op, rte) {
     state.activeRouteName = newName;
     state._activeRouteMine = true;
 
-    saveState();
+    queueHistoryAction('route_fork', { routeKey: newName, fromRoute: rte, operator: op });    saveState();
     window.updateUI();
 };
 
@@ -116,7 +116,7 @@ window.deleteRoute = function(op, rte) {
         state._activeRouteMine = false;
     }
 
-    saveState();
+    queueHistoryAction('route_delete', { routeKey: rte, operator: op });    saveState();
     window.updateUI();
 };
 
@@ -131,7 +131,7 @@ window.clearRouteStops = function(op, rte) {
 
     route.stopRefs = [];
 
-    saveState();
+    queueHistoryAction('route_clear_stops', { routeKey: rte, operator: op });    saveState();
     window.updateUI();
 };
 
@@ -171,7 +171,7 @@ window.createNewRoute = function() {
     state.activeRouteName = newName;
     state._activeRouteMine = true;
     
-    saveState();
+    queueHistoryAction('route_create', { routeKey: newName, operator: targetOp });    saveState();
     window.updateUI();
 };
 
@@ -206,7 +206,7 @@ window.createNewOperator = function() {
     state.activeRouteName = "Route 1";
     state._activeRouteMine = true;
     
-    saveState();
+    queueHistoryAction('operator_create', { operator: newName });    saveState();
     window.updateUI();
 };
 
@@ -236,6 +236,6 @@ window.deleteOperator = function(op) {
 
     delete state.operators[op];
 
-    saveState();
+    queueHistoryAction('operator_delete', { operator: op });    saveState();
     window.updateUI();
 };

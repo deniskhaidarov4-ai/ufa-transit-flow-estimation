@@ -4953,51 +4953,79 @@ export function renderHistoryUI() {
         const row = document.createElement('div');
         row.className = 'history-entry';
         row.dataset.seq = entry.seq;
+        const when = entry.timestamp ? new Date(entry.timestamp).toLocaleString() : 'unknown time';
+        const label = historyEntryLabel(entry);
         const meta = document.createElement('div');
         meta.className = 'history-meta';
-        const when = entry.timestamp ? new Date(entry.timestamp).toLocaleString() : 'unknown';
-        let label;
-        if (entry.id === 'stop_add') {
-            label = `Added stop ${entry.stopId || '?'}`;
-        } else if (entry.id === 'stop_remove') {
-            label = `Removed stop ${entry.stopId || '?'}` + (entry.routeKey ? ` from route ${entry.routeKey}` : '')
-        } else if (entry.id === 'route_create') {
-            label = `Created route ${entry.routeKey || '?'}` + (entry.operator ? ` by ${entry.operator}` : '')
-        } else if (entry.id === 'stop_remove_from_route') {
-            label = `Removed stop ${entry.stopId || '?'}` + ` from route ${entry.routeKey || '?'}`
-        } else if (entry.id === 'stop_rename') {
-            label = `Renamed stop ${entry.stopId || '?'}` + ` from "${entry.oldName || ''}" to "${entry.newName || ''}"`;
-        } else {
-            label = `${entry.id || 'action'}: ${JSON.stringify(entry).substring(0, 60)}`;
-        }
         meta.textContent = `${when} - ${label}`;
         const btn = document.createElement('button');
         btn.className = 'action-btn secondary';
         btn.textContent = 'Details';
         btn.title = 'Show details of this action';
-        btn.addEventListener('click', () => {
-            const dlg = document.createElement('dialog');
-            const dlgContent = document.createElement('div');
-            dlgContent.className = 'view-note';
-            dlgContent.innerHTML = `<p><strong>Action:</strong> ${label}</p><p><strong>Type:</strong> ${entry.id}</p><p><strong>Timestamp:</strong> ${when}</p>` +
-                (entry.stopId ? `<p><strong>Stop:</strong> ${entry.stopId}</p>` : '') +
-                (entry.routeKey ? `<p><strong>Route:</strong> ${entry.routeKey}</p>` : '') +
-                (entry.oldName && entry.newName ? `<p><strong>From:</strong> ${entry.oldName}</p><p><strong>To:</strong> ${entry.newName}</p>` : '');
-            const closeBtn = document.createElement('button');
-            closeBtn.className = 'action-btn secondary';
-            closeBtn.textContent = 'Close';
-            closeBtn.addEventListener('click', () => dlg.close());
-            dlgContent.appendChild(closeBtn);
-            dlg.appendChild(dlgContent);
-            document.body.appendChild(dlg);
-            dlg.showModal();
-        });
+        btn.addEventListener('click', () => showHistoryDetails(entry, label, when));
         row.appendChild(meta);
         row.appendChild(btn);
+        if (entry.envelope) {
+            const restoreBtn = document.createElement('button');
+            restoreBtn.className = 'action-btn secondary';
+            restoreBtn.textContent = 'Restore';
+            restoreBtn.title = 'Restore the workspace to this save';
+            restoreBtn.addEventListener('click', async () => {
+                if (!confirm(`Restore the workspace to the save at ${when}? Current work will be replaced.`)) return;
+                try { await restoreHistory(entry.seq, entry.timestamp); }
+                catch (e) { alert(e && e.message ? e.message : String(e)); }
+            });
+            row.appendChild(restoreBtn);
+        }
         list.appendChild(row);
     }
-    host.appendChild(legend);
     host.appendChild(list);
+}
+
+function historyEntryLabel(entry) {
+    const stop = entry.stopName || entry.stopId || 'a stop';
+    const route = entry.routeKey || 'a route';
+    switch (entry.id) {
+        case 'stop_add': return `Added stop ${stop}`;
+        case 'stop_add_to_route': return `Added stop ${stop} to route ${route}`;
+        case 'stop_remove': return `Deleted stop ${stop}` + (entry.routeKey ? ` (was on route ${route})` : '');
+        case 'stop_remove_from_route': return `Removed stop ${stop} from route ${route}`;
+        case 'stop_rename': return `Renamed stop ${entry.stopId || 'a stop'} from "${entry.oldName || ''}" to "${entry.newName || ''}"`;
+        case 'route_create': return `Created route ${route}` + (entry.operator ? ` (${entry.operator})` : '');
+        case 'route_fork': return `Copied route ${entry.fromRoute || 'a route'} to ${route}`;
+        case 'route_delete': return `Deleted route ${route}`;
+        case 'route_clear_stops': return `Cleared all stops from route ${route}`;
+        case 'operator_create': return `Created operator ${entry.operator || 'new operator'}`;
+        case 'operator_delete': return `Deleted operator ${entry.operator || 'an operator'}`;
+        case 'save': return 'Saved workspace';
+        default:
+            // Old save entries have no action id, only a time and a save code.
+            // Show them as a plain save. Never print the raw entry.
+            if (entry.envelopeSha || entry.envelope || entry.mode) return 'Saved workspace';
+            return entry.id ? String(entry.id).replace(/_/g, ' ') : 'Saved workspace';
+    }
+}
+
+function showHistoryDetails(entry, label, when) {
+    const dlg = document.createElement('dialog');
+    const dlgContent = document.createElement('div');
+    dlgContent.className = 'view-note';
+    const rows = [['What happened', label], ['Time', when]];
+    if (entry.stopId) rows.push(['Stop', entry.stopName && entry.stopName !== entry.stopId ? `${entry.stopName} (${entry.stopId})` : entry.stopId]);
+    if (entry.routeKey) rows.push(['Route', entry.routeKey]);
+    if (entry.operator) rows.push(['Operator', entry.operator]);
+    if (entry.oldName && entry.newName) rows.push(['Name change', `"${entry.oldName}" to "${entry.newName}"`]);
+    if (entry.envelope) rows.push(['Restore', 'This save was kept. You can restore it from the list.']);
+    else if (entry.envelopeSha || entry.mode) rows.push(['Restore', 'This save was not kept (the workspace was too large for a full copy), so it cannot be restored.']);
+    dlgContent.innerHTML = rows.map(([k, v]) => `<p><strong>${escapeHtml(k)}:</strong> ${escapeHtml(v)}</p>`).join('');
+    const closeBtn = document.createElement('button');
+    closeBtn.className = 'action-btn secondary';
+    closeBtn.textContent = 'Close';
+    closeBtn.addEventListener('click', () => dlg.close());
+    dlgContent.appendChild(closeBtn);
+    dlg.appendChild(dlgContent);
+    document.body.appendChild(dlg);
+    dlg.showModal();
 }
 
 // Restore one saved version. decodeWorkspaceData returns the PARSED payload

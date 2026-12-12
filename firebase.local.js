@@ -266,15 +266,29 @@ let _pendingCommit = null;
 // workspace record's top-level `history` field, newest first, max 50, full
 // envelope kept only for single-document saves up to 150 KB.
 let _historySeq = 0;
+let _pendingHistoryAction = null;
+
+/** Queue the action that caused the next save (same contract as cloud). */
+export function queueHistoryAction(actionType, actionData = {}) {
+    if (!actionType) return;
+    _pendingHistoryAction = { id: actionType, ...actionData };
+}
+
 function recordHistoryLocal(encoded, workspaceId) {
     try {
         const store = readStore();
         const record = store[workspaceId] || {};
         let currentHistory = Array.isArray(record.history) ? record.history.slice() : [];
         const now = Date.now();
+        const action = _pendingHistoryAction;
+        _pendingHistoryAction = null;
+        if (action && action.id === 'stop_rename' && action.stopId) {
+            currentHistory = currentHistory.filter((e) => !(e.id === 'stop_rename' && e.stopId === action.stopId));
+        }
         const keepEnvelope = Boolean(encoded && encoded.mode !== 'chunks' && encoded.envelope
             && (encoded.bytes || 0) <= 150000);
         const newEntry = {
+            ...(action || { id: 'save' }),
             seq: now * 100 + (_historySeq++ % 100),
             timestamp: now,
             mode: (encoded && encoded.mode) || 'single',

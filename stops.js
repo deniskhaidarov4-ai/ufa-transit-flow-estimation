@@ -2,7 +2,7 @@ import { state, zeroPoiFields, copyPoiFields } from './state.js';
 import { map, drawAllRoutes, buildUsedStopIdSet } from './map.js';
 import { recalculateModel, bumpStopVersion, invalidateSegmentsForStop, bumpSegmentCacheVersion } from './math.js';
 import { fetchStopData } from './api.js';
-import { saveState } from './firebase.js';
+import { saveState, queueHistoryAction } from './firebase.js';
 import { setInteractionModeState } from './interactionMode.js';
 import { boundaryRefusal } from './serviceSchedule.js';
 
@@ -241,11 +241,13 @@ window.addStopToActiveRoute = function(stopId) {
         if (paths.length === 0) {
             activeRoute.stopRefs.push({ id: stopId, isEndStop: false });
             syncRouteBoundaryDefaults(activeRoute, previousLastId);
+            queueHistoryAction('stop_add_to_route', { stopId, stopName: (stop && stop.name) || stopId, routeKey: state.activeRouteName });
             saveState(); drawAllRoutes(); recalculateModel(); window.updateRoutePaths(); map.closePopup();
         } else if (paths.length === 1) {
             for (const wId of paths[0]) activeRoute.stopRefs.push({ id: wId, isEndStop: false });
             activeRoute.stopRefs.push({ id: stopId, isEndStop: false });
             syncRouteBoundaryDefaults(activeRoute, previousLastId);
+            queueHistoryAction('stop_add_to_route', { stopId, stopName: (stop && stop.name) || stopId, routeKey: state.activeRouteName });
             saveState(); drawAllRoutes(); recalculateModel(); window.updateRoutePaths(); map.closePopup();
         } else {
             // v2.3.11.1 (A2): capture target operator/route so we can validate
@@ -257,7 +259,8 @@ window.addStopToActiveRoute = function(stopId) {
     } else {
         activeRoute.stopRefs.push({ id: stopId, isEndStop: false }); 
         syncRouteBoundaryDefaults(activeRoute, previousLastId);
-        saveState(); drawAllRoutes(); recalculateModel(); window.updateRoutePaths(); map.closePopup();
+        queueHistoryAction('stop_add_to_route', { stopId, stopName: (stop && stop.name) || stopId, routeKey: state.activeRouteName });
+            saveState(); drawAllRoutes(); recalculateModel(); window.updateRoutePaths(); map.closePopup();
     }
 };
 
@@ -290,7 +293,7 @@ window.confirmAddStopWithWaypoints = function(selectedPathIndex) {
     state._pendingStopAdd = null;
     document.getElementById('pathSelectionModal').classList.remove('show');
     
-    saveState(); 
+    queueHistoryAction('stop_add_to_route', { stopId: pending.toId, stopName: (state.stopDatabase[pending.toId] && state.stopDatabase[pending.toId].name) || pending.toId, routeKey: pending.rte });    saveState(); 
     drawAllRoutes(); 
     recalculateModel(); 
     window.updateRoutePaths(); 
@@ -322,16 +325,20 @@ window.deleteStopGlobally = function(stopId) {
     if (!window.canEditWorkspace()) return; 
     if (!confirm("Delete stop globally?")) return; 
     invalidateSegmentsForStop(stopId);
+    let affectedRoute = null;
     for (let op in state.operators) { 
         for (let rte in state.operators[op].routes) { 
             const refs = state.operators[op].routes[rte].stopRefs; 
             const idx = refs.findIndex(r => r.id === stopId); 
-            if (idx > -1) refs.splice(idx, 1); 
+            if (idx > -1) { refs.splice(idx, 1); if (!affectedRoute) affectedRoute = rte; } 
         } 
     } 
+    const deletedStop = { stopId, stopName: (state.stopDatabase[stopId] && state.stopDatabase[stopId].name) || stopId };
+    if (affectedRoute) deletedStop.routeKey = affectedRoute;
+    queueHistoryAction('stop_remove', deletedStop);
     delete state.stopDatabase[stopId]; 
     bumpSegmentCacheVersion();
-    saveState(); drawAllRoutes(); recalculateModel(); 
+    queueHistoryAction('stop_remove_from_route', { stopId, stopName: (state.stopDatabase[stopId] && state.stopDatabase[stopId].name) || stopId, routeKey: state.activeRouteName });    saveState(); drawAllRoutes(); recalculateModel(); 
     if (state.activeRouteName && state.activeOperatorName) window.updateRoutePaths();
     if (window.scheduleVoronoiRecompute) window.scheduleVoronoiRecompute();
 };
@@ -342,6 +349,8 @@ window.renameStop = function(stopId) {
     if (!stop) return; 
     const newName = prompt(`Rename ${stop.name}:`, stop.name); 
     if (!newName || newName.trim() === "") return; 
-    stop.name = newName.trim(); 
+    const oldName = stop.name;
+    stop.name = newName.trim();
+    queueHistoryAction('stop_rename', { stopId, stopName: stop.name, oldName, newName: stop.name }); 
     saveState(); drawAllRoutes(); recalculateModel(); 
 };
