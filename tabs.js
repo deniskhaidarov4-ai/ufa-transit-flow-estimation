@@ -4540,7 +4540,7 @@ function activateTab(id, subview = null) {
         try { window.onCalibrationView?.(currentSubview()); } catch (e) { console.error('Calibration view hook failed:', e); }
     }
     if (_activeTab === 'stats' && currentSubview() === 'demand') openDiagnosticsOnce();
-    if (_activeTab === 'stats') { try { window.renderCharts?.(); } catch (e) { console.error('Chart render failed:', e); } }
+
     if (_activeTab === 'roles') { try { window.renderRolesUsers?.(); } catch (e) { console.error(e); } }
     if (_activeTab === 'history') renderHistoryUI();
     ensureTabData(false);
@@ -4785,19 +4785,11 @@ export function initTabs() {
         if (typeof window.print === 'function') window.print();
     });
 
-    document.getElementById('chartsRefreshBtn')?.addEventListener('click', () => {
-        if (typeof window.renderCharts === 'function') window.renderCharts();
-    });
+    // Charts are built only when a request button is clicked. No auto-build.
     document.getElementById('chartsPrintBtn')?.addEventListener('click', () => {
         if (typeof window.print === 'function') window.print();
     });
-    // Render charts only when the collapsible panel is opened.
-    const chartsDetails = document.querySelector('#chartsPanel details');
-    if (chartsDetails) {
-        chartsDetails.addEventListener('toggle', () => {
-            if (chartsDetails.open && typeof window.renderCharts === 'function') window.renderCharts();
-        });
-    }
+
 
     // Generic CSV export for any table: inject a small button into the corner of every
     // scrollable table container, so the export is available wherever a table is shown.

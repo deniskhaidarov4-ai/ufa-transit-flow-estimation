@@ -719,10 +719,16 @@
                     <div class="subview-panel" data-subview="charts" role="tabpanel" aria-label="Charts" aria-hidden="true">
                         <header class="view-head" style="margin-top:0;">
                             <div id="chartsMeta" class="view-note">Loading charts...</div>
-                            <button id="chartsRefreshBtn" class="mini-btn">&#8635; Rebuild</button>
                             <button id="chartsPrintBtn" class="mini-btn">&#128424; Print</button>
                         </header>
                         <div id="chartsHost" class="view-note"></div>
+                    <div id="chartsStatus" class="view-note"></div>
+                        <div class="chart-block"><div class="chart-title">Riders by route <span class="prov-badge prov-uncalibrated" title="Demand model is not calibrated (Phase 3/4).">uncalibrated</span></div><div id="chartRiders" class="chart-host"></div></div>
+                        <div class="chart-block"><div class="chart-title">Load factor by route <span class="prov-badge prov-uncalibrated" title="Demand model is not calibrated (Phase 3/4).">uncalibrated</span></div><div id="chartLoadFactor" class="chart-host"></div></div>
+                        <div class="chart-block"><div class="chart-title">Unmet demand by route <span class="prov-badge prov-uncalibrated" title="Demand model is not calibrated (Phase 3/4).">uncalibrated</span></div><div id="chartUnmet" class="chart-host"></div></div>
+                        <div class="chart-block"><div class="chart-title">Boardings by stop (top 20) <span class="prov-badge prov-uncalibrated" title="Demand model is not calibrated (Phase 3/4).">uncalibrated</span></div><div id="chartBoardings" class="chart-host"></div></div>
+                        <div class="chart-block"><div class="chart-title">Coverage ladder <span class="prov-badge prov-uncalibrated" title="Demand model is not calibrated (Phase 3/4).">uncalibrated</span></div><div id="chartCoverage" class="chart-host"></div></div>
+                        <div class="chart-block"><div class="chart-title">Mutual correspondence <span class="prov-badge prov-uncalibrated" title="Outbound vs inbound demand per zone pair">uncalibrated</span></div><div id="chartMutual" class="chart-host"></div></div>
                         <div class="chart-requests" style="margin-top:12px;"></div>
                         <button id="requestRidersBtn" class="action-btn secondary small" style="width:100%;margin-top:6px;" onclick="requestChart('chartRiders')">Riders by route</button>
                         <button id="requestLoadFactorBtn" class="action-btn secondary small" style="width:100%;margin-top:6px;" onclick="requestChart('chartLoadFactor')">Load factor by route</button>
