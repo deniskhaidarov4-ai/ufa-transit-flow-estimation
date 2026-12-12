@@ -697,11 +697,15 @@ async function loadGlobalRoles() {
         state.isGlobalAdmin = false;
     }
     if (state.currentUserEmail) {
-        // A global role still applies when no workspace is open yet.
-        const resolved = resolveRole({ globalRoles: state.globalRoles, uid: state.currentUserId, email: state.currentUserEmail });
-        state.currentUserRole = resolved.role;
-        state.roleSource = resolved.source;
-        state.globalRole = resolved.globalRole || null;
+        // When a workspace is open, its tier takes priority (resolved in setupRealtimeListener).
+        // Only apply global role when no workspace is open.
+        const hasWorkspace = !!(state.activeWorkspaceId);
+        if (!hasWorkspace) {
+            const resolved = resolveRole({ globalRoles: state.globalRoles, uid: state.currentUserId, email: state.currentUserEmail });
+            state.currentUserRole = resolved.role;
+            state.roleSource = resolved.source;
+            state.globalRole = resolved.globalRole || null;
+        }
         registerPresence();
     }
     try { window.refreshRolesTab?.(); } catch (e) { console.warn(e); }
