@@ -365,13 +365,17 @@ export function renderRolesUsers() {
 
     host.querySelectorAll('.ru-role').forEach((sel) => {
         sel.addEventListener('change', (e) => {
-            accessMap()[e.target.dataset.key] = e.target.value;
+            const key = e.target.dataset.key;
+            const normalizedKey = key.includes('@') ? key.toLowerCase() : key;
+            accessMap()[normalizedKey] = e.target.value;
             persistWorkspaceRoles();
         });
     });
     host.querySelectorAll('.ru-remove').forEach((btn) => {
         btn.addEventListener('click', (e) => {
-            delete accessMap()[e.target.dataset.key];
+            const key = e.target.dataset.key;
+            const normalizedKey = key.includes('@') ? key.toLowerCase() : key;
+            delete accessMap()[normalizedKey];
             persistWorkspaceRoles();
         });
     });
