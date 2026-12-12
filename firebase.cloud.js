@@ -555,6 +555,29 @@ export async function loadWorkspaceList() {
             snapAll = await getDocs(qAll);
         }
 
+        // Also load workspaces where the user has a role in the access map
+        // (viewer, overwatch, or any explicit grant). Firestore cannot query
+        // a map value directly, so scan all workspaces and filter client-side.
+        // Rules allow read for any signed-in user (see firestore.rules).
+        let snapAccess = { docs: [] };
+        if (!isAppOwner) {
+            const qScan = query(collection(db, "workspaces"));
+            const scanSnap = await getDocs(qScan);
+            const emailLower = state.currentUserEmail ? state.currentUserEmail.toLowerCase() : '';
+            snapAccess = { docs: scanSnap.docs.filter(d => {
+                const data = d.data();
+                const access = (data.access && typeof data.access === 'object' && !Array.isArray(data.access)) ? data.access : {};
+                // Check by uid and by lowercased email key.
+                if (state.currentUserId in access) return true;
+                if (emailLower && emailLower in access) return true;
+                // Also check mixed-case email keys (legacy data).
+                for (const k of Object.keys(access)) {
+                    if (k.toLowerCase() === emailLower) return true;
+                }
+                return false;
+            }) };
+        }
+
         state.allMyWorkspaces = [];
         for (const d of snapOwn.docs) {
             state.allMyWorkspaces.push({ id: d.id, name: await workspaceNameOf(d.data()), role: 'owner' });
@@ -562,6 +585,10 @@ export async function loadWorkspaceList() {
         for (const d of snapEditor.docs) {
             if (state.allMyWorkspaces.find(w => w.id === d.id)) continue;
             state.allMyWorkspaces.push({ id: d.id, name: (await workspaceNameOf(d.data())) + " (Shared)", role: 'editor' });
+        }
+        for (const d of snapAccess.docs) {
+            if (state.allMyWorkspaces.find(w => w.id === d.id)) continue;
+            state.allMyWorkspaces.push({ id: d.id, name: (await workspaceNameOf(d.data())) + " (Shared)", role: 'viewer' });
         }
         for (const d of snapAll.docs) {
             if (state.allMyWorkspaces.find(w => w.id === d.id)) continue;
