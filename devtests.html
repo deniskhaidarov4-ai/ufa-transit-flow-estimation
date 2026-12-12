@@ -155,7 +155,7 @@ import { TABS, SUBVIEWS, SUBVIEW_DEFAULTS, applyTab, applySubview, reportHtml,
          assumptionsForRoute, defaultStatsFilters, getStatsFilters, setStatsFilters,
          filterStatsRoutes, filterStatsRecords, statsFilterCounts, statsFilterNote,
          aggregatePivot, demandHideProposed, setDemandHideProposed, repaintSegmentLoadView, scenarioMetrics, comparisonTableHtml, scenarioComparisonCsv, addScenarioComparisonToReport, collectAnswerData,
-         chartOdPairs, arcBands, ARC_HEIGHT } from './tabs.js';
+         chartOdPairs, arcBands, ARC_HEIGHT, priceArcBands, pairRecoveryColor } from './tabs.js';
 import { GATE_ID } from './loadValidation.js';
 import { buildRoutePath, tripMinutes, previewSummary, peakConcurrency, routeMinutes,
          routeFleet } from './busKinematics.js';
@@ -5054,7 +5054,37 @@ async function tabShellSuites() {
         assert(day.length === 1 && day[0].count === 100, 'the arcs ignore the report they are handed');
         // The canvas is a fixed height however many pairs a busy leg carries.
         assert(ARC_HEIGHT === 520, `arc height is ${ARC_HEIGHT}, expected the fixed 520`);
-        return `${arcs.length} arcs · 50 riders · fixed ${ARC_HEIGHT} px canvas`;
+        // Pricing a pair: its cost is CASK × the kilometres it travels (cumKm along the leg), and
+        // recovery is the flat fare over that cost. cumKm [0,1,2,4,7]: the 2→4 pair travels 5 km.
+        const pricedArcs = priceArcBands(arcs, { cumKm: [0, 1, 2, 4, 7], cask: 1.5, farePerPassenger: 30 });
+        const byPair = new Map(pricedArcs.map((a) => [`${a.from}-${a.to}`, a]));
+        const long = byPair.get('2-4');
+        assert(long.distKm === 5 && long.pairCost === 7.5 && long.recovery === 4,
+            `2→4 at CASK 1.5 / fare 30: ${JSON.stringify([long.distKm, long.pairCost, long.recovery])}`);
+        assert(long.farePerPassenger === 30 && long.value[4] === 4 && long.value.length === 5,
+            `the priced arc carries recovery to the renderer: ${JSON.stringify(long.value)}`);
+        const short = byPair.get('0-1');
+        assert(short.distKm === 1 && short.pairCost === 1.5 && short.recovery === 20,
+            `0→1: ${JSON.stringify([short.distKm, short.pairCost, short.recovery])}`);
+        // No CASK (unpriced, or no vehicle capacity): the distance is still known, the money is not.
+        const unpricedArcs = priceArcBands(arcs, { cumKm: [0, 1, 2, 4, 7], cask: null, farePerPassenger: 30 });
+        assert(unpricedArcs.every((a) => a.recovery === null && a.pairCost === null && Number.isNaN(a.value[4])),
+            'an unpriced pair invented a recovery');
+        assert(unpricedArcs.find((a) => a.from === 2 && a.to === 4).distKm === 5, 'the distance vanished with the price');
+        // A free service prices at recovery 0 — every priced arc pure red — never null.
+        const freeArcs = priceArcBands(arcs, { cumKm: [0, 1, 2, 4, 7], cask: 1.5, farePerPassenger: 0 });
+        assert(freeArcs.every((a) => a.recovery === 0), 'fare 0 must give recovery 0, not null');
+        // The colour scale: anchored at the ±5% band (95 orange / 100 amber / 105 lime), running
+        // orange→red below it scaled by the worst drawn pair, lime→green above by the best.
+        assert(pairRecoveryColor(0.95, 0.5, 2) === 'rgb(253,126,20)', pairRecoveryColor(0.95, 0.5, 2));
+        assert(pairRecoveryColor(1.0, 0.5, 2) === 'rgb(250,176,5)', pairRecoveryColor(1.0, 0.5, 2));
+        assert(pairRecoveryColor(1.05, 0.5, 2) === 'rgb(148,216,45)', pairRecoveryColor(1.05, 0.5, 2));
+        assert(pairRecoveryColor(0.5, 0.5, 2) === 'rgb(255,0,0)', 'the worst drawn pair is pure red');
+        assert(pairRecoveryColor(2, 0.5, 2) === 'rgb(0,200,0)', 'the best drawn pair is pure green');
+        assert(pairRecoveryColor(0, 0, 0) === 'rgb(255,0,0)', 'fare 0: every priced arc pure red');
+        assert(pairRecoveryColor(0.9, 0.8, 1.2) === 'rgb(254,84,13)', `below the band scales to the worst pair: ${pairRecoveryColor(0.9, 0.8, 1.2)}`);
+        assert(pairRecoveryColor(null, 0.5, 2) === null && pairRecoveryColor(NaN, 0.5, 2) === null, 'no recovery, no colour');
+        return `${arcs.length} arcs · 50 riders · priced pairs, recovery colours · fixed ${ARC_HEIGHT} px canvas`;
     });
 
     // Ruling: Calibration carries the three views its modals moved into. The fleet is NOT one of them
@@ -5537,7 +5567,26 @@ async function wireSuites() {
             assert(/prov-assumed/.test(answers), 'the priced column carries no assumption badge');
             assert(/prov-assumed/.test(report), 'the priced report column carries no assumption badge');
             assert(routeCost(row).text === costText, `routeCost() disagrees with the table it feeds: ${routeCost(row).text}`);
-            return `both surfaces: ₽${costText} · ${recoveryText} · rate badged assumed`;
+            // CASK sits between Cost and Recovery on BOTH surfaces: cost ÷ (total places × vehicle-km).
+            // The fixture vehicle carries 20 seats and no typed capacity, so its total places are 20
+            // and at ₽95 a vehicle-km the CASK is exactly 95 ÷ 20 = 4.75, printed on both surfaces.
+            assert(Math.abs(priced.cask - 95 / 20) < 1e-12, `cask ${priced.cask} is not 95 ÷ 20`);
+            assert(priced.capacityKm === 20 * priced.vehicleKm && priced.capacity.places === 20,
+                `capacity-km ${priced.capacityKm}, places ${priced.capacity && priced.capacity.places}`);
+            const cell = routeCost(row);
+            assert(Math.abs(cell.caskValue - 4.75) < 1e-12 && cell.cask === '4.75',
+                `routeCost cask ${cell.cask} (${cell.caskValue})`);
+            assert(answers.includes('CASK ₽') && report.includes('CASK ₽'), 'a surface has no CASK column header');
+            assert(answers.includes('4.75') && report.includes('4.75'), 'a surface does not print the CASK');
+            assert(/CASK is the day's cost/.test(cell.title), `the CASK basis is not stated: ${cell.title}`);
+            // Unpriced: CASK is an em dash with no value to sort by — never 0.
+            const pricedSeam = window.getRouteOperatingCost;
+            window.getRouteOperatingCost = () => ({ unpriced: true, reason: 'no figures' });
+            try {
+                const bare = routeCost(row);
+                assert(bare.cask === '—' && bare.caskValue === null, `unpriced cask ${JSON.stringify(bare)}`);
+            } finally { window.getRouteOperatingCost = pricedSeam; }
+            return `both surfaces: ₽${costText} · CASK 4.75 · ${recoveryText} · rate badged assumed`;
         } finally {
             window.getRouteOperatingCost = previousSeam;
         }
@@ -5648,7 +5697,7 @@ async function wireSuites() {
             // Column-count guard: a header added without a cell (or vice versa) skews every row and
             // no value assertion would notice.
             const headCount = (html.match(/<th\b/g) || []).length;
-            assert(headCount === 12, `the route table has ${headCount} headers, expected 12`);
+            assert(headCount === 13, `the route table has ${headCount} headers, expected 13`);
             return `saved pair · ${cell.text} · marked saved · price cell present`;
         } finally {
             window.getRouteOperatingCost = previousSeam;

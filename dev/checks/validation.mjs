@@ -427,6 +427,10 @@ check('cost: vehicle-km is the route\'s own length × its departures', () => {
         assert.equal(result.vehicles.needed, 2, 'the vehicles needed come from the capacity report');
         assert.equal(result.passengers.count, 240);
         assert.deepEqual(result.warnings, [], 'a whole-day report mixes nothing');
+        // This fixture carries no vehicle: CASK has no denominator, so it is null — never 0.
+        assert.equal(result.cask, null, 'no vehicle total in the report → no CASK');
+        assert.equal(result.capacityKm, null);
+        assert.equal(result.capacity.places, null);
         return `${result.distance.km.toFixed(3)} km × 4 departures = ${result.vehicleKm.toFixed(3)} vehicle-km`;
     } finally {
         state.stopDatabase = saved;
@@ -513,6 +517,27 @@ check('cost: farebox recovery is fare × passengers ÷ cost, and the per-passeng
         assert.ok(result.subsidyPerPassenger < 0, 'this fixture recovers more than it costs: a surplus, stated as a negative subsidy');
         assert.equal(result.passengers.scope, 'day');
 
+        // CASK: the day's cost over the places on the road — total places (seated + standing) ×
+        // vehicle-km. With 80 places and a ₽95 vehicle-km rate it is exactly 95 ÷ 80.
+        const withVehicle = operatingCost({
+            route, costPerVehicleKm: 95, farePerPassenger: 30,
+            capacityReport: { ...capacityReport, vehicle: { seated: 30, standing: 50, total: 80, name: 'City bus' } }
+        });
+        assert.equal(withVehicle.ok, true, withVehicle.reason);
+        assert.equal(withVehicle.capacityKm, 80 * withVehicle.vehicleKm, 'capacity-km = total places × vehicle-km');
+        assert.equal(withVehicle.cask, withVehicle.cost / withVehicle.capacityKm);
+        assert.ok(Math.abs(withVehicle.cask - 95 / 80) < 1e-12, `one vehicle-km at ₽95 over 80 places, got ${withVehicle.cask}`);
+        assert.deepEqual(
+            { places: withVehicle.capacity.places, vehicleName: withVehicle.capacity.vehicleName },
+            { places: 80, vehicleName: 'City bus' });
+        assert.ok(/vehicle\.total/.test(withVehicle.capacity.source), withVehicle.capacity.source);
+        // A zero-place vehicle is no denominator either.
+        const noPlaces = operatingCost({
+            route, costPerVehicleKm: 95, farePerPassenger: 30,
+            capacityReport: { ...capacityReport, vehicle: { seated: 0, standing: 0, total: 0, name: 'None' } }
+        });
+        assert.equal(noPlaces.cask, null, 'total 0 → CASK null, never a division by nothing');
+
         // A period report is not silently scaled to a day: the passengers are that window's and the
         // result says so instead of inventing the rest of the day.
         const period = operatingCost({
@@ -539,7 +564,7 @@ check('cost: farebox recovery is fare × passengers ÷ cost, and the per-passeng
 
         // Deterministic: the same inputs give the same figures.
         assert.equal(JSON.stringify(operatingCost({ route, capacityReport, costPerVehicleKm: 95, farePerPassenger: 30 })), JSON.stringify(result));
-        return `cost ${result.cost.toFixed(2)}, recovery ${result.fareboxRecovery.toFixed(3)}, subsidy ${result.subsidyPerPassenger.toFixed(2)}`;
+        return `cost ${result.cost.toFixed(2)}, recovery ${result.fareboxRecovery.toFixed(3)}, subsidy ${result.subsidyPerPassenger.toFixed(2)}, cask ${(95 / 80).toFixed(4)} at 80 places, null without a vehicle`;
     } finally {
         state.stopDatabase = saved;
     }

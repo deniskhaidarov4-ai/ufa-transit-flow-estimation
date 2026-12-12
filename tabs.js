@@ -50,6 +50,7 @@ import { resolveService } from './operatingModel.js';
 import { buildTrack } from './vehiclePositions.js';
 import { displayDeparture } from './capacityLoads.js';
 import { assessLoad } from './demandLevels.js';
+import { buildRouteProfile } from './routeProfile.js';
 import { DEFAULT_PERIODS } from './periods.js';
 import { setBusyLabel } from './busy.js';
 import { coverage } from './observations.js';
@@ -1016,7 +1017,7 @@ function repaintCost() {
 export function routeCost(row) {
     const seam = typeof window !== 'undefined' ? window.getRouteOperatingCost : null;
     if (typeof seam !== 'function') {
-        return { text: '—', recovery: '—', prov: 'unpriced', title: PROVENANCE.unpriced.title };
+        return { text: '—', recovery: '—', cask: '—', caskValue: null, prov: 'unpriced', title: PROVENANCE.unpriced.title };
     }
     let result = null;
     try {
@@ -1028,20 +1029,28 @@ export function routeCost(row) {
     const cost = raw === null || raw === undefined || raw === '' ? NaN : Number(raw);
     if (Number.isFinite(cost)) {
         const recovery = result.fareboxRecovery === null || result.fareboxRecovery === undefined ? NaN : Number(result.fareboxRecovery);
+        const caskRaw = result.cask === null || result.cask === undefined ? NaN : Number(result.cask);
+        const caskValue = Number.isFinite(caskRaw) && caskRaw >= 0 ? caskRaw : null;
+        const capacityPlaces = result.capacity && Number.isFinite(Number(result.capacity.places)) ? Number(result.capacity.places) : null;
         const inputs = result.inputs || {};
         const persisted = result.pricingSource === 'route';
         return {
             text: fmtInt(cost),
             recovery: Number.isFinite(recovery) ? `${Math.round(recovery * 100)}%` : '—',
+            cask: caskValue !== null ? fmtDec(caskValue, 2) : '—',
+            caskValue,
             prov: 'assumed',
             source: persisted ? 'route' : 'fallback',
             title: (persisted
                 ? `Priced with THIS ROUTE'S SAVED figures: ₽${fmtDec(inputs.costPerVehicleKm, 2)}/vehicle-km and ₽${fmtDec(inputs.farePerPassenger, 2)}/passenger. `
                 : `Priced with the WORKSPACE fallback (saved in this workspace): ₽${fmtDec(inputs.costPerVehicleKm, 2)}/vehicle-km and ₽${fmtDec(inputs.farePerPassenger, 2)}/passenger. `)
-                + 'Vehicle-km is the route\'s own length × its departures/day; passengers are the riders the report says boarded.'
+                + 'Vehicle-km is the route\'s own length × its departures/day; passengers are the riders the report says boarded. '
+                + (caskValue !== null
+                    ? `CASK is the day's cost ÷ (${capacityPlaces !== null ? capacityPlaces : 'the route vehicle\'s total'} total places × vehicle-km) — ₽ per capacity-km.${result.capacity && result.capacity.vehicleName ? ` Vehicle: ${result.capacity.vehicleName}.` : ''}`
+                    : 'CASK has no figure: this route has no vehicle capacity in the report (assign a vehicle in Route service).')
         };
     }
-    return { text: '—', recovery: '—', prov: 'unpriced', title: (result && result.reason) || PROVENANCE.unpriced.title };
+    return { text: '—', recovery: '—', cask: '—', caskValue: null, prov: 'unpriced', title: (result && result.reason) || PROVENANCE.unpriced.title };
 }
 
 function costColumnBadge() {
@@ -1077,6 +1086,7 @@ function routeCostCell(row) {
     const cost = routeCost(row);
     const badge = provenanceBadge(cost.prov, cost.title);
     return `<td class="num">${escapeHtml(cost.text)}${badge}${cost.source === 'route' ? '<span class="saved-mark" title="Priced from this route\'s own saved figures">💾</span>' : ''}</td>
+            <td class="num">${escapeHtml(cost.cask)}</td>
             <td class="num">${escapeHtml(cost.recovery)}</td>`;
 }
 
@@ -1089,12 +1099,12 @@ const ROUTE_SORT = { key: 'riders', dir: -1 };
 let _routeHideProposed = true;
 
 export const ROUTE_SORT_KEYS = ['route', 'operator', 'minInterval', 'riders', 'boardings',
-    'peakLoad', 'loadFactor', 'unmet', 'vehicles', 'cost', 'recovery'];
+    'peakLoad', 'loadFactor', 'unmet', 'vehicles', 'cost', 'cask', 'recovery'];
 
 const ROUTE_SORT_LABELS = {
     route: 'Route', operator: 'Operator', minInterval: 'Min interval', riders: 'Riders',
     boardings: 'Boardings', peakLoad: 'Peak load', loadFactor: 'Load factor', unmet: 'Unmet',
-    vehicles: 'Vehicles', cost: 'Cost', recovery: 'Recovery'
+    vehicles: 'Vehicles', cost: 'Cost', cask: 'CASK', recovery: 'Recovery'
 };
 
 function _sortNumber(value) {
@@ -1116,6 +1126,10 @@ const ROUTE_SORT_EXTRACT = {
     cost: (row) => {
         const text = routeCost(row).text;
         return text === '—' ? null : _sortNumber(String(text).replace(/[^0-9.-]/g, ''));
+    },
+    cask: (row) => {
+        const value = routeCost(row).caskValue;
+        return value === null || value === undefined ? null : _sortNumber(value);
     },
     recovery: (row) => {
         const text = routeCost(row).recovery;
@@ -1238,7 +1252,8 @@ export function routeTableHtml(data) {
             Operator is the workspace's own operator key; Min interval is the smallest gap between two departures
             in this window. <b>Price</b> holds this route's own ₽/vehicle-km and fare, saved with the workspace —
             a route with neither stays <b>[not priced]</b> and is never given a 0. Cost is vehicle-km × the rate,
-            Recovery is fare revenue ÷ that cost.</div>
+            CASK is that cost per capacity-km (the route vehicle's total places × vehicle-km; — when the route
+            has no vehicle), Recovery is fare revenue ÷ that cost.</div>
         <div class="answers-scroll"><table class="answers-table">
             <thead><tr>
                 <th>${routeSortHeader('route', 'Route')}</th>
@@ -1252,9 +1267,10 @@ export function routeTableHtml(data) {
                 <th class="num">${routeSortHeader('vehicles', 'Vehicles')}${provenanceBadge('assumed')}</th>
                 <th>Price <span class="prov-badge prov-assumed" title="Saved with the workspace. A route with no saved figures inherits the fallback typed above (also saved, since schema 19); with neither it stays not priced.">saved</span></th>
                 <th class="num">${routeSortHeader('cost', 'Cost ₽')}${costColumnBadge()}</th>
+                <th class="num">${routeSortHeader('cask', 'CASK ₽')}${costColumnBadge()}</th>
                 <th class="num">${routeSortHeader('recovery', 'Recovery')}</th>
             </tr></thead>
-            <tbody>${body || '<tr><td colspan="12" class="view-note">No routes.</td></tr>'}</tbody>
+            <tbody>${body || '<tr><td colspan="13" class="view-note">No routes.</td></tr>'}</tbody>
         </table></div>`;
 }
 
@@ -3699,7 +3715,7 @@ const REPORT_STOP_SORT = { key: null, dir: -1 };
 let _reportHideUnavailable = false;
 let _reportStopLimit = 12;
 
-export const REPORT_ROUTE_SORT_KEYS = ['route', 'riders', 'boardings', 'peakLoad', 'loadFactor', 'unmet', 'vehicles', 'cost', 'recovery'];
+export const REPORT_ROUTE_SORT_KEYS = ['route', 'riders', 'boardings', 'peakLoad', 'loadFactor', 'unmet', 'vehicles', 'cost', 'cask', 'recovery'];
 export const REPORT_STOP_SORT_KEYS = ['stop', 'routes', 'boardings', 'alightings', 'loadPassing', 'unmet'];
 
 /** Read or set one printed table's order: 'routes' or 'stops'. No argument returns a copy; a new
@@ -3733,6 +3749,7 @@ const REPORT_ROUTE_EXTRACT = {
     // The ₽ and % a reader sorts by are the ones routeCost() printed, so a route the report could not
     // price reads as no figure and sorts last rather than as zero.
     cost: (row) => _sortNumber(String(routeCost(row).text).replace(/[^0-9.-]/g, '')),
+    cask: (row) => (routeCost(row).caskValue === null || routeCost(row).caskValue === undefined ? null : _sortNumber(routeCost(row).caskValue)),
     recovery: (row) => _sortNumber(String(routeCost(row).recovery).replace(/[^0-9.-]/g, ''))
 };
 
@@ -3948,11 +3965,12 @@ export function reportHtml(model = {}) {
                 <th class="num" aria-sort="${statsSortAria(REPORT_ROUTE_SORT, 'unmet')}">${statsSortButton(REPORT_ROUTE_SORT, 'unmet', 'Unmet')}</th>
                 <th class="num" aria-sort="${statsSortAria(REPORT_ROUTE_SORT, 'vehicles')}">${statsSortButton(REPORT_ROUTE_SORT, 'vehicles', 'Vehicles')}</th>
                 <th class="num" aria-sort="${statsSortAria(REPORT_ROUTE_SORT, 'cost')}">${statsSortButton(REPORT_ROUTE_SORT, 'cost', 'Cost ₽')}${costColumnBadge()}</th>
+                <th class="num" aria-sort="${statsSortAria(REPORT_ROUTE_SORT, 'cask')}">${statsSortButton(REPORT_ROUTE_SORT, 'cask', 'CASK ₽')}${costColumnBadge()}</th>
                 <th class="num" aria-sort="${statsSortAria(REPORT_ROUTE_SORT, 'recovery')}">${statsSortButton(REPORT_ROUTE_SORT, 'recovery', 'Recovery')}</th>
             </tr></thead>
             <tbody>${routeSet.rows.map((row) => {
                 if (!row.available) {
-                    return `<tr><td>${escapeHtml(row.routeKey)}</td><td colspan="8" class="view-note">${escapeHtml(row.reason)}</td></tr>`;
+                    return `<tr><td>${escapeHtml(row.routeKey)}</td><td colspan="9" class="view-note">${escapeHtml(row.reason)}</td></tr>`;
                 }
                 const cost = routeCost(row);
                 return `<tr><td>${escapeHtml(row.routeKey)}</td>
@@ -3963,6 +3981,7 @@ export function reportHtml(model = {}) {
                     ${cell(row.unmet == null ? 'unknown' : fmtInt(row.unmet), 'uncalibrated', 'Riders this route\'s later departures could not absorb. Cross-route reassignment is reported in Diagnostics.', row.delta && row.delta.unmet)}
                     ${cell(fmtInt(row.vehicles), 'assumed', 'Minimum fleet from the timetable, cycle and headway.', row.delta && row.delta.vehicles)}
                     ${cell(cost.text, cost.prov, cost.title)}
+                    ${cell(cost.cask, cost.prov, cost.title)}
                     <td class="num">${escapeHtml(cost.recovery)}</td>
                 </tr>`;
             }).join('')}</tbody>
@@ -5311,6 +5330,65 @@ export function arcBands(stopIds, pairs) {
 // the span, not the pair count, so a busy leg needs no taller canvas to stay legible.
 export const ARC_HEIGHT = 520;
 
+// What one passenger on one pair costs and recovers. The fare is flat per passenger, so a pair's
+// cost is the CASK it accumulates travelling its kilometres (CASK × pair distance, decision A);
+// recovery is fare ÷ that cost — 100% is break-even, above it the fare more than pays for the
+// seat-km the trip consumed, below it the trip is subsidised. Pure: cumKm is the leg's own
+// cumulative kilometres (routeProfile's geometry), cask/fare are the pricing seam's figures.
+export function priceArcBands(arcs, { cumKm, cask, farePerPassenger } = {}) {
+    const rate = Number(cask);
+    const fare = Number(farePerPassenger);
+    const priced = Number.isFinite(rate) && rate > 0 && Number.isFinite(fare) && fare >= 0;
+    return (arcs || []).map((arc) => {
+        const fromKm = Number(cumKm && cumKm[arc.from]);
+        const toKm = Number(cumKm && cumKm[arc.to]);
+        const distKm = Number.isFinite(fromKm) && Number.isFinite(toKm) ? toKm - fromKm : null;
+        const pairCost = priced && distKm !== null && distKm > 0 ? rate * distKm : null;
+        const recovery = pairCost !== null && pairCost > 0 ? fare / pairCost : null;
+        return {
+            ...arc,
+            // value[4] is the recovery for the custom series (api.value has no named fields);
+            // NaN marks an unpriced pair, which the renderer paints grey/blue (see _arcChart).
+            value: [arc.from, arc.to, arc.span, arc.width, recovery === null ? NaN : recovery],
+            distKm,
+            pairCost,
+            farePerPassenger: priced ? fare : null,
+            recovery
+        };
+    });
+}
+
+const _rgb = (r, g, b) => `rgb(${Math.round(r)},${Math.round(g)},${Math.round(b)})`;
+function _lerpRgb(a, b, t) {
+    const k = Math.min(1, Math.max(0, Number(t) || 0));
+    return _rgb(a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k);
+}
+
+// The recovery colour scale, anchored at the ±5% break-even band rather than stretched over
+// whatever a leg happens to contain: 95% recovery is orange, 100% amber, 105% lime. Below the
+// band the colour runs orange → pure red, scaled by the worst drawn pair; above it lime → green,
+// scaled by the best. A leg whose pairs all sit in the band therefore stays amber shades.
+const RECOVERY_ORANGE = [253, 126, 20];
+const RECOVERY_AMBER = [250, 176, 5];
+const RECOVERY_LIME = [148, 216, 45];
+const RECOVERY_RED = [255, 0, 0];
+const RECOVERY_GREEN = [0, 200, 0];
+export function pairRecoveryColor(recovery, worst, best) {
+    if (recovery === null || recovery === undefined || recovery === '') return null;
+    const r = Number(recovery);
+    if (!Number.isFinite(r)) return null;
+    if (r < 0.95) {
+        const lo = Number(worst);
+        const t = Number.isFinite(lo) && lo < 0.95 ? (0.95 - r) / (0.95 - lo) : 0;
+        return _lerpRgb(RECOVERY_ORANGE, RECOVERY_RED, t);
+    }
+    if (r < 1.0) return _lerpRgb(RECOVERY_ORANGE, RECOVERY_AMBER, (r - 0.95) / 0.05);
+    if (r <= 1.05) return _lerpRgb(RECOVERY_AMBER, RECOVERY_LIME, (r - 1.0) / 0.05);
+    const hi = Number(best);
+    const t = Number.isFinite(hi) && hi > 1.05 ? (r - 1.05) / (hi - 1.05) : 0;
+    return _lerpRgb(RECOVERY_LIME, RECOVERY_GREEN, t);
+}
+
 // One window's own solve and capacity report, loaded on demand so this module keeps its import
 // graph. The window is the chart's period choice; state.period is not changed.
 let _allocationMod = null;
@@ -5414,6 +5492,13 @@ function _stackedChart(inst, labels, load, unmet) {
 function _arcChart(inst, stopIds, arcs) {
     if (!arcs || !arcs.length) return false;
     const maxSpan = Math.max(1, stopIds.length - 1);
+    // The recovery scales are read against this leg's own priced extremes; a leg with no priced
+    // pair at all keeps the plain blue arcs (there is no recovery to colour by).
+    const recoveries = arcs.map((a) => a.recovery)
+        .filter((r) => r !== null && r !== undefined && Number.isFinite(Number(r)));
+    const hasPriced = recoveries.length > 0;
+    const worstRecovery = hasPriced ? Math.min(...recoveries) : null;
+    const bestRecovery = hasPriced ? Math.max(...recoveries) : null;
     inst.setOption({
         ..._baseOption(),
         animation: false,
@@ -5424,7 +5509,14 @@ function _arcChart(inst, stopIds, arcs) {
                 if (!d || !d.fromLabel) return '';
                 const riders = Math.round(d.count);
                 const span = d.span;
-                return `${escapeHtml(d.fromLabel)} → ${escapeHtml(d.toLabel)}<br>${riders.toLocaleString()} rider${riders === 1 ? '' : 's'} · trip length ${span} stop${span === 1 ? '' : 's'}`;
+                let line = `${escapeHtml(d.fromLabel)} → ${escapeHtml(d.toLabel)}<br>${riders.toLocaleString()} rider${riders === 1 ? '' : 's'} · trip length ${span} stop${span === 1 ? '' : 's'}`;
+                if (Number.isFinite(Number(d.distKm)) && Number(d.distKm) > 0) {
+                    line += `<br>${fmtDec(d.distKm, 2)} km`;
+                    if (d.pairCost !== null && d.pairCost !== undefined && Number.isFinite(Number(d.pairCost))) line += ` · cost to carry ₽${fmtInt(d.pairCost)}`;
+                    if (d.farePerPassenger !== null && d.farePerPassenger !== undefined && Number.isFinite(Number(d.farePerPassenger))) line += ` · fare ₽${fmtDec(d.farePerPassenger, 2)}`;
+                    if (d.recovery !== null && d.recovery !== undefined && Number.isFinite(Number(d.recovery))) line += ` · recovery ${Math.round(Number(d.recovery) * 100)}%`;
+                }
+                return line;
             }
         },
         grid: { left: 30, right: 30, top: 24, bottom: 64, containLabel: true },
@@ -5455,10 +5547,15 @@ function _arcChart(inst, stopIds, arcs) {
                     const height = Math.max(12, plotH * Math.min(1, 0.15 + 0.85 * (span / maxSpan)));
                     const cx = (p0[0] + p1[0]) / 2;
                     const cy = p0[1] - height * 2;
+                    const recoveryRaw = api.value(4);
+                    const recovery = recoveryRaw === null || recoveryRaw === undefined ? NaN : Number(recoveryRaw);
+                    const stroke = !hasPriced
+                        ? '#4c6ef5'
+                        : (Number.isFinite(recovery) ? (pairRecoveryColor(recovery, worstRecovery, bestRecovery) || '#adb5bd') : '#adb5bd');
                     return {
                         type: 'path',
                         shape: { pathData: `M ${p0[0]} ${p0[1]} Q ${cx} ${cy} ${p1[0]} ${p1[1]}` },
-                        style: { stroke: '#4c6ef5', lineWidth: Number(api.value(3)) || 1, opacity: 0.55, fill: null }
+                        style: { stroke, lineWidth: Number(api.value(3)) || 1, opacity: 0.55, fill: null }
                     };
                 },
                 data: arcs
@@ -5625,6 +5722,7 @@ export async function renderCharts(chartId) {
         // The arc diagram is one arc per OD pair, so its canvas is a fixed height however many
         // pairs the leg carries; every other chart keeps the default height.
         let arcs = null;
+        let arcPriced = null;
         let hostHeight = 0;
         if (chartId === 'tripArcs') {
             const pairs = chartOdPairs(report, legIndex, collected.stops);
@@ -5639,6 +5737,32 @@ export async function renderCharts(chartId) {
                 _showOutput(false);
                 return;
             }
+            // Price the pairs with the same figures the tables use (per-route saved, else the
+            // workspace fallback) but THIS chart's own report — the window solved for the chart
+            // may not be the active one. Cumulative km along the leg comes from the route
+            // profile's link lengths (the one distance source); a link the profile does not
+            // know contributes 0, which only ever understates a pair's distance.
+            const route = (state.operators && state.operators[opKey] && state.operators[opKey].routes
+                && state.operators[opKey].routes[routeKey]) || null;
+            const cumKm = collected.stops.map(() => 0);
+            try {
+                const byPair = new Map();
+                for (const link of buildRouteProfile(route).links) {
+                    const km = Number(link.km) || 0;
+                    byPair.set(`${link.fromStopId}||${link.toStopId}`, km);
+                    byPair.set(`${link.toStopId}||${link.fromStopId}`, km);
+                }
+                for (let i = 1; i < cumKm.length; i++) {
+                    cumKm[i] = cumKm[i - 1] + (byPair.get(`${collected.stops[i - 1]}||${collected.stops[i]}`) || 0);
+                }
+            } catch (e) { /* cumKm stays 0: distances unpriced, arcs still drawn blue */ }
+            try { arcPriced = routeOperatingCost(opKey, routeKey, report); } catch (e) { arcPriced = null; }
+            const pricedOk = arcPriced && arcPriced.ok === true;
+            arcs = priceArcBands(arcs, {
+                cumKm,
+                cask: pricedOk ? arcPriced.cask : null,
+                farePerPassenger: pricedOk && arcPriced.inputs ? arcPriced.inputs.farePerPassenger : null
+            });
             hostHeight = ARC_HEIGHT;
         }
         _showOutput(true);
@@ -5665,9 +5789,22 @@ export async function renderCharts(chartId) {
             _arcChart(inst, collected.stops, arcs);
             const riders = arcs.reduce((sum, a) => sum + a.count, 0);
             const busiest = arcs[0];
+            const pricedArcs = arcs.filter((a) => a.recovery !== null && a.recovery !== undefined && Number.isFinite(Number(a.recovery)));
+            let pricingNote;
+            if (pricedArcs.length) {
+                const worst = pricedArcs.reduce((m, a) => (Number(a.recovery) < Number(m.recovery) ? a : m), pricedArcs[0]);
+                const best = pricedArcs.reduce((m, a) => (Number(a.recovery) > Number(m.recovery) ? a : m), pricedArcs[0]);
+                pricingNote = ` Arc colour is each pair's fare recovery — fare ÷ (CASK × trip km): worst ${worst.fromLabel} → ${worst.toLabel} at ${Math.round(Number(worst.recovery) * 100)}%, `
+                    + `best ${best.fromLabel} → ${best.toLabel} at ${Math.round(Number(best.recovery) * 100)}% (100% = break-even; orange below the ±5% band runs to red, lime above it to green).`;
+            } else if (arcPriced && arcPriced.ok === true) {
+                pricingNote = ' Arcs are uncoloured by recovery: this route has no vehicle capacity in the report, so there is no CASK to price a pair with (assign a vehicle in Route service).';
+            } else {
+                pricingNote = ' Arcs are uncoloured by recovery: this route is not priced (enter a cost per vehicle-km and a fare in the Capacity & demand pricing inputs).';
+            }
             _setStatus(`${where} — ${arcs.length} arc${arcs.length === 1 ? '' : 's'}, one per OD pair of at least one rider in the ${_periodLabel(period)} solve `
                 + `(board stop → alight stop), ${fmtInt(riders)} riders in all; busiest ${busiest.fromLabel} → ${busiest.toLabel}, ${fmtInt(busiest.count)} riders. `
-                + 'Higher arc = longer trip; line thickness grows with the square root of riders.');
+                + 'Higher arc = longer trip; line thickness grows with the square root of riders.'
+                + pricingNote);
         } else {
             _setStatus('Unknown chart.');
         }

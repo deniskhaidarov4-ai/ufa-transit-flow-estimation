@@ -740,7 +740,7 @@ pasted back by hand. Two of them no longer fit, and are restated below.
                       runs at true travel-time width, stands by kind, clamped to the service span.
                       Pure — no state, no DOM — and the only place the bar's geometry is computed.
     operatingModel.js Defaults + normalisers for the persisted v7 operating data (pure).
-    operatingCost.js  Cost per vehicle-km + fare per passenger → route cost/revenue (2.4.4).
+    operatingCost.js  Cost per vehicle-km + fare per passenger → route cost/revenue (2.4.4) + CASK (cost ÷ total places × vehicle-km, null without a vehicle).
     loadValidation.js Joins each observed row to the model prediction for the same
                       route/leg/stop/departure and reports agreement (2.4.4, pure/inert).
     scenarioStore.js  Pure half of scenario mode (2.5.1): one `scenarioBase` + per-scenario

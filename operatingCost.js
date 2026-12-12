@@ -71,7 +71,7 @@ function wholeCount(value) {
  * the report carries no departure count; it defaults, as everywhere else, to the default day type.
  *
  * Returns `{ ok: true, vehicleKm, cost, costPerCarriedPassenger, subsidyPerPassenger,
- * fareboxRecovery, ... }` with every input echoed, or `{ ok: false, reason }`.
+ * fareboxRecovery, capacityKm, cask, ... }` with every input echoed, or `{ ok: false, reason }`.
  */
 export function operatingCost({ route, capacityReport, costPerVehicleKm, farePerPassenger, dayTypeId } = {}) {
     const rate = amount(costPerVehicleKm);
@@ -139,6 +139,19 @@ export function operatingCost({ route, capacityReport, costPerVehicleKm, farePer
     const subsidyPerPassenger = costPerCarriedPassenger === null ? null : costPerCarriedPassenger - fare;
     const fareboxRecovery = cost > 0 ? fareRevenue / cost : null;
 
+    // CASK: the day's cost spread over the places the fleet puts on the road — total capacity
+    // (seated + standing planned places of the route's assigned vehicle) × vehicle-km. The
+    // report carries that vehicle; without one there is no denominator, so CASK is null rather
+    // than 0 — a route can be priced (cost, recovery) and still have no CASK.
+    const places = amount(report && report.vehicle && report.vehicle.total);
+    const capacityKm = places !== null && places > 0 ? places * vehicleKm : null;
+    const cask = capacityKm !== null && capacityKm > 0 ? cost / capacityKm : null;
+    const capacity = {
+        places: capacityKm !== null ? places : null,
+        vehicleName: (report && report.vehicle && report.vehicle.name) || null,
+        source: 'capacityReport.vehicle.total (seated + standing planned places) × vehicle-km'
+    };
+
     const departuresInWindow = wholeCount(report && report.service && report.service.departuresInWindow);
     const window = (report && report.window) || null;
     const coversWholeDay = departuresInWindow !== null
@@ -185,12 +198,16 @@ export function operatingCost({ route, capacityReport, costPerVehicleKm, farePer
         // Negative when the fare more than covers the cost: a surplus, stated rather than clamped.
         subsidyPerPassenger,
         fareboxRecovery,
+        capacityKm,
+        cask,
+        capacity,
         warnings,
         notes: [
             'vehicle-km is the route\'s own length × its departures per day, so the cost is a day of service, not one run',
             'the fare and the cost per vehicle-km are the caller\'s figures, echoed in inputs; no default exists',
             'passengers are the riders the buses actually carried (boarded, after capacity), not demand',
-            'subsidy per passenger is cost per carried passenger minus the fare; a negative figure is a surplus'
+            'subsidy per passenger is cost per carried passenger minus the fare; a negative figure is a surplus',
+            'cask is cost ÷ (total places × vehicle-km), the route vehicle\'s seated + standing places from the capacity report; null when the route has no vehicle capacity'
         ]
     };
 }
