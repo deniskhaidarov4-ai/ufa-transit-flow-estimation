@@ -663,6 +663,19 @@ th { background: #f1f3f5; font-weight: 600; color: #495057; }
     .prov-badge { border: 1px solid #adb5bd; }
 }
 
+/* Charts view: controls above a single output host. */
+.charts-controls { display: flex; gap: 10px; margin: 8px 0; flex-wrap: wrap; align-items: flex-end; }
+.charts-controls label { display: flex; flex-direction: column; gap: 2px; font-size: 11px; font-weight: 700; color: #495057; text-transform: uppercase; }
+.charts-controls select, .charts-controls input { min-width: 170px; padding: 4px 6px; font-size: 13px; }
+.charts-controls .chart-stop-field input { min-width: 280px; }
+.chart-buttons { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.chart-output-head { display: flex; gap: 10px; align-items: center; justify-content: space-between; }
+.chart-output-head #chartsStatus { flex: 1; }
+.chart-output-head #chartPrintBtn { white-space: nowrap; }
+.obs-entry { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; margin: 8px 0; }
+.obs-entry label { display: flex; flex-direction: column; gap: 2px; font-size: 11px; font-weight: 700; color: #495057; text-transform: uppercase; }
+.obs-entry select { min-width: 220px; padding: 4px 6px; font-size: 13px; }
+
 /* Wave 14 · ECharts chart panels in the Stats tab */
 .charts-panel { margin-top: 12px; }
 .charts-panel > details > summary.charts-summary { cursor: pointer; font-weight: 600; padding: 6px 0; }

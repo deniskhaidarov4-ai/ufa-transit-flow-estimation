@@ -4,8 +4,6 @@ import { routeCapacityReport } from './routeCapacity.js';
 import { displayDeparture } from './capacityLoads.js';
 import { formatLevel } from './demandLevels.js';
 import { legLabel, escapeHtml } from './utils.js';
-import { openObservationEditor } from './observationEditor.js';
-import { coverage, listObservations } from './observations.js';
 
 export function recalculateModel() {
     try {
@@ -558,30 +556,11 @@ function capacityBlockHtml(report, selectedMinute) {
         </div>
         <div class="hint small" style="margin-top:4px;">${fleetLine}</div>
         <div class="hint small" style="margin-top:2px;">${escapeHtml(report.provenance.arrival)} ${escapeHtml(report.provenance.reassignment)}</div>
-        ${observationMountHtml(chosen)}
     </div>`;
 }
 
-// 2.4.4a: the department's own counts live BESIDE the projection they will be compared against, not
-// in a separate screen — the question "does the model agree with the street" is asked about this
-// route, on this departure. ONE mount point (this function is the only place that renders it); the
-// editor itself is a modal (project rule) and writes nothing the model reads yet.
-function observationMountHtml(chosen) {
-    const cov = coverage(state.observations);
-    const here = chosen ? ` data-departure="${chosen.minute}"` : '';
-    const mine = (state.activeOperatorName && state.activeRouteName)
-        ? listObservations(state.observations, { opKey: state.activeOperatorName, routeKey: state.activeRouteName }).length
-        : 0;
-    const line = cov.count
-        ? `${cov.count} observation${cov.count === 1 ? '' : 's'} across ${cov.routes.length} route${cov.routes.length === 1 ? '' : 's'}`
-        : 'no observed loads recorded yet';
-    return `<div id="capacityObservationHost" class="hint small" style="margin-top:6px;border-top:1px solid #dee2e6;padding-top:6px;">
-        <button class="mini-btn" data-act="open-observations"${here} title="Record the counts the department made on the street, per departure and stop">📝 Observed loads</button>
-        <span style="margin-left:6px;">${escapeHtml(line)}</span>
-        ${mine ? `<span class="pattern-badge dim" title="Observations recorded on this route">${mine} on this route</span>` : ''}
-        <div class="hint small" style="margin-top:2px;">Nothing in the model reads these counts yet — they are recorded so the projection can be checked against them (2.4.4).</div>
-    </div>`;
-}
+// 2.4.4a: the department's own counts are entered in Calibration › Observed loads, not beside the
+// capacity table. The editor is still a modal and writes nothing the model reads yet.
 
 // The window's LABEL is derived inside routeCapacity (from state.period); this module passes only
 // the route and the solved od. Keeping a second derivation here is how the panel came to print
@@ -611,14 +590,6 @@ function renderCapacity(od) {
         select.addEventListener('change', () => {
             _capacitySelection.set(key, Number(select.value));
             renderCapacity(od);
-        });
-    }
-    // The one mount point's handler. The departure the planner is looking at is passed through, so
-    // the observation being entered is about the bus on screen.
-    const openObservations = host.querySelector('[data-act="open-observations"]');
-    if (openObservations) {
-        openObservations.addEventListener('click', () => {
-            openObservationEditor({ departureMin: Number(openObservations.dataset.departure) });
         });
     }
 }

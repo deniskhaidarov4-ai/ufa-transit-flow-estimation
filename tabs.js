@@ -55,6 +55,7 @@ import { setBusyLabel } from './busy.js';
 import { coverage } from './observations.js';
 import { operatingCost } from './operatingCost.js';
 import { validateObservations } from './loadValidation.js';
+import { openObservationEditor } from './observationEditor.js';
 import { mountAnimationPanel } from './animationPanel.js';
 import { simulationMinute } from './simulationClock.js';
 import { syncActiveEditors, mountedEditor } from './tabEditors.js';
@@ -1416,9 +1417,39 @@ export function validationReadoutHtml(result) {
     </section>`;
 }
 
+// 2.4.4a: the counts are ENTERED here now — the panel carries the route choice and one button into
+// the same modal editor. The editor validates against the chosen route, saves through the workspace,
+// and asks this view to repaint so the read-out below is never a row behind.
+let _obsEditorBound = false;
+
 function renderObservedVsPredicted(data) {
     const host = document.getElementById('obsValidationHost');
     if (!host) return;
+    const select = document.getElementById('obsRouteSelect');
+    const choices = (data && data.routes ? data.routes : []).map((r) => ({
+        key: `${r.opKey}||${r.routeKey}`,
+        label: `${r.routeKey} · ${r.operator}`
+    }));
+    if (select) {
+        const sig = choices.map((c) => c.key).join('|');
+        const current = select.value;
+        if (select.dataset.sig !== sig) {
+            select.innerHTML = choices.length
+                ? choices.map((c) => `<option value="${escapeHtml(c.key)}">${escapeHtml(c.label)}</option>`).join('')
+                : '<option value="">No routes in this workspace</option>';
+            select.dataset.sig = sig;
+            if (current && choices.some((c) => c.key === current)) select.value = current;
+        }
+    }
+    const button = document.getElementById('obsOpenEditorBtn');
+    if (button && !_obsEditorBound) {
+        _obsEditorBound = true;
+        button.addEventListener('click', () => {
+            const [opKey, routeKey] = String(select ? select.value : '').split('||');
+            if (!opKey || !routeKey) { window.alert('This workspace has no routes to observe yet.'); return; }
+            openObservationEditor({ opKey, routeKey, onSaved: () => renderObservedVsPredicted(data) });
+        });
+    }
     let result = null;
     try {
         result = observedVsPredicted(data);
@@ -4353,6 +4384,7 @@ function renderActiveData(data, force) {
         if (view === 'pivot') { renderStatsFilters(data); buildPivot(force); }
         else if (view === 'report') buildReport({ force });
         else if (view === 'demand') { renderStatsFilters(data); renderObservedVsPredicted(data); }
+        else if (view === 'charts') _ensureChartSelectors(data);
         return;
     }
     if (_activeTab === 'calibration' && view === 'loads') renderObservedVsPredicted(data);
@@ -4540,25 +4572,6 @@ function activateTab(id, subview = null) {
         try { window.onCalibrationView?.(currentSubview()); } catch (e) { console.error('Calibration view hook failed:', e); }
     }
     if (_activeTab === 'stats' && currentSubview() === 'demand') openDiagnosticsOnce();
-    // Populate chart route selector with full opKey||routeKey values so same-named routes
-    // from different operators are never mixed.
-    if (_activeTab === 'stats' && currentSubview() === 'charts') {
-        const sel = document.getElementById('chartRouteSelect');
-        if (sel) {
-            const prev = sel.value;
-            sel.innerHTML = '<option value="">All routes</option>';
-            for (const opKey of Object.keys(state.operators || {})) {
-                for (const routeKey of Object.keys(state.operators[opKey].routes || {})) {
-                    const opt = document.createElement('option');
-                    opt.value = opKey + '||' + routeKey;
-                    opt.textContent = (state.operators[opKey].name || opKey) + ' / ' + routeKey;
-                    sel.appendChild(opt);
-                }
-            }
-            // Restore previous selection if still available
-            if (prev && Array.from(sel.options).some(o => o.value === prev)) sel.value = prev;
-        }
-    }
 
     if (_activeTab === 'roles') { try { window.renderRolesUsers?.(); } catch (e) { console.error(e); } }
     if (_activeTab === 'history') renderHistoryUI();
@@ -4577,23 +4590,6 @@ function switchSubview(group, id) {
         try { window.onCalibrationView?.(_subviews[group]); } catch (e) { console.error('Calibration view hook failed:', e); }
     }
     if (group === 'stats' && _subviews[group] === 'demand') openDiagnosticsOnce();
-    // Populate chart route selector when switching to charts subview
-    if (group === 'stats' && _subviews[group] === 'charts') {
-        const sel = document.getElementById('chartRouteSelect');
-        if (sel) {
-            const prev = sel.value;
-            sel.innerHTML = '<option value="">All routes</option>';
-            for (const opKey of Object.keys(state.operators || {})) {
-                for (const routeKey of Object.keys(state.operators[opKey].routes || {})) {
-                    const opt = document.createElement('option');
-                    opt.value = opKey + '||' + routeKey;
-                    opt.textContent = (state.operators[opKey].name || opKey) + ' / ' + routeKey;
-                    sel.appendChild(opt);
-                }
-            }
-            if (prev && Array.from(sel.options).some(o => o.value === prev)) sel.value = prev;
-        }
-    }
     ensureTabData(false);
     syncActiveEditors(group, _subviews[group]);
 }
@@ -4822,9 +4818,6 @@ export function initTabs() {
     });
 
     // Charts are built only when a request button is clicked. No auto-build.
-    document.getElementById('chartsPrintBtn')?.addEventListener('click', () => {
-        if (typeof window.print === 'function') window.print();
-    });
 
 
     // Generic CSV export for any table: inject a small button into the corner of every
@@ -5090,12 +5083,17 @@ export async function restoreHistory(seq, timestamp) {
     window.location.reload();
 }
 
-// ── Wave 14 · ECharts views over the tab collectors ─────────────────────────────
-// Charts are views only: they read from collectAnswerData() and never solve again.
-// Each chart lives in a host div inside the collapsible #chartsPanel in the Stats tab.
-// Provenance badges are shown in the chart title / status line.
+// ── Charts · seven views built on request over the tab collectors ───────────────
+// A chart is a view only: it reads collectAnswerData() and never solves again.
+// The data it draws is the same report the capacity table prints (displayDeparture's
+// whole numbers), so a bar cannot disagree with the table by one passenger.
+//
+// WHAT EACH CHART NEEDS. Charts 1-6 describe one leg of one route in one period:
+// the stop order comes from the solved departures, and the period filter reads each
+// stop's own clock minute. Chart 7 describes one stop over the whole network, by hour.
 
 const _chartInstances = new Map();
+let _chartCache = null;
 
 function _echarts() {
     return (typeof window !== 'undefined' && window.echarts) ? window.echarts : null;
@@ -5126,303 +5124,551 @@ function _initChart(id) {
 function _baseOption() {
     return {
         tooltip: { trigger: 'axis' },
-        grid: { left: 40, right: 20, top: 20, bottom: 40, containLabel: true },
+        grid: { left: 50, right: 30, top: 24, bottom: 70, containLabel: true },
         animation: true
     };
+}
+
+function _periodList() {
+    return Array.isArray(state.periods) && state.periods.length ? state.periods : DEFAULT_PERIODS;
+}
+
+// null means the whole-day solve. A period is asked for by id and label only: the solver
+// knows its own window, so the chart never re-derives one here.
+function _chartPeriod() {
+    const el = typeof document !== 'undefined' ? document.getElementById('chartPeriodSelect') : null;
+    const id = el ? el.value : 'daily';
+    if (!id || id === 'daily') return null;
+    const period = _periodList().find((p) => p && p.id === id);
+    if (!period) return null;
+    return { id, label: period.label };
+}
+
+function _periodLabel(period) {
+    return period ? period.label : 'Full day';
+}
+
+function _routeKeyOf(route) {
+    return `${route.opKey}||${route.routeKey}`;
+}
+
+function _legChoices(data, key) {
+    const report = data.capacityReports.get(key);
+    const legs = new Map();
+    for (const departure of (report && report.loads && report.loads.departures) || []) {
+        const shown = displayDeparture(departure, report.vehicle);
+        for (const leg of shown.legs || []) {
+            if (!legs.has(leg.legIndex)) legs.set(leg.legIndex, []);
+            const list = legs.get(leg.legIndex);
+            for (const stop of leg.stops || []) {
+                if (!list.includes(stop.stopId)) list.push(stop.stopId);
+            }
+        }
+    }
+    return [...legs.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([index, stops]) => ({
+            index,
+            label: `Leg ${index + 1}: ${stopName(stops[0])} → ${stopName(stops[stops.length - 1])}`
+        }));
+}
+
+function _populateChartLegs(data) {
+    const routeSel = document.getElementById('chartRouteSelect');
+    const legSel = document.getElementById('chartLegSelect');
+    if (!routeSel || !legSel || !data) return;
+    const key = routeSel.value;
+    const choices = key ? _legChoices(data, key) : [];
+    const current = legSel.value;
+    legSel.innerHTML = choices.map((c) => `<option value="${c.index}">${escapeHtml(c.label)}</option>`).join('')
+        || '<option value="">No legs</option>';
+    if (current !== '' && choices.some((c) => String(c.index) === current)) legSel.value = current;
+}
+
+function _ensureChartSelectors(data) {
+    const routeSel = document.getElementById('chartRouteSelect');
+    if (!routeSel) return;
+    // Kept so a route change can repopulate the legs before the first chart is requested.
+    _chartCache = data;
+    const choices = (data.routes || []).filter((r) => r.available).map((r) => ({
+        key: _routeKeyOf(r),
+        label: `${r.routeKey} · ${r.operator}`
+    }));
+    const sig = choices.map((c) => c.key).join('|');
+    const current = routeSel.value;
+    if (routeSel.dataset.sig !== sig) {
+        routeSel.innerHTML = choices.map((c) => `<option value="${escapeHtml(c.key)}">${escapeHtml(c.label)}</option>`).join('')
+            || '<option value="">No solved routes</option>';
+        routeSel.dataset.sig = sig;
+        if (current && choices.some((c) => c.key === current)) routeSel.value = current;
+    }
+    const periodSel = document.getElementById('chartPeriodSelect');
+    if (periodSel && !periodSel.dataset.ready) {
+        periodSel.innerHTML = periodChoices()
+            .map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.label)}</option>`).join('');
+        periodSel.dataset.ready = '1';
+    }
+    _populateChartLegs(data);
+}
+
+// One leg, one window: the per-stop sums the bar charts draw. The report is already that
+// window's own solve (see _reportForWindow), so no clock filter is applied here.
+function _collectLeg(report, legIndex) {
+    const vehicle = report ? report.vehicle : null;
+    const stops = [];
+    const indexOf = new Map();
+    const sums = { load: [], unmet: [], board: [], alight: [] };
+    let runs = 0;
+    let any = false;
+    const register = (stopId) => {
+        if (!indexOf.has(stopId)) {
+            indexOf.set(stopId, stops.length);
+            stops.push(stopId);
+            sums.load.push(0);
+            sums.unmet.push(0);
+            sums.board.push(0);
+            sums.alight.push(0);
+        }
+        return indexOf.get(stopId);
+    };
+    for (const departure of (report && report.loads && report.loads.departures) || []) {
+        const shown = displayDeparture(departure, vehicle);
+        const leg = (shown.legs || []).find((l) => l.legIndex === legIndex);
+        if (!leg) continue;
+        let touched = false;
+        for (const stop of leg.stops || []) {
+            const i = register(stop.stopId);
+            const boarded = Number(stop.in) || 0;
+            touched = true;
+            sums.load[i] += Number(stop.onboard) || 0;
+            sums.unmet[i] += Number(stop.unmet) || 0;
+            sums.board[i] += boarded;
+            sums.alight[i] += Number(stop.out) || 0;
+        }
+        if (touched) { runs += 1; any = true; }
+    }
+    return { stops, sums, runs, any };
+}
+
+// The ladder's bands ARE the solver's OD cells for this leg: cells[board][alight] = riders that
+// window's allocation gave the pair. The window's own solve is asked for (see _reportForWindow),
+// so a period's cells are that period's, never a share of the day's.
+function _odPairs(report, legIndex, stops) {
+    const cells = (report && report.odCells && report.odCells[legIndex]) || {};
+    const index = new Map(stops.map((id, i) => [id, i]));
+    const pairs = new Map();
+    for (const from in cells) {
+        const a = index.get(from);
+        if (a == null) continue;
+        const row = cells[from] || {};
+        for (const to in row) {
+            const b = index.get(to);
+            if (b == null || b <= a) continue;
+            const count = Number(row[to]) || 0;
+            if (!(count > 0)) continue;
+            const key = `${a}|${b}`;
+            pairs.set(key, (pairs.get(key) || 0) + count);
+        }
+    }
+    return pairs;
+}
+
+// One window's own solve and capacity report, loaded on demand so this module keeps its import
+// graph. The window is the chart's period choice; state.period is not changed.
+let _allocationMod = null;
+async function _reportForWindow(opKey, routeKey, windowId) {
+    if (!_allocationMod) _allocationMod = await import('./allocation.js');
+    const od = _allocationMod.computeRouteODInPeriod(opKey, routeKey, windowId);
+    if (!od) return null;
+    const rc = await import('./routeCapacity.js');
+    return rc.routeCapacityReport(opKey, routeKey, od);
+}
+
+// Every route's report for one window, for the network-wide stop chart. When the window is the
+// active one the collected reports already describe it; otherwise the same window solve is used,
+// with loadsOnly reports (no fleet or shift pass) because only the loads are drawn. Cached per
+// workspace shape and window.
+const _windowReportCache = new Map();
+const WINDOW_REPORT_CACHE_LIMIT = 4;
+
+async function _reportsForWindow(data, windowId) {
+    const wanted = windowId || 'daily';
+    if (wanted === (state.period || 'daily')) return data.capacityReports;
+    const key = `${dataKey()}|window=${wanted}`;
+    const hit = _windowReportCache.get(key);
+    if (hit) return hit;
+    if (!_allocationMod) _allocationMod = await import('./allocation.js');
+    const rc = await import('./routeCapacity.js');
+    const reports = new Map();
+    for (const route of (data.routes || [])) {
+        if (!route.available) continue;
+        try {
+            const od = _allocationMod.computeRouteODInPeriod(route.opKey, route.routeKey, wanted);
+            const report = od ? rc.buildRouteCapacity(route.opKey, route.routeKey, od, { loadsOnly: true }) : null;
+            if (report && report.available) reports.set(`${route.opKey}||${route.routeKey}`, report);
+        } catch (e) { /* this route has no figures in this window */ }
+    }
+    if (_windowReportCache.size >= WINDOW_REPORT_CACHE_LIMIT) _windowReportCache.clear();
+    _windowReportCache.set(key, reports);
+    return reports;
+}
+
+function _stopLabels(stops) {
+    return stops.map((id) => stopName(id));
+}
+
+function _barChart(inst, labels, values, name, color, yName) {
+    inst.setOption({
+        ..._baseOption(),
+        tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+        xAxis: {
+            type: 'category',
+            data: labels,
+            axisLabel: { rotate: 45, fontSize: 10, interval: 0, hideOverlap: true }
+        },
+        yAxis: { type: 'value', name: yName || name },
+        series: [{ name, type: 'bar', data: values, itemStyle: { color } }]
+    });
+}
+
+function _stackedChart(inst, labels, load, unmet) {
+    inst.setOption({
+        ..._baseOption(),
+        tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+        legend: { data: ['Passengers on board', 'Unmet demand'] },
+        xAxis: {
+            type: 'category',
+            data: labels,
+            axisLabel: { rotate: 45, fontSize: 10, interval: 0, hideOverlap: true }
+        },
+        yAxis: { type: 'value', name: 'Passengers' },
+        series: [
+            { name: 'Passengers on board', type: 'bar', stack: 'total', data: load, itemStyle: { color: '#4c6ef5' } },
+            { name: 'Unmet demand', type: 'bar', stack: 'total', data: unmet, itemStyle: { color: '#e03131' } }
+        ]
+    });
+}
+
+function _ladderChart(inst, stopIds, pairs) {
+    const list = [...pairs.entries()]
+        .map(([key, count]) => {
+            const [from, to] = key.split('|').map(Number);
+            return { from, to, count, length: to - from };
+        })
+        .filter((p) => p.to > p.from && p.count > 0)
+        .sort((a, b) => b.length - a.length || b.count - a.count);
+    if (!list.length) return false;
+    let y = 0;
+    const data = list.map((p) => {
+        const item = {
+            value: [p.from, p.to, y, y + p.count],
+            count: p.count,
+            fromLabel: stopName(stopIds[p.from]),
+            toLabel: stopName(stopIds[p.to]),
+            color: p.length >= 6 ? '#364fc7' : p.length >= 3 ? '#4c6ef5' : '#91a7ff'
+        };
+        y += p.count;
+        return item;
+    });
+    inst.setOption({
+        ..._baseOption(),
+        tooltip: {
+            trigger: 'item',
+            formatter: (p) => {
+                const d = p.data;
+                const riders = Math.round(d.count);
+                const stops = p.data.value[1] - p.data.value[0];
+                return `${escapeHtml(d.fromLabel)} → ${escapeHtml(d.toLabel)}<br>${riders} rider${riders === 1 ? '' : 's'} · trip length ${stops} stop${stops === 1 ? '' : 's'}`;
+            }
+        },
+        grid: { left: 50, right: 30, top: 24, bottom: 70, containLabel: true },
+        xAxis: {
+            type: 'category',
+            data: _stopLabels(stopIds),
+            axisLabel: { rotate: 45, fontSize: 10, interval: 0, hideOverlap: true }
+        },
+        yAxis: {
+            type: 'value',
+            axisLabel: { show: false },
+            splitLine: { show: false }
+        },
+        series: [{
+            type: 'custom',
+            renderItem: (params, api) => {
+                const from = api.value(0);
+                const to = api.value(1);
+                const y0 = api.value(2);
+                const y1 = api.value(3);
+                const p0 = api.coord([from, y0]);
+                const p1 = api.coord([to, y1]);
+                return {
+                    type: 'rect',
+                    shape: {
+                        x: p0[0],
+                        y: p1[1],
+                        width: Math.max(2, p1[0] - p0[0]),
+                        height: Math.max(1, p0[1] - p1[1])
+                    },
+                    style: { fill: (params.data && params.data.color) || '#4c6ef5', stroke: '#ffffff', lineWidth: 0.5 }
+                };
+            },
+            data
+        }]
+    });
+    return true;
+}
+
+function _stopHourly(reports, stopId) {
+    const board = new Array(24).fill(0);
+    const alight = new Array(24).fill(0);
+    const unmet = new Array(24).fill(0);
+    const buses = new Array(24).fill(0);
+    for (const report of reports.values()) {
+        for (const departure of (report.loads && report.loads.departures) || []) {
+            const shown = displayDeparture(departure, report.vehicle);
+            for (const leg of shown.legs || []) {
+                for (const stop of leg.stops || []) {
+                    if (stop.stopId !== stopId) continue;
+                    const minute = Number(stop.minute);
+                    if (!Number.isFinite(minute)) continue;
+                    const h = Math.floor((((minute % 1440) + 1440) % 1440) / 60);
+                    board[h] += Number(stop.in) || 0;
+                    alight[h] += Number(stop.out) || 0;
+                    unmet[h] += Number(stop.unmet) || 0;
+                    buses[h] += 1;
+                }
+            }
+        }
+    }
+    return { board, alight, unmet, buses };
+}
+
+function _chartStops(data) {
+    const seen = new Map();
+    const add = (id, name) => {
+        if (!id || seen.has(id)) return;
+        seen.set(id, name || stopName(id));
+    };
+    for (const row of data.stops || []) add(row.stopId, row.name);
+    for (const row of data.records || []) add(row.stopId, row.stopName);
+    for (const report of data.capacityReports.values()) {
+        for (const departure of (report.loads && report.loads.departures) || []) {
+            for (const leg of departure.legs || []) {
+                for (const stop of leg.stops || []) add(stop.stopId);
+            }
+        }
+    }
+    return [...seen.entries()].map(([id, name]) => ({ id, name }));
+}
+
+function _ensureStopList(data) {
+    const input = document.getElementById('chartStopSearch');
+    const list = document.getElementById('chartStopList');
+    if (!input || !list) return [];
+    const stops = _chartStops(data);
+    const sig = stops.map((s) => `${s.id}|${s.name}`).join('~');
+    if (list.dataset.sig !== sig) {
+        list.innerHTML = stops.map((s) => `<option value="${escapeHtml(s.name)}"></option>`).join('');
+        list.dataset.sig = sig;
+    }
+    return stops;
+}
+
+function _findStop(stops, text) {
+    const wanted = String(text || '').trim().toLowerCase();
+    if (!wanted) return null;
+    return stops.find((s) => s.name.toLowerCase() === wanted)
+        || stops.find((s) => s.id.toLowerCase() === wanted)
+        || stops.find((s) => s.name.toLowerCase().startsWith(wanted))
+        || null;
+}
+
+function _showOutput(show) {
+    const host = document.getElementById('chartOutput');
+    if (host) host.style.display = show ? 'block' : 'none';
+    const print = document.getElementById('chartPrintBtn');
+    if (print) print.style.display = show ? 'inline-block' : 'none';
+}
+
+// Print ONLY the chart that is on screen: the image is exported from the live ECharts
+// instance and written into a clean window, so the app, the sidebar and the tab bar are
+// not part of the page the browser prints.
+function printChart() {
+    const inst = _chartInstances.get('chartOutput');
+    if (!inst) { _setStatus('Ask for a chart first.'); return; }
+    let image = '';
+    try { image = inst.getDataURL({ type: 'png', pixelRatio: 2, backgroundColor: '#ffffff' }); } catch (e) { image = ''; }
+    if (!image) { window.alert('This browser could not export the chart image.'); return; }
+    const caption = String(document.getElementById('chartsStatus')?.textContent || 'Chart').trim();
+    const win = window.open('', '_blank', 'width=1100,height=800');
+    if (!win) { window.alert('The browser blocked the print window. Allow pop-ups for this page and try again.'); return; }
+    win.document.open();
+    win.document.write('<!doctype html><html><head><meta charset="utf-8"><title>' + escapeHtml(caption) + '</title>'
+        + '<style>'
+        + 'body{font:12px -apple-system,Segoe UI,sans-serif;margin:16px;color:#212529;}'
+        + 'p{margin:0 0 10px;line-height:1.4;}'
+        + 'img{max-width:100%;height:auto;border:1px solid #dee2e6;border-radius:6px;}'
+        + '@page{margin:12mm;}'
+        + '</style></head><body>'
+        + '<p>' + escapeHtml(caption) + '</p>'
+        + '<img src="' + image + '" alt="Chart">'
+        + '</body></html>');
+    win.document.close();
+    const go = () => { try { win.focus(); win.print(); } catch (e) { /* the window is gone */ } };
+    const img = win.document.querySelector('img');
+    if (img && !img.complete) img.addEventListener('load', go);
+    else setTimeout(go, 150);
 }
 
 export async function renderCharts(chartId) {
     const echarts = _echarts();
     if (!echarts) { _setStatus('ECharts is not loaded.'); return; }
 
-    _setStatus('Building charts from the same collectors as the tables…');
+    _setStatus('Building the chart from the same collectors as the tables…');
     let data;
     try { data = await collectAnswerData(); } catch (e) { _setStatus('Could not collect data: ' + (e && e.message)); return; }
     if (!data || !data.ready) { _setStatus(data && data.reason ? data.reason : 'No data available.'); return; }
 
-    const allRoutes = (data.routes || []).filter((r) => r.available);
-    // Route key from selector (if available)
-    const rk = (typeof document !== 'undefined' && document.getElementById('chartRouteSelect'))
-        ? document.getElementById('chartRouteSelect').value : '';
-    // Daily/Hourly mode from selector, default daily
-    const modeEl = (typeof document !== 'undefined' && document.getElementById('chartModeSelect'))
-        ? document.getElementById('chartModeSelect').value : '';
-    const isHourly = modeEl === 'hourly' || chartId === 'chartBoardingsHourly' || chartId === 'chartAlightingsHourly';
-    // rk is now the full opKey||routeKey from the selector (or empty for all routes)
-    const routes = rk ? allRoutes.filter((r) => r.opKey+'||'+r.routeKey === rk) : allRoutes;
-    const allRecords = data.records || [];
-    // Filter records by full key when rk is set, preventing same-named routes from mixing
-    const records = rk ? allRecords.filter((r) => r.opKey+'||'+r.routeKey === rk) : allRecords;
-    const hours = Array.from({length:24}, (_,i)=> String(i).padStart(2,'0'));
-    const byHour = (field) => { const a = new Array(24).fill(0); for (const r of records) { const h = Number(r.hour); if (Number.isInteger(h) && h>=0 && h<24) a[h] += Number(r[field])||0; } return a; };
+    _chartCache = data;
+    _ensureChartSelectors(data);
+    const period = _chartPeriod();
+    const routeSel = document.getElementById('chartRouteSelect');
+    const legSel = document.getElementById('chartLegSelect');
+    const key = routeSel ? routeSel.value : '';
+    const opKey = key ? key.split('||')[0] : '';
+    const routeKey = key ? key.split('||')[1] : '';
 
-    // 1. Riders by route (horizontal bar)
-    if (chartId === 'chartRiders') {
-        const id = 'chartRiders';
-        _disposeChart(id);
-        const inst = _initChart(id);
-        if (inst) {
-            const sorted = [...routes].sort((a, b) => (b.riders || 0) - (a.riders || 0));
-            inst.setOption({
-                ..._baseOption(),
-                tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
-                xAxis: { type: 'value', name: 'Riders' },
-                yAxis: { type: 'category', data: sorted.map((r) => r.routeKey), axisLabel: { fontSize: 11 } },
-                series: [{ type: 'bar', data: sorted.map((r) => r.riders || 0), itemStyle: { color: '#4c6ef5' } }]
-            });
+    if (chartId !== 'stopHours') {
+        if (!key) { _setStatus('This workspace has no solved route to chart.'); return; }
+        const legIndex = Number(legSel ? legSel.value : 0);
+        if (!Number.isInteger(legIndex) || legSel.value === '') { _setStatus('Pick a leg first.'); return; }
+        // The chart's period is its OWN solve: a period's OD cells are that period's allocation.
+        _setStatus(`Building the ${_periodLabel(period)} figures…`);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        const wanted = period ? period.id : 'daily';
+        let report = null;
+        try { report = await _reportForWindow(opKey, routeKey, wanted); } catch (e) { report = null; }
+        // Only the ACTIVE window may fall back to the collected report: it is the same solve.
+        // A period that could not be solved must say so, never quietly draw the current window.
+        if ((!report || !report.available) && wanted === (state.period || 'daily')) {
+            report = data.capacityReports.get(key);
         }
+        if (!report || !report.available) {
+            _setStatus(`Route ${routeKey} has no figures in ${_periodLabel(period)}.`);
+            _showOutput(false);
+            return;
+        }
+        const collected = _collectLeg(report, legIndex);
+        if (!collected.any) { _setStatus(`No calls on leg ${legIndex + 1} of route ${routeKey} in ${_periodLabel(period)}.`); _showOutput(false); return; }
+        const labels = _stopLabels(collected.stops);
+        const where = `Route ${routeKey} (${opKey}) · Leg ${legIndex + 1} · ${_periodLabel(period)} · ${collected.runs} departure${collected.runs === 1 ? '' : 's'}`;
+        _showOutput(true);
+        _disposeChart('chartOutput');
+        const inst = _initChart('chartOutput');
+        if (!inst) return;
+
+        if (chartId === 'loadProfile') {
+            _barChart(inst, labels, collected.sums.load, 'Passengers on board', '#4c6ef5', 'Passengers');
+            _setStatus(`${where} — passengers on board leaving each stop (sum over departures).`);
+        } else if (chartId === 'unmetProfile') {
+            _barChart(inst, labels, collected.sums.unmet, 'Unmet demand', '#e03131', 'Passengers left behind');
+            _setStatus(`${where} — passengers left behind at each stop (sum over departures).`);
+        } else if (chartId === 'loadUnmet') {
+            _stackedChart(inst, labels, collected.sums.load, collected.sums.unmet);
+            _setStatus(`${where} — load with unmet demand stacked on top (red).`);
+        } else if (chartId === 'boardings') {
+            _barChart(inst, labels, collected.sums.board, 'Boardings', '#20c997', 'Passengers');
+            _setStatus(`${where} — boardings at each stop (sum over departures).`);
+        } else if (chartId === 'alightings') {
+            _barChart(inst, labels, collected.sums.alight, 'Alightings', '#d63031', 'Passengers');
+            _setStatus(`${where} — alightings at each stop (sum over departures).`);
+        } else if (chartId === 'tripLadder') {
+            const pairs = _odPairs(report, legIndex, collected.stops);
+            const ok = _ladderChart(inst, collected.stops, pairs);
+            if (!ok) { _setStatus(`${where} — the solver allocated no board-to-alight pair on this leg.`); _showOutput(false); return; }
+            _setStatus(`${where} — one band per OD cell of this leg in the ${_periodLabel(period)} solve (board stop → alight stop), `
+                + 'its thickness is the riders the solver allocated to that pair; longest trips nearest the axis.');
+        } else {
+            _setStatus('Unknown chart.');
+        }
+        return;
     }
 
-    // 2. Load factor by route (horizontal bar, colored by level)
-    if (chartId === 'chartLoadFactor') {
-        const id = 'chartLoadFactor';
-        _disposeChart(id);
-        const inst = _initChart(id);
-        if (inst) {
-            const sorted = [...routes].sort((a, b) => (b.loadFactor || 0) - (a.loadFactor || 0));
-            const colors = sorted.map((r) => {
-                const lf = r.loadFactor || 0;
-                if (lf >= 1.0) return '#fa5252';
-                if (lf >= 0.85) return '#fd7e14';
-                if (lf >= 0.6) return '#fab005';
-                return '#40c057';
-            });
-            inst.setOption({
-                ..._baseOption(),
-                tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
-                xAxis: { type: 'value', name: 'Load factor', max: 1.2 },
-                yAxis: { type: 'category', data: sorted.map((r) => r.routeKey), axisLabel: { fontSize: 11 } },
-                series: [{ type: 'bar', data: sorted.map((r, i) => ({ value: r.loadFactor || 0, itemStyle: { color: colors[i] } })) }]
-            });
-        }
+    // 7. One stop, by hour, over the whole solved window.
+    const stops = _ensureStopList(data);
+    const input = document.getElementById('chartStopSearch');
+    const stop = _findStop(stops, input ? input.value : '');
+    if (!stop) {
+        _setStatus('Type a stop name in the Stop field, then ask for the by-hour chart.');
+        _showOutput(false);
+        return;
     }
-
-    // 3. Unmet demand by route (horizontal bar)
-    if (chartId === 'chartUnmet') {
-        const id = 'chartUnmet';
-        _disposeChart(id);
-        const inst = _initChart(id);
-        if (inst) {
-            const withUnmet = routes.filter((r) => (r.unmet || 0) > 0).sort((a, b) => (b.unmet || 0) - (a.unmet || 0));
-            inst.setOption({
-                ..._baseOption(),
-                tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
-                xAxis: { type: 'value', name: 'Unmet' },
-                yAxis: { type: 'category', data: withUnmet.map((r) => r.routeKey), axisLabel: { fontSize: 11 } },
-                series: [{ type: 'bar', data: withUnmet.map((r) => r.unmet || 0), itemStyle: { color: '#e03131' } }]
-            });
-        }
+    _setStatus(`Building the ${_periodLabel(period)} figures…`);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    let reports;
+    try {
+        reports = await _reportsForWindow(data, period ? period.id : 'daily');
+    } catch (e) {
+        _setStatus(`Could not build the ${_periodLabel(period)} figures: ${e?.message || e}`);
+        _showOutput(false);
+        return;
     }
-
-    // 4. Boardings by stop (vertical bar, top 20) — or by hour when Hourly is chosen
-    if (chartId === 'chartBoardings' || chartId === 'chartBoardingsHourly') {
-        const id = chartId === 'chartBoardingsHourly' ? 'chartBoardingsHourly' : 'chartBoardings';
-        _disposeChart(id);
-        const inst = _initChart(id);
-        if (inst && isHourly) {
-            inst.setOption({ ..._baseOption(), tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
-                xAxis: { type: 'category', data: hours, axisLabel: { fontSize: 10 } }, yAxis: { type: 'value', name: 'Boardings' },
-                series: [{ type:'bar', data: byHour('in'), itemStyle:{color:'#20c997'} }] });
-        } else if (inst) {
-            // Daily mode: keep stops in route order when a single route is selected,
-            // otherwise use aggregateStops (sorts by boards desc) for all routes.
-            let seen = new Set();
-            let ordered = [];
-            let top;
-            if (rk && routes.length === 1) {
-                // Single route: take first 20 unique stops in route order from records
-                for (const r of records) {
-                    if (!seen.has(r.stopId)) {
-                        seen.add(r.stopId);
-                        ordered.push({ name: r.stopName || r.stopId, stopId: r.stopId, boardings: r.in || 0 });
-                    }
-                    if (ordered.length >= 20) break;
-                }
-                top = ordered;
-            } else {
-                const agg = (typeof aggregateStops === 'function') ? aggregateStops(records) : [];
-                top = (agg || []).slice(0, 20);
-            }
-            inst.setOption({
-                ..._baseOption(),
-                tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
-                xAxis: { type: 'category', data: top.map((s) => s.name || s.stopId), axisLabel: { rotate: 45, fontSize: 10 } },
-                yAxis: { type: 'value', name: 'Boardings' },
-                series: [{ type: 'bar', data: top.map((s) => s.boardings || 0), itemStyle: { color: '#20c997' } }]
-            });
-        }
+    if (!reports || !reports.size) {
+        _setStatus(`No route has figures in ${_periodLabel(period)}.`);
+        _showOutput(false);
+        return;
     }
-
-    // 4b. Alightings by stop (top 20 by alightings) — or by hour when Hourly is chosen
-    if (chartId === 'chartAlightings' || chartId === 'chartAlightingsHourly') {
-        const id = chartId === 'chartAlightingsHourly' ? 'chartAlightingsHourly' : 'chartAlightings'; _disposeChart(id); const inst = _initChart(id);
-        if (inst && isHourly) {
-            inst.setOption({ ..._baseOption(), tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
-                xAxis: { type: 'category', data: hours, axisLabel: { fontSize: 10 } }, yAxis: { type: 'value', name: 'Alightings' },
-                series: [{ type:'bar', data: byHour('out'), itemStyle:{color:'#d63031'} }] });
-        } else if (inst) {
-            // Daily mode: keep stops in route order when a single route is selected,
-            // otherwise use aggregateStops sorted by alightings desc then name for all routes.
-            let seen2 = new Set();
-            let ordered2 = [];
-            let top;
-            if (rk && routes.length === 1) {
-                // Single route: take first 20 unique stops in route order from records
-                for (const r of records) {
-                    if (!seen2.has(r.stopId)) {
-                        seen2.add(r.stopId);
-                        ordered2.push({ name: r.stopName || r.stopId, stopId: r.stopId, alightings: r.out || 0 });
-                    }
-                    if (ordered2.length >= 20) break;
-                }
-                top = ordered2;
-            } else {
-                const agg = (typeof aggregateStops === 'function') ? aggregateStops(records) : [];
-                top = [...(agg||[])].sort((a,b)=> b.alightings-a.alightings || String(a.name).localeCompare(String(b.name))).slice(0,20);
-            }
-            inst.setOption({ ..._baseOption(), tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
-                xAxis: { type: 'category', data: top.map((s)=>s.name||s.stopId), axisLabel:{rotate:45,fontSize:10} }, yAxis: { type:'value', name:'Alightings' },
-                series: [{ type:'bar', data: top.map((s)=>s.alightings||0), itemStyle:{color:'#d63031'} }] });
-        }
-    }
-
-    // 4c. Segment load & unmet demand (per route, daily or by hour)
-    if (chartId === 'chartSegmentUnmet') {
-        const id = 'chartSegmentUnmet';
-        _disposeChart(id);
-        const inst = _initChart(id);
-        if (inst && isHourly) {
-            inst.setOption({ ..._baseOption(), tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
-                legend: { data: ['Boardings', 'Alightings', 'Unmet'] },
-                xAxis: { type: 'category', data: hours, axisLabel: { fontSize: 10 } },
-                yAxis: { type: 'value', name: 'Riders' },
-                series: [
-                    { name: 'Boardings', type: 'bar', data: byHour('in'), itemStyle: { color: '#20c997' } },
-                    { name: 'Alightings', type: 'bar', data: byHour('out'), itemStyle: { color: '#d63031' } },
-                    { name: 'Unmet', type: 'bar', data: byHour('unmet'), itemStyle: { color: '#e03131' } }
-                ] });
-        } else if (inst) {
-            // Daily mode: show riders by route
-            const sorted = [...routes].sort((a, b) => (b.riders || 0) - (a.riders || 0));
-            inst.setOption({
-                ..._baseOption(),
-                tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
-                legend: { data: ['Riders', 'Unmet'] },
-                xAxis: { type: 'category', data: sorted.map((r) => r.routeKey), axisLabel: { fontSize: 10, rotate: 30 } },
-                yAxis: { type: 'value', name: 'Riders' },
-                series: [
-                    { name: 'Riders', type: 'bar', data: sorted.map((r) => r.riders || 0), itemStyle: { color: '#4c6ef5' } },
-                    { name: 'Unmet', type: 'bar', data: sorted.map((r) => r.unmet || 0), itemStyle: { color: '#e03131' } }
-                ]
-            });
-        }
-    }
-
-    // 5. Coverage ladder: anchor / coverage / covered / assigned / observed
-    if (chartId === 'chartCoverage') {
-        const id = 'chartCoverage';
-        _disposeChart(id);
-        const inst = _initChart(id);
-        if (inst) {
-            const snap = (typeof window?._getDiagnosticsSnapshot === 'function') ? window._getDiagnosticsSnapshot() : null;
-            const covAll = Number(snap?.totalTrips) || 0;
-            const summary = snap?.summary || {};
-            const covered = Number(summary.totalServed) || 0;
-            const assigned = Number(snap?.assignedTotal) || 0;
-            const observed = Number(snap?.observedTotal) || 0;
-            const anchorCentral = (Number(snap?.modelPopulation) || 0) * 2.0;
-            const labels = ['Coverage potential', 'Covered demand', 'Assigned boardings', 'Observed boardings', 'Anchor (central)'];
-            const values = [covAll, covered, assigned, observed, anchorCentral];
-            const colors = ['#748ffc', '#4c6ef5', '#20c997', '#fab005', '#868e96'];
-            inst.setOption({
-                ..._baseOption(),
-                tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
-                xAxis: { type: 'category', data: labels, axisLabel: { rotate: 20, fontSize: 10 } },
-                yAxis: { type: 'value', name: 'Trips / index' },
-                series: [{ type: 'bar', data: values.map((v, i) => ({ value: v, itemStyle: { color: colors[i] } })) }]
-            });
-        }
-    }
-
-    // 6. Mutual correspondence: scatter of outbound vs inbound per zone pair
-    if (chartId === 'chartMutual') {
-        const id = 'chartMutual';
-        _disposeChart(id);
-        const inst = _initChart(id);
-        if (inst) {
-            let wiring = null;
-            let trade = null;
-            let zoneCount = 0;
-            try {
-                const mods = await placeModules();
-                const places = mods.places.computePlaces() || [];
-                if (mods.wiring.isDemandModelEnabled()) {
-                    wiring = mods.wiring.getDemandPlaceOD({ places });
-                }
-                if (wiring && wiring.ready) {
-                    const periodId = state.period && state.period !== 'daily' ? state.period : null;
-                    trade = mods.layer.placeTradeFlows(wiring, periodId);
-                    zoneCount = (wiring && wiring.stats && wiring.stats.zoneCount) || 0;
-                }
-            } catch (_) { wiring = null; }
-            if (!wiring || !wiring.ready || !trade || zoneCount === 0) {
-                _setStatus('Demand model not ready for mutual correspondence.');
-                return;
-            }
-            // Build each zone pair once (outbound vs inbound). trade is Map<placeId, {toursOut, toursIn}>.
-            // We iterate zi < partnerIdx to avoid double-counting the swapped pair.
-            const pairs = [];
-            for (let zi = 0; zi < zoneCount; zi++) {
-                for (let pi = zi + 1; pi < zoneCount; pi++) {
-                    const flowsI = partnerZoneFlows(wiring, zi, null);
-                    const flowsPi = partnerZoneFlows(wiring, pi, null);
-                    const outI = (flowsI?.flows?.get(pi)?.out || 0);
-                    const inI = (flowsI?.flows?.get(pi)?.in || 0);
-                    const outP = (flowsPi?.flows?.get(zi)?.out || 0);
-                    const inP = (flowsPi?.flows?.get(zi)?.in || 0);
-                    if (outI > 0 && inI > 0) {
-                        pairs.push({ x: outI, y: inI });
-                    }
-                    if (outP > 0 && inP > 0) {
-                        pairs.push({ x: outP, y: inP });
-                    }
-                }
-            }
-            if (pairs.length === 0) {
-                _setStatus('No zone pairs with mutual trips.');
-                return;
-            }
-            inst.setOption({
-                ..._baseOption(),
-                tooltip: { trigger: 'item', formatter: (p) => `Out: ${Math.round(p.value[0])} In: ${Math.round(p.value[1])}` },
-                xAxis: { type: 'value', name: 'Outbound trips' },
-                yAxis: { type: 'value', name: 'Inbound trips' },
-                series: [{ type: 'scatter', symbol: 'circle', data: pairs.map(p => [p.x, p.y]), symbolSize: 8, itemStyle: { color: '#748ffc' } }]
-            });
-        }
-    }
-
-    _setStatus('Charts built from collectAnswerData() — same collector as the tables. Uncalibrated: demand model not calibrated.');
+    const hourly = _stopHourly(reports, stop.id);
+    const hours = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0'));
+    _showOutput(true);
+    _disposeChart('chartOutput');
+    const inst = _initChart('chartOutput');
+    if (!inst) return;
+    inst.setOption({
+        ..._baseOption(),
+        tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+        legend: { data: ['Boardings', 'Alightings', 'Unmet', 'Buses through'] },
+        xAxis: { type: 'category', data: hours, axisLabel: { fontSize: 10 } },
+        yAxis: [
+            { type: 'value', name: 'Passengers' },
+            { type: 'value', name: 'Buses', splitLine: { show: false } }
+        ],
+        series: [
+            { name: 'Boardings', type: 'bar', data: hourly.board, itemStyle: { color: '#20c997' } },
+            { name: 'Alightings', type: 'bar', data: hourly.alight, itemStyle: { color: '#d63031' } },
+            { name: 'Unmet', type: 'bar', data: hourly.unmet, itemStyle: { color: '#e03131' } },
+            { name: 'Buses through', type: 'line', yAxisIndex: 1, data: hourly.buses, itemStyle: { color: '#868e96' }, symbolSize: 5 }
+        ]
+    });
+    _setStatus(`Stop ${stop.name} (${stop.id}) · ${_periodLabel(period)} solve — boardings, alightings, unmet demand and buses through, by clock hour.`);
 }
 
-// Print charts: print the whole page (charts are part of the Stats tab).
-// Chart request UI
 function requestChart(id) {
-    if (typeof window.renderCharts === 'function') {
-        renderCharts(id).then(() => {
-            _setStatus('Chart ' + id + ' built from collectAnswerData()');
-        }).catch((e) => console.error('Chart render failed:', e));
-    }
+    if (typeof window === 'undefined') return;
+    renderCharts(id).catch((e) => {
+        console.error('Chart render failed:', e);
+        _setStatus('The chart could not be built: ' + (e && e.message ? e.message : e));
+    });
 }
+
+function chartRouteChanged() {
+    if (_chartCache) _populateChartLegs(_chartCache);
+}
+
 function printCharts() {
     if (typeof window.print === 'function') window.print();
 }
 
-// Wire chart buttons in initTabs via a deferred hook.
+if (typeof document !== 'undefined') {
+    document.getElementById('chartPrintBtn')?.addEventListener('click', printChart);
+}
+
 if (typeof window !== 'undefined') {
     window.renderCharts = renderCharts;
     window.printCharts = printCharts;
+    window.printChart = printChart;
     window.requestChart = requestChart;
+    window.chartRouteChanged = chartRouteChanged;
     window.addEventListener('resize', () => {
         for (const inst of _chartInstances.values()) { try { inst.resize(); } catch (_) {} }
     });

@@ -352,6 +352,11 @@ export function buildRouteCapacity(opKey, routeKey, od, options = {}) {
         }
         return out;
     });
+    // The same cells keyed by the solver's leg INDEX, for a reader that starts from a leg (the
+    // trip-ladder chart). This is a pass-through of the solver's allocated pairs, not a second
+    // matrix: the values are the very cells perDepartureLoads() was handed.
+    const cellByLeg = {};
+    od.legs.forEach((leg, position) => { cellByLeg[leg.index] = cellMatrix[position] || {}; });
     // schema 22: od.departureMinutes are SLOTS at the route's first stop. Resolve each slot to the
     // run it names and then to its numeric start/end position in the track's own stop list, so a
     // run is credited only between them. No span anywhere -> null inputs and the old arithmetic.
@@ -392,6 +397,8 @@ export function buildRouteCapacity(opKey, routeKey, od, options = {}) {
             capacityPerRun: capacity.perRun,
             capacityWindow: capacity.places,
             loads,
+            odCells: cellByLeg,
+            window: describeWindow(window, od.windowLabel !== undefined ? od.windowLabel : currentPeriodLabel()),
             expanded,
             path,
             profile,
@@ -434,7 +441,9 @@ export function buildRouteCapacity(opKey, routeKey, od, options = {}) {
     return {
         available: true,
         routeKey,
-        window: describeWindow(window, currentPeriodLabel()),
+        // An od solved for a named window carries that window's own label; only an od with no
+        // label (the ordinary active-window path) reads the selector.
+        window: describeWindow(window, od.windowLabel !== undefined ? od.windowLabel : currentPeriodLabel()),
         service: {
             mode: spec.mode,
             source,
@@ -457,6 +466,9 @@ export function buildRouteCapacity(opKey, routeKey, od, options = {}) {
         capacityPerRun: capacity.perRun,
         capacityWindow: capacity.places,
         loads,
+        // Per leg, board stop -> alight stop -> riders the solver allocated to that pair in this
+        // window. Only pairs inside one leg and in travel order are kept.
+        odCells: cellByLeg,
         segments: segmentLoadSummary(od, loads, vehicle),
         fleet: {
             vehicles: fleet.vehicles,

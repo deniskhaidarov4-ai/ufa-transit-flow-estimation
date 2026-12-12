@@ -1573,7 +1573,12 @@ export function getProposedMaximalDemand(op, rte) {
 }
 
 export function computeRouteOD(op, rte, view = 'allocated') {
-    const base = getAllocationResult(op, rte);
+    return routeODFromBase(getAllocationResult(op, rte), view);
+}
+
+// The shape every caller reads, built from ONE solver entry. Shared by the active window and by
+// a named period, so the two cannot produce different shapes.
+function routeODFromBase(base, view = 'allocated') {
     if (!base) {
         return { orderedIds: [], segments: [], flowByOD: {}, segmentLoads: [], totalBoardings: 0, totalBoardingsFloat: 0, legs: [], bestAlloc: {}, bestRaw: {}, allocFloat: {}, rawFloat: {}, placeOfStop: {}, stopLeg: {}, servedPlacePairs: new Set(), category: null };
     }
@@ -1626,6 +1631,60 @@ export function computeRouteOD(op, rte, view = 'allocated') {
         stopBoardings: base.stopBoardings || {},
         stopAlightings: base.stopAlightings || {},
     };
+}
+
+// ── A named window's own solve, without moving the period selector ─────────────────
+// Every period is a SEPARATE solve with its own volume matrix (getPeriodAllocations relies on
+// exactly this), so a period's OD cells are that period's own allocation, not a share of the
+// day's. The chart asks for a window here; state.period is not touched.
+const _routeWindowCache = new Map();
+const ROUTE_WINDOW_CACHE_LIMIT = 4;
+
+function perRouteForWindow(id) {
+    const sig = `${computeAllocationSig()}|window=${id}`;
+    const hit = _routeWindowCache.get(sig);
+    if (hit) return hit;
+    let solved = null;
+    if (id === 'daily') {
+        solved = { perRoute: computeAllAllocations(null, { ignorePeriod: true }).perRoute, label: null };
+    } else if (isDemandModelEnabled()) {
+        const demand = getDemandPlaceOD({ places: computePlaces() });
+        const period = demand.ready && Array.isArray(demand.periods)
+            ? demand.periods.find(p => p.id === id) : null;
+        if (period) {
+            const fromMin = Number(period.from);
+            const toMin = Number(period.to);
+            const lengthMin = Number.isFinite(fromMin) && Number.isFinite(toMin)
+                ? (((toMin - fromMin) % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY || MINUTES_PER_DAY
+                : MINUTES_PER_DAY;
+            const waitWindow = Number.isFinite(fromMin) ? { startMin: fromMin, lengthMin } : null;
+            solved = {
+                perRoute: computeAllAllocations(period.matrix, { waitWindow }).perRoute,
+                label: period.label || id
+            };
+        }
+    }
+    if (!solved) return null;
+    if (_routeWindowCache.size >= ROUTE_WINDOW_CACHE_LIMIT) _routeWindowCache.clear();
+    _routeWindowCache.set(sig, solved);
+    return solved;
+}
+
+/**
+ * One route's allocated OD for a named window, WITHOUT switching the app's period selector.
+ * 'daily' is the whole-day solve; a period id is that period's own solve. When the window is
+ * already the active one, the active result is returned, so no second solve is paid for.
+ */
+export function computeRouteODInPeriod(op, rte, periodId) {
+    const id = !periodId || String(periodId) === 'daily' ? 'daily' : String(periodId);
+    if (id === activePeriodId()) return computeRouteOD(op, rte);
+    const solved = perRouteForWindow(id);
+    const od = routeODFromBase(solved ? solved.perRoute[`${op}||${rte}`] : null);
+    // The report labels its window from this, not from the app's selector: the OD here is the
+    // asked-for window, and a label of "Whole day" over a 07:00–10:00 window is the exact bug the
+    // panel already fixed once.
+    od.windowLabel = id === 'daily' ? null : (solved ? solved.label : null);
+    return od;
 }
 
 export { computeLegs };

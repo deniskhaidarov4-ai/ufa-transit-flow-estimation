@@ -48,9 +48,9 @@ function plural(n, one, many) { return `${n} ${n === 1 ? one : many}`; }
 // resolved service and — for a fleet-derived service — the cycle that turns a bus count into a
 // departure list. `departures` is the SAME expansion validateObservation uses, so the modal cannot
 // offer a time the check would then refuse.
-function routeContext() {
-    const opKey = state.activeOperatorName;
-    const routeKey = state.activeRouteName;
+function routeContext(selection = {}) {
+    const opKey = selection.opKey || state.activeOperatorName;
+    const routeKey = selection.routeKey || state.activeRouteName;
     const route = (opKey && routeKey && state.operators && state.operators[opKey]
         && state.operators[opKey].routes && state.operators[opKey].routes[routeKey]) || null;
     if (!route) return null;
@@ -182,7 +182,7 @@ function renderObservations(draft, context) {
  * buttons run, so a check can exercise the refusals without simulating typing.
  */
 export function openObservationEditor(options = {}) {
-    const context = routeContext();
+    const context = routeContext(options);
     if (!context) {
         alert('Open a route first: observations are recorded per route.');
         return null;
@@ -312,6 +312,7 @@ export function openObservationEditor(options = {}) {
         }
         state.observations = next;
         saveWorkspace();
+        try { if (typeof options.onSaved === 'function') options.onSaved(); } catch (e) { console.error('Observed loads saved, but the view did not refresh:', e); }
         return null;
     }
 

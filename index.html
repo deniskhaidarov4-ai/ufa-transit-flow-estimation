@@ -715,50 +715,34 @@
                         </div>
                     </div>
 
-                    <!-- Wave 14: ECharts views as a subview, not a foldable panel -->
+                    <!-- Charts: requested one at a time from the collectors the tables read. -->
                     <div class="subview-panel" data-subview="charts" role="tabpanel" aria-label="Charts" aria-hidden="true">
                         <header class="view-head" style="margin-top:0;">
-                            <div id="chartsMeta" class="view-note">Loading charts...</div>
-                            <button id="chartsPrintBtn" class="mini-btn">&#128424; Print</button>
+                            <div id="chartsMeta" class="view-note">Pick a route, a leg and a period, then choose one chart. Nothing is drawn until you ask for it.</div>
                         </header>
-                        <div id="chartsHost" class="view-note"></div>
-                    <div id="chartsStatus" class="view-note"></div>
-                        <div class="chart-block"><div class="chart-title">Riders by route <span class="prov-badge prov-uncalibrated" title="Demand model is not calibrated (Phase 3/4).">uncalibrated</span></div><div id="chartRiders" class="chart-host"></div></div>
-                        <div class="chart-block"><div class="chart-title">Load factor by route <span class="prov-badge prov-uncalibrated" title="Demand model is not calibrated (Phase 3/4).">uncalibrated</span></div><div id="chartLoadFactor" class="chart-host"></div></div>
-                        <div class="chart-block"><div class="chart-title">Unmet demand by route <span class="prov-badge prov-uncalibrated" title="Demand model is not calibrated (Phase 3/4).">uncalibrated</span></div><div id="chartUnmet" class="chart-host"></div></div>
-                        <div class="chart-block"><div class="chart-title">Boardings by stop of route (top 20) / by hour <span class="prov-badge prov-uncalibrated" title="Demand model is not calibrated (Phase 3/4).">uncalibrated</span></div><div id="chartBoardings" class="chart-host"></div></div>
-                        <div class="chart-block"><div class="chart-title">Alightings by stop of route (top 20) / by hour <span class="prov-badge prov-uncalibrated" title="Demand model is not calibrated (Phase 3/4).">uncalibrated</span></div><div id="chartAlightings" class="chart-host"></div></div>
-                        <div class="chart-block"><div class="chart-title">Boardings by hour <span class="prov-badge prov-uncalibrated" title="Demand model is not calibrated (Phase 3/4).">uncalibrated</span></div><div id="chartBoardingsHourly" class="chart-host"></div></div>
-                        <div class="chart-block"><div class="chart-title">Alightings by hour <span class="prov-badge prov-uncalibrated" title="Demand model is not calibrated (Phase 3/4).">uncalibrated</span></div><div id="chartAlightingsHourly" class="chart-host"></div></div>
-                        <div class="chart-block"><div class="chart-title">Segment load & unmet demand (per route, daily or by hour) <span class="prov-badge prov-uncalibrated" title="Demand model is not calibrated (Phase 3/4).">uncalibrated</span></div><div id="chartSegmentUnmet" class="chart-host"></div></div>
-                        <div class="chart-block"><div class="chart-title">Coverage ladder <span class="prov-badge prov-uncalibrated" title="Demand model is not calibrated (Phase 3/4).">uncalibrated</span></div><div id="chartCoverage" class="chart-host"></div></div>
-                        <div class="chart-block"><div class="chart-title">Mutual correspondence <span class="prov-badge prov-uncalibrated" title="Outbound vs inbound demand per zone pair">uncalibrated</span></div><div id="chartMutual" class="chart-host"></div></div>
-                        <div class="chart-requests" style="margin-top:12px;"></div>
-                        <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">
-                            <label style="font-size:12px;font-weight:bold;">Route</label>
-                            <select id="chartRouteSelect" style="flex:1;min-width:140px;"><option value="">All routes</option></select>
-                            <label style="font-size:12px;font-weight:bold;">Period</label>
-                            <select id="chartModeSelect" style="flex:1;min-width:110px;">
-                                <option value="daily">Daily (whole period)</option>
-                                <option value="hourly">Hourly (by clock hour)</option>
-                            </select>
-                            <label style="font-size:12px;font-weight:bold;">Chart type (segment)</label>
-                            <select id="chartTypeSelect" style="flex:1;min-width:140px;">
-                                <option value="segmentLoad">Segment load</option>
-                                <option value="unmetDemand">Unmet demand</option>
-                                <option value="segmentAndUnmet">Segment load & unmet</option>
-                            </select>
+                        <div class="charts-controls">
+                            <label>Route<select id="chartRouteSelect" onchange="chartRouteChanged()"></select></label>
+                            <label>Leg<select id="chartLegSelect"></select></label>
+                            <label>Period<select id="chartPeriodSelect"></select></label>
                         </div>
-                        <button id="requestSegmentUnmetBtn" class="action-btn secondary small" style="width:100%;margin-top:6px;" onclick="requestChart('chartSegmentUnmet')">Segment load & unmet (per route)</button>
-                        <button id="requestRidersBtn" class="action-btn secondary small" style="width:100%;margin-top:6px;" onclick="requestChart('chartRiders')">Riders by route</button>
-                        <button id="requestLoadFactorBtn" class="action-btn secondary small" style="width:100%;margin-top:6px;" onclick="requestChart('chartLoadFactor')">Load factor by route</button>
-                        <button id="requestUnmetBtn" class="action-btn secondary small" style="width:100%;margin-top:6px;" onclick="requestChart('chartUnmet')">Unmet demand by route</button>
-                        <button id="requestBoardingsBtn" class="action-btn secondary small" style="width:100%;margin-top:6px;" onclick="requestChart('chartBoardings')">Boardings by stop of route (top 20) / by hour</button>
-                        <button id="requestAlightingsBtn" class="action-btn secondary small" style="width:100%;margin-top:6px;" onclick="requestChart('chartAlightings')">Alightings by stop of route (top 20) / by hour</button>
-                        <button id="requestBoardingsHourlyBtn" class="action-btn secondary small" style="width:100%;margin-top:6px;" onclick="requestChart('chartBoardingsHourly')">Boardings by hour</button>
-                        <button id="requestAlightingsHourlyBtn" class="action-btn secondary small" style="width:100%;margin-top:6px;" onclick="requestChart('chartAlightingsHourly')">Alightings by hour</button>
-                        <button id="requestCoverageBtn" class="action-btn secondary small" style="width:100%;margin-top:6px;" onclick="requestChart('chartCoverage')">Coverage ladder</button>
-                        <button id="requestMutualBtn" class="action-btn secondary small" style="width:100%;margin-top:6px;" onclick="requestChart('chartMutual')">Mutual correspondence</button>
+                        <div class="charts-controls">
+                            <label class="chart-stop-field">Stop (for the by-hour chart)<input id="chartStopSearch" list="chartStopList" placeholder="Type a stop name" autocomplete="off"></label>
+                            <datalist id="chartStopList"></datalist>
+                        </div>
+                        <div class="chart-buttons">
+                            <button class="action-btn secondary small" onclick="requestChart('loadProfile')">1 · Load profile</button>
+                            <button class="action-btn secondary small" onclick="requestChart('unmetProfile')">2 · Unmet demand</button>
+                            <button class="action-btn secondary small" onclick="requestChart('loadUnmet')">3 · Load + unmet</button>
+                            <button class="action-btn secondary small" onclick="requestChart('boardings')">4 · Boardings</button>
+                            <button class="action-btn secondary small" onclick="requestChart('alightings')">5 · Alightings</button>
+                            <button class="action-btn secondary small" onclick="requestChart('tripLadder')">6 · Trip ladder</button>
+                            <button class="action-btn secondary small" onclick="requestChart('stopHours')">7 · Stop by hour</button>
+                        </div>
+                        <div class="chart-output-head">
+                            <div id="chartsStatus" class="view-note" role="status"></div>
+                            <button id="chartPrintBtn" type="button" class="mini-btn" style="display:none;" title="Print this chart only, without the app around it">🖨 Print this chart</button>
+                        </div>
+                        <div id="chartOutput" class="chart-host" style="display:none; min-height:440px;"></div>
                     </div>
 
                 </div>
@@ -908,7 +892,11 @@
                     <div class="subview-panel" data-subview="loads" role="tabpanel" aria-label="Observed loads" aria-hidden="true">
                         <p class="view-note">The department's own counts against this model's projection, route by route. This is validation, not
                             calibration: agreement here does not tune a single number, and a mismatch is reported rather than absorbed.</p>
-                        <p class="hint small" style="margin: 0 0 6px;">Counts are entered from <b>Routes › Capacity &amp; Demand</b>: the 📝 Observed loads control under the departure you are looking at.</p>
+                        <div class="obs-entry">
+                            <label>Route <select id="obsRouteSelect"></select></label>
+                            <button id="obsOpenEditorBtn" type="button" class="action-btn secondary small">📝 Enter or edit observed loads</button>
+                        </div>
+                        <p class="hint small" style="margin: 4px 0 8px;">One row per departure and stop: leg, stop, departure, the department's 1–5 level (5+ means people were left behind), and — when counted — boardings and alightings.</p>
                         <div id="obsValidationHost" class="answers-host"></div>
                     </div>
                 </div>

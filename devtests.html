@@ -5000,13 +5000,15 @@ async function tabShellSuites() {
         assert(!productDoc.querySelector('#calibrationModal.modal-overlay, #globalCalibrationModal.modal-overlay'),
             'a calibration overlay survives in the page');
         assert(productDoc.getElementById('closeGlobalCalibrationBtn'), 'the ridership preview cannot be reverted');
-        // The sidebar button that used to open the observation editor is gone with the other eight; the
-        // editor is still reachable from each departure in the capacity table, so the pin asserts that
-        // entry point exists rather than a button nobody has.
+        // The sidebar button that used to open the observation editor is gone with the other eight, and
+        // the entry point moved out of Routes › Capacity into this view: the route choice and the button
+        // into the same modal editor live here now.
         assert(!productDoc.getElementById('openObservedLoadsBtn'), 'the removed sidebar button is still in the page');
         assert(/Observed loads/i.test(stage.querySelector('#tabPanel-calibration').textContent),
             'Observed loads no longer names where the editor is entered');
         assert(stage.querySelector('#obsValidationHost'), 'Observed loads has no read-out host');
+        assert(stage.querySelector('#tabPanel-calibration #obsRouteSelect'), 'Observed loads has no route choice');
+        assert(stage.querySelector('#tabPanel-calibration #obsOpenEditorBtn'), 'Observed loads has no button into the editor');
         const text = stage.querySelector('#tabPanel-calibration').textContent;
         assert(/uncalibrated/i.test(text), 'the Calibration tab lost its uncalibrated badge');
         return buttons.join(' · ');

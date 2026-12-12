@@ -370,8 +370,7 @@ window.onCalibrationView = (view) => {
     if (view === 'ridership') openGlobalCalibrationModal();
 };
 // The observation editor keeps its dialog: it is an entry form for one departure, not a view. It is
-// opened from Routes › Capacity & Demand, beside the departure it records (render.js's
-// observationMountHtml), which is the one place on screen that knows which bus is being observed.
+// opened from Calibration › Observed loads, where the route is chosen before the form (tabs.js).
 // 2.4 operating model. Nothing here changes a demand number yet (2.4.2 does that), so these
 // controls are safe to use on a live workspace: they describe the day and the fleet, and the
 // model keeps computing exactly what it computed before.
