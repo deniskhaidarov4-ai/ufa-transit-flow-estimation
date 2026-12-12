@@ -105,6 +105,7 @@ import { anchorPeakMinutes, meanTourLengthKm, calibrationReport } from './calibr
 import { encodeWorkspaceData, decodeWorkspaceData, encodeWorkspaceForStorage, decodeChunkedWorkspace, isChunkedManifest, sha256Hex, byteLength, describeStorageUsage, workspaceDocumentPatch, FIRESTORE_DOC_LIMIT, FIRESTORE_SAFE_BYTES, SHARD_THRESHOLD_BYTES, DEFAULT_CHUNK_CHARS } from './workspaceCodec.js';
 import { mergeEditorsIntoAccess } from './rolesUsers.js';
 import { rolesTabAllowed } from './tabs.js';
+import { workspaceHref, shareHref } from './workspaceUrl.js';
 import { escapeHtml } from './utils.js';
 import { updateStorageMeter } from './storageMeter.js';
 import { rememberDutyRules, readPendingDutyRules, clearPendingDutyRules } from './pendingDutyRules.js';
@@ -4547,6 +4548,21 @@ async function tabShellSuites() {
             state.currentUserRole = savedRole;
             state.isViewingShared = savedShared;
         }
+    });
+
+    // The dev Space is test mode unless the link carries ?cloud=1. Every internal
+    // navigation and the Share button must keep that flag, or the next page loads
+    // as dev@localhost and a shared link shows no real workspace.
+    check('workspace', 'workspace links keep the cloud flag and other query parameters', () => {
+        const dev = 'https://dhyder-ufa-transit-flow-estimation-dev.static.hf.space/?cloud=1&workspace=ws_old';
+        assert(workspaceHref('ws_new', dev) === '/?cloud=1&workspace=ws_new', workspaceHref('ws_new', dev));
+        assert(workspaceHref('ws_new', 'https://example.space/app.html?dev=1') === '/app.html?dev=1&workspace=ws_new',
+            workspaceHref('ws_new', 'https://example.space/app.html?dev=1'));
+        assert(workspaceHref('ws_new', 'https://example.space/?workspace=ws_old') === '/?workspace=ws_new',
+            'a plain link must not gain a flag it never had');
+        assert(shareHref('ws_new', 'https://dev.example.space/?cloud=1') === 'https://dev.example.space/?cloud=1&workspace=ws_new',
+            shareHref('ws_new', 'https://dev.example.space/?cloud=1'));
+        return 'cloud=1 and dev=1 survive; other hosts stay clean';
     });
 
     // A grant made before the access map existed lives only in `editors`. The panel

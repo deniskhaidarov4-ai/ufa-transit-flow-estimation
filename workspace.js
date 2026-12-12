@@ -1,10 +1,11 @@
 import { state, SCHEMA_VERSION, defaultGhostPopScale, normalizeGhostPopScale, defaultModelConstants, defaultDeterrence } from './state.js';
 import { defaultOperatingModel, applyPersistedOperatingModel } from './operatingModel.js';
-import { saveState, buildWorkspacePayload, migrateStopDatabase, getWorkspaceDoc, setWorkspaceDoc, deleteWorkspaceDoc, writeWorkspacePayload } from './firebase.js';
+import { saveState, buildWorkspacePayload, migrateStopDatabase, getWorkspaceDoc, setWorkspaceDoc, deleteWorkspaceDoc, writeWorkspacePayload, backendName } from './firebase.js';
 import { migrateWorkspacePayload } from './hydration.js';
 import { normalizeDutyRules, normalizeRoutePricing, routeStopIdsIn } from './workspaceMigrations.js';
 import { normalizeScenarioBase, normalizeScenarios, normalizeScenarioBar, normalizeScenarioStatsBase } from './scenarioStore.js';
 import { encodeWorkspaceData } from './workspaceCodec.js';
+import { workspaceHref, shareHref } from './workspaceUrl.js';
 import { syncSlidersToDOM } from './ui.js';
 import { normalizeDeterrence } from './demandmodel.js';
 import { normalizeObservations } from './observations.js';
@@ -105,7 +106,7 @@ window.forkWorkspace = async function() {
             ownerId: state.currentUserId, editors: [], name: newName
         });
         localStorage.setItem('myWorkspaceId', newId);
-        window.location.href = `${window.location.pathname}?workspace=${newId}`;
+        window.location.href = workspaceHref(newId);
     } catch(e) { console.error(e); alert("Fork failed: " + e.message); }
 };
 
@@ -119,7 +120,7 @@ window.createEmptyWorkspace = async function() {
     try {
         const newId = await createBlankWorkspaceInDb(newName);
         localStorage.setItem('myWorkspaceId', newId);
-        window.location.href = `${window.location.pathname}?workspace=${newId}`;
+        window.location.href = workspaceHref(newId);
     } catch(e) { console.error(e); alert("Creation failed: " + e.message); }
 };
 
@@ -138,12 +139,12 @@ window.deleteWorkspace = async function() {
     if (state.allMyWorkspaces.length > 0) {
         const next = state.allMyWorkspaces[0];
         localStorage.setItem('myWorkspaceId', next.id);
-        window.location.href = `${window.location.pathname}?workspace=${next.id}`;
+        window.location.href = workspaceHref(next.id);
     } else {
         try {
             const newId = await createBlankWorkspaceInDb("New Workspace");
             localStorage.setItem('myWorkspaceId', newId);
-            window.location.href = `${window.location.pathname}?workspace=${newId}`;
+            window.location.href = workspaceHref(newId);
         } catch(e) { console.error(e); alert("Deleted, but could not create a fresh workspace: " + e.message); }
     }
 };
@@ -178,13 +179,18 @@ window.loadWorkspaceById = async function() {
         const docSnap = await getWorkspaceDoc(id);
         if (!docSnap.exists()) return alert("Workspace not found.");
         localStorage.setItem('myWorkspaceId', id);
-        window.location.href = `${window.location.pathname}?workspace=${id}`;
+        window.location.href = workspaceHref(id);
     } catch(e) { console.error(e); alert("Load failed: " + e.message); }
 };
 
 window.copyShareLink = async function() {
     if (!state.activeWorkspaceId) return alert("No active workspace.");
-    const url = `${window.location.origin}${window.location.pathname}?workspace=${state.activeWorkspaceId}`;
+    // Test mode keeps the workspace in this browser only, so a link would open test
+    // data on the other side. Say so instead of handing out a dead link.
+    if (backendName === 'local') {
+        return alert("This page is in test mode, so a shared link would show test data, not this workspace.\n\nOpen the site with ?cloud=1, log in, then copy the link again.");
+    }
+    const url = shareHref(state.activeWorkspaceId);
     try {
         await navigator.clipboard.writeText(url);
         const btn = document.getElementById('shareBtn');

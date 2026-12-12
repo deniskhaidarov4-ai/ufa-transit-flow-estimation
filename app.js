@@ -5,6 +5,7 @@ import './busy.js';
 import { map, drawAllRoutes } from './map.js';
 import { recalculateModel, solveBeta0 } from './math.js';
 import { initTabs, refreshRolesTab } from './tabs.js';
+import { workspaceHref } from './workspaceUrl.js';
 import { renderRolesUsers } from './rolesUsers.js';
 import { getNetworkSummary, getProposedMaximalDemand } from './allocation.js';
 import { loadPopulationGrid } from './grid.js';
@@ -342,7 +343,7 @@ document.getElementById('calibResetBtn')?.addEventListener('click', () => {
 });
 
 // ── Standard UI event handlers ──
-document.getElementById('workspaceSelect')?.addEventListener('change', (e) => { const id = e.target.value; if (!id) return; localStorage.setItem('myWorkspaceId', id); window.location.href = `${window.location.pathname}?workspace=${id}`; });
+document.getElementById('workspaceSelect')?.addEventListener('change', (e) => { const id = e.target.value; if (!id) return; localStorage.setItem('myWorkspaceId', id); window.location.href = workspaceHref(id); });
 
 document.getElementById('routeSelect')?.addEventListener('change', (e) => { 
     if (state.isViewingShared) return; 

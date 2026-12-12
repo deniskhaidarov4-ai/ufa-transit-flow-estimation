@@ -95,6 +95,11 @@ acceptance gates. Read it before changing anything that produces a number a plan
 - CSV export is gated by that per-workspace role: viewers (including anonymous/guest
   sessions) cannot export; owner, planner and editor accounts can.
 - Roles are exposed as `state.currentUserRole` (`owner`, `planner`, `editor`, `viewer`).
+- Dev hosts (localhost, the dev Space) run a **test-mode** backend by default: the data stays in
+  that browser and the session is `dev@localhost`. Add `?cloud=1` to use the dev Firebase project
+  with real accounts. Workspace navigations and the Share button keep the flag, so a page opened
+  with `?cloud=1` stays on the real backend and its link opens the same way. In test mode the Share
+  button refuses, because a link would only show test data.
 
 ## Status
 
