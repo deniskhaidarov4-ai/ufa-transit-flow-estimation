@@ -1,6 +1,6 @@
 // observations.mjs — the rules the observed-loads table obeys.
 //
-//     node dev/checks/observations.mjs
+//     node --import ./dev/register.mjs dev/checks/observations.mjs
 //
 // Standalone rather than folded into dev/checks.mjs because 2.4.4a is a self-contained slice: a
 // schema step, a pure data module and one editor. The migration gate lives here too, because a
@@ -234,9 +234,12 @@ check('a departure the service does not produce is refused, and so is a stop off
 });
 
 check('a v15 payload loads byte-identically: the migration does not invent the key', () => {
-    assert.equal(SCHEMA_VERSION, 17, `SCHEMA_VERSION is ${SCHEMA_VERSION}`);
+    assert.equal(SCHEMA_VERSION, 29, `SCHEMA_VERSION is ${SCHEMA_VERSION}`);
     const versions = migrationVersions();
-    assert.deepEqual(versions, [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16], JSON.stringify(versions));
+    // The chain is contiguous from v4 to the step below the current schema: a
+    // missing step would strand every payload saved before it.
+    assert.deepEqual(versions, Array.from({ length: SCHEMA_VERSION - 4 }, (_, i) => i + 4),
+        JSON.stringify(versions));
 
     const v15 = {
         schemaVersion: 15,
@@ -250,15 +253,29 @@ check('a v15 payload loads byte-identically: the migration does not invent the k
     };
     const before = JSON.stringify(v15);
     const after = migrateWorkspacePayload(JSON.parse(before));
-    assert.equal(after.schemaVersion, 17, `schemaVersion ${after.schemaVersion}`);
+    assert.equal(after.schemaVersion, SCHEMA_VERSION, `schemaVersion ${after.schemaVersion}`);
     assert.ok(!('observations' in after), 'a v15 payload must NOT gain an observations key');
     assert.ok(!('dutyRules' in after), 'a v15 payload must NOT gain a dutyRules key');
     // Nothing else may move either: every field the old file HAD survives unchanged.
+    // One intended exception since this check was written: the v23 step materialises
+    // startBoundaries/endBoundaries on every route (first=starting, last=ending are the
+    // defaults a boundary-less route always behaved as). Those two keys are stripped
+    // from the migrated side before comparing, so the pin still fails if a step ever
+    // rewrites a value the file actually carried.
     for (const key of Object.keys(v15)) {
         if (key === 'schemaVersion') continue;
-        assert.equal(JSON.stringify(after[key]), JSON.stringify(v15[key]), `${key} moved during the v15 -> v17 migration`);
+        const migrated = JSON.parse(JSON.stringify(after[key]));
+        if (key === 'operators') {
+            for (const op of Object.values(migrated)) {
+                for (const route of Object.values(op.routes || {})) {
+                    delete route.startBoundaries;
+                    delete route.endBoundaries;
+                }
+            }
+        }
+        assert.equal(JSON.stringify(migrated), JSON.stringify(v15[key]), `${key} moved during the v15 -> v${SCHEMA_VERSION} migration`);
     }
-    return 'v15 -> v17: version only, no observations/dutyRules key, no field moved';
+    return `v15 -> v${SCHEMA_VERSION}: version only, no observations/dutyRules key, no field moved`;
 });
 
 check('a present table is repaired, and the migration is idempotent', () => {
@@ -301,7 +318,7 @@ check('every save writes the key, and an empty table writes empty', () => {
         const blank = JSON.parse(JSON.stringify(buildWorkspacePayload()));
         assert.ok('observations' in blank, 'a blank save must still carry the key');
         assert.deepEqual(blank.observations, {}, 'and it must be empty, not null and not invented rows');
-        assert.equal(blank.schemaVersion, 17);
+        assert.equal(blank.schemaVersion, SCHEMA_VERSION);
 
         state.observations = {
             [observationKey('op', '39', 0, 's1', 435)]: { level: 4, passUp: false, provenance: 'observed' }
