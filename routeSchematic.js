@@ -82,7 +82,7 @@ export function forwardLeg(entry, focalIndex, ctx, { firstN = null } = {}) {
         if (ref.isEndStop === true) { end = k; endReason = 'endStop'; break; }
         if (samePlacePair(ref.id, focalId, ctx)) { end = k; endReason = 'returnPlace'; break; }
     }
-    const clippedAll = refs.slice(i, end + 1);
+    const clippedAll = refs.slice(i, end + 1).filter((r, k) => r && r.id && (k === 0 || !r.isWaypoint));
     let refsOut = clippedAll;
     let clipped = false;
     const n = firstN == null ? null : Math.floor(Number(firstN));
@@ -191,6 +191,8 @@ function baseOptions(options = {}) {
         showBadges: { se: true, relief: true, ...(options.showBadges || {}) },
         showMarks: { ends: true, seams: true, ticks: true, interchange: true, ...(options.showMarks || {}) },
         showSegmentLabels: options.showSegmentLabels !== false,
+        labelRotation: ((Number(options.labelRotation) || 0) % 360 + 360) % 360,
+        stripParen: !!options.stripParen,
         manual: options.manual || {},
         backgroundImage: options.backgroundImage || null,
         deLoop: !!options.deLoop,
@@ -211,6 +213,9 @@ function overlapArea(a, b) {
     const h = Math.min(a.y2, b.y2) - Math.max(a.y1, b.y1);
     return w > 0 && h > 0 ? w * h : 0;
 }
+function stripParenText(s) {
+    return String(s ?? '').replace(/\s*\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
+}
 export function placeLabels(nodes, options) {
     const o = options && options.fontSize ? options : baseOptions(options || {});
     const fs = o.fontSize;
@@ -219,7 +224,7 @@ export function placeLabels(nodes, options) {
     const out = [];
     for (const node of nodes || []) {
         const manual = (o.manual && o.manual[node.key]) || {};
-        const label = node.label || '';
+        const label = o.stripParen ? stripParenText(node.label || '') : (node.label || '');
         const tag = manual.tag ? ` · ${manual.tag}` : '';
         const text = `${label}${tag}`;
         const w = Math.max(10, 0.62 * fs * text.length);
@@ -245,6 +250,7 @@ export function placeLabels(nodes, options) {
             key: node.key, stopId: node.stopId, stopIds: node.stopIds, text, label,
             tag: manual.tag || '', side: manual.side || 'auto',
             hiddenLabel: !!manual.hiddenLabel, highlight: !!manual.highlight,
+            rotation: manual.rotation != null ? (((Number(manual.rotation) || 0) % 360) + 360) % 360 : (o.labelRotation || 0),
             x: best ? best.tx : node.x, y: best ? best.ty : node.y,
             anchor: best ? best.anchor : 'start', resolvedSide: best ? best.side : 'right',
             nodeX: node.x, nodeY: node.y,
@@ -264,14 +270,15 @@ function autoTitle(entries, ctx, suffix) {
     const names = (entries || []).map((e) => e.name || e.key).filter(Boolean);
     return names.length ? names.join(' · ') + (suffix ? ` — ${suffix}` : '') : 'Схема маршрута';
 }
-function legendItems(entries, ctx) {
+function legendItems(entries, ctx, stripParen = false) {
+    const nm = (id) => { const v = displayName(ctx, id); return stripParen ? stripParenText(v) : v; };
     return (entries || []).map((e) => {
         let dest = '';
         if (Array.isArray(e.slices) && e.slices.length) {
-            const names = [...new Set(e.slices.map((s) => s.destinationName || displayName(ctx, s.destinationStopId)))];
+            const names = [...new Set(e.slices.map((s) => s.destinationName ? (stripParen ? stripParenText(s.destinationName) : s.destinationName) : nm(s.destinationStopId)))];
             dest = names.length ? ` → ${names.join(', ')}` : '';
         } else if (Array.isArray(e.refs) && e.refs.length > 1) {
-            dest = ` → ${displayName(ctx, e.refs[e.refs.length - 1].id)}`;
+            dest = ` → ${nm(e.refs[e.refs.length - 1].id)}`;
         }
         return { routeKey: e.key, label: `${e.name || e.key}${dest}`, color: e.color || '#0d6efd', destination: dest.replace(/^ → /, '') };
     });
@@ -298,18 +305,28 @@ function stopGroup(node, o, extra = '') {
     const r = node.radius || 5;
     let s = `<g class="scheme-stop" data-node-key="${esc(node.key)}" data-stop-id="${esc(node.stopId || '')}" data-stop-ids="${esc((node.stopIds || [node.stopId || '']).join(','))}">`;
     if (manual.highlight || node.highlight) s += `<circle cx="${num(node.x)}" cy="${num(node.y)}" r="${num(r + 7)}" fill="none" stroke="#e03131" stroke-width="2.5"/>`;
+    const fill = esc(node.fill || '#fff');
     if (node.isEnd && o.showMarks.ends) {
-        s += `<rect x="${num(node.x - r - 2.5)}" y="${num(node.y - r - 2.5)}" width="${num((r + 2.5) * 2)}" height="${num((r + 2.5) * 2)}" rx="3" fill="none" stroke="#212529" stroke-width="1.6"/>`;
+        const h = r + 2.5;
+        s += `<rect class="stop-end" x="${num(node.x - h)}" y="${num(node.y - h)}" width="${num(h * 2)}" height="${num(h * 2)}" rx="3" fill="${fill}" stroke="#212529" stroke-width="1.8"/>`;
+    } else if (node.oneWay && o.showMarks.ticks && !node.isHub) {
+        const a = node.travelAngle || 0;
+        const R = r + 3;
+        const pt = (ang) => `${num(node.x + Math.cos(ang) * R)},${num(node.y + Math.sin(ang) * R)}`;
+        s += `<polygon class="stop-oneway" points="${pt(a)} ${pt(a + 2 * Math.PI / 3)} ${pt(a - 2 * Math.PI / 3)}" fill="${fill}" stroke="#212529" stroke-width="1.8" stroke-linejoin="round"/>`;
+    } else {
+        s += `<circle cx="${num(node.x)}" cy="${num(node.y)}" r="${num(r)}" fill="${fill}" stroke="#212529" stroke-width="1.8"/>`;
     }
-    s += `<circle cx="${num(node.x)}" cy="${num(node.y)}" r="${num(r)}" fill="${esc(node.fill || '#fff')}" stroke="#212529" stroke-width="1.8"/>${extra}</g>`;
-    return s;
+    return s + `${extra}</g>`;
 }
 function labelTexts(placements, o) {
     let s = '';
     for (const p of placements) {
         if (!p.text || p.hiddenLabel) continue;
         const weight = (p.highlight && !o.bold) ? ' font-weight="700"' : '';
-        s += `<text class="scheme-label" data-node-key="${esc(p.key)}" x="${num(p.x)}" y="${num(p.y)}" text-anchor="${p.anchor}" ${fontAttrs(o)}${weight}>${esc(p.text)}</text>`;
+        const rot = Number(p.rotation) || 0;
+        const rotate = rot % 360 !== 0 ? ` transform="rotate(${num(rot)} ${num(p.x)} ${num(p.y)})"` : '';
+        s += `<text class="scheme-label" data-node-key="${esc(p.key)}" x="${num(p.x)}" y="${num(p.y)}" text-anchor="${p.anchor}" ${fontAttrs(o)}${weight}${rotate}>${esc(p.text)}</text>`;
     }
     return s;
 }
@@ -344,51 +361,62 @@ export function buildThermometer(entry, ctx, options = {}) {
     const title = o.title || autoTitle([entry], ctx, 'линейная схема');
     const links = [];
     for (let i = 1; i < refs.length; i++) links.push(linkFor(entry, refs[i - 1].id, refs[i].id) || {});
-    let cum = [0];
     let mode = 'minutes';
     if (links.every((l) => finite(l.minutes) == null)) mode = 'km';
     if (mode === 'km' && links.every((l) => finite(l.km) == null)) mode = 'index';
-    links.forEach((l, i) => {
-        const step = mode === 'minutes' ? (finite(l.minutes) ?? 1) : mode === 'km' ? (finite(l.km) ?? 0.2) * 10 : 1;
-        cum.push(cum[i] + Math.max(0.05, step));
-    });
+    const stepOf = (l) => mode === 'minutes' ? (finite(l.minutes) ?? 1) : mode === 'km' ? (finite(l.km) ?? 0.2) * 10 : 1;
+    // Waypoints only shape spacing here: they get no node, and the minutes/km
+    // across them accumulate into the interval between the real stops.
+    const keptRefs = [];
+    const cum = [];
+    const intervalLinks = [];
+    {
+        let pending = 0, pendingMin = null, pendingKm = null, started = false;
+        refs.forEach((ref, i) => {
+            if (i > 0) {
+                const l = links[i - 1];
+                pending += Math.max(0.05, stepOf(l));
+                if (finite(l.minutes) != null) pendingMin = (pendingMin || 0) + l.minutes;
+                if (finite(l.km) != null) pendingKm = (pendingKm || 0) + l.km;
+            }
+            if (ref.isWaypoint && started) return;
+            if (ref.isWaypoint && !started) return;
+            if (!started) { keptRefs.push(ref); cum.push(0); started = true; return; }
+            keptRefs.push(ref);
+            cum.push(cum[cum.length - 1] + pending);
+            intervalLinks.push({ minutes: pendingMin, km: pendingKm });
+            pending = 0; pendingMin = null; pendingKm = null;
+        });
+    }
+    if (keptRefs.length < 2) return emptySvg(o, o.title || (entry ? entry.name : 'Схема'));
     const total = cum[cum.length - 1] || 1;
-    const isLoop = refs.length > 3 && (refs[0].id === refs[refs.length - 1].id || samePlacePair(refs[0].id, refs[refs.length - 1].id, ctx));
     const padL = 90, padT = 110;
-    const straightW = Math.min(2600, Math.max(760, refs.length * 92));
-    const rectW = 1180, rectH = 360;
-    const plotW = isLoop ? rectW : straightW;
-    const legend = legendItems([entry], ctx);
+    const straightW = Math.min(2600, Math.max(760, keptRefs.length * 92));
+    const legend = legendItems([entry], ctx, o.stripParen);
     const legendH = 44;
-    const W = Math.round(plotW + padL * 2);
-    const H = Math.round((isLoop ? rectH : 300) + padT + legendH + 40);
+    const W = Math.round(straightW + padL * 2);
+    const rotExtra = (o.labelRotation || 0) % 360 !== 0 ? 130 : 0;
+    const H = Math.round(300 + rotExtra + padT + legendH + 40);
+    const placeCounts = new Map();
+    for (const r of keptRefs) { const k = placeKeyOf(ctx, r.id); placeCounts.set(k, (placeCounts.get(k) || 0) + 1); }
+    const idCounts = new Map();
+    for (const r of keptRefs) idCounts.set(r.id, (idCounts.get(r.id) || 0) + 1);
     const nodes = [];
     const segments = [];
-    if (!isLoop) {
+    {
         const scale = (straightW - 40) / total;
         let lastX = -Infinity;
-        refs.forEach((ref, i) => {
+        keptRefs.forEach((ref, i) => {
             let x = padL + 20 + cum[i] * scale;
             x = Math.max(x, lastX + 56);
             lastX = x;
-            nodes.push({ key: ref.id, stopId: ref.id, stopIds: [ref.id], label: displayName(ctx, ref.id), x, y: padT + 130, radius: 6, isEnd: !!ref.isEndStop, refIndex: i });
-        });
-        for (let i = 1; i < nodes.length; i++) segments.push({ routeKey: entry.key, x1: nodes[i - 1].x, y1: nodes[i - 1].y, x2: nodes[i].x, y2: nodes[i].y, linkIndex: i - 1 });
-    } else {
-        const per = 2 * (rectW + rectH);
-        const at = (s) => {
-            let d = ((s % per) + per) % per;
-            if (d < rectW) return { x: padL + d, y: padT + 30, nx: 0, ny: -1 };
-            d -= rectW;
-            if (d < rectH) return { x: padL + rectW, y: padT + 30 + d, nx: 1, ny: 0 };
-            d -= rectH;
-            if (d < rectW) return { x: padL + rectW - d, y: padT + 30 + rectH, nx: 0, ny: 1 };
-            d -= rectH;
-            return { x: padL, y: padT + 30 + rectH - d, nx: -1, ny: 0 };
-        };
-        refs.forEach((ref, i) => {
-            const p = at((cum[i] / total) * per);
-            nodes.push({ key: ref.id, stopId: ref.id, stopIds: [ref.id], label: displayName(ctx, ref.id), x: p.x, y: p.y, radius: 6, isEnd: !!ref.isEndStop, refIndex: i, nx: p.nx, ny: p.ny });
+            nodes.push({
+                key: idCounts.get(ref.id) > 1 ? `${ref.id}@${i}` : ref.id,
+                stopId: ref.id, stopIds: [ref.id], label: displayName(ctx, ref.id), x, y: padT + 130,
+                radius: 6, isEnd: !!ref.isEndStop, refIndex: i,
+                oneWay: !ref.isEndStop && placeCounts.get(placeKeyOf(ctx, ref.id)) === 1,
+                travelAngle: 0,
+            });
         });
         for (let i = 1; i < nodes.length; i++) segments.push({ routeKey: entry.key, x1: nodes[i - 1].x, y1: nodes[i - 1].y, x2: nodes[i].x, y2: nodes[i].y, linkIndex: i - 1 });
     }
@@ -396,16 +424,15 @@ export function buildThermometer(entry, ctx, options = {}) {
     let routesSvg = `<polyline points="${linePts}" fill="none" stroke="${esc(entry.color || '#0d6efd')}" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>`;
     let marks = '';
     if (o.showSegmentLabels) {
-        links.forEach((l, i) => {
+        intervalLinks.forEach((l, i) => {
             const txt = segLabelText(l);
             if (!txt || !nodes[i] || !nodes[i + 1]) return;
             const mx = (nodes[i].x + nodes[i + 1].x) / 2, my = (nodes[i].y + nodes[i + 1].y) / 2;
-            const nx = nodes[i].nx || 0, ny = nodes[i].ny || -1;
-            marks += `<text class="segment-label" x="${num(mx + nx * 16)}" y="${num(my + ny * 16 - 4)}" text-anchor="middle" font-size="${num(Math.max(9, o.fontSize * 0.8))}" fill="#495057" ${fontFamilyAttr(o)}>${esc(txt)}</text>`;
+            marks += `<text class="segment-label" x="${num(mx)}" y="${num(my - 12)}" text-anchor="middle" font-size="${num(Math.max(9, o.fontSize * 0.8))}" fill="#495057" ${fontFamilyAttr(o)}>${esc(txt)}</text>`;
         });
     }
     nodes.forEach((n, i) => {
-        const ref = refs[i];
+        const ref = keptRefs[i];
         if (ref && ref.isEndStop && o.showMarks.ends) marks += `<text class="turnaround" x="${num(n.x)}" y="${num(n.y - 20)}" text-anchor="middle" font-size="16" fill="#212529">↻</text>`;
         if (o.showBadges.se) {
             let by = n.y - 34;
@@ -414,8 +441,7 @@ export function buildThermometer(entry, ctx, options = {}) {
         }
         if (o.showBadges.relief && entry.reliefIds && entry.reliefIds.has && entry.reliefIds.has(ref.id)) marks += badge(n.x, n.y + 30, 'R', '#f08c00', o);
     });
-    const placements = placeLabels(nodes.map((n) => ({ ...n, x: n.x + (n.nx || 0) * 12, y: n.y + (n.ny || 0) * 12 })), o)
-        .map((p) => ({ ...p, x: p.x, y: p.y }));
+    const placements = placeLabels(nodes, o);
     const leg = legendSvg(legend, o, H - legendH - 4, W);
     const svg = `${svgOpen(W, H, o)}<g id="background"><rect x="0" y="0" width="${W}" height="${H}" fill="#ffffff"/></g>${titleTag(o, title, W)}<g id="routes">${routesSvg}</g><g id="stops">${nodes.map((n) => stopGroup(n, o)).join('')}</g><g id="marks">${marks}</g><g id="labels">${labelTexts(placements, o)}</g>${leg.svg}</svg>`;
     return { svg, nodes, bounds: { minX: 0, minY: 0, maxX: W, maxY: H, width: W, height: H }, legend, segments };
@@ -452,7 +478,7 @@ export function buildGeographic(entries, ctx, options = {}) {
     const boundsLL = geographicBoundsLatLon(list, ctx);
     if (!boundsLL) return emptySvg(o, o.title || autoTitle(list, ctx, 'географическая схема'));
     const title = o.title || autoTitle(list, ctx, o.hubStopId ? `от ${displayName(ctx, o.hubStopId)}` : 'географическая схема');
-    const legend = legendItems(list, ctx);
+    const legend = legendItems(list, ctx, o.stripParen);
     const W = 1240, padL = 36, padT = 64, plotW = W - padL * 2, plotH = 660;
     const legProbe = legendSvg(legend, o, 0, W);
     const H = Math.round(padT + plotH + 56 + legProbe.height + 16);
@@ -499,16 +525,30 @@ export function buildGeographic(entries, ctx, options = {}) {
         if (ref && ref.isEndStop) nd.isEnd = true;
         return nd;
     };
+    const nodeOcc = new Map(); // stopId -> { oneWay: bool (AND over occurrences), angle }
+    const noteOccurrence = (id, oneWay, angle) => {
+        const cur = nodeOcc.get(id);
+        if (!cur) nodeOcc.set(id, { oneWay, angle });
+        else cur.oneWay = cur.oneWay && oneWay;
+    };
     for (const seq of seqs) {
         const entry = seq.entry;
         let d = '';
         let prevXY = null;
         const pts = [];
+        const seqXys = seq.refs.map((r) => { const ll = latLon(ctx, r.id); return ll ? toXY(ll) : null; });
+        const seqPlaceCounts = new Map();
+        for (const r of seq.refs) { if (r.isWaypoint) continue; const k = placeKeyOf(ctx, r.id); seqPlaceCounts.set(k, (seqPlaceCounts.get(k) || 0) + 1); }
         seq.refs.forEach((ref, i) => {
             const ll = latLon(ctx, ref.id);
             if (!ll) return;
             const xy = toXY(ll);
-            addNode(ref.id, xy, entry, ref);
+            if (!ref.isWaypoint) {
+                addNode(ref.id, xy, entry, ref);
+                const pA = seqXys[Math.max(0, i - 1)], pB = seqXys[Math.min(seqXys.length - 1, i + 1)];
+                const ang = (pA && pB && (pA.x !== pB.x || pA.y !== pB.y)) ? Math.atan2(pB.y - pA.y, pB.x - pA.x) : 0;
+                noteOccurrence(ref.id, !ref.isEndStop && seqPlaceCounts.get(placeKeyOf(ctx, ref.id)) === 1, ang);
+            }
             if (i === 0) { pts.push(xy); return; }
             const fromId = seq.refs[i - 1].id;
             const link = linkFor(entry, fromId, ref.id);
@@ -549,7 +589,10 @@ export function buildGeographic(entries, ctx, options = {}) {
         const col = (list.find((e) => e.key === sg.routeKey) || {}).color || '#0d6efd';
         arrows += `<polygon points="${num(tip.x)},${num(tip.y)} ${num(l.x)},${num(l.y)} ${num(r.x)},${num(r.y)}" fill="${esc(col)}"/>`;
     }
-    const nodes = [...nodeMap.values()].map((n) => ({ ...n, routeKeys: [...n.routeKeys] }));
+    const nodes = [...nodeMap.values()].map((n) => {
+        const occ = nodeOcc.get(n.stopId) || {};
+        return { ...n, routeKeys: [...n.routeKeys], oneWay: !!occ.oneWay, travelAngle: occ.angle || 0 };
+    });
     const placements = placeLabels(nodes, o);
     const pxPerKm = scale / 111.32;
     const niceKm = [0.5, 1, 2, 5, 10].reduce((best, k) => Math.abs(k * pxPerKm - 130) < Math.abs(best * pxPerKm - 130) ? k : best, 1);
@@ -641,10 +684,13 @@ function snap6(v) { return Math.round(v / METRO_GRID_PX) * METRO_GRID_PX; }
 
 export function buildMetro(entries, ctx, options = {}) {
     const o = baseOptions(options);
-    const list = (entries || []).filter((e) => entrySequences(e).length);
-    if (!list.length) return emptySvg(o, o.title || 'Схема метро');
+    const seqsOf = (e) => entrySequences(e)
+        .map((s) => ({ ...s, refs: s.refs.filter((r) => !r.isWaypoint) }))
+        .filter((s) => s.refs.length > 0);
+    const list = (entries || []).filter((e) => seqsOf(e).length);
+    if (!list.length) return emptySvg(o, o.title || 'Топологическая схема');
     const hubMode = !!o.hubStopId;
-    const title = o.title || autoTitle(list, ctx, hubMode ? `от ${displayName(ctx, o.hubStopId)}` : 'схема метро');
+    const title = o.title || autoTitle(list, ctx, hubMode ? `от ${displayName(ctx, o.hubStopId)}` : 'топологическая схема');
     const boundsLL = geographicBoundsLatLon(list, ctx);
     const centerLL = boundsLL ? { lat: (boundsLL.north + boundsLL.south) / 2, lon: (boundsLL.west + boundsLL.east) / 2 } : { lat: 54.7, lon: 56 };
     const cosLat = Math.cos(centerLL.lat * Math.PI / 180);
@@ -652,7 +698,7 @@ export function buildMetro(entries, ctx, options = {}) {
         ? Math.hypot((boundsLL.east - boundsLL.west) * cosLat, boundsLL.north - boundsLL.south) * 111.32
         : 10;
     const pxPerKm = clamp(950 / Math.max(1, diagKm), 6, 260);
-    const legend = legendItems(list, ctx);
+    const legend = legendItems(list, ctx, o.stripParen);
 
     const nodePos = new Map();
     const branches = [];
@@ -696,7 +742,7 @@ export function buildMetro(entries, ctx, options = {}) {
         const hubLL = latLon(ctx, o.hubStopId) || centerLL;
         const rawBranches = [];
         for (const entry of list) {
-            for (const seq of entrySequences(entry)) {
+            for (const seq of seqsOf(entry)) {
                 if (seq.refs.length < 2) continue;
                 const second = latLon(ctx, seq.refs[1].id);
                 const ang = second ? bearingXY(hubLL, second, cosLat).angle : 0;
@@ -712,7 +758,7 @@ export function buildMetro(entries, ctx, options = {}) {
         });
     } else {
         const allIds = [];
-        for (const e of list) for (const s of entrySequences(e)) for (const r of s.refs) allIds.push(r.id);
+        for (const e of list) for (const s of seqsOf(e)) for (const r of s.refs) allIds.push(r.id);
         const merged = o.deLoop ? mergeClusters(allIds, ctx) : null;
         const keyOfId = merged ? (id) => merged.keyOf.get(id) || id : (id) => id;
         const nodeLL = (key, repId) => {
@@ -720,7 +766,7 @@ export function buildMetro(entries, ctx, options = {}) {
             return latLon(ctx, repId);
         };
         for (const entry of list) {
-            for (const seq of entrySequences(entry)) {
+            for (const seq of seqsOf(entry)) {
                 const keys = [];
                 for (const r of seq.refs) {
                     const k = keyOfId(r.id);
@@ -757,7 +803,7 @@ export function buildMetro(entries, ctx, options = {}) {
                     prevKey = k;
                 });
                 const stops = keys.map((k) => (merged && merged.nodes.has(k) ? merged.nodes.get(k).representativeId : k));
-                branches.push({ entry, seq, pts, stops, nodeKeys: keys });
+                branches.push({ entry, seq, pts, stops, nodeKeys: keys, endKeys: new Set(seq.refs.filter((r) => r.isEndStop).map((r) => keyOfId(r.id))) });
             }
         }
         void nodePos;
@@ -817,6 +863,24 @@ export function buildMetro(entries, ctx, options = {}) {
             segments.push({ routeKey: b.entry.key, x1: pts[i - 1].x, y1: pts[i - 1].y, x2: pts[i].x, y2: pts[i].y });
         }
     }
+    // Direction-only ("one-way") stops: served once in the branch sequence, so
+    // the route passes them in a single direction. AND-ed across branches.
+    const owMap = new Map();
+    const angMap = new Map();
+    for (const b of branches) {
+        const keys = b.stops;
+        const counts = new Map();
+        for (const k of keys) counts.set(k, (counts.get(k) || 0) + 1);
+        keys.forEach((sid, i) => {
+            const nk = hubMode ? `${b.entry.key}|${sid}|${i}` : b.nodeKeys[i];
+            const ow = counts.get(sid) === 1;
+            owMap.set(nk, (owMap.has(nk) ? owMap.get(nk) : true) && ow);
+            if (!angMap.has(nk)) {
+                const pA = b.pts[Math.max(0, i - 1)], pB = b.pts[Math.min(b.pts.length - 1, i + 1)];
+                angMap.set(nk, (pA && pB && (pA.x !== pB.x || pA.y !== pB.y)) ? Math.atan2(pB.y - pA.y, pB.x - pA.x) : 0);
+            }
+        });
+    }
     const nodes = [];
     const seenNode = new Set();
     for (const b of branches) {
@@ -826,12 +890,15 @@ export function buildMetro(entries, ctx, options = {}) {
             if (!p || seenNode.has(nk)) return;
             seenNode.add(nk);
             const ref = b.seq.refs[i];
+            const isEndNode = hubMode ? !!(ref && ref.isEndStop) : !!(b.endKeys && b.endKeys.has(nk));
             let label = displayName(ctx, sid);
             if (!hubMode && b.nodeKeys && mergedLabel(b.nodeKeys[i], ctx)) label = mergedLabel(b.nodeKeys[i], ctx);
             nodes.push({
                 key: nk, stopId: sid, stopIds: [sid], label,
-                x: p.x, y: p.y, radius: ref && ref.isEndStop ? 6.5 : 5.5,
-                isEnd: !!(ref && ref.isEndStop),
+                x: p.x, y: p.y, radius: isEndNode ? 6.5 : 5.5,
+                isEnd: isEndNode,
+                oneWay: !!owMap.get(nk),
+                travelAngle: angMap.get(nk) || 0,
                 routeKeys: [...(nodeRouteKeys.get(nk) || [])],
                 isHub: hubMode && i === 0 && sid === o.hubStopId,
                 slice: b.seq.slice || null,
@@ -844,27 +911,7 @@ export function buildMetro(entries, ctx, options = {}) {
             .sort((a, b2) => a.length - b2.length);
         return names[0] || displayName(c, ids[0]);
     }
-    const traversals = new Map();
-    for (const b of branches) {
-        for (let i = 1; i < b.pts.length - 1; i++) {
-            const nk = hubMode ? `${b.entry.key}|${b.stops[i]}|${i}` : b.nodeKeys[i];
-            const inA = Math.atan2(b.pts[i].y - b.pts[i - 1].y, b.pts[i].x - b.pts[i - 1].x);
-            const outA = Math.atan2(b.pts[i + 1].y - b.pts[i].y, b.pts[i + 1].x - b.pts[i].x);
-            if (!traversals.has(nk)) traversals.set(nk, []);
-            traversals.get(nk).push({ inA, outA });
-        }
-    }
     let marks = '';
-    if (o.showMarks.ticks && !hubMode) {
-        for (const n of nodes) {
-            const trav = traversals.get(n.key) || [];
-            if (!trav.length) continue;
-            const straight = trav.every((t) => Math.abs(Math.atan2(Math.sin(t.outA - t.inA), Math.cos(t.outA - t.inA))) < 0.01);
-            if (!straight) continue;
-            const a = trav[0].outA;
-            marks += `<polygon class="one-way-tick" points="${num(n.x + Math.cos(a) * 13)},${num(n.y + Math.sin(a) * 13)} ${num(n.x + Math.cos(a + 2.6) * 8)},${num(n.y + Math.sin(a + 2.6) * 8)} ${num(n.x + Math.cos(a - 2.6) * 8)},${num(n.y + Math.sin(a - 2.6) * 8)}" fill="#212529"/>`;
-        }
-    }
     if (o.showMarks.interchange && !hubMode) {
         for (const n of nodes) {
             if (n.routeKeys.length < 2) continue;

@@ -1,5 +1,5 @@
-// schemesTab.js — the Schemes tab UI: Thermometer / Geographic / Metro-Style
-// SVG schemes with route and stop-focused selection, an optional OSM tile
+// schemesTab.js — the Schemes tab UI: Thermometer / Geographic / Topological
+// (45°/90°) SVG schemes with route and stop-focused selection, an optional OSM tile
 // background (stitched client-side, never a Leaflet screenshot), fonts,
 // manual stop marks, pan/zoom preview and .svg/.png download.
 //
@@ -35,6 +35,8 @@ const S = {
     fontCustom: '',
     fontSize: 13,
     bold: false,
+    labelRotation: 60,
+    stripParen: false,
     showBadges: { se: true, relief: true },
     showMarks: { ends: true, ticks: true, interchange: true },
     osm: false,
@@ -80,7 +82,10 @@ function placeMap() {
 }
 function buildEntry(row, ctx) {
     const route = row.route;
-    const refs = (route.stopRefs || []).map((r) => ({ id: String(r.id), isEndStop: !!r.isEndStop })).filter((r) => r.id);
+    const refs = (route.stopRefs || []).map((r) => {
+        const stop = (state.stopDatabase || {})[String(r.id)] || {};
+        return { id: String(r.id), isEndStop: !!r.isEndStop, isWaypoint: !!stop.isWaypoint };
+    }).filter((r) => r.id);
     let links = [];
     try {
         links = buildRouteProfile(route).links.map((l) => ({
@@ -121,6 +126,8 @@ function builderOptions(extra = {}) {
         fontFamily: effectiveFont(),
         fontSize: S.fontSize,
         bold: S.bold,
+        labelRotation: S.labelRotation,
+        stripParen: S.mode === 'metro' ? false : S.stripParen,
         showBadges: { ...S.showBadges },
         showMarks: { ...S.showMarks },
         manual: S.manual,
@@ -184,7 +191,7 @@ function controlsHtml() {
       <select id="schemeModeSel" aria-label="Scheme type">
         <option value="thermometer">Thermometer (single route)</option>
         <option value="geographic">Geographic (real geometry)</option>
-        <option value="metro">Metro-style (45°/90°)</option>
+        <option value="metro">Топологическая схема (45°/90°)</option>
       </select></div>
     <div id="schemeThermoRow" class="scheme-field"><span class="scheme-field-label">Route</span>
       <select id="schemeThermoSel" aria-label="Thermometer route"></select></div>
@@ -227,12 +234,15 @@ function controlsHtml() {
       <div class="scheme-field"><span class="scheme-field-label">Size: <span id="schemeFontSizeVal">${S.fontSize}</span></span>
         <input type="range" id="schemeFontSize" min="9" max="28" step="1" value="${S.fontSize}" aria-label="Font size"></div>
       <label><input type="checkbox" id="schemeBold"> Bold</label>
+      <div class="scheme-field"><span class="scheme-field-label">Label rotation: <span id="schemeLabelRotationVal">${S.labelRotation}°</span></span>
+        <input type="range" id="schemeLabelRotation" min="0" max="345" step="15" value="${S.labelRotation}" aria-label="Label rotation"></div>
+      <span id="schemeParenRow"><label><input type="checkbox" id="schemeStripParen"> Remove parenthetical text from stop names</label></span>
     </div>
     <div class="scheme-field"><span class="scheme-field-label">Marks</span>
       <label><input type="checkbox" id="schemeBadgeSE" checked> S / E badges</label>
       <label><input type="checkbox" id="schemeBadgeRelief" checked> Relief badges</label>
       <label><input type="checkbox" id="schemeMarkEnds" checked> End-stop squares</label>
-      <label><input type="checkbox" id="schemeMarkTicks" checked> One-way ticks (metro)</label>
+      <label><input type="checkbox" id="schemeMarkTicks" checked> One-way stop triangles</label>
       <label><input type="checkbox" id="schemeMarkInterchange" checked> Interchange rings &amp; route pills</label>
     </div>
     <div class="scheme-field"><span class="scheme-field-label">Export</span>
@@ -304,12 +314,18 @@ function renderStopList() {
     host.innerHTML = nodes.map((n) => {
         const m = S.manual[n.key] || {};
         const sides = SIDES.map((s) => `<option value="${s}"${(m.side || 'auto') === s ? ' selected' : ''}>${s}</option>`).join('');
+        const rots = ['auto', ...Array.from({ length: 24 }, (_, k) => String(k * 15))];
+        const rotOpts = rots.map((r) => {
+            const v = m.rotation == null ? 'auto' : String(m.rotation);
+            return `<option value="${r}"${v === r ? ' selected' : ''}>${r === 'auto' ? 'auto°' : r + '°'}</option>`;
+        }).join('');
         const sel = S.selectedNodeKey === n.key ? ' is-selected' : '';
         return `<div class="scheme-stop-row${sel}" data-stop-row="${esc(n.key)}">
           <label><input type="checkbox" data-manual="highlight" data-node-key="${esc(n.key)}"${m.highlight ? ' checked' : ''}> pin</label>
           <b>${esc(n.label)}</b>
           <input type="text" data-manual="tag" data-node-key="${esc(n.key)}" value="${esc(m.tag || '')}" placeholder="tag e.g. Ж/Д" style="width:90px;">
           <select data-manual="side" data-node-key="${esc(n.key)}" aria-label="Label side">${sides}</select>
+          <select data-manual="rotation" data-node-key="${esc(n.key)}" aria-label="Label rotation" title="Label rotation">${rotOpts}</select>
           <label><input type="checkbox" data-manual="hiddenLabel" data-node-key="${esc(n.key)}"${m.hiddenLabel ? ' checked' : ''}> hide label</label>
           <button type="button" class="scenario-btn" data-manual="clear" data-node-key="${esc(n.key)}">Clear mark</button>
         </div>`;
@@ -416,6 +432,7 @@ function syncVisibility() {
     if (osmT) osmT.checked = S.osm;
     const osmE = document.getElementById('schemeOsmEmbed');
     if (osmE) osmE.checked = S.osmEmbed;
+    show('schemeParenRow', mode !== 'metro', false);
 }
 function downloadBlob(blob, filename) {
     const url = URL.createObjectURL(blob);
@@ -472,7 +489,7 @@ function toggleManual(key, patch) {
     const cur = { ...(S.manual[key] || {}) };
     S.manual[key] = { ...cur, ...patch };
     const m = S.manual[key];
-    const empty = !m.tag && (!m.side || m.side === 'auto') && !m.hiddenLabel && !m.highlight;
+    const empty = !m.tag && (!m.side || m.side === 'auto') && m.rotation == null && !m.hiddenLabel && !m.highlight;
     if (empty) delete S.manual[key];
 }
 function wireEvents() {
@@ -507,6 +524,8 @@ function wireEvents() {
             S.fontFamily = t.value; render();
         } else if (t.id === 'schemeBold') {
             S.bold = t.checked; render();
+        } else if (t.id === 'schemeStripParen') {
+            S.stripParen = t.checked; render();
         } else if (t.id === 'schemeBadgeSE') {
             S.showBadges.se = t.checked; render();
         } else if (t.id === 'schemeBadgeRelief') {
@@ -544,7 +563,13 @@ function wireEvents() {
             const v = document.getElementById('schemeFontSizeVal');
             if (v) v.textContent = String(S.fontSize);
             render();
-        } else if (t.id === 'schemeFirstN') {
+        }         else if (t.id === 'schemeLabelRotation') {
+            S.labelRotation = Number(t.value) || 0;
+            const v = document.getElementById('schemeLabelRotationVal');
+            if (v) v.textContent = `${S.labelRotation}°`;
+            render();
+        }
+        else if (t.id === 'schemeFirstN') {
             S.firstN = Number(t.value) || 8;
             const v = document.getElementById('schemeFirstNVal');
             if (v) v.textContent = String(S.firstN);
@@ -570,6 +595,7 @@ function wireEvents() {
         const kind = t.dataset.manual;
         if (kind === 'highlight') toggleManual(key, { highlight: !!t.checked });
         else if (kind === 'side') toggleManual(key, { side: t.value });
+        else if (kind === 'rotation') toggleManual(key, { rotation: t.value === 'auto' ? null : Number(t.value) });
         else if (kind === 'hiddenLabel') toggleManual(key, { hiddenLabel: !!t.checked });
         render();
     });

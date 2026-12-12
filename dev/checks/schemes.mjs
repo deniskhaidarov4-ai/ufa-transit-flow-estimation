@@ -39,6 +39,7 @@ const stopsById = {
     back2: { name: 'Обратно-2', lat: 54.7435, lon: 55.9635 },
     x1: { name: 'Ёлочка № 2', lat: 54.7500, lon: 55.9700 },
     x2: { name: 'ёлочка #2', lat: 54.75036, lon: 55.9700 },
+    wpX: { name: 'Точка пути', lat: 54.7435, lon: 55.9635 },
     far1: { name: 'Дальняя', lat: 54.8000, lon: 56.1000 },
 };
 const placeOfStop = { gcA: 'p-gc', gcB: 'p-gc', beta: 'p-beta', betaOpp: 'p-beta' };
@@ -218,7 +219,7 @@ check('osmTilePlan covers the bbox with a bounded tile count', () => {
 check('no tag carries a duplicate attribute (strict XML parsers reject them)', () => {
     const opts = { bold: true, fontSize: 20, fontFamily: 'PT Sans', manual: { alpha: { highlight: true } } };
     const svgs = [
-        buildThermometer(loopEntry, ctx, {}, opts).svg,
+        buildThermometer(loopEntry, ctx, opts).svg,
         buildGeographic([loopEntry], ctx, opts).svg,
         buildMetro([loopEntry], ctx, { ...opts, deLoop: true }).svg,
     ];
@@ -228,6 +229,60 @@ check('no tag carries a duplicate attribute (strict XML parsers reject them)', (
             assert.equal(names.length, new Set(names).size, `duplicate attribute in ${tag.slice(0, 120)}`);
         }
     }
+});
+
+check('thermometer is always straight, even for a loop route; waypoints carry no node', () => {
+    const out = buildThermometer(loopEntry, ctx, {});
+    assert.ok(out.nodes.length >= 2);
+    assert.equal(new Set(out.nodes.map((n) => n.y)).size, 1, 'every node on one straight line');
+    const wpRefs = [ref('alpha'), ref('gamma'), { id: 'wpX', isWaypoint: true }, ref('delta'), ref('term', true)];
+    const wpEntry = {
+        key: 'op||7', name: '7', color: '#111', refs: wpRefs, links: linksOf(wpRefs),
+        startIds: new Set(), endIds: new Set(), reliefIds: new Set(),
+    };
+    const th = buildThermometer(wpEntry, ctx, {});
+    assert.deepEqual(th.nodes.map((n) => n.stopId), ['alpha', 'gamma', 'delta', 'term']);
+    assert.ok(th.svg.includes('9′'), `minutes summed across the waypoint (4+5), got: ${th.svg.match(/9′ · [^<]+/)?.[0] || 'none'}`);
+    const geo = buildGeographic([wpEntry], ctx, {});
+    assert.ok(!geo.nodes.some((n) => n.stopId === 'wpX'), 'geographic waypoint gets no node');
+    assert.ok(!geo.svg.includes('Точка пути'), 'geographic waypoint gets no label');
+    const metro = buildMetro([wpEntry], ctx, { deLoop: false });
+    assert.ok(!metro.nodes.some((n) => n.stopId === 'wpX'), 'metro waypoint dropped entirely');
+});
+
+check('glyphs: end stops are squares, direction-only stops triangles, paired stops circles', () => {
+    const th = buildThermometer(loopEntry, ctx, {});
+    const byId = (id) => th.nodes.find((n) => n.stopId === id);
+    assert.equal(byId('gamma').oneWay, true, 'gamma served once in the loop sequence');
+    assert.equal(byId('beta').oneWay, false, 'beta place also served on the return half (betaOpp)');
+    assert.equal(byId('alpha').oneWay, false, 'alpha is both first and last stop');
+    assert.ok(th.svg.includes('class="stop-end"'), 'end-stop square glyph present (term)');
+    assert.ok(th.svg.includes('class="stop-oneway"'), 'one-way triangle glyph present (gamma)');
+    const metro = buildMetro([loopEntry], ctx, { deLoop: true });
+    const mBeta = metro.nodes.find((n) => (n.stopIds || []).includes('beta'));
+    assert.ok(mBeta && !mBeta.oneWay, 'de-looped beta serves both directions -> circle');
+    const mTerm = metro.nodes.find((n) => n.stopId === 'term');
+    assert.ok(mTerm && mTerm.isEnd, 'far terminus keeps its end flag through de-looping');
+    assert.ok(metro.svg.includes('class="stop-end"'), 'metro end-stop square present');
+});
+
+check('label rotation: global default, manual override; stripParen drops (text)', () => {
+    const pls = placeLabels(
+        [{ key: 'beta', stopId: 'beta', label: 'Бета (север)', x: 100, y: 100, radius: 5 }],
+        { fontSize: 13, labelRotation: 60 },
+    );
+    assert.equal(pls[0].rotation, 60);
+    assert.equal(pls[0].text, 'Бета (север)');
+    const pls2 = placeLabels(
+        [{ key: 'beta', stopId: 'beta', label: 'Бета (север)', x: 100, y: 100, radius: 5 }],
+        { fontSize: 13, labelRotation: 60, stripParen: true, manual: { beta: { rotation: 15 } } },
+    );
+    assert.equal(pls2[0].rotation, 15, 'manual rotation wins');
+    assert.equal(pls2[0].text, 'Бета');
+    const th = buildThermometer(loopEntry, ctx, { labelRotation: 60 });
+    assert.ok(th.svg.includes('rotate(60 '), 'rotated label transform in thermometer svg');
+    const nx = buildGeographic([loopEntry], ctx, { stripParen: true });
+    assert.ok(nx.svg.includes('>Бета<') && !nx.svg.includes('(север)'), 'parenthesis stripped in geographic labels');
 });
 
 console.log(`\nschemes: ${passed} checks passed${process.exitCode ? ' (with failures above)' : ''}`);
