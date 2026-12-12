@@ -136,10 +136,10 @@ service cloud.firestore {
             || request.resource.data.access == resource.data.access)
         // Wave 13: `history` sits on the workspace document, outside `access`.
         // Only the owner may change it; an editor/auto-editor save must leave
-        // it untouched (its merge write does not name history, so the diff is
-        // empty for history and the save still passes).
+        // it untouched (its merge write does not name history, so the value
+        // stays the same and the save still passes).
         && (isOwner(resource.data)
-            || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['history']));
+            || request.resource.data.history == resource.data.history);
 
       allow delete: if isOwner(resource.data) || isAppOwner();
 

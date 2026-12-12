@@ -122,7 +122,7 @@ export function refreshRolesTab() {
 export function historyTabAllowed() {
     if (!state || state.isViewingShared) return false;
     // App owner sees it for any workspace
-    if (state.globalRole === 'app_owner') return true;
+    if (state.isGlobalAdmin) return true;
     // Overwatch sees it for any workspace
     if (state.currentUserRole === 'overwatch') return true;
     // Workspace owner sees it
