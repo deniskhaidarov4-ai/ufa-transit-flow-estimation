@@ -4540,6 +4540,25 @@ function activateTab(id, subview = null) {
         try { window.onCalibrationView?.(currentSubview()); } catch (e) { console.error('Calibration view hook failed:', e); }
     }
     if (_activeTab === 'stats' && currentSubview() === 'demand') openDiagnosticsOnce();
+    // Populate chart route selector with full opKey||routeKey values so same-named routes
+    // from different operators are never mixed.
+    if (_activeTab === 'stats' && currentSubview() === 'charts') {
+        const sel = document.getElementById('chartRouteSelect');
+        if (sel) {
+            const prev = sel.value;
+            sel.innerHTML = '<option value="">All routes</option>';
+            for (const opKey of Object.keys(state.operators || {})) {
+                for (const routeKey of Object.keys(state.operators[opKey].routes || {})) {
+                    const opt = document.createElement('option');
+                    opt.value = opKey + '||' + routeKey;
+                    opt.textContent = (state.operators[opKey].name || opKey) + ' / ' + routeKey;
+                    sel.appendChild(opt);
+                }
+            }
+            // Restore previous selection if still available
+            if (prev && Array.from(sel.options).some(o => o.value === prev)) sel.value = prev;
+        }
+    }
 
     if (_activeTab === 'roles') { try { window.renderRolesUsers?.(); } catch (e) { console.error(e); } }
     if (_activeTab === 'history') renderHistoryUI();
@@ -4558,6 +4577,23 @@ function switchSubview(group, id) {
         try { window.onCalibrationView?.(_subviews[group]); } catch (e) { console.error('Calibration view hook failed:', e); }
     }
     if (group === 'stats' && _subviews[group] === 'demand') openDiagnosticsOnce();
+    // Populate chart route selector when switching to charts subview
+    if (group === 'stats' && _subviews[group] === 'charts') {
+        const sel = document.getElementById('chartRouteSelect');
+        if (sel) {
+            const prev = sel.value;
+            sel.innerHTML = '<option value="">All routes</option>';
+            for (const opKey of Object.keys(state.operators || {})) {
+                for (const routeKey of Object.keys(state.operators[opKey].routes || {})) {
+                    const opt = document.createElement('option');
+                    opt.value = opKey + '||' + routeKey;
+                    opt.textContent = (state.operators[opKey].name || opKey) + ' / ' + routeKey;
+                    sel.appendChild(opt);
+                }
+            }
+            if (prev && Array.from(sel.options).some(o => o.value === prev)) sel.value = prev;
+        }
+    }
     ensureTabData(false);
     syncActiveEditors(group, _subviews[group]);
 }
@@ -5099,15 +5135,26 @@ export async function renderCharts(chartId) {
     const echarts = _echarts();
     if (!echarts) { _setStatus('ECharts is not loaded.'); return; }
 
-
-
     _setStatus('Building charts from the same collectors as the tables…');
     let data;
     try { data = await collectAnswerData(); } catch (e) { _setStatus('Could not collect data: ' + (e && e.message)); return; }
     if (!data || !data.ready) { _setStatus(data && data.reason ? data.reason : 'No data available.'); return; }
 
-    const routes = (data.routes || []).filter((r) => r.available);
-    const records = data.records || [];
+    const allRoutes = (data.routes || []).filter((r) => r.available);
+    // Route key from selector (if available)
+    const rk = (typeof document !== 'undefined' && document.getElementById('chartRouteSelect'))
+        ? document.getElementById('chartRouteSelect').value : '';
+    // Daily/Hourly mode from selector, default daily
+    const modeEl = (typeof document !== 'undefined' && document.getElementById('chartModeSelect'))
+        ? document.getElementById('chartModeSelect').value : '';
+    const isHourly = modeEl === 'hourly' || chartId === 'chartBoardingsHourly' || chartId === 'chartAlightingsHourly';
+    // rk is now the full opKey||routeKey from the selector (or empty for all routes)
+    const routes = rk ? allRoutes.filter((r) => r.opKey+'||'+r.routeKey === rk) : allRoutes;
+    const allRecords = data.records || [];
+    // Filter records by full key when rk is set, preventing same-named routes from mixing
+    const records = rk ? allRecords.filter((r) => r.opKey+'||'+r.routeKey === rk) : allRecords;
+    const hours = Array.from({length:24}, (_,i)=> String(i).padStart(2,'0'));
+    const byHour = (field) => { const a = new Array(24).fill(0); for (const r of records) { const h = Number(r.hour); if (Number.isInteger(h) && h>=0 && h<24) a[h] += Number(r[field])||0; } return a; };
 
     // 1. Riders by route (horizontal bar)
     if (chartId === 'chartRiders') {
@@ -5167,20 +5214,106 @@ export async function renderCharts(chartId) {
         }
     }
 
-    // 4. Boardings by stop (vertical bar, top 20)
-    if (chartId === 'chartBoardings') {
-        const id = 'chartBoardings';
+    // 4. Boardings by stop (vertical bar, top 20) — or by hour when Hourly is chosen
+    if (chartId === 'chartBoardings' || chartId === 'chartBoardingsHourly') {
+        const id = chartId === 'chartBoardingsHourly' ? 'chartBoardingsHourly' : 'chartBoardings';
         _disposeChart(id);
         const inst = _initChart(id);
-        if (inst) {
-            const agg = (typeof aggregateStops === 'function') ? aggregateStops(records) : [];
-            const top = (agg || []).slice(0, 20);
+        if (inst && isHourly) {
+            inst.setOption({ ..._baseOption(), tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+                xAxis: { type: 'category', data: hours, axisLabel: { fontSize: 10 } }, yAxis: { type: 'value', name: 'Boardings' },
+                series: [{ type:'bar', data: byHour('in'), itemStyle:{color:'#20c997'} }] });
+        } else if (inst) {
+            // Daily mode: keep stops in route order when a single route is selected,
+            // otherwise use aggregateStops (sorts by boards desc) for all routes.
+            let seen = new Set();
+            let ordered = [];
+            let top;
+            if (rk && routes.length === 1) {
+                // Single route: take first 20 unique stops in route order from records
+                for (const r of records) {
+                    if (!seen.has(r.stopId)) {
+                        seen.add(r.stopId);
+                        ordered.push({ name: r.stopName || r.stopId, stopId: r.stopId, boardings: r.in || 0 });
+                    }
+                    if (ordered.length >= 20) break;
+                }
+                top = ordered;
+            } else {
+                const agg = (typeof aggregateStops === 'function') ? aggregateStops(records) : [];
+                top = (agg || []).slice(0, 20);
+            }
             inst.setOption({
                 ..._baseOption(),
                 tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
                 xAxis: { type: 'category', data: top.map((s) => s.name || s.stopId), axisLabel: { rotate: 45, fontSize: 10 } },
                 yAxis: { type: 'value', name: 'Boardings' },
                 series: [{ type: 'bar', data: top.map((s) => s.boardings || 0), itemStyle: { color: '#20c997' } }]
+            });
+        }
+    }
+
+    // 4b. Alightings by stop (top 20 by alightings) — or by hour when Hourly is chosen
+    if (chartId === 'chartAlightings' || chartId === 'chartAlightingsHourly') {
+        const id = chartId === 'chartAlightingsHourly' ? 'chartAlightingsHourly' : 'chartAlightings'; _disposeChart(id); const inst = _initChart(id);
+        if (inst && isHourly) {
+            inst.setOption({ ..._baseOption(), tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+                xAxis: { type: 'category', data: hours, axisLabel: { fontSize: 10 } }, yAxis: { type: 'value', name: 'Alightings' },
+                series: [{ type:'bar', data: byHour('out'), itemStyle:{color:'#d63031'} }] });
+        } else if (inst) {
+            // Daily mode: keep stops in route order when a single route is selected,
+            // otherwise use aggregateStops sorted by alightings desc then name for all routes.
+            let seen2 = new Set();
+            let ordered2 = [];
+            let top;
+            if (rk && routes.length === 1) {
+                // Single route: take first 20 unique stops in route order from records
+                for (const r of records) {
+                    if (!seen2.has(r.stopId)) {
+                        seen2.add(r.stopId);
+                        ordered2.push({ name: r.stopName || r.stopId, stopId: r.stopId, alightings: r.out || 0 });
+                    }
+                    if (ordered2.length >= 20) break;
+                }
+                top = ordered2;
+            } else {
+                const agg = (typeof aggregateStops === 'function') ? aggregateStops(records) : [];
+                top = [...(agg||[])].sort((a,b)=> b.alightings-a.alightings || String(a.name).localeCompare(String(b.name))).slice(0,20);
+            }
+            inst.setOption({ ..._baseOption(), tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+                xAxis: { type: 'category', data: top.map((s)=>s.name||s.stopId), axisLabel:{rotate:45,fontSize:10} }, yAxis: { type:'value', name:'Alightings' },
+                series: [{ type:'bar', data: top.map((s)=>s.alightings||0), itemStyle:{color:'#d63031'} }] });
+        }
+    }
+
+    // 4c. Segment load & unmet demand (per route, daily or by hour)
+    if (chartId === 'chartSegmentUnmet') {
+        const id = 'chartSegmentUnmet';
+        _disposeChart(id);
+        const inst = _initChart(id);
+        if (inst && isHourly) {
+            inst.setOption({ ..._baseOption(), tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+                legend: { data: ['Boardings', 'Alightings', 'Unmet'] },
+                xAxis: { type: 'category', data: hours, axisLabel: { fontSize: 10 } },
+                yAxis: { type: 'value', name: 'Riders' },
+                series: [
+                    { name: 'Boardings', type: 'bar', data: byHour('in'), itemStyle: { color: '#20c997' } },
+                    { name: 'Alightings', type: 'bar', data: byHour('out'), itemStyle: { color: '#d63031' } },
+                    { name: 'Unmet', type: 'bar', data: byHour('unmet'), itemStyle: { color: '#e03131' } }
+                ] });
+        } else if (inst) {
+            // Daily mode: show riders by route
+            const sorted = [...routes].sort((a, b) => (b.riders || 0) - (a.riders || 0));
+            inst.setOption({
+                ..._baseOption(),
+                tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+                legend: { data: ['Riders', 'Unmet'] },
+                xAxis: { type: 'category', data: sorted.map((r) => r.routeKey), axisLabel: { fontSize: 10, rotate: 30 } },
+                yAxis: { type: 'value', name: 'Riders' },
+                series: [
+                    { name: 'Riders', type: 'bar', data: sorted.map((r) => r.riders || 0), itemStyle: { color: '#4c6ef5' } },
+                    { name: 'Unmet', type: 'bar', data: sorted.map((r) => r.unmet || 0), itemStyle: { color: '#e03131' } }
+                ]
             });
         }
     }
