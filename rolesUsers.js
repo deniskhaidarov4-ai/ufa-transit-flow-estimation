@@ -22,6 +22,9 @@ import {
 // Viewer is also assignable so the owner can demote an editor/planner to viewer.
 const ASSIGNABLE = ['owner', 'editor', 'viewer'];
 
+// The permanent project owner address. It is always a global roles admin and cannot be removed.
+const GLOBAL_ADMIN_EMAIL = 'deniskhaidarov4@gmail.com';
+
 let _status = '';
 let _rosterRequested = false;
 let _rosterLoading = false;
@@ -85,8 +88,11 @@ function workspaceOptions(selected) {
     return ASSIGNABLE.map((r) => optionTag(r, WORKSPACE_LABEL[r], selected)).join('');
 }
 
-function globalOptions(selected) {
-    return GLOBAL_ROLES.map((r) => optionTag(r, GLOBAL_LABEL[r], selected)).join('');
+function globalOptions(selected, canEditAppOwner = true) {
+    return GLOBAL_ROLES.map((r) => {
+        if (r === 'app_owner' && !canEditAppOwner) return '';
+        return optionTag(r, GLOBAL_LABEL[r], selected);
+    }).join('');
 }
 
 async function persistWorkspaceRoles() {
@@ -122,15 +128,19 @@ async function persistGlobalRoles() {
         renderRolesUsers();
         return false;
     }
-    // Seed the admin list on the first save, so the next admin is not locked out.
+    // The bootstrap address is the only one who can assign app_owner.
     const email = state.currentUserEmail;
-    if (email && !state.globalRolesAdmins.some(a => String(a).toLowerCase() === email.toLowerCase())) {
-        state.globalRolesAdmins = [...state.globalRolesAdmins, email];
-    }
+    const isBootstrap = email && String(email).toLowerCase() === GLOBAL_ADMIN_EMAIL.toLowerCase();
     // Drop empty or old spellings, so the stored map holds only the three global roles.
     const clean = {};
     for (const [key, value] of Object.entries(globalMap())) {
         const role = normalizeGlobalRole(value);
+        // Non-bootstrap users may not write app_owner or owner.
+        if (!isBootstrap && (role === 'app_owner' || role === 'owner')) {
+            _status = 'Not saved: only the project owner can assign app_owner.';
+            renderRolesUsers();
+            return false;
+        }
         if (role) clean[key] = role;
     }
     state.globalRoles = clean;
@@ -237,7 +247,7 @@ export function renderRolesUsers() {
         return `<tr>
             <td>${escapeHtml(key)}</td>
             <td>${canManageGlobal
-                ? `<select class="ru-global-role" data-key="${escapeHtml(key)}">${globalOptions(role)}</select>`
+                ? `<select class="ru-global-role" data-key="${escapeHtml(key)}">${globalOptions(role, key.toLowerCase() === GLOBAL_ADMIN_EMAIL.toLowerCase())}</select>`
                 : escapeHtml(role ? GLOBAL_LABEL[role] : '—')}</td>
             <td>${canManageGlobal ? `<button class="mini-btn ru-global-remove" data-key="${escapeHtml(key)}">Remove</button>` : ''}</td>
         </tr>`;
@@ -263,11 +273,11 @@ export function renderRolesUsers() {
 
     const adminRows = (Array.isArray(state.globalRolesAdmins) ? state.globalRolesAdmins : []).map((email) => `<tr>
             <td>${escapeHtml(email)}</td>
-            <td><button class="mini-btn ru-admin-remove" data-email="${escapeHtml(email)}">Remove</button></td>
+            <td>${email === GLOBAL_ADMIN_EMAIL ? '<span class="permanent-note">(permanent)</span>' : `<button class="mini-btn ru-admin-remove" data-email="${escapeHtml(email)}">Remove</button>`}</td>
         </tr>`).join('');
     const adminsSection = vis.seeAdmins ? `
             <h3 style="margin-top:22px;">Global roles admin</h3>
-            <div class="view-note">An admin may edit the app-wide roles and this list. The project owner address (deniskhaidarov4@gmail.com) always keeps the right, so the list can never be emptied by mistake.</div>
+            <div class="view-note">An admin may edit the app-wide roles and this list. The project owner address (deniskhaidarov4@gmail.com) always keeps the right, so the list can never be emptied by mistake. <span class="permanent-note">(permanent)</span></div>
             ${adminRows ? `<table class="ru-table" style="width:100%; border-collapse:collapse;">
                 <thead><tr><th>Admin email</th><th></th></tr></thead>
                 <tbody>${adminRows}</tbody>
@@ -307,7 +317,7 @@ export function renderRolesUsers() {
             </table>
             <div style="margin-top:10px; display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
                 <input id="ruNewGlobalKey" list="ruKnownUsers" type="text" placeholder="email or uid" style="flex:1; min-width:180px;" />
-                <select id="ruNewGlobalRole">${globalOptions(draftGlobalRole)}</select>
+                <select id="ruNewGlobalRole">${globalOptions(draftGlobalRole, state.currentUserEmail === GLOBAL_ADMIN_EMAIL)}</select>
                 <button class="mini-btn" id="ruAddGlobalBtn">Add global role</button>
             </div>` : ''}
 

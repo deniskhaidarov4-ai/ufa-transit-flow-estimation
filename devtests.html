@@ -4540,9 +4540,9 @@ async function tabShellSuites() {
             state.currentUserRole = 'editor'; state.roleSource = 'workspace';
             assert(rolesTabAllowed() === false, 'a workspace editor must not get the tab');
             state.currentUserRole = 'planner'; state.roleSource = 'workspace';
-            assert(rolesTabAllowed() === true, 'a planner must get the tab to manage the workspaces they own');
+            assert(rolesTabAllowed() === false, 'a planner on a workspace they own is the workspace owner, not a separate seat');
             state.currentUserRole = 'planner'; state.roleSource = 'global';
-            assert(rolesTabAllowed() === true, 'a global planner must get the tab');
+            assert(rolesTabAllowed() === false, 'a global planner must not get the tab on a workspace they do not own');
             state.currentUserRole = 'editor'; state.roleSource = 'global';
             assert(rolesTabAllowed() === false, 'a global editor must not get the tab');
             state.currentUserRole = 'viewer'; state.roleSource = 'guest'; state.isViewingShared = true;
@@ -4594,15 +4594,15 @@ async function tabShellSuites() {
         const editor = resolveRole({ doc, globalRoles, uid: 'u8', email: 'b@example.com' });
         assert(editor.role === 'editor' && editor.source === 'workspace', 'the editors list is a workspace grant');
         const global = resolveRole({ doc, globalRoles, uid: 'u7', email: 'c@example.com' });
-        assert(global.role === 'editor' && global.source === 'global', JSON.stringify(global));
+        assert(global.role === 'viewer' && global.source === 'default' && global.globalRole === 'collector', 'an old global editor is a data collector with no automatic seat: ' + JSON.stringify(global));
         const globalOwner = resolveRole({ doc, globalRoles, uid: 'u6', email: 'd@example.com' });
-        assert(globalOwner.role === 'planner' && globalOwner.source === 'global', 'a global owner is a planner, never an owner: ' + JSON.stringify(globalOwner));
+        assert(globalOwner.role === 'overwatch' && globalOwner.source === 'global', 'a global owner is an app_owner (overwatch seat): ' + JSON.stringify(globalOwner));
         const stranger = resolveRole({ doc, globalRoles, uid: 'u5', email: 's@example.com' });
         assert(stranger.role === 'viewer' && stranger.source === 'default', JSON.stringify(stranger));
         const guest = resolveRole({ doc, globalRoles, uid: 'anon', email: null, isGuest: true });
         assert(guest.role === 'viewer' && guest.source === 'guest', JSON.stringify(guest));
-        assert(globalRoleFor({ 'x@example.com': 'owner' }, null, 'x@example.com') === 'planner', 'a global owner must clamp to planner');
-        return 'workspace wins, global is the fallback, global owner clamps to planner';
+        assert(globalRoleFor({ 'x@example.com': 'owner' }, null, 'x@example.com') === 'app_owner', 'a global owner normalizes to app_owner');
+        return 'workspace wins, global is the fallback, global owner normalizes to app_owner';
     });
 
     // The dev Space is test mode unless the link carries ?cloud=1. Every internal
