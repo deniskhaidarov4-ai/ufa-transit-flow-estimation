@@ -70,7 +70,7 @@ export const SUBVIEWS = {
     stops: ['overview', 'schedules'],
     vehicles: ['models', 'fleet'],
     places: ['clusters', 'coverage'],
-    stats: ['pivot', 'report', 'demand'],
+    stats: ['pivot', 'report', 'demand', 'charts'],
     calibration: ['model', 'ridership', 'loads'],
     demandDistribution: ['timing', 'days']
 };
@@ -5255,6 +5255,14 @@ export async function renderCharts() {
 }
 
 // Print charts: print the whole page (charts are part of the Stats tab).
+// Chart request UI
+function requestChart(id) {
+    if (typeof window.renderCharts === 'function') {
+        renderCharts(id).then(() => {
+            _setStatus('Chart ' + id + ' built from collectAnswerData()');
+        }).catch((e) => console.error('Chart render failed:', e));
+    }
+}
 function printCharts() {
     if (typeof window.print === 'function') window.print();
 }
@@ -5263,6 +5271,7 @@ function printCharts() {
 if (typeof window !== 'undefined') {
     window.renderCharts = renderCharts;
     window.printCharts = printCharts;
+    window.requestChart = requestChart;
     window.addEventListener('resize', () => {
         for (const inst of _chartInstances.values()) { try { inst.resize(); } catch (_) {} }
     });

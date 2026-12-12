@@ -646,6 +646,7 @@
                         <button class="subview-btn is-active" data-subview="pivot" role="tab" aria-selected="true">Pivot</button>
                         <button class="subview-btn" data-subview="report" role="tab" aria-selected="false">Report</button>
                         <button class="subview-btn" data-subview="demand" role="tab" aria-selected="false">Demand diagnostics</button>
+                        <button class="subview-btn" data-subview="charts" role="tab" aria-selected="false">Charts</button>
                     </nav>
 
                     <div class="subview-panel is-active" data-subview="pivot" role="tabpanel" aria-label="Pivot">
@@ -673,6 +674,24 @@
 
                     <div class="subview-panel" data-subview="demand" role="tabpanel" aria-label="Demand diagnostics" aria-hidden="true">
 <!-- 2.4.7: the demand diagnostics LADDER is a view, so it lives here. Its element ids are unchanged
+     (diagnostics.js still owns every number in it) and the `show` class it adds is inert on a panel. -->
+                        <div class="subview-panel" data-subview="charts" role="tabpanel" aria-label="Charts" aria-hidden="true">
+                        <header class="view-head" style="margin-top:0;">
+                            <div id="chartsMeta" class="view-note">Loading charts…</div>
+                            <button id="chartsRefreshBtn" class="mini-btn">↻ Rebuild</button>
+                            <button id="chartsPrintBtn" class="mini-btn">🖨️ Print</button>
+                        </header>
+                        <div id="chartsHost" class="view-note"></div>
+                        <div class="chart-requests" style="margin-top:12px;"></div>
+                        <button id="requestRidersBtn" class="action-btn secondary small" style="width:100%;margin-top:6px;" onclick="requestChart('chartRiders')">Riders by route</button>
+                        <button id="requestLoadFactorBtn" class="action-btn secondary small" style="width:100%;margin-top:6px;" onclick="requestChart('chartLoadFactor')">Load factor by route</button>
+                        <button id="requestUnmetBtn" class="action-btn secondary small" style="width:100%;margin-top:6px;" onclick="requestChart('chartUnmet')">Unmet demand by route</button>
+                        <button id="requestBoardingsBtn" class="action-btn secondary small" style="width:100%;margin-top:6px;" onclick="requestChart('chartBoardings')">Boardings by stop (top 20)</button>
+                        <button id="requestCoverageBtn" class="action-btn secondary small" style="width:100%;margin-top:6px;" onclick="requestChart('chartCoverage')">Coverage ladder</button>
+                        <button id="requestMutualBtn" class="action-btn secondary small" style="width:100%;margin-top:6px;" onclick="requestChart('chartMutual')">Mutual correspondence</button>
+                    </div>
+
+                    <!-- 2.4.7: the demand diagnostics LADDER is a view, so it lives here. Its element ids are unchanged
      (diagnostics.js still owns every number in it) and the `show` class it adds is inert on a panel. -->
                         <div id="diagnosticsModal" class="tab-view diagnostics-view">
                             <h3>🧭 Demand diagnostics ladder</h3>
