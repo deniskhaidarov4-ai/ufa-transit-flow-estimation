@@ -42,6 +42,7 @@
 // pull the whole map chain in with it.
 
 import { state } from './state.js';
+import { canEditRole } from './globalRoles.js';
 import { escapeHtml } from './utils.js';
 import { routeCapacityReport } from './routeCapacity.js';
 import { resolveService } from './operatingModel.js';
