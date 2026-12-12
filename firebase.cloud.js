@@ -224,6 +224,13 @@ export function setupRealtimeListener() {
             state.roleSource = resolvedRole.source;
             state.globalRole = resolvedRole.globalRole || null;
             state.currentWorkspaceName = docData.name || null;
+            // Update workspace role display in the session bar.
+            const workspaceRoleDisplay = document.getElementById('workspaceRoleDisplay');
+            if (workspaceRoleDisplay) {
+                const roleLabels = { owner: 'Workspace owner', editor: 'Editor', overwatch: 'Overwatch', viewer: 'Viewer' };
+                workspaceRoleDisplay.innerText = roleLabels[workspaceRole] || '—';
+                workspaceRoleDisplay.style.color = workspaceRole === 'owner' ? 'green' : workspaceRole === 'editor' ? 'blue' : workspaceRole === 'overwatch' ? 'red' : workspaceRole === 'viewer' ? 'gray' : 'initial';
+            }
             // Roles & Users is the owner's tool: hide the tab for everyone else, and
             // leave it immediately if it was open when the role changed.
             try { window.refreshRolesTab?.(); } catch (e) { console.error('Roles tab refresh failed:', e); }
