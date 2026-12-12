@@ -239,8 +239,9 @@ export function setupRealtimeListener() {
             document.getElementById('userStatusBar').style.display = canEdit ? 'flex' : 'none';
             const globalRoleDisplay = document.getElementById('globalRoleDisplay');
             if (globalRoleDisplay) {
-                const roleLabels = { app_owner: 'App owner', planner: 'Planner', collector: 'Data collector', owner: 'App owner', editor: 'Editor', overwatch: 'Overwatch', viewer: 'Viewer' };
+                const roleLabels = { app_owner: 'App owner', planner: 'Planner', collector: 'Data collector' };
                 globalRoleDisplay.innerText = roleLabels[state.globalRole] || '—';
+                globalRoleDisplay.style.color = state.globalRole === 'app_owner' ? 'green' : state.globalRole === 'planner' ? 'red' : state.globalRole === 'collector' ? 'blue' : 'initial';
             }
             document.getElementById('inviteBtn').style.display = workspaceRole === 'owner' ? 'inline-block' : 'none';
             const banner = document.getElementById('shareStatusBanner');
@@ -459,6 +460,7 @@ export function initAuth() {
             if (workspaceRoleDisplay) {
                 const roleLabels = { owner: 'Workspace owner', editor: 'Editor', overwatch: 'Overwatch', viewer: 'Viewer' };
                 workspaceRoleDisplay.innerText = roleLabels[state.currentUserRole] || '—';
+            workspaceRoleDisplay.style.color = state.currentUserRole === 'owner' ? 'green' : state.currentUserRole === 'editor' ? 'blue' : state.currentUserRole === 'overwatch' ? 'red' : state.currentUserRole === 'viewer' ? 'gray' : 'initial';
             }
             const globalRoleDisplay = document.getElementById('globalRoleDisplay');
             if (globalRoleDisplay) {
