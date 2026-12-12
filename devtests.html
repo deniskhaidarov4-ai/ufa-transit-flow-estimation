@@ -7881,13 +7881,17 @@ check('duties', 'a fixed fleet\u2019s long day is reported, never split between 
 
 check('service', 'a precise day with 3 buses works exactly 3 buses and names any departure it cannot drive', () => {
     const fixture = dutyFixture();
+    const vehiclesBefore = state.vehicleLibrary;
     try {
-        fixture.install();
+        // 30-min links give the 120-min cycle this check is about: 4 buses derived, 3 leave one run.
+        fixture.install({ segmentMinutes: 30 });
+        // A save needs a vehicle, as it does in the app; the fixture has no library of its own.
+        state.vehicleLibrary = [{ id: 'fixture_bus', name: 'Fixture bus', seated: 30, capacity: 60 }];
         const route = state.operators.Op.routes.R;
         // A hand-written precise timetable: 8 departures, 30-min headway, 07:00-11:00.
         // With a 120-min cycle this needs 4 buses at the derived fleet; asking for 3 leaves one departure unserved.
         route.service = {
-            base: { mode: 'timetable', departures: [420, 450, 480, 510, 540, 570, 600, 630], span: [420, 660], vehicleId: null },
+            base: { mode: 'timetable', departures: [420, 450, 480, 510, 540, 570, 600, 630], span: [420, 660], vehicleId: 'fixture_bus' },
             byDayType: {}
         };
         const Host = document.createElement('div');
@@ -7919,24 +7923,38 @@ check('service', 'a precise day with 3 buses works exactly 3 buses and names any
         assert(report, 'the Shifts editor must produce a report');
         assert(report.vehicles === 3, `the plan must work exactly 3 buses, got ${report.vehicles}`);
         assert(report.blocks.length === 3, `3 buses → 3 blocks, got ${report.blocks.length}`);
-        assert(report.unservedDepartures.length === 1, `a 3-bus fleet leaves 1 departure unserved, got ${report.unservedDepartures.length}`);
-        assert(report.unservedDepartures[0] === 630, 'the last departure (10:30) is the one 3 buses cannot drive');
+        // Three buses leave 07:00, 07:30 and 08:00 and are back on the road at 09:05, 09:35 and
+        // 10:05 (the 120-min round trip plus the stand at the far end), so 08:30 and 09:00 have no bus.
+        assert(report.unservedDepartures.length === 2, `a 3-bus fleet leaves 2 departures unserved, got ${report.unservedDepartures.length}`);
+        assert(report.unservedDepartures[0] === 510, `the 08:30 departure has no bus, got ${report.unservedDepartures[0]}`);
+        assert(report.unservedDepartures[1] === 540, `the 09:00 departure has no bus, got ${report.unservedDepartures[1]}`);
         assert(report.ok === false, 'a departure the fleet cannot drive must be reported, not silently covered');
         shifts.close();
         // A blank fleet on the same day derives the right count and serves every departure.
         route.service.base.fleetSize = null;
         const derived = dutyReport(route, route.service, normalizeRules({}));
-        assert(derived.vehicles === 4, 'a blank fleet derives 4 buses for this day');
-        assert(derived.unservedDepartures.length === 0, 'a derived fleet serves every departure');
-        Host.querySelector('.editor-save').click();
-        // The editor saves to the active day by default; the fixture has no day type, so key 'default'.
+        assert(derived.vehicles === 5, `a blank fleet derives 5 buses for this day, got ${derived.vehicles}`);
+        assert(derived.unservedDepartures.length === 0, `a derived fleet serves every departure, ${derived.unservedDepartures.length} left`);
+        // Clearing the box must save a DERIVED fleet. The save above closed the pane, so reopen it
+        // and clear the Vehicles box the way the planner would: type a number, then clear it.
+        const ui2 = openScheduleEditor({ opKey: 'Op', routeKey: 'R' }, { host: Host, saveScope: 'all' });
+        const setFleet = (value) => {
+            const box = Host.querySelector('#scheduleEditorModal [data-field="fleet-size"]');
+            assert(box, 'precise mode must offer the Vehicles box after a save');
+            box.value = value;
+            box.dispatchEvent(new Event('change', { bubbles: true }));
+        };
+        setFleet('3');
+        setFleet('');
+        Host.querySelector('#scheduleEditorModal .editor-save').click();
         const again = state.operators.Op.routes.R.service.base;
         assert(again && again.fleetSize == null, 'a blank Vehicles box must save as a derived fleet');
-        try { ui && ui.close && ui.close(); } catch (e) { /* already gone */ }
+        try { ui2 && ui2.close && ui2.close(); } catch (e) { /* already gone */ }
         Host.remove();
         shifts.close();
-        return 'Vehicles box blank → derived 4 → serves all; set 3 → 3 buses, 1 unserved (10:30); blank again → derived';
+        return 'Vehicles box blank → derived 5 → serves all; set 3 → 3 buses, 2 unserved (08:30, 09:00); blank again → derived';
     } finally {
+        state.vehicleLibrary = vehiclesBefore;
         fixture.restore();
     }
 });

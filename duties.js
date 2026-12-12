@@ -5363,6 +5363,12 @@ export function dutyReport(route, service, rules = DEFAULT_DUTY_RULES, options =
         serviceMode: built.serviceMode,
         restStops: options.mealWindows === false ? undefined : restStopsForReport.slice()
     });
+    // A PRECISE day's deal names the departures its fleet cannot drive on the BLOCKS array. Read
+    // them here, before the relief split rebuilds that array, so a typed day reports them exactly
+    // as a generated day does.
+    if (built.serviceMode === 'timetable' && Array.isArray(blocks.unservedTrips)) {
+        unservedTrips = blocks.unservedTrips;
+    }
     // One block is one VEHICLE (owner, 2026-02-24). When one driver cannot do a block's day and no
     // designated relief stop can host a change, the block is split into two buses BEFORE duties are
     // built. It is never legal to hand the same bus to a second driver at an un-nominated stop.
