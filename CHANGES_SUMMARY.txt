@@ -56,5 +56,7 @@ FILES MODIFIED:
 - tabs.js — updated tab gate and CSV export
 - state.js — added globalRole field
 - README.md — documented the new model
-- **Production deployment (2026-12-13): dev → main merge, GitHub Actions deployed to HF Space**
+- **Production deployment (2026-12-13): `124bf57` on `main`, GitHub Actions deployed to HF Space.**
+  Wave 13 (history/restore), Wave 14 (correspondence scatter) and the Charts rebuild are on
+  `dev` only as of 2026-12-13 — NOT yet promoted to main/production.
 

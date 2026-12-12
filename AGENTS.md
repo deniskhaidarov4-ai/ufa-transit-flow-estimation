@@ -30,26 +30,30 @@ the session records were moved to **`AGENTS_HISTORY.md`** (2026-12-02), with the
 intact (`§8` decision log, `§8b`, `§8c`, `§8e`, `§8f`, the pit stops), so older references still
 resolve. Where history and this file disagree, this file wins.
 
-## Current state (2026-12-02)
+## Current state (2026-12-13)
 
 | Where | Commit | Schema |
 |---|---|---|
-| Production Space | `951e18e` | 24 |
+| Production Space | `124bf57` (via GitHub Actions from `main`) | 29 |
 | dev Space (auto-deployed from GitHub `dev`) | the latest `dev` push — the Action redeploys it | 29 |
-| GitHub `dev` / local `dev` | this commit (on top of `92d50dd`, `93ba9d1` and `1b1d514`: fleet default, gap rests, E-boundary endings, the duty-clock cut, then ONE capped rest between parts and the two-hour lunch) | 29 |
+| GitHub `dev` / local `dev` | the latest `dev` push (Wave 13 history/restore, Wave 14 correspondence scatter, the Charts rebuild and the 2026-12-13 audit fixes — 17+ commits ahead of `main`, NOT promoted) | 29 |
 | GitHub `main` / local `main` | `124bf57` | 29 — production deployment with role/selector/orphan fixes (dev → main merge) |
 
 `SCHEMA_VERSION` lives in `state.js`. The last release tag is **`v2.4.2`** at `82eb4a1`; production
 has run untagged builds since `d6ae36d`, so tagging is an owner decision that has not been taken.
 
-**Gates on this tree.** These are the last recorded runs; the browser counts are the harness's own
-numbers and were not re-run while the documentation was reconciled:
+**Gates on this tree.** Last recorded runs, 2026-12-13 (dev-space audit — all re-run on this tree):
 
-- `devtests.html` **230/0** — the authority for model behaviour, and it pins the golden accessor
+- `devtests.html` **240/0** — the authority for model behaviour, and it pins the golden accessor
   digests (including an overnight 05:00-01:00 service day). Run it in a real browser before believing any count.
 - `devtests-departures.html` **35/35**, `devtests-animation-panel.html` **11/11**.
-- `node dev/verify.mjs` **101/101 parsed · 90 linked · 11 browser-only · 0 broken**.
+- `node dev/verify.mjs` **104/104 parsed · 93 linked · 11 browser-only · 0 broken**.
 - `node --import ./dev/register.mjs dev/checks.mjs` **17/17** model invariants.
+- `node --import ./dev/register.mjs dev/checks/history.mjs` **5/5** — the Wave 13 history byte
+  budget: retained envelopes share 200k chars, oldest loses its copy first, budget + shard
+  threshold stays under `FIRESTORE_SAFE_BYTES`.
+- `node --import ./dev/register.mjs dev/checks/observations.mjs` **10/10** — observed-loads rules
+  and the v15→29 migration byte-identity (v23 boundary materialisation excepted).
 - `node --import ./dev/register.mjs dev/checks/duties.mjs` **89/89** — the shift planner, including
   a typed day's own fleet (3 buses worked as 4+4+4, a fleet too small names the departures it
   cannot drive, a blank fleet stays derived), including
@@ -89,11 +93,12 @@ numbers and were not re-run while the documentation was reconciled:
   the runs after it; an inserted stand never enters the engine's lane).
 
 **What production does NOT carry.** Production is one promotion behind. Dev-only, until the owner
-names production: constrained reassignment (2.4.5, `25e41bf` + `a7afacb`), the scenario store
-(2.5.1, schema 25, `47c35a4`), schema 26 (`df5851b`), and the shift planner's timeline with its
-saved stand lengths (schema 27). Production's route-service editor is the
-older one: **Basic/Precise, the exact-fleet path, the derived end and the no-relief-handover rule
-are not there.** A brief that depends on any of those has to run on dev.
+names production: the Wave 13 history audit/restore log, the Wave 14 correspondence scatter, and
+the Charts rebuild (seven per-request route charts with per-window solves, observed loads entered
+from Calibration). Everything older — constrained reassignment (2.4.5), the scenario store
+(2.5.1), schema 26, the shift planner's timeline, Basic/Precise, the exact-fleet path, the
+derived end and the no-relief-handover rule — IS in production at `124bf57`. A brief that
+depends on Wave 13/14 or the Charts rebuild has to run on dev.
 
 **The shift planner, in one paragraph.** `dutyReport()` builds runs, assigns blocks at the exact
 fleet, normalises boundaries, places meals, splits for service end and relief, renumbers densely and
@@ -1438,7 +1443,7 @@ number**, and mark the pair as uncalibrated.
 
 ## 9. Open questions
 
-Live as of `df5851b`. Answered questions and the 2.4 brief that used to sit here are in
+Live as of the 2026-12-13 audit. Answered questions and the 2.4 brief that used to sit here are in
 `AGENTS_HISTORY.md` (Part H).
 
 - **Whole-day solve time `M`** — never read out. It is needed to replace the 6.6x per-period cost
@@ -1454,9 +1459,10 @@ Live as of `df5851b`. Answered questions and the 2.4 brief that used to sit here
   not a code defect (see the current-state block).
 - **Gate (b)** — the department's observed `5+` rows. The observation editor exists; the rows do
   not, and none may be invented.
-- **Parity** — production `951e18e` (schema 24) against dev `df5851b` (schema 26). Promoting
-  production is a separate owner act that needs its own sentence; a worker brief that depends on
-  2.4.5, 2.5.1 or schema 26 has to run on dev.
+- **Parity** — production `124bf57` (schema 29) against dev (schema 29, 17+ commits ahead:
+  Wave 13/14, Charts rebuild, audit fixes). Both schemas match; the gap is features, not
+  shape. Promoting production is a separate owner act that needs its own sentence; a worker
+  brief that depends on Wave 13/14 or the Charts rebuild has to run on dev.
 
 ---
 
