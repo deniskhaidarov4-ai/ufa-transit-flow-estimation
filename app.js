@@ -4,7 +4,7 @@ import { getInteractionMode, onInteractionModeChange } from './interactionMode.j
 import './busy.js';
 import { map, drawAllRoutes } from './map.js';
 import { recalculateModel, solveBeta0 } from './math.js';
-import { initTabs, refreshRolesTab } from './tabs.js';
+import { initTabs, refreshRolesTab, refreshHistoryTab } from './tabs.js';
 import { workspaceHref } from './workspaceUrl.js';
 import { renderRolesUsers } from './rolesUsers.js';
 import { getNetworkSummary, getProposedMaximalDemand } from './allocation.js';
@@ -822,6 +822,7 @@ window.writeWorkspaceRoles = writeWorkspaceRoles;
 window.writeGlobalRoles = writeGlobalRoles;
 window.fetchUserRoster = fetchUserRoster;
 window.refreshRolesTab = refreshRolesTab;
+window.refreshHistoryTab = refreshHistoryTab;
 initTabs();
 try { initPeriodSelector(); } catch (e) { console.error('Period selector failed to start:', e); }
 window.recalculateModel = recalculateModel;

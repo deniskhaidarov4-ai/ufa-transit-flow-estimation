@@ -4497,9 +4497,9 @@ async function tabShellSuites() {
     // The six tabs, in the order the owner ruled. ARIA is part of the contract, not decoration: a
     // button without aria-controls pointing at its own panel is not a tab for a screen reader, and
     // the harness counts .tab-panel so a seventh (or a missing) panel fails here, at the page.
-    check('tab shell', 'nine tabs, in order, each wired to one panel', () => {
-        const expected = ['map', 'routes', 'stops', 'vehicles', 'places', 'stats', 'calibration', 'demandDistribution', 'roles'];
-        const names = ['Map', 'Routes', 'Stops', 'Vehicles', 'Places', 'Stats', 'Calibration', 'Demand distribution', 'Roles & Users'];
+    check('tab shell', 'ten tabs, in order, each wired to one panel', () => {
+        const expected = ['map', 'routes', 'stops', 'vehicles', 'places', 'stats', 'calibration', 'demandDistribution', 'roles', 'history'];
+        const names = ['Map', 'Routes', 'Stops', 'Vehicles', 'Places', 'Stats', 'Calibration', 'Demand distribution', 'Roles & Users', 'History'];
         assert(TABS.join(',') === expected.join(','), `TABS is ${TABS.join(',')}`);
         const buttons = [...stage.querySelectorAll('#tabBar .tab-btn')];
         const ids = buttons.map((b) => b.dataset.tab);
@@ -4508,7 +4508,7 @@ async function tabShellSuites() {
         names.forEach((name, i) => assert(buttons[i].textContent.includes(name), `tab ${i} does not read ${name}: ${buttons[i].textContent.trim()}`));
         assert(productDoc.querySelectorAll('#stage').length === 1, `document has ${productDoc.querySelectorAll('#stage').length} stages`);
         assert(productDoc.querySelectorAll('#tabPanels').length === 1, 'there is not exactly one tab panel host');
-        assert(stage.querySelectorAll('.tab-panel').length === 9, `found ${stage.querySelectorAll('.tab-panel').length} panels`);
+        assert(stage.querySelectorAll('.tab-panel').length === 10, `found ${stage.querySelectorAll('.tab-panel').length} panels`);
         assert(stage.querySelector('#tabPanel-vehicles #vehicleModelsHost'), 'the Vehicles panel has no model host');
         // Places is a tab because its numbers were only reachable as a map layer and a modal, and a
         // planner cannot read a list out of a popup. The panel is a real panel, not a hidden div.

@@ -58,8 +58,9 @@ import { mountAnimationPanel } from './animationPanel.js';
 import { simulationMinute } from './simulationClock.js';
 import { syncActiveEditors, mountedEditor } from './tabEditors.js';
 import { dutyReport } from './duties.js';
+import { decodeWorkspaceData } from './workspaceCodec.js';
 
-export const TABS = ['map', 'routes', 'stops', 'vehicles', 'places', 'stats', 'calibration', 'demandDistribution', 'roles'];
+export const TABS = ['map', 'routes', 'stops', 'vehicles', 'places', 'stats', 'calibration', 'demandDistribution', 'roles', 'history'];
 
 // Every tab that has views, in the order its sub-view buttons appear. A tab without an entry has no
 // sub-view nav at all (Map). The first entry is the view its button opens on.
@@ -111,6 +112,25 @@ export function refreshRolesTab() {
     btn.disabled = !allowed;
     // Leaving a hidden tab active would show its panel with no way back.
     if (!allowed && _activeTab === 'roles') activateTab('map');
+}
+
+// History is the workspace owner's tool only (spec: "who changed what" for the
+// owner). Unlike Roles there is no overwatch/admin seat here: restore replaces
+// the whole workspace, so it stays with the one account that owns it. The local
+// dev backend user is the owner, so the tab shows there too.
+export function historyTabAllowed() {
+    if (!state || state.isViewingShared) return false;
+    return state.currentUserRole === 'owner';
+}
+
+export function refreshHistoryTab() {
+    if (typeof document === 'undefined') return;
+    const btn = document.getElementById('tabBtn-history');
+    if (!btn) return;
+    const allowed = historyTabAllowed();
+    btn.style.display = allowed ? '' : 'none';
+    btn.disabled = !allowed;
+    if (!allowed && _activeTab === 'history') activateTab('map');
 }
 
 export function applyTab(root, id) {
@@ -4486,6 +4506,7 @@ function activateTab(id, subview = null) {
     // A hidden tab is not a door: a non-owner asking for it lands on the Map, so the
     // role controls cannot be reached by calling the tab directly either.
     if (id === 'roles' && !rolesTabAllowed()) id = 'map';
+    if (id === 'history' && !historyTabAllowed()) id = 'map';
     _activeTab = applyTab(document, id);
     if (SUBVIEWS[_activeTab]) {
         const wanted = subview && SUBVIEWS[_activeTab].includes(subview) ? subview : _subviews[_activeTab];
@@ -4506,6 +4527,7 @@ function activateTab(id, subview = null) {
     }
     if (_activeTab === 'stats' && currentSubview() === 'demand') openDiagnosticsOnce();
     if (_activeTab === 'roles') { try { window.renderRolesUsers?.(); } catch (e) { console.error(e); } }
+    if (_activeTab === 'history') renderHistoryUI();
     ensureTabData(false);
     syncActiveEditors(_activeTab, currentSubview());
     return _activeTab;
@@ -4706,6 +4728,10 @@ export function initTabs() {
     // The owner check is in refreshRolesTab(): until a session resolves, the tab is
     // hidden (index.html ships it hidden), so a viewer never sees it flash.
     refreshRolesTab();
+    refreshHistoryTab();
+    window.refreshHistoryTab = refreshHistoryTab;
+    window.renderHistoryUI = renderHistoryUI;
+    window.restoreHistory = restoreHistory;
     // Navigation is ONE surface: the tab bar above, and each tab's own sub-view nav below. The sidebar
     // no longer carries a second set of tab buttons, so there is no [data-tab-target] wiring here; a
     // tab's view is chosen by its sub-view button, never by a sidebar shortcut.
@@ -4867,72 +4893,86 @@ export function initTabs() {
 }
 
 
-// Wave 13: render History UI
+// Wave 13: History — who changed what, and restore an earlier save.
+//
+// Entries live in state.workspaceHistory, newest first, at most 50. Each entry
+// is {seq, timestamp, mode, envelopeSha, envelope}; `envelope` is the full
+// single-document storage string, or null when the snapshot was too large to
+// keep a full copy (chunked workspaces) — those entries still list, but Restore
+// says so instead of pretending.
 export function renderHistoryUI() {
-    if (typeof state === "undefined" || !state.workspaceHistory) {
-        const historyHost = document.getElementById("historyHost");
-        if (historyHost) historyHost.innerHTML = '<div class="view-note">No history yet - save the workspace to start recording versions.</div>';
+    if (typeof document === 'undefined') return;
+    const host = document.getElementById('historyHost');
+    if (!host) return;
+    host.innerHTML = '';
+    const entries = [...(state.workspaceHistory || [])]
+        .sort((a, b) => ((b.timestamp || 0) - (a.timestamp || 0)) || ((b.seq || 0) - (a.seq || 0)))
+        .slice(0, 50);
+    if (!entries.length) {
+        const note = document.createElement('div');
+        note.className = 'view-note';
+        note.textContent = 'No history yet. Save the workspace to start recording versions.';
+        host.appendChild(note);
         return;
     }
-    const historyHost = document.getElementById("historyHost");
-    if (!historyHost) return;
-    historyHost.innerHTML = '';
-    const container = document.createElement('div');
-    container.className = 'view-note';
-    const entries = state.workspaceHistory.slice().reverse().slice(0, 50);
-    if (entries.length === 0) {
-        container.textContent = 'No history yet.';
-        historyHost.appendChild(container);
-        return;
-    }
+    const list = document.createElement('div');
     for (const entry of entries) {
-        const el = document.createElement('div');
-        el.className = 'history-entry';
-        el.dataset.seq = entry.seq;
+        const row = document.createElement('div');
+        row.className = 'history-entry';
+        row.dataset.seq = entry.seq;
         const meta = document.createElement('div');
         meta.className = 'history-meta';
-        const date = new Date(entry.timestamp).toLocaleString();
-        const mode = entry.mode === "chunks" ? "chunked" : "single";
-        meta.textContent = date + ' - ' + mode + ' envelope';
+        const when = entry.timestamp ? new Date(entry.timestamp).toLocaleString() : 'unknown time';
+        const mode = entry.mode === 'chunks' ? 'chunked' : 'single';
+        meta.textContent = `${when} - ${mode} envelope`
+            + (entry.envelope ? '' : ' (snapshot not kept, workspace too large)');
         const btn = document.createElement('button');
         btn.className = 'action-btn secondary';
         btn.textContent = 'Restore';
-        btn.onclick = () => {
-            const e = state.workspaceHistory.find((en) => en.seq === entry.seq);
-            if (!e) return;
-            console.log('[history] restore requested for seq', entry.seq, 'entry:', e);
-            alert('Restore functionality: select a saved version to load. The full decode path uses workspaceCodec.decodeWorkspaceData with the stored envelopeSha.');
-        };
-        el.appendChild(meta);
-        el.appendChild(btn);
-        container.appendChild(el);
+        btn.disabled = !entry.envelope;
+        btn.title = entry.envelope
+            ? 'Replace this workspace with this saved version and reload'
+            : 'This snapshot was not kept, so there is nothing to restore';
+        btn.addEventListener('click', () => {
+            restoreHistory(entry.seq, entry.timestamp).catch((e) => console.error('[history] restore failed:', e));
+        });
+        row.appendChild(meta);
+        row.appendChild(btn);
+        list.appendChild(row);
     }
-    historyHost.appendChild(container);
+    host.appendChild(list);
 }
 
-// Wave 13: restore History
-export async function restoreHistory(seq) {
-    // Find the entry with this seq in workspace history
-    const entry = state.workspaceHistory.find((e) => e.seq === seq);
-    if (!entry) { console.warn("History entry not found:", seq); return; }
-    // Decode the stored envelope via workspaceCodec
-    let payloadStr;
+// Restore one saved version. decodeWorkspaceData returns the PARSED payload
+// object, while replaceWorkspacePayload (scenarios.js persist()) takes a
+// payload STRING plus meta — so stringify the decoded payload and pass the
+// same meta a scenario write passes. The replaced write goes through the
+// backend's merge patch, so the top-level `history` field survives the
+// restore. Then reload, exactly like a scenario switch, with a notice.
+export async function restoreHistory(seq, timestamp) {
+    const list = Array.isArray(state.workspaceHistory) ? state.workspaceHistory : [];
+    const entry = (timestamp != null && list.find((e) => e.seq === seq && e.timestamp === timestamp))
+        || list.find((e) => e.seq === seq);
+    if (!entry) throw new Error('That history entry is no longer in this workspace.');
+    if (!state.activeWorkspaceId) throw new Error('No workspace is open.');
+    if (!entry.envelope) {
+        throw new Error('This snapshot was not kept (the workspace was too large for a full copy), so it cannot be restored.');
+    }
+    const decoded = await decodeWorkspaceData(entry.envelope);
+    const payload = typeof decoded === 'string' ? JSON.parse(decoded) : decoded;
+    if (!payload || typeof payload !== 'object') throw new Error('The saved version did not decode to a workspace.');
+    const { replaceWorkspacePayload } = await import('./firebase.js');
+    const meta = {
+        ownerId: state.currentWorkspaceOwnerId,
+        editors: state.currentWorkspaceEditors || [],
+        access: state.currentWorkspaceAccess,
+        name: payload.workspaceName || state.currentWorkspaceName || 'Workspace'
+    };
+    const written = await replaceWorkspacePayload(state.activeWorkspaceId, JSON.stringify(payload), meta);
+    if (!written) throw new Error('A newer save replaced this restore. Reload and try again.');
     try {
-        payloadStr = await decodeWorkspaceData(entry.envelope);
-    } catch (e) {
-        console.error("[history] failed to decode envelope:", e);
-        alert("Restore failed: could not decode the saved workspace data.");
-        return;
-    }
-    // Call replaceWorkspacePayload to restore the workspace state
-    const result = await replaceWorkspacePayload(state.activeWorkspaceId, payloadStr, {});
-    if (!result) {
-        console.warn("[history] replaceWorkspacePayload returned null - another save may have occurred");
-        alert("Restore failed: workspace was modified after this snapshot was saved.");
-        return;
-    }
-    console.log("[history] restored workspace from seq", seq);
-    // Refresh the UI to reflect the restored state
-    if (typeof window.refreshUI === 'function') window.refreshUI();
-    alert("Workspace restored from history entry seq " + seq + ".");
+        sessionStorage.setItem('ufa.scenario.notice',
+            'Workspace restored from the save at ' + new Date(entry.timestamp || Date.now()).toLocaleString() + '.');
+    } catch (_) { /* private mode: the restore still happened */ }
+    window.location.reload();
 }

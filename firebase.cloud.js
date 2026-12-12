@@ -193,45 +193,60 @@ export function flushSave() {
     clearTimeout(window.saveTimeout);
     commit();
     return true;
-}/**
- * Wave 13: record history in cloud (Firestore) backend.
- * Stores one history entry per save in the workspace document's access.map history array.
- * Max 50 entries kept, oldest dropped when exceeded.
+}
+let _historySeq = 0;
+
+/**
+ * Wave 13: record one history entry per save in the workspace document's
+ * top-level `history` field — OUTSIDE the `access` map, so role writes and
+ * merges can never carry snapshots with them, and a role reader never loads
+ * up to 50 envelopes. Newest first, at most 50 kept. A full envelope copy is
+ * kept only for single-document saves up to 150 KB; larger (chunked) saves
+ * still list their time/mode/hash, with `envelope: null`, because 50 copies
+ * of a near-1 MiB document cannot live inside that same document.
  * Each entry: {seq, timestamp, mode, envelopeSha, envelope}
  */
 export async function recordHistory(encoded, workspaceId) {
     try {
-        const db = getFirestore();
-        const workspaceDoc = doc(db, "workspaces", workspaceId);
+        if (!db || !workspaceId) return;
+        const workspaceDoc = doc(db, 'workspaces', workspaceId);
         const snap = await getDoc(workspaceDoc);
-        if (!snap.exists()) { console.warn("[history] workspace document not found:", workspaceId); return; }
+        if (!snap.exists()) { console.warn('[history] workspace document not found:', workspaceId); return; }
         const docData = snap.data();
-        let history = docData.access && typeof docData.access === 'object' && !Array.isArray(docData.access)
-            ? docData.history
-            : [];
-        // Ensure history is an array
-        if (!Array.isArray(history)) history = [];
-        // Add new entry at the beginning (newest first)
+        let history = Array.isArray(docData.history) ? docData.history.slice() : [];
+        // Entries written by the first Wave 13 draft live in access.history.
+        // Adopt them once, then delete them from the roles map for good.
+        const legacy = docData.access && Array.isArray(docData.access.history) ? docData.access.history : null;
+        if (legacy && !history.length) history = legacy.slice();
+        const now = Date.now();
+        const keepEnvelope = Boolean(encoded && encoded.mode !== 'chunks' && encoded.envelope
+            && (encoded.bytes || 0) <= 150000);
         const newEntry = {
-            seq: encoded.seq || Date.now(),
-            timestamp: Date.now(),
-            mode: encoded.mode,
-            envelopeSha: encoded.sha256,
-            envelope: encoded.envelope
+            seq: now * 100 + (_historySeq++ % 100),
+            timestamp: now,
+            mode: (encoded && encoded.mode) || 'single',
+            envelopeSha: (encoded && encoded.sha256) || null,
+            envelope: keepEnvelope ? encoded.envelope : null
         };
         history.unshift(newEntry);
-        // Keep max 50 entries, drop oldest
-        if (history.length > 50) history = history.slice(0, 50);
-        // Merge history back into access map, preserving other fields
-        const updatedAccess = { ...docData.access };
-        updatedAccess.history = history;
-        await setDoc(workspaceDoc, { access: updatedAccess }, { merge: true });
-        console.log("[history] recorded entry seq", newEntry.seq, "for workspace", workspaceId);
+        history = history.slice(0, 50);
+        const fields = { history };
+        if (legacy) {
+            const access = { ...docData.access };
+            delete access.history;
+            fields.access = access;
+        }
+        await setDoc(workspaceDoc, fields, { merge: true });
+        if (workspaceId === state.activeWorkspaceId) {
+            state.workspaceHistory = history;
+            try { window.refreshHistoryTab?.(); window.renderHistoryUI?.(); }
+            catch (e) { console.error('History refresh after save failed:', e); }
+        }
+        console.log('[history] recorded entry seq', newEntry.seq, 'for workspace', workspaceId);
     } catch (e) {
-        console.warn("[history] cloud record failed:", e);
+        console.warn('[history] cloud record failed:', e);
     }
 }
-
 
 
 export function setupRealtimeListener() {
@@ -244,6 +259,10 @@ export function setupRealtimeListener() {
 
             const docData = docSnap.data(); 
             state.currentWorkspaceOwnerId = docData.ownerId;
+            // Wave 13: top-level history field (legacy access.history adopted on read).
+            state.workspaceHistory = Array.isArray(docData.history) ? docData.history
+                : (docData.access && Array.isArray(docData.access.history) ? docData.access.history : []);
+            try { window.refreshHistoryTab?.(); window.renderHistoryUI?.(); } catch (e) { console.error('History refresh failed:', e); }
             state.currentWorkspaceEditors = docData.editors || [];
             // The Roles panel reads this map. Email grants made before the map existed
             // live only in `editors`; fold them in so the panel shows them and a save
@@ -798,6 +817,7 @@ async function loadGlobalRoles() {
         registerPresence();
     }
     try { window.refreshRolesTab?.(); } catch (e) { console.warn(e); }
+    try { window.refreshHistoryTab?.(); } catch (e) { console.warn(e); }
 }
 
 export async function writeWorkspaceRoles(id, access, editors) {

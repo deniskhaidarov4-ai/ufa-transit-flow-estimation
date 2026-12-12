@@ -261,27 +261,38 @@ let _saveSeq = 0;
 // flushSave() so a checkbox decision cannot be lost to an immediate page reload.
 let _pendingCommit = null;
 
-// --- Wave 13: hisTory (local) ---
-// Record local saves to the same store shape so the History tab works on both.
+// --- Wave 13: history (local) ---
+// Same shape and rules as the cloud backend: one entry per save in the
+// workspace record's top-level `history` field, newest first, max 50, full
+// envelope kept only for single-document saves up to 150 KB.
+let _historySeq = 0;
 function recordHistoryLocal(encoded, workspaceId) {
     try {
         const store = readStore();
-        let currentHistory = store[workspaceId]?.history || [];
+        const record = store[workspaceId] || {};
+        let currentHistory = Array.isArray(record.history) ? record.history.slice() : [];
+        const now = Date.now();
+        const keepEnvelope = Boolean(encoded && encoded.mode !== 'chunks' && encoded.envelope
+            && (encoded.bytes || 0) <= 150000);
         const newEntry = {
-            seq: encoded.seq || Date.now(),
-            timestamp: Date.now(),
-            mode: encoded.mode,
-            envelopeSha: encoded.sha256,
-            envelope: encoded.envelope
+            seq: now * 100 + (_historySeq++ % 100),
+            timestamp: now,
+            mode: (encoded && encoded.mode) || 'single',
+            envelopeSha: (encoded && encoded.sha256) || null,
+            envelope: keepEnvelope ? encoded.envelope : null
         };
-        currentHistory.push(newEntry);
-        if (currentHistory.length > 50) {
-            currentHistory = currentHistory.slice(-50);
-        }
-        store[workspaceId] = { ...(store[workspaceId] || {}), history: currentHistory };
+        currentHistory.unshift(newEntry);
+        currentHistory = currentHistory.slice(0, 50);
+        store[workspaceId] = { ...record, history: currentHistory };
         writeStore(store);
+        if (workspaceId === state.activeWorkspaceId) {
+            state.workspaceHistory = currentHistory;
+            try { window.refreshHistoryTab?.(); window.renderHistoryUI?.(); }
+            catch (e) { console.error('History refresh after save failed:', e); }
+        }
+        console.log('[history] recorded entry seq', newEntry.seq, 'for workspace', workspaceId);
     } catch (e) {
-        console.warn("[history] local record failed:", e);
+        console.warn('[history] local record failed:', e);
     }
 }
 // -----------------------------------
@@ -299,6 +310,8 @@ async function hydrateFromStore() {
     try {
         const decodeStarted = performance.now();
         const docData = snap.data();
+        state.workspaceHistory = Array.isArray(docData.history) ? docData.history : [];
+        try { window.refreshHistoryTab?.(); window.renderHistoryUI?.(); } catch (e) { console.error('History refresh failed:', e); }
         let storedBytes;
         if (isChunkedManifest(docData.manifest)) {
             const parts = readChunkParts(WS_ID, docData.manifest.chunkCount);
@@ -399,6 +412,7 @@ export async function loadWorkspaceList() {
     state.currentWorkspaceOwnerId = DEV_USER;
     state.currentWorkspaceEditors = [];
     state.currentWorkspaceAccess = { [DEV_USER]: 'owner' };
+    state.workspaceHistory = Array.isArray(store[WS_ID].history) ? store[WS_ID].history : [];
     state.isViewingShared = false;
     state.isFirebaseReady = true;
     localStorage.setItem('myWorkspaceId', WS_ID);
@@ -528,6 +542,7 @@ export function initAuth() {
     if (sessionIdentity) sessionIdentity.innerText = '👤 ' + DEV_EMAIL;
     document.getElementById('inviteBtn')?.style && (document.getElementById('inviteBtn').style.display = 'inline-block');
     try { window.refreshRolesTab?.(); } catch (e) { console.error('Roles tab refresh failed:', e); }
+    try { window.refreshHistoryTab?.(); } catch (e) { console.error('History tab refresh failed:', e); }
 
     loadWorkspaceList();
 }

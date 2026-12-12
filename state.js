@@ -266,6 +266,10 @@ export const state = {
     currentWorkspaceOwnerId: null,
     currentWorkspaceEditors: [],
     currentWorkspaceAccess: null,
+    // Wave 13: saved versions of the ACTIVE workspace, newest first. Populated
+    // from the stored top-level `history` field on hydrate (both backends) and
+    // replaced in place after each save records a new entry.
+    workspaceHistory: [],
     currentWorkspaceName: null,
     // Two-tier access: config/roles is the app-wide default, resolved only when the
     // workspace document names nobody. roleSource says which tier gave the role.
