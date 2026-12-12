@@ -761,88 +761,29 @@
                         <button id="requestMutualBtn" class="action-btn secondary small" style="width:100%;margin-top:6px;" onclick="requestChart('chartMutual')">Mutual correspondence</button>
                     </div>
 
-                                              <label>Volume Scaling (β0)</label>
-                        <input type="number" id="modal_b0" min="0.1" max="10" step="0.1" value="1.5">
-                    </div>
-                    <div class="control-group">
-                        <label>Demand Elasticity (β1)</label>
-                        <input type="number" id="modal_b1" min="0.5" max="2.5" step="0.05" value="1.0">
-                    </div>
-                    <div class="control-group">
-                        <label>Travel Time Decay (β2)</label>
-                        <input type="number" id="modal_b2" min="0.5" max="3.0" step="0.05" value="1.3">
-                    </div>
-                    <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
-                    <h4 style="margin: 0; font-size: 14px; color: #495057;">⏱️ Travel Time Assumptions</h4>
-                    <div class="weight-grid">
-                        <span>Avg Speed (km/h)</span>
-                        <input type="number" id="model_speed" value="18.0" step="0.5" min="1">
-                        <span>Wait Time (min)</span>
-                        <input type="number" id="model_wait" value="1.5" step="0.5" min="0">
-                        <span>Gravity Scale</span>
-                        <input type="number" id="model_scale" value="0.01" step="0.001" min="0.001">
-                    </div>
-                    <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
-                    <h4 style="margin: 0; font-size: 14px; color: #495057;">📏 Observed Trip Length (calibration anchor)</h4>
-                    <div class="weight-grid">
-                        <span>Avg bus trip (km)</span>
-                        <input type="number" id="model_observedTripKm" value="" step="0.1" min="0" placeholder="not measured">
-                    </div>
-                    <div class="hint" id="observedTripHint" style="font-size: 11px; padding: 8px;">
-                        Leave empty until the department measures it: the average distance a passenger actually
-                        rides, boarding to alighting. When it is set, the peaked distance-decay form (the default)
-                        peaks at that trip length instead of the 15-minute placeholder, and the app can report
-                        whether its own implied trip length agrees. It does nothing while the previous decay form
-                        is selected.
-                    </div>
-                    <div class="hint" id="observedTripStatus" style="font-size: 11px; padding: 8px;"></div>
-                    <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
-                    <h4 style="margin: 0; font-size: 14px; color: #495057;">🧭 Distance Decay</h4>
-                    <div class="weight-grid">
-                        <span>Form</span>
-                        <select id="deterrenceForm" style="width: 100%; padding: 2px 4px;">
-                            <option value="peaked">Rises to a preferred trip length, then falls (default)</option>
-                            <option value="power">Falls steadily with distance (previous default)</option>
-                        </select>
-                        <span>Peak (min)</span>
-                        <input type="number" id="deterrencePeak" value="" step="1" min="0" placeholder="15, or the measured trip">
-                        <span>Fall beyond peak (/min)</span>
-                        <input type="number" id="deterrenceDecay" value="0.05" step="0.01" min="0.001">
-                    </div>
-                    <div class="hint" id="deterrenceStatus" style="font-size: 11px; padding: 8px;"></div>
-                    <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
-                    <h4 style="margin: 0; font-size: 14px; color: #495057;">📐 Trip Length Penalty</h4>
-                    <div class="weight-grid">
-                        <span>Min cutoff (km)</span>
-                        <input type="number" id="tp_minKm" value="0.4" step="0.05" min="0">
-                        <span>Full demand at (km)</span>
-                        <input type="number" id="tp_fullKm" value="1.0" step="0.1" min="0.05">
-                    </div>
-                    <div class="hint" style="font-size: 11px; padding: 8px;">O-D trips shorter than the cutoff carry no load; between cutoff and full demand, load ramps smoothly (smoothstep).</div>
-                    <div class="weight-grid" style="margin-top: 6px;">
-                        <span>Walk to stop (km)</span>
-                        <input type="number" id="model_walkAccessKm" value="" step="0.1" min="0" placeholder="follows full demand">
-                    </div>
-                    <div class="hint" id="walkAccessHint" style="font-size: 11px; padding: 8px;">
-                        How far a resident will walk to reach a stop. Leave empty to follow the <b>Full demand at</b>
-                        distance above, so the reach of every stop is derived from a number you can see rather than a
-                    </div>
-                        <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
-                        <h4 style="margin: 0; font-size: 14px; color: #495057;">🗺️ O-D Selection</h4>
-                        <div class="weight-grid">
-                            <span>Select O-D</span>
-                            <select id="odSelect" style="width: 100%; padding: 2px 4px;">
-                                <option value="all">All O-D pairs</option>
-                                <option value="selected">Selected O-D pairs</option>
-                            </select>
+                </div>
+            </section>
+
+            <section id="tabPanel-calibration" class="tab-panel" data-tab="calibration" role="tabpanel" aria-labelledby="tabBtn-calibration" aria-hidden="true">
+                <div class="answers-page">
+                    <header class="view-head">
+                        <div>
+                            <h2>Calibration</h2>
+                            <div class="view-note">The assumptions the model runs on, and the one place it is checked against counts. <b>Uncalibrated</b> is the honest state of every magnitude here: nothing in this tab tunes a number from an observation, and the observed-loads view says so beside each route.</div>
                         </div>
-                    </div>
-                    </div>
-                                <div class="subview-panel" data-subview="model" role="tabpanel" aria-label="Calibrate model">
+                    </header>
+
+                    <nav class="subview-nav" data-subview-group="calibration" aria-label="Calibration view">
+                        <button class="subview-btn is-active" data-subview="model" role="tab" aria-selected="true">Calibrate model</button>
+                        <button class="subview-btn" data-subview="ridership" role="tab" aria-selected="false">Ridership calibration</button>
+                        <button class="subview-btn" data-subview="loads" role="tab" aria-selected="false">Observed loads</button>
+                    </nav>
+
+                    <div class="subview-panel is-active" data-subview="model" role="tabpanel" aria-label="Calibrate model">
                         <!-- Moved from the calibration modal. The id `calibrationModal` stays because app.js
                              and ui.js fill these inputs by id; without its overlay classes it is a panel. -->
                         <div id="calibrationModal" class="tab-view calibration-view">
-                    <h3 style="margin:0 0 4px;">⚖️ Model Calibration &amp; Weights</h3>
+                    <h3 style="margin:0 0 4px;">⚖️ Model Calibration & Weights</h3>
                     <div class="hint">Adjust the global scaling factors.</div>
                     <div class="control-group">
                         <label>Volume Scaling (β0)</label>
@@ -856,21 +797,19 @@
                         <label>Travel Time Decay (β2)</label>
                         <input type="number" id="modal_b2" min="0.5" max="3.0" step="0.05" value="1.3">
                     </div>
+
                     <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
                     <h4 style="margin: 0; font-size: 14px; color: #495057;">⏱️ Travel Time Assumptions</h4>
                     <div class="weight-grid">
-                        <span>Avg Speed (km/h)</span>
-                        <input type="number" id="model_speed" value="18.0" step="0.5" min="1">
-                        <span>Wait Time (min)</span>
-                        <input type="number" id="model_wait" value="1.5" step="0.5" min="0">
-                        <span>Gravity Scale</span>
-                        <input type="number" id="model_scale" value="0.01" step="0.001" min="0.001">
+                        <span>Avg Speed (km/h)</span><input type="number" id="model_speed" value="18.0" step="0.5" min="1">
+                        <span>Wait Time (min)</span><input type="number" id="model_wait" value="1.5" step="0.5" min="0">
+                        <span>Gravity Scale</span><input type="number" id="model_scale" value="0.01" step="0.001" min="0.001">
                     </div>
+
                     <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
                     <h4 style="margin: 0; font-size: 14px; color: #495057;">📏 Observed Trip Length (calibration anchor)</h4>
                     <div class="weight-grid">
-                        <span>Avg bus trip (km)</span>
-                        <input type="number" id="model_observedTripKm" value="" step="0.1" min="0" placeholder="not measured">
+                        <span>Avg bus trip (km)</span><input type="number" id="model_observedTripKm" value="" step="0.1" min="0" placeholder="not measured">
                     </div>
                     <div class="hint" id="observedTripHint" style="font-size: 11px; padding: 8px;">
                         Leave empty until the department measures it: the average distance a passenger actually
@@ -880,6 +819,7 @@
                         is selected.
                     </div>
                     <div class="hint" id="observedTripStatus" style="font-size: 11px; padding: 8px;"></div>
+
                     <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
                     <h4 style="margin: 0; font-size: 14px; color: #495057;">🧭 Distance Decay</h4>
                     <div class="weight-grid">
@@ -888,50 +828,88 @@
                             <option value="peaked">Rises to a preferred trip length, then falls (default)</option>
                             <option value="power">Falls steadily with distance (previous default)</option>
                         </select>
-                        <span>Peak (min)</span>
-                        <input type="number" id="deterrencePeak" value="" step="1" min="0" placeholder="15, or the measured trip">
-                        <span>Fall beyond peak (/min)</span>
-                        <input type="number" id="deterrenceDecay" value="0.05" step="0.01" min="0.001">
+                        <span>Peak (min)</span><input type="number" id="deterrencePeak" value="" step="1" min="0" placeholder="15, or the measured trip">
+                        <span>Fall beyond peak (/min)</span><input type="number" id="deterrenceDecay" value="0.05" step="0.01" min="0.001">
                     </div>
                     <div class="hint" id="deterrenceStatus" style="font-size: 11px; padding: 8px;"></div>
+
                     <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
                     <h4 style="margin: 0; font-size: 14px; color: #495057;">📐 Trip Length Penalty</h4>
                     <div class="weight-grid">
-                        <span>Min cutoff (km)</span>
-                        <input type="number" id="tp_minKm" value="0.4" step="0.05" min="0">
-                        <span>Full demand at (km)</span>
-                        <input type="number" id="tp_fullKm" value="1.0" step="0.1" min="0.05">
+                        <span>Min cutoff (km)</span><input type="number" id="tp_minKm" value="0.4" step="0.05" min="0">
+                        <span>Full demand at (km)</span><input type="number" id="tp_fullKm" value="1.0" step="0.1" min="0.05">
                     </div>
                     <div class="hint" style="font-size: 11px; padding: 8px;">O-D trips shorter than the cutoff carry no load; between cutoff and full demand, load ramps smoothly (smoothstep).</div>
                     <div class="weight-grid" style="margin-top: 6px;">
-                        <span>Walk to stop (km)</span>
-                        <input type="number" id="model_walkAccessKm" value="" step="0.1" min="0" placeholder="follows full demand">
+                        <span>Walk to stop (km)</span><input type="number" id="model_walkAccessKm" value="" step="0.1" min="0" placeholder="follows full demand">
                     </div>
                     <div class="hint" id="walkAccessHint" style="font-size: 11px; padding: 8px;">
                         How far a resident will walk to reach a stop. Leave empty to follow the <b>Full demand at</b>
                         distance above, so the reach of every stop is derived from a number you can see rather than a
+                        hidden constant. Setting it makes the choice explicit, and it travels with an export.
                     </div>
-                        <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
-                        <h4 style="margin: 0; font-size: 14px; color: #495057;">🗺️ O-D Selection</h4>
-                        <div class="weight-grid">
-                            <span>Select O-D</span>
-                            <select id="odSelect" style="width: 100%; padding: 2px 4px;">
-                                <option value="all">All O-D pairs</option>
-                                <option value="selected">Selected O-D pairs</option>
-                            </select>
+
+                    <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
+                    <h4 style="margin: 0; font-size: 14px; color: #495057;">🎯 Allocation Sensitivity</h4>
+                    <div class="weight-grid">
+                        <span>Sensitivity (1–10)</span><input type="number" id="allocation_sensitivity" min="1" max="10" step="1" value="5">
+                    </div>
+                    <div class="hint" style="font-size: 11px; padding: 8px;">Higher = passengers more strongly prefer faster routes (softmax β = sensitivity × 0.03).</div>
+
+                    <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
+                    <h4 style="margin: 0; font-size: 14px; color: #495057;">🏢 Category Weights</h4>
+                    <div class="weight-grid">
+                        <span>🏢 Office</span><input type="number" id="w_office" value="3.5" step="0.5" min="0">
+                        <span>🛍️ Retail & Food</span><input type="number" id="w_retail" value="2.0" step="0.5" min="0">
+                        <span>🏭 Factory</span><input type="number" id="w_factory" value="2.0" step="0.5" min="0">
+                        <span>🏥 Health</span><input type="number" id="w_health" value="3.0" step="0.5" min="0">
+                        <span>🎓 Education</span><input type="number" id="w_edu" value="4.0" step="0.5" min="0">
+                        <span>🌳 Park</span><input type="number" id="w_park" value="1.0" step="0.5" min="0">
+                        <span>🎭 Culture & Stadiums</span><input type="number" id="w_culture" value="2.0" step="0.5" min="0">
+                        <span>🚉 Transport Hubs</span><input type="number" id="w_transport" value="5.0" step="0.5" min="0">
+                    </div>
+
+                    <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
+                    <h4 style="margin: 0; font-size: 14px; color: #495057;">👻 Ghost Population to Attraction Scale</h4>
+                    <div class="weight-grid">
+                        <span>🏢 Office</span><input type="number" id="gs_office" value="200" step="50" min="1">
+                        <span>🛍️ Retail & Food</span><input type="number" id="gs_retail" value="200" step="50" min="1">
+                        <span>🏭 Factory</span><input type="number" id="gs_factory" value="200" step="50" min="1">
+                        <span>🏥 Health</span><input type="number" id="gs_health" value="200" step="50" min="1">
+                        <span>🎓 Education</span><input type="number" id="gs_edu" value="200" step="50" min="1">
+                        <span>🌳 Park</span><input type="number" id="gs_park" value="200" step="50" min="1">
+                        <span>🎭 Culture & Stadiums</span><input type="number" id="gs_culture" value="200" step="50" min="1">
+                        <span>🚉 Transport Hubs</span><input type="number" id="gs_transport" value="200" step="50" min="1">
+                    </div>
+                    <div class="hint" style="font-size: 11px; padding: 8px;">How many non-residential ("ghost") people one unit of building of each category accounts for, i.e. how much destination attraction survives. Separate from the category weights above: those say how much building one OSM POI represents, these say how many people a unit of that building accounts for. Higher = that category attracts less. <b>Placeholder values (200) — not sourced.</b></div>
+
+
                         </div>
                     </div>
-                    </div>
-        <div class="subview-panel" data-subview="ridership" role="tabpanel" aria-label="Ridership calibration">
+
+                    <div class="subview-panel" data-subview="ridership" role="tabpanel" aria-label="Ridership calibration" aria-hidden="true">
                         <div id="globalCalibrationModal" class="tab-view calibration-view">
                     <h3 style="margin:0 0 4px;">🌍 Ridership Calibration</h3>
+                    <p style="margin: 0; font-size: 13px; color: #495057;">Enter annual ridership per Current route. Daily target = annual / 365.</p>
                     <div id="globalCalibrationList" style="display: flex; flex-direction: column; max-height: 55vh; overflow-y: auto; padding-right: 4px;"></div>
-                    <button class="cancel-btn" id="closeGlobalCalibrationBtn" style="width: 100%; padding: 8px;" title="Drop the preview and return to the committed b0">Revert preview</button>
-                    <p style="font-size: 12px; padding: 8px; margin: 0;">calibration: agreement here does not tune a single number, and a mismatch is reported rather than absorbed.</p>
+                    <div id="calibSummary" class="hint" style="display:none; font-size: 12px; padding: 8px;"></div>
+                    <div class="modal-actions" style="margin-top: 12px; display: flex; gap: 6px;">
+                        <button class="cancel-btn" id="calibResetBtn" style="flex: 1; padding: 8px;">Reset</button>
+                        <button class="action-btn secondary" id="calibPreviewBtn" style="flex: 1; padding: 8px;">Preview</button>
+                        <button class="confirm-btn" id="calibrateWorkspaceBtn" style="flex: 1; padding: 8px;">Apply</button>
+                    </div>
+
+                            <div class="modal-actions" style="margin-top: 6px;">
+                                <button class="cancel-btn" id="closeGlobalCalibrationBtn" style="width: 100%; padding: 8px;" title="Drop the preview and return to the committed b0">Revert preview</button>
+                            </div>
                         </div>
                     </div>
-                    <div class="subview-panel" data-subview="loads" role="tabpanel" aria-label="Observed loads">
-                        <div id="observedLoadsHost" class="editor-host"><div class="view-note">Loading observed loads…</div></div>
+
+                    <div class="subview-panel" data-subview="loads" role="tabpanel" aria-label="Observed loads" aria-hidden="true">
+                        <p class="view-note">The department's own counts against this model's projection, route by route. This is validation, not
+                            calibration: agreement here does not tune a single number, and a mismatch is reported rather than absorbed.</p>
+                        <p class="hint small" style="margin: 0 0 6px;">Counts are entered from <b>Routes › Capacity &amp; Demand</b>: the 📝 Observed loads control under the departure you are looking at.</p>
+                        <div id="obsValidationHost" class="answers-host"></div>
                     </div>
                 </div>
             </section>

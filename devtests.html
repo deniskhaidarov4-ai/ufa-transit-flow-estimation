@@ -4954,12 +4954,12 @@ async function tabShellSuites() {
     });
 
     // Ruling 5: three Stats views and the two filters, with the control saying what it hides.
-    check('tab shell', 'Stats carries Pivot, Report and Demand diagnostics, and says what its filter hides', () => {
+    check('tab shell', 'Stats carries Pivot, Report, Demand diagnostics and Charts, and says what its filter hides', () => {
         applyTab(stage, 'stats');
         const nav = stage.querySelector('#tabPanel-stats [data-subview-group="stats"]');
         assert(nav, 'Stats has no sub-view group');
         const buttons = [...nav.querySelectorAll('.subview-btn')].map((b) => b.dataset.subview);
-        assert(buttons.join(',') === 'pivot,report,demand', `Stats views: ${buttons.join(',')}`);
+        assert(buttons.join(',') === 'pivot,report,demand,charts', `Stats views: ${buttons.join(',')}`);
         assert(SUBVIEWS.stats.join(',') === buttons.join(','), 'SUBVIEWS.stats disagrees with the page');
         const initial = [...stage.querySelectorAll('#tabPanel-stats .subview-panel.is-active')].map((panel) => panel.dataset.subview);
         assert(initial.join(',') === SUBVIEW_DEFAULTS.stats, `stats opens on ${initial.join(',')}`);
