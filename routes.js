@@ -7,6 +7,8 @@ window.selectRoute = function(op, rte) {
     if (state.isViewingShared) return; 
     state.activeOperatorName = op; 
     state.activeRouteName = rte;
+    // Mark this route as 'mine' only when I select it myself in this session.
+    // A saved route from another user will not have this flag set when loaded.
     state._activeRouteMine = true;
     if (!state.operators[op].visible) { state.operators[op].visible = true; updateAllLayerVisibilities(); }
     if (!state.operators[op].routes[rte].visible) { state.operators[op].routes[rte].visible = true; updateAllLayerVisibilities(); }
@@ -86,6 +88,7 @@ window.forkRoute = function(op, rte) {
 
     state.activeOperatorName = op;
     state.activeRouteName = newName;
+    state._activeRouteMine = true;
 
     saveState();
     window.updateUI();
@@ -110,6 +113,7 @@ window.deleteRoute = function(op, rte) {
     if (state.activeOperatorName === op && state.activeRouteName === rte) {
         state.activeOperatorName = null;
         state.activeRouteName = null;
+        state._activeRouteMine = false;
     }
 
     saveState();
@@ -165,6 +169,7 @@ window.createNewRoute = function() {
     
     state.activeOperatorName = targetOp;
     state.activeRouteName = newName;
+    state._activeRouteMine = true;
     
     saveState();
     window.updateUI();
@@ -199,6 +204,7 @@ window.createNewOperator = function() {
     
     state.activeOperatorName = newName;
     state.activeRouteName = "Route 1";
+    state._activeRouteMine = true;
     
     saveState();
     window.updateUI();
@@ -225,6 +231,7 @@ window.deleteOperator = function(op) {
     if (state.activeOperatorName === op) {
         state.activeOperatorName = null;
         state.activeRouteName = null;
+        state._activeRouteMine = false;
     }
 
     delete state.operators[op];

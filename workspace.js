@@ -277,10 +277,14 @@ window.importWorkspace = function(e) {
                     if (state.operators[op]?.routes?.[state.activeRouteName]) { state.activeOperatorName = op; break; }
                 }
             }
-            // Same rule as hydration.js: the saved active route is mine only if I created it.
+            // Same rule as hydration.js: mine if I created it or the saved record names me.
             const activeRoute = (state.activeOperatorName && state.activeRouteName)
                 ? state.operators?.[state.activeOperatorName]?.routes?.[state.activeRouteName] : null;
-            state._activeRouteMine = !!(activeRoute && state.currentUserEmail && activeRoute.creator === state.currentUserEmail);
+            const mineBy = typeof parsed._activeRouteMineBy === 'string' ? parsed._activeRouteMineBy.toLowerCase() : null;
+            state._activeRouteMine = !!(activeRoute && state.currentUserEmail && (
+                activeRoute.creator === state.currentUserEmail ||
+                (mineBy && mineBy === state.currentUserEmail.toLowerCase())
+            ));
             
             state.segmentCacheVersion = (state.segmentCacheVersion || 0) + 1;
             state.allocatedCache = { sig: null, perRoute: {}, summary: null };

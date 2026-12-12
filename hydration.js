@@ -166,11 +166,16 @@ export function applyHydratedWorkspace(parsed) {
             }
         }
     }
-    // The saved active route belongs to whoever saved it. Treat it as mine only
-    // when I created that route; otherwise new stops I add stay orphans.
+    // The saved active route is mine when I created it, or when the saved
+    // per-user record names me as the user who selected it. Otherwise new
+    // stops I add stay orphans.
     const activeRoute = (state.activeOperatorName && state.activeRouteName)
         ? state.operators?.[state.activeOperatorName]?.routes?.[state.activeRouteName] : null;
-    state._activeRouteMine = !!(activeRoute && state.currentUserEmail && activeRoute.creator === state.currentUserEmail);
+    const mineBy = typeof parsed._activeRouteMineBy === 'string' ? parsed._activeRouteMineBy.toLowerCase() : null;
+    state._activeRouteMine = !!(activeRoute && state.currentUserEmail && (
+        activeRoute.creator === state.currentUserEmail ||
+        (mineBy && mineBy === state.currentUserEmail.toLowerCase())
+    ));
 
     state.isWorkspaceLocked = parsed.isWorkspaceLocked || false; 
     state.globalColorMode = parsed.globalColorMode || 'flow'; 

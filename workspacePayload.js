@@ -40,6 +40,11 @@ export function buildWorkspacePayload() {
         operators: state.operators,
         activeRouteName: state.activeRouteName,
         activeOperatorName: state.activeOperatorName,
+        // Per-user: which user selected the active route. Keyed by lowercase email.
+        // Only one owner at a time — the last user to select a route owns it.
+        // Stops added by other users become orphans.
+        _activeRouteMineBy: state._activeRouteMine && state.currentUserEmail
+            ? state.currentUserEmail.toLowerCase() : null,
         isWorkspaceLocked: state.isWorkspaceLocked,
         globalColorMode: state.globalColorMode,
         showCatchment: state.showCatchment,

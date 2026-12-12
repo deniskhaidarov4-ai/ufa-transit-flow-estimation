@@ -347,13 +347,14 @@ document.getElementById('workspaceSelect')?.addEventListener('change', (e) => { 
 
 document.getElementById('routeSelect')?.addEventListener('change', (e) => { 
     if (state.isViewingShared) return; 
-    if (!e.target.value) { state.activeOperatorName = null; state.activeRouteName = null; saveState(); window.updateUI(); }
+    if (!e.target.value) { state.activeOperatorName = null; state.activeRouteName = null; state._activeRouteMine = false; saveState(); window.updateUI(); }
     else { const [op, rte] = e.target.value.split('||'); window.selectRoute(op, rte); } 
 });
 document.getElementById('deselectRouteBtn')?.addEventListener('click', () => {
     if (state.isViewingShared) return;
     if (!state.activeRouteName && !state.activeOperatorName) return;
     state.activeOperatorName = null; state.activeRouteName = null;
+    state._activeRouteMine = false;
     saveState(); window.updateUI();
 });
 document.getElementById('colorModeSelect')?.addEventListener('change', (e) => { state.globalColorMode = e.target.value; drawAllRoutes(); saveState(); });
@@ -453,6 +454,7 @@ document.getElementById('applyRouteSettingsBtn')?.addEventListener('click', () =
         state.operators[newOperator].routes[newName] = route;
         if (state.activeOperatorName === op && state.activeRouteName === rte) {
             state.activeOperatorName = newOperator; state.activeRouteName = newName;
+            // _activeRouteMine stays as-is: a rename by this user keeps the route 'mine'.
         }
     } else if (nameChanged) {
         state.operators[op].routes[newName] = route;

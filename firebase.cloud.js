@@ -546,6 +546,15 @@ export async function loadWorkspaceList() {
             } catch (e) { return "Untitled"; }
         }
 
+        // App owners see every workspace in the app (Overwatch seat).
+        // Planners and others see only what they own or are granted.
+        const isAppOwner = state.globalRole === 'app_owner' || state.isGlobalAdmin;
+        let snapAll = { docs: [] };
+        if (isAppOwner) {
+            const qAll = query(collection(db, "workspaces"));
+            snapAll = await getDocs(qAll);
+        }
+
         state.allMyWorkspaces = [];
         for (const d of snapOwn.docs) {
             state.allMyWorkspaces.push({ id: d.id, name: await workspaceNameOf(d.data()), role: 'owner' });
@@ -553,6 +562,10 @@ export async function loadWorkspaceList() {
         for (const d of snapEditor.docs) {
             if (state.allMyWorkspaces.find(w => w.id === d.id)) continue;
             state.allMyWorkspaces.push({ id: d.id, name: (await workspaceNameOf(d.data())) + " (Shared)", role: 'editor' });
+        }
+        for (const d of snapAll.docs) {
+            if (state.allMyWorkspaces.find(w => w.id === d.id)) continue;
+            state.allMyWorkspaces.push({ id: d.id, name: await workspaceNameOf(d.data()), role: 'overwatch' });
         }
 
         const urlParams = new URLSearchParams(window.location.search); 
