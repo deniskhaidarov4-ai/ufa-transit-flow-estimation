@@ -4756,7 +4756,7 @@ let _tableCsvObserver = null;
 function initTableCsvExport() {
     if (typeof document === 'undefined') return;
     injectTableCsvButtons(document);
-    if (_tableCsvObserver) return;
+    if (_tableCsvObserver || typeof MutationObserver !== 'function') return;
     let pending = false;
     _tableCsvObserver = new MutationObserver(() => {
         if (pending) return;
@@ -5111,11 +5111,14 @@ function _disposeChart(id) {
     if (host) host.innerHTML = '';
 }
 
-function _initChart(id) {
+// `height` is pixels for a chart that needs its own canvas height (the trip ladder), or nothing
+// for the default. The inline height is cleared first, so a tall ladder never sizes the next chart.
+function _initChart(id, height) {
     const echarts = _echarts();
     if (!echarts) return null;
     const host = document.getElementById(id);
     if (!host) return null;
+    host.style.height = height ? `${height}px` : '';
     const inst = echarts.init(host);
     _chartInstances.set(id, inst);
     return inst;
@@ -5253,7 +5256,7 @@ function _collectLeg(report, legIndex) {
 // The ladder's bands ARE the solver's OD cells for this leg: cells[board][alight] = riders that
 // window's allocation gave the pair. The window's own solve is asked for (see _reportForWindow),
 // so a period's cells are that period's, never a share of the day's.
-function _odPairs(report, legIndex, stops) {
+export function chartOdPairs(report, legIndex, stops) {
     const cells = (report && report.odCells && report.odCells[legIndex]) || {};
     const index = new Map(stops.map((id, i) => [id, i]));
     const pairs = new Map();
@@ -5271,6 +5274,41 @@ function _odPairs(report, legIndex, stops) {
         }
     }
     return pairs;
+}
+
+// The ladder's bands, built once so the chart, the print and the tests read the same list: one
+// band per OD cell, longest trips nearest the axis. Each band's bottom is the sum of the bands
+// below it, so its thickness in riders is exactly the cell's value and the stack total is the
+// leg's riders in this window.
+export function ladderBands(stopIds, pairs) {
+    const list = [...(pairs || new Map()).entries()]
+        .map(([key, count]) => {
+            const [from, to] = key.split('|').map(Number);
+            return { from, to, count, length: to - from };
+        })
+        .filter((p) => p.to > p.from && p.count > 0)
+        .sort((a, b) => b.length - a.length || b.count - a.count || a.from - b.from || a.to - b.to);
+    let y = 0;
+    return list.map((p) => {
+        const item = {
+            value: [p.from, p.to, y, y + p.count],
+            count: p.count,
+            span: p.length,
+            fromLabel: stopName(stopIds[p.from]),
+            toLabel: stopName(stopIds[p.to]),
+            color: p.length >= 6 ? '#364fc7' : p.length >= 3 ? '#4c6ef5' : '#91a7ff'
+        };
+        y += p.count;
+        return item;
+    });
+}
+
+// One band needs a few pixels to be a line and not a smear. A busy leg has hundreds of cells,
+// so its canvas grows with the band count (a 660-band leg gets about 4 px per band).
+export const LADDER_MIN_HEIGHT = 440;
+export function ladderHeight(bandCount) {
+    const count = Math.max(0, Math.round(Number(bandCount) || 0));
+    return Math.max(LADDER_MIN_HEIGHT, Math.min(9000, Math.round(160 + count * 4)));
 }
 
 // One window's own solve and capacity report, loaded on demand so this module keeps its import
@@ -5349,47 +5387,41 @@ function _stackedChart(inst, labels, load, unmet) {
     });
 }
 
-function _ladderChart(inst, stopIds, pairs) {
-    const list = [...pairs.entries()]
-        .map(([key, count]) => {
-            const [from, to] = key.split('|').map(Number);
-            return { from, to, count, length: to - from };
-        })
-        .filter((p) => p.to > p.from && p.count > 0)
-        .sort((a, b) => b.length - a.length || b.count - a.count);
-    if (!list.length) return false;
-    let y = 0;
-    const data = list.map((p) => {
-        const item = {
-            value: [p.from, p.to, y, y + p.count],
-            count: p.count,
-            fromLabel: stopName(stopIds[p.from]),
-            toLabel: stopName(stopIds[p.to]),
-            color: p.length >= 6 ? '#364fc7' : p.length >= 3 ? '#4c6ef5' : '#91a7ff'
-        };
-        y += p.count;
-        return item;
-    });
+function _ladderChart(inst, stopIds, bands) {
+    if (!bands || !bands.length) return false;
+    const total = bands[bands.length - 1].value[3];
     inst.setOption({
         ..._baseOption(),
+        // Hundreds of rects: a long animation only hides the first band for a second.
+        animation: false,
         tooltip: {
             trigger: 'item',
             formatter: (p) => {
-                const d = p.data;
+                const d = p && p.data;
+                if (!d) return '';
                 const riders = Math.round(d.count);
-                const stops = p.data.value[1] - p.data.value[0];
-                return `${escapeHtml(d.fromLabel)} → ${escapeHtml(d.toLabel)}<br>${riders} rider${riders === 1 ? '' : 's'} · trip length ${stops} stop${stops === 1 ? '' : 's'}`;
+                const span = d.value[1] - d.value[0];
+                return `${escapeHtml(d.fromLabel)} → ${escapeHtml(d.toLabel)}<br>${riders} rider${riders === 1 ? '' : 's'} · trip length ${span} stop${span === 1 ? '' : 's'}`;
             }
         },
-        grid: { left: 50, right: 30, top: 24, bottom: 70, containLabel: true },
+        // Stop names on top: a tall ladder is read downwards, so its columns must be in sight.
+        grid: { left: 78, right: 30, top: 80, bottom: 24, containLabel: true },
         xAxis: {
             type: 'category',
+            position: 'top',
             data: _stopLabels(stopIds),
-            axisLabel: { rotate: 45, fontSize: 10, interval: 0, hideOverlap: true }
+            axisLabel: { rotate: 45, fontSize: 10, interval: 0, hideOverlap: true },
+            splitLine: { show: false }
         },
         yAxis: {
             type: 'value',
-            axisLabel: { show: false },
+            name: 'Riders (band thickness)',
+            nameLocation: 'middle',
+            nameGap: 58,
+            nameTextStyle: { fontSize: 10 },
+            min: 0,
+            max: total,
+            axisLabel: { fontSize: 10 },
             splitLine: { show: false }
         },
         series: [{
@@ -5401,18 +5433,23 @@ function _ladderChart(inst, stopIds, pairs) {
                 const y1 = api.value(3);
                 const p0 = api.coord([from, y0]);
                 const p1 = api.coord([to, y1]);
+                const height = Math.max(1, p0[1] - p1[1]);
+                const fill = (params.data && params.data.color) || '#4c6ef5';
+                // A white gap only where the band is thick enough to lose the hairline.
                 return {
                     type: 'rect',
                     shape: {
                         x: p0[0],
                         y: p1[1],
                         width: Math.max(2, p1[0] - p0[0]),
-                        height: Math.max(1, p0[1] - p1[1])
+                        height
                     },
-                    style: { fill: (params.data && params.data.color) || '#4c6ef5', stroke: '#ffffff', lineWidth: 0.5 }
+                    style: height >= 6
+                        ? { fill, stroke: '#ffffff', lineWidth: 0.5 }
+                        : { fill, stroke: fill, lineWidth: 0 }
                 };
             },
-            data
+            data: bands
         }]
     });
     return true;
@@ -5507,7 +5544,7 @@ function printChart() {
         + '<style>'
         + 'body{font:12px -apple-system,Segoe UI,sans-serif;margin:16px;color:#212529;}'
         + 'p{margin:0 0 10px;line-height:1.4;}'
-        + 'img{max-width:100%;height:auto;border:1px solid #dee2e6;border-radius:6px;}'
+        + 'img{max-width:100%;max-height:250mm;width:auto;height:auto;object-fit:contain;border:1px solid #dee2e6;border-radius:6px;}'
         + '@page{margin:12mm;}'
         + '</style></head><body>'
         + '<p>' + escapeHtml(caption) + '</p>'
@@ -5562,9 +5599,22 @@ export async function renderCharts(chartId) {
         if (!collected.any) { _setStatus(`No calls on leg ${legIndex + 1} of route ${routeKey} in ${_periodLabel(period)}.`); _showOutput(false); return; }
         const labels = _stopLabels(collected.stops);
         const where = `Route ${routeKey} (${opKey}) · Leg ${legIndex + 1} · ${_periodLabel(period)} · ${collected.runs} departure${collected.runs === 1 ? '' : 's'}`;
+        // The ladder is one band per OD cell, so its canvas grows with the band count; every other
+        // chart keeps the default height.
+        let bands = null;
+        let hostHeight = 0;
+        if (chartId === 'tripLadder') {
+            bands = ladderBands(collected.stops, chartOdPairs(report, legIndex, collected.stops));
+            if (!bands.length) {
+                _setStatus(`${where} — the solver allocated no board-to-alight pair on this leg.`);
+                _showOutput(false);
+                return;
+            }
+            hostHeight = ladderHeight(bands.length);
+        }
         _showOutput(true);
         _disposeChart('chartOutput');
-        const inst = _initChart('chartOutput');
+        const inst = _initChart('chartOutput', hostHeight);
         if (!inst) return;
 
         if (chartId === 'loadProfile') {
@@ -5583,11 +5633,11 @@ export async function renderCharts(chartId) {
             _barChart(inst, labels, collected.sums.alight, 'Alightings', '#d63031', 'Passengers');
             _setStatus(`${where} — alightings at each stop (sum over departures).`);
         } else if (chartId === 'tripLadder') {
-            const pairs = _odPairs(report, legIndex, collected.stops);
-            const ok = _ladderChart(inst, collected.stops, pairs);
-            if (!ok) { _setStatus(`${where} — the solver allocated no board-to-alight pair on this leg.`); _showOutput(false); return; }
-            _setStatus(`${where} — one band per OD cell of this leg in the ${_periodLabel(period)} solve (board stop → alight stop), `
-                + 'its thickness is the riders the solver allocated to that pair; longest trips nearest the axis.');
+            _ladderChart(inst, collected.stops, bands);
+            const riders = Math.round(bands.reduce((sum, b) => sum + b.count, 0));
+            _setStatus(`${where} — ${bands.length} band${bands.length === 1 ? '' : 's'}, one per OD cell of this leg in the ${_periodLabel(period)} solve `
+                + `(board stop → alight stop), ${riders.toLocaleString('ru-RU')} riders in all. `
+                + 'A band\u2019s thickness is the riders the solver allocated to that pair; longest trips nearest the axis.');
         } else {
             _setStatus('Unknown chart.');
         }

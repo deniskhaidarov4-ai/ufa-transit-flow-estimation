@@ -154,7 +154,8 @@ import { TABS, SUBVIEWS, SUBVIEW_DEFAULTS, applyTab, applySubview, reportHtml,
          placeTableHtml, vehicleFleetHtml, vehicleTableSort, sortedVehicleRows, filteredVehicleRows, vehicleTableFilter, stopTableHtml, stopScheduleHtml, plannedStopEvents, stopTableSort, sortedStopRows, orderStatsRows, cellSortValue, pivotTableSort, sortedPivotRows, routePricingKey, getRoutePricing, getRoutePricingRaw, setRoutePricing,
          assumptionsForRoute, defaultStatsFilters, getStatsFilters, setStatsFilters,
          filterStatsRoutes, filterStatsRecords, statsFilterCounts, statsFilterNote,
-         aggregatePivot, demandHideProposed, setDemandHideProposed, repaintSegmentLoadView, scenarioMetrics, comparisonTableHtml, scenarioComparisonCsv, addScenarioComparisonToReport, collectAnswerData } from './tabs.js';
+         aggregatePivot, demandHideProposed, setDemandHideProposed, repaintSegmentLoadView, scenarioMetrics, comparisonTableHtml, scenarioComparisonCsv, addScenarioComparisonToReport, collectAnswerData,
+         chartOdPairs, ladderBands, ladderHeight } from './tabs.js';
 import { GATE_ID } from './loadValidation.js';
 import { buildRoutePath, tripMinutes, previewSummary, peakConcurrency, routeMinutes,
          routeFleet } from './busKinematics.js';
@@ -4976,6 +4977,51 @@ async function tabShellSuites() {
         assert(diag.closest('.subview-panel')?.dataset.subview === 'demand', 'the diagnostics are not in Demand diagnostics');
         assert(!productDoc.querySelector('#diagnosticsModal.modal-overlay'), 'the diagnostics still carry an overlay class');
         return `${buttons.join(' · ')} · hides PROPOSED by default`;
+    });
+
+    // The trip ladder draws one band per OD cell of the chosen leg, and a band's thickness IS that
+    // cell's riders. So a period's ladder must sum to that period's own cells, never to a share of the
+    // day. This pins the band list the chart draws to the report's cells for the chosen window.
+    check('tab shell', "the trip ladder's bands are the leg's OD cells for the chosen window", () => {
+        const stops = ['s1', 's2', 's3', 's4', 's5'];
+        const morning = {
+            window: { label: 'Morning peak' },
+            odCells: {
+                1: { s1: { s2: 99 } },                 // another leg: not this ladder
+                2: {
+                    s1: { s2: 30, s3: 12.5, s4: 0 },  // a zero cell is no band
+                    s2: { s1: 7, s4: 4 },             // backwards pair: not a cell
+                    s3: { s4: 2.5, s5: 1, nope: 8 }   // a stop outside the leg: not a cell
+                }
+            }
+        };
+        const bands = ladderBands(stops, chartOdPairs(morning, 2, stops));
+        const cells = [[0, 1, 30], [0, 2, 12.5], [1, 3, 4], [2, 3, 2.5], [2, 4, 1]];
+        const got = bands.map((b) => [b.value[0], b.value[1], b.count]);
+        const norm = (list) => list.map((c) => c.join(':')).sort().join(' ');
+        assert(norm(got) === norm(cells), `bands: ${norm(got)} · cells: ${norm(cells)}`);
+        assert(bands.length === 5, `a leg with 5 cells drew ${bands.length} bands`);
+        // Thickness is the cell, and the stack is contiguous: bottom = sum of the bands below it.
+        let stacked = 0;
+        for (const band of bands) {
+            assert(band.value[2] === stacked, 'a band does not start where the one below it ended');
+            assert(band.value[3] - band.value[2] === band.count, 'a band is not as thick as its cell');
+            stacked += band.count;
+        }
+        const sum = bands.reduce((s, b) => s + b.count, 0);
+        const cellSum = cells.reduce((s, c) => s + c[2], 0);
+        assert(Math.abs(sum - cellSum) < 1e-9, `bands sum to ${sum}, the leg's cells to ${cellSum}`);
+        assert(stacked === sum && sum === 50, `the stack top is ${stacked}, the cells total ${cellSum}`);
+        // Most riders first among equal lengths: 12.5 above 4 above 1.
+        const length2 = bands.filter((b) => b.value[1] - b.value[0] === 2).map((b) => b.count);
+        assert(length2.join(',') === '12.5,4,1', `equal-length bands are not in rider order: ${length2.join(',')}`);
+        // The chosen window is the report it is given: the day's cells give a different ladder.
+        const day = ladderBands(stops, chartOdPairs({ odCells: { 2: { s1: { s2: 100 } } } }, 2, stops));
+        assert(day.length === 1 && day[0].count === 100, 'the ladder ignores the report it is handed');
+        // A busy leg grows its canvas instead of squeezing every band under one pixel.
+        assert(ladderHeight(bands.length) === 440, 'a short ladder is not at the default height');
+        assert(ladderHeight(660) / 660 >= 3, `a 660-band leg gets ${(ladderHeight(660) / 660).toFixed(1)} px per band`);
+        return `${bands.length} bands · 50 riders · ${ladderHeight(660)} px for 660 bands`;
     });
 
     // Ruling: Calibration carries the three views its modals moved into. The fleet is NOT one of them
