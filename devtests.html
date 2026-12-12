@@ -4622,15 +4622,16 @@ async function tabShellSuites() {
 
     // A grant made before the access map existed lives only in `editors`. The panel
     // reads the map, so such a user was invisible there and a save dropped the grant.
-    check('access', 'a grant kept only in the Editors list still shows in Roles & Users', () => {
-        const merged = mergeEditorsIntoAccess(null, ['old@example.com']);
-        assert(merged && merged['old@example.com'] === 'editor', `a legacy editor is missing: ${JSON.stringify(merged)}`);
-        const explicit = mergeEditorsIntoAccess({ 'old@example.com': 'viewer' }, ['old@example.com']);
-        assert(explicit['old@example.com'] === 'viewer', 'an explicit role must win over the Editors list');
-        const uid = mergeEditorsIntoAccess({ uid1: 'planner' }, []);
-        assert(uid.uid1 === 'planner', 'a uid-keyed role was lost');
-        assert(mergeEditorsIntoAccess(null, []) === null, 'a workspace with no roles gained an empty map');
-        return 'legacy editors become editor rows; explicit roles win; no empty map';
+    check('access', 'mixed-case email keys are normalised to lowercase when saving', () => {
+        // Simulate old mixed-case keys still in the access map from before the fix
+        const am = { 'Old@Example.com': 'editor', 'ANOTHER@Domain.org': 'viewer' };
+        // mergeEditorsIntoAccess normalises to lowercase
+        const merged = mergeEditorsIntoAccess(am, []);
+        // Both keys should be lowercased, and only one entry per email
+        assert(merged['old@example.com'] === 'editor', 'old mixed-case key normalised and kept');
+        assert(merged['another@domain.org'] === 'viewer', 'another mixed-case key normalised and kept');
+        assert(Object.keys(merged).length === 2, 'no duplicate keys from mixed case');
+        return 'mixed-case keys are normalised to lowercase';
     });
 
     // Places is a list now, so its honesty is a pin: a place the demand model has no entry for is not

@@ -154,9 +154,10 @@ async function persistGlobalRoles() {
     // The bootstrap address is the only one who can assign app_owner.
     const email = state.currentUserEmail;
     const isBootstrap = email && String(email).toLowerCase() === GLOBAL_ADMIN_EMAIL.toLowerCase();
-    // Drop empty or old spellings, so the stored map holds only the three global roles.
+    // Normalize keys to lowercase to prevent duplicate entries from mixed-case emails.
     const clean = {};
     for (const [key, value] of Object.entries(globalMap())) {
+        const normalizedKey = key.includes('@') ? key.toLowerCase() : key;
         const role = normalizeGlobalRole(value);
         // Non-bootstrap users may not write app_owner or owner.
         if (!isBootstrap && (role === 'app_owner' || role === 'owner')) {
@@ -164,7 +165,7 @@ async function persistGlobalRoles() {
             renderRolesUsers();
             return false;
         }
-        if (role) clean[key] = role;
+        if (role) clean[normalizedKey] = role;
     }
     state.globalRoles = clean;
     try {
