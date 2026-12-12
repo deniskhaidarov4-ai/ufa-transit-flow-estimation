@@ -86,10 +86,6 @@ service cloud.firestore {
         && emailOf() in globalAdminEmails();
     }
 
-    function isAppOwner() {
-      return signedIn() && (globalRoleOf() == 'app_owner' || emailOf() in globalAdminEmails());
-    }
-
     // The app-wide roles, from the STORED config/roles document.
     function globalRolesMap() {
       return (
@@ -105,6 +101,10 @@ service cloud.firestore {
         : (signedIn() && emailOf() != null && emailOf() in globalRolesMap())
           ? globalRolesMap()[emailOf()]
           : null;
+    }
+
+    function isAppOwner() {
+      return globalRoleOf() == 'app_owner' || isGlobalAdmin();
     }
 
     // An app owner or a planner may edit every workspace WITHOUT a workspace grant.
