@@ -198,7 +198,10 @@
              even when the editor status bar above is hidden in read-only mode. -->
         <div id="sessionBar" style="display: none;">
             <span id="sessionIdentity">👤 Viewer</span>
-            <button id="logoutBtn">Log Out</button>
+            <div style="display: flex; gap: 6px;">
+                <button id="sessionLoginBtn" style="display: none;" title="Switch to an email account">Log In</button>
+                <button id="logoutBtn">Log Out</button>
+            </div>
         </div>
         <div id="populationErrorBanner" class="error-banner" style="display:none;">⚠️ Population data failed to load. Showing placeholder estimates — do not rely on these numbers.</div>
         

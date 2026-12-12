@@ -80,6 +80,9 @@ acceptance gates. Read it before changing anything that produces a number a plan
 - **Log Out is always reachable.** It sits in its own session bar above the banner, outside
   the editor status bar, which is hidden in read-only mode. A guest or viewer can therefore
   leave the guest session and reach the login form at any time.
+- **A guest can switch to an email account.** The session bar shows a **Log In** button while
+  the session is anonymous. It reopens the login dialog over the guest session, so the guest
+  does not have to log out and reload first.
 - Roles are resolved **per workspace** from the workspace document (`ownerId`,
   `editors`, and an optional `access` map), not from a blanket account role:
   `owner`, `planner`, `editor`, or `viewer`. Editing and saving follow

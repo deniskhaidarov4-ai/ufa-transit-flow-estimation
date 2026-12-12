@@ -369,6 +369,17 @@ export function initAuth() {
         try { await signOut(auth); } catch (e) { console.warn('Sign-out failed:', e); }
         window.location.reload();
     });
+    // A guest can switch to an email account without logging out first: the
+    // button reopens the login dialog over the anonymous session.
+    const sessionLoginBtn = document.getElementById('sessionLoginBtn');
+    if (sessionLoginBtn) {
+        sessionLoginBtn.addEventListener('click', () => {
+            const status = document.getElementById('authStatus');
+            if (status) status.innerText = '';
+            document.getElementById('authModal')?.classList.add('show');
+            document.getElementById('authEmail')?.focus();
+        });
+    }
     
     const guestBtn = document.getElementById('guestLoginBtn');
     if (guestBtn) {
@@ -400,6 +411,8 @@ export function initAuth() {
             if (sessionBar) sessionBar.style.display = 'flex';
             const sessionIdentity = document.getElementById('sessionIdentity');
             if (sessionIdentity) sessionIdentity.innerText = '👤 ' + (user.email || 'Guest viewer');
+            const sessionLoginBtn = document.getElementById('sessionLoginBtn');
+            if (sessionLoginBtn) sessionLoginBtn.style.display = user.isAnonymous ? 'inline-block' : 'none';
             document.getElementById('userStatusBar').style.display = 'flex';
             state.currentUserId = user.uid; state.currentUserEmail = user.email; state.isFirebaseReady = true;
             // No blanket editor role: real per-workspace access is resolved in
@@ -416,6 +429,8 @@ export function initAuth() {
                 document.getElementById('userStatusBar').style.display = 'none';
                 const sessionBar = document.getElementById('sessionBar');
                 if (sessionBar) sessionBar.style.display = 'none';
+                const sessionLoginBtn = document.getElementById('sessionLoginBtn');
+                if (sessionLoginBtn) sessionLoginBtn.style.display = 'none';
                 state.currentUserId = null;
                 state.currentUserEmail = null;
                 state.currentUserRole = 'viewer';
@@ -428,6 +443,8 @@ export function initAuth() {
             document.getElementById('userStatusBar').style.display = 'none';
             const sessionBar = document.getElementById('sessionBar');
             if (sessionBar) sessionBar.style.display = 'none';
+            const sessionLoginBtn = document.getElementById('sessionLoginBtn');
+            if (sessionLoginBtn) sessionLoginBtn.style.display = 'none';
             state.currentUserId = null;
             state.currentUserEmail = null;
             state.currentUserRole = 'viewer';
