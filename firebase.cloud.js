@@ -9,6 +9,7 @@ import {
     byteLength, FIRESTORE_DOC_LIMIT, SHARD_THRESHOLD_BYTES, workspaceDocumentPatch
 } from './workspaceCodec.js';
 import { updateStorageMeter } from './storageMeter.js';
+import { mergeEditorsIntoAccess } from './rolesUsers.js';
 import { readPendingDutyRules, clearPendingDutyRules } from './pendingDutyRules.js';
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
@@ -198,7 +199,10 @@ export function setupRealtimeListener() {
             const docData = docSnap.data(); 
             state.currentWorkspaceOwnerId = docData.ownerId;
             state.currentWorkspaceEditors = docData.editors || [];
-            state.currentWorkspaceAccess = (docData.access && typeof docData.access === 'object' && !Array.isArray(docData.access)) ? docData.access : null;
+            // The Roles panel reads this map. Email grants made before the map existed
+            // live only in `editors`; fold them in so the panel shows them and a save
+            // cannot drop them.
+            state.currentWorkspaceAccess = mergeEditorsIntoAccess(docData.access, docData.editors || []);
             // Resolve one role for this workspace from the document. Owner/editors
             // fields are the legacy source; an optional `access` map (keyed by uid
             // or email) overrides when present.
@@ -215,6 +219,16 @@ export function setupRealtimeListener() {
                 workspaceRole = 'viewer';
             }
             state.currentUserRole = workspaceRole;
+            // Roles & Users is the owner's tool: hide the tab for everyone else, and
+            // leave it immediately if it was open when the role changed.
+            try { window.refreshRolesTab?.(); } catch (e) { console.error('Roles tab refresh failed:', e); }
+            // A role edited straight in Firestore (the console) must reach the open
+            // panel, not wait for a reload.
+            const accessSignature = JSON.stringify([docData.access || null, docData.editors || []]);
+            if (accessSignature !== state._accessSignature) {
+                state._accessSignature = accessSignature;
+                try { window.renderRolesUsers?.(); } catch (e) { console.error('Roles panel render failed:', e); }
+            }
             const canEdit = workspaceRole === 'owner' || workspaceRole === 'planner' || workspaceRole === 'editor';
             state.isViewingShared = !canEdit;
             document.getElementById('userStatusBar').style.display = canEdit ? 'flex' : 'none';

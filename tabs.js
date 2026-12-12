@@ -90,6 +90,23 @@ export function provenanceBadge(kind, title) {
 // ── Tab / sub-view state (pure DOM, so the page checks can drive it) ──────────────
 // Both functions take a root so devtests.html can run them against a parsed copy of index.html
 // without a live app and assert that switching tabs never adds a second map container.
+// Roles & Users is the OWNER's tool. A planner or editor may edit the plan, but
+// must never see the tab, let alone the role controls.
+export function rolesTabAllowed() {
+    return !!state && state.currentUserRole === 'owner' && state.isViewingShared === false;
+}
+
+export function refreshRolesTab() {
+    if (typeof document === 'undefined') return;
+    const btn = document.getElementById('tabBtn-roles');
+    if (!btn) return;
+    const allowed = rolesTabAllowed();
+    btn.style.display = allowed ? '' : 'none';
+    btn.disabled = !allowed;
+    // Leaving a hidden tab active would show its panel with no way back.
+    if (!allowed && _activeTab === 'roles') activateTab('map');
+}
+
 export function applyTab(root, id) {
     const doc = root || (typeof document !== 'undefined' ? document : null);
     const tab = TABS.includes(id) ? id : 'map';
@@ -4460,6 +4477,9 @@ function scheduleRefresh() {
 }
 
 function activateTab(id, subview = null) {
+    // A hidden tab is not a door: a non-owner asking for it lands on the Map, so the
+    // role controls cannot be reached by calling the tab directly either.
+    if (id === 'roles' && !rolesTabAllowed()) id = 'map';
     _activeTab = applyTab(document, id);
     if (SUBVIEWS[_activeTab]) {
         const wanted = subview && SUBVIEWS[_activeTab].includes(subview) ? subview : _subviews[_activeTab];
@@ -4678,6 +4698,9 @@ export function initTabs() {
     document.querySelectorAll('.tab-btn').forEach((btn) => {
         btn.addEventListener('click', () => activateTab(btn.dataset.tab));
     });
+    // The owner check is in refreshRolesTab(): until a session resolves, the tab is
+    // hidden (index.html ships it hidden), so a viewer never sees it flash.
+    refreshRolesTab();
     // Navigation is ONE surface: the tab bar above, and each tab's own sub-view nav below. The sidebar
     // no longer carries a second set of tab buttons, so there is no [data-tab-target] wiring here; a
     // tab's view is chosen by its sub-view button, never by a sidebar shortcut.

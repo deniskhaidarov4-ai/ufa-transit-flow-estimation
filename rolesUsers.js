@@ -19,6 +19,19 @@ function syncEditors() {
     state.currentWorkspaceEditors = emails;
 }
 
+// Roles granted before the access map existed live only in the Editors list. The
+// panel reads the map, so such a user was invisible there — and saving after an edit
+// rebuilt the Editors list from the map, which silently removed their grant. Fold the
+// old email grants into the view so they are shown and kept. An explicit role in the
+// map always wins over the legacy list.
+export function mergeEditorsIntoAccess(access, editors) {
+    const map = (access && typeof access === 'object' && !Array.isArray(access)) ? { ...access } : {};
+    for (const email of (Array.isArray(editors) ? editors : [])) {
+        if (typeof email === 'string' && email.includes('@') && !map[email]) map[email] = 'editor';
+    }
+    return Object.keys(map).length ? map : null;
+}
+
 function escapeHtml(s) {
     return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
@@ -49,7 +62,7 @@ export function renderRolesUsers() {
             <header class="view-head">
                 <div>
                     <h2>Roles & Users</h2>
-                    <div class="view-note">Assign a role per user (by email or uid). Owner can edit; others are read-only. Changes save with the workspace.</div>
+                    <div class="view-note">Assign a role per account (by email or uid). Only accounts listed here get a role: an account that is not listed can open a shared link but stays a read-only viewer. This list belongs to this workspace — it is not the list of Firebase accounts in the project. Changes save with the workspace.</div>
                 </div>
             </header>
             <table class="ru-table" style="width:100%; border-collapse:collapse;">

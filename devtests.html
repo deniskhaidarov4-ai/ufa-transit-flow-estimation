@@ -103,6 +103,8 @@ import { cellSkew, tourFlows, partnerZoneFlows, partnerCellColour } from './desi
 import { placeRole, placeTileColour, nearestPlaceIndex, buildPlacePartition, placeRoleCounts, placeTradeFlows, placePopupHtml, PLACE_ROLE_RGB, SKEW_TOLERANCE } from './placesLayer.js';
 import { anchorPeakMinutes, meanTourLengthKm, calibrationReport } from './calibration.js';
 import { encodeWorkspaceData, decodeWorkspaceData, encodeWorkspaceForStorage, decodeChunkedWorkspace, isChunkedManifest, sha256Hex, byteLength, describeStorageUsage, workspaceDocumentPatch, FIRESTORE_DOC_LIMIT, FIRESTORE_SAFE_BYTES, SHARD_THRESHOLD_BYTES, DEFAULT_CHUNK_CHARS } from './workspaceCodec.js';
+import { mergeEditorsIntoAccess } from './rolesUsers.js';
+import { rolesTabAllowed } from './tabs.js';
 import { escapeHtml } from './utils.js';
 import { updateStorageMeter } from './storageMeter.js';
 import { rememberDutyRules, readPendingDutyRules, clearPendingDutyRules } from './pendingDutyRules.js';
@@ -4522,6 +4524,42 @@ async function tabShellSuites() {
         const active = stage.querySelector('#tabBar .tab-btn.is-active')?.dataset.tab;
         assert(active === 'map', `the default tab is ${active}, expected map`);
         return ids.join(' · ');
+    });
+
+    // Roles & Users is the OWNER's tool. An editor may change the plan, but the role
+    // controls are not theirs: the tab must not be offered, not just read-only.
+    check('tab shell', 'the Roles & Users tab is the owner\u2019s alone', () => {
+        const savedRole = state.currentUserRole;
+        const savedShared = state.isViewingShared;
+        try {
+            state.currentUserRole = 'owner'; state.isViewingShared = false;
+            assert(rolesTabAllowed() === true, 'the owner must get the Roles tab');
+            state.currentUserRole = 'editor';
+            assert(rolesTabAllowed() === false, 'an editor must not get the Roles tab');
+            state.currentUserRole = 'planner';
+            assert(rolesTabAllowed() === false, 'a planner must not get the Roles tab');
+            state.currentUserRole = 'viewer'; state.isViewingShared = true;
+            assert(rolesTabAllowed() === false, 'a viewer must not get the Roles tab');
+            state.currentUserRole = 'owner';
+            assert(rolesTabAllowed() === false, 'an owner in a read-only view must not get the Roles tab');
+            return 'owner only, and never in a read-only view';
+        } finally {
+            state.currentUserRole = savedRole;
+            state.isViewingShared = savedShared;
+        }
+    });
+
+    // A grant made before the access map existed lives only in `editors`. The panel
+    // reads the map, so such a user was invisible there and a save dropped the grant.
+    check('access', 'a grant kept only in the Editors list still shows in Roles & Users', () => {
+        const merged = mergeEditorsIntoAccess(null, ['old@example.com']);
+        assert(merged && merged['old@example.com'] === 'editor', `a legacy editor is missing: ${JSON.stringify(merged)}`);
+        const explicit = mergeEditorsIntoAccess({ 'old@example.com': 'viewer' }, ['old@example.com']);
+        assert(explicit['old@example.com'] === 'viewer', 'an explicit role must win over the Editors list');
+        const uid = mergeEditorsIntoAccess({ uid1: 'planner' }, []);
+        assert(uid.uid1 === 'planner', 'a uid-keyed role was lost');
+        assert(mergeEditorsIntoAccess(null, []) === null, 'a workspace with no roles gained an empty map');
+        return 'legacy editors become editor rows; explicit roles win; no empty map';
     });
 
     // Places is a list now, so its honesty is a pin: a place the demand model has no entry for is not

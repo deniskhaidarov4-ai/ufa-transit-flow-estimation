@@ -450,6 +450,7 @@ export function initAuth() {
     const sessionIdentity = document.getElementById('sessionIdentity');
     if (sessionIdentity) sessionIdentity.innerText = '👤 ' + DEV_EMAIL;
     document.getElementById('inviteBtn')?.style && (document.getElementById('inviteBtn').style.display = 'inline-block');
+    try { window.refreshRolesTab?.(); } catch (e) { console.error('Roles tab refresh failed:', e); }
 
     loadWorkspaceList();
 }

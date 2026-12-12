@@ -87,6 +87,11 @@ acceptance gates. Read it before changing anything that produces a number a plan
   `editors`, and an optional `access` map), not from a blanket account role:
   `owner`, `planner`, `editor`, or `viewer`. Editing and saving follow
   `isViewingShared` / `canEditWorkspace()`.
+- **Roles & Users is the owner's tab.** It is hidden for planners, editors and viewers,
+  and closes if the role changes while it is open. The panel lists the roles stored on
+  this workspace, not the project's Firebase accounts: an account that is not listed can
+  open a shared link but stays a read-only viewer. A grant that exists only in the older
+  `editors` list is shown as an `editor` row, so a save cannot drop it.
 - CSV export is gated by that per-workspace role: viewers (including anonymous/guest
   sessions) cannot export; owner, planner and editor accounts can.
 - Roles are exposed as `state.currentUserRole` (`owner`, `planner`, `editor`, `viewer`).
