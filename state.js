@@ -268,6 +268,10 @@ export const state = {
     globalRoles: {},
     globalRolesAdmins: [],
     isGlobalAdmin: false,
+    // The app-wide role itself ('app_owner', 'planner', 'collector' or null). It grants a
+    // seat automatically: app owner -> overwatch, planner -> editor. currentUserRole above
+    // holds the WORKSPACE role that results, and roleSource says which tier gave it.
+    globalRole: null,
     roleSource: null,
     userRoster: [],
     activeUnsubscribe: null, 

@@ -81,7 +81,9 @@ export async function fetchGlobalRoles() {
             };
         }
     } catch (e) { /* fall through to the default */ }
-    return { access: { [DEV_EMAIL]: 'owner' }, admins: [DEV_EMAIL] };
+    // Test mode's local user is the app owner, so every workspace shows the automatic
+    // Overwatch seat as well as the owner seat the fixture grants.
+    return { access: { [DEV_EMAIL]: 'app_owner' }, admins: [DEV_EMAIL] };
 }
 
 export async function writeGlobalRoles(access, admins) {
@@ -484,7 +486,8 @@ export function initAuth() {
     state.currentUserEmail = DEV_EMAIL;
     state.currentUserRole = 'owner';
     state.roleSource = 'workspace';
-    state.globalRoles = { [DEV_EMAIL]: 'owner' };
+    state.globalRole = 'app_owner';
+    state.globalRoles = { [DEV_EMAIL]: 'app_owner' };
     state.globalRolesAdmins = [DEV_EMAIL];
     state.isGlobalAdmin = true;
     state.isFirebaseReady = true;

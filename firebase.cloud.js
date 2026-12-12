@@ -222,6 +222,7 @@ export function setupRealtimeListener() {
             const workspaceRole = resolvedRole.role;
             state.currentUserRole = workspaceRole;
             state.roleSource = resolvedRole.source;
+            state.globalRole = resolvedRole.globalRole || null;
             state.currentWorkspaceName = docData.name || null;
             // Roles & Users is the owner's tool: hide the tab for everyone else, and
             // leave it immediately if it was open when the role changed.
@@ -453,10 +454,13 @@ export function initAuth() {
             if (sessionLoginBtn) sessionLoginBtn.style.display = user.isAnonymous ? 'inline-block' : 'none';
             document.getElementById('userStatusBar').style.display = 'flex';
             state.currentUserId = user.uid; state.currentUserEmail = user.email; state.isFirebaseReady = true;
-            // No blanket editor role: real per-workspace access is resolved in
-            // setupRealtimeListener. Default to viewer/owner for the account itself.
+            // No blanket editor role: the workspace role is resolved in
+            // setupRealtimeListener, and the app-wide role grants its own seat there.
+            // The project owner address keeps the app owner seat even before
+            // config/roles has loaded, so the admin can never lock itself out.
             state.currentUserRole = user.isAnonymous ? 'viewer'
-                : (user.email === 'deniskhaidarov4@gmail.com' ? 'owner' : 'viewer');
+                : (user.email === GLOBAL_ADMIN_EMAIL ? 'overwatch' : 'viewer');
+            state.roleSource = user.isAnonymous ? 'guest' : null;
             if (typeof window.refreshTableCsvExport === 'function') window.refreshTableCsvExport();
             // Roles first: the workspace snapshot must see the global tier.
             loadGlobalRoles().finally(() => window.loadWorkspaceList());
@@ -681,6 +685,7 @@ async function loadGlobalRoles() {
         const resolved = resolveRole({ globalRoles: state.globalRoles, uid: state.currentUserId, email: state.currentUserEmail });
         state.currentUserRole = resolved.role;
         state.roleSource = resolved.source;
+        state.globalRole = resolved.globalRole || null;
         registerPresence();
     }
     try { window.refreshRolesTab?.(); } catch (e) { console.warn(e); }

@@ -1,14 +1,25 @@
 // rolesUsers.js — the Roles & Users panel, in two tiers.
 //
-// Tier 1: global roles (config/roles). The app-wide default for an account that a
-// workspace does not name. Only a global roles admin may edit them.
-// Tier 2: this workspace's roles (ownerId, the access map, the editors list). Only
-// the workspace's owner may edit them. A global planner sees the tab and this table
-// read-only on a workspace they do not own.
+// TIER 1, global (config/roles.access): App owner, Planner, Data collector. Only a
+// global roles admin may edit them. They are the app-wide default for an account that a
+// workspace does not name, and they grant a seat automatically: an App owner is
+// "Overwatch" on every workspace, a Planner is an "Editor". A Data collector gets
+// nothing until a workspace owner adds it.
+//
+// TIER 2, this workspace (ownerId, the access map, the editors list): Workspace owner,
+// Editor, Overwatch. Only the workspace's own owner may edit them. Overwatch is never
+// assigned here — it is the app owner's automatic seat and is shown as such.
 //
 // Every change writes at once and reports "Saved." or "Not saved: <reason>".
 import { state } from './state.js';
-import { ROLES, globalRoleFor, sourceLabel } from './globalRoles.js';
+import {
+    GLOBAL_ROLES, GLOBAL_LABEL, WORKSPACE_LABEL,
+    normalizeGlobalRole, normalizeWorkspaceRole, globalRoleFor,
+    automaticWorkspaceRows, canManageWorkspaceRoles, sourceLabel
+} from './globalRoles.js';
+
+// Overwatch is automatic, so the owner assigns only these two.
+const ASSIGNABLE = ['owner', 'editor'];
 
 let _status = '';
 let _rosterRequested = false;
@@ -54,7 +65,7 @@ function escapeHtml(s) {
 
 // Who may see what. The app-wide user registry shows every account's email and
 // uid, and the global-role column shows an app-wide grant, so neither is offered to
-// a planner reading someone else's workspace or to any viewer.
+// an editor reading someone else's workspace or to any viewer.
 export function panelVisibility({ canSee = false, isGlobalAdmin = false, canManageWorkspace = false } = {}) {
     return {
         canSee: !!canSee,
@@ -65,8 +76,16 @@ export function panelVisibility({ canSee = false, isGlobalAdmin = false, canMana
     };
 }
 
-function roleOptions(selected) {
-    return ROLES.map((r) => `<option value="${r}" ${r === selected ? 'selected' : ''}>${r}</option>`).join('');
+function optionTag(value, label, selected) {
+    return `<option value="${value}" ${value === selected ? 'selected' : ''}>${label}</option>`;
+}
+
+function workspaceOptions(selected) {
+    return ASSIGNABLE.map((r) => optionTag(r, WORKSPACE_LABEL[r], selected)).join('');
+}
+
+function globalOptions(selected) {
+    return GLOBAL_ROLES.map((r) => optionTag(r, GLOBAL_LABEL[r], selected)).join('');
 }
 
 async function persistWorkspaceRoles() {
@@ -76,8 +95,16 @@ async function persistWorkspaceRoles() {
         renderRolesUsers();
         return false;
     }
+    // Write only the two roles the owner may assign. A global seat is never stored here.
+    const clean = {};
+    for (const [key, value] of Object.entries(accessMap())) {
+        const role = normalizeWorkspaceRole(value);
+        clean[key] = role || 'viewer';
+    }
+    state.currentWorkspaceAccess = clean;
+    syncEditors();
     try {
-        await window.writeWorkspaceRoles(state.activeWorkspaceId, state.currentWorkspaceAccess, state.currentWorkspaceEditors);
+        await window.writeWorkspaceRoles(state.activeWorkspaceId, clean, state.currentWorkspaceEditors);
         _status = 'Saved.';
         renderRolesUsers();
         return true;
@@ -99,8 +126,15 @@ async function persistGlobalRoles() {
     if (email && !state.globalRolesAdmins.some(a => String(a).toLowerCase() === email.toLowerCase())) {
         state.globalRolesAdmins = [...state.globalRolesAdmins, email];
     }
+    // Drop empty or old spellings, so the stored map holds only the three global roles.
+    const clean = {};
+    for (const [key, value] of Object.entries(globalMap())) {
+        const role = normalizeGlobalRole(value);
+        if (role) clean[key] = role;
+    }
+    state.globalRoles = clean;
     try {
-        await window.writeGlobalRoles(state.globalRoles, state.globalRolesAdmins);
+        await window.writeGlobalRoles(clean, state.globalRolesAdmins);
         _status = 'Saved.';
         renderRolesUsers();
         return true;
@@ -136,23 +170,22 @@ export function renderRolesUsers() {
     const host = document.getElementById('rolesUsersHost');
     if (!host) return;
     if (!state || state.isViewingShared) {
-        host.innerHTML = '<div class="view-note">Roles &amp; Users is available to the workspace owner and to app-wide planners.</div>';
+        host.innerHTML = '<div class="view-note">Roles &amp; Users is available to the workspace owner and to an app owner.</div>';
         return;
     }
-    const canManageWorkspace = state.currentUserRole === 'owner' && state.roleSource === 'workspace';
+    const canManageWorkspace = canManageWorkspaceRoles(state.currentUserRole, state.roleSource);
     const canManageGlobal = !!state.isGlobalAdmin;
-    // An owner or any planner may read the panel; only the owner edits this workspace's
-    // rows and only a global admin edits the app-wide ones.
-    const canSee = canManageWorkspace || canManageGlobal
-        || state.currentUserRole === 'owner' || state.currentUserRole === 'planner';
+    // The tab belongs to whoever sets roles: the workspace owner, an app owner
+    // (Overwatch), and the global roles admin. An editor or viewer never gets it.
+    const canSee = canManageWorkspace || canManageGlobal || state.currentUserRole === 'overwatch';
     const vis = panelVisibility({ canSee, isGlobalAdmin: canManageGlobal, canManageWorkspace });
     if (!canSee) {
-        host.innerHTML = '<div class="view-note">Roles &amp; Users is available to the workspace owner and to app-wide planners.</div>';
+        host.innerHTML = '<div class="view-note">Roles &amp; Users is available to the workspace owner and to an app owner.</div>';
         return;
     }
     // A repaint must not erase an email the owner is still typing.
     const draftKey = host.querySelector('#ruNewKey')?.value || '';
-    const draftRole = host.querySelector('#ruNewRole')?.value || 'viewer';
+    const draftRole = host.querySelector('#ruNewRole')?.value || 'editor';
     const draftGlobalKey = host.querySelector('#ruNewGlobalKey')?.value || '';
     const draftGlobalRole = host.querySelector('#ruNewGlobalRole')?.value || 'planner';
 
@@ -174,26 +207,37 @@ export function renderRolesUsers() {
     for (const k of Object.keys(gm)) pushKnown(k);
     const datalist = `<datalist id="ruKnownUsers">${knownOptions.join('')}</datalist>`;
 
-    const workspaceRows = Object.keys(am).map((key) => {
-        const role = ROLES.includes(am[key]) ? am[key] : 'viewer';
+    // The explicit rows the workspace document holds.
+    const explicitRows = Object.keys(am).map((key) => {
+        const role = normalizeWorkspaceRole(am[key]) || 'viewer';
         const g = globalRoleFor(gm, key, key.includes('@') ? key : null);
+        const gText = g ? GLOBAL_LABEL[g] : '—';
         return `<tr>
             <td>${escapeHtml(key)}</td>
-            ${vis.seeGlobalColumn ? `<td>${g ? escapeHtml(g) : '—'}</td>` : ''}
+            ${vis.seeGlobalColumn ? `<td>${escapeHtml(gText)}</td>` : ''}
             <td>${canManageWorkspace
-                ? `<select class="ru-role" data-key="${escapeHtml(key)}">${roleOptions(role)}</select>`
-                : escapeHtml(role)}</td>
+                ? `<select class="ru-role" data-key="${escapeHtml(key)}">${workspaceOptions(role)}${role === 'viewer' ? optionTag('viewer', WORKSPACE_LABEL.viewer, 'viewer') : ''}</select>`
+                : escapeHtml(WORKSPACE_LABEL[role] || role)}</td>
             <td>${canManageWorkspace ? `<button class="mini-btn ru-remove" data-key="${escapeHtml(key)}">Remove</button>` : ''}</td>
         </tr>`;
     }).join('');
 
+    // The automatic rows: every global app owner / planner this workspace does not name.
+    const auto = automaticWorkspaceRows({ globalRoles: gm, access: am, ownerId: state.currentWorkspaceOwnerId });
+    const autoRows = auto.map((row) => `<tr class="ru-auto-row">
+            <td>${escapeHtml(row.key)}</td>
+            ${vis.seeGlobalColumn ? `<td>${escapeHtml(GLOBAL_LABEL[row.globalRole])}</td>` : ''}
+            <td>${escapeHtml(WORKSPACE_LABEL[row.role])} <span class="view-note">(automatic)</span></td>
+            <td></td>
+        </tr>`).join('');
+
     const globalRows = Object.keys(gm).map((key) => {
-        const role = ROLES.includes(gm[key]) ? gm[key] : 'viewer';
+        const role = normalizeGlobalRole(gm[key]);
         return `<tr>
             <td>${escapeHtml(key)}</td>
             <td>${canManageGlobal
-                ? `<select class="ru-global-role" data-key="${escapeHtml(key)}">${roleOptions(role)}</select>`
-                : escapeHtml(role)}</td>
+                ? `<select class="ru-global-role" data-key="${escapeHtml(key)}">${globalOptions(role)}</select>`
+                : escapeHtml(role ? GLOBAL_LABEL[role] : '—')}</td>
             <td>${canManageGlobal ? `<button class="mini-btn ru-global-remove" data-key="${escapeHtml(key)}">Remove</button>` : ''}</td>
         </tr>`;
     }).join('');
@@ -232,47 +276,55 @@ export function renderRolesUsers() {
                 <button class="mini-btn" id="ruAddAdminBtn">Add admin</button>
             </div>` : '';
 
+    const columns = 3 + (vis.seeGlobalColumn ? 1 : 0);
+    const bodyRows = explicitRows + autoRows;
+
     host.innerHTML = `
         <div class="answers-page">
             <header class="view-head">
                 <div>
                     <h2>Roles &amp; Users</h2>
                     <div class="view-note">
-                        You are <strong>${escapeHtml(state.currentUserRole)}</strong> — from ${escapeHtml(sourceLabel(state.roleSource))}.
-                        A role set on this workspace wins. A global role is the default for every workspace that does not name the account.
-                        A global owner is treated as a planner, so no global grant can take ownership of a workspace.
+                        You are <strong>${escapeHtml(WORKSPACE_LABEL[state.currentUserRole] || state.currentUserRole)}</strong> — from ${escapeHtml(sourceLabel(state.roleSource))}.
+                        A role set on this workspace wins. Otherwise the global role applies to every workspace by itself:
+                        an App owner is Overwatch, a Planner is an Editor. A Data collector needs the workspace owner to add it.
                     </div>
                 </div>
             </header>
 
             ${canManageGlobal ? `
             <h3>Global roles (app-wide)</h3>
-            <div class="view-note">Applies to every workspace that does not name the account. You are a global roles admin, so you can edit these. A global owner is treated as a planner.</div>
+            <div class="view-note">
+                Three roles, and they apply to every workspace the account is not named in.
+                <strong>App owner</strong> — plans anywhere and is Overwatch on every workspace.
+                <strong>Planner</strong> — plans anywhere, and is an Editor on every workspace.
+                <strong>Data collector</strong> — no workspace access until a workspace owner adds it as an Editor.
+            </div>
             <table class="ru-table" style="width:100%; border-collapse:collapse;">
                 <thead><tr><th>Account</th><th>Global role</th><th></th></tr></thead>
                 <tbody>${globalRows || '<tr><td colspan="3" class="view-note">No global roles yet.</td></tr>'}</tbody>
             </table>
             <div style="margin-top:10px; display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
                 <input id="ruNewGlobalKey" list="ruKnownUsers" type="text" placeholder="email or uid" style="flex:1; min-width:180px;" />
-                <select id="ruNewGlobalRole">${roleOptions(draftGlobalRole)}</select>
+                <select id="ruNewGlobalRole">${globalOptions(draftGlobalRole)}</select>
                 <button class="mini-btn" id="ruAddGlobalBtn">Add global role</button>
             </div>` : ''}
 
             <h3 style="margin-top:22px;">This workspace</h3>
             <div class="view-note">
                 ${canManageWorkspace
-                    ? 'You own this workspace, so you can change its roles.'
+                    ? 'You own this workspace, so you can set a Workspace owner or an Editor here.'
                     : 'The workspace owner sets these. You can read them, not change them.'}
-                An account that is named in neither tier can open a shared link but stays a read-only viewer.
-                This list is the workspace's roles, not the project's Firebase accounts.
+                Overwatch is the app owner's seat and the Planner seat is Editor; both are automatic and are not set here.
+                An account named in neither tier can open a shared link but stays a read-only viewer.
             </div>
             <table class="ru-table" style="width:100%; border-collapse:collapse;">
                 <thead><tr><th>Account</th>${vis.seeGlobalColumn ? '<th>Global role</th>' : ''}<th>Workspace role</th><th></th></tr></thead>
-                <tbody>${workspaceRows || `<tr><td colspan="${vis.seeGlobalColumn ? 4 : 3}" class="view-note">No workspace roles yet.</td></tr>`}</tbody>
+                <tbody>${bodyRows || `<tr><td colspan="${columns}" class="view-note">No workspace roles yet.</td></tr>`}</tbody>
             </table>
             ${canManageWorkspace ? `<div style="margin-top:10px; display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
                 <input id="ruNewKey" list="ruKnownUsers" type="text" placeholder="email or uid" style="flex:1; min-width:180px;" />
-                <select id="ruNewRole">${roleOptions(draftRole)}</select>
+                <select id="ruNewRole">${workspaceOptions(draftRole)}</select>
                 <button class="mini-btn" id="ruAddBtn">Add</button>
                 <button class="mini-btn" id="ruSaveBtn">Save roles</button>
             </div>` : ''}
@@ -318,7 +370,7 @@ export function renderRolesUsers() {
     if (addBtn) {
         addBtn.addEventListener('click', () => {
             const key = (host.querySelector('#ruNewKey')?.value || '').trim();
-            const role = host.querySelector('#ruNewRole')?.value || 'viewer';
+            const role = host.querySelector('#ruNewRole')?.value || 'editor';
             if (!key) { _status = 'Type an email or uid first.'; renderRolesUsers(); return; }
             accessMap()[key.includes('@') ? key.toLowerCase() : key] = role;
             persistWorkspaceRoles().then((ok) => {

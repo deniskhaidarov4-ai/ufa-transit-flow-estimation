@@ -90,14 +90,15 @@ export function provenanceBadge(kind, title) {
 // ── Tab / sub-view state (pure DOM, so the page checks can drive it) ──────────────
 // Both functions take a root so devtests.html can run them against a parsed copy of index.html
 // without a live app and assert that switching tabs never adds a second map container.
-// Roles & Users is for the owner, for anyone whose role is planner (a planner
-// manages the roles of the workspaces they own, and reads another owner's list
-// without changing it), and for a global roles admin. An editor or a viewer never
-// gets it, and neither does a read-only view.
+// Roles & Users belongs to whoever sets roles: the workspace owner (Workspace
+// owner), the app owner (Overwatch, the app-wide seat) and the global roles admin.
+// A global Planner is only an Editor on a workspace it does not own, so it does not
+// get the tab there; an editor or viewer never gets it, and neither does a read-only
+// view.
 export function rolesTabAllowed() {
     if (!state || state.isViewingShared) return false;
     if (state.isGlobalAdmin) return true;
-    return state.currentUserRole === 'owner' || state.currentUserRole === 'planner';
+    return state.currentUserRole === 'owner' || state.currentUserRole === 'overwatch';
 }
 
 export function refreshRolesTab() {
@@ -4591,10 +4592,9 @@ function tableToCsv(table) {
 
 function canExportCsv() {
     // CSV export is gated by per-workspace access: a read-only viewer (including
-    // an anonymous/guest session) cannot export; owner, planner and editor can.
+    // an anonymous/guest session) cannot export; owner, editor and overwatch can.
     if (!state || state.isViewingShared) return false;
-    const role = state.currentUserRole;
-    return role === 'owner' || role === 'planner' || role === 'editor';
+    return canEditRole(state.currentUserRole);
 }
 
 function downloadCsv(csv, filename) {

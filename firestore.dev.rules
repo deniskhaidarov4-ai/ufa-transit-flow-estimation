@@ -70,9 +70,6 @@ service cloud.firestore {
       );
     }
 
-    // Checks the STORED document, never the incoming one. `is list` guards the
-    // `in` operator, which raises an error on a non-list and would otherwise
-    // surface as a confusing permission-denied.
     // Who may read the app's user registry and edit the app-wide roles: the
     // emails in config/roles.admins, read from the STORED document. The project
     // owner address is a permanent bootstrap so the list can always be seeded.
@@ -89,6 +86,32 @@ service cloud.firestore {
         && emailOf() in globalAdminEmails();
     }
 
+    // The app-wide roles, from the STORED config/roles document.
+    function globalRolesMap() {
+      return (
+        exists(/databases/$(database)/documents/config/roles)
+        && 'access' in get(/databases/$(database)/documents/config/roles).data
+        && get(/databases/$(database)/documents/config/roles).data.access is map
+      ) ? get(/databases/$(database)/documents/config/roles).data.access : {};
+    }
+
+    function globalRoleOf() {
+      return (signedIn() && request.auth.uid in globalRolesMap())
+        ? globalRolesMap()[request.auth.uid]
+        : (signedIn() && emailOf() != null && emailOf() in globalRolesMap())
+          ? globalRolesMap()[emailOf()]
+          : null;
+    }
+
+    // An app owner or a planner may edit every workspace WITHOUT a workspace grant.
+    // That is the automatic seat the app shows as Overwatch / Editor.
+    function isAutoEditor() {
+      return globalRoleOf() in ['app_owner', 'planner', 'owner', 'editor'];
+    }
+
+    // Checks the STORED document, never the incoming one. `is list` guards the
+    // `in` operator, which raises an error on a non-list and would otherwise
+    // surface as a confusing permission-denied.
     function isEditor(existing) {
       return signedIn() && (
         (existing.editors is list
@@ -96,7 +119,7 @@ service cloud.firestore {
           && emailOf() in existing.editors)
         || (existing.access is map
           && request.auth.uid in existing.access
-          && existing.access[request.auth.uid] in ['owner', 'planner', 'editor'])
+          && existing.access[request.auth.uid] in ['owner', 'editor', 'overwatch', 'planner'])
       );
     }
 
@@ -111,7 +134,7 @@ service cloud.firestore {
 
       // Ownership can never be transferred by an update, and only the owner may
       // edit the editors list. Everything else follows from the existing document.
-      allow update: if (isOwner(resource.data) || isEditor(resource.data))
+      allow update: if (isOwner(resource.data) || isEditor(resource.data) || isAutoEditor())
         && request.resource.data.ownerId == resource.data.ownerId
         && (isOwner(resource.data)
             || request.resource.data.editors == resource.data.editors)
@@ -131,20 +154,22 @@ service cloud.firestore {
         allow read: if signedIn();
 
         allow create, update: if signedIn()
-          && (request.auth.uid == get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId
+          && (isAutoEditor()
+              || request.auth.uid == get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId
               || (emailOf() != null
                   && emailOf() in get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.editors)
               || (get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.access is map
                   && request.auth.uid in get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.access
-                  && get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.access[request.auth.uid] in ['owner', 'planner', 'editor']));
+                  && get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.access[request.auth.uid] in ['owner', 'editor', 'overwatch', 'planner']));
 
         allow delete: if signedIn()
-          && (request.auth.uid == get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId
+          && (isAutoEditor()
+              || request.auth.uid == get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId
               || (emailOf() != null
                   && emailOf() in get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.editors)
               || (get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.access is map
                   && request.auth.uid in get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.access
-                  && get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.access[request.auth.uid] in ['owner', 'planner', 'editor']));
+                  && get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.access[request.auth.uid] in ['owner', 'editor', 'overwatch', 'planner']));
       }
     }
 
