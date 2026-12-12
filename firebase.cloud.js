@@ -457,12 +457,12 @@ export function initAuth() {
             if (sessionIdentity) sessionIdentity.innerText = '👤 ' + (user.email || 'Guest viewer');
             const workspaceRoleDisplay = document.getElementById('workspaceRoleDisplay');
             if (workspaceRoleDisplay) {
-                const roleLabels = { owner: 'Workspace owner (green)', editor: 'Editor (blue)', overwatch: 'Overwatch (red)', viewer: 'Viewer (gray)' };
+                const roleLabels = { owner: 'Workspace owner', editor: 'Editor', overwatch: 'Overwatch', viewer: 'Viewer' };
                 workspaceRoleDisplay.innerText = roleLabels[state.currentUserRole] || '—';
             }
             const globalRoleDisplay = document.getElementById('globalRoleDisplay');
             if (globalRoleDisplay) {
-                const globalRoleLabels = { app_owner: 'App owner (green)', planner: 'Planner (red)', collector: 'Data collector (blue)' };
+                const globalRoleLabels = { app_owner: 'App owner', planner: 'Planner', collector: 'Data collector' };
                 globalRoleDisplay.innerText = globalRoleLabels[state.globalRole] || '—';
             }
             const sessionLoginBtn = document.getElementById('sessionLoginBtn');
@@ -473,9 +473,8 @@ export function initAuth() {
             // setupRealtimeListener, and the app-wide role grants its own seat there.
             // The project owner address keeps the app owner seat even before
             // config/roles has loaded, so the admin can never lock itself out.
-            state.currentUserRole = user.isAnonymous ? 'viewer'
-                : (user.email === GLOBAL_ADMIN_EMAIL ? 'overwatch' : 'viewer');
             state.roleSource = user.isAnonymous ? 'guest' : null;
+            // Role resolved later by loadGlobalRoles/resolveRole; do not override here.
             if (typeof window.refreshTableCsvExport === 'function') window.refreshTableCsvExport();
             // Roles first: the workspace snapshot must see the global tier.
             loadGlobalRoles().finally(() => window.loadWorkspaceList());
