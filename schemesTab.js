@@ -1,0 +1,677 @@
+// schemesTab.js — the Schemes tab UI: Thermometer / Geographic / Metro-Style
+// SVG schemes with route and stop-focused selection, an optional OSM tile
+// background (stitched client-side, never a Leaflet screenshot), fonts,
+// manual stop marks, pan/zoom preview and .svg/.png download.
+//
+// Session-only by design (see the plan, 2026-12-12): nothing here writes to
+// `state`, so no schema bump and no saveState dirtying. The pure builders live
+// in routeSchematic.js; this module is the impure adapter (state routes,
+// profiles, places, tile fetching, canvas).
+import { state } from './state.js';
+import { buildRouteProfile } from './routeProfile.js';
+import { getSegmentGeometry } from './api.js';
+import { computePlaces } from './places.js';
+import { normalizeRules, restStopsInForce } from './duties.js';
+import { escapeHtml } from './utils.js';
+const esc = escapeHtml;
+import {
+    buildThermometer, buildGeographic, buildMetro, legsForStop, osmTilePlan,
+} from './routeSchematic.js';
+
+const FONTS = ['PT Sans', 'Golos Text', 'Manrope', 'Roboto', 'Segoe UI', 'Arial', 'Bahnschrift'];
+const PALETTE = ['#0d6efd', '#e03131', '#2b8a3e', '#f08c00', '#7048e8', '#0ca678', '#d6336c', '#1971c2', '#e8590c', '#5f3dc4'];
+
+const S = {
+    mode: 'thermometer',
+    thermoKey: null,
+    selMode: 'routes',               // 'routes' (A) | 'stop' (B)
+    checked: new Set(),              // Schemes-only checklist; starts empty on purpose
+    colors: {},
+    focalStopId: null,
+    includeOpposite: false,
+    firstNEnabled: false,
+    firstN: 8,
+    fontFamily: 'PT Sans',
+    fontCustom: '',
+    fontSize: 13,
+    bold: false,
+    showBadges: { se: true, relief: true },
+    showMarks: { ends: true, ticks: true, interchange: true },
+    osm: false,
+    osmEmbed: true,
+    manual: {},
+    selectedNodeKey: null,
+    osmCache: { key: null, dataUrl: null, failed: false },
+    view: null,                      // {x,y,w,h} viewBox
+    lastResult: null,
+    lastEntries: null,
+    renderSeq: 0,
+    mounted: false,
+};
+
+function allRouteRows() {
+    const rows = [];
+    let idx = 0;
+    for (const op of Object.keys(state.operators || {}).sort()) {
+        const routes = state.operators[op].routes || {};
+        for (const name of Object.keys(routes).sort()) {
+            const route = routes[name];
+            const key = `${op}||${name}`;
+            rows.push({
+                key, op, name, route,
+                color: S.colors[key] || route.color || PALETTE[idx % PALETTE.length],
+            });
+            idx++;
+        }
+    }
+    return rows;
+}
+function placeMap() {
+    try {
+        const map = {};
+        for (const place of computePlaces() || []) {
+            for (const id of place.memberStopIds || []) map[id] = place.id || place.name;
+        }
+        return map;
+    } catch (e) {
+        console.warn('[schemes] places unavailable:', e);
+        return {};
+    }
+}
+function buildEntry(row, ctx) {
+    const route = row.route;
+    const refs = (route.stopRefs || []).map((r) => ({ id: String(r.id), isEndStop: !!r.isEndStop })).filter((r) => r.id);
+    let links = [];
+    try {
+        links = buildRouteProfile(route).links.map((l) => ({
+            fromStopId: l.fromStopId, toStopId: l.toStopId, km: l.km, minutes: l.minutes,
+            geom: getSegmentGeometry(l.fromStopId, l.toStopId) || null,
+        }));
+    } catch (e) {
+        console.warn('[schemes] route profile failed for', row.key, e);
+    }
+    if (!links.length && refs.length > 1) {
+        links = refs.slice(1).map((r, i) => ({ fromStopId: refs[i].id, toStopId: r.id, km: null, minutes: null, geom: null }));
+    }
+    const relief = new Set();
+    try {
+        const rules = normalizeRules(state.dutyRules);
+        const here = new Set(refs.map((r) => r.id));
+        for (const id of rules.reliefStops || []) if (here.has(String(id))) relief.add(String(id));
+    } catch (e) { /* default: none */ }
+    let rests = new Set();
+    try { rests = new Set(restStopsInForce(route, state.dutyRules, row.key).map(String)); } catch (e) { /* none */ }
+    return {
+        key: row.key, name: row.name, color: row.color, refs, links,
+        startIds: new Set((route.startBoundaries || []).map(String)),
+        endIds: new Set((route.endBoundaries || []).map(String)),
+        reliefIds: relief, restIds: rests,
+        slices: undefined,
+    };
+}
+function buildCtx() {
+    return { stopsById: state.stopDatabase || {}, placeOfStop: placeMap() };
+}
+function effectiveFont() {
+    return (S.fontCustom || '').trim() || S.fontFamily;
+}
+function builderOptions(extra = {}) {
+    return {
+        title: '',
+        fontFamily: effectiveFont(),
+        fontSize: S.fontSize,
+        bold: S.bold,
+        showBadges: { ...S.showBadges },
+        showMarks: { ...S.showMarks },
+        manual: S.manual,
+        ...extra,
+    };
+}
+function buildCurrent({ withBg = true } = {}) {
+    const ctx = buildCtx();
+    const rows = allRouteRows();
+    const byKey = new Map(rows.map((r) => [r.key, r]));
+    let result = null;
+    let entries = [];
+    if (S.mode === 'thermometer') {
+        if (!S.thermoKey || !byKey.has(S.thermoKey)) {
+            const active = state.activeOperatorName && state.activeRouteName
+                ? `${state.activeOperatorName}||${state.activeRouteName}` : null;
+            S.thermoKey = (active && byKey.has(active)) ? active : (rows[0] ? rows[0].key : null);
+        }
+        if (!S.thermoKey) return { result: null, entries: [], ctx };
+        const entry = buildEntry(byKey.get(S.thermoKey), ctx);
+        entries = [entry];
+        result = buildThermometer(entry, ctx, builderOptions());
+        return { result, entries, ctx };
+    }
+    entries = [...S.checked].filter((k) => byKey.has(k)).map((k) => buildEntry(byKey.get(k), ctx));
+    if (S.selMode === 'stop' && S.focalStopId) {
+        const all = rows.map((r) => buildEntry(r, ctx));
+        const legs = legsForStop(all, S.focalStopId, ctx, {
+            includeOpposite: S.includeOpposite,
+            firstN: S.firstNEnabled ? S.firstN : null,
+        });
+        const legMap = new Map();
+        for (const x of legs) {
+            if (!legMap.has(x.entry.key)) legMap.set(x.entry.key, []);
+            legMap.get(x.entry.key).push(x.leg);
+        }
+        entries = entries.map((e) => ({ ...e, slices: legMap.get(e.key) || [] })).filter((e) => e.slices.length);
+    }
+    if (!entries.length) return { result: null, entries, ctx };
+    const bg = withBg && S.mode === 'geographic' && S.osm && S.osmCache.dataUrl
+        ? { href: S.osmCache.dataUrl, x: 0, y: 0, width: 10, height: 10, opacity: 1 } : null;
+    const opts = builderOptions({
+        deLoop: S.mode === 'metro' && S.selMode !== 'stop',
+        hubStopId: S.mode === 'metro' && S.selMode === 'stop' ? S.focalStopId : null,
+        backgroundImage: bg,
+    });
+    result = S.mode === 'geographic' ? buildGeographic(entries, ctx, opts) : buildMetro(entries, ctx, opts);
+    return { result, entries, ctx };
+}
+function setStatus(text, isError = false) {
+    const el = document.getElementById('schemeStatus');
+    if (el) {
+        el.textContent = text || '';
+        el.className = isError ? 'scheme-osm-note' : 'scheme-note';
+    }
+}
+function controlsHtml() {
+    const fontOpts = FONTS.map((f) => `<option value="${esc(f)}"${f === S.fontFamily ? ' selected' : ''}>${esc(f)}</option>`).join('');
+    return `
+    <div class="scheme-field"><span class="scheme-field-label">Scheme type</span>
+      <select id="schemeModeSel" aria-label="Scheme type">
+        <option value="thermometer">Thermometer (single route)</option>
+        <option value="geographic">Geographic (real geometry)</option>
+        <option value="metro">Metro-style (45°/90°)</option>
+      </select></div>
+    <div id="schemeThermoRow" class="scheme-field"><span class="scheme-field-label">Route</span>
+      <select id="schemeThermoSel" aria-label="Thermometer route"></select></div>
+    <div id="schemeGeoRow" style="display:none; flex-direction:column; gap:10px;">
+      <div class="scheme-field"><span class="scheme-field-label">Selection</span>
+        <select id="schemeSelModeSel" aria-label="Selection mode">
+          <option value="routes">Selected routes</option>
+          <option value="stop">Onward routes from a stop</option>
+        </select></div>
+      <div id="schemeRoutesBox">
+        <div class="scheme-field"><span class="scheme-field-label">Routes</span>
+          <input type="search" id="schemeRouteFilter" placeholder="Search routes…" aria-label="Search routes">
+          <div class="scheme-btn-row">
+            <button type="button" class="scenario-btn" id="schemeSelectAll">Select all</button>
+            <button type="button" class="scenario-btn" id="schemeClear">Clear</button>
+          </div>
+          <div id="schemeRouteList" class="scheme-checklist"></div>
+        </div>
+      </div>
+      <div id="schemeStopBox" style="display:none; flex-direction:column; gap:8px;">
+        <div class="scheme-field"><span class="scheme-field-label">Focal stop (exact platform)</span>
+          <input type="search" id="schemeStopFilter" placeholder="Search stops…" aria-label="Search stops">
+          <select id="schemeStopSel" aria-label="Focal stop" size="6"></select></div>
+        <label><input type="checkbox" id="schemeIncludeOpp"> Include opposite-side / same-Place stops</label>
+        <label><input type="checkbox" id="schemeFirstNToggle"> First N stops only</label>
+        <div class="scheme-field"><span class="scheme-field-label">N onward stops: <span id="schemeFirstNVal">${S.firstN}</span></span>
+          <input type="range" id="schemeFirstN" min="3" max="15" step="1" value="${S.firstN}" aria-label="Onward stops"></div>
+        <div class="scheme-note">Routes are auto-checked from the focal stop; uncheck or recolor any of them below.</div>
+        <div id="schemeRouteListB" class="scheme-checklist"></div>
+      </div>
+      <div id="schemeOsmRow" class="scheme-field" style="display:none;">
+        <label><input type="checkbox" id="schemeOsmToggle"> OSM map background</label>
+        <label><input type="checkbox" id="schemeOsmEmbed" checked> Embed OSM snapshot in downloaded SVG</label>
+        <div id="schemeOsmNote" class="scheme-note"></div>
+      </div>
+    </div>
+    <div class="scheme-field"><span class="scheme-field-label">Font</span>
+      <select id="schemeFontSel" aria-label="Font family">${fontOpts}</select>
+      <input type="text" id="schemeFontCustom" placeholder="Custom font name…" aria-label="Custom font">
+      <div class="scheme-field"><span class="scheme-field-label">Size: <span id="schemeFontSizeVal">${S.fontSize}</span></span>
+        <input type="range" id="schemeFontSize" min="9" max="28" step="1" value="${S.fontSize}" aria-label="Font size"></div>
+      <label><input type="checkbox" id="schemeBold"> Bold</label>
+    </div>
+    <div class="scheme-field"><span class="scheme-field-label">Marks</span>
+      <label><input type="checkbox" id="schemeBadgeSE" checked> S / E badges</label>
+      <label><input type="checkbox" id="schemeBadgeRelief" checked> Relief badges</label>
+      <label><input type="checkbox" id="schemeMarkEnds" checked> End-stop squares</label>
+      <label><input type="checkbox" id="schemeMarkTicks" checked> One-way ticks (metro)</label>
+      <label><input type="checkbox" id="schemeMarkInterchange" checked> Interchange rings &amp; route pills</label>
+    </div>
+    <div class="scheme-field"><span class="scheme-field-label">Export</span>
+      <div class="scheme-btn-row">
+        <button type="button" class="scenario-btn is-primary" id="schemeDownloadSvg">Download .svg</button>
+        <button type="button" class="scenario-btn" id="schemeDownloadPng">Download .png</button>
+      </div>
+      <div id="schemeStatus" class="scheme-note"></div>
+      <div class="scheme-note">PNG renders with locally installed fonts. Manual marks (tag, label side, hide, highlight) are session-only in this version.</div>
+    </div>`;
+}
+function renderRouteChecklists() {
+    const filter = (document.getElementById('schemeRouteFilter')?.value || '').toLowerCase();
+    const rows = allRouteRows().filter((r) => !filter || r.name.toLowerCase().includes(filter) || r.key.toLowerCase().includes(filter));
+    let destByKey = {};
+    if (S.selMode === 'stop' && S.focalStopId && S.lastEntries) {
+        for (const e of S.lastEntries) {
+            if (e.slices && e.slices.length) {
+                destByKey[e.key] = [...new Set(e.slices.map((s) => s.destinationName))].join(', ');
+            }
+        }
+    }
+    const html = rows.map((r) => `
+      <div class="scheme-route-row">
+        <label style="flex:1 1 auto;"><input type="checkbox" data-scheme-route="${esc(r.key)}"${S.checked.has(r.key) ? ' checked' : ''}> ${esc(r.op)} · <b>${esc(r.name)}</b></label>
+        ${destByKey[r.key] ? `<span class="scheme-dest">→ ${esc(destByKey[r.key])}</span>` : ''}
+        <input type="color" data-scheme-color="${esc(r.key)}" value="${esc(r.color)}" aria-label="Route colour ${esc(r.name)}">
+      </div>`).join('') || '<div class="scheme-note">No routes match.</div>';
+    for (const id of ['schemeRouteList', 'schemeRouteListB']) {
+        const el = document.getElementById(id);
+        if (!el) continue;
+        if (id === 'schemeRouteListB' && S.selMode !== 'stop') { el.innerHTML = ''; continue; }
+        if (id === 'schemeRouteList' && S.selMode === 'stop') { el.innerHTML = ''; continue; }
+        el.innerHTML = html;
+    }
+}
+function renderStopOptions() {
+    const sel = document.getElementById('schemeStopSel');
+    if (!sel) return;
+    const q = (document.getElementById('schemeStopFilter')?.value || '').toLowerCase();
+    const stops = Object.entries(state.stopDatabase || {})
+        .filter(([, s]) => s && !s.isWaypoint)
+        .map(([id, s]) => ({ id, name: s.name || id }))
+        .filter((x) => !q || x.name.toLowerCase().includes(q))
+        .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+    const keep = S.focalStopId;
+    sel.innerHTML = stops.slice(0, 400).map((x) => `<option value="${esc(x.id)}"${x.id === keep ? ' selected' : ''}>${esc(x.name)}</option>`).join('')
+        || '<option value="">— no stops —</option>';
+    if (keep && stops.some((x) => x.id === keep)) sel.value = keep;
+}
+function renderThermoOptions() {
+    const sel = document.getElementById('schemeThermoSel');
+    if (!sel) return;
+    const rows = allRouteRows();
+    if (!S.thermoKey && rows.length) {
+        const active = state.activeOperatorName && state.activeRouteName
+            ? `${state.activeOperatorName}||${state.activeRouteName}` : null;
+        S.thermoKey = rows.some((r) => r.key === active) ? active : rows[0].key;
+    }
+    sel.innerHTML = rows.map((r) => `<option value="${esc(r.key)}"${r.key === S.thermoKey ? ' selected' : ''}>${esc(r.op)} · ${esc(r.name)}</option>`).join('');
+    if (S.thermoKey) sel.value = S.thermoKey;
+}
+const SIDES = ['auto', 'right', 'left', 'above', 'below'];
+function renderStopList() {
+    const host = document.getElementById('schemeStopList');
+    if (!host) return;
+    const nodes = (S.lastResult && S.lastResult.nodes) || [];
+    if (!nodes.length) { host.innerHTML = '<div class="scheme-note">No stops in the current scheme.</div>'; return; }
+    host.innerHTML = nodes.map((n) => {
+        const m = S.manual[n.key] || {};
+        const sides = SIDES.map((s) => `<option value="${s}"${(m.side || 'auto') === s ? ' selected' : ''}>${s}</option>`).join('');
+        const sel = S.selectedNodeKey === n.key ? ' is-selected' : '';
+        return `<div class="scheme-stop-row${sel}" data-stop-row="${esc(n.key)}">
+          <label><input type="checkbox" data-manual="highlight" data-node-key="${esc(n.key)}"${m.highlight ? ' checked' : ''}> pin</label>
+          <b>${esc(n.label)}</b>
+          <input type="text" data-manual="tag" data-node-key="${esc(n.key)}" value="${esc(m.tag || '')}" placeholder="tag e.g. Ж/Д" style="width:90px;">
+          <select data-manual="side" data-node-key="${esc(n.key)}" aria-label="Label side">${sides}</select>
+          <label><input type="checkbox" data-manual="hiddenLabel" data-node-key="${esc(n.key)}"${m.hiddenLabel ? ' checked' : ''}> hide label</label>
+          <button type="button" class="scenario-btn" data-manual="clear" data-node-key="${esc(n.key)}">Clear mark</button>
+        </div>`;
+    }).join('');
+}
+function applyView() {
+    const svg = document.querySelector('#schemePreview svg');
+    if (!svg || !S.view) return;
+    svg.setAttribute('viewBox', `${S.view.x} ${S.view.y} ${S.view.w} ${S.view.h}`);
+}
+function render() {
+    const seq = ++S.renderSeq;
+    const { result, entries } = buildCurrent({ withBg: true });
+    S.lastResult = result;
+    S.lastEntries = entries;
+    const host = document.getElementById('schemePreview');
+    if (!host) return;
+    if (!result) {
+        host.innerHTML = '<div class="scheme-note" style="padding:16px;">Select a route (thermometer) or check routes / pick a focal stop to build a scheme.</div>';
+        S.view = null;
+        renderRouteChecklists();
+        renderStopList();
+        return;
+    }
+    const hadView = S.view && S.mode === S._viewMode;
+    host.innerHTML = result.svg;
+    if (!hadView || !S.view) {
+        S.view = { x: 0, y: 0, w: result.bounds.width, h: result.bounds.height };
+        S._viewMode = S.mode;
+    }
+    S.view.w = Math.min(S.view.w, result.bounds.width * 1.2);
+    applyView();
+    renderRouteChecklists();
+    renderStopList();
+    if (S.mode === 'geographic' && S.osm && result.boundsLatLon && result.plotRect) {
+        ensureOsm(result.boundsLatLon, result.plotRect, seq);
+    }
+}
+async function ensureOsm(bounds, plotRect, seq) {
+    const validBg = S.osmCache.dataUrl && !S.osmCache.failed;
+    const key = `${bounds.north.toFixed(4)},${bounds.south.toFixed(4)},${bounds.west.toFixed(4)},${bounds.east.toFixed(4)},${Math.round(plotRect.width)}x${Math.round(plotRect.height)}`;
+    const note = document.getElementById('schemeOsmNote');
+    if (S.osmCache.key === key && validBg) return;
+    if (S.osmCache.key === key && S.osmCache.failed) {
+        if (note) note.textContent = 'OSM background unavailable (offline or blocked) — showing vector only.';
+        return;
+    }
+    const plan = osmTilePlan(bounds, Math.round(plotRect.width * 1.5), Math.round(plotRect.height * 1.5));
+    if (!plan) return;
+    if (note) note.textContent = `Loading OSM background (zoom ${plan.zoom}, ${plan.tiles.length} tiles)…`;
+    try {
+        const canvas = document.createElement('canvas');
+        canvas.width = plan.canvasW;
+        canvas.height = plan.canvasH;
+        const g = canvas.getContext('2d');
+        if (!g) throw new Error('no 2d context');
+        g.fillStyle = '#f8f9fa';
+        g.fillRect(0, 0, canvas.width, canvas.height);
+        await Promise.all(plan.tiles.map((t) => new Promise((resolve, reject) => {
+            const img = new Image();
+            img.crossOrigin = 'anonymous';
+            img.onload = () => { g.drawImage(img, t.destX, t.destY); resolve(); };
+            img.onerror = () => reject(new Error(`tile ${t.x}/${t.y} failed`));
+            img.src = t.url;
+        })));
+        const dataUrl = canvas.toDataURL('image/png');
+        if (seq !== S.renderSeq) return;
+        S.osmCache = { key, dataUrl, failed: false };
+        if (note) note.textContent = 'OSM background loaded (© OpenStreetMap contributors).';
+        render();
+    } catch (e) {
+        if (seq !== S.renderSeq) return;
+        S.osmCache = { key, dataUrl: null, failed: true };
+        if (note) note.textContent = 'OSM background unavailable (offline or blocked) — showing vector only.';
+        console.warn('[schemes] OSM stitch failed:', e);
+    }
+}
+function autoSelectFromStop() {
+    if (!S.focalStopId) return;
+    const ctx = buildCtx();
+    const all = allRouteRows().map((r) => buildEntry(r, ctx));
+    const legs = legsForStop(all, S.focalStopId, ctx, {
+        includeOpposite: S.includeOpposite,
+        firstN: S.firstNEnabled ? S.firstN : null,
+    });
+    S.checked = new Set(legs.map((x) => x.entry.key));
+}
+function syncVisibility() {
+    const mode = S.mode;
+    const show = (id, on, flex = true) => {
+        const el = document.getElementById(id);
+        if (el) el.style.display = on ? (flex ? 'flex' : '') : 'none';
+    };
+    const mSel = document.getElementById('schemeModeSel');
+    if (mSel) mSel.value = mode;
+    show('schemeThermoRow', mode === 'thermometer', false);
+    show('schemeGeoRow', mode !== 'thermometer', true);
+    show('schemeRoutesBox', S.selMode === 'routes', false);
+    show('schemeStopBox', S.selMode === 'stop', true);
+    show('schemeOsmRow', mode === 'geographic', false);
+    const selMode = document.getElementById('schemeSelModeSel');
+    if (selMode) selMode.value = S.selMode;
+    const osmT = document.getElementById('schemeOsmToggle');
+    if (osmT) osmT.checked = S.osm;
+    const osmE = document.getElementById('schemeOsmEmbed');
+    if (osmE) osmE.checked = S.osmEmbed;
+}
+function downloadBlob(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+function slug() {
+    const d = new Date().toISOString().slice(0, 10);
+    return `scheme-${S.mode}-${d}`;
+}
+function downloadSvg() {
+    const { result } = buildCurrent({ withBg: !(S.mode === 'geographic' && S.osm && !S.osmEmbed) });
+    if (!result) { setStatus('Nothing to download — build a scheme first.', true); return; }
+    const text = `<?xml version="1.0" encoding="UTF-8"?>\n${result.svg}`;
+    downloadBlob(new Blob([text], { type: 'image/svg+xml;charset=utf-8' }), `${slug()}.svg`);
+    setStatus('SVG downloaded.');
+}
+function downloadPng() {
+    const { result } = buildCurrent({ withBg: true });
+    if (!result) { setStatus('Nothing to download — build a scheme first.', true); return; }
+    const text = `<?xml version="1.0" encoding="UTF-8"?>\n${result.svg}`;
+    const url = URL.createObjectURL(new Blob([text], { type: 'image/svg+xml;charset=utf-8' }));
+    const img = new Image();
+    img.onload = () => {
+        try {
+            const scale = 2;
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.round(result.bounds.width * scale);
+            canvas.height = Math.round(result.bounds.height * scale);
+            const g = canvas.getContext('2d');
+            g.fillStyle = '#ffffff';
+            g.fillRect(0, 0, canvas.width, canvas.height);
+            g.drawImage(img, 0, 0, canvas.width, canvas.height);
+            URL.revokeObjectURL(url);
+            canvas.toBlob((blob) => {
+                if (blob) { downloadBlob(blob, `${slug()}.png`); setStatus('PNG downloaded.'); }
+                else setStatus('PNG export failed.', true);
+            }, 'image/png');
+        } catch (e) {
+            URL.revokeObjectURL(url);
+            console.error('[schemes] PNG export failed:', e);
+            setStatus(`PNG export failed: ${e.message}`, true);
+        }
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); setStatus('PNG export failed — the SVG could not be rasterised.', true); };
+    img.src = url;
+}
+function toggleManual(key, patch) {
+    const cur = { ...(S.manual[key] || {}) };
+    S.manual[key] = { ...cur, ...patch };
+    const m = S.manual[key];
+    const empty = !m.tag && (!m.side || m.side === 'auto') && !m.hiddenLabel && !m.highlight;
+    if (empty) delete S.manual[key];
+}
+function wireEvents() {
+    const controls = document.getElementById('schemeControls');
+    const preview = document.getElementById('schemePreview');
+    const stopList = document.getElementById('schemeStopList');
+    controls?.addEventListener('change', (e) => {
+        const t = e.target;
+        if (t.id === 'schemeModeSel') {
+            S.mode = t.value;
+            S.view = null; S._viewMode = null;
+            syncVisibility(); render();
+        } else if (t.id === 'schemeThermoSel') {
+            S.thermoKey = t.value; S.view = null; render();
+        } else if (t.id === 'schemeSelModeSel') {
+            S.selMode = t.value;
+            if (S.selMode === 'stop' && S.focalStopId) autoSelectFromStop();
+            syncVisibility(); render();
+        } else if (t.id === 'schemeStopSel') {
+            S.focalStopId = t.value || null;
+            S.selectedNodeKey = null;
+            autoSelectFromStop();
+            S.view = null;
+            render();
+        } else if (t.id === 'schemeIncludeOpp') {
+            S.includeOpposite = t.checked;
+            autoSelectFromStop(); S.view = null; render();
+        } else if (t.id === 'schemeFirstNToggle') {
+            S.firstNEnabled = t.checked;
+            autoSelectFromStop(); S.view = null; render();
+        } else if (t.id === 'schemeFontSel') {
+            S.fontFamily = t.value; render();
+        } else if (t.id === 'schemeBold') {
+            S.bold = t.checked; render();
+        } else if (t.id === 'schemeBadgeSE') {
+            S.showBadges.se = t.checked; render();
+        } else if (t.id === 'schemeBadgeRelief') {
+            S.showBadges.relief = t.checked; render();
+        } else if (t.id === 'schemeMarkEnds') {
+            S.showMarks.ends = t.checked; render();
+        } else if (t.id === 'schemeMarkTicks') {
+            S.showMarks.ticks = t.checked; render();
+        } else if (t.id === 'schemeMarkInterchange') {
+            S.showMarks.interchange = t.checked; render();
+        } else if (t.id === 'schemeOsmToggle') {
+            S.osm = t.checked;
+            if (!S.osm) { render(); }
+            else { S.osmCache = { key: null, dataUrl: null, failed: false }; render(); }
+        } else if (t.id === 'schemeOsmEmbed') {
+            S.osmEmbed = t.checked;
+        } else if (t.dataset?.schemeRoute) {
+            if (t.checked) S.checked.add(t.dataset.schemeRoute); else S.checked.delete(t.dataset.schemeRoute);
+            S.view = null; render();
+        } else if (t.dataset?.schemeColor) {
+            S.colors[t.dataset.schemeColor] = t.value; render();
+        } else if (t.id === 'schemeDownloadSvg') {
+            downloadSvg();
+        } else if (t.id === 'schemeDownloadPng') {
+            downloadPng();
+        }
+    });
+    controls?.addEventListener('input', (e) => {
+        const t = e.target;
+        if (t.id === 'schemeRouteFilter') renderRouteChecklists();
+        else if (t.id === 'schemeStopFilter') renderStopOptions();
+        else if (t.id === 'schemeFontCustom') { S.fontCustom = t.value; render(); }
+        else if (t.id === 'schemeFontSize') {
+            S.fontSize = Number(t.value) || 13;
+            const v = document.getElementById('schemeFontSizeVal');
+            if (v) v.textContent = String(S.fontSize);
+            render();
+        } else if (t.id === 'schemeFirstN') {
+            S.firstN = Number(t.value) || 8;
+            const v = document.getElementById('schemeFirstNVal');
+            if (v) v.textContent = String(S.firstN);
+            if (S.firstNEnabled) { autoSelectFromStop(); S.view = null; render(); }
+        } else if (t.dataset?.schemeColor) {
+            S.colors[t.dataset.schemeColor] = t.value;
+        }
+    });
+    controls?.addEventListener('click', (e) => {
+        const t = e.target;
+        if (t.id === 'schemeSelectAll') {
+            for (const r of allRouteRows()) S.checked.add(r.key);
+            S.view = null; render();
+        } else if (t.id === 'schemeClear') {
+            S.checked.clear(); S.view = null; render();
+        } else if (t.id === 'schemeDownloadSvg') downloadSvg();
+        else if (t.id === 'schemeDownloadPng') downloadPng();
+    });
+    stopList?.addEventListener('change', (e) => {
+        const t = e.target;
+        const key = t.dataset?.nodeKey;
+        if (!key) return;
+        const kind = t.dataset.manual;
+        if (kind === 'highlight') toggleManual(key, { highlight: !!t.checked });
+        else if (kind === 'side') toggleManual(key, { side: t.value });
+        else if (kind === 'hiddenLabel') toggleManual(key, { hiddenLabel: !!t.checked });
+        render();
+    });
+    stopList?.addEventListener('input', (e) => {
+        const t = e.target;
+        if (t.dataset?.manual === 'tag' && t.dataset.nodeKey) {
+            const key = t.dataset.nodeKey;
+            const caret = t.selectionStart;
+            toggleManual(key, { tag: t.value.trim() });
+            render();
+            const again = document.querySelector(`#schemeStopList input[data-manual="tag"][data-node-key="${CSS.escape(key)}"]`);
+            if (again) {
+                again.focus();
+                try { again.setSelectionRange(caret, caret); } catch (e) { /* noop */ }
+            }
+        }
+    });
+    stopList?.addEventListener('click', (e) => {
+        const t = e.target;
+        if (t.dataset?.manual === 'clear' && t.dataset.nodeKey) {
+            delete S.manual[t.dataset.nodeKey];
+            if (S.selectedNodeKey === t.dataset.nodeKey) S.selectedNodeKey = null;
+            render();
+            return;
+        }
+        const row = t.closest?.('[data-stop-row]');
+        if (row && !t.dataset?.manual) {
+            S.selectedNodeKey = row.dataset.stopRow;
+            renderStopList();
+        }
+    });
+    if (preview) {
+        let drag = null;
+        preview.addEventListener('pointerdown', (e) => {
+            drag = { x: e.clientX, y: e.clientY, moved: false, view: S.view ? { ...S.view } : null };
+            preview.setPointerCapture?.(e.pointerId);
+        });
+        preview.addEventListener('pointermove', (e) => {
+            if (!drag || !drag.view || !S.view) return;
+            const rect = preview.getBoundingClientRect();
+            const scaleX = drag.view.w / Math.max(1, rect.width);
+            const scaleY = drag.view.h / Math.max(1, rect.height);
+            const dx = (e.clientX - drag.x) * scaleX;
+            const dy = (e.clientY - drag.y) * scaleY;
+            if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 3) drag.moved = true;
+            if (drag.moved) {
+                S.view.x = drag.view.x - dx;
+                S.view.y = drag.view.y - dy;
+                applyView();
+            }
+        });
+        preview.addEventListener('pointerup', (e) => {
+            const wasDrag = drag;
+            drag = null;
+            if (!wasDrag) return;
+            if (wasDrag.moved) return;
+            const g = e.target.closest?.('[data-node-key]');
+            if (g) {
+                const key = g.getAttribute('data-node-key');
+                S.selectedNodeKey = key;
+                const cur = S.manual[key] || {};
+                toggleManual(key, { highlight: !cur.highlight });
+                render();
+            }
+        });
+        preview.addEventListener('wheel', (e) => {
+            if (!S.view || !S.lastResult) return;
+            e.preventDefault();
+            const svg = preview.querySelector('svg');
+            if (!svg) return;
+            const rect = svg.getBoundingClientRect();
+            const fx = (e.clientX - rect.left) / Math.max(1, rect.width);
+            const fy = (e.clientY - rect.top) / Math.max(1, rect.height);
+            const cx = S.view.x + fx * S.view.w;
+            const cy = S.view.y + fy * S.view.h;
+            const factor = e.deltaY < 0 ? 0.85 : 1.18;
+            const nw = clamp(S.view.w * factor, 60, S.lastResult.bounds.width * 2);
+            const nh = nw * (S.view.h / Math.max(1, S.view.w));
+            S.view = {
+                x: cx - fx * nw, y: cy - fy * nh, w: nw, h: nh,
+            };
+            applyView();
+        }, { passive: false });
+    }
+}
+function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
+
+export function mountSchemesTab() {
+    const controls = document.getElementById('schemeControls');
+    if (!controls) return;
+    if (!S.mounted) {
+        controls.innerHTML = controlsHtml();
+        S.mounted = true;
+        wireEvents();
+    }
+    renderThermoOptions();
+    renderStopOptions();
+    syncVisibility();
+    render();
+}
+if (typeof window !== 'undefined') {
+    window.__schemesDebug = { state: S, render, mountSchemesTab };
+}
+
+

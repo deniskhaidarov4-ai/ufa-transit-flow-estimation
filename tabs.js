@@ -63,7 +63,7 @@ import { syncActiveEditors, mountedEditor } from './tabEditors.js';
 import { dutyReport } from './duties.js';
 import { decodeWorkspaceData } from './workspaceCodec.js';
 
-export const TABS = ['map', 'routes', 'stops', 'vehicles', 'places', 'stats', 'calibration', 'demandDistribution', 'roles', 'history'];
+export const TABS = ['map', 'routes', 'stops', 'vehicles', 'places', 'schemes', 'stats', 'calibration', 'demandDistribution', 'roles', 'history'];
 
 // Every tab that has views, in the order its sub-view buttons appear. A tab without an entry has no
 // sub-view nav at all (Map). The first entry is the view its button opens on.
@@ -4593,6 +4593,11 @@ function activateTab(id, subview = null) {
     if (_activeTab === 'stats' && currentSubview() === 'demand') openDiagnosticsOnce();
 
     if (_activeTab === 'roles') { try { window.renderRolesUsers?.(); } catch (e) { console.error(e); } }
+    if (_activeTab === 'schemes') {
+        import('./schemesTab.js')
+            .then((m) => { m.mountSchemesTab?.(); })
+            .catch((e) => console.error('Schemes view failed:', e));
+    }
     if (_activeTab === 'history') renderHistoryUI();
     ensureTabData(false);
     syncActiveEditors(_activeTab, currentSubview());

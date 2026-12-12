@@ -387,6 +387,7 @@
             <button id="tabBtn-stops" class="tab-btn" data-tab="stops" role="tab" aria-selected="false" aria-controls="tabPanel-stops">🚏 Stops</button>
             <button id="tabBtn-vehicles" class="tab-btn" data-tab="vehicles" role="tab" aria-selected="false" aria-controls="tabPanel-vehicles">🚌 Vehicles</button>
             <button id="tabBtn-places" class="tab-btn" data-tab="places" role="tab" aria-selected="false" aria-controls="tabPanel-places">📍 Places</button>
+            <button id="tabBtn-schemes" class="tab-btn" data-tab="schemes" role="tab" aria-selected="false" aria-controls="tabPanel-schemes">🧩 Schemes</button>
             <button id="tabBtn-stats" class="tab-btn" data-tab="stats" role="tab" aria-selected="false" aria-controls="tabPanel-stats">📊 Stats</button>
             <button id="tabBtn-calibration" class="tab-btn" data-tab="calibration" role="tab" aria-selected="false" aria-controls="tabPanel-calibration">⚖️ Calibration</button>
             <button id="tabBtn-demandDistribution" class="tab-btn" data-tab="demandDistribution" role="tab" aria-selected="false" aria-controls="tabPanel-demandDistribution">🧭 Demand distribution</button>
@@ -612,6 +613,16 @@
                         <div id="coveragePotentialSummary" style="font-size: 13px; color: #495057; padding: 8px; background: #f8f9fa; border-radius: 6px; border: 1px solid #dee2e6;"></div>
                         <div id="coveragePotentialContainer" class="matrix-container"></div>
                         <div id="coveragePotentialFooter" style="font-size: 11px; color: #6c757d; margin-top: 6px;"></div>
+                    </div>
+                </div>
+            </section>
+
+            <section id="tabPanel-schemes" class="tab-panel" data-tab="schemes" role="tabpanel" aria-labelledby="tabBtn-schemes" aria-hidden="true">
+                <div class="schemes-layout">
+                    <div id="schemeControls" class="schemes-controls"><div class="view-note">Open Schemes to build a route scheme.</div></div>
+                    <div class="schemes-main">
+                        <div id="schemePreview" class="scheme-preview"></div>
+                        <div id="schemeStopList" class="scheme-stop-list"></div>
                     </div>
                 </div>
             </section>

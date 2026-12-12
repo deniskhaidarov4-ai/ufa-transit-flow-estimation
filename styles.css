@@ -16,6 +16,28 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helve
 #tabPanels { position: relative; flex: 1 1 auto; min-height: 0; }
 .tab-panel { position: absolute; inset: 0; overflow: auto; background: #fff; visibility: hidden; pointer-events: none; z-index: 1; }
 .tab-panel.is-active { visibility: visible; pointer-events: auto; z-index: 2; }
+/* Schemes tab: controls left, live SVG preview right, stop list under the preview. */
+.schemes-layout { display: flex; gap: 14px; height: 100%; padding: 14px 18px; box-sizing: border-box; }
+.schemes-controls { flex: 0 0 320px; width: 320px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; font-size: 12.5px; color: #343a40; }
+.schemes-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
+.scheme-preview { flex: 1 1 auto; min-height: 240px; overflow: hidden; border: 1px solid #dee2e6; border-radius: 8px; background: #f8f9fa; position: relative; }
+.scheme-preview svg { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+.scheme-preview svg:active { cursor: grabbing; }
+.scheme-stop-list { flex: 0 0 auto; max-height: 180px; overflow-y: auto; border: 1px solid #dee2e6; border-radius: 8px; background: #fff; padding: 6px 8px; font-size: 12px; }
+.scheme-stop-list .scheme-stop-row { display: flex; align-items: center; gap: 6px; padding: 3px 2px; border-bottom: 1px solid #f1f3f5; flex-wrap: wrap; }
+.scheme-stop-list .scheme-stop-row.is-selected { background: #e7f5ff; }
+.schemes-controls .scheme-field { display: flex; flex-direction: column; gap: 4px; }
+.schemes-controls .scheme-field-label { font: 700 10px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; letter-spacing: .06em; text-transform: uppercase; color: #868e96; }
+.schemes-controls select, .schemes-controls input[type="text"], .schemes-controls input[type="search"] { width: 100%; box-sizing: border-box; padding: 5px 7px; font-size: 12.5px; border: 1px solid #ced4da; border-radius: 5px; background: #fff; }
+.schemes-controls input[type="range"] { width: 100%; }
+.scheme-checklist { max-height: 220px; overflow-y: auto; border: 1px solid #dee2e6; border-radius: 6px; padding: 5px 7px; background: #fff; }
+.scheme-checklist .scheme-route-row { display: flex; align-items: center; gap: 6px; padding: 2.5px 0; }
+.scheme-checklist .scheme-route-row input[type="color"] { width: 26px; height: 20px; padding: 0; border: 1px solid #ced4da; border-radius: 4px; background: none; }
+.scheme-checklist .scheme-dest { color: #868e96; font-size: 11px; }
+.scheme-btn-row { display: flex; gap: 6px; flex-wrap: wrap; }
+.scheme-note { font-size: 11.5px; color: #868e96; line-height: 1.4; }
+.scheme-osm-note { font-size: 11.5px; color: #b02a37; }
+@media (max-width: 860px) { .schemes-layout { flex-direction: column; height: auto; } .schemes-controls { flex: 0 0 auto; width: auto; } .scheme-preview { min-height: 320px; } }
 /* 2.5.1 — the scenario bar: one line that belongs to the workspace, not to a tab. It stays out of
    the scrolling panel so switching scenarios does not depend on which view is open. The note is
    deliberately quiet: the active name and rollback point are state, not an alert. */
