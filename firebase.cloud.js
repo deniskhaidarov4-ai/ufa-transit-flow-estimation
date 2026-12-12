@@ -6,7 +6,8 @@ import { computeEffectiveGrids } from './baseline.js';
 import {
     encodeWorkspaceData, decodeWorkspaceData, encodeWorkspaceForStorage,
     decodeChunkedWorkspace, isChunkedManifest, chunkedStoredBytes,
-    byteLength, FIRESTORE_DOC_LIMIT, SHARD_THRESHOLD_BYTES, workspaceDocumentPatch
+    byteLength, FIRESTORE_DOC_LIMIT, SHARD_THRESHOLD_BYTES, workspaceDocumentPatch,
+    trimHistoryEnvelopes
 } from './workspaceCodec.js';
 import { updateStorageMeter } from './storageMeter.js';
 import { mergeEditorsIntoAccess } from './rolesUsers.js';
@@ -202,8 +203,11 @@ let _historySeq = 0;
  * merges can never carry snapshots with them, and a role reader never loads
  * up to 50 envelopes. Newest first, at most 50 kept. A full envelope copy is
  * kept only for single-document saves up to 150 KB; larger (chunked) saves
- * still list their time/mode/hash, with `envelope: null`, because 50 copies
- * of a near-1 MiB document cannot live inside that same document.
+ * still list their time/mode/hash, with `envelope: null`. Retained copies
+ * additionally share one byte budget (trimHistoryEnvelopes in
+ * workspaceCodec.js): without it, 50 copies of a near-threshold document
+ * would grow this same document past the 1 MiB cap and break the save that
+ * writes them. Oldest copies lose their envelope first; the entry remains.
  * Each entry: {seq, timestamp, mode, envelopeSha, envelope}
  */
 let _pendingHistoryAction = null;
@@ -252,6 +256,7 @@ export async function recordHistorySave(encoded, workspaceId) {
         };
         history.unshift(entry);
         history = history.slice(0, 50);
+        trimHistoryEnvelopes(history);
         const fields = { history };
         if (legacy) {
             const access = { ...docData.access };

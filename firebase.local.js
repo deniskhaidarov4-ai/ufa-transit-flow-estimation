@@ -22,7 +22,8 @@ import { computeEffectiveGrids } from './baseline.js';
 import { buildWorkspacePayload } from './workspacePayload.js';
 import {
     encodeWorkspaceData, decodeWorkspaceData, encodeWorkspaceForStorage,
-    decodeChunkedWorkspace, isChunkedManifest, chunkedStoredBytes, byteLength, workspaceDocumentPatch
+    decodeChunkedWorkspace, isChunkedManifest, chunkedStoredBytes, byteLength, workspaceDocumentPatch,
+    trimHistoryEnvelopes
 } from './workspaceCodec.js';
 import { updateStorageMeter } from './storageMeter.js';
 import { readPendingDutyRules, clearPendingDutyRules } from './pendingDutyRules.js';
@@ -264,7 +265,8 @@ let _pendingCommit = null;
 // --- Wave 13: history (local) ---
 // Same shape and rules as the cloud backend: one entry per save in the
 // workspace record's top-level `history` field, newest first, max 50, full
-// envelope kept only for single-document saves up to 150 KB.
+// envelope kept only for single-document saves up to 150 KB, retained copies
+// under one shared byte budget (trimHistoryEnvelopes).
 let _historySeq = 0;
 let _pendingHistoryAction = null;
 
@@ -297,6 +299,7 @@ function recordHistoryLocal(encoded, workspaceId) {
         };
         currentHistory.unshift(newEntry);
         currentHistory = currentHistory.slice(0, 50);
+        trimHistoryEnvelopes(currentHistory);
         store[workspaceId] = { ...record, history: currentHistory };
         writeStore(store);
         if (workspaceId === state.activeWorkspaceId) {

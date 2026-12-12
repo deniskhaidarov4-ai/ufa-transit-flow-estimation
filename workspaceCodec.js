@@ -388,3 +388,29 @@ export function describeWorkspaceEnvelope(envelopeStr) {
         safe: bytes <= FIRESTORE_SAFE_BYTES
     };
 }
+
+// Wave 13 history: entries live on the workspace document itself, beside the
+// saved payload. A single retained envelope is capped at 150 KB when written,
+// but 50 of them cannot live inside the same <=1 MiB document as the payload
+// they snapshot — that total, not the entry count, is what can break a save.
+// So the retained copies share a budget: oldest first loses its copy (the
+// entry stays, restore just becomes unavailable for it, exactly like a
+// chunked save's entry). The budget plus the 700 KB shard threshold stays
+// under FIRESTORE_SAFE_BYTES with room for owner/editors/history metadata.
+// Pure: entries are newest-first plain objects; envelopes are base64 strings,
+// so string length is the stored byte cost.
+export const HISTORY_ENVELOPE_BUDGET_CHARS = 200000;
+
+export function trimHistoryEnvelopes(history) {
+    if (!Array.isArray(history)) return history;
+    let total = 0;
+    for (const e of history) total += (e && typeof e.envelope === 'string') ? e.envelope.length : 0;
+    for (let i = history.length - 1; i >= 0 && total > HISTORY_ENVELOPE_BUDGET_CHARS; i--) {
+        const e = history[i];
+        if (e && typeof e.envelope === 'string') {
+            total -= e.envelope.length;
+            e.envelope = null;
+        }
+    }
+    return history;
+}
