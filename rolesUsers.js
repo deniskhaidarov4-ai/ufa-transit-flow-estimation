@@ -46,7 +46,9 @@ function globalMap() {
 
 function syncEditors() {
     const am = accessMap();
-    const emails = Object.keys(am).filter((k) => k.includes('@') && am[k] !== 'viewer');
+    const emails = Object.keys(am)
+        .filter((k) => k.includes('@') && am[k] !== 'viewer')
+        .map((k) => k.toLowerCase());
     state.currentWorkspaceEditors = emails;
 }
 
@@ -57,10 +59,19 @@ function syncEditors() {
 // map always wins over the legacy list.
 export function mergeEditorsIntoAccess(access, editors) {
     const map = (access && typeof access === 'object' && !Array.isArray(access)) ? { ...access } : {};
-    for (const email of (Array.isArray(editors) ? editors : [])) {
-        if (typeof email === 'string' && email.includes('@') && !map[email]) map[email] = 'editor';
+    // Normalize existing keys to lowercase to prevent duplicates
+    const normalizedMap = {};
+    for (const [key, value] of Object.entries(map)) {
+        const normKey = key.includes('@') ? key.toLowerCase() : key;
+        normalizedMap[normKey] = value;
     }
-    return Object.keys(map).length ? map : null;
+    for (const email of (Array.isArray(editors) ? editors : [])) {
+        if (typeof email === 'string' && email.includes('@')) {
+            const lowerEmail = email.toLowerCase();
+            if (!normalizedMap[lowerEmail]) normalizedMap[lowerEmail] = 'editor';
+        }
+    }
+    return Object.keys(normalizedMap).length ? normalizedMap : null;
 }
 
 function escapeHtml(s) {
@@ -110,14 +121,15 @@ async function persistWorkspaceRoles() {
     const isOwner = email && state.currentWorkspaceOwnerId && String(email).toLowerCase() === String(state.currentWorkspaceOwnerId).toLowerCase();
     const clean = {};
     for (const [key, value] of Object.entries(accessMap())) {
+        const normalizedKey = key.includes('@') ? key.toLowerCase() : key;
         const role = normalizeWorkspaceRole(value);
         // Owner may not set overwatch on another user.
-        if (isOwner && role === 'overwatch' && key !== email) {
+        if (isOwner && role === 'overwatch' && normalizedKey !== email) {
             _status = 'Not saved: only global roles admin may assign overwatch.';
             renderRolesUsers();
             return false;
         }
-        clean[key] = role || 'viewer';
+        clean[normalizedKey] = role || 'viewer';
     }
     state.currentWorkspaceAccess = clean;
     syncEditors();
