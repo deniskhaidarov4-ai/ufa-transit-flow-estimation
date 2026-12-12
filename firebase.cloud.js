@@ -262,7 +262,6 @@ export function setupRealtimeListener() {
             // Wave 13: top-level history field (legacy access.history adopted on read).
             state.workspaceHistory = Array.isArray(docData.history) ? docData.history
                 : (docData.access && Array.isArray(docData.access.history) ? docData.access.history : []);
-            try { window.refreshHistoryTab?.(); window.renderHistoryUI?.(); } catch (e) { console.error('History refresh failed:', e); }
             state.currentWorkspaceEditors = docData.editors || [];
             // The Roles panel reads this map. Email grants made before the map existed
             // live only in `editors`; fold them in so the panel shows them and a save
@@ -304,6 +303,10 @@ export function setupRealtimeListener() {
             }
             const canEdit = canEditRole(workspaceRole);
             state.isViewingShared = !canEdit;
+            // History visibility depends on the resolved role AND isViewingShared, so
+            // refresh it only now. Refreshing earlier reads the stale viewer role
+            // and leaves the tab hidden for the workspace owner.
+            try { window.refreshHistoryTab?.(); window.renderHistoryUI?.(); } catch (e) { console.error('History refresh failed:', e); }
             document.getElementById('userStatusBar').style.display = canEdit ? 'flex' : 'none';
             const globalRoleDisplay = document.getElementById('globalRoleDisplay');
             if (globalRoleDisplay) {
