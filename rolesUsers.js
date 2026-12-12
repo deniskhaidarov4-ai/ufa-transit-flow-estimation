@@ -84,8 +84,11 @@ function optionTag(value, label, selected) {
     return `<option value="${value}" ${value === selected ? 'selected' : ''}>${label}</option>`;
 }
 
-function workspaceOptions(selected) {
-    return ASSIGNABLE.map((r) => optionTag(r, WORKSPACE_LABEL[r], selected)).join('');
+function workspaceOptions(selected, canSetOverwatch = false) {
+    const roles = ASSIGNABLE;
+    // Add overwatch only when the user can set it: global admins and the current overwatch holder.
+    if (canSetOverwatch) roles.push('overwatch');
+    return roles.map((r) => optionTag(r, WORKSPACE_LABEL[r], selected)).join('');
 }
 
 function globalOptions(selected, canEditAppOwner = true) {
@@ -102,10 +105,18 @@ async function persistWorkspaceRoles() {
         renderRolesUsers();
         return false;
     }
-    // Write only the two roles the owner may assign. A global seat is never stored here.
+    // Non-owner (non-global-admin) may not set overwatch on another user.
+    const email = state.currentUserEmail;
+    const isOwner = email && state.currentWorkspaceOwnerId && String(email).toLowerCase() === String(state.currentWorkspaceOwnerId).toLowerCase();
     const clean = {};
     for (const [key, value] of Object.entries(accessMap())) {
         const role = normalizeWorkspaceRole(value);
+        // Owner may not set overwatch on another user.
+        if (isOwner && role === 'overwatch' && key !== email) {
+            _status = 'Not saved: only global roles admin may assign overwatch.';
+            renderRolesUsers();
+            return false;
+        }
         clean[key] = role || 'viewer';
     }
     state.currentWorkspaceAccess = clean;
@@ -227,7 +238,7 @@ export function renderRolesUsers() {
             <td>${escapeHtml(key)}</td>
             ${vis.seeGlobalColumn ? `<td>${escapeHtml(gText)}</td>` : ''}
             <td>${canManageWorkspace
-                ? `<select class="ru-role" data-key="${escapeHtml(key)}">${workspaceOptions(role)}${role === 'viewer' ? optionTag('viewer', WORKSPACE_LABEL.viewer, 'viewer') : ''}</select>`
+                ? `<select class="ru-role" data-key="${escapeHtml(key)}">${workspaceOptions(role, canManageWorkspace && key !== state.currentWorkspaceOwnerId)}${role === 'viewer' ? optionTag('viewer', WORKSPACE_LABEL.viewer, 'viewer') : ''}</select>`
                 : escapeHtml(WORKSPACE_LABEL[role] || role)}</td>
             <td>${canManageWorkspace ? `<button class="mini-btn ru-remove" data-key="${escapeHtml(key)}">Remove</button>` : ''}</td>
         </tr>`;
