@@ -237,6 +237,11 @@ export function setupRealtimeListener() {
             const canEdit = canEditRole(workspaceRole);
             state.isViewingShared = !canEdit;
             document.getElementById('userStatusBar').style.display = canEdit ? 'flex' : 'none';
+            const globalRoleDisplay = document.getElementById('globalRoleDisplay');
+            if (globalRoleDisplay) {
+                const roleLabels = { app_owner: 'App owner (green)', planner: 'Planner (red)', collector: 'Data collector (blue)', owner: 'App owner (green)', editor: 'Editor (blue)', overwatch: 'Overwatch (red)', viewer: 'Viewer (gray)' };
+                globalRoleDisplay.innerText = roleLabels[state.globalRole] || '—';
+            }
             document.getElementById('inviteBtn').style.display = workspaceRole === 'owner' ? 'inline-block' : 'none';
             const banner = document.getElementById('shareStatusBanner');
             if (banner) {
@@ -450,6 +455,11 @@ export function initAuth() {
             if (sessionBar) sessionBar.style.display = 'flex';
             const sessionIdentity = document.getElementById('sessionIdentity');
             if (sessionIdentity) sessionIdentity.innerText = '👤 ' + (user.email || 'Guest viewer');
+            const workspaceRoleDisplay = document.getElementById('workspaceRoleDisplay');
+            if (workspaceRoleDisplay) {
+                const roleLabels = { owner: 'Workspace owner (green)', editor: 'Editor (blue)', overwatch: 'Overwatch (red)', viewer: 'Viewer (gray)' };
+                workspaceRoleDisplay.innerText = roleLabels[state.currentUserRole] || '—';
+            }
             const sessionLoginBtn = document.getElementById('sessionLoginBtn');
             if (sessionLoginBtn) sessionLoginBtn.style.display = user.isAnonymous ? 'inline-block' : 'none';
             document.getElementById('userStatusBar').style.display = 'flex';
