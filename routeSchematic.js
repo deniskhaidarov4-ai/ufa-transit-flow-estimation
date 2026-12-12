@@ -10,6 +10,8 @@ import { getDistance, getMercatorY } from './geo.js';
 
 export const MERGE_MAX_KM = 0.300;
 export const BUNDLE_OFFSET_PX = 7;
+export const GEO_BUNDLE_OFFSET_PX = 4.5;
+export const METRO_BUNDLE_OFFSET_PX = 9;
 export const METRO_MIN_STEP_PX = 36;
 export const METRO_GRID_PX = 6;
 
@@ -76,11 +78,38 @@ export function forwardLeg(entry, focalIndex, ctx, { firstN = null } = {}) {
     const focalId = refs[i].id;
     let end = refs.length - 1;
     let endReason = 'routeEnd';
+    // Places already visited on this leg, grouped by samePlacePair against a
+    // representative stop. A revisit to a place that holds several stops,
+    // after leaving it (non-consecutive refs), closes the loop: the leg ends
+    // there instead of running round again. Consecutive platforms of one
+    // place (the bus calls at both sides back to back) do not stop it.
+    const multiCache = new Map();
+    const placeHasMultipleStops = (id) => {
+        if (multiCache.has(id)) return multiCache.get(id);
+        let multi = false;
+        if (ctx && ctx.stopsById) {
+            let n = 0;
+            for (const other of Object.keys(ctx.stopsById)) {
+                if (samePlacePair(id, other, ctx) && ++n >= 2) { multi = true; break; }
+            }
+        }
+        multiCache.set(id, multi);
+        return multi;
+    };
+    const visitedPlaces = [{ repId: focalId, lastIndex: i, stopIds: new Set([focalId]) }];
     for (let k = i + 1; k < refs.length; k++) {
         const ref = refs[k];
         if (!ref || !ref.id) continue;
         if (ref.isEndStop === true) { end = k; endReason = 'endStop'; break; }
         if (samePlacePair(ref.id, focalId, ctx)) { end = k; endReason = 'returnPlace'; break; }
+        const host = visitedPlaces.find((v) => samePlacePair(ref.id, v.repId, ctx));
+        if (host) {
+            const ids = new Set(host.stopIds); ids.add(ref.id);
+            if (host.lastIndex < k - 1 && (ids.size > 1 || placeHasMultipleStops(ref.id))) { end = k; endReason = 'multiStopPlaceReturn'; break; }
+            host.stopIds = ids; host.lastIndex = k;
+        } else {
+            visitedPlaces.push({ repId: ref.id, lastIndex: k, stopIds: new Set([ref.id]) });
+        }
     }
     const clippedAll = refs.slice(i, end + 1).filter((r, k) => r && r.id && (k === 0 || !r.isWaypoint));
     let refsOut = clippedAll;
@@ -170,7 +199,7 @@ export function mergeClusters(stopIds, ctx) {
             if (c) { lat += c.lat; lon += c.lon; cnt++; }
             keyOf.set(id, key);
         }
-        const names = mem.map((id) => String(displayName(ctx, id)).replace(/\([^)]*\)/g, '').trim()).filter(Boolean);
+        const names = mem.map((id) => String(displayName(ctx, id)).trim()).filter(Boolean);
         names.sort((a, b) => a.length - b.length);
         nodes.set(key, {
             key, memberIds: mem, label: names[0] || displayName(ctx, mem[0]),
@@ -230,9 +259,8 @@ export function placeLabels(nodes, options) {
         const w = Math.max(10, 0.62 * fs * text.length);
         const h = fs * 1.3;
         const r = node.radius || 5;
-        const sides = manual.side && manual.side !== 'auto'
-            ? [manual.side, 'right', 'left', 'above', 'below']
-            : ['right', 'left', 'above', 'below'];
+        const forced = manual.side && manual.side !== 'auto' ? manual.side : null;
+        const sides = forced ? [forced] : ['right', 'left', 'above', 'below'];
         let best = null;
         for (const side of [...new Set(sides)]) {
             let tx, ty, anchor, rect;
@@ -471,6 +499,94 @@ function entrySequences(entry) {
 }
 function placeKeyOf(ctx, id) { return ctx && ctx.placeOfStop && ctx.placeOfStop[id] ? String(ctx.placeOfStop[id]) : String(id); }
 
+// Shared-corridor analysis over collapsed node-key sequences (one per slice).
+// An undirected edge's route set is the routes traversing it in either
+// direction. An edge is a CANDY (alternating-stripe) edge when at least two
+// routes use it AND the same route set continues at BOTH ends — i.e. the
+// routes share this segment and the previous and the next one. Edges at the
+// ends of a shared run, and isolated shared edges, stay PARALLEL: each route
+// keeps its own touching line until the diversion point.
+function corridorEdgeKey(a, b) { return a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`; }
+function computeCorridors(seqs, routeOrder) {
+    const edgeRoutes = new Map();
+    for (const s of seqs || []) {
+        const keys = s.nodeKeys || [];
+        for (let i = 1; i < keys.length; i++) {
+            if (keys[i - 1] === keys[i]) continue;
+            const ek = corridorEdgeKey(String(keys[i - 1]), String(keys[i]));
+            if (!edgeRoutes.has(ek)) edgeRoutes.set(ek, new Set());
+            edgeRoutes.get(ek).add(s.routeKey);
+        }
+    }
+    const ordered = (set) => (routeOrder || []).filter((k) => set.has(k));
+    const sigOf = (set) => JSON.stringify(ordered(set));
+    const degreeBySig = new Map(); // `${sig}\0${node}` -> incident edge count with that sig
+    for (const [ek, set] of edgeRoutes) {
+        if (set.size < 2) continue;
+        const [a, b] = ek.split('\u0000');
+        const sig = sigOf(set);
+        for (const nd of [a, b]) {
+            const dk = `${sig}\u0000${nd}`;
+            degreeBySig.set(dk, (degreeBySig.get(dk) || 0) + 1);
+        }
+    }
+    const candy = new Set();
+    for (const [ek, set] of edgeRoutes) {
+        if (set.size < 2) continue;
+        const [a, b] = ek.split('\u0000');
+        const sig = sigOf(set);
+        if ((degreeBySig.get(`${sig}\u0000${a}`) || 0) >= 2 && (degreeBySig.get(`${sig}\u0000${b}`) || 0) >= 2) candy.add(ek);
+    }
+    return { edgeRoutes, candy, ordered, sigOf };
+}
+function candyRunsForSeq(seq, corridors) {
+    // Consecutive candy edges with an identical route set, as point-index runs
+    // into seq.nodeKeys/pts: [{ from, to, routes }] with to exclusive-ish
+    // (node indexes from..to inclusive).
+    const keys = seq.nodeKeys || [];
+    const runs = [];
+    let start = -1, sig = null, routes = null;
+    const flush = (endIdx) => {
+        if (start >= 0 && endIdx > start) runs.push({ from: start, to: endIdx, routes, sig });
+        start = -1; sig = null; routes = null;
+    };
+    for (let i = 1; i < keys.length; i++) {
+        const ek = corridorEdgeKey(String(keys[i - 1]), String(keys[i]));
+        if (!corridors.candy.has(ek)) { flush(i - 1); continue; }
+        const set = corridors.edgeRoutes.get(ek);
+        const s = corridors.sigOf(set);
+        if (start < 0) { start = i - 1; sig = s; routes = corridors.ordered(set); }
+        else if (s !== sig) { flush(i - 1); start = i - 1; sig = s; routes = corridors.ordered(set); }
+    }
+    flush(keys.length - 1);
+    return runs;
+}
+function candySvgForRuns(runsWithPts, colorOf, width, dashPx) {
+    let s = '';
+    for (const run of runsWithPts) {
+        const pts = run.pts;
+        if (!pts || pts.length < 2 || !run.routes || run.routes.length < 2) continue;
+        const d = `M${pts.map((p) => `${num(p.x)},${num(p.y)}`).join('L')}`;
+        const n = run.routes.length;
+        run.routes.forEach((rk, idx) => {
+            const col = colorOf(rk);
+            if (idx === 0) {
+                s += `<path class="candy-segment" d="${d}" fill="none" stroke="${esc(col)}" stroke-width="${num(width)}" stroke-linejoin="round" stroke-linecap="round"/>`;
+            } else {
+                s += `<path class="candy-segment" d="${d}" fill="none" stroke="${esc(col)}" stroke-width="${num(width)}" stroke-linejoin="round" stroke-linecap="butt" stroke-dasharray="${num(dashPx)} ${num(dashPx * (n - 1))}" stroke-dashoffset="${num(-idx * dashPx)}"/>`;
+            }
+        });
+    }
+    return s;
+}
+function hasId(setLike, id) {
+    if (!setLike) return false;
+    if (typeof setLike.has === 'function') return setLike.has(id);
+    if (Array.isArray(setLike)) return setLike.includes(id);
+    return false;
+}
+function hasAnyId(setLike, ids) { return (ids || []).some((id) => hasId(setLike, id)); }
+
 export function buildGeographic(entries, ctx, options = {}) {
     const o = baseOptions(options);
     const list = (entries || []).filter((e) => entrySequences(e).length);
@@ -492,71 +608,101 @@ export function buildGeographic(entries, ctx, options = {}) {
     const offX = plot.x + (plotW - spanX * scale) / 2;
     const offY = plot.y + (plotH - spanY * scale) / 2;
     const toXY = (ll) => { const p = proj(ll); return { x: offX + p.x * scale, y: offY + p.y * scale }; };
-    const bundle = new Map();
-    const seqs = [];
+    const routeOrder = list.map((e) => e.key);
+    const seqsRaw = [];
     list.forEach((entry, ei) => {
-        for (const seq of entrySequences(entry)) {
-            seqs.push({ entry, ...seq, order: ei });
-            for (let i = 1; i < seq.refs.length; i++) {
-                const a = placeKeyOf(ctx, seq.refs[i - 1].id), b = placeKeyOf(ctx, seq.refs[i].id);
-                const bk = [a, b].sort().join('||');
-                if (!bundle.has(bk)) bundle.set(bk, []);
-                const arr = bundle.get(bk);
-                if (!arr.includes(entry.key)) arr.push(entry.key);
-            }
-        }
+        for (const seq of entrySequences(entry)) seqsRaw.push({ entry, ...seq, order: ei });
     });
-    const offsetFor = (bk, routeKey) => {
-        const arr = bundle.get(bk) || [];
+    // Geographic collapses stops into the same Place clusters Metro uses:
+    // paired platforms (one computed Place, or same base name within 300 m)
+    // become ONE node at the cluster centroid.
+    const allIds = [];
+    for (const s of seqsRaw) for (const r of s.refs) if (!r.isWaypoint) allIds.push(r.id);
+    const merged = mergeClusters(allIds, ctx);
+    const clusterKeyOf = (id) => merged.keyOf.get(id) || id;
+    const centroidXY = (key, fallbackXY) => {
+        const n = merged.nodes.get(key);
+        if (n && n.lat != null && n.lon != null) return toXY({ lat: n.lat, lon: n.lon });
+        return fallbackXY;
+    };
+    const collapsedKeysOf = (seq) => {
+        const keys = [];
+        for (const r of seq.refs) {
+            if (r.isWaypoint) continue;
+            const k = clusterKeyOf(r.id);
+            if (!keys.length || keys[keys.length - 1] !== k) keys.push(k);
+        }
+        return keys;
+    };
+    const corridorSeqs = seqsRaw.map((s) => ({ routeKey: s.entry.key, nodeKeys: collapsedKeysOf(s) }));
+    const corridors = computeCorridors(corridorSeqs, routeOrder);
+    const offsetForEdge = (aKey, bKey, routeKey) => {
+        if (!aKey || !bKey || aKey === bKey) return 0;
+        const ek = corridorEdgeKey(String(aKey), String(bKey));
+        if (corridors.candy.has(ek)) return 0;
+        const set = corridors.edgeRoutes.get(ek);
+        if (!set || set.size < 2) return 0;
+        const arr = corridors.ordered(set);
         const idx = arr.indexOf(routeKey);
-        return idx < 0 || arr.length < 2 ? 0 : (idx - (arr.length - 1) / 2) * BUNDLE_OFFSET_PX;
+        return idx < 0 ? 0 : (idx - (arr.length - 1) / 2) * GEO_BUNDLE_OFFSET_PX;
     };
     const nodeMap = new Map();
     const segments = [];
     let routesSvg = '';
-    const addNode = (id, xy, entry, ref) => {
-        if (!nodeMap.has(id)) nodeMap.set(id, {
-            key: id, stopId: id, stopIds: [id], label: displayName(ctx, id),
-            x: xy.x, y: xy.y, radius: ref && ref.isEndStop ? 6 : 5,
-            isEnd: !!(ref && ref.isEndStop), routeKeys: new Set(),
-        });
-        const nd = nodeMap.get(id);
+    const addNode = (key, xy, entry, ref) => {
+        if (!nodeMap.has(key)) {
+            const mn = merged.nodes.get(key);
+            nodeMap.set(key, {
+                key, stopId: mn ? mn.representativeId : ref.id, stopIds: mn ? [...mn.memberIds] : [ref.id],
+                label: mn ? mn.label : displayName(ctx, ref.id),
+                x: xy.x, y: xy.y, radius: ref && ref.isEndStop ? 6 : 5,
+                isEnd: !!(ref && ref.isEndStop), routeKeys: new Set(),
+            });
+        }
+        const nd = nodeMap.get(key);
         nd.routeKeys.add(entry.key);
         if (ref && ref.isEndStop) nd.isEnd = true;
         return nd;
     };
-    const nodeOcc = new Map(); // stopId -> { oneWay: bool (AND over occurrences), angle }
-    const noteOccurrence = (id, oneWay, angle) => {
-        const cur = nodeOcc.get(id);
-        if (!cur) nodeOcc.set(id, { oneWay, angle });
+    const nodeOcc = new Map(); // cluster key -> { oneWay: bool (AND over occurrences), angle }
+    const noteOccurrence = (key, oneWay, angle) => {
+        const cur = nodeOcc.get(key);
+        if (!cur) nodeOcc.set(key, { oneWay, angle });
         else cur.oneWay = cur.oneWay && oneWay;
     };
-    for (const seq of seqs) {
+    for (const seq of seqsRaw) {
         const entry = seq.entry;
-        let d = '';
-        let prevXY = null;
         const pts = [];
         const seqXys = seq.refs.map((r) => { const ll = latLon(ctx, r.id); return ll ? toXY(ll) : null; });
-        const seqPlaceCounts = new Map();
-        for (const r of seq.refs) { if (r.isWaypoint) continue; const k = placeKeyOf(ctx, r.id); seqPlaceCounts.set(k, (seqPlaceCounts.get(k) || 0) + 1); }
+        const refCluster = seq.refs.map((r) => (r.isWaypoint ? null : clusterKeyOf(r.id)));
+        const clusterAtOrBefore = [];
+        const clusterAtOrAfter = [];
+        { let last = null; seq.refs.forEach((r, i) => { if (!r.isWaypoint) last = refCluster[i]; clusterAtOrBefore[i] = last; }); }
+        { let next = null; for (let i = seq.refs.length - 1; i >= 0; i--) { if (!seq.refs[i].isWaypoint) next = refCluster[i]; clusterAtOrAfter[i] = next; } }
+        const seqClusterCounts = new Map();
+        for (const k of collapsedKeysOf(seq)) seqClusterCounts.set(k, (seqClusterCounts.get(k) || 0) + 1);
         seq.refs.forEach((ref, i) => {
             const ll = latLon(ctx, ref.id);
             if (!ll) return;
             const xy = toXY(ll);
+            const cKey = refCluster[i];
+            const cXY = cKey ? centroidXY(cKey, xy) : xy;
             if (!ref.isWaypoint) {
-                addNode(ref.id, xy, entry, ref);
+                addNode(cKey, cXY, entry, ref);
                 const pA = seqXys[Math.max(0, i - 1)], pB = seqXys[Math.min(seqXys.length - 1, i + 1)];
                 const ang = (pA && pB && (pA.x !== pB.x || pA.y !== pB.y)) ? Math.atan2(pB.y - pA.y, pB.x - pA.x) : 0;
-                noteOccurrence(ref.id, !ref.isEndStop && seqPlaceCounts.get(placeKeyOf(ctx, ref.id)) === 1, ang);
+                noteOccurrence(cKey, !ref.isEndStop && seqClusterCounts.get(cKey) === 1, ang);
             }
-            if (i === 0) { pts.push(xy); return; }
+            if (i === 0) { pts.push(cXY); return; }
             const fromId = seq.refs[i - 1].id;
             const link = linkFor(entry, fromId, ref.id);
-            const raw = link && Array.isArray(link.geom) && link.geom.length >= 2
+            let raw = link && Array.isArray(link.geom) && link.geom.length >= 2
                 ? link.geom.map((p) => toXY({ lat: finite(p[0]), lon: finite(p[1]) })).filter((p) => Number.isFinite(p.x))
-                : [toXY(latLon(ctx, fromId)), xy];
-            const a = placeKeyOf(ctx, fromId), b = placeKeyOf(ctx, ref.id);
-            const off = offsetFor([a, b].sort().join('||'), entry.key);
+                : null;
+            if (!raw || !raw.length) raw = [toXY(latLon(ctx, fromId)) || xy, cXY];
+            else if (!ref.isWaypoint) raw.push(cXY);
+            const aKey = clusterAtOrBefore[i - 1], bKey = clusterAtOrAfter[i];
+            const off = offsetForEdge(aKey, bKey, entry.key);
             const offsetPts = raw.map((p, pi) => {
                 const q = raw[Math.min(raw.length - 1, pi + 1)], pr = raw[Math.max(0, pi - 1)];
                 let dx = q.x - pr.x, dy = q.y - pr.y;
@@ -568,17 +714,39 @@ export function buildGeographic(entries, ctx, options = {}) {
                 for (const p of offsetPts.slice(1)) pts.push(p);
             } else pts.push(...offsetPts);
             if (offsetPts.length >= 2) {
-                const mid = offsetPts[Math.floor(offsetPts.length / 2)];
-                const p0 = offsetPts[0], p1 = offsetPts[offsetPts.length - 1];
-                const ang = Math.atan2(p1.y - p0.y, p1.x - p0.x);
-                segments.push({ routeKey: entry.key, x1: p0.x, y1: p0.y, x2: p1.x, y2: p1.y, midX: mid.x, midY: mid.y, midAngle: ang });
+                const ek = aKey && bKey && aKey !== bKey ? corridorEdgeKey(String(aKey), String(bKey)) : null;
+                if (!(ek && corridors.candy.has(ek))) {
+                    const mid = offsetPts[Math.floor(offsetPts.length / 2)];
+                    const p0 = offsetPts[0], p1 = offsetPts[offsetPts.length - 1];
+                    const ang = Math.atan2(p1.y - p0.y, p1.x - p0.x);
+                    segments.push({ routeKey: entry.key, x1: p0.x, y1: p0.y, x2: p1.x, y2: p1.y, midX: mid.x, midY: mid.y, midAngle: ang });
+                }
             }
         });
         if (pts.length >= 2) {
-            d = pts.map((p, i) => `${i ? 'L' : 'M'}${num(p.x)},${num(p.y)}`).join(' ');
+            const d = pts.map((p, i) => `${i ? 'L' : 'M'}${num(p.x)},${num(p.y)}`).join(' ');
             routesSvg += `<path d="${d}" fill="none" stroke="${esc(entry.color || '#0d6efd')}" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round"/>`;
         }
-        void prevXY;
+    }
+    {
+        const colorOf = (rk) => (list.find((e) => e.key === rk) || {}).color || '#0d6efd';
+        const seenRuns = new Set();
+        const runsWithPts = [];
+        for (const s of seqsRaw) {
+            const keys = collapsedKeysOf(s);
+            for (const run of candyRunsForSeq({ routeKey: s.entry.key, nodeKeys: keys }, corridors)) {
+                const runKeys = keys.slice(run.from, run.to + 1);
+                const dk = `${run.sig}|${runKeys.join('|')}`;
+                if (seenRuns.has(dk)) continue;
+                seenRuns.add(dk);
+                const rpts = runKeys.map((k) => {
+                    const nd = nodeMap.get(k);
+                    return nd ? { x: nd.x, y: nd.y } : centroidXY(k, { x: 0, y: 0 });
+                });
+                runsWithPts.push({ routes: run.routes, pts: rpts });
+            }
+        }
+        routesSvg += candySvgForRuns(runsWithPts, colorOf, 5.5, 11);
     }
     let arrows = '';
     for (const sg of segments) {
@@ -590,7 +758,7 @@ export function buildGeographic(entries, ctx, options = {}) {
         arrows += `<polygon points="${num(tip.x)},${num(tip.y)} ${num(l.x)},${num(l.y)} ${num(r.x)},${num(r.y)}" fill="${esc(col)}"/>`;
     }
     const nodes = [...nodeMap.values()].map((n) => {
-        const occ = nodeOcc.get(n.stopId) || {};
+        const occ = nodeOcc.get(n.key) || {};
         return { ...n, routeKeys: [...n.routeKeys], oneWay: !!occ.oneWay, travelAngle: occ.angle || 0 };
     });
     const placements = placeLabels(nodes, o);
@@ -605,9 +773,9 @@ export function buildGeographic(entries, ctx, options = {}) {
         if (o.showBadges.se) {
             for (const entry of list) {
                 if (!n.routeKeys.includes(entry.key)) continue;
-                if (entry.startIds && entry.startIds.has && entry.startIds.has(n.stopId)) marks += badge(n.x - 11, n.y - 18, 'S', '#1971c2', o);
-                if (entry.endIds && entry.endIds.has && entry.endIds.has(n.stopId)) marks += badge(n.x + 11, n.y - 18, 'E', '#e03131', o);
-                if (o.showBadges.relief && entry.reliefIds && entry.reliefIds.has && entry.reliefIds.has(n.stopId)) marks += badge(n.x, n.y + 20, 'R', '#f08c00', o);
+                if (hasAnyId(entry.startIds, n.stopIds)) marks += badge(n.x - 11, n.y - 18, 'S', '#1971c2', o);
+                if (hasAnyId(entry.endIds, n.stopIds)) marks += badge(n.x + 11, n.y - 18, 'E', '#e03131', o);
+                if (o.showBadges.relief && hasAnyId(entry.reliefIds, n.stopIds)) marks += badge(n.x, n.y + 20, 'R', '#f08c00', o);
             }
         }
         if (o.showMarks.interchange && n.routeKeys.length >= 2) {
@@ -624,6 +792,7 @@ export function buildGeographic(entries, ctx, options = {}) {
     return {
         svg, nodes, bounds: { minX: 0, minY: 0, maxX: W, maxY: H, width: W, height: H },
         legend, segments, plotRect: plot, boundsLatLon: boundsLL, lat0, placements,
+        candyEdges: [...corridors.candy],
     };
 }
 export function osmTilePlan(bounds, targetW = 1024, targetH = 768) {
@@ -658,10 +827,27 @@ function quantizeAngle(a) {
     const step = Math.PI / 4;
     return Math.round(a / step) * step;
 }
-function bearingXY(fromLL, toLL, cosLat) {
+function angularDiff(a, b) {
+    let d = (a - b) % (2 * Math.PI);
+    if (d > Math.PI) d -= 2 * Math.PI;
+    if (d < -Math.PI) d += 2 * Math.PI;
+    return d;
+}
+function persistentAngle(rawAngle, prevAngle) {
+    if (prevAngle == null || !Number.isFinite(prevAngle)) return quantizeAngle(rawAngle);
+    let best = null, bestScore = Infinity;
+    for (let k = 0; k < 8; k++) {
+        const cand = -Math.PI + k * Math.PI / 4;
+        const score = Math.abs(angularDiff(rawAngle, cand)) + (Math.abs(angularDiff(cand, prevAngle)) > 1e-9 ? 0.14 : 0);
+        if (score < bestScore) { bestScore = score; best = cand; }
+    }
+    return best;
+}
+function bearingXY(fromLL, toLL, cosLat, prevAngle = null) {
     const vx = (toLL.lon - fromLL.lon) * cosLat;
     const vy = -(toLL.lat - fromLL.lat);
-    return { vx, vy, angle: quantizeAngle(Math.atan2(vy, vx)), distKm: Math.hypot(vx, vy) * 111.32 };
+    const raw = Math.atan2(vy, vx);
+    return { vx, vy, angle: prevAngle == null ? quantizeAngle(raw) : persistentAngle(raw, prevAngle), distKm: Math.hypot(vx, vy) * 111.32 };
 }
 function roundedPath(pts) {
     if (pts.length < 2) return '';
@@ -704,20 +890,33 @@ export function buildMetro(entries, ctx, options = {}) {
     const branches = [];
     let hubRaw = null;
 
-    const walkFrom = (startPos, seqStops, getLL, laneOffset) => {
+    const walkFrom = (startPos, seqStops, getLL, laneOffset, placed = null) => {
         const pts = [{ ...startPos }];
         let prev = { ...startPos };
         let prevLL = getLL(0);
+        let prevAngle = null;
+        const tooCloseToPlaced = (cand, selfPts) => {
+            const pools = [selfPts || []];
+            if (placed) pools.push(placed);
+            for (const pool of pools) {
+                for (const q of pool) {
+                    if (q === prev || (q.x === prev.x && q.y === prev.y)) continue;
+                    if (Math.hypot(cand.x - q.x, cand.y - q.y) < METRO_MIN_STEP_PX) return true;
+                }
+            }
+            return false;
+        };
         for (let i = 1; i < seqStops.length; i++) {
             const ll = getLL(i);
             let cand;
             if (ll && prevLL) {
-                const b = bearingXY(prevLL, ll, cosLat);
+                const b = bearingXY(prevLL, ll, cosLat, prevAngle);
+                prevAngle = b.angle;
                 const dirx = Math.cos(b.angle), diry = Math.sin(b.angle);
                 let step = clamp(b.distKm * pxPerKm, METRO_MIN_STEP_PX + 6, 96);
                 cand = { x: snap6(prev.x + dirx * step), y: snap6(prev.y + diry * step) };
                 let guard = 0;
-                while (Math.hypot(cand.x - prev.x, cand.y - prev.y) < METRO_MIN_STEP_PX && guard++ < 20) {
+                while ((Math.hypot(cand.x - prev.x, cand.y - prev.y) < METRO_MIN_STEP_PX || tooCloseToPlaced(cand, pts)) && guard++ < 24) {
                     step += METRO_GRID_PX;
                     cand = { x: snap6(prev.x + dirx * step), y: snap6(prev.y + diry * step) };
                 }
@@ -732,6 +931,7 @@ export function buildMetro(entries, ctx, options = {}) {
                 cand = { x: cand.x + (-dy) * laneOffset, y: cand.y + dx * laneOffset };
             }
             pts.push(cand);
+            if (placed) placed.push(cand);
             prev = cand;
         }
         return pts;
@@ -750,10 +950,11 @@ export function buildMetro(entries, ctx, options = {}) {
             }
         }
         rawBranches.sort((a, b) => a.ang - b.ang || String(a.entry.key).localeCompare(String(b.entry.key)));
+        const hubPlaced = [{ ...hubRaw }];
         rawBranches.forEach((rb, bi) => {
             const lane = (bi - (rawBranches.length - 1) / 2) * BUNDLE_OFFSET_PX;
             const stops = rb.seq.refs.map((r) => r.id);
-            const pts = walkFrom(hubRaw, stops, (i) => latLon(ctx, stops[i]) || hubLL, rb.seq.refs.length > 1 && rawBranches.length > 1 ? lane : 0);
+            const pts = walkFrom(hubRaw, stops, (i) => latLon(ctx, stops[i]) || hubLL, rb.seq.refs.length > 1 && rawBranches.length > 1 ? lane : 0, hubPlaced);
             branches.push({ entry: rb.entry, seq: rb.seq, pts, stops });
         });
     } else {
@@ -775,28 +976,45 @@ export function buildMetro(entries, ctx, options = {}) {
                 if (keys.length < 2 && !(keys.length === 1)) continue;
                 const pts = [];
                 let prevKey = null;
+                let seqPrevAngle = null;
+                const repOf = (kk) => (merged && merged.nodes.has(kk) ? merged.nodes.get(kk).representativeId : seq.refs.find((r) => keyOfId(r.id) === kk)?.id);
+                const noteDirection = (k, idx) => {
+                    if (idx === 0 || !prevKey) return;
+                    const aLL = nodeLL(prevKey, repOf(prevKey)), bLL = nodeLL(k, repOf(k));
+                    if (aLL && bLL) seqPrevAngle = bearingXY(aLL, bLL, cosLat, seqPrevAngle).angle;
+                };
                 keys.forEach((k, i) => {
-                    if (nodePos.has(k) && i > 0) { pts.push({ ...nodePos.get(k) }); prevKey = k; return; }
-                    if (i === 0 && nodePos.has(k)) { pts.push({ ...nodePos.get(k) }); prevKey = k; return; }
-                    const repId = merged && merged.nodes.has(k) ? merged.nodes.get(k).representativeId : seq.refs.find((r) => keyOfId(r.id) === k)?.id;
+                    if (nodePos.has(k)) { noteDirection(k, i); pts.push({ ...nodePos.get(k) }); prevKey = k; return; }
+                    const repId = repOf(k);
                     const ll = nodeLL(k, repId);
                     let p;
                     if (i === 0 || !prevKey) {
                         p = { x: snap6((ll ? (ll.lon - centerLL.lon) * cosLat * 111.32 * pxPerKm : 0)), y: snap6(ll ? -(ll.lat - centerLL.lat) * 111.32 * pxPerKm : 0) };
+                        let guard0 = 0;
+                        while (guard0++ < 8) {
+                            const hit = [...nodePos.values()].find((q) => Math.hypot(p.x - q.x, p.y - q.y) < METRO_MIN_STEP_PX);
+                            if (!hit) break;
+                            p = { x: snap6(hit.x + METRO_MIN_STEP_PX), y: hit.y };
+                        }
                     } else {
-                        const prevLL = nodeLL(prevKey, seq.refs.find((r) => keyOfId(r.id) === prevKey)?.id);
+                        const prevLL = nodeLL(prevKey, repOf(prevKey));
                         const prevP = pts[pts.length - 1];
                         if (ll && prevLL) {
-                            const b = bearingXY(prevLL, ll, cosLat);
+                            const b = bearingXY(prevLL, ll, cosLat, seqPrevAngle);
+                            seqPrevAngle = b.angle;
                             const dirx = Math.cos(b.angle), diry = Math.sin(b.angle);
                             let step = clamp(b.distKm * pxPerKm, METRO_MIN_STEP_PX + 6, 96);
                             p = { x: snap6(prevP.x + dirx * step), y: snap6(prevP.y + diry * step) };
                             let guard = 0;
-                            while (Math.hypot(p.x - prevP.x, p.y - prevP.y) < METRO_MIN_STEP_PX && guard++ < 20) {
+                            while (guard++ < 28) {
+                                const tooShort = Math.hypot(p.x - prevP.x, p.y - prevP.y) < METRO_MIN_STEP_PX;
+                                const tooClose = [...nodePos.entries()].some(([kk, q]) => kk !== k && kk !== prevKey && Math.hypot(p.x - q.x, p.y - q.y) < METRO_MIN_STEP_PX);
+                                if (!tooShort && !tooClose) break;
                                 step += METRO_GRID_PX;
                                 p = { x: snap6(prevP.x + dirx * step), y: snap6(prevP.y + diry * step) };
                             }
                         } else p = { x: snap6(prevP.x + METRO_MIN_STEP_PX + 6), y: prevP.y };
+                        noteDirection(k, i);
                     }
                     nodePos.set(k, p);
                     pts.push({ ...p });
@@ -820,48 +1038,85 @@ export function buildMetro(entries, ctx, options = {}) {
     for (const b of branches) b.pts = b.pts.map(move);
     const hub = hubMode ? move(hubRaw) : null;
 
-    const bundleGroups = new Map();
     const nodeRouteKeys = new Map();
-    const nodeInfo = new Map();
     branches.forEach((b) => {
         b.stops.forEach((sid, i) => {
             const nk = hubMode ? `${b.entry.key}|${sid}|${i}` : (b.nodeKeys ? b.nodeKeys[i] : sid);
             if (!nodeRouteKeys.has(nk)) nodeRouteKeys.set(nk, new Set());
             nodeRouteKeys.get(nk).add(b.entry.key);
         });
-        for (let i = 1; i < b.stops.length; i++) {
-            const ka = hubMode ? b.stops[i - 1] : b.nodeKeys[i - 1];
-            const kb = hubMode ? b.stops[i] : b.nodeKeys[i];
-            const bk = [ka, kb].sort().join('||');
-            if (!bundleGroups.has(bk)) bundleGroups.set(bk, []);
-            const arr = bundleGroups.get(bk);
-            if (!arr.includes(b.entry.key)) arr.push(b.entry.key);
-        }
     });
+    const metroCorridors = hubMode ? null : computeCorridors(
+        branches.filter((b) => b.nodeKeys).map((b) => ({ routeKey: b.entry.key, nodeKeys: b.nodeKeys })),
+        list.map((e) => e.key),
+    );
+    const metroOffsetScalar = (routeKey, aKey, bKey) => {
+        if (!metroCorridors || !aKey || !bKey || aKey === bKey) return 0;
+        const ek = corridorEdgeKey(String(aKey), String(bKey));
+        if (metroCorridors.candy.has(ek)) return 0;
+        const set = metroCorridors.edgeRoutes.get(ek);
+        if (!set || set.size < 2) return 0;
+        const arr = metroCorridors.ordered(set);
+        const idx = arr.indexOf(routeKey);
+        return idx < 0 ? 0 : (idx - (arr.length - 1) / 2) * METRO_BUNDLE_OFFSET_PX;
+    };
+    const offsetBranchPts = (b) => {
+        // Every point of a parallel shared segment is offset sideways (not
+        // just the branch ends), averaged over the in/out edges at a node so
+        // the offset line runs beside the shared node and fans in/out only
+        // where the routes actually diverge. Candy edges stay centred.
+        if (hubMode || !b.nodeKeys || !metroCorridors) return b.pts;
+        const keys = b.nodeKeys;
+        return b.pts.map((p, j) => {
+            const vecs = [];
+            if (j > 0) {
+                const s = metroOffsetScalar(b.entry.key, keys[j - 1], keys[j]);
+                if (s) {
+                    const dx = p.x - b.pts[j - 1].x, dy = p.y - b.pts[j - 1].y;
+                    const len = Math.hypot(dx, dy) || 1;
+                    vecs.push({ x: (-dy / len) * s, y: (dx / len) * s });
+                }
+            }
+            if (j < b.pts.length - 1) {
+                const s = metroOffsetScalar(b.entry.key, keys[j], keys[j + 1]);
+                if (s) {
+                    const dx = b.pts[j + 1].x - p.x, dy = b.pts[j + 1].y - p.y;
+                    const len = Math.hypot(dx, dy) || 1;
+                    vecs.push({ x: (-dy / len) * s, y: (dx / len) * s });
+                }
+            }
+            if (!vecs.length) return p;
+            return { x: p.x + vecs.reduce((a, v) => a + v.x, 0) / vecs.length, y: p.y + vecs.reduce((a, v) => a + v.y, 0) / vecs.length };
+        });
+    };
     const segments = [];
     let routesSvg = '';
     for (const b of branches) {
-        const pts = b.pts.map((p, i) => {
-            if (i === 0 || i === b.pts.length - 1) {
-                const j = i === 0 ? 1 : i - 1;
-                const a = b.stops[j - 1] !== undefined ? (hubMode ? b.stops[j - 1] : b.nodeKeys[j - 1]) : null;
-                const c = hubMode ? b.stops[j] : b.nodeKeys[j];
-                const bk = a && c ? [a, c].sort().join('||') : '';
-                const arr = bundleGroups.get(bk) || [];
-                const idx = arr.indexOf(b.entry.key);
-                if (idx < 0 || arr.length < 2) return p;
-                const off = (idx - (arr.length - 1) / 2) * BUNDLE_OFFSET_PX;
-                const q = b.pts[j], pr = b.pts[i === 0 ? 1 : i - 2] || q;
-                let dx = q.x - pr.x, dy = q.y - pr.y; const len = Math.hypot(dx, dy) || 1; dx /= len; dy /= len;
-                return { x: p.x + (-dy) * off, y: p.y + dx * off };
-            }
-            return p;
-        });
+        const pts = offsetBranchPts(b);
         const d = roundedPath(pts);
         if (d) routesSvg += `<path d="${d}" fill="none" stroke="${esc(b.entry.color || '#0d6efd')}" stroke-width="4.5" stroke-linejoin="round" stroke-linecap="round"/>`;
         for (let i = 1; i < pts.length; i++) {
+            const ek = !hubMode && b.nodeKeys && b.nodeKeys[i - 1] !== b.nodeKeys[i]
+                ? corridorEdgeKey(String(b.nodeKeys[i - 1]), String(b.nodeKeys[i])) : null;
+            if (ek && metroCorridors.candy.has(ek)) continue;
             segments.push({ routeKey: b.entry.key, x1: pts[i - 1].x, y1: pts[i - 1].y, x2: pts[i].x, y2: pts[i].y });
         }
+    }
+    if (metroCorridors) {
+        const colorOf = (rk) => (list.find((e) => e.key === rk) || {}).color || '#0d6efd';
+        const seenRuns = new Set();
+        const runsWithPts = [];
+        for (const b of branches) {
+            if (!b.nodeKeys) continue;
+            for (const run of candyRunsForSeq({ routeKey: b.entry.key, nodeKeys: b.nodeKeys }, metroCorridors)) {
+                const runKeys = b.nodeKeys.slice(run.from, run.to + 1);
+                const dk = `${run.sig}|${runKeys.join('|')}`;
+                if (seenRuns.has(dk)) continue;
+                seenRuns.add(dk);
+                runsWithPts.push({ routes: run.routes, pts: b.pts.slice(run.from, run.to + 1) });
+            }
+        }
+        routesSvg += candySvgForRuns(runsWithPts, colorOf, 7, 14);
     }
     // Direction-only ("one-way") stops: served once in the branch sequence, so
     // the route passes them in a single direction. AND-ed across branches.
@@ -912,10 +1167,12 @@ export function buildMetro(entries, ctx, options = {}) {
         return names[0] || displayName(c, ids[0]);
     }
     let marks = '';
+    // No outer interchange ring in the topological scheme: ring + node +
+    // offset lines read as concentric targets at every shared stop. The
+    // route pills below the node carry the interchange information.
     if (o.showMarks.interchange && !hubMode) {
         for (const n of nodes) {
             if (n.routeKeys.length < 2) continue;
-            marks += `<circle cx="${num(n.x)}" cy="${num(n.y)}" r="${num((n.radius || 5.5) + 5)}" fill="none" stroke="#212529" stroke-width="1.5"/>`;
             n.routeKeys.forEach((rk, i) => {
                 const e = list.find((x) => x.key === rk);
                 if (e) marks += `<g class="route-pill"><rect x="${num(n.x - 16 + i * 22)}" y="${num(n.y + 13)}" width="19" height="14" rx="5" fill="${esc(e.color || '#0d6efd')}"/><text x="${num(n.x - 6.5 + i * 22)}" y="${num(n.y + 23.5)}" text-anchor="middle" font-size="9.5" fill="#fff" font-weight="700">${esc(String(e.name || '').slice(0, 3))}</text></g>`;
@@ -947,6 +1204,7 @@ export function buildMetro(entries, ctx, options = {}) {
     return {
         svg, nodes, bounds: { minX: 0, minY: 0, maxX: W, maxY: H, width: W, height: H },
         legend, segments, hub: hub || null, hubRaw: hubMode ? { x: 0, y: 0 } : null, placements,
+        candyEdges: metroCorridors ? [...metroCorridors.candy] : [],
     };
 }
 

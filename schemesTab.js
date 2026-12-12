@@ -243,7 +243,7 @@ function controlsHtml() {
       <label><input type="checkbox" id="schemeBadgeRelief" checked> Relief badges</label>
       <label><input type="checkbox" id="schemeMarkEnds" checked> End-stop squares</label>
       <label><input type="checkbox" id="schemeMarkTicks" checked> One-way stop triangles</label>
-      <label><input type="checkbox" id="schemeMarkInterchange" checked> Interchange rings &amp; route pills</label>
+      <label><input type="checkbox" id="schemeMarkInterchange" checked> Interchange marks &amp; route pills</label>
     </div>
     <div class="scheme-field"><span class="scheme-field-label">Export</span>
       <div class="scheme-btn-row">
