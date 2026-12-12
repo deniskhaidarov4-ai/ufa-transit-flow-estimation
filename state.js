@@ -262,6 +262,14 @@ export const state = {
     currentWorkspaceOwnerId: null,
     currentWorkspaceEditors: [],
     currentWorkspaceAccess: null,
+    currentWorkspaceName: null,
+    // Two-tier access: config/roles is the app-wide default, resolved only when the
+    // workspace document names nobody. roleSource says which tier gave the role.
+    globalRoles: {},
+    globalRolesAdmins: [],
+    isGlobalAdmin: false,
+    roleSource: null,
+    userRoster: [],
     activeUnsubscribe: null, 
     _isSavingDebounced: false,
     pendingFetches: 0,

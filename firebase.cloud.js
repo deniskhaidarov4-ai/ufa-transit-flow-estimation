@@ -10,6 +10,10 @@ import {
 } from './workspaceCodec.js';
 import { updateStorageMeter } from './storageMeter.js';
 import { mergeEditorsIntoAccess } from './rolesUsers.js';
+import { resolveRole, canEditRole } from './globalRoles.js';
+
+// The account that may always edit config/roles, matching the published rules.
+const GLOBAL_ADMIN_EMAIL = 'deniskhaidarov4@gmail.com';
 import { readPendingDutyRules, clearPendingDutyRules } from './pendingDutyRules.js';
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
@@ -206,26 +210,19 @@ export function setupRealtimeListener() {
             // Resolve one role for this workspace from the document. Owner/editors
             // fields are the legacy source; an optional `access` map (keyed by uid
             // or email) overrides when present.
-            const accessMap = (docData.access && typeof docData.access === 'object' && !Array.isArray(docData.access)) ? docData.access : null;
-            // Email matching ignores case: the address Firebase hands back is the one typed
-            // at sign-up, and one capital in a grant used to leave that account a viewer.
-            const email = state.currentUserEmail ? String(state.currentUserEmail).toLowerCase() : null;
-            const accessByEmail = accessMap && email
-                ? (accessMap[email] || Object.keys(accessMap).find(k => k.toLowerCase() === email) && accessMap[Object.keys(accessMap).find(k => k.toLowerCase() === email)])
-                : null;
-            const accessRole = accessMap
-                ? (accessMap[state.currentUserId] || accessByEmail)
-                : null;
-            const editorEmails = state.currentWorkspaceEditors.map(e => String(e).toLowerCase());
-            let workspaceRole = 'viewer';
-            if (docData.ownerId === state.currentUserId || accessRole === 'owner') workspaceRole = 'owner';
-            else if ((email && editorEmails.includes(email))
-                     || accessRole === 'editor' || accessRole === 'planner') {
-                workspaceRole = accessRole === 'planner' ? 'planner' : 'editor';
-            } else if (accessRole === 'viewer') {
-                workspaceRole = 'viewer';
-            }
+            // Two tiers, one resolution: the workspace document first (it is the
+            // owner's own answer), then the app-wide config/roles default.
+            const resolvedRole = resolveRole({
+                doc: { ownerId: docData.ownerId, access: docData.access, editors: docData.editors },
+                globalRoles: state.globalRoles,
+                uid: state.currentUserId,
+                email: state.currentUserEmail,
+                isGuest: !state.currentUserEmail
+            });
+            const workspaceRole = resolvedRole.role;
             state.currentUserRole = workspaceRole;
+            state.roleSource = resolvedRole.source;
+            state.currentWorkspaceName = docData.name || null;
             // Roles & Users is the owner's tool: hide the tab for everyone else, and
             // leave it immediately if it was open when the role changed.
             try { window.refreshRolesTab?.(); } catch (e) { console.error('Roles tab refresh failed:', e); }
@@ -236,7 +233,7 @@ export function setupRealtimeListener() {
                 state._accessSignature = accessSignature;
                 try { window.renderRolesUsers?.(); } catch (e) { console.error('Roles panel render failed:', e); }
             }
-            const canEdit = workspaceRole === 'owner' || workspaceRole === 'planner' || workspaceRole === 'editor';
+            const canEdit = canEditRole(workspaceRole);
             state.isViewingShared = !canEdit;
             document.getElementById('userStatusBar').style.display = canEdit ? 'flex' : 'none';
             document.getElementById('inviteBtn').style.display = workspaceRole === 'owner' ? 'inline-block' : 'none';
@@ -461,7 +458,8 @@ export function initAuth() {
             state.currentUserRole = user.isAnonymous ? 'viewer'
                 : (user.email === 'deniskhaidarov4@gmail.com' ? 'owner' : 'viewer');
             if (typeof window.refreshTableCsvExport === 'function') window.refreshTableCsvExport();
-            window.loadWorkspaceList();
+            // Roles first: the workspace snapshot must see the global tier.
+            loadGlobalRoles().finally(() => window.loadWorkspaceList());
         } else if (!_signedOutByUser) {
             // Unlogged viewer: anonymous sign-in, not public workspace reads.
             signInAnonymously(auth).catch((e) => {
@@ -617,6 +615,77 @@ export function setWorkspaceDoc(id, data) {
 // The Roles panel writes its own change at once. Waiting for the whole workspace to
 // autosave made "Add" look saved while nothing had been written, so an invited user
 // stayed a viewer. This is a merge write of the two role fields and nothing else.
+// ── two-tier access: the app-wide roles document and the user roster ──
+export async function fetchGlobalRoles() {
+    const snap = await getDoc(doc(db, 'config', 'roles'));
+    const data = snap.exists() ? snap.data() : {};
+    return {
+        access: (data.access && typeof data.access === 'object' && !Array.isArray(data.access)) ? data.access : {},
+        admins: Array.isArray(data.admins) ? data.admins : []
+    };
+}
+
+export async function writeGlobalRoles(access, admins) {
+    await setDoc(doc(db, 'config', 'roles'), {
+        access: (access && typeof access === 'object' && !Array.isArray(access)) ? access : {},
+        admins: Array.isArray(admins) ? admins : []
+    }, { merge: true });
+}
+
+// A signed-in user records itself here. The browser cannot list Firebase Auth
+// accounts (that needs the Admin SDK); a registry the app writes gives the panel
+// the accounts that actually use the app, with their uid.
+export async function registerPresence() {
+    if (!state.currentUserId || !state.currentUserEmail) return false;
+    try {
+        await setDoc(doc(db, 'users', state.currentUserId), {
+            email: state.currentUserEmail,
+            lastSeen: Date.now()
+        }, { merge: true });
+        return true;
+    } catch (e) {
+        console.warn('User registry write failed (publish the /users rules):', e.message);
+        return false;
+    }
+}
+
+export async function fetchUserRoster() {
+    try {
+        const snap = await getDocs(collection(db, 'users'));
+        return snap.docs
+            .map(d => ({ uid: d.id, email: d.data().email || '', lastSeen: d.data().lastSeen || 0 }))
+            .sort((a, b) => b.lastSeen - a.lastSeen);
+    } catch (e) {
+        console.warn('User registry read failed (publish the /users rules):', e.message);
+        return null;
+    }
+}
+
+/** Load config/roles and the admin flag before the workspace list is built. */
+async function loadGlobalRoles() {
+    try {
+        const { access, admins } = await fetchGlobalRoles();
+        state.globalRoles = access;
+        state.globalRolesAdmins = admins;
+        const email = state.currentUserEmail ? state.currentUserEmail.toLowerCase() : '';
+        state.isGlobalAdmin = !!email && (email === GLOBAL_ADMIN_EMAIL
+            || admins.some(a => String(a).toLowerCase() === email));
+    } catch (e) {
+        console.warn('Could not load global roles:', e.message);
+        state.globalRoles = {};
+        state.globalRolesAdmins = [];
+        state.isGlobalAdmin = false;
+    }
+    if (state.currentUserEmail) {
+        // A global role still applies when no workspace is open yet.
+        const resolved = resolveRole({ globalRoles: state.globalRoles, uid: state.currentUserId, email: state.currentUserEmail });
+        state.currentUserRole = resolved.role;
+        state.roleSource = resolved.source;
+        registerPresence();
+    }
+    try { window.refreshRolesTab?.(); } catch (e) { console.warn(e); }
+}
+
 export async function writeWorkspaceRoles(id, access, editors) {
     await setDoc(doc(db, "workspaces", id), {
         access: (access && typeof access === 'object' && !Array.isArray(access)) ? access : {},

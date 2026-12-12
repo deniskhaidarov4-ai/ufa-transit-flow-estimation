@@ -67,6 +67,34 @@ export async function deleteWorkspaceDoc(id) {
     removeChunkKeys(id, 0);
 }
 
+// Test mode has no app-wide roles document and no user registry; the local user is
+// the admin, so the panel's global section still works and writes locally.
+const KEY_GLOBAL_ROLES = 'dev_global_roles';
+
+export async function fetchGlobalRoles() {
+    try {
+        const raw = JSON.parse(localStorage.getItem(KEY_GLOBAL_ROLES) || 'null');
+        if (raw && typeof raw === 'object') {
+            return {
+                access: (raw.access && typeof raw.access === 'object' && !Array.isArray(raw.access)) ? raw.access : {},
+                admins: Array.isArray(raw.admins) ? raw.admins : [DEV_EMAIL]
+            };
+        }
+    } catch (e) { /* fall through to the default */ }
+    return { access: { [DEV_EMAIL]: 'owner' }, admins: [DEV_EMAIL] };
+}
+
+export async function writeGlobalRoles(access, admins) {
+    localStorage.setItem(KEY_GLOBAL_ROLES, JSON.stringify({ access: access || {}, admins: admins || [] }));
+    return true;
+}
+
+export async function registerPresence() { return true; }
+
+export async function fetchUserRoster() {
+    return [{ uid: DEV_USER, email: DEV_EMAIL, lastSeen: Date.now() }];
+}
+
 // Same role write as the cloud backend, on the local store: the Roles panel saves
 // its change at once instead of waiting for a workspace autosave.
 export async function writeWorkspaceRoles(id, access, editors) {
@@ -455,6 +483,10 @@ export function initAuth() {
     state.currentUserId = DEV_USER;
     state.currentUserEmail = DEV_EMAIL;
     state.currentUserRole = 'owner';
+    state.roleSource = 'workspace';
+    state.globalRoles = { [DEV_EMAIL]: 'owner' };
+    state.globalRolesAdmins = [DEV_EMAIL];
+    state.isGlobalAdmin = true;
     state.isFirebaseReady = true;
 
     document.getElementById('authModal')?.classList.remove('show');

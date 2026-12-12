@@ -87,11 +87,24 @@ acceptance gates. Read it before changing anything that produces a number a plan
   `editors`, and an optional `access` map), not from a blanket account role:
   `owner`, `planner`, `editor`, or `viewer`. Editing and saving follow
   `isViewingShared` / `canEditWorkspace()`.
-- **Roles & Users is the owner's tab.** It is hidden for planners, editors and viewers,
-  and closes if the role changes while it is open. The panel lists the roles stored on
-  this workspace, not the project's Firebase accounts: an account that is not listed can
-  open a shared link but stays a read-only viewer. A grant that exists only in the older
-  `editors` list is shown as an `editor` row, so a save cannot drop it.
+- **Access has two tiers.** The **workspace** tier (`ownerId`, the `access` map and the
+  legacy `editors` list) is the owner's own answer and always wins. The **global** tier
+  (`config/roles.access`) is the app-wide default for an account the workspace does not
+  name. A global `owner` is treated as a `planner`, so no global grant can take ownership.
+  `globalRoles.js` resolves both and returns the source; the panel says "You are planner —
+  from this workspace" or "from your global role".
+- **Roles & Users opens for an owner or a planner**, and for a global roles admin. A planner
+  sees the tab on any workspace, edits this workspace's rows only where it owns the workspace
+  (the table is read-only elsewhere), and edits global rows only if it is a global admin. An
+  editor or a viewer never gets the tab. The panel has three sections: global roles (admin
+  only), this workspace, and known users.
+- **The panel lists the roles stored on this workspace, not the project's Firebase accounts.**
+  A browser cannot list Firebase Authentication accounts (that needs the Admin SDK), so each
+  signed-in user records itself in the `users` collection (`uid`, `email`, `lastSeen`), and the
+  panel's *known users* table reads that registry. This needs the `/users` rules published. An
+  account named in neither tier can open a shared link but stays a read-only viewer. A grant
+  that exists only in the older `editors` list is shown as an `editor` row, so a save cannot
+  drop it.
 - **A role change saves at once.** Add, Remove and a role change write `access`/`editors` to the
   workspace document immediately and the panel says `Saved.` or `Not saved: <reason>`; there is
   nothing to remember to press. Email matching ignores case. A shared link shows the workspace's

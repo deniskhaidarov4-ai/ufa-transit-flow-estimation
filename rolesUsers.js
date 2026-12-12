@@ -1,44 +1,32 @@
-// rolesUsers.js — owner-only Roles & Users panel.
+// rolesUsers.js — the Roles & Users panel, in two tiers.
 //
-// Reads and writes state.currentWorkspaceAccess (a map keyed by uid or email
-// to one of: owner, planner, editor, viewer). Saving calls window.saveState().
+// Tier 1: global roles (config/roles). The app-wide default for an account that a
+// workspace does not name. Only a global roles admin may edit them.
+// Tier 2: this workspace's roles (ownerId, the access map, the editors list). Only
+// the workspace's owner may edit them. A global planner sees the tab and this table
+// read-only on a workspace they do not own.
+//
+// Every change writes at once and reports "Saved." or "Not saved: <reason>".
 import { state } from './state.js';
+import { ROLES, globalRoleFor, sourceLabel } from './globalRoles.js';
 
-const ROLES = ['owner', 'planner', 'editor', 'viewer'];
-
-// Result of the last role write, shown in the panel. Kept outside the render so a
-// snapshot that repaints the table cannot swallow the message.
 let _status = '';
-
-// Write the roles as soon as they change. "Add" used to change only the screen, so
-// an owner who added a user and closed the tab had granted nothing — and the invited
-// account stayed a viewer.
-async function persistRoles() {
-    syncEditors();
-    if (!state.activeWorkspaceId || typeof window.writeWorkspaceRoles !== 'function') {
-        _status = 'Not saved: no workspace is open.';
-        renderRolesUsers();
-        return false;
-    }
-    try {
-        await window.writeWorkspaceRoles(state.activeWorkspaceId, state.currentWorkspaceAccess, state.currentWorkspaceEditors);
-        _status = 'Saved.';
-        renderRolesUsers();
-        return true;
-    } catch (e) {
-        // Say the write failed. "Saved." over a denied write is how the role silently
-        // stayed a viewer.
-        _status = 'Not saved: ' + (e && e.message ? e.message : e);
-        renderRolesUsers();
-        return false;
-    }
-}
+let _rosterRequested = false;
+let _rosterLoading = false;
+let _rosterError = '';
 
 function accessMap() {
     if (!state.currentWorkspaceAccess || typeof state.currentWorkspaceAccess !== 'object' || Array.isArray(state.currentWorkspaceAccess)) {
         state.currentWorkspaceAccess = {};
     }
     return state.currentWorkspaceAccess;
+}
+
+function globalMap() {
+    if (!state.globalRoles || typeof state.globalRoles !== 'object' || Array.isArray(state.globalRoles)) {
+        state.globalRoles = {};
+    }
+    return state.globalRoles;
 }
 
 function syncEditors() {
@@ -49,7 +37,7 @@ function syncEditors() {
 
 // Roles granted before the access map existed live only in the Editors list. The
 // panel reads the map, so such a user was invisible there — and saving after an edit
-// rebuilt the Editors list from the map, which silently removed their grant. Fold the
+// rebuilt the Editors list from the map and silently removed their grant. Fold the
 // old email grants into the view so they are shown and kept. An explicit role in the
 // map always wins over the legacy list.
 export function mergeEditorsIntoAccess(access, editors) {
@@ -64,51 +52,198 @@ function escapeHtml(s) {
     return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
+function roleOptions(selected) {
+    return ROLES.map((r) => `<option value="${r}" ${r === selected ? 'selected' : ''}>${r}</option>`).join('');
+}
+
+async function persistWorkspaceRoles() {
+    syncEditors();
+    if (!state.activeWorkspaceId || typeof window.writeWorkspaceRoles !== 'function') {
+        _status = 'Not saved: no workspace is open.';
+        renderRolesUsers();
+        return false;
+    }
+    try {
+        await window.writeWorkspaceRoles(state.activeWorkspaceId, state.currentWorkspaceAccess, state.currentWorkspaceEditors);
+        _status = 'Saved.';
+        renderRolesUsers();
+        return true;
+    } catch (e) {
+        _status = 'Not saved: ' + (e && e.message ? e.message : e);
+        renderRolesUsers();
+        return false;
+    }
+}
+
+async function persistGlobalRoles() {
+    if (!state.isGlobalAdmin || typeof window.writeGlobalRoles !== 'function') {
+        _status = 'Not saved: you are not a global roles admin.';
+        renderRolesUsers();
+        return false;
+    }
+    // Seed the admin list on the first save, so the next admin is not locked out.
+    const email = state.currentUserEmail;
+    if (email && !state.globalRolesAdmins.some(a => String(a).toLowerCase() === email.toLowerCase())) {
+        state.globalRolesAdmins = [...state.globalRolesAdmins, email];
+    }
+    try {
+        await window.writeGlobalRoles(state.globalRoles, state.globalRolesAdmins);
+        _status = 'Saved.';
+        renderRolesUsers();
+        return true;
+    } catch (e) {
+        _status = 'Not saved: ' + (e && e.message ? e.message : e);
+        renderRolesUsers();
+        return false;
+    }
+}
+
+function fetchRosterOnce() {
+    if (_rosterRequested || _rosterLoading || typeof window.fetchUserRoster !== 'function') return;
+    _rosterRequested = true;
+    _rosterLoading = true;
+    window.fetchUserRoster()
+        .then((rows) => {
+            if (Array.isArray(rows)) {
+                state.userRoster = rows;
+                _rosterError = '';
+            } else {
+                _rosterError = 'The user list needs the updated security rules (a /users collection).';
+            }
+        })
+        .catch((e) => { _rosterError = 'Could not read the user list: ' + (e && e.message ? e.message : e); })
+        .finally(() => {
+            _rosterLoading = false;
+            // Re-render only while the panel is still the active tab.
+            if (document.getElementById('tabBtn-roles')?.classList.contains('is-active')) renderRolesUsers();
+        });
+}
+
 export function renderRolesUsers() {
     const host = document.getElementById('rolesUsersHost');
     if (!host) return;
+    if (!state || state.isViewingShared) {
+        host.innerHTML = '<div class="view-note">Roles &amp; Users is available to the workspace owner and to app-wide planners.</div>';
+        return;
+    }
+    const canManageWorkspace = state.currentUserRole === 'owner' && state.roleSource === 'workspace';
+    const canManageGlobal = !!state.isGlobalAdmin;
+    // An owner or any planner may read the panel; only the owner edits this workspace's
+    // rows and only a global admin edits the app-wide ones.
+    const canSee = canManageWorkspace || canManageGlobal
+        || state.currentUserRole === 'owner' || state.currentUserRole === 'planner';
+    if (!canSee) {
+        host.innerHTML = '<div class="view-note">Roles &amp; Users is available to the workspace owner and to app-wide planners.</div>';
+        return;
+    }
     // A repaint must not erase an email the owner is still typing.
     const draftKey = host.querySelector('#ruNewKey')?.value || '';
     const draftRole = host.querySelector('#ruNewRole')?.value || 'viewer';
-    const isOwner = state.currentUserRole === 'owner' && !state.isViewingShared;
-    if (!isOwner) {
-        host.innerHTML = '<div class="view-note">Roles & Users is available to the workspace owner only.</div>';
-        return;
-    }
+    const draftGlobalKey = host.querySelector('#ruNewGlobalKey')?.value || '';
+    const draftGlobalRole = host.querySelector('#ruNewGlobalRole')?.value || 'planner';
+
     const am = accessMap();
-    const rows = Object.keys(am).map((key) => {
+    const gm = globalMap();
+    const roster = Array.isArray(state.userRoster) ? state.userRoster : [];
+    fetchRosterOnce();
+
+    const known = new Set();
+    const knownOptions = [];
+    const pushKnown = (key, label) => {
+        if (!key || known.has(String(key).toLowerCase())) return;
+        known.add(String(key).toLowerCase());
+        knownOptions.push(`<option value="${escapeHtml(key)}">${escapeHtml(label || key)}</option>`);
+    };
+    for (const r of roster) { if (r.email) pushKnown(r.email, `${r.email} · uid ${r.uid}`); }
+    for (const k of Object.keys(am)) pushKnown(k);
+    for (const k of Object.keys(gm)) pushKnown(k);
+    const datalist = `<datalist id="ruKnownUsers">${knownOptions.join('')}</datalist>`;
+
+    const workspaceRows = Object.keys(am).map((key) => {
         const role = ROLES.includes(am[key]) ? am[key] : 'viewer';
+        const g = globalRoleFor(gm, key, key.includes('@') ? key : null);
         return `<tr>
             <td>${escapeHtml(key)}</td>
-            <td>
-                <select class="ru-role" data-key="${escapeHtml(key)}">
-                    ${ROLES.map((r) => `<option value="${r}" ${r === role ? 'selected' : ''}>${r}</option>`).join('')}
-                </select>
-            </td>
-            <td><button class="mini-btn ru-remove" data-key="${escapeHtml(key)}">Remove</button></td>
+            <td>${g ? escapeHtml(g) : '—'}</td>
+            <td>${canManageWorkspace
+                ? `<select class="ru-role" data-key="${escapeHtml(key)}">${roleOptions(role)}</select>`
+                : escapeHtml(role)}</td>
+            <td>${canManageWorkspace ? `<button class="mini-btn ru-remove" data-key="${escapeHtml(key)}">Remove</button>` : ''}</td>
         </tr>`;
     }).join('');
+
+    const globalRows = Object.keys(gm).map((key) => {
+        const role = ROLES.includes(gm[key]) ? gm[key] : 'viewer';
+        return `<tr>
+            <td>${escapeHtml(key)}</td>
+            <td>${canManageGlobal
+                ? `<select class="ru-global-role" data-key="${escapeHtml(key)}">${roleOptions(role)}</select>`
+                : escapeHtml(role)}</td>
+            <td>${canManageGlobal ? `<button class="mini-btn ru-global-remove" data-key="${escapeHtml(key)}">Remove</button>` : ''}</td>
+        </tr>`;
+    }).join('');
+
+    const rosterRows = roster.map((r) => `<tr>
+            <td>${escapeHtml(r.email || '—')}</td>
+            <td><code>${escapeHtml(r.uid || '')}</code></td>
+            <td>${r.lastSeen ? new Date(Number(r.lastSeen)).toLocaleDateString() : '—'}</td>
+        </tr>`).join('');
+
     host.innerHTML = `
         <div class="answers-page">
             <header class="view-head">
                 <div>
-                    <h2>Roles & Users</h2>
-                    <div class="view-note">Assign a role per account (by email or uid). Only accounts listed here get a role: an account that is not listed can open a shared link but stays a read-only viewer. This list belongs to this workspace — it is not the list of Firebase accounts in the project. Changes save with the workspace.</div>
+                    <h2>Roles &amp; Users</h2>
+                    <div class="view-note">
+                        You are <strong>${escapeHtml(state.currentUserRole)}</strong> — from ${escapeHtml(sourceLabel(state.roleSource))}.
+                        A role set on this workspace wins. A global role is the default for every workspace that does not name the account.
+                        A global owner is treated as a planner, so no global grant can take ownership of a workspace.
+                    </div>
                 </div>
             </header>
+
+            ${canManageGlobal ? `
+            <h3>Global roles (app-wide)</h3>
+            <div class="view-note">Applies to every workspace that does not name the account. You are a global roles admin, so you can edit these. A global owner is treated as a planner.</div>
             <table class="ru-table" style="width:100%; border-collapse:collapse;">
-                <thead><tr><th>User</th><th>Role</th><th></th></tr></thead>
-                <tbody>${rows || '<tr><td colspan="3" class="view-note">No users yet.</td></tr>'}</tbody>
+                <thead><tr><th>Account</th><th>Global role</th><th></th></tr></thead>
+                <tbody>${globalRows || '<tr><td colspan="3" class="view-note">No global roles yet.</td></tr>'}</tbody>
             </table>
             <div style="margin-top:10px; display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
-                <input id="ruNewKey" type="text" placeholder="email or uid" style="flex:1; min-width:180px;" />
-                <select id="ruNewRole">${ROLES.map((r) => `<option value="${r}">${r}</option>`).join('')}</select>
+                <input id="ruNewGlobalKey" list="ruKnownUsers" type="text" placeholder="email or uid" style="flex:1; min-width:180px;" />
+                <select id="ruNewGlobalRole">${roleOptions(draftGlobalRole)}</select>
+                <button class="mini-btn" id="ruAddGlobalBtn">Add global role</button>
+            </div>` : ''}
+
+            <h3 style="margin-top:22px;">This workspace</h3>
+            <div class="view-note">
+                ${canManageWorkspace
+                    ? 'You own this workspace, so you can change its roles.'
+                    : 'The workspace owner sets these. You can read them, not change them.'}
+                An account that is named in neither tier can open a shared link but stays a read-only viewer.
+                This list is the workspace's roles, not the project's Firebase accounts.
+            </div>
+            <table class="ru-table" style="width:100%; border-collapse:collapse;">
+                <thead><tr><th>Account</th><th>Global role</th><th>Workspace role</th><th></th></tr></thead>
+                <tbody>${workspaceRows || '<tr><td colspan="4" class="view-note">No workspace roles yet.</td></tr>'}</tbody>
+            </table>
+            ${canManageWorkspace ? `<div style="margin-top:10px; display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+                <input id="ruNewKey" list="ruKnownUsers" type="text" placeholder="email or uid" style="flex:1; min-width:180px;" />
+                <select id="ruNewRole">${roleOptions(draftRole)}</select>
                 <button class="mini-btn" id="ruAddBtn">Add</button>
-            </div>
-            <div style="margin-top:10px;">
                 <button class="mini-btn" id="ruSaveBtn">Save roles</button>
-                <span id="ruStatus" class="view-note">${escapeHtml(_status)}</span>
-            </div>
+            </div>` : ''}
+
+            <h3 style="margin-top:22px;">Known users</h3>
+            <div class="view-note">Accounts that have signed in to this app and recorded themselves. The browser cannot list the Firebase Authentication accounts directly; this registry is the app's own record, with the uid and the email.</div>
+            ${_rosterError ? `<div class="view-note">${escapeHtml(_rosterError)}</div>` : ''}
+            ${_rosterLoading ? '<div class="view-note">Loading the user list…</div>' : `
+            <table class="ru-table" style="width:100%; border-collapse:collapse;">
+                <thead><tr><th>Email</th><th>UID</th><th>Last seen</th></tr></thead>
+                <tbody>${rosterRows || '<tr><td colspan="3" class="view-note">No accounts recorded yet.</td></tr>'}</tbody>
+            </table>`}
+            <div id="ruStatus" class="view-note" style="margin-top:12px;">${escapeHtml(_status)}</div>
+            ${datalist}
         </div>
     `;
 
@@ -120,32 +255,52 @@ export function renderRolesUsers() {
     host.querySelectorAll('.ru-role').forEach((sel) => {
         sel.addEventListener('change', (e) => {
             accessMap()[e.target.dataset.key] = e.target.value;
-            persistRoles();
+            persistWorkspaceRoles();
         });
     });
     host.querySelectorAll('.ru-remove').forEach((btn) => {
         btn.addEventListener('click', (e) => {
             delete accessMap()[e.target.dataset.key];
-            persistRoles();
+            persistWorkspaceRoles();
         });
     });
+    host.querySelectorAll('.ru-global-role').forEach((sel) => {
+        sel.addEventListener('change', (e) => {
+            globalMap()[e.target.dataset.key] = e.target.value;
+            persistGlobalRoles();
+        });
+    });
+    host.querySelectorAll('.ru-global-remove').forEach((btn) => {
+        btn.addEventListener('click', (e) => {
+            delete globalMap()[e.target.dataset.key];
+            persistGlobalRoles();
+        });
+    });
+
     const addBtn = host.querySelector('#ruAddBtn');
     if (addBtn) {
         addBtn.addEventListener('click', () => {
             const key = (host.querySelector('#ruNewKey')?.value || '').trim();
             const role = host.querySelector('#ruNewRole')?.value || 'viewer';
             if (!key) { _status = 'Type an email or uid first.'; renderRolesUsers(); return; }
-            if (key.includes('@') && key !== key.toLowerCase()) {
-                // Firebase gives back the address as typed, but one stray capital is the
-                // usual reason a grant never matches. Store the lower-case form.
-                accessMap()[key.toLowerCase()] = role;
-            } else {
-                accessMap()[key] = role;
-            }
-            // Clear the draft only when the add succeeds; a failed write keeps the text.
-            persistRoles().then((ok) => { if (ok) { const input = document.getElementById('ruNewKey'); if (input) input.value = ''; _status = 'Saved.'; } });
+            accessMap()[key.includes('@') ? key.toLowerCase() : key] = role;
+            persistWorkspaceRoles().then((ok) => {
+                if (ok) { const input = document.getElementById('ruNewKey'); if (input) input.value = ''; }
+            });
+        });
+    }
+    const addGlobalBtn = host.querySelector('#ruAddGlobalBtn');
+    if (addGlobalBtn) {
+        addGlobalBtn.addEventListener('click', () => {
+            const key = (host.querySelector('#ruNewGlobalKey')?.value || '').trim();
+            const role = host.querySelector('#ruNewGlobalRole')?.value || 'planner';
+            if (!key) { _status = 'Type an email or uid first.'; renderRolesUsers(); return; }
+            globalMap()[key.includes('@') ? key.toLowerCase() : key] = role;
+            persistGlobalRoles().then((ok) => {
+                if (ok) { const input = document.getElementById('ruNewGlobalKey'); if (input) input.value = ''; }
+            });
         });
     }
     const saveBtn = host.querySelector('#ruSaveBtn');
-    if (saveBtn) saveBtn.addEventListener('click', () => { persistRoles(); });
+    if (saveBtn) saveBtn.addEventListener('click', () => { persistWorkspaceRoles(); });
 }

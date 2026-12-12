@@ -105,6 +105,7 @@ import { anchorPeakMinutes, meanTourLengthKm, calibrationReport } from './calibr
 import { encodeWorkspaceData, decodeWorkspaceData, encodeWorkspaceForStorage, decodeChunkedWorkspace, isChunkedManifest, sha256Hex, byteLength, describeStorageUsage, workspaceDocumentPatch, FIRESTORE_DOC_LIMIT, FIRESTORE_SAFE_BYTES, SHARD_THRESHOLD_BYTES, DEFAULT_CHUNK_CHARS } from './workspaceCodec.js';
 import { mergeEditorsIntoAccess } from './rolesUsers.js';
 import { rolesTabAllowed } from './tabs.js';
+import { resolveRole, globalRoleFor, lookupRole } from './globalRoles.js';
 import { workspaceHref, shareHref } from './workspaceUrl.js';
 import { escapeHtml } from './utils.js';
 import { updateStorageMeter } from './storageMeter.js';
@@ -4527,27 +4528,61 @@ async function tabShellSuites() {
         return ids.join(' · ');
     });
 
-    // Roles & Users is the OWNER's tool. An editor may change the plan, but the role
-    // controls are not theirs: the tab must not be offered, not just read-only.
-    check('tab shell', 'the Roles & Users tab is the owner\u2019s alone', () => {
-        const savedRole = state.currentUserRole;
-        const savedShared = state.isViewingShared;
+    // Two tiers. The workspace owner and a workspace editor are judged by the
+    // workspace grant; a GLOBAL planner gets the tab (read-only on someone else's
+    // workspace); a workspace planner or an editor never does.
+    check('tab shell', 'the Roles & Users tab follows the two tiers', () => {
+        const saved = { role: state.currentUserRole, shared: state.isViewingShared, source: state.roleSource, admin: state.isGlobalAdmin };
         try {
-            state.currentUserRole = 'owner'; state.isViewingShared = false;
-            assert(rolesTabAllowed() === true, 'the owner must get the Roles tab');
-            state.currentUserRole = 'editor';
-            assert(rolesTabAllowed() === false, 'an editor must not get the Roles tab');
-            state.currentUserRole = 'planner';
-            assert(rolesTabAllowed() === false, 'a planner must not get the Roles tab');
-            state.currentUserRole = 'viewer'; state.isViewingShared = true;
-            assert(rolesTabAllowed() === false, 'a viewer must not get the Roles tab');
-            state.currentUserRole = 'owner';
-            assert(rolesTabAllowed() === false, 'an owner in a read-only view must not get the Roles tab');
-            return 'owner only, and never in a read-only view';
+            state.isGlobalAdmin = false;
+            state.currentUserRole = 'owner'; state.roleSource = 'workspace'; state.isViewingShared = false;
+            assert(rolesTabAllowed() === true, 'the workspace owner must get the tab');
+            state.currentUserRole = 'editor'; state.roleSource = 'workspace';
+            assert(rolesTabAllowed() === false, 'a workspace editor must not get the tab');
+            state.currentUserRole = 'planner'; state.roleSource = 'workspace';
+            assert(rolesTabAllowed() === true, 'a planner must get the tab to manage the workspaces they own');
+            state.currentUserRole = 'planner'; state.roleSource = 'global';
+            assert(rolesTabAllowed() === true, 'a global planner must get the tab');
+            state.currentUserRole = 'editor'; state.roleSource = 'global';
+            assert(rolesTabAllowed() === false, 'a global editor must not get the tab');
+            state.currentUserRole = 'viewer'; state.roleSource = 'guest'; state.isViewingShared = true;
+            assert(rolesTabAllowed() === false, 'a guest must not get the tab');
+            state.isViewingShared = false;
+            state.isGlobalAdmin = true;
+            assert(rolesTabAllowed() === true, 'a global roles admin must get the tab');
+            state.isGlobalAdmin = false; state.isViewingShared = false;
+            state.currentUserRole = 'owner'; state.roleSource = 'workspace'; state.isViewingShared = true;
+            assert(rolesTabAllowed() === false, 'a read-only view must not get the tab');
+            return 'window for owners, global planners and the global admin; not for editors or viewers';
         } finally {
-            state.currentUserRole = savedRole;
-            state.isViewingShared = savedShared;
+            state.currentUserRole = saved.role; state.isViewingShared = saved.shared;
+            state.roleSource = saved.source; state.isGlobalAdmin = saved.admin;
         }
+    });
+
+    // The two tiers resolve in one place, and the answer names its source.
+    check('access', 'a workspace grant wins over a global one, and the answer says which tier', () => {
+        const doc = { ownerId: 'u1', access: { 'a@example.com': 'viewer' }, editors: ['b@example.com'] };
+        const globalRoles = { 'a@example.com': 'planner', 'c@example.com': 'editor', 'd@example.com': 'owner' };
+        assert(lookupRole(globalRoles, null, 'C@EXAMPLE.COM') === 'editor', 'an email key must match regardless of case');
+        const own = resolveRole({ doc, globalRoles, uid: 'u1', email: 'own@example.com' });
+        assert(own.role === 'owner' && own.source === 'workspace', JSON.stringify(own));
+        const named = resolveRole({ doc, globalRoles, uid: 'u9', email: 'a@example.com' });
+        assert(named.role === 'viewer' && named.source === 'workspace', 'a workspace grant must win: ' + JSON.stringify(named));
+        const upper = resolveRole({ doc, globalRoles, uid: 'u9', email: 'A@Example.com' });
+        assert(upper.role === 'viewer' && upper.source === 'workspace', 'email keys must match regardless of case');
+        const editor = resolveRole({ doc, globalRoles, uid: 'u8', email: 'b@example.com' });
+        assert(editor.role === 'editor' && editor.source === 'workspace', 'the editors list is a workspace grant');
+        const global = resolveRole({ doc, globalRoles, uid: 'u7', email: 'c@example.com' });
+        assert(global.role === 'editor' && global.source === 'global', JSON.stringify(global));
+        const globalOwner = resolveRole({ doc, globalRoles, uid: 'u6', email: 'd@example.com' });
+        assert(globalOwner.role === 'planner' && globalOwner.source === 'global', 'a global owner is a planner, never an owner: ' + JSON.stringify(globalOwner));
+        const stranger = resolveRole({ doc, globalRoles, uid: 'u5', email: 's@example.com' });
+        assert(stranger.role === 'viewer' && stranger.source === 'default', JSON.stringify(stranger));
+        const guest = resolveRole({ doc, globalRoles, uid: 'anon', email: null, isGuest: true });
+        assert(guest.role === 'viewer' && guest.source === 'guest', JSON.stringify(guest));
+        assert(globalRoleFor({ 'x@example.com': 'owner' }, null, 'x@example.com') === 'planner', 'a global owner must clamp to planner');
+        return 'workspace wins, global is the fallback, global owner clamps to planner';
     });
 
     // The dev Space is test mode unless the link carries ?cloud=1. Every internal

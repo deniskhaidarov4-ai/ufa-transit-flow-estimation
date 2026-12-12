@@ -126,5 +126,17 @@ service cloud.firestore {
       allow read: if signedIn();
       allow write: if signedIn() && emailOf() == "deniskhaidarov4@gmail.com";
     }
+
+    // The app's own user registry. The browser cannot list Firebase Authentication
+    // accounts (that needs the Admin SDK), so each signed-in user records itself
+    // here, and the Roles panel reads the list. A user may write only its own row,
+    // and only the uid it is signed in as and the email it authenticated with.
+    match /users/{uid} {
+      allow read: if signedIn();
+      allow create, update: if signedIn()
+        && request.auth.uid == uid
+        && request.resource.data.email == emailOf();
+      allow delete: if false;
+    }
   }
 }

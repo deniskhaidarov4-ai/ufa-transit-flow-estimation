@@ -90,10 +90,14 @@ export function provenanceBadge(kind, title) {
 // ── Tab / sub-view state (pure DOM, so the page checks can drive it) ──────────────
 // Both functions take a root so devtests.html can run them against a parsed copy of index.html
 // without a live app and assert that switching tabs never adds a second map container.
-// Roles & Users is the OWNER's tool. A planner or editor may edit the plan, but
-// must never see the tab, let alone the role controls.
+// Roles & Users is for the owner, for anyone whose role is planner (a planner
+// manages the roles of the workspaces they own, and reads another owner's list
+// without changing it), and for a global roles admin. An editor or a viewer never
+// gets it, and neither does a read-only view.
 export function rolesTabAllowed() {
-    return !!state && state.currentUserRole === 'owner' && state.isViewingShared === false;
+    if (!state || state.isViewingShared) return false;
+    if (state.isGlobalAdmin) return true;
+    return state.currentUserRole === 'owner' || state.currentUserRole === 'planner';
 }
 
 export function refreshRolesTab() {

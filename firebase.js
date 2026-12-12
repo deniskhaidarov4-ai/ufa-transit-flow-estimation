@@ -44,6 +44,10 @@ export function fetchGlobalConfig() { return pick().fetchGlobalConfig(); }
 export function saveGlobalConfigToDb(mirrors) { return pick().saveGlobalConfigToDb(mirrors); }
 export function buildWorkspacePayload() { return pick().buildWorkspacePayload(); }
 export function writeWorkspaceRoles(id, access, editors) { return pick().writeWorkspaceRoles(id, access, editors); }
+export function fetchGlobalRoles() { return pick().fetchGlobalRoles(); }
+export function writeGlobalRoles(access, admins) { return pick().writeGlobalRoles(access, admins); }
+export function fetchUserRoster() { return pick().fetchUserRoster(); }
+export function registerPresence() { return pick().registerPresence(); }
 export function saveState(force = false) { return pick().saveState(force); }
 export function flushSave() { return pick().flushSave(); }
 export function setupRealtimeListener() { return pick().setupRealtimeListener(); }
