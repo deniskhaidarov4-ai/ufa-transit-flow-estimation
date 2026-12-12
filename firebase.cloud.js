@@ -239,7 +239,7 @@ export function setupRealtimeListener() {
             document.getElementById('userStatusBar').style.display = canEdit ? 'flex' : 'none';
             const globalRoleDisplay = document.getElementById('globalRoleDisplay');
             if (globalRoleDisplay) {
-                const roleLabels = { app_owner: 'App owner (green)', planner: 'Planner (red)', collector: 'Data collector (blue)', owner: 'App owner (green)', editor: 'Editor (blue)', overwatch: 'Overwatch (red)', viewer: 'Viewer (gray)' };
+                const roleLabels = { app_owner: 'App owner', planner: 'Planner', collector: 'Data collector', owner: 'App owner', editor: 'Editor', overwatch: 'Overwatch', viewer: 'Viewer' };
                 globalRoleDisplay.innerText = roleLabels[state.globalRole] || '—';
             }
             document.getElementById('inviteBtn').style.display = workspaceRole === 'owner' ? 'inline-block' : 'none';
