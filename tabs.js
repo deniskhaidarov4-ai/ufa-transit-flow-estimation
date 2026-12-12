@@ -5111,8 +5111,8 @@ function _disposeChart(id) {
     if (host) host.innerHTML = '';
 }
 
-// `height` is pixels for a chart that needs its own canvas height (the trip ladder), or nothing
-// for the default. The inline height is cleared first, so a tall ladder never sizes the next chart.
+// `height` is pixels for a chart that needs its own canvas height (the trip arcs), or nothing
+// for the default. The inline height is cleared first, so a tall arcs chart never sizes the next chart.
 function _initChart(id, height) {
     const echarts = _echarts();
     if (!echarts) return null;
@@ -5253,7 +5253,7 @@ function _collectLeg(report, legIndex) {
     return { stops, sums, runs, any };
 }
 
-// The ladder's bands ARE the solver's OD cells for this leg: cells[board][alight] = riders that
+// The arc diagram's pairs ARE the solver's OD cells for this leg: cells[board][alight] = riders that
 // window's allocation gave the pair. The window's own solve is asked for (see _reportForWindow),
 // so a period's cells are that period's, never a share of the day's.
 export function chartOdPairs(report, legIndex, stops) {
@@ -5276,40 +5276,40 @@ export function chartOdPairs(report, legIndex, stops) {
     return pairs;
 }
 
-// The ladder's bands, built once so the chart, the print and the tests read the same list: one
-// band per OD cell, longest trips nearest the axis. Each band's bottom is the sum of the bands
-// below it, so its thickness in riders is exactly the cell's value and the stack total is the
-// leg's riders in this window.
-export function ladderBands(stopIds, pairs) {
-    const list = [...(pairs || new Map()).entries()]
+// The arcs' bands, built once so the chart, the print and the tests read the same list: one arc
+// per OD cell of at least half a rider (a cell under that would draw an arc whose printed count
+// rounds to 0). Width is sqrt(riders) clamped to 1–14 px on an ABSOLUTE scale, so a thickness
+// means the same riders on every leg and window. Sorted most riders first: data order is draw
+// order, the largest arcs go down first and the thin ones land on top, still visible.
+export function arcBands(stopIds, pairs) {
+    return [...(pairs || new Map()).entries()]
         .map(([key, count]) => {
             const [from, to] = key.split('|').map(Number);
-            return { from, to, count, length: to - from };
+            return { from, to, count: Number(count) || 0, span: to - from };
         })
-        .filter((p) => p.to > p.from && p.count > 0)
-        .sort((a, b) => b.length - a.length || b.count - a.count || a.from - b.from || a.to - b.to);
-    let y = 0;
-    return list.map((p) => {
-        const item = {
-            value: [p.from, p.to, y, y + p.count],
-            count: p.count,
-            span: p.length,
-            fromLabel: stopName(stopIds[p.from]),
-            toLabel: stopName(stopIds[p.to]),
-            color: p.length >= 6 ? '#364fc7' : p.length >= 3 ? '#4c6ef5' : '#91a7ff'
-        };
-        y += p.count;
-        return item;
-    });
+        .filter((p) => p.to > p.from && p.count >= 0.5)
+        .sort((a, b) => b.count - a.count || b.span - a.span || a.from - b.from || a.to - b.to)
+        .map((p) => {
+            const width = Math.min(14, Math.max(1, Math.sqrt(p.count)));
+            return {
+                // `value` carries [from, to, span, width] for the custom series' api.value()
+                // plumbing (renderItem params.data does not carry these fields); the named
+                // fields are what the tooltip reads.
+                value: [p.from, p.to, p.span, width],
+                from: p.from,
+                to: p.to,
+                count: p.count,
+                span: p.span,
+                width,
+                fromLabel: stopName(stopIds[p.from]),
+                toLabel: stopName(stopIds[p.to])
+            };
+        });
 }
 
-// One band needs a few pixels to be a line and not a smear. A busy leg has hundreds of cells,
-// so its canvas grows with the band count (a 660-band leg gets about 4 px per band).
-export const LADDER_MIN_HEIGHT = 440;
-export function ladderHeight(bandCount) {
-    const count = Math.max(0, Math.round(Number(bandCount) || 0));
-    return Math.max(LADDER_MIN_HEIGHT, Math.min(9000, Math.round(160 + count * 4)));
-}
+// The arc diagram is a fixed-height picture however many pairs the leg carries: arc height reads
+// the span, not the pair count, so a busy leg needs no taller canvas to stay legible.
+export const ARC_HEIGHT = 520;
 
 // One window's own solve and capacity report, loaded on demand so this module keeps its import
 // graph. The window is the chart's period choice; state.period is not changed.
@@ -5358,13 +5358,23 @@ function _stopLabels(stops) {
 function _barChart(inst, labels, values, name, color, yName) {
     inst.setOption({
         ..._baseOption(),
-        tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+        tooltip: {
+            trigger: 'axis',
+            axisPointer: { type: 'shadow' },
+            // A passenger count is printed as the integer it names; the bar itself keeps the
+            // fractional height, so the axis and the tooltip agree without re-deciding the model.
+            formatter: (params) => {
+                const p = Array.isArray(params) ? params[0] : params;
+                if (!p) return '';
+                return `${escapeHtml(p.name || '')}<br>${escapeHtml(p.seriesName || name)}: ${fmtInt(p.value)}`;
+            }
+        },
         xAxis: {
             type: 'category',
             data: labels,
             axisLabel: { rotate: 45, fontSize: 10, interval: 0, hideOverlap: true }
         },
-        yAxis: { type: 'value', name: yName || name },
+        yAxis: { type: 'value', name: yName || name, axisLabel: { formatter: (v) => fmtInt(v) } },
         series: [{ name, type: 'bar', data: values, itemStyle: { color } }]
     });
 }
@@ -5372,14 +5382,28 @@ function _barChart(inst, labels, values, name, color, yName) {
 function _stackedChart(inst, labels, load, unmet) {
     inst.setOption({
         ..._baseOption(),
-        tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+        tooltip: {
+            trigger: 'axis',
+            axisPointer: { type: 'shadow' },
+            formatter: (params) => {
+                const rows = Array.isArray(params) ? params : (params ? [params] : []);
+                if (!rows.length) return '';
+                let total = 0;
+                const lines = rows.map((p) => {
+                    total += Number(p.value) || 0;
+                    return `${p.marker || ''}${escapeHtml(p.seriesName || '')}: ${fmtInt(p.value)}`;
+                });
+                lines.push(`Total: ${fmtInt(total)}`);
+                return `${escapeHtml(rows[0].name || '')}<br>${lines.join('<br>')}`;
+            }
+        },
         legend: { data: ['Passengers on board', 'Unmet demand'] },
         xAxis: {
             type: 'category',
             data: labels,
             axisLabel: { rotate: 45, fontSize: 10, interval: 0, hideOverlap: true }
         },
-        yAxis: { type: 'value', name: 'Passengers' },
+        yAxis: { type: 'value', name: 'Passengers', axisLabel: { formatter: (v) => fmtInt(v) } },
         series: [
             { name: 'Passengers on board', type: 'bar', stack: 'total', data: load, itemStyle: { color: '#4c6ef5' } },
             { name: 'Unmet demand', type: 'bar', stack: 'total', data: unmet, itemStyle: { color: '#e03131' } }
@@ -5387,70 +5411,69 @@ function _stackedChart(inst, labels, load, unmet) {
     });
 }
 
-function _ladderChart(inst, stopIds, bands) {
-    if (!bands || !bands.length) return false;
-    const total = bands[bands.length - 1].value[3];
+function _arcChart(inst, stopIds, arcs) {
+    if (!arcs || !arcs.length) return false;
+    const maxSpan = Math.max(1, stopIds.length - 1);
     inst.setOption({
         ..._baseOption(),
-        // Hundreds of rects: a long animation only hides the first band for a second.
         animation: false,
         tooltip: {
             trigger: 'item',
             formatter: (p) => {
                 const d = p && p.data;
-                if (!d) return '';
+                if (!d || !d.fromLabel) return '';
                 const riders = Math.round(d.count);
-                const span = d.value[1] - d.value[0];
-                return `${escapeHtml(d.fromLabel)} → ${escapeHtml(d.toLabel)}<br>${riders} rider${riders === 1 ? '' : 's'} · trip length ${span} stop${span === 1 ? '' : 's'}`;
+                const span = d.span;
+                return `${escapeHtml(d.fromLabel)} → ${escapeHtml(d.toLabel)}<br>${riders.toLocaleString()} rider${riders === 1 ? '' : 's'} · trip length ${span} stop${span === 1 ? '' : 's'}`;
             }
         },
-        // Stop names on top: a tall ladder is read downwards, so its columns must be in sight.
-        grid: { left: 78, right: 30, top: 80, bottom: 24, containLabel: true },
+        grid: { left: 30, right: 30, top: 24, bottom: 64, containLabel: true },
         xAxis: {
             type: 'category',
-            position: 'top',
             data: _stopLabels(stopIds),
             axisLabel: { rotate: 45, fontSize: 10, interval: 0, hideOverlap: true },
             splitLine: { show: false }
         },
         yAxis: {
             type: 'value',
-            name: 'Riders (band thickness)',
-            nameLocation: 'middle',
-            nameGap: 58,
-            nameTextStyle: { fontSize: 10 },
             min: 0,
-            max: total,
-            axisLabel: { fontSize: 10 },
+            max: 1,
+            axisLabel: { show: false },
+            axisLine: { show: false },
+            axisTick: { show: false },
             splitLine: { show: false }
         },
-        series: [{
-            type: 'custom',
-            renderItem: (params, api) => {
-                const from = api.value(0);
-                const to = api.value(1);
-                const y0 = api.value(2);
-                const y1 = api.value(3);
-                const p0 = api.coord([from, y0]);
-                const p1 = api.coord([to, y1]);
-                const height = Math.max(1, p0[1] - p1[1]);
-                const fill = (params.data && params.data.color) || '#4c6ef5';
-                // A white gap only where the band is thick enough to lose the hairline.
-                return {
-                    type: 'rect',
-                    shape: {
-                        x: p0[0],
-                        y: p1[1],
-                        width: Math.max(2, p1[0] - p0[0]),
-                        height
-                    },
-                    style: height >= 6
-                        ? { fill, stroke: '#ffffff', lineWidth: 0.5 }
-                        : { fill, stroke: fill, lineWidth: 0 }
-                };
+        series: [
+            {
+                name: 'Riders',
+                type: 'custom',
+                renderItem: (params, api) => {
+                    const p0 = api.coord([api.value(0), 0]);
+                    const p1 = api.coord([api.value(1), 0]);
+                    const plotH = (params.coordSys && params.coordSys.height) || 0;
+                    const span = Number(api.value(2)) || 0;
+                    const height = Math.max(12, plotH * Math.min(1, 0.15 + 0.85 * (span / maxSpan)));
+                    const cx = (p0[0] + p1[0]) / 2;
+                    const cy = p0[1] - height * 2;
+                    return {
+                        type: 'path',
+                        shape: { pathData: `M ${p0[0]} ${p0[1]} Q ${cx} ${cy} ${p1[0]} ${p1[1]}` },
+                        style: { stroke: '#4c6ef5', lineWidth: Number(api.value(3)) || 1, opacity: 0.55, fill: null }
+                    };
+                },
+                data: arcs
             },
-            data: bands
-        }]
+            {
+                name: 'Stops',
+                type: 'scatter',
+                data: stopIds.map((_, i) => [i, 0]),
+                symbolSize: 5,
+                itemStyle: { color: '#343a40' },
+                tooltip: { show: false },
+                silent: true,
+                z: 5
+            }
+        ]
     });
     return true;
 }
@@ -5599,18 +5622,24 @@ export async function renderCharts(chartId) {
         if (!collected.any) { _setStatus(`No calls on leg ${legIndex + 1} of route ${routeKey} in ${_periodLabel(period)}.`); _showOutput(false); return; }
         const labels = _stopLabels(collected.stops);
         const where = `Route ${routeKey} (${opKey}) · Leg ${legIndex + 1} · ${_periodLabel(period)} · ${collected.runs} departure${collected.runs === 1 ? '' : 's'}`;
-        // The ladder is one band per OD cell, so its canvas grows with the band count; every other
-        // chart keeps the default height.
-        let bands = null;
+        // The arc diagram is one arc per OD pair, so its canvas is a fixed height however many
+        // pairs the leg carries; every other chart keeps the default height.
+        let arcs = null;
         let hostHeight = 0;
-        if (chartId === 'tripLadder') {
-            bands = ladderBands(collected.stops, chartOdPairs(report, legIndex, collected.stops));
-            if (!bands.length) {
+        if (chartId === 'tripArcs') {
+            const pairs = chartOdPairs(report, legIndex, collected.stops);
+            arcs = arcBands(collected.stops, pairs);
+            if (!pairs.size) {
                 _setStatus(`${where} — the solver allocated no board-to-alight pair on this leg.`);
                 _showOutput(false);
                 return;
             }
-            hostHeight = ladderHeight(bands.length);
+            if (!arcs.length) {
+                _setStatus(`${where} — no board-to-alight pair reaches one rider in this window.`);
+                _showOutput(false);
+                return;
+            }
+            hostHeight = ARC_HEIGHT;
         }
         _showOutput(true);
         _disposeChart('chartOutput');
@@ -5632,12 +5661,13 @@ export async function renderCharts(chartId) {
         } else if (chartId === 'alightings') {
             _barChart(inst, labels, collected.sums.alight, 'Alightings', '#d63031', 'Passengers');
             _setStatus(`${where} — alightings at each stop (sum over departures).`);
-        } else if (chartId === 'tripLadder') {
-            _ladderChart(inst, collected.stops, bands);
-            const riders = Math.round(bands.reduce((sum, b) => sum + b.count, 0));
-            _setStatus(`${where} — ${bands.length} band${bands.length === 1 ? '' : 's'}, one per OD cell of this leg in the ${_periodLabel(period)} solve `
-                + `(board stop → alight stop), ${riders.toLocaleString('ru-RU')} riders in all. `
-                + 'A band\u2019s thickness is the riders the solver allocated to that pair; longest trips nearest the axis.');
+        } else if (chartId === 'tripArcs') {
+            _arcChart(inst, collected.stops, arcs);
+            const riders = arcs.reduce((sum, a) => sum + a.count, 0);
+            const busiest = arcs[0];
+            _setStatus(`${where} — ${arcs.length} arc${arcs.length === 1 ? '' : 's'}, one per OD pair of at least one rider in the ${_periodLabel(period)} solve `
+                + `(board stop → alight stop), ${fmtInt(riders)} riders in all; busiest ${busiest.fromLabel} → ${busiest.toLabel}, ${fmtInt(busiest.count)} riders. `
+                + 'Higher arc = longer trip; line thickness grows with the square root of riders.');
         } else {
             _setStatus('Unknown chart.');
         }
@@ -5676,11 +5706,20 @@ export async function renderCharts(chartId) {
     if (!inst) return;
     inst.setOption({
         ..._baseOption(),
-        tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+        tooltip: {
+            trigger: 'axis',
+            axisPointer: { type: 'shadow' },
+            formatter: (params) => {
+                const rows = Array.isArray(params) ? params : (params ? [params] : []);
+                if (!rows.length) return '';
+                const lines = rows.map((p) => `${p.marker || ''}${escapeHtml(p.seriesName || '')}: ${fmtInt(p.value)}`);
+                return `${escapeHtml(rows[0].name || '')}<br>${lines.join('<br>')}`;
+            }
+        },
         legend: { data: ['Boardings', 'Alightings', 'Unmet', 'Buses through'] },
         xAxis: { type: 'category', data: hours, axisLabel: { fontSize: 10 } },
         yAxis: [
-            { type: 'value', name: 'Passengers' },
+            { type: 'value', name: 'Passengers', axisLabel: { formatter: (v) => fmtInt(v) } },
             { type: 'value', name: 'Buses', splitLine: { show: false } }
         ],
         series: [
