@@ -22,13 +22,18 @@ map.on('click', async (e) => {
         return;
     }
 
+    // 'addStop' adds new stops. 'moveStop' only enables dragging (in mapLayers.js).
+    // 'default' and other modes open the stop popup when a stop is clicked.
     if (getInteractionMode() !== 'addStop' || !state.isFirebaseReady) return;
     if (!window.canEditWorkspace()) return;
-    if (!state.activeRouteName && !state.inventoryMode) return;
+    // A new stop joins the active route only when this user selected that route
+    // (or created it). A route saved by another user must not capture the stop.
+    const hasMyRoute = !!(state.activeRouteName && state._activeRouteMine);
+    if (!hasMyRoute && !state.inventoryMode) return;
 
     const lat = e.latlng.lat; const lon = e.latlng.lng;
     const isShiftClick = e.originalEvent.shiftKey;
-    const makeWaypoint = isShiftClick && !!state.activeRouteName;
+    const makeWaypoint = isShiftClick && hasMyRoute;
 
     if (!makeWaypoint) {
         for (let id in state.stopDatabase) {
@@ -49,9 +54,9 @@ map.on('click', async (e) => {
     };
     zeroPoiFields(state.stopDatabase[newId]);
 
-    if (state.activeRouteName) {
-        const activeRoute = state.operators[state.activeOperatorName].routes[state.activeRouteName];
-        activeRoute.stopRefs.push({ id: newId, isEndStop: false });
+    if (hasMyRoute) {
+        const activeRoute = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName];
+        if (activeRoute) activeRoute.stopRefs.push({ id: newId, isEndStop: false });
         window.saveState?.();
         drawAllRoutes(); window.updateRoutePaths?.();
     } else { window.saveState?.(); drawAllRoutes(); }

@@ -57,7 +57,7 @@ window.ufaMap = map;
 // layer selects Population and tells the user why; the mode store owns this,
 // not the map click handler.
 // The stop markers carry their drag ability from the MODE they were built in (mapLayers), so a
-// mode change has to rebuild them: otherwise leaving "Add / Move Stop" would leave the last
+// mode change has to rebuild them: otherwise leaving "Move Stop" would leave the last
 // drawn stops draggable until something else triggered a redraw.
 onInteractionModeChange(() => { drawAllRoutes(); });
 

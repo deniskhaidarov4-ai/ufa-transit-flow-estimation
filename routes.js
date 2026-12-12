@@ -7,6 +7,7 @@ window.selectRoute = function(op, rte) {
     if (state.isViewingShared) return; 
     state.activeOperatorName = op; 
     state.activeRouteName = rte;
+    state._activeRouteMine = true;
     if (!state.operators[op].visible) { state.operators[op].visible = true; updateAllLayerVisibilities(); }
     if (!state.operators[op].routes[rte].visible) { state.operators[op].routes[rte].visible = true; updateAllLayerVisibilities(); }
     saveState(); 

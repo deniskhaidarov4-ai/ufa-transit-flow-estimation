@@ -256,7 +256,11 @@ export const state = {
     _previewBaselineOffset: null,
     _alignTarget: 'pop',
     inventoryMode: false,
-    interactionMode: 'default', // 'default' | 'addStop' | 'inspectGrid'
+    interactionMode: 'default', // 'default' | 'addStop' | 'moveStop' | 'inspectGrid'
+    // True only when THIS user selected the active route in this session (or the
+    // saved active route is a route this user created). A route saved by another
+    // user must not capture stops this user adds — those stops stay orphans.
+    _activeRouteMine: false,
     routeLayerGroups: {},  
     allMyWorkspaces: [],
     currentWorkspaceOwnerId: null,

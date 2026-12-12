@@ -1000,11 +1000,11 @@ export function drawAllRoutes() {
                 // MOVING A STOP IS A MODE (owner, 2026-12-03). Dragging used to be live whenever the
                 // workspace was editable, so a zoomed-out map moved a stop whenever the pointer
                 // slipped — and with it every segment override touching that stop. The marker can
-                // only be dragged in the add/move-stop mode; the handler stays attached either way, so
+                // only be dragged in the move-stop mode; the handler stays attached either way, so
                 // leaving the mode cannot leave a half-wired marker behind.
                 if (canEditGlobally) {
                     if (marker.dragging) {
-                        if (getInteractionMode() === 'addStop') marker.dragging.enable();
+                        if (getInteractionMode() === 'moveStop') marker.dragging.enable();
                         else marker.dragging.disable();
                     }
                     marker.on('dragend', function(e) {

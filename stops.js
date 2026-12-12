@@ -70,21 +70,29 @@ function showModeToast(text) {
 window.showModeToast = showModeToast;
 
 window.setInteractionMode = function(mode) {
-    if (mode === 'addStop') {
-        if (!state.activeRouteName && !state.inventoryMode) return alert("Select a route first, or enable inventory mode.");
+    const allowedModes = ['default', 'addStop', 'moveStop', 'inspectGrid'];
+    const next = allowedModes.includes(mode) ? mode : 'default';
+    const hasMyRoute = !!(state.activeRouteName && state._activeRouteMine);
+
+    if (next === 'addStop') {
+        if (!hasMyRoute && !state.inventoryMode) return alert("Select a route first, or enable inventory mode.");
         if (!window.canEditWorkspace()) return alert("Locked.");
-        if (state.activeRouteName && !window.canEditActiveRoute()) return alert("Locked.");
+        if (hasMyRoute && !window.canEditActiveRoute()) return alert("Locked.");
+    }
+    if (next === 'moveStop') {
+        if (!window.canEditWorkspace()) return alert("Locked.");
     }
 
-    state.interactionMode = mode;
-    setInteractionModeState(mode);
-    
+    state.interactionMode = next;
+    setInteractionModeState(next);
+
     document.querySelectorAll('.mode-btn').forEach(b => b.classList.remove('active'));
-    document.getElementById(`mode_${mode}`)?.classList.add('active');
-    
+    document.getElementById(`mode_${next}`)?.classList.add('active');
+
     const mapContainer = document.getElementById('map');
-    if (mode === 'addStop') mapContainer.style.cursor = 'crosshair';
-    else if (mode === 'inspectGrid') mapContainer.style.cursor = 'default';
+    if (next === 'addStop') mapContainer.style.cursor = 'crosshair';
+    else if (next === 'moveStop') mapContainer.style.cursor = 'move';
+    else if (next === 'inspectGrid') mapContainer.style.cursor = 'default';
     else mapContainer.style.cursor = '';
 };
 

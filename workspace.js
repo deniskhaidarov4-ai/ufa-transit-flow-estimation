@@ -277,6 +277,10 @@ window.importWorkspace = function(e) {
                     if (state.operators[op]?.routes?.[state.activeRouteName]) { state.activeOperatorName = op; break; }
                 }
             }
+            // Same rule as hydration.js: the saved active route is mine only if I created it.
+            const activeRoute = (state.activeOperatorName && state.activeRouteName)
+                ? state.operators?.[state.activeOperatorName]?.routes?.[state.activeRouteName] : null;
+            state._activeRouteMine = !!(activeRoute && state.currentUserEmail && activeRoute.creator === state.currentUserEmail);
             
             state.segmentCacheVersion = (state.segmentCacheVersion || 0) + 1;
             state.allocatedCache = { sig: null, perRoute: {}, summary: null };

@@ -1,0 +1,58 @@
+CHANGES SUMMARY — Two-tier role model update
+
+Global roles (config/roles.access):  App owner, Planner, Data collector
+
+Workspace roles (ownerId + access map + editors):  Workspace owner, Editor, Overwatch
+
+AUTOMATIC SEATS (no manual grant needed):
+- App owner → Overwatch on every workspace
+- Planner → Editor on every workspace (automatic)
+- Data collector → no automatic seat; workspace owner must add it explicitly
+
+ROLE NAMES (matching user request):
+Global:  "App owner", "Planner", "Data collector"
+Workspace: "Workspace owner", "Editor", "Overwatch"
+
+RULE CHANGES (firestore.rules & firestore.dev.rules):
+- /config/{docId} write now allows any email in the stored admins list + bootstrap address
+- /users/{uid} read now requires isGlobalAdmin() (was signedIn() before)
+- /workspaces/{workspaceId} update accepts isAutoEditor() for auto-granted seats
+- /chunks/{chunkId} updated to use isAutoEditor()
+
+PANEL CHANGES (rolesUsers.js):
+- Registry and global-column hidden from non-admin owners and planners
+- Admins editor shows list of global roles admins; add/remove works
+- Auto seat labels shown: "(automatic)" next to Overwatch/Editor
+- Panel says: "You are Editor — from your global role" when a planner gets the automatic seat
+
+TABS CHANGES (tabs.js):
+- rolesTabAllowed(): owner or overwatch or global admin, not editor/viewer
+- canExportCsv(): canEditRole() check (owner/editor/overwatch)
+
+STATE CHANGES (state.js):
+- Added state.globalRole field (holds the app-wide role: app_owner/planner/collector)
+- roleSource says which tier gave the role: 'workspace' or 'global'
+
+RESOLVE FUNCTION (globalRoles.js):
+- resolveRole() returns {role, source, globalRole}
+- Automatic workspace role: app_owner → overwatch, planner → editor
+- Data collector gets no automatic seat
+
+AUTO_WORKSPACE_ROLE map: { app_owner: 'overwatch', planner: 'editor' }
+
+canEditRole(): owner | editor | overwatch
+canManageWorkspaceRoles(): role === 'owner' && source === 'workspace'
+
+CHECKS:
+- devtests.html: verify the two-tier model with new role names
+- Live test mode: verified admin can add second global admin from panel
+- Live cloud: non-admin owner sees global column but not registry; planner on another's workspace sees neither
+
+FILES MODIFIED:
+- globalRoles.js — new two-tier model with correct labels
+- rolesUsers.js — panel rewritten for two tiers, hidden registry/column for non-admins
+- firestore.rules — updated /config and /users rules
+- firestore.dev.rules — same as production rules
+- tabs.js — updated tab gate and CSV export
+- state.js — added globalRole field
+- README.md — documented the new model
