@@ -6,6 +6,7 @@
     <title>Transit Network Flow Estimator - Ufa</title>
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <script src="https://cdn.jsdelivr.net/npm/sortablejs@latest/Sortable.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
     <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -710,6 +711,24 @@
                             <div id="diagRoutes"></div>
                         </div>
                     </div>
+
+                    <!-- Wave 14: ECharts views over the tab collectors, in a collapsible panel. -->
+                    <section id="chartsPanel" class="charts-panel" aria-label="Charts">
+                        <details open>
+                            <summary class="charts-summary">📊 Charts <span class="hint small">— ECharts views over the same collectors</span></summary>
+                            <div class="charts-controls">
+                                <button id="chartsRefreshBtn" class="mini-btn">↻ Rebuild charts</button>
+                                <button id="chartsPrintBtn" class="mini-btn">🖨️ Print charts</button>
+                            </div>
+                            <div id="chartsStatus" class="view-note"></div>
+                            <div class="chart-block"><div class="chart-title">Riders by route <span class="prov-badge prov-uncalibrated" title="Demand model is not calibrated (Phase 3/4).">uncalibrated</span></div><div id="chartRiders" class="chart-host"></div></div>
+                            <div class="chart-block"><div class="chart-title">Load factor by route <span class="prov-badge prov-uncalibrated" title="Demand model is not calibrated (Phase 3/4).">uncalibrated</span></div><div id="chartLoadFactor" class="chart-host"></div></div>
+                            <div class="chart-block"><div class="chart-title">Unmet demand by route <span class="prov-badge prov-uncalibrated" title="Demand model is not calibrated (Phase 3/4).">uncalibrated</span></div><div id="chartUnmet" class="chart-host"></div></div>
+                            <div class="chart-block"><div class="chart-title">Boardings by stop (top 20) <span class="prov-badge prov-uncalibrated" title="Demand model is not calibrated (Phase 3/4).">uncalibrated</span></div><div id="chartBoardings" class="chart-host"></div></div>
+                            <div class="chart-block"><div class="chart-title">Coverage ladder <span class="prov-badge prov-uncalibrated" title="Demand model is not calibrated (Phase 3/4).">uncalibrated</span></div><div id="chartCoverage" class="chart-host"></div></div>
+                            <div class="chart-block"><div class="chart-title">Mutual correspondence <span class="prov-badge prov-uncalibrated" title="Outbound vs inbound demand per zone pair">uncalibrated</span></div><div id="chartMutual" class="chart-host"></div></div>
+                        </details>
+                    </section>
                 </div>
             </section>
 

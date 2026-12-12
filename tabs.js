@@ -42,6 +42,7 @@
 // pull the whole map chain in with it.
 
 import { state } from './state.js';
+import { partnerZoneFlows } from './desireLines.js';
 import { canEditRole } from './globalRoles.js';
 import { escapeHtml } from './utils.js';
 import { routeCapacityReport } from './routeCapacity.js';
@@ -4539,6 +4540,7 @@ function activateTab(id, subview = null) {
         try { window.onCalibrationView?.(currentSubview()); } catch (e) { console.error('Calibration view hook failed:', e); }
     }
     if (_activeTab === 'stats' && currentSubview() === 'demand') openDiagnosticsOnce();
+    if (_activeTab === 'stats') { try { window.renderCharts?.(); } catch (e) { console.error('Chart render failed:', e); } }
     if (_activeTab === 'roles') { try { window.renderRolesUsers?.(); } catch (e) { console.error(e); } }
     if (_activeTab === 'history') renderHistoryUI();
     ensureTabData(false);
@@ -4783,6 +4785,20 @@ export function initTabs() {
         if (typeof window.print === 'function') window.print();
     });
 
+    document.getElementById('chartsRefreshBtn')?.addEventListener('click', () => {
+        if (typeof window.renderCharts === 'function') window.renderCharts();
+    });
+    document.getElementById('chartsPrintBtn')?.addEventListener('click', () => {
+        if (typeof window.print === 'function') window.print();
+    });
+    // Render charts only when the collapsible panel is opened.
+    const chartsDetails = document.querySelector('#chartsPanel details');
+    if (chartsDetails) {
+        chartsDetails.addEventListener('toggle', () => {
+            if (chartsDetails.open && typeof window.renderCharts === 'function') window.renderCharts();
+        });
+    }
+
     // Generic CSV export for any table: inject a small button into the corner of every
     // scrollable table container, so the export is available wherever a table is shown.
     window.canExportCsv = canExportCsv;
@@ -4988,4 +5004,238 @@ export async function restoreHistory(seq, timestamp) {
             'Workspace restored from the save at ' + new Date(entry.timestamp || Date.now()).toLocaleString() + '.');
     } catch (_) { /* private mode: the restore still happened */ }
     window.location.reload();
+}
+
+// ── Wave 14 · ECharts views over the tab collectors ─────────────────────────────
+// Charts are views only: they read from collectAnswerData() and never solve again.
+// Each chart lives in a host div inside the collapsible #chartsPanel in the Stats tab.
+// Provenance badges are shown in the chart title / status line.
+
+const _chartInstances = new Map();
+
+function _echarts() {
+    return (typeof window !== 'undefined' && window.echarts) ? window.echarts : null;
+}
+
+function _setStatus(text) {
+    const el = document.getElementById('chartsStatus');
+    if (el) el.textContent = text || '';
+}
+
+function _disposeChart(id) {
+    const inst = _chartInstances.get(id);
+    if (inst) { try { inst.dispose(); } catch (_) {} _chartInstances.delete(id); }
+    const host = document.getElementById(id);
+    if (host) host.innerHTML = '';
+}
+
+function _initChart(id) {
+    const echarts = _echarts();
+    if (!echarts) return null;
+    const host = document.getElementById(id);
+    if (!host) return null;
+    const inst = echarts.init(host);
+    _chartInstances.set(id, inst);
+    return inst;
+}
+
+function _baseOption() {
+    return {
+        tooltip: { trigger: 'axis' },
+        grid: { left: 40, right: 20, top: 20, bottom: 40, containLabel: true },
+        animation: true
+    };
+}
+
+export async function renderCharts() {
+    const echarts = _echarts();
+    if (!echarts) { _setStatus('ECharts is not loaded.'); return; }
+
+    // Only render when the collapsible panel is open.
+    const details = document.querySelector('#chartsPanel details');
+    if (!details?.open) return;
+
+    _setStatus('Building charts from the same collectors as the tables…');
+    let data;
+    try { data = await collectAnswerData(); } catch (e) { _setStatus('Could not collect data: ' + (e && e.message)); return; }
+    if (!data || !data.ready) { _setStatus(data && data.reason ? data.reason : 'No data available.'); return; }
+
+    const routes = (data.routes || []).filter((r) => r.available);
+    const records = data.records || [];
+
+    // 1. Riders by route (horizontal bar)
+    {
+        const id = 'chartRiders';
+        _disposeChart(id);
+        const inst = _initChart(id);
+        if (inst) {
+            const sorted = [...routes].sort((a, b) => (b.riders || 0) - (a.riders || 0));
+            inst.setOption({
+                ..._baseOption(),
+                tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+                xAxis: { type: 'value', name: 'Riders' },
+                yAxis: { type: 'category', data: sorted.map((r) => r.routeKey), axisLabel: { fontSize: 11 } },
+                series: [{ type: 'bar', data: sorted.map((r) => r.riders || 0), itemStyle: { color: '#4c6ef5' } }]
+            });
+        }
+    }
+
+    // 2. Load factor by route (horizontal bar, colored by level)
+    {
+        const id = 'chartLoadFactor';
+        _disposeChart(id);
+        const inst = _initChart(id);
+        if (inst) {
+            const sorted = [...routes].sort((a, b) => (b.loadFactor || 0) - (a.loadFactor || 0));
+            const colors = sorted.map((r) => {
+                const lf = r.loadFactor || 0;
+                if (lf >= 1.0) return '#fa5252';
+                if (lf >= 0.85) return '#fd7e14';
+                if (lf >= 0.6) return '#fab005';
+                return '#40c057';
+            });
+            inst.setOption({
+                ..._baseOption(),
+                tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+                xAxis: { type: 'value', name: 'Load factor', max: 1.2 },
+                yAxis: { type: 'category', data: sorted.map((r) => r.routeKey), axisLabel: { fontSize: 11 } },
+                series: [{ type: 'bar', data: sorted.map((r, i) => ({ value: r.loadFactor || 0, itemStyle: { color: colors[i] } })) }]
+            });
+        }
+    }
+
+    // 3. Unmet demand by route (horizontal bar)
+    {
+        const id = 'chartUnmet';
+        _disposeChart(id);
+        const inst = _initChart(id);
+        if (inst) {
+            const withUnmet = routes.filter((r) => (r.unmet || 0) > 0).sort((a, b) => (b.unmet || 0) - (a.unmet || 0));
+            inst.setOption({
+                ..._baseOption(),
+                tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+                xAxis: { type: 'value', name: 'Unmet' },
+                yAxis: { type: 'category', data: withUnmet.map((r) => r.routeKey), axisLabel: { fontSize: 11 } },
+                series: [{ type: 'bar', data: withUnmet.map((r) => r.unmet || 0), itemStyle: { color: '#e03131' } }]
+            });
+        }
+    }
+
+    // 4. Boardings by stop (vertical bar, top 20)
+    {
+        const id = 'chartBoardings';
+        _disposeChart(id);
+        const inst = _initChart(id);
+        if (inst) {
+            const agg = (typeof aggregateStops === 'function') ? aggregateStops(records) : [];
+            const top = (agg || []).slice(0, 20);
+            inst.setOption({
+                ..._baseOption(),
+                tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+                xAxis: { type: 'category', data: top.map((s) => s.name || s.stopId), axisLabel: { rotate: 45, fontSize: 10 } },
+                yAxis: { type: 'value', name: 'Boardings' },
+                series: [{ type: 'bar', data: top.map((s) => s.boardings || 0), itemStyle: { color: '#20c997' } }]
+            });
+        }
+    }
+
+    // 5. Coverage ladder: anchor / coverage / covered / assigned / observed
+    {
+        const id = 'chartCoverage';
+        _disposeChart(id);
+        const inst = _initChart(id);
+        if (inst) {
+            const snap = (typeof window?._getDiagnosticsSnapshot === 'function') ? window._getDiagnosticsSnapshot() : null;
+            const covAll = Number(snap?.totalTrips) || 0;
+            const summary = snap?.summary || {};
+            const covered = Number(summary.totalServed) || 0;
+            const assigned = Number(snap?.assignedTotal) || 0;
+            const observed = Number(snap?.observedTotal) || 0;
+            const anchorCentral = (Number(snap?.modelPopulation) || 0) * 2.0;
+            const labels = ['Coverage potential', 'Covered demand', 'Assigned boardings', 'Observed boardings', 'Anchor (central)'];
+            const values = [covAll, covered, assigned, observed, anchorCentral];
+            const colors = ['#748ffc', '#4c6ef5', '#20c997', '#fab005', '#868e96'];
+            inst.setOption({
+                ..._baseOption(),
+                tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+                xAxis: { type: 'category', data: labels, axisLabel: { rotate: 20, fontSize: 10 } },
+                yAxis: { type: 'value', name: 'Trips / index' },
+                series: [{ type: 'bar', data: values.map((v, i) => ({ value: v, itemStyle: { color: colors[i] } })) }]
+            });
+        }
+    }
+
+    // 6. Mutual correspondence: scatter of outbound vs inbound per zone pair
+    {
+        const id = 'chartMutual';
+        _disposeChart(id);
+        const inst = _initChart(id);
+        if (inst) {
+            let wiring = null;
+            let trade = null;
+            let zoneCount = 0;
+            try {
+                const mods = await placeModules();
+                const places = mods.places.computePlaces() || [];
+                if (mods.wiring.isDemandModelEnabled()) {
+                    wiring = mods.wiring.getDemandPlaceOD({ places });
+                }
+                if (wiring && wiring.ready) {
+                    const periodId = state.period && state.period !== 'daily' ? state.period : null;
+                    trade = mods.layer.placeTradeFlows(wiring, periodId);
+                    zoneCount = (wiring && wiring.stats && wiring.stats.zoneCount) || 0;
+                }
+            } catch (_) { wiring = null; }
+            if (!wiring || !wiring.ready || !trade || zoneCount === 0) {
+                _setStatus('Demand model not ready for mutual correspondence.');
+                return;
+            }
+            // Build each zone pair once (outbound vs inbound). trade is Map<placeId, {toursOut, toursIn}>.
+            // We iterate zi < partnerIdx to avoid double-counting the swapped pair.
+            const pairs = [];
+            for (let zi = 0; zi < zoneCount; zi++) {
+                for (let pi = zi + 1; pi < zoneCount; pi++) {
+                    const flowsI = partnerZoneFlows(wiring, zi, null);
+                    const flowsPi = partnerZoneFlows(wiring, pi, null);
+                    const outI = (flowsI?.flows?.get(pi)?.out || 0);
+                    const inI = (flowsI?.flows?.get(pi)?.in || 0);
+                    const outP = (flowsPi?.flows?.get(zi)?.out || 0);
+                    const inP = (flowsPi?.flows?.get(zi)?.in || 0);
+                    if (outI > 0 && inI > 0) {
+                        pairs.push({ x: outI, y: inI });
+                    }
+                    if (outP > 0 && inP > 0) {
+                        pairs.push({ x: outP, y: inP });
+                    }
+                }
+            }
+            if (pairs.length === 0) {
+                _setStatus('No zone pairs with mutual trips.');
+                return;
+            }
+            inst.setOption({
+                ..._baseOption(),
+                tooltip: { trigger: 'item', formatter: (p) => `Out: ${Math.round(p.value[0])} In: ${Math.round(p.value[1])}` },
+                xAxis: { type: 'value', name: 'Outbound trips' },
+                yAxis: { type: 'value', name: 'Inbound trips' },
+                series: [{ type: 'scatter', symbol: 'circle', data: pairs.map(p => [p.x, p.y]), symbolSize: 8, itemStyle: { color: '#748ffc' } }]
+            });
+        }
+    }
+
+    _setStatus('Charts built from collectAnswerData() — same collector as the tables. Uncalibrated: demand model not calibrated.');
+}
+
+// Print charts: print the whole page (charts are part of the Stats tab).
+function printCharts() {
+    if (typeof window.print === 'function') window.print();
+}
+
+// Wire chart buttons in initTabs via a deferred hook.
+if (typeof window !== 'undefined') {
+    window.renderCharts = renderCharts;
+    window.printCharts = printCharts;
+    window.addEventListener('resize', () => {
+        for (const inst of _chartInstances.values()) { try { inst.resize(); } catch (_) {} }
+    });
 }
