@@ -4944,6 +4944,10 @@ export function renderHistoryUI() {
         host.appendChild(note);
         return;
     }
+    const legend = document.createElement('div');
+    legend.className = 'view-note small';
+    legend.textContent = 'Recent actions:';
+    host.appendChild(legend);
     const list = document.createElement('div');
     for (const entry of entries) {
         const row = document.createElement('div');
@@ -4951,24 +4955,48 @@ export function renderHistoryUI() {
         row.dataset.seq = entry.seq;
         const meta = document.createElement('div');
         meta.className = 'history-meta';
-        const when = entry.timestamp ? new Date(entry.timestamp).toLocaleString() : 'unknown time';
-        const mode = entry.mode === 'chunks' ? 'chunked' : 'single';
-        meta.textContent = `${when} - ${mode} envelope`
-            + (entry.envelope ? '' : ' (snapshot not kept, workspace too large)');
+        const when = entry.timestamp ? new Date(entry.timestamp).toLocaleString() : 'unknown';
+        let label;
+        if (entry.id === 'stop_add') {
+            label = `Added stop ${entry.stopId || '?'}`;
+        } else if (entry.id === 'stop_remove') {
+            label = `Removed stop ${entry.stopId || '?'}` + (entry.routeKey ? ` from route ${entry.routeKey}` : '')
+        } else if (entry.id === 'route_create') {
+            label = `Created route ${entry.routeKey || '?'}` + (entry.operator ? ` by ${entry.operator}` : '')
+        } else if (entry.id === 'stop_remove_from_route') {
+            label = `Removed stop ${entry.stopId || '?'}` + ` from route ${entry.routeKey || '?'}`
+        } else if (entry.id === 'stop_rename') {
+            label = `Renamed stop ${entry.stopId || '?'}` + ` from "${entry.oldName || ''}" to "${entry.newName || ''}"`;
+        } else {
+            label = `${entry.id || 'action'}: ${JSON.stringify(entry).substring(0, 60)}`;
+        }
+        meta.textContent = `${when} - ${label}`;
         const btn = document.createElement('button');
         btn.className = 'action-btn secondary';
-        btn.textContent = 'Restore';
-        btn.disabled = !entry.envelope;
-        btn.title = entry.envelope
-            ? 'Replace this workspace with this saved version and reload'
-            : 'This snapshot was not kept, so there is nothing to restore';
+        btn.textContent = 'Details';
+        btn.title = 'Show details of this action';
         btn.addEventListener('click', () => {
-            restoreHistory(entry.seq, entry.timestamp).catch((e) => console.error('[history] restore failed:', e));
+            const dlg = document.createElement('dialog');
+            const dlgContent = document.createElement('div');
+            dlgContent.className = 'view-note';
+            dlgContent.innerHTML = `<p><strong>Action:</strong> ${label}</p><p><strong>Type:</strong> ${entry.id}</p><p><strong>Timestamp:</strong> ${when}</p>` +
+                (entry.stopId ? `<p><strong>Stop:</strong> ${entry.stopId}</p>` : '') +
+                (entry.routeKey ? `<p><strong>Route:</strong> ${entry.routeKey}</p>` : '') +
+                (entry.oldName && entry.newName ? `<p><strong>From:</strong> ${entry.oldName}</p><p><strong>To:</strong> ${entry.newName}</p>` : '');
+            const closeBtn = document.createElement('button');
+            closeBtn.className = 'action-btn secondary';
+            closeBtn.textContent = 'Close';
+            closeBtn.addEventListener('click', () => dlg.close());
+            dlgContent.appendChild(closeBtn);
+            dlg.appendChild(dlgContent);
+            document.body.appendChild(dlg);
+            dlg.showModal();
         });
         row.appendChild(meta);
         row.appendChild(btn);
         list.appendChild(row);
     }
+    host.appendChild(legend);
     host.appendChild(list);
 }
 

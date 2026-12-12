@@ -206,7 +206,7 @@ let _historySeq = 0;
  * of a near-1 MiB document cannot live inside that same document.
  * Each entry: {seq, timestamp, mode, envelopeSha, envelope}
  */
-export async function recordHistory(encoded, workspaceId) {
+export async function recordHistory(workspaceId, actionType, actionData = {}) {
     try {
         if (!db || !workspaceId) return;
         const workspaceDoc = doc(db, 'workspaces', workspaceId);
@@ -214,21 +214,30 @@ export async function recordHistory(encoded, workspaceId) {
         if (!snap.exists()) { console.warn('[history] workspace document not found:', workspaceId); return; }
         const docData = snap.data();
         let history = Array.isArray(docData.history) ? docData.history.slice() : [];
-        // Entries written by the first Wave 13 draft live in access.history.
-        // Adopt them once, then delete them from the roles map for good.
+        // Adopt legacy entries from access.history once, then delete that key.
         const legacy = docData.access && Array.isArray(docData.access.history) ? docData.access.history : null;
         if (legacy && !history.length) history = legacy.slice();
+        // Build simple log entry.
         const now = Date.now();
-        const keepEnvelope = Boolean(encoded && encoded.mode !== 'chunks' && encoded.envelope
-            && (encoded.bytes || 0) <= 150000);
-        const newEntry = {
-            seq: now * 100 + (_historySeq++ % 100),
-            timestamp: now,
-            mode: (encoded && encoded.mode) || 'single',
-            envelopeSha: (encoded && encoded.sha256) || null,
-            envelope: keepEnvelope ? encoded.envelope : null
-        };
-        history.unshift(newEntry);
+        let entry;
+        if (actionType === 'stop_add') {
+            entry = { id: 'stop_add', stopId: actionData.stopId, timestamp: now };
+        } else if (actionType === 'stop_remove') {
+            entry = { id: 'stop_remove', stopId: actionData.stopId, routeKey: actionData.routeKey, timestamp: now };
+        } else if (actionType === 'route_create') {
+            entry = { id: 'route_create', routeKey: actionData.routeKey, operator: actionData.operator, timestamp: now };
+        } else if (actionType === 'stop_remove_from_route') {
+            entry = { id: 'stop_remove_from_route', stopId: actionData.stopId, routeKey: actionData.routeKey, timestamp: now };
+        } else if (actionType === 'stop_rename') {
+            // Keep only the latest rename per stopId; drop older entries with same stopId.
+            history = history.filter((e) => !(e.id === 'stop_rename' && e.stopId === actionData.stopId));
+            entry = { id: 'stop_rename', stopId: actionData.stopId, oldName: actionData.oldName, newName: actionData.newName, timestamp: now };
+        } else {
+            // Generic fallback: store a minimal signature.
+            entry = { id: actionType, timestamp: now, ...actionData };
+        }
+        history.unshift(entry);
+        // Keep at most 50 entries; each is tiny (no envelope copy).
         history = history.slice(0, 50);
         const fields = { history };
         if (legacy) {
@@ -242,7 +251,7 @@ export async function recordHistory(encoded, workspaceId) {
             try { window.refreshHistoryTab?.(); window.renderHistoryUI?.(); }
             catch (e) { console.error('History refresh after save failed:', e); }
         }
-        console.log('[history] recorded entry seq', newEntry.seq, 'for workspace', workspaceId);
+        console.log('[history] recorded entry seq', entry.timestamp, 'for workspace', workspaceId);
     } catch (e) {
         console.warn('[history] cloud record failed:', e);
     }
