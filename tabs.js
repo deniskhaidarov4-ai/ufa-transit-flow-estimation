@@ -114,13 +114,26 @@ export function refreshRolesTab() {
     if (!allowed && _activeTab === 'roles') activateTab('map');
 }
 
-// History is the workspace owner's tool only (spec: "who changed what" for the
-// owner). Unlike Roles there is no overwatch/admin seat here: restore replaces
-// the whole workspace, so it stays with the one account that owns it. The local
-// dev backend user is the owner, so the tab shows there too.
+// History tab visibility follows the same rule as the Roles tab:
+// - App owner (global) sees History for any workspace
+// - Overwatch (global) sees History for any workspace
+// - Workspace owner sees History for their workspace
+// - Planner (global) sees History for workspaces they own
 export function historyTabAllowed() {
     if (!state || state.isViewingShared) return false;
-    return state.currentUserRole === 'owner';
+    // App owner sees it for any workspace
+    if (state.globalRole === 'app_owner') return true;
+    // Overwatch sees it for any workspace
+    if (state.currentUserRole === 'overwatch') return true;
+    // Workspace owner sees it
+    if (state.currentUserRole === 'owner') return true;
+    // Planner sees it for workspaces they own
+    if (state.globalRole === 'planner'
+        && state.activeWorkspaceId
+        && state.currentWorkspaceOwnerId === state.currentUserId) {
+        return true;
+    }
+    return false;
 }
 
 export function refreshHistoryTab() {
