@@ -1641,28 +1641,37 @@ const _routeWindowCache = new Map();
 const ROUTE_WINDOW_CACHE_LIMIT = 4;
 
 function perRouteForWindow(id) {
-    const sig = `${computeAllocationSig()}|window=${id}`;
+    // Resolve the window first: its bounds and label are part of what the cached
+    // solve was computed FROM. computeAllocationSig already carries the bounds
+    // (periodSignature's id@from-to), but the label travelled in the cached
+    // entry alone, so a relabel would have served the old name. The demand
+    // lookup itself is cached upstream, so resolving here costs no solve.
+    let period = null;
+    if (id !== 'daily' && isDemandModelEnabled()) {
+        const demand = getDemandPlaceOD({ places: computePlaces() });
+        period = demand.ready && Array.isArray(demand.periods)
+            ? demand.periods.find(p => p.id === id) : null;
+    }
+    const windowKey = id === 'daily'
+        ? 'daily'
+        : period ? `${id}@${period.from}-${period.to}:${period.label || id}` : id;
+    const sig = `${computeAllocationSig()}|window=${windowKey}`;
     const hit = _routeWindowCache.get(sig);
     if (hit) return hit;
     let solved = null;
     if (id === 'daily') {
         solved = { perRoute: computeAllAllocations(null, { ignorePeriod: true }).perRoute, label: null };
-    } else if (isDemandModelEnabled()) {
-        const demand = getDemandPlaceOD({ places: computePlaces() });
-        const period = demand.ready && Array.isArray(demand.periods)
-            ? demand.periods.find(p => p.id === id) : null;
-        if (period) {
-            const fromMin = Number(period.from);
-            const toMin = Number(period.to);
-            const lengthMin = Number.isFinite(fromMin) && Number.isFinite(toMin)
-                ? (((toMin - fromMin) % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY || MINUTES_PER_DAY
-                : MINUTES_PER_DAY;
-            const waitWindow = Number.isFinite(fromMin) ? { startMin: fromMin, lengthMin } : null;
-            solved = {
-                perRoute: computeAllAllocations(period.matrix, { waitWindow }).perRoute,
-                label: period.label || id
-            };
-        }
+    } else if (period) {
+        const fromMin = Number(period.from);
+        const toMin = Number(period.to);
+        const lengthMin = Number.isFinite(fromMin) && Number.isFinite(toMin)
+            ? (((toMin - fromMin) % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY || MINUTES_PER_DAY
+            : MINUTES_PER_DAY;
+        const waitWindow = Number.isFinite(fromMin) ? { startMin: fromMin, lengthMin } : null;
+        solved = {
+            perRoute: computeAllAllocations(period.matrix, { waitWindow }).perRoute,
+            label: period.label || id
+        };
     }
     if (!solved) return null;
     if (_routeWindowCache.size >= ROUTE_WINDOW_CACHE_LIMIT) _routeWindowCache.clear();

@@ -116,7 +116,7 @@ import { vehicleCapacities, levelBands, assessLoad, loadLevel, maxReachableLevel
 import { perDepartureLoads, departureWeights, windowCapacity, displayDeparture,
          ARRIVAL_ASSUMPTION, REASSIGNMENT_NOTE } from './capacityLoads.js';
 import { buildRouteCapacity, stopClockOffsets } from './routeCapacity.js';
-import { computeAllAllocations } from './allocation.js';
+import { computeAllAllocations, computeRouteOD, computeRouteODInPeriod } from './allocation.js';
 import { computePlaces } from './places.js';
 import { SLOT_MINUTES, SLOTS_PER_DAY, DEFAULT_FLAT_WINDOW, MAX_BLOCKS_PER_DIRECTION,
          timeToMinutes, minutesToTime, snapMinutes, slotOf, flatBlocks, normalizeBlocks,
@@ -837,6 +837,40 @@ check('capacity', 'a window\'s riders become a head count per departure, and the
             const basicRoute = basic.perRoute['Op||A'];
             assert(basicRoute && basicRoute.totalBoardings > 0,
                 `a Basic route must reach allocation with its cycle-derived departures: ${JSON.stringify(basicRoute || null)}`);
+
+            // A named window's daily solve is the active daily solve (2026-12-13): the chart asks
+            // for 'daily' while the selector sits on a period, which takes the window cache path —
+            // computeAllAllocations(null, { ignorePeriod: true }) — instead of the active path.
+            // The two must agree to the last rider, or a chart can disagree with the panel it sits
+            // beside. Population is set so the raw matrix actually carries flow (0 = 0 proves nothing).
+            state.stopDatabase = {
+                a1: { id: 'a1', lat: 54.7, lon: 55.95, name: 'a1', population: 5000, pois_attraction_office: 10 },
+                a2: { id: 'a2', lat: 54.75, lon: 55.95, name: 'a2', population: 5000, pois_attraction_office: 100 }
+            };
+            state.operators = {
+                Op: { visible: true, routes: {
+                    A: mkRoute('a1', 'a2', 'big', [0, 600])
+                } }
+            };
+            state.vehicleLibrary = [{ id: 'big', name: 'Big', seated: 100, capacity: 100 }];
+            state.placeCache = null;
+            state.rawODCache = null;
+            state.allocatedCache = null;
+            state.period = 'am';
+            const odWindow = computeRouteODInPeriod('Op', 'A', 'daily');
+            state.period = 'daily';
+            const odActive = computeRouteOD('Op', 'A');
+            const odFast = computeRouteODInPeriod('Op', 'A', 'daily');
+            assert(odActive.totalBoardingsFloat > 0,
+                `the fixture must carry flow or the equality below proves nothing: ${odActive.totalBoardingsFloat}`);
+            assert(close(odWindow.totalBoardingsFloat, odActive.totalBoardingsFloat),
+                `window-cached daily ${odWindow.totalBoardingsFloat} != active daily ${odActive.totalBoardingsFloat}`);
+            assert(close(odFast.totalBoardingsFloat, odActive.totalBoardingsFloat),
+                `fast-path daily ${odFast.totalBoardingsFloat} != active daily ${odActive.totalBoardingsFloat}`);
+            assert(odWindow.windowLabel === null, 'a daily window labels itself null, never a period name');
+            const odUnknown = computeRouteODInPeriod('Op', 'A', 'no-such-period');
+            assert(odUnknown.orderedIds.length === 0 && odUnknown.windowLabel === null,
+                'an unresolvable window returns the empty shape, not a throw');
         } finally {
             Object.assign(state, saved);
         }
