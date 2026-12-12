@@ -103,6 +103,10 @@ service cloud.firestore {
           : null;
     }
 
+    function isAppOwner() {
+      return globalRoleOf() == 'app_owner' || isGlobalAdmin();
+    }
+
     // An app owner or a planner may edit every workspace WITHOUT a workspace grant.
     // That is the automatic seat the app shows as Overwatch / Editor.
     function isAutoEditor() {
@@ -141,7 +145,7 @@ service cloud.firestore {
         && (isOwner(resource.data)
             || request.resource.data.access == resource.data.access);
 
-      allow delete: if isOwner(resource.data) || isAutoEditor();
+      allow delete: if isOwner(resource.data) || isAppOwner();
 
       // 2.3.13.1: chunked workspaces. A chunk is meaningless without its
       // parent's manifest, so every chunk permission is derived from the

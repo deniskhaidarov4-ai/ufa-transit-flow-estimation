@@ -128,7 +128,8 @@ window.deleteWorkspace = async function() {
     if (!state.isFirebaseReady || !state.activeWorkspaceId) return alert("Workspace not loaded.");
     const current = state.allMyWorkspaces.find(w => w.id === state.activeWorkspaceId);
     if (!current) return alert("Workspace not found.");
-    if (current.role !== 'owner' && current.role !== 'overwatch') return alert("Only the workspace owner or overwatch can delete it.");
+    const canAppOwnerDelete = state.globalRole === 'app_owner' || state.isGlobalAdmin;
+    if (current.role !== 'owner' && !canAppOwnerDelete) return alert("Only the workspace owner can delete it.");
     if (!confirm(`Delete workspace "${current.name}"? This cannot be undone.`)) return;
     const deletedId = state.activeWorkspaceId;
     try {
