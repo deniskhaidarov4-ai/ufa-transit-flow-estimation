@@ -22,7 +22,7 @@ import { computeEffectiveGrids } from './baseline.js';
 import { buildWorkspacePayload } from './workspacePayload.js';
 import {
     encodeWorkspaceData, decodeWorkspaceData, encodeWorkspaceForStorage,
-    decodeChunkedWorkspace, isChunkedManifest, chunkedStoredBytes, byteLength
+    decodeChunkedWorkspace, isChunkedManifest, chunkedStoredBytes, byteLength, workspaceDocumentPatch
 } from './workspaceCodec.js';
 import { updateStorageMeter } from './storageMeter.js';
 import { readPendingDutyRules, clearPendingDutyRules } from './pendingDutyRules.js';
@@ -100,9 +100,14 @@ function removeChunkKeys(id, fromSeq) {
 export async function writeWorkspaceRecord(id, encoded, meta) {
     const store = readStore();
     const previousChunks = store[id]?.manifest?.chunkCount || 0;
+    // Same patch rule as the cloud backend: keep every field this writer does not
+    // know (the roles map included) and delete only the other payload field.
+    const patch = workspaceDocumentPatch(encoded, meta);
+    const merged = { ...(store[id] || {}), ...patch.fields };
+    for (const field of patch.deleteFields) delete merged[field];
 
     if (encoded.mode !== 'chunks') {
-        store[id] = { ...meta, data: encoded.envelope };
+        store[id] = merged;
         writeStore(store);
         if (previousChunks > 0) removeChunkKeys(id, 0);
         return { mode: 'single' };
@@ -112,7 +117,7 @@ export async function writeWorkspaceRecord(id, encoded, meta) {
     // Keep the old manifest readable until the new parts are all in place.
     localStorage.removeItem(manifestKey);
     for (const { seq, part } of encoded.parts) localStorage.setItem(chunkKey(id, seq), part);
-    store[id] = { ...meta, manifest: encoded.manifest };
+    store[id] = merged;
     writeStore(store);
     if (previousChunks > encoded.parts.length) removeChunkKeys(id, encoded.parts.length);
     return { mode: 'chunks', chunkCount: encoded.parts.length };

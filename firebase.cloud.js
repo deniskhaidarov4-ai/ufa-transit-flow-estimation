@@ -6,14 +6,14 @@ import { computeEffectiveGrids } from './baseline.js';
 import {
     encodeWorkspaceData, decodeWorkspaceData, encodeWorkspaceForStorage,
     decodeChunkedWorkspace, isChunkedManifest, chunkedStoredBytes,
-    byteLength, FIRESTORE_DOC_LIMIT, SHARD_THRESHOLD_BYTES
+    byteLength, FIRESTORE_DOC_LIMIT, SHARD_THRESHOLD_BYTES, workspaceDocumentPatch
 } from './workspaceCodec.js';
 import { updateStorageMeter } from './storageMeter.js';
 import { readPendingDutyRules, clearPendingDutyRules } from './pendingDutyRules.js';
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, signInWithEmailAndPassword, signInAnonymously, onAuthStateChanged, signOut, setPersistence, browserLocalPersistence } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { getFirestore, doc, setDoc, getDoc, getDocs, collection, query, where, updateDoc, onSnapshot, deleteDoc, writeBatch } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { getFirestore, doc, setDoc, getDoc, getDocs, collection, query, where, updateDoc, onSnapshot, deleteDoc, writeBatch, deleteField } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 // v2.3.11.5: config moved to firebaseProject.js and selected by hostname, so a
 // dev host talks to the dev project and only the production host talks to prod.
@@ -602,12 +602,24 @@ async function deleteChunksFrom(id, firstSeq) {
  * encodeWorkspaceForStorage() so the same bytes, hash and split are used by
  * every backend and by the harness.
  */
+// A save MERGES the document: the fields a writer does not know (the roles
+// `access` map, a field a later build adds) are kept, and only the payload field
+// the other shape leaves behind is deleted. A whole-document write here deleted
+// the roles map on every scenario save, because scenarios.js passes only
+// ownerId/editors/name.
+function documentWriteFields(patch) {
+    const data = { ...patch.fields };
+    for (const field of patch.deleteFields) data[field] = deleteField();
+    return data;
+}
+
 export async function writeWorkspaceRecord(id, encoded, meta) {
     const docRef = doc(db, 'workspaces', id);
     const previousChunks = state._chunkCount || 0;
+    const fields = documentWriteFields(workspaceDocumentPatch(encoded, meta));
 
     if (encoded.mode !== 'chunks') {
-        await setDoc(docRef, { ...meta, data: encoded.envelope });
+        await setDoc(docRef, fields, { merge: true });
         state._chunkCount = 0;
         if (previousChunks > 0) {
             try { await deleteChunksFrom(id, 0); }
@@ -620,13 +632,13 @@ export async function writeWorkspaceRecord(id, encoded, meta) {
         for (const { seq, part } of encoded.parts) {
             await setDoc(doc(db, 'workspaces', id, 'chunks', String(seq)), { seq, part });
         }
-        await setDoc(docRef, { ...meta, manifest: encoded.manifest });
+        await setDoc(docRef, fields, { merge: true });
     } else {
         const batch = writeBatch(db);
         for (const { seq, part } of encoded.parts) {
             batch.set(doc(db, 'workspaces', id, 'chunks', String(seq)), { seq, part });
         }
-        batch.set(docRef, { ...meta, manifest: encoded.manifest });
+        batch.set(docRef, fields, { merge: true });
         await batch.commit();
     }
 

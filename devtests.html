@@ -102,7 +102,7 @@ import { logitShares, proportionalShares, stopPairCosts, timePenalisedShares } f
 import { cellSkew, tourFlows, partnerZoneFlows, partnerCellColour } from './desireLines.js';
 import { placeRole, placeTileColour, nearestPlaceIndex, buildPlacePartition, placeRoleCounts, placeTradeFlows, placePopupHtml, PLACE_ROLE_RGB, SKEW_TOLERANCE } from './placesLayer.js';
 import { anchorPeakMinutes, meanTourLengthKm, calibrationReport } from './calibration.js';
-import { encodeWorkspaceData, decodeWorkspaceData, encodeWorkspaceForStorage, decodeChunkedWorkspace, isChunkedManifest, sha256Hex, byteLength, describeStorageUsage, FIRESTORE_DOC_LIMIT, FIRESTORE_SAFE_BYTES, SHARD_THRESHOLD_BYTES, DEFAULT_CHUNK_CHARS } from './workspaceCodec.js';
+import { encodeWorkspaceData, decodeWorkspaceData, encodeWorkspaceForStorage, decodeChunkedWorkspace, isChunkedManifest, sha256Hex, byteLength, describeStorageUsage, workspaceDocumentPatch, FIRESTORE_DOC_LIMIT, FIRESTORE_SAFE_BYTES, SHARD_THRESHOLD_BYTES, DEFAULT_CHUNK_CHARS } from './workspaceCodec.js';
 import { escapeHtml } from './utils.js';
 import { updateStorageMeter } from './storageMeter.js';
 import { rememberDutyRules, readPendingDutyRules, clearPendingDutyRules } from './pendingDutyRules.js';
@@ -4338,6 +4338,45 @@ async function codecSuites() {
         assert(describeStorageUsage(800000, { mode: 'chunks', chunks: 1 }).percent < 100,
             'a single chunk slightly over 700 KB must not read as 100% of the cap');
         return `${big.label} ok · ${many.chunks} chunks warn`;
+    });
+
+    // A scenario save knows only ownerId, editors and name. It must PATCH the
+    // workspace document, not replace it: a whole-document write there deleted the
+    // roles `access` map (and would delete any field a later build adds). Both
+    // backends send workspaceDocumentPatch() with merge semantics.
+    check('storage', 'a workspace save patches the document and keeps the roles map', () => {
+        const scenarioMeta = { ownerId: 'owner-uid', editors: ['editor@example.com'], name: 'Workspace' };
+        const stored = {
+            ownerId: 'owner-uid',
+            editors: ['editor@example.com'],
+            access: { 'editor@example.com': 'viewer', 'planner-uid': 'planner' },
+            name: 'Workspace',
+            manifest: { encoding: 'gzip+base64+chunks', chunkCount: 2 },
+            laterField: 'kept'
+        };
+        // The backend's merge, in one place: fields written, the other payload removed, the rest kept.
+        const applied = (patch) => {
+            const next = { ...stored, ...patch.fields };
+            for (const field of patch.deleteFields) delete next[field];
+            return next;
+        };
+        const single = workspaceDocumentPatch({ mode: 'single', envelope: 'E' }, scenarioMeta);
+        assert(single.merge === true, 'a save must ask Firestore to merge, not replace');
+        assert(single.deleteFields.length === 1 && single.deleteFields[0] === 'manifest',
+            `a one-document save must remove only the manifest, got ${JSON.stringify(single.deleteFields)}`);
+        const afterSingle = applied(single);
+        assert(JSON.stringify(afterSingle.access) === JSON.stringify(stored.access),
+            `the roles map was lost: ${JSON.stringify(afterSingle.access)}`);
+        assert(afterSingle.data === 'E' && !('manifest' in afterSingle), 'the payload did not switch to one document');
+        assert(afterSingle.laterField === 'kept', 'a document field the writer does not know was dropped');
+
+        const chunked = workspaceDocumentPatch({ mode: 'chunks', manifest: { encoding: 'gzip+base64+chunks', chunkCount: 3 } }, scenarioMeta);
+        assert(chunked.deleteFields.length === 1 && chunked.deleteFields[0] === 'data',
+            `a chunked save must remove only the old data field, got ${JSON.stringify(chunked.deleteFields)}`);
+        const afterChunks = applied(chunked);
+        assert(JSON.stringify(afterChunks.access) === JSON.stringify(stored.access), 'the roles map was lost on a chunked save');
+        assert(afterChunks.manifest.chunkCount === 3 && !('data' in afterChunks), 'the payload did not switch to chunks');
+        return 'merge keeps access + unknown fields; only the stale data/manifest field is deleted';
     });
 
     // ── Chunked storage (2.3.13.1) ──────────────────────────────

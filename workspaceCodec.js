@@ -184,6 +184,27 @@ export async function encodeWorkspaceForStorage(payloadStr, schemaVersion, opts 
     };
 }
 
+/**
+ * What a save writes onto the workspace DOCUMENT.
+ *
+ * The payload (`data` or `manifest`) belongs to this save, but the rest of the
+ * document — ownerId, editors, name and the roles `access` map — belongs to the
+ * workspace, not to the caller. A scenario save knows only three of those fields
+ * (scenarios.js workspaceMeta), and a whole-document setDoc there deleted the
+ * roles map. So every backend sends this patch with MERGE semantics and removes
+ * only the payload field the other shape leaves behind. A field no writer knows
+ * is therefore kept instead of silently deleted.
+ */
+export function workspaceDocumentPatch(encoded, meta = {}) {
+    const fields = { ...(meta && typeof meta === 'object' ? meta : {}) };
+    if (encoded && encoded.mode === 'chunks') {
+        fields.manifest = encoded.manifest;
+        return { fields, deleteFields: ['data'], merge: true };
+    }
+    fields.data = encoded ? encoded.envelope : null;
+    return { fields, deleteFields: ['manifest'], merge: true };
+}
+
 /** Bytes actually stored: the manifest document plus every chunk part. */
 export function chunkedStoredBytes(manifest, parts) {
     return byteLength(JSON.stringify(manifest))
