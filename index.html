@@ -185,7 +185,7 @@
     <div id="sidebar">
         <div id="userStatusBar" style="display: none;">
             <span>☁️ Cloud Synced</span>
-            <span id="globalRoleDisplay" style="margin-left: 8px; font-weight: bold;">—</span>
+            
             <div style="display: flex; gap: 5px;">
                 <button id="globalLockBtn" title="Lock Entire Workspace">🔓 Lock All</button>
                 <button id="shareBtn" title="Copy Share Link">🔗 Share</button>
@@ -199,7 +199,7 @@
              even when the editor status bar above is hidden in read-only mode. -->
         <div id="sessionBar" style="display: none;">
             <span id="sessionIdentity">👤 Viewer</span>
-            <span id="workspaceRoleDisplay" style="margin-left: 8px; font-weight: bold;">—</span>
+            <span id="globalRoleDisplay" style="margin-left: 8px; font-weight: bold; color: var(--role-color);">—</span>
             <div style="display: flex; gap: 6px;">
                 <button id="sessionLoginBtn" style="display: none;" title="Switch to an email account">Log In</button>
                 <button id="logoutBtn">Log Out</button>
@@ -221,6 +221,7 @@
 
         <div class="workspace-selector">
             <span style="font-weight: bold;">Workspace:</span>
+            <span id="workspaceRoleDisplay" style="margin-left: 8px; font-weight: bold; color: var(--role-color);">—</span>
             <select id="workspaceSelect"></select>
             <button id="renameWorkspaceBtn" class="action-btn secondary" title="Rename workspace">✏️</button>
             <button id="forkWorkspaceBtn" class="action-btn secondary" title="Fork current workspace into a new one">📋</button>

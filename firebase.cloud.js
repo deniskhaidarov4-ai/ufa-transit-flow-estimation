@@ -460,6 +460,11 @@ export function initAuth() {
                 const roleLabels = { owner: 'Workspace owner (green)', editor: 'Editor (blue)', overwatch: 'Overwatch (red)', viewer: 'Viewer (gray)' };
                 workspaceRoleDisplay.innerText = roleLabels[state.currentUserRole] || '—';
             }
+            const globalRoleDisplay = document.getElementById('globalRoleDisplay');
+            if (globalRoleDisplay) {
+                const globalRoleLabels = { app_owner: 'App owner (green)', planner: 'Planner (red)', collector: 'Data collector (blue)' };
+                globalRoleDisplay.innerText = globalRoleLabels[state.globalRole] || '—';
+            }
             const sessionLoginBtn = document.getElementById('sessionLoginBtn');
             if (sessionLoginBtn) sessionLoginBtn.style.display = user.isAnonymous ? 'inline-block' : 'none';
             document.getElementById('userStatusBar').style.display = 'flex';
