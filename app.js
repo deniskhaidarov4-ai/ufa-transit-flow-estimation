@@ -10,7 +10,7 @@ import { renderRolesUsers } from './rolesUsers.js';
 import { getNetworkSummary, getProposedMaximalDemand } from './allocation.js';
 import { loadPopulationGrid } from './grid.js';
 import { loadBaselineGrid, computeEffectiveGrids } from './baseline.js';
-import { initAuth, saveState, flushSave, loadWorkspaceList } from './firebase.js';
+import { initAuth, saveState, flushSave, loadWorkspaceList, writeWorkspaceRoles } from './firebase.js';
 import { updateUI, syncSlidersToDOM, populateGlobalCalibration, updateCalibSummary, toggleSection } from './ui.js';
 import { openMatrixModal } from './matrix.js';
 import './diagnostics.js';
@@ -816,6 +816,7 @@ updateUI();
 // 2.4.7: wire the tab shell after the map and the panels exist. Only the Map tab paints now;
 // Answers/Diagnostics/Report compute when their tab is first opened.
 window.renderRolesUsers = renderRolesUsers;
+window.writeWorkspaceRoles = writeWorkspaceRoles;
 window.refreshRolesTab = refreshRolesTab;
 initTabs();
 try { initPeriodSelector(); } catch (e) { console.error('Period selector failed to start:', e); }

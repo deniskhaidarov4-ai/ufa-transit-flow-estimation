@@ -67,6 +67,20 @@ export async function deleteWorkspaceDoc(id) {
     removeChunkKeys(id, 0);
 }
 
+// Same role write as the cloud backend, on the local store: the Roles panel saves
+// its change at once instead of waiting for a workspace autosave.
+export async function writeWorkspaceRoles(id, access, editors) {
+    const store = readStore();
+    if (!store[id]) return false;
+    store[id] = {
+        ...store[id],
+        access: (access && typeof access === 'object' && !Array.isArray(access)) ? access : {},
+        editors: Array.isArray(editors) ? editors : []
+    };
+    writeStore(store);
+    return true;
+}
+
 // ── chunk sharding (2.3.13.1) ────────────────────────────────────
 // A mirror of the cloud layout, one localStorage key per "document":
 //   dev_workspaces[id] = { ownerId, editors, name, manifest | data }

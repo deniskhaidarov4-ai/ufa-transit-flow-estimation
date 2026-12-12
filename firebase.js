@@ -43,6 +43,7 @@ export const db = pick().db;
 export function fetchGlobalConfig() { return pick().fetchGlobalConfig(); }
 export function saveGlobalConfigToDb(mirrors) { return pick().saveGlobalConfigToDb(mirrors); }
 export function buildWorkspacePayload() { return pick().buildWorkspacePayload(); }
+export function writeWorkspaceRoles(id, access, editors) { return pick().writeWorkspaceRoles(id, access, editors); }
 export function saveState(force = false) { return pick().saveState(force); }
 export function flushSave() { return pick().flushSave(); }
 export function setupRealtimeListener() { return pick().setupRealtimeListener(); }

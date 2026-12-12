@@ -6,6 +6,34 @@ import { state } from './state.js';
 
 const ROLES = ['owner', 'planner', 'editor', 'viewer'];
 
+// Result of the last role write, shown in the panel. Kept outside the render so a
+// snapshot that repaints the table cannot swallow the message.
+let _status = '';
+
+// Write the roles as soon as they change. "Add" used to change only the screen, so
+// an owner who added a user and closed the tab had granted nothing — and the invited
+// account stayed a viewer.
+async function persistRoles() {
+    syncEditors();
+    if (!state.activeWorkspaceId || typeof window.writeWorkspaceRoles !== 'function') {
+        _status = 'Not saved: no workspace is open.';
+        renderRolesUsers();
+        return false;
+    }
+    try {
+        await window.writeWorkspaceRoles(state.activeWorkspaceId, state.currentWorkspaceAccess, state.currentWorkspaceEditors);
+        _status = 'Saved.';
+        renderRolesUsers();
+        return true;
+    } catch (e) {
+        // Say the write failed. "Saved." over a denied write is how the role silently
+        // stayed a viewer.
+        _status = 'Not saved: ' + (e && e.message ? e.message : e);
+        renderRolesUsers();
+        return false;
+    }
+}
+
 function accessMap() {
     if (!state.currentWorkspaceAccess || typeof state.currentWorkspaceAccess !== 'object' || Array.isArray(state.currentWorkspaceAccess)) {
         state.currentWorkspaceAccess = {};
@@ -39,6 +67,9 @@ function escapeHtml(s) {
 export function renderRolesUsers() {
     const host = document.getElementById('rolesUsersHost');
     if (!host) return;
+    // A repaint must not erase an email the owner is still typing.
+    const draftKey = host.querySelector('#ruNewKey')?.value || '';
+    const draftRole = host.querySelector('#ruNewRole')?.value || 'viewer';
     const isOwner = state.currentUserRole === 'owner' && !state.isViewingShared;
     if (!isOwner) {
         host.innerHTML = '<div class="view-note">Roles & Users is available to the workspace owner only.</div>';
@@ -76,24 +107,26 @@ export function renderRolesUsers() {
             </div>
             <div style="margin-top:10px;">
                 <button class="mini-btn" id="ruSaveBtn">Save roles</button>
-                <span id="ruStatus" class="view-note"></span>
+                <span id="ruStatus" class="view-note">${escapeHtml(_status)}</span>
             </div>
         </div>
     `;
 
+    const keyInput = host.querySelector('#ruNewKey');
+    if (keyInput) keyInput.value = draftKey;
+    const roleInput = host.querySelector('#ruNewRole');
+    if (roleInput) roleInput.value = draftRole;
+
     host.querySelectorAll('.ru-role').forEach((sel) => {
         sel.addEventListener('change', (e) => {
-            const key = e.target.dataset.key;
-            accessMap()[key] = e.target.value;
-            syncEditors();
+            accessMap()[e.target.dataset.key] = e.target.value;
+            persistRoles();
         });
     });
     host.querySelectorAll('.ru-remove').forEach((btn) => {
         btn.addEventListener('click', (e) => {
-            const key = e.target.dataset.key;
-            delete accessMap()[key];
-            syncEditors();
-            renderRolesUsers();
+            delete accessMap()[e.target.dataset.key];
+            persistRoles();
         });
     });
     const addBtn = host.querySelector('#ruAddBtn');
@@ -101,19 +134,18 @@ export function renderRolesUsers() {
         addBtn.addEventListener('click', () => {
             const key = (host.querySelector('#ruNewKey')?.value || '').trim();
             const role = host.querySelector('#ruNewRole')?.value || 'viewer';
-            if (!key) return;
-            accessMap()[key] = role;
-            syncEditors();
-            renderRolesUsers();
+            if (!key) { _status = 'Type an email or uid first.'; renderRolesUsers(); return; }
+            if (key.includes('@') && key !== key.toLowerCase()) {
+                // Firebase gives back the address as typed, but one stray capital is the
+                // usual reason a grant never matches. Store the lower-case form.
+                accessMap()[key.toLowerCase()] = role;
+            } else {
+                accessMap()[key] = role;
+            }
+            // Clear the draft only when the add succeeds; a failed write keeps the text.
+            persistRoles().then((ok) => { if (ok) { const input = document.getElementById('ruNewKey'); if (input) input.value = ''; _status = 'Saved.'; } });
         });
     }
     const saveBtn = host.querySelector('#ruSaveBtn');
-    if (saveBtn) {
-        saveBtn.addEventListener('click', () => {
-            syncEditors();
-            if (typeof window.saveState === 'function') window.saveState();
-            const st = host.querySelector('#ruStatus');
-            if (st) st.textContent = 'Saved.';
-        });
-    }
+    if (saveBtn) saveBtn.addEventListener('click', () => { persistRoles(); });
 }

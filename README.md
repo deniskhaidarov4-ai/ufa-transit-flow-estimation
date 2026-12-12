@@ -92,6 +92,10 @@ acceptance gates. Read it before changing anything that produces a number a plan
   this workspace, not the project's Firebase accounts: an account that is not listed can
   open a shared link but stays a read-only viewer. A grant that exists only in the older
   `editors` list is shown as an `editor` row, so a save cannot drop it.
+- **A role change saves at once.** Add, Remove and a role change write `access`/`editors` to the
+  workspace document immediately and the panel says `Saved.` or `Not saved: <reason>`; there is
+  nothing to remember to press. Email matching ignores case. A shared link shows the workspace's
+  own name, and a guest sees that it is a guest and is offered Log In.
 - CSV export is gated by that per-workspace role: viewers (including anonymous/guest
   sessions) cannot export; owner, planner and editor accounts can.
 - Roles are exposed as `state.currentUserRole` (`owner`, `planner`, `editor`, `viewer`).

@@ -207,12 +207,19 @@ export function setupRealtimeListener() {
             // fields are the legacy source; an optional `access` map (keyed by uid
             // or email) overrides when present.
             const accessMap = (docData.access && typeof docData.access === 'object' && !Array.isArray(docData.access)) ? docData.access : null;
-            const accessRole = accessMap
-                ? (accessMap[state.currentUserId] || (state.currentUserEmail ? accessMap[state.currentUserEmail] : null))
+            // Email matching ignores case: the address Firebase hands back is the one typed
+            // at sign-up, and one capital in a grant used to leave that account a viewer.
+            const email = state.currentUserEmail ? String(state.currentUserEmail).toLowerCase() : null;
+            const accessByEmail = accessMap && email
+                ? (accessMap[email] || Object.keys(accessMap).find(k => k.toLowerCase() === email) && accessMap[Object.keys(accessMap).find(k => k.toLowerCase() === email)])
                 : null;
+            const accessRole = accessMap
+                ? (accessMap[state.currentUserId] || accessByEmail)
+                : null;
+            const editorEmails = state.currentWorkspaceEditors.map(e => String(e).toLowerCase());
             let workspaceRole = 'viewer';
             if (docData.ownerId === state.currentUserId || accessRole === 'owner') workspaceRole = 'owner';
-            else if (state.currentWorkspaceEditors.includes(state.currentUserEmail)
+            else if ((email && editorEmails.includes(email))
                      || accessRole === 'editor' || accessRole === 'planner') {
                 workspaceRole = accessRole === 'planner' ? 'planner' : 'editor';
             } else if (accessRole === 'viewer') {
@@ -236,7 +243,14 @@ export function setupRealtimeListener() {
             const banner = document.getElementById('shareStatusBanner');
             if (banner) {
                 banner.style.display = canEdit ? 'none' : 'block';
-                if (!canEdit) { banner.className = ''; banner.innerText = '👁️ Read-Only View'; }
+                if (!canEdit) {
+                    banner.className = '';
+                    // A guest signs in anonymously, so it never sees a role for its own
+                    // account and lands here. Say that, and say what to do about it.
+                    banner.innerText = state.currentUserEmail
+                        ? '👁️ Read-Only View'
+                        : '👁️ Read-Only — you are a guest. Click Log In if the owner gave your account a role.';
+                }
             }
             if (typeof window.refreshTableCsvExport === 'function') window.refreshTableCsvExport();
             
@@ -298,6 +312,19 @@ export function setupRealtimeListener() {
             pendingRules = readPendingDutyRules(state.activeWorkspaceId);
             if (pendingRules) parsed.dutyRules = pendingRules;
             const result = applyHydratedWorkspace(parsed);
+            // The dropdown was built before the document arrived. Show the document's own
+            // name for the open workspace and keep its role in step with the snapshot.
+            const listEntry = state.allMyWorkspaces.find(w => w.id === state.activeWorkspaceId);
+            const docName = (typeof docData.name === 'string' && docData.name) || parsed.workspaceName;
+            if (listEntry) {
+                listEntry.role = workspaceRole;
+                if (docName && listEntry.name !== docName) {
+                    listEntry.name = docName;
+                    const option = [...(document.getElementById('workspaceSelect')?.options || [])]
+                        .find(o => o.value === listEntry.id);
+                    if (option) option.innerText = docName;
+                }
+            }
             // applyHydratedWorkspace set isHydrated = true; grids are still
             // stale until the async compute finishes, so re-block here.
             state.isHydrated = false;
@@ -532,7 +559,15 @@ export async function loadWorkspaceList() {
         }
 
         if (workspaceUrlId && !state.allMyWorkspaces.find(w => w.id === workspaceUrlId)) {
-            state.allMyWorkspaces.push({ id: workspaceUrlId, name: "Shared Workspace", role: 'viewer' });
+            // A shared link opens a workspace the list does not know yet. Read its name
+            // from the document: "Shared Workspace" hid the real title from every invitee
+            // whose grant is not in `editors` (a viewer, or a role added a moment ago).
+            let sharedName = 'Shared workspace';
+            try {
+                const sharedSnap = await getDoc(doc(db, "workspaces", workspaceUrlId));
+                if (sharedSnap.exists()) sharedName = await workspaceNameOf(sharedSnap.data());
+            } catch (e) { console.warn('Could not read the shared workspace name:', e); }
+            state.allMyWorkspaces.push({ id: workspaceUrlId, name: sharedName, role: 'viewer' });
         }
 
         select.innerHTML = "";
@@ -577,6 +612,16 @@ export function getWorkspaceDoc(id) {
 
 export function setWorkspaceDoc(id, data) {
     return setDoc(doc(db, "workspaces", id), data);
+}
+
+// The Roles panel writes its own change at once. Waiting for the whole workspace to
+// autosave made "Add" look saved while nothing had been written, so an invited user
+// stayed a viewer. This is a merge write of the two role fields and nothing else.
+export async function writeWorkspaceRoles(id, access, editors) {
+    await setDoc(doc(db, "workspaces", id), {
+        access: (access && typeof access === 'object' && !Array.isArray(access)) ? access : {},
+        editors: Array.isArray(editors) ? editors : []
+    }, { merge: true });
 }
 
 // ─────────────────────────────────────────────────────────────────
