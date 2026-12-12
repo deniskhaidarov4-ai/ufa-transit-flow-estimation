@@ -70,7 +70,7 @@ export const SUBVIEWS = {
     stops: ['overview', 'schedules'],
     vehicles: ['models', 'fleet'],
     places: ['clusters', 'coverage'],
-    stats: ['pivot', 'report', 'demand', 'charts'],
+    stats: ['pivot', 'report', 'demand'],
     calibration: ['model', 'ridership', 'loads'],
     demandDistribution: ['timing', 'days']
 };
