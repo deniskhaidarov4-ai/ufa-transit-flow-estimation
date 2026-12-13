@@ -14,6 +14,10 @@ export const BUNDLE_OFFSET_PX = 7;
 export const GEO_BUNDLE_OFFSET_PX = 4.5;
 export const METRO_MIN_STEP_PX = 36;
 export const METRO_GRID_PX = 6;
+// Spacing between route bands inside a shared corridor drawn as lanes, and
+// the band width itself (spacing wider than the band leaves a thin white gap)
+export const METRO_LANE_PX = 7;
+export const METRO_LANE_W_PX = 5.5;
 export const SEGMENT_CLEARANCE_PX = 18;
 export const RUN_CARDINAL_SNAP_DEG = 0;
 export const METRO_ABSORB_MAX_KM = 0.250;
@@ -238,6 +242,7 @@ function baseOptions(options = {}) {
         deLoop: !!options.deLoop,
         collapse: !!options.collapse,
         hubStopId: options.hubStopId || null,
+        corridorStyle: options.corridorStyle === 'lanes' ? 'lanes' : 'candy',
     };
 }
 function fontAttrs(o) {
@@ -447,13 +452,22 @@ function stopGroup(node, o, extra = '') {
     let s = `<g class="scheme-stop" data-node-key="${esc(node.key)}" data-stop-id="${esc(node.stopId || '')}" data-stop-ids="${esc((node.stopIds || [node.stopId || '']).join(','))}">`;
     if (manual.highlight || node.highlight) s += `<circle cx="${num(node.x)}" cy="${num(node.y)}" r="${num(r + 7)}" fill="none" stroke="#e03131" stroke-width="2.5"/>`;
     const fill = esc(node.fill || '#fff');
-    if (node.bundleSpan && node.bundleSpan > 0 && !node.isEnd && !node.isHub && o.showMarks.interchange) {
+    const merged = node.bundleSpan && node.bundleSpan > 0 && !node.isEnd && !node.isHub && o.showMarks.interchange;
+    if (merged) {
+        // A merge point is a capsule across the corridor with one coloured dot
+        // per route. It replaces the circle: the colours are the markings.
         const len = node.bundleSpan;
-        const th = Math.max(10, (node.radius || 5) * 2);
+        const th = node.bundleThickness || Math.max(10, (node.radius || 5) * 2);
         const ang = ((Number(node.bundleAngleDeg) || 0) % 360 + 360) % 360;
-        s += `<g transform="rotate(${num(ang)} ${num(node.x)} ${num(node.y)})"><rect class="shared-station-pill" x="${num(node.x - len / 2)}" y="${num(node.y - th / 2)}" width="${num(len)}" height="${num(th)}" rx="${num(th / 2)}" fill="#ffffff" stroke="#212529" stroke-width="1.8"/></g>`;
-    }
-    if (node.isEnd && o.showMarks.ends) {
+        const cols = node.routeColors || [];
+        const gap = cols.length > 1 ? Math.min(METRO_LANE_PX, (th - 10) / (cols.length - 1)) : 0;
+        s += `<g transform="rotate(${num(ang)} ${num(node.x)} ${num(node.y)})"><rect class="shared-station-pill" x="${num(node.x - len / 2)}" y="${num(node.y - th / 2)}" width="${num(len)}" height="${num(th)}" rx="${num(th / 2)}" fill="#ffffff" stroke="#212529" stroke-width="1.8"/>`;
+        cols.forEach((col, i) => {
+            const dy = (i - (cols.length - 1) / 2) * gap;
+            s += `<circle class="merge-dot" cx="${num(node.x)}" cy="${num(node.y + dy)}" r="2.7" fill="${esc(col || '#212529')}"/>`;
+        });
+        s += `</g>`;
+    } else if (node.isEnd && o.showMarks.ends) {
         const h = r + 2.5;
         s += `<rect class="stop-end" x="${num(node.x - h)}" y="${num(node.y - h)}" width="${num(h * 2)}" height="${num(h * 2)}" rx="3" fill="${fill}" stroke="#212529" stroke-width="1.8"/>`;
     } else if (node.oneWay && o.showMarks.ticks && !node.isHub) {
@@ -1133,6 +1147,38 @@ function bearingXY(fromLL, toLL, cosLat, prevAngle = null) {
     const raw = Math.atan2(vy, vx);
     return { vx, vy, angle: prevAngle == null ? quantizeAngle(raw) : persistentAngle(raw, prevAngle), distKm: Math.hypot(vx, vy) * 111.32 };
 }
+// How wide the corridor is at a stop: every route's band plus the gaps
+function laneBundleWidth(n) {
+    const count = Math.max(2, Number(n) || 2);
+    return (count - 1) * METRO_LANE_PX + METRO_LANE_W_PX;
+}
+// One route's own band inside a shared corridor: the polyline is moved off
+// the shared centre line by `off` pixels, measured to the left of travel.
+// `reversed` puts every route on the same side whichever way it travels.
+// The run's two end points stay on their nodes, so the bands fan into the fork.
+function lanePolyline(pts, off, reversed) {
+    const src = reversed ? [...pts].reverse() : pts;
+    const n = src.length;
+    const outP = src.map((p) => ({ x: p.x, y: p.y }));
+    if (n >= 3 && off) {
+        const segN = [];
+        for (let i = 1; i < n; i++) {
+            const dx = src[i].x - src[i - 1].x, dy = src[i].y - src[i - 1].y;
+            const len = Math.hypot(dx, dy) || 1;
+            segN.push({ x: -dy / len, y: dx / len });
+        }
+        for (let i = 1; i < n - 1; i++) {
+            const a = segN[i - 1], b2 = segN[i];
+            let nx = a.x + b2.x, ny = a.y + b2.y;
+            const len = Math.hypot(nx, ny);
+            if (len < 1e-6) { nx = b2.x; ny = b2.y; }
+            else { nx /= len; ny /= len; }
+            const miter = 1 / Math.max(0.4, nx * b2.x + ny * b2.y);
+            outP[i] = { x: src[i].x + nx * off * miter, y: src[i].y + ny * off * miter };
+        }
+    }
+    return reversed ? outP.reverse() : outP;
+}
 function roundedPath(pts) {
     if (pts.length < 2) return '';
     if (pts.length === 2) return `M${num(pts[0].x)},${num(pts[0].y)}L${num(pts[1].x)},${num(pts[1].y)}`;
@@ -1178,8 +1224,12 @@ function segHitsRect(x1, y1, x2, y2, rect) {
 
 export function buildMetro(entries, ctx, options = {}) {
     const o = baseOptions(options);
+    // A topological scheme shows stops only. A waypoint is a shaping point of
+    // the drawn line: it is flagged in the data, and an imported placeholder
+    // called "Waypoint N" is one too.
+    const isWaypointRef = (r) => !!r.isWaypoint || /^waypoint\s*\d*$/i.test(String(displayName(ctx, r.id)).trim());
     const seqsOf = (e) => entrySequences(e, ctx)
-        .map((s) => ({ ...s, refs: s.refs.filter((r) => !r.isWaypoint) }))
+        .map((s) => ({ ...s, refs: s.refs.filter((r) => !isWaypointRef(r)) }))
         .filter((s) => s.refs.length > 0);
     const list = (entries || []).filter((e) => seqsOf(e).length);
     if (!list.length) return emptySvg(o, o.title || 'Топологическая схема');
@@ -1357,23 +1407,75 @@ export function buildMetro(entries, ctx, options = {}) {
         for (const [ek, set] of metroCorridors.edgeRoutes) if (set.size >= 2) sharedEdges.add(ek);
         metroCorridors = { ...metroCorridors, candy: sharedEdges };
     }
-    const segments = [];
-    let routesSvg = '';
-    for (const b of branches) {
-        const d = roundedPath(b.pts);
-        if (d) routesSvg += `<path d="${d}" fill="none" stroke="${esc(b.entry.color || '#0d6efd')}" stroke-width="4.5" stroke-linejoin="round" stroke-linecap="round"/>`;
-        const pk = pointKeys(b);
-        for (let i = 1; i < b.pts.length; i++) {
-            const p0 = b.pts[i - 1], p1 = b.pts[i];
-            const k0 = b.nodeKeys && pk[i - 1] >= 0 ? b.nodeKeys[pk[i - 1]] : null;
-            const k1 = b.nodeKeys && pk[i] >= 0 ? b.nodeKeys[pk[i]] : null;
-            const ek = !hubMode && k0 != null && k1 != null && k0 !== k1
-                ? corridorEdgeKey(String(k0), String(k1)) : null;
-            if (ek && metroCorridors.candy.has(ek)) continue;
-            segments.push({ routeKey: b.entry.key, x1: p0.x, y1: p0.y, x2: p1.x, y2: p1.y });
+    // Two corridor drawings: 'candy' (default) stripes one shared line, 'lanes'
+    // gives each route its own parallel band inside the corridor.
+    const laneMode = o.corridorStyle === 'lanes' && !!metroCorridors;
+    const laneRoutesAt = new Map();
+    if (laneMode) {
+        for (const [ek, set] of metroCorridors.edgeRoutes) {
+            if (set.size < 2) continue;
+            for (const nd of ek.split('\u0000')) {
+                laneRoutesAt.set(String(nd), Math.max(laneRoutesAt.get(String(nd)) || 0, set.size));
+            }
         }
     }
-    if (metroCorridors) {
+    const segments = [];
+    let routesSvg = '';
+    const laneSeen = new Set();
+    const drawBand = (entry, pts) => {
+        const d = roundedPath(pts);
+        if (d) routesSvg += `<path d="${d}" fill="none" stroke="${esc(entry.color || '#0d6efd')}" stroke-width="4.5" stroke-linejoin="round" stroke-linecap="round"/>`;
+        for (let i = 1; i < pts.length; i++) {
+            segments.push({ routeKey: entry.key, x1: pts[i - 1].x, y1: pts[i - 1].y, x2: pts[i].x, y2: pts[i].y });
+        }
+    };
+    for (const b of branches) {
+        // A lane-mode branch is cut where a shared corridor starts, so the
+        // corridor itself is drawn once per route, not by the plain path.
+        const laneSpans = [];
+        if (laneMode && b.nodeKeys) {
+            for (const run of candyRunsForSeq({ routeKey: b.entry.key, nodeKeys: b.nodeKeys }, metroCorridors)) {
+                const from = b.keyPathIdx ? b.keyPathIdx[run.from] : run.from;
+                const to = b.keyPathIdx ? b.keyPathIdx[run.to] : run.to;
+                if (from == null || to == null || to <= from) continue;
+                laneSpans.push({ from, to, runKeys: b.nodeKeys.slice(run.from, run.to + 1), routes: run.routes });
+            }
+        }
+        if (!laneSpans.length) {
+            const d = roundedPath(b.pts);
+            if (d) routesSvg += `<path d="${d}" fill="none" stroke="${esc(b.entry.color || '#0d6efd')}" stroke-width="4.5" stroke-linejoin="round" stroke-linecap="round"/>`;
+            const pk = pointKeys(b);
+            for (let i = 1; i < b.pts.length; i++) {
+                const p0 = b.pts[i - 1], p1 = b.pts[i];
+                const k0 = b.nodeKeys && pk[i - 1] >= 0 ? b.nodeKeys[pk[i - 1]] : null;
+                const k1 = b.nodeKeys && pk[i] >= 0 ? b.nodeKeys[pk[i]] : null;
+                const ek = !hubMode && k0 != null && k1 != null && k0 !== k1
+                    ? corridorEdgeKey(String(k0), String(k1)) : null;
+                if (ek && metroCorridors && metroCorridors.candy.has(ek)) continue;
+                segments.push({ routeKey: b.entry.key, x1: p0.x, y1: p0.y, x2: p1.x, y2: p1.y });
+            }
+            continue;
+        }
+        let cursor = 0;
+        for (const rs of laneSpans) {
+            if (rs.from > cursor) drawBand(b.entry, b.pts.slice(cursor, rs.from + 1));
+            const pts = b.pts.slice(rs.from, rs.to + 1);
+            const n = rs.routes.length;
+            const idx = rs.routes.indexOf(b.entry.key);
+            const dk = `${b.entry.key}|${rs.runKeys.join('|')}`;
+            if (n >= 2 && idx >= 0 && !laneSeen.has(dk)) {
+                laneSeen.add(dk);
+                const reversed = String(rs.runKeys[0]) > String(rs.runKeys[rs.runKeys.length - 1]);
+                const off = (idx - (n - 1) / 2) * METRO_LANE_PX;
+                const lanePts = lanePolyline(pts, off, reversed);
+                const d = roundedPath(lanePts);
+                if (d) routesSvg += `<path class="corridor-lane" d="${d}" fill="none" stroke="${esc(b.entry.color || '#0d6efd')}" stroke-width="${num(METRO_LANE_W_PX)}" stroke-linejoin="round" stroke-linecap="round"/>`;
+            }
+            cursor = Math.max(cursor, rs.to);
+        }
+        if (cursor < b.pts.length - 1) drawBand(b.entry, b.pts.slice(cursor));
+    }
+    if (metroCorridors && !laneMode) {
         const colorOf = (rk) => (list.find((e) => e.key === rk) || {}).color || '#0d6efd';
         const seenRuns = new Set();
         const runsWithPts = [];
@@ -1417,6 +1519,7 @@ export function buildMetro(entries, ctx, options = {}) {
             }
         }
     }
+    const colorOfRoute = (rk) => (list.find((e) => e.key === rk) || {}).color || '#0d6efd';
     const nodes = [];
     const seenNode = new Set();
     for (const b of branches) {
@@ -1438,6 +1541,14 @@ export function buildMetro(entries, ctx, options = {}) {
             // edges). Corridor endpoints (1 shared edge), forks and terminals
             // keep route pills; end stops use addEndPills instead.
             const isShared = !hubMode && sharedCount >= 2;
+            const mergeKeys = [...(nodeRouteKeys.get(nk) || [])];
+            // A merge point is an interior stop of a shared corridor: capsule
+            // with one coloured dot per route, drawn instead of the circle.
+            // Forks and crossings keep their name pills.
+            const isMerge = isShared && !isEndNode;
+            const capWidth = laneBundleWidth(mergeKeys.length);
+            const mergeCapAngle = (prev, next, fallback) => (prev && next
+                ? Math.atan2(next.y - prev.y, next.x - prev.x) * 180 / Math.PI : fallback);
             const segPt = keyPoint(b, i + 1) || keyPoint(b, i - 1) || p;
             const segAngDeg = Math.atan2(segPt.y - p.y, segPt.x - p.x) * 180 / Math.PI;
             const isHorizSeg = Math.abs(segAngDeg % 180) < 1 || Math.abs(Math.abs(segAngDeg % 180) - 180) < 1;
@@ -1447,13 +1558,16 @@ export function buildMetro(entries, ctx, options = {}) {
                 isEnd: isEndNode,
                 oneWay: !!owMap.get(nk),
                 travelAngle: (angMap.get(nk) || {}).angle || 0,
-                routeKeys: [...(nodeRouteKeys.get(nk) || [])],
+                routeKeys: mergeKeys,
+                routeColors: mergeKeys.map((rk) => colorOfRoute(rk)),
                 isHub: hubMode && i === 0 && sid === o.hubStopId,
                 slice: b.seq.slice || null,
-                bundleSpan: isShared ? 7 : 0,
+                bundleSpan: isMerge ? capWidth + 8 : 0,
+                bundleThickness: isMerge ? capWidth + 4 : 0,
                 isSharedStop: Boolean(isShared),
-                bundleAngleDeg: isShared && keyPoint(b, i - 1) && keyPoint(b, i + 1)
-                    ? Math.atan2(keyPoint(b, i + 1).y - keyPoint(b, i - 1).y, keyPoint(b, i + 1).x - keyPoint(b, i - 1).x) * 180 / Math.PI
+                isMerge: Boolean(isMerge),
+                bundleAngleDeg: isMerge
+                    ? mergeCapAngle(keyPoint(b, i - 1), keyPoint(b, i + 1), segAngDeg)
                     : 0,
                 metroLabelAngle: segAngDeg,
                 metroLabelHint: isHorizSeg ? (segPt.y < p.y ? 'above' : 'below') : null,

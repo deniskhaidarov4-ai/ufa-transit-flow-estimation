@@ -40,6 +40,7 @@ const S = {
     collapse: false,
     showBadges: { se: true, relief: true },
     showMarks: { ends: true, ticks: true, interchange: true },
+    corridorStyle: 'lanes',       // 'lanes' (one band per route) | 'candy' (striped line)
     osm: false,
     osmEmbed: true,
     manual: {},
@@ -131,6 +132,7 @@ function builderOptions(extra = {}) {
         stripParen: S.mode === 'metro' ? false : S.stripParen,
         showBadges: { ...S.showBadges },
         showMarks: { ...S.showMarks },
+        corridorStyle: S.corridorStyle,
         manual: S.manual,
         ...extra,
     };
@@ -246,6 +248,7 @@ function controlsHtml() {
       <label><input type="checkbox" id="schemeMarkEnds" checked> End-stop squares</label>
       <label><input type="checkbox" id="schemeMarkTicks" checked> One-way stop triangles</label>
       <label><input type="checkbox" id="schemeMarkInterchange" checked> Interchange marks &amp; route pills</label>
+      <label><input type="checkbox" id="schemeLaneCorridors"${S.corridorStyle === 'lanes' ? ' checked' : ''}> Shared corridors as parallel lanes</label>
     </div>
     <div class="scheme-field"><span class="scheme-field-label">Export</span>
       <div class="scheme-btn-row">
@@ -542,6 +545,8 @@ function wireEvents() {
             S.showMarks.ticks = t.checked; render();
         } else if (t.id === 'schemeMarkInterchange') {
             S.showMarks.interchange = t.checked; render();
+        } else if (t.id === 'schemeLaneCorridors') {
+            S.corridorStyle = t.checked ? 'lanes' : 'candy'; S.view = null; render();
         } else if (t.id === 'schemeOsmToggle') {
             S.osm = t.checked;
             if (!S.osm) { render(); }

@@ -1,30 +1,51 @@
-// metroGrid.new.js — stop-first 90° grid for the Schemes metro builder.
+// metroGrid.new.js — octilinear metro placement.
 //
-// The design (owner, 2026-12-13):
-//   1. Stops are placed on ONE integer grid, independent of route order and
-//      of the route list order. Real geography decides which cell, so a far
-//      component stays far away and a stop keeps its side of the network.
-//   2. The grid axis is set by the straightest chain of segments: the chain
-//      with the most routes on it wins, then the most stops, then the longest
-//      real distance. Its mean azimuth snaps to the nearest 90°.
-//   3. Routes are drawn AFTER placement, by connecting their stops in stop
-//      order with 90° legs. A leg that changes both grid coordinates gets one
-//      corner cell.
-//   4. A 45° leg is drawn only when BOTH corner cells already hold another
-//      stop (an L would run through a stop that is not on this route) and no
-//      stop sits on the diagonal. Otherwise the free corner is used.
-//   5. Two branches that leave one stop and meet again are pushed apart by
-//      max(stops on either branch) + 1 cells (at least 2), so a divergence
-//      with stops on both sides draws two parallel lines instead of one bent
-//      line.
+// The method follows the published approaches for schematic transit maps:
+//   * Bast et al. 2020 (octilinear grid graphs): stops sit on one integer
+//     grid, every drawn leg is a multiple of 45°, and the drawing is polished
+//     by local search.
+//   * Stott & Rodgers (hill climbing): a weighted cost of edge length,
+//     angular resolution, straightness, four-gonality, crossings and node
+//     overlap, reduced by moving one node at a time.
+//   * Nöllenburg & Wolff: an edge keeps the real direction, or the octilinear
+//     direction next to it, and the order of the edges around a node is kept.
 //
-// A merged stop key (a de-looped pair, or one Place) is ONE node, as the
-// caller's key already says. This module is pure: it receives geometry
-// through options.geoOfKey(key) and never reads state.
+// This build prefers RIGHT angles. A leg is drawn cardinally unless the real
+// bearing is (almost exactly) 45°, so diagonals appear only where the street
+// really runs so. The route walks are placed along their real direction, at
+// least one cell apart, so a leg is straight by construction: the grid does
+// not invent turns or loops.
+//
+//   1. Real geography (metres, east/north) gives every stop a starting cell
+//      and the dominant chain of segments sets the grid axis.
+//   2. The main line is laid straight; its neighbours are placed one by one
+//      (breadth first) in the direction the real street runs. A stop that
+//      would land on a taken cell steps further along the same direction.
+//   3. A short, conservative local search moves one stop at a time to a
+//      better neighbouring cell. It lowers bearing error, length error, an L
+//      corner between two stops, a bend the route does not make, a 45° angle
+//      between incident edges, edge crossings and drift from the real spot.
+//   4. Routes are drawn after placement: straight legs, and one corner cell
+//      only where a leg could not be aligned. A 45° leg only when both L
+//      corners are taken and the diagonal is clear.
+//
+// A merged stop key (a de-looped pair, or one Place) is one node; the caller's
+// key already says so. The module is pure: geometry arrives through
+// options.geoOfKey(key).
 
 export const METRO_CELL_PX = 44;
-const TURN_RAD = Math.PI / 4;          // 45°: the widest a "straight" run may bend
 const MIN_CELL_M = 40;
+const MAX_STEPS = 8;
+
+// Cost weights, roughly one "ugly" unit each.
+const W_DIR = 30;       // a full 45° of bearing error
+const W_LCORNER = 220;  // a leg that needs an L corner between two stops
+const W_LEN = 6;        // one grid cell of length error
+const W_TURN = 22;      // 45° of mismatch between drawn and real turn
+const W_ACUTE = 22;     // a 45° angle at a stop that is 90° in reality
+const W_CROSS = 320;    // two drawn legs crossing
+const W_CLEAR = 140;    // a stop sitting on another route's leg
+const W_DRIFT = 4;      // one cell away from the real position
 
 function angularDiff(a, b) {
     let d = a - b;
@@ -41,6 +62,21 @@ function median(arr) {
 function keyOfEdge(a, b) {
     return String(a) < String(b) ? `${a}\u0000${b}` : `${b}\u0000${a}`;
 }
+// Fold a bearing into [0, 180°): a line has no direction of travel.
+function foldHalf(ang) {
+    let v = ang % Math.PI;
+    return v < 0 ? v + Math.PI : v;
+}
+// The screen direction a real line is drawn in. Exactly diagonal (within 5°)
+// stays diagonal; everything else takes the nearest cardinal, so a 28° or 40°
+// street is drawn flat.
+function targetDir(bearing) {
+    const rb = foldHalf(bearing);
+    const oct = Math.round(rb / (Math.PI / 4));
+    // Only a real 45° street is drawn diagonally; 28° or 40° stays flat.
+    const ang = Math.abs(rb - oct * (Math.PI / 4)) < 0.02 ? oct * (Math.PI / 4) : Math.round(rb / (Math.PI / 2)) * (Math.PI / 2);
+    return { dx: Math.cos(ang), dy: Math.sin(ang) };
+}
 
 export function layoutMetroGrid(descriptors, ctx, options = {}) {
     const geoOfKey = typeof options.geoOfKey === 'function'
@@ -49,10 +85,17 @@ export function layoutMetroGrid(descriptors, ctx, options = {}) {
             const s = (ctx && ctx.stopsById && ctx.stopsById[k]) || null;
             return s && s.lat != null && s.lon != null ? { lat: s.lat, lon: s.lon } : null;
         };
-    const descs = (descriptors || []).filter((d) => Array.isArray(d.keys) && d.keys.length >= 1);
+    // Canonical order, so the drawing never depends on the route list order.
+    const descs = (descriptors || [])
+        .filter((d) => Array.isArray(d.keys) && d.keys.length >= 1)
+        .slice()
+        .sort((a, b) => {
+            const ka = String(a.entry && a.entry.key), kb = String(b.entry && b.entry.key);
+            return ka < kb ? -1 : ka > kb ? 1 : String(a.keys.join('|')).localeCompare(String(b.keys.join('|')));
+        });
     if (!descs.length) return { branches: [] };
 
-    // ---- 1. Nodes and their true position in meters -----------------------
+    // ---- 1. Nodes and their real position in metres -----------------------
     const keys = [];
     const seen = new Set();
     for (const d of descs) for (const k of d.keys) if (!seen.has(k)) { seen.add(k); keys.push(k); }
@@ -62,72 +105,89 @@ export function layoutMetroGrid(descriptors, ctx, options = {}) {
         if (ll && ll.lat != null && ll.lon != null) geo.set(k, ll);
     }
     if (!geo.size) return { branches: [] };
-
-    let lat0 = 0, lon0 = 0, n0 = 0;
-    for (const ll of geo.values()) { lat0 += ll.lat; lon0 += ll.lon; n0 += 1; }
-    lat0 /= n0; lon0 /= n0;
+    let lat0 = 0, lon0 = 0;
+    for (const ll of geo.values()) { lat0 += ll.lat; lon0 += ll.lon; }
+    lat0 /= geo.size; lon0 /= geo.size;
     const cosLat = Math.cos(lat0 * Math.PI / 180);
-    const meters = new Map();   // key -> {x east, y south}
+    const meters = new Map();
     for (const [k, ll] of geo.entries()) {
-        meters.set(k, {
-            x: (ll.lon - lon0) * cosLat * 111320,
-            y: -(ll.lat - lat0) * 111320,
-        });
+        meters.set(k, { x: (ll.lon - lon0) * cosLat * 111320, y: -(ll.lat - lat0) * 111320 });
     }
 
-    // ---- 2. Edges shared by routes ----------------------------------------
-    const edges = new Map();    // edge key -> {a, b, routes:Set, km}
+    // ---- 2. Edges, their routes and real bearing --------------------------
+    const edges = new Map();
     const edgeOf = (a, b) => {
         const ek = keyOfEdge(a, b);
         let rec = edges.get(ek);
         if (!rec) {
             const pa = meters.get(a), pb = meters.get(b);
-            rec = {
-                key: ek, a, b, routes: new Set(),
-                km: pa && pb ? Math.hypot(pb.x - pa.x, pb.y - pa.y) / 1000 : 0,
-            };
+            rec = { key: ek, a, b, routes: new Set(), km: 0, bearing: null };
+            if (pa && pb) {
+                rec.km = Math.hypot(pb.x - pa.x, pb.y - pa.y) / 1000;
+                rec.bearing = Math.atan2(pb.y - pa.y, pb.x - pa.x);
+            }
             edges.set(ek, rec);
         }
         return rec;
+    };
+    const adj = new Map();
+    const addAdj = (a, b) => {
+        if (!adj.has(a)) adj.set(a, new Set());
+        if (!adj.has(b)) adj.set(b, new Set());
+        adj.get(a).add(b); adj.get(b).add(a);
     };
     for (const d of descs) {
         for (let i = 1; i < d.keys.length; i++) {
             const a = d.keys[i - 1], b = d.keys[i];
             if (!a || !b || a === b) continue;
             edgeOf(a, b).routes.add(d.entry.key);
+            addAdj(a, b);
         }
     }
-    const bearingOf = (rec) => {
-        const pa = meters.get(rec.a), pb = meters.get(rec.b);
-        if (!pa || !pb) return null;
-        return Math.atan2(pb.y - pa.y, pb.x - pa.x);
-    };
+    // A route's consecutive stops at a node, for the turn cost. The turn is
+    // priced at every stop it touches: moving any of the three changes it.
+    const turnsAt = new Map();
+    for (const d of descs) {
+        for (let i = 1; i < d.keys.length - 1; i++) {
+            const a = d.keys[i - 1], b = d.keys[i], c = d.keys[i + 1];
+            if (!a || !b || !c || a === b || b === c) continue;
+            const e1 = edges.get(keyOfEdge(a, b)), e2 = edges.get(keyOfEdge(b, c));
+            if (!e1 || !e2 || e1.bearing == null || e2.bearing == null) continue;
+            const t = { a, b, c, real: Math.abs(angularDiff(e2.bearing, e1.bearing)) };
+            for (const k of new Set([a, b, c])) {
+                if (!turnsAt.has(k)) turnsAt.set(k, []);
+                turnsAt.get(k).push(t);
+            }
+        }
+    }
 
-    // ---- 3. The straightest chain sets the axis ---------------------------
-    // A chain is consecutive edges of one route that stay within 45° of the
-    // chain's own mean bearing. Score: routes carried, stops, real length.
-    const addVec = (acc, ang, w) => { acc.x += Math.cos(ang) * w; acc.y += Math.sin(ang) * w; return acc; };
-    const meanOf = (acc) => (acc.x === 0 && acc.y === 0 ? 0 : Math.atan2(acc.y, acc.x));
+    // ---- 3. The dominant chain sets the grid axis -------------------------
+    // The chain (consecutive segments of one route within 45° of its mean)
+    // with the most routes, then the most stops, then the most length, is the
+    // scheme's main line. It is laid flat on the sheet.
     const chains = [];
     for (const d of descs) {
-        let chain = [];
-        let runKeys = [];
-        let acc = { x: 0, y: 0 };
+        let chain = [], acc = { x: 0, y: 0 }, runKeys = [];
         const flush = () => {
-            if (chain.length) chains.push({ edges: chain.slice(), mean: meanOf(acc), runKeys: runKeys.slice() });
-            chain = []; runKeys = []; acc = { x: 0, y: 0 };
+            if (chain.length) {
+                chains.push({
+                    edges: chain.slice(), mean: Math.atan2(acc.y, acc.x), runKeys,
+                    first: chain[0].key, last: chain[chain.length - 1].key,
+                });
+            }
+            chain = []; acc = { x: 0, y: 0 }; runKeys = [];
         };
         for (let i = 1; i < d.keys.length; i++) {
             const a = d.keys[i - 1], b = d.keys[i];
             if (!a || !b || a === b) { flush(); continue; }
             const rec = edges.get(keyOfEdge(a, b));
-            const ang = rec ? bearingOf(rec) : null;
-            if (ang == null) { flush(); continue; }
-            if (chain.length && Math.abs(angularDiff(ang, meanOf(acc))) > TURN_RAD) flush();
+            if (!rec || rec.bearing == null) { flush(); continue; }
+            if (chain.length && Math.abs(angularDiff(rec.bearing, Math.atan2(acc.y, acc.x))) > Math.PI / 4) flush();
             if (!chain.length) runKeys = [a];
             runKeys.push(b);
             chain.push(rec);
-            addVec(acc, ang, Math.max(0.1, rec.km));
+            acc.x += Math.cos(rec.bearing) * Math.max(0.1, rec.km);
+            acc.y += Math.sin(rec.bearing) * Math.max(0.1, rec.km);
         }
         flush();
     }
@@ -138,300 +198,351 @@ export function layoutMetroGrid(descriptors, ctx, options = {}) {
     };
     chains.sort((x, y) => {
         const sx = scoreChain(x), sy = scoreChain(y);
-        return sy.shared - sx.shared || sy.stops - sx.stops || sy.km - sx.km;
+        return sy.shared - sx.shared || sy.stops - sx.stops || sy.km - sx.km
+            || String(x.first).localeCompare(String(y.first)) || String(x.last).localeCompare(String(y.last));
     });
     const mainChain = chains[0] || null;
-    const mainAxis = mainChain ? mainChain.mean : 0;
-    const axisQuarter = ((Math.round(mainAxis / (Math.PI / 2)) % 4) + 4) % 4;
+    const axisQuarter = mainChain ? ((Math.round(mainChain.mean / (Math.PI / 2)) % 4) + 4) % 4 : 0;
     const horizontal = axisQuarter % 2 === 0;
-
-    // ---- 4. Grid placement, from geography alone ---------------------------
-    const hops = [];
-    for (const rec of edges.values()) if (rec.km > 0) hops.push(rec.km * 1000);
     const alongOf = (m) => (horizontal ? m.x : m.y);
     const acrossOf = (m) => (horizontal ? m.y : m.x);
-    // One cell is a typical hop, but a scheme that mixes a dense test route
-    // with a 30 km real route must still fit on a sheet: the along extent is
-    // held to about 60 cells and the across extent to about 35.
+
+    // ---- 4. One cell, and the real home cell of every stop ----------------
+    const hops = [];
+    for (const rec of edges.values()) if (rec.km > 0) hops.push(rec.km * 1000);
     const alongVals = [...meters.values()].map(alongOf);
     const acrossVals = [...meters.values()].map(acrossOf);
     const alongSpan = Math.max(...alongVals) - Math.min(...alongVals);
     const acrossSpan = Math.max(...acrossVals) - Math.min(...acrossVals);
     const cellM = Math.max(MIN_CELL_M, median(hops) || MIN_CELL_M, alongSpan / 60, acrossSpan / 35);
-    const grid = new Map();     // key -> {col, row}
-    const used = new Map();     // "col,row" -> key
     const cellKey = (c, r) => `${c},${r}`;
+    const grid = new Map();          // key -> {col, row}: col = along, row = across
+    const home = new Map();
     for (const k of keys) {
         const m = meters.get(k);
         if (!m) continue;
-        grid.set(k, {
-            col: Math.round(alongOf(m) / cellM),
-            row: Math.round(acrossOf(m) / cellM),
-        });
+        grid.set(k, { col: Math.round(alongOf(m) / cellM), row: Math.round(acrossOf(m) / cellM) });
+        home.set(k, { ...grid.get(k) });
     }
-    // The axis chain is drawn as one straight line: its stops share one cross
-    // coordinate. Otherwise a 45° chain would stair-step against itself.
-    const chainKeys = new Set();
-    if (mainChain) for (const rec of mainChain.edges) { chainKeys.add(rec.a); chainKeys.add(rec.b); }
-    if (chainKeys.size >= 2) {
-        const vals = [...chainKeys].filter((k) => grid.has(k)).map((k) => grid.get(k).row);
-        const mid = Math.round(median(vals));
-        for (const k of chainKeys) if (grid.has(k)) grid.get(k).row = mid;
-    }
-    // A route run that only wobbles is one line, not a staircase: a run of
-    // three or more stops whose drift stays within two cells is flattened to
-    // its median cross cell. A real bend (more than two cells) is kept.
-    for (const d of descs) {
-        let run = [];
-        let acc = { x: 0, y: 0 };
-        const flush = () => {
-            if (run.length >= 3) {
-                const vals = run.filter((k) => grid.has(k)).map((k) => grid.get(k).row);
-                if (vals.length) {
-                    const lo = Math.min(...vals), hi = Math.max(...vals);
-                    if (hi - lo <= 2) {
-                        const mid = Math.round(median(vals));
-                        for (const k of run) if (grid.has(k)) grid.get(k).row = mid;
-                    }
-                }
-            }
-            run = []; acc = { x: 0, y: 0 };
-        };
-        for (let i = 0; i < d.keys.length; i++) {
-            const k = d.keys[i];
-            if (!grid.has(k)) { flush(); continue; }
-            if (i > 0) {
-                const pa = meters.get(d.keys[i - 1]), pb = meters.get(k);
-                if (pa && pb) {
-                    const ang = Math.atan2(pb.y - pa.y, pb.x - pa.x);
-                    if (run.length && Math.abs(angularDiff(ang, meanOf(acc))) > TURN_RAD) flush();
-                    addVec(acc, ang, Math.max(0.1, Math.hypot(pb.x - pa.x, pb.y - pa.y)));
-                } else { flush(); }
-            }
-            run.push(k);
-        }
-        flush();
-    }
-    // Stops that lie on ONE straight street are one line, even when the bus
-    // turns round on that street. The rounding above can put three stops of a
-    // 300 m hop into two cells and one stair, and the route then closes a
-    // small loop that the source does not have. Groups of 3+ stops within
-    // 40 m of one line get consecutive cells in their REAL order.
-    for (const d of descs) {
-        let i = 0;
-        while (i < d.keys.length) {
-            const group = [d.keys[i]];
-            let j = i + 1;
-            for (; j < d.keys.length; j++) {
-                const k = d.keys[j];
-                if (!grid.has(k) || k === group[group.length - 1]) break;
-                const m = meters.get(k);
-                if (!m) break;
-                if (group.length >= 2) {
-                    const a = meters.get(group[0]), b = meters.get(group[1]);
-                    if (!a || !b) break;
-                    const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy);
-                    if (len < 1) break;
-                    const off = Math.abs((m.x - a.x) * dy - (m.y - a.y) * dx) / len;
-                    if (off > 40) break;
-                }
-                group.push(k);
-            }
-            if (group.length >= 3) {
-                const first = meters.get(group[0]), last = meters.get(group[group.length - 1]);
-                if (first && last) {
-                    const horiz = Math.abs(last.x - first.x) >= Math.abs(last.y - first.y);
-                    const along = (k) => { const m = meters.get(k); return m ? (horiz ? m.x : m.y) : 0; };
-                    const order = group.slice().sort((a, b) => along(a) - along(b));
-                    const row = Math.round(median(group.map((k) => grid.get(k).row)));
-                    const base = Math.min(...group.map((k) => grid.get(k).col));
-                    order.forEach((k, t) => { grid.get(k).col = base + t; grid.get(k).row = row; });
-                }
-            }
-            i = Math.max(i + 1, j);
-        }
-    }
-    // The axis chain is one line in route order: its stops are re-spaced
-    // along the axis so a shared trunk never doubles back and never stalls in
-    // one cell. These cells are reserved before anyone else can take them.
-    const reserved = new Set();
-    if (mainChain) {
-        const ck = [...new Set(mainChain.runKeys.filter((k) => grid.has(k)))];
-        if (ck.length >= 2) {
-            const along = (k) => { const m = meters.get(k); return m ? alongOf(m) : 0; };
-            const sorted = ck.slice().sort((a, b) => along(a) - along(b));
-            const dir = along(sorted[sorted.length - 1]) >= along(sorted[0]) ? 1 : -1;
-            if (dir < 0) sorted.reverse();
-            let col = Math.min(...sorted.map((k) => grid.get(k).col));
-            for (const k of sorted) {
-                grid.get(k).col = col;
-                col += 1;
-                reserved.add(k);
-                used.set(cellKey(grid.get(k).col, grid.get(k).row), k);
-            }
-        }
-    }
-    // Two distinct stops never share a cell. The nearest free cell wins, so
-    // the side of the network is preserved.
-    const placeCell = (k, col, row) => { used.set(cellKey(col, row), k); grid.get(k).col = col; grid.get(k).row = row; };
-    for (const k of [...grid.keys()].sort((a, b) => String(a).localeCompare(String(b)))) {
-        if (reserved.has(k)) continue;
+    // Screen cells are the sheet's x and y; col/row are the axis frame.
+    const cellXY = (g) => (horizontal ? { x: g.col, y: g.row } : { x: g.row, y: g.col });
+    const setXY = (g, sx, sy) => { if (horizontal) { g.col = sx; g.row = sy; } else { g.row = sx; g.col = sy; } };
+    const occupied = new Map();
+    const place = (k, sx, sy) => {
         const g = grid.get(k);
-        let c = g.col, r = g.row;
-        if (!used.has(cellKey(c, r))) { placeCell(k, c, r); continue; }
-        let done = false;
-        // Move along the axis first: a full line of stops must stay a line,
-        // so a collision shifts the stop down the line, not off it.
-        for (let ring = 1; ring <= 80 && !done; ring++) {
-            const cands = [
-                { col: c + ring, row: r }, { col: c - ring, row: r },
-                { col: c, row: r + ring }, { col: c, row: r - ring },
-            ];
-            for (const cand of cands) {
-                if (used.has(cellKey(cand.col, cand.row))) continue;
-                placeCell(k, cand.col, cand.row); done = true; break;
-            }
-        }
-        if (!done) placeCell(k, c, r);
-    }
+        if (!g) return false;
+        const was = occupied.get(cellKey(g.col, g.row));
+        if (was === k) occupied.delete(cellKey(g.col, g.row));
+        setXY(g, sx, sy);
+        occupied.set(cellKey(g.col, g.row), k);
+        return true;
+    };
+    const freeAt = (sx, sy, self) => {
+        const other = occupied.get(cellKey(horizontal ? sx : sy, horizontal ? sy : sx));
+        if (!other) return true;
+        return !!(self && self.has(other));
+    };
 
-    // ---- 5. Parallel branches: spacing from the stops between them ---------
-    // A fork and a merge with different stops in between draw two lines. Their
-    // cross distance is max(interior stops on either side) + 1 cells, min 2.
-    const adj = new Map();
-    const addAdj = (a, b) => {
-        if (!adj.has(a)) adj.set(a, new Set());
-        if (!adj.has(b)) adj.set(b, new Set());
-        adj.get(a).add(b); adj.get(b).add(a);
+    // ---- 5. Lay the main line, then walk the network out ------------------
+    // The main line is straight; every other stop is placed from an already
+    // placed neighbour along the direction its real street runs. One cell is
+    // the step, and a taken cell pushes the stop further down the same line,
+    // so a leg is always straight and never doubles back.
+    const placed = new Set();
+    const queue = [];
+    const stepOf = (u, v) => {
+        // Screen step from u to v, from the real bearing and the axis frame.
+        const p = meters.get(u), q = meters.get(v);
+        if (!p || !q) return { dx: 1, dy: 0 };
+        const bearing = Math.atan2(q.y - p.y, q.x - p.x);
+        const t = targetDir(bearing);
+        // targetDir gives the line, so the sign comes from the real travel.
+        const s = Math.cos(bearing) * t.dx + Math.sin(bearing) * t.dy >= 0 ? 1 : -1;
+        return { dx: t.dx * s, dy: t.dy * s };
     };
-    for (const rec of edges.values()) addAdj(rec.a, rec.b);
-    const bfs = (start, blocked) => {
-        const dist = new Map([[start, 0]]), parent = new Map([[start, null]]);
-        const q = [start];
-        while (q.length) {
-            const u = q.shift();
-            for (const v of adj.get(u) || []) {
-                if (v === blocked || dist.has(v)) continue;
-                dist.set(v, dist.get(u) + 1);
-                parent.set(v, u);
-                q.push(v);
-            }
-        }
-        return { dist, parent };
+    const idealSteps = (u, v) => {
+        const rec = edges.get(keyOfEdge(u, v));
+        const km = rec ? rec.km : 0;
+        return Math.max(1, Math.min(4, Math.round((km * 1000) / cellM)));
     };
-    const pathTo = (parent, node) => {
-        const out = [];
-        let u = node;
-        while (u != null) { out.push(u); u = parent.get(u); }
-        return out.reverse();
-    };
-    const routesOnPath = (path) => {
-        const set = new Set();
-        for (let i = 1; i < path.length; i++) {
-            const rec = edges.get(keyOfEdge(path[i - 1], path[i]));
-            if (rec) for (const rk of rec.routes) set.add(rk);
-        }
-        return set;
-    };
-    const pairsDone = new Set();
-    const bubbleMoved = new Set();
-    for (const u of [...adj.keys()].sort((a, b) => String(a).localeCompare(String(b)))) {
-        const nbrs = [...(adj.get(u) || [])].sort((a, b) => String(a).localeCompare(String(b)));
-        for (let i = 0; i < nbrs.length; i++) {
-            for (let j = i + 1; j < nbrs.length; j++) {
-                const x = nbrs[i], y = nbrs[j];
-                const pk = `${x}|${y}`;
-                if (pairsDone.has(pk)) continue;
-                pairsDone.add(pk);
-                const bx = bfs(x, u), by = bfs(y, u);
-                let merge = null, best = Infinity;
-                for (const [v, dx] of bx.dist) {
-                    if (v === x || v === y) continue;
-                    if (!by.dist.has(v)) continue;
-                    const s = dx + by.dist.get(v);
-                    if (s < best) { best = s; merge = v; }
-                }
-                if (merge == null || merge === x || merge === y) continue;
-                const px = pathTo(bx.parent, merge);   // x ... merge
-                const py = pathTo(by.parent, merge);
-                const ix = px.slice(0, -1), iy = py.slice(0, -1);
-                // A shared stop inside the two branches is not a parallel pair.
-                const setX = new Set(ix), setY = new Set(iy);
-                if ([...setX].some((k) => setY.has(k))) continue;
-                // The owner's rule is about TWO ROUTES that diverge and meet
-                // again. The two halves of one route's own loop are not two
-                // services, and counting the stops round the loop would push
-                // the ring across the sheet.
-                const rx = routesOnPath(px), ry = routesOnPath(py);
-                const differentRoutes = [...rx].some((rk) => !ry.has(rk))
-                    || [...ry].some((rk) => !rx.has(rk));
-                if (!differentRoutes) continue;
-                // A stop is separated once. Re-pricing the same long branch at
-                // every fork it passes would walk it off the sheet.
-                if ([...ix, ...iy].some((k) => bubbleMoved.has(k))) continue;
-                const sep = Math.max(ix.length, iy.length, 1) + 1;
-                const valsX = ix.filter((k) => grid.has(k)).map((k) => grid.get(k).row);
-                const valsY = iy.filter((k) => grid.has(k)).map((k) => grid.get(k).row);
-                if (!valsX.length || !valsY.length) continue;
-                const mid = Math.round((median(valsX) + median(valsY)) / 2);
-                const half = Math.ceil(sep / 2);
-                // Which side is which in reality, not in list order.
-                const meanAcross = (arr) => arr.reduce((s, k) => s + acrossOf(meters.get(k) || { x: 0, y: 0 }), 0) / Math.max(1, arr.length);
-                const sX = meanAcross(ix), sY = meanAcross(iy);
-                const northFirst = sX <= sY;
-                const placeSide = (arr, row) => {
-                    for (const k of arr) {
-                        const g = grid.get(k);
-                        if (!g) continue;
-                        used.delete(cellKey(g.col, g.row));
-                        g.row = row;
-                    }
-                };
-                placeSide(northFirst ? ix : iy, mid - half);
-                placeSide(northFirst ? iy : ix, mid + half);
-                for (const k of [...ix, ...iy]) {
-                    bubbleMoved.add(k);
-                    const g = grid.get(k);
-                    if (g) used.set(cellKey(g.col, g.row), k);
-                }
-            }
+    if (mainChain) {
+        const runKeys = [...new Set(mainChain.runKeys.filter((k) => grid.has(k)))];
+        if (runKeys.length) {
+            // The line lies along the sheet's x (horizontal) or y axis.
+            const alongScreen = horizontal ? 'x' : 'y';
+            const crossVals = runKeys.map((k) => (alongScreen === 'x' ? cellXY(grid.get(k)).y : cellXY(grid.get(k)).x));
+            const cross = Math.round(median(crossVals));
+            // Screen x carries the along-axis when the grid is horizontal and
+            // the across-axis when it is vertical; screen y is the other one.
+            const realScreenX = (k) => { const m = meters.get(k) || { x: 0, y: 0 }; return horizontal ? alongOf(m) : acrossOf(m); };
+            const realScreenY = (k) => { const m = meters.get(k) || { x: 0, y: 0 }; return horizontal ? acrossOf(m) : alongOf(m); };
+            const realAlong = runKeys.map((k) => (alongScreen === 'x' ? realScreenX(k) : realScreenY(k)));
+            let order = runKeys.slice();
+            if (realAlong[realAlong.length - 1] < realAlong[0]) order.reverse();
+            let at = 0;
+            order.forEach((k, i) => {
+                const sx = alongScreen === 'x' ? at : cross;
+                const sy = alongScreen === 'x' ? cross : at;
+                place(k, sx, sy);
+                placed.add(k);
+                queue.push(k);
+                if (i < order.length - 1) at += idealSteps(k, order[i + 1]);
+            });
         }
     }
-
-    // A later pass may have moved a stop onto a taken cell. One final sweep
-    // keeps every cell unique: the duplicate moves along the axis.
+    const tryPlaceNeighbour = (u, v) => {
+        const dir = stepOf(u, v);
+        const uxy = cellXY(grid.get(u));
+        const own = new Set([u]);
+        const step = idealSteps(u, v);
+        const attempts = [];
+        for (let s = step; s <= step + 3; s++) attempts.push([s, 0]);
+        for (const side of [1, -1]) {
+            for (let off = 1; off <= 3; off++) {
+                attempts.push([step, side * off]);
+                attempts.push([step + 1, side * off]);
+            }
+        }
+        for (const [s, off] of attempts) {
+            const sx = Math.round(uxy.x + dir.dx * s + (dir.dx === 0 ? off : 0) + (dir.dx !== 0 ? -dir.dy * off : 0));
+            const sy = Math.round(uxy.y + dir.dy * s + (dir.dy === 0 ? off : 0) + (dir.dx !== 0 ? dir.dx * off : 0));
+            if (!freeAt(sx, sy, own)) continue;
+            // The cells between must be free too: a leg cannot jump a stop.
+            let clear = true;
+            for (let t = 1; t < s && clear; t++) {
+                const mx = Math.round(uxy.x + dir.dx * t + (dir.dx !== 0 ? -dir.dy * off : 0));
+                const my = Math.round(uxy.y + dir.dy * t + (dir.dx !== 0 ? dir.dx * off : 0));
+                if (!freeAt(mx, my, own)) clear = false;
+            }
+            if (!clear) continue;
+            place(v, sx, sy);
+            return true;
+        }
+        return false;
+    };
+    // Components with no link to the main line start at their real cell, so a
+    // far route keeps its place on the sheet.
+    const components = [];
     {
-        const finalUsed = new Map();
-        for (const k of [...grid.keys()].sort((a, b) => String(a).localeCompare(String(b)))) {
-            const g = grid.get(k);
-            let cell = cellKey(g.col, g.row);
-            if (!finalUsed.has(cell)) { finalUsed.set(cell, k); continue; }
-            for (let ring = 1; ring <= 200; ring++) {
-                const cands = [
-                    { col: g.col + ring, row: g.row }, { col: g.col - ring, row: g.row },
-                    { col: g.col, row: g.row + ring }, { col: g.col, row: g.row - ring },
-                ];
-                const free = cands.find((c) => !finalUsed.has(cellKey(c.col, c.row)));
-                if (free) { g.col = free.col; g.row = free.row; cell = cellKey(g.col, g.row); break; }
+        const seenC = new Set();
+        for (const k of [...keys].sort((a, b) => String(a).localeCompare(String(b)))) {
+            if (seenC.has(k) || !grid.has(k)) continue;
+            const comp = [];
+            const stack = [k];
+            seenC.add(k);
+            while (stack.length) {
+                const u = stack.pop();
+                comp.push(u);
+                for (const v of adj.get(u) || []) if (!seenC.has(v) && grid.has(v)) { seenC.add(v); stack.push(v); }
             }
-            finalUsed.set(cell, k);
+            components.push(comp);
+        }
+    }
+    for (const comp of components) {
+        if (comp.some((k) => placed.has(k))) continue;
+        const seed = comp.slice().sort((a, b) => String(a).localeCompare(String(b)))[0];
+        const h = cellXY(grid.get(seed));
+        const homeFree = (() => {
+            for (const other of occupied.values()) if (other === seed) return true;
+            return !occupied.has(cellKey(horizontal ? h.x : h.y, horizontal ? h.y : h.x));
+        })();
+        if (homeFree) { place(seed, h.x, h.y); }
+        else {
+            let done = false;
+            for (let ring = 1; ring <= 40 && !done; ring++) {
+                for (const [dx, dy] of [[ring, 0], [-ring, 0], [0, ring], [0, -ring]]) {
+                    if (!freeAt(h.x + dx, h.y + dy)) continue;
+                    place(seed, h.x + dx, h.y + dy); done = true; break;
+                }
+            }
+            if (!done) place(seed, h.x, h.y);
+        }
+        placed.add(seed);
+        queue.push(seed);
+    }
+    for (let qi = 0; qi < queue.length; qi++) {
+        const u = queue[qi];
+        for (const v of [...(adj.get(u) || [])].sort((a, b) => String(a).localeCompare(String(b)))) {
+            if (placed.has(v) || !grid.has(v)) continue;
+            if (!tryPlaceNeighbour(u, v)) {
+                // No free cell on the line: take the nearest free one.
+                const uxy = cellXY(grid.get(u));
+                let done = false;
+                for (let ring = 1; ring <= 60 && !done; ring++) {
+                    for (const [dx, dy] of [[ring, 0], [0, ring], [-ring, 0], [0, -ring], [ring, ring], [-ring, ring], [ring, -ring], [-ring, -ring]]) {
+                        if (!freeAt(uxy.x + dx, uxy.y + dy)) continue;
+                        place(v, uxy.x + dx, uxy.y + dy); done = true; break;
+                    }
+                }
+                if (!done) place(v, uxy.x, uxy.y);
+            }
+            placed.add(v);
+            queue.push(v);
         }
     }
 
-    // ---- 6. Draw the routes over the placed stops --------------------------
-    const pxCell = Math.max(36, Math.min(METRO_CELL_PX, Math.round(1200 / Math.max(1,
-        Math.max(...[...grid.values()].map((g) => g.col)) - Math.min(...[...grid.values()].map((g) => g.col)),
-        Math.max(...[...grid.values()].map((g) => g.row)) - Math.min(...[...grid.values()].map((g) => g.row))))));
-    // col is the along-axis cell and row the across-axis cell. A vertical
-    // axis swaps them back into screen x/y, so north stays up.
-    const ptOf = (g) => (horizontal
-        ? { x: g.col * pxCell, y: g.row * pxCell }
-        : { x: g.row * pxCell, y: g.col * pxCell });
+    // ---- 6. Conservative local search -------------------------------------
+    const edgeCost = (a, ca, b, cb) => {
+        const rec = edges.get(keyOfEdge(a, b));
+        if (!rec || rec.bearing == null) return 0;
+        const dc = cb.col - ca.col, dr = cb.row - ca.row;
+        if (!dc && !dr) return 1000;
+        const routes = Math.max(1, rec.routes.size);
+        // Compare the two as LINES: a leg has no direction of travel, so both
+        // bearings are folded into [0, 180°) before they are compared.
+        const rb = foldHalf(rec.bearing);
+        const oct = Math.round(rb / (Math.PI / 4));
+        const targetAng = Math.abs(rb - oct * (Math.PI / 4)) < 0.02 ? oct * (Math.PI / 4) : Math.round(rb / (Math.PI / 2)) * (Math.PI / 2);
+        const drawnAng = foldHalf(Math.atan2(dr, dc));
+        const raw = Math.abs(drawnAng - targetAng);
+        const dev = Math.min(raw, Math.PI - raw) / (Math.PI / 4);
+        let c = W_DIR * dev * (1 + 0.25 * (routes - 1));
+        const steps = Math.hypot(dc, dr);
+        if (dc && dr && Math.abs(dc) !== Math.abs(dr)) c += W_LCORNER * (1 + 0.25 * (routes - 1));
+        const ideal = Math.max(1, Math.min(MAX_STEPS, (rec.km * 1000) / cellM));
+        c += W_LEN * Math.abs(steps - ideal);
+        return c;
+    };
+    const turnCost = (t, moveKey, cand) => {
+        const posOf = (k) => (k === moveKey ? cand : grid.get(k));
+        const ca = posOf(t.a), cb = posOf(t.b), cc = posOf(t.c);
+        if (!ca || !cb || !cc) return 0;
+        const d1 = Math.atan2(cb.row - ca.row, cb.col - ca.col);
+        const d2 = Math.atan2(cc.row - cb.row, cc.col - cb.col);
+        const drawn = Math.abs(angularDiff(d2, d1));
+        const real = Math.min(Math.PI, t.real);
+        let c = W_TURN * (Math.abs(drawn - real) / (Math.PI / 4));
+        if (drawn <= Math.PI / 4 + 1e-9 && real >= Math.PI / 2 - 1e-9) c += W_ACUTE;
+        return c;
+    };
+    const crosses = (p1, p2, p3, p4) => {
+        const o = (ax, ay, bx, by, cx, cy) => Math.sign((bx - ax) * (cy - ay) - (by - ay) * (cx - ax));
+        const d1 = o(p1.col, p1.row, p2.col, p2.row, p3.col, p3.row);
+        const d2 = o(p1.col, p1.row, p2.col, p2.row, p4.col, p4.row);
+        const d3 = o(p3.col, p3.row, p4.col, p4.row, p1.col, p1.row);
+        const d4 = o(p3.col, p3.row, p4.col, p4.row, p2.col, p2.row);
+        return d1 !== 0 && d2 !== 0 && d3 !== 0 && d4 !== 0 && d1 !== d2 && d3 !== d4;
+    };
+    const edgeList = [...edges.values()];
+    const ptSegDist = (p, a, b) => {
+        const dx = b.col - a.col, dy = b.row - a.row;
+        const l2 = dx * dx + dy * dy;
+        const t = l2 ? Math.max(0, Math.min(1, ((p.col - a.col) * dx + (p.row - a.row) * dy) / l2)) : 0;
+        return Math.hypot(p.col - (a.col + t * dx), p.row - (a.row + t * dy));
+    };
+    const nodeCost = (k, cand) => {
+        const h = home.get(k) || cand;
+        let c = W_DRIFT * (Math.abs(cand.col - h.col) + Math.abs(cand.row - h.row));
+        for (const nb of adj.get(k) || []) {
+            const p = grid.get(nb);
+            if (p) { const ec = edgeCost(k, cand, nb, p); c += ec; }
+        }
+        for (const t of turnsAt.get(k) || []) { const tc = turnCost(t, k, cand); c += tc; }
+        for (const nb of adj.get(k) || []) {
+            const p = grid.get(nb);
+            if (!p) continue;
+            for (const rec of edgeList) {
+                if (rec.a === k || rec.b === k) continue;
+                if (rec.a === nb || rec.b === nb) continue;
+                const qa = grid.get(rec.a), qb = grid.get(rec.b);
+                if (!qa || !qb) continue;
+                if (crosses(cand, p, qa, qb)) c += W_CROSS;
+            }
+        }
+        // A stop must not sit on another route's leg: a foreign leg passing
+        // through a node reads as a stop that nobody serves.
+        for (const rec of edgeList) {
+            if (rec.a === k || rec.b === k) continue;
+            const qa = grid.get(rec.a), qb = grid.get(rec.b);
+            if (!qa || !qb) continue;
+            if (ptSegDist(cand, qa, qb) < 0.9) c += W_CLEAR;
+        }
+        return c;
+    };
+    const order = [...grid.keys()].sort((a, b) => String(a).localeCompare(String(b)));
+    const big = order.length > 260;
+    let sweeps = 0;
+    let improved = true;
+    while (improved && sweeps < (big ? 2 : 6)) {
+        improved = false;
+        sweeps += 1;
+        for (const k of order) {
+            const cur = grid.get(k);
+            if (!cur) continue;
+            let bestCost = nodeCost(k, cur);
+            let best = null;
+            for (let dcol = -1; dcol <= 1; dcol++) {
+                for (let drow = -1; drow <= 1; drow++) {
+                    if (!dcol && !drow) continue;
+                    const cand = { col: cur.col + dcol, row: cur.row + drow };
+                    if (occupied.has(cellKey(cand.col, cand.row))) continue;
+                    const cost = nodeCost(k, cand);
+                    if (cost < bestCost - 1e-9) { bestCost = cost; best = cand; }
+                }
+            }
+            if (best) {
+                occupied.delete(cellKey(cur.col, cur.row));
+                occupied.set(cellKey(best.col, best.row), k);
+                cur.col = best.col; cur.row = best.row;
+                improved = true;
+            }
+        }
+    }
+
+    // ---- 6b. The main line stays straight --------------------------------
+    // The search may nudge a trunk stop off its line to dodge a neighbour.
+    // A schema shows the main line as ONE straight line, so those cells are
+    // restored last; any other stop sitting on them steps one cell aside.
+    if (mainChain) {
+        const chainKeys = [...new Set(mainChain.runKeys.filter((k) => grid.has(k)))];
+        if (chainKeys.length >= 2) {
+            const alongScreen = horizontal ? 'x' : 'y';
+            const crossOf = (k) => (alongScreen === 'x' ? cellXY(grid.get(k)).y : cellXY(grid.get(k)).x);
+            const alongOfCell = (k) => (alongScreen === 'x' ? cellXY(grid.get(k)).x : cellXY(grid.get(k)).y);
+            const cross = Math.round(median(chainKeys.map(crossOf)));
+            const along = chainKeys.map(alongOfCell);
+            const ordered = chainKeys.slice().sort((a, b) => along[chainKeys.indexOf(a)] - along[chainKeys.indexOf(b)]);
+            for (const k of ordered) {
+                const g = grid.get(k);
+                const at = alongOfCell(k);
+                const sx = alongScreen === 'x' ? at : cross;
+                const sy = alongScreen === 'x' ? cross : at;
+                const holder = occupied.get(cellKey(horizontal ? sx : sy, horizontal ? sy : sx));
+                if (holder != null && holder !== k) {
+                    // Step the intruder aside, to the first free cell off the line.
+                    let done = false;
+                    for (let ring = 1; ring <= 8 && !done; ring++) {
+                        for (const side of [1, -1]) {
+                            const ox = alongScreen === 'x' ? sx : sx + side * ring;
+                            const oy = alongScreen === 'x' ? sy + side * ring : sy;
+                            if (!freeAt(ox, oy)) continue;
+                            const hg = grid.get(holder);
+                            occupied.delete(cellKey(hg.col, hg.row));
+                            setXY(hg, ox, oy);
+                            occupied.set(cellKey(hg.col, hg.row), holder);
+                            done = true;
+                            break;
+                        }
+                    }
+                }
+                const hg = grid.get(k);
+                occupied.delete(cellKey(hg.col, hg.row));
+                setXY(g, sx, sy);
+                occupied.set(cellKey(g.col, g.row), k);
+            }
+        }
+    }
+
+    // ---- 7. Draw the routes over the placed stops -------------------------
+    const cols = [...grid.values()].map((g) => g.col), rows = [...grid.values()].map((g) => g.row);
+    const span = Math.max(1, Math.max(...cols) - Math.min(...cols), Math.max(...rows) - Math.min(...rows));
+    const pxCell = Math.max(36, Math.min(METRO_CELL_PX, Math.round(1200 / span)));
+    const ptOf = (g) => (horizontal ? { x: g.col * pxCell, y: g.row * pxCell } : { x: g.row * pxCell, y: g.col * pxCell });
     const nodeAt = new Map();
     for (const [k, g] of grid.entries()) nodeAt.set(cellKey(g.col, g.row), k);
-    const occupied = (c, r, self) => {
+    const occupiedByOther = (c, r, own) => {
         const k = nodeAt.get(cellKey(c, r));
-        return k != null && !self.has(k);
+        return k != null && !own.has(k);
     };
     const diagonalClear = (a, b) => {
         const dc = Math.sign(b.col - a.col), dr = Math.sign(b.row - a.row);
@@ -459,15 +570,14 @@ export function layoutMetroGrid(descriptors, ctx, options = {}) {
                 prev = g;
                 continue;
             }
-            const needCorner = g.col !== prev.col && g.row !== prev.row;
-            if (needCorner) {
+            if (g.col !== prev.col && g.row !== prev.row) {
                 const c1 = { col: g.col, row: prev.row };
                 const c2 = { col: prev.col, row: g.row };
-                const occ1 = occupied(c1.col, c1.row, own);
-                const occ2 = occupied(c2.col, c2.row, own);
-                const dc = Math.abs(g.col - prev.col), dr = Math.abs(g.row - prev.row);
-                if (occ1 && occ2 && dc === dr && diagonalClear(prev, g)) {
-                    // Only when no free L corner exists: the 45° leg.
+                const occ1 = occupiedByOther(c1.col, c1.row, own);
+                const occ2 = occupiedByOther(c2.col, c2.row, own);
+                const diagonal = Math.abs(g.col - prev.col) === Math.abs(g.row - prev.row);
+                if (diagonal && occ1 && occ2 && diagonalClear(prev, g)) {
+                    // 45° only when no free L corner exists.
                     pts.push(ptOf(g));
                 } else {
                     const corner = occ1 && !occ2 ? c2 : c1;
@@ -481,8 +591,10 @@ export function layoutMetroGrid(descriptors, ctx, options = {}) {
             prev = g;
         }
         if (!pts.length) continue;
-        branches.push({ entry: d.entry, seq: d.seq || null, keys: d.keys.slice(), endKeys: d.endKeys || new Set(), pts, keyPathIdx });
+        branches.push({
+            entry: d.entry, seq: d.seq || null, keys: d.keys.slice(),
+            endKeys: d.endKeys || new Set(), pts, keyPathIdx,
+        });
     }
-
     return { branches };
 }
