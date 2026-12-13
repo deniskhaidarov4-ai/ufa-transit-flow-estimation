@@ -336,7 +336,8 @@ export function placeLabels(nodes, options) {
                 const dirX = side === 'right' ? 1 : side === 'left' ? -1 : 0;
                 const dirY = side === 'above' ? -1 : side === 'below' ? 1 : 0;
                 let sideBest = null;
-                for (let shift = 0; shift <= 140; shift += 4) {
+                // Cap label distance tightly to the node (<= 14 px) — labels never float far away
+                for (let shift = 0; shift <= 14; shift += 4) {
                     const tx = tx0 + dirX * shift, ty = ty0 + dirY * shift;
                     const rect = { x1: rect0.x1 + dirX * shift, y1: rect0.y1 + dirY * shift, x2: rect0.x2 + dirX * shift, y2: rect0.y2 + dirY * shift };
                     const aabb = aabbFor(tx, ty, rect, cosR, sinR);
@@ -1946,7 +1947,10 @@ export function buildMetro(entries, ctx, options = {}) {
             if (!metroSharedIncident.has(String(n.key))) {
                 marks += `<circle cx="${num(n.x)}" cy="${num(n.y)}" r="${num((n.radius || 5.5) + 5)}" fill="none" stroke="#212529" stroke-width="1.4"/>`;
             }
-            if (!n.isEnd) marks += routePillsSvg(n, n.routeKeys, list, 14, 9.5);
+            // Skip route pills on shared corridor stops (with shared-station-pill)
+            // Only render pills at terminals/forks without shared edge.
+            const isSharedStop = n.bundleSpan > 0;
+            if (!isSharedStop && !n.isEnd) marks += routePillsSvg(n, n.routeKeys, list, 14, 9.5);
         }
     }
     let placements;
@@ -2005,8 +2009,10 @@ export function buildMetro(entries, ctx, options = {}) {
     const plotRight = maxX + shiftX + pad;
     const plotBottom = maxY + shiftY + pad;
     const legProbe = legendSvg(legend, o, 0, Math.max(700, plotRight));
+    const titleY = 24 + (o.fontSize || 13);
+    const titleAscent = (o.fontSize || 13);
     const W = Math.round(plotRight);
-    const H = Math.round(plotBottom + legProbe.height + 20);
+    const H = Math.round(plotBottom + legProbe.height + 20 + titleY + titleAscent);
     const leg = legendSvg(legend, o, plotBottom + 12, W);
     const stopsSvg = nodes.map((n) => {
         const extra = n.isHub ? `<circle cx="${num(n.x)}" cy="${num(n.y)}" r="${num((n.radius || 6) + 9)}" fill="none" stroke="#e03131" stroke-width="3"/>` : '';

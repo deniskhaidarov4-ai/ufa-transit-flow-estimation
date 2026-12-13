@@ -462,6 +462,22 @@ check('metro: a gradually bending route bends in 45° steps instead of marching 
     }
 });
 
+// Step 4: Every rendered node (including terminal stubs) must have at least one
+// drawn segment endpoint matching its node position.
+check('metro: all nodes have a drawn segment endpoint', () => {
+    const out = buildMetro([ref('alpha'), ref('beta'), ref('gamma'), ref('delta'), ref('eps', true)], ctx, { deLoop: false });
+    const posOf = (id) => out.nodes.find((n) => n.stopId === id);
+    const segEndpoints = out.segments.map((s) => ({ x: s.x1, y: s.y1, id: s.routeKey })).concat(
+        out.segments.map((s) => ({ x: s.x2, y: s.y2, id: s.routeKey }))
+    );
+    for (const n of out.nodes) {
+        const p = posOf(n.stopId);
+        assert.ok(p, `node ${n.stopId} has no position`);
+        const matching = segEndpoints.find((e) => Math.abs(e.x - p.x) < 0.01 && Math.abs(e.y - p.y) < 0.01);
+        assert.ok(matching, `node ${n.stopId} has no segment endpoint at its position`);
+    }
+});
+
 check('metro: routes sharing a segment share its node positions (one candy run)', () => {
     const mk = (name, key, refs) => ({ key, name, color: '#111', refs, links: linksOf(refs), startIds: new Set(), endIds: new Set(), reliefIds: new Set() });
     const trunk = [ref('alpha'), ref('beta'), ref('gamma'), ref('delta')];
