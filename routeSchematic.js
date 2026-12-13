@@ -225,6 +225,7 @@ function baseOptions(options = {}) {
         manual: options.manual || {},
         backgroundImage: options.backgroundImage || null,
         deLoop: !!options.deLoop,
+        collapse: !!options.collapse,
         hubStopId: options.hubStopId || null,
     };
 }
@@ -245,6 +246,15 @@ function overlapArea(a, b) {
 function stripParenText(s) {
     return String(s ?? '').replace(/\s*\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
 }
+export function dropSameNameNearEnds(refs, ctx) {
+    const out = (refs || []).map((r) => ({ ...r }));
+    if (out.length < 2) return out;
+    const base = (r) => normalizeBaseName(displayName(ctx, r && r.id));
+    if (out[0] && out[0].isEndStop && base(out[1]) && base(out[1]) === base(out[0])) out[1].isWaypoint = true;
+    const last = out.length - 1;
+    if (out[last] && out[last].isEndStop && base(out[last - 1]) && base(out[last - 1]) === base(out[last])) out[last - 1].isWaypoint = true;
+    return out;
+}
 export function placeLabels(nodes, options) {
     const o = options && options.fontSize ? options : baseOptions(options || {});
     const fs = o.fontSize;
@@ -259,28 +269,57 @@ export function placeLabels(nodes, options) {
         const w = Math.max(10, 0.62 * fs * text.length);
         const h = fs * 1.3;
         const r = node.radius || 5;
+        const rotation = manual.rotation != null ? (((Number(manual.rotation) || 0) % 360) + 360) % 360 : (o.labelRotation || 0);
+        const rad = rotation * Math.PI / 180;
+        const cosR = Math.cos(rad), sinR = Math.sin(rad);
+        const glyphRect = { x1: node.x - r - 2, y1: node.y - r - 2, x2: node.x + r + 2, y2: node.y + r + 2 };
+        const aabbFor = (tx, ty, rect) => {
+            const corners = [[rect.x1, rect.y1], [rect.x2, rect.y1], [rect.x1, rect.y2], [rect.x2, rect.y2]];
+            let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
+            for (const [cx, cy] of corners) {
+                const dx = cx - tx, dy = cy - ty;
+                const px = tx + dx * cosR - dy * sinR;
+                const py = ty + dx * sinR + dy * cosR;
+                x1 = Math.min(x1, px); x2 = Math.max(x2, px);
+                y1 = Math.min(y1, py); y2 = Math.max(y2, py);
+            }
+            return { x1, y1, x2, y2 };
+        };
         const forced = manual.side && manual.side !== 'auto' ? manual.side : null;
         const sides = forced ? [forced] : ['right', 'left', 'above', 'below'];
         let best = null;
         for (const side of [...new Set(sides)]) {
-            let tx, ty, anchor, rect;
-            if (side === 'right') { tx = node.x + r + 4; ty = node.y + fs * 0.35; anchor = 'start'; rect = { x1: tx, y1: node.y - h / 2, x2: tx + w, y2: node.y + h / 2 }; }
-            else if (side === 'left') { tx = node.x - r - 4; ty = node.y + fs * 0.35; anchor = 'end'; rect = { x1: tx - w, y1: node.y - h / 2, x2: tx, y2: node.y + h / 2 }; }
-            else if (side === 'above') { tx = node.x; ty = node.y - r - 4; anchor = 'middle'; rect = { x1: node.x - w / 2, y1: ty - h, x2: node.x + w / 2, y2: ty }; }
-            else { tx = node.x; ty = node.y + r + fs + 3; anchor = 'middle'; rect = { x1: node.x - w / 2, y1: ty - h, x2: node.x + w / 2, y2: ty }; }
-            let score = 0;
-            for (const p of placed) score += overlapArea(rect, p);
-            for (const pt of points) if (pt.x > rect.x1 && pt.x < rect.x2 && pt.y > rect.y1 && pt.y < rect.y2) score += 400;
-            if (!best || score < best.score) best = { side, tx, ty, anchor, rect, score };
+            let tx0, ty0, anchor, rect0;
+            if (side === 'right') { tx0 = node.x + r + 4; ty0 = node.y + fs * 0.35; anchor = 'start'; rect0 = { x1: tx0, y1: node.y - h / 2, x2: tx0 + w, y2: node.y + h / 2 }; }
+            else if (side === 'left') { tx0 = node.x - r - 4; ty0 = node.y + fs * 0.35; anchor = 'end'; rect0 = { x1: tx0 - w, y1: node.y - h / 2, x2: tx0, y2: node.y + h / 2 }; }
+            else if (side === 'above') { tx0 = node.x; ty0 = node.y - r - 4; anchor = 'middle'; rect0 = { x1: node.x - w / 2, y1: ty0 - h, x2: node.x + w / 2, y2: ty0 }; }
+            else { tx0 = node.x; ty0 = node.y + r + fs + 3; anchor = 'middle'; rect0 = { x1: node.x - w / 2, y1: ty0 - h, x2: node.x + w / 2, y2: ty0 }; }
+            const dirX = side === 'right' ? 1 : side === 'left' ? -1 : 0;
+            const dirY = side === 'above' ? -1 : side === 'below' ? 1 : 0;
+            let sideBest = null;
+            for (let shift = 0; shift <= 140; shift += 4) {
+                const tx = tx0 + dirX * shift, ty = ty0 + dirY * shift;
+                const rect = { x1: rect0.x1 + dirX * shift, y1: rect0.y1 + dirY * shift, x2: rect0.x2 + dirX * shift, y2: rect0.y2 + dirY * shift };
+                const aabb = aabbFor(tx, ty, rect);
+                let score = shift * 0.01;
+                for (const p of placed) score += overlapArea(aabb, p);
+                for (const pt of points) if (pt.x > aabb.x1 && pt.x < aabb.x2 && pt.y > aabb.y1 && pt.y < aabb.y2) score += 400;
+                const glyphHit = overlapArea(aabb, glyphRect);
+                if (glyphHit > 0) score += 100000 + glyphHit * 10;
+                if (!sideBest || score < sideBest.score) sideBest = { side, tx, ty, anchor, rect: aabb, score };
+                if (glyphHit === 0) break;
+            }
+            if (sideBest && (!best || sideBest.score < best.score)) best = sideBest;
         }
         if (best) placed.push(best.rect);
         out.push({
             key: node.key, stopId: node.stopId, stopIds: node.stopIds, text, label,
             tag: manual.tag || '', side: manual.side || 'auto',
             hiddenLabel: !!manual.hiddenLabel, highlight: !!manual.highlight,
-            rotation: manual.rotation != null ? (((Number(manual.rotation) || 0) % 360) + 360) % 360 : (o.labelRotation || 0),
+            rotation,
             x: best ? best.tx : node.x, y: best ? best.ty : node.y,
             anchor: best ? best.anchor : 'start', resolvedSide: best ? best.side : 'right',
+            rect: best ? best.rect : null,
             nodeX: node.x, nodeY: node.y,
         });
     }
@@ -384,9 +423,8 @@ function segLabelText(link) {
 }
 export function buildThermometer(entry, ctx, options = {}) {
     const o = baseOptions(options);
-    const refs = entry && Array.isArray(entry.refs) ? entry.refs.filter((r) => r && r.id) : [];
+    const refs = entry && Array.isArray(entry.refs) ? dropSameNameNearEnds(entry.refs.filter((r) => r && r.id), ctx) : [];
     if (refs.length < 2) return emptySvg(o, o.title || (entry ? entry.name : 'Схема'));
-    const title = o.title || autoTitle([entry], ctx, 'линейная схема');
     const links = [];
     for (let i = 1; i < refs.length; i++) links.push(linkFor(entry, refs[i - 1].id, refs[i].id) || {});
     let mode = 'minutes';
@@ -417,33 +455,84 @@ export function buildThermometer(entry, ctx, options = {}) {
         });
     }
     if (keptRefs.length < 2) return emptySvg(o, o.title || (entry ? entry.name : 'Схема'));
+    if (o.collapse) {
+        const endIdx = keptRefs.map((r, i) => (r.isEndStop ? i : -1)).filter((i) => i >= 0);
+        if (endIdx.length) {
+            const lo = endIdx[0], hi = endIdx[endIdx.length - 1];
+            const base = cum[lo] || 0;
+            keptRefs.splice(hi + 1);
+            keptRefs.splice(0, lo);
+            for (let i = 0; i < cum.length; i++) cum[i] = Math.max(0, (cum[lo + i] || 0) - base);
+            cum.length = keptRefs.length;
+            intervalLinks.length = Math.max(0, keptRefs.length - 1);
+        }
+    }
+    if (keptRefs.length < 2) return emptySvg(o, o.title || (entry ? entry.name : 'Схема'));
+    const endRefs = keptRefs.filter((r) => r.isEndStop);
+    const endName = (r) => { const n = displayName(ctx, r.id); return o.stripParen ? stripParenText(n) : n; };
+    const title = o.title || (endRefs.length >= 2
+        ? `${endName(endRefs[0])} - ${endName(endRefs[endRefs.length - 1])}`
+        : autoTitle([entry], ctx, 'линейная схема'));
     const total = cum[cum.length - 1] || 1;
     const padL = 90, padT = 110;
-    const straightW = Math.min(2600, Math.max(760, keptRefs.length * 92));
+    const placeCounts = new Map();
+    for (const r of keptRefs) { const k = placeKeyOf(ctx, r.id); placeCounts.set(k, (placeCounts.get(k) || 0) + 1); }
+    const idCounts = new Map();
+    for (const r of keptRefs) idCounts.set(r.id, (idCounts.get(r.id) || 0) + 1);
+    const nodeSpecs = [];
+    if (o.collapse) {
+        const merged = mergeClusters(keptRefs.map((r) => r.id), ctx);
+        const clusterRefCount = new Map();
+        for (const r of keptRefs) {
+            const k = merged.keyOf.get(r.id) || r.id;
+            clusterRefCount.set(k, (clusterRefCount.get(k) || 0) + 1);
+        }
+        const seenCluster = new Set();
+        keptRefs.forEach((ref, i) => {
+            const k = merged.keyOf.get(ref.id) || ref.id;
+            if (seenCluster.has(k)) return;
+            seenCluster.add(k);
+            const mn = merged.nodes.get(k);
+            const members = keptRefs.filter((r) => (merged.keyOf.get(r.id) || r.id) === k);
+            nodeSpecs.push({
+                key: k, stopId: mn ? mn.representativeId : ref.id,
+                stopIds: mn ? [...mn.memberIds] : [ref.id],
+                label: mn ? mn.label : displayName(ctx, ref.id),
+                cumPos: cum[i], isEnd: members.some((r) => r.isEndStop),
+                oneWay: !members.some((r) => r.isEndStop) && clusterRefCount.get(k) === 1,
+                refIndex: i,
+            });
+        });
+    } else {
+        keptRefs.forEach((ref, i) => {
+            nodeSpecs.push({
+                key: idCounts.get(ref.id) > 1 ? `${ref.id}@${i}` : ref.id,
+                stopId: ref.id, stopIds: [ref.id], label: displayName(ctx, ref.id),
+                cumPos: cum[i], isEnd: !!ref.isEndStop,
+                oneWay: !ref.isEndStop && placeCounts.get(placeKeyOf(ctx, ref.id)) === 1,
+                refIndex: i,
+            });
+        });
+    }
+    const straightW = Math.min(2600, Math.max(760, nodeSpecs.length * 92));
     const legend = legendItems([entry], ctx, o.stripParen);
     const legendH = 44;
     const W = Math.round(straightW + padL * 2);
     const rotExtra = (o.labelRotation || 0) % 360 !== 0 ? 130 : 0;
     const H = Math.round(300 + rotExtra + padT + legendH + 40);
-    const placeCounts = new Map();
-    for (const r of keptRefs) { const k = placeKeyOf(ctx, r.id); placeCounts.set(k, (placeCounts.get(k) || 0) + 1); }
-    const idCounts = new Map();
-    for (const r of keptRefs) idCounts.set(r.id, (idCounts.get(r.id) || 0) + 1);
     const nodes = [];
     const segments = [];
     {
         const scale = (straightW - 40) / total;
         let lastX = -Infinity;
-        keptRefs.forEach((ref, i) => {
-            let x = padL + 20 + cum[i] * scale;
+        nodeSpecs.forEach((spec) => {
+            let x = padL + 20 + spec.cumPos * scale;
             x = Math.max(x, lastX + 56);
             lastX = x;
             nodes.push({
-                key: idCounts.get(ref.id) > 1 ? `${ref.id}@${i}` : ref.id,
-                stopId: ref.id, stopIds: [ref.id], label: displayName(ctx, ref.id), x, y: padT + 130,
-                radius: 6, isEnd: !!ref.isEndStop, refIndex: i,
-                oneWay: !ref.isEndStop && placeCounts.get(placeKeyOf(ctx, ref.id)) === 1,
-                travelAngle: 0,
+                key: spec.key, stopId: spec.stopId, stopIds: spec.stopIds, label: spec.label, x, y: padT + 130,
+                radius: 6, isEnd: spec.isEnd, refIndex: spec.refIndex,
+                oneWay: spec.oneWay, travelAngle: 0,
             });
         });
         for (let i = 1; i < nodes.length; i++) segments.push({ routeKey: entry.key, x1: nodes[i - 1].x, y1: nodes[i - 1].y, x2: nodes[i].x, y2: nodes[i].y, linkIndex: i - 1 });
@@ -451,7 +540,7 @@ export function buildThermometer(entry, ctx, options = {}) {
     const linePts = nodes.map((n) => `${num(n.x)},${num(n.y)}`).join(' ');
     let routesSvg = `<polyline points="${linePts}" fill="none" stroke="${esc(entry.color || '#0d6efd')}" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>`;
     let marks = '';
-    if (o.showSegmentLabels) {
+    if (o.showSegmentLabels && !o.collapse) {
         intervalLinks.forEach((l, i) => {
             const txt = segLabelText(l);
             if (!txt || !nodes[i] || !nodes[i + 1]) return;
@@ -459,15 +548,14 @@ export function buildThermometer(entry, ctx, options = {}) {
             marks += `<text class="segment-label" x="${num(mx)}" y="${num(my - 12)}" text-anchor="middle" font-size="${num(Math.max(9, o.fontSize * 0.8))}" fill="#495057" ${fontFamilyAttr(o)}>${esc(txt)}</text>`;
         });
     }
-    nodes.forEach((n, i) => {
-        const ref = keptRefs[i];
-        if (ref && ref.isEndStop && o.showMarks.ends) marks += `<text class="turnaround" x="${num(n.x)}" y="${num(n.y - 20)}" text-anchor="middle" font-size="16" fill="#212529">↻</text>`;
+    nodes.forEach((n) => {
+        if (n.isEnd && o.showMarks.ends) marks += `<text class="turnaround" x="${num(n.x)}" y="${num(n.y - 20)}" text-anchor="middle" font-size="16" fill="#212529">↻</text>`;
         if (o.showBadges.se) {
             let by = n.y - 34;
-            if (entry.startIds && entry.startIds.has && entry.startIds.has(ref.id)) marks += badge(n.x - 11, by, 'S', '#1971c2', o);
-            if (entry.endIds && entry.endIds.has && entry.endIds.has(ref.id)) marks += badge(n.x + 11, by, 'E', '#e03131', o);
+            if (hasAnyId(entry.startIds, n.stopIds)) marks += badge(n.x - 11, by, 'S', '#1971c2', o);
+            if (hasAnyId(entry.endIds, n.stopIds)) marks += badge(n.x + 11, by, 'E', '#e03131', o);
         }
-        if (o.showBadges.relief && entry.reliefIds && entry.reliefIds.has && entry.reliefIds.has(ref.id)) marks += badge(n.x, n.y + 30, 'R', '#f08c00', o);
+        if (o.showBadges.relief && hasAnyId(entry.reliefIds, n.stopIds)) marks += badge(n.x, n.y + 30, 'R', '#f08c00', o);
     });
     const placements = placeLabels(nodes, o);
     const leg = legendSvg(legend, o, H - legendH - 4, W);
@@ -490,12 +578,12 @@ function entrySlicesRefs(entry) {
     if (entry && Array.isArray(entry.slices) && entry.slices.length) return entry.slices.flatMap((s) => s.refs || []);
     return entry && Array.isArray(entry.refs) ? entry.refs : [];
 }
-function entrySequences(entry) {
+function entrySequences(entry, ctx) {
     if (entry && Array.isArray(entry.slices) && entry.slices.length) {
-        return entry.slices.map((s) => ({ key: entry.key, refs: (s.refs || []).filter((r) => r && r.id), slice: s }));
+        return entry.slices.map((s) => ({ key: entry.key, refs: dropSameNameNearEnds((s.refs || []).filter((r) => r && r.id), ctx), slice: s }));
     }
     const refs = entry && Array.isArray(entry.refs) ? entry.refs.filter((r) => r && r.id) : [];
-    return refs.length ? [{ key: entry.key, refs, slice: null }] : [];
+    return refs.length ? [{ key: entry.key, refs: dropSameNameNearEnds(refs, ctx), slice: null }] : [];
 }
 function placeKeyOf(ctx, id) { return ctx && ctx.placeOfStop && ctx.placeOfStop[id] ? String(ctx.placeOfStop[id]) : String(id); }
 
@@ -586,10 +674,34 @@ function hasId(setLike, id) {
     return false;
 }
 function hasAnyId(setLike, ids) { return (ids || []).some((id) => hasId(setLike, id)); }
+function routePillsSvg(n, routeKeys, list, pillH, fontPx) {
+    const entries = (routeKeys || []).map((rk) => list.find((x) => x.key === rk)).filter(Boolean);
+    if (!entries.length) return '';
+    const widths = entries.map((e) => Math.max(pillH + 2, 7 + String(e.name || '').length * 5.5));
+    const gap = 3;
+    const total = widths.reduce((a, b) => a + b, 0) + gap * (entries.length - 1);
+    let x = n.x - total / 2;
+    let s = '';
+    entries.forEach((e, i) => {
+        const w = widths[i];
+        const text = String(e.name || '');
+        s += `<g class="route-pill"><rect x="${num(x)}" y="${num(n.y + 14)}" width="${num(w)}" height="${num(pillH)}" rx="4" fill="${esc(e.color || '#0d6efd')}"/><text x="${num(x + w / 2)}" y="${num(n.y + 14 + pillH * 0.72)}" text-anchor="middle" font-size="${num(fontPx)}" fill="#fff" font-weight="700">${esc(text)}</text></g>`;
+        x += w + gap;
+    });
+    return s;
+}
+function prefixEndLabels(nodes, list) {
+    if (!list || list.length < 2) return;
+    for (const n of nodes) {
+        if (!n.isEnd) continue;
+        const names = list.filter((e) => (n.routeKeys || []).includes(e.key)).map((e) => e.name || e.key).filter(Boolean);
+        if (names.length) n.label = `${names.join('/')} ${n.label}`;
+    }
+}
 
 export function buildGeographic(entries, ctx, options = {}) {
     const o = baseOptions(options);
-    const list = (entries || []).filter((e) => entrySequences(e).length);
+    const list = (entries || []).filter((e) => entrySequences(e, ctx).length);
     if (!list.length) return emptySvg(o, o.title || 'Географическая схема');
     const boundsLL = geographicBoundsLatLon(list, ctx);
     if (!boundsLL) return emptySvg(o, o.title || autoTitle(list, ctx, 'географическая схема'));
@@ -601,17 +713,19 @@ export function buildGeographic(entries, ctx, options = {}) {
     const plot = { x: padL, y: padT, width: plotW, height: plotH };
     const lat0 = (boundsLL.north + boundsLL.south) / 2;
     const cosLat = Math.cos(lat0 * Math.PI / 180);
-    const proj = (ll) => ({ x: (ll.lon - boundsLL.west) * cosLat, y: (boundsLL.north - ll.lat) });
-    const spanX = Math.max(1e-9, (boundsLL.east - boundsLL.west) * cosLat);
-    const spanY = Math.max(1e-9, boundsLL.north - boundsLL.south);
+    const mercN = getMercatorY(boundsLL.north);
+    const proj = (ll) => ({ x: (ll.lon - boundsLL.west) / 360, y: (mercN - getMercatorY(ll.lat)) / (2 * Math.PI) });
+    const spanX = Math.max(1e-9, (boundsLL.east - boundsLL.west) / 360);
+    const spanY = Math.max(1e-9, (mercN - getMercatorY(boundsLL.south)) / (2 * Math.PI));
     const scale = Math.min(plotW / spanX, plotH / spanY);
     const offX = plot.x + (plotW - spanX * scale) / 2;
     const offY = plot.y + (plotH - spanY * scale) / 2;
+    const dataRect = { x: offX, y: offY, width: spanX * scale, height: spanY * scale };
     const toXY = (ll) => { const p = proj(ll); return { x: offX + p.x * scale, y: offY + p.y * scale }; };
     const routeOrder = list.map((e) => e.key);
     const seqsRaw = [];
     list.forEach((entry, ei) => {
-        for (const seq of entrySequences(entry)) seqsRaw.push({ entry, ...seq, order: ei });
+        for (const seq of entrySequences(entry, ctx)) seqsRaw.push({ entry, ...seq, order: ei });
     });
     // Geographic collapses stops into the same Place clusters Metro uses:
     // paired platforms (one computed Place, or same base name within 300 m)
@@ -723,6 +837,12 @@ export function buildGeographic(entries, ctx, options = {}) {
                 }
             }
         });
+        {
+            const firstCluster = refCluster.find((c) => c);
+            let lastCluster = null;
+            for (let i = refCluster.length - 1; i >= 0; i--) if (refCluster[i]) { lastCluster = refCluster[i]; break; }
+            if (firstCluster && firstCluster === lastCluster && pts.length >= 2) pts[0] = { ...pts[pts.length - 1] };
+        }
         if (pts.length >= 2) {
             const d = pts.map((p, i) => `${i ? 'L' : 'M'}${num(p.x)},${num(p.y)}`).join(' ');
             routesSvg += `<path d="${d}" fill="none" stroke="${esc(entry.color || '#0d6efd')}" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round"/>`;
@@ -761,13 +881,21 @@ export function buildGeographic(entries, ctx, options = {}) {
         const occ = nodeOcc.get(n.key) || {};
         return { ...n, routeKeys: [...n.routeKeys], oneWay: !!occ.oneWay, travelAngle: occ.angle || 0 };
     });
+    prefixEndLabels(nodes, list);
     const placements = placeLabels(nodes, o);
-    const pxPerKm = scale / 111.32;
+    const kmPtA = toXY({ lat: lat0, lon: (boundsLL.west + boundsLL.east) / 2 });
+    const kmPtB = toXY({ lat: lat0 + 1 / 111.32, lon: (boundsLL.west + boundsLL.east) / 2 });
+    const pxPerKm = Math.max(0.001, Math.abs(kmPtB.y - kmPtA.y));
     const niceKm = [0.5, 1, 2, 5, 10].reduce((best, k) => Math.abs(k * pxPerKm - 130) < Math.abs(best * pxPerKm - 130) ? k : best, 1);
     const barW = niceKm * pxPerKm;
     const barY = padT + plotH + 26;
     const scaleSvg = `<g class="scale-bar"><rect x="${num(padL)}" y="${num(barY)}" width="${num(barW)}" height="6" fill="#212529"/><text x="${num(padL)}" y="${num(barY - 6)}" ${fontAttrs(o)}>${num(niceKm)} км</text></g>`
         + `<g class="north-arrow"><polygon points="${num(W - 56)},${num(padT + 8)} ${num(W - 46)},${num(padT + 34)} ${num(W - 66)},${num(padT + 34)}" fill="#212529"/><text x="${num(W - 56)}" y="${num(padT + 50)}" text-anchor="middle" ${fontFamilyAttr(o)} font-weight="700">С</text></g>`;
+    const sharedIncident = new Set();
+    for (const [ek, set] of corridors.edgeRoutes) {
+        if (set.size < 2) continue;
+        for (const nd of ek.split('\u0000')) sharedIncident.add(String(nd));
+    }
     let marks = '';
     for (const n of nodes) {
         if (o.showBadges.se) {
@@ -779,19 +907,18 @@ export function buildGeographic(entries, ctx, options = {}) {
             }
         }
         if (o.showMarks.interchange && n.routeKeys.length >= 2) {
-            marks += `<circle cx="${num(n.x)}" cy="${num(n.y)}" r="${num((n.radius || 5) + 5)}" fill="none" stroke="#212529" stroke-width="1.4"/>`;
-            n.routeKeys.forEach((rk, i) => {
-                const e = list.find((x) => x.key === rk);
-                if (e) marks += `<g class="route-pill"><rect x="${num(n.x - 14 + i * 20)}" y="${num(n.y + 14)}" width="17" height="13" rx="4" fill="${esc(e.color || '#0d6efd')}"/><text x="${num(n.x - 5.5 + i * 20)}" y="${num(n.y + 24)}" text-anchor="middle" font-size="9" fill="#fff" font-weight="700">${esc(String(e.name || '').slice(0, 3))}</text></g>`;
-            });
+            if (!sharedIncident.has(String(n.key))) {
+                marks += `<circle cx="${num(n.x)}" cy="${num(n.y)}" r="${num((n.radius || 5) + 5)}" fill="none" stroke="#212529" stroke-width="1.4"/>`;
+            }
+            marks += routePillsSvg(n, n.routeKeys, list, 13, 9);
         }
     }
-    const bg = o.backgroundImage ? backgroundImageTag({ ...o.backgroundImage, x: plot.x, y: plot.y, width: plot.width, height: plot.height }) : '';
+    const bg = o.backgroundImage ? backgroundImageTag({ ...o.backgroundImage, x: dataRect.x, y: dataRect.y, width: dataRect.width, height: dataRect.height }) : '';
     const leg = legendSvg(legend, o, padT + plotH + 42, W);
     const svg = `${svgOpen(W, H, o)}<g id="background"><rect x="0" y="0" width="${W}" height="${H}" fill="#ffffff"/>${bg}</g>${titleTag(o, title, W)}<g id="routes">${routesSvg}${arrows}</g><g id="stops">${nodes.map((n) => stopGroup(n, o)).join('')}</g><g id="marks">${marks}${scaleSvg}</g><g id="labels">${labelTexts(placements, o)}</g>${leg.svg}</svg>`;
     return {
         svg, nodes, bounds: { minX: 0, minY: 0, maxX: W, maxY: H, width: W, height: H },
-        legend, segments, plotRect: plot, boundsLatLon: boundsLL, lat0, placements,
+        legend, segments, plotRect: plot, dataRect, boundsLatLon: boundsLL, lat0, placements,
         candyEdges: [...corridors.candy],
     };
 }
@@ -867,10 +994,21 @@ function roundedPath(pts) {
     return d;
 }
 function snap6(v) { return Math.round(v / METRO_GRID_PX) * METRO_GRID_PX; }
+function snappedStepPoint(from, dirx, diry, step) {
+    let dx, dy;
+    if (Math.abs(dirx) >= Math.abs(diry)) {
+        dx = Math.round(step * dirx / METRO_GRID_PX) * METRO_GRID_PX;
+        dy = dirx === 0 ? Math.round(step * diry / METRO_GRID_PX) * METRO_GRID_PX : Math.round(dx * diry / dirx / METRO_GRID_PX) * METRO_GRID_PX;
+    } else {
+        dy = Math.round(step * diry / METRO_GRID_PX) * METRO_GRID_PX;
+        dx = diry === 0 ? Math.round(step * dirx / METRO_GRID_PX) * METRO_GRID_PX : Math.round(dy * dirx / diry / METRO_GRID_PX) * METRO_GRID_PX;
+    }
+    return { x: from.x + dx, y: from.y + dy };
+}
 
 export function buildMetro(entries, ctx, options = {}) {
     const o = baseOptions(options);
-    const seqsOf = (e) => entrySequences(e)
+    const seqsOf = (e) => entrySequences(e, ctx)
         .map((s) => ({ ...s, refs: s.refs.filter((r) => !r.isWaypoint) }))
         .filter((s) => s.refs.length > 0);
     const list = (entries || []).filter((e) => seqsOf(e).length);
@@ -889,6 +1027,7 @@ export function buildMetro(entries, ctx, options = {}) {
     const nodePos = new Map();
     const branches = [];
     let hubRaw = null;
+    let metroCorridorsPre = null;
 
     const walkFrom = (startPos, seqStops, getLL, laneOffset, placed = null) => {
         const pts = [{ ...startPos }];
@@ -913,22 +1052,17 @@ export function buildMetro(entries, ctx, options = {}) {
                 const b = bearingXY(prevLL, ll, cosLat, prevAngle);
                 prevAngle = b.angle;
                 const dirx = Math.cos(b.angle), diry = Math.sin(b.angle);
-                let step = clamp(b.distKm * pxPerKm, METRO_MIN_STEP_PX + 6, 96);
-                cand = { x: snap6(prev.x + dirx * step), y: snap6(prev.y + diry * step) };
+                const decay = Math.max(0.55, 1 - i * 0.04);
+                let step = clamp(b.distKm * pxPerKm * decay, METRO_MIN_STEP_PX + 6, 96);
+                cand = snappedStepPoint(prev, dirx, diry, step);
                 let guard = 0;
                 while ((Math.hypot(cand.x - prev.x, cand.y - prev.y) < METRO_MIN_STEP_PX || tooCloseToPlaced(cand, pts)) && guard++ < 24) {
                     step += METRO_GRID_PX;
-                    cand = { x: snap6(prev.x + dirx * step), y: snap6(prev.y + diry * step) };
+                    cand = snappedStepPoint(prev, dirx, diry, step);
                 }
                 prevLL = ll;
             } else {
                 cand = { x: snap6(prev.x + METRO_MIN_STEP_PX + 6), y: prev.y };
-            }
-            if (laneOffset) {
-                const first = pts[1] || cand;
-                let dx = first.x - pts[0].x, dy = first.y - pts[0].y;
-                const len = Math.hypot(dx, dy) || 1; dx /= len; dy /= len;
-                cand = { x: cand.x + (-dy) * laneOffset, y: cand.y + dx * laneOffset };
             }
             pts.push(cand);
             if (placed) placed.push(cand);
@@ -966,6 +1100,7 @@ export function buildMetro(entries, ctx, options = {}) {
             if (merged && merged.nodes.has(key)) { const n = merged.nodes.get(key); if (n.lat != null) return { lat: n.lat, lon: n.lon }; }
             return latLon(ctx, repId);
         };
+        const descriptors = [];
         for (const entry of list) {
             for (const seq of seqsOf(entry)) {
                 const keys = [];
@@ -974,6 +1109,25 @@ export function buildMetro(entries, ctx, options = {}) {
                     if (!keys.length || keys[keys.length - 1] !== k) keys.push(k);
                 }
                 if (keys.length < 2 && !(keys.length === 1)) continue;
+                descriptors.push({ entry, seq, keys, order: descriptors.length });
+            }
+        }
+        metroCorridorsPre = computeCorridors(
+            descriptors.map((d) => ({ routeKey: d.entry.key, nodeKeys: d.keys })),
+            list.map((e) => e.key),
+        );
+        const edgeCountOf = (a, b) => {
+            if (!a || !b || a === b) return 1;
+            const set = metroCorridorsPre.edgeRoutes.get(corridorEdgeKey(String(a), String(b)));
+            return set ? set.size : 1;
+        };
+        const maxEdgeCount = (d) => {
+            let m = 1;
+            for (let i = 1; i < d.keys.length; i++) m = Math.max(m, edgeCountOf(d.keys[i - 1], d.keys[i]));
+            return m;
+        };
+        descriptors.sort((a, b) => maxEdgeCount(b) - maxEdgeCount(a) || a.order - b.order);
+        for (const { entry, seq, keys } of descriptors) {
                 const pts = [];
                 let prevKey = null;
                 let seqPrevAngle = null;
@@ -989,12 +1143,34 @@ export function buildMetro(entries, ctx, options = {}) {
                     const ll = nodeLL(k, repId);
                     let p;
                     if (i === 0 || !prevKey) {
-                        p = { x: snap6((ll ? (ll.lon - centerLL.lon) * cosLat * 111.32 * pxPerKm : 0)), y: snap6(ll ? -(ll.lat - centerLL.lat) * 111.32 * pxPerKm : 0) };
-                        let guard0 = 0;
-                        while (guard0++ < 8) {
-                            const hit = [...nodePos.values()].find((q) => Math.hypot(p.x - q.x, p.y - q.y) < METRO_MIN_STEP_PX);
-                            if (!hit) break;
-                            p = { x: snap6(hit.x + METRO_MIN_STEP_PX), y: hit.y };
+                        const nextKey = keys[i + 1];
+                        if (nextKey && nodePos.has(nextKey) && ll) {
+                            const nll = nodeLL(nextKey, repOf(nextKey));
+                            if (nll) {
+                                const bb = bearingXY(ll, nll, cosLat, null);
+                                const dirx = Math.cos(bb.angle), diry = Math.sin(bb.angle);
+                                const ec = edgeCountOf(k, nextKey);
+                                const stepScale = ec >= 3 ? 1.35 : ec === 2 ? 1.15 : 0.85;
+                                let step0 = clamp(bb.distKm * pxPerKm * stepScale, METRO_MIN_STEP_PX + 6, 130);
+                                const np = nodePos.get(nextKey);
+                                p = snappedStepPoint(np, -dirx, -diry, step0);
+                                let guardL = 0;
+                                while (guardL++ < 28) {
+                                    const clash = [...nodePos.entries()].some(([kk, q]) => kk !== nextKey && Math.hypot(p.x - q.x, p.y - q.y) < METRO_MIN_STEP_PX);
+                                    if (!clash) break;
+                                    step0 += METRO_GRID_PX;
+                                    p = snappedStepPoint(np, -dirx, -diry, step0);
+                                }
+                            }
+                        }
+                        if (!p) {
+                            p = { x: snap6((ll ? (ll.lon - centerLL.lon) * cosLat * 111.32 * pxPerKm : 0)), y: snap6(ll ? -(ll.lat - centerLL.lat) * 111.32 * pxPerKm : 0) };
+                            let guard0 = 0;
+                            while (guard0++ < 8) {
+                                const hit = [...nodePos.values()].find((q) => Math.hypot(p.x - q.x, p.y - q.y) < METRO_MIN_STEP_PX);
+                                if (!hit) break;
+                                p = { x: snap6(hit.x + METRO_MIN_STEP_PX), y: hit.y };
+                            }
                         }
                     } else {
                         const prevLL = nodeLL(prevKey, repOf(prevKey));
@@ -1003,15 +1179,17 @@ export function buildMetro(entries, ctx, options = {}) {
                             const b = bearingXY(prevLL, ll, cosLat, seqPrevAngle);
                             seqPrevAngle = b.angle;
                             const dirx = Math.cos(b.angle), diry = Math.sin(b.angle);
-                            let step = clamp(b.distKm * pxPerKm, METRO_MIN_STEP_PX + 6, 96);
-                            p = { x: snap6(prevP.x + dirx * step), y: snap6(prevP.y + diry * step) };
+                            const ec = edgeCountOf(prevKey, k);
+                            const stepScale = ec >= 3 ? 1.35 : ec === 2 ? 1.15 : 0.85;
+                            let step = clamp(b.distKm * pxPerKm * stepScale, METRO_MIN_STEP_PX + 6, 130);
+                            p = snappedStepPoint(prevP, dirx, diry, step);
                             let guard = 0;
                             while (guard++ < 28) {
                                 const tooShort = Math.hypot(p.x - prevP.x, p.y - prevP.y) < METRO_MIN_STEP_PX;
                                 const tooClose = [...nodePos.entries()].some(([kk, q]) => kk !== k && kk !== prevKey && Math.hypot(p.x - q.x, p.y - q.y) < METRO_MIN_STEP_PX);
                                 if (!tooShort && !tooClose) break;
                                 step += METRO_GRID_PX;
-                                p = { x: snap6(prevP.x + dirx * step), y: snap6(prevP.y + diry * step) };
+                                p = snappedStepPoint(prevP, dirx, diry, step);
                             }
                         } else p = { x: snap6(prevP.x + METRO_MIN_STEP_PX + 6), y: prevP.y };
                         noteDirection(k, i);
@@ -1022,7 +1200,6 @@ export function buildMetro(entries, ctx, options = {}) {
                 });
                 const stops = keys.map((k) => (merged && merged.nodes.has(k) ? merged.nodes.get(k).representativeId : k));
                 branches.push({ entry, seq, pts, stops, nodeKeys: keys, endKeys: new Set(seq.refs.filter((r) => r.isEndStop).map((r) => keyOfId(r.id))) });
-            }
         }
         void nodePos;
     }
@@ -1046,10 +1223,10 @@ export function buildMetro(entries, ctx, options = {}) {
             nodeRouteKeys.get(nk).add(b.entry.key);
         });
     });
-    const metroCorridors = hubMode ? null : computeCorridors(
+    const metroCorridors = hubMode ? null : (metroCorridorsPre || computeCorridors(
         branches.filter((b) => b.nodeKeys).map((b) => ({ routeKey: b.entry.key, nodeKeys: b.nodeKeys })),
         list.map((e) => e.key),
-    );
+    ));
     const metroOffsetScalar = (routeKey, aKey, bKey) => {
         if (!metroCorridors || !aKey || !bKey || aKey === bKey) return 0;
         const ek = corridorEdgeKey(String(aKey), String(bKey));
@@ -1060,47 +1237,42 @@ export function buildMetro(entries, ctx, options = {}) {
         const idx = arr.indexOf(routeKey);
         return idx < 0 ? 0 : (idx - (arr.length - 1) / 2) * METRO_BUNDLE_OFFSET_PX;
     };
-    const offsetBranchPts = (b) => {
-        // Every point of a parallel shared segment is offset sideways (not
-        // just the branch ends), averaged over the in/out edges at a node so
-        // the offset line runs beside the shared node and fans in/out only
-        // where the routes actually diverge. Candy edges stay centred.
-        if (hubMode || !b.nodeKeys || !metroCorridors) return b.pts;
+    const offsetBranchData = (b) => {
+        if (hubMode || !b.nodeKeys || !metroCorridors || b.pts.length < 2) {
+            const edges = [];
+            for (let i = 1; i < b.pts.length; i++) edges.push([b.pts[i - 1], b.pts[i]]);
+            return { pts: b.pts, edges };
+        }
         const keys = b.nodeKeys;
-        return b.pts.map((p, j) => {
-            const vecs = [];
-            if (j > 0) {
-                const s = metroOffsetScalar(b.entry.key, keys[j - 1], keys[j]);
-                if (s) {
-                    const dx = p.x - b.pts[j - 1].x, dy = p.y - b.pts[j - 1].y;
-                    const len = Math.hypot(dx, dy) || 1;
-                    vecs.push({ x: (-dy / len) * s, y: (dx / len) * s });
-                }
-            }
-            if (j < b.pts.length - 1) {
-                const s = metroOffsetScalar(b.entry.key, keys[j], keys[j + 1]);
-                if (s) {
-                    const dx = b.pts[j + 1].x - p.x, dy = b.pts[j + 1].y - p.y;
-                    const len = Math.hypot(dx, dy) || 1;
-                    vecs.push({ x: (-dy / len) * s, y: (dx / len) * s });
-                }
-            }
-            if (!vecs.length) return p;
-            return { x: p.x + vecs.reduce((a, v) => a + v.x, 0) / vecs.length, y: p.y + vecs.reduce((a, v) => a + v.y, 0) / vecs.length };
-        });
+        const pts = [];
+        const edges = [];
+        for (let j = 1; j < b.pts.length; j++) {
+            const s = metroOffsetScalar(b.entry.key, keys[j - 1], keys[j]);
+            const dx = b.pts[j].x - b.pts[j - 1].x, dy = b.pts[j].y - b.pts[j - 1].y;
+            const len = Math.hypot(dx, dy) || 1;
+            const ox = (-dy / len) * s, oy = (dx / len) * s;
+            const a = { x: b.pts[j - 1].x + ox, y: b.pts[j - 1].y + oy };
+            const c = { x: b.pts[j].x + ox, y: b.pts[j].y + oy };
+            edges.push([a, c]);
+            pts.push(a, c);
+        }
+        if (keys.length >= 2 && keys[0] === keys[keys.length - 1] && pts.length >= 2) {
+            pts[0] = { ...pts[pts.length - 1] };
+        }
+        return { pts, edges };
     };
     const segments = [];
     let routesSvg = '';
     for (const b of branches) {
-        const pts = offsetBranchPts(b);
-        const d = roundedPath(pts);
+        const data = offsetBranchData(b);
+        const d = roundedPath(data.pts);
         if (d) routesSvg += `<path d="${d}" fill="none" stroke="${esc(b.entry.color || '#0d6efd')}" stroke-width="4.5" stroke-linejoin="round" stroke-linecap="round"/>`;
-        for (let i = 1; i < pts.length; i++) {
-            const ek = !hubMode && b.nodeKeys && b.nodeKeys[i - 1] !== b.nodeKeys[i]
-                ? corridorEdgeKey(String(b.nodeKeys[i - 1]), String(b.nodeKeys[i])) : null;
-            if (ek && metroCorridors.candy.has(ek)) continue;
-            segments.push({ routeKey: b.entry.key, x1: pts[i - 1].x, y1: pts[i - 1].y, x2: pts[i].x, y2: pts[i].y });
-        }
+        data.edges.forEach(([p0, p1], i) => {
+            const ek = !hubMode && b.nodeKeys && b.nodeKeys[i] !== b.nodeKeys[i + 1]
+                ? corridorEdgeKey(String(b.nodeKeys[i]), String(b.nodeKeys[i + 1])) : null;
+            if (ek && metroCorridors.candy.has(ek)) return;
+            segments.push({ routeKey: b.entry.key, x1: p0.x, y1: p0.y, x2: p1.x, y2: p1.y });
+        });
     }
     if (metroCorridors) {
         const colorOf = (rk) => (list.find((e) => e.key === rk) || {}).color || '#0d6efd';
@@ -1166,17 +1338,22 @@ export function buildMetro(entries, ctx, options = {}) {
             .sort((a, b2) => a.length - b2.length);
         return names[0] || displayName(c, ids[0]);
     }
+    prefixEndLabels(nodes, list);
     let marks = '';
-    // No outer interchange ring in the topological scheme: ring + node +
-    // offset lines read as concentric targets at every shared stop. The
-    // route pills below the node carry the interchange information.
+    const metroSharedIncident = new Set();
+    if (metroCorridors) {
+        for (const [ek, set] of metroCorridors.edgeRoutes) {
+            if (set.size < 2) continue;
+            for (const nd of ek.split('\u0000')) metroSharedIncident.add(String(nd));
+        }
+    }
     if (o.showMarks.interchange && !hubMode) {
         for (const n of nodes) {
             if (n.routeKeys.length < 2) continue;
-            n.routeKeys.forEach((rk, i) => {
-                const e = list.find((x) => x.key === rk);
-                if (e) marks += `<g class="route-pill"><rect x="${num(n.x - 16 + i * 22)}" y="${num(n.y + 13)}" width="19" height="14" rx="5" fill="${esc(e.color || '#0d6efd')}"/><text x="${num(n.x - 6.5 + i * 22)}" y="${num(n.y + 23.5)}" text-anchor="middle" font-size="9.5" fill="#fff" font-weight="700">${esc(String(e.name || '').slice(0, 3))}</text></g>`;
-            });
+            if (!metroSharedIncident.has(String(n.key))) {
+                marks += `<circle cx="${num(n.x)}" cy="${num(n.y)}" r="${num((n.radius || 5.5) + 5)}" fill="none" stroke="#212529" stroke-width="1.4"/>`;
+            }
+            marks += routePillsSvg(n, n.routeKeys, list, 14, 9.5);
         }
     }
     const placements = placeLabels(nodes, o);

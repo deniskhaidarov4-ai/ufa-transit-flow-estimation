@@ -9,7 +9,9 @@ import assert from 'node:assert/strict';
 const {
     normalizeBaseName, samePlacePair, matchingStopIds, forwardLeg, legsForStop,
     mergeClusters, buildThermometer, buildGeographic, buildMetro, osmTilePlan, placeLabels,
+    dropSameNameNearEnds,
 } = await import('../../routeSchematic.js');
+const { getMercatorY } = await import('../../geo.js');
 
 let passed = 0;
 function check(name, fn) {
@@ -44,6 +46,11 @@ const stopsById = {
     startA: { name: 'СтартА', lat: 54.7405, lon: 55.9580 },
     startB: { name: 'СтартБ', lat: 54.7395, lon: 55.9590 },
     endA: { name: 'КонецА', lat: 54.7470, lon: 55.9680 },
+    dupEndA: { name: 'Дуплекс', lat: 54.7400, lon: 55.9550 },
+    dupNearA: { name: 'Дуплекс (юг)', lat: 54.7410, lon: 55.9560 },
+    dupMid: { name: 'Середина', lat: 54.7420, lon: 55.9570 },
+    dupNearB: { name: 'Финал (север)', lat: 54.7430, lon: 55.9580 },
+    dupEndB: { name: 'Финал', lat: 54.7440, lon: 55.9590 },
 };
 const placeOfStop = { gcA: 'p-gc', gcB: 'p-gc', beta: 'p-beta', betaOpp: 'p-beta' };
 const ctx = { stopsById, placeOfStop };
@@ -383,6 +390,129 @@ check('metro walk: direction persists on a gently bending path (no 45° zigzag)'
         const snapped = Math.round(ang / 45) * 45;
         assert.ok(Math.abs(ang - snapped) < 1e-6, `segment angle ${ang} not multiple of 45`);
     }
+});
+
+check('rotated label textbox clears its glyph (above and below, 60°)', () => {
+    const hitsGlyph = (p) => p.rect.x1 < p.nodeX + 7 && p.rect.x2 > p.nodeX - 7 && p.rect.y1 < p.nodeY + 7 && p.rect.y2 > p.nodeY - 7;
+    for (const side of ['above', 'below', 'right', 'left']) {
+        const pls = placeLabels(
+            [{ key: 'alpha', stopId: 'alpha', label: 'Очень длинное название остановки', x: 100, y: 100, radius: 5 }],
+            { fontSize: 13, labelRotation: 60, manual: { alpha: { side } } },
+        );
+        assert.equal(pls[0].resolvedSide, side);
+        assert.ok(pls[0].rect, 'rotated AABB returned');
+        assert.ok(!hitsGlyph(pls[0]), `${side} label AABB overlaps glyph: ${JSON.stringify(pls[0].rect)}`);
+    }
+});
+
+check('thermometer collapse: cropped to end stops, clusters merged, segment labels off', () => {
+    const refs = [ref('alpha', true), ref('beta'), ref('betaOpp'), ref('gamma'), ref('delta', true)];
+    const e = { key: 'op||C', name: 'C', color: '#111', refs, links: linksOf(refs), startIds: new Set(['alpha']), endIds: new Set(['delta']), reliefIds: new Set() };
+    const plain = buildThermometer(e, ctx, {});
+    assert.ok(plain.svg.includes('class="segment-label"'), 'uncollapsed shows segment labels');
+    assert.ok(plain.svg.includes('Альфа - Дельта'), 'title uses End1 - End2 format');
+    assert.equal(plain.nodes.filter((n) => n.stopId === 'beta' || n.stopId === 'betaOpp').length, 2, 'uncollapsed keeps both platforms');
+    const out = buildThermometer(e, ctx, { collapse: true });
+    assert.ok(!out.svg.includes('class="segment-label"'), 'collapsed hides segment length/duration');
+    assert.equal(out.nodes.filter((n) => (n.stopIds || []).includes('beta')).length, 1, 'beta platforms collapse to one node');
+    const bn = out.nodes.find((n) => (n.stopIds || []).includes('beta'));
+    assert.equal(bn.oneWay, false, 'twice-served cluster is a circle, not a triangle');
+    const gn = out.nodes.find((n) => n.stopId === 'gamma');
+    assert.equal(gn.oneWay, true, 'once-served cluster gets the one-way triangle');
+    assert.ok(out.svg.includes('Альфа - Дельта'), 'collapsed title still End1 - End2');
+    assert.equal(out.nodes[0].stopId, 'alpha');
+    assert.equal(out.nodes[out.nodes.length - 1].stopId, 'delta');
+});
+
+check('same stripped name next to an end stop drops the neighbour (all builders)', () => {
+    const refs = [ref('dupEndA', true), ref('dupNearA'), ref('dupMid'), ref('dupNearB'), ref('dupEndB', true)];
+    const e = { key: 'op||D', name: 'D', color: '#111', refs, links: linksOf(refs), startIds: new Set(['dupEndA']), endIds: new Set(['dupEndB']), reliefIds: new Set() };
+    const dropped = dropSameNameNearEnds(refs, ctx);
+    assert.equal(dropped[1].isWaypoint, true, 'neighbour of first end-stop marked waypoint-like');
+    assert.equal(dropped[3].isWaypoint, true, 'neighbour of last end-stop marked waypoint-like');
+    assert.ok(!refs[1].isWaypoint, 'caller refs not mutated');
+    const th = buildThermometer(e, ctx, {});
+    assert.deepEqual(th.nodes.map((n) => n.stopId), ['dupEndA', 'dupMid', 'dupEndB']);
+    const geo = buildGeographic([e], ctx, {});
+    assert.ok(!geo.nodes.some((n) => (n.stopIds || []).includes('dupNearA') || (n.stopIds || []).includes('dupNearB')), 'geographic drops both neighbours');
+    assert.ok(geo.nodes.some((n) => (n.stopIds || []).includes('dupEndA')), 'end stop itself kept');
+    const metro = buildMetro([e], ctx, { deLoop: false });
+    assert.ok(!metro.nodes.some((n) => n.stopId === 'dupNearA' || n.stopId === 'dupNearB'), 'metro drops both neighbours');
+});
+
+check('route pills carry full route names (258п, 57а ≠ 57)', () => {
+    const mk = (name, key, refs) => ({ key, name, color: '#111', refs, links: linksOf(refs), startIds: new Set(), endIds: new Set(), reliefIds: new Set() });
+    const r1 = [ref('alpha'), ref('beta'), ref('gamma')];
+    const out = buildGeographic([mk('258п', 'op||258п', r1), mk('57а', 'op||57а', r1), mk('57', 'op||57', r1)], ctx, {});
+    assert.ok(out.svg.includes('>258п<'), 'geographic pill keeps the suffix letter');
+    assert.ok(out.svg.includes('>57а<') && out.svg.includes('>57<'), '57 and 57а both spelled out in geographic');
+    const metro = buildMetro([mk('258п', 'op||258п', r1), mk('57', 'op||57', r1)], ctx, { deLoop: false });
+    assert.ok(metro.svg.includes('>258п<'), 'metro pill keeps the suffix letter');
+});
+
+check('multi-route end-stop labels are prefixed with route names', () => {
+    const geo = buildGeographic([corridorA, corridorB], ctx, {});
+    const endNode = geo.nodes.find((n) => (n.stopIds || []).includes('endA'));
+    assert.ok(endNode && endNode.label.startsWith('A '), `geographic end label prefixed, got ${endNode && endNode.label}`);
+    const metro = buildMetro([corridorA, corridorB], ctx, { deLoop: true });
+    const mEnd = metro.nodes.find((n) => n.stopId === 'endA');
+    assert.ok(mEnd && mEnd.label.startsWith('A '), `metro end label prefixed, got ${mEnd && mEnd.label}`);
+    const single = buildGeographic([corridorA], ctx, {});
+    const sEnd = single.nodes.find((n) => (n.stopIds || []).includes('endA'));
+    assert.ok(sEnd && !sEnd.label.startsWith('A '), 'single-route label unprefixed');
+});
+
+check('geographic OSM background anchors to the Mercator data rect', () => {
+    const out = buildGeographic([loopEntry], ctx, { backgroundImage: { href: 'data:image/png;base64,x', x: 0, y: 0, width: 10, height: 10 } });
+    assert.ok(out.dataRect && out.dataRect.width > 0 && out.dataRect.height > 0, 'dataRect returned');
+    assert.ok(out.dataRect.x >= out.plotRect.x && out.dataRect.y >= out.plotRect.y
+        && out.dataRect.x + out.dataRect.width <= out.plotRect.x + out.plotRect.width + 0.01
+        && out.dataRect.y + out.dataRect.height <= out.plotRect.y + out.plotRect.height + 0.01, 'dataRect inside plot rect');
+    const img = out.svg.match(/<image[^>]*x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="([\d.]+)"/);
+    assert.ok(img, 'background image present');
+    assert.ok(Math.abs(Number(img[1]) - out.dataRect.x) < 0.2 && Math.abs(Number(img[3]) - out.dataRect.width) < 0.2, 'image anchored to dataRect, not the plot rect');
+    const b = out.boundsLatLon;
+    const expectAspect = ((getMercatorY(b.north) - getMercatorY(b.south)) / (2 * Math.PI)) / ((b.east - b.west) / 360);
+    const gotAspect = out.dataRect.height / out.dataRect.width;
+    assert.ok(Math.abs(gotAspect - expectAspect) / expectAspect < 0.01, `Mercator aspect ${gotAspect} vs tile aspect ${expectAspect}`);
+});
+
+check('metro corridor segments stay octilinear after per-edge offsets', () => {
+    const out = buildMetro([corridorA, corridorB], ctx, { deLoop: true });
+    assert.ok(out.segments.length >= 4);
+    for (const s of out.segments) {
+        if (s.x1 === s.x2 && s.y1 === s.y2) continue;
+        const ang = Math.atan2(s.y2 - s.y1, s.x2 - s.x1) * 180 / Math.PI;
+        const snapped = Math.round(ang / 45) * 45;
+        assert.ok(Math.abs(ang - snapped) < 1e-6, `segment angle ${ang} not multiple of 45`);
+    }
+});
+
+check('interchange ring only when the shared node has no shared segment', () => {
+    const mk = (name, key, refs) => ({ key, name, color: '#111', refs, links: linksOf(refs), startIds: new Set(), endIds: new Set(), reliefIds: new Set() });
+    const a = mk('1', 'op||x1', [ref('alpha'), ref('beta'), ref('gamma')]);
+    const b = mk('2', 'op||x2', [ref('delta'), ref('beta'), ref('eps')]);
+    const metro = buildMetro([a, b], ctx, { deLoop: false });
+    const marks = metro.svg.slice(metro.svg.indexOf('<g id="marks">'), metro.svg.indexOf('<g id="labels">'));
+    assert.ok(marks.includes('<circle'), 'crossing-only interchange keeps its ring');
+    assert.ok(marks.includes('>1<') && marks.includes('>2<'), 'pills still drawn');
+    assert.ok(!metro.candyEdges.length, 'no shared edges in the crossing fixture');
+    const geo = buildGeographic([a, b], ctx, {});
+    const gmarks = geo.svg.slice(geo.svg.indexOf('<g id="marks">'), geo.svg.indexOf('<g id="labels">'));
+    assert.ok(gmarks.includes('<circle'), 'geographic crossing keeps its ring');
+});
+
+check('ring routes close under their glyph (metro and geographic)', () => {
+    const refs = [ref('alpha'), ref('beta'), ref('gamma'), ref('alpha')];
+    const e = { key: 'op||R', name: 'R', color: '#111', refs, links: linksOf(refs), startIds: new Set(), endIds: new Set(), reliefIds: new Set() };
+    const firstPathEnds = (svg) => {
+        const m = svg.match(/<path d="([^"]+)"/);
+        assert.ok(m, 'route path present');
+        const coords = [...m[1].matchAll(/([\d.]+),([\d.]+)/g)].map((x) => `${x[1]},${x[2]}`);
+        return coords[0] === coords[coords.length - 1];
+    };
+    assert.ok(firstPathEnds(buildMetro([e], ctx, { deLoop: false }).svg), 'metro ring path starts and ends at the same point');
+    assert.ok(firstPathEnds(buildGeographic([e], ctx, {}).svg), 'geographic ring path starts and ends at the same point');
 });
 
 console.log(`\nschemes: ${passed} checks passed${process.exitCode ? ' (with failures above)' : ''}`);

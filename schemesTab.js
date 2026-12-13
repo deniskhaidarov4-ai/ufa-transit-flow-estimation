@@ -37,6 +37,7 @@ const S = {
     bold: false,
     labelRotation: 60,
     stripParen: false,
+    collapse: false,
     showBadges: { se: true, relief: true },
     showMarks: { ends: true, ticks: true, interchange: true },
     osm: false,
@@ -149,7 +150,7 @@ function buildCurrent({ withBg = true } = {}) {
         if (!S.thermoKey) return { result: null, entries: [], ctx };
         const entry = buildEntry(byKey.get(S.thermoKey), ctx);
         entries = [entry];
-        result = buildThermometer(entry, ctx, builderOptions());
+        result = buildThermometer(entry, ctx, builderOptions({ collapse: S.collapse }));
         return { result, entries, ctx };
     }
     entries = [...S.checked].filter((k) => byKey.has(k)).map((k) => buildEntry(byKey.get(k), ctx));
@@ -194,7 +195,8 @@ function controlsHtml() {
         <option value="metro">Топологическая схема (45°/90°)</option>
       </select></div>
     <div id="schemeThermoRow" class="scheme-field"><span class="scheme-field-label">Route</span>
-      <select id="schemeThermoSel" aria-label="Thermometer route"></select></div>
+      <select id="schemeThermoSel" aria-label="Thermometer route"></select>
+      <label><input type="checkbox" id="schemeCollapse"> Collapse same-place stops, line limited to end stops</label></div>
     <div id="schemeGeoRow" style="display:none; flex-direction:column; gap:10px;">
       <div class="scheme-field"><span class="scheme-field-label">Selection</span>
         <select id="schemeSelModeSel" aria-label="Selection mode">
@@ -360,13 +362,13 @@ function render() {
     applyView();
     renderRouteChecklists();
     renderStopList();
-    if (S.mode === 'geographic' && S.osm && result.boundsLatLon && result.plotRect) {
-        ensureOsm(result.boundsLatLon, result.plotRect, seq);
+    if (S.mode === 'geographic' && S.osm && result.boundsLatLon && (result.dataRect || result.plotRect)) {
+        ensureOsm(result.boundsLatLon, result.dataRect || result.plotRect, seq);
     }
 }
 async function ensureOsm(bounds, plotRect, seq) {
     const validBg = S.osmCache.dataUrl && !S.osmCache.failed;
-    const key = `${bounds.north.toFixed(4)},${bounds.south.toFixed(4)},${bounds.west.toFixed(4)},${bounds.east.toFixed(4)},${Math.round(plotRect.width)}x${Math.round(plotRect.height)}`;
+    const key = `${bounds.north.toFixed(4)},${bounds.south.toFixed(4)},${bounds.west.toFixed(4)},${bounds.east.toFixed(4)},${Math.round(plotRect.x)},${Math.round(plotRect.y)},${Math.round(plotRect.width)}x${Math.round(plotRect.height)}`;
     const note = document.getElementById('schemeOsmNote');
     if (S.osmCache.key === key && validBg) return;
     if (S.osmCache.key === key && S.osmCache.failed) {
@@ -430,6 +432,8 @@ function syncVisibility() {
     if (selMode) selMode.value = S.selMode;
     const osmT = document.getElementById('schemeOsmToggle');
     if (osmT) osmT.checked = S.osm;
+    const collapseT = document.getElementById('schemeCollapse');
+    if (collapseT) collapseT.checked = S.collapse;
     const osmE = document.getElementById('schemeOsmEmbed');
     if (osmE) osmE.checked = S.osmEmbed;
     show('schemeParenRow', mode !== 'metro', false);
@@ -504,6 +508,8 @@ function wireEvents() {
             syncVisibility(); render();
         } else if (t.id === 'schemeThermoSel') {
             S.thermoKey = t.value; S.view = null; render();
+        } else if (t.id === 'schemeCollapse') {
+            S.collapse = t.checked; S.view = null; render();
         } else if (t.id === 'schemeSelModeSel') {
             S.selMode = t.value;
             if (S.selMode === 'stop' && S.focalStopId) autoSelectFromStop();
