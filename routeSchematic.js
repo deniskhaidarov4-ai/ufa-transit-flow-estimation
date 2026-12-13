@@ -13,6 +13,8 @@ export const BUNDLE_OFFSET_PX = 7;
 export const GEO_BUNDLE_OFFSET_PX = 4.5;
 export const METRO_MIN_STEP_PX = 36;
 export const METRO_GRID_PX = 6;
+export const SEGMENT_CLEARANCE_PX = 18;
+export const RUN_CARDINAL_SNAP_DEG = 30;
 
 function esc(v) {
     return String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -264,10 +266,35 @@ export function dropSameNameNearEnds(refs, ctx) {
 export function placeLabels(nodes, options) {
     const o = options && options.fontSize ? options : baseOptions(options || {});
     const fs = o.fontSize;
+    const list = nodes || [];
+    const gated = !!o.labelLayout;
+    const labelSegs = gated && Array.isArray(o.labelSegments) ? o.labelSegments : [];
+    const labelObstacles = gated && Array.isArray(o.labelObstacles) ? o.labelObstacles : [];
     const placed = [];
-    const points = (nodes || []).map((n) => ({ x: n.x, y: n.y }));
-    const out = [];
-    for (const node of nodes || []) {
+    const points = list.map((n) => ({ x: n.x, y: n.y }));
+    const glyphRects = list.map((n) => {
+        const r = n.radius || 5;
+        return { x1: n.x - r - 2, y1: n.y - r - 2, x2: n.x + r + 2, y2: n.y + r + 2 };
+    });
+    const order = list.map((n, i) => i);
+    if (gated) {
+        const prioOf = (n) => {
+            const m = (o.manual && o.manual[n.key]) || {};
+            if ((m.side && m.side !== 'auto') || m.rotation != null || m.hiddenLabel) return 0;
+            if ((n.routeKeys || []).length >= 2) return 1;
+            if (n.isEnd) return 2;
+            return 3;
+        };
+        order.sort((ia, ib) => {
+            const a = list[ia], b = list[ib];
+            return prioOf(a) - prioOf(b)
+                || ((b.routeKeys || []).length - (a.routeKeys || []).length)
+                || ia - ib;
+        });
+    }
+    const out = new Array(list.length);
+    for (const idx of order) {
+        const node = list[idx];
         const manual = (o.manual && o.manual[node.key]) || {};
         const label = o.stripParen ? stripParenText(node.label || '') : (node.label || '');
         const tag = manual.tag ? ` · ${manual.tag}` : '';
@@ -308,17 +335,31 @@ export function placeLabels(nodes, options) {
                 const rect = { x1: rect0.x1 + dirX * shift, y1: rect0.y1 + dirY * shift, x2: rect0.x2 + dirX * shift, y2: rect0.y2 + dirY * shift };
                 const aabb = aabbFor(tx, ty, rect);
                 let score = shift * 0.01;
-                for (const p of placed) score += overlapArea(aabb, p);
+                for (const p of placed) score += (gated ? 10 : 1) * overlapArea(aabb, p);
                 for (const pt of points) if (pt.x > aabb.x1 && pt.x < aabb.x2 && pt.y > aabb.y1 && pt.y < aabb.y2) score += 400;
                 const glyphHit = overlapArea(aabb, glyphRect);
                 if (glyphHit > 0) score += 100000 + glyphHit * 10;
+                if (gated) {
+                    for (let gi = 0; gi < glyphRects.length; gi++) {
+                        if (gi === idx) continue;
+                        score += 10 * overlapArea(aabb, glyphRects[gi]);
+                    }
+                    for (const ob of labelObstacles) {
+                        if (ob.key === node.key) continue;
+                        score += 10 * overlapArea(aabb, ob);
+                    }
+                    for (const s of labelSegs) {
+                        if (s.k1 === node.key || s.k2 === node.key) continue;
+                        if (segHitsRect(s.x1, s.y1, s.x2, s.y2, aabb)) score += 20000;
+                    }
+                }
                 if (!sideBest || score < sideBest.score) sideBest = { side, tx, ty, anchor, rect: aabb, score };
-                if (glyphHit === 0) break;
+                if (!gated && glyphHit === 0) break;
             }
             if (sideBest && (!best || sideBest.score < best.score)) best = sideBest;
         }
-        if (best) placed.push(best.rect);
-        out.push({
+        if (best && !(gated && (!text || manual.hiddenLabel))) placed.push(best.rect);
+        out[idx] = {
             key: node.key, stopId: node.stopId, stopIds: node.stopIds, text, label,
             tag: manual.tag || '', side: manual.side || 'auto',
             hiddenLabel: !!manual.hiddenLabel, highlight: !!manual.highlight,
@@ -327,7 +368,7 @@ export function placeLabels(nodes, options) {
             anchor: best ? best.anchor : 'start', resolvedSide: best ? best.side : 'right',
             rect: best ? best.rect : null,
             nodeX: node.x, nodeY: node.y,
-        });
+        };
     }
     return out;
 }
@@ -1088,6 +1129,54 @@ function snappedStepPoint(from, dirx, diry, step) {
     return { x: from.x + dx, y: from.y + dy };
 }
 
+function orient2(ax, ay, bx, by, cx, cy) { return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax); }
+function segmentsProperlyCross(p1, p2, p3, p4) {
+    const o1 = orient2(p3.x, p3.y, p4.x, p4.y, p1.x, p1.y);
+    const o2 = orient2(p3.x, p3.y, p4.x, p4.y, p2.x, p2.y);
+    const o3 = orient2(p1.x, p1.y, p2.x, p2.y, p3.x, p3.y);
+    const o4 = orient2(p1.x, p1.y, p2.x, p2.y, p4.x, p4.y);
+    return ((o1 > 0 && o2 < 0) || (o1 < 0 && o2 > 0)) && ((o3 > 0 && o4 < 0) || (o3 < 0 && o4 > 0));
+}
+function pointOnSegment(px, py, ax, ay, bx, by) {
+    return orient2(ax, ay, bx, by, px, py) === 0
+        && px >= Math.min(ax, bx) && px <= Math.max(ax, bx)
+        && py >= Math.min(ay, by) && py <= Math.max(ay, by);
+}
+function segmentsIntersect(p1, p2, p3, p4) {
+    if (segmentsProperlyCross(p1, p2, p3, p4)) return true;
+    return pointOnSegment(p1.x, p1.y, p3.x, p3.y, p4.x, p4.y)
+        || pointOnSegment(p2.x, p2.y, p3.x, p3.y, p4.x, p4.y)
+        || pointOnSegment(p3.x, p3.y, p1.x, p1.y, p2.x, p2.y)
+        || pointOnSegment(p4.x, p4.y, p1.x, p1.y, p2.x, p2.y);
+}
+function pointSegDist(px, py, ax, ay, bx, by) {
+    const dx = bx - ax, dy = by - ay;
+    const len2 = dx * dx + dy * dy;
+    let t = len2 ? ((px - ax) * dx + (py - ay) * dy) / len2 : 0;
+    t = Math.max(0, Math.min(1, t));
+    return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+function segSegDist(p1, p2, p3, p4) {
+    if (segmentsIntersect(p1, p2, p3, p4)) return 0;
+    return Math.min(
+        pointSegDist(p1.x, p1.y, p3.x, p3.y, p4.x, p4.y),
+        pointSegDist(p2.x, p2.y, p3.x, p3.y, p4.x, p4.y),
+        pointSegDist(p3.x, p3.y, p1.x, p1.y, p2.x, p2.y),
+        pointSegDist(p4.x, p4.y, p1.x, p1.y, p2.x, p2.y));
+}
+function segHitsRect(x1, y1, x2, y2, rect) {
+    const dx = x2 - x1, dy = y2 - y1;
+    let t0 = 0, t1 = 1;
+    const clip = (p, q) => {
+        if (p === 0) return q >= 0;
+        const r = q / p;
+        if (p < 0) { if (r > t1) return false; if (r > t0) t0 = r; }
+        else { if (r < t0) return false; if (r < t1) t1 = r; }
+        return true;
+    };
+    return clip(-dx, x1 - rect.x1) && clip(dx, rect.x2 - x1) && clip(-dy, y1 - rect.y1) && clip(dy, rect.y2 - y1);
+}
+
 export function buildMetro(entries, ctx, options = {}) {
     const o = baseOptions(options);
     const seqsOf = (e) => entrySequences(e, ctx)
@@ -1236,11 +1325,25 @@ export function buildMetro(entries, ctx, options = {}) {
                 rec.routes.add(d.entry.key);
             }
         }
-        // Headings are decided per edge from its own geographic bearing,
-        // snapped to the nearest octant, then resolved per node so no two
-        // segments leave a stop in the same direction. Positions are locked
-        // outward from each component's root along route order, reusing
-        // already-locked nodes, so shared corridors are placed once.
+        // Canonical first-descriptor info: lock order must not depend on the
+        // caller's route order, so firstDesc/idxA/idxB come from the
+        // lowest-rank descriptor carrying the edge, not the first one met
+        // while iterating the caller's list.
+        for (const rec of edgeInfo.values()) rec.firstDesc = Infinity;
+        for (const d of [...descriptors].sort((x, y) => x.rank - y.rank)) {
+            for (let i = 1; i < d.keys.length; i++) {
+                const rec = edgeInfo.get(corridorEdgeKey(String(d.keys[i - 1]), String(d.keys[i])));
+                if (rec && rec.firstDesc === Infinity) { rec.firstDesc = d.rank; rec.idxA = i - 1; rec.idxB = i; }
+            }
+        }
+        // Headings: straight runs take one cardinal-preferred benchmark
+        // heading (see the run pass below); singleton edges snap per edge to
+        // the nearest octant. Either way headings are then resolved per node
+        // so no two segments leave a stop in the same direction. Positions
+        // are locked outward from each component's root along route order,
+        // reusing already-locked nodes, so shared corridors are placed once;
+        // a repair pass afterwards fixes cycle-closing edges whose drawn
+        // angle drifted off their assigned heading.
         const OCT = Math.PI / 4;
         const octIdxOf = (ang) => ((Math.round((ang + Math.PI) / OCT) % 8) + 8) % 8;
         const octAngOf = (idx) => -Math.PI + idx * OCT;
@@ -1261,11 +1364,20 @@ export function buildMetro(entries, ctx, options = {}) {
             if (!takenAt.has(k)) takenAt.set(k, new Set());
             return takenAt.get(k);
         };
-        const edgesByPriority = [...edgeInfo.values()].sort((x, y) =>
-            y.routes.size - x.routes.size || y.km - x.km || (x.key < y.key ? -1 : x.key > y.key ? 1 : 0));
-        for (const rec of edgesByPriority) {
+        const rawBearingOf = (rec) => {
             const aLL = geoOf(rec.a), bLL = geoOf(rec.b);
-            const desired = (aLL && bLL) ? octIdxOf(bearingXY(aLL, bLL, cosLat, null).angle) : 4;
+            if (!aLL || !bLL) return null;
+            return Math.atan2(-(bLL.lat - aLL.lat), (bLL.lon - aLL.lon) * cosLat);
+        };
+        const axisOf = (ang) => { let a = ang % Math.PI; if (a < 0) a += Math.PI; return a; };
+        const axisDiff = (x, y) => { const d = Math.abs(axisOf(x) - axisOf(y)); return Math.min(d, Math.PI - d); };
+        const dominantAxis = (items) => {
+            let sx = 0, sy = 0;
+            for (const it of items) { sx += it.w * Math.cos(2 * it.ang); sy += it.w * Math.sin(2 * it.ang); }
+            return axisOf(0.5 * Math.atan2(sy, sx));
+        };
+        const edgeWeight = (rec) => Math.max(0.05, rec.km || 0) * Math.max(1, rec.routes.size);
+        const claimHeading = (rec, desired) => {
             const takenA = takenFor(rec.a), takenB = takenFor(rec.b);
             let bestIdx = desired, bestCost = Infinity;
             for (let cand = 0; cand < 8; cand++) {
@@ -1277,6 +1389,87 @@ export function buildMetro(entries, ctx, options = {}) {
             rec.heading = octAngOf(bestIdx);
             takenA.add(bestIdx);
             takenB.add((bestIdx + 4) % 8);
+        };
+        // Straight runs: consecutive edges of one descriptor whose bearings
+        // stay within half an octant of the run's dominant azimuth take ONE
+        // benchmark heading — horizontal/vertical when the azimuth is within
+        // RUN_CARDINAL_SNAP_DEG of a cardinal axis, diagonal only near 45°.
+        // Runs sharing an edge with compatible azimuths merge, so a shared
+        // corridor is headed once; singleton edges keep the per-edge choice.
+        const descRuns = [];
+        for (const d of descriptors) {
+            let run = [];
+            let items = [];
+            const flush = () => { if (run.length) descRuns.push({ edges: run.slice(), items: items.slice() }); run = []; items = []; };
+            for (let i = 1; i < d.keys.length; i++) {
+                const a = d.keys[i - 1], b = d.keys[i];
+                if (!a || !b || a === b) { flush(); continue; }
+                const rec = edgeInfo.get(corridorEdgeKey(String(a), String(b)));
+                if (!rec) { flush(); continue; }
+                const ang = rawBearingOf(rec);
+                if (ang == null) { flush(); descRuns.push({ edges: [rec], items: [] }); continue; }
+                if (run.length && axisDiff(ang, dominantAxis(items)) > OCT / 2) flush();
+                if (!run.includes(rec)) run.push(rec);
+                items.push({ ang, w: edgeWeight(rec) });
+            }
+            flush();
+        }
+        const runParent = descRuns.map((_, i) => i);
+        const findRun = (x) => { while (runParent[x] !== x) { runParent[x] = runParent[runParent[x]]; x = runParent[x]; } return x; };
+        const descAxis = descRuns.map((r) => (r.items.length ? dominantAxis(r.items) : null));
+        const runsByEdge = new Map();
+        descRuns.forEach((r, i) => { for (const rec of r.edges) { if (!runsByEdge.has(rec.key)) runsByEdge.set(rec.key, []); runsByEdge.get(rec.key).push(i); } });
+        for (const idxs of runsByEdge.values()) {
+            for (let i = 1; i < idxs.length; i++) {
+                const a = idxs[0], b = idxs[i];
+                if (descAxis[a] != null && descAxis[b] != null && axisDiff(descAxis[a], descAxis[b]) <= OCT / 2) {
+                    const ra = findRun(a), rb = findRun(b);
+                    if (ra !== rb) runParent[Math.max(ra, rb)] = Math.min(ra, rb);
+                }
+            }
+        }
+        const runGroups = new Map();
+        descRuns.forEach((r, i) => {
+            const root = findRun(i);
+            if (!runGroups.has(root)) runGroups.set(root, new Map());
+            const g = runGroups.get(root);
+            for (const rec of r.edges) g.set(rec.key, rec);
+        });
+        const assigned = new Set();
+        const snapRad = RUN_CARDINAL_SNAP_DEG * Math.PI / 180;
+        const multiRuns = [...runGroups.values()]
+            .map((g) => {
+                const edges = [...g.values()].sort((x, y) =>
+                    y.routes.size - x.routes.size || y.km - x.km || (x.key < y.key ? -1 : x.key > y.key ? 1 : 0));
+                const items = [];
+                for (const rec of edges) { const ang = rawBearingOf(rec); if (ang != null) items.push({ ang, w: edgeWeight(rec) }); }
+                return { edges, axis: items.length ? dominantAxis(items) : null, weight: edges.reduce((s, rec) => s + edgeWeight(rec), 0), key: edges.map((e) => e.key).sort()[0] || '' };
+            })
+            .filter((g) => g.edges.length >= 2 && g.axis != null)
+            .sort((x, y) => y.weight - x.weight || (x.key < y.key ? -1 : x.key > y.key ? 1 : 0));
+        for (const g of multiRuns) {
+            const distH = Math.min(g.axis, Math.PI - g.axis);
+            const distV = Math.abs(g.axis - Math.PI / 2);
+            let snappedAxis;
+            if (distH <= snapRad) snappedAxis = 0;
+            else if (distV <= snapRad) snappedAxis = Math.PI / 2;
+            else snappedAxis = axisDiff(g.axis, Math.PI / 4) <= axisDiff(g.axis, 3 * Math.PI / 4) ? Math.PI / 4 : 3 * Math.PI / 4;
+            for (const rec of g.edges) {
+                if (assigned.has(rec.key)) continue;
+                const raw = rawBearingOf(rec);
+                if (raw == null) continue;
+                const chosen = Math.abs(angularDiff(raw, snappedAxis)) <= Math.abs(angularDiff(raw, snappedAxis + Math.PI)) ? snappedAxis : snappedAxis + Math.PI;
+                claimHeading(rec, octIdxOf(chosen));
+                assigned.add(rec.key);
+            }
+        }
+        const edgesByPriority = [...edgeInfo.values()].sort((x, y) =>
+            y.routes.size - x.routes.size || y.km - x.km || (x.key < y.key ? -1 : x.key > y.key ? 1 : 0));
+        for (const rec of edgesByPriority) {
+            if (assigned.has(rec.key)) continue;
+            const raw = rawBearingOf(rec);
+            claimHeading(rec, raw != null ? octIdxOf(raw) : 4);
+            assigned.add(rec.key);
         }
         const adjacency = new Map();
         const addAdj = (k, rec, other) => {
@@ -1312,6 +1505,7 @@ export function buildMetro(entries, ctx, options = {}) {
         const lockChildren = new Map();
         const lockIndex = new Map();
         let lockSeq = 0;
+        const placedSegments = [];
         const stepFor = (rec) => {
             const ec = rec.routes.size;
             const stepScale = ec >= 3 ? 1.35 : ec === 2 ? 1.15 : 0.85;
@@ -1328,7 +1522,15 @@ export function buildMetro(entries, ctx, options = {}) {
                 const tooShort = Math.hypot(p.x - from.x, p.y - from.y) < METRO_MIN_STEP_PX;
                 const tooClose = [...nodePos.entries()].some(([kk, q]) =>
                     kk !== fromKey && kk !== toKey && Math.hypot(p.x - q.x, p.y - q.y) < METRO_MIN_STEP_PX);
-                if (!tooShort && !tooClose) break;
+                const segBlocked = placedSegments.some((s) => {
+                    if (s.a === fromKey || s.b === fromKey) return false;
+                    if (segmentsProperlyCross(from, p, s.p1, s.p2)) return true;
+                    if (pointSegDist(p.x, p.y, s.p1.x, s.p1.y, s.p2.x, s.p2.y) < SEGMENT_CLEARANCE_PX) return true;
+                    return segSegDist(from, p, s.p1, s.p2) < SEGMENT_CLEARANCE_PX;
+                });
+                const nodeBlocked = [...nodePos.entries()].some(([kk, q]) =>
+                    kk !== fromKey && kk !== toKey && pointSegDist(q.x, q.y, from.x, from.y, p.x, p.y) < SEGMENT_CLEARANCE_PX);
+                if (!tooShort && !tooClose && !segBlocked && !nodeBlocked) break;
                 step += METRO_GRID_PX;
                 p = snappedStepPoint(from, dirx, diry, step);
             }
@@ -1344,6 +1546,7 @@ export function buildMetro(entries, ctx, options = {}) {
             if (parentKey != null) {
                 if (!lockChildren.has(parentKey)) lockChildren.set(parentKey, []);
                 lockChildren.get(parentKey).push(key);
+                placedSegments.push({ a: parentKey, b: key, p1: nodePos.get(parentKey), p2: nodePos.get(key) });
             }
         };
         for (const comp of components) {
@@ -1393,6 +1596,110 @@ export function buildMetro(entries, ctx, options = {}) {
             }
             return out;
         };
+        // Repair pass: an edge that closes a cycle was drawn between two
+        // locked points, so its angle is whatever the lock tree implied —
+        // the triangular cells in dense schemes. Edges drawn more than
+        // 11.25° off their assigned heading are repaired by translating the
+        // smaller endpoint subtree onto the heading ray (or, failing that,
+        // re-locking the endpoint through this edge), subject to the same
+        // spacing, crossing and clearance rules as placement.
+        const allEdges = [...edgeInfo.values()];
+        const posAfter = (k, subSet, dx, dy) => { const p = nodePos.get(k); return subSet && subSet.has(k) ? { x: p.x + dx, y: p.y + dy } : p; };
+        const moveClear = (subSet, dx, dy) => {
+            for (const mk of subSet) {
+                const mp = posAfter(mk, subSet, dx, dy);
+                for (const [qk, q] of nodePos) {
+                    if (subSet.has(qk)) continue;
+                    if (Math.hypot(mp.x - q.x, mp.y - q.y) < METRO_MIN_STEP_PX) return false;
+                }
+            }
+            const movedEdges = [];
+            const outsideEdges = [];
+            for (const rec of allEdges) (subSet.has(rec.a) || subSet.has(rec.b) ? movedEdges : outsideEdges).push(rec);
+            const segAfter = (rec) => [posAfter(rec.a, subSet, dx, dy), posAfter(rec.b, subSet, dx, dy)];
+            for (const mr of movedEdges) {
+                const [m1, m2] = segAfter(mr);
+                for (const orec of outsideEdges) {
+                    if (mr.a === orec.a || mr.a === orec.b || mr.b === orec.a || mr.b === orec.b) continue;
+                    const [o1, o2] = segAfter(orec);
+                    if (segmentsProperlyCross(m1, m2, o1, o2)) return false;
+                    if (segSegDist(m1, m2, o1, o2) < SEGMENT_CLEARANCE_PX) return false;
+                }
+                for (const [qk, q] of nodePos) {
+                    if (subSet.has(qk) || qk === mr.a || qk === mr.b) continue;
+                    if (pointSegDist(q.x, q.y, m1.x, m1.y, m2.x, m2.y) < SEGMENT_CLEARANCE_PX) return false;
+                }
+            }
+            return true;
+        };
+        const applyMove = (subSet, dx, dy) => {
+            for (const k of subSet) { const p = nodePos.get(k); nodePos.set(k, { x: p.x + dx, y: p.y + dy }); }
+        };
+        const headingErr = (rec) => {
+            const a = nodePos.get(rec.a), b = nodePos.get(rec.b);
+            if (!a || !b) return 0;
+            return Math.abs(angularDiff(Math.atan2(b.y - a.y, b.x - a.x), rec.heading));
+        };
+        const tryRepair = (rec) => {
+            const sa = subtreeOf(rec.a).length, sb = subtreeOf(rec.b).length;
+            const order = sa <= sb ? [[rec.a, rec.b], [rec.b, rec.a]] : [[rec.b, rec.a], [rec.a, rec.b]];
+            for (const [ep, other] of order) {
+                const subSet = new Set(subtreeOf(ep));
+                if (subSet.has(other)) continue;
+                const from = nodePos.get(other);
+                const heading = other === rec.a ? rec.heading : rec.heading + Math.PI;
+                const target = snappedStepPoint(from, Math.cos(heading), Math.sin(heading), stepFor(rec));
+                const cur = nodePos.get(ep);
+                const dx = target.x - cur.x, dy = target.y - cur.y;
+                if (!dx && !dy) return true;
+                if (!moveClear(subSet, dx, dy)) continue;
+                applyMove(subSet, dx, dy);
+                return true;
+            }
+            for (const [ep, other] of order) {
+                const subSet = new Set(subtreeOf(ep));
+                if (subSet.has(other)) continue;
+                const from = nodePos.get(other);
+                const heading = other === rec.a ? rec.heading : rec.heading + Math.PI;
+                const dirx = Math.cos(heading), diry = Math.sin(heading);
+                let step = stepFor(rec);
+                let cand = snappedStepPoint(from, dirx, diry, step);
+                let guard = 0;
+                while (guard++ < 32) {
+                    const blocked = [...nodePos.entries()].some(([kk, q]) =>
+                        kk !== other && kk !== ep && Math.hypot(cand.x - q.x, cand.y - q.y) < METRO_MIN_STEP_PX);
+                    if (!blocked) break;
+                    step += METRO_GRID_PX;
+                    cand = snappedStepPoint(from, dirx, diry, step);
+                }
+                const cur = nodePos.get(ep);
+                const dx = cand.x - cur.x, dy = cand.y - cur.y;
+                if ((!dx && !dy) || !moveClear(subSet, dx, dy)) continue;
+                applyMove(subSet, dx, dy);
+                const oldParent = lockParent.get(ep);
+                if (oldParent != null && lockChildren.has(oldParent)) {
+                    lockChildren.set(oldParent, (lockChildren.get(oldParent) || []).filter((k) => k !== ep));
+                }
+                lockParent.set(ep, other);
+                lockEdge.set(ep, rec);
+                if (!lockChildren.has(other)) lockChildren.set(other, []);
+                lockChildren.get(other).push(ep);
+                return true;
+            }
+            return false;
+        };
+        for (let pass = 0; pass < 3; pass++) {
+            const offenders = allEdges
+                .filter((rec) => headingErr(rec) > Math.PI / 16)
+                .sort((x, y) => (y.routes.size * y.km - x.routes.size * x.km) || (x.key < y.key ? -1 : x.key > y.key ? 1 : 0));
+            if (!offenders.length) break;
+            let fixed = 0;
+            for (const rec of offenders) {
+                if (headingErr(rec) <= Math.PI / 16) continue;
+                if (tryRepair(rec)) fixed += 1;
+            }
+            if (!fixed) break;
+        }
         {
             const keys = [...nodePos.keys()];
             for (const a of keys) {
@@ -1425,6 +1732,35 @@ export function buildMetro(entries, ctx, options = {}) {
                         }
                         break;
                     }
+                }
+            }
+        }
+        // Node-to-segment clearance: a node left within
+        // SEGMENT_CLEARANCE_PX of a segment it does not touch is nudged
+        // along its incoming heading, subtree included, under the same
+        // spacing/crossing/clearance rules as the repair pass.
+        {
+            for (const nk of [...nodePos.keys()]) {
+                const rec0 = lockEdge.get(nk);
+                if (!rec0) continue;
+                const parentKey = lockParent.get(nk);
+                const heading = parentKey === rec0.a ? rec0.heading : rec0.heading + Math.PI;
+                const dirx = Math.cos(heading), diry = Math.sin(heading);
+                const subSet = new Set(subtreeOf(nk));
+                for (const rec of allEdges) {
+                    if (rec.a === nk || rec.b === nk || subSet.has(rec.a) || subSet.has(rec.b)) continue;
+                    const pa = nodePos.get(rec.a), pb = nodePos.get(rec.b), pn = nodePos.get(nk);
+                    if (!pa || !pb || !pn) continue;
+                    if (pointSegDist(pn.x, pn.y, pa.x, pa.y, pb.x, pb.y) >= SEGMENT_CLEARANCE_PX) continue;
+                    for (let t = 1; t <= 24; t++) {
+                        const off = snappedStepPoint({ x: 0, y: 0 }, dirx, diry, METRO_GRID_PX * t);
+                        const cand = { x: pn.x + off.x, y: pn.y + off.y };
+                        if (pointSegDist(cand.x, cand.y, pa.x, pa.y, pb.x, pb.y) < SEGMENT_CLEARANCE_PX) continue;
+                        if (!moveClear(subSet, off.x, off.y)) continue;
+                        applyMove(subSet, off.x, off.y);
+                        break;
+                    }
+                    break;
                 }
             }
         }
@@ -1566,7 +1902,48 @@ export function buildMetro(entries, ctx, options = {}) {
             if (!n.isEnd) marks += routePillsSvg(n, n.routeKeys, list, 14, 9.5);
         }
     }
-    const placements = placeLabels(nodes, o);
+    let placements;
+    if (!hubMode) {
+        const labelSegments = [];
+        const segSeen = new Set();
+        const pushSeg = (x1, y1, x2, y2, k1, k2) => {
+            const a = `${Math.round(x1 * 10)},${Math.round(y1 * 10)}`;
+            const b = `${Math.round(x2 * 10)},${Math.round(y2 * 10)}`;
+            const gk = a < b ? `${a}|${b}` : `${b}|${a}`;
+            if (segSeen.has(gk)) return;
+            segSeen.add(gk);
+            labelSegments.push({ x1, y1, x2, y2, k1: k1 != null ? String(k1) : null, k2: k2 != null ? String(k2) : null });
+        };
+        for (const b of branches) {
+            if (!b.nodeKeys) continue;
+            for (let i = 1; i < b.pts.length; i++) {
+                pushSeg(b.pts[i - 1].x, b.pts[i - 1].y, b.pts[i].x, b.pts[i].y, b.nodeKeys[i - 1], b.nodeKeys[i]);
+            }
+            if (metroCorridors) {
+                for (const run of candyRunsForSeq({ routeKey: b.entry.key, nodeKeys: b.nodeKeys }, metroCorridors)) {
+                    const runKeys = b.nodeKeys.slice(run.from, run.to + 1);
+                    const pts = b.pts.slice(run.from, run.to + 1);
+                    for (let i = 1; i < pts.length; i++) {
+                        pushSeg(pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y, runKeys[i - 1], runKeys[i]);
+                    }
+                }
+            }
+        }
+        const labelObstacles = [];
+        if (o.showMarks.interchange) {
+            for (const n of nodes) {
+                if (n.isEnd || (n.routeKeys || []).length < 2) continue;
+                const pillEntries = (n.routeKeys || []).map((rk) => list.find((x) => x.key === rk)).filter(Boolean);
+                if (!pillEntries.length) continue;
+                const widths = pillEntries.map((e) => pillWidth(e.name || e.key, 14));
+                const total = widths.reduce((sum, w) => sum + w, 0) + 3 * (widths.length - 1);
+                labelObstacles.push({ key: String(n.key), x1: n.x - total / 2, y1: n.y + 14, x2: n.x + total / 2, y2: n.y + 28 });
+            }
+        }
+        placements = placeLabels(nodes, { ...o, labelLayout: true, labelSegments, labelObstacles });
+    } else {
+        placements = placeLabels(nodes, o);
+    }
     addEndPills(placements, nodes, list, o);
     let labelsSvg = labelTexts(placements, o);
     if (hubMode) {

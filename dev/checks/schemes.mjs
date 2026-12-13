@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 const {
     normalizeBaseName, samePlacePair, matchingStopIds, forwardLeg, legsForStop,
     mergeClusters, buildThermometer, buildGeographic, buildMetro, osmTilePlan, placeLabels,
-    dropSameNameNearEnds, METRO_MIN_STEP_PX,
+    dropSameNameNearEnds, METRO_MIN_STEP_PX, SEGMENT_CLEARANCE_PX,
 } = await import('../../routeSchematic.js');
 const { getMercatorY } = await import('../../geo.js');
 
@@ -62,6 +62,23 @@ const stopsById = {
     zig3: { name: 'Зиг-3', lat: 54.7410, lon: 55.9730 },
     zig4: { name: 'Зиг-4', lat: 54.7412, lon: 55.9745 },
     zig5: { name: 'Зиг-5', lat: 54.7410, lon: 55.9760 },
+    alt1: { name: 'Алт-1', lat: 54.740000, lon: 55.9600 },
+    alt2: { name: 'Алт-2', lat: 54.740314, lon: 55.9615 },
+    alt3: { name: 'Алт-3', lat: 54.740717, lon: 55.9630 },
+    alt4: { name: 'Алт-4', lat: 54.741031, lon: 55.9645 },
+    alt5: { name: 'Алт-5', lat: 54.741434, lon: 55.9660 },
+    s28a: { name: 'С28-1', lat: 54.740000, lon: 55.9600 },
+    s28b: { name: 'С28-2', lat: 54.740460, lon: 55.9615 },
+    s28c: { name: 'С28-3', lat: 54.740920, lon: 55.9630 },
+    s28d: { name: 'С28-4', lat: 54.741380, lon: 55.9645 },
+    s40a: { name: 'С40-1', lat: 54.740000, lon: 55.9600 },
+    s40b: { name: 'С40-2', lat: 54.740726, lon: 55.9615 },
+    s40c: { name: 'С40-3', lat: 54.741452, lon: 55.9630 },
+    s40d: { name: 'С40-4', lat: 54.742178, lon: 55.9645 },
+    diaStart: { name: 'ДаймСтарт', lat: 54.7410, lon: 55.9600 },
+    diaNorth: { name: 'ДаймСевер', lat: 54.7435, lon: 55.9630 },
+    diaSouth: { name: 'ДаймЮг', lat: 54.7385, lon: 55.9630 },
+    diaEnd: { name: 'ДаймФиниш', lat: 54.7410, lon: 55.9660 },
 };
 const placeOfStop = { gcA: 'p-gc', gcB: 'p-gc', beta: 'p-beta', betaOpp: 'p-beta' };
 const ctx = { stopsById, placeOfStop };
@@ -664,6 +681,102 @@ check('thermometer steps are equal and short, not scaled by the link length', ()
     assert.equal(cg.length, 2, 'beta, gamma, delta after the crop');
     assert.equal(new Set(cg).size, 1, `equal steps after the crop, got ${cg}`);
     assert.ok(cg[0] <= 100, `short steps, got ${cg[0]} px`);
+});
+
+check('metro runs: a bearing alternating across the 22.5° octant boundary keeps one heading', () => {
+    const mk = (name, key, refs) => ({ key, name, color: '#111', refs, links: linksOf(refs), startIds: new Set(), endIds: new Set(), reliefIds: new Set() });
+    const refs = ['alt1', 'alt2', 'alt3', 'alt4', 'alt5'].map((id) => ref(id));
+    const out = buildMetro([mk('Alt', 'op||alt', refs)], ctx, { deLoop: false });
+    assert.ok(out.segments.length >= 4, 'run drawn');
+    for (const s of out.segments) {
+        const ang = ((Math.round(Math.atan2(s.y2 - s.y1, s.x2 - s.x1) * 180 / Math.PI / 45) * 45) % 360 + 360) % 360;
+        assert.equal(ang, 0, `every run segment heads east, got ${ang}°`);
+    }
+});
+
+check('metro runs: 28° off east snaps horizontal, 40° off east stays diagonal', () => {
+    const mk = (name, key, refs) => ({ key, name, color: '#111', refs, links: linksOf(refs), startIds: new Set(), endIds: new Set(), reliefIds: new Set() });
+    const anglesOf = (ids, key) => {
+        const refs = ids.map((id) => ref(id));
+        const out = buildMetro([mk(key, `op||${key}`, refs)], ctx, { deLoop: false });
+        assert.ok(out.segments.length >= 3, `${key} drawn`);
+        return out.segments.map((s) => ((Math.round(Math.atan2(s.y2 - s.y1, s.x2 - s.x1) * 180 / Math.PI / 45) * 45) % 360 + 360) % 360);
+    };
+    assert.deepEqual(anglesOf(['s28a', 's28b', 's28c', 's28d'], 's28'), [0, 0, 0], 'a 28° run snaps to horizontal');
+    assert.deepEqual(anglesOf(['s40a', 's40b', 's40c', 's40d'], 's40'), [315, 315, 315], 'a 40° run keeps the diagonal');
+});
+
+check('metro diamond: closing edge lands on its heading, nothing crosses, clearance holds', () => {
+    const mk = (name, key, refs) => ({ key, name, color: '#111', refs, links: linksOf(refs), startIds: new Set(), endIds: new Set(), reliefIds: new Set() });
+    const da = mk('DA', 'op||DA', [ref('diaStart'), ref('diaNorth'), ref('diaEnd', true)]);
+    const db = mk('DB', 'op||DB', [ref('diaStart'), ref('diaSouth'), ref('diaEnd', true)]);
+    const out = buildMetro([da, db], ctx, { deLoop: true });
+    assert.equal(out.segments.length, 4, `diamond has four edges, got ${out.segments.length}`);
+    const posOf = (id) => out.nodes.find((n) => (n.stopIds || []).includes(id));
+    const north = posOf('diaNorth'), south = posOf('diaSouth');
+    assert.ok(north && south, 'diamond side stops present');
+    assert.ok(north.y < south.y, 'diamond keeps its north and south sides apart');
+    const cross = (ax, ay, bx, by, cx, cy) => (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    const properCross = (s, t) => {
+        const d1 = cross(t.x1, t.y1, t.x2, t.y2, s.x1, s.y1);
+        const d2 = cross(t.x1, t.y1, t.x2, t.y2, s.x2, s.y2);
+        const d3 = cross(s.x1, s.y1, s.x2, s.y2, t.x1, t.y1);
+        const d4 = cross(s.x1, s.y1, s.x2, s.y2, t.x2, t.y2);
+        return d1 !== 0 && d2 !== 0 && d3 !== 0 && d4 !== 0 && ((d1 > 0) !== (d2 > 0)) && ((d3 > 0) !== (d4 > 0));
+    };
+    for (let i = 0; i < out.segments.length; i++) {
+        for (let j = i + 1; j < out.segments.length; j++) {
+            assert.ok(!properCross(out.segments[i], out.segments[j]), `segments ${i} and ${j} cross`);
+        }
+    }
+    const ptSeg = (px, py, s) => {
+        const dx = s.x2 - s.x1, dy = s.y2 - s.y1;
+        const len2 = dx * dx + dy * dy;
+        const t = len2 ? Math.max(0, Math.min(1, ((px - s.x1) * dx + (py - s.y1) * dy) / len2)) : 0;
+        return Math.hypot(px - (s.x1 + t * dx), py - (s.y1 + t * dy));
+    };
+    for (const s of out.segments) {
+        const ang = Math.atan2(s.y2 - s.y1, s.x2 - s.x1) * 180 / Math.PI;
+        const dev = Math.abs(ang - Math.round(ang / 45) * 45);
+        assert.ok(dev <= 11.25 + 1e-9, `closing edges sit on their octant heading, off by ${dev.toFixed(2)}°`);
+        for (const n of out.nodes) {
+            const incident = (Math.abs(s.x1 - n.x) < 1e-6 && Math.abs(s.y1 - n.y) < 1e-6)
+                || (Math.abs(s.x2 - n.x) < 1e-6 && Math.abs(s.y2 - n.y) < 1e-6);
+            if (incident) continue;
+            assert.ok(ptSeg(n.x, n.y, s) >= SEGMENT_CLEARANCE_PX - 1e-9,
+                `node ${n.stopId} only ${ptSeg(n.x, n.y, s).toFixed(1)}px from a foreign segment`);
+        }
+    }
+});
+
+check('gated label layout: no label-label overlap, no foreign segment crossed, manual marks win', () => {
+    const nodes = [
+        { key: 'P', stopId: 'P', label: 'Длинное название остановки', x: 100, y: 100, radius: 5.5, routeKeys: ['r1'] },
+        { key: 'Q', stopId: 'Q', label: 'Средняя остановка', x: 100, y: 146, radius: 5.5, routeKeys: ['r1', 'r2'] },
+        { key: 'R', stopId: 'R', label: 'Скрытая остановка', x: 100, y: 192, radius: 5.5, routeKeys: ['r1'] },
+    ];
+    const labelSegments = [
+        { x1: 100, y1: 100, x2: 100, y2: 146, k1: 'P', k2: 'Q' },
+        { x1: 100, y1: 146, x2: 100, y2: 192, k1: 'Q', k2: 'R' },
+        { x1: 60, y1: 123, x2: 320, y2: 123, k1: 'ext1', k2: 'ext2' },
+    ];
+    const pls = placeLabels(nodes, {
+        fontSize: 13, labelRotation: 0, labelLayout: true, labelSegments, labelObstacles: [],
+        manual: { Q: { side: 'left' }, R: { hiddenLabel: true } },
+    });
+    assert.deepEqual(pls.map((p) => p.key), ['P', 'Q', 'R'], 'output keeps input order');
+    assert.equal(pls.find((p) => p.key === 'Q').resolvedSide, 'left', 'manual side forced in gated layout');
+    assert.equal(pls.find((p) => p.key === 'R').hiddenLabel, true, 'manual hide respected');
+    const area = (a, b) => Math.max(0, Math.min(a.x2, b.x2) - Math.max(a.x1, b.x1)) * Math.max(0, Math.min(a.y2, b.y2) - Math.max(a.y1, b.y1));
+    const visible = pls.filter((p) => p.rect && !p.hiddenLabel);
+    for (let i = 0; i < visible.length; i++) {
+        for (let j = i + 1; j < visible.length; j++) {
+            assert.equal(area(visible[i].rect, visible[j].rect), 0, `labels ${visible[i].key}/${visible[j].key} overlap`);
+        }
+        const r = visible[i].rect;
+        assert.ok(!(r.x1 < 320 && r.x2 > 60 && r.y1 < 123 && r.y2 > 123),
+            `label ${visible[i].key} is crossed by the foreign segment`);
+    }
 });
 
 console.log(`\nschemes: ${passed} checks passed${process.exitCode ? ' (with failures above)' : ''}`);
