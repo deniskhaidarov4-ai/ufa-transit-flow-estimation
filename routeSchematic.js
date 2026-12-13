@@ -11,7 +11,6 @@ import { getDistance, getMercatorY } from './geo.js';
 export const MERGE_MAX_KM = 0.300;
 export const BUNDLE_OFFSET_PX = 7;
 export const GEO_BUNDLE_OFFSET_PX = 4.5;
-export const METRO_BUNDLE_OFFSET_PX = 9;
 export const METRO_MIN_STEP_PX = 36;
 export const METRO_GRID_PX = 6;
 
@@ -148,8 +147,14 @@ export function legsForStop(entries, focalId, ctx, { includeOpposite = false, fi
     return out;
 }
 
-export function mergeClusters(stopIds, ctx) {
+export function mergeClusters(stopIds, ctx, options = {}) {
     const ids = [...new Set((stopIds || []).filter(Boolean))];
+    // A Place can hold several DIFFERENT stops (one per leg, one per pair of
+    // platforms, a name the planner typed twice). With `sameName`, only stops
+    // whose names agree after stripping parentheses share a node: a Place is a
+    // neighbourhood, not one marking.
+    const sameNameOnly = !!options.sameName;
+    const nameOf = (id) => normalizeBaseName(displayName(ctx, id));
     const placeGroups = new Map();
     for (const id of ids) {
         const p = ctx && ctx.placeOfStop ? ctx.placeOfStop[id] : null;
@@ -172,6 +177,7 @@ export function mergeClusters(stopIds, ctx) {
     };
     const tryUnion = (a, b) => {
         if (a === b) return;
+        if (sameNameOnly && nameOf(a) !== nameOf(b)) return;
         const ra = find(a), rb = find(b);
         if (ra === rb) return;
         const merged = [...members.get(ra), ...members.get(rb)];
@@ -393,7 +399,7 @@ function labelTexts(placements, o) {
         const weight = (p.highlight && !o.bold) ? ' font-weight="700"' : '';
         const rot = Number(p.rotation) || 0;
         const rotate = rot % 360 !== 0 ? ` transform="rotate(${num(rot)} ${num(p.x)} ${num(p.y)})"` : '';
-        s += `<text class="scheme-label" data-node-key="${esc(p.key)}" x="${num(p.x)}" y="${num(p.y)}" text-anchor="${p.anchor}" ${fontAttrs(o)}${weight}${rotate}>${esc(p.text)}</text>`;
+        s += `${p.pillSvg || ''}<text class="scheme-label" data-node-key="${esc(p.key)}" x="${num(p.x)}" y="${num(p.y)}" text-anchor="${p.anchor}" ${fontAttrs(o)}${weight}${rotate}>${esc(p.text)}</text>`;
     }
     return s;
 }
@@ -473,7 +479,6 @@ export function buildThermometer(entry, ctx, options = {}) {
     const title = o.title || (endRefs.length >= 2
         ? `${endName(endRefs[0])} - ${endName(endRefs[endRefs.length - 1])}`
         : autoTitle([entry], ctx, 'линейная схема'));
-    const total = cum[cum.length - 1] || 1;
     const padL = 90, padT = 110;
     const placeCounts = new Map();
     for (const r of keptRefs) { const k = placeKeyOf(ctx, r.id); placeCounts.set(k, (placeCounts.get(k) || 0) + 1); }
@@ -514,7 +519,12 @@ export function buildThermometer(entry, ctx, options = {}) {
             });
         });
     }
-    const straightW = Math.min(2600, Math.max(760, nodeSpecs.length * 92));
+    // A thermometer is a diagram, not a distance chart: every interval gets the
+    // same short step, whatever the real km or minutes between its stops. Equal
+    // steps keep the line readable when the end-stop crop leaves one very short
+    // hop next to one very long one.
+    const stepPx = 80;
+    const straightW = Math.max(360, (nodeSpecs.length - 1) * stepPx + 40);
     const legend = legendItems([entry], ctx, o.stripParen);
     const legendH = 44;
     const W = Math.round(straightW + padL * 2);
@@ -523,14 +533,9 @@ export function buildThermometer(entry, ctx, options = {}) {
     const nodes = [];
     const segments = [];
     {
-        const scale = (straightW - 40) / total;
-        let lastX = -Infinity;
-        nodeSpecs.forEach((spec) => {
-            let x = padL + 20 + spec.cumPos * scale;
-            x = Math.max(x, lastX + 56);
-            lastX = x;
+        nodeSpecs.forEach((spec, i) => {
             nodes.push({
-                key: spec.key, stopId: spec.stopId, stopIds: spec.stopIds, label: spec.label, x, y: padT + 130,
+                key: spec.key, stopId: spec.stopId, stopIds: spec.stopIds, label: spec.label, x: padL + 20 + i * stepPx, y: padT + 130,
                 radius: 6, isEnd: spec.isEnd, refIndex: spec.refIndex,
                 oneWay: spec.oneWay, travelAngle: 0,
             });
@@ -557,7 +562,22 @@ export function buildThermometer(entry, ctx, options = {}) {
         }
         if (o.showBadges.relief && hasAnyId(entry.reliefIds, n.stopIds)) marks += badge(n.x, n.y + 30, 'R', '#f08c00', o);
     });
-    const placements = placeLabels(nodes, o);
+    // Equal short steps put the stops close together, so the names alternate
+    // above and below the line; two names on one row are then two steps apart.
+    // End stops keep their name below, clear of the S/E badges.
+    const thermManual = { ...(o.manual || {}) };
+    nodes.forEach((n, i) => {
+        const m = thermManual[n.key] || {};
+        if (m.side && m.side !== 'auto') return;
+        thermManual[n.key] = { ...m, side: n.isEnd || i % 2 === 0 ? 'below' : 'above' };
+    });
+    const placements = placeLabels(nodes, { ...o, manual: thermManual });
+    for (const p of placements) {
+        // The interval label sits just above the line; lift the name above it.
+        if (p.resolvedSide !== 'above') continue;
+        p.y -= 26;
+        if (p.rect) { p.rect.y1 -= 26; p.rect.y2 -= 26; }
+    }
     const leg = legendSvg(legend, o, H - legendH - 4, W);
     const svg = `${svgOpen(W, H, o)}<g id="background"><rect x="0" y="0" width="${W}" height="${H}" fill="#ffffff"/></g>${titleTag(o, title, W)}<g id="routes">${routesSvg}</g><g id="stops">${nodes.map((n) => stopGroup(n, o)).join('')}</g><g id="marks">${marks}</g><g id="labels">${labelTexts(placements, o)}</g>${leg.svg}</svg>`;
     return { svg, nodes, bounds: { minX: 0, minY: 0, maxX: W, maxY: H, width: W, height: H }, legend, segments };
@@ -667,6 +687,27 @@ function candySvgForRuns(runsWithPts, colorOf, width, dashPx) {
     }
     return s;
 }
+// The bearing a stop-to-stop glyph must point along: the direction of the NEXT
+// stop on the line. A backward fallback (last stop, or a repeated point) uses
+// the previous stop, so the glyph still lies on the line. Never the chord
+// through the stop — at a bend that chord points off the line.
+function travelAngleFrom(pts, i) {
+    const cur = pts && pts[i];
+    if (!cur) return { angle: 0, forward: false };
+    for (let j = i + 1; j < pts.length; j++) {
+        const p = pts[j];
+        if (p && (Math.abs(p.x - cur.x) > 1e-6 || Math.abs(p.y - cur.y) > 1e-6)) {
+            return { angle: Math.atan2(p.y - cur.y, p.x - cur.x), forward: true };
+        }
+    }
+    for (let j = i - 1; j >= 0; j--) {
+        const p = pts[j];
+        if (p && (Math.abs(p.x - cur.x) > 1e-6 || Math.abs(p.y - cur.y) > 1e-6)) {
+            return { angle: Math.atan2(cur.y - p.y, cur.x - p.x), forward: false };
+        }
+    }
+    return { angle: 0, forward: false };
+}
 function hasId(setLike, id) {
     if (!setLike) return false;
     if (typeof setLike.has === 'function') return setLike.has(id);
@@ -690,12 +731,51 @@ function routePillsSvg(n, routeKeys, list, pillH, fontPx) {
     });
     return s;
 }
-function prefixEndLabels(nodes, list) {
+// An end stop of a multi-route scheme names the routes that finish there. The
+// number is a ROUTE PILL, not part of the stop name: the name stays the name.
+function markEndRoutes(nodes, list) {
     if (!list || list.length < 2) return;
     for (const n of nodes) {
         if (!n.isEnd) continue;
-        const names = list.filter((e) => (n.routeKeys || []).includes(e.key)).map((e) => e.name || e.key).filter(Boolean);
-        if (names.length) n.label = `${names.join('/')} ${n.label}`;
+        const entries = list.filter((e) => (n.routeKeys || []).includes(e.key));
+        if (entries.length) n.endRoutes = entries;
+    }
+}
+function pillWidth(name, pillH) { return Math.max(pillH + 2, 7 + String(name || '').length * 5.5); }
+// Put the route pills just before the end-stop name and move the name clear of
+// them. The name keeps its own anchor, so left, right and centred labels all
+// read as "[pill] name".
+function addEndPills(placements, nodes, list, o) {
+    const byKey = new Map((nodes || []).map((n) => [n.key, n]));
+    for (const p of placements || []) {
+        const n = byKey.get(p.key);
+        if (!n || !n.endRoutes || !n.endRoutes.length) continue;
+        const pillH = Math.max(11, Math.round(o.fontSize * 0.95));
+        const pillFs = Math.max(8, Math.round(o.fontSize * 0.72));
+        const gap = 3;
+        const widths = n.endRoutes.map((e) => pillWidth(e.name || e.key, pillH));
+        const total = widths.reduce((a, b) => a + b, 0) + gap * (widths.length - 1);
+        const textW = 0.62 * o.fontSize * String(p.text || '').length;
+        const left = p.anchor === 'start' ? p.x
+            : p.anchor === 'end' ? p.x - textW - 5 - total
+                : p.x - textW / 2 - 5 - total;
+        let s = '<g class="route-pills">';
+        let x = left;
+        n.endRoutes.forEach((e, i) => {
+            const w = widths[i];
+            const top = p.y - pillH + pillFs * 0.28;
+            s += `<rect class="route-pill" x="${num(x)}" y="${num(top)}" width="${num(w)}" height="${num(pillH)}" rx="${num(pillH / 2)}" fill="${esc(e.color || '#0d6efd')}"/>`
+                + `<text x="${num(x + w / 2)}" y="${num(top + pillH * 0.74)}" text-anchor="middle" font-size="${num(pillFs)}" fill="#fff" font-weight="700" ${fontFamilyAttr(o)}>${esc(e.name || e.key)}</text>`;
+            x += w + gap;
+        });
+        s += '</g>';
+        p.pillSvg = s;
+        if (p.anchor === 'start') p.x += total + 5;
+        if (p.rect) {
+            if (p.anchor === 'start') p.rect.x2 += total + 5;
+            else if (p.anchor === 'end') p.rect.x1 -= total + 5;
+            else { p.rect.x1 -= (total + 5) / 2; p.rect.x2 += (total + 5) / 2; }
+        }
     }
 }
 
@@ -732,7 +812,7 @@ export function buildGeographic(entries, ctx, options = {}) {
     // become ONE node at the cluster centroid.
     const allIds = [];
     for (const s of seqsRaw) for (const r of s.refs) if (!r.isWaypoint) allIds.push(r.id);
-    const merged = mergeClusters(allIds, ctx);
+    const merged = mergeClusters(allIds, ctx, { sameName: true });
     const clusterKeyOf = (id) => merged.keyOf.get(id) || id;
     const centroidXY = (key, fallbackXY) => {
         const n = merged.nodes.get(key);
@@ -778,11 +858,12 @@ export function buildGeographic(entries, ctx, options = {}) {
         if (ref && ref.isEndStop) nd.isEnd = true;
         return nd;
     };
-    const nodeOcc = new Map(); // cluster key -> { oneWay: bool (AND over occurrences), angle }
-    const noteOccurrence = (key, oneWay, angle) => {
+    const nodeOcc = new Map(); // cluster key -> { oneWay: bool (AND over occurrences), angle, forward }
+    const noteOccurrence = (key, oneWay, turn) => {
         const cur = nodeOcc.get(key);
-        if (!cur) nodeOcc.set(key, { oneWay, angle });
-        else cur.oneWay = cur.oneWay && oneWay;
+        if (!cur) { nodeOcc.set(key, { oneWay, angle: turn.angle, forward: turn.forward }); return; }
+        cur.oneWay = cur.oneWay && oneWay;
+        if (turn.forward && !cur.forward) { cur.angle = turn.angle; cur.forward = true; }
     };
     for (const seq of seqsRaw) {
         const entry = seq.entry;
@@ -803,9 +884,7 @@ export function buildGeographic(entries, ctx, options = {}) {
             const cXY = cKey ? centroidXY(cKey, xy) : xy;
             if (!ref.isWaypoint) {
                 addNode(cKey, cXY, entry, ref);
-                const pA = seqXys[Math.max(0, i - 1)], pB = seqXys[Math.min(seqXys.length - 1, i + 1)];
-                const ang = (pA && pB && (pA.x !== pB.x || pA.y !== pB.y)) ? Math.atan2(pB.y - pA.y, pB.x - pA.x) : 0;
-                noteOccurrence(cKey, !ref.isEndStop && seqClusterCounts.get(cKey) === 1, ang);
+                noteOccurrence(cKey, !ref.isEndStop && seqClusterCounts.get(cKey) === 1, travelAngleFrom(seqXys, i));
             }
             if (i === 0) { pts.push(cXY); return; }
             const fromId = seq.refs[i - 1].id;
@@ -881,8 +960,9 @@ export function buildGeographic(entries, ctx, options = {}) {
         const occ = nodeOcc.get(n.key) || {};
         return { ...n, routeKeys: [...n.routeKeys], oneWay: !!occ.oneWay, travelAngle: occ.angle || 0 };
     });
-    prefixEndLabels(nodes, list);
+    markEndRoutes(nodes, list);
     const placements = placeLabels(nodes, o);
+    addEndPills(placements, nodes, list, o);
     const kmPtA = toXY({ lat: lat0, lon: (boundsLL.west + boundsLL.east) / 2 });
     const kmPtB = toXY({ lat: lat0 + 1 / 111.32, lon: (boundsLL.west + boundsLL.east) / 2 });
     const pxPerKm = Math.max(0.001, Math.abs(kmPtB.y - kmPtA.y));
@@ -910,7 +990,9 @@ export function buildGeographic(entries, ctx, options = {}) {
             if (!sharedIncident.has(String(n.key))) {
                 marks += `<circle cx="${num(n.x)}" cy="${num(n.y)}" r="${num((n.radius || 5) + 5)}" fill="none" stroke="#212529" stroke-width="1.4"/>`;
             }
-            marks += routePillsSvg(n, n.routeKeys, list, 13, 9);
+            // An end stop carries its pills beside its own name; a second row
+            // under the glyph would say the same thing twice.
+            if (!n.isEnd) marks += routePillsSvg(n, n.routeKeys, list, 13, 9);
         }
     }
     const bg = o.backgroundImage ? backgroundImageTag({ ...o.backgroundImage, x: dataRect.x, y: dataRect.y, width: dataRect.width, height: dataRect.height }) : '';
@@ -1116,92 +1198,115 @@ export function buildMetro(entries, ctx, options = {}) {
             descriptors.map((d) => ({ routeKey: d.entry.key, nodeKeys: d.keys })),
             list.map((e) => e.key),
         );
-        const edgeCountOf = (a, b) => {
-            if (!a || !b || a === b) return 1;
-            const set = metroCorridorsPre.edgeRoutes.get(corridorEdgeKey(String(a), String(b)));
-            return set ? set.size : 1;
-        };
-        const maxEdgeCount = (d) => {
-            let m = 1;
-            for (let i = 1; i < d.keys.length; i++) m = Math.max(m, edgeCountOf(d.keys[i - 1], d.keys[i]));
-            return m;
-        };
-        descriptors.sort((a, b) => maxEdgeCount(b) - maxEdgeCount(a) || a.order - b.order);
-        for (const { entry, seq, keys } of descriptors) {
-                const pts = [];
-                let prevKey = null;
-                let seqPrevAngle = null;
-                const repOf = (kk) => (merged && merged.nodes.has(kk) ? merged.nodes.get(kk).representativeId : seq.refs.find((r) => keyOfId(r.id) === kk)?.id);
-                const noteDirection = (k, idx) => {
-                    if (idx === 0 || !prevKey) return;
-                    const aLL = nodeLL(prevKey, repOf(prevKey)), bLL = nodeLL(k, repOf(k));
-                    if (aLL && bLL) seqPrevAngle = bearingXY(aLL, bLL, cosLat, seqPrevAngle).angle;
-                };
-                keys.forEach((k, i) => {
-                    if (nodePos.has(k)) { noteDirection(k, i); pts.push({ ...nodePos.get(k) }); prevKey = k; return; }
-                    const repId = repOf(k);
-                    const ll = nodeLL(k, repId);
-                    let p;
-                    if (i === 0 || !prevKey) {
-                        const nextKey = keys[i + 1];
-                        if (nextKey && nodePos.has(nextKey) && ll) {
-                            const nll = nodeLL(nextKey, repOf(nextKey));
-                            if (nll) {
-                                const bb = bearingXY(ll, nll, cosLat, null);
-                                const dirx = Math.cos(bb.angle), diry = Math.sin(bb.angle);
-                                const ec = edgeCountOf(k, nextKey);
-                                const stepScale = ec >= 3 ? 1.35 : ec === 2 ? 1.15 : 0.85;
-                                let step0 = clamp(bb.distKm * pxPerKm * stepScale, METRO_MIN_STEP_PX + 6, 130);
-                                const np = nodePos.get(nextKey);
-                                p = snappedStepPoint(np, -dirx, -diry, step0);
-                                let guardL = 0;
-                                while (guardL++ < 28) {
-                                    const clash = [...nodePos.entries()].some(([kk, q]) => kk !== nextKey && Math.hypot(p.x - q.x, p.y - q.y) < METRO_MIN_STEP_PX);
-                                    if (!clash) break;
-                                    step0 += METRO_GRID_PX;
-                                    p = snappedStepPoint(np, -dirx, -diry, step0);
-                                }
-                            }
-                        }
-                        if (!p) {
-                            p = { x: snap6((ll ? (ll.lon - centerLL.lon) * cosLat * 111.32 * pxPerKm : 0)), y: snap6(ll ? -(ll.lat - centerLL.lat) * 111.32 * pxPerKm : 0) };
-                            let guard0 = 0;
-                            while (guard0++ < 8) {
-                                const hit = [...nodePos.values()].find((q) => Math.hypot(p.x - q.x, p.y - q.y) < METRO_MIN_STEP_PX);
-                                if (!hit) break;
-                                p = { x: snap6(hit.x + METRO_MIN_STEP_PX), y: hit.y };
-                            }
-                        }
-                    } else {
-                        const prevLL = nodeLL(prevKey, repOf(prevKey));
-                        const prevP = pts[pts.length - 1];
-                        if (ll && prevLL) {
-                            const b = bearingXY(prevLL, ll, cosLat, seqPrevAngle);
-                            seqPrevAngle = b.angle;
-                            const dirx = Math.cos(b.angle), diry = Math.sin(b.angle);
-                            const ec = edgeCountOf(prevKey, k);
-                            const stepScale = ec >= 3 ? 1.35 : ec === 2 ? 1.15 : 0.85;
-                            let step = clamp(b.distKm * pxPerKm * stepScale, METRO_MIN_STEP_PX + 6, 130);
-                            p = snappedStepPoint(prevP, dirx, diry, step);
-                            let guard = 0;
-                            while (guard++ < 28) {
-                                const tooShort = Math.hypot(p.x - prevP.x, p.y - prevP.y) < METRO_MIN_STEP_PX;
-                                const tooClose = [...nodePos.entries()].some(([kk, q]) => kk !== k && kk !== prevKey && Math.hypot(p.x - q.x, p.y - q.y) < METRO_MIN_STEP_PX);
-                                if (!tooShort && !tooClose) break;
-                                step += METRO_GRID_PX;
-                                p = snappedStepPoint(prevP, dirx, diry, step);
-                            }
-                        } else p = { x: snap6(prevP.x + METRO_MIN_STEP_PX + 6), y: prevP.y };
-                        noteDirection(k, i);
-                    }
-                    nodePos.set(k, p);
-                    pts.push({ ...p });
-                    prevKey = k;
-                });
-                const stops = keys.map((k) => (merged && merged.nodes.has(k) ? merged.nodes.get(k).representativeId : k));
-                branches.push({ entry, seq, pts, stops, nodeKeys: keys, endKeys: new Set(seq.refs.filter((r) => r.isEndStop).map((r) => keyOfId(r.id))) });
+        // Segment-ranked placement. Every distinct segment is placed once, the
+        // segments shared by the most routes first, then the longer ones: the
+        // busy trunk is laid out first and every thinner branch attaches to it,
+        // instead of each route walking its own geometry while the trunk it
+        // shares is still being decided.
+        const repById = new Map();
+        for (const d of descriptors) {
+            for (const r of d.seq.refs) {
+                const k = keyOfId(r.id);
+                if (!repById.has(k)) repById.set(k, r.id);
+            }
         }
-        void nodePos;
+        const repOf = (k) => (merged && merged.nodes.has(k) ? merged.nodes.get(k).representativeId : (repById.get(k) || k));
+        const edgeInfo = new Map();
+        for (const d of descriptors) {
+            for (let i = 1; i < d.keys.length; i++) {
+                const a = d.keys[i - 1], b = d.keys[i];
+                if (!a || !b || a === b) continue;
+                const ek = corridorEdgeKey(String(a), String(b));
+                let rec = edgeInfo.get(ek);
+                if (!rec) {
+                    const aLL = nodeLL(a, repOf(a)), bLL = nodeLL(b, repOf(b));
+                    rec = {
+                        key: ek, a, b,
+                        km: (aLL && bLL) ? getDistance(aLL.lat, aLL.lon, bLL.lat, bLL.lon) : 1,
+                        routes: new Set(),
+                    };
+                    edgeInfo.set(ek, rec);
+                }
+                rec.routes.add(d.entry.key);
+            }
+        }
+        const edgeOrder = [...edgeInfo.values()].sort((x, y) =>
+            y.routes.size - x.routes.size || y.km - x.km || (x.key < y.key ? -1 : x.key > y.key ? 1 : 0));
+        // inDir holds the heading a node was first reached on. A new segment
+        // keeps that heading when it can, so a corridor runs straight and only a
+        // real change of direction is drawn as a turn.
+        const inDir = new Map();
+        const placeFrom = (parentKey, key) => {
+            const parentPos = nodePos.get(parentKey);
+            const aLL = nodeLL(parentKey, repOf(parentKey)), bLL = nodeLL(key, repOf(key));
+            const rec = edgeInfo.get(corridorEdgeKey(String(parentKey), String(key)));
+            const ec = rec ? rec.routes.size : 1;
+            const distKm = rec ? rec.km : 1;
+            const stepScale = ec >= 3 ? 1.35 : ec === 2 ? 1.15 : 0.85;
+            const trueAngle = (aLL && bLL)
+                ? bearingXY(aLL, bLL, cosLat, null).angle
+                : (inDir.get(parentKey) ?? 0);
+            const parentIn = inDir.get(parentKey);
+            let angle = trueAngle, bestScore = Infinity;
+            for (let k = 0; k < 8; k++) {
+                const cand = -Math.PI + k * Math.PI / 4;
+                let score = Math.abs(angularDiff(trueAngle, cand));
+                if (parentIn != null) {
+                    // A straight continuation is worth more than a few degrees of
+                    // true bearing: the scheme turns only when the road really
+                    // turns (about 35°), because a readable corridor beats an
+                    // exact shape.
+                    score += Math.abs(angularDiff(cand, parentIn)) < 1e-9 ? -0.45 : 0.55;
+                    if (Math.abs(angularDiff(cand, parentIn + Math.PI)) < 0.3) score += 1.2;
+                }
+                if (score < bestScore) { bestScore = score; angle = cand; }
+            }
+            const dirx = Math.cos(angle), diry = Math.sin(angle);
+            let step = clamp(distKm * pxPerKm * stepScale, METRO_MIN_STEP_PX + 6, 130);
+            let p = snappedStepPoint(parentPos, dirx, diry, step);
+            let guard = 0;
+            while (guard++ < 32) {
+                const tooShort = Math.hypot(p.x - parentPos.x, p.y - parentPos.y) < METRO_MIN_STEP_PX;
+                const tooClose = [...nodePos.entries()].some(([kk, q]) =>
+                    kk !== parentKey && kk !== key && Math.hypot(p.x - q.x, p.y - q.y) < METRO_MIN_STEP_PX);
+                if (!tooShort && !tooClose) break;
+                step += METRO_GRID_PX;
+                p = snappedStepPoint(parentPos, dirx, diry, step);
+            }
+            return { p, angle };
+        };
+        for (const edge of edgeOrder) {
+            if (nodePos.has(edge.a) && nodePos.has(edge.b)) continue;
+            if (!nodePos.has(edge.a) && !nodePos.has(edge.b)) {
+                const aLL = nodeLL(edge.a, repOf(edge.a));
+                nodePos.set(edge.a, {
+                    x: snap6(aLL ? (aLL.lon - centerLL.lon) * cosLat * 111.32 * pxPerKm : 0),
+                    y: snap6(aLL ? -(aLL.lat - centerLL.lat) * 111.32 * pxPerKm : 0),
+                });
+                const { p, angle } = placeFrom(edge.a, edge.b);
+                nodePos.set(edge.b, p);
+                if (!inDir.has(edge.b)) inDir.set(edge.b, angle);
+                if (!inDir.has(edge.a)) inDir.set(edge.a, angle + Math.PI);
+            } else {
+                const parentKey = nodePos.has(edge.a) ? edge.a : edge.b;
+                const key = parentKey === edge.a ? edge.b : edge.a;
+                const { p, angle } = placeFrom(parentKey, key);
+                nodePos.set(key, p);
+                if (!inDir.has(key)) inDir.set(key, angle);
+                if (!inDir.has(parentKey)) inDir.set(parentKey, angle + Math.PI);
+            }
+        }
+        for (const { entry, seq, keys } of descriptors) {
+            const pts = keys.map((k) => {
+                if (!nodePos.has(k)) nodePos.set(k, { x: snap6(METRO_MIN_STEP_PX * nodePos.size), y: 0 });
+                return { ...nodePos.get(k) };
+            });
+            const stops = keys.map((k) => repOf(k));
+            branches.push({
+                entry, seq, pts, stops, nodeKeys: keys,
+                endKeys: new Set(seq.refs.filter((r) => r.isEndStop).map((r) => keyOfId(r.id))),
+            });
+        }
     }
 
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -1223,56 +1328,30 @@ export function buildMetro(entries, ctx, options = {}) {
             nodeRouteKeys.get(nk).add(b.entry.key);
         });
     });
-    const metroCorridors = hubMode ? null : (metroCorridorsPre || computeCorridors(
+    let metroCorridors = hubMode ? null : (metroCorridorsPre || computeCorridors(
         branches.filter((b) => b.nodeKeys).map((b) => ({ routeKey: b.entry.key, nodeKeys: b.nodeKeys })),
         list.map((e) => e.key),
     ));
-    const metroOffsetScalar = (routeKey, aKey, bKey) => {
-        if (!metroCorridors || !aKey || !bKey || aKey === bKey) return 0;
-        const ek = corridorEdgeKey(String(aKey), String(bKey));
-        if (metroCorridors.candy.has(ek)) return 0;
-        const set = metroCorridors.edgeRoutes.get(ek);
-        if (!set || set.size < 2) return 0;
-        const arr = metroCorridors.ordered(set);
-        const idx = arr.indexOf(routeKey);
-        return idx < 0 ? 0 : (idx - (arr.length - 1) / 2) * METRO_BUNDLE_OFFSET_PX;
-    };
-    const offsetBranchData = (b) => {
-        if (hubMode || !b.nodeKeys || !metroCorridors || b.pts.length < 2) {
-            const edges = [];
-            for (let i = 1; i < b.pts.length; i++) edges.push([b.pts[i - 1], b.pts[i]]);
-            return { pts: b.pts, edges };
-        }
-        const keys = b.nodeKeys;
-        const pts = [];
-        const edges = [];
-        for (let j = 1; j < b.pts.length; j++) {
-            const s = metroOffsetScalar(b.entry.key, keys[j - 1], keys[j]);
-            const dx = b.pts[j].x - b.pts[j - 1].x, dy = b.pts[j].y - b.pts[j - 1].y;
-            const len = Math.hypot(dx, dy) || 1;
-            const ox = (-dy / len) * s, oy = (dx / len) * s;
-            const a = { x: b.pts[j - 1].x + ox, y: b.pts[j - 1].y + oy };
-            const c = { x: b.pts[j].x + ox, y: b.pts[j].y + oy };
-            edges.push([a, c]);
-            pts.push(a, c);
-        }
-        if (keys.length >= 2 && keys[0] === keys[keys.length - 1] && pts.length >= 2) {
-            pts[0] = { ...pts[pts.length - 1] };
-        }
-        return { pts, edges };
-    };
+    if (metroCorridors) {
+        // A segment two routes share is drawn once, striped, from node to node.
+        // The corridor drawing rule stops at the nodes where the routes part,
+        // which is where a metro scheme puts the fork.
+        const sharedEdges = new Set();
+        for (const [ek, set] of metroCorridors.edgeRoutes) if (set.size >= 2) sharedEdges.add(ek);
+        metroCorridors = { ...metroCorridors, candy: sharedEdges };
+    }
     const segments = [];
     let routesSvg = '';
     for (const b of branches) {
-        const data = offsetBranchData(b);
-        const d = roundedPath(data.pts);
+        const d = roundedPath(b.pts);
         if (d) routesSvg += `<path d="${d}" fill="none" stroke="${esc(b.entry.color || '#0d6efd')}" stroke-width="4.5" stroke-linejoin="round" stroke-linecap="round"/>`;
-        data.edges.forEach(([p0, p1], i) => {
-            const ek = !hubMode && b.nodeKeys && b.nodeKeys[i] !== b.nodeKeys[i + 1]
-                ? corridorEdgeKey(String(b.nodeKeys[i]), String(b.nodeKeys[i + 1])) : null;
-            if (ek && metroCorridors.candy.has(ek)) return;
+        for (let i = 1; i < b.pts.length; i++) {
+            const p0 = b.pts[i - 1], p1 = b.pts[i];
+            const ek = !hubMode && b.nodeKeys && b.nodeKeys[i - 1] !== b.nodeKeys[i]
+                ? corridorEdgeKey(String(b.nodeKeys[i - 1]), String(b.nodeKeys[i])) : null;
+            if (ek && metroCorridors.candy.has(ek)) continue;
             segments.push({ routeKey: b.entry.key, x1: p0.x, y1: p0.y, x2: p1.x, y2: p1.y });
-        });
+        }
     }
     if (metroCorridors) {
         const colorOf = (rk) => (list.find((e) => e.key === rk) || {}).color || '#0d6efd';
@@ -1302,10 +1381,9 @@ export function buildMetro(entries, ctx, options = {}) {
             const nk = hubMode ? `${b.entry.key}|${sid}|${i}` : b.nodeKeys[i];
             const ow = counts.get(sid) === 1;
             owMap.set(nk, (owMap.has(nk) ? owMap.get(nk) : true) && ow);
-            if (!angMap.has(nk)) {
-                const pA = b.pts[Math.max(0, i - 1)], pB = b.pts[Math.min(b.pts.length - 1, i + 1)];
-                angMap.set(nk, (pA && pB && (pA.x !== pB.x || pA.y !== pB.y)) ? Math.atan2(pB.y - pA.y, pB.x - pA.x) : 0);
-            }
+            const t = travelAngleFrom(b.pts, i);
+            const cur = angMap.get(nk);
+            if (!cur || (t.forward && !cur.forward)) angMap.set(nk, t);
         });
     }
     const nodes = [];
@@ -1325,7 +1403,7 @@ export function buildMetro(entries, ctx, options = {}) {
                 x: p.x, y: p.y, radius: isEndNode ? 6.5 : 5.5,
                 isEnd: isEndNode,
                 oneWay: !!owMap.get(nk),
-                travelAngle: angMap.get(nk) || 0,
+                travelAngle: (angMap.get(nk) || {}).angle || 0,
                 routeKeys: [...(nodeRouteKeys.get(nk) || [])],
                 isHub: hubMode && i === 0 && sid === o.hubStopId,
                 slice: b.seq.slice || null,
@@ -1338,7 +1416,7 @@ export function buildMetro(entries, ctx, options = {}) {
             .sort((a, b2) => a.length - b2.length);
         return names[0] || displayName(c, ids[0]);
     }
-    prefixEndLabels(nodes, list);
+    markEndRoutes(nodes, list);
     let marks = '';
     const metroSharedIncident = new Set();
     if (metroCorridors) {
@@ -1353,10 +1431,11 @@ export function buildMetro(entries, ctx, options = {}) {
             if (!metroSharedIncident.has(String(n.key))) {
                 marks += `<circle cx="${num(n.x)}" cy="${num(n.y)}" r="${num((n.radius || 5.5) + 5)}" fill="none" stroke="#212529" stroke-width="1.4"/>`;
             }
-            marks += routePillsSvg(n, n.routeKeys, list, 14, 9.5);
+            if (!n.isEnd) marks += routePillsSvg(n, n.routeKeys, list, 14, 9.5);
         }
     }
     const placements = placeLabels(nodes, o);
+    addEndPills(placements, nodes, list, o);
     let labelsSvg = labelTexts(placements, o);
     if (hubMode) {
         for (const b of branches) {
