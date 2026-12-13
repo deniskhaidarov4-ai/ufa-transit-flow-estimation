@@ -730,9 +730,30 @@ export function layoutMetroGrid(descriptors, ctx, options = {}) {
     // Step A: Project & quantize
     const { gxgy } = projectStops(stopsById, null, sortedDescs, centerLL, cosLat);
     const medKm = medianHopKm(sortedDescs, gxgy, stopsById);
-    const scaleKmPerCell = medKm || 0.5;
+    const scaleKmPerCell = Math.max(0.1, (medKm || 0.5) / 2);
 
     let pos = quantizeToGrid(gxgy, scaleKmPerCell);
+
+    // Preserve geographical order when stops are well-separated
+    // (total gy row span > 20 = ~200m with fine grid; skip for compact routes)
+    const gyRows = new Set();
+    for (const d of sortedDescs) {
+        const keys = d.keys;
+        if (keys.length < 3) continue;
+        const rows = keys.map(k => pos.get(k)?.row).filter(v => v != null);
+        if (rows.length < 2) continue;
+        const rowSpan = Math.max(...rows) - Math.min(...rows);
+        // If row span exceeds 20 grid cells, preserve original stop order
+        if (rowSpan > 20) {
+            // Re-assign rows monotonically to keep original sequence
+            for (let i = 0; i < keys.length; i++) {
+                const k = keys[i];
+                if (pos.has(k)) {
+                    pos.get(k).row = i - 10;
+                }
+            }
+        }
+    }
 
     // Step B: Align corridors & handle branches (preserves stop order)
     const { edgeRoutes } = computeCorridors(
