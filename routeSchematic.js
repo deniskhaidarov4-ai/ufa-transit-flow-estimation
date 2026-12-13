@@ -7,7 +7,7 @@
 // utils.js imports the state hub, and a pure module must not pull it in.
 
 import { getDistance, getMercatorY } from './geo.js';
-import { layoutMetroGrid } from './metroGrid.new.js';
+import { layoutMetroGrid } from './metroGrid.js';
 
 export const MERGE_MAX_KM = 0.300;
 export const BUNDLE_OFFSET_PX = 7;
