@@ -212,6 +212,45 @@ export function layoutMetroGrid(descriptors, ctx, options = {}) {
         }
         flush();
     }
+    // Stops that lie on ONE straight street are one line, even when the bus
+    // turns round on that street. The rounding above can put three stops of a
+    // 300 m hop into two cells and one stair, and the route then closes a
+    // small loop that the source does not have. Groups of 3+ stops within
+    // 40 m of one line get consecutive cells in their REAL order.
+    for (const d of descs) {
+        let i = 0;
+        while (i < d.keys.length) {
+            const group = [d.keys[i]];
+            let j = i + 1;
+            for (; j < d.keys.length; j++) {
+                const k = d.keys[j];
+                if (!grid.has(k) || k === group[group.length - 1]) break;
+                const m = meters.get(k);
+                if (!m) break;
+                if (group.length >= 2) {
+                    const a = meters.get(group[0]), b = meters.get(group[1]);
+                    if (!a || !b) break;
+                    const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy);
+                    if (len < 1) break;
+                    const off = Math.abs((m.x - a.x) * dy - (m.y - a.y) * dx) / len;
+                    if (off > 40) break;
+                }
+                group.push(k);
+            }
+            if (group.length >= 3) {
+                const first = meters.get(group[0]), last = meters.get(group[group.length - 1]);
+                if (first && last) {
+                    const horiz = Math.abs(last.x - first.x) >= Math.abs(last.y - first.y);
+                    const along = (k) => { const m = meters.get(k); return m ? (horiz ? m.x : m.y) : 0; };
+                    const order = group.slice().sort((a, b) => along(a) - along(b));
+                    const row = Math.round(median(group.map((k) => grid.get(k).row)));
+                    const base = Math.min(...group.map((k) => grid.get(k).col));
+                    order.forEach((k, t) => { grid.get(k).col = base + t; grid.get(k).row = row; });
+                }
+            }
+            i = Math.max(i + 1, j);
+        }
+    }
     // The axis chain is one line in route order: its stops are re-spaced
     // along the axis so a shared trunk never doubles back and never stalls in
     // one cell. These cells are reserved before anyone else can take them.
