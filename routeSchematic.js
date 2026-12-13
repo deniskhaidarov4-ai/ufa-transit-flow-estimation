@@ -7,6 +7,7 @@
 // utils.js imports the state hub, and a pure module must not pull it in.
 
 import { getDistance, getMercatorY } from './geo.js';
+import { layoutMetroGrid } from './metroGrid.js';
 
 export const MERGE_MAX_KM = 0.300;
 export const BUNDLE_OFFSET_PX = 7;
@@ -305,7 +306,9 @@ export function placeLabels(nodes, options) {
         const w = Math.max(10, 0.62 * fs * text.length);
         const h = fs * 1.3;
         const r = node.radius || 5;
-        const baseRotation = manual.rotation != null ? (((Number(manual.rotation) || 0) % 360) + 360) % 360 : (o.metroLabels ? 0 : (o.labelRotation || 0));
+        const baseRotation = manual.rotation != null
+            ? (((Number(manual.rotation) || 0) % 360) + 360) % 360
+            : (o.metroLabels ? (((Number(node.metroDefaultRotation) || 0) % 360 + 360) % 360) : (o.labelRotation || 0));
         let rotation = baseRotation;
         const glyphRect = { x1: node.x - r - 2, y1: node.y - r - 2, x2: node.x + r + 2, y2: node.y + r + 2 };
         const aabbFor = (tx, ty, rect, cosR, sinR) => {
@@ -369,16 +372,10 @@ export function placeLabels(nodes, options) {
             return bestForRot;
         };
         let best = evaluate(baseRotation);
-        if (o.metroLabels && gated && manual.rotation == null && !forced && best && best.score > 1000) {
+        if (o.metroLabels && gated && manual.rotation == null && !forced && best && best.score > 200) {
             const incRaw = Number(node.metroLabelAngle);
             const inc = Number.isFinite(incRaw) ? ((Math.round(incRaw / 45) * 45) % 360 + 360) % 360 : 0;
-            let fallback = null;
-            if (inc === 0 || inc === 180) {
-                // Horizontal corridor: tilt the colliding label by 45 degrees.
-                fallback = node.metroLabelHint === 'above' ? -45 : 45;
-            } else {
-                fallback = inc <= 180 ? inc : inc - 360;
-            }
+            const fallback = (inc === 0 || inc === 180) ? (node.metroLabelHint === 'above' ? -45 : 45) : null;
             if (fallback != null && ((fallback % 360) + 360) % 360 !== ((baseRotation % 360) + 360) % 360) {
                 const alt = evaluate(fallback);
                 if (alt && alt.score < best.score) { best = alt; rotation = fallback; }
