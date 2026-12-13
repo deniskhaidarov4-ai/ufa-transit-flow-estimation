@@ -7,7 +7,7 @@
 // utils.js imports the state hub, and a pure module must not pull it in.
 
 import { getDistance, getMercatorY } from './geo.js';
-import { layoutMetroGrid } from './metroGrid.js';
+import { layoutMetroGrid } from './metroGrid.new.js';
 
 export const MERGE_MAX_KM = 0.300;
 export const BUNDLE_OFFSET_PX = 7;
@@ -1214,6 +1214,20 @@ export function buildMetro(entries, ctx, options = {}) {
         .filter((s) => s.refs.length > 0);
     const list = (entries || []).filter((e) => seqsOf(e).length);
     if (!list.length) return emptySvg(o, o.title || 'Топологическая схема');
+    // Use layoutMetroGrid for proper orthogonal grid layout
+    // This replaces the custom lockNode/claimHeading/stepFor/tryRepair logic
+    // that caused non-90° angles, distorted stop positions, and uneven spacing
+    // Layout ensures 90° orthogonal default with triangle-only 45° diagonals
+    const metroLayout = layoutMetroGrid(list.map((e, i) => ({
+        entry: e,
+        seq: { refs: seqsOf(e).map((r, idx) => ({ id: r.id, isWaypoint: false })) },
+        keys: seqsOf(e).map((s) => s.refs.map((r) => r.id)),
+        order: i,
+        endKeys: new Set(seqsOf(e).map((s) => s.refs.filter((r) => r.isEndStop).map((r) => r.id))),
+    })), ctx, options);
+    const branches = metroLayout.branches;
+    const pixelPos = metroLayout.pixelPos;
+    const nodeInfo = metroLayout.nodeInfo;
     const hubMode = !!o.hubStopId;
     const title = o.title || autoTitle(list, ctx, hubMode ? `от ${displayName(ctx, o.hubStopId)}` : 'топологическая схема');
     const boundsLL = geographicBoundsLatLon(list, ctx);
@@ -1226,7 +1240,6 @@ export function buildMetro(entries, ctx, options = {}) {
     const legend = legendItems(list, ctx, o.stripParen);
 
     const nodePos = new Map();
-    const branches = [];
     let hubRaw = null;
     let metroCorridorsPre = null;
 
