@@ -15,6 +15,9 @@ export const METRO_MIN_STEP_PX = 36;
 export const METRO_GRID_PX = 6;
 export const SEGMENT_CLEARANCE_PX = 18;
 export const RUN_CARDINAL_SNAP_DEG = 30;
+export const METRO_ABSORB_MAX_KM = 0.250;
+export const SKELETON_BEND_DEG = 35;
+export const METRO_VIEWBOX_PAD_PX = 32;
 
 function esc(v) {
     return String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -302,11 +305,10 @@ export function placeLabels(nodes, options) {
         const w = Math.max(10, 0.62 * fs * text.length);
         const h = fs * 1.3;
         const r = node.radius || 5;
-        const rotation = manual.rotation != null ? (((Number(manual.rotation) || 0) % 360) + 360) % 360 : (o.labelRotation || 0);
-        const rad = rotation * Math.PI / 180;
-        const cosR = Math.cos(rad), sinR = Math.sin(rad);
+        const baseRotation = manual.rotation != null ? (((Number(manual.rotation) || 0) % 360) + 360) % 360 : (o.metroLabels ? 0 : (o.labelRotation || 0));
+        let rotation = baseRotation;
         const glyphRect = { x1: node.x - r - 2, y1: node.y - r - 2, x2: node.x + r + 2, y2: node.y + r + 2 };
-        const aabbFor = (tx, ty, rect) => {
+        const aabbFor = (tx, ty, rect, cosR, sinR) => {
             const corners = [[rect.x1, rect.y1], [rect.x2, rect.y1], [rect.x1, rect.y2], [rect.x2, rect.y2]];
             let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
             for (const [cx, cy] of corners) {
@@ -319,44 +321,69 @@ export function placeLabels(nodes, options) {
             return { x1, y1, x2, y2 };
         };
         const forced = manual.side && manual.side !== 'auto' ? manual.side : null;
-        const sides = forced ? [forced] : ['right', 'left', 'above', 'below'];
-        let best = null;
-        for (const side of [...new Set(sides)]) {
-            let tx0, ty0, anchor, rect0;
-            if (side === 'right') { tx0 = node.x + r + 4; ty0 = node.y + fs * 0.35; anchor = 'start'; rect0 = { x1: tx0, y1: node.y - h / 2, x2: tx0 + w, y2: node.y + h / 2 }; }
-            else if (side === 'left') { tx0 = node.x - r - 4; ty0 = node.y + fs * 0.35; anchor = 'end'; rect0 = { x1: tx0 - w, y1: node.y - h / 2, x2: tx0, y2: node.y + h / 2 }; }
-            else if (side === 'above') { tx0 = node.x; ty0 = node.y - r - 4; anchor = 'middle'; rect0 = { x1: node.x - w / 2, y1: ty0 - h, x2: node.x + w / 2, y2: ty0 }; }
-            else { tx0 = node.x; ty0 = node.y + r + fs + 3; anchor = 'middle'; rect0 = { x1: node.x - w / 2, y1: ty0 - h, x2: node.x + w / 2, y2: ty0 }; }
-            const dirX = side === 'right' ? 1 : side === 'left' ? -1 : 0;
-            const dirY = side === 'above' ? -1 : side === 'below' ? 1 : 0;
-            let sideBest = null;
-            for (let shift = 0; shift <= 140; shift += 4) {
-                const tx = tx0 + dirX * shift, ty = ty0 + dirY * shift;
-                const rect = { x1: rect0.x1 + dirX * shift, y1: rect0.y1 + dirY * shift, x2: rect0.x2 + dirX * shift, y2: rect0.y2 + dirY * shift };
-                const aabb = aabbFor(tx, ty, rect);
-                let score = shift * 0.01;
-                for (const p of placed) score += (gated ? 10 : 1) * overlapArea(aabb, p);
-                for (const pt of points) if (pt.x > aabb.x1 && pt.x < aabb.x2 && pt.y > aabb.y1 && pt.y < aabb.y2) score += 400;
-                const glyphHit = overlapArea(aabb, glyphRect);
-                if (glyphHit > 0) score += 100000 + glyphHit * 10;
-                if (gated) {
-                    for (let gi = 0; gi < glyphRects.length; gi++) {
-                        if (gi === idx) continue;
-                        score += 10 * overlapArea(aabb, glyphRects[gi]);
+        const metroSides = !forced && o.metroLabels && Array.isArray(node.metroLabelSides) && node.metroLabelSides.length ? node.metroLabelSides : null;
+        const sides = forced ? [forced] : (metroSides || ['right', 'left', 'above', 'below']);
+        const evaluate = (rotDeg) => {
+            const rad = rotDeg * Math.PI / 180;
+            const cosR = Math.cos(rad), sinR = Math.sin(rad);
+            let bestForRot = null;
+            for (const side of [...new Set(sides)]) {
+                let tx0, ty0, anchor, rect0;
+                if (side === 'right') { tx0 = node.x + r + 4; ty0 = node.y + fs * 0.35; anchor = 'start'; rect0 = { x1: tx0, y1: node.y - h / 2, x2: tx0 + w, y2: node.y + h / 2 }; }
+                else if (side === 'left') { tx0 = node.x - r - 4; ty0 = node.y + fs * 0.35; anchor = 'end'; rect0 = { x1: tx0 - w, y1: node.y - h / 2, x2: tx0, y2: node.y + h / 2 }; }
+                else if (side === 'above') { tx0 = node.x; ty0 = node.y - r - 4; anchor = 'middle'; rect0 = { x1: node.x - w / 2, y1: ty0 - h, x2: node.x + w / 2, y2: ty0 }; }
+                else { tx0 = node.x; ty0 = node.y + r + fs + 3; anchor = 'middle'; rect0 = { x1: node.x - w / 2, y1: ty0 - h, x2: node.x + w / 2, y2: ty0 }; }
+                const dirX = side === 'right' ? 1 : side === 'left' ? -1 : 0;
+                const dirY = side === 'above' ? -1 : side === 'below' ? 1 : 0;
+                let sideBest = null;
+                for (let shift = 0; shift <= 140; shift += 4) {
+                    const tx = tx0 + dirX * shift, ty = ty0 + dirY * shift;
+                    const rect = { x1: rect0.x1 + dirX * shift, y1: rect0.y1 + dirY * shift, x2: rect0.x2 + dirX * shift, y2: rect0.y2 + dirY * shift };
+                    const aabb = aabbFor(tx, ty, rect, cosR, sinR);
+                    let score = shift * 0.01;
+                    if (o.metroLabels && node.metroLabelHint && side === node.metroLabelHint) score -= 400;
+                    for (const p of placed) score += (gated ? 10 : 1) * overlapArea(aabb, p);
+                    for (const pt of points) if (pt.x > aabb.x1 && pt.x < aabb.x2 && pt.y > aabb.y1 && pt.y < aabb.y2) score += 400;
+                    const glyphHit = overlapArea(aabb, glyphRect);
+                    if (glyphHit > 0) score += 100000 + glyphHit * 10;
+                    if (gated) {
+                        for (let gi = 0; gi < glyphRects.length; gi++) {
+                            if (gi === idx) continue;
+                            score += 10 * overlapArea(aabb, glyphRects[gi]);
+                        }
+                        for (const ob of labelObstacles) {
+                            if (ob.key === node.key) continue;
+                            score += 10 * overlapArea(aabb, ob);
+                        }
+                        for (const s of labelSegs) {
+                            if (s.k1 === node.key || s.k2 === node.key) continue;
+                            if (segHitsRect(s.x1, s.y1, s.x2, s.y2, aabb)) score += 20000;
+                        }
                     }
-                    for (const ob of labelObstacles) {
-                        if (ob.key === node.key) continue;
-                        score += 10 * overlapArea(aabb, ob);
-                    }
-                    for (const s of labelSegs) {
-                        if (s.k1 === node.key || s.k2 === node.key) continue;
-                        if (segHitsRect(s.x1, s.y1, s.x2, s.y2, aabb)) score += 20000;
-                    }
+                    if (!sideBest || score < sideBest.score) sideBest = { side, tx, ty, anchor, rect: aabb, score };
+                    if (!gated && glyphHit === 0) break;
                 }
-                if (!sideBest || score < sideBest.score) sideBest = { side, tx, ty, anchor, rect: aabb, score };
-                if (!gated && glyphHit === 0) break;
+                if (sideBest && (!bestForRot || sideBest.score < bestForRot.score)) bestForRot = sideBest;
             }
-            if (sideBest && (!best || sideBest.score < best.score)) best = sideBest;
+            return bestForRot;
+        };
+        let best = evaluate(baseRotation);
+        if (o.metroLabels && gated && manual.rotation == null && !forced && best && best.score > 1000) {
+            const incRaw = Number(node.metroLabelAngle);
+            const inc = Number.isFinite(incRaw) ? ((Math.round(incRaw / 45) * 45) % 360 + 360) % 360 : 0;
+            let fallback = null;
+            if (inc === 0 || inc === 180) {
+                // Tilt fallback: use corridor-consistent tilt when available
+                fallback = (node.metroFallbackTilt !== undefined && (node.metroFallbackTilt === -45 || node.metroFallbackTilt === 45))
+                    ? node.metroFallbackTilt
+                    : (node.metroLabelHint === 'above' ? -45 : 45);
+            } else {
+                fallback = inc <= 180 ? inc : inc - 360;
+            }
+            if (fallback != null && ((fallback % 360) + 360) % 360 !== ((baseRotation % 360) + 360) % 360) {
+                const alt = evaluate(fallback);
+                if (alt && alt.score < best.score) { best = alt; rotation = fallback; }
+            }
         }
         if (best && !(gated && (!text || manual.hiddenLabel))) placed.push(best.rect);
         out[idx] = {
@@ -420,6 +447,12 @@ function stopGroup(node, o, extra = '') {
     let s = `<g class="scheme-stop" data-node-key="${esc(node.key)}" data-stop-id="${esc(node.stopId || '')}" data-stop-ids="${esc((node.stopIds || [node.stopId || '']).join(','))}">`;
     if (manual.highlight || node.highlight) s += `<circle cx="${num(node.x)}" cy="${num(node.y)}" r="${num(r + 7)}" fill="none" stroke="#e03131" stroke-width="2.5"/>`;
     const fill = esc(node.fill || '#fff');
+    if (node.bundleSpan && node.bundleSpan > 0 && !node.isEnd && !node.isHub && o.showMarks.interchange) {
+        const len = node.bundleSpan;
+        const th = Math.max(10, (node.radius || 5) * 2);
+        const ang = ((Number(node.bundleAngleDeg) || 0) % 360 + 360) % 360;
+        s += `<g transform="rotate(${num(ang)} ${num(node.x)} ${num(node.y)})"><rect class="shared-station-pill" x="${num(node.x - len / 2)}" y="${num(node.y - th / 2)}" width="${num(len)}" height="${num(th)}" rx="${num(th / 2)}" fill="#ffffff" stroke="#212529" stroke-width="1.8"/></g>`;
+    }
     if (node.isEnd && o.showMarks.ends) {
         const h = r + 2.5;
         s += `<rect class="stop-end" x="${num(node.x - h)}" y="${num(node.y - h)}" width="${num(h * 2)}" height="${num(h * 2)}" rx="3" fill="${fill}" stroke="#212529" stroke-width="1.8"/>`;
@@ -811,6 +844,7 @@ function addEndPills(placements, nodes, list, o) {
         });
         s += '</g>';
         p.pillSvg = s;
+        p.pillRect = { x1: left, y1: p.y - pillH + pillFs * 0.28, x2: left + total, y2: p.y - pillH + pillFs * 0.28 + pillH };
         if (p.anchor === 'start') p.x += total + 5;
         if (p.rect) {
             if (p.anchor === 'start') p.rect.x2 += total + 5;
@@ -1400,7 +1434,9 @@ export function buildMetro(entries, ctx, options = {}) {
         for (const d of descriptors) {
             let run = [];
             let items = [];
-            const flush = () => { if (run.length) descRuns.push({ edges: run.slice(), items: items.slice() }); run = []; items = []; };
+            let cumulativeTurn = 0;
+            let prevAng = null;
+            const flush = () => { if (run.length) descRuns.push({ edges: run.slice(), items: items.slice() }); run = []; items = []; cumulativeTurn = 0; prevAng = null; };
             for (let i = 1; i < d.keys.length; i++) {
                 const a = d.keys[i - 1], b = d.keys[i];
                 if (!a || !b || a === b) { flush(); continue; }
@@ -1408,9 +1444,18 @@ export function buildMetro(entries, ctx, options = {}) {
                 if (!rec) { flush(); continue; }
                 const ang = rawBearingOf(rec);
                 if (ang == null) { flush(); descRuns.push({ edges: [rec], items: [] }); continue; }
-                if (run.length && axisDiff(ang, dominantAxis(items)) > OCT / 2) flush();
+                // Step 4: check cumulative turn / Douglas-Peucker deviation > 35°
+                if (prevAng != null) cumulativeTurn += Math.abs(angularDiff(ang, prevAng));
+                if (cumulativeTurn > SKELETON_BEND_DEG * Math.PI / 180) {
+                    flush();
+                    // Re-process this edge after flush
+                    i--; continue;
+                }
+                if (run.length && axisDiff(ang, dominantAxis(items)) > SKELETON_BEND_DEG * Math.PI / 180) flush();
                 if (!run.includes(rec)) run.push(rec);
                 items.push({ ang, w: edgeWeight(rec) });
+                prevAng = ang;
+                if (cumulativeTurn > SKELETON_BEND_DEG * Math.PI / 180) cumulativeTurn = 0;
             }
             flush();
         }
@@ -1509,7 +1554,9 @@ export function buildMetro(entries, ctx, options = {}) {
         const stepFor = (rec) => {
             const ec = rec.routes.size;
             const stepScale = ec >= 3 ? 1.35 : ec === 2 ? 1.15 : 0.85;
-            return clamp(rec.km * pxPerKm * stepScale, METRO_MIN_STEP_PX + 6, 130);
+            const intermediates = Math.max(0, rec.idxB - rec.idxA - 1);
+            const minLen = (intermediates + 1) * 36;
+            return Math.max(minLen, Math.min(130, rec.km * pxPerKm * stepScale));
         };
         const placeStep = (fromKey, toKey, rec) => {
             const from = nodePos.get(fromKey);
@@ -1940,9 +1987,9 @@ export function buildMetro(entries, ctx, options = {}) {
                 labelObstacles.push({ key: String(n.key), x1: n.x - total / 2, y1: n.y + 14, x2: n.x + total / 2, y2: n.y + 28 });
             }
         }
-        placements = placeLabels(nodes, { ...o, labelLayout: true, labelSegments, labelObstacles });
+        placements = placeLabels(nodes, { ...o, labelLayout: true, labelSegments, labelObstacles, metroLabels: true });
     } else {
-        placements = placeLabels(nodes, o);
+        placements = placeLabels(nodes, { ...o, metroLabels: true });
     }
     addEndPills(placements, nodes, list, o);
     let labelsSvg = labelTexts(placements, o);
