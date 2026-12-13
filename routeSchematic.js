@@ -1224,6 +1224,7 @@ export function buildMetro(entries, ctx, options = {}) {
         keys: seqsOf(e).map((s) => s.refs.map((r) => r.id)),
         order: i,
         endKeys: new Set(seqsOf(e).map((s) => s.refs.filter((r) => r.isEndStop).map((r) => r.id))),
+        stops: seqsOf(e).map((s) => s.refs.map((r) => r.id)),
     })), ctx, options);
     const branches = metroLayout.branches;
     const pixelPos = metroLayout.pixelPos;
