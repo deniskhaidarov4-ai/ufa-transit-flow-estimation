@@ -18,4 +18,4 @@ import { workspaceHref } from './workspaceUrl.js';
 import { renderRolesUsers } from './rolesUsers.js';
 import {
     buildThermometer, buildGeographic, buildMetro, legsForStop, osmTilePlan,
-} from './routeSchematic.new.js';
+} from './routeSchematic.js';
