@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 const {
     normalizeBaseName, samePlacePair, matchingStopIds, forwardLeg, legsForStop,
     mergeClusters, buildThermometer, buildGeographic, buildMetro, osmTilePlan, placeLabels,
-    dropSameNameNearEnds,
+    dropSameNameNearEnds, METRO_MIN_STEP_PX,
 } = await import('../../routeSchematic.js');
 const { getMercatorY } = await import('../../geo.js');
 
@@ -43,6 +43,12 @@ const stopsById = {
     x2: { name: 'ёлочка #2', lat: 54.75036, lon: 55.9700 },
     wpX: { name: 'Точка пути', lat: 54.7435, lon: 55.9635 },
     far1: { name: 'Дальняя', lat: 54.8000, lon: 56.1000 },
+    far2: { name: 'Дальняя-2', lat: 54.8015, lon: 56.1015 },
+    bendA: { name: 'Излом-1', lat: 54.7400, lon: 55.9600 },
+    bendB: { name: 'Излом-2', lat: 54.7415, lon: 55.9615 },
+    bendC: { name: 'Излом-3', lat: 54.7415, lon: 55.9630 },
+    bendD: { name: 'Излом-4', lat: 54.7400, lon: 55.9645 },
+    bendE: { name: 'Излом-5', lat: 54.7385, lon: 55.9660 },
     startA: { name: 'СтартА', lat: 54.7405, lon: 55.9580 },
     startB: { name: 'СтартБ', lat: 54.7395, lon: 55.9590 },
     endA: { name: 'КонецА', lat: 54.7470, lon: 55.9680 },
@@ -396,7 +402,7 @@ check('metro walk: one direction for a path that only wobbles, octilinear throug
     assert.deepEqual([...angles], [0], `a path that only wobbles must not turn, angles: ${[...angles]}`);
 });
 
-check('metro: segments are placed busiest first, so the trunk is straight and order does not matter', () => {
+check('metro: shared trunk runs as one direction and placement ignores route order', () => {
     const mk = (name, key, refs) => ({ key, name, color: '#111', refs, links: linksOf(refs), startIds: new Set(), endIds: new Set(), reliefIds: new Set() });
     const trunk = [ref('alpha'), ref('beta'), ref('gamma'), ref('delta')];
     const x = mk('X', 'op||X', [ref('startA'), ...trunk, ref('eps')]);
@@ -408,8 +414,8 @@ check('metro: segments are placed busiest first, so the trunk is straight and or
     assert.ok(P.every(Boolean), 'every trunk stop has a node');
     const dirs = P.slice(1).map((p, i) => ((Math.round((Math.atan2(p.y - P[i].y, p.x - P[i].x) * 180 / Math.PI) / 45) * 45) % 360 + 360) % 360);
     assert.equal(new Set(dirs).size, 1, `the shared trunk runs as ONE direction, got ${dirs}`);
-    // The busiest segment is placed first, so the drawing does not depend on
-    // the order the routes were checked in.
+    // Placement is canonical (route-key order), so the drawing does not
+    // depend on the order the routes were checked in.
     const flipped = buildMetro([z, y, x], ctx, { deLoop: true });
     for (const n of out.nodes) {
         const m = flipped.nodes.find((q) => q.stopId === n.stopId && q.stopIds.length === n.stopIds.length);
@@ -417,6 +423,53 @@ check('metro: segments are placed busiest first, so the trunk is straight and or
         assert.ok(Math.abs(m.x - n.x) < 0.01 && Math.abs(m.y - n.y) < 0.01,
             `node ${n.stopId} moved when the routes were listed in another order`);
     }
+});
+
+check('metro: a gradually bending route bends in 45° steps instead of marching straight', () => {
+    const bendRefs = [ref('bendA'), ref('bendB'), ref('bendC'), ref('bendD'), ref('bendE', true)];
+    const bend = { key: 'op||bend', name: 'Bend', color: '#111', refs: bendRefs, links: linksOf(bendRefs), startIds: new Set(), endIds: new Set(), reliefIds: new Set() };
+    const out = buildMetro([bend], ctx, { deLoop: false });
+    const posOf = (id) => out.nodes.find((n) => n.stopId === id);
+    const A = posOf('bendA'), E = posOf('bendE');
+    assert.ok(A && E, 'end nodes present');
+    const headings = new Set(out.segments.map((s) => {
+        const ang = Math.atan2(s.y2 - s.y1, s.x2 - s.x1) * 180 / Math.PI;
+        return ((Math.round(ang / 45) * 45) % 360 + 360) % 360;
+    }));
+    assert.ok(headings.size >= 2, `route must not collapse onto one heading, got ${[...headings]}`);
+    assert.ok(E.x > A.x && E.y > A.y, `final stop sits southeast of the first (${A.x},${A.y}) -> (${E.x},${E.y})`);
+    for (let i = 0; i < out.nodes.length; i++) for (let j = i + 1; j < out.nodes.length; j++) {
+        const p = out.nodes[i], q = out.nodes[j];
+        const d = Math.hypot(p.x - q.x, p.y - q.y);
+        assert.ok(d >= METRO_MIN_STEP_PX - 1e-9, `nodes ${p.stopId}/${q.stopId} only ${d.toFixed(1)}px apart`);
+    }
+});
+
+check('metro: routes sharing a segment share its node positions (one candy run)', () => {
+    const mk = (name, key, refs) => ({ key, name, color: '#111', refs, links: linksOf(refs), startIds: new Set(), endIds: new Set(), reliefIds: new Set() });
+    const trunk = [ref('alpha'), ref('beta'), ref('gamma'), ref('delta')];
+    const x = mk('X', 'op||X', [ref('startA'), ...trunk, ref('eps')]);
+    const y = mk('Y', 'op||Y', [ref('startB'), ...trunk, ref('term', true)]);
+    const out = buildMetro([x, y], ctx, { deLoop: true });
+    for (const id of ['alpha', 'beta', 'gamma', 'delta']) {
+        assert.equal(out.nodes.filter((n) => (n.stopIds || []).includes(id)).length, 1, `${id} has exactly one node`);
+    }
+    assert.ok(out.candyEdges.includes('beta\u0000gamma'), `shared beta-gamma is candy, got ${JSON.stringify(out.candyEdges)}`);
+    assert.ok(out.candyEdges.includes('delta\u0000gamma'), 'shared gamma-delta is candy');
+});
+
+check('metro: a disconnected route keeps its geographic offset from the main component', () => {
+    const mk = (name, key, refs) => ({ key, name, color: '#111', refs, links: linksOf(refs), startIds: new Set(), endIds: new Set(), reliefIds: new Set() });
+    const bendRefs = [ref('bendA'), ref('bendB'), ref('bendC'), ref('bendD'), ref('bendE', true)];
+    const bend = mk('Bend', 'op||bend', bendRefs);
+    const far = mk('Far', 'op||far', [ref('far1'), ref('far2', true)]);
+    const out = buildMetro([bend, far], ctx, { deLoop: false });
+    const posOf = (id) => out.nodes.find((n) => n.stopId === id);
+    const f1 = posOf('far1'), f2 = posOf('far2'), a = posOf('bendA');
+    assert.ok(f1 && f2 && a, 'nodes present');
+    assert.ok(f2.x > f1.x && f2.y < f1.y, 'far route keeps its northeast offset');
+    const sep = Math.hypot(f1.x - a.x, f1.y - a.y);
+    assert.ok(sep > 400, `components stay far apart, only ${sep.toFixed(0)}px between bendA and far1`);
 });
 
 check('rotated label textbox clears its glyph (above and below, 60°)', () => {

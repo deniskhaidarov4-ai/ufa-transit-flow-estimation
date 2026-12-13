@@ -1194,15 +1194,20 @@ export function buildMetro(entries, ctx, options = {}) {
                 descriptors.push({ entry, seq, keys, order: descriptors.length });
             }
         }
+        // Canonical descriptor rank (by route key, construction order within a
+        // route): placement priority must not depend on the order the caller
+        // listed the routes in.
+        [...descriptors].sort((x, y) =>
+            String(x.entry.key) < String(y.entry.key) ? -1
+            : String(x.entry.key) > String(y.entry.key) ? 1 : x.order - y.order)
+            .forEach((d, i) => { d.rank = i; });
         metroCorridorsPre = computeCorridors(
             descriptors.map((d) => ({ routeKey: d.entry.key, nodeKeys: d.keys })),
             list.map((e) => e.key),
         );
-        // Segment-ranked placement. Every distinct segment is placed once, the
-        // segments shared by the most routes first, then the longer ones: the
-        // busy trunk is laid out first and every thinner branch attaches to it,
-        // instead of each route walking its own geometry while the trunk it
-        // shares is still being decided.
+        // Global octilinear placement (see the heading/position passes below):
+        // nodes are seeded geographically, each segment takes the octant of
+        // its own true bearing, and positions lock outward along route order.
         const repById = new Map();
         for (const d of descriptors) {
             for (const r of d.seq.refs) {
@@ -1224,76 +1229,203 @@ export function buildMetro(entries, ctx, options = {}) {
                         key: ek, a, b,
                         km: (aLL && bLL) ? getDistance(aLL.lat, aLL.lon, bLL.lat, bLL.lon) : 1,
                         routes: new Set(),
+                        firstDesc: d.rank, idxA: i - 1, idxB: i, heading: 0,
                     };
                     edgeInfo.set(ek, rec);
                 }
                 rec.routes.add(d.entry.key);
             }
         }
-        const edgeOrder = [...edgeInfo.values()].sort((x, y) =>
+        // Headings are decided per edge from its own geographic bearing,
+        // snapped to the nearest octant, then resolved per node so no two
+        // segments leave a stop in the same direction. Positions are locked
+        // outward from each component's root along route order, reusing
+        // already-locked nodes, so shared corridors are placed once.
+        const OCT = Math.PI / 4;
+        const octIdxOf = (ang) => ((Math.round((ang + Math.PI) / OCT) % 8) + 8) % 8;
+        const octAngOf = (idx) => -Math.PI + idx * OCT;
+        const geoCache = new Map();
+        const geoOf = (k) => {
+            if (!geoCache.has(k)) geoCache.set(k, nodeLL(k, repOf(k)));
+            return geoCache.get(k);
+        };
+        const seedOf = (k) => {
+            const ll = geoOf(k);
+            return ll ? {
+                x: snap6((ll.lon - centerLL.lon) * cosLat * 111.32 * pxPerKm),
+                y: snap6(-(ll.lat - centerLL.lat) * 111.32 * pxPerKm),
+            } : null;
+        };
+        const takenAt = new Map();
+        const takenFor = (k) => {
+            if (!takenAt.has(k)) takenAt.set(k, new Set());
+            return takenAt.get(k);
+        };
+        const edgesByPriority = [...edgeInfo.values()].sort((x, y) =>
             y.routes.size - x.routes.size || y.km - x.km || (x.key < y.key ? -1 : x.key > y.key ? 1 : 0));
-        // inDir holds the heading a node was first reached on. A new segment
-        // keeps that heading when it can, so a corridor runs straight and only a
-        // real change of direction is drawn as a turn.
-        const inDir = new Map();
-        const placeFrom = (parentKey, key) => {
-            const parentPos = nodePos.get(parentKey);
-            const aLL = nodeLL(parentKey, repOf(parentKey)), bLL = nodeLL(key, repOf(key));
-            const rec = edgeInfo.get(corridorEdgeKey(String(parentKey), String(key)));
-            const ec = rec ? rec.routes.size : 1;
-            const distKm = rec ? rec.km : 1;
-            const stepScale = ec >= 3 ? 1.35 : ec === 2 ? 1.15 : 0.85;
-            const trueAngle = (aLL && bLL)
-                ? bearingXY(aLL, bLL, cosLat, null).angle
-                : (inDir.get(parentKey) ?? 0);
-            const parentIn = inDir.get(parentKey);
-            let angle = trueAngle, bestScore = Infinity;
-            for (let k = 0; k < 8; k++) {
-                const cand = -Math.PI + k * Math.PI / 4;
-                let score = Math.abs(angularDiff(trueAngle, cand));
-                if (parentIn != null) {
-                    // A straight continuation is worth more than a few degrees of
-                    // true bearing: the scheme turns only when the road really
-                    // turns (about 35°), because a readable corridor beats an
-                    // exact shape.
-                    score += Math.abs(angularDiff(cand, parentIn)) < 1e-9 ? -0.45 : 0.55;
-                    if (Math.abs(angularDiff(cand, parentIn + Math.PI)) < 0.3) score += 1.2;
-                }
-                if (score < bestScore) { bestScore = score; angle = cand; }
+        for (const rec of edgesByPriority) {
+            const aLL = geoOf(rec.a), bLL = geoOf(rec.b);
+            const desired = (aLL && bLL) ? octIdxOf(bearingXY(aLL, bLL, cosLat, null).angle) : 4;
+            const takenA = takenFor(rec.a), takenB = takenFor(rec.b);
+            let bestIdx = desired, bestCost = Infinity;
+            for (let cand = 0; cand < 8; cand++) {
+                if (takenA.has(cand) || takenB.has((cand + 4) % 8)) continue;
+                let cost = Math.abs(angularDiff(octAngOf(cand), octAngOf(desired)));
+                if (cand === (desired + 4) % 8) cost += 2;
+                if (cost < bestCost) { bestCost = cost; bestIdx = cand; }
             }
-            const dirx = Math.cos(angle), diry = Math.sin(angle);
-            let step = clamp(distKm * pxPerKm * stepScale, METRO_MIN_STEP_PX + 6, 130);
-            let p = snappedStepPoint(parentPos, dirx, diry, step);
+            rec.heading = octAngOf(bestIdx);
+            takenA.add(bestIdx);
+            takenB.add((bestIdx + 4) % 8);
+        }
+        const adjacency = new Map();
+        const addAdj = (k, rec, other) => {
+            if (!adjacency.has(k)) adjacency.set(k, []);
+            adjacency.get(k).push({ rec, other });
+        };
+        for (const rec of edgeInfo.values()) {
+            addAdj(rec.a, rec, rec.b);
+            addAdj(rec.b, rec, rec.a);
+        }
+        const allKeys = new Set();
+        for (const d of descriptors) for (const k of d.keys) allKeys.add(k);
+        const seenComp = new Set();
+        const components = [];
+        for (const k of [...allKeys].sort()) {
+            if (seenComp.has(k)) continue;
+            const comp = [];
+            const stack = [k];
+            seenComp.add(k);
+            while (stack.length) {
+                const n = stack.pop();
+                comp.push(n);
+                for (const e of adjacency.get(n) || []) {
+                    if (!seenComp.has(e.other)) { seenComp.add(e.other); stack.push(e.other); }
+                }
+            }
+            components.push(comp);
+        }
+        components.sort((x, y) => y.length - x.length);
+        const incidentRoutesOf = (k) => (adjacency.get(k) || []).reduce((s, e) => s + e.rec.routes.size, 0);
+        const lockParent = new Map();
+        const lockEdge = new Map();
+        const lockChildren = new Map();
+        const lockIndex = new Map();
+        let lockSeq = 0;
+        const stepFor = (rec) => {
+            const ec = rec.routes.size;
+            const stepScale = ec >= 3 ? 1.35 : ec === 2 ? 1.15 : 0.85;
+            return clamp(rec.km * pxPerKm * stepScale, METRO_MIN_STEP_PX + 6, 130);
+        };
+        const placeStep = (fromKey, toKey, rec) => {
+            const from = nodePos.get(fromKey);
+            const heading = fromKey === rec.a ? rec.heading : rec.heading + Math.PI;
+            const dirx = Math.cos(heading), diry = Math.sin(heading);
+            let step = stepFor(rec);
+            let p = snappedStepPoint(from, dirx, diry, step);
             let guard = 0;
             while (guard++ < 32) {
-                const tooShort = Math.hypot(p.x - parentPos.x, p.y - parentPos.y) < METRO_MIN_STEP_PX;
+                const tooShort = Math.hypot(p.x - from.x, p.y - from.y) < METRO_MIN_STEP_PX;
                 const tooClose = [...nodePos.entries()].some(([kk, q]) =>
-                    kk !== parentKey && kk !== key && Math.hypot(p.x - q.x, p.y - q.y) < METRO_MIN_STEP_PX);
+                    kk !== fromKey && kk !== toKey && Math.hypot(p.x - q.x, p.y - q.y) < METRO_MIN_STEP_PX);
                 if (!tooShort && !tooClose) break;
                 step += METRO_GRID_PX;
-                p = snappedStepPoint(parentPos, dirx, diry, step);
+                p = snappedStepPoint(from, dirx, diry, step);
             }
-            return { p, angle };
+            return p;
         };
-        for (const edge of edgeOrder) {
-            if (nodePos.has(edge.a) && nodePos.has(edge.b)) continue;
-            if (!nodePos.has(edge.a) && !nodePos.has(edge.b)) {
-                const aLL = nodeLL(edge.a, repOf(edge.a));
-                nodePos.set(edge.a, {
-                    x: snap6(aLL ? (aLL.lon - centerLL.lon) * cosLat * 111.32 * pxPerKm : 0),
-                    y: snap6(aLL ? -(aLL.lat - centerLL.lat) * 111.32 * pxPerKm : 0),
-                });
-                const { p, angle } = placeFrom(edge.a, edge.b);
-                nodePos.set(edge.b, p);
-                if (!inDir.has(edge.b)) inDir.set(edge.b, angle);
-                if (!inDir.has(edge.a)) inDir.set(edge.a, angle + Math.PI);
-            } else {
-                const parentKey = nodePos.has(edge.a) ? edge.a : edge.b;
-                const key = parentKey === edge.a ? edge.b : edge.a;
-                const { p, angle } = placeFrom(parentKey, key);
-                nodePos.set(key, p);
-                if (!inDir.has(key)) inDir.set(key, angle);
-                if (!inDir.has(parentKey)) inDir.set(parentKey, angle + Math.PI);
+        const lockNode = (key, parentKey, rec) => {
+            nodePos.set(key, parentKey == null
+                ? (seedOf(key) || { x: snap6(METRO_MIN_STEP_PX * nodePos.size), y: 0 })
+                : placeStep(parentKey, key, rec));
+            lockParent.set(key, parentKey);
+            lockEdge.set(key, rec || null);
+            lockIndex.set(key, lockSeq++);
+            if (parentKey != null) {
+                if (!lockChildren.has(parentKey)) lockChildren.set(parentKey, []);
+                lockChildren.get(parentKey).push(key);
+            }
+        };
+        for (const comp of components) {
+            if (!comp.length) continue;
+            let root = comp[0];
+            for (const k of comp) {
+                const degK = (adjacency.get(k) || []).length;
+                const degR = (adjacency.get(root) || []).length;
+                const irK = incidentRoutesOf(k), irR = incidentRoutesOf(root);
+                if (degK > degR || (degK === degR && irK > irR)
+                    || (degK === degR && irK === irR && String(k) < String(root))) root = k;
+            }
+            lockNode(root, null, null);
+            const lockedHere = new Set([root]);
+            while (lockedHere.size < comp.length) {
+                let bestKey = null, bestParent = null, bestRec = null, bestOrder = Infinity, bestIdx = Infinity;
+                for (const k of comp) {
+                    if (lockedHere.has(k)) continue;
+                    for (const e of adjacency.get(k) || []) {
+                        if (!lockedHere.has(e.other)) continue;
+                        const childIdx = k === e.rec.a ? e.rec.idxA : e.rec.idxB;
+                        if (e.rec.firstDesc < bestOrder || (e.rec.firstDesc === bestOrder && childIdx < bestIdx)) {
+                            bestOrder = e.rec.firstDesc; bestIdx = childIdx;
+                            bestKey = k; bestParent = e.other; bestRec = e.rec;
+                        }
+                    }
+                }
+                if (bestKey == null) break;
+                lockNode(bestKey, bestParent, bestRec);
+                lockedHere.add(bestKey);
+            }
+            for (const k of comp) {
+                if (!nodePos.has(k)) lockNode(k, null, null);
+            }
+        }
+        // Relaxation: nodes still closer than the minimum step (typically
+        // component roots seeded geographically) are nudged along their
+        // incoming heading, carrying their lock subtree with them so every
+        // segment stays octilinear.
+        const subtreeOf = (k) => {
+            const out = [];
+            const stack = [k];
+            while (stack.length) {
+                const n = stack.pop();
+                out.push(n);
+                for (const c of lockChildren.get(n) || []) stack.push(c);
+            }
+            return out;
+        };
+        {
+            const keys = [...nodePos.keys()];
+            for (const a of keys) {
+                for (const b of keys) {
+                    if (a === b) continue;
+                    const pa = nodePos.get(a), pb = nodePos.get(b);
+                    if (!pa || !pb) continue;
+                    if (Math.hypot(pa.x - pb.x, pa.y - pb.y) >= METRO_MIN_STEP_PX) continue;
+                    const mover = (lockIndex.get(a) || 0) > (lockIndex.get(b) || 0) ? a : b;
+                    const rec = lockEdge.get(mover);
+                    if (!rec) continue;
+                    const parentKey = lockParent.get(mover);
+                    const heading = parentKey === rec.a ? rec.heading : rec.heading + Math.PI;
+                    const dirx = Math.cos(heading), diry = Math.sin(heading);
+                    const sub = subtreeOf(mover);
+                    const subSet = new Set(sub);
+                    const base = nodePos.get(mover);
+                    for (let t = 1; t <= 24; t++) {
+                        const off = snappedStepPoint({ x: 0, y: 0 }, dirx, diry, METRO_GRID_PX * t);
+                        const cand = { x: base.x + off.x, y: base.y + off.y };
+                        let clear = true;
+                        for (const [kk, q] of nodePos.entries()) {
+                            if (subSet.has(kk)) continue;
+                            if (Math.hypot(cand.x - q.x, cand.y - q.y) < METRO_MIN_STEP_PX) { clear = false; break; }
+                        }
+                        if (!clear) continue;
+                        for (const sk of sub) {
+                            const sp = nodePos.get(sk);
+                            nodePos.set(sk, { x: sp.x + off.x, y: sp.y + off.y });
+                        }
+                        break;
+                    }
+                }
             }
         }
         for (const { entry, seq, keys } of descriptors) {
