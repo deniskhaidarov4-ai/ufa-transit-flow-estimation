@@ -14,7 +14,7 @@ export const GEO_BUNDLE_OFFSET_PX = 4.5;
 export const METRO_MIN_STEP_PX = 36;
 export const METRO_GRID_PX = 6;
 export const SEGMENT_CLEARANCE_PX = 18;
-export const RUN_CARDINAL_SNAP_DEG = 30;
+export const RUN_CARDINAL_SNAP_DEG = 0;
 export const METRO_ABSORB_MAX_KM = 0.250;
 export const SKELETON_BEND_DEG = 35;
 export const METRO_VIEWBOX_PAD_PX = 32;
@@ -374,10 +374,8 @@ export function placeLabels(nodes, options) {
             const inc = Number.isFinite(incRaw) ? ((Math.round(incRaw / 45) * 45) % 360 + 360) % 360 : 0;
             let fallback = null;
             if (inc === 0 || inc === 180) {
-                // Tilt fallback: use corridor-consistent tilt when available
-                fallback = (node.metroFallbackTilt !== undefined && (node.metroFallbackTilt === -45 || node.metroFallbackTilt === 45))
-                    ? node.metroFallbackTilt
-                    : (node.metroLabelHint === 'above' ? -45 : 45);
+                // Horizontal corridor: tilt the colliding label by 45 degrees.
+                fallback = node.metroLabelHint === 'above' ? -45 : 45;
             } else {
                 fallback = inc <= 180 ? inc : inc - 360;
             }
@@ -1300,7 +1298,7 @@ export function buildMetro(entries, ctx, options = {}) {
     } else {
         const allIds = [];
         for (const e of list) for (const s of seqsOf(e)) for (const r of s.refs) allIds.push(r.id);
-        const merged = o.deLoop ? mergeClusters(allIds, ctx) : null;
+        const merged = o.deLoop ? mergeClusters(allIds, ctx, { sameName: true }) : null;
         const keyOfId = merged ? (id) => merged.keyOf.get(id) || id : (id) => id;
         const nodeLL = (key, repId) => {
             if (merged && merged.nodes.has(key)) { const n = merged.nodes.get(key); if (n.lat != null) return { lat: n.lat, lon: n.lon }; }
@@ -1329,9 +1327,10 @@ export function buildMetro(entries, ctx, options = {}) {
             descriptors.map((d) => ({ routeKey: d.entry.key, nodeKeys: d.keys })),
             list.map((e) => e.key),
         );
-        // Global octilinear placement (see the heading/position passes below):
-        // nodes are seeded geographically, each segment takes the octant of
-        // its own true bearing, and positions lock outward along route order.
+        // Global orthogonal placement (see the heading/position passes below):
+        // nodes are seeded geographically, each segment takes the cardinal
+        // heading nearest its true bearing, and positions lock outward along
+        // route order.
         const repById = new Map();
         for (const d of descriptors) {
             for (const r of d.seq.refs) {
@@ -1371,16 +1370,16 @@ export function buildMetro(entries, ctx, options = {}) {
                 if (rec && rec.firstDesc === Infinity) { rec.firstDesc = d.rank; rec.idxA = i - 1; rec.idxB = i; }
             }
         }
-        // Headings: straight runs take one cardinal-preferred benchmark
-        // heading (see the run pass below); singleton edges snap per edge to
-        // the nearest octant. Either way headings are then resolved per node
+        // Headings: straight runs take one cardinal benchmark heading (see
+        // the run pass below); singleton edges snap per edge to the nearest
+        // cardinal heading. Either way headings are then resolved per node
         // so no two segments leave a stop in the same direction. Positions
         // are locked outward from each component's root along route order,
         // reusing already-locked nodes, so shared corridors are placed once;
         // a repair pass afterwards fixes cycle-closing edges whose drawn
         // angle drifted off their assigned heading.
-        const OCT = Math.PI / 4;
-        const octIdxOf = (ang) => ((Math.round((ang + Math.PI) / OCT) % 8) + 8) % 8;
+        const OCT = Math.PI / 2;
+        const octIdxOf = (ang) => ((Math.round((ang + Math.PI) / OCT) % 4) + 4) % 4;
         const octAngOf = (idx) => -Math.PI + idx * OCT;
         const geoCache = new Map();
         const geoOf = (k) => {
@@ -1412,23 +1411,27 @@ export function buildMetro(entries, ctx, options = {}) {
             return axisOf(0.5 * Math.atan2(sy, sx));
         };
         const edgeWeight = (rec) => Math.max(0.05, rec.km || 0) * Math.max(1, rec.routes.size);
-        const claimHeading = (rec, desired) => {
+        const claimHeading = (rec, desired, raw) => {
             const takenA = takenFor(rec.a), takenB = takenFor(rec.b);
             let bestIdx = desired, bestCost = Infinity;
-            for (let cand = 0; cand < 8; cand++) {
-                if (takenA.has(cand) || takenB.has((cand + 4) % 8)) continue;
-                let cost = Math.abs(angularDiff(octAngOf(cand), octAngOf(desired)));
-                if (cand === (desired + 4) % 8) cost += 2;
+            for (let cand = 0; cand < 4; cand++) {
+                if (takenA.has(cand) || takenB.has((cand + 2) % 4)) continue;
+                // Score against the true geographic bearing when known, so a
+                // tie between the two perpendicular cardinals breaks toward
+                // the side the stop actually lies on (half-plane preserved).
+                let cost = raw != null
+                    ? Math.abs(angularDiff(octAngOf(cand), raw))
+                    : Math.abs(angularDiff(octAngOf(cand), octAngOf(desired)));
+                if (cand === (desired + 2) % 4) cost += 2;
                 if (cost < bestCost) { bestCost = cost; bestIdx = cand; }
             }
             rec.heading = octAngOf(bestIdx);
             takenA.add(bestIdx);
-            takenB.add((bestIdx + 4) % 8);
+            takenB.add((bestIdx + 2) % 4);
         };
         // Straight runs: consecutive edges of one descriptor whose bearings
         // stay within half an octant of the run's dominant azimuth take ONE
-        // benchmark heading — horizontal/vertical when the azimuth is within
-        // RUN_CARDINAL_SNAP_DEG of a cardinal axis, diagonal only near 45°.
+        // benchmark heading — horizontal/vertical only, no diagonal 45°.
         // Runs sharing an edge with compatible azimuths merge, so a shared
         // corridor is headed once; singleton edges keep the per-edge choice.
         const descRuns = [];
@@ -1482,7 +1485,6 @@ export function buildMetro(entries, ctx, options = {}) {
             for (const rec of r.edges) g.set(rec.key, rec);
         });
         const assigned = new Set();
-        const snapRad = RUN_CARDINAL_SNAP_DEG * Math.PI / 180;
         const multiRuns = [...runGroups.values()]
             .map((g) => {
                 const edges = [...g.values()].sort((x, y) =>
@@ -1496,16 +1498,14 @@ export function buildMetro(entries, ctx, options = {}) {
         for (const g of multiRuns) {
             const distH = Math.min(g.axis, Math.PI - g.axis);
             const distV = Math.abs(g.axis - Math.PI / 2);
-            let snappedAxis;
-            if (distH <= snapRad) snappedAxis = 0;
-            else if (distV <= snapRad) snappedAxis = Math.PI / 2;
-            else snappedAxis = axisDiff(g.axis, Math.PI / 4) <= axisDiff(g.axis, 3 * Math.PI / 4) ? Math.PI / 4 : 3 * Math.PI / 4;
+            // Strict 90 degrees: snap to nearest cardinal axis, never diagonal
+            const snappedAxis = distH <= distV ? 0 : Math.PI / 2;
             for (const rec of g.edges) {
                 if (assigned.has(rec.key)) continue;
                 const raw = rawBearingOf(rec);
                 if (raw == null) continue;
                 const chosen = Math.abs(angularDiff(raw, snappedAxis)) <= Math.abs(angularDiff(raw, snappedAxis + Math.PI)) ? snappedAxis : snappedAxis + Math.PI;
-                claimHeading(rec, octIdxOf(chosen));
+                claimHeading(rec, octIdxOf(chosen), raw);
                 assigned.add(rec.key);
             }
         }
@@ -1514,7 +1514,7 @@ export function buildMetro(entries, ctx, options = {}) {
         for (const rec of edgesByPriority) {
             if (assigned.has(rec.key)) continue;
             const raw = rawBearingOf(rec);
-            claimHeading(rec, raw != null ? octIdxOf(raw) : 4);
+            claimHeading(rec, raw != null ? octIdxOf(raw) : 0, raw);
             assigned.add(rec.key);
         }
         const adjacency = new Map();
@@ -1902,6 +1902,15 @@ export function buildMetro(entries, ctx, options = {}) {
             if (!cur || (t.forward && !cur.forward)) angMap.set(nk, t);
         });
     }
+    const metroSharedCount = new Map();
+    if (metroCorridors) {
+        for (const [ek, set] of metroCorridors.edgeRoutes) {
+            if (set.size < 2) continue;
+            for (const nd of ek.split('\u0000')) {
+                metroSharedCount.set(String(nd), (metroSharedCount.get(String(nd)) || 0) + 1);
+            }
+        }
+    }
     const nodes = [];
     const seenNode = new Set();
     for (const b of branches) {
@@ -1914,6 +1923,18 @@ export function buildMetro(entries, ctx, options = {}) {
             const isEndNode = hubMode ? !!(ref && ref.isEndStop) : !!(b.endKeys && b.endKeys.has(nk));
             let label = displayName(ctx, sid);
             if (!hubMode && b.nodeKeys && mergedLabel(b.nodeKeys[i], ctx)) label = mergedLabel(b.nodeKeys[i], ctx);
+            // Set bundleSpan=7 at shared corridor stops (white capsules); pills
+            // only at terminals/forks (gated below). Label tilt hints: the
+            // incident segment bearing drives +/-45 degree fallback for
+            // colliding horizontal labels (placeLabels gate).
+            const sharedCount = metroSharedCount.get(String(nk)) || 0;
+            // White capsules only at interior stops of a shared run (2+ shared
+            // edges). Corridor endpoints (1 shared edge), forks and terminals
+            // keep route pills; end stops use addEndPills instead.
+            const isShared = !hubMode && sharedCount >= 2;
+            const segPt = b.pts[i + 1] || b.pts[i - 1] || p;
+            const segAngDeg = Math.atan2(segPt.y - p.y, segPt.x - p.x) * 180 / Math.PI;
+            const isHorizSeg = Math.abs(segAngDeg % 180) < 1 || Math.abs(Math.abs(segAngDeg % 180) - 180) < 1;
             nodes.push({
                 key: nk, stopId: sid, stopIds: [sid], label,
                 x: p.x, y: p.y, radius: isEndNode ? 6.5 : 5.5,
@@ -1923,6 +1944,13 @@ export function buildMetro(entries, ctx, options = {}) {
                 routeKeys: [...(nodeRouteKeys.get(nk) || [])],
                 isHub: hubMode && i === 0 && sid === o.hubStopId,
                 slice: b.seq.slice || null,
+                bundleSpan: isShared ? 7 : 0,
+                isSharedStop: Boolean(isShared),
+                bundleAngleDeg: isShared && b.pts[i - 1] && b.pts[i + 1]
+                    ? Math.atan2(b.pts[i + 1].y - b.pts[i - 1].y, b.pts[i + 1].x - b.pts[i - 1].x) * 180 / Math.PI
+                    : 0,
+                metroLabelAngle: segAngDeg,
+                metroLabelHint: isHorizSeg ? (segPt.y < p.y ? 'above' : 'below') : null,
             });
         });
     }
@@ -1934,23 +1962,16 @@ export function buildMetro(entries, ctx, options = {}) {
     }
     markEndRoutes(nodes, list);
     let marks = '';
-    const metroSharedIncident = new Set();
-    if (metroCorridors) {
-        for (const [ek, set] of metroCorridors.edgeRoutes) {
-            if (set.size < 2) continue;
-            for (const nd of ek.split('\u0000')) metroSharedIncident.add(String(nd));
-        }
-    }
     if (o.showMarks.interchange && !hubMode) {
         for (const n of nodes) {
             if (n.routeKeys.length < 2) continue;
-            if (!metroSharedIncident.has(String(n.key))) {
+            if (((metroSharedCount.get(String(n.key)) || 0) === 0) && !n.isEnd) {
+                // Interchange ring only when the shared node has no shared segment.
                 marks += `<circle cx="${num(n.x)}" cy="${num(n.y)}" r="${num((n.radius || 5.5) + 5)}" fill="none" stroke="#212529" stroke-width="1.4"/>`;
             }
-            // Skip route pills on shared corridor stops (with shared-station-pill)
-            // Only render pills at terminals/forks without shared edge.
-            const isSharedStop = n.bundleSpan > 0;
-            if (!isSharedStop && !n.isEnd) marks += routePillsSvg(n, n.routeKeys, list, 14, 9.5);
+            // Pills only at corridor endpoints / forks / terminals: interior
+            // shared stops (2+ shared edges) already carry the white capsule.
+            if (!n.isSharedStop && !n.isEnd) marks += routePillsSvg(n, n.routeKeys, list, 14, 9.5);
         }
     }
     let placements;
@@ -1983,7 +2004,7 @@ export function buildMetro(entries, ctx, options = {}) {
         const labelObstacles = [];
         if (o.showMarks.interchange) {
             for (const n of nodes) {
-                if (n.isEnd || (n.routeKeys || []).length < 2) continue;
+                if (n.isEnd || n.isSharedStop || (n.routeKeys || []).length < 2) continue;
                 const pillEntries = (n.routeKeys || []).map((rk) => list.find((x) => x.key === rk)).filter(Boolean);
                 if (!pillEntries.length) continue;
                 const widths = pillEntries.map((e) => pillWidth(e.name || e.key, 14));

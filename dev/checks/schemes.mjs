@@ -76,9 +76,9 @@ const stopsById = {
     s40c: { name: 'С40-3', lat: 54.741452, lon: 55.9630 },
     s40d: { name: 'С40-4', lat: 54.742178, lon: 55.9645 },
     diaStart: { name: 'ДаймСтарт', lat: 54.7410, lon: 55.9600 },
-    diaNorth: { name: 'ДаймСевер', lat: 54.7435, lon: 55.9630 },
-    diaSouth: { name: 'ДаймЮг', lat: 54.7385, lon: 55.9630 },
-    diaEnd: { name: 'ДаймФиниш', lat: 54.7410, lon: 55.9660 },
+    diaNorth: { name: 'ДаймСевер', lat: 54.7430, lon: 55.9600 },
+    diaSouth: { name: 'ДаймЮг', lat: 54.7410, lon: 55.9630 },
+    diaEnd: { name: 'ДаймФиниш', lat: 54.7430, lon: 55.9630 },
 };
 const placeOfStop = { gcA: 'p-gc', gcB: 'p-gc', beta: 'p-beta', betaOpp: 'p-beta' };
 const ctx = { stopsById, placeOfStop };
@@ -500,7 +500,11 @@ check('metro: a disconnected route keeps its geographic offset from the main com
     const posOf = (id) => out.nodes.find((n) => n.stopId === id);
     const f1 = posOf('far1'), f2 = posOf('far2'), a = posOf('bendA');
     assert.ok(f1 && f2 && a, 'nodes present');
-    assert.ok(f2.x > f1.x && f2.y < f1.y, 'far route keeps its northeast offset');
+    // Strict cardinal: a NE geographic edge becomes E or N, never diagonal.
+    // The second node stays on the same geographic side (east or north),
+    // and the component keeps its far geographic offset from the main one.
+    assert.ok(f2.x > f1.x || f2.y < f1.y, 'far route keeps its east/north offset (cardinal)');
+    assert.ok(!(f2.x < f1.x || f2.y > f1.y), 'far route does not flip to the opposite quadrant');
     const sep = Math.hypot(f1.x - a.x, f1.y - a.y);
     assert.ok(sep > 400, `components stay far apart, only ${sep.toFixed(0)}px between bendA and far1`);
 });
@@ -710,16 +714,21 @@ check('metro runs: a bearing alternating across the 22.5° octant boundary keeps
     }
 });
 
-check('metro runs: 28° off east snaps horizontal, 40° off east stays diagonal', () => {
+check('metro runs: strict 90° headings (28° and 40° off east both snap horizontal)', () => {
     const mk = (name, key, refs) => ({ key, name, color: '#111', refs, links: linksOf(refs), startIds: new Set(), endIds: new Set(), reliefIds: new Set() });
     const anglesOf = (ids, key) => {
         const refs = ids.map((id) => ref(id));
         const out = buildMetro([mk(key, `op||${key}`, refs)], ctx, { deLoop: false });
         assert.ok(out.segments.length >= 3, `${key} drawn`);
-        return out.segments.map((s) => ((Math.round(Math.atan2(s.y2 - s.y1, s.x2 - s.x1) * 180 / Math.PI / 45) * 45) % 360 + 360) % 360);
+        return out.segments.map((s) => {
+            const ang = Math.atan2(s.y2 - s.y1, s.x2 - s.x1) * 180 / Math.PI;
+            const rounded = ((Math.round(ang / 45) * 45) % 360 + 360) % 360;
+            assert.ok(rounded % 90 === 0, `strict 90°: segment at ${rounded}°, expected multiple of 90°`);
+            return rounded;
+        });
     };
     assert.deepEqual(anglesOf(['s28a', 's28b', 's28c', 's28d'], 's28'), [0, 0, 0], 'a 28° run snaps to horizontal');
-    assert.deepEqual(anglesOf(['s40a', 's40b', 's40c', 's40d'], 's40'), [315, 315, 315], 'a 40° run keeps the diagonal');
+    assert.deepEqual(anglesOf(['s40a', 's40b', 's40c', 's40d'], 's40'), [0, 0, 0], 'a 40° run snaps to horizontal (strict cardinal)');
 });
 
 check('metro diamond: closing edge lands on its heading, nothing crosses, clearance holds', () => {
@@ -753,8 +762,8 @@ check('metro diamond: closing edge lands on its heading, nothing crosses, cleara
     };
     for (const s of out.segments) {
         const ang = Math.atan2(s.y2 - s.y1, s.x2 - s.x1) * 180 / Math.PI;
-        const dev = Math.abs(ang - Math.round(ang / 45) * 45);
-        assert.ok(dev <= 11.25 + 1e-9, `closing edges sit on their octant heading, off by ${dev.toFixed(2)}°`);
+        const dev90 = Math.abs(ang - Math.round(ang / 90) * 90);
+        assert.ok(dev90 <= 1e-9, `closing edges sit on a cardinal heading, off by ${dev90.toFixed(2)}°`);
         for (const n of out.nodes) {
             const incident = (Math.abs(s.x1 - n.x) < 1e-6 && Math.abs(s.y1 - n.y) < 1e-6)
                 || (Math.abs(s.x2 - n.x) < 1e-6 && Math.abs(s.y2 - n.y) < 1e-6);
