@@ -561,6 +561,8 @@ export function buildThermometer(entry, ctx, options = {}) {
         });
     }
     if (keptRefs.length < 2) return emptySvg(o, o.title || (entry ? entry.name : 'Схема'));
+    const fullPlaceCounts = new Map();
+    for (const r of keptRefs) { const k = placeKeyOf(ctx, r.id); fullPlaceCounts.set(k, (fullPlaceCounts.get(k) || 0) + 1); }
     if (o.collapse) {
         const endIdx = keptRefs.map((r, i) => (r.isEndStop ? i : -1)).filter((i) => i >= 0);
         if (endIdx.length) {
@@ -604,7 +606,7 @@ export function buildThermometer(entry, ctx, options = {}) {
                 stopIds: mn ? [...mn.memberIds] : [ref.id],
                 label: mn ? mn.label : displayName(ctx, ref.id),
                 cumPos: cum[i], isEnd: members.some((r) => r.isEndStop),
-                oneWay: !members.some((r) => r.isEndStop) && clusterRefCount.get(k) === 1,
+                oneWay: !members.some((r) => r.isEndStop) && members.every((r) => (fullPlaceCounts.get(placeKeyOf(ctx, r.id)) || 0) === 1),
                 refIndex: i,
             });
         });
@@ -1013,7 +1015,7 @@ export function buildGeographic(entries, ctx, options = {}) {
                     const mid = offsetPts[Math.floor(offsetPts.length / 2)];
                     const p0 = offsetPts[0], p1 = offsetPts[offsetPts.length - 1];
                     const ang = Math.atan2(p1.y - p0.y, p1.x - p0.x);
-                    segments.push({ routeKey: entry.key, x1: p0.x, y1: p0.y, x2: p1.x, y2: p1.y, midX: mid.x, midY: mid.y, midAngle: ang });
+                    segments.push({ routeKey: entry.key, fromKey: aKey, toKey: bKey, x1: p0.x, y1: p0.y, x2: p1.x, y2: p1.y, midX: mid.x, midY: mid.y, midAngle: ang });
                 }
             }
         });
@@ -1050,6 +1052,9 @@ export function buildGeographic(entries, ctx, options = {}) {
     }
     let arrows = '';
     for (const sg of segments) {
+        const fromOcc = sg.fromKey ? nodeOcc.get(String(sg.fromKey)) : null;
+        const toOcc = sg.toKey ? nodeOcc.get(String(sg.toKey)) : null;
+        if (!fromOcc || !toOcc || !fromOcc.oneWay || !toOcc.oneWay) continue;
         const a = sg.midAngle, s = 8;
         const tip = { x: sg.midX + Math.cos(a) * s, y: sg.midY + Math.sin(a) * s };
         const l = { x: sg.midX + Math.cos(a + 2.7) * s * 0.75, y: sg.midY + Math.sin(a + 2.7) * s * 0.75 };
