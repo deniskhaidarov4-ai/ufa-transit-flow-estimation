@@ -69,7 +69,7 @@ function projectStops(stopsById, nodeKeys, descs, centerLL, cosLat) {
         for (let i = 0; i < d.keys.length; i++) {
             const k = d.keys[i];
             if (!repByKey.has(k)) {
-                const ref = d.seq.refs.find(r => r.id === d.stops[i]);
+                const ref = d.seq.refs.find(r => r.id === d.keys[i]);
                 if (ref) repByKey.set(k, ref.id);
             }
         }
