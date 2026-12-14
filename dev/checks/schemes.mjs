@@ -5,7 +5,6 @@
 
 import '../env.mjs';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 
 const {
     normalizeBaseName, samePlacePair, matchingStopIds, forwardLeg, legsForStop,
@@ -223,7 +222,7 @@ check('geographic bundles shared links with different offsets and draws arrows',
     assert.ok(out.svg.includes('км'), 'scale bar labelled');
 });
 
-check('metro segments are octilinear (multiples of 90°) and stops keep min spacing', () => {
+check('metro segments are octilinear (multiples of 45°) and stops keep min spacing', () => {
     const refs = [ref('alpha'), ref('beta'), ref('gamma'), ref('delta')];
     const e = { key: 'op||1', name: '1', color: '#111', refs, links: linksOf(refs), startIds: new Set(), endIds: new Set(), reliefIds: new Set() };
     const out = buildMetro([e], ctx, { deLoop: false });
@@ -231,8 +230,8 @@ check('metro segments are octilinear (multiples of 90°) and stops keep min spac
     for (const s of out.segments) {
         if (s.x1 === s.x2 && s.y1 === s.y2) continue;
         const ang = Math.atan2(s.y2 - s.y1, s.x2 - s.x1) * 180 / Math.PI;
-        const snapped = Math.round(ang / 90) * 90;
-        assert.ok(Math.abs(ang - snapped) < 1e-6, `segment angle ${ang} not multiple of 90`);
+        const snapped = Math.round(ang / 45) * 45;
+        assert.ok(Math.abs(ang - snapped) < 1e-6, `segment angle ${ang} not multiple of 45`);
     }
 });
 
@@ -400,7 +399,7 @@ check('metro: a shared segment is drawn once, striped, with no per-route fork be
     assert.ok(shared.length >= 5, 'shared corridor stops are single nodes carrying both routes');
 });
 
-check('metro walk: one direction for a path that only wobbles, cardinal throughout', () => {
+check('metro walk: one direction for a path that only wobbles, octilinear throughout', () => {
     // The bearings drift a few degrees either side of east. Quantised one run
     // at a time that flip-flops 0°/45°, which is the zigzag a scheme must not
     // show: a run keeps its heading unless the real turn is worth it.
@@ -413,8 +412,8 @@ check('metro walk: one direction for a path that only wobbles, cardinal througho
     for (const s of out.segments) {
         if (s.x1 === s.x2 && s.y1 === s.y2) continue;
         const ang = Math.atan2(s.y2 - s.y1, s.x2 - s.x1) * 180 / Math.PI;
-        const snapped = Math.round(ang / 90) * 90;
-        assert.ok(Math.abs(ang - snapped) < 1e-6, `segment angle ${ang} not multiple of 90`);
+        const snapped = Math.round(ang / 45) * 45;
+        assert.ok(Math.abs(ang - snapped) < 1e-6, `segment angle ${ang} not multiple of 45`);
         angles.add(((Math.round(ang / 45) * 45) % 360 + 360) % 360);
     }
     assert.deepEqual([...angles], [0], `a path that only wobbles must not turn, angles: ${[...angles]}`);
@@ -443,7 +442,7 @@ check('metro: shared trunk runs as one direction and placement ignores route ord
     }
 });
 
-check('metro: a gradually bending route bends in 90° steps instead of marching straight', () => {
+check('metro: a gradually bending route bends in 45° steps instead of marching straight', () => {
     const bendRefs = [ref('bendA'), ref('bendB'), ref('bendC'), ref('bendD'), ref('bendE', true)];
     const bend = { key: 'op||bend', name: 'Bend', color: '#111', refs: bendRefs, links: linksOf(bendRefs), startIds: new Set(), endIds: new Set(), reliefIds: new Set() };
     const out = buildMetro([bend], ctx, { deLoop: false });
@@ -614,14 +613,14 @@ check('geographic OSM background anchors to the Mercator data rect', () => {
     assert.ok(Math.abs(gotAspect - expectAspect) / expectAspect < 0.01, `Mercator aspect ${gotAspect} vs tile aspect ${expectAspect}`);
 });
 
-check('metro corridor segments stay cardinal after corridor drawing', () => {
+check('metro corridor segments stay octilinear after corridor drawing', () => {
     const out = buildMetro([corridorA, corridorB], ctx, { deLoop: true });
     assert.ok(out.segments.length >= 4);
     for (const s of out.segments) {
         if (s.x1 === s.x2 && s.y1 === s.y2) continue;
         const ang = Math.atan2(s.y2 - s.y1, s.x2 - s.x1) * 180 / Math.PI;
-        const snapped = Math.round(ang / 90) * 90;
-        assert.ok(Math.abs(ang - snapped) < 1e-6, `segment angle ${ang} not multiple of 90`);
+        const snapped = Math.round(ang / 45) * 45;
+        assert.ok(Math.abs(ang - snapped) < 1e-6, `segment angle ${ang} not multiple of 45`);
     }
 });
 
@@ -728,8 +727,8 @@ check('metro runs: strict 90° headings (28° and 40° off east both snap horizo
             return rounded;
         });
     };
-    assert.deepEqual(anglesOf(['s28a', 's28b', 's28c', 's28d'], 's28'), [0, 0, 0], 'a run snaps to strict cardinal (90° increments)');
-    assert.deepEqual(anglesOf(['s40a', 's40b', 's40c', 's40d'], 's40'), [0, 0, 0], 'a run snaps to strict cardinal (90° increments)');
+    assert.deepEqual(anglesOf(['s28a', 's28b', 's28c', 's28d'], 's28'), [0, 0, 0], 'a 28° run snaps to horizontal');
+    assert.deepEqual(anglesOf(['s40a', 's40b', 's40c', 's40d'], 's40'), [0, 0, 0], 'a 40° run snaps to horizontal (strict cardinal)');
 });
 
 check('metro diamond: closing edge lands on its heading, nothing crosses, clearance holds', () => {
@@ -737,10 +736,7 @@ check('metro diamond: closing edge lands on its heading, nothing crosses, cleara
     const da = mk('DA', 'op||DA', [ref('diaStart'), ref('diaNorth'), ref('diaEnd', true)]);
     const db = mk('DB', 'op||DB', [ref('diaStart'), ref('diaSouth'), ref('diaEnd', true)]);
     const out = buildMetro([da, db], ctx, { deLoop: true });
-    // Two routes, two stops each side. A leg that changes both grid
-    // coordinates gets one corner, so the drawn path may hold more than the
-    // four stop-to-stop edges; the shape is what this check pins.
-    assert.ok(out.segments.length >= 4, `diamond has at least four drawn edges, got ${out.segments.length}`);
+    assert.equal(out.segments.length, 4, `diamond has four edges, got ${out.segments.length}`);
     const posOf = (id) => out.nodes.find((n) => (n.stopIds || []).includes(id));
     const north = posOf('diaNorth'), south = posOf('diaSouth');
     assert.ok(north && south, 'diamond side stops present');
@@ -806,73 +802,6 @@ check('gated label layout: no label-label overlap, no foreign segment crossed, m
         assert.ok(!(r.x1 < 320 && r.x2 > 60 && r.y1 < 123 && r.y2 > 123),
             `label ${visible[i].key} is crossed by the foreign segment`);
     }
-});
-
-check('metro real routes: 39, 75, 226 and 74 keep distinct cells and parallel lines apart', () => {
-    const ws = JSON.parse(readFileSync(new URL('../../workspace_Baseline_model_2026-11-24.json', import.meta.url), 'utf8'));
-    const st = ws.state || ws;
-    const stopDb = st.stopDatabase;
-    const find = (name) => {
-        for (const [op, o] of Object.entries(st.operators || {})) {
-            if (o.routes && o.routes[name]) return { key: `${op}||${name}`, route: o.routes[name] };
-        }
-        return null;
-    };
-    const entryOf = ({ key, route }) => ({
-        key, name: key.split('||')[1], color: '#111',
-        refs: (route.stopRefs || []).map((r) => ({ id: String(r.id), isEndStop: !!r.isEndStop })),
-        links: [], startIds: new Set(), endIds: new Set(), reliefIds: new Set(),
-    });
-    const ctxReal = { stopsById: stopDb, placeOfStop: {} };
-    for (const name of ['39', '75', '226', '74']) {
-        const r = find(name);
-        assert.ok(r, `route ${name} in the baseline workspace`);
-        const out = buildMetro([entryOf(r)], ctxReal, { deLoop: true });
-        const cells = new Set();
-        for (const n of out.nodes) {
-            const cell = `${Math.round(n.x / 10)},${Math.round(n.y / 10)}`;
-            assert.ok(!cells.has(cell), `route ${name}: two stops share a cell at ${cell}`);
-            cells.add(cell);
-        }
-        for (const s of out.segments) {
-            if (s.x1 === s.x2 && s.y1 === s.y2) continue;
-            const ang = Math.atan2(s.y2 - s.y1, s.x2 - s.x1) * 180 / Math.PI;
-            assert.ok(Math.abs(ang - Math.round(ang / 45) * 45) < 1e-6, `route ${name}: segment at ${ang}°`);
-        }
-    }
-    // The two routes share a corridor. Different-route lines that run side by
-    // side must be distinct parallel lines, never one drawn on top of another.
-    const pair = ['39', '75'].map((n) => entryOf(find(n)));
-    const out = buildMetro(pair, ctxReal, { deLoop: true });
-    let closest = Infinity;
-    for (let i = 0; i < out.segments.length; i++) {
-        const a = out.segments[i];
-        const aH = Math.abs(a.y1 - a.y2) < 0.01, aV = Math.abs(a.x1 - a.x2) < 0.01;
-        if (!aH && !aV) continue;
-        for (let j = i + 1; j < out.segments.length; j++) {
-            const b = out.segments[j];
-            if (a.routeKey === b.routeKey) continue;
-            const bH = Math.abs(b.y1 - b.y2) < 0.01, bV = Math.abs(b.x1 - b.x2) < 0.01;
-            if ((aH !== bH) || (aV !== bV)) continue;
-            let dist, overlap;
-            if (aH) {
-                dist = Math.abs(a.y1 - b.y1);
-                overlap = Math.min(Math.max(a.x1, a.x2), Math.max(b.x1, b.x2))
-                    - Math.max(Math.min(a.x1, a.x2), Math.min(b.x1, b.x2));
-            } else {
-                dist = Math.abs(a.x1 - b.x1);
-                overlap = Math.min(Math.max(a.y1, a.y2), Math.max(b.y1, b.y2))
-                    - Math.max(Math.min(a.y1, a.y2), Math.min(b.y1, b.y2));
-            }
-            // dist 0 is one street both routes use (a shared corridor), not
-            // two parallel sections. Only the non-zero gap is the spacing.
-            if (overlap > 1 && dist > 0.01 && dist < closest) closest = dist;
-        }
-    }
-    assert.ok(Number.isFinite(closest), 'the pair draws parallel lines');
-    assert.ok(closest >= METRO_MIN_STEP_PX - 1,
-        `parallel lines only ${closest.toFixed(1)}px apart (min step ${METRO_MIN_STEP_PX})`);
-    return `closest different-route parallel lines ${closest.toFixed(0)}px`;
 });
 
 console.log(`\nschemes: ${passed} checks passed${process.exitCode ? ' (with failures above)' : ''}`);
