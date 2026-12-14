@@ -7,7 +7,9 @@
 // utils.js imports the state hub, and a pure module must not pull it in.
 
 import { getDistance, getMercatorY } from './geo.js';
-import { layoutMetroGrid } from './metroGrid.new.js';
+import { CELL_PX, directedEdgeKey, layoutMetroGrid } from './metroGrid.js';
+
+export { CELL_PX, directedEdgeKey, layoutMetroGrid };
 
 export const MERGE_MAX_KM = 0.300;
 export const BUNDLE_OFFSET_PX = 7;
@@ -1250,7 +1252,7 @@ export function buildMetro(entries, ctx, options = {}) {
         .filter((s) => s.refs.length > 0);
     const list = (entries || []).filter((e) => seqsOf(e).length);
     if (!list.length) return emptySvg(o, o.title || 'Топологическая схема');
-    // Stops are placed on one grid per scheme (metroGrid.new.js); the routes
+    // Stops are placed on one grid per scheme; the routes
     // are drawn over the placed cells below.
     const branches = [];
     const hubMode = !!o.hubStopId;
@@ -1362,15 +1364,28 @@ export function buildMetro(entries, ctx, options = {}) {
             }
         }
         const repOf = (k) => (merged && merged.nodes.has(k) ? merged.nodes.get(k).representativeId : (repById.get(k) || k));
-        // Stops are placed FIRST, on one grid (metroGrid.new.js). Routes are
+        // Stops are placed FIRST, on one grid. Routes are
         // drawn over those cells afterwards: 90° legs, one corner where a leg
         // changes both coordinates, 45° only when no free L corner exists.
         const placement = layoutMetroGrid(descriptors, ctx, { geoOfKey: (k) => nodeLL(k, repOf(k)) });
+        // Adapt metroGrid branch output (nodePtIndex Map) to routeSchematic format (keyPathIdx array)
+        // nodePtIndex maps stop-index -> vertex-index in pts; keyPathIdx serves the same purpose
+        const keyPathIdxAdapter = (br) => {
+            const ki = new Array(br.nodeKeys?.length || 0).fill(-1);
+            if (br.nodePtIndex && br.nodePtIndex instanceof Map) {
+                br.nodePtIndex.forEach((ptIdx, nodeIdx) => {
+                    if (nodeIdx >= 0 && nodeIdx < ki.length) ki[nodeIdx] = ptIdx;
+                });
+            } else if (br.keys && Array.isArray(br.keyPathIdx)) {
+                ki = br.keyPathIdx.slice(0, br.nodeKeys?.length || 0);
+            }
+            return ki;
+        };
         for (const b of (placement.branches || [])) {
-            const stops = (b && b.keys ? b.keys.map((k) => repOf(k)) : []);
+            const stops = (b && b.nodeKeys ? b.nodeKeys.map((k) => repOf(k)) : []);
             branches.push({
-                entry: b.entry, seq: b.seq, pts: b.pts, keyPathIdx: b.keyPathIdx,
-                stops, nodeKeys: b.keys, endKeys: b.endKeys,
+                entry: b.entry, seq: b.seq, pts: b.pts, keyPathIdx: keyPathIdxAdapter(b),
+                stops, nodeKeys: b.nodeKeys, endKeys: b.endKeys,
             });
         }
         metroCorridorsPre = computeCorridors(

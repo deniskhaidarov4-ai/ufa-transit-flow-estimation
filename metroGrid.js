@@ -7,14 +7,41 @@
 
 import { getDistance } from './geo.js';
 
-export const CELL_PX = 44;
+export const CELL_PX = 48;
 export const BUNDLE_OFFSET_PX = 7;
-const METRO_MIN_STEP_PX = 36;
 
-// Helper: corridor edge key (same as in routeSchematic.js)
-function corridorEdgeKey(a, b) {
-    return a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`;
+/* ────────────────────────────────────────────────────────────────────
+   directedEdgeKey — strictly ordered directed edge key "u->v"
+   Principle 3: edges keyed as directed traversals, never sorted undirected pairs (a<b).
+   Callers must use this key consistently; a<b sorting is strictly forbidden.
+   -------------------------------------------------------- */
+export function directedEdgeKey(fromKey, toKey) {
+    // Strictly ordered: fromKey -> toKey in the traversal direction.
+    // No sorting, no a<b logic. The caller must ensure the traversal direction
+    // matches the route descriptor sequence order.
+    return `${String(fromKey)}->${String(toKey)}`;
 }
+
+/* ────────────────────────────────────────────────────────────────────
+   toAxisCoord — convert screen cell (col, row) to axis (axisCol, axisRow)
+   Principle 1: coordinate frame transpose. axisCol = row, axisRow = col.
+   -------------------------------------------------------- */
+export function toAxisCoord(cell) {
+    // cell = { col, row } -> { axisCol, axisRow } where axisCol = row, axisRow = col
+    const { col, row } = cell;
+    return { axisCol: row, axisRow: col };
+}
+
+/* ────────────────────────────────────────────────────────────────────
+   fromAxisCoord — convert axis (axisCol, axisRow) to screen cell (col, row)
+   Principle 1: reverse transpose. axisCol = row, axisRow = col => col = axisRow, row = axisCol.
+   -------------------------------------------------------- */
+export function fromAxisCoord(axisCol, axisRow) {
+    // axisCol = row, axisRow = col => col = axisRow, row = axisCol
+    return { col: axisRow, row: axisCol };
+}
+
+// removed directedEdgeKey: directed edges use directedEdgeKey(u->v) only, no a<b sorting
 
 // Helper: median of array
 function median(arr) {
@@ -44,7 +71,7 @@ function computeCorridors(seqs, routeOrder) {
         const keys = s.nodeKeys || [];
         for (let i = 1; i < keys.length; i++) {
             if (keys[i - 1] === keys[i]) continue;
-            const ek = corridorEdgeKey(String(keys[i - 1]), String(keys[i]));
+            const ek = directedEdgeKey(String(keys[i - 1]), String(keys[i]));
             if (!edgeRoutes.has(ek)) edgeRoutes.set(ek, new Set());
             edgeRoutes.get(ek).add(s.routeKey);
         }
@@ -208,8 +235,8 @@ function alignCorridors(grid, gxgy, descs, edgeRoutes) {
             
             // Check route-set change
             if (i < keys.length - 1) {
-                const ek1 = corridorEdgeKey(String(keys[i - 1]), String(keys[i]));
-                const ek2 = corridorEdgeKey(String(keys[i]), String(keys[i + 1]));
+                const ek1 = directedEdgeKey(String(keys[i - 1]), String(keys[i]));
+                const ek2 = directedEdgeKey(String(keys[i]), String(keys[i + 1]));
                 const set1 = edgeRoutes.get(ek1);
                 const set2 = edgeRoutes.get(ek2);
                 if (set1 && set2 && set1.size !== set2.size) {
@@ -230,11 +257,11 @@ function degreeOf(key, descs) {
         for (let i = 0; i < d.keys.length; i++) {
             if (d.keys[i] === key) {
                 if (i > 0) {
-                    const ek = corridorEdgeKey(String(d.keys[i-1]), String(key));
+                    const ek = directedEdgeKey(String(d.keys[i-1]), String(key));
                     if (!seen.has(ek)) { seen.add(ek); deg++; }
                 }
                 if (i < d.keys.length - 1) {
-                    const ek = corridorEdgeKey(String(key), String(d.keys[i+1]));
+                    const ek = directedEdgeKey(String(key), String(d.keys[i+1]));
                     if (!seen.has(ek)) { seen.add(ek); deg++; }
                 }
             }
@@ -485,7 +512,7 @@ function buildConnections(pos, descs, gxgy) {
             const a = d.keys[i-1], b = d.keys[i];
             if (a === b) continue;
             addAdj(a, b);
-            const ek = corridorEdgeKey(String(a), String(b));
+            const ek = directedEdgeKey(String(a), String(b));
             if (!edges.has(ek)) edges.set(ek, { a, b, descs: [] });
             edges.get(ek).descs.push(d);
         }
@@ -501,8 +528,8 @@ function buildConnections(pos, descs, gxgy) {
         for (const c of na) {
             if (nb.has(c) && c !== a && c !== b) {
                 triangleEdges.add(ek);
-                triangleEdges.add(corridorEdgeKey(String(a), String(c)));
-                triangleEdges.add(corridorEdgeKey(String(b), String(c)));
+                triangleEdges.add(directedEdgeKey(String(a), String(c)));
+                triangleEdges.add(directedEdgeKey(String(b), String(c)));
                 break;
             }
         }
@@ -783,7 +810,7 @@ export function layoutMetroGrid(descriptors, ctx, options = {}) {
                 pts.push({ x: p.x, y: p.y });
             } else {
                 const prevK = d.keys[i-1];
-                const ek = corridorEdgeKey(String(prevK), String(k));
+                const ek = directedEdgeKey(String(prevK), String(k));
                 const path = edgePaths.get(ek);
                 if (path) {
                     // Path includes start point; skip first if duplicate
@@ -812,7 +839,7 @@ export function layoutMetroGrid(descriptors, ctx, options = {}) {
                         ptIdx = 1;
                     } else {
                         const prevK = d.keys[i-1];
-                        const ek = corridorEdgeKey(String(prevK), String(d.keys[i]));
+                        const ek = directedEdgeKey(String(prevK), String(d.keys[i]));
                         const path = edgePaths.get(ek);
                         const pathLen = path ? path.length - 1 : 1;
                         map.set(i, ptIdx + pathLen - 1);
