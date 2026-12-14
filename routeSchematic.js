@@ -38,6 +38,7 @@ const finite = (v) => Number.isFinite(Number(v)) ? Number(v) : null;
 
 export function normalizeBaseName(name) {
     let s = String(name ?? '');
+    s = s.replace(/[«»„“”"'\u2018\u2019\u201c\u201d]/g, '');
     s = s.replace(/\([^)]*\)/g, ' ');
     s = s.toLowerCase().replace(/ё/g, 'е');
     s = s.replace(/(?:№|#|no\.?|n(?=\s*\d)|номер)\s*/g, '№');
@@ -194,7 +195,8 @@ export function mergeClusters(stopIds, ctx, options = {}) {
             const p = ctx.placeOfStop ? ctx.placeOfStop[id] : null;
             return p && String(p) === String(ctx.placeOfStop[merged[0]]);
         });
-        if (!samePlaceAll && clusterDiameterKm(merged) > MERGE_MAX_KM) return;
+        const nameMatch = sameNameOnly && nameOf(a) === nameOf(b);
+        if (!samePlaceAll && !nameMatch && clusterDiameterKm(merged) > MERGE_MAX_KM) return;
         parent.set(rb, ra);
         members.set(ra, merged);
         members.delete(rb);
@@ -202,6 +204,16 @@ export function mergeClusters(stopIds, ctx, options = {}) {
     for (const list of placeGroups.values()) for (let i = 1; i < list.length; i++) tryUnion(list[0], list[i]);
     for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) {
         if (samePlacePair(ids[i], ids[j], ctx)) tryUnion(ids[i], ids[j]);
+    }
+    if (sameNameOnly) {
+        const byName = new Map();
+        for (const id of ids) {
+            const n = nameOf(id);
+            if (!n) continue;
+            if (!byName.has(n)) byName.set(n, []);
+            byName.get(n).push(id);
+        }
+        for (const list of byName.values()) for (let i = 1; i < list.length; i++) tryUnion(list[0], list[i]);
     }
     const keyOf = new Map();
     const nodes = new Map();
@@ -1422,14 +1434,24 @@ export function buildMetro(entries, ctx, options = {}) {
     const segments = [];
     let routesSvg = '';
     const laneSeen = new Set();
+    const seenSegEdges = new Set();
+    const segKey = (x1, y1, x2, y2) => {
+        const a = `${Math.round(x1)},${Math.round(y1)}`;
+        const b = `${Math.round(x2)},${Math.round(y2)}`;
+        return a < b ? `${a}|${b}` : `${b}|${a}`;
+    };
     const drawBand = (entry, pts) => {
         const d = roundedPath(pts);
         if (d) routesSvg += `<path d="${d}" fill="none" stroke="${esc(entry.color || '#0d6efd')}" stroke-width="4.5" stroke-linejoin="round" stroke-linecap="round"/>`;
         for (let i = 1; i < pts.length; i++) {
+            const k = segKey(pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y);
+            if (seenSegEdges.has(k)) continue;
+            seenSegEdges.add(k);
             segments.push({ routeKey: entry.key, x1: pts[i - 1].x, y1: pts[i - 1].y, x2: pts[i].x, y2: pts[i].y });
         }
     };
     for (const b of branches) {
+        seenSegEdges.clear();
         // A lane-mode branch is cut where a shared corridor starts, so the
         // corridor itself is drawn once per route, not by the plain path.
         const laneSpans = [];
@@ -1452,6 +1474,9 @@ export function buildMetro(entries, ctx, options = {}) {
                 const ek = !hubMode && k0 != null && k1 != null && k0 !== k1
                     ? corridorEdgeKey(String(k0), String(k1)) : null;
                 if (ek && metroCorridors && metroCorridors.candy.has(ek)) continue;
+                const sk = segKey(p0.x, p0.y, p1.x, p1.y);
+                if (seenSegEdges.has(sk)) continue;
+                seenSegEdges.add(sk);
                 segments.push({ routeKey: b.entry.key, x1: p0.x, y1: p0.y, x2: p1.x, y2: p1.y });
             }
             continue;
@@ -1511,11 +1536,12 @@ export function buildMetro(entries, ctx, options = {}) {
         });
     }
     const metroSharedCount = new Map();
+    const metroDegree = new Map();
     if (metroCorridors) {
         for (const [ek, set] of metroCorridors.edgeRoutes) {
-            if (set.size < 2) continue;
             for (const nd of ek.split('\u0000')) {
-                metroSharedCount.set(String(nd), (metroSharedCount.get(String(nd)) || 0) + 1);
+                metroDegree.set(String(nd), (metroDegree.get(String(nd)) || 0) + 1);
+                if (set.size >= 2) metroSharedCount.set(String(nd), (metroSharedCount.get(String(nd)) || 0) + 1);
             }
         }
     }
@@ -1537,15 +1563,18 @@ export function buildMetro(entries, ctx, options = {}) {
             // incident segment bearing drives +/-45 degree fallback for
             // colliding horizontal labels (placeLabels gate).
             const sharedCount = metroSharedCount.get(String(nk)) || 0;
-            // White capsules only at interior stops of a shared run (2+ shared
-            // edges). Corridor endpoints (1 shared edge), forks and terminals
-            // keep route pills; end stops use addEndPills instead.
+            const degree = metroDegree.get(String(nk)) || 0;
+            // White capsules only at interchange stops: a stop shared by routes
+            // where at least one incident segment is NOT shared by all of them
+            // (a divergence point), not along a pure shared corridor.
             const isShared = !hubMode && sharedCount >= 2;
+            const isInterchange = !hubMode && !isEndNode && sharedCount > 0 && sharedCount < degree;
+            const isSharedStop = isShared || isInterchange;
             const mergeKeys = [...(nodeRouteKeys.get(nk) || [])];
             // A merge point is an interior stop of a shared corridor: capsule
             // with one coloured dot per route, drawn instead of the circle.
             // Forks and crossings keep their name pills.
-            const isMerge = isShared && !isEndNode;
+            const isMerge = isInterchange;
             const capWidth = laneBundleWidth(mergeKeys.length);
             const mergeCapAngle = (prev, next, fallback) => (prev && next
                 ? Math.atan2(next.y - prev.y, next.x - prev.x) * 180 / Math.PI : fallback);
@@ -1564,7 +1593,7 @@ export function buildMetro(entries, ctx, options = {}) {
                 slice: b.seq.slice || null,
                 bundleSpan: isMerge ? capWidth + 8 : 0,
                 bundleThickness: isMerge ? capWidth + 4 : 0,
-                isSharedStop: Boolean(isShared),
+                isSharedStop: Boolean(isSharedStop),
                 isMerge: Boolean(isMerge),
                 bundleAngleDeg: isMerge
                     ? mergeCapAngle(keyPoint(b, i - 1), keyPoint(b, i + 1), segAngDeg)

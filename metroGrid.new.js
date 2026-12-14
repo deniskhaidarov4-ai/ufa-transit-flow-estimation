@@ -320,6 +320,70 @@ export function layoutMetroGrid(descriptors, ctx, options = {}) {
         }
         return false;
     };
+    // Corridor stops: a stop whose two neighbours are themselves connected by
+    // an edge (a route skips it) and which lies between them geographically.
+    // Such a stop is placed ON that corridor leg instead of taking its own
+    // cell, so it does not create a detour/loop.
+    const corridorParent = new Map();
+    // Loop routes are those whose stop list repeats (out and back).
+    const loopRouteKeys = new Set(descs.filter((d) => new Set(d.keys).size < d.keys.length).map((d) => d.entry.key));
+    // Occurrence count: a one-direction stop appears once across descriptors.
+    const occCount = new Map();
+    for (const d of descs) for (const k of d.keys) occCount.set(k, (occCount.get(k) || 0) + 1);
+    // Route membership per stop.
+    const routesOf = (v) => descs.filter((d) => d.keys.includes(v)).map((d) => d.entry.key);
+    for (const v of keys) {
+        if ((occCount.get(v) || 0) !== 1) continue;
+        const pv = meters.get(v);
+        if (!pv) continue;
+        const vRoutes = new Set(routesOf(v));
+        let best = null, bestScore = Infinity;
+        for (const rec of edges.values()) {
+            if (rec.a === v || rec.b === v) continue;
+            // The corridor edge must come from a loop route that contains v.
+            if (![...rec.routes].some((r) => vRoutes.has(r) && loopRouteKeys.has(r))) continue;
+            const pu = meters.get(rec.a), pw = meters.get(rec.b);
+            if (!pu || !pw) continue;
+            const dx = pw.x - pu.x, dy = pw.y - pu.y;
+            const len2 = dx * dx + dy * dy;
+            if (len2 < 1e-6) continue;
+            const t = ((pv.x - pu.x) * dx + (pv.y - pu.y) * dy) / len2;
+            if (t <= 0.05 || t >= 0.95) continue;
+            const perp = Math.abs((pv.x - pu.x) * dy - (pv.y - pu.y) * dx) / Math.sqrt(len2);
+            if (perp > cellM * 1.5) continue;
+            const shared = (rec.routes.size >= 2) ? 0 : 1;
+            const score = shared * 1e6 + Math.sqrt(len2);
+            if (score < bestScore) { bestScore = score; best = { u: rec.a, w: rec.b }; }
+        }
+        if (best) corridorParent.set(v, best);
+    }
+    const placeCorridorStop = (v, u, w) => {
+        const gu = grid.get(u), gw = grid.get(w);
+        if (!gu || !gw) return false;
+        const pu = cellXY(gu), pw = cellXY(gw);
+        const pm = meters.get(v), puM = meters.get(u), pwM = meters.get(w);
+        if (!pm || !puM || !pwM) return false;
+        const dxm = pwM.x - puM.x, dym = pwM.y - puM.y;
+        const len2m = dxm * dxm + dym * dym;
+        const t = len2m ? Math.max(0.1, Math.min(0.9, ((pm.x - puM.x) * dxm + (pm.y - puM.y) * dym) / len2m)) : 0.5;
+        const own = new Set([v]);
+        const cands = [];
+        const steps = Math.max(1, Math.round(Math.hypot(pw.x - pu.x, pw.y - pu.y)));
+        for (let i = 1; i < steps; i++) {
+            const f = i / steps;
+            cands.push([Math.round(pu.x + f * (pw.x - pu.x)), Math.round(pu.y + f * (pw.y - pu.y))]);
+        }
+        const sx = pu.x + t * (pw.x - pu.x);
+        const sy = pu.y + t * (pw.y - pu.y);
+        cands.push([Math.round(sx), Math.round(sy)]);
+
+        for (const [cx, cy] of cands) {
+            if (!freeAt(cx, cy, own)) continue;
+            place(v, cx, cy);
+            return true;
+        }
+        return false;
+    };
     // Components with no link to the main line start at their real cell, so a
     // far route keeps its place on the sheet.
     const components = [];
@@ -364,6 +428,12 @@ export function layoutMetroGrid(descriptors, ctx, options = {}) {
         const u = queue[qi];
         for (const v of [...(adj.get(u) || [])].sort((a, b) => String(a).localeCompare(String(b)))) {
             if (placed.has(v) || !grid.has(v)) continue;
+            const cp = corridorParent.get(v);
+            let corridorPlaced = false;
+            if (cp && placed.has(cp.u) && placed.has(cp.w)) {
+                corridorPlaced = placeCorridorStop(v, cp.u, cp.w);
+            }
+            if (!corridorPlaced) {
             if (!tryPlaceNeighbour(u, v)) {
                 // No free cell on the line: take the nearest free one.
                 const uxy = cellXY(grid.get(u));
@@ -375,6 +445,7 @@ export function layoutMetroGrid(descriptors, ctx, options = {}) {
                     }
                 }
                 if (!done) place(v, uxy.x, uxy.y);
+            }
             }
             placed.add(v);
             queue.push(v);
@@ -431,6 +502,7 @@ export function layoutMetroGrid(descriptors, ctx, options = {}) {
         return Math.hypot(p.col - (a.col + t * dx), p.row - (a.row + t * dy));
     };
     const nodeCost = (k, cand) => {
+        const cp = corridorParent.get(k);
         const h = home.get(k) || cand;
         let c = W_DRIFT * (Math.abs(cand.col - h.col) + Math.abs(cand.row - h.row));
         for (const nb of adj.get(k) || []) {
@@ -453,6 +525,7 @@ export function layoutMetroGrid(descriptors, ctx, options = {}) {
         // through a node reads as a stop that nobody serves.
         for (const rec of edgeList) {
             if (rec.a === k || rec.b === k) continue;
+            if (cp && ((rec.a === cp.u && rec.b === cp.w) || (rec.a === cp.w && rec.b === cp.u))) continue;
             const qa = grid.get(rec.a), qb = grid.get(rec.b);
             if (!qa || !qb) continue;
             if (ptSegDist(cand, qa, qb) < 0.9) c += W_CLEAR;
@@ -469,6 +542,7 @@ export function layoutMetroGrid(descriptors, ctx, options = {}) {
         for (const k of order) {
             const cur = grid.get(k);
             if (!cur) continue;
+            if (corridorParent.has(k)) continue;
             let bestCost = nodeCost(k, cur);
             let best = null;
             for (let dcol = -1; dcol <= 1; dcol++) {
