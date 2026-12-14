@@ -1,4 +1,4 @@
-﻿// metroGrid.new.js — octilinear metro placement.
+// metroGrid.new.js — octilinear metro placement.
 //
 // The method follows the published approaches for schematic transit maps:
 //   * Bast et al. 2020 (octilinear grid graphs): stops sit on one integer
