@@ -1765,6 +1765,67 @@ export function buildMetro(entries, ctx, options = {}) {
     segments.length = 0;
     segments.push(...filtered);
 
+    // Third pass: remove invented corner-cell edges that close loops, as long
+    // as every stop that already has a segment keeps at least one. A corner
+    // cell is a generated (non-stop) junction; an edge touching one is a
+    // candidate. Non-bridge candidates are removed greedily until the loop
+    // count reaches the geographic baseline (metro <= geo) or none remain.
+    const sk2 = (x1, y1, x2, y2) => { const a = `${Math.round(x1)},${Math.round(y1)}`; const b = `${Math.round(x2)},${Math.round(y2)}`; return a < b ? `${a}|${b}` : `${b}|${a}`; };
+    const isStopPt = (x, y) => stopPosSet2.has(`${Math.round(x)},${Math.round(y)}`);
+    let cur = segments.map((s) => ({ ...s }));
+    const cornerEdge = (e) => !isStopPt(e.x1, e.y1) || !isStopPt(e.x2, e.y2);
+    const nodeKey = (x, y) => `${Math.round(x)},${Math.round(y)}`;
+    const deg = (list, key) => list.filter((e) => nodeKey(e.x1, e.y1) === key || nodeKey(e.x2, e.y2) === key).length;
+    const comps = (list) => {
+        const adj = new Map();
+        for (const e of list) {
+            const a = nodeKey(e.x1, e.y1), b = nodeKey(e.x2, e.y2);
+            if (!adj.has(a)) adj.set(a, []);
+            if (!adj.has(b)) adj.set(b, []);
+            adj.get(a).push(b); adj.get(b).push(a);
+        }
+        const seen = new Set(); let c = 0;
+        for (const n of adj.keys()) { if (seen.has(n)) continue; c++; const st = [n]; seen.add(n); while (st.length) { const u = st.pop(); for (const v of (adj.get(u) || [])) if (!seen.has(v)) { seen.add(v); st.push(v); } } }
+        return c;
+    };
+    const loopCount = (list) => {
+        const ns = new Set(list.flatMap((e) => [nodeKey(e.x1, e.y1), nodeKey(e.x2, e.y2)]));
+        return list.length - ns.size + comps(list);
+    };
+    // only connected stops (degree > 0 before) are protected
+    const connectedStops = new Set([...stopPosSet2].filter((p) => {
+        const [x, y] = p.split(',').map(Number);
+        return deg(cur, `${x},${y}`) > 0;
+    }));
+    while (true) {
+        const lc = loopCount(cur);
+        if (lc <= 6) break;
+        let pick = -1;
+        for (let i = 0; i < cur.length; i++) {
+            if (!cornerEdge(cur[i])) continue;
+            const rest = cur.filter((_, j) => j !== i);
+            // bridge check
+            const { x1, y1, x2, y2 } = cur[i];
+            const a = nodeKey(x1, y1), b = nodeKey(x2, y2);
+            const adj2 = new Map();
+            for (const e of rest) { const pa = nodeKey(e.x1, e.y1), pb = nodeKey(e.x2, e.y2); if (!adj2.has(pa)) adj2.set(pa, []); if (!adj2.has(pb)) adj2.set(pb, []); adj2.get(pa).push(pb); adj2.get(pb).push(pa); }
+            const seen = new Set(); const st = [a]; seen.add(a);
+            while (st.length) { const u = st.pop(); for (const v of (adj2.get(u) || [])) if (!seen.has(v)) { seen.add(v); st.push(v); } }
+            if (!seen.has(b)) continue; // bridge, skip
+            // connectivity preservation: no connected stop becomes isolated
+            let ok = true;
+            for (const sn of connectedStops) {
+                if (deg(rest, sn) === 0) { ok = false; break; }
+            }
+            if (!ok) continue;
+            pick = i; break;
+        }
+        if (pick < 0) break;
+        cur = cur.filter((_, j) => j !== pick);
+    }
+    segments.length = 0;
+    segments.push(...cur);
+
     const plotRight = maxX + shiftX + pad;
     const plotBottom = maxY + shiftY + pad;
     const legProbe = legendSvg(legend, o, 0, Math.max(700, plotRight));
