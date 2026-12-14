@@ -576,11 +576,15 @@ export function layoutMetroGrid(descriptors, ctx, options = {}) {
                 const occ1 = occupiedByOther(c1.col, c1.row, own);
                 const occ2 = occupiedByOther(c2.col, c2.row, own);
                 const diagonal = Math.abs(g.col - prev.col) === Math.abs(g.row - prev.row);
+                // The corner must not depend on the travel direction: a route
+                // that comes back along the same stops has to pass the SAME
+                // corner cell, or the two passes draw a one-cell rectangle.
+                const ahead = c1.col < c2.col || (c1.col === c2.col && c1.row <= c2.row) ? c1 : c2;
                 if (diagonal && occ1 && occ2 && diagonalClear(prev, g)) {
                     // 45° only when no free L corner exists.
                     pts.push(ptOf(g));
                 } else {
-                    const corner = occ1 && !occ2 ? c2 : c1;
+                    const corner = occ1 && !occ2 ? c2 : occ2 && !occ1 ? c1 : ahead;
                     pts.push(ptOf(corner));
                     pts.push(ptOf(g));
                 }
