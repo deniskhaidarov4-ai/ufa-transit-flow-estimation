@@ -1759,6 +1759,85 @@ export function buildMetro(entries, ctx, options = {}) {
             }
             if (!fixed) break;
         }
+        // Loop closure by tree-path length adjustment. A closing edge joins two
+        // points locked independently, so its drawn length is an accident of
+        // the lock tree. Shortening or lengthening the tree segments between
+        // its ends (each move carries the B-side component across that segment,
+        // so no other tree segment changes length) puts the closing edge on
+        // its assigned heading at its step length. A closed loop then keeps
+        // the north/south and east/west order of the real map, on a single
+        // route and in multi-route schemes alike.
+        {
+            const treePath = (src, dst) => {
+                const up = (k) => {
+                    const out = [];
+                    let c = k;
+                    while (c != null && out.length <= nodePos.size + 1) { out.push(c); c = lockParent.get(c); }
+                    return out;
+                };
+                const ancA = up(src), ancB = up(dst);
+                const inB = new Set(ancB);
+                const lca = ancA.find((k) => inB.has(k));
+                if (lca == null) return null;
+                const down = [];
+                for (const k of ancB) { if (k === lca) break; down.push(k); }
+                return [...ancA.slice(0, ancA.indexOf(lca) + 1), ...down.reverse()];
+            };
+            const compOf = new Map();
+            for (const comp of components) for (const k of comp) compOf.set(k, comp);
+            const closers = allEdges
+                .filter((rec) => !(lockParent.get(rec.a) === rec.b && lockEdge.get(rec.a) === rec)
+                    && !(lockParent.get(rec.b) === rec.a && lockEdge.get(rec.b) === rec))
+                .sort((x, y) => (y.routes.size * y.km - x.routes.size * x.km) || (x.key < y.key ? -1 : x.key > y.key ? 1 : 0));
+            for (let pass = 0; pass < 3; pass++) {
+                let changed = 0;
+                for (const rec of closers) {
+                    const path = treePath(rec.a, rec.b);
+                    if (!path || path.length < 2) continue;
+                    for (let i = 1; i < path.length; i++) {
+                        const aPos = nodePos.get(rec.a), bPos = nodePos.get(rec.b);
+                        if (!aPos || !bPos) break;
+                        const target = snappedStepPoint(aPos, Math.cos(rec.heading), Math.sin(rec.heading), stepFor(rec));
+                        const remX = (target.x - aPos.x) - (bPos.x - aPos.x);
+                        const remY = (target.y - aPos.y) - (bPos.y - aPos.y);
+                        if (!remX && !remY) break;
+                        const u = path[i - 1], v = path[i];
+                        const child = lockParent.get(v) === u ? v : (lockParent.get(u) === v ? u : null);
+                        if (child == null) continue;
+                        const parent = child === v ? u : v;
+                        const edgeRec = lockEdge.get(child);
+                        if (!edgeRec) continue;
+                        const pHeading = parent === edgeRec.a ? edgeRec.heading : edgeRec.heading + Math.PI;
+                        const dirAng = u === parent ? pHeading : pHeading + Math.PI;
+                        const dirx = Math.round(Math.cos(dirAng)), diry = Math.round(Math.sin(dirAng));
+                        let t = remX * dirx + remY * diry;
+                        if (!t) continue;
+                        const pu = nodePos.get(u), pv = nodePos.get(v);
+                        if (!pu || !pv) continue;
+                        const curLen = Math.abs(pv.x - pu.x) + Math.abs(pv.y - pu.y);
+                        if (t < 0) t = Math.max(t, -(curLen - METRO_MIN_STEP_PX));
+                        t = Math.sign(t) * Math.floor(Math.abs(t) / METRO_GRID_PX) * METRO_GRID_PX;
+                        if (!t) continue;
+                        const sub = new Set(subtreeOf(child));
+                        const comp = compOf.get(child) || [...sub];
+                        const rest = new Set(comp.filter((k) => !sub.has(k)));
+                        const vSide = child === v ? sub : rest;
+                        const uSide = child === v ? rest : sub;
+                        const candidates = [
+                            { set: vSide, dx: dirx * t, dy: diry * t },
+                            { set: uSide, dx: -dirx * t, dy: -diry * t },
+                        ].sort((x, y) => x.set.size - y.set.size);
+                        for (const cand of candidates) {
+                            if (!cand.set.size || !moveClear(cand.set, cand.dx, cand.dy)) continue;
+                            applyMove(cand.set, cand.dx, cand.dy);
+                            changed += 1;
+                            break;
+                        }
+                    }
+                }
+                if (!changed) break;
+            }
+        }
         {
             const keys = [...nodePos.keys()];
             for (const a of keys) {
