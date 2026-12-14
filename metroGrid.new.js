@@ -295,7 +295,7 @@ for (const d of descs) {
         if (runKeys.length >= 2) {
             const realAlong = (k) => {
                 const m = meters.get(k) || { x: 0, y: 0 };
-                return horizontal ? m.x : m.y;;
+                return horizontal ? m.x : m.y;;
 ;
             };
         const order = runKeys.slice();
