@@ -38,7 +38,6 @@ const MIN_CELL_M = 40;
 const MAX_STEPS = 8;
 
 // Cost weights, roughly one "ugly" unit each.
-const W_DIR = 30;       // a full 45° of bearing error
 const W_LCORNER = 220;  // a leg that needs an L corner between two stops
 const W_LEN = 6;        // one grid cell of length error
 const W_TURN = 22;      // 45° of mismatch between drawn and real turn
@@ -62,21 +61,9 @@ function median(arr) {
 function keyOfEdge(a, b) {
     return String(a) < String(b) ? `${a}\u0000${b}` : `${b}\u0000${a}`;
 }
-// Fold a bearing into [0, 180°): a line has no direction of travel.
-function foldHalf(ang) {
-    let v = ang % Math.PI;
-    return v < 0 ? v + Math.PI : v;
-}
 // The screen direction a real line is drawn in. Exactly diagonal (within 5°)
 // stays diagonal; everything else takes the nearest cardinal, so a 28° or 40°
 // street is drawn flat.
-function targetDir(bearing) {
-    const rb = foldHalf(bearing);
-    const oct = Math.round(rb / (Math.PI / 4));
-    // Only a real 45° street is drawn diagonally; 28° or 40° stays flat.
-    const ang = Math.abs(rb - oct * (Math.PI / 4)) < 0.02 ? oct * (Math.PI / 4) : Math.round(rb / (Math.PI / 2)) * (Math.PI / 2);
-    return { dx: Math.cos(ang), dy: Math.sin(ang) };
-}
 
 export function layoutMetroGrid(descriptors, ctx, options = {}) {
     const geoOfKey = typeof options.geoOfKey === 'function'
@@ -153,13 +140,37 @@ export function layoutMetroGrid(descriptors, ctx, options = {}) {
             if (!a || !b || !c || a === b || b === c) continue;
             const e1 = edges.get(keyOfEdge(a, b)), e2 = edges.get(keyOfEdge(b, c));
             if (!e1 || !e2 || e1.bearing == null || e2.bearing == null) continue;
-            const t = { a, b, c, real: Math.abs(angularDiff(e2.bearing, e1.bearing)) };
+            const cls = turnMap.get(tripleKey(a, b, c));
+            const t = { a, b, c, isTurn: !!(cls && cls.isTurn) };
             for (const k of new Set([a, b, c])) {
                 if (!turnsAt.has(k)) turnsAt.set(k, []);
                 turnsAt.get(k).push(t);
             }
         }
     }
+
+// A real turn is drawn as a 90° turn iff it is within TURN_TOL of π/2.
+const TURN_TOL = Math.PI / 6;   // 30°
+const tripleKey = (a, b, c) => `${a}\u0001${b}\u0001${c}`;
+const turnMap = new Map();
+for (const d of descs) {
+    for (let i = 1; i < d.keys.length - 1; i++) {
+        const a = d.keys[i - 1], b = d.keys[i], c = d.keys[i + 1];
+        if (!a || !b || !c || a === b || b === c) continue;
+        const e1 = edges.get(keyOfEdge(a, b));
+        const e2 = edges.get(keyOfEdge(b, c));
+        if (!e1 || !e2 || e1.bearing == null || e2.bearing == null) continue;
+        const turn = angularDiff(e2.bearing, e1.bearing);
+        const isTurn = Math.abs(Math.abs(turn) - Math.PI / 2) < TURN_TOL;
+        const k = tripleKey(a, b, c);
+        const prev = turnMap.get(k);
+        if (!prev) turnMap.set(k, { isTurn, weight: 1, signedTurn: turn });
+        else {
+            prev.weight += 1;
+            if (prev.weight === 2 && prev.isTurn !== isTurn) prev.isTurn = isTurn;
+        }
+    }
+}
 
     // ---- 3. The dominant chain sets the grid axis -------------------------
     // The chain (consecutive segments of one route within 45° of its mean)
@@ -202,8 +213,9 @@ export function layoutMetroGrid(descriptors, ctx, options = {}) {
             || String(x.first).localeCompare(String(y.first)) || String(x.last).localeCompare(String(y.last));
     });
     const mainChain = chains[0] || null;
-    const axisQuarter = mainChain ? ((Math.round(mainChain.mean / (Math.PI / 2)) % 4) + 4) % 4 : 0;
-    const horizontal = axisQuarter % 2 === 0;
+    const horizontal = mainChain
+    ? Math.abs(Math.cos(mainChain.mean)) >= Math.abs(Math.sin(mainChain.mean))
+    : true;
     const alongOf = (m) => (horizontal ? m.x : m.y);
     const acrossOf = (m) => (horizontal ? m.y : m.x);
 
@@ -250,15 +262,28 @@ export function layoutMetroGrid(descriptors, ctx, options = {}) {
     // so a leg is always straight and never doubles back.
     const placed = new Set();
     const queue = [];
-    const stepOf = (u, v) => {
-        // Screen step from u to v, from the real bearing and the axis frame.
-        const p = meters.get(u), q = meters.get(v);
-        if (!p || !q) return { dx: 1, dy: 0 };
-        const bearing = Math.atan2(q.y - p.y, q.x - p.x);
-        const t = targetDir(bearing);
-        // targetDir gives the line, so the sign comes from the real travel.
-        const s = Math.cos(bearing) * t.dx + Math.sin(bearing) * t.dy >= 0 ? 1 : -1;
-        return { dx: t.dx * s, dy: t.dy * s };
+    const incomingDir = (u) => {
+        for (const nb of adj.get(u) || []) {
+            if (!placed.has(nb)) continue;
+            const gu = grid.get(u), gn = grid.get(nb);
+            if (!gu || !gn) continue;
+            const dx = gu.col - gn.col, dy = gu.row - gn.row;
+            if (dx || dy) {
+                const len = Math.hypot(dx, dy);
+                return { dx: dx / len, dy: dy / len, from: nb };
+            }
+        }
+        return null;
+    };
+    const stepOfBFS = (u, v) => {
+        const inc = incomingDir(u);
+        if (!inc) return horizontal ? { dx: 1, dy: 0 } : { dx: 0, dy: 1 };
+        const t = turnMap.get(tripleKey(inc.from, u, v));
+        if (t && t.isTurn) {
+            const side = t.signedTurn > 0 ? 1 : -1;
+            return { dx: -inc.dy * side, dy: inc.dx * side };
+        }
+        return { dx: inc.dx, dy: inc.dy };
     };
     const idealSteps = (u, v) => {
         const rec = edges.get(keyOfEdge(u, v));
@@ -267,31 +292,45 @@ export function layoutMetroGrid(descriptors, ctx, options = {}) {
     };
     if (mainChain) {
         const runKeys = [...new Set(mainChain.runKeys.filter((k) => grid.has(k)))];
-        if (runKeys.length) {
-            // The line lies along the sheet's x (horizontal) or y axis.
-            const alongScreen = horizontal ? 'x' : 'y';
-            const crossVals = runKeys.map((k) => (alongScreen === 'x' ? cellXY(grid.get(k)).y : cellXY(grid.get(k)).x));
-            const cross = Math.round(median(crossVals));
-            // Screen x carries the along-axis when the grid is horizontal and
-            // the across-axis when it is vertical; screen y is the other one.
-            const realScreenX = (k) => { const m = meters.get(k) || { x: 0, y: 0 }; return horizontal ? alongOf(m) : acrossOf(m); };
-            const realScreenY = (k) => { const m = meters.get(k) || { x: 0, y: 0 }; return horizontal ? acrossOf(m) : alongOf(m); };
-            const realAlong = runKeys.map((k) => (alongScreen === 'x' ? realScreenX(k) : realScreenY(k)));
-            let order = runKeys.slice();
-            if (realAlong[realAlong.length - 1] < realAlong[0]) order.reverse();
-            let at = 0;
-            order.forEach((k, i) => {
-                const sx = alongScreen === 'x' ? at : cross;
-                const sy = alongScreen === 'x' ? cross : at;
-                place(k, sx, sy);
-                placed.add(k);
-                queue.push(k);
-                if (i < order.length - 1) at += idealSteps(k, order[i + 1]);
-            });
+        if (runKeys.length >= 2) {
+            const realAlong = (k) => {
+                const m = meters.get(k) || { x: 0, y: 0 };
+                return horizontal ? m.x : m.y;;
+;
+            };
+        const order = runKeys.slice();
+        if (realAlong(order[order.length - 1]) < realAlong(order[0])) order.reverse();
+
+        let dir = horizontal ? { dx: 1, dy: 0 } : { dx: 0, dy: 1 };
+        let pos = { x: 0, y: 0 };
+        place(order[0], pos.x, pos.y);
+        placed.add(order[0]);
+        queue.push(order[0]);
+
+        for (let i = 1; i < order.length; i++) {
+            const prev = order[i - 1], cur = order[i], next = order[i + 1];
+            if (next) {
+                const t = turnMap.get(tripleKey(prev, cur, next));
+                if (t && t.isTurn) {
+                    const side = t.signedTurn > 0 ? 1 : -1;
+                    dir = { dx: -dir.dy * side, dy: dir.dx * side };
+                }
+            }
+            const nSteps = idealSteps(prev, cur);
+            let landed = false, cx = pos.x, cy = pos.y;
+            for (let s = 1; s <= nSteps + 3 && !landed; s++) {
+                const nx = pos.x + dir.dx * s, ny = pos.y + dir.dy * s;
+                if (freeAt(nx, ny, new Set([cur]))) { cx = nx; cy = ny; landed = true; }
+            }
+            if (!landed) { cx = pos.x + dir.dx; cy = pos.y + dir.dy; }
+            place(cur, cx, cy);
+            pos = { x: cx, y: cy };
+            placed.add(cur);
+            queue.push(cur);
         }
     }
     const tryPlaceNeighbour = (u, v) => {
-        const dir = stepOf(u, v);
+        const dir = stepOfBFS(u, v);
         const uxy = cellXY(grid.get(u));
         const own = new Set([u]);
         const step = idealSteps(u, v);
@@ -346,7 +385,8 @@ export function layoutMetroGrid(descriptors, ctx, options = {}) {
     // Route membership per stop.
     const routesOf = (v) => descs.filter((d) => d.keys.includes(v)).map((d) => d.entry.key);
     for (const v of keys) {
-        if ((occCount.get(v) || 0) !== 1) continue;
+        const occ = occCount.get(v) || 0;
+        if (occ < 1 || occ > 2) continue;
         if (endKeysAll.has(v)) continue;
         const nbr = neighborsOf.get(v);
         if (!nbr || !nbr[0] || !nbr[1]) continue;
@@ -356,18 +396,21 @@ export function layoutMetroGrid(descriptors, ctx, options = {}) {
         let best = null, bestScore = Infinity;
         for (const rec of edges.values()) {
             if (rec.a === v || rec.b === v) continue;
-            // True skip edge only: its endpoints must be this stop's actual
-            // route neighbours. No geometric guessing onto unrelated legs.
-            if (!((rec.a === nbr[0] && rec.b === nbr[1]) || (rec.a === nbr[1] && rec.b === nbr[0]))) continue;
             const isLoopEdge = [...rec.routes].some((r) => loopRouteKeys.has(r));
             if (!isLoopEdge) continue;
             const ridesRoute = [...rec.routes].some((r) => vRoutes.has(r));
+            const exactSkip = (rec.a === nbr[0] && rec.b === nbr[1]) || (rec.a === nbr[1] && rec.b === nbr[0]);
+            // Allow snapping to a loop-route leg of the same route that this
+            // stop rides, so a one-direction stop on a bidirectional street sits
+            // on the corridor even when the opposite pass uses a different stop
+            // variant. Unrelated routes are excluded to avoid false loops.
+            if (!exactSkip && !ridesRoute) continue;
             const pu = meters.get(rec.a), pw = meters.get(rec.b);
             if (!pu || !pw) continue;
             const dx = pw.x - pu.x, dy = pw.y - pu.y;
             const len2 = dx * dx + dy * dy;
             if (len2 < 1e-6) continue;
-            const t = ((pv.x - pu.x) * dx + (pv.y - pu.y) * dy) / len2;
+            const t = len2 ? ((pv.x - pu.x) * dx + (pv.y - pu.y) * dy) / len2 : 0.5;
             if (t <= 0.05 || t >= 0.95) continue;
             const perp = Math.abs((pv.x - pu.x) * dy - (pv.y - pu.y) * dx) / Math.sqrt(len2);
             if (perp > cellM * 1.5) continue;
@@ -480,31 +523,29 @@ export function layoutMetroGrid(descriptors, ctx, options = {}) {
         const dc = cb.col - ca.col, dr = cb.row - ca.row;
         if (!dc && !dr) return 1000;
         const routes = Math.max(1, rec.routes.size);
-        // Compare the two as LINES: a leg has no direction of travel, so both
-        // bearings are folded into [0, 180°) before they are compared.
-        const rb = foldHalf(rec.bearing);
-        const oct = Math.round(rb / (Math.PI / 4));
-        const targetAng = Math.abs(rb - oct * (Math.PI / 4)) < 0.02 ? oct * (Math.PI / 4) : Math.round(rb / (Math.PI / 2)) * (Math.PI / 2);
-        const drawnAng = foldHalf(Math.atan2(dr, dc));
-        const raw = Math.abs(drawnAng - targetAng);
-        const dev = Math.min(raw, Math.PI - raw) / (Math.PI / 4);
-        let c = W_DIR * dev * (1 + 0.25 * (routes - 1));
-        const steps = Math.hypot(dc, dr);
+        let c = 0;
         if (dc && dr && Math.abs(dc) !== Math.abs(dr)) c += W_LCORNER * (1 + 0.25 * (routes - 1));
+        const steps = Math.hypot(dc, dr);
         const ideal = Math.max(1, Math.min(MAX_STEPS, (rec.km * 1000) / cellM));
         c += W_LEN * Math.abs(steps - ideal);
         return c;
     };
+    const W_BEND = 60;
+    const W_NOTURN = 40;
     const turnCost = (t, moveKey, cand) => {
         const posOf = (k) => (k === moveKey ? cand : grid.get(k));
         const ca = posOf(t.a), cb = posOf(t.b), cc = posOf(t.c);
         if (!ca || !cb || !cc) return 0;
         const d1 = Math.atan2(cb.row - ca.row, cb.col - ca.col);
         const d2 = Math.atan2(cc.row - cb.row, cc.col - cb.col);
-        const drawn = Math.abs(angularDiff(d2, d1));
-        const real = Math.min(Math.PI, t.real);
-        let c = W_TURN * (Math.abs(drawn - real) / (Math.PI / 4));
-        if (drawn <= Math.PI / 4 + 1e-9 && real >= Math.PI / 2 - 1e-9) c += W_ACUTE;
+        let drawn = Math.abs(angularDiff(d2, d1));
+        if (Math.abs(drawn - Math.PI) < 1e-6) drawn = 0;
+        const cls = turnMap.get(tripleKey(t.a, t.b, t.c));
+        if (!cls) return 0;
+        let c = 0;
+        if (cls.isTurn) c += W_NOTURN * (Math.abs(drawn - Math.PI / 2) / (Math.PI / 2));
+        else c += W_BEND * (drawn / (Math.PI / 2));
+        if (Math.abs(drawn - Math.PI / 4) < 1e-6) c += 0.5 * W_BEND;
         return c;
     };
     const crosses = (p1, p2, p3, p4) => {
@@ -697,8 +738,15 @@ export function layoutMetroGrid(descriptors, ctx, options = {}) {
                 // corner cell, or the two passes draw a one-cell rectangle.
                 const ahead = c1.col < c2.col || (c1.col === c2.col && c1.row <= c2.row) ? c1 : c2;
                 if (diagonal && occ1 && occ2 && diagonalClear(prev, g)) {
-                    // 45° only when no free L corner exists.
-                    pts.push(ptOf(g));
+                    const prevKey = i - 2 >= 0 ? d.keys[i - 2] : null;
+                    const nextKey = i < d.keys.length ? d.keys[i] : null;
+                    const cls = (prevKey && nextKey) ? turnMap.get(tripleKey(prevKey, k, nextKey)) : null;
+                    if (!cls || !cls.isTurn) {
+                        pts.push(ptOf(g));            // diagonal fallback for a straight triple
+                    } else {
+                        pts.push(ptOf(ahead));        // forced L corner preserves the turn
+                        pts.push(ptOf(g));
+                    }
                 } else {
                     const c1Forbidden = forbiddenCorners.has(`${c1.col},${c1.row}`);
                     const c2Forbidden = forbiddenCorners.has(`${c2.col},${c2.row}`);
