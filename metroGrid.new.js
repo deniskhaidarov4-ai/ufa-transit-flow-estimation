@@ -327,23 +327,38 @@ export function layoutMetroGrid(descriptors, ctx, options = {}) {
     const corridorParent = new Map();
     // Loop routes are those whose stop list repeats (out and back).
     const loopRouteKeys = new Set(descs.filter((d) => new Set(d.keys).size < d.keys.length).map((d) => d.entry.key));
+    // End-stop keys: these are terminals, never corridor-placed (they must
+    // keep their own cell and square glyph).
+    const endKeysAll = new Set();
+    for (const d of descs) for (const k of (d.endKeys || [])) endKeysAll.add(k);
     // Occurrence count: a one-direction stop appears once across descriptors.
     const occCount = new Map();
     for (const d of descs) for (const k of d.keys) occCount.set(k, (occCount.get(k) || 0) + 1);
+    // Actual route neighbours of each stop (from its single occurrence).
+    const neighborsOf = new Map();
+    for (const d of descs) {
+        for (let i = 0; i < d.keys.length; i++) {
+            const v = d.keys[i];
+            if (neighborsOf.has(v)) continue;
+            neighborsOf.set(v, [i > 0 ? d.keys[i - 1] : null, i < d.keys.length - 1 ? d.keys[i + 1] : null]);
+        }
+    }
     // Route membership per stop.
     const routesOf = (v) => descs.filter((d) => d.keys.includes(v)).map((d) => d.entry.key);
     for (const v of keys) {
         if ((occCount.get(v) || 0) !== 1) continue;
+        if (endKeysAll.has(v)) continue;
+        const nbr = neighborsOf.get(v);
+        if (!nbr || !nbr[0] || !nbr[1]) continue;
         const pv = meters.get(v);
         if (!pv) continue;
         const vRoutes = new Set(routesOf(v));
         let best = null, bestScore = Infinity;
         for (const rec of edges.values()) {
             if (rec.a === v || rec.b === v) continue;
-            // The corridor edge comes from a loop route. Prefer one that v itself
-            // rides (a true skip), but also allow any loop-route leg that v sits
-            // on geometrically, so a one-direction stop on a bidirectional
-            // street snaps onto the opposite pass's corridor.
+            // True skip edge only: its endpoints must be this stop's actual
+            // route neighbours. No geometric guessing onto unrelated legs.
+            if (!((rec.a === nbr[0] && rec.b === nbr[1]) || (rec.a === nbr[1] && rec.b === nbr[0]))) continue;
             const isLoopEdge = [...rec.routes].some((r) => loopRouteKeys.has(r));
             if (!isLoopEdge) continue;
             const ridesRoute = [...rec.routes].some((r) => vRoutes.has(r));
@@ -634,6 +649,27 @@ export function layoutMetroGrid(descriptors, ctx, options = {}) {
         }
         return true;
     };
+    // Cells that must not become an L-corner: any stop cell, and any cell
+    // that already lies in the interior of a straight segment between two
+    // adjacent stops. Landing a corner there dead-ends the new leg on a
+    // passing segment (a dangling stub).
+    const forbiddenCorners = new Set();
+    for (const [, g] of grid.entries()) forbiddenCorners.add(`${g.col},${g.row}`);
+    for (const d of descs) {
+        for (let i = 1; i < d.keys.length; i++) {
+            const ga = grid.get(d.keys[i - 1]), gb = grid.get(d.keys[i]);
+            if (!ga || !gb) continue;
+            if (ga.col === gb.col) {
+                const step = Math.sign(gb.row - ga.row);
+                if (!step) continue;
+                for (let r = ga.row + step; r !== gb.row; r += step) forbiddenCorners.add(`${ga.col},${r}`);
+            } else if (ga.row === gb.row) {
+                const step = Math.sign(gb.col - ga.col);
+                if (!step) continue;
+                for (let c = ga.col + step; c !== gb.col; c += step) forbiddenCorners.add(`${c},${ga.row}`);
+            }
+        }
+    }
     const branches = [];
     for (const d of descs) {
         const own = new Set(d.keys);
@@ -664,7 +700,12 @@ export function layoutMetroGrid(descriptors, ctx, options = {}) {
                     // 45° only when no free L corner exists.
                     pts.push(ptOf(g));
                 } else {
-                    const corner = occ1 && !occ2 ? c2 : occ2 && !occ1 ? c1 : ahead;
+                    const c1Forbidden = forbiddenCorners.has(`${c1.col},${c1.row}`);
+                    const c2Forbidden = forbiddenCorners.has(`${c2.col},${c2.row}`);
+                    let corner;
+                    if (c1Forbidden && !c2Forbidden) corner = c2;
+                    else if (c2Forbidden && !c1Forbidden) corner = c1;
+                    else corner = occ1 && !occ2 ? c2 : occ2 && !occ1 ? c1 : ahead;
                     pts.push(ptOf(corner));
                     pts.push(ptOf(g));
                 }

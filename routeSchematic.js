@@ -1713,6 +1713,32 @@ export function buildMetro(entries, ctx, options = {}) {
         }
         return false;
     };
+    // Treat stops as lattice points: split any segment that passes through a
+    // stop point in its interior, so the stop is a vertex.
+    {
+        const split = [];
+        for (const seg of segments) {
+            const x1 = Math.round(seg.x1), y1 = Math.round(seg.y1);
+            const x2 = Math.round(seg.x2), y2 = Math.round(seg.y2);
+            const stopsOn = [];
+            for (const pos of stopPosSet2) {
+                const [px, py] = pos.split(',').map(Number);
+                if ((px === x1 && py === y1) || (px === x2 && py === y2)) continue;
+                if (onSegment(px, py, seg)) stopsOn.push([px, py]);
+            }
+            if (!stopsOn.length) { split.push({ ...seg }); continue; }
+            stopsOn.sort((a, b) => (Math.abs(a[0] - x1) + Math.abs(a[1] - y1)) - (Math.abs(b[0] - x1) + Math.abs(b[1] - y1)));
+            let cx = x1, cy = y1;
+            for (const [px, py] of stopsOn) {
+                if (px === cx && py === cy) continue;
+                split.push({ ...seg, x1: cx, y1: cy, x2: px, y2: py });
+                cx = px; cy = py;
+            }
+            if (cx !== x2 || cy !== y2) split.push({ ...seg, x1: cx, y1: cy, x2: x2, y2: y2 });
+        }
+        segments.length = 0;
+        segments.push(...split);
+    }
     const filtered = [];
     const filteredSeen = new Set();
     const sk = (x1, y1, x2, y2) => { const a = `${Math.round(x1)},${Math.round(y1)}`; const b = `${Math.round(x2)},${Math.round(y2)}`; return a < b ? `${a}|${b}` : `${b}|${a}`; };
