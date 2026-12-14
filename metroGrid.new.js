@@ -1,773 +1,928 @@
-// metroGrid.new.js — octilinear metro placement.
-//
-// The method follows the published approaches for schematic transit maps:
-//   * Bast et al. 2020 (octilinear grid graphs): stops sit on one integer
-//     grid, every drawn leg is a multiple of 45°, and the drawing is polished
-//     by local search.
-//   * Stott & Rodgers (hill climbing): a weighted cost of edge length,
-//     angular resolution, straightness, four-gonality, crossings and node
-//     overlap, reduced by moving one node at a time.
-//   * Nöllenburg & Wolff: an edge keeps the real direction, or the octilinear
-//     direction next to it, and the order of the edges around a node is kept.
-//
-// This build prefers RIGHT angles. A leg is drawn cardinally unless the real
-// bearing is (almost exactly) 45°, so diagonals appear only where the street
-// really runs so. The route walks are placed along their real direction, at
-// least one cell apart, so a leg is straight by construction: the grid does
-// not invent turns or loops.
-//
-//   1. Real geography (metres, east/north) gives every stop a starting cell
-//      and the dominant chain of segments sets the grid axis.
-//   2. The main line is laid straight; its neighbours are placed one by one
-//      (breadth first) in the direction the real street runs. A stop that
-//      would land on a taken cell steps further along the same direction.
-//   3. A short, conservative local search moves one stop at a time to a
-//      better neighbouring cell. It lowers bearing error, length error, an L
-//      corner between two stops, a bend the route does not make, a 45° angle
-//      between incident edges, edge crossings and drift from the real spot.
-//   4. Routes are drawn after placement: straight legs, and one corner cell
-//      only where a leg could not be aligned. A 45° leg only when both L
-//      corners are taken and the diagonal is clear.
-//
-// A merged stop key (a de-looped pair, or one Place) is one node; the caller's
-// key already says so. The module is pure: geometry arrives through
-// options.geoOfKey(key).
+// metroGrid.js — pure grid-based metro layout module.
+// 
+// Projects stops onto an integer (col, row) grid and connects them with
+// 90° H/V lines (45° only for topological triangles and real diagonal
+// streets with colliding L-corners). Imports only getDistance from geo.js
+// so the layout logic is clean and testable.
 
-export const METRO_CELL_PX = 44;
-const MIN_CELL_M = 40;
-const MAX_STEPS = 8;
+import { getDistance } from './geo.js';
 
-// Cost weights, roughly one "ugly" unit each.
-const W_LCORNER = 220;  // a leg that needs an L corner between two stops
-const W_LEN = 6;        // one grid cell of length error
-const W_TURN = 22;      // 45° of mismatch between drawn and real turn
-const W_ACUTE = 22;     // a 45° angle at a stop that is 90° in reality
-const W_CROSS = 320;    // two drawn legs crossing
-const W_CLEAR = 140;    // a stop sitting on another route's leg
-const W_DRIFT = 4;      // one cell away from the real position
+export const CELL_PX = 44;
+export const BUNDLE_OFFSET_PX = 7;
+const METRO_MIN_STEP_PX = 36;
 
+// Helper: corridor edge key (same as in routeSchematic.js)
+function corridorEdgeKey(a, b) {
+    return a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`;
+}
+
+// Helper: median of array
+function median(arr) {
+    if (!arr.length) return 0;
+    const sorted = [...arr].sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+// Helper: bearing in radians from (dx, dy) where dy is -lat (north is up)
+function bearingAngle(dx, dy) {
+    return Math.atan2(dy, dx);
+}
+
+// Helper: angular difference normalized to [-PI, PI]
 function angularDiff(a, b) {
     let d = a - b;
     while (d > Math.PI) d -= 2 * Math.PI;
     while (d < -Math.PI) d += 2 * Math.PI;
     return d;
 }
-function median(arr) {
-    if (!arr.length) return 0;
-    const s = [...arr].sort((a, b) => a - b);
-    const m = Math.floor(s.length / 2);
-    return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
-}
-function keyOfEdge(a, b) {
-    return String(a) < String(b) ? `${a}\u0000${b}` : `${b}\u0000${a}`;
-}
-// The screen direction a real line is drawn in. Exactly diagonal (within 5°)
-// stays diagonal; everything else takes the nearest cardinal, so a 28° or 40°
-// street is drawn flat.
 
-export function layoutMetroGrid(descriptors, ctx, options = {}) {
-    const geoOfKey = typeof options.geoOfKey === 'function'
-        ? options.geoOfKey
-        : (k) => {
-            const s = (ctx && ctx.stopsById && ctx.stopsById[k]) || null;
-            return s && s.lat != null && s.lon != null ? { lat: s.lat, lon: s.lon } : null;
-        };
-    // Canonical order, so the drawing never depends on the route list order.
-    const descs = (descriptors || [])
-        .filter((d) => Array.isArray(d.keys) && d.keys.length >= 1)
-        .slice()
-        .sort((a, b) => {
-            const ka = String(a.entry && a.entry.key), kb = String(b.entry && b.entry.key);
-            return ka < kb ? -1 : ka > kb ? 1 : String(a.keys.join('|')).localeCompare(String(b.keys.join('|')));
-        });
-    if (!descs.length) return { branches: [] };
-
-    // ---- 1. Nodes and their real position in metres -----------------------
-    const keys = [];
-    const seen = new Set();
-    for (const d of descs) for (const k of d.keys) if (!seen.has(k)) { seen.add(k); keys.push(k); }
-    const geo = new Map();
-    for (const k of keys) {
-        const ll = geoOfKey(k);
-        if (ll && ll.lat != null && ll.lon != null) geo.set(k, ll);
-    }
-    if (!geo.size) return { branches: [] };
-    let lat0 = 0, lon0 = 0;
-    for (const ll of geo.values()) { lat0 += ll.lat; lon0 += ll.lon; }
-    lat0 /= geo.size; lon0 /= geo.size;
-    const cosLat = Math.cos(lat0 * Math.PI / 180);
-    const meters = new Map();
-    for (const [k, ll] of geo.entries()) {
-        meters.set(k, { x: (ll.lon - lon0) * cosLat * 111320, y: -(ll.lat - lat0) * 111320 });
-    }
-
-    // ---- 2. Edges, their routes and real bearing --------------------------
-    const edges = new Map();
-    const edgeOf = (a, b) => {
-        const ek = keyOfEdge(a, b);
-        let rec = edges.get(ek);
-        if (!rec) {
-            const pa = meters.get(a), pb = meters.get(b);
-            rec = { key: ek, a, b, routes: new Set(), km: 0, bearing: null };
-            if (pa && pb) {
-                rec.km = Math.hypot(pb.x - pa.x, pb.y - pa.y) / 1000;
-                rec.bearing = Math.atan2(pb.y - pa.y, pb.x - pa.x);
-            }
-            edges.set(ek, rec);
+// Compute corridors (shared edges) from descriptor sequences
+function computeCorridors(seqs, routeOrder) {
+    const edgeRoutes = new Map();
+    for (const s of seqs || []) {
+        const keys = s.nodeKeys || [];
+        for (let i = 1; i < keys.length; i++) {
+            if (keys[i - 1] === keys[i]) continue;
+            const ek = corridorEdgeKey(String(keys[i - 1]), String(keys[i]));
+            if (!edgeRoutes.has(ek)) edgeRoutes.set(ek, new Set());
+            edgeRoutes.get(ek).add(s.routeKey);
         }
-        return rec;
-    };
+    }
+    const ordered = (set) => (routeOrder || []).filter((k) => set.has(k));
+    return { edgeRoutes, ordered };
+}
+
+// Project stops to flat meters (gx, gy) using cosLat
+function projectStops(stopsById, nodeKeys, descs, centerLL, cosLat) {
+    const gxgy = new Map(); // key -> {gx, gy, lat, lon}
+    
+    // Collect all node keys from descriptors
+    const allKeys = new Set();
+    for (const d of descs) {
+        for (const k of d.keys) allKeys.add(k);
+    }
+    
+    // Get lat/lon for each key (use representative stop)
+    const repByKey = new Map();
+    for (const d of descs) {
+        for (let i = 0; i < d.keys.length; i++) {
+            const k = d.keys[i];
+            if (!repByKey.has(k)) {
+                const ref = d.seq.refs.find(r => r.id === d.stops[i]);
+                if (ref) repByKey.set(k, ref.id);
+            }
+        }
+    }
+    
+    for (const k of allKeys) {
+        const repId = repByKey.get(k);
+        const stop = repId ? stopsById[repId] : null;
+        if (!stop || stop.lat == null || stop.lon == null) continue;
+        const gx = (stop.lon - centerLL.lon) * cosLat * 111.32 * 1000; // meters
+        const gy = -(stop.lat - centerLL.lat) * 111.32 * 1000; // meters, north is -y
+        gxgy.set(k, { gx, gy, lat: stop.lat, lon: stop.lon, repId });
+    }
+    
+    return { gxgy, repByKey };
+}
+
+// Compute median adjacent-hop distance in km
+function medianHopKm(descs, gxgy, stopsById) {
+    const hops = [];
+    for (const d of descs) {
+        for (let i = 1; i < d.keys.length; i++) {
+            const a = d.keys[i - 1], b = d.keys[i];
+            const ga = gxgy.get(a), gb = gxgy.get(b);
+            if (ga && gb) {
+                const distM = Math.hypot(gb.gx - ga.gx, gb.gy - ga.gy);
+                hops.push(distM / 1000);
+            }
+        }
+    }
+    return median(hops) || 0.5; // default 0.5 km if no hops
+}
+
+// Step A: Quantize stops onto integer grid
+function quantizeToGrid(gxgy, scaleKmPerCell) {
+    const grid = new Map(); // key -> {col, row}
+    const occupied = new Map(); // "col,row" -> key
+    
+    for (const [key, pos] of gxgy.entries()) {
+        let col = Math.round(pos.gx / (scaleKmPerCell * 1000));
+        let row = Math.round(pos.gy / (scaleKmPerCell * 1000));
+        
+        // Handle collisions: nudge by ±1 toward true geographic side
+        const cellKey = `${col},${row}`;
+        if (occupied.has(cellKey)) {
+            // Try nudging toward the true geographic direction
+            const dx = pos.gx / (scaleKmPerCell * 1000) - col;
+            const dy = pos.gy / (scaleKmPerCell * 1000) - row;
+            
+            // Try candidates in order of closeness to true position
+            const candidates = [];
+            for (const dc of [-1, 0, 1]) {
+                for (const dr of [-1, 0, 1]) {
+                    if (dc === 0 && dr === 0) continue;
+                    const nc = col + dc, nr = row + dr;
+                    const nk = `${nc},${nr}`;
+                    if (!occupied.has(nk)) {
+                        const dist = Math.hypot(nc - pos.gx/(scaleKmPerCell*1000), nr - pos.gy/(scaleKmPerCell*1000));
+                        candidates.push({ col: nc, row: nr, dist });
+                    }
+                }
+            }
+            candidates.sort((a, b) => a.dist - b.dist);
+            if (candidates.length) {
+                col = candidates[0].col;
+                row = candidates[0].row;
+            } else {
+                // Spiral outward (rare)
+                let found = false;
+                for (let r = 2; r < 10 && !found; r++) {
+                    for (let dc = -r; dc <= r && !found; dc++) {
+                        for (let dr = -r; dr <= r && !found; dr++) {
+                            const nc = col + dc, nr = row + dr;
+                            if (!occupied.has(`${nc},${nr}`)) {
+                                col = nc; row = nr; found = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        
+        grid.set(key, { col, row });
+        occupied.set(`${col},${row}`, key);
+    }
+    
+    return grid;
+}
+
+// Step B: Align straight corridors onto shared row/col
+function alignCorridors(grid, gxgy, descs, edgeRoutes) {
+    const pos = new Map(grid); // mutable copy
+    
+    // Find straight runs in each descriptor
+    for (const d of descs) {
+        const keys = d.keys;
+        if (keys.length < 3) continue;
+        
+        let runStart = 0;
+        let cumulativeAngle = 0;
+        let prevAngle = null;
+        
+        for (let i = 1; i < keys.length; i++) {
+            const ga = gxgy.get(keys[i - 1]);
+            const gb = gxgy.get(keys[i]);
+            if (!ga || !gb) {
+                // Break run
+                alignRun(keys.slice(runStart, i), pos, gxgy);
+                runStart = i;
+                cumulativeAngle = 0;
+                prevAngle = null;
+                continue;
+            }
+            
+            const ang = bearingAngle(gb.gx - ga.gx, gb.gy - ga.gy);
+            
+            if (prevAngle !== null) {
+                cumulativeAngle += Math.abs(angularDiff(ang, prevAngle));
+                if (cumulativeAngle > 35 * Math.PI / 180) {
+                    // Break at turn
+                    alignRun(keys.slice(runStart, i), pos, gxgy);
+                    runStart = i - 1;
+                    cumulativeAngle = 0;
+                }
+            }
+            
+            // Check for terminal/fork/merge (degree > 2)
+            const deg = degreeOf(keys[i], descs);
+            if (deg > 2 && i > runStart + 1) {
+                alignRun(keys.slice(runStart, i), pos, gxgy);
+                runStart = i;
+                cumulativeAngle = 0;
+            }
+            
+            prevAngle = ang;
+            
+            // Check route-set change
+            if (i < keys.length - 1) {
+                const ek1 = corridorEdgeKey(String(keys[i - 1]), String(keys[i]));
+                const ek2 = corridorEdgeKey(String(keys[i]), String(keys[i + 1]));
+                const set1 = edgeRoutes.get(ek1);
+                const set2 = edgeRoutes.get(ek2);
+                if (set1 && set2 && set1.size !== set2.size) {
+                    // Different route sets - break (simplified check)
+                }
+            }
+        }
+        alignRun(keys.slice(runStart), pos, gxgy);
+    }
+    
+    return pos;
+}
+
+function degreeOf(key, descs) {
+    let deg = 0;
+    const seen = new Set();
+    for (const d of descs) {
+        for (let i = 0; i < d.keys.length; i++) {
+            if (d.keys[i] === key) {
+                if (i > 0) {
+                    const ek = corridorEdgeKey(String(d.keys[i-1]), String(key));
+                    if (!seen.has(ek)) { seen.add(ek); deg++; }
+                }
+                if (i < d.keys.length - 1) {
+                    const ek = corridorEdgeKey(String(key), String(d.keys[i+1]));
+                    if (!seen.has(ek)) { seen.add(ek); deg++; }
+                }
+            }
+        }
+    }
+    return deg;
+}
+
+function alignRun(keys, pos, gxgy) {
+    if (keys.length < 2) return;
+    
+    // Determine if horizontal-dominant or vertical-dominant
+    let totalDx = 0, totalDy = 0;
+    for (let i = 1; i < keys.length; i++) {
+        const ga = gxgy.get(keys[i-1]), gb = gxgy.get(keys[i]);
+        if (ga && gb) {
+            totalDx += Math.abs(gb.gx - ga.gx);
+            totalDy += Math.abs(gb.gy - ga.gy);
+        }
+    }
+    const isHorizontal = totalDx >= totalDy;
+    
+    if (isHorizontal) {
+        // Align on shared row: use median row
+        const rows = keys.map(k => pos.get(k)?.row).filter(v => v != null);
+        if (!rows.length) return;
+        const targetRow = median(rows);
+        
+        // Sort by gx to ensure monotonic spacing
+        const sorted = [...keys].sort((a, b) => {
+            const ga = gxgy.get(a), gb = gxgy.get(b);
+            return (ga?.gx || 0) - (gb?.gx || 0);
+        });
+        
+        let prevCol = -Infinity;
+        for (const k of sorted) {
+            const p = pos.get(k);
+            if (!p) continue;
+            p.row = Math.round(targetRow);
+            // Ensure monotonic >= 1 apart
+            if (p.col <= prevCol) p.col = prevCol + 1;
+            prevCol = p.col;
+        }
+    } else {
+        // Align on shared col: use median col
+        const cols = keys.map(k => pos.get(k)?.col).filter(v => v != null);
+        if (!cols.length) return;
+        const targetCol = median(cols);
+        
+        // Sort by gy to ensure monotonic spacing
+        const sorted = [...keys].sort((a, b) => {
+            const ga = gxgy.get(a), gb = gxgy.get(b);
+            return (ga?.gy || 0) - (gb?.gy || 0);
+        });
+        
+        let prevRow = -Infinity;
+        for (const k of sorted) {
+            const p = pos.get(k);
+            if (!p) continue;
+            p.col = Math.round(targetCol);
+            if (p.row <= prevRow) p.row = prevRow + 1;
+            prevRow = p.row;
+        }
+    }
+}
+
+// Step B continued: Handle diverging/rejoining branches
+function handleBranches(pos, gxgy, descs) {
+    // Find branch pairs: A -> ... -> B with two different paths
+    // Simplified: for each pair of descriptors sharing endpoints, ensure spacing
+    
+    // Group by (startKey, endKey) pairs
+    const pairMap = new Map();
+    for (const d of descs) {
+        if (d.keys.length < 2) continue;
+        const a = d.keys[0], b = d.keys[d.keys.length - 1];
+        const pk = a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`;
+        if (!pairMap.has(pk)) pairMap.set(pk, []);
+        pairMap.get(pk).push(d);
+    }
+    
+    for (const [pk, ds] of pairMap.entries()) {
+        if (ds.length < 2) continue;
+        
+        // Check if they actually diverge (different intermediate stops)
+        const [a, b] = pk.split('\u0000');
+        const pa = pos.get(a), pb = pos.get(b);
+        if (!pa || !pb) continue;
+        
+        // Find longest branch intermediate count
+        const maxIntermediates = Math.max(...ds.map(d => d.keys.length - 2));
+        if (maxIntermediates <= 0) continue;
+        
+        // Ensure grid distance between A and B fits longest branch
+        const dx = Math.abs(pb.col - pa.col);
+        const dy = Math.abs(pb.row - pa.row);
+        const manhattan = dx + dy;
+        
+        // Need at least maxIntermediates + 1 steps (monotonic path)
+        if (manhattan < maxIntermediates + 1) {
+            // Shift B away from A monotonically
+            const ga = gxgy.get(a), gb = gxgy.get(b);
+            if (!ga || !gb) continue;
+            
+            const need = (maxIntermediates + 1) - manhattan;
+            const dirX = pb.col >= pa.col ? 1 : -1;
+            const dirY = pb.row >= pa.row ? 1 : -1;
+            
+            // Prefer shifting in dominant direction
+            if (Math.abs(gb.gx - ga.gx) >= Math.abs(gb.gy - ga.gy)) {
+                pb.col += dirX * need;
+            } else {
+                pb.row += dirY * need;
+            }
+            
+            // Shift all nodes beyond B in that direction (monotonic shift)
+            shiftBeyond(pos, b, dirX, dirY, need, Math.abs(gb.gx - ga.gx) >= Math.abs(gb.gy - ga.gy));
+        }
+        
+        // Offset diverging branch perpendicular by 1-2 cells on true geographic side
+        // Find the branch that diverges most from straight line
+        for (const d of ds) {
+            if (d.keys.length <= 2) continue;
+            // Check intermediate nodes
+            for (let i = 1; i < d.keys.length - 1; i++) {
+                const k = d.keys[i];
+                const p = pos.get(k);
+                const g = gxgy.get(k);
+                if (!p || !g) continue;
+                
+                // Compute expected position on straight line A->B
+                const ga = gxgy.get(a), gb = gxgy.get(b);
+                if (!ga || !gb) continue;
+                
+                const t = i / (d.keys.length - 1);
+                const expGx = ga.gx + t * (gb.gx - ga.gx);
+                const expGy = ga.gy + t * (gb.gy - ga.gy);
+                
+                const offsetX = g.gx - expGx;
+                const offsetY = g.gy - expGy;
+                
+                // If offset is significant, nudge perpendicular
+                const perpDist = Math.hypot(offsetX, offsetY);
+                if (perpDist > 500) { // > 500m from straight line
+                    // Determine perpendicular direction
+                    const lineDx = gb.gx - ga.gx, lineDy = gb.gy - ga.gy;
+                    const lineLen = Math.hypot(lineDx, lineDy) || 1;
+                    const perpX = -lineDy / lineLen;
+                    const perpY = lineDx / lineLen;
+                    
+                    const side = (offsetX * perpX + offsetY * perpY) >= 0 ? 1 : -1;
+                    
+                    // Offset by 1 cell in perpendicular direction (grid)
+                    // Convert perp to grid: if line is mostly horizontal, offset in row
+                    if (Math.abs(lineDx) >= Math.abs(lineDy)) {
+                        // Horizontal line, offset in row
+                        p.row += side * 1;
+                    } else {
+                        // Vertical line, offset in col
+                        p.col += side * 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
+function shiftBeyond(pos, pivotKey, dirX, dirY, amount, isColShift) {
+    const pivot = pos.get(pivotKey);
+    if (!pivot) return;
+    
+    for (const [k, p] of pos.entries()) {
+        if (isColShift) {
+            if (dirX > 0 && p.col > pivot.col) p.col += amount;
+            else if (dirX < 0 && p.col < pivot.col) p.col -= amount;
+        } else {
+            if (dirY > 0 && p.row > pivot.row) p.row += amount;
+            else if (dirY < 0 && p.row < pivot.row) p.row -= amount;
+        }
+    }
+}
+
+// Step C: Normalize empty grid gaps
+function normalizeGaps(pos) {
+    if (!pos.size) return pos;
+    
+    // Find occupied cols and rows
+    const cols = new Set();
+    const rows = new Set();
+    for (const p of pos.values()) {
+        cols.add(p.col);
+        rows.add(p.row);
+    }
+    
+    const sortedCols = [...cols].sort((a, b) => a - b);
+    const sortedRows = [...rows].sort((a, b) => a - b);
+    
+    // Build remapping: collapse gaps >= 3 down to 1
+    const colMap = new Map();
+    let newCol = sortedCols[0];
+    colMap.set(sortedCols[0], newCol);
+    for (let i = 1; i < sortedCols.length; i++) {
+        const gap = sortedCols[i] - sortedCols[i-1] - 1; // empty cells between
+        if (gap >= 3) {
+            newCol += 2; // 1 empty cell + steps to next occupied
+        } else {
+            newCol += gap + 1;
+        }
+        colMap.set(sortedCols[i], newCol);
+    }
+    
+    const rowMap = new Map();
+    let newRow = sortedRows[0];
+    rowMap.set(sortedRows[0], newRow);
+    for (let i = 1; i < sortedRows.length; i++) {
+        const gap = sortedRows[i] - sortedRows[i-1] - 1;
+        if (gap >= 3) {
+            newRow += 2;
+        } else {
+            newRow += gap + 1;
+        }
+        rowMap.set(sortedRows[i], newRow);
+    }
+    
+    // Apply remapping
+    const result = new Map();
+    for (const [k, p] of pos.entries()) {
+        result.set(k, { col: colMap.get(p.col), row: rowMap.get(p.row) });
+    }
+    
+    return result;
+}
+
+// Step D: Connect stops with 90° H/V + 45° for triangles
+function buildConnections(pos, descs, gxgy) {
+    // Build adjacency for triangle detection
     const adj = new Map();
     const addAdj = (a, b) => {
         if (!adj.has(a)) adj.set(a, new Set());
         if (!adj.has(b)) adj.set(b, new Set());
-        adj.get(a).add(b); adj.get(b).add(a);
+        adj.get(a).add(b);
+        adj.get(b).add(a);
     };
+    
+    const edges = new Map(); // ek -> {a, b, descs: []}
     for (const d of descs) {
         for (let i = 1; i < d.keys.length; i++) {
-            const a = d.keys[i - 1], b = d.keys[i];
-            if (!a || !b || a === b) continue;
-            edgeOf(a, b).routes.add(d.entry.key);
+            const a = d.keys[i-1], b = d.keys[i];
+            if (a === b) continue;
             addAdj(a, b);
+            const ek = corridorEdgeKey(String(a), String(b));
+            if (!edges.has(ek)) edges.set(ek, { a, b, descs: [] });
+            edges.get(ek).descs.push(d);
         }
     }
-    // A route's consecutive stops at a node, for the turn cost. The turn is
-    // priced at every stop it touches: moving any of the three changes it.
-    const turnsAt = new Map();
-    for (const d of descs) {
-        for (let i = 1; i < d.keys.length - 1; i++) {
-            const a = d.keys[i - 1], b = d.keys[i], c = d.keys[i + 1];
-            if (!a || !b || !c || a === b || b === c) continue;
-            const e1 = edges.get(keyOfEdge(a, b)), e2 = edges.get(keyOfEdge(b, c));
-            if (!e1 || !e2 || e1.bearing == null || e2.bearing == null) continue;
-            const cls = turnMap.get(tripleKey(a, b, c));
-            const t = { a, b, c, isTurn: !!(cls && cls.isTurn) };
-            for (const k of new Set([a, b, c])) {
-                if (!turnsAt.has(k)) turnsAt.set(k, []);
-                turnsAt.get(k).push(t);
+    
+    // Find triangles (3-cycles)
+    const triangleEdges = new Set();
+    for (const [ek, e] of edges.entries()) {
+        const { a, b } = e;
+        // Common neighbors of a and b form triangle
+        const na = adj.get(a) || new Set();
+        const nb = adj.get(b) || new Set();
+        for (const c of na) {
+            if (nb.has(c) && c !== a && c !== b) {
+                triangleEdges.add(ek);
+                triangleEdges.add(corridorEdgeKey(String(a), String(c)));
+                triangleEdges.add(corridorEdgeKey(String(b), String(c)));
+                break;
             }
         }
     }
-
-// A real turn is drawn as a 90° turn iff it is within TURN_TOL of π/2.
-const TURN_TOL = Math.PI / 6;   // 30°
-const tripleKey = (a, b, c) => `${a}\u0001${b}\u0001${c}`;
-const turnMap = new Map();
-for (const d of descs) {
-    for (let i = 1; i < d.keys.length - 1; i++) {
-        const a = d.keys[i - 1], b = d.keys[i], c = d.keys[i + 1];
-        if (!a || !b || !c || a === b || b === c) continue;
-        const e1 = edges.get(keyOfEdge(a, b));
-        const e2 = edges.get(keyOfEdge(b, c));
-        if (!e1 || !e2 || e1.bearing == null || e2.bearing == null) continue;
-        const turn = angularDiff(e2.bearing, e1.bearing);
-        const isTurn = Math.abs(Math.abs(turn) - Math.PI / 2) < TURN_TOL;
-        const k = tripleKey(a, b, c);
-        const prev = turnMap.get(k);
-        if (!prev) turnMap.set(k, { isTurn, weight: 1, signedTurn: turn });
-        else {
-            prev.weight += 1;
-            if (prev.weight === 2 && prev.isTurn !== isTurn) prev.isTurn = isTurn;
+    
+    // For each edge, determine path points
+    const edgePaths = new Map(); // ek -> [{x,y}, ...] in pixels
+    for (const [ek, e] of edges.entries()) {
+        const pa = pos.get(e.a), pb = pos.get(e.b);
+        if (!pa || !pb) continue;
+        
+        const ax = pa.col * CELL_PX, ay = pa.row * CELL_PX;
+        const bx = pb.col * CELL_PX, by = pb.row * CELL_PX;
+        const dc = pb.col - pa.col, dr = pb.row - pa.row;
+        
+        let pts;
+        const isAligned = dc === 0 || dr === 0;
+        const is45 = Math.abs(dc) === Math.abs(dr);
+        
+        if (isAligned) {
+            // Straight H or V
+            pts = [{ x: ax, y: ay }, { x: bx, y: by }];
+        } else if (is45 && triangleEdges.has(ek)) {
+            // Exact 45° diagonal for triangle
+            pts = [{ x: ax, y: ay }, { x: bx, y: by }];
+        } else if (is45 && needsDiagonal(e.a, e.b, pos, adj, edges, gxgy)) {
+            // 45° diagonal with possible stub
+            pts = diagonalPath(ax, ay, bx, by, dc, dr);
+        } else {
+            // L-corner
+            pts = lCornerPath(ax, ay, bx, by, e.a, e.b, descs, pos, gxgy);
         }
+        
+        edgePaths.set(ek, pts);
+    }
+    
+    return { edgePaths, triangleEdges, adj };
+}
+
+function needsDiagonal(a, b, pos, adj, edges, gxgy) {
+    const pa = pos.get(a), pb = pos.get(b);
+    if (!pa || !pb) return false;
+    
+    const dc = pb.col - pa.col, dr = pb.row - pa.row;
+    if (Math.abs(dc) !== Math.abs(dr)) return false;
+    
+    // Check if junction has > 4 branches
+    const degA = (adj.get(a) || new Set()).size;
+    const degB = (adj.get(b) || new Set()).size;
+    if (degA > 4 || degB > 4) return true;
+    
+    // Check real diagonal street bearing (~30°-60°)
+    const ga = gxgy.get(a), gb = gxgy.get(b);
+    if (ga && gb) {
+        const dx = gb.gx - ga.gx, dy = gb.gy - ga.gy;
+        const bearing = Math.abs(Math.atan2(dy, dx) * 180 / Math.PI) % 180;
+        const angleFromHorizontal = Math.min(bearing, 180 - bearing);
+        if (angleFromHorizontal >= 30 && angleFromHorizontal <= 60) {
+            // Check if both L-corners collide (simplified: check if corners occupied)
+            const ax = pa.col * CELL_PX, ay = pa.row * CELL_PX;
+            const bx = pb.col * CELL_PX, by = pb.row * CELL_PX;
+            const corner1 = { x: bx, y: ay };
+            const corner2 = { x: ax, y: by };
+            
+            const occupied = new Set();
+            for (const p of pos.values()) {
+                occupied.add(`${p.col * CELL_PX},${p.row * CELL_PX}`);
+            }
+            
+            const c1Hit = occupied.has(`${corner1.x},${corner1.y}`);
+            const c2Hit = occupied.has(`${corner2.x},${corner2.y}`);
+            
+            if (c1Hit && c2Hit) return true;
+        }
+    }
+    
+    return false;
+}
+
+function diagonalPath(ax, ay, bx, by, dc, dr) {
+    // Exact 45° if possible, else add short H/V stub
+    if (Math.abs(dc) === Math.abs(dr)) {
+        return [{ x: ax, y: ay }, { x: bx, y: by }];
+    }
+    // Add stub along longer axis then diagonal
+    const diagSteps = Math.min(Math.abs(dc), Math.abs(dr));
+    const stubX = Math.sign(dc) * (Math.abs(dc) - diagSteps) * CELL_PX;
+    const stubY = Math.sign(dr) * (Math.abs(dr) - diagSteps) * CELL_PX;
+    
+    if (Math.abs(dc) > Math.abs(dr)) {
+        return [
+            { x: ax, y: ay },
+            { x: ax + stubX, y: ay },
+            { x: bx, y: by }
+        ];
+    } else {
+        return [
+            { x: ax, y: ay },
+            { x: ax, y: ay + stubY },
+            { x: bx, y: by }
+        ];
     }
 }
 
-    // ---- 3. The dominant chain sets the grid axis -------------------------
-    // The chain (consecutive segments of one route within 45° of its mean)
-    // with the most routes, then the most stops, then the most length, is the
-    // scheme's main line. It is laid flat on the sheet.
-    const chains = [];
+function lCornerPath(ax, ay, bx, by, aKey, bKey, descs, pos, gxgy) {
+    // Two candidates: (bx, ay) and (ax, by)
+    const c1 = { x: bx, y: ay };
+    const c2 = { x: ax, y: by };
+    
+    // Score by: continues incoming direction, avoids nodes, closer to geographic midpoint
+    const ga = gxgy.get(aKey), gb = gxgy.get(bKey);
+    let score1 = 0, score2 = 0;
+    
+    // Geographic midpoint
+    if (ga && gb) {
+        const midGx = (ga.gx + gb.gx) / 2;
+        const midGy = (ga.gy + gb.gy) / 2;
+        
+        // Convert corners to grid coords for distance comparison (simplified)
+        const c1Gx = (c1.x / CELL_PX) * 1000; // approximate
+        const c1Gy = (c1.y / CELL_PX) * 1000;
+        const c2Gx = (c2.x / CELL_PX) * 1000;
+        const c2Gy = (c2.y / CELL_PX) * 1000;
+        
+        // This is approximate since grid scale differs, but relative ordering works
+        score1 += Math.hypot(c1Gx - midGx, c1Gy - midGy) * 0.001;
+        score2 += Math.hypot(c2Gx - midGx, c2Gy - midGy) * 0.001;
+    }
+    
+    // Avoid other nodes
+    const occupied = new Set();
+    for (const [k, p] of pos.entries()) {
+        if (k !== aKey && k !== bKey) {
+            occupied.add(`${p.col * CELL_PX},${p.row * CELL_PX}`);
+        }
+    }
+    if (occupied.has(`${c1.x},${c1.y}`)) score1 += 10000;
+    if (occupied.has(`${c2.x},${c2.y}`)) score2 += 10000;
+    
+    // Continue incoming direction (check descriptor containing this edge)
     for (const d of descs) {
-        let chain = [], acc = { x: 0, y: 0 }, runKeys = [];
-        const flush = () => {
-            if (chain.length) {
-                chains.push({
-                    edges: chain.slice(), mean: Math.atan2(acc.y, acc.x), runKeys,
-                    first: chain[0].key, last: chain[chain.length - 1].key,
-                });
-            }
-            chain = []; acc = { x: 0, y: 0 }; runKeys = [];
-        };
         for (let i = 1; i < d.keys.length; i++) {
-            const a = d.keys[i - 1], b = d.keys[i];
-            if (!a || !b || a === b) { flush(); continue; }
-            const rec = edges.get(keyOfEdge(a, b));
-            if (!rec || rec.bearing == null) { flush(); continue; }
-            if (chain.length && Math.abs(angularDiff(rec.bearing, Math.atan2(acc.y, acc.x))) > Math.PI / 4) flush();
-            if (!chain.length) runKeys = [a];
-            runKeys.push(b);
-            chain.push(rec);
-            acc.x += Math.cos(rec.bearing) * Math.max(0.1, rec.km);
-            acc.y += Math.sin(rec.bearing) * Math.max(0.1, rec.km);
-        }
-        flush();
-    }
-    const scoreChain = (c) => {
-        let shared = 0, km = 0;
-        for (const rec of c.edges) { shared += rec.routes.size; km += rec.km; }
-        return { shared, stops: c.edges.length + 1, km };
-    };
-    chains.sort((x, y) => {
-        const sx = scoreChain(x), sy = scoreChain(y);
-        return sy.shared - sx.shared || sy.stops - sx.stops || sy.km - sx.km
-            || String(x.first).localeCompare(String(y.first)) || String(x.last).localeCompare(String(y.last));
-    });
-    const mainChain = chains[0] || null;
-    const horizontal = mainChain
-    ? Math.abs(Math.cos(mainChain.mean)) >= Math.abs(Math.sin(mainChain.mean))
-    : true;
-    const alongOf = (m) => (horizontal ? m.x : m.y);
-    const acrossOf = (m) => (horizontal ? m.y : m.x);
-
-    // ---- 4. One cell, and the real home cell of every stop ----------------
-    const hops = [];
-    for (const rec of edges.values()) if (rec.km > 0) hops.push(rec.km * 1000);
-    const alongVals = [...meters.values()].map(alongOf);
-    const acrossVals = [...meters.values()].map(acrossOf);
-    const alongSpan = Math.max(...alongVals) - Math.min(...alongVals);
-    const acrossSpan = Math.max(...acrossVals) - Math.min(...acrossVals);
-    const cellM = Math.max(MIN_CELL_M, median(hops) || MIN_CELL_M, alongSpan / 60, acrossSpan / 35);
-    const cellKey = (c, r) => `${c},${r}`;
-    const grid = new Map();          // key -> {col, row}: col = along, row = across
-    const home = new Map();
-    for (const k of keys) {
-        const m = meters.get(k);
-        if (!m) continue;
-        grid.set(k, { col: Math.round(alongOf(m) / cellM), row: Math.round(acrossOf(m) / cellM) });
-        home.set(k, { ...grid.get(k) });
-    }
-    // Screen cells are the sheet's x and y; col/row are the axis frame.
-    const cellXY = (g) => (horizontal ? { x: g.col, y: g.row } : { x: g.row, y: g.col });
-    const setXY = (g, sx, sy) => { if (horizontal) { g.col = sx; g.row = sy; } else { g.row = sx; g.col = sy; } };
-    const occupied = new Map();
-    const place = (k, sx, sy) => {
-        const g = grid.get(k);
-        if (!g) return false;
-        const was = occupied.get(cellKey(g.col, g.row));
-        if (was === k) occupied.delete(cellKey(g.col, g.row));
-        setXY(g, sx, sy);
-        occupied.set(cellKey(g.col, g.row), k);
-        return true;
-    };
-    const freeAt = (sx, sy, self) => {
-        const other = occupied.get(cellKey(horizontal ? sx : sy, horizontal ? sy : sx));
-        if (!other) return true;
-        return !!(self && self.has(other));
-    };
-
-    // ---- 5. Lay the main line, then walk the network out ------------------
-    // The main line is straight; every other stop is placed from an already
-    // placed neighbour along the direction its real street runs. One cell is
-    // the step, and a taken cell pushes the stop further down the same line,
-    // so a leg is always straight and never doubles back.
-    const placed = new Set();
-    const queue = [];
-    const incomingDir = (u) => {
-        for (const nb of adj.get(u) || []) {
-            if (!placed.has(nb)) continue;
-            const gu = grid.get(u), gn = grid.get(nb);
-            if (!gu || !gn) continue;
-            const dx = gu.col - gn.col, dy = gu.row - gn.row;
-            if (dx || dy) {
-                const len = Math.hypot(dx, dy);
-                return { dx: dx / len, dy: dy / len, from: nb };
-            }
-        }
-        return null;
-    };
-    const stepOfBFS = (u, v) => {
-        const inc = incomingDir(u);
-        if (!inc) return horizontal ? { dx: 1, dy: 0 } : { dx: 0, dy: 1 };
-        const t = turnMap.get(tripleKey(inc.from, u, v));
-        if (t && t.isTurn) {
-            const side = t.signedTurn > 0 ? 1 : -1;
-            return { dx: -inc.dy * side, dy: inc.dx * side };
-        }
-        return { dx: inc.dx, dy: inc.dy };
-    };
-    const idealSteps = (u, v) => {
-        const rec = edges.get(keyOfEdge(u, v));
-        const km = rec ? rec.km : 0;
-        return Math.max(1, Math.min(4, Math.round((km * 1000) / cellM)));
-    };
-    if (mainChain) {
-        const runKeys = [...new Set(mainChain.runKeys.filter((k) => grid.has(k)))];
-        if (runKeys.length >= 2) {
-            const realAlong = (k) => {
-                const m = meters.get(k) || { x: 0, y: 0 };
-                return horizontal ? m.x : m.y;;
-;
-            };
-        const order = runKeys.slice();
-        if (realAlong(order[order.length - 1]) < realAlong(order[0])) order.reverse();
-
-        let dir = horizontal ? { dx: 1, dy: 0 } : { dx: 0, dy: 1 };
-        let pos = { x: 0, y: 0 };
-        place(order[0], pos.x, pos.y);
-        placed.add(order[0]);
-        queue.push(order[0]);
-
-        for (let i = 1; i < order.length; i++) {
-            const prev = order[i - 1], cur = order[i], next = order[i + 1];
-            if (next) {
-                const t = turnMap.get(tripleKey(prev, cur, next));
-                if (t && t.isTurn) {
-                    const side = t.signedTurn > 0 ? 1 : -1;
-                    dir = { dx: -dir.dy * side, dy: dir.dx * side };
-                }
-            }
-            const nSteps = idealSteps(prev, cur);
-            let landed = false, cx = pos.x, cy = pos.y;
-            for (let s = 1; s <= nSteps + 3 && !landed; s++) {
-                const nx = pos.x + dir.dx * s, ny = pos.y + dir.dy * s;
-                if (freeAt(nx, ny, new Set([cur]))) { cx = nx; cy = ny; landed = true; }
-            }
-            if (!landed) { cx = pos.x + dir.dx; cy = pos.y + dir.dy; }
-            place(cur, cx, cy);
-            pos = { x: cx, y: cy };
-            placed.add(cur);
-            queue.push(cur);
-        }
-    }
-    const tryPlaceNeighbour = (u, v) => {
-        const dir = stepOfBFS(u, v);
-        const uxy = cellXY(grid.get(u));
-        const own = new Set([u]);
-        const step = idealSteps(u, v);
-        const attempts = [];
-        for (let s = step; s <= step + 3; s++) attempts.push([s, 0]);
-        for (const side of [1, -1]) {
-            for (let off = 1; off <= 3; off++) {
-                attempts.push([step, side * off]);
-                attempts.push([step + 1, side * off]);
-            }
-        }
-        for (const [s, off] of attempts) {
-            const sx = Math.round(uxy.x + dir.dx * s + (dir.dx === 0 ? off : 0) + (dir.dx !== 0 ? -dir.dy * off : 0));
-            const sy = Math.round(uxy.y + dir.dy * s + (dir.dy === 0 ? off : 0) + (dir.dx !== 0 ? dir.dx * off : 0));
-            if (!freeAt(sx, sy, own)) continue;
-            // The cells between must be free too: a leg cannot jump a stop.
-            let clear = true;
-            for (let t = 1; t < s && clear; t++) {
-                const mx = Math.round(uxy.x + dir.dx * t + (dir.dx !== 0 ? -dir.dy * off : 0));
-                const my = Math.round(uxy.y + dir.dy * t + (dir.dx !== 0 ? dir.dx * off : 0));
-                if (!freeAt(mx, my, own)) clear = false;
-            }
-            if (!clear) continue;
-            place(v, sx, sy);
-            return true;
-        }
-        return false;
-    };
-    // Corridor stops: a stop whose two neighbours are themselves connected by
-    // an edge (a route skips it) and which lies between them geographically.
-    // Such a stop is placed ON that corridor leg instead of taking its own
-    // cell, so it does not create a detour/loop.
-    const corridorParent = new Map();
-    // Loop routes are those whose stop list repeats (out and back).
-    const loopRouteKeys = new Set(descs.filter((d) => new Set(d.keys).size < d.keys.length).map((d) => d.entry.key));
-    // End-stop keys: these are terminals, never corridor-placed (they must
-    // keep their own cell and square glyph).
-    const endKeysAll = new Set();
-    for (const d of descs) for (const k of (d.endKeys || [])) endKeysAll.add(k);
-    // Occurrence count: a one-direction stop appears once across descriptors.
-    const occCount = new Map();
-    for (const d of descs) for (const k of d.keys) occCount.set(k, (occCount.get(k) || 0) + 1);
-    // Actual route neighbours of each stop (from its single occurrence).
-    const neighborsOf = new Map();
-    for (const d of descs) {
-        for (let i = 0; i < d.keys.length; i++) {
-            const v = d.keys[i];
-            if (neighborsOf.has(v)) continue;
-            neighborsOf.set(v, [i > 0 ? d.keys[i - 1] : null, i < d.keys.length - 1 ? d.keys[i + 1] : null]);
-        }
-    }
-    // Route membership per stop.
-    const routesOf = (v) => descs.filter((d) => d.keys.includes(v)).map((d) => d.entry.key);
-    for (const v of keys) {
-        const occ = occCount.get(v) || 0;
-        if (occ < 1 || occ > 2) continue;
-        if (endKeysAll.has(v)) continue;
-        const nbr = neighborsOf.get(v);
-        if (!nbr || !nbr[0] || !nbr[1]) continue;
-        const pv = meters.get(v);
-        if (!pv) continue;
-        const vRoutes = new Set(routesOf(v));
-        let best = null, bestScore = Infinity;
-        for (const rec of edges.values()) {
-            if (rec.a === v || rec.b === v) continue;
-            const isLoopEdge = [...rec.routes].some((r) => loopRouteKeys.has(r));
-            if (!isLoopEdge) continue;
-            const ridesRoute = [...rec.routes].some((r) => vRoutes.has(r));
-            const exactSkip = (rec.a === nbr[0] && rec.b === nbr[1]) || (rec.a === nbr[1] && rec.b === nbr[0]);
-            // Allow snapping to a loop-route leg of the same route that this
-            // stop rides, so a one-direction stop on a bidirectional street sits
-            // on the corridor even when the opposite pass uses a different stop
-            // variant. Unrelated routes are excluded to avoid false loops.
-            if (!exactSkip && !ridesRoute) continue;
-            const pu = meters.get(rec.a), pw = meters.get(rec.b);
-            if (!pu || !pw) continue;
-            const dx = pw.x - pu.x, dy = pw.y - pu.y;
-            const len2 = dx * dx + dy * dy;
-            if (len2 < 1e-6) continue;
-            const t = len2 ? ((pv.x - pu.x) * dx + (pv.y - pu.y) * dy) / len2 : 0.5;
-            if (t <= 0.05 || t >= 0.95) continue;
-            const perp = Math.abs((pv.x - pu.x) * dy - (pv.y - pu.y) * dx) / Math.sqrt(len2);
-            if (perp > cellM * 1.5) continue;
-            const shared = (rec.routes.size >= 2) ? 0 : 1;
-            const ridePenalty = ridesRoute ? 0 : 1e3;
-            const score = shared * 1e6 + ridePenalty + Math.sqrt(len2);
-            if (score < bestScore) { bestScore = score; best = { u: rec.a, w: rec.b }; }
-        }
-        if (best) corridorParent.set(v, best);
-    }
-    const placeCorridorStop = (v, u, w) => {
-        const gu = grid.get(u), gw = grid.get(w);
-        if (!gu || !gw) return false;
-        const pu = cellXY(gu), pw = cellXY(gw);
-        const pm = meters.get(v), puM = meters.get(u), pwM = meters.get(w);
-        if (!pm || !puM || !pwM) return false;
-        const dxm = pwM.x - puM.x, dym = pwM.y - puM.y;
-        const len2m = dxm * dxm + dym * dym;
-        const t = len2m ? Math.max(0.1, Math.min(0.9, ((pm.x - puM.x) * dxm + (pm.y - puM.y) * dym) / len2m)) : 0.5;
-        const own = new Set([v]);
-        const cands = [];
-        const steps = Math.max(1, Math.round(Math.hypot(pw.x - pu.x, pw.y - pu.y)));
-        for (let i = 1; i < steps; i++) {
-            const f = i / steps;
-            cands.push([Math.round(pu.x + f * (pw.x - pu.x)), Math.round(pu.y + f * (pw.y - pu.y))]);
-        }
-        const sx = pu.x + t * (pw.x - pu.x);
-        const sy = pu.y + t * (pw.y - pu.y);
-        cands.push([Math.round(sx), Math.round(sy)]);
-
-        for (const [cx, cy] of cands) {
-            if (!freeAt(cx, cy, own)) continue;
-            place(v, cx, cy);
-            return true;
-        }
-        return false;
-    };
-    // Components with no link to the main line start at their real cell, so a
-    // far route keeps its place on the sheet.
-    const components = [];
-    {
-        const seenC = new Set();
-        for (const k of [...keys].sort((a, b) => String(a).localeCompare(String(b)))) {
-            if (seenC.has(k) || !grid.has(k)) continue;
-            const comp = [];
-            const stack = [k];
-            seenC.add(k);
-            while (stack.length) {
-                const u = stack.pop();
-                comp.push(u);
-                for (const v of adj.get(u) || []) if (!seenC.has(v) && grid.has(v)) { seenC.add(v); stack.push(v); }
-            }
-            components.push(comp);
-        }
-    }
-    for (const comp of components) {
-        if (comp.some((k) => placed.has(k))) continue;
-        const seed = comp.slice().sort((a, b) => String(a).localeCompare(String(b)))[0];
-        const h = cellXY(grid.get(seed));
-        const homeFree = (() => {
-            for (const other of occupied.values()) if (other === seed) return true;
-            return !occupied.has(cellKey(horizontal ? h.x : h.y, horizontal ? h.y : h.x));
-        })();
-        if (homeFree) { place(seed, h.x, h.y); }
-        else {
-            let done = false;
-            for (let ring = 1; ring <= 40 && !done; ring++) {
-                for (const [dx, dy] of [[ring, 0], [-ring, 0], [0, ring], [0, -ring]]) {
-                    if (!freeAt(h.x + dx, h.y + dy)) continue;
-                    place(seed, h.x + dx, h.y + dy); done = true; break;
-                }
-            }
-            if (!done) place(seed, h.x, h.y);
-        }
-        placed.add(seed);
-        queue.push(seed);
-    }
-    for (let qi = 0; qi < queue.length; qi++) {
-        const u = queue[qi];
-        for (const v of [...(adj.get(u) || [])].sort((a, b) => String(a).localeCompare(String(b)))) {
-            if (placed.has(v) || !grid.has(v)) continue;
-            const cp = corridorParent.get(v);
-            let corridorPlaced = false;
-            if (cp && placed.has(cp.u) && placed.has(cp.w)) {
-                corridorPlaced = placeCorridorStop(v, cp.u, cp.w);
-            }
-            if (!corridorPlaced) {
-            if (!tryPlaceNeighbour(u, v)) {
-                // No free cell on the line: take the nearest free one.
-                const uxy = cellXY(grid.get(u));
-                let done = false;
-                for (let ring = 1; ring <= 60 && !done; ring++) {
-                    for (const [dx, dy] of [[ring, 0], [0, ring], [-ring, 0], [0, -ring], [ring, ring], [-ring, ring], [ring, -ring], [-ring, -ring]]) {
-                        if (!freeAt(uxy.x + dx, uxy.y + dy)) continue;
-                        place(v, uxy.x + dx, uxy.y + dy); done = true; break;
+            if ((d.keys[i-1] === aKey && d.keys[i] === bKey) || 
+                (d.keys[i-1] === bKey && d.keys[i] === aKey)) {
+                // Has incoming edge at aKey (if i > 1)
+                if (i > 1) {
+                    const prevKey = d.keys[i-2];
+                    const pp = pos.get(prevKey);
+                    const pa = pos.get(aKey);
+                    if (pp && pa) {
+                        const inDx = Math.sign(pa.col - pp.col);
+                        const inDy = Math.sign(pa.row - pp.row);
+                        
+                        // Corner1 goes horizontal first (bx, ay)
+                        const c1Dx = Math.sign(bx - ax);
+                        const c1Dy = 0;
+                        // Corner2 goes vertical first (ax, by)
+                        const c2Dx = 0;
+                        const c2Dy = Math.sign(by - ay);
+                        
+                        if (inDx !== 0 && c1Dx === inDx && inDy !== 0) score1 -= 100;
+                        if (inDx !== 0 && c2Dx === inDx) score2 -= 100;
+                        if (inDy !== 0 && c2Dy === inDy) score2 -= 100;
+                        if (inDy !== 0 && c1Dy === inDy) score1 -= 100;
                     }
                 }
-                if (!done) place(v, uxy.x, uxy.y);
+                break;
             }
-            }
-            placed.add(v);
-            queue.push(v);
         }
     }
+    
+    const corner = score1 <= score2 ? c1 : c2;
+    return [{ x: ax, y: ay }, corner, { x: bx, y: by }];
+}
 
-    // ---- 6. Conservative local search -------------------------------------
-    const edgeCost = (a, ca, b, cb) => {
-        const rec = edges.get(keyOfEdge(a, b));
-        if (!rec || rec.bearing == null) return 0;
-        const dc = cb.col - ca.col, dr = cb.row - ca.row;
-        if (!dc && !dr) return 1000;
-        const routes = Math.max(1, rec.routes.size);
-        let c = 0;
-        if (dc && dr && Math.abs(dc) !== Math.abs(dr)) c += W_LCORNER * (1 + 0.25 * (routes - 1));
-        const steps = Math.hypot(dc, dr);
-        const ideal = Math.max(1, Math.min(MAX_STEPS, (rec.km * 1000) / cellM));
-        c += W_LEN * Math.abs(steps - ideal);
-        return c;
-    };
-    const W_BEND = 60;
-    const W_NOTURN = 40;
-    const turnCost = (t, moveKey, cand) => {
-        const posOf = (k) => (k === moveKey ? cand : grid.get(k));
-        const ca = posOf(t.a), cb = posOf(t.b), cc = posOf(t.c);
-        if (!ca || !cb || !cc) return 0;
-        const d1 = Math.atan2(cb.row - ca.row, cb.col - ca.col);
-        const d2 = Math.atan2(cc.row - cb.row, cc.col - cb.col);
-        let drawn = Math.abs(angularDiff(d2, d1));
-        if (Math.abs(drawn - Math.PI) < 1e-6) drawn = 0;
-        const cls = turnMap.get(tripleKey(t.a, t.b, t.c));
-        if (!cls) return 0;
-        let c = 0;
-        if (cls.isTurn) c += W_NOTURN * (Math.abs(drawn - Math.PI / 2) / (Math.PI / 2));
-        else c += W_BEND * (drawn / (Math.PI / 2));
-        if (Math.abs(drawn - Math.PI / 4) < 1e-6) c += 0.5 * W_BEND;
-        return c;
-    };
-    const crosses = (p1, p2, p3, p4) => {
-        const o = (ax, ay, bx, by, cx, cy) => Math.sign((bx - ax) * (cy - ay) - (by - ay) * (cx - ax));
-        const d1 = o(p1.col, p1.row, p2.col, p2.row, p3.col, p3.row);
-        const d2 = o(p1.col, p1.row, p2.col, p2.row, p4.col, p4.row);
-        const d3 = o(p3.col, p3.row, p4.col, p4.row, p1.col, p1.row);
-        const d4 = o(p3.col, p3.row, p4.col, p4.row, p2.col, p2.row);
-        return d1 !== 0 && d2 !== 0 && d3 !== 0 && d4 !== 0 && d1 !== d2 && d3 !== d4;
-    };
-    const edgeList = [...edges.values()];
-    const ptSegDist = (p, a, b) => {
-        const dx = b.col - a.col, dy = b.row - a.row;
-        const l2 = dx * dx + dy * dy;
-        const t = l2 ? Math.max(0, Math.min(1, ((p.col - a.col) * dx + (p.row - a.row) * dy) / l2)) : 0;
-        return Math.hypot(p.col - (a.col + t * dx), p.row - (a.row + t * dy));
-    };
-    const nodeCost = (k, cand) => {
-        const cp = corridorParent.get(k);
-        const h = home.get(k) || cand;
-        let c = W_DRIFT * (Math.abs(cand.col - h.col) + Math.abs(cand.row - h.row));
-        for (const nb of adj.get(k) || []) {
-            const p = grid.get(nb);
-            if (p) { const ec = edgeCost(k, cand, nb, p); c += ec; }
-        }
-        for (const t of turnsAt.get(k) || []) { const tc = turnCost(t, k, cand); c += tc; }
-        for (const nb of adj.get(k) || []) {
-            const p = grid.get(nb);
-            if (!p) continue;
-            for (const rec of edgeList) {
-                if (rec.a === k || rec.b === k) continue;
-                if (rec.a === nb || rec.b === nb) continue;
-                const qa = grid.get(rec.a), qb = grid.get(rec.b);
-                if (!qa || !qb) continue;
-                if (crosses(cand, p, qa, qb)) c += W_CROSS;
+// Main entry point
+export function layoutMetroGrid(descriptors, ctx, options = {}) {
+    const { hubStopId } = options;
+    const stopsById = ctx.stopsById || {};
+    
+    // Sort descriptors canonically by route key
+    const sortedDescs = [...descriptors].sort((a, b) => {
+        const ka = String(a.entry.key), kb = String(b.entry.key);
+        if (ka < kb) return -1;
+        if (ka > kb) return 1;
+        return (a.order || 0) - (b.order || 0);
+    });
+    
+    // Compute center for projection
+    let minLat = Infinity, maxLat = -Infinity, minLon = Infinity, maxLon = -Infinity;
+    for (const d of sortedDescs) {
+        for (const sid of d.stops) {
+            const s = stopsById[sid];
+            if (s && s.lat != null && s.lon != null) {
+                minLat = Math.min(minLat, s.lat);
+                maxLat = Math.max(maxLat, s.lat);
+                minLon = Math.min(minLon, s.lon);
+                maxLon = Math.max(maxLon, s.lon);
             }
         }
-        // A stop must not sit on another route's leg: a foreign leg passing
-        // through a node reads as a stop that nobody serves.
-        for (const rec of edgeList) {
-            if (rec.a === k || rec.b === k) continue;
-            if (cp && ((rec.a === cp.u && rec.b === cp.w) || (rec.a === cp.w && rec.b === cp.u))) continue;
-            const qa = grid.get(rec.a), qb = grid.get(rec.b);
-            if (!qa || !qb) continue;
-            if (ptSegDist(cand, qa, qb) < 0.9) c += W_CLEAR;
+    }
+    if (!Number.isFinite(minLat)) {
+        minLat = 54.7; maxLat = 54.8; minLon = 55.9; maxLon = 56.0;
+    }
+    const centerLL = { lat: (minLat + maxLat) / 2, lon: (minLon + maxLon) / 2 };
+    const cosLat = Math.cos(centerLL.lat * Math.PI / 180);
+    
+    // Step A: Project & quantize
+    const { gxgy } = projectStops(stopsById, null, sortedDescs, centerLL, cosLat);
+    const medKm = medianHopKm(sortedDescs, gxgy, stopsById);
+    const scaleKmPerCell = medKm || 0.5;
+    
+    let pos = quantizeToGrid(gxgy, scaleKmPerCell);
+    
+    // Step B: Align corridors & handle branches
+    const { edgeRoutes } = computeCorridors(
+        sortedDescs.map(d => ({ routeKey: d.entry.key, nodeKeys: d.keys })),
+        [...new Set(sortedDescs.map(d => d.entry.key))]
+    );
+    pos = alignCorridors(pos, gxgy, sortedDescs, edgeRoutes);
+    
+    // Re-quantize after alignment to fix any collisions (should be rare)
+    let occupied = new Set();
+    for (const [k, p] of pos.entries()) {
+        const ck = `${p.col},${p.row}`;
+        if (occupied.has(ck)) {
+            // Nudge
+            p.col += 1;
+            occupied.add(`${p.col},${p.row}`);
+        } else {
+            occupied.add(ck);
         }
-        return c;
-    };
-    const order = [...grid.keys()].sort((a, b) => String(a).localeCompare(String(b)));
-    const big = order.length > 260;
-    let sweeps = 0;
-    let improved = true;
-    while (improved && sweeps < (big ? 2 : 6)) {
-        improved = false;
-        sweeps += 1;
-        for (const k of order) {
-            const cur = grid.get(k);
-            if (!cur) continue;
-            if (corridorParent.has(k)) continue;
-            let bestCost = nodeCost(k, cur);
-            let best = null;
-            for (let dcol = -1; dcol <= 1; dcol++) {
-                for (let drow = -1; drow <= 1; drow++) {
-                    if (!dcol && !drow) continue;
-                    const cand = { col: cur.col + dcol, row: cur.row + drow };
-                    if (occupied.has(cellKey(cand.col, cand.row))) continue;
-                    const cost = nodeCost(k, cand);
-                    if (cost < bestCost - 1e-9) { bestCost = cost; best = cand; }
+    }
+    
+    handleBranches(pos, gxgy, sortedDescs);
+    
+    // Step C: Normalize gaps
+    pos = normalizeGaps(pos);
+    
+    // Hub mode: shift so hub is at (0,0)
+    if (hubStopId) {
+        // Find hub key (the descriptor key containing hubStopId at start)
+        let hubKey = null;
+        for (const d of sortedDescs) {
+            if (d.stops[0] === hubStopId) {
+                hubKey = d.keys[0];
+                break;
+            }
+        }
+        if (hubKey && pos.has(hubKey)) {
+            const hp = pos.get(hubKey);
+            for (const p of pos.values()) {
+                p.col -= hp.col;
+                p.row -= hp.row;
+            }
+        }
+    }
+    
+    // Convert to pixels
+    const pixelPos = new Map();
+    for (const [k, p] of pos.entries()) {
+        pixelPos.set(k, { x: p.col * CELL_PX, y: p.row * CELL_PX, col: p.col, row: p.row });
+    }
+    
+    // Step D: Build connections
+    const { edgePaths, triangleEdges } = buildConnections(pos, sortedDescs, gxgy);
+    
+    // Build branches with pixel points (including L-corner intermediate points)
+    const branches = [];
+    for (const d of sortedDescs) {
+        const pts = [];
+        for (let i = 0; i < d.keys.length; i++) {
+            const k = d.keys[i];
+            const p = pixelPos.get(k);
+            if (!p) continue;
+            
+            if (i === 0) {
+                pts.push({ x: p.x, y: p.y });
+            } else {
+                const prevK = d.keys[i-1];
+                const ek = corridorEdgeKey(String(prevK), String(k));
+                const path = edgePaths.get(ek);
+                if (path) {
+                    // Path includes start point; skip first if duplicate
+                    for (let j = 1; j < path.length; j++) {
+                        pts.push(path[j]);
+                    }
+                } else {
+                    pts.push({ x: p.x, y: p.y });
                 }
             }
-            if (best) {
-                occupied.delete(cellKey(cur.col, cur.row));
-                occupied.set(cellKey(best.col, best.row), k);
-                cur.col = best.col; cur.row = best.row;
-                improved = true;
-            }
+        }
+        branches.push({
+            entry: d.entry,
+            seq: d.seq,
+            pts,
+            stops: d.stops,
+            nodeKeys: d.keys,
+            endKeys: d.endKeys,
+            // Map from node index to pts index (for node lookup)
+            nodePtIndex: (() => {
+                const map = new Map();
+                let ptIdx = 0;
+                for (let i = 0; i < d.keys.length; i++) {
+                    if (i === 0) {
+                        map.set(i, 0);
+                        ptIdx = 1;
+                    } else {
+                        const prevK = d.keys[i-1];
+                        const ek = corridorEdgeKey(String(prevK), String(d.keys[i]));
+                        const path = edgePaths.get(ek);
+                        const pathLen = path ? path.length - 1 : 1;
+                        map.set(i, ptIdx + pathLen - 1);
+                        ptIdx += pathLen;
+                    }
+                }
+                return map;
+            })(),
+        });
+    }
+    
+    // Compute shared edges and bundle info
+    const sharedEdges = new Set();
+    for (const [ek, set] of edgeRoutes.entries()) {
+        if (set.size >= 2) sharedEdges.add(ek);
+    }
+    
+    // Max routes at node (for capsule span)
+    const nodeRouteCount = new Map();
+    for (const d of sortedDescs) {
+        for (const k of d.keys) {
+            if (!nodeRouteCount.has(k)) nodeRouteCount.set(k, new Set());
+            nodeRouteCount.get(k).add(d.entry.key);
         }
     }
-
-    // ---- 6b. The main line stays straight --------------------------------
-    // The search may nudge a trunk stop off its line to dodge a neighbour.
-    // A schema shows the main line as ONE straight line, so those cells are
-    // restored last; any other stop sitting on them steps one cell aside.
-    if (mainChain) {
-        const chainKeys = [...new Set(mainChain.runKeys.filter((k) => grid.has(k)))];
-        if (chainKeys.length >= 2) {
-            const alongScreen = horizontal ? 'x' : 'y';
-            const crossOf = (k) => (alongScreen === 'x' ? cellXY(grid.get(k)).y : cellXY(grid.get(k)).x);
-            const alongOfCell = (k) => (alongScreen === 'x' ? cellXY(grid.get(k)).x : cellXY(grid.get(k)).y);
-            const cross = Math.round(median(chainKeys.map(crossOf)));
-            const along = chainKeys.map(alongOfCell);
-            const ordered = chainKeys.slice().sort((a, b) => along[chainKeys.indexOf(a)] - along[chainKeys.indexOf(b)]);
-            for (const k of ordered) {
-                const g = grid.get(k);
-                const at = alongOfCell(k);
-                const sx = alongScreen === 'x' ? at : cross;
-                const sy = alongScreen === 'x' ? cross : at;
-                const holder = occupied.get(cellKey(horizontal ? sx : sy, horizontal ? sy : sx));
-                if (holder != null && holder !== k) {
-                    // Step the intruder aside, to the first free cell off the line.
-                    let done = false;
-                    for (let ring = 1; ring <= 8 && !done; ring++) {
-                        for (const side of [1, -1]) {
-                            const ox = alongScreen === 'x' ? sx : sx + side * ring;
-                            const oy = alongScreen === 'x' ? sy + side * ring : sy;
-                            if (!freeAt(ox, oy)) continue;
-                            const hg = grid.get(holder);
-                            occupied.delete(cellKey(hg.col, hg.row));
-                            setXY(hg, ox, oy);
-                            occupied.set(cellKey(hg.col, hg.row), holder);
-                            done = true;
-                            break;
+    
+    // Build node info with bundle spans and label hints
+    const nodeInfo = new Map();
+    for (const [k, p] of pixelPos.entries()) {
+        const routeSet = nodeRouteCount.get(k) || new Set();
+        const maxRoutes = routeSet.size;
+        
+        // Count shared incident edges
+        let sharedCount = 0;
+        for (const ek of sharedEdges) {
+            const [a, b] = ek.split('\u0000');
+            if (a === k || b === k) sharedCount++;
+        }
+        
+        // Determine if end stop (from descriptors)
+        let isEnd = false;
+        for (const d of sortedDescs) {
+            if (d.endKeys && d.endKeys.has(k)) { isEnd = true; break; }
+        }
+        
+        // Find incident segment directions for bundle angle and label rotation
+        let bundleAngleDeg = 0;
+        let metroDefaultRotation = 0;
+        let metroLabelAngle = 0;
+        let metroLabelHint = null;
+        
+        // Find a branch containing this node to get direction
+        for (const br of branches) {
+            const idx = br.nodeKeys.indexOf(k);
+            if (idx >= 0) {
+                const ptIdx = br.nodePtIndex.get(idx);
+                const pt = br.pts[ptIdx];
+                if (pt) {
+                    // Next point direction
+                    const nextPt = br.pts[ptIdx + 1] || br.pts[ptIdx - 1];
+                    if (nextPt) {
+                        const dx = nextPt.x - pt.x, dy = nextPt.y - pt.y;
+                        metroLabelAngle = Math.atan2(dy, dx) * 180 / Math.PI;
+                        
+                        // Bundle angle: 90 on horizontal corridors, 0 on vertical
+                        const isHoriz = Math.abs(dx) > Math.abs(dy);
+                        bundleAngleDeg = isHoriz ? 90 : 0;
+                        
+                        // Label rotation: horizontal corridors tilt ±45° if dense, vertical stays 0°
+                        // Simplified: check if horizontal segment
+                        if (isHoriz) {
+                            // Horizontal: default rotation depends on density (neighbor distance)
+                            // If neighbors are close (dense), tilt; else 0
+                            // For now, set 0 and let placeLabels fallback handle collisions
+                            metroDefaultRotation = 0;
+                            metroLabelHint = dy < 0 ? 'above' : 'below';
+                        } else {
+                            metroDefaultRotation = 0; // vertical stays horizontal
                         }
                     }
                 }
-                const hg = grid.get(k);
-                occupied.delete(cellKey(hg.col, hg.row));
-                setXY(g, sx, sy);
-                occupied.set(cellKey(g.col, g.row), k);
+                break;
             }
         }
-    }
-
-    // ---- 7. Draw the routes over the placed stops -------------------------
-    const cols = [...grid.values()].map((g) => g.col), rows = [...grid.values()].map((g) => g.row);
-    const span = Math.max(1, Math.max(...cols) - Math.min(...cols), Math.max(...rows) - Math.min(...rows));
-    const pxCell = Math.max(36, Math.min(METRO_CELL_PX, Math.round(1200 / span)));
-    const ptOf = (g) => (horizontal ? { x: g.col * pxCell, y: g.row * pxCell } : { x: g.row * pxCell, y: g.col * pxCell });
-    const nodeAt = new Map();
-    for (const [k, g] of grid.entries()) nodeAt.set(cellKey(g.col, g.row), k);
-    const occupiedByOther = (c, r, own) => {
-        const k = nodeAt.get(cellKey(c, r));
-        return k != null && !own.has(k);
-    };
-    const diagonalClear = (a, b) => {
-        const dc = Math.sign(b.col - a.col), dr = Math.sign(b.row - a.row);
-        if (!dc || !dr) return true;
-        let c = a.col + dc, r = a.row + dr;
-        while (c !== b.col && r !== b.row) {
-            if (nodeAt.has(cellKey(c, r))) return false;
-            c += dc; r += dr;
-        }
-        return true;
-    };
-    // Cells that must not become an L-corner: any stop cell, and any cell
-    // that already lies in the interior of a straight segment between two
-    // adjacent stops. Landing a corner there dead-ends the new leg on a
-    // passing segment (a dangling stub).
-    const forbiddenCorners = new Set();
-    for (const [, g] of grid.entries()) forbiddenCorners.add(`${g.col},${g.row}`);
-    for (const d of descs) {
-        for (let i = 1; i < d.keys.length; i++) {
-            const ga = grid.get(d.keys[i - 1]), gb = grid.get(d.keys[i]);
-            if (!ga || !gb) continue;
-            if (ga.col === gb.col) {
-                const step = Math.sign(gb.row - ga.row);
-                if (!step) continue;
-                for (let r = ga.row + step; r !== gb.row; r += step) forbiddenCorners.add(`${ga.col},${r}`);
-            } else if (ga.row === gb.row) {
-                const step = Math.sign(gb.col - ga.col);
-                if (!step) continue;
-                for (let c = ga.col + step; c !== gb.col; c += step) forbiddenCorners.add(`${c},${ga.row}`);
-            }
-        }
-    }
-    const branches = [];
-    for (const d of descs) {
-        const own = new Set(d.keys);
-        const pts = [];
-        const keyPathIdx = new Array(d.keys.length).fill(-1);
-        let prev = null;
-        for (let i = 0; i < d.keys.length; i++) {
-            const k = d.keys[i];
-            const g = grid.get(k);
-            if (!g) continue;
-            if (!prev) {
-                pts.push(ptOf(g));
-                keyPathIdx[i] = pts.length - 1;
-                prev = g;
-                continue;
-            }
-            if (g.col !== prev.col && g.row !== prev.row) {
-                const c1 = { col: g.col, row: prev.row };
-                const c2 = { col: prev.col, row: g.row };
-                const occ1 = occupiedByOther(c1.col, c1.row, own);
-                const occ2 = occupiedByOther(c2.col, c2.row, own);
-                const diagonal = Math.abs(g.col - prev.col) === Math.abs(g.row - prev.row);
-                // The corner must not depend on the travel direction: a route
-                // that comes back along the same stops has to pass the SAME
-                // corner cell, or the two passes draw a one-cell rectangle.
-                const ahead = c1.col < c2.col || (c1.col === c2.col && c1.row <= c2.row) ? c1 : c2;
-                if (diagonal && occ1 && occ2 && diagonalClear(prev, g)) {
-                    const prevKey = i - 2 >= 0 ? d.keys[i - 2] : null;
-                    const nextKey = i < d.keys.length ? d.keys[i] : null;
-                    const cls = (prevKey && nextKey) ? turnMap.get(tripleKey(prevKey, k, nextKey)) : null;
-                    if (!cls || !cls.isTurn) {
-                        pts.push(ptOf(g));            // diagonal fallback for a straight triple
-                    } else {
-                        pts.push(ptOf(ahead));        // forced L corner preserves the turn
-                        pts.push(ptOf(g));
-                    }
-                } else {
-                    const c1Forbidden = forbiddenCorners.has(`${c1.col},${c1.row}`);
-                    const c2Forbidden = forbiddenCorners.has(`${c2.col},${c2.row}`);
-                    let corner;
-                    if (c1Forbidden && !c2Forbidden) corner = c2;
-                    else if (c2Forbidden && !c1Forbidden) corner = c1;
-                    else corner = occ1 && !occ2 ? c2 : occ2 && !occ1 ? c1 : ahead;
-                    pts.push(ptOf(corner));
-                    pts.push(ptOf(g));
-                }
-            } else {
-                pts.push(ptOf(g));
-            }
-            keyPathIdx[i] = pts.length - 1;
-            prev = g;
-        }
-        if (!pts.length) continue;
-        branches.push({
-            entry: d.entry, seq: d.seq || null, keys: d.keys.slice(),
-            endKeys: d.endKeys || new Set(), pts, keyPathIdx,
+        
+        const radius = isEnd ? 6.5 : 5.5;
+        const bundleSpan = (maxRoutes > 1 && sharedCount >= 1 && !isEnd) 
+            ? (maxRoutes - 1) * BUNDLE_OFFSET_PX + radius * 2 + 4 
+            : 0;
+        
+        nodeInfo.set(k, {
+            bundleSpan,
+            bundleAngleDeg,
+            metroDefaultRotation,
+            metroLabelAngle,
+            metroLabelHint,
+            isSharedStop: sharedCount >= 2 && maxRoutes >= 2,
+            sharedCount,
+            maxRoutes,
         });
     }
-    return { branches };
+    
+    return {
+        branches,
+        pixelPos,
+        gridPos: pos,
+        edgePaths,
+        sharedEdges,
+        edgeRoutes,
+        nodeInfo,
+        triangleEdges,
+    };
 }
