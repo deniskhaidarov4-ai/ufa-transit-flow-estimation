@@ -1366,7 +1366,7 @@ export function buildMetro(entries, ctx, options = {}) {
         // drawn over those cells afterwards: 90° legs, one corner where a leg
         // changes both coordinates, 45° only when no free L corner exists.
         const placement = layoutMetroGrid(descriptors, ctx, { geoOfKey: (k) => nodeLL(k, repOf(k)) });
-        for (const b of placement.branches) {
+        for (const b of (placement.branches || [])) {
             const stops = b.keys.map((k) => repOf(k));
             branches.push({
                 entry: b.entry, seq: b.seq, pts: b.pts, keyPathIdx: b.keyPathIdx,
