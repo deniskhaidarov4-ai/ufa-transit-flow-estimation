@@ -694,8 +694,8 @@ export function layoutMetroGrid(descriptors, ctx, options = {}) {
     // Compute center for projection
     let minLat = Infinity, maxLat = -Infinity, minLon = Infinity, maxLon = -Infinity;
     for (const d of sortedDescs) {
-        for (const sid of d.stops) {
-            const s = stopsById[sid];
+        for (const k of d.keys) {
+            const s = stopsById[k];
             if (s && s.lat != null && s.lon != null) {
                 minLat = Math.min(minLat, s.lat);
                 maxLat = Math.max(maxLat, s.lat);
