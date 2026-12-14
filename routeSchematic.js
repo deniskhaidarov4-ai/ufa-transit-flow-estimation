@@ -8,7 +8,7 @@
 
 import { getDistance, getMercatorY } from './geo.js';
 
-export const MERGE_MAX_KM = 0.300;
+export const MERGE_MAX_KM = 1.0;
 export const BUNDLE_OFFSET_PX = 7;
 export const GEO_BUNDLE_OFFSET_PX = 4.5;
 export const METRO_MIN_STEP_PX = 36;
@@ -35,7 +35,7 @@ const finite = (v) => Number.isFinite(Number(v)) ? Number(v) : null;
 export function normalizeBaseName(name) {
     let s = String(name ?? '');
     s = s.replace(/\([^)]*\)/g, ' ');
-    s = s.toLowerCase().replace(/ё/g, 'е');
+    s = s.toLowerCase().replace(/['"]/g, '').replace(/ё/g, 'е');
     s = s.replace(/(?:№|#|no\.?|n(?=\s*\d)|номер)\s*/g, '№');
     s = s.replace(/\s+/g, ' ').trim().replace(/[\s.,;:]+$/g, '').trim();
     s = s.replace(/№\s+/g, '№');
@@ -1564,7 +1564,7 @@ export function buildMetro(entries, ctx, options = {}) {
         let lockSeq = 0;
         const placedSegments = [];
         const stepFor = (rec) => {
-            const ec = rec.routes.size;
+            const ec = entries.length;
             const stepScale = ec >= 3 ? 1.35 : ec === 2 ? 1.15 : 0.85;
             const intermediates = Math.max(0, rec.idxB - rec.idxA - 1);
             const minLen = (intermediates + 1) * 36;
