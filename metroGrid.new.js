@@ -340,8 +340,13 @@ export function layoutMetroGrid(descriptors, ctx, options = {}) {
         let best = null, bestScore = Infinity;
         for (const rec of edges.values()) {
             if (rec.a === v || rec.b === v) continue;
-            // The corridor edge must come from a loop route that contains v.
-            if (![...rec.routes].some((r) => vRoutes.has(r) && loopRouteKeys.has(r))) continue;
+            // The corridor edge comes from a loop route. Prefer one that v itself
+            // rides (a true skip), but also allow any loop-route leg that v sits
+            // on geometrically, so a one-direction stop on a bidirectional
+            // street snaps onto the opposite pass's corridor.
+            const isLoopEdge = [...rec.routes].some((r) => loopRouteKeys.has(r));
+            if (!isLoopEdge) continue;
+            const ridesRoute = [...rec.routes].some((r) => vRoutes.has(r));
             const pu = meters.get(rec.a), pw = meters.get(rec.b);
             if (!pu || !pw) continue;
             const dx = pw.x - pu.x, dy = pw.y - pu.y;
@@ -352,7 +357,8 @@ export function layoutMetroGrid(descriptors, ctx, options = {}) {
             const perp = Math.abs((pv.x - pu.x) * dy - (pv.y - pu.y) * dx) / Math.sqrt(len2);
             if (perp > cellM * 1.5) continue;
             const shared = (rec.routes.size >= 2) ? 0 : 1;
-            const score = shared * 1e6 + Math.sqrt(len2);
+            const ridePenalty = ridesRoute ? 0 : 1e3;
+            const score = shared * 1e6 + ridePenalty + Math.sqrt(len2);
             if (score < bestScore) { bestScore = score; best = { u: rec.a, w: rec.b }; }
         }
         if (best) corridorParent.set(v, best);

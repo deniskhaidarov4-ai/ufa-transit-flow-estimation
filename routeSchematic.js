@@ -1680,6 +1680,91 @@ export function buildMetro(entries, ctx, options = {}) {
             }
         }
     }
+    // Post-process: drop degenerate sub-segments. A segment is dropped when (a)
+    // at least one of its endpoints is a generated (non-stop) cell and (b) both
+    // endpoints lie on another segment of the same route. This removes the
+    // spurious junctions (e.g. a corner cell sitting on a straight segment)
+    // that create degenerate loops, without removing any real stop's segment.
+    const stopPosSet2 = new Set();
+    for (const b of branches) {
+        const kpi = b.keyPathIdx || [];
+        for (let i = 0; i < kpi.length; i++) {
+            const idx = kpi[i];
+            if (idx == null || idx < 0 || idx >= (b.pts || []).length) continue;
+            const pt = b.pts[idx];
+            if (pt) stopPosSet2.add(`${Math.round(pt.x)},${Math.round(pt.y)}`);
+        }
+    }
+    const onSegment = (px, py, t) => {
+        const ax = Math.round(t.x1), ay = Math.round(t.y1), bx = Math.round(t.x2), by = Math.round(t.y2);
+        if (ax === bx && px === ax && py >= Math.min(ay, by) && py <= Math.max(ay, by)) return true;
+        if (ay === by && py === ay && px >= Math.min(ax, bx) && px <= Math.max(ax, bx)) return true;
+        if (Math.abs(ax - bx) === Math.abs(ay - by) && Math.abs(ax - px) === Math.abs(ay - py)) {
+            const sx = Math.sign(bx - ax), sy = Math.sign(by - ay);
+            const steps = Math.abs(bx - ax);
+            for (let t2 = 0; t2 <= steps; t2++) {
+                if (ax + t2 * sx === px && ay + t2 * sy === py) return true;
+            }
+        }
+        return false;
+    };
+    const filtered = [];
+    const filteredSeen = new Set();
+    const sk = (x1, y1, x2, y2) => { const a = `${Math.round(x1)},${Math.round(y1)}`; const b = `${Math.round(x2)},${Math.round(y2)}`; return a < b ? `${a}|${b}` : `${b}|${a}`; };
+    for (const s of segments) {
+        const sx1 = Math.round(s.x1), sy1 = Math.round(s.y1), sx2 = Math.round(s.x2), sy2 = Math.round(s.y2);
+        const startIsStop = stopPosSet2.has(`${sx1},${sy1}`);
+        const endIsStop = stopPosSet2.has(`${sx2},${sy2}`);
+        let drop = false;
+        if (!(startIsStop && endIsStop)) {
+            // at least one endpoint is a generated cell: check subsumption
+            for (const t of segments) {
+                if (t === s) continue;
+                if (t.routeKey !== s.routeKey) continue;
+                if (onSegment(sx1, sy1, t) && onSegment(sx2, sy2, t)) {
+                    drop = true; break;
+                }
+            }
+        } else {
+            // both endpoints are real stops: drop s only if it is a redundant
+            // skip leg, i.e. an intermediate stop sits on the same line AND the
+            // adjacent sub-segments covering the two halves already exist.
+            const intermediates = [];
+            for (const pos of stopPosSet2) {
+                const [px, py] = pos.split(',').map(Number);
+                let between = false;
+                if (px === sx1 && px === sx2 && py > Math.min(sy1, sy2) && py < Math.max(sy1, sy2)) between = true;
+                else if (py === sy1 && py === sy2 && px > Math.min(sx1, sx2) && px < Math.max(sx1, sx2)) between = true;
+                else if (Math.abs(sx1 - sx2) === Math.abs(sy1 - sy2) && Math.abs(sx1 - px) === Math.abs(sy1 - py)) {
+                    const sx = Math.sign(sx2 - sx1), sy = Math.sign(sy2 - sy1);
+                    const steps = Math.abs(sx2 - sx1);
+                    for (let t2 = 1; t2 < steps; t2++) {
+                        if (sx1 + t2 * sx === px && sy1 + t2 * sy === py) { between = true; break; }
+                    }
+                }
+                if (between) intermediates.push([px, py]);
+            }
+            for (const [mx, my] of intermediates) {
+                // check adjacent sub-segments exist
+                const segKey = (a, b) => `${a[0]},${a[1]}|${b[0]},${b[1]}`;
+                const hasSeg = (p1, p2) => segments.some(t => {
+                    if (t === s || t.routeKey !== s.routeKey) return false;
+                    const ax = Math.round(t.x1), ay = Math.round(t.y1), bx = Math.round(t.x2), by = Math.round(t.y2);
+                    return (ax === p1[0] && ay === p1[1] && bx === p2[0] && by === p2[1]) ||
+                           (bx === p1[0] && by === p1[1] && ax === p2[0] && ay === p2[1]);
+                });
+                if (hasSeg([sx1, sy1], [mx, my]) && hasSeg([mx, my], [sx2, sy2])) { drop = true; break; }
+            }
+        }
+        if (drop) continue;
+        const k = sk(s.x1, s.y1, s.x2, s.y2);
+        if (filteredSeen.has(k)) continue;
+        filteredSeen.add(k);
+        filtered.push({ ...s });
+    }
+    segments.length = 0;
+    segments.push(...filtered);
+
     const plotRight = maxX + shiftX + pad;
     const plotBottom = maxY + shiftY + pad;
     const legProbe = legendSvg(legend, o, 0, Math.max(700, plotRight));
