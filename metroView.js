@@ -3,13 +3,7 @@
 // Uses the same visual tokens as the rest of the app: system font stack,
 // route colors from the workspace, white stop circles, #212529 text, light
 // borders and hover/click info. No external library.
-//
-// Uses:
-//   options.fontFamily, options.fontSize, options.bold
-//   options.labelRotation, options.manual
-//   options.sheetSize — A0=4, A1=2, A2=1, A3=0.707, A4=0.5
-//   options.tooltip
-//
+
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 function escapeText(v) {
@@ -117,6 +111,22 @@ export function renderMetro(container, geojson, options = {}) {
   tooltip.className = 'metro-tooltip';
   tooltip.hidden = true;
   root.appendChild(tooltip);
+
+  let pinned = false;
+  const showTip = (html, evt) => {
+    tooltip.innerHTML = html;
+    tooltip.hidden = false;
+    const rect = container.getBoundingClientRect();
+    const x = evt ? evt.clientX - rect.left : 16;
+    const y = evt ? evt.clientY - rect.top : 16;
+    const tw = tooltip.offsetWidth || 200;
+    const th = tooltip.offsetHeight || 60;
+    tooltip.style.left = Math.max(8, Math.min(rect.width - tw - 8, x + 12)) + 'px';
+    tooltip.style.top = Math.max(8, Math.min(rect.height - th - 8, y + 12)) + 'px';
+  };
+  const hideTip = () => {
+    if (!tooltip.dataset.pinned) tooltip.hidden = true;
+  };
 
   // Route layer
   const edgeLayer = document.createElementNS(SVG_NS, 'g');
@@ -237,8 +247,7 @@ export function renderMetro(container, geojson, options = {}) {
       const weight = rm.highlight ? '700' : '';
       const style = 'font-family:' + fontFamily + '; font-size:' + fontSize + '; font-weight:' + fontBold + weight + ';';
       text.setAttribute('style', style);
-      // rotate around the label's own position (coord.x+9, coord.y+4)
-      if (rot) { text.setAttribute("transform", "rotate(" + rot + " " + (coord.x + 9) + " " + (coord.y + 4) + ")"); }
+      if (rot) { text.setAttribute("transform", "rotate(" + rot + " " + (coord.x + 9).toFixed(2) + " " + (coord.y + 4).toFixed(2) + ")"); }
       // tag text overrides the stop name
       text.textContent = rm.tag || name;
       // hide label if marked
