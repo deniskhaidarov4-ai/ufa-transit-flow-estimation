@@ -133,10 +133,10 @@ export function getVisibleRoutes(workspace) {
       const route = opRoutes[routeKey];
       if (!route || route.visible === false) continue;
       const refs = Array.isArray(route.stopRefs) ? route.stopRefs : [];
-      const stopIds = refs
-        .map((r) => (typeof r === 'string' ? r : r && r.id))
-        .filter((id) => id !== undefined && id !== null)
-        .map(String);
+      const refList = refs
+        .map((r) => (typeof r === 'string' ? { id: r, isEndStop: false } : (r && r.id !== undefined && r.id !== null ? { id: String(r.id), isEndStop: !!r.isEndStop } : null)))
+        .filter(Boolean);
+      const stopIds = refList.map((r) => r.id);
       routes.push({
         opKey,
         routeKey,
@@ -144,6 +144,7 @@ export function getVisibleRoutes(workspace) {
         label: routeKey,
         color: route.color || '0d6efd',
         stopIds,
+        refs: refList,
         route,
       });
     }
@@ -297,17 +298,29 @@ export function buildCanonicalStops(workspace, options = {}) {
   const routes = getVisibleRoutes(workspace);
   const routeRefs = new Map(); // canonicalId -> occurrences
   for (const c of clusters) routeRefs.set(c.id, []);
+  const hasExplicitEnds = routes.some((r) => (r.refs || []).some((ref) => ref.isEndStop));
   for (const route of routes) {
-    const seq = route.stopIds.map((id) => stopToCanonical[id]).filter(Boolean);
+    const rawRefs = Array.isArray(route.refs) && route.refs.length
+      ? route.refs
+      : route.stopIds.map((id) => ({ id, isEndStop: false }));
+    const seq = [];
+    for (const rawRef of rawRefs) {
+      const cid = stopToCanonical[rawRef.id];
+      if (!cid) continue;
+      // Skip consecutive duplicates created by merged stops (keep an end flag if one carries it).
+      if (seq.length && seq[seq.length - 1].cid === cid) {
+        if (rawRef.isEndStop) seq[seq.length - 1].isEndStop = true;
+        continue;
+      }
+      seq.push({ cid, isEndStop: !!rawRef.isEndStop });
+    }
     for (let i = 0; i < seq.length; i++) {
-      const cid = seq[i];
-      // Skip consecutive duplicates created by merged stops.
-      if (i > 0 && seq[i - 1] === cid) continue;
+      const cid = seq[i].cid;
       let next = null;
-      for (let j = i + 1; j < seq.length; j++) { if (seq[j] !== cid) { next = seq[j]; break; } }
+      for (let j = i + 1; j < seq.length; j++) { if (seq[j].cid !== cid) { next = seq[j].cid; break; } }
       let prev = null;
-      for (let j = i - 1; j >= 0; j--) { if (seq[j] !== cid) { prev = seq[j]; break; } }
-      routeRefs.get(cid).push({ routeId: route.id, opKey: route.opKey, routeKey: route.routeKey, index: i, prev, next });
+      for (let j = i - 1; j >= 0; j--) { if (seq[j].cid !== cid) { prev = seq[j].cid; break; } }
+      routeRefs.get(cid).push({ routeId: route.id, opKey: route.opKey, routeKey: route.routeKey, index: i, prev, next, isEndStop: seq[i].isEndStop });
     }
   }
 
@@ -333,7 +346,8 @@ export function buildCanonicalStops(workspace, options = {}) {
     c.bidirectional = bidirectional;
     c.oneWay = !bidirectional && routeIds.length > 0;
     c.throughService = through;
-    c.terminal = atEnd && !through;
+    // Explicit stopRefs.isEndStop wins when the workspace carries any end flags; otherwise fall back to the geometry.
+    c.terminal = hasExplicitEnds ? refs.some((r) => r.isEndStop) : (atEnd && !through);
     c.routeIds = routeIds;
     c.directionRefs = refs;
     c.referenceCount = refs.length;

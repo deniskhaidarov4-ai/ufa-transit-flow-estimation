@@ -161,7 +161,7 @@ function metroPrepareWorkspace() {
         operators[opKey].routes[routeKey] = {
             visible: true,
             color: String(S.colors[key] || route.color || '0d6efd').replace(/^#/, ''),
-            stopRefs: (route.stopRefs || []).map((r) => (typeof r === 'string' ? { id: r } : { id: String(r.id) })),
+            stopRefs: (route.stopRefs || []).map((r) => (typeof r === 'string' ? { id: r } : { id: String(r.id), isEndStop: !!r.isEndStop })),
         };
         for (const ref of (route.stopRefs || [])) {
             checkedStopIds.add(typeof ref === 'string' ? ref : String(ref.id));

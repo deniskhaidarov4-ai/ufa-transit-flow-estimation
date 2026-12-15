@@ -47,7 +47,15 @@ export function renderMetro(container, geojson, options = {}) {
   if (!container) return null;
   container.innerHTML = '';
   const features = (geojson && geojson.features) || [];
-  const points = features.filter((f) => f && f.geometry && f.geometry.type === 'Point');
+  const allPoints = features.filter((f) => f && f.geometry && f.geometry.type === 'Point');
+  // LOOM may add junction points that are not stops (empty station_id, pointer id).
+  // Do not draw them as stops; real stops always carry a canonical id.
+  const points = allPoints.filter((f) => {
+    const p = f.properties || {};
+    const sid = String(p.station_id || '');
+    const pid = String(p.id || '');
+    return !!(sid || /^cs_/.test(pid) || p.waypoint);
+  });
   const edges = features.filter((f) => f && f.geometry && f.geometry.type === 'LineString');
   if (points.length === 0) {
     const empty = document.createElement('div');
@@ -211,21 +219,25 @@ export function renderMetro(container, geojson, options = {}) {
     return String(pa.station_label || '').localeCompare(String(pb.station_label || ''));
   });
 
+  // Travel direction per stop, read from the routed edges (towards the NEXT stop).
+  const travelAngles = new Map();
+  for (const edge of edges) {
+    const p = edge.properties || {};
+    const from = String(p.from || '');
+    const to = String(p.to || '');
+    const coords = (edge.geometry.coordinates || []).map((c) => project(c[0], c[1]));
+    if (coords.length < 2) continue;
+    const outAngle = Math.atan2(coords[1].y - coords[0].y, coords[1].x - coords[0].x);
+    const inAngle = Math.atan2(coords[coords.length - 1].y - coords[coords.length - 2].y, coords[coords.length - 1].x - coords[coords.length - 2].x);
+    if (from && !travelAngles.has(from)) travelAngles.set(from, outAngle);
+    if (to && !travelAngles.has(to)) travelAngles.set(to, inAngle);
+  }
+
   for (const pt of sortedPoints) {
     const p = pt.properties || {};
     const id = String(p.station_id || p.id || '');
     const coord = project(pt.geometry.coordinates[0], pt.geometry.coordinates[1]);
     const waypoint = !!p.waypoint;
-    const circle = document.createElementNS(SVG_NS, 'circle');
-    circle.setAttribute('cx', coord.x.toFixed(2));
-    circle.setAttribute('cy', coord.y.toFixed(2));
-    circle.setAttribute('r', waypoint ? '2.6' : '5.2');
-    circle.setAttribute('fill', waypoint ? '#495057' : '#ffffff');
-    circle.setAttribute('stroke', waypoint ? '#495057' : '#212529');
-    circle.setAttribute('stroke-width', waypoint ? '1' : '2.2');
-    circle.classList.add('metro-stop');
-    if (p.bidirectional) circle.classList.add('is-bidirectional');
-    circle.dataset.stopId = id;
     const name = p.station_label || p.label || 'Stop';
     const routeTexts = stopRouteLabels(geojson, id);
     const members = Array.isArray(p.members) ? p.members : [];
@@ -233,51 +245,68 @@ export function renderMetro(container, geojson, options = {}) {
       (routeTexts.length ? `<div class="metro-tip-line">Routes: ${escapeText(routeTexts.join(', '))}</div>` : '') +
       (members.length > 1 ? `<div class="metro-tip-line">Merged stops: ${members.length}</div>` : '') +
       (p.bidirectional ? '<div class="metro-tip-line">Bidirectional</div>' : '');
-    circle.addEventListener('mouseenter', (evt) => { if (!pinned) { tooltip.dataset.pinned = ''; showTip(html, evt); } });
-    circle.addEventListener('mousemove', (evt) => { if (tooltip.dataset.pinned !== '1') showTip(html, evt); });
-    circle.addEventListener('mouseleave', hideTip);
-    circle.addEventListener('click', (evt) => {
+
+    // One glyph per stop, matching the Geographic scheme: end square, else one-way triangle, else circle.
+    const marks = options.showMarks || {};
+    const isEnd = !waypoint && (p.isEnd || p.terminal);
+    const isOneWay = !waypoint && p.oneWay;
+    const r = 5.2;
+    let glyph;
+    if (waypoint) {
+      glyph = document.createElementNS(SVG_NS, 'circle');
+      glyph.setAttribute('cx', coord.x.toFixed(2));
+      glyph.setAttribute('cy', coord.y.toFixed(2));
+      glyph.setAttribute('r', '2.6');
+      glyph.setAttribute('fill', '#495057');
+      glyph.setAttribute('stroke', '#495057');
+      glyph.setAttribute('stroke-width', '1');
+      glyph.classList.add('metro-stop');
+    } else if (isEnd && marks.ends) {
+      const h = r + 2.5;
+      glyph = document.createElementNS(SVG_NS, 'rect');
+      glyph.setAttribute('x', (coord.x - h).toFixed(2));
+      glyph.setAttribute('y', (coord.y - h).toFixed(2));
+      glyph.setAttribute('width', String(h * 2));
+      glyph.setAttribute('height', String(h * 2));
+      glyph.setAttribute('rx', '3');
+      glyph.setAttribute('fill', '#ffffff');
+      glyph.setAttribute('stroke', '#212529');
+      glyph.setAttribute('stroke-width', '1.8');
+      glyph.classList.add('stop-end');
+    } else if (isOneWay && marks.ticks && !p.isHub) {
+      const a = travelAngles.has(id) ? travelAngles.get(id) : 0;
+      const R = r + 3;
+      const ptAt = (ang) => `${(coord.x + Math.cos(ang) * R).toFixed(2)},${(coord.y + Math.sin(ang) * R).toFixed(2)}`;
+      glyph = document.createElementNS(SVG_NS, 'polygon');
+      glyph.setAttribute('points', ptAt(a) + ' ' + ptAt(a + Math.PI / 3) + ' ' + ptAt(a - Math.PI / 3));
+      glyph.setAttribute('fill', '#ffffff');
+      glyph.setAttribute('stroke', '#212529');
+      glyph.setAttribute('stroke-width', '1.8');
+      glyph.setAttribute('stroke-linejoin', 'round');
+      glyph.classList.add('stop-oneway');
+    } else {
+      glyph = document.createElementNS(SVG_NS, 'circle');
+      glyph.setAttribute('cx', coord.x.toFixed(2));
+      glyph.setAttribute('cy', coord.y.toFixed(2));
+      glyph.setAttribute('r', String(r));
+      glyph.setAttribute('fill', '#ffffff');
+      glyph.setAttribute('stroke', '#212529');
+      glyph.setAttribute('stroke-width', '1.8');
+      glyph.classList.add('metro-stop');
+      if (p.bidirectional) glyph.classList.add('is-bidirectional');
+    }
+    glyph.dataset.stopId = id;
+    glyph.addEventListener('mouseenter', (evt) => { if (!pinned) { tooltip.dataset.pinned = ''; showTip(html, evt); } });
+    glyph.addEventListener('mousemove', (evt) => { if (tooltip.dataset.pinned !== '1') showTip(html, evt); });
+    glyph.addEventListener('mouseleave', hideTip);
+    glyph.addEventListener('click', (evt) => {
       evt.stopPropagation();
       pinned = true;
       tooltip.dataset.pinned = '1';
       showTip(html, evt);
       if (typeof options.onStopClick === 'function') options.onStopClick({ id, properties: p });
     });
-    stationLayer.appendChild(circle);
-    // end-stop square (terminal marker)
-    const isEnd = p.isEnd || p.terminal;
-    if (isEnd && options.showMarks && options.showMarks.ends) {
-      const h = 5.2 + 2.5;
-      const square = document.createElementNS(SVG_NS, 'rect');
-      square.setAttribute('class', 'stop-end');
-      square.setAttribute('x', (coord.x - h).toFixed(2));
-      square.setAttribute('y', (coord.y - h).toFixed(2));
-      square.setAttribute('width', String(h * 2));
-      square.setAttribute('height', String(h * 2));
-      square.setAttribute('rx', '3');
-      square.setAttribute('fill', '#ffffff');
-      square.setAttribute('stroke', '#212529');
-      square.setAttribute('stroke-width', '1.8');
-      stationLayer.appendChild(square);
-    }
-    // one-way triangle (direction marker) - narrower: 60° instead of 120°
-    const isOneWay = p.oneWay;
-    if (isOneWay && options.showMarks && options.showMarks.ticks && !p.isHub) {
-      const a = 0; // travelAngle default forward
-      const R = 5.2 + 3;
-      const R2 = R;
-      const p1 = (coord.x + Math.cos(a) * R2).toFixed(2) + ',' + (coord.y + Math.sin(a) * R2).toFixed(2);
-      const p2 = (coord.x + Math.cos(a + Math.PI / 3) * R2).toFixed(2) + ',' + (coord.y + Math.sin(a + Math.PI / 3) * R2).toFixed(2);
-      const p3 = (coord.x + Math.cos(a - Math.PI / 3) * R2).toFixed(2) + ',' + (coord.y + Math.sin(a - Math.PI / 3) * R2).toFixed(2);
-      const polygon = document.createElementNS(SVG_NS, 'polygon');
-      polygon.setAttribute('class', 'stop-oneway');
-      polygon.setAttribute('points', p1 + ' ' + p2 + ' ' + p3);
-      polygon.setAttribute('fill', '#ffffff');
-      polygon.setAttribute('stroke', '#212529');
-      polygon.setAttribute('stroke-width', '1.8');
-      polygon.setAttribute('stroke-linejoin', 'round');
-      stationLayer.appendChild(polygon);
-    }
+    stationLayer.appendChild(glyph);
 
     if (!waypoint && name) {
       const text = document.createElementNS(SVG_NS, 'text');
