@@ -63,6 +63,8 @@ export function renderMetro(container, geojson, options = {}) {
   const fontFamily = options.fontFamily || 'PT Sans';
   const fontSize = options.fontSize != null ? String(options.fontSize) : '13';
   const fontBold = options.bold ? 'bold' : 'normal';
+  const labelRotation = options.labelRotation != null ? Number(options.labelRotation) : 0;
+  const manual = options.manual || {};
 
   let minLon = Infinity, maxLon = -Infinity, minLat = Infinity, maxLat = -Infinity;
   const extend = (lon, lat) => {
@@ -230,8 +232,19 @@ export function renderMetro(container, geojson, options = {}) {
       text.setAttribute('x', (coord.x + 9).toFixed(2));
       text.setAttribute('y', (coord.y + 4).toFixed(2));
       text.setAttribute('class', 'metro-label');
-      text.setAttribute('style', 'font-family:' + fontFamily + '; font-size:' + fontSize + '; font-weight:' + fontBold + ';');
-      text.textContent = name;
+      // apply rotation from options (labelRotation) - no data-attr needed
+      const rot = Number(labelRotation);
+      // apply per-stop manual marks keyed by stop ID from the point feature
+      const pid = String(pt.properties.station_id || pt.properties.id || '');
+      const rm = manual[pid] || {};
+      const weight = rm.highlight ? '700' : '';
+      const style = 'font-family:' + fontFamily + '; font-size:' + fontSize + '; font-weight:' + fontBold + weight + ';';
+      text.setAttribute('style', style);
+      if (rot) text.setAttribute('transform', 'rotate(' + rot + ')');
+      // tag text overrides the stop name
+      text.textContent = rm.tag || name;
+      // hide label if marked
+      if (rm.hiddenLabel) text.setAttribute('visibility', 'hidden');
       labelLayer.appendChild(text);
     }
   }
