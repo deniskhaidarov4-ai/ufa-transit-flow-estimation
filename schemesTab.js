@@ -375,7 +375,6 @@ function downloadSvg() {
     downloadBlob(new Blob([text], { type: 'image/svg+xml;charset=utf-8' }), `${slug()}.svg`);
     setStatus('SVG downloaded.');
 }
-}
 function downloadPng() {
     // If we have a Metro geojson, render it with renderMetro; otherwise fall back to buildCurrent
     if (S.mode === 'metro' && S.metroGeojson) {
@@ -542,11 +541,8 @@ function wireEvents() {
             render();
             const m = document.getElementById('schemeEditGroupModal');
             if (m) m.style.display = 'none';
-        }
         } else if (t.id === 'schemeOsmEmbed') {
-            S.osm = t.checked;
-            if (!S.osm) { render(); }
-            else { S.osmCache = { key: null, dataUrl: null, failed: false }; render(); }
+            S.osmEmbed = t.checked;
         } else if (t.id === 'schemeGroupCheckToggle') {
             S.showGroupCheck = !!t.checked;
             render();
