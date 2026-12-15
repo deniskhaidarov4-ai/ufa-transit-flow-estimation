@@ -209,14 +209,14 @@ function render() {
     const host = document.getElementById('schemePreview');
     if (!host) return;
     if (!result) {
-        host.innerHTML = '<div class="scheme-note" style="padding:16px;">Select a route (thermometer) or check routes / pick a focal stop to build a scheme.</div>';
+        host.innerHTML = '<div class="scheme-note" style="padding:16px;">Select a route (thermometer) or show routes / pick a focal stop to build a scheme.</div>';
         S.view = null;
         renderRouteChecklists();
         renderGroupCheck();
         renderStopList();
         return;
     }
-    // Metro backend path (routes mode only; stop mode + Geographic unchanged).
+    // Metro backend rendering path (routes mode only; stop mode + Geographic unchanged).
     if (S.mode === 'metro' && S.selMode === 'routes') {
         const curKey = metroCurrentKey();
         if (S.metroGeojson && S.metroKey === curKey) {
@@ -255,6 +255,7 @@ function render() {
         ensureOsm(result.boundsLatLon, result.dataRect || result.plotRect, seq);
     }
 }
+
 async function ensureOsm(bounds, plotRect, seq) {
     const validBg = S.osmCache.dataUrl && !S.osmCache.failed;
     const key = `${bounds.north.toFixed(4)},${bounds.south.toFixed(4)},${bounds.west.toFixed(4)},${bounds.east.toFixed(4)},${Math.round(plotRect.x)},${Math.round(plotRect.y)},${Math.round(plotRect.width)}x${Math.round(plotRect.height)}`;
@@ -318,7 +319,7 @@ function syncVisibility() {
     show('schemeStopBox', S.selMode === 'stop', true);
     show('schemeOsmRow', mode === 'geographic', false);
     show('schemeGroupRow', mode === 'metro', false);
-    show('schemeSheetRow', mode === 'geographic', false);
+    show('schemeSheetRow', mode === 'geographic' || mode === 'metro', false);
     const selMode = document.getElementById('schemeSelModeSel');
     if (selMode) selMode.value = S.selMode;
     const osmT = document.getElementById('schemeOsmToggle');
@@ -330,6 +331,18 @@ function syncVisibility() {
     const osmE = document.getElementById('schemeOsmEmbed');
     if (osmE) osmE.checked = S.osmEmbed;
     show('schemeParenRow', mode !== 'metro', false);
+    const fontSel = document.getElementById('schemeFontSel');
+    if (fontSel) fontSel.value = S.fontFamily;
+    const fontSizeEl = document.getElementById('schemeFontSize');
+    if (fontSizeEl) fontSizeEl.value = S.fontSize;
+    const fontSizeVal = document.getElementById('schemeFontSizeVal');
+    if (fontSizeVal) fontSizeVal.textContent = String(S.fontSize);
+    const boldEl = document.getElementById('schemeBold');
+    if (boldEl) boldEl.checked = S.bold;
+    const labelRotationEl = document.getElementById('schemeLabelRotation');
+    if (labelRotationEl) labelRotationEl.value = S.labelRotation;
+    const labelRotationVal = document.getElementById('schemeLabelRotationVal');
+    if (labelRotationVal) labelRotationVal.textContent = `${S.labelRotation}°`;
 }
 function downloadBlob(blob, filename) {
     const url = URL.createObjectURL(blob);
@@ -348,14 +361,14 @@ function slug() {
 function downloadSvg() {
     const { result } = buildCurrent({ withBg: !(S.mode === 'geographic' && S.osm && !S.osmEmbed) });
     if (!result) { setStatus('Nothing to download — build a scheme first.', true); return; }
-    const text = `<?xml version="1.0" encoding="UTF-8"?>\n${result.svg}`;
+    const text = `<?xml version="1.0" encoding="UTF-8"?>\\n${result.svg}`;
     downloadBlob(new Blob([text], { type: 'image/svg+xml;charset=utf-8' }), `${slug()}.svg`);
     setStatus('SVG downloaded.');
 }
 function downloadPng() {
     const { result } = buildCurrent({ withBg: true });
     if (!result) { setStatus('Nothing to download — build a scheme first.', true); return; }
-    const text = `<?xml version="1.0" encoding="UTF-8"?>\n${result.svg}`;
+    const text = `<?xml version="1.0" encoding="UTF-8"?>\\n${result.svg}`;
     const url = URL.createObjectURL(new Blob([text], { type: 'image/svg+xml;charset=utf-8' }));
     const img = new Image();
     img.onload = () => {
@@ -618,6 +631,7 @@ export function mountSchemesTab() {
 if (typeof window !== 'undefined') {
     window.__schemesDebug = { state: S, render, mountSchemesTab };
 }
+}
 
 function builderOptions(extra = {}) {
     return {
@@ -839,8 +853,7 @@ function renderStopOptions() {
         .filter((x) => !q || x.name.toLowerCase().includes(q))
         .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
     const keep = S.focalStopId;
-    sel.innerHTML = stops.slice(0, 400).map((x) => `<option value="${esc(x.id)}"${x.id === keep ? ' selected' : ''}>${esc(x.name)}</option>`).join('')
-        || '<option value="">— no stops —</option>';
+    sel.innerHTML = stops.slice(0, 400).map((x) => `<option value="${esc(x.id)}"${x.id === keep ? ' selected' : ''}>${esc(x.name)}</option>`).join('') || '<option value="">— no stops —</option>';
     if (keep && stops.some((x) => x.id === keep)) sel.value = keep;
 }
 function renderThermoOptions() {
@@ -924,7 +937,7 @@ function renderStopList() {
     host.innerHTML = header + nodes.map((n) => {
         const m = S.manual[n.key] || {};
         const sides = SIDES.map((s) => `<option value="${s}"${(m.side || 'auto') === s ? ' selected' : ''}>${s}</option>`).join('');
-        const rots = ['auto', ...Array.from({ length: 24 }, (_, k) => String(k * 15))];
+        const rots = ['auto', ...Array.from({ length: 24 }, (_, k) => String(k * 15)]);
         const rotOpts = rots.map((r) => {
             const v = m.rotation == null ? 'auto' : String(m.rotation);
             return `<option value="${r}"${v === r ? ' selected' : ''}>${r === 'auto' ? 'auto°' : r + '°'}</option>`;
@@ -942,11 +955,4 @@ function renderStopList() {
     }).join('');
     const cb = document.getElementById('schemeHideAll');
     if (cb) {
-        cb.indeterminate = allHiddenState().indeterminate;
-    }
-}
-function applyView() {
-    const svg = document.querySelector('#schemePreview svg');
-    if (!svg || !S.view) return;
-    svg.setAttribute('viewBox', `${S.view.x} ${S.view.y} ${S.view.w} ${S.view.h}`);
-}
+        cb.indeterminate
