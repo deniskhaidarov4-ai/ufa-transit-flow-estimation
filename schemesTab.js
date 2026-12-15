@@ -479,12 +479,74 @@ function wireEvents() {
             S.corridorStyle = t.checked ? 'lanes' : 'candy'; S.view = null; render();
         } else if (t.id === 'schemeSheetSel') {
             S.sheetSize = t.value; S.view = null; render();
+        } else if (t.id === 'schemeEditGroupsBtn') {
+            const modal = document.getElementById('schemeEditGroupModal');
+            if (modal) {
+                modal.style.display = modal.style.display === 'none' ? 'block' : 'none';
+                if (modal.style.display !== 'none') {
+                    renderEditGroupList();
+                }
+            }
         } else if (t.id === 'schemeOsmToggle') {
             S.osm = t.checked;
             if (!S.osm) { render(); }
             else { S.osmCache = { key: null, dataUrl: null, failed: false }; render(); }
+        } else if (t.id === 'schemeGroupCheckToggle') {
+            S.showGroupCheck = !!t.checked;
+            render();
+        } else if (t.dataset?.editGroup) {
+            const groupId = t.dataset.editGroup;
+            const group = (state.stationGroups || []).find(g => g.id === groupId);
+            if (group) {
+                S.focalStopId = null;
+                S.view = null;
+                render();
+            }
+        } else if (t.dataset?.cancelEditGroup) {
+            const modal = document.getElementById('schemeEditGroupModal');
+            if (modal) modal.style.display = 'none';
+        } else if (t.dataset?.saveEditGroup) {
+            const modal = document.getElementById('schemeEditGroupModal');
+            const host = document.getElementById('editGroupList');
+            if (!modal || !host) return;
+            const newGroups = [];
+            const newUnmerged = [];
+            const groupRows = host.querySelectorAll('.edit-group-row');
+            for (const row of groupRows) {
+                const groupId = row.dataset.groupId;
+                const stopIds = [];
+                const stopInputs = row.querySelectorAll('input[data-stop-id]');
+                for (const inp of stopInputs) {
+                    if (inp.checked) stopIds.push(inp.value);
+                }
+                const labelEl = row.querySelector('.edit-group-label');
+                const newLabel = labelEl ? labelEl.value : '';
+                newGroups.push({ id: groupId, label: newLabel, stopIds });
+            }
+            // Collect unmerged stops (not in any group)
+            const allSchemeStopIds = new Set();
+            for (const g of newGroups) for (const sid of g.stopIds) allSchemeStopIds.add(String(sid));
+            const ws = metroPrepareWorkspace();
+            const checkedIds = new Set();
+            for (const [key, route] of Object.entries(ws.operators || {})) {
+                if (route.stopRefs) for (const ref of route.stopRefs) checkedIds.add(typeof ref === 'string' ? ref : String(ref.id));
+            }
+            const unmerged = [];
+            for (const [id, s] of Object.entries(ws.stopDatabase || {})) {
+                if (s && !checkedIds.has(String(id)) && !allSchemeStopIds.has(String(id))) {
+                    unmerged.push(String(id));
+                }
+            }
+            state.stationGroups = newGroups;
+            state.unmergedStops = unmerged;
+            render();
+            const m = document.getElementById('schemeEditGroupModal');
+            if (m) m.style.display = 'none';
+        }
         } else if (t.id === 'schemeOsmEmbed') {
-            S.osmEmbed = t.checked;
+            S.osm = t.checked;
+            if (!S.osm) { render(); }
+            else { S.osmCache = { key: null, dataUrl: null, failed: false }; render(); }
         } else if (t.id === 'schemeGroupCheckToggle') {
             S.showGroupCheck = !!t.checked;
             render();
@@ -811,6 +873,22 @@ function controlsHtml() {
         <label><input type="checkbox" id="schemeGroupCheckToggle"> Check grouped stops (which stops share one canonical stop, and which do not)</label>
         <div id="schemeGroupCheck" class="scheme-note"></div>
       </div>
+      <div id="schemeEditGroupRow" class="scheme-field" style="display:none;">
+        <button type="button" class="scenario-btn" id="schemeEditGroupsBtn">Edit groups</button>
+        <div id="schemeEditGroupModal" class="editor-overlay show" style="display:none;">
+          <div class="editor-body" style="max-width:500px; padding:16px;">
+            <h3 style="margin:0 0 8px;">Edit stop groups</h3>
+            <div style="max-height:300px; overflow:auto; border:1px solid #dee2e6; border-radius:6px; padding:8px; margin:8px 0;">
+              <div id="editGroupList"></div>
+            </div>
+            <div class="editor-btn-row" style="justify-content:flex-end; gap:8px;">
+              <button type="button" class="editor-cancel" style="min-width:80px;">Cancel</button>
+              <button type="button" class="editor-save" style="min-width:80px;">Save</button>
+            </div>
+            <p class="editor-note" style="font-size:12px; color:#6c757d; margin:8px 0 0;">Changes persist via stationGroups/unmergedStops. Cancel discards.</p>
+          </div>
+        </div>
+      </div>
       <div id="schemeOsmRow" class="scheme-field" style="display:none;">
         <label><input type="checkbox" id="schemeOsmToggle"> OSM map background</label>
         <label><input type="checkbox" id="schemeOsmEmbed" checked> Embed OSM snapshot in downloaded SVG</label>
@@ -950,6 +1028,57 @@ function renderGroupCheck() {
         </div>`;
     } catch (e) {
         host.textContent = `Grouped-stop check unavailable: ${e.message || e}`;
+    }
+}
+function renderEditGroupList() {
+    const host = document.getElementById('editGroupList');
+    if (!host) return;
+    try {
+        const ws = metroPrepareWorkspace();
+        const canonical = buildCanonicalStops(ws);
+        const nameOf = (id) => ((state.stopDatabase || {})[id] || {}).name || id;
+        const checkedStopIds = new Set(Object.keys(ws.stopDatabase || {}));
+        const groups = [];
+        const solo = [];
+        for (const c of canonical.stops || []) {
+            if (c.waypoint) continue;
+            // Only include stops that are in the current scheme (checked routes)
+            const membersInScheme = c.members.filter(id => checkedStopIds.has(String(id)));
+            if (!membersInScheme.length) continue;
+            if (c.members.length > 1 || c.explicitGroup) {
+                groups.push({
+                    id: c.id,
+                    label: c.label || c.members.map(nameOf).join(' / '),
+                    members: c.members,
+                    membersInScheme,
+                    explicitGroup: !!c.explicitGroup,
+                });
+            } else if (c.members.length === 1) {
+                solo.push({
+                    id: c.members[0],
+                    canonicalId: c.id,
+                    name: nameOf(c.members[0]),
+                });
+            }
+        }
+        groups.sort((a, b) => String(a.label).localeCompare(String(b.label)));
+        solo.sort((a, b) => String(a.name).localeCompare(String(b.name)));
+        let html = '<div><b>Grouped stops</b> (click a group to edit):</div>';
+        if (groups.length) {
+            html += groups.map(g => `<div style="margin:6px 0;"><button type="button" class="scenario-btn" data-edit-group="${esc(g.id)}" style="text-align:left; width:100%;">${esc(g.label)} [${esc(g.members.length)} stops${g.explicitGroup ? ', explicit' : ''}]</button></div>`).join('');
+        } else {
+            html += '<div style="color:#6c757d;">No grouped stops in current scheme.</div>';
+        }
+        html += `<div style="margin-top:12px;"><b>Ungrouped stops</b> (${solo.length}):</div>`;
+        if (solo.length) {
+            html += solo.slice(0, 100).map(s => `<div style="margin:2px 0;">${esc(s.name)} (${esc(s.id)}) → ${esc(s.canonicalId)}</div>`).join('');
+            if (solo.length > 100) html += `<div style="color:#6c757d;">... and ${solo.length - 100} more</div>`;
+        } else {
+            html += '<div style="color:#6c757d;">None.</div>';
+        }
+        host.innerHTML = html;
+    } catch (e) {
+        host.textContent = `Failed to load groups: ${e.message || e}`;
     }
 }
 function renderStopList() {
