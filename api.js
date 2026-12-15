@@ -179,7 +179,7 @@ export async function fetchRoadPath(s1, s2) {
         const response = await fetch(url);
         const data = await response.json();
         if (data.routes && data.routes.length > 0) {
-            return data.routes[0].geometry.coordinates.map(coord => [coord[1], coord[0]]);
+            return data.routes[0].geometry.coordinates;  // already [lon, lat] GeoJSON order
         }
     } catch (e) { }
     return null;

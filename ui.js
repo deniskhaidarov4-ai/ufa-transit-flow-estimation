@@ -82,7 +82,7 @@ export function updateUI() {
                 rteCheckbox.type = 'checkbox'; rteCheckbox.checked = route.visible;
                 rteCheckbox.onchange = (e) => { e.stopPropagation(); window.toggleRouteVisibility(op, rte, e.target.checked); };
                 const colorDot = document.createElement('span');
-                colorDot.className = 'color-dot'; colorDot.style.backgroundColor = route.color || '#0d6efd';
+                colorDot.className = 'color-dot'; colorDot.style.backgroundColor = route.color || '0d6efd';
                 colorDot.onclick = (e) => { e.stopPropagation(); window.openRouteSettings(op, rte); };
                 const rteLabel = document.createElement('label');
                 rteLabel.innerHTML = `${rte} <span class="badge ${route.category}">${route.category}</span>`;

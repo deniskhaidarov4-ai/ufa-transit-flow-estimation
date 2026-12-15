@@ -157,7 +157,7 @@ export { POI_CATEGORIES };
 //      duty-driven, so the departure list is the union of the runs. Both fields are ADDITIVE and an
 //      old payload has neither, so it loads unchanged and keeps its departure list. No model number
 //      moves.
-export const SCHEMA_VERSION = 29;
+export const SCHEMA_VERSION = 30;
 
 /** The persisted deterrence shape a brand-new workspace starts with (no peak typed yet). */
 export function defaultDeterrence() {
@@ -356,6 +356,11 @@ export const state = {
     gridsVersion: 0,          // v2.3.11.1 — bumped by computeEffectiveGrids, read by drawActiveGridLayer
     segmentCache: {},
     segmentOverrides: {},
+    // v30: station groups for the Metro canonical stops. An array of
+    // { id, label, stopIds }; empty means no explicit groups. Never persisted
+    // while empty, so a workspace with no groups loads byte-identically.
+    stationGroups: [],
+    unmergedStops: [],
     segmentCacheVersion: 0,
     placeNameOverrides: {},
     placeCache: { result: null, sig: null },

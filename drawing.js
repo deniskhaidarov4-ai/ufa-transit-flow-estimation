@@ -105,6 +105,7 @@ function drawOverlay() {
         marker.on('drag', (e) => {
             const ll = e.target.getLatLng();
             state.drawingVertices[idx] = { lat: ll.lat, lng: ll.lng };
+            // vertices are now [lon, lat] so updatePolyline reads lng first
             updatePolyline();
         });
         marker.on('dragend', () => { renderVertexList(); });
@@ -336,7 +337,7 @@ window.commitSegmentDraw = function() {
     }
 
     // 2. Save the override for this segment
-    const path = state.drawingVertices.map(v => [v.lat, v.lng]);
+    const path = state.drawingVertices.map(v => [v.lng, v.lat]);
     state.segmentOverrides[key] = {
         path,
         needsReview: false,

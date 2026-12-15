@@ -12,6 +12,8 @@ import { normalizeOperatingModel } from './operatingModel.js';
 import { normalizeSegmentTimes } from './segmentTimes.js';
 import { normalizeObservations } from './observations.js';
 import {
+    normalizeStationGroups,
+    normalizeUnmergedStops,
     normalizeDutyRules,
     normalizeRoutePricing,
     normalizeCostAssumptions,
@@ -95,6 +97,14 @@ export function buildWorkspacePayload() {
     // so an editor bug cannot persist a limit the duties engine would refuse (or a 720-min shift with
     // the opt-in off, or a lunch outside 30-120). Derived blocks and duties are never written: they
     // are recomputed from these rules on every read.
+    // v30: station groups, written only once somebody has grouped stops. A
+    // blank workspace carries no key, so its payload still says "no groups"
+    // instead of an empty list nobody typed. Normalised on the way out, so
+    // an editor cannot persist the old object shape.
+    const stationGroups = normalizeStationGroups(state.stationGroups);
+    if (stationGroups) payload.stationGroups = stationGroups;
+    const unmergedStops = normalizeUnmergedStops(state.unmergedStops);
+    if (unmergedStops.length) payload.unmergedStops = unmergedStops;
     const dutyRules = normalizeDutyRules(state.dutyRules, routeStopIdsIn(state.operators));
     if (dutyRules) payload.dutyRules = dutyRules;
     // v18: per-route pricing, written the same conditional way and for the same reason. A workspace

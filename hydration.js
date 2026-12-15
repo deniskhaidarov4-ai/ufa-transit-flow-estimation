@@ -129,12 +129,15 @@ export function applyHydratedWorkspace(parsed) {
 
     state.segmentCache = parsed.segmentCache || {};
     state.segmentOverrides = parsed.segmentOverrides || {};
+    state.stationGroups = Array.isArray(parsed.stationGroups) ? parsed.stationGroups : [];
+    state.unmergedStops = Array.isArray(parsed.unmergedStops) ? parsed.unmergedStops : [];
     let migratedPaths = false;
     for (let id in state.stopDatabase) {
         const s = state.stopDatabase[id];
         if (s.pathFromPrev && Array.isArray(s.pathFromPrev) && s.pathFromPrev.length > 0 && s.pathPrevFromId) {
             const key = `${s.pathPrevFromId}||${id}`;
-            if (!state.segmentCache[key]) { state.segmentCache[key] = s.pathFromPrev; migratedPaths = true; }
+            if (!state.segmentCache[key]) { // pathFromPrev was stored [lat, lon]; convert to [lon, lat] GeoJSON order
+        state.segmentCache[key] = s.pathFromPrev.map(([lat, lng]) => [lng, lat]); migratedPaths = true; }
         }
         if (s.pathFromPrev !== undefined) { delete s.pathFromPrev; migratedPaths = true; }
         if (s.pathPrevFromId !== undefined) { delete s.pathPrevFromId; migratedPaths = true; }

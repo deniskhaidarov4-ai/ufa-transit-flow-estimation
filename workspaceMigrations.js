@@ -68,6 +68,68 @@ import { normalizeScenarioBase, normalizeScenarios, normalizeScenarioBar, normal
 // normalised where it already exists — a workspace that never used the feature gains
 // three small top-level fields and no per-route data, which keeps the
 // backwards-compatibility proof exact rather than approximate.
+
+// v30: station groups are ONE shape everywhere: an array of
+// { id, label, stopIds }. An old payload may carry an object map
+// ({ groupId: { label, stopIds } }) or ids under members/stops; both are
+// read here once, on the migration step and on every load path, and from
+// then on only the array form exists. A group with no stops is dropped, a
+// stop listed twice in one group is kept once, and the group id is the map
+// key when the entry has none. An absent key stays absent (null), so a
+// workspace that never had groups gains no key it never had.
+export function normalizeStationGroups(raw) {
+    const cleanGroup = (g, fallbackId) => {
+        if (!g || typeof g !== 'object' || Array.isArray(g)) return null;
+        const ids = g.stopIds || g.members || g.stops || [];
+        if (!Array.isArray(ids) || !ids.length) return null;
+        const seen = new Set();
+        const stopIds = [];
+        for (const id of ids) {
+            const sid = String(id);
+            if (!sid || seen.has(sid)) continue;
+            seen.add(sid);
+            stopIds.push(sid);
+        }
+        if (!stopIds.length) return null;
+        return {
+            id: g.id ? String(g.id) : (fallbackId ? String(fallbackId) : ''),
+            label: g.label !== undefined && g.label !== null ? String(g.label) : '',
+            stopIds,
+        };
+    };
+    if (Array.isArray(raw)) {
+        const out = [];
+        for (const g of raw) {
+            const clean = cleanGroup(g, '');
+            if (clean) out.push(clean);
+        }
+        return out.length ? out : null;
+    }
+    if (raw && typeof raw === 'object') {
+        const out = [];
+        for (const key of Object.keys(raw)) {
+            const clean = cleanGroup(raw[key], key);
+            if (clean) out.push(clean);
+        }
+        return out.length ? out : null;
+    }
+    return null;
+}
+
+export function normalizeUnmergedStops(raw) {
+    const ids = [];
+    const seen = new Set();
+    const take = (id) => {
+        const sid = String(id);
+        if (!sid || seen.has(sid)) return;
+        seen.add(sid);
+        ids.push(sid);
+    };
+    if (Array.isArray(raw)) raw.forEach(take);
+    else if (raw && typeof raw === 'object') Object.keys(raw).forEach(take);
+    return ids;
+}
+
 const PAYLOAD_MIGRATIONS = {
     4: (payload) => payload,
     5: (payload) => {
@@ -389,7 +451,26 @@ const PAYLOAD_MIGRATIONS = {
     // and keeps its departure list; the repair runs on every load path (repairServiceSpansFor) and is
     // where the flags are normalised. No departure minute, block or duty number moves for a payload
     // that never used the features.
-    28: (payload) => payload
+    28: (payload) => payload,
+    // v29 -> v30: station groups become one array shape. A present key is
+    // repaired to [{ id, label, stopIds }]; an absent key stays absent, so a
+    // payload that never had groups is byte-identical after the step. The
+    // same repair runs unconditionally in migrateWorkspacePayload below.
+    // Nothing in the demand model reads station groups, so no number moves.
+    29: (payload) => {
+        if (!payload || typeof payload !== 'object') return payload;
+        if ('stationGroups' in payload) {
+            const clean = normalizeStationGroups(payload.stationGroups);
+            if (clean) payload.stationGroups = clean;
+            else delete payload.stationGroups;
+        }
+        if ('unmergedStops' in payload) {
+            const clean = normalizeUnmergedStops(payload.unmergedStops);
+            if (clean.length) payload.unmergedStops = clean;
+            else delete payload.unmergedStops;
+        }
+        return payload;
+    }
 };
 
 // Routes carry the operating model opt-in. Kept out of the version step so it also
@@ -517,6 +598,20 @@ export function migrateWorkspacePayload(parsed) {
         const rate = Number(parsed.demandRate);
         if (Number.isFinite(rate) && rate > 0) parsed.demandRate = rate;
         else delete parsed.demandRate;
+    }
+    // v30: the same station-group repair on every load path, and absent stays
+    // absent. A payload already stamped 30 that still carries the object map
+    // (a hand-edited import) lands in the one array shape instead of being
+    // silently ignored by the Metro reader.
+    if ('stationGroups' in parsed) {
+        const clean = normalizeStationGroups(parsed.stationGroups);
+        if (clean) parsed.stationGroups = clean;
+        else delete parsed.stationGroups;
+    }
+    if ('unmergedStops' in parsed) {
+        const clean = normalizeUnmergedStops(parsed.unmergedStops);
+        if (clean.length) parsed.unmergedStops = clean;
+        else delete parsed.unmergedStops;
     }
     const scenarioBase = normalizeScenarioBase(parsed.scenarioBase);
     if (scenarioBase) {

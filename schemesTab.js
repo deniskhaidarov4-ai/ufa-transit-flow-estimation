@@ -17,7 +17,7 @@ const esc = escapeHtml;
 import {
     buildThermometer, buildGeographic, buildMetro, legsForStop, osmTilePlan,
 } from './routeSchematic.js';
-import { workspaceToLoomGeoJSON } from './metroAdapter.js';
+import { workspaceToLoomGeoJSON, buildCanonicalStops } from './metroAdapter.js';
 import { getMetroRouter, isFatalRequestError, CONTRACT_VERSION } from './metroBackend.js';
 import { renderMetro } from './metroView.js';
 import { snapOctilinear } from './octilinearSnap.js';
@@ -59,6 +59,7 @@ const S = {
     metroPendingKey: null,
     metroLoading: false,
     metroError: null,
+    showGroupCheck: false,   // station-group check panel (Metro mode)
     renderSeq: 0,
     mounted: false,
 };
@@ -156,7 +157,7 @@ function metroPrepareWorkspace() {
         if (!operators[opKey]) operators[opKey] = { visible: true, routes: {} };
         operators[opKey].routes[routeKey] = {
             visible: true,
-            color: S.colors[key] || route.color || '#0d6efd',
+            color: S.colors[key] || route.color || '0d6efd',
             stopRefs: (route.stopRefs || []).map((r) => (typeof r === 'string' ? { id: r } : { id: String(r.id) })),
         };
     }
@@ -211,6 +212,7 @@ function render() {
         host.innerHTML = '<div class="scheme-note" style="padding:16px;">Select a route (thermometer) or check routes / pick a focal stop to build a scheme.</div>';
         S.view = null;
         renderRouteChecklists();
+        renderGroupCheck();
         renderStopList();
         return;
     }
@@ -237,6 +239,7 @@ function render() {
         }
         // fall through to local buildMetro while loading / on fatal error
     }
+
     const hadView = S.view && S.mode === S._viewMode;
     host.innerHTML = result.svg;
     if (!hadView || !S.view) {
@@ -246,6 +249,7 @@ function render() {
     S.view.w = Math.min(S.view.w, result.bounds.width * 1.2);
     applyView();
     renderRouteChecklists();
+    renderGroupCheck();
     renderStopList();
     if (S.mode === 'geographic' && S.osm && result.boundsLatLon && (result.dataRect || result.plotRect)) {
         ensureOsm(result.boundsLatLon, result.dataRect || result.plotRect, seq);
@@ -313,6 +317,7 @@ function syncVisibility() {
     show('schemeRoutesBox', S.selMode === 'routes', false);
     show('schemeStopBox', S.selMode === 'stop', true);
     show('schemeOsmRow', mode === 'geographic', false);
+    show('schemeGroupRow', mode === 'metro', false);
     show('schemeSheetRow', mode === 'geographic', false);
     const selMode = document.getElementById('schemeSelModeSel');
     if (selMode) selMode.value = S.selMode;
@@ -440,6 +445,9 @@ function wireEvents() {
             else { S.osmCache = { key: null, dataUrl: null, failed: false }; render(); }
         } else if (t.id === 'schemeOsmEmbed') {
             S.osmEmbed = t.checked;
+        } else if (t.id === 'schemeGroupCheckToggle') {
+            S.showGroupCheck = !!t.checked;
+            render();
         } else if (t.dataset?.schemeRoute) {
             if (t.checked) S.checked.add(t.dataset.schemeRoute); else S.checked.delete(t.dataset.schemeRoute);
             S.view = null; render();
@@ -627,6 +635,35 @@ function builderOptions(extra = {}) {
         ...extra,
     };
 }
+// Canonical stops for the stubbed local metro layout, in first-appearance
+// order over the current entries. Only stops the entries use are listed;
+// waypoints get no node, as in buildGeographic.
+function metroCanonicalNodes(entries) {
+    try {
+        const canonical = buildCanonicalStops(metroPrepareWorkspace());
+        const nodes = [];
+        const seen = new Set();
+        const pushRef = (r) => {
+            if (!r || !r.id || r.isWaypoint) return;
+            const cid = canonical.stopToCanonical[String(r.id)];
+            if (!cid || seen.has(cid)) return;
+            const c = canonical.byId.get(cid);
+            if (!c || c.waypoint) return;
+            seen.add(cid);
+            nodes.push({ key: c.id, label: c.label });
+        };
+        for (const entry of entries || []) {
+            const refs = Array.isArray(entry.slices) && entry.slices.length
+                ? entry.slices.flatMap((x) => x.refs || [])
+                : (entry.refs || []);
+            for (const r of refs) pushRef(r);
+        }
+        return nodes;
+    } catch (e) {
+        console.warn('[schemes] canonical stops unavailable:', e);
+        return [];
+    }
+}
 function buildCurrent({ withBg = true } = {}) {
     const ctx = buildCtx();
     const rows = allRouteRows();
@@ -668,6 +705,11 @@ function buildCurrent({ withBg = true } = {}) {
         backgroundImage: bg,
     });
     result = S.mode === 'geographic' ? buildGeographic(entries, ctx, opts) : buildMetro(entries, ctx, opts);
+    // buildMetro is stubbed: keep its SVG, but give the result the canonical stops
+    // of the current entries so the stop list and manual marks work without a solver.
+    if (S.mode === 'metro' && result && !(result.nodes && result.nodes.length)) {
+        result.nodes = metroCanonicalNodes(entries);
+    }
     return { result, entries, ctx };
 }
 function setStatus(text, isError = false) {
@@ -725,6 +767,10 @@ function controlsHtml() {
           <option value="A3">A3</option>
           <option value="A4">A4</option>
         </select></div>
+      <div id="schemeGroupRow" class="scheme-field" style="display:none;">
+        <label><input type="checkbox" id="schemeGroupCheckToggle"> Check grouped stops (which stops share one canonical stop, and which do not)</label>
+        <div id="schemeGroupCheck" class="scheme-note"></div>
+      </div>
       <div id="schemeOsmRow" class="scheme-field" style="display:none;">
         <label><input type="checkbox" id="schemeOsmToggle"> OSM map background</label>
         <label><input type="checkbox" id="schemeOsmEmbed" checked> Embed OSM snapshot in downloaded SVG</label>
@@ -821,6 +867,50 @@ function allHiddenState() {
     if (hidden === 0) return { checked: false, indeterminate: false };
     if (hidden === nodes.length) return { checked: true, indeterminate: false };
     return { checked: false, indeterminate: true };
+}
+// Metro mode only: which stops share one canonical (cs_…) stop, and which
+// stand alone. Uses the full workspace stop database (buildCanonicalStops
+// clusters every stop in it), so an ungrouped stop is one whose canonical
+// stop has only itself as a member and which no explicit group claims.
+function renderGroupCheck() {
+    const host = document.getElementById('schemeGroupCheck');
+    if (!host) return;
+    if (!S.showGroupCheck || S.mode !== 'metro') { host.innerHTML = ''; return; }
+    try {
+        const canonical = buildCanonicalStops(metroPrepareWorkspace());
+        const explicit = new Set();
+        for (const g of state.stationGroups || []) for (const id of g.stopIds || []) explicit.add(String(id));
+        const nameOf = (id) => ((state.stopDatabase || {})[id] || {}).name || id;
+        const grouped = [];
+        const solo = [];
+        for (const c of canonical.stops || []) {
+            if (c.waypoint) continue;
+            if (c.members.length > 1 || c.explicitGroup) {
+                grouped.push({
+                    id: c.id,
+                    label: c.label || c.members.map(nameOf).join(' / '),
+                    source: c.explicitGroup ? 'explicit group' : 'auto-cluster',
+                    members: c.members.map((id) => `${nameOf(id)} (${id})`),
+                });
+            } else if (c.members.length === 1) {
+                solo.push(`${nameOf(c.members[0])} (${c.members[0]}) → ${c.id}`);
+            }
+        }
+        grouped.sort((a, b) => String(a.label).localeCompare(String(b.label)));
+        solo.sort();
+        const groupHtml = grouped.length
+            ? grouped.map((g) => `<div><b>${esc(g.label)}</b> <span style="opacity:.7">[${esc(g.id)} · ${esc(g.source)}]</span><br>${g.members.map(esc).join('<br>')}</div>`).join('')
+            : '<div>No stops are grouped into a shared canonical stop.</div>';
+        const soloHtml = solo.length ? solo.map(esc).join('<br>') : '<div>None.</div>';
+        const explicitCount = (state.stationGroups || []).length;
+        const unmergedCount = (state.unmergedStops || []).length;
+        host.innerHTML = `<div style="max-height:240px; overflow:auto; border:1px solid #dee2e6; border-radius:6px; padding:8px; margin-top:6px;">
+          <div><b>Grouped</b> (${grouped.length} canonical stops from ${explicitCount} explicit group${explicitCount === 1 ? '' : 's'}; ${unmergedCount} stop${unmergedCount === 1 ? '' : 's'} marked unmerged):</div>${groupHtml}
+          <div style="margin-top:8px;"><b>Not grouped — each is its own canonical stop</b> (${solo.length}):</div>${soloHtml}
+        </div>`;
+    } catch (e) {
+        host.textContent = `Grouped-stop check unavailable: ${e.message || e}`;
+    }
 }
 function renderStopList() {
     const host = document.getElementById('schemeStopList');

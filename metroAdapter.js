@@ -1,8 +1,10 @@
 // metroAdapter.js — workspace <-> canonical Metro GeoJSON.
 //
-// Pure functions, no DOM. The GeoJSON seam is [lon, lat]; the workspace stores
-// [lat, lon]. Canonical stop IDs are derived from the sorted member stop IDs so
-// they stay stable across reloads, reorderings and array layouts.
+// Pure functions, no DOM. The GeoJSON seam is [lon, lat]; the workspace now
+// stores segment paths in that same [lon, lat] order (v29 coordinate fix),
+// so no flip happens at this seam. Canonical stop IDs are derived from the
+// sorted member stop IDs so they stay stable across reloads, reorderings
+// and array layouts.
 
 export const AUTO_CLUSTER_MAX_DIST_M = 200;
 export const AUTO_CLUSTER_MAX_DIAMETER_M = 250;
@@ -89,20 +91,14 @@ function toIdSet(value) {
 function normalizeStationGroups(stationGroups) {
   const out = [];
   if (!stationGroups) return out;
+  // stationGroups are now always an array of { id, label, stopIds } objects.
+  // Old object-format groups are handled by the v29→v30 migration.
   if (Array.isArray(stationGroups)) {
     for (const g of stationGroups) {
       if (!g || typeof g !== 'object') continue;
       const ids = g.stopIds || g.members || g.stops || [];
       if (Array.isArray(ids) && ids.length) {
         out.push({ id: g.id ? String(g.id) : '', label: g.label !== undefined ? String(g.label) : '', stopIds: ids.map(String) });
-      }
-    }
-  } else if (typeof stationGroups === 'object') {
-    for (const [key, g] of Object.entries(stationGroups)) {
-      if (!g || typeof g !== 'object') continue;
-      const ids = g.stopIds || g.members || g.stops || [];
-      if (Array.isArray(ids) && ids.length) {
-        out.push({ id: key, label: g.label !== undefined ? String(g.label) : '', stopIds: ids.map(String) });
       }
     }
   }
@@ -129,7 +125,7 @@ export function getVisibleRoutes(workspace) {
         routeKey,
         id: `${opKey}||${routeKey}`,
         label: routeKey,
-        color: route.color || '#0d6efd',
+        color: route.color || '0d6efd',
         stopIds,
         route,
       });
@@ -365,6 +361,7 @@ function isOverrideEntry(entry) {
 }
 
 function candidatePaths(workspace, stopA, stopB) {
+  // stopA/stopB are now canonical IDs (cs_...), used directly as cache/override keys.
   const overrides = (workspace && workspace.segmentOverrides) || {};
   const cache = (workspace && workspace.segmentCache) || {};
   const keys = [`${stopA}||${stopB}`, `${stopB}||${stopA}`];
@@ -388,11 +385,12 @@ function candidatePaths(workspace, stopA, stopB) {
 }
 
 function toLonLatPolyline(path, start, end) {
-  const coords = path.map((p) => [Number(p[1]), Number(p[0])]);
+  // path is already [lon, lat] (GeoJSON order) from cache/overrides;
+  // no flip needed. Pin endpoints to canonical station coordinates.
   const first = [start.lon, start.lat];
   const last = [end.lon, end.lat];
-  if (coords.length < 2) return [first, last];
-  // Pin endpoints to canonical station coordinates so topology stays connected.
+  if (path.length < 2) return [first, last];
+  const coords = [...path];
   coords[0] = first;
   coords[coords.length - 1] = last;
   return coords;
@@ -474,9 +472,9 @@ function splitPolylineAtStops(coords, fromStop, toStop, stops, thresholdM) {
   return result;
 }
 
+// v30: normalizeLoomColor is a no-op; colors are stored as-is (without mandatory # prefix).
 export function normalizeLoomColor(color) {
-  const s = String(color || '#0d6efd').trim();
-  return s.startsWith('#') ? s.slice(1) : s;
+  return String(color || '#0d6efd').trim();
 }
 
 /**
@@ -505,6 +503,7 @@ export function workspaceToLoomGeoJSON(workspace, options = {}) {
         oneWay: !!s.oneWay,
         throughService: !!s.throughService,
         routeIds: [...(s.routeIds || [])],
+        stopType: s.stopType || 'bus',
       },
     });
   }
@@ -536,10 +535,20 @@ export function workspaceToLoomGeoJSON(workspace, options = {}) {
 
   const routes = canonical.routes || getVisibleRoutes(workspace);
   for (const route of routes) {
+    const headwayMin = (() => {
+      const base = route.route?.service?.base;
+      if (base && base.headwayMin != null) return base.headwayMin;
+      const svc = route.route?.service;
+      if (svc && svc.headwayMin != null) return svc.headwayMin;
+      return null;
+    })();
+    const freq = headwayMin !== null ? 60 / headwayMin : null;
     const line = {
       id: route.id,
       label: route.label,
       color: normalizeLoomColor(route.color),
+      headwayMin,
+      frequency: freq,
     };
     const seq = [];
     for (const rawId of route.stopIds) {
@@ -552,10 +561,8 @@ export function workspaceToLoomGeoJSON(workspace, options = {}) {
       const fromStop = canonical.byId.get(seq[i]);
       const toStop = canonical.byId.get(seq[i + 1]);
       if (!fromStop || !toStop) continue;
-      // Segment path lookup uses the original member stop IDs (A before B).
-      const rawA = route.stopIds.find((rid) => canonical.stopToCanonical[rid] === fromStop.id);
-      const rawB = route.stopIds.find((rid) => canonical.stopToCanonical[rid] === toStop.id);
-      const path = candidatePaths(workspace, rawA || fromStop.members[0], rawB || toStop.members[0]);
+      // Segment cache keys are canonical IDs; lookup directly, no fragile mapping.
+      const path = candidatePaths(workspace, fromStop.id, toStop.id);
       const coords = path ? toLonLatPolyline(path, fromStop, toStop) : [[fromStop.lon, fromStop.lat], [toStop.lon, toStop.lat]];
       if (splitThreshold > 0) {
         const parts = splitPolylineAtStops(coords, fromStop, toStop, stops, splitThreshold);
@@ -565,23 +572,21 @@ export function workspaceToLoomGeoJSON(workspace, options = {}) {
       }
     }
   }
-
   for (const edge of edgeMap.values()) {
     edge.properties.lines.sort((a, b) => a.id.localeCompare(b.id));
     features.push(edge);
   }
-
   const cleanOptions = {};
   if (options && typeof options.gridSize === 'string') cleanOptions.gridSize = options.gridSize;
   if (options && typeof options.baseGraph === 'string') cleanOptions.baseGraph = options.baseGraph;
   if (options && Number.isFinite(Number(options.maxGridDist))) cleanOptions.maxGridDist = Number(options.maxGridDist);
-
   return {
     type: 'FeatureCollection',
     properties: Object.keys(cleanOptions).length ? { options: cleanOptions } : {},
     features,
   };
 }
+
 
 /**
  * Defensive metadata reattachment for LOOM output (the backend does this too).

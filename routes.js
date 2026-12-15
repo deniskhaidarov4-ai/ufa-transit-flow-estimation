@@ -46,7 +46,7 @@ window.openRouteSettings = function(op, rte) {
     if (state.isViewingShared) return;
     if (state.isWorkspaceLocked) return alert("Workspace is locked.");
     const route = state.operators[op].routes[rte];
-    document.getElementById('rs_name').value = rte; document.getElementById('rs_category').value = route.category || "current"; document.getElementById('rs_color').value = route.color || "#0d6efd";
+    document.getElementById('rs_name').value = rte; document.getElementById('rs_category').value = route.category || "current"; document.getElementById('rs_color').value = route.color || '0d6efd';
     const opSelect = document.getElementById('rs_operator'); opSelect.innerHTML = ""; for (let o in state.operators) { const opt = document.createElement('option'); opt.value = o; opt.innerText = o; if (o === op) opt.selected = true; opSelect.appendChild(opt); }
     document.getElementById('routeSettingsModal').classList.add('show'); window.currentSettingsContext = { op, rte };
 };
@@ -82,7 +82,7 @@ window.forkRoute = function(op, rte) {
         visible: true,
         creator: state.currentUserEmail || "",
         category: "proposed",
-        color: sourceRoute.color || "#0d6efd",
+        color: sourceRoute.color || '0d6efd',
         annualRidership: 0
     };
 
@@ -159,7 +159,7 @@ window.createNewRoute = function() {
         visible: true,
         creator: state.currentUserEmail || "",
         category: "current",
-        color: "#0d6efd",
+        color: '0d6efd',
         annualRidership: 0,
         // A new route opens on fleet-derived service with ONE bus (owner, 2026-02-20): the fleet
         // is the thing a depot knows, and the frequency is the answer. It can be changed in
