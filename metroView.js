@@ -60,6 +60,9 @@ export function renderMetro(container, geojson, options = {}) {
   const width = Math.max(320, container.clientWidth || options.width || 960);
   const height = Math.max(240, container.clientHeight || options.height || 640);
   const padding = 56;
+  const fontFamily = options.fontFamily || 'PT Sans';
+  const fontSize = options.fontSize != null ? String(options.fontSize) : '13';
+  const fontBold = options.bold ? 'bold' : 'normal';
 
   let minLon = Infinity, maxLon = -Infinity, minLat = Infinity, maxLat = -Infinity;
   const extend = (lon, lat) => {
@@ -227,6 +230,7 @@ export function renderMetro(container, geojson, options = {}) {
       text.setAttribute('x', (coord.x + 9).toFixed(2));
       text.setAttribute('y', (coord.y + 4).toFixed(2));
       text.setAttribute('class', 'metro-label');
+      text.setAttribute('style', 'font-family:' + fontFamily + '; font-size:' + fontSize + '; font-weight:' + fontBold + ';');
       text.textContent = name;
       labelLayer.appendChild(text);
     }
