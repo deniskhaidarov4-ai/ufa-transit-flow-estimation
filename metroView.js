@@ -216,7 +216,7 @@ export function renderMetro(container, geojson, options = {}) {
     circle.classList.add('metro-stop');
     if (p.bidirectional) circle.classList.add('is-bidirectional');
     circle.dataset.stopId = id;
-    const name = p.station_label || p.label || (waypoint ? '' : id);
+    const name = p.station_label || p.label || 'Stop';
     const routeTexts = stopRouteLabels(geojson, id);
     const members = Array.isArray(p.members) ? p.members : [];
     const html = `<div class="metro-tip-title">${escapeText(waypoint ? 'Waypoint' : name || 'Stop')}</div>` +
