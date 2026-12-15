@@ -240,7 +240,7 @@ export function renderMetro(container, geojson, options = {}) {
       const weight = rm.highlight ? '700' : '';
       const style = 'font-family:' + fontFamily + '; font-size:' + fontSize + '; font-weight:' + fontBold + weight + ';';
       text.setAttribute('style', style);
-      if (rot) text.setAttribute('transform', 'rotate(' + rot + ')');
+      if (rot) { const cx = text.getAttribute("x"); const cy = text.getAttribute("y"); text.setAttribute("transform", "rotate(" + rot + " " + cx + " " + cy + ")"; }
       // tag text overrides the stop name
       text.textContent = rm.tag || name;
       // hide label if marked
