@@ -24,7 +24,7 @@ function blankWorkspacePayload(name, currentUserEmail) {
         operators: {
             "Default Operator": {
                 visible: true,
-                routes: { "Route 1": { stopRefs: [], visible: true, creator: currentUserEmail || "", category: "current", color: "#0d6efd", annualRidership: 0 } }
+                routes: { "Route 1": { stopRefs: [], visible: true, creator: currentUserEmail || "", category: "current", color: '0d6efd', annualRidership: 0 } }
             }
         },
         stopDatabase: {},

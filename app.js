@@ -426,18 +426,21 @@ document.getElementById('applyRouteSettingsBtn')?.addEventListener('click', () =
     const newName = document.getElementById('rs_name').value.trim();
     const newCategory = document.getElementById('rs_category').value;
     const newOperator = document.getElementById('rs_operator').value;
-    const newColor = document.getElementById('rs_color').value;
+        const newColor = document.getElementById('rs_color').value;
+    // Strip # prefix so route.color is stored without it (Task 4).
+    const cleanColor = newColor.replace(/^#/, '');
     if (!newName) { alert("Route name cannot be empty."); return; }
     if (!state.operators[newOperator]) { alert("Target operator no longer exists."); return; }
     const nameChanged = newName !== rte;
     const opChanged = newOperator !== op;
     if (nameChanged || opChanged) {
         if (state.operators[newOperator]?.routes[newName]) {
-            alert("A route with that name already exists in the target operator."); return;
+            alert("A route with that name already exists in the target operator.");
+            return;
         }
     }
     const route = state.operators[op].routes[rte];
-    route.category = newCategory; route.color = newColor;
+    route.category = newCategory; route.color = cleanColor;
 
     const oldKey = `${op}||${rte}`;
     const newKey = `${newOperator}||${newName}`;

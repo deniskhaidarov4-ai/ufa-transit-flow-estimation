@@ -924,7 +924,7 @@ export function drawAllRoutes() {
                 : [];
             const activeIdSet = new Set(activeRefs.map(r => r.id));
             const activeRouteColor = (state.activeOperatorName && state.activeRouteName)
-                ? (state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.color || "#0d6efd")
+                ? ('#' + String(state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.color || '0d6efd').replace(/^#/, ''))
                 : "#ffffff";
             for (let id in state.stopDatabase) {
                 const s = state.stopDatabase[id];
@@ -942,7 +942,7 @@ export function drawAllRoutes() {
             if (state.activeRouteName && state.activeOperatorName) {
                 const routeRefs = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.stopRefs;
                 if (routeRefs) {
-                    const routeColor = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.color || "#0d6efd";
+                    const routeColor = '#' + String(state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.color || '0d6efd').replace(/^#/, '');
                     routeRefs.forEach(ref => {
                         const s = state.stopDatabase[ref.id];
                         if (s && !s.isWaypoint && !isNaN(s.lat) && !isNaN(s.lon)) {
@@ -1128,7 +1128,7 @@ export function drawAllRoutes() {
                 if (!state.routeLayerGroups[key]) continue;
                 state.routeLayerGroups[key].clearLayers();
                 const isActive = (op === state.activeOperatorName && rte === state.activeRouteName);
-                const routeColor = routes[rte].color || "#0d6efd";
+                const routeColor = '#' + String(routes[rte].color || '0d6efd').replace(/^#/, '');
                 const isProposed = routes[rte].category === "proposed";
                 const weight = isActive ? 8 : 4;
                 const od = computeRouteOD(op, rte);

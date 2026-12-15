@@ -433,7 +433,7 @@ function legendItems(entries, ctx, stripParen = false) {
         } else if (Array.isArray(e.refs) && e.refs.length > 1) {
             dest = ` → ${nm(e.refs[e.refs.length - 1].id)}`;
         }
-        return { routeKey: e.key, label: `${e.name || e.key}${dest}`, color: e.color || '#0d6efd', destination: dest.replace(/^ → /, '') };
+        return { routeKey: e.key, label: `${e.name || e.key}${dest}`, color: e.color ? String(e.color) : '#0d6efd', destination: dest.replace(/^ → /, '') };
     });
 }
 function legendSvg(items, o, topY, width) {
@@ -625,7 +625,7 @@ export function buildThermometer(entry, ctx, options = {}) {
         for (let i = 1; i < nodes.length; i++) segments.push({ routeKey: entry.key, x1: nodes[i - 1].x, y1: nodes[i - 1].y, x2: nodes[i].x, y2: nodes[i].y, linkIndex: i - 1 });
     }
     const linePts = nodes.map((n) => `${num(n.x)},${num(n.y)}`).join(' ');
-    let routesSvg = `<polyline points="${linePts}" fill="none" stroke="${esc(entry.color || '#0d6efd')}" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>`;
+    let routesSvg = `<polyline points="${linePts}" fill="none" stroke="${esc(entry.color && String(entry.color).startsWith('#') ? entry.color : '#' + String(entry.color || '0d6efd').replace(/^#/, ''))}" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>`;
     let marks = '';
     if (o.showSegmentLabels && !o.collapse) {
         intervalLinks.forEach((l, i) => {
@@ -808,7 +808,7 @@ function routePillsSvg(n, routeKeys, list, pillH, fontPx) {
     entries.forEach((e, i) => {
         const w = widths[i];
         const text = String(e.name || '');
-        s += `<g class="route-pill"><rect x="${num(x)}" y="${num(n.y + 14)}" width="${num(w)}" height="${num(pillH)}" rx="4" fill="${esc(e.color || '#0d6efd')}"/><text x="${num(x + w / 2)}" y="${num(n.y + 14 + pillH * 0.72)}" text-anchor="middle" font-size="${num(fontPx)}" fill="#fff" font-weight="700">${esc(text)}</text></g>`;
+        s += `<g class="route-pill"><rect x="${num(x)}" y="${num(n.y + 14)}" width="${num(w)}" height="${num(pillH)}" rx="4" fill="${esc(e.color && String(e.color).startsWith('#') ? e.color : '#' + String(e.color || '0d6efd').replace(/^#/, ''))}"/><text x="${num(x + w / 2)}" y="${num(n.y + 14 + pillH * 0.72)}" text-anchor="middle" font-size="${num(fontPx)}" fill="#fff" font-weight="700">${esc(text)}</text></g>`;
         x += w + gap;
     });
     return s;
@@ -846,7 +846,7 @@ function addEndPills(placements, nodes, list, o) {
         n.endRoutes.forEach((e, i) => {
             const w = widths[i];
             const top = p.y - pillH + pillFs * 0.28;
-            s += `<rect class="route-pill" x="${num(x)}" y="${num(top)}" width="${num(w)}" height="${num(pillH)}" rx="${num(pillH / 2)}" fill="${esc(e.color || '#0d6efd')}"/>`
+            s += `<rect class="route-pill" x="${num(x)}" y="${num(top)}" width="${num(w)}" height="${num(pillH)}" rx="${num(pillH / 2)}" fill="${esc(e.color && String(e.color).startsWith('#') ? e.color : '#' + String(e.color || '0d6efd').replace(/^#/, ''))}"/>`
                 + `<text x="${num(x + w / 2)}" y="${num(top + pillH * 0.74)}" text-anchor="middle" font-size="${num(pillFs)}" fill="#fff" font-weight="700" ${fontFamilyAttr(o)}>${esc(e.name || e.key)}</text>`;
             x += w + gap;
         });
@@ -1013,11 +1013,11 @@ export function buildGeographic(entries, ctx, options = {}) {
         }
         if (pts.length >= 2) {
             const d = pts.map((p, i) => `${i ? 'L' : 'M'}${num(p.x)},${num(p.y)}`).join(' ');
-            routesSvg += `<path d="${d}" fill="none" stroke="${esc(entry.color || '#0d6efd')}" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round"/>`;
+            routesSvg += `<path d="${d}" fill="none" stroke="${esc(entry.color && String(entry.color).startsWith('#') ? entry.color : '#' + String(entry.color || '0d6efd').replace(/^#/, ''))}" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round"/>`;
         }
     }
     {
-        const colorOf = (rk) => (list.find((e) => e.key === rk) || {}).color || '#0d6efd';
+        const colorOf = (rk) => { const c = (list.find((e) => e.key === rk) || {}).color; return c ? (String(c).startsWith('#') ? c : '#' + String(c).replace(/^#/, '')) : '#0d6efd'; };
         const seenRuns = new Set();
         const runsWithPts = [];
         for (const s of seqsRaw) {
@@ -1045,7 +1045,7 @@ export function buildGeographic(entries, ctx, options = {}) {
         const tip = { x: sg.midX + Math.cos(a) * s, y: sg.midY + Math.sin(a) * s };
         const l = { x: sg.midX + Math.cos(a + 2.7) * s * 0.75, y: sg.midY + Math.sin(a + 2.7) * s * 0.75 };
         const r = { x: sg.midX + Math.cos(a - 2.7) * s * 0.75, y: sg.midY + Math.sin(a - 2.7) * s * 0.75 };
-        const col = (list.find((e) => e.key === sg.routeKey) || {}).color || '#0d6efd';
+        const _c = (list.find((e) => e.key === sg.routeKey) || {}).color; const col = _c ? (String(_c).startsWith('#') ? _c : '#' + String(_c).replace(/^#/, '')) : '#0d6efd';
         arrows += `<polygon points="${num(tip.x)},${num(tip.y)} ${num(l.x)},${num(l.y)} ${num(r.x)},${num(r.y)}" fill="${esc(col)}"/>`;
     }
     const nodes = [...nodeMap.values()].map((n) => {

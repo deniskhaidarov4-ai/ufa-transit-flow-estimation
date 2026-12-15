@@ -708,7 +708,7 @@ export async function loadWorkspaceList() {
 
         if (state.allMyWorkspaces.length === 0 && !workspaceUrlId && state.currentUserEmail) {
             const newId = 'ws_' + Math.random().toString(36).substr(2, 9) + Date.now().toString(36);
-            const defaultOperators = { "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, creator: state.currentUserEmail || "", category: "current", color: "#0d6efd", annualRidership: 0 } } } };
+            const defaultOperators = { "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, creator: state.currentUserEmail || "", category: "current", color: '0d6efd', annualRidership: 0 } } } };
             const initialData = JSON.stringify({ schemaVersion: SCHEMA_VERSION, workspaceName: "My First Workspace", operators: defaultOperators, stopDatabase: {}, segmentCache: {}, inventoryMode: false });
             await setDoc(doc(db, "workspaces", newId), { ownerId: state.currentUserId, editors: [], name: "My First Workspace", data: await encodeWorkspaceData(initialData, SCHEMA_VERSION) });
             state.allMyWorkspaces.push({ id: newId, name: "My First Workspace", role: 'owner' });

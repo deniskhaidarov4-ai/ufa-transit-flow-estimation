@@ -23,7 +23,7 @@ import { renderMetro } from './metroView.js';
 import { snapOctilinear } from './octilinearSnap.js';
 
 const FONTS = ['PT Sans', 'Golos Text', 'Manrope', 'Roboto', 'Segoe UI', 'Arial', 'Bahnschrift'];
-const PALETTE = ['#0d6efd', '#e03131', '#2b8a3e', '#f08c00', '#7048e8', '#0ca678', '#d6336c', '#1971c2', '#e8590c', '#5f3dc4'];
+const PALETTE = ['0d6efd', 'e03131', '2b8a3e', 'f08c00', '7048e8', '0ca678', 'd6336c', '1971c2', 'e8590c', '5f3dc4'];
 
 const S = {
     mode: 'thermometer',
@@ -74,7 +74,7 @@ function allRouteRows() {
             const key = `${op}||${name}`;
             rows.push({
                 key, op, name, route,
-                color: S.colors[key] || route.color || PALETTE[idx % PALETTE.length],
+                color: String(S.colors[key] || route.color || PALETTE[idx % PALETTE.length]).replace(/^#/, ''),
             });
             idx++;
         }
@@ -157,7 +157,7 @@ function metroPrepareWorkspace() {
         if (!operators[opKey]) operators[opKey] = { visible: true, routes: {} };
         operators[opKey].routes[routeKey] = {
             visible: true,
-            color: S.colors[key] || route.color || '0d6efd',
+            color: String(S.colors[key] || route.color || '0d6efd').replace(/^#/, ''),
             stopRefs: (route.stopRefs || []).map((r) => (typeof r === 'string' ? { id: r } : { id: String(r.id) })),
         };
     }
@@ -452,7 +452,7 @@ function wireEvents() {
             if (t.checked) S.checked.add(t.dataset.schemeRoute); else S.checked.delete(t.dataset.schemeRoute);
             S.view = null; render();
         } else if (t.dataset?.schemeColor) {
-            S.colors[t.dataset.schemeColor] = t.value; render();
+            S.colors[t.dataset.schemeColor] = t.value.replace(/^#/, ''); render();
         } else if (t.id === 'schemeDownloadSvg') {
             downloadSvg();
         } else if (t.id === 'schemeDownloadPng') {
@@ -481,7 +481,7 @@ function wireEvents() {
             if (v) v.textContent = String(S.firstN);
             if (S.firstNEnabled) { autoSelectFromStop(); S.view = null; render(); }
         } else if (t.dataset?.schemeColor) {
-            S.colors[t.dataset.schemeColor] = t.value;
+            S.colors[t.dataset.schemeColor] = t.value.replace(/^#/, '');
         }
     });
     controls?.addEventListener('click', (e) => {
@@ -819,7 +819,7 @@ function renderRouteChecklists() {
       <div class="scheme-route-row">
         <label style="flex:1 1 auto;"><input type="checkbox" data-scheme-route="${esc(r.key)}"${S.checked.has(r.key) ? ' checked' : ''}> ${esc(r.op)} · <b>${esc(r.name)}</b></label>
         ${destByKey[r.key] ? `<span class="scheme-dest">→ ${esc(destByKey[r.key])}</span>` : ''}
-        <input type="color" data-scheme-color="${esc(r.key)}" value="${esc(r.color)}" aria-label="Route colour ${esc(r.name)}">
+        <input type="color" data-scheme-color="${esc(r.key)}" value="#${esc(String(r.color).replace(/^#/, ''))}" aria-label="Route colour ${esc(r.name)}">
       </div>`).join('') || '<div class="scheme-note">No routes match.</div>';
     for (const id of ['schemeRouteList', 'schemeRouteListB']) {
         const el = document.getElementById(id);

@@ -233,7 +233,7 @@ function blankPayload(name) {
                 routes: {
                     "Route 1": {
                         stopRefs: [], visible: true, creator: DEV_EMAIL,
-                        category: 'current', color: '#0d6efd', annualRidership: 0
+                        category: 'current', color: '0d6efd', annualRidership: 0
                     }
                 }
             }

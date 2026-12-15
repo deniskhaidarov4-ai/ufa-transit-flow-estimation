@@ -46,7 +46,7 @@ window.openRouteSettings = function(op, rte) {
     if (state.isViewingShared) return;
     if (state.isWorkspaceLocked) return alert("Workspace is locked.");
     const route = state.operators[op].routes[rte];
-    document.getElementById('rs_name').value = rte; document.getElementById('rs_category').value = route.category || "current"; document.getElementById('rs_color').value = route.color || '0d6efd';
+    document.getElementById('rs_name').value = rte; document.getElementById('rs_category').value = route.category || "current"; document.getElementById('rs_color').value = '#' + String(route.color || '0d6efd').replace(/^#/, '');
     const opSelect = document.getElementById('rs_operator'); opSelect.innerHTML = ""; for (let o in state.operators) { const opt = document.createElement('option'); opt.value = o; opt.innerText = o; if (o === op) opt.selected = true; opSelect.appendChild(opt); }
     document.getElementById('routeSettingsModal').classList.add('show'); window.currentSettingsContext = { op, rte };
 };
@@ -82,7 +82,7 @@ window.forkRoute = function(op, rte) {
         visible: true,
         creator: state.currentUserEmail || "",
         category: "proposed",
-        color: sourceRoute.color || '0d6efd',
+        color: String(sourceRoute.color || '0d6efd').replace(/^#/, ''),
         annualRidership: 0
     };
 
@@ -196,7 +196,7 @@ window.createNewOperator = function() {
                 visible: true,
                 creator: state.currentUserEmail || "",
                 category: "current",
-                color: "#0d6efd",
+                color: '0d6efd',
                 annualRidership: 0
             }
         }

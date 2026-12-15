@@ -10,6 +10,23 @@ export const AUTO_CLUSTER_MAX_DIST_M = 200;
 export const AUTO_CLUSTER_MAX_DIAMETER_M = 250;
 export const SEGMENT_SPLIT_THRESHOLD_M = 30;
 
+import { normalizeService, serviceStats } from './serviceSchedule.js';
+
+// Headway/frequency for LOOM layout weighting (Task 5). Reuses the one service
+// expansion: headway modes use their (band-aware) mean headway, timetables and
+// duties use the mean gap between departures. fleet/basic need a cycle time
+// this adapter does not have, so they stay null rather than a fabricated value.
+function loomServiceStats(service) {
+  const raw = service && service.base ? service.base : service;
+  if (!raw || typeof raw !== 'object') return { headwayMin: null, frequency: null };
+  const svc = normalizeService(raw);
+  if (svc.mode === 'fleet' || svc.mode === 'basic') return { headwayMin: null, frequency: null };
+  const stats = serviceStats(svc);
+  const headwayMin = Number.isFinite(stats.meanHeadway) && stats.meanHeadway > 0 ? stats.meanHeadway : null;
+  return { headwayMin, frequency: headwayMin !== null ? 60 / headwayMin : null };
+}
+
+
 const DIRECTIONAL_SUFFIX_RE = /\s*\((нечётная|нечетная|чётная|четная|в город|из города|в центр|из центра|обратно|туда|оттуда)\)\s*$/iu;
 
 export function normalizeStopName(name) {
@@ -146,6 +163,9 @@ function canonicalStopFromMembers(id, members, { label, waypoint = false, explic
     waypoint,
     members: members.map((m) => m.id).sort(),
     explicitGroup,
+    stopType: members.some((m) => (m.stopType || 'bus') === 'tram')
+      ? (members.every((m) => (m.stopType || 'bus') === 'tram') ? 'tram' : 'mixed')
+      : 'bus',
     groupId: explicitGroup ? (id) : null,
     memberDetails: members.map((m) => ({
       id: m.id,
@@ -474,7 +494,7 @@ function splitPolylineAtStops(coords, fromStop, toStop, stops, thresholdM) {
 
 // v30: normalizeLoomColor is a no-op; colors are stored as-is (without mandatory # prefix).
 export function normalizeLoomColor(color) {
-  return String(color || '#0d6efd').trim();
+  return String(color || '0d6efd').trim();
 }
 
 /**
@@ -535,14 +555,7 @@ export function workspaceToLoomGeoJSON(workspace, options = {}) {
 
   const routes = canonical.routes || getVisibleRoutes(workspace);
   for (const route of routes) {
-    const headwayMin = (() => {
-      const base = route.route?.service?.base;
-      if (base && base.headwayMin != null) return base.headwayMin;
-      const svc = route.route?.service;
-      if (svc && svc.headwayMin != null) return svc.headwayMin;
-      return null;
-    })();
-    const freq = headwayMin !== null ? 60 / headwayMin : null;
+    const { headwayMin, frequency: freq } = loomServiceStats(route.route?.service);
     const line = {
       id: route.id,
       label: route.label,

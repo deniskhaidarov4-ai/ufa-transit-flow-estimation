@@ -111,7 +111,7 @@
             {
               "id": "Op||R1",
               "label": "R1",
-              "color": "#e11a2a",
+              "color": "e11a2a",
               "headwayMin": null,
               "frequency": null
             }
@@ -141,7 +141,7 @@
             {
               "id": "Op||R1",
               "label": "R1",
-              "color": "#e11a2a",
+              "color": "e11a2a",
               "headwayMin": null,
               "frequency": null
             }

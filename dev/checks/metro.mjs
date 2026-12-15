@@ -40,7 +40,7 @@ const SAMPLE_WS = {
         b: mk('Центральный рынок', 54.7420, 55.9650),
         c: mk('Парк', 54.7500, 55.9400),
     },
-    operators: { Op: { visible: true, routes: { R1: { visible: true, color: '#e11a2a', stopRefs: [{ id: 'a1' }, { id: 'b' }, { id: 'c' }] } } } },
+    operators: { Op: { visible: true, routes: { R1: { visible: true, color: 'e11a2a', stopRefs: [{ id: 'a1' }, { id: 'b' }, { id: 'c' }] } } } },
     segmentCache: {}, segmentOverrides: {}, stationGroups: [], unmergedStops: [],
 };
 
