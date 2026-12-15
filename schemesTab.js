@@ -17,6 +17,10 @@ const esc = escapeHtml;
 import {
     buildThermometer, buildGeographic, buildMetro, legsForStop, osmTilePlan,
 } from './routeSchematic.js';
+import { workspaceToLoomGeoJSON } from './metroAdapter.js';
+import { getMetroRouter, isFatalRequestError, CONTRACT_VERSION } from './metroBackend.js';
+import { renderMetro } from './metroView.js';
+import { snapOctilinear } from './octilinearSnap.js';
 
 const FONTS = ['PT Sans', 'Golos Text', 'Manrope', 'Roboto', 'Segoe UI', 'Arial', 'Bahnschrift'];
 const PALETTE = ['#0d6efd', '#e03131', '#2b8a3e', '#f08c00', '#7048e8', '#0ca678', '#d6336c', '#1971c2', '#e8590c', '#5f3dc4'];
@@ -37,7 +41,8 @@ const S = {
     bold: false,
     labelRotation: 60,
     stripParen: false,
-    collapse: false,
+    collapse: true,
+    sheetSize: 'A2',
     showBadges: { se: true, relief: true },
     showMarks: { ends: true, ticks: true, interchange: true },
     corridorStyle: 'lanes',       // 'lanes' (one band per route) | 'candy' (striped line)
@@ -49,6 +54,11 @@ const S = {
     view: null,                      // {x,y,w,h} viewBox
     lastResult: null,
     lastEntries: null,
+    metroGeojson: null,
+    metroKey: null,
+    metroPendingKey: null,
+    metroLoading: false,
+    metroError: null,
     renderSeq: 0,
     mounted: false,
 };
@@ -122,224 +132,73 @@ function buildCtx() {
 function effectiveFont() {
     return (S.fontCustom || '').trim() || S.fontFamily;
 }
-function builderOptions(extra = {}) {
+// ---------------------------------------------------------------------------
+// Metro backend rendering helpers
+// ---------------------------------------------------------------------------
+function metroInputKey(entries) {
+    // A stable key for caching the backend result (checked route keys).
+    const checked = [...entries].sort((a, b) => a.key.localeCompare(b.key));
+    const parts = checked.map((e) => `${e.key}:${e.color}`);
+    return parts.join('|');
+}
+function metroCurrentKey() {
+    return [...S.checked].sort().map((k) => `${k}:${S.colors[k] || ''}`).join('|');
+}
+function metroPrepareWorkspace() {
+    const operators = {};
+    for (const key of [...S.checked].sort()) {
+        const sep = key.indexOf('||');
+        if (sep < 0) continue;
+        const opKey = key.slice(0, sep);
+        const routeKey = key.slice(sep + 2);
+        const route = (((state.operators || {})[opKey] || {}).routes || {})[routeKey];
+        if (!route) continue;
+        if (!operators[opKey]) operators[opKey] = { visible: true, routes: {} };
+        operators[opKey].routes[routeKey] = {
+            visible: true,
+            color: S.colors[key] || route.color || '#0d6efd',
+            stopRefs: (route.stopRefs || []).map((r) => (typeof r === 'string' ? { id: r } : { id: String(r.id) })),
+        };
+    }
     return {
-        title: '',
-        fontFamily: effectiveFont(),
-        fontSize: S.fontSize,
-        bold: S.bold,
-        labelRotation: S.labelRotation,
-        stripParen: S.mode === 'metro' ? false : S.stripParen,
-        showBadges: { ...S.showBadges },
-        showMarks: { ...S.showMarks },
-        corridorStyle: S.corridorStyle,
-        manual: S.manual,
-        ...extra,
+        stopDatabase: state.stopDatabase || {},
+        operators,
+        segmentCache: state.segmentCache,
+        segmentOverrides: state.segmentOverrides,
+        stationGroups: state.stationGroups,
+        unmergedStops: state.unmergedStops,
     };
 }
-function buildCurrent({ withBg = true } = {}) {
-    const ctx = buildCtx();
-    const rows = allRouteRows();
-    const byKey = new Map(rows.map((r) => [r.key, r]));
-    let result = null;
-    let entries = [];
-    if (S.mode === 'thermometer') {
-        if (!S.thermoKey || !byKey.has(S.thermoKey)) {
-            const active = state.activeOperatorName && state.activeRouteName
-                ? `${state.activeOperatorName}||${state.activeRouteName}` : null;
-            S.thermoKey = (active && byKey.has(active)) ? active : (rows[0] ? rows[0].key : null);
-        }
-        if (!S.thermoKey) return { result: null, entries: [], ctx };
-        const entry = buildEntry(byKey.get(S.thermoKey), ctx);
-        entries = [entry];
-        result = buildThermometer(entry, ctx, builderOptions({ collapse: S.collapse }));
-        return { result, entries, ctx };
+async function ensureMetroLayout() {
+    if (S.mode !== 'metro' || S.selMode !== 'routes' || !S.checked.size) return false;
+    const key = metroCurrentKey();
+    if (S.metroPendingKey === key) return false;
+    if (S.metroKey === key && S.metroGeojson) return false;
+    if (S.metroKey === key && S.metroError) return false;
+    S.metroPendingKey = key;
+    S.metroLoading = true;
+    const seq = S.renderSeq;
+    try {
+        const ws = metroPrepareWorkspace();
+        const result = await getMetroRouter().getMetroLayout(ws, { force: true });
+        if (metroCurrentKey() !== key || S.mode !== 'metro') return false;
+        S.metroGeojson = result.geojson;
+        S.metroKey = key;
+        S.metroError = null;
+        S.metroLoading = false;
+        S.metroPendingKey = null;
+        render();
+        return true;
+    } catch (e) {
+        if (metroCurrentKey() !== key) return false;
+        S.metroKey = key;
+        S.metroGeojson = null;
+        S.metroError = e;
+        S.metroLoading = false;
+        S.metroPendingKey = null;
+        render();
+        return true;
     }
-    entries = [...S.checked].filter((k) => byKey.has(k)).map((k) => buildEntry(byKey.get(k), ctx));
-    if (S.selMode === 'stop' && S.focalStopId) {
-        const all = rows.map((r) => buildEntry(r, ctx));
-        const legs = legsForStop(all, S.focalStopId, ctx, {
-            includeOpposite: S.includeOpposite,
-            firstN: S.firstNEnabled ? S.firstN : null,
-        });
-        const legMap = new Map();
-        for (const x of legs) {
-            if (!legMap.has(x.entry.key)) legMap.set(x.entry.key, []);
-            legMap.get(x.entry.key).push(x.leg);
-        }
-        entries = entries.map((e) => ({ ...e, slices: legMap.get(e.key) || [] })).filter((e) => e.slices.length);
-    }
-    if (!entries.length) return { result: null, entries, ctx };
-    const bg = withBg && S.mode === 'geographic' && S.osm && S.osmCache.dataUrl
-        ? { href: S.osmCache.dataUrl, x: 0, y: 0, width: 10, height: 10, opacity: 1 } : null;
-    const opts = builderOptions({
-        deLoop: S.mode === 'metro' && S.selMode !== 'stop',
-        hubStopId: S.mode === 'metro' && S.selMode === 'stop' ? S.focalStopId : null,
-        backgroundImage: bg,
-    });
-    result = S.mode === 'geographic' ? buildGeographic(entries, ctx, opts) : buildMetro(entries, ctx, opts);
-    return { result, entries, ctx };
-}
-function setStatus(text, isError = false) {
-    const el = document.getElementById('schemeStatus');
-    if (el) {
-        el.textContent = text || '';
-        el.className = isError ? 'scheme-osm-note' : 'scheme-note';
-    }
-}
-function controlsHtml() {
-    const fontOpts = FONTS.map((f) => `<option value="${esc(f)}"${f === S.fontFamily ? ' selected' : ''}>${esc(f)}</option>`).join('');
-    return `
-    <div class="scheme-field"><span class="scheme-field-label">Scheme type</span>
-      <select id="schemeModeSel" aria-label="Scheme type">
-        <option value="thermometer">Thermometer (single route)</option>
-        <option value="geographic">Geographic (real geometry)</option>
-        <option value="metro">Топологическая схема (45°/90°)</option>
-      </select></div>
-    <div id="schemeThermoRow" class="scheme-field"><span class="scheme-field-label">Route</span>
-      <select id="schemeThermoSel" aria-label="Thermometer route"></select>
-      <label><input type="checkbox" id="schemeCollapse"> Collapse same-place stops, line limited to end stops</label></div>
-    <div id="schemeGeoRow" style="display:none; flex-direction:column; gap:10px;">
-      <div class="scheme-field"><span class="scheme-field-label">Selection</span>
-        <select id="schemeSelModeSel" aria-label="Selection mode">
-          <option value="routes">Selected routes</option>
-          <option value="stop">Onward routes from a stop</option>
-        </select></div>
-      <div id="schemeRoutesBox">
-        <div class="scheme-field"><span class="scheme-field-label">Routes</span>
-          <input type="search" id="schemeRouteFilter" placeholder="Search routes…" aria-label="Search routes">
-          <div class="scheme-btn-row">
-            <button type="button" class="scenario-btn" id="schemeSelectAll">Select all</button>
-            <button type="button" class="scenario-btn" id="schemeClear">Clear</button>
-          </div>
-          <div id="schemeRouteList" class="scheme-checklist"></div>
-        </div>
-      </div>
-      <div id="schemeStopBox" style="display:none; flex-direction:column; gap:8px;">
-        <div class="scheme-field"><span class="scheme-field-label">Focal stop (exact platform)</span>
-          <input type="search" id="schemeStopFilter" placeholder="Search stops…" aria-label="Search stops">
-          <select id="schemeStopSel" aria-label="Focal stop" size="6"></select></div>
-        <label><input type="checkbox" id="schemeIncludeOpp"> Include opposite-side / same-Place stops</label>
-        <label><input type="checkbox" id="schemeFirstNToggle"> First N stops only</label>
-        <div class="scheme-field"><span class="scheme-field-label">N onward stops: <span id="schemeFirstNVal">${S.firstN}</span></span>
-          <input type="range" id="schemeFirstN" min="3" max="15" step="1" value="${S.firstN}" aria-label="Onward stops"></div>
-        <div class="scheme-note">Routes are auto-checked from the focal stop; uncheck or recolor any of them below.</div>
-        <div id="schemeRouteListB" class="scheme-checklist"></div>
-      </div>
-      <div id="schemeOsmRow" class="scheme-field" style="display:none;">
-        <label><input type="checkbox" id="schemeOsmToggle"> OSM map background</label>
-        <label><input type="checkbox" id="schemeOsmEmbed" checked> Embed OSM snapshot in downloaded SVG</label>
-        <div id="schemeOsmNote" class="scheme-note"></div>
-      </div>
-    </div>
-    <div class="scheme-field"><span class="scheme-field-label">Font</span>
-      <select id="schemeFontSel" aria-label="Font family">${fontOpts}</select>
-      <input type="text" id="schemeFontCustom" placeholder="Custom font name…" aria-label="Custom font">
-      <div class="scheme-field"><span class="scheme-field-label">Size: <span id="schemeFontSizeVal">${S.fontSize}</span></span>
-        <input type="range" id="schemeFontSize" min="9" max="28" step="1" value="${S.fontSize}" aria-label="Font size"></div>
-      <label><input type="checkbox" id="schemeBold"> Bold</label>
-      <div class="scheme-field"><span class="scheme-field-label">Label rotation: <span id="schemeLabelRotationVal">${S.labelRotation}°</span></span>
-        <input type="range" id="schemeLabelRotation" min="0" max="345" step="15" value="${S.labelRotation}" aria-label="Label rotation"></div>
-      <span id="schemeParenRow"><label><input type="checkbox" id="schemeStripParen"> Remove parenthetical text from stop names</label></span>
-    </div>
-    <div class="scheme-field"><span class="scheme-field-label">Marks</span>
-      <label><input type="checkbox" id="schemeBadgeSE" checked> S / E badges</label>
-      <label><input type="checkbox" id="schemeBadgeRelief" checked> Relief badges</label>
-      <label><input type="checkbox" id="schemeMarkEnds" checked> End-stop squares</label>
-      <label><input type="checkbox" id="schemeMarkTicks" checked> One-way stop triangles</label>
-      <label><input type="checkbox" id="schemeMarkInterchange" checked> Interchange marks &amp; route pills</label>
-      <label><input type="checkbox" id="schemeLaneCorridors"${S.corridorStyle === 'lanes' ? ' checked' : ''}> Shared corridors as parallel lanes</label>
-    </div>
-    <div class="scheme-field"><span class="scheme-field-label">Export</span>
-      <div class="scheme-btn-row">
-        <button type="button" class="scenario-btn is-primary" id="schemeDownloadSvg">Download .svg</button>
-        <button type="button" class="scenario-btn" id="schemeDownloadPng">Download .png</button>
-      </div>
-      <div id="schemeStatus" class="scheme-note"></div>
-      <div class="scheme-note">PNG renders with locally installed fonts. Manual marks (tag, label side, hide, highlight) are session-only in this version.</div>
-    </div>`;
-}
-function renderRouteChecklists() {
-    const filter = (document.getElementById('schemeRouteFilter')?.value || '').toLowerCase();
-    const rows = allRouteRows().filter((r) => !filter || r.name.toLowerCase().includes(filter) || r.key.toLowerCase().includes(filter));
-    let destByKey = {};
-    if (S.selMode === 'stop' && S.focalStopId && S.lastEntries) {
-        for (const e of S.lastEntries) {
-            if (e.slices && e.slices.length) {
-                destByKey[e.key] = [...new Set(e.slices.map((s) => s.destinationName))].join(', ');
-            }
-        }
-    }
-    const html = rows.map((r) => `
-      <div class="scheme-route-row">
-        <label style="flex:1 1 auto;"><input type="checkbox" data-scheme-route="${esc(r.key)}"${S.checked.has(r.key) ? ' checked' : ''}> ${esc(r.op)} · <b>${esc(r.name)}</b></label>
-        ${destByKey[r.key] ? `<span class="scheme-dest">→ ${esc(destByKey[r.key])}</span>` : ''}
-        <input type="color" data-scheme-color="${esc(r.key)}" value="${esc(r.color)}" aria-label="Route colour ${esc(r.name)}">
-      </div>`).join('') || '<div class="scheme-note">No routes match.</div>';
-    for (const id of ['schemeRouteList', 'schemeRouteListB']) {
-        const el = document.getElementById(id);
-        if (!el) continue;
-        if (id === 'schemeRouteListB' && S.selMode !== 'stop') { el.innerHTML = ''; continue; }
-        if (id === 'schemeRouteList' && S.selMode === 'stop') { el.innerHTML = ''; continue; }
-        el.innerHTML = html;
-    }
-}
-function renderStopOptions() {
-    const sel = document.getElementById('schemeStopSel');
-    if (!sel) return;
-    const q = (document.getElementById('schemeStopFilter')?.value || '').toLowerCase();
-    const stops = Object.entries(state.stopDatabase || {})
-        .filter(([, s]) => s && !s.isWaypoint)
-        .map(([id, s]) => ({ id, name: s.name || id }))
-        .filter((x) => !q || x.name.toLowerCase().includes(q))
-        .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
-    const keep = S.focalStopId;
-    sel.innerHTML = stops.slice(0, 400).map((x) => `<option value="${esc(x.id)}"${x.id === keep ? ' selected' : ''}>${esc(x.name)}</option>`).join('')
-        || '<option value="">— no stops —</option>';
-    if (keep && stops.some((x) => x.id === keep)) sel.value = keep;
-}
-function renderThermoOptions() {
-    const sel = document.getElementById('schemeThermoSel');
-    if (!sel) return;
-    const rows = allRouteRows();
-    if (!S.thermoKey && rows.length) {
-        const active = state.activeOperatorName && state.activeRouteName
-            ? `${state.activeOperatorName}||${state.activeRouteName}` : null;
-        S.thermoKey = rows.some((r) => r.key === active) ? active : rows[0].key;
-    }
-    sel.innerHTML = rows.map((r) => `<option value="${esc(r.key)}"${r.key === S.thermoKey ? ' selected' : ''}>${esc(r.op)} · ${esc(r.name)}</option>`).join('');
-    if (S.thermoKey) sel.value = S.thermoKey;
-}
-const SIDES = ['auto', 'right', 'left', 'above', 'below'];
-function renderStopList() {
-    const host = document.getElementById('schemeStopList');
-    if (!host) return;
-    const nodes = (S.lastResult && S.lastResult.nodes) || [];
-    if (!nodes.length) { host.innerHTML = '<div class="scheme-note">No stops in the current scheme.</div>'; return; }
-    host.innerHTML = nodes.map((n) => {
-        const m = S.manual[n.key] || {};
-        const sides = SIDES.map((s) => `<option value="${s}"${(m.side || 'auto') === s ? ' selected' : ''}>${s}</option>`).join('');
-        const rots = ['auto', ...Array.from({ length: 24 }, (_, k) => String(k * 15))];
-        const rotOpts = rots.map((r) => {
-            const v = m.rotation == null ? 'auto' : String(m.rotation);
-            return `<option value="${r}"${v === r ? ' selected' : ''}>${r === 'auto' ? 'auto°' : r + '°'}</option>`;
-        }).join('');
-        const sel = S.selectedNodeKey === n.key ? ' is-selected' : '';
-        return `<div class="scheme-stop-row${sel}" data-stop-row="${esc(n.key)}">
-          <label><input type="checkbox" data-manual="highlight" data-node-key="${esc(n.key)}"${m.highlight ? ' checked' : ''}> pin</label>
-          <b>${esc(n.label)}</b>
-          <input type="text" data-manual="tag" data-node-key="${esc(n.key)}" value="${esc(m.tag || '')}" placeholder="tag e.g. Ж/Д" style="width:90px;">
-          <select data-manual="side" data-node-key="${esc(n.key)}" aria-label="Label side">${sides}</select>
-          <select data-manual="rotation" data-node-key="${esc(n.key)}" aria-label="Label rotation" title="Label rotation">${rotOpts}</select>
-          <label><input type="checkbox" data-manual="hiddenLabel" data-node-key="${esc(n.key)}"${m.hiddenLabel ? ' checked' : ''}> hide label</label>
-          <button type="button" class="scenario-btn" data-manual="clear" data-node-key="${esc(n.key)}">Clear mark</button>
-        </div>`;
-    }).join('');
-}
-function applyView() {
-    const svg = document.querySelector('#schemePreview svg');
-    if (!svg || !S.view) return;
-    svg.setAttribute('viewBox', `${S.view.x} ${S.view.y} ${S.view.w} ${S.view.h}`);
 }
 function render() {
     const seq = ++S.renderSeq;
@@ -354,6 +213,29 @@ function render() {
         renderRouteChecklists();
         renderStopList();
         return;
+    }
+    // Metro backend path (routes mode only; stop mode + Geographic unchanged).
+    if (S.mode === 'metro' && S.selMode === 'routes') {
+        const curKey = metroCurrentKey();
+        if (S.metroGeojson && S.metroKey === curKey) {
+            const renderResult = renderMetro(host, S.metroGeojson);
+            if (renderResult) {
+                S.view = { x: 0, y: 0, w: renderResult.width, h: renderResult.height };
+                S._viewMode = S.mode;
+                applyView();
+            }
+            if (S.metroError) setStatus('');
+            renderRouteChecklists();
+            renderStopList();
+            return;
+        }
+        if (S.metroError && S.metroKey === curKey) {
+            setStatus(`Metro backend request rejected (${S.metroError.code || S.metroError.message || 'error'}); showing local layout.`, true);
+        } else if (entries.length) {
+            if (S.metroLoading) setStatus('Loading Metro layout\u2026');
+            void ensureMetroLayout();
+        }
+        // fall through to local buildMetro while loading / on fatal error
     }
     const hadView = S.view && S.mode === S._viewMode;
     host.innerHTML = result.svg;
@@ -431,10 +313,13 @@ function syncVisibility() {
     show('schemeRoutesBox', S.selMode === 'routes', false);
     show('schemeStopBox', S.selMode === 'stop', true);
     show('schemeOsmRow', mode === 'geographic', false);
+    show('schemeSheetRow', mode === 'geographic', false);
     const selMode = document.getElementById('schemeSelModeSel');
     if (selMode) selMode.value = S.selMode;
     const osmT = document.getElementById('schemeOsmToggle');
     if (osmT) osmT.checked = S.osm;
+    const sheetSel = document.getElementById('schemeSheetSel');
+    if (sheetSel) sheetSel.value = S.sheetSize;
     const collapseT = document.getElementById('schemeCollapse');
     if (collapseT) collapseT.checked = S.collapse;
     const osmE = document.getElementById('schemeOsmEmbed');
@@ -547,6 +432,8 @@ function wireEvents() {
             S.showMarks.interchange = t.checked; render();
         } else if (t.id === 'schemeLaneCorridors') {
             S.corridorStyle = t.checked ? 'lanes' : 'candy'; S.view = null; render();
+        } else if (t.id === 'schemeSheetSel') {
+            S.sheetSize = t.value; S.view = null; render();
         } else if (t.id === 'schemeOsmToggle') {
             S.osm = t.checked;
             if (!S.osm) { render(); }
@@ -601,6 +488,19 @@ function wireEvents() {
     });
     stopList?.addEventListener('change', (e) => {
         const t = e.target;
+        if (t.id === 'schemeHideAll') {
+            const want = !!t.checked;
+            const nodes = (S.lastResult && S.lastResult.nodes) || [];
+            for (const n of nodes) {
+                const cur = { ...(S.manual[n.key] || {}) };
+                S.manual[n.key] = { ...cur, hiddenLabel: want };
+                if (!want && !cur.tag && (!cur.side || cur.side === 'auto') && cur.rotation == null && !cur.highlight) {
+                    delete S.manual[n.key];
+                }
+            }
+            render();
+            return;
+        }
         const key = t.dataset?.nodeKey;
         if (!key) return;
         const kind = t.dataset.manual;
@@ -711,4 +611,252 @@ if (typeof window !== 'undefined') {
     window.__schemesDebug = { state: S, render, mountSchemesTab };
 }
 
-
+function builderOptions(extra = {}) {
+    return {
+        title: '',
+        fontFamily: effectiveFont(),
+        fontSize: S.fontSize,
+        bold: S.bold,
+        labelRotation: S.labelRotation,
+        stripParen: S.mode === 'metro' ? false : S.stripParen,
+        showBadges: { ...S.showBadges },
+        showMarks: { ...S.showMarks },
+        corridorStyle: S.corridorStyle,
+        sheetSize: S.sheetSize,
+        manual: S.manual,
+        ...extra,
+    };
+}
+function buildCurrent({ withBg = true } = {}) {
+    const ctx = buildCtx();
+    const rows = allRouteRows();
+    const byKey = new Map(rows.map((r) => [r.key, r]));
+    let result = null;
+    let entries = [];
+    if (S.mode === 'thermometer') {
+        if (!S.thermoKey || !byKey.has(S.thermoKey)) {
+            const active = state.activeOperatorName && state.activeRouteName
+                ? `${state.activeOperatorName}||${state.activeRouteName}` : null;
+            S.thermoKey = (active && byKey.has(active)) ? active : (rows[0] ? rows[0].key : null);
+        }
+        if (!S.thermoKey) return { result: null, entries: [], ctx };
+        const entry = buildEntry(byKey.get(S.thermoKey), ctx);
+        entries = [entry];
+        result = buildThermometer(entry, ctx, builderOptions({ collapse: S.collapse }));
+        return { result, entries, ctx };
+    }
+    entries = [...S.checked].filter((k) => byKey.has(k)).map((k) => buildEntry(byKey.get(k), ctx));
+    if (S.selMode === 'stop' && S.focalStopId) {
+        const all = rows.map((r) => buildEntry(r, ctx));
+        const legs = legsForStop(all, S.focalStopId, ctx, {
+            includeOpposite: S.includeOpposite,
+            firstN: S.firstNEnabled ? S.firstN : null,
+        });
+        const legMap = new Map();
+        for (const x of legs) {
+            if (!legMap.has(x.entry.key)) legMap.set(x.entry.key, []);
+            legMap.get(x.entry.key).push(x.leg);
+        }
+        entries = entries.map((e) => ({ ...e, slices: legMap.get(e.key) || [] })).filter((e) => e.slices.length);
+    }
+    if (!entries.length) return { result: null, entries, ctx };
+    const bg = withBg && S.mode === 'geographic' && S.osm && S.osmCache.dataUrl
+        ? { href: S.osmCache.dataUrl, x: 0, y: 0, width: 10, height: 10, opacity: 1 } : null;
+    const opts = builderOptions({
+        deLoop: S.mode === 'metro' && S.selMode !== 'stop',
+        hubStopId: S.mode === 'metro' && S.selMode === 'stop' ? S.focalStopId : null,
+        backgroundImage: bg,
+    });
+    result = S.mode === 'geographic' ? buildGeographic(entries, ctx, opts) : buildMetro(entries, ctx, opts);
+    return { result, entries, ctx };
+}
+function setStatus(text, isError = false) {
+    const el = document.getElementById('schemeStatus');
+    if (el) {
+        el.textContent = text || '';
+        el.className = isError ? 'scheme-osm-note' : 'scheme-note';
+    }
+}
+function controlsHtml() {
+    const fontOpts = FONTS.map((f) => `<option value="${esc(f)}"${f === S.fontFamily ? ' selected' : ''}>${esc(f)}</option>`).join('');
+    return `
+    <div class="scheme-field"><span class="scheme-field-label">Scheme type</span>
+      <select id="schemeModeSel" aria-label="Scheme type">
+        <option value="thermometer">Thermometer (single route)</option>
+        <option value="geographic">Geographic (real geometry)</option>
+        <option value="metro">Топологическая схема (45°/90°)</option>
+      </select></div>
+    <div id="schemeThermoRow" class="scheme-field"><span class="scheme-field-label">Route</span>
+      <select id="schemeThermoSel" aria-label="Thermometer route"></select>
+      <label><input type="checkbox" id="schemeCollapse" checked> Collapse same-place stops, line limited to end stops</label></div>
+    <div id="schemeGeoRow" style="display:none; flex-direction:column; gap:10px;">
+      <div class="scheme-field"><span class="scheme-field-label">Selection</span>
+        <select id="schemeSelModeSel" aria-label="Selection mode">
+          <option value="routes">Selected routes</option>
+          <option value="stop">Onward routes from a stop</option>
+        </select></div>
+      <div id="schemeRoutesBox">
+        <div class="scheme-field"><span class="scheme-field-label">Routes</span>
+          <input type="search" id="schemeRouteFilter" placeholder="Search routes…" aria-label="Search routes">
+          <div class="scheme-btn-row">
+            <button type="button" class="scenario-btn" id="schemeSelectAll">Select all</button>
+            <button type="button" class="scenario-btn" id="schemeClear">Clear</button>
+          </div>
+          <div id="schemeRouteList" class="scheme-checklist"></div>
+        </div>
+      </div>
+      <div id="schemeStopBox" style="display:none; flex-direction:column; gap:8px;">
+        <div class="scheme-field"><span class="scheme-field-label">Focal stop (exact platform)</span>
+          <input type="search" id="schemeStopFilter" placeholder="Search stops…" aria-label="Search stops">
+          <select id="schemeStopSel" aria-label="Focal stop" size="6"></select></div>
+        <label><input type="checkbox" id="schemeIncludeOpp"> Include opposite-side / same-Place stops</label>
+        <label><input type="checkbox" id="schemeFirstNToggle"> First N stops only</label>
+        <div class="scheme-field"><span class="scheme-field-label">N onward stops: <span id="schemeFirstNVal">${S.firstN}</span></span>
+          <input type="range" id="schemeFirstN" min="3" max="15" step="1" value="${S.firstN}" aria-label="Onward stops"></div>
+        <div class="scheme-note">Routes are auto-checked from the focal stop; uncheck or recolor any of them below.</div>
+        <div id="schemeRouteListB" class="scheme-checklist"></div>
+      </div>
+      <div id="schemeSheetRow" class="scheme-field" style="display:none;">
+        <span class="scheme-field-label">Sheet size</span>
+        <select id="schemeSheetSel" aria-label="Sheet size">
+          <option value="A0">A0</option>
+          <option value="A1">A1</option>
+          <option value="A2" selected>A2</option>
+          <option value="A3">A3</option>
+          <option value="A4">A4</option>
+        </select></div>
+      <div id="schemeOsmRow" class="scheme-field" style="display:none;">
+        <label><input type="checkbox" id="schemeOsmToggle"> OSM map background</label>
+        <label><input type="checkbox" id="schemeOsmEmbed" checked> Embed OSM snapshot in downloaded SVG</label>
+        <div id="schemeOsmNote" class="scheme-note"></div>
+      </div>
+    </div>
+    <div class="scheme-field"><span class="scheme-field-label">Font</span>
+      <select id="schemeFontSel" aria-label="Font family">${fontOpts}</select>
+      <input type="text" id="schemeFontCustom" placeholder="Custom font name…" aria-label="Custom font">
+      <div class="scheme-field"><span class="scheme-field-label">Size: <span id="schemeFontSizeVal">${S.fontSize}</span></span>
+        <input type="range" id="schemeFontSize" min="9" max="28" step="1" value="${S.fontSize}" aria-label="Font size"></div>
+      <label><input type="checkbox" id="schemeBold"> Bold</label>
+      <div class="scheme-field"><span class="scheme-field-label">Label rotation: <span id="schemeLabelRotationVal">${S.labelRotation}°</span></span>
+        <input type="range" id="schemeLabelRotation" min="0" max="345" step="15" value="${S.labelRotation}" aria-label="Label rotation"></div>
+      <span id="schemeParenRow"><label><input type="checkbox" id="schemeStripParen"> Remove parenthetical text from stop names</label></span>
+    </div>
+    <div class="scheme-field"><span class="scheme-field-label">Marks</span>
+      <label><input type="checkbox" id="schemeBadgeSE" checked> S / E badges</label>
+      <label><input type="checkbox" id="schemeBadgeRelief" checked> Relief badges</label>
+      <label><input type="checkbox" id="schemeMarkEnds" checked> End-stop squares</label>
+      <label><input type="checkbox" id="schemeMarkTicks" checked> One-way stop triangles</label>
+      <label><input type="checkbox" id="schemeMarkInterchange" checked> Interchange marks &amp; route pills</label>
+      <label><input type="checkbox" id="schemeLaneCorridors"${S.corridorStyle === 'lanes' ? ' checked' : ''}> Shared corridors as parallel lanes</label>
+    </div>
+    <div class="scheme-field"><span class="scheme-field-label">Export</span>
+      <div class="scheme-btn-row">
+        <button type="button" class="scenario-btn is-primary" id="schemeDownloadSvg">Download .svg</button>
+        <button type="button" class="scenario-btn" id="schemeDownloadPng">Download .png</button>
+      </div>
+      <div id="schemeStatus" class="scheme-note"></div>
+      <div class="scheme-note">PNG renders with locally installed fonts. Manual marks (tag, label side, hide, highlight) are session-only in this version.</div>
+    </div>`;
+}
+function renderRouteChecklists() {
+    const filter = (document.getElementById('schemeRouteFilter')?.value || '').toLowerCase();
+    const rows = allRouteRows().filter((r) => !filter || r.name.toLowerCase().includes(filter) || r.key.toLowerCase().includes(filter));
+    let destByKey = {};
+    if (S.selMode === 'stop' && S.focalStopId && S.lastEntries) {
+        for (const e of S.lastEntries) {
+            if (e.slices && e.slices.length) {
+                destByKey[e.key] = [...new Set(e.slices.map((s) => s.destinationName))].join(', ');
+            }
+        }
+    }
+    const html = rows.map((r) => `
+      <div class="scheme-route-row">
+        <label style="flex:1 1 auto;"><input type="checkbox" data-scheme-route="${esc(r.key)}"${S.checked.has(r.key) ? ' checked' : ''}> ${esc(r.op)} · <b>${esc(r.name)}</b></label>
+        ${destByKey[r.key] ? `<span class="scheme-dest">→ ${esc(destByKey[r.key])}</span>` : ''}
+        <input type="color" data-scheme-color="${esc(r.key)}" value="${esc(r.color)}" aria-label="Route colour ${esc(r.name)}">
+      </div>`).join('') || '<div class="scheme-note">No routes match.</div>';
+    for (const id of ['schemeRouteList', 'schemeRouteListB']) {
+        const el = document.getElementById(id);
+        if (!el) continue;
+        if (id === 'schemeRouteListB' && S.selMode !== 'stop') { el.innerHTML = ''; continue; }
+        if (id === 'schemeRouteList' && S.selMode === 'stop') { el.innerHTML = ''; continue; }
+        el.innerHTML = html;
+    }
+}
+function renderStopOptions() {
+    const sel = document.getElementById('schemeStopSel');
+    if (!sel) return;
+    const q = (document.getElementById('schemeStopFilter')?.value || '').toLowerCase();
+    const stops = Object.entries(state.stopDatabase || {})
+        .filter(([, s]) => s && !s.isWaypoint)
+        .map(([id, s]) => ({ id, name: s.name || id }))
+        .filter((x) => !q || x.name.toLowerCase().includes(q))
+        .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+    const keep = S.focalStopId;
+    sel.innerHTML = stops.slice(0, 400).map((x) => `<option value="${esc(x.id)}"${x.id === keep ? ' selected' : ''}>${esc(x.name)}</option>`).join('')
+        || '<option value="">— no stops —</option>';
+    if (keep && stops.some((x) => x.id === keep)) sel.value = keep;
+}
+function renderThermoOptions() {
+    const sel = document.getElementById('schemeThermoSel');
+    if (!sel) return;
+    const rows = allRouteRows();
+    if (!S.thermoKey && rows.length) {
+        const active = state.activeOperatorName && state.activeRouteName
+            ? `${state.activeOperatorName}||${state.activeRouteName}` : null;
+        S.thermoKey = rows.some((r) => r.key === active) ? active : rows[0].key;
+    }
+    sel.innerHTML = rows.map((r) => `<option value="${esc(r.key)}"${r.key === S.thermoKey ? ' selected' : ''}>${esc(r.op)} · ${esc(r.name)}</option>`).join('');
+    if (S.thermoKey) sel.value = S.thermoKey;
+}
+const SIDES = ['auto', 'right', 'left', 'above', 'below'];
+function allHiddenState() {
+    const nodes = (S.lastResult && S.lastResult.nodes) || [];
+    if (!nodes.length) return { checked: false, indeterminate: false };
+    let hidden = 0;
+    for (const n of nodes) {
+        const m = S.manual[n.key] || {};
+        if (m.hiddenLabel) hidden++;
+    }
+    if (hidden === 0) return { checked: false, indeterminate: false };
+    if (hidden === nodes.length) return { checked: true, indeterminate: false };
+    return { checked: false, indeterminate: true };
+}
+function renderStopList() {
+    const host = document.getElementById('schemeStopList');
+    if (!host) return;
+    const nodes = (S.lastResult && S.lastResult.nodes) || [];
+    if (!nodes.length) { host.innerHTML = '<div class="scheme-note">No stops in the current scheme.</div>'; return; }
+    const state = allHiddenState();
+    const header = `<div class="scheme-stop-row scheme-stop-all" style="font-weight:600; border-bottom:1px solid #dee2e6; padding-bottom:6px; margin-bottom:6px;">
+      <label><input type="checkbox" id="schemeHideAll"${state.checked ? ' checked' : ''}${state.indeterminate ? ' data-indeterminate="1"' : ''}> hide all labels</label>
+    </div>`;
+    host.innerHTML = header + nodes.map((n) => {
+        const m = S.manual[n.key] || {};
+        const sides = SIDES.map((s) => `<option value="${s}"${(m.side || 'auto') === s ? ' selected' : ''}>${s}</option>`).join('');
+        const rots = ['auto', ...Array.from({ length: 24 }, (_, k) => String(k * 15))];
+        const rotOpts = rots.map((r) => {
+            const v = m.rotation == null ? 'auto' : String(m.rotation);
+            return `<option value="${r}"${v === r ? ' selected' : ''}>${r === 'auto' ? 'auto°' : r + '°'}</option>`;
+        }).join('');
+        const sel = S.selectedNodeKey === n.key ? ' is-selected' : '';
+        return `<div class="scheme-stop-row${sel}" data-stop-row="${esc(n.key)}">
+          <label><input type="checkbox" data-manual="highlight" data-node-key="${esc(n.key)}"${m.highlight ? ' checked' : ''}> pin</label>
+          <b>${esc(n.label)}</b>
+          <input type="text" data-manual="tag" data-node-key="${esc(n.key)}" value="${esc(m.tag || '')}" placeholder="tag e.g. Ж/Д" style="width:90px;">
+          <select data-manual="side" data-node-key="${esc(n.key)}" aria-label="Label side">${sides}</select>
+          <select data-manual="rotation" data-node-key="${esc(n.key)}" aria-label="Label rotation" title="Label rotation">${rotOpts}</select>
+          <label><input type="checkbox" data-manual="hiddenLabel" data-node-key="${esc(n.key)}"${m.hiddenLabel ? ' checked' : ''}> hide label</label>
+          <button type="button" class="scenario-btn" data-manual="clear" data-node-key="${esc(n.key)}">Clear mark</button>
+        </div>`;
+    }).join('');
+    const cb = document.getElementById('schemeHideAll');
+    if (cb) {
+        cb.indeterminate = allHiddenState().indeterminate;
+    }
+}
+function applyView() {
+    const svg = document.querySelector('#schemePreview svg');
+    if (!svg || !S.view) return;
+    svg.setAttribute('viewBox', `${S.view.x} ${S.view.y} ${S.view.w} ${S.view.h}`);
+}

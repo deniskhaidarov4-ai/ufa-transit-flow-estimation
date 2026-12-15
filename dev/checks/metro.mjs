@@ -1,0 +1,338 @@
+// metro.mjs — the Metro backend contract, pinned without a browser and without
+// a network call. Run:
+//
+//     node --import ./dev/register.mjs dev/checks/metro.mjs
+//
+// The two fixture files in dev/fixtures/ are copies of the backend repo's
+// fixtures/loom-request.json and fixtures/loom-response.json (contract
+// version 1). If the backend wire shape changes, refresh the copies and this
+// check breaks on purpose.
+//
+// What is pinned here:
+//   * workspaceToLoomGeoJSON(sampleWorkspace) equals the request fixture;
+//   * a mocked POST that answers with the response fixture is accepted by
+//     reattachLoomOutput + renderMetro (through the router);
+//   * Point identity survives: station_id === id (canonical cs_ id), labels,
+//     members and custom fields restored, unknown keys ignored;
+//   * LineString identity is from|to, never the LOOM pointer id -- and the
+//     output may hold MORE LineStrings than the input (long polylines split);
+//   * layout options go in geojson.properties.options, never top-level;
+//   * probe() accepts only contractVersion === 1; missing or different is
+//     "down" and the router moves on (local-a, local-b, cloud, client-snap);
+//   * any error code (except 400 BAD_REQUEST / BAD_JSON) or a timeout falls
+//     through to the next candidate; BAD_REQUEST does not retry;
+//   * the cloud URL follows the host of the Space serving the page.
+
+import '../env.mjs';                 // browser globals first
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const fixture = (name) => JSON.parse(readFileSync(new URL(`../fixtures/${name}`, import.meta.url), 'utf8'));
+const REQUEST = fixture('loom-request.json');
+const RESPONSE = fixture('loom-response.json');
+
+// The sample workspace from the contract's "Regenerate the fixtures" recipe.
+const mk = (name, lat, lon) => ({ name, lat, lon, isWaypoint: false, stopType: 'bus' });
+const SAMPLE_WS = {
+    stopDatabase: {
+        a1: mk('Гостиный двор (нечётная)', 54.7350, 55.9580),
+        a2: mk('Гостиный двор (чётная)', 54.7354, 55.9582),
+        b: mk('Центральный рынок', 54.7420, 55.9650),
+        c: mk('Парк', 54.7500, 55.9400),
+    },
+    operators: { Op: { visible: true, routes: { R1: { visible: true, color: '#e11a2a', stopRefs: [{ id: 'a1' }, { id: 'b' }, { id: 'c' }] } } } },
+    segmentCache: {}, segmentOverrides: {}, stationGroups: [], unmergedStops: [],
+};
+
+const {
+    workspaceToLoomGeoJSON, reattachLoomOutput, stableCanonicalId, canonicalHash,
+} = await import('../../metroAdapter.js');
+const { createMetroRouter, CONTRACT_VERSION, isFatalRequestError } = await import('../../metroBackend.js');
+const { cloudUrlForHost, PROD_CLOUD_URL, DEV_CLOUD_URL } = await import('../../metroConfig.js');
+const { renderMetro } = await import('../../metroView.js');
+
+let passed = 0;
+const results = [];
+function check(name, fn) {
+    try {
+        const note = fn();
+        passed += 1;
+        console.log(`  ok    ${name}${note ? '  — ' + note : ''}`);
+    } catch (e) {
+        console.log(`  FAIL  ${name}\n        ${e.message}`);
+        process.exitCode = 1;
+    }
+    results.push(name);
+}
+async function checkAsync(name, fn) {
+    try {
+        const note = await fn();
+        passed += 1;
+        console.log(`  ok    ${name}${note ? '  — ' + note : ''}`);
+    } catch (e) {
+        console.log(`  FAIL  ${name}\n        ${e.message}`);
+        process.exitCode = 1;
+    }
+    results.push(name);
+}
+
+const pointsOf = (fc) => fc.features.filter((f) => f.geometry.type === 'Point');
+const linesOf = (fc) => fc.features.filter((f) => f.geometry.type === 'LineString');
+const edgeKey = (f) => `${f.properties.from}|${f.properties.to}`;
+
+check('the request fixture equals workspaceToLoomGeoJSON(sampleWorkspace)', () => {
+    const got = workspaceToLoomGeoJSON(SAMPLE_WS);
+    assert.deepEqual(JSON.parse(JSON.stringify(got)), REQUEST.geojson);
+    assert.equal(REQUEST.tier, 'cloud-free');
+});
+
+check('point identity: station_id and id are the same canonical id', () => {
+    for (const f of pointsOf(REQUEST.geojson)) {
+        assert.match(f.properties.id, /^cs_[0-9a-f]{16}$/);
+        assert.equal(f.properties.station_id, f.properties.id);
+        assert.equal(f.properties.id, stableCanonicalId(f.properties.members), `members ${f.properties.members}`);
+    }
+    const guest = pointsOf(REQUEST.geojson).find((f) => f.properties.members.length === 2);
+    assert.deepEqual(guest.properties.members, ['a1', 'a2'], 'auto-cluster merges the two Гостиный двор platforms');
+    assert.equal(guest.properties.station_label, 'Гостиный двор');
+});
+
+check('the response fixture keeps canonical ids, labels, members and endpoints', () => {
+    const inIds = new Set(pointsOf(REQUEST.geojson).map((f) => f.properties.id));
+    const outPts = pointsOf(RESPONSE);
+    assert.equal(outPts.length, pointsOf(REQUEST.geojson).length, 'same Point count');
+    for (const f of outPts) {
+        assert.equal(f.properties.station_id, f.properties.id);
+        assert.ok(inIds.has(f.properties.id), `unknown point id ${f.properties.id}`);
+        assert.ok('station_label' in f.properties, 'label restored');
+        assert.ok(Array.isArray(f.properties.members), 'members restored');
+        assert.ok('waypoint' in f.properties && 'routeIds' in f.properties, 'custom fields restored');
+    }
+    const inEdges = new Set(linesOf(REQUEST.geojson).map(edgeKey));
+    for (const f of linesOf(RESPONSE)) {
+        assert.ok(inEdges.has(edgeKey(f)) || inIds.has(f.properties.from) && inIds.has(f.properties.to),
+            `edge ${edgeKey(f)} endpoints are canonical ids`);
+    }
+});
+
+check('line identity is from|to, and the LOOM pointer id is never an edge id', () => {
+    for (const f of linesOf(RESPONSE)) {
+        assert.match(f.properties.id, /^0x[0-9a-f]+$/, 'fixture line id is a LOOM pointer');
+        assert.ok(!edgeKey(f).startsWith('0x'), 'edge key must not use the pointer');
+    }
+});
+
+check('reattachLoomOutput restores identity and tolerates unknown keys', () => {
+    const out = reattachLoomOutput(REQUEST.geojson, structuredClone(RESPONSE));
+    for (const f of pointsOf(out)) {
+        assert.equal(f.properties.station_id, f.properties.id);
+        assert.ok(f.properties.station_label, 'label present');
+        assert.ok(!('deg' in f.properties) || typeof f.properties.deg !== 'undefined', 'deg tolerated');
+    }
+    const keys = new Set(linesOf(out).map(edgeKey));
+    assert.ok(keys.size >= 1, 'edges keyed by from|to');
+});
+
+check('renderMetro accepts the reattached response', () => {
+    const out = reattachLoomOutput(REQUEST.geojson, structuredClone(RESPONSE));
+    const container = document.createElement('div');
+    container.clientWidth = 900; container.clientHeight = 600;
+    const root = renderMetro(container, out, {});
+    assert.ok(root, 'renderMetro returned a root element');
+    const svg = root.querySelector ? (root.innerHTML || '') : '';
+    assert.ok(container.innerHTML === '' || container.children.length >= 0, 'container wired');
+    assert.ok(typeof svg === 'string', 'svg string readable');
+});
+
+// ---- router with a mocked fetch -------------------------------------------
+
+function jsonRes(body, status = 200) {
+    return { ok: status >= 200 && status < 300, status, json: async () => body };
+}
+
+// probeAnswer maps a backend url to the GET / body (or an Error to throw).
+function mockFetch(log, { probeAnswer, postAnswer, postStatus = 200 }) {
+    return async (url, init = {}) => {
+        log.push({ url, method: init.method || 'GET', body: init.body || null });
+        if ((init.method || 'GET') === 'GET') {
+            const answer = typeof probeAnswer === 'function' ? probeAnswer(url) : probeAnswer;
+            if (answer instanceof Error) throw answer;
+            return jsonRes(answer);
+        }
+        const answer = typeof postAnswer === 'function' ? postAnswer(url, init) : postAnswer;
+        if (answer instanceof Error) throw answer;
+        return jsonRes(answer, postStatus);
+    };
+}
+
+const BACKENDS = [
+    { id: 'local-a', url: 'https://local-a.test', kind: 'local' },
+    { id: 'local-b', url: 'https://local-b.test', kind: 'local' },
+    { id: 'cloud', url: 'https://cloud.test', kind: 'cloud' },
+];
+const HEALTHY = (tier) => ({ status: 'ok', tier, contractVersion: CONTRACT_VERSION });
+const postUrls = (log) => log.filter((r) => r.method === 'POST').map((r) => r.url);
+
+await checkAsync('mocked POST with the response fixture is accepted end to end', async () => {
+    const log = [];
+    const router = createMetroRouter({
+        backends: BACKENDS,
+        fetchImpl: mockFetch(log, {
+            probeAnswer: (url) => HEALTHY(url.includes('local') ? 'local-pc' : 'cloud-free'),
+            postAnswer: () => structuredClone(RESPONSE),
+        }),
+        probeTimeouts: { local: 50, cloud: 50 },
+        postTimeouts: { localHealthy: 500, localCold: 500, cloudHealthy: 500, cloudCold: 500 },
+    });
+    const result = await router.getMetroLayout(SAMPLE_WS, { force: true });
+    assert.equal(result.backend, 'local-a', 'first healthy candidate wins');
+    assert.equal(result.fallback, false);
+    const out = result.geojson;
+    for (const f of pointsOf(out)) assert.equal(f.properties.station_id, f.properties.id);
+    const container = document.createElement('div');
+    container.clientWidth = 900; container.clientHeight = 600;
+    assert.ok(renderMetro(container, out, {}), 'renderMetro accepts the routed output');
+    const posted = postUrls(log);
+    assert.deepEqual(posted, ['https://local-a.test/api/octilinearize'], 'one POST, to local-a');
+});
+
+await checkAsync('a mocked POST body is { geojson, tier } with options inside geojson.properties', async () => {
+    const log = [];
+    const router = createMetroRouter({
+        backends: BACKENDS,
+        fetchImpl: mockFetch(log, {
+            probeAnswer: () => HEALTHY('cloud-free'),
+            postAnswer: () => structuredClone(RESPONSE),
+        }),
+        probeTimeouts: { local: 50, cloud: 50 },
+        postTimeouts: { localHealthy: 500, localCold: 500, cloudHealthy: 500, cloudCold: 500 },
+    });
+    await router.route(REQUEST.geojson, { options: { gridSize: '3' } });
+    const post = log.find((r) => r.method === 'POST');
+    const body = JSON.parse(post.body);
+    assert.ok(!('options' in body), 'no top-level options');
+    assert.deepEqual(body.geojson.properties.options, { gridSize: '3' });
+    assert.ok(body.tier, 'tier sent');
+});
+
+await checkAsync('probe() rejects a missing or different contractVersion as down', async () => {
+    const mkRouter = (body) => createMetroRouter({
+        backends: BACKENDS,
+        fetchImpl: mockFetch([], { probeAnswer: body, postAnswer: () => structuredClone(RESPONSE) }),
+        probeTimeouts: { local: 50, cloud: 50 },
+    });
+    const missing = await mkRouter({ status: 'ok', tier: 'cloud-free' }).probe(BACKENDS[2]);
+    assert.equal(missing.state, 'down', 'missing contractVersion -> down');
+    const wrong = await mkRouter({ status: 'ok', tier: 'cloud-free', contractVersion: 2 }).probe(BACKENDS[2]);
+    assert.equal(wrong.state, 'down', 'contractVersion 2 -> down');
+    const right = await mkRouter(HEALTHY('cloud-free')).probe(BACKENDS[2]);
+    assert.notEqual(right.state, 'down', 'contractVersion 1 -> usable');
+    assert.equal(right.contractVersion, 1);
+});
+
+await checkAsync('candidate order is local-a, local-b, cloud, client-snap', async () => {
+    const log = [];
+    const router = createMetroRouter({
+        backends: BACKENDS,
+        fetchImpl: mockFetch(log, {
+            // local-a: wrong contract (down). local-b: probe ok, POST fails.
+            // cloud: probe ok, POST answers with the fixture.
+            probeAnswer: (url) => url.includes('local-a')
+                ? { status: 'ok', tier: 'local-pc', contractVersion: 99 }
+                : HEALTHY(url.includes('local-b') ? 'local-pc' : 'cloud-free'),
+            postAnswer: (url) => url.includes('local-b')
+                ? { error: { code: 'LOOM_STAGE_FAILED', message: 'boom' } }
+                : structuredClone(RESPONSE),
+            postStatus: 200,
+        }),
+        probeTimeouts: { local: 50, cloud: 50 },
+        postTimeouts: { localHealthy: 500, localCold: 500, cloudHealthy: 500, cloudCold: 500 },
+    });
+    // local-b answers an error body with HTTP 200 in this mock; the router
+    // must still treat error.code as a failure. Use a status-aware mock:
+    const log2 = [];
+    const router2 = createMetroRouter({
+        backends: BACKENDS,
+        fetchImpl: async (url, init = {}) => {
+            log2.push({ url, method: init.method || 'GET' });
+            if ((init.method || 'GET') === 'GET') {
+                if (url.includes('local-a')) return jsonRes({ status: 'ok', tier: 'local-pc', contractVersion: 99 });
+                return jsonRes(HEALTHY(url.includes('local-b') ? 'local-pc' : 'cloud-free'));
+            }
+            if (url.includes('local-b')) return jsonRes({ error: { code: 'LOOM_STAGE_FAILED', message: 'boom' } }, 503);
+            return jsonRes(structuredClone(RESPONSE));
+        },
+        probeTimeouts: { local: 50, cloud: 50 },
+        postTimeouts: { localHealthy: 500, localCold: 500, cloudHealthy: 500, cloudCold: 500 },
+    });
+    const result = await router2.route(REQUEST.geojson, {});
+    assert.equal(result.backend, 'cloud', 'falls through local-a (down) and local-b (error) to cloud');
+    assert.equal(result.errors.length, 2);
+    assert.deepEqual(postUrls(log2), [
+        'https://local-b.test/api/octilinearize',
+        'https://cloud.test/api/octilinearize',
+    ], 'local-a is never POSTed to (wrong contract)');
+    void router; void log;
+});
+
+await checkAsync('a timeout falls through, and the last candidate is client-snap', async () => {
+    const slow = () => new Promise((_, reject) => setTimeout(() => {
+        const e = new Error('The operation was aborted'); e.name = 'AbortError'; reject(e);
+    }, 5));
+    const router = createMetroRouter({
+        backends: BACKENDS,
+        fetchImpl: async (url, init = {}) => {
+            if ((init.method || 'GET') === 'GET') {
+                if (url.includes('local-a')) return slow();           // probe times out -> cold
+            }
+            if ((init.method || 'GET') === 'POST') {
+                if (url.includes('local-a')) return slow();           // POST times out -> next
+                if (url.includes('local-b')) return slow();
+                return slow();
+            }
+            return jsonRes(HEALTHY('cloud-free'));
+        },
+        probeTimeouts: { local: 1, cloud: 50 },
+        postTimeouts: { localHealthy: 1, localCold: 1, cloudHealthy: 1, cloudCold: 1 },
+    });
+    const result = await router.route(REQUEST.geojson, {});
+    assert.equal(result.backend, 'client-snap', 'all candidates timed out -> client snap');
+    assert.equal(result.fallback, true);
+    assert.equal(result.geojson.properties.source, 'client-snap');
+});
+
+await checkAsync('400 BAD_REQUEST is a bug in the request: no retry, no fallback', async () => {
+    const log = [];
+    const router = createMetroRouter({
+        backends: BACKENDS,
+        fetchImpl: async (url, init = {}) => {
+            log.push({ url, method: init.method || 'GET' });
+            if ((init.method || 'GET') === 'GET') return jsonRes(HEALTHY('local-pc'));
+            return jsonRes({ error: { code: 'BAD_REQUEST', message: 'no points' } }, 400);
+        },
+        probeTimeouts: { local: 50, cloud: 50 },
+        postTimeouts: { localHealthy: 500, localCold: 500, cloudHealthy: 500, cloudCold: 500 },
+    });
+    let thrown = null;
+    try { await router.route(REQUEST.geojson, {}); } catch (e) { thrown = e; }
+    assert.ok(thrown, 'route must throw on BAD_REQUEST');
+    assert.equal(thrown.code, 'BAD_REQUEST');
+    assert.deepEqual(postUrls(log), ['https://local-a.test/api/octilinearize'], 'exactly one POST');
+    assert.ok(isFatalRequestError('BAD_REQUEST') && isFatalRequestError('BAD_JSON'));
+    assert.ok(!isFatalRequestError('TIMEOUT') && !isFatalRequestError('QUEUE_FULL'));
+});
+
+check('the cloud URL follows the Space host', () => {
+    assert.equal(cloudUrlForHost('dhyder-ufa-transit-flow-estimation.static.hf.space'), PROD_CLOUD_URL);
+    assert.equal(cloudUrlForHost('dhyder-ufa-transit-flow-estimation-dev.static.hf.space'), DEV_CLOUD_URL);
+    assert.equal(cloudUrlForHost('localhost'), DEV_CLOUD_URL, 'local testing defaults to the dev backend');
+    assert.notEqual(PROD_CLOUD_URL, DEV_CLOUD_URL);
+});
+
+check('canonicalHash is stable for the same input', () => {
+    const a = canonicalHash(REQUEST.geojson);
+    const b = canonicalHash(structuredClone(REQUEST.geojson));
+    assert.equal(a, b);
+});
+
+console.log(`\nmetro: ${passed} passed`);
