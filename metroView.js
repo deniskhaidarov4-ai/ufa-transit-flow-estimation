@@ -57,9 +57,17 @@ export function renderMetro(container, geojson, options = {}) {
     return null;
   }
 
-  const width = Math.max(320, container.clientWidth || options.width || 960);
-  const height = Math.max(240, container.clientHeight || options.height || 640);
-  const padding = 56;
+  // sheet size scales (matching Geographic view)
+  const SHEET_SCALE = { A0: 4, A1: 2, A2: 1, A3: 0.707, A4: 0.5 };
+  const sheetSize = options.sheetSize || 'A2';
+  const sheetScale = SHEET_SCALE[sheetSize] || 1;
+
+  // compute base size from container, then scale
+  const baseWidth = Math.max(320, container.clientWidth || options.width || 960);
+  const baseHeight = Math.max(240, container.clientHeight || options.height || 640);
+  const width = Math.max(320, Math.round(baseWidth * sheetScale));
+  const height = Math.max(240, Math.round(baseHeight * sheetScale));
+  const padding = Math.round(56 * sheetScale);
   const fontFamily = options.fontFamily || 'PT Sans';
   const fontSize = options.fontSize != null ? String(options.fontSize) : '13';
   const fontBold = options.bold ? 'bold' : 'normal';

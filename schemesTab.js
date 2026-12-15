@@ -220,7 +220,7 @@ function render() {
     if (S.mode === 'metro' && S.selMode === 'routes') {
         const curKey = metroCurrentKey();
         if (S.metroGeojson && S.metroKey === curKey) {
-            const renderResult = renderMetro(host, S.metroGeojson, { fontFamily: effectiveFont(), fontSize: S.fontSize, bold: S.bold, labelRotation: S.labelRotation, manual: S.manual });
+            const renderResult = renderMetro(host, S.metroGeojson, { fontFamily: effectiveFont(), fontSize: S.fontSize, bold: S.bold, labelRotation: S.labelRotation, manual: S.manual, sheetSize: S.sheetSize });
             if (renderResult) {
                 S.view = { x: 0, y: 0, w: renderResult.width, h: renderResult.height };
                 S._viewMode = S.mode;
