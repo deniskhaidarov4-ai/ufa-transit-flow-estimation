@@ -361,13 +361,38 @@ function slug() {
     return `scheme-${S.mode}-${d}`;
 }
 function downloadSvg() {
+    // If we have a Metro geojson, render it with renderMetro; otherwise fall back to buildCurrent
+    if (S.mode === 'metro' && S.metroGeojson) {
+        const { root } = renderMetro(document.createElement('div'), S.metroGeojson, { fontFamily: effectiveFont(), fontSize: S.fontSize, bold: S.bold, labelRotation: S.labelRotation, sheetSize: S.sheetSize, showMarks: S.showMarks });
+        const text = document.documentElement.innerHTML + root.innerHTML;
+        downloadBlob(new Blob([text], { type: 'image/svg+xml;charset=utf-8' }), `${slug()}.svg`);
+        setStatus('SVG downloaded.');
+        return;
+    }
     const { result } = buildCurrent({ withBg: !(S.mode === 'geographic' && S.osm && !S.osmEmbed) });
     if (!result) { setStatus('Nothing to download — build a scheme first.', true); return; }
     const text = `<?xml version="1.0" encoding="UTF-8"?>\n${result.svg}`;
     downloadBlob(new Blob([text], { type: 'image/svg+xml;charset=utf-8' }), `${slug()}.svg`);
     setStatus('SVG downloaded.');
 }
+}
 function downloadPng() {
+    // If we have a Metro geojson, render it with renderMetro; otherwise fall back to buildCurrent
+    if (S.mode === 'metro' && S.metroGeojson) {
+        const canvas = document.createElement('canvas');
+        canvas.width = 960;
+        canvas.height = 640;
+        const g = canvas.getContext('2d');
+        g.fillStyle = '#ffffff';
+        g.fillRect(0, 0, canvas.width, canvas.height);
+        const { root } = renderMetro(canvas, S.metroGeojson, { fontFamily: effectiveFont(), fontSize: S.fontSize, bold: S.bold, labelRotation: S.labelRotation, sheetSize: S.sheetSize, showMarks: S.showMarks });
+        g.drawImage(root.firstChild, 0, 0, canvas.width, canvas.height);
+        canvas.toBlob((blob) => {
+            if (blob) { downloadBlob(blob, `${slug()}.png`); setStatus('PNG downloaded.'); }
+            else setStatus('PNG export failed.', true);
+        }, 'image/png');
+        return;
+    }
     const { result } = buildCurrent({ withBg: true });
     if (!result) { setStatus('Nothing to download — build a scheme first.', true); return; }
     const text = `<?xml version="1.0" encoding="UTF-8"?>\n${result.svg}`;
