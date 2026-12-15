@@ -240,11 +240,10 @@ export function renderMetro(container, geojson, options = {}) {
       text.setAttribute('x', (coord.x + 9).toFixed(2));
       text.setAttribute('y', (coord.y + 4).toFixed(2));
       text.setAttribute('class', 'metro-label');
-      // apply rotation from options (labelRotation) - no data-attr needed
-      const rot = Number(labelRotation);
-      // apply per-stop manual marks keyed by stop ID from the point feature
+      // apply per-stop manual rotation if set, otherwise fall back to global labelRotation
       const pid = String(pt.properties.station_id || pt.properties.id || '');
       const rm = manual[pid] || {};
+      const rot = rm.rotation != null ? Number(rm.rotation) : Number(labelRotation);
       const weight = rm.highlight ? '700' : '';
       const style = 'font-family:' + fontFamily + '; font-size:' + fontSize + '; font-weight:' + fontBold + weight + ';';
       text.setAttribute('style', style);
