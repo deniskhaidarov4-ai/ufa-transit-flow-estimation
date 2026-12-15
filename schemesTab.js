@@ -360,11 +360,23 @@ function slug() {
     const d = new Date().toISOString().slice(0, 10);
     return `scheme-${S.mode}-${d}`;
 }
+function metroSvgExport() {
+    const host = document.createElement('div');
+    const out = renderMetro(host, S.metroGeojson, { fontFamily: effectiveFont(), fontSize: S.fontSize, bold: S.bold, labelRotation: S.labelRotation, sheetSize: S.sheetSize, showMarks: S.showMarks });
+    if (!out || !out.svg) return null;
+    const svg = out.svg.cloneNode(true);
+    svg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    svg.setAttribute('width', String(out.width));
+    svg.setAttribute('height', String(out.height));
+    const markup = new XMLSerializer().serializeToString(svg);
+    return { markup, width: out.width, height: out.height };
+}
 function downloadSvg() {
     // If we have a Metro geojson, render it with renderMetro; otherwise fall back to buildCurrent
     if (S.mode === 'metro' && S.metroGeojson) {
-        const { root } = renderMetro(document.createElement('div'), S.metroGeojson, { fontFamily: effectiveFont(), fontSize: S.fontSize, bold: S.bold, labelRotation: S.labelRotation, sheetSize: S.sheetSize, showMarks: S.showMarks });
-        const text = document.documentElement.innerHTML + root.innerHTML;
+        const out = metroSvgExport();
+        if (!out) { setStatus('Nothing to download — no Metro stops to draw.', true); return; }
+        const text = `<?xml version="1.0" encoding="UTF-8"?>\n${out.markup}`;
         downloadBlob(new Blob([text], { type: 'image/svg+xml;charset=utf-8' }), `${slug()}.svg`);
         setStatus('SVG downloaded.');
         return;
@@ -375,41 +387,22 @@ function downloadSvg() {
     downloadBlob(new Blob([text], { type: 'image/svg+xml;charset=utf-8' }), `${slug()}.svg`);
     setStatus('SVG downloaded.');
 }
-function downloadPng() {
-    // If we have a Metro geojson, render it with renderMetro; otherwise fall back to buildCurrent
-    if (S.mode === 'metro' && S.metroGeojson) {
-        const canvas = document.createElement('canvas');
-        canvas.width = 960;
-        canvas.height = 640;
-        const g = canvas.getContext('2d');
-        g.fillStyle = '#ffffff';
-        g.fillRect(0, 0, canvas.width, canvas.height);
-        const { root } = renderMetro(canvas, S.metroGeojson, { fontFamily: effectiveFont(), fontSize: S.fontSize, bold: S.bold, labelRotation: S.labelRotation, sheetSize: S.sheetSize, showMarks: S.showMarks });
-        g.drawImage(root.firstChild, 0, 0, canvas.width, canvas.height);
-        canvas.toBlob((blob) => {
-            if (blob) { downloadBlob(blob, `${slug()}.png`); setStatus('PNG downloaded.'); }
-            else setStatus('PNG export failed.', true);
-        }, 'image/png');
-        return;
-    }
-    const { result } = buildCurrent({ withBg: true });
-    if (!result) { setStatus('Nothing to download — build a scheme first.', true); return; }
-    const text = `<?xml version="1.0" encoding="UTF-8"?>\n${result.svg}`;
-    const url = URL.createObjectURL(new Blob([text], { type: 'image/svg+xml;charset=utf-8' }));
+function rasteriseSvg(svgText, width, height, filename) {
+    const url = URL.createObjectURL(new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' }));
     const img = new Image();
     img.onload = () => {
         try {
             const scale = 2;
             const canvas = document.createElement('canvas');
-            canvas.width = Math.round(result.bounds.width * scale);
-            canvas.height = Math.round(result.bounds.height * scale);
+            canvas.width = Math.max(1, Math.round(width * scale));
+            canvas.height = Math.max(1, Math.round(height * scale));
             const g = canvas.getContext('2d');
             g.fillStyle = '#ffffff';
             g.fillRect(0, 0, canvas.width, canvas.height);
             g.drawImage(img, 0, 0, canvas.width, canvas.height);
             URL.revokeObjectURL(url);
             canvas.toBlob((blob) => {
-                if (blob) { downloadBlob(blob, `${slug()}.png`); setStatus('PNG downloaded.'); }
+                if (blob) { downloadBlob(blob, filename); setStatus('PNG downloaded.'); }
                 else setStatus('PNG export failed.', true);
             }, 'image/png');
         } catch (e) {
@@ -420,6 +413,24 @@ function downloadPng() {
     };
     img.onerror = () => { URL.revokeObjectURL(url); setStatus('PNG export failed — the SVG could not be rasterised.', true); };
     img.src = url;
+}
+function downloadPng() {
+    // If we have a Metro geojson, render it with renderMetro; otherwise fall back to buildCurrent
+    if (S.mode === 'metro' && S.metroGeojson) {
+        try {
+            const out = metroSvgExport();
+            if (!out) { setStatus('Nothing to download — no Metro stops to draw.', true); return; }
+            rasteriseSvg(`<?xml version="1.0" encoding="UTF-8"?>\n${out.markup}`, out.width, out.height, `${slug()}.png`);
+        } catch (e) {
+            console.error('[schemes] PNG export failed:', e);
+            setStatus(`PNG export failed: ${e.message}`, true);
+        }
+        return;
+    }
+    const { result } = buildCurrent({ withBg: true });
+    if (!result) { setStatus('Nothing to download — build a scheme first.', true); return; }
+    const text = `<?xml version="1.0" encoding="UTF-8"?>\n${result.svg}`;
+    rasteriseSvg(text, result.bounds.width, result.bounds.height, `${slug()}.png`);
 }
 function toggleManual(key, patch) {
     const cur = { ...(S.manual[key] || {}) };
