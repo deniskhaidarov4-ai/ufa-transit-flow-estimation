@@ -492,9 +492,10 @@ function splitPolylineAtStops(coords, fromStop, toStop, stops, thresholdM) {
   return result;
 }
 
-// v30: normalizeLoomColor is a no-op; colors are stored as-is (without mandatory # prefix).
+// Route colours are stored without '#'. Strip a leading '#' here as well, so
+// an old workspace that still holds '#0d6efd' is sent as '0d6efd' to LOOM.
 export function normalizeLoomColor(color) {
-  return String(color || '0d6efd').trim();
+  return String(color || '0d6efd').trim().replace(/^#/, '');
 }
 
 /**

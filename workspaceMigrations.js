@@ -473,6 +473,7 @@ const PAYLOAD_MIGRATIONS = {
     }
 };
 
+
 // Routes carry the operating model opt-in. Kept out of the version step so it also
 // repairs a payload that is already at the current version (hand-edited import,
 // interrupted write, a field dropped by a future exporter).
@@ -540,6 +541,37 @@ export function migrateWorkspacePayload(parsed) {
     // payload already at the current version can still arrive with junk in a route's stopDwell.
     normalizeRouteStopDwell(parsed);
     normalizeRouteOperatingFields(parsed);
+    // Route colours are stored without '#'. Strip a leading '#' on every load
+    // path, so an old workspace stored as '#0d6efd' arrives as '0d6efd' at once,
+    // without waiting for a re-save. An absent colour stays absent.
+    if (parsed.operators && typeof parsed.operators === 'object') {
+        for (const opKey of Object.keys(parsed.operators)) {
+            const routes = parsed.operators[opKey] && parsed.operators[opKey].routes;
+            if (!routes || typeof routes !== 'object') continue;
+            for (const routeKey of Object.keys(routes)) {
+                const route = routes[routeKey];
+                if (route && typeof route === 'object' && 'color' in route && typeof route.color === 'string' && route.color.startsWith('#')) {
+                    route.color = route.color.replace(/^#/, '');
+                }
+            }
+        }
+    }
+    // Scenario models carry their own operators copy; strip there too so a
+    // scenario built from an old workspace cannot reintroduce '#'.
+    for (const bag of [parsed.scenarioBase, ...(Array.isArray(parsed.scenarios) ? parsed.scenarios : [])]) {
+        const ops = bag && bag.operators;
+        if (!ops || typeof ops !== 'object') continue;
+        for (const opKey of Object.keys(ops)) {
+            const routes = ops[opKey] && ops[opKey].routes;
+            if (!routes || typeof routes !== 'object') continue;
+            for (const routeKey of Object.keys(routes)) {
+                const route = routes[routeKey];
+                if (route && typeof route === 'object' && 'color' in route && typeof route.color === 'string' && route.color.startsWith('#')) {
+                    route.color = route.color.replace(/^#/, '');
+                }
+            }
+        }
+    }
     // v15: repair a persisted deterrence block on every load path, but do NOT add one. An absent key
     // on an older payload is the signal "this workspace has no opinion", which is what keeps an old
     // workspace loading with exactly the session setting and the same numbers.
