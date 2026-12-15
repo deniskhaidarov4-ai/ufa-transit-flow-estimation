@@ -105,6 +105,16 @@ export function renderMetro(container, geojson, options = {}) {
   svg.setAttribute('role', 'img');
   svg.setAttribute('aria-label', 'Octilinear Metro network map');
   svg.classList.add('metro-svg');
+
+  // white page background rect (match Geographic mode page outline)
+  const pageRect = document.createElementNS(SVG_NS, 'rect');
+  pageRect.setAttribute('x', '0');
+  pageRect.setAttribute('y', '0');
+  pageRect.setAttribute('width', width);
+  pageRect.setAttribute('height', height);
+  pageRect.setAttribute('fill', '#ffffff');
+  svg.appendChild(pageRect);
+
   root.appendChild(svg);
 
   const tooltip = options.tooltip || document.createElement('div');
@@ -234,6 +244,40 @@ export function renderMetro(container, geojson, options = {}) {
       if (typeof options.onStopClick === 'function') options.onStopClick({ id, properties: p });
     });
     stationLayer.appendChild(circle);
+    // end-stop square (terminal marker)
+    const isEnd = p.isEnd || p.terminal;
+    if (isEnd && options.showMarks && options.showMarks.ends) {
+      const h = 5.2 + 2.5;
+      const square = document.createElementNS(SVG_NS, 'rect');
+      square.setAttribute('class', 'stop-end');
+      square.setAttribute('x', (coord.x - h).toFixed(2));
+      square.setAttribute('y', (coord.y - h).toFixed(2));
+      square.setAttribute('width', String(h * 2));
+      square.setAttribute('height', String(h * 2));
+      square.setAttribute('rx', '3');
+      square.setAttribute('fill', '#ffffff');
+      square.setAttribute('stroke', '#212529');
+      square.setAttribute('stroke-width', '1.8');
+      stationLayer.appendChild(square);
+    }
+    // one-way triangle (direction marker) - narrower: 60° instead of 120°
+    const isOneWay = p.oneWay;
+    if (isOneWay && options.showMarks && options.showMarks.ticks && !p.isHub) {
+      const a = 0; // travelAngle default forward
+      const R = 5.2 + 3;
+      const R2 = R;
+      const p1 = (coord.x + Math.cos(a) * R2).toFixed(2) + ',' + (coord.y + Math.sin(a) * R2).toFixed(2);
+      const p2 = (coord.x + Math.cos(a + Math.PI / 3) * R2).toFixed(2) + ',' + (coord.y + Math.sin(a + Math.PI / 3) * R2).toFixed(2);
+      const p3 = (coord.x + Math.cos(a - Math.PI / 3) * R2).toFixed(2) + ',' + (coord.y + Math.sin(a - Math.PI / 3) * R2).toFixed(2);
+      const polygon = document.createElementNS(SVG_NS, 'polygon');
+      polygon.setAttribute('class', 'stop-oneway');
+      polygon.setAttribute('points', p1 + ' ' + p2 + ' ' + p3);
+      polygon.setAttribute('fill', '#ffffff');
+      polygon.setAttribute('stroke', '#212529');
+      polygon.setAttribute('stroke-width', '1.8');
+      polygon.setAttribute('stroke-linejoin', 'round');
+      stationLayer.appendChild(polygon);
+    }
 
     if (!waypoint && name) {
       const text = document.createElementNS(SVG_NS, 'text');
@@ -249,10 +293,15 @@ export function renderMetro(container, geojson, options = {}) {
       text.setAttribute('style', style);
       if (rot) { text.setAttribute("transform", "rotate(" + rot + " " + (coord.x + 9).toFixed(2) + " " + (coord.y + 4).toFixed(2) + ")"); }
       // tag text overrides the stop name
-      text.textContent = rm.tag || name;
-      // hide label if marked
-      if (rm.hiddenLabel) text.setAttribute('visibility', 'hidden');
-      labelLayer.appendChild(text);
+      // show route pills for end stops
+    const isEnd = p.isEnd || p.terminal;
+    const routeTexts = stopRouteLabels(geojson, id);
+    const label = rm.tag || name;
+    const labelText = isEnd && routeTexts.length ? label + ' ' + escapeText(routeTexts.join(', ')) : label;
+    text.textContent = labelText;
+    // hide label if marked
+    if (rm.hiddenLabel) text.setAttribute('visibility', 'hidden');
+    labelLayer.appendChild(text);
     }
   }
 

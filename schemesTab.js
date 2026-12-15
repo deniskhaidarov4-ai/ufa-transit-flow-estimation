@@ -147,7 +147,10 @@ function metroCurrentKey() {
 }
 function metroPrepareWorkspace() {
     const operators = {};
-    for (const key of [...S.checked].sort()) {
+    const checkedKeys = [...S.checked].sort();
+    // Collect stop ids from checked routes only.
+    const checkedStopIds = new Set();
+    for (const key of checkedKeys) {
         const sep = key.indexOf('||');
         if (sep < 0) continue;
         const opKey = key.slice(0, sep);
@@ -160,9 +163,21 @@ function metroPrepareWorkspace() {
             color: String(S.colors[key] || route.color || '0d6efd').replace(/^#/, ''),
             stopRefs: (route.stopRefs || []).map((r) => (typeof r === 'string' ? { id: r } : { id: String(r.id) })),
         };
+        for (const ref of (route.stopRefs || [])) {
+            checkedStopIds.add(typeof ref === 'string' ? ref : String(ref.id));
+        }
+    }
+    const stopDbFiltered = { };
+    if (state.stopDatabase) {
+        for (const [id, s] of Object.entries(state.stopDatabase)) {
+            if (!s) continue;
+            if (checkedStopIds.has(id)) {
+                stopDbFiltered[id] = s;
+            }
+        }
     }
     return {
-        stopDatabase: state.stopDatabase || {},
+        stopDatabase: stopDbFiltered || {},
         operators,
         segmentCache: state.segmentCache,
         segmentOverrides: state.segmentOverrides,
@@ -220,7 +235,7 @@ function render() {
     if (S.mode === 'metro' && S.selMode === 'routes') {
         const curKey = metroCurrentKey();
         if (S.metroGeojson && S.metroKey === curKey) {
-            const renderResult = renderMetro(host, S.metroGeojson, { fontFamily: effectiveFont(), fontSize: S.fontSize, bold: S.bold, labelRotation: S.labelRotation, manual: S.manual, sheetSize: S.sheetSize });
+            const renderResult = renderMetro(host, S.metroGeojson, { fontFamily: effectiveFont(), fontSize: S.fontSize, bold: S.bold, labelRotation: S.labelRotation, manual: S.manual, sheetSize: S.sheetSize, showMarks: S.showMarks });
             if (renderResult) {
                 S.view = { x: 0, y: 0, w: renderResult.width, h: renderResult.height };
                 S._viewMode = S.mode;

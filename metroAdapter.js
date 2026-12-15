@@ -522,6 +522,8 @@ export function workspaceToLoomGeoJSON(workspace, options = {}) {
         members: [...s.members],
         bidirectional: !!s.bidirectional,
         oneWay: !!s.oneWay,
+        terminal: !!s.terminal,
+        isEnd: !!s.terminal,
         throughService: !!s.throughService,
         routeIds: [...(s.routeIds || [])],
         stopType: s.stopType || 'bus',

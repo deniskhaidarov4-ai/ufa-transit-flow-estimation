@@ -29,7 +29,9 @@
           "routeIds": [
             "Op||R1"
           ],
-          "stopType": "bus"
+          "stopType": "bus",
+          "isEnd": true,
+          "terminal": true
         }
       },
       {
@@ -57,7 +59,9 @@
           "routeIds": [
             "Op||R1"
           ],
-          "stopType": "bus"
+          "stopType": "bus",
+          "isEnd": true,
+          "terminal": true
         }
       },
       {
@@ -85,7 +89,9 @@
           "routeIds": [
             "Op||R1"
           ],
-          "stopType": "bus"
+          "stopType": "bus",
+          "isEnd": false,
+          "terminal": false
         }
       },
       {

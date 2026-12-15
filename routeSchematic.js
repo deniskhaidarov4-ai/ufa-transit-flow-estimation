@@ -472,7 +472,7 @@ function stopGroup(node, o, extra = '') {
         const a = node.travelAngle || 0;
         const R = r + 3;
         const pt = (ang) => `${num(node.x + Math.cos(ang) * R)},${num(node.y + Math.sin(ang) * R)}`;
-        s += `<polygon class="stop-oneway" points="${pt(a)} ${pt(a + 2 * Math.PI / 3)} ${pt(a - 2 * Math.PI / 3)}" fill="${fill}" stroke="#212529" stroke-width="1.8" stroke-linejoin="round"/>`;
+        s += `<polygon class="stop-oneway" points="${pt(a)} ${pt(a + Math.PI / 3)} ${pt(a - Math.PI / 3)}" fill="${fill}" stroke="#212529" stroke-width="1.8" stroke-linejoin="round"/>`;
     } else {
         s += `<circle cx="${num(node.x)}" cy="${num(node.y)}" r="${num(r)}" fill="${fill}" stroke="#212529" stroke-width="1.8"/>`;
     }
