@@ -151,8 +151,9 @@ export function renderMetro(container, geojson, options = {}) {
   edgeLayer.setAttribute('class', 'metro-edges');
   svg.appendChild(edgeLayer);
 
+  const routeInfoAll = routeLabelsFromGeojson(geojson);
   const routeColor = new Map();
-  for (const line of routeLabelsFromGeojson(geojson).values()) routeColor.set(line.id, line.color);
+  for (const line of routeInfoAll.values()) routeColor.set(line.id, line.color);
 
   for (const edge of edges) {
     const p = edge.properties || {};
@@ -257,6 +258,62 @@ export function renderMetro(container, geojson, options = {}) {
     return travelAngles.has(id) ? travelAngles.get(id) : 0;
   };
 
+  // Local line direction and the route ids at each stop, for the pill markers.
+  const incidentRoutes = new Map();
+  const stopLineAngles = new Map();
+  const normalizeLineAngle = (a) => {
+    let x = a % Math.PI;
+    if (x < -Math.PI / 2) x += Math.PI;
+    else if (x > Math.PI / 2) x -= Math.PI;
+    return x;
+  };
+  for (const edge of edges) {
+    const p = edge.properties || {};
+    const lines = Array.isArray(p.lines) ? p.lines : [];
+    const weight = Math.max(1, lines.length);
+    const from = String(p.from || '');
+    const to = String(p.to || '');
+    for (const line of lines) {
+      const rid = String(line.id || '');
+      if (!rid) continue;
+      for (const sid of [from, to]) {
+        if (!sid) continue;
+        if (!incidentRoutes.has(sid)) incidentRoutes.set(sid, new Set());
+        incidentRoutes.get(sid).add(rid);
+      }
+    }
+    const coords = (edge.geometry.coordinates || []).map((c) => project(c[0], c[1]));
+    if (coords.length < 2) continue;
+    const first = coords[0], second = coords[1];
+    const last = coords[coords.length - 1], prev = coords[coords.length - 2];
+    const outAngle = Math.atan2(second.y - first.y, second.x - first.x);
+    const inAngle = Math.atan2(last.y - prev.y, last.x - prev.x);
+    const noteAngle = (sid, angle) => {
+      if (!sid) return;
+      const cur = stopLineAngles.get(sid);
+      if (!cur || weight > cur.weight) {
+        stopLineAngles.set(sid, { angle: normalizeLineAngle(angle), weight });
+      }
+    };
+    noteAngle(from, outAngle);
+    noteAngle(to, inAngle);
+  }
+  const stopDotColors = (p, id) => {
+    let ids = Array.isArray(p.routeIds) ? p.routeIds.map(String).filter(Boolean) : [];
+    if (!ids.length) {
+      const inc = incidentRoutes.get(id);
+      ids = inc ? [...inc] : [];
+    }
+    ids = [...new Set(ids)];
+    ids.sort((a, b) => {
+      const la = String((routeInfoAll.get(a) || {}).label || a);
+      const lb = String((routeInfoAll.get(b) || {}).label || b);
+      return la.localeCompare(lb, undefined, { numeric: true });
+    });
+    if (!ids.length) return ['#495057'];
+    return ids.map((rid) => colorOf((routeInfoAll.get(rid) || {}).color || routeColor.get(rid) || '#0d6efd'));
+  };
+
   for (const pt of sortedPoints) {
     const p = pt.properties || {};
     const id = String(p.station_id || p.id || '');
@@ -270,12 +327,13 @@ export function renderMetro(container, geojson, options = {}) {
       (members.length > 1 ? `<div class="metro-tip-line">Merged stops: ${members.length}</div>` : '') +
       (p.bidirectional ? '<div class="metro-tip-line">Bidirectional</div>' : '');
 
-    // One glyph per stop, matching the Geographic scheme: end square, else one-way triangle, else circle.
+    // Pill marker: a white capsule holds one dot for each route at the stop.
+    // End stops keep squared corners; one-way stops get a tip toward the next stop.
     const marks = options.showMarks || {};
     const isEnd = !waypoint && (p.isEnd || p.terminal);
     const isOneWay = !waypoint && p.oneWay;
-    const r = 5.2;
     let glyph;
+    let markerExtent = null;
     if (waypoint) {
       glyph = document.createElementNS(SVG_NS, 'circle');
       glyph.setAttribute('cx', coord.x.toFixed(2));
@@ -285,39 +343,64 @@ export function renderMetro(container, geojson, options = {}) {
       glyph.setAttribute('stroke', '#495057');
       glyph.setAttribute('stroke-width', '1');
       glyph.classList.add('metro-stop');
-    } else if (isEnd && marks.ends) {
-      const h = r + 2.5;
-      glyph = document.createElementNS(SVG_NS, 'rect');
-      glyph.setAttribute('x', (coord.x - h).toFixed(2));
-      glyph.setAttribute('y', (coord.y - h).toFixed(2));
-      glyph.setAttribute('width', String(h * 2));
-      glyph.setAttribute('height', String(h * 2));
-      glyph.setAttribute('rx', '3');
-      glyph.setAttribute('fill', '#ffffff');
-      glyph.setAttribute('stroke', '#212529');
-      glyph.setAttribute('stroke-width', '1.8');
-      glyph.classList.add('stop-end');
-    } else if (isOneWay && marks.ticks && !p.isHub) {
-      const a = oneWayTravelAngle(id, p, coord);
-      const R = r + 3;
-      const ptAt = (ang) => `${(coord.x + Math.cos(ang) * R).toFixed(2)},${(coord.y + Math.sin(ang) * R).toFixed(2)}`;
-      glyph = document.createElementNS(SVG_NS, 'polygon');
-      glyph.setAttribute('points', ptAt(a) + ' ' + ptAt(a + Math.PI / 3) + ' ' + ptAt(a - Math.PI / 3));
-      glyph.setAttribute('fill', '#ffffff');
-      glyph.setAttribute('stroke', '#212529');
-      glyph.setAttribute('stroke-width', '1.8');
-      glyph.setAttribute('stroke-linejoin', 'round');
-      glyph.classList.add('stop-oneway');
     } else {
-      glyph = document.createElementNS(SVG_NS, 'circle');
-      glyph.setAttribute('cx', coord.x.toFixed(2));
-      glyph.setAttribute('cy', coord.y.toFixed(2));
-      glyph.setAttribute('r', String(r));
-      glyph.setAttribute('fill', '#ffffff');
-      glyph.setAttribute('stroke', '#212529');
-      glyph.setAttribute('stroke-width', '1.8');
+      const colors = stopDotColors(p, id);
+      const dotR = 2.3, dotGap = 1.2, pad = 2.8;
+      const th = 2 * (pad + dotR);
+      const len = Math.max(th, colors.length * (2 * dotR) + (colors.length - 1) * dotGap + 2 * pad);
+      const hh = th / 2, hw = len / 2;
+      const endShape = isEnd && !!marks.ends;
+      const tipShape = !endShape && isOneWay && !!marks.ticks && !p.isHub;
+      const lineInfo = stopLineAngles.get(id);
+      const baseAngle = tipShape
+        ? oneWayTravelAngle(id, p, coord)
+        : (lineInfo ? lineInfo.angle : 0);
+      const rot = baseAngle + Math.PI / 2;
+      const tipH = tipShape ? 3.2 : 0;
+      glyph = document.createElementNS(SVG_NS, 'g');
+      glyph.setAttribute('transform', `translate(${coord.x.toFixed(2)} ${coord.y.toFixed(2)}) rotate(${(rot * 180 / Math.PI).toFixed(2)})`);
       glyph.classList.add('metro-stop');
+      if (endShape) glyph.classList.add('stop-end');
+      else if (tipShape) glyph.classList.add('stop-oneway');
       if (p.bidirectional) glyph.classList.add('is-bidirectional');
+      let body;
+      if (tipShape) {
+        body = document.createElementNS(SVG_NS, 'path');
+        if (hw <= hh + 0.2) {
+          const tp = Math.min(2.4, hh * 0.55);
+          const yJoin = -Math.sqrt(Math.max(0, hh * hh - tp * tp));
+          body.setAttribute('d', `M 0 ${(-hh - tipH).toFixed(2)} L ${tp.toFixed(2)} ${yJoin.toFixed(2)} A ${hh.toFixed(2)} ${hh.toFixed(2)} 0 1 1 ${(-tp).toFixed(2)} ${yJoin.toFixed(2)} Z`);
+        } else {
+          const tp = Math.min(2.6, Math.max(0, hw - hh));
+          body.setAttribute('d', `M 0 ${(-hh - tipH).toFixed(2)} L ${tp.toFixed(2)} ${(-hh).toFixed(2)} L ${(hw - hh).toFixed(2)} ${(-hh).toFixed(2)} A ${hh.toFixed(2)} ${hh.toFixed(2)} 0 0 1 ${(hw - hh).toFixed(2)} ${hh.toFixed(2)} L ${(-hw + hh).toFixed(2)} ${hh.toFixed(2)} A ${hh.toFixed(2)} ${hh.toFixed(2)} 0 0 1 ${(-hw + hh).toFixed(2)} ${(-hh).toFixed(2)} L ${(-tp).toFixed(2)} ${(-hh).toFixed(2)} Z`);
+        }
+      } else {
+        body = document.createElementNS(SVG_NS, 'rect');
+        body.setAttribute('x', (-hw).toFixed(2));
+        body.setAttribute('y', (-hh).toFixed(2));
+        body.setAttribute('width', len.toFixed(2));
+        body.setAttribute('height', th.toFixed(2));
+        body.setAttribute('rx', (endShape ? 2.2 : hh).toFixed(2));
+      }
+      body.setAttribute('fill', '#ffffff');
+      body.setAttribute('stroke', '#212529');
+      body.setAttribute('stroke-width', '1.4');
+      body.setAttribute('stroke-linejoin', 'round');
+      body.classList.add('metro-stop-pill');
+      glyph.appendChild(body);
+      for (let i = 0; i < colors.length; i++) {
+        const dot = document.createElementNS(SVG_NS, 'circle');
+        const dx = -len / 2 + pad + dotR + i * (2 * dotR + dotGap);
+        dot.setAttribute('cx', dx.toFixed(2));
+        dot.setAttribute('cy', '0');
+        dot.setAttribute('r', dotR.toFixed(2));
+        dot.setAttribute('fill', colors[i]);
+        dot.setAttribute('stroke', '#ffffff');
+        dot.setAttribute('stroke-width', '0.6');
+        dot.classList.add('metro-stop-dot');
+        glyph.appendChild(dot);
+      }
+      markerExtent = { hw, hh: hh + tipH, rot };
     }
     glyph.dataset.stopId = id;
     glyph.addEventListener('mouseenter', (evt) => { if (!pinned) { tooltip.dataset.pinned = ''; showTip(html, evt); } });
@@ -339,15 +422,24 @@ export function renderMetro(container, geojson, options = {}) {
       const rm = manual[pid] || {};
       const side = rm.side || 'auto';
       const fs = Number(fontSize) || 13;
-      let lx = coord.x + 9;
+      let padX = 9, padY = 9;
+      if (markerExtent) {
+        const c = Math.abs(Math.cos(markerExtent.rot));
+        const s = Math.abs(Math.sin(markerExtent.rot));
+        const bx = c * markerExtent.hw + s * markerExtent.hh;
+        const by = s * markerExtent.hw + c * markerExtent.hh;
+        padX = Math.max(9, bx + 4);
+        padY = Math.max(9, by + 4);
+      }
+      let lx = coord.x + padX;
       let ly = coord.y + 4;
       let anchor = 'start';
       if (side === 'left') {
-        lx = coord.x - 9; anchor = 'end';
+        lx = coord.x - padX; anchor = 'end';
       } else if (side === 'above') {
-        lx = coord.x; ly = coord.y - 9; anchor = 'middle';
+        lx = coord.x; ly = coord.y - padY; anchor = 'middle';
       } else if (side === 'below') {
-        lx = coord.x; ly = coord.y + 9 + fs; anchor = 'middle';
+        lx = coord.x; ly = coord.y + padY + fs; anchor = 'middle';
       }
       const lxStr = lx.toFixed(2);
       const lyStr = ly.toFixed(2);
