@@ -101,6 +101,11 @@ export function renderMetro(container, geojson, options = {}) {
   const scale = Math.min((width - 2 * padding) / spanX, (height - 2 * padding) / spanY);
   const cx = ((minLon + maxLon) / 2) * kx;
   const cy = (minLat + maxLat) / 2;
+  // OSM background data rect: projected bounds area within the SVG
+  const dataW = spanX * scale;
+  const dataH = spanY * scale;
+  const dataX = (width - dataW) / 2;
+  const dataY = (height - dataH) / 2;
   const project = (lon, lat) => ({
     x: width / 2 + (lon * kx - cx) * scale,
     y: height / 2 - (lat - cy) * scale,
@@ -123,6 +128,18 @@ export function renderMetro(container, geojson, options = {}) {
   pageRect.setAttribute('height', height);
   pageRect.setAttribute('fill', '#ffffff');
   svg.appendChild(pageRect);
+  // OSM map background (geographic mode only)
+  if (options.osmBackground) {
+    const bgImg = document.createElementNS(SVG_NS, 'image');
+    bgImg.setAttribute('href', options.osmBackground);
+    bgImg.setAttribute('x', String(dataX));
+    bgImg.setAttribute('y', String(dataY));
+    bgImg.setAttribute('width', String(dataW));
+    bgImg.setAttribute('height', String(dataH));
+    bgImg.setAttribute('preserveAspectRatio', 'none');
+    bgImg.setAttribute('opacity', '0.7');
+    svg.appendChild(bgImg);
+  }
 
   root.appendChild(svg);
 
