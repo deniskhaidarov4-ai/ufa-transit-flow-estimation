@@ -16,12 +16,10 @@ import { escapeHtml } from './utils.js';
 const esc = escapeHtml;
 import {
     buildThermometer, buildGeographic, buildMetro, legsForStop, osmTilePlan,
-    geographicBoundsLatLon,
 } from './routeSchematic.js';
 import { workspaceToLoomGeoJSON, buildCanonicalStops } from './metroAdapter.js';
-import { getMetroRouter, isFatalRequestError, CONTRACT_VERSION } from './metroBackend.js';
+import { getMetroRouter } from './metroBackend.js';
 import { renderMetro } from './metroView.js';
-import { snapOctilinear } from './octilinearSnap.js';
 
 const FONTS = ['PT Sans', 'Golos Text', 'Manrope', 'Roboto', 'Segoe UI', 'Arial', 'Bahnschrift'];
 const PALETTE = ['0d6efd', 'e03131', '2b8a3e', 'f08c00', '7048e8', '0ca678', 'd6336c', '1971c2', 'e8590c', '5f3dc4'];
@@ -193,10 +191,7 @@ function metroPrepareWorkspace() {
     };
 }
 async function ensureMetroLayout() {
-    // Metro routes mode or geographic mode: both call the layout backend
-    const is_metro_routes = S.mode === 'metro' && S.selMode === 'routes';
-    const is_geographic = S.mode === 'geographic';
-    if (!(is_metro_routes || is_geographic) || !S.checked.size) return false;
+    if (S.mode !== 'metro' || S.selMode !== 'routes' || !S.checked.size) return false;
     const key = metroCurrentKey();
     if (S.metroPendingKey === key) return false;
     if (S.metroKey === key && S.metroGeojson) return false;
@@ -206,10 +201,9 @@ async function ensureMetroLayout() {
     const seq = S.renderSeq;
     try {
         const ws = metroPrepareWorkspace();
-        const layout = S.mode === 'geographic' ? 'geographic' : 'octilinear';
-        const result = await getMetroRouter().getMetroLayout(ws, { force: true, options: { layout } });
+        const result = await getMetroRouter().getMetroLayout(ws, { force: true, options: { layout: 'octilinear' } });
         if (metroCurrentKey() !== key) return false;
-        if (S.mode !== 'metro' && S.mode !== 'geographic') return false;
+        if (S.mode !== 'metro') return false;
         S.metroGeojson = result.geojson
         S.metroKey = key;
         S.metroError = null;
@@ -243,50 +237,21 @@ function render() {
         renderStopList();
         return;
     }
-    // Metro backend path (routes mode only; geographic uses same backend now).
-    if ((S.mode === 'metro' && S.selMode === 'routes') || S.mode === 'geographic') {
+    // Metro backend path (routes mode only; stop mode + Geographic unchanged).
+    if (S.mode === 'metro' && S.selMode === 'routes') {
         const curKey = metroCurrentKey();
         const routesKey = metroRoutesKey();
         if (S.metroGeojson && S.metroKey === curKey) {
-            // Compute geographic bounds from the GeoJSON for OSM background
-            let geoBounds = null;
-            if (S.mode === 'geographic' && S.osm) {
-                let minLon = Infinity, maxLon = -Infinity, minLat = Infinity, maxLat = -Infinity;
-                const eat = (c) => {
-                    if (Array.isArray(c) && c.length >= 2 && typeof c[0] === 'number') {
-                        const [lon, lat] = c;
-                        if (Number.isFinite(lon) && Number.isFinite(lat)) {
-                            minLon = Math.min(minLon, lon); maxLon = Math.max(maxLon, lon);
-                            minLat = Math.min(minLat, lat); maxLat = Math.max(maxLat, lat);
-                        }
-                    } else if (Array.isArray(c)) {
-                        c.forEach(eat);
-                    }
-                };
-                for (const f of (S.metroGeojson.features || [])) {
-                    if (f && f.geometry) eat(f.geometry.coordinates);
-                }
-                if (Number.isFinite(minLon)) {
-                    const padLat = Math.max(0.0005, (maxLat - minLat) * 0.04);
-                    const padLon = Math.max(0.0005, (maxLon - minLon) * 0.04);
-                    geoBounds = { north: maxLat + padLat, south: minLat - padLat, west: minLon - padLon, east: maxLon + padLon };
-                }
-            }
             const renderResult = renderMetro(host, S.metroGeojson, {
                 fontFamily: effectiveFont(), fontSize: S.fontSize, bold: S.bold,
                 labelRotation: S.labelRotation, manual: S.manual, sheetSize: S.sheetSize,
                 showMarks: S.showMarks,
-                osmBackground: (S.mode === 'geographic' && S.osm && S.osmCache.dataUrl) ? S.osmCache.dataUrl : null,
             });
             if (renderResult) {
                 S.metroShownKey = routesKey;
                 S.view = { x: 0, y: 0, w: renderResult.width, h: renderResult.height };
                 S._viewMode = S.mode;
                 applyView();
-            }
-            if (S.mode === 'geographic' && S.osm && geoBounds && renderResult) {
-                const plotRect = { x: 0, y: 0, width: renderResult.width, height: renderResult.height };
-                ensureOsm(geoBounds, plotRect, seq);
             }
             if (S.metroError) setStatus('');
             if (S.metroBusy) { S.metroBusy = false; setStatus(''); }
@@ -301,15 +266,15 @@ function render() {
             if (S.metroGeojson && S.metroShownKey === routesKey) {
                 // Same route selection is already drawn: keep it visible while the new layout builds.
                 S.metroBusy = true;
-                setStatus(S.mode === 'geographic' ? 'Building geographic layout\u2026' : 'Rebuilding Metro scheme\u2026');
-                showMetroBusy(host, S.mode === 'geographic' ? 'Building geographic layout\u2026' : 'Rebuilding Metro scheme\u2026');
+                setStatus('Rebuilding Metro scheme\u2026');
+                showMetroBusy(host, 'Rebuilding Metro scheme\u2026');
                 void ensureMetroLayout();
                 renderRouteChecklists();
                 renderStopList();
                 return;
             }
             S.metroBusy = true;
-            setStatus(S.mode === 'geographic' ? 'Building geographic layout\u2026' : 'Building Metro layout\u2026');
+            setStatus('Building Metro layout\u2026');
             void ensureMetroLayout();
         }
         // fall through to local buildMetro while loading / on fatal error
@@ -318,7 +283,7 @@ function render() {
     const hadView = S.view && S.mode === S._viewMode;
     host.innerHTML = result.svg;
     if (S.mode === 'metro' && S.selMode === 'routes' && S.metroBusy) {
-        showMetroBusy(host, S.mode === 'geographic' ? 'Building geographic layout\u2026' : 'Building Metro layout\u2026');
+        showMetroBusy(host, 'Building Metro layout\u2026');
     }
     if (!hadView || !S.view) {
         S.view = { x: 0, y: 0, w: result.bounds.width, h: result.bounds.height };
@@ -476,7 +441,6 @@ function metroSvgExport() {
         fontFamily: effectiveFont(), fontSize: S.fontSize, bold: S.bold,
         labelRotation: S.labelRotation, manual: S.manual, sheetSize: S.sheetSize,
         showMarks: S.showMarks,
-        osmBackground: (S.mode === 'geographic' && S.osm && S.osmEmbed) ? S.osmCache.dataUrl : null,
     });
     if (!out || !out.svg) return null;
     const svg = out.svg.cloneNode(true);
@@ -490,7 +454,7 @@ async function downloadSvg() {
     setStatus('Preparing SVG…');
     let text;
     // If we have a Metro geojson, render it with renderMetro; otherwise fall back to buildCurrent
-    if ((S.mode === 'metro' || S.mode === 'geographic') && S.metroGeojson) {
+    if (S.mode === 'metro' && S.metroGeojson) {
         const out = metroSvgExport();
         if (!out) { setStatus('Nothing to download — no Metro stops to draw.', true); return; }
         text = `<?xml version="1.0" encoding="UTF-8"?>\n${out.markup}`;
@@ -544,7 +508,7 @@ async function downloadPng() {
     setStatus('Preparing PNG…');
     let svgText, width, height;
     // If we have a Metro geojson, render it with renderMetro; otherwise fall back to buildCurrent
-    if ((S.mode === 'metro' || S.mode === 'geographic') && S.metroGeojson) {
+    if (S.mode === 'metro' && S.metroGeojson) {
         const out = metroSvgExport();
         if (!out) { setStatus('Nothing to download — no Metro stops to draw.', true); return; }
         svgText = `<?xml version="1.0" encoding="UTF-8"?>\n${out.markup}`;
@@ -915,20 +879,14 @@ function buildCurrent({ withBg = true } = {}) {
         entries = entries.map((e) => ({ ...e, slices: legMap.get(e.key) || [] })).filter((e) => e.slices.length);
     }
     if (!entries.length) return { result: null, entries, ctx };
+    const bg = withBg && S.mode === 'geographic' && S.osm && S.osmCache.dataUrl
+        ? { href: S.osmCache.dataUrl, x: 0, y: 0, width: 10, height: 10, opacity: 1 } : null;
     const opts = builderOptions({
         deLoop: S.mode === 'metro' && S.selMode !== 'stop',
         hubStopId: S.mode === 'metro' && S.selMode === 'stop' ? S.focalStopId : null,
+        backgroundImage: bg,
     });
-    if (S.mode === 'geographic') {
-        // Geographic mode: use backend geojson via renderMetro (analogous to metro)
-        // The actual rendering happens in render() via the metro backend path.
-        // Provide a stub result for buildCurrent compatibility with bounds.
-        const bounds = geographicBoundsLatLon(entries, ctx);
-        result = buildMetro(entries, ctx, opts);
-        if (bounds) result.boundsLatLon = bounds;
-    } else {
-        result = buildMetro(entries, ctx, opts);
-    }
+    result = S.mode === 'geographic' ? buildGeographic(entries, ctx, opts) : buildMetro(entries, ctx, opts);
     // buildMetro is stubbed: keep its SVG, but give the result the canonical stops
     // of the current entries so the stop list and manual marks work without a solver.
     if (S.mode === 'metro' && result && !(result.nodes && result.nodes.length)) {

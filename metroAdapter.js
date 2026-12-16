@@ -697,7 +697,7 @@ export function workspaceToLoomGeoJSON(workspace, options = {}) {
   if (options && typeof options.gridSize === 'string') cleanOptions.gridSize = options.gridSize;
   if (options && typeof options.baseGraph === 'string') cleanOptions.baseGraph = options.baseGraph;
   if (options && Number.isFinite(Number(options.maxGridDist))) cleanOptions.maxGridDist = Number(options.maxGridDist);
-  // layout: 'geographic' or 'octilinear' — from nested options.options.layout or top-level options.layout
+  // layout option — from nested options.options.layout or top-level options.layout
   const layout = (options && options.options && options.options.layout) || (options && options.layout);
   if (layout) cleanOptions.layout = layout;
   return {

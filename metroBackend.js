@@ -137,7 +137,7 @@ export function createMetroRouter(options = {}) {
         ...(Object.keys(bodyOptions).length ? { options: bodyOptions } : {}),
       },
     };
-    const endpoint = bodyOptions.layout === "geographic" ? "/api/geographic" : "/api/octilinearize";
+    const endpoint = "/api/octilinearize";
     const res = await timedFetch(fetchImpl, `${backend.url}${endpoint}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },

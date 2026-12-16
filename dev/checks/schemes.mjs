@@ -208,7 +208,7 @@ check('thermometer shows segment minutes/km and S/E/R badges only when set', () 
     assert.ok(!noBadges.svg.includes('>S<'));
 });
 
-check('geographic bundles shared links with different offsets and draws arrows', () => {
+check('geographic bundles shared links with different offsets', () => {
     const a = { ...loopEntry };
     const b = { ...loopEntry, key: 'op||9', name: '9', color: '#2b8a3e' };
     const out = buildGeographic([a, b], ctx, {});
@@ -218,7 +218,6 @@ check('geographic bundles shared links with different offsets and draws arrows',
     assert.ok(firstA && firstB);
     assert.ok(Math.abs(firstA.midX - firstB.midX) > 0.5 || Math.abs(firstA.midY - firstB.midY) > 0.5,
         'shared segment midpoints are offset apart');
-    assert.ok(out.svg.includes('<polygon'), 'directional arrow polygons present');
     assert.ok(out.svg.includes('км'), 'scale bar labelled');
 });
 
@@ -362,22 +361,24 @@ const corridorA = { key: 'op||A', name: 'A', color: '#e03131', refs: corridorRef
 const corridorB = { key: 'op||B', name: 'B', color: '#2b8a3e', refs: corridorRefsB, links: linksOf(corridorRefsB), startIds: new Set(), endIds: new Set(), reliefIds: new Set() };
 const ekey = (a, b) => [a, b].sort().join('\u0000');
 
-check('geographic: shared segment with shared neighbours is candy, corridor ends stay parallel', () => {
+check('geographic: no candy stripes; shared segments stay parallel offset lines', () => {
     const out = buildGeographic([corridorA, corridorB], ctx, {});
-    assert.ok(out.candyEdges.includes(ekey('beta', 'gamma')), 'beta–gamma candy (prev+next shared)');
-    assert.ok(out.candyEdges.includes(ekey('gamma', 'delta')), 'gamma–delta candy');
-    assert.ok(!out.candyEdges.includes(ekey('alpha', 'beta')), 'alpha–beta is a corridor end: parallel');
-    assert.ok(!out.candyEdges.includes(ekey('delta', 'eps')), 'delta–eps is a corridor end: parallel');
-    assert.ok(out.svg.includes('class="candy-segment"'), 'alternating stripe paths drawn');
-    assert.ok(out.svg.includes('stroke-dasharray'), 'stripe dashes present');
+    assert.deepEqual(out.candyEdges, [], 'geographic has no candy edges');
+    assert.ok(!out.svg.includes('class="candy-segment"'), 'no alternating stripe paths');
+    assert.ok(!out.svg.includes('stroke-dasharray'), 'no stripe dashes');
     const nAlpha = out.nodes.find((n) => (n.stopIds || []).includes('alpha'));
     const nBeta = out.nodes.find((n) => (n.stopIds || []).includes('beta'));
-    const nearSeg = (rk) => out.segments.find((s) => s.routeKey === rk
-        && Math.hypot(s.x1 - nAlpha.x, s.y1 - nAlpha.y) < 5
-        && Math.hypot(s.x2 - nBeta.x, s.y2 - nBeta.y) < 12);
-    const segA = nearSeg('op||A'), segB = nearSeg('op||B');
-    assert.ok(segA && segB && (Math.abs(segA.midX - segB.midX) > 0.5 || Math.abs(segA.midY - segB.midY) > 0.5),
-        'parallel corridor-end lines are offset apart');
+    const nearSeg = (rk, aNode, bNode) => out.segments.find((s) => s.routeKey === rk
+        && Math.hypot(s.x1 - aNode.x, s.y1 - aNode.y) < 5
+        && Math.hypot(s.x2 - bNode.x, s.y2 - bNode.y) < 12);
+    for (const [aId, bId] of [['alpha', 'beta'], ['beta', 'gamma'], ['gamma', 'delta'], ['delta', 'eps']]) {
+        const na = out.nodes.find((n) => (n.stopIds || []).includes(aId));
+        const nb = out.nodes.find((n) => (n.stopIds || []).includes(bId));
+        const segA = nearSeg('op||A', na, nb), segB = nearSeg('op||B', na, nb);
+        assert.ok(segA && segB, `${aId}–${bId} segments present for both routes`);
+        assert.ok(Math.abs(segA.midX - segB.midX) > 0.5 || Math.abs(segA.midY - segB.midY) > 0.5,
+            `parallel ${aId}–${bId} lines are offset apart`);
+    }
 });
 
 check('metro: a shared segment is drawn once, striped, with no per-route fork beside it', () => {
