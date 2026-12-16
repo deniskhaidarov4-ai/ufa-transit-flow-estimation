@@ -192,10 +192,10 @@ function metroPrepareWorkspace() {
     };
 }
 async function ensureMetroLayout() {
-    # Metro routes mode or geographic mode: both call the layout backend
-    is_metro_routes = S.mode === 'metro' and S.selMode == 'routes'
-    is_geographic = S.mode == 'geographic'
-    if not (is_metro_routes or is_geographic) or not S.checked.size: return false
+    // Metro routes mode or geographic mode: both call the layout backend
+    const is_metro_routes = S.mode === 'metro' && S.selMode === 'routes';
+    const is_geographic = S.mode === 'geographic';
+    if (!(is_metro_routes || is_geographic) || !S.checked.size) return false;
     const key = metroCurrentKey();
     if (S.metroPendingKey === key) return false;
     if (S.metroKey === key && S.metroGeojson) return false;
