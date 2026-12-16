@@ -698,8 +698,18 @@ export function workspaceToLoomGeoJSON(workspace, options = {}) {
   if (options && typeof options.baseGraph === 'string') cleanOptions.baseGraph = options.baseGraph;
   if (options && Number.isFinite(Number(options.maxGridDist))) cleanOptions.maxGridDist = Number(options.maxGridDist);
   // layout option — from nested options.options.layout or top-level options.layout
-  const layout = (options && options.options && options.options.layout) || (options && options.layout);
+  const nestedOptions = (options && typeof options.options === 'object' && options.options) ? options.options : {};
+  const layout = nestedOptions.layout || (options && options.layout);
   if (layout) cleanOptions.layout = layout;
+  for (const key of ['maxAggrDist', 'geoPen']) {
+    const nestedValue = nestedOptions[key];
+    const topValue = options ? options[key] : undefined;
+    const value = nestedValue !== undefined && nestedValue !== null && nestedValue !== ''
+      ? nestedValue : topValue;
+    if (value === undefined || value === null || value === '') continue;
+    const num = Number(value);
+    if (Number.isFinite(num)) cleanOptions[key] = num;
+  }
   return {
     type: 'FeatureCollection',
     properties: Object.keys(cleanOptions).length ? { options: cleanOptions } : {},

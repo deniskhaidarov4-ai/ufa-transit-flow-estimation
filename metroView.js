@@ -82,8 +82,8 @@ export function renderMetro(container, geojson, options = {}) {
   const fontBold = options.bold ? 'bold' : 'normal';
   const labelRotation = options.labelRotation != null ? Number(options.labelRotation) : 0;
   const manual = options.manual || {};
-  // Line spacing between parallel routes that share an edge. 100 m is the
-  // default 4 px gap; 0 makes the lines overlap.
+  // Line spacing between route lines, both on a shared edge and where
+  // branches diverge from a node. 100 m is the default 4 px gap; 0 overlaps.
   const spacingRaw = options.lineSpacing === undefined || options.lineSpacing === null
     ? 100 : Number(options.lineSpacing);
   const lineSpacingPx = Number.isFinite(spacingRaw)
@@ -179,15 +179,68 @@ export function renderMetro(container, geojson, options = {}) {
   const routeColor = new Map();
   for (const line of routeInfoAll.values()) routeColor.set(line.id, line.color);
 
+  // Each edge gets one canonical side, so a straight corridor keeps the
+  // same line order at its nodes instead of mirroring and crossing.
+  const edgeSign = (coords) => {
+    if (coords.length < 2) return 1;
+    const a = coords[0], b = coords[coords.length - 1];
+    const dx = b.x - a.x, dy = b.y - a.y;
+    return (dx < -1e-9 || (Math.abs(dx) <= 1e-9 && dy > 1e-9)) ? -1 : 1;
+  };
+  const routeOrderKey = (rid) => {
+    const info = routeInfoAll.get(rid);
+    return String((info && info.label) || rid);
+  };
+  const compareRouteIds = (a, b) => routeOrderKey(a).localeCompare(routeOrderKey(b), undefined, { numeric: true });
+
+  // Route lanes at each node: routes that leave the same node are spaced by
+  // their rank in the node's route list, so diverging branches stay apart
+  // and a branch keeps its lane when it splits off a shared edge.
+  const nodeRouteSets = new Map();
+  for (const edge of edges) {
+    const p = edge.properties || {};
+    const ids = (Array.isArray(p.lines) ? p.lines : []).map((l) => String((l && l.id) || '')).filter(Boolean);
+    if (!ids.length) continue;
+    for (const nodeId of [String(p.from || ''), String(p.to || '')]) {
+      if (!nodeId) continue;
+      let set = nodeRouteSets.get(nodeId);
+      if (!set) { set = new Set(); nodeRouteSets.set(nodeId, set); }
+      for (const rid of ids) set.add(rid);
+    }
+  }
+  const nodeLanes = new Map();
+  for (const [nodeId, set] of nodeRouteSets) {
+    const sorted = [...set].sort(compareRouteIds);
+    const count = sorted.length;
+    const laneMap = new Map();
+    sorted.forEach((rid, i) => laneMap.set(rid, (i - (count - 1) / 2) * lineSpacingPx));
+    nodeLanes.set(nodeId, laneMap);
+  }
+  const laneAt = (nodeId, rid) => {
+    const map = nodeLanes.get(nodeId);
+    return map && map.has(rid) ? map.get(rid) : null;
+  };
+
   for (const edge of edges) {
     const p = edge.properties || {};
     const lines = Array.isArray(p.lines) && p.lines.length ? p.lines : [{ id: 'default', label: '', color: '#0d6efd' }];
     const coords = (edge.geometry.coordinates || []).map((c) => project(c[0], c[1]));
     if (coords.length < 2) continue;
     const n = lines.length;
+    const sign = edgeSign(coords);
+    // Distance fraction along the edge, used to blend the node lanes at both ends.
+    const cum = [0];
+    for (let j = 1; j < coords.length; j++) {
+      cum.push(cum[j - 1] + Math.hypot(coords[j].x - coords[j - 1].x, coords[j].y - coords[j - 1].y));
+    }
+    const total = cum[cum.length - 1] || 1;
+    const frac = cum.map((v) => v / total);
     for (let i = 0; i < n; i++) {
       const line = lines[i];
-      const offset = (i - (n - 1) / 2) * lineSpacingPx;
+      const rid = String(line.id || '');
+      const ownLane = (i - (n - 1) / 2) * lineSpacingPx;
+      const startLane = laneAt(String(p.from || ''), rid) ?? ownLane;
+      const endLane = laneAt(String(p.to || ''), rid) ?? ownLane;
       // Offset each vertex perpendicular to the segment direction.
       const offsetCoords = coords.map((pt, idx) => {
         const a = coords[Math.max(0, idx - 1)];
@@ -195,7 +248,8 @@ export function renderMetro(container, geojson, options = {}) {
         const dx = b.x - a.x;
         const dy = b.y - a.y;
         const len = Math.hypot(dx, dy) || 1;
-        return { x: pt.x + (-dy / len) * offset, y: pt.y + (dx / len) * offset };
+        const lane = startLane + (endLane - startLane) * frac[idx];
+        return { x: pt.x + (-dy / len) * sign * lane, y: pt.y + (dx / len) * sign * lane };
       });
       const poly = document.createElementNS(SVG_NS, 'polyline');
       poly.setAttribute('points', offsetCoords.map((pt) => `${pt.x.toFixed(2)},${pt.y.toFixed(2)}`).join(' '));
@@ -320,10 +374,13 @@ export function renderMetro(container, geojson, options = {}) {
     }
     const coords = (edge.geometry.coordinates || []).map((c) => project(c[0], c[1]));
     if (coords.length < 2) continue;
+    const sign = edgeSign(coords);
     const first = coords[0], second = coords[1];
     const last = coords[coords.length - 1], prev = coords[coords.length - 2];
-    const outAngle = Math.atan2(second.y - first.y, second.x - first.x);
-    const inAngle = Math.atan2(last.y - prev.y, last.x - prev.x);
+    const startDx = second.x - first.x, startDy = second.y - first.y;
+    const endDx = last.x - prev.x, endDy = last.y - prev.y;
+    const outAngle = Math.atan2(startDy, startDx);
+    const inAngle = Math.atan2(endDy, endDx);
     const noteAngle = (sid, angle) => {
       if (!sid) return;
       const cur = stopLineAngles.get(sid);
@@ -335,20 +392,26 @@ export function renderMetro(container, geojson, options = {}) {
     noteAngle(to, inAngle);
     // Where each route line sits across the stop, so capsule dots line up
     // with their own route line.
-    if (lines.length > 1) {
-      const noteOffset = (sid, angle, idx, line) => {
+    {
+      const noteOffset = (sid, tdx, tdy, idx, line) => {
         const rid = String(line.id || '');
         if (!sid || !rid) return;
-        const off = (idx - (lines.length - 1) / 2) * lineSpacingPx;
-        const vec = { x: -Math.sin(angle) * off, y: Math.cos(angle) * off, weight };
+        const ownLane = (idx - (lines.length - 1) / 2) * lineSpacingPx;
+        const lane = laneAt(sid, rid) ?? ownLane;
+        const len = Math.hypot(tdx, tdy) || 1;
+        const vec = {
+          x: (-tdy / len) * sign * lane,
+          y: (tdx / len) * sign * lane,
+          weight,
+        };
         let m = stopRouteOffsets.get(sid);
         if (!m) { m = new Map(); stopRouteOffsets.set(sid, m); }
         const cur = m.get(rid);
         if (!cur || weight > cur.weight) m.set(rid, vec);
       };
       lines.forEach((line, idx) => {
-        noteOffset(from, outAngle, idx, line);
-        noteOffset(to, inAngle, idx, line);
+        noteOffset(from, startDx, startDy, idx, line);
+        noteOffset(to, endDx, endDy, idx, line);
       });
     }
   }

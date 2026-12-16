@@ -14,7 +14,7 @@ import {
   stableStringify,
 } from './metroAdapter.js';
 import { snapOctilinear } from './octilinearSnap.js';
-import { getBackends, PROBE_TIMEOUTS_MS, POST_TIMEOUTS_MS } from './metroConfig.js';
+import { getBackends, getLayoutOptions, PROBE_TIMEOUTS_MS, POST_TIMEOUTS_MS } from './metroConfig.js';
 
 export class MemoryLRU {
   constructor(max = 32) {
@@ -290,8 +290,9 @@ export function createMetroRouter(options = {}) {
   }
 
   async function getMetroLayout(workspace, opts = {}) {
-    const input = opts.geojson || workspaceToLoomGeoJSON(workspace, opts);
-    const payloadOptions = { options: opts.options || {}, requestTier: opts.requestTier };
+    const layoutOptions = { ...getLayoutOptions(), ...(opts.options || {}) };
+    const input = opts.geojson || workspaceToLoomGeoJSON(workspace, { ...opts, ...layoutOptions });
+    const payloadOptions = { options: layoutOptions, requestTier: opts.requestTier };
     const cacheExtra = `${payloadOptions.requestTier || ''}|${stableStringify(payloadOptions.options)}`;
     const key = canonicalHash(input, cacheExtra);
     if (!opts.force) {

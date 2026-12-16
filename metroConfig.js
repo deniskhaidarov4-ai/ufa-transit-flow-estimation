@@ -97,3 +97,36 @@ export function getBackends() {
   } catch (_) {}
   return DEFAULT_BACKENDS.map((b) => ({ ...b }));
 }
+
+export const DEFAULT_LAYOUT_OPTIONS = { maxAggrDist: 10, geoPen: 5 };
+
+const LAYOUT_OPTION_LIMITS = {
+  maxAggrDist: [0, 1000],
+  geoPen: [0, 100],
+};
+
+function applyLayoutOverrides(out, raw) {
+  if (!raw || typeof raw !== 'object') return;
+  for (const key of Object.keys(LAYOUT_OPTION_LIMITS)) {
+    const value = raw[key];
+    if (value === undefined || value === null || value === '') continue;
+    const num = Number(value);
+    if (!Number.isFinite(num)) continue;
+    const [min, max] = LAYOUT_OPTION_LIMITS[key];
+    out[key] = Math.max(min, Math.min(max, num));
+  }
+}
+
+export function getLayoutOptions() {
+  const out = { ...DEFAULT_LAYOUT_OPTIONS };
+  try {
+    if (typeof window !== 'undefined' && window.METRO_LAYOUT_OPTIONS) {
+      applyLayoutOverrides(out, window.METRO_LAYOUT_OPTIONS);
+    }
+  } catch (_) {}
+  try {
+    const stored = typeof localStorage !== 'undefined' ? localStorage.getItem('metroLayoutOptions') : null;
+    if (stored) applyLayoutOverrides(out, JSON.parse(stored));
+  } catch (_) {}
+  return out;
+}

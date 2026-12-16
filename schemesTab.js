@@ -40,6 +40,8 @@ import { workspaceToLoomGeoJSON, buildCanonicalStops } from './metroAdapter.js';
 
 import { getMetroRouter } from './metroBackend.js';
 
+import { getLayoutOptions } from './metroConfig.js';
+
 import { renderMetro } from './metroView.js';
 
 
@@ -130,6 +132,8 @@ const S = {
     mounted: false,
 
     lineSpacing: 100,          // line spacing in meters for metro view (0 = disabled)
+
+    layoutOptions: getLayoutOptions(),
 };
 
 // Load persisted line spacing from localStorage
@@ -409,6 +413,62 @@ function applyLineSpacing(raw) {
 
 }
 
+let layoutOptionsTimer = null;
+
+function updateLayoutOption(id, rawValue, normalizeInput) {
+
+    const spec = id === 'schemeMaxAggrDist'
+
+        ? { key: 'maxAggrDist', min: 0, max: 1000 }
+
+        : { key: 'geoPen', min: 0, max: 100 };
+
+    if (rawValue === '' && !normalizeInput) return;
+
+    const num = Number(rawValue);
+
+    const value = Number.isFinite(num)
+
+        ? Math.max(spec.min, Math.min(spec.max, num))
+
+        : S.layoutOptions[spec.key];
+
+    S.layoutOptions[spec.key] = value;
+
+    const valId = id === 'schemeMaxAggrDist' ? 'schemeMaxAggrDistVal' : 'schemeGeoPenVal';
+
+    const valEl = document.getElementById(valId);
+
+    if (valEl) valEl.textContent = String(value);
+
+    if (normalizeInput) {
+
+        const el = document.getElementById(id);
+
+        if (el) el.value = String(value);
+
+    }
+
+    try { localStorage.setItem('metroLayoutOptions', JSON.stringify(S.layoutOptions)); } catch (e) {}
+
+    clearTimeout(layoutOptionsTimer);
+
+    layoutOptionsTimer = setTimeout(() => {
+
+        layoutOptionsTimer = null;
+
+        S.metroRevision = (S.metroRevision || 0) + 1;
+
+        S.metroPendingKey = null;
+
+        S.metroError = null;
+
+        render();
+
+    }, 300);
+
+}
+
 async function ensureMetroLayout() {
 
     if (S.mode !== 'metro' || S.selMode !== 'routes' || !S.checked.size) return false;
@@ -431,7 +491,7 @@ async function ensureMetroLayout() {
 
         const ws = metroPrepareWorkspace();
 
-        const result = await getMetroRouter().getMetroLayout(ws, { force: true, options: { layout: 'octilinear' } });
+        const result = await getMetroRouter().getMetroLayout(ws, { force: true, options: { layout: 'octilinear', ...S.layoutOptions } });
 
         if (metroCurrentKey() !== key) return false;
 
@@ -756,6 +816,8 @@ function syncVisibility() {
     show('schemeSheetRow', mode === 'geographic' || mode === 'metro', false);
 
     show('schemeLineSpacingRow', mode === 'metro', false);
+
+    show('schemeLayoutOptionsRow', mode === 'metro', false);
 
     const selMode = document.getElementById('schemeSelModeSel');
 
@@ -1227,6 +1289,10 @@ function wireEvents() {
 
             applyLineSpacing(t.value);
 
+        } else if (t.id === 'schemeMaxAggrDist' || t.id === 'schemeGeoPen') {
+
+            updateLayoutOption(t.id, t.value, true);
+
         } else if (t.id === 'schemeOsmToggle') {
 
             S.osm = t.checked;
@@ -1288,6 +1354,10 @@ function wireEvents() {
         } else if (t.id === 'schemeLineSpacing') {
 
             applyLineSpacing(t.value);
+
+        } else if (t.id === 'schemeMaxAggrDist' || t.id === 'schemeGeoPen') {
+
+            updateLayoutOption(t.id, t.value, false);
 
         }         else if (t.id === 'schemeLabelRotation') {
 
@@ -1963,9 +2033,23 @@ function controlsHtml() {
 
         <span class="scheme-field-label">Line spacing (meters): <span id="schemeLineSpacingVal">${S.lineSpacing === 0 ? 'Off' : S.lineSpacing + ' m'}</span></span>
 
-        <input type="range" id="schemeLineSpacing" min="0" max="300" step="25" value="${S.lineSpacing}" aria-label="Line spacing">
+        <input type="range" id="schemeLineSpacing" min="0" max="300" step="5" value="${S.lineSpacing}" aria-label="Line spacing">
 
         <div class="scheme-note">0 disables offset entirely.</div></div>
+
+      <div id="schemeLayoutOptionsRow" class="scheme-field" style="display:none;">
+
+        <span class="scheme-field-label" title="Adjust how the backend lays out routes and branches.">Layout options <span aria-hidden="true" title="Adjust how the backend lays out routes and branches.">ⓘ</span></span>
+
+        <label style="display:flex; flex-direction:column; gap:4px;" title="Lower maxAggrDist keeps parallel branches apart. Higher maxAggrDist merges nearby parallel segments into one corridor.">maxAggrDist (m): <span id="schemeMaxAggrDistVal">${S.layoutOptions.maxAggrDist}</span>
+
+          <input type="range" id="schemeMaxAggrDist" min="0" max="1000" step="5" value="${S.layoutOptions.maxAggrDist}" title="Lower maxAggrDist keeps parallel branches apart. Higher maxAggrDist merges nearby parallel segments into one corridor." aria-label="maxAggrDist"></label>
+
+        <label style="display:flex; flex-direction:column; gap:4px;" title="Higher geoPen keeps lines closer to their real course. Lower geoPen lets octilinear snapping move lines more. 0 turns this off.">geoPen: <span id="schemeGeoPenVal">${S.layoutOptions.geoPen}</span>
+
+          <input type="range" id="schemeGeoPen" min="0" max="100" step="1" value="${S.layoutOptions.geoPen}" title="Higher geoPen keeps lines closer to their real course. Lower geoPen lets octilinear snapping move lines more. 0 turns this off." aria-label="geoPen"></label>
+
+        <div class="scheme-note">Hover a slider to see how changing it affects the layout.</div></div>
 
       <div id="schemeGroupRow" class="scheme-field" style="display:none;">
 

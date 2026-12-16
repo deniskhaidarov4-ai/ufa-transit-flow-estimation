@@ -48,7 +48,7 @@ const {
     workspaceToLoomGeoJSON, buildCanonicalStops, reattachLoomOutput, stableCanonicalId, canonicalHash,
 } = await import('../../metroAdapter.js');
 const { createMetroRouter, CONTRACT_VERSION, isFatalRequestError } = await import('../../metroBackend.js');
-const { cloudUrlForHost, PROD_CLOUD_URL, DEV_CLOUD_URL } = await import('../../metroConfig.js');
+const { cloudUrlForHost, PROD_CLOUD_URL, DEV_CLOUD_URL, DEFAULT_LAYOUT_OPTIONS, getLayoutOptions } = await import('../../metroConfig.js');
 const { renderMetro } = await import('../../metroView.js');
 
 let passed = 0;
@@ -466,6 +466,73 @@ check('one-way is computed per route, not for the stop as a whole', () => {
     const point = pointsOf(gj).find((f) => f.properties.station_id === stop.id);
     assert.deepEqual(point.properties.oneWayByRoute, stop.oneWayByRoute, 'route flags travel in the point metadata');
     assert.deepEqual(point.properties.nextStopByRoute, stop.nextStopByRoute, 'next stops travel in the point metadata');
+});
+
+check('DEFAULT_LAYOUT_OPTIONS and getLayoutOptions read overrides', () => {
+    assert.deepEqual(DEFAULT_LAYOUT_OPTIONS, { maxAggrDist: 10, geoPen: 5 });
+    localStorage.removeItem('metroLayoutOptions');
+    delete window.METRO_LAYOUT_OPTIONS;
+    assert.deepEqual(getLayoutOptions(), { maxAggrDist: 10, geoPen: 5 });
+    window.METRO_LAYOUT_OPTIONS = { maxAggrDist: 25, geoPen: 2 };
+    assert.deepEqual(getLayoutOptions(), { maxAggrDist: 25, geoPen: 2 }, 'window override applies');
+    localStorage.setItem('metroLayoutOptions', JSON.stringify({ maxAggrDist: 5 }));
+    assert.deepEqual(getLayoutOptions(), { maxAggrDist: 5, geoPen: 2 }, 'localStorage override applies per key');
+    localStorage.removeItem('metroLayoutOptions');
+    delete window.METRO_LAYOUT_OPTIONS;
+});
+
+check('workspaceToLoomGeoJSON keeps maxAggrDist and geoPen in properties.options', () => {
+    const top = workspaceToLoomGeoJSON(SAMPLE_WS, { maxAggrDist: 12, geoPen: 3 });
+    assert.deepEqual(top.properties.options, { maxAggrDist: 12, geoPen: 3 });
+    const nested = workspaceToLoomGeoJSON(SAMPLE_WS, { options: { maxAggrDist: 7, geoPen: 1 } });
+    assert.deepEqual(nested.properties.options, { maxAggrDist: 7, geoPen: 1 });
+});
+
+await checkAsync('getMetroLayout sends maxAggrDist 10 and geoPen 5 by default, and a cache hit does not resend', async () => {
+    localStorage.removeItem('metroLayoutOptions');
+    delete window.METRO_LAYOUT_OPTIONS;
+    const log = [];
+    const router = createMetroRouter({
+        backends: BACKENDS,
+        fetchImpl: mockFetch(log, {
+            probeAnswer: () => HEALTHY('cloud-free'),
+            postAnswer: () => structuredClone(RESPONSE),
+        }),
+        probeTimeouts: { local: 50, cloud: 50 },
+        postTimeouts: { localHealthy: 500, localCold: 500, cloudHealthy: 500, cloudCold: 500 },
+    });
+    const result = await router.getMetroLayout(SAMPLE_WS, { force: true });
+    assert.equal(result.cached, false);
+    const post = log.find((r) => r.method === 'POST');
+    assert.ok(post, 'one POST was sent');
+    const body = JSON.parse(post.body);
+    assert.equal(body.options.maxAggrDist, 10);
+    assert.equal(body.options.geoPen, 5);
+    assert.equal(body.geojson.properties.options.maxAggrDist, 10);
+    assert.equal(body.geojson.properties.options.geoPen, 5);
+    const before = log.length;
+    const cached = await router.getMetroLayout(SAMPLE_WS);
+    assert.equal(cached.cached, true);
+    assert.equal(log.length, before, 'cache hit sends no request');
+});
+
+await checkAsync('caller layout options override the defaults', async () => {
+    const log = [];
+    const router = createMetroRouter({
+        backends: BACKENDS,
+        fetchImpl: mockFetch(log, {
+            probeAnswer: () => HEALTHY('cloud-free'),
+            postAnswer: () => structuredClone(RESPONSE),
+        }),
+        probeTimeouts: { local: 50, cloud: 50 },
+        postTimeouts: { localHealthy: 500, localCold: 500, cloudHealthy: 500, cloudCold: 500 },
+    });
+    await router.getMetroLayout(SAMPLE_WS, { force: true, options: { maxAggrDist: 25, geoPen: 2 } });
+    const body = JSON.parse(log.find((r) => r.method === 'POST').body);
+    assert.equal(body.options.maxAggrDist, 25);
+    assert.equal(body.options.geoPen, 2);
+    assert.equal(body.geojson.properties.options.maxAggrDist, 25);
+    assert.equal(body.geojson.properties.options.geoPen, 2);
 });
 
 console.log(`\nmetro: ${passed} passed`);
