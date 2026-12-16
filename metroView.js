@@ -261,6 +261,7 @@ export function renderMetro(container, geojson, options = {}) {
   // Local line direction and the route ids at each stop, for the pill markers.
   const incidentRoutes = new Map();
   const stopLineAngles = new Map();
+  const stopRouteOffsets = new Map();
   const normalizeLineAngle = (a) => {
     let x = a % Math.PI;
     if (x < -Math.PI / 2) x += Math.PI;
@@ -297,6 +298,24 @@ export function renderMetro(container, geojson, options = {}) {
     };
     noteAngle(from, outAngle);
     noteAngle(to, inAngle);
+    // Where each route line sits across the stop, so capsule dots line up
+    // with their own route line.
+    if (lines.length > 1) {
+      const noteOffset = (sid, angle, idx, line) => {
+        const rid = String(line.id || '');
+        if (!sid || !rid) return;
+        const off = (idx - (lines.length - 1) / 2) * 4;
+        const vec = { x: -Math.sin(angle) * off, y: Math.cos(angle) * off, weight };
+        let m = stopRouteOffsets.get(sid);
+        if (!m) { m = new Map(); stopRouteOffsets.set(sid, m); }
+        const cur = m.get(rid);
+        if (!cur || weight > cur.weight) m.set(rid, vec);
+      };
+      lines.forEach((line, idx) => {
+        noteOffset(from, outAngle, idx, line);
+        noteOffset(to, inAngle, idx, line);
+      });
+    }
   }
   const stopDotItems = (p, id) => {
     let ids = Array.isArray(p.routeIds) ? p.routeIds.map(String).filter(Boolean) : [];
@@ -375,6 +394,17 @@ export function renderMetro(container, geojson, options = {}) {
         const lineInfo = stopLineAngles.get(id);
         const baseAngle = lineInfo ? lineInfo.angle : 0;
         const rot = baseAngle + Math.PI / 2;
+        const offMap = stopRouteOffsets.get(id);
+        if (offMap) {
+          const ax = Math.cos(rot), ay = Math.sin(rot);
+          items.sort((a, b) => {
+            const oa = offMap.get(a.rid), ob = offMap.get(b.rid);
+            const sa = oa ? oa.x * ax + oa.y * ay : 0;
+            const sb = ob ? ob.x * ax + ob.y * ay : 0;
+            if (Math.abs(sa - sb) > 1e-6) return sa - sb;
+            return 0;
+          });
+        }
         glyph = document.createElementNS(SVG_NS, 'g');
         glyph.setAttribute('transform', `translate(${coord.x.toFixed(2)} ${coord.y.toFixed(2)}) rotate(${(rot * 180 / Math.PI).toFixed(2)})`);
         glyph.classList.add('metro-stop');
