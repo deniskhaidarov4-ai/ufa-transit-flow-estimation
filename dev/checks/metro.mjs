@@ -335,22 +335,55 @@ check('canonicalHash is stable for the same input', () => {
     assert.equal(a, b);
 });
 
-check('same normalized name groups at any distance, with parentheses ignored', () => {
+check('same normalized name groups at any distance when a neighbor name matches', () => {
     const ws = {
         stopDatabase: {
+            p1: mk('Общежитие (нечётная)', 54.6990, 55.8990),
             x1: mk('Школа (север)', 54.7000, 55.9000),
+            p2: mk('Общежитие (чётная)', 54.9010, 56.1010),
             x2: mk('школа (юг)', 54.9000, 56.1000),
         },
         operators: { Op: { visible: true, routes: {
-            R1: { visible: true, color: 'e11a2a', stopRefs: [{ id: 'x1' }] },
-            R2: { visible: true, color: '0d6efd', stopRefs: [{ id: 'x2' }] },
+            R1: { visible: true, color: 'e11a2a', stopRefs: [{ id: 'p1' }, { id: 'x1' }] },
+            R2: { visible: true, color: '0d6efd', stopRefs: [{ id: 'p2' }, { id: 'x2' }] },
         } } },
         segmentCache: {}, segmentOverrides: {}, stationGroups: [], unmergedStops: [],
     };
     const c = buildCanonicalStops(ws);
     const merged = c.stops.find((s) => s.members.includes('x1'));
-    assert.deepEqual(merged.members, ['x1', 'x2'], 'distant same-name stops share one canonical stop');
+    assert.deepEqual(merged.members, ['x1', 'x2'], 'distant same-name stops with a shared neighbor share one canonical stop');
     assert.equal(merged.label, 'Школа');
+});
+
+check('distant same-name stops in different places stay apart', () => {
+    const ws = {
+        stopDatabase: {
+            n1: mk('Парк', 54.6990, 55.8990),
+            u1: mk('Магазин (север)', 54.7000, 55.9000),
+            n2: mk('Рынок', 54.9010, 56.1010),
+            u2: mk('Магазин (юг)', 54.9000, 56.1000),
+        },
+        operators: { Op: { visible: true, routes: {
+            R1: { visible: true, color: 'e11a2a', stopRefs: [{ id: 'n1' }, { id: 'u1' }] },
+            R2: { visible: true, color: '0d6efd', stopRefs: [{ id: 'n2' }, { id: 'u2' }] },
+        } } },
+        segmentCache: {}, segmentOverrides: {}, stationGroups: [], unmergedStops: [],
+    };
+    const c = buildCanonicalStops(ws);
+    assert.notEqual(c.stopToCanonical.u1, c.stopToCanonical.u2, 'far same-name stops with different neighbors stay separate');
+});
+
+check('nearby same-name stops merge even with no shared neighbor', () => {
+    const ws = {
+        stopDatabase: {
+            z1: mk('Школа (нечётная)', 54.7000, 55.9000),
+            z2: mk('Школа (чётная)', 54.7001, 55.9001),
+        },
+        operators: { Op: { visible: true, routes: { R1: { visible: true, color: 'e11a2a', stopRefs: [{ id: 'z1' }] } } } },
+        segmentCache: {}, segmentOverrides: {}, stationGroups: [], unmergedStops: [],
+    };
+    const c = buildCanonicalStops(ws);
+    assert.equal(c.stopToCanonical.z1, c.stopToCanonical.z2, 'nearby same-name stops merge');
 });
 
 check('same-name stops consecutive on one route stay apart', () => {
