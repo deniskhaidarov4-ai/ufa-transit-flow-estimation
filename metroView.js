@@ -52,9 +52,10 @@ export function renderMetro(container, geojson, options = {}) {
   // Do not draw them as stops; real stops always carry a canonical id.
   const points = allPoints.filter((f) => {
     const p = f.properties || {};
+    if (p.waypoint) return false;
     const sid = String(p.station_id || '');
     const pid = String(p.id || '');
-    return !!(sid || /^cs_/.test(pid) || p.waypoint);
+    return !!(sid || /^cs_/.test(pid));
   });
   const edges = features.filter((f) => f && f.geometry && f.geometry.type === 'LineString');
   if (points.length === 0) {

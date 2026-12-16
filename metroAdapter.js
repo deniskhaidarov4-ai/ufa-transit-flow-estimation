@@ -200,6 +200,8 @@ export function buildCanonicalStops(workspace, options = {}) {
   for (const id of Object.keys(stopDatabase).sort()) {
     const s = stopDatabase[id];
     if (!s) continue;
+    // Waypoints are not stops and do not belong in the topological scheme.
+    if (s.isWaypoint) continue;
     const lat = Number(s.lat);
     const lon = Number(s.lon);
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
@@ -237,15 +239,14 @@ export function buildCanonicalStops(workspace, options = {}) {
     }));
   }
 
-  // 2. Waypoints and unmergedStops are individual nodes.
+  // 2. Unmerged stops are individual nodes.
   for (const raw of rawStops) {
     if (assigned.has(raw.id)) continue;
-    if (raw.isWaypoint || unmerged.has(raw.id)) {
+    if (unmerged.has(raw.id)) {
       assigned.add(raw.id);
       const canonicalId = stableCanonicalId([raw.id]);
       clusters.push(canonicalStopFromMembers(canonicalId, [raw], {
-        waypoint: raw.isWaypoint,
-        label: raw.isWaypoint ? '' : (raw.name || ''),
+        label: raw.name || '',
       }));
     }
   }
