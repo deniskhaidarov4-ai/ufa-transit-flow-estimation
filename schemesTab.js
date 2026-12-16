@@ -147,7 +147,7 @@ function metroInputKey(entries) {
     return parts.join('|');
 }
 function metroRoutesKey() {
-    return [...S.checked].sort().map((k) => `${k}:${S.colors[k] || ''}`).join('|');
+    return `${S.mode || ''}::` + [...S.checked].sort().map((k) => `${k}:${S.colors[k] || ''}`).join('|');
 }
 function metroCurrentKey() {
     return `${metroRoutesKey()}||rev:${S.metroRevision || 0}`;
@@ -301,15 +301,15 @@ function render() {
             if (S.metroGeojson && S.metroShownKey === routesKey) {
                 // Same route selection is already drawn: keep it visible while the new layout builds.
                 S.metroBusy = true;
-                setStatus('Rebuilding Metro scheme\u2026');
-                showMetroBusy(host, 'Rebuilding Metro scheme\u2026');
+                setStatus(S.mode === 'geographic' ? 'Building geographic layout\u2026' : 'Rebuilding Metro scheme\u2026');
+                showMetroBusy(host, S.mode === 'geographic' ? 'Building geographic layout\u2026' : 'Rebuilding Metro scheme\u2026');
                 void ensureMetroLayout();
                 renderRouteChecklists();
                 renderStopList();
                 return;
             }
             S.metroBusy = true;
-            setStatus('Building Metro layout\u2026');
+            setStatus(S.mode === 'geographic' ? 'Building geographic layout\u2026' : 'Building Metro layout\u2026');
             void ensureMetroLayout();
         }
         // fall through to local buildMetro while loading / on fatal error
@@ -318,7 +318,7 @@ function render() {
     const hadView = S.view && S.mode === S._viewMode;
     host.innerHTML = result.svg;
     if (S.mode === 'metro' && S.selMode === 'routes' && S.metroBusy) {
-        showMetroBusy(host, 'Building Metro layout\u2026');
+        showMetroBusy(host, S.mode === 'geographic' ? 'Building geographic layout\u2026' : 'Building Metro layout\u2026');
     }
     if (!hadView || !S.view) {
         S.view = { x: 0, y: 0, w: result.bounds.width, h: result.bounds.height };
@@ -586,6 +586,13 @@ function wireEvents() {
         if (t.id === 'schemeModeSel') {
             S.mode = t.value;
             S.view = null; S._viewMode = null;
+            // Reset metro layout cache so a mode switch fetches the right backend layout.
+            S.metroGeojson = null;
+            S.metroKey = null;
+            S.metroError = null;
+            S.metroPendingKey = null;
+            S.metroBusy = false;
+            S.metroLoading = false;
             syncVisibility(); render();
         } else if (t.id === 'schemeThermoSel') {
             S.thermoKey = t.value; S.view = null; render();
