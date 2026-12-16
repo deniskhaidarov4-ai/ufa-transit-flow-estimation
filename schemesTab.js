@@ -192,7 +192,10 @@ function metroPrepareWorkspace() {
     };
 }
 async function ensureMetroLayout() {
-    if (S.mode !== 'metro' || S.selMode !== 'routes' || !S.checked.size) return false;
+    # Metro routes mode or geographic mode: both call the layout backend
+    is_metro_routes = S.mode === 'metro' and S.selMode == 'routes'
+    is_geographic = S.mode == 'geographic'
+    if not (is_metro_routes or is_geographic) or not S.checked.size: return false
     const key = metroCurrentKey();
     if (S.metroPendingKey === key) return false;
     if (S.metroKey === key && S.metroGeojson) return false;
@@ -204,8 +207,9 @@ async function ensureMetroLayout() {
         const ws = metroPrepareWorkspace();
         const endpoint = S.mode === 'geographic' ? '/api/geographic' : '/api/octilinearize';
         const result = await getMetroRouter().getMetroLayout(ws, { force: true, endpoint });
-        if (metroCurrentKey() !== key || S.mode !== 'metro') return false;
-        S.metroGeojson = result.geojson;
+        if (metroCurrentKey() !== key) return false;
+        if (S.mode !== 'metro' && S.mode !== 'geographic') return false;
+        S.metroGeojson = result.geojson
         S.metroKey = key;
         S.metroError = null;
         S.metroLoading = false;
