@@ -401,4 +401,44 @@ check('same-name stops consecutive on one route stay apart', () => {
     assert.notEqual(c.stopToCanonical.y1, c.stopToCanonical.y2, 'consecutive same-name stops are not merged');
 });
 
+check('a single (нечётная) platform is one-way, not bidirectional', () => {
+    const ws = {
+        stopDatabase: {
+            o1: mk('Стадион (нечётная)', 54.7000, 55.9000),
+            o2: mk('Стадион (чётная)', 54.7004, 55.9004),
+        },
+        operators: { Op: { visible: true, routes: {
+            R1: { visible: true, color: 'e11a2a', stopRefs: [{ id: 'o1' }] },
+            R2: { visible: true, color: '0d6efd', stopRefs: [{ id: 'o2' }] },
+        } } },
+        segmentCache: {}, segmentOverrides: {}, stationGroups: [], unmergedStops: [],
+    };
+    ws.stationGroups = [];
+    ws.unmergedStops = ['o1'];
+    const c = buildCanonicalStops(ws);
+    const solo = c.byId.get(c.stopToCanonical.o1);
+    assert.equal(solo.memberDetails.length, 1);
+    assert.equal(solo.bidirectional, false, 'one (нечётная) member must not count as odd + even');
+    assert.equal(solo.oneWay, true, 'single-direction platform gets the one-way triangle');
+});
+
+check('merged (нечётная) and (чётная) platforms stay bidirectional', () => {
+    const ws = {
+        stopDatabase: {
+            q1: mk('Стадион (нечётная)', 54.7000, 55.9000),
+            q2: mk('Стадион (чётная)', 54.7001, 55.9001),
+        },
+        operators: { Op: { visible: true, routes: {
+            R1: { visible: true, color: 'e11a2a', stopRefs: [{ id: 'q1' }] },
+            R2: { visible: true, color: '0d6efd', stopRefs: [{ id: 'q2' }] },
+        } } },
+        segmentCache: {}, segmentOverrides: {}, stationGroups: [], unmergedStops: [],
+    };
+    const c = buildCanonicalStops(ws);
+    const merged = c.byId.get(c.stopToCanonical.q1);
+    assert.equal(merged.memberDetails.length, 2);
+    assert.equal(merged.bidirectional, true);
+    assert.equal(merged.oneWay, false);
+});
+
 console.log(`\nmetro: ${passed} passed`);

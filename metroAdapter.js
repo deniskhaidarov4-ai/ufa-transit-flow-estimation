@@ -384,7 +384,7 @@ export function buildCanonicalStops(workspace, options = {}) {
       }
     }
     // Opposite-direction member names merged together also mean bidirectional.
-    const hasOddEven = c.memberDetails.some((m) => /неч[её]тн/i.test(m.name)) && c.memberDetails.some((m) => /ч[её]тн/i.test(m.name));
+    const hasOddEven = c.memberDetails.some((m) => /неч[её]тн/i.test(m.name)) && c.memberDetails.some((m) => /(?<!не)ч[её]тн/i.test(m.name));
     const hasInOut = c.memberDetails.some((m) => /в город|в центр/i.test(m.name)) && c.memberDetails.some((m) => /из города|из центра/i.test(m.name));
     const through = refs.some((r) => r.prev && r.next);
     const atEnd = refs.some((r) => !r.prev || !r.next);
