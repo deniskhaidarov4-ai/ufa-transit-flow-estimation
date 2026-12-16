@@ -476,31 +476,36 @@ export function renderMetro(container, geojson, options = {}) {
         }
         markerExtent = { hw, hh, rot };
       } else {
-        // Plain stop: a small white dot or triangle, as wide as the route line.
+        // Plain stop: one small white dot or triangle per route, on its own
+        // route line, as wide as that line. One-way is per route.
         const lineW = 4;
-        const item = items[0] || { rid: '', color: '#495057' };
-        const oneWay = items.every((it) => isOneWayForRoute(p, it.rid));
-        const angle = oneWay ? oneWayAngleForRoute(item.rid, id, p, coord) : 0;
+        const offMap = stopRouteOffsets.get(id);
         glyph = document.createElementNS(SVG_NS, 'g');
         glyph.setAttribute('transform', `translate(${coord.x.toFixed(2)} ${coord.y.toFixed(2)})`);
         glyph.classList.add('metro-stop');
         glyph.classList.add('metro-stop-small');
-        if (oneWay) {
-          const tri = document.createElementNS(SVG_NS, 'path');
-          tri.setAttribute('d', trianglePath(lineW));
-          tri.setAttribute('transform', `rotate(${(angle * 180 / Math.PI).toFixed(2)})`);
-          tri.setAttribute('fill', '#ffffff');
-          tri.classList.add('metro-stop-small-shape');
-          tri.classList.add('stop-oneway');
-          glyph.appendChild(tri);
-        } else {
-          const dot = document.createElementNS(SVG_NS, 'circle');
-          dot.setAttribute('cx', '0');
-          dot.setAttribute('cy', '0');
-          dot.setAttribute('r', (lineW / 2).toFixed(2));
-          dot.setAttribute('fill', '#ffffff');
-          dot.classList.add('metro-stop-small-shape');
-          glyph.appendChild(dot);
+        for (const item of items) {
+          const off = offMap ? offMap.get(item.rid) : null;
+          const ox = off ? off.x : 0;
+          const oy = off ? off.y : 0;
+          if (isOneWayForRoute(p, item.rid)) {
+            const angle = oneWayAngleForRoute(item.rid, id, p, coord);
+            const tri = document.createElementNS(SVG_NS, 'path');
+            tri.setAttribute('d', trianglePath(lineW));
+            tri.setAttribute('transform', `translate(${ox.toFixed(2)} ${oy.toFixed(2)}) rotate(${(angle * 180 / Math.PI).toFixed(2)})`);
+            tri.setAttribute('fill', '#ffffff');
+            tri.classList.add('metro-stop-small-shape');
+            tri.classList.add('stop-oneway');
+            glyph.appendChild(tri);
+          } else {
+            const dot = document.createElementNS(SVG_NS, 'circle');
+            dot.setAttribute('cx', ox.toFixed(2));
+            dot.setAttribute('cy', oy.toFixed(2));
+            dot.setAttribute('r', (lineW / 2).toFixed(2));
+            dot.setAttribute('fill', '#ffffff');
+            dot.classList.add('metro-stop-small-shape');
+            glyph.appendChild(dot);
+          }
         }
       }
     }

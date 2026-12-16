@@ -344,7 +344,6 @@ export function buildCanonicalStops(workspace, options = {}) {
   const routes = getVisibleRoutes(workspace);
   const routeRefs = new Map(); // canonicalId -> occurrences
   for (const c of clusters) routeRefs.set(c.id, []);
-  const hasExplicitEnds = routes.some((r) => (r.refs || []).some((ref) => ref.isEndStop));
   for (const route of routes) {
     const rawRefs = Array.isArray(route.refs) && route.refs.length
       ? route.refs
@@ -424,8 +423,9 @@ export function buildCanonicalStops(workspace, options = {}) {
     c.oneWayByRoute = oneWayByRoute;
     c.nextStopByRoute = nextStopByRoute;
     c.throughService = through;
-    // Explicit stopRefs.isEndStop wins when the workspace carries any end flags; otherwise fall back to the geometry.
-    c.terminal = hasExplicitEnds ? refs.some((r) => r.isEndStop) : (atEnd && !through);
+    // Explicit stopRefs.isEndStop marks a terminal, and a route endpoint is a
+    // terminal too, even when another stop on the same route carries the flag.
+    c.terminal = refs.some((r) => r.isEndStop) || (atEnd && !through);
     c.routeIds = routeIds;
     c.directionRefs = refs;
     c.referenceCount = refs.length;
