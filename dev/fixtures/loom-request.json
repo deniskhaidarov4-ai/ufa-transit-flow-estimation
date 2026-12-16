@@ -37,6 +37,9 @@
           "nextStopByRoute": {
             "Op||R1": "cs_e70c2de5ec54d3c1"
           },
+          "endByRoute": {
+            "Op||R1": true
+          },
           "stopType": "bus"
         }
       },
@@ -73,6 +76,9 @@
           "nextStopByRoute": {
             "Op||R1": null
           },
+          "endByRoute": {
+            "Op||R1": true
+          },
           "stopType": "bus"
         }
       },
@@ -108,6 +114,9 @@
           },
           "nextStopByRoute": {
             "Op||R1": "cs_e60c2c52eb54d22e"
+          },
+          "endByRoute": {
+            "Op||R1": false
           },
           "stopType": "bus"
         }

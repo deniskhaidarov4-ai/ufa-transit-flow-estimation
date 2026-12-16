@@ -361,6 +361,11 @@ export function renderMetro(container, geojson, options = {}) {
     if (rid && Object.prototype.hasOwnProperty.call(by, rid)) return !!by[rid];
     return !!p.oneWay;
   };
+  const isEndForRoute = (p, rid) => {
+    const by = p.endByRoute || {};
+    if (rid && Object.prototype.hasOwnProperty.call(by, rid)) return !!by[rid];
+    return !!(p.isEnd || p.terminal);
+  };
   const oneWayAngleForRoute = (rid, id, p, coord) => {
     const nid = String((p.nextStopByRoute || {})[rid] || '');
     const next = nid ? projectedById.get(nid) : null;
@@ -409,7 +414,8 @@ export function renderMetro(container, geojson, options = {}) {
     } else {
       const items = stopDotItems(p, id);
       // End stops always get a square capsule, even when they are plain stops.
-      const isEndCapsule = isEnd && !!marks.ends;
+      const routeEnd = items.some((it) => isEndForRoute(p, it.rid));
+      const isEndCapsule = (isEnd || routeEnd) && !!marks.ends;
       const isNode = isTopoNode(items, id) || isEndCapsule;
       if (isNode) {
         const dotR = 2.3, dotGap = 1.2, pad = 2.8;
@@ -450,7 +456,22 @@ export function renderMetro(container, geojson, options = {}) {
         glyph.appendChild(body);
         for (let i = 0; i < items.length; i++) {
           const dx = -len / 2 + pad + dotR + i * (2 * dotR + dotGap);
-          if (isOneWayForRoute(p, items[i].rid)) {
+          if (isEndForRoute(p, items[i].rid)) {
+            // End stop for this route: square route-colored marker.
+            const side = dotR * 1.85;
+            const sq = document.createElementNS(SVG_NS, 'rect');
+            sq.setAttribute('x', (dx - side / 2).toFixed(2));
+            sq.setAttribute('y', (-side / 2).toFixed(2));
+            sq.setAttribute('width', side.toFixed(2));
+            sq.setAttribute('height', side.toFixed(2));
+            sq.setAttribute('rx', '0.5');
+            sq.setAttribute('fill', items[i].color);
+            sq.setAttribute('stroke', '#ffffff');
+            sq.setAttribute('stroke-width', '0.6');
+            sq.setAttribute('stroke-linejoin', 'round');
+            sq.classList.add('metro-stop-square');
+            glyph.appendChild(sq);
+          } else if (isOneWayForRoute(p, items[i].rid)) {
             const tri = document.createElementNS(SVG_NS, 'path');
             const angle = oneWayAngleForRoute(items[i].rid, id, p, coord);
             const local = angle - rot;
@@ -488,7 +509,7 @@ export function renderMetro(container, geojson, options = {}) {
           const off = offMap ? offMap.get(item.rid) : null;
           const ox = off ? off.x : 0;
           const oy = off ? off.y : 0;
-          if (isOneWayForRoute(p, item.rid)) {
+          if (!isEndForRoute(p, item.rid) && isOneWayForRoute(p, item.rid)) {
             const angle = oneWayAngleForRoute(item.rid, id, p, coord);
             const tri = document.createElementNS(SVG_NS, 'path');
             tri.setAttribute('d', trianglePath(lineW));

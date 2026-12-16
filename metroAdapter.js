@@ -392,12 +392,17 @@ export function buildCanonicalStops(workspace, options = {}) {
     // uses more than one platform of the merged stop (odd/even sides etc.).
     const oneWayByRoute = {};
     const nextStopByRoute = {};
+    const endByRoute = {};
     const refsByRoute = new Map();
     for (const r of refs) {
       if (!refsByRoute.has(r.routeId)) refsByRoute.set(r.routeId, []);
       refsByRoute.get(r.routeId).push(r);
     }
     for (const [rid, rs] of refsByRoute) {
+      // Per route: explicit end flag or an endpoint of that route's sequence.
+      const routeThrough = rs.some((r) => r.prev && r.next);
+      const routeAtEnd = rs.some((r) => !r.prev || !r.next);
+      endByRoute[rid] = rs.some((r) => r.isEndStop) || (routeAtEnd && !routeThrough);
       const routeSigs = new Set(rs.map((r) => `${r.prev || ''}>${r.next || ''}`));
       let routeReverse = false;
       for (const r of rs) {
@@ -415,17 +420,17 @@ export function buildCanonicalStops(workspace, options = {}) {
     const hasOddEven = c.memberDetails.some((m) => /неч[её]тн/i.test(m.name)) && c.memberDetails.some((m) => /(?<!не)ч[её]тн/i.test(m.name));
     const hasInOut = c.memberDetails.some((m) => /в город|в центр/i.test(m.name)) && c.memberDetails.some((m) => /из города|из центра/i.test(m.name));
     const through = refs.some((r) => r.prev && r.next);
-    const atEnd = refs.some((r) => !r.prev || !r.next);
     const anyRouteBidirectional = Object.values(oneWayByRoute).some((v) => !v);
     const bidirectional = reverseSeen || anyRouteBidirectional || hasOddEven || hasInOut;
     c.bidirectional = bidirectional;
     c.oneWay = !bidirectional && routeIds.length > 0;
     c.oneWayByRoute = oneWayByRoute;
     c.nextStopByRoute = nextStopByRoute;
+    c.endByRoute = endByRoute;
     c.throughService = through;
     // Explicit stopRefs.isEndStop marks a terminal, and a route endpoint is a
     // terminal too, even when another stop on the same route carries the flag.
-    c.terminal = refs.some((r) => r.isEndStop) || (atEnd && !through);
+    c.terminal = Object.values(endByRoute).some(Boolean);
     c.routeIds = routeIds;
     c.directionRefs = refs;
     c.referenceCount = refs.length;
@@ -620,6 +625,7 @@ export function workspaceToLoomGeoJSON(workspace, options = {}) {
         routeIds: [...(s.routeIds || [])],
         oneWayByRoute: { ...(s.oneWayByRoute || {}) },
         nextStopByRoute: { ...(s.nextStopByRoute || {}) },
+        endByRoute: { ...(s.endByRoute || {}) },
         stopType: s.stopType || 'bus',
       },
     });
