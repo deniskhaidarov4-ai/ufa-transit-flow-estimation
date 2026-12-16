@@ -441,4 +441,31 @@ check('merged (нечётная) and (чётная) platforms stay bidirectional
     assert.equal(merged.oneWay, false);
 });
 
+check('one-way is computed per route, not for the stop as a whole', () => {
+    const ws = {
+        stopDatabase: {
+            p: mk('Старт', 54.7000, 55.9000),
+            x: mk('Ул. Садовая (нечётная)', 54.7100, 55.9100),
+            y: mk('Ул. Садовая (чётная)', 54.7102, 55.9102),
+            q: mk('Финиш', 54.7200, 55.9200),
+        },
+        operators: { Op: { visible: true, routes: {
+            A: { visible: true, color: 'e11a2a', stopRefs: [{ id: 'p' }, { id: 'x' }, { id: 'q' }] },
+            B: { visible: true, color: '0d6efd', stopRefs: [{ id: 'p' }, { id: 'x' }, { id: 'q' }, { id: 'y' }, { id: 'p' }] },
+        } } },
+        segmentCache: {}, segmentOverrides: {}, stationGroups: [], unmergedStops: [],
+    };
+    const c = buildCanonicalStops(ws);
+    const stop = c.byId.get(c.stopToCanonical.x);
+    assert.equal(stop.oneWayByRoute['Op||A'], true, 'route A serves the stop in one direction');
+    assert.equal(stop.oneWayByRoute['Op||B'], false, 'route B serves the stop in both directions');
+    assert.equal(stop.oneWay, false, 'the stop as a whole is not one-way');
+    assert.equal(stop.nextStopByRoute['Op||A'], c.stopToCanonical.q, 'next stop on route A');
+    assert.equal(stop.nextStopByRoute['Op||B'], null, 'a two-way route has no one-way direction');
+    const gj = workspaceToLoomGeoJSON(ws);
+    const point = pointsOf(gj).find((f) => f.properties.station_id === stop.id);
+    assert.deepEqual(point.properties.oneWayByRoute, stop.oneWayByRoute, 'route flags travel in the point metadata');
+    assert.deepEqual(point.properties.nextStopByRoute, stop.nextStopByRoute, 'next stops travel in the point metadata');
+});
+
 console.log(`\nmetro: ${passed} passed`);

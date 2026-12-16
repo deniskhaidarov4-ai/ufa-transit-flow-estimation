@@ -947,11 +947,17 @@ export function buildGeographic(entries, ctx, options = {}) {
         if (ref && ref.isEndStop) nd.isEnd = true;
         return nd;
     };
-    const nodeOcc = new Map(); // cluster key -> { oneWay: bool (AND over occurrences), angle, forward }
-    const noteOccurrence = (key, oneWay, turn) => {
+    const nodeOcc = new Map(); // cluster key -> { oneWay: bool (AND over occurrences), angle, forward, oneWayByRoute }
+    const noteOccurrence = (key, routeKey, oneWay, turn) => {
         const cur = nodeOcc.get(key);
-        if (!cur) { nodeOcc.set(key, { oneWay, angle: turn.angle, forward: turn.forward }); return; }
+        if (!cur) {
+            nodeOcc.set(key, { oneWay, angle: turn.angle, forward: turn.forward, oneWayByRoute: { [routeKey]: oneWay } });
+            return;
+        }
         cur.oneWay = cur.oneWay && oneWay;
+        cur.oneWayByRoute[routeKey] = cur.oneWayByRoute[routeKey] === undefined
+            ? oneWay
+            : (cur.oneWayByRoute[routeKey] && oneWay);
         if (turn.forward && !cur.forward) { cur.angle = turn.angle; cur.forward = true; }
     };
     for (const seq of seqsRaw) {
@@ -973,7 +979,7 @@ export function buildGeographic(entries, ctx, options = {}) {
             const cXY = cKey ? centroidXY(cKey, xy) : xy;
             if (!ref.isWaypoint) {
                 addNode(cKey, cXY, entry, ref);
-                noteOccurrence(cKey, !ref.isEndStop && seqClusterCounts.get(cKey) === 1, travelAngleFrom(seqXys, i));
+                noteOccurrence(cKey, entry.key, !ref.isEndStop && seqClusterCounts.get(cKey) === 1, travelAngleFrom(seqXys, i));
             }
             if (i === 0) { pts.push(cXY); return; }
             const fromId = seq.refs[i - 1].id;
@@ -1050,7 +1056,10 @@ export function buildGeographic(entries, ctx, options = {}) {
     }
     const nodes = [...nodeMap.values()].map((n) => {
         const occ = nodeOcc.get(n.key) || {};
-        return { ...n, routeKeys: [...n.routeKeys], oneWay: !!occ.oneWay, travelAngle: occ.angle || 0 };
+        return {
+            ...n, routeKeys: [...n.routeKeys], oneWay: !!occ.oneWay,
+            oneWayByRoute: { ...(occ.oneWayByRoute || {}) }, travelAngle: occ.angle || 0,
+        };
     });
     markEndRoutes(nodes, list);
     const placements = placeLabels(nodes, o);

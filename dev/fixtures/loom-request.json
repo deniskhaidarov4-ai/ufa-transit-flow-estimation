@@ -25,13 +25,19 @@
           ],
           "bidirectional": true,
           "oneWay": false,
+          "terminal": true,
+          "isEnd": true,
           "throughService": false,
           "routeIds": [
             "Op||R1"
           ],
-          "stopType": "bus",
-          "isEnd": true,
-          "terminal": true
+          "oneWayByRoute": {
+            "Op||R1": true
+          },
+          "nextStopByRoute": {
+            "Op||R1": "cs_e70c2de5ec54d3c1"
+          },
+          "stopType": "bus"
         }
       },
       {
@@ -55,13 +61,19 @@
           ],
           "bidirectional": false,
           "oneWay": true,
+          "terminal": true,
+          "isEnd": true,
           "throughService": false,
           "routeIds": [
             "Op||R1"
           ],
-          "stopType": "bus",
-          "isEnd": true,
-          "terminal": true
+          "oneWayByRoute": {
+            "Op||R1": true
+          },
+          "nextStopByRoute": {
+            "Op||R1": null
+          },
+          "stopType": "bus"
         }
       },
       {
@@ -85,13 +97,19 @@
           ],
           "bidirectional": false,
           "oneWay": true,
+          "terminal": false,
+          "isEnd": false,
           "throughService": true,
           "routeIds": [
             "Op||R1"
           ],
-          "stopType": "bus",
-          "isEnd": false,
-          "terminal": false
+          "oneWayByRoute": {
+            "Op||R1": true
+          },
+          "nextStopByRoute": {
+            "Op||R1": "cs_e60c2c52eb54d22e"
+          },
+          "stopType": "bus"
         }
       },
       {

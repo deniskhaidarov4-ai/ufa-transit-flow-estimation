@@ -353,12 +353,14 @@ export function buildCanonicalStops(workspace, options = {}) {
     for (const rawRef of rawRefs) {
       const cid = stopToCanonical[rawRef.id];
       if (!cid) continue;
+      const rawId = String(rawRef.id);
       // Skip consecutive duplicates created by merged stops (keep an end flag if one carries it).
       if (seq.length && seq[seq.length - 1].cid === cid) {
         if (rawRef.isEndStop) seq[seq.length - 1].isEndStop = true;
+        seq[seq.length - 1].rawIds.add(rawId);
         continue;
       }
-      seq.push({ cid, isEndStop: !!rawRef.isEndStop });
+      seq.push({ cid, isEndStop: !!rawRef.isEndStop, rawIds: new Set([rawId]) });
     }
     for (let i = 0; i < seq.length; i++) {
       const cid = seq[i].cid;
@@ -366,7 +368,10 @@ export function buildCanonicalStops(workspace, options = {}) {
       for (let j = i + 1; j < seq.length; j++) { if (seq[j].cid !== cid) { next = seq[j].cid; break; } }
       let prev = null;
       for (let j = i - 1; j >= 0; j--) { if (seq[j].cid !== cid) { prev = seq[j].cid; break; } }
-      routeRefs.get(cid).push({ routeId: route.id, opKey: route.opKey, routeKey: route.routeKey, index: i, prev, next, isEndStop: seq[i].isEndStop });
+      routeRefs.get(cid).push({
+        routeId: route.id, opKey: route.opKey, routeKey: route.routeKey,
+        rawIds: [...seq[i].rawIds], index: i, prev, next, isEndStop: seq[i].isEndStop,
+      });
     }
   }
 
@@ -383,14 +388,41 @@ export function buildCanonicalStops(workspace, options = {}) {
         if (r.prev !== r.next) reverseSeen = true;
       }
     }
+    // One-way is a property of a route at a stop, not of the stop alone.
+    // A route serves the stop both ways when it visits it in reverse order or
+    // uses more than one platform of the merged stop (odd/even sides etc.).
+    const oneWayByRoute = {};
+    const nextStopByRoute = {};
+    const refsByRoute = new Map();
+    for (const r of refs) {
+      if (!refsByRoute.has(r.routeId)) refsByRoute.set(r.routeId, []);
+      refsByRoute.get(r.routeId).push(r);
+    }
+    for (const [rid, rs] of refsByRoute) {
+      const routeSigs = new Set(rs.map((r) => `${r.prev || ''}>${r.next || ''}`));
+      let routeReverse = false;
+      for (const r of rs) {
+        const rev = `${r.next || ''}>${r.prev || ''}`;
+        if ((r.prev || r.next) && routeSigs.has(rev) && rev !== `${r.prev || ''}>${r.next || ''}`) routeReverse = true;
+        if (r.prev && r.next && routeSigs.has(rev) && r.prev !== r.next) routeReverse = true;
+      }
+      const rawIds = new Set();
+      for (const r of rs) for (const rawId of r.rawIds || []) rawIds.add(String(rawId));
+      const isOneWay = !(routeReverse || rawIds.size > 1);
+      oneWayByRoute[rid] = isOneWay;
+      nextStopByRoute[rid] = isOneWay && rs.length ? (rs[0].next || null) : null;
+    }
     // Opposite-direction member names merged together also mean bidirectional.
     const hasOddEven = c.memberDetails.some((m) => /неч[её]тн/i.test(m.name)) && c.memberDetails.some((m) => /(?<!не)ч[её]тн/i.test(m.name));
     const hasInOut = c.memberDetails.some((m) => /в город|в центр/i.test(m.name)) && c.memberDetails.some((m) => /из города|из центра/i.test(m.name));
     const through = refs.some((r) => r.prev && r.next);
     const atEnd = refs.some((r) => !r.prev || !r.next);
-    const bidirectional = reverseSeen || hasOddEven || hasInOut;
+    const anyRouteBidirectional = Object.values(oneWayByRoute).some((v) => !v);
+    const bidirectional = reverseSeen || anyRouteBidirectional || hasOddEven || hasInOut;
     c.bidirectional = bidirectional;
     c.oneWay = !bidirectional && routeIds.length > 0;
+    c.oneWayByRoute = oneWayByRoute;
+    c.nextStopByRoute = nextStopByRoute;
     c.throughService = through;
     // Explicit stopRefs.isEndStop wins when the workspace carries any end flags; otherwise fall back to the geometry.
     c.terminal = hasExplicitEnds ? refs.some((r) => r.isEndStop) : (atEnd && !through);
@@ -586,6 +618,8 @@ export function workspaceToLoomGeoJSON(workspace, options = {}) {
         isEnd: !!s.terminal,
         throughService: !!s.throughService,
         routeIds: [...(s.routeIds || [])],
+        oneWayByRoute: { ...(s.oneWayByRoute || {}) },
+        nextStopByRoute: { ...(s.nextStopByRoute || {}) },
         stopType: s.stopType || 'bus',
       },
     });

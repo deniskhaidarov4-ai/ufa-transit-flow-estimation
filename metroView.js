@@ -219,7 +219,17 @@ export function renderMetro(container, geojson, options = {}) {
     return String(pa.station_label || '').localeCompare(String(pb.station_label || ''));
   });
 
-  // Travel direction per stop, read from the routed edges (towards the NEXT stop).
+  // Projected stop positions, so a one-way glyph can point at its next stop.
+  const projectedById = new Map();
+  for (const pt of points) {
+    const pp = pt.properties || {};
+    const sid = String(pp.station_id || pp.id || '');
+    if (sid) projectedById.set(sid, project(pt.geometry.coordinates[0], pt.geometry.coordinates[1]));
+  }
+
+  // Fallback travel direction from the routed edges. Edge endpoints are stored
+  // undirected (from|to sorted), so this is only used when a point has no
+  // route-specific next stop.
   const travelAngles = new Map();
   for (const edge of edges) {
     const p = edge.properties || {};
@@ -232,6 +242,20 @@ export function renderMetro(container, geojson, options = {}) {
     if (from && !travelAngles.has(from)) travelAngles.set(from, outAngle);
     if (to && !travelAngles.has(to)) travelAngles.set(to, inAngle);
   }
+  const oneWayTravelAngle = (id, p, coord) => {
+    const byRoute = p.oneWayByRoute || {};
+    const nextByRoute = p.nextStopByRoute || {};
+    for (const rid of Object.keys(byRoute)) {
+      if (!byRoute[rid]) continue;
+      const nid = String(nextByRoute[rid] || '');
+      const next = nid ? projectedById.get(nid) : null;
+      if (!next) continue;
+      const dx = next.x - coord.x;
+      const dy = next.y - coord.y;
+      if (Math.abs(dx) + Math.abs(dy) > 1e-6) return Math.atan2(dy, dx);
+    }
+    return travelAngles.has(id) ? travelAngles.get(id) : 0;
+  };
 
   for (const pt of sortedPoints) {
     const p = pt.properties || {};
@@ -274,7 +298,7 @@ export function renderMetro(container, geojson, options = {}) {
       glyph.setAttribute('stroke-width', '1.8');
       glyph.classList.add('stop-end');
     } else if (isOneWay && marks.ticks && !p.isHub) {
-      const a = travelAngles.has(id) ? travelAngles.get(id) : 0;
+      const a = oneWayTravelAngle(id, p, coord);
       const R = r + 3;
       const ptAt = (ang) => `${(coord.x + Math.cos(ang) * R).toFixed(2)},${(coord.y + Math.sin(ang) * R).toFixed(2)}`;
       glyph = document.createElementNS(SVG_NS, 'polygon');
