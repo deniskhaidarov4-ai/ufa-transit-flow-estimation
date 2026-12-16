@@ -60,6 +60,7 @@ const S = {
     metroLoading: false,
     metroError: null,
     showGroupCheck: false,   // station-group check panel (Metro mode)
+    groupDraft: null,        // draft state for the Edit groups modal
     renderSeq: 0,
     mounted: false,
 };
@@ -526,6 +527,12 @@ function wireEvents() {
             if (v) v.textContent = `${S.labelRotation}°`;
             render();
         }
+        else if (t.id === 'editGroupNewFilter') {
+            collectGroupDraft();
+            renderEditGroupList();
+            const f = document.getElementById('editGroupNewFilter');
+            if (f) { f.focus(); try { f.setSelectionRange(f.value.length, f.value.length); } catch (e) { /* noop */ } }
+        }
         else if (t.id === 'schemeFirstN') {
             S.firstN = Number(t.value) || 8;
             const v = document.getElementById('schemeFirstNVal');
@@ -547,14 +554,20 @@ function wireEvents() {
         else if (t.closest?.('#schemeEditGroupsBtn')) {
             const modal = document.getElementById('schemeEditGroupModal');
             if (modal) {
+                S.groupDraft = null;
                 modal.style.display = 'block';
                 renderEditGroupList();
             }
         } else if (t.closest?.('[data-cancelEditGroup]')) {
             const modal = document.getElementById('schemeEditGroupModal');
             if (modal) modal.style.display = 'none';
+            S.groupDraft = null;
         } else if (t.closest?.('[data-saveEditGroup]')) {
             saveEditGroups();
+        } else if (t.closest?.('[data-createEditGroup]')) {
+            createEditGroup();
+        } else if (t.closest?.('[data-removeEditGroup]')) {
+            removeEditGroup(t.closest('[data-removeEditGroup]').dataset.removeEditGroup);
         }
     });
     stopList?.addEventListener('change', (e) => {
@@ -839,14 +852,14 @@ function controlsHtml() {
         <div id="schemeEditGroupModal" class="editor-overlay show" style="display:none;">
           <div class="editor-body" style="max-width:500px; padding:16px;">
             <h3 style="margin:0 0 8px;">Edit stop groups</h3>
-            <div style="max-height:300px; overflow:auto; border:1px solid #dee2e6; border-radius:6px; padding:8px; margin:8px 0;">
+            <div style="max-height:420px; overflow:auto; border:1px solid #dee2e6; border-radius:6px; padding:8px; margin:8px 0;">
               <div id="editGroupList"></div>
             </div>
             <div class="editor-btn-row" style="justify-content:flex-end; gap:8px;">
               <button type="button" class="editor-cancel" data-cancelEditGroup="1" style="min-width:80px;">Cancel</button>
               <button type="button" class="editor-save" data-saveEditGroup="1" style="min-width:80px;">Save</button>
             </div>
-            <p class="editor-note" style="font-size:12px; color:#6c757d; margin:8px 0 0;">Changes persist via stationGroups/unmergedStops. Cancel discards.</p>
+            <p class="editor-note" style="font-size:12px; color:#6c757d; margin:8px 0 0;">Groups are saved in stationGroups and stay on other routes. Cancel discards.</p>
           </div>
         </div>
       </div>
@@ -991,91 +1004,179 @@ function renderGroupCheck() {
         host.textContent = `Grouped-stop check unavailable: ${e.message || e}`;
     }
 }
+function schemeStopMap() {
+    const ws = metroPrepareWorkspace();
+    const stops = [];
+    for (const id of Object.keys(ws.stopDatabase || {})) {
+        const s = ws.stopDatabase[id];
+        if (!s || s.isWaypoint) continue;
+        stops.push({ id: String(id), name: s.name || String(id) });
+    }
+    stops.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+    return stops;
+}
+function buildGroupDraft() {
+    const schemeIds = new Set(schemeStopMap().map((s) => s.id));
+    const groups = [];
+    const legacyIds = new Map();
+    const now = Date.now().toString(36);
+    (state.stationGroups || []).forEach((g, idx) => {
+        if (!g) return;
+        const stopIds = (g.stopIds || []).map(String).filter((id) => (state.stopDatabase || {})[id]);
+        if (!stopIds.length) return;
+        // Only touch groups that have a stop in this scheme. Others stay as they are.
+        if (!stopIds.some((id) => schemeIds.has(id))) return;
+        let id = String(g.id || '');
+        if (!id) { id = `group_${now}_${idx + 1}`; legacyIds.set(idx, id); }
+        groups.push({ id, label: String(g.label || ''), stopIds, isNew: false });
+    });
+    return { groups, removedIds: new Set(), newStopIds: new Set(), newName: '', filter: '', legacyIds };
+}
+function collectGroupDraft() {
+    const d = S.groupDraft;
+    const host = document.getElementById('editGroupList');
+    if (!d || !host) return;
+    const schemeIds = new Set(schemeStopMap().map((s) => s.id));
+    for (const row of host.querySelectorAll('.edit-group-row')) {
+        const id = String(row.dataset.groupId || '');
+        const g = d.groups.find((x) => x.id === id);
+        if (!g) continue;
+        const labelEl = row.querySelector('.edit-group-label');
+        if (labelEl) g.label = labelEl.value.trim();
+        const kept = [];
+        for (const inp of row.querySelectorAll('input[data-stop-id]')) {
+            if (inp.checked) kept.push(String(inp.dataset.stopId));
+        }
+        // Stops of an explicit group that are not on this scheme stay in the group.
+        for (const sid of g.stopIds) {
+            if (!schemeIds.has(sid) && (state.stopDatabase || {})[sid]) kept.push(sid);
+        }
+        g.stopIds = [...new Set(kept)];
+    }
+    const visibleNew = new Set();
+    const sel = new Set();
+    for (const id of d.newStopIds) sel.add(id);
+    for (const inp of host.querySelectorAll('input[data-new-stop-id]')) {
+        const sid = String(inp.dataset.newStopId);
+        visibleNew.add(sid);
+        if (inp.checked) sel.add(sid); else sel.delete(sid);
+    }
+    d.newStopIds = sel;
+    const nameEl = document.getElementById('editGroupNewName');
+    if (nameEl) d.newName = nameEl.value;
+    const f = document.getElementById('editGroupNewFilter');
+    if (f) d.filter = f.value;
+}
 function renderEditGroupList() {
     const host = document.getElementById('editGroupList');
     if (!host) return;
     try {
-        const ws = metroPrepareWorkspace();
-        const canonical = buildCanonicalStops(ws);
-        const nameOf = (id) => ((state.stopDatabase || {})[id] || {}).name || id;
-        const schemeStopIds = new Set(Object.keys(ws.stopDatabase || {}));
-        const groups = [];
-        const solo = [];
-        for (const c of canonical.stops || []) {
-            if (c.waypoint) continue;
-            // Only include stops that are in the current scheme (checked routes)
-            const membersInScheme = c.members.filter(id => schemeStopIds.has(String(id)));
-            if (!membersInScheme.length) continue;
-            if (c.members.length > 1 || c.explicitGroup) {
-                groups.push({
-                    id: c.id,
-                    label: c.label || c.members.map(nameOf).join(' / '),
-                    membersInScheme,
-                    explicitGroup: !!c.explicitGroup,
-                });
-            } else if (c.members.length === 1) {
-                solo.push({
-                    id: c.members[0],
-                    name: nameOf(c.members[0]),
-                });
-            }
-        }
-        groups.sort((a, b) => String(a.label).localeCompare(String(b.label)));
-        solo.sort((a, b) => String(a.name).localeCompare(String(b.name)));
-        let html = '<div><b>Groups</b> (untick a stop to take it out of the group):</div>';
-        if (groups.length) {
-            html += groups.map(g => `<div class="edit-group-row" data-group-id="${esc(g.id)}" style="margin:8px 0; padding:6px; border:1px solid #dee2e6; border-radius:6px;">
-              <input type="text" class="edit-group-label" value="${esc(g.label)}" aria-label="Group name" style="width:100%; margin-bottom:4px;">
-              ${g.membersInScheme.map(id => `<label style="display:block;"><input type="checkbox" data-stop-id="${esc(id)}" value="${esc(id)}" checked> ${esc(nameOf(id))} (${esc(id)})</label>`).join('')}
-              <div style="font-size:11px; color:#6c757d;">${g.explicitGroup ? 'explicit group' : 'auto-cluster'}</div>
-            </div>`).join('');
+        if (!S.groupDraft) S.groupDraft = buildGroupDraft();
+        const d = S.groupDraft;
+        const stops = schemeStopMap();
+        const byId = new Map(stops.map((s) => [s.id, s]));
+        const nameOf = (id) => (byId.get(id) || {}).name || ((state.stopDatabase || {})[id] || {}).name || id;
+        const inAnyGroup = new Set();
+        for (const g of d.groups) for (const id of g.stopIds) inAnyGroup.add(id);
+        let html = '<div><b>Groups in this scheme</b> — change the name or untick a stop to remove it.</div>';
+        if (d.groups.length) {
+            html += d.groups.map((g) => {
+                const inScheme = g.stopIds.filter((id) => byId.has(id));
+                const outside = g.stopIds.filter((id) => !byId.has(id));
+                const label = g.label || inScheme.map(nameOf).join(' / ') || 'Unnamed group';
+                return `<div class="edit-group-row" data-group-id="${esc(g.id)}" style="margin:8px 0; padding:6px; border:1px solid #dee2e6; border-radius:6px;">
+                  <input type="text" class="edit-group-label" value="${esc(label)}" aria-label="Group name" style="width:100%; margin-bottom:4px;">
+                  ${inScheme.map((id) => `<label style="display:block;"><input type="checkbox" data-stop-id="${esc(id)}" value="${esc(id)}" checked> ${esc(nameOf(id))} (${esc(id)})</label>`).join('')}
+                  ${outside.length ? `<div style="font-size:11px; color:#6c757d;">Also has ${outside.length} stop${outside.length === 1 ? '' : 's'} on other routes (kept).</div>` : ''}
+                  <button type="button" class="scenario-btn" data-removeEditGroup="${esc(g.id)}" style="margin-top:4px;">Remove group</button>
+                </div>`;
+            }).join('');
         } else {
-            html += '<div style="color:#6c757d;">No grouped stops in current scheme.</div>';
+            html += '<div style="color:#6c757d;">No groups for the stops in this scheme yet.</div>';
         }
-        html += `<div style="margin-top:12px;"><b>Single stops</b> (${solo.length}) — each is its own stop:</div>`;
-        if (solo.length) {
-            html += solo.slice(0, 100).map(s => `<div style="margin:2px 0;">${esc(s.name)} (${esc(s.id)})</div>`).join('');
-            if (solo.length > 100) html += `<div style="color:#6c757d;">... and ${solo.length - 100} more</div>`;
+        html += `<div style="margin-top:12px; padding-top:8px; border-top:1px solid #dee2e6;"><b>Create a group</b> — tick two or more stops from the checked routes.</div>
+          <input type="text" id="editGroupNewName" placeholder="Group name" value="${esc(d.newName || '')}" style="width:100%; margin:6px 0;">
+          <input type="text" id="editGroupNewFilter" placeholder="Filter stops…" value="${esc(d.filter || '')}" style="width:100%; margin-bottom:4px;">
+          <div style="max-height:180px; overflow:auto; border:1px solid #dee2e6; border-radius:6px; padding:6px;">`;
+        const q = (d.filter || '').toLowerCase();
+        const candidates = stops.filter((s) => !inAnyGroup.has(s.id) && (!q || s.name.toLowerCase().includes(q) || s.id.toLowerCase().includes(q)));
+        if (candidates.length) {
+            html += candidates.map((s) => `<label style="display:block;"><input type="checkbox" data-new-stop-id="${esc(s.id)}"${d.newStopIds.has(s.id) ? ' checked' : ''}> ${esc(s.name)} (${esc(s.id)})</label>`).join('');
         } else {
-            html += '<div style="color:#6c757d;">None.</div>';
+            html += `<div style="color:#6c757d;">${stops.length ? 'No stops match.' : 'No stops from the checked routes.'}</div>`;
         }
+        html += `</div>
+          <button type="button" class="scenario-btn is-primary" data-createEditGroup="1" style="margin-top:8px;">Create group from checked stops</button>
+          <div id="editGroupNewMsg" style="font-size:12px; color:#c92a2a; margin-top:4px;"></div>`;
         host.innerHTML = html;
     } catch (e) {
         host.textContent = `Failed to load groups: ${e.message || e}`;
     }
 }
+function createEditGroup() {
+    collectGroupDraft();
+    const d = S.groupDraft;
+    if (!d) return;
+    const ids = [...d.newStopIds].filter((id) => (state.stopDatabase || {})[id]);
+    const msg = document.getElementById('editGroupNewMsg');
+    if (ids.length < 2) {
+        if (msg) msg.textContent = 'Tick at least two stops to make a group.';
+        return;
+    }
+    const nameOf = (id) => ((state.stopDatabase || {})[id] || {}).name || id;
+    const label = (d.newName || '').trim() || ids.map(nameOf).join(' / ');
+    const id = `group_${Date.now().toString(36)}_${d.groups.length + 1}`;
+    d.groups.push({ id, label, stopIds: ids.slice(), isNew: true });
+    d.newStopIds.clear();
+    d.newName = '';
+    d.filter = '';
+    renderEditGroupList();
+}
+function removeEditGroup(id) {
+    collectGroupDraft();
+    const d = S.groupDraft;
+    if (!d || !id) return;
+    d.removedIds.add(String(id));
+    d.groups = d.groups.filter((g) => g.id !== String(id));
+    renderEditGroupList();
+}
 function saveEditGroups() {
     const modal = document.getElementById('schemeEditGroupModal');
     const host = document.getElementById('editGroupList');
     if (!modal || !host) return;
-    const ws = metroPrepareWorkspace();
-    const schemeStopIds = new Set(Object.keys(ws.stopDatabase || {}));
-    const nameOf = (id) => ((state.stopDatabase || {})[id] || {}).name || id;
-    const existing = new Map((state.stationGroups || []).map(g => [String(g.id), g]));
-    const newGroups = [];
-    for (const row of host.querySelectorAll('.edit-group-row')) {
-        const groupId = String(row.dataset.groupId || '');
-        const prev = existing.get(groupId) || {};
-        const prevIds = new Set((prev.stopIds || []).map(String));
-        const keep = [];
-                for (const inp of row.querySelectorAll('input[data-stop-id]')) {
-            const id = String(inp.dataset.stopId || inp.value);
-            if (!schemeStopIds.has(id) || !(state.stopDatabase || {})[id]) continue;
-            if (inp.checked) keep.push(id);
+    collectGroupDraft();
+    const d = S.groupDraft;
+    if (!d) { modal.style.display = 'none'; return; }
+    const valid = state.stopDatabase || {};
+    const nameOf = (id) => (valid[id] || {}).name || id;
+    const draftById = new Map(d.groups.map((g) => [g.id, g]));
+    const merged = [];
+    (state.stationGroups || []).forEach((g, idx) => {
+        if (!g) return;
+        const origId = String(g.id || '');
+        const draftId = origId || d.legacyIds.get(idx) || '';
+        if (draftId && d.removedIds.has(draftId)) return;
+        if (draftId && draftById.has(draftId)) {
+            const ng = draftById.get(draftId);
+            draftById.delete(draftId);
+            const stopIds = (ng.stopIds || []).map(String).filter((sid) => valid[sid]);
+            if (!stopIds.length) return;
+            merged.push({ id: draftId, label: (ng.label || '').trim() || stopIds.map(nameOf).join(' / '), stopIds });
+        } else {
+            // Untouched group: keep it, even if none of its stops are on this scheme.
+            merged.push(g);
         }
-        // Keep members of an explicit group that are not on this scheme.
-        for (const id of prevIds) {
-            if (!schemeStopIds.has(id) && (state.stopDatabase || {})[id]) keep.push(id);
-        }
-        if (!keep.length) continue;
-        const labelEl = row.querySelector('.edit-group-label');
-        const label = (labelEl ? labelEl.value : '').trim() || keep.map(nameOf).join(' / ');
-        newGroups.push({ id: groupId || `group_${newGroups.length + 1}`, label, stopIds: [...new Set(keep)] });
+    });
+    for (const ng of d.groups) {
+        if (!draftById.has(ng.id)) continue;
+        const stopIds = (ng.stopIds || []).map(String).filter((sid) => valid[sid]);
+        if (!stopIds.length) continue;
+        merged.push({ id: ng.id, label: (ng.label || '').trim() || stopIds.map(nameOf).join(' / '), stopIds });
     }
-    const unmerged = (state.unmergedStops || []).map(String).filter(id => (state.stopDatabase || {})[id]);
-    state.stationGroups = newGroups;
-    state.unmergedStops = unmerged;
+    state.stationGroups = merged;
+    state.unmergedStops = (state.unmergedStops || []).map(String).filter((id) => valid[id]);
     modal.style.display = 'none';
+    S.groupDraft = null;
     S.metroKey = null;
     window.saveState?.();
     render();
