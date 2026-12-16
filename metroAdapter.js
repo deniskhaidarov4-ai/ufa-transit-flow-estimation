@@ -399,10 +399,10 @@ export function buildCanonicalStops(workspace, options = {}) {
       refsByRoute.get(r.routeId).push(r);
     }
     for (const [rid, rs] of refsByRoute) {
-      // Per route: explicit end flag or an endpoint of that route's sequence.
-      const routeThrough = rs.some((r) => r.prev && r.next);
+      // Per route: explicit end flag, or any occurrence at the start/end of
+      // the route sequence (even if the stop also appears inside the route).
       const routeAtEnd = rs.some((r) => !r.prev || !r.next);
-      endByRoute[rid] = rs.some((r) => r.isEndStop) || (routeAtEnd && !routeThrough);
+      endByRoute[rid] = rs.some((r) => r.isEndStop) || routeAtEnd;
       const routeSigs = new Set(rs.map((r) => `${r.prev || ''}>${r.next || ''}`));
       let routeReverse = false;
       for (const r of rs) {
