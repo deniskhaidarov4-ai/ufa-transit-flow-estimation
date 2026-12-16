@@ -350,13 +350,60 @@ function syncVisibility() {
 }
 function downloadBlob(blob, filename) {
     const url = URL.createObjectURL(blob);
+    // Chrome blocks a second anchor download from the same page. A hidden
+    // same-origin iframe with sandbox="allow-downloads" keeps each download
+    // separate, so repeated clicks keep working.
+    let frame = null;
+    try {
+        frame = document.createElement('iframe');
+        frame.style.display = 'none';
+        frame.setAttribute('sandbox', 'allow-downloads allow-same-origin');
+        frame.src = 'about:blank';
+        document.body.appendChild(frame);
+        const doc = frame.contentDocument;
+        if (doc && doc.body) {
+            const a = doc.createElement('a');
+            a.href = url;
+            a.download = filename;
+            doc.body.appendChild(a);
+            a.click();
+            setTimeout(() => { try { frame.remove(); } catch (e) { /* noop */ } URL.revokeObjectURL(url); }, 2000);
+            return;
+        }
+    } catch (e) { /* fall back below */ }
+    if (frame) frame.remove();
     const a = document.createElement('a');
     a.href = url;
     a.download = filename;
+    a.style.display = 'none';
     document.body.appendChild(a);
     a.click();
     a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+async function pickSaveTarget(filename, mime, exts) {
+    if (typeof window === 'undefined' || typeof window.showSaveFilePicker !== 'function') return null;
+    try {
+        return await window.showSaveFilePicker({
+            suggestedName: filename,
+            types: [{ description: `${exts[0].slice(1).toUpperCase()} file`, accept: { [mime]: exts } }],
+        });
+    } catch (e) {
+        if (e && e.name === 'AbortError') return 'aborted';
+        // No user gesture or the picker is blocked: use a browser download.
+        return null;
+    }
+}
+async function writeSavedFile(target, blob, filename) {
+    if (target === 'aborted') return false;
+    if (target && typeof target.createWritable === 'function') {
+        const w = await target.createWritable();
+        await w.write(blob);
+        await w.close();
+        return true;
+    }
+    downloadBlob(blob, filename);
+    return true;
 }
 function slug() {
     const d = new Date().toISOString().slice(0, 10);
@@ -373,66 +420,89 @@ function metroSvgExport() {
     const markup = new XMLSerializer().serializeToString(svg);
     return { markup, width: out.width, height: out.height };
 }
-function downloadSvg() {
+async function downloadSvg() {
+    setStatus('Preparing SVG…');
+    let text;
     // If we have a Metro geojson, render it with renderMetro; otherwise fall back to buildCurrent
     if (S.mode === 'metro' && S.metroGeojson) {
         const out = metroSvgExport();
         if (!out) { setStatus('Nothing to download — no Metro stops to draw.', true); return; }
-        const text = `<?xml version="1.0" encoding="UTF-8"?>\n${out.markup}`;
-        downloadBlob(new Blob([text], { type: 'image/svg+xml;charset=utf-8' }), `${slug()}.svg`);
-        setStatus('SVG downloaded.');
-        return;
+        text = `<?xml version="1.0" encoding="UTF-8"?>\n${out.markup}`;
+    } else {
+        const { result } = buildCurrent({ withBg: !(S.mode === 'geographic' && S.osm && !S.osmEmbed) });
+        if (!result) { setStatus('Nothing to download — build a scheme first.', true); return; }
+        text = `<?xml version="1.0" encoding="UTF-8"?>\n${result.svg}`;
     }
-    const { result } = buildCurrent({ withBg: !(S.mode === 'geographic' && S.osm && !S.osmEmbed) });
-    if (!result) { setStatus('Nothing to download — build a scheme first.', true); return; }
-    const text = `<?xml version="1.0" encoding="UTF-8"?>\n${result.svg}`;
-    downloadBlob(new Blob([text], { type: 'image/svg+xml;charset=utf-8' }), `${slug()}.svg`);
-    setStatus('SVG downloaded.');
+    const filename = `${slug()}.svg`;
+    // Ask the save dialog before any await, while the click still counts as a user gesture.
+    const target = await pickSaveTarget(filename, 'image/svg+xml', ['.svg']);
+    if (target === 'aborted') { setStatus(''); return; }
+    try {
+        const blob = new Blob([text], { type: 'image/svg+xml;charset=utf-8' });
+        const ok = await writeSavedFile(target, blob, filename);
+        setStatus(ok ? 'SVG downloaded.' : '');
+    } catch (e) {
+        console.error('[schemes] SVG export failed:', e);
+        setStatus(`SVG export failed: ${e.message}`, true);
+    }
 }
-function rasteriseSvg(svgText, width, height, filename) {
-    const url = URL.createObjectURL(new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' }));
-    const img = new Image();
-    img.onload = () => {
-        try {
-            const scale = 2;
-            const canvas = document.createElement('canvas');
-            canvas.width = Math.max(1, Math.round(width * scale));
-            canvas.height = Math.max(1, Math.round(height * scale));
-            const g = canvas.getContext('2d');
-            g.fillStyle = '#ffffff';
-            g.fillRect(0, 0, canvas.width, canvas.height);
-            g.drawImage(img, 0, 0, canvas.width, canvas.height);
-            URL.revokeObjectURL(url);
-            canvas.toBlob((blob) => {
-                if (blob) { downloadBlob(blob, filename); setStatus('PNG downloaded.'); }
-                else setStatus('PNG export failed.', true);
-            }, 'image/png');
-        } catch (e) {
-            URL.revokeObjectURL(url);
-            console.error('[schemes] PNG export failed:', e);
-            setStatus(`PNG export failed: ${e.message}`, true);
-        }
-    };
-    img.onerror = () => { URL.revokeObjectURL(url); setStatus('PNG export failed — the SVG could not be rasterised.', true); };
-    img.src = url;
+function svgToPngBlob(svgText, width, height) {
+    return new Promise((resolve, reject) => {
+        const url = URL.createObjectURL(new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' }));
+        const img = new Image();
+        img.onload = () => {
+            try {
+                const scale = 2;
+                const canvas = document.createElement('canvas');
+                canvas.width = Math.max(1, Math.round(width * scale));
+                canvas.height = Math.max(1, Math.round(height * scale));
+                const g = canvas.getContext('2d');
+                g.fillStyle = '#ffffff';
+                g.fillRect(0, 0, canvas.width, canvas.height);
+                g.drawImage(img, 0, 0, canvas.width, canvas.height);
+                URL.revokeObjectURL(url);
+                canvas.toBlob((blob) => {
+                    if (blob) resolve(blob);
+                    else reject(new Error('PNG blob is empty'));
+                }, 'image/png');
+            } catch (e) {
+                URL.revokeObjectURL(url);
+                reject(e);
+            }
+        };
+        img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('the SVG could not be rasterised')); };
+        img.src = url;
+    });
 }
-function downloadPng() {
+async function downloadPng() {
+    setStatus('Preparing PNG…');
+    let svgText, width, height;
     // If we have a Metro geojson, render it with renderMetro; otherwise fall back to buildCurrent
     if (S.mode === 'metro' && S.metroGeojson) {
-        try {
-            const out = metroSvgExport();
-            if (!out) { setStatus('Nothing to download — no Metro stops to draw.', true); return; }
-            rasteriseSvg(`<?xml version="1.0" encoding="UTF-8"?>\n${out.markup}`, out.width, out.height, `${slug()}.png`);
-        } catch (e) {
-            console.error('[schemes] PNG export failed:', e);
-            setStatus(`PNG export failed: ${e.message}`, true);
-        }
-        return;
+        const out = metroSvgExport();
+        if (!out) { setStatus('Nothing to download — no Metro stops to draw.', true); return; }
+        svgText = `<?xml version="1.0" encoding="UTF-8"?>\n${out.markup}`;
+        width = out.width;
+        height = out.height;
+    } else {
+        const { result } = buildCurrent({ withBg: true });
+        if (!result) { setStatus('Nothing to download — build a scheme first.', true); return; }
+        svgText = `<?xml version="1.0" encoding="UTF-8"?>\n${result.svg}`;
+        width = result.bounds.width;
+        height = result.bounds.height;
     }
-    const { result } = buildCurrent({ withBg: true });
-    if (!result) { setStatus('Nothing to download — build a scheme first.', true); return; }
-    const text = `<?xml version="1.0" encoding="UTF-8"?>\n${result.svg}`;
-    rasteriseSvg(text, result.bounds.width, result.bounds.height, `${slug()}.png`);
+    const filename = `${slug()}.png`;
+    // Ask the save dialog before the async rasterise, while the click is a user gesture.
+    const target = await pickSaveTarget(filename, 'image/png', ['.png']);
+    if (target === 'aborted') { setStatus(''); return; }
+    try {
+        const blob = await svgToPngBlob(svgText, width, height);
+        const ok = await writeSavedFile(target, blob, filename);
+        setStatus(ok ? 'PNG downloaded.' : '');
+    } catch (e) {
+        console.error('[schemes] PNG export failed:', e);
+        setStatus(`PNG export failed: ${e.message}`, true);
+    }
 }
 function toggleManual(key, patch) {
     const cur = { ...(S.manual[key] || {}) };
