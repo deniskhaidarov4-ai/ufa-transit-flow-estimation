@@ -203,7 +203,8 @@ async function ensureMetroLayout() {
     const seq = S.renderSeq;
     try {
         const ws = metroPrepareWorkspace();
-        const result = await getMetroRouter().getMetroLayout(ws, { force: true });
+        const endpoint = S.mode === 'geographic' ? '/api/geographic' : '/api/octilinearize';
+        const result = await getMetroRouter().getMetroLayout(ws, { force: true, endpoint });
         if (metroCurrentKey() !== key || S.mode !== 'metro') return false;
         S.metroGeojson = result.geojson;
         S.metroKey = key;
