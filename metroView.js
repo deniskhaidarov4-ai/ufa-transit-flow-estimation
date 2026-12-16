@@ -260,6 +260,7 @@ export function renderMetro(container, geojson, options = {}) {
 
   // Local line direction and the route ids at each stop, for the pill markers.
   const incidentRoutes = new Map();
+  const routeNeighbors = new Map(); // stop id -> Map(route id -> Set of neighbor stop ids)
   const stopLineAngles = new Map();
   const stopRouteOffsets = new Map();
   const normalizeLineAngle = (a) => {
@@ -274,6 +275,14 @@ export function renderMetro(container, geojson, options = {}) {
     const weight = Math.max(1, lines.length);
     const from = String(p.from || '');
     const to = String(p.to || '');
+    const addNeighbor = (sid, rid, nid) => {
+      if (!sid || !nid || !rid) return;
+      let byRoute = routeNeighbors.get(sid);
+      if (!byRoute) { byRoute = new Map(); routeNeighbors.set(sid, byRoute); }
+      let set = byRoute.get(rid);
+      if (!set) { set = new Set(); byRoute.set(rid, set); }
+      set.add(nid);
+    };
     for (const line of lines) {
       const rid = String(line.id || '');
       if (!rid) continue;
@@ -282,6 +291,8 @@ export function renderMetro(container, geojson, options = {}) {
         if (!incidentRoutes.has(sid)) incidentRoutes.set(sid, new Set());
         incidentRoutes.get(sid).add(rid);
       }
+      addNeighbor(from, rid, to);
+      addNeighbor(to, rid, from);
     }
     const coords = (edge.geometry.coordinates || []).map((c) => project(c[0], c[1]));
     if (coords.length < 2) continue;
@@ -331,6 +342,19 @@ export function renderMetro(container, geojson, options = {}) {
     });
     if (!ids.length) return [{ rid: '', color: '#495057' }];
     return ids.map((rid) => ({ rid, color: colorOf((routeInfoAll.get(rid) || {}).color || routeColor.get(rid) || '#0d6efd') }));
+  };
+  // A node is a stop where the routes that meet split away or merge into
+  // different neighbours. Shared stops with the same neighbour set on every
+  // route are plain stops, whatever the travel direction.
+  const isTopoNode = (items, id) => {
+    if (items.length < 2) return false;
+    const byRoute = routeNeighbors.get(id);
+    if (!byRoute) return true;
+    const sigs = items.map((it) => {
+      const set = byRoute.get(it.rid);
+      return set ? [...set].sort().join('|') : '';
+    });
+    return sigs.some((sig) => sig !== sigs[0]);
   };
   const isOneWayForRoute = (p, rid) => {
     const by = p.oneWayByRoute || {};
@@ -384,7 +408,7 @@ export function renderMetro(container, geojson, options = {}) {
       glyph.classList.add('metro-stop');
     } else {
       const items = stopDotItems(p, id);
-      const isNode = items.length >= 2;
+      const isNode = isTopoNode(items, id);
       if (isNode) {
         const dotR = 2.3, dotGap = 1.2, pad = 2.8;
         const th = 2 * (pad + dotR);
@@ -453,7 +477,7 @@ export function renderMetro(container, geojson, options = {}) {
         // Plain stop: a small white dot or triangle, as wide as the route line.
         const lineW = 4;
         const item = items[0] || { rid: '', color: '#495057' };
-        const oneWay = isOneWayForRoute(p, item.rid);
+        const oneWay = items.every((it) => isOneWayForRoute(p, it.rid));
         const angle = oneWay ? oneWayAngleForRoute(item.rid, id, p, coord) : 0;
         glyph = document.createElementNS(SVG_NS, 'g');
         glyph.setAttribute('transform', `translate(${coord.x.toFixed(2)} ${coord.y.toFixed(2)})`);
@@ -464,9 +488,6 @@ export function renderMetro(container, geojson, options = {}) {
           tri.setAttribute('d', trianglePath(lineW));
           tri.setAttribute('transform', `rotate(${(angle * 180 / Math.PI).toFixed(2)})`);
           tri.setAttribute('fill', '#ffffff');
-          tri.setAttribute('stroke', '#212529');
-          tri.setAttribute('stroke-width', '1');
-          tri.setAttribute('stroke-linejoin', 'round');
           tri.classList.add('metro-stop-small-shape');
           tri.classList.add('stop-oneway');
           glyph.appendChild(tri);
@@ -476,8 +497,6 @@ export function renderMetro(container, geojson, options = {}) {
           dot.setAttribute('cy', '0');
           dot.setAttribute('r', (lineW / 2).toFixed(2));
           dot.setAttribute('fill', '#ffffff');
-          dot.setAttribute('stroke', '#212529');
-          dot.setAttribute('stroke-width', '1');
           dot.classList.add('metro-stop-small-shape');
           glyph.appendChild(dot);
         }
