@@ -82,6 +82,12 @@ export function renderMetro(container, geojson, options = {}) {
   const fontBold = options.bold ? 'bold' : 'normal';
   const labelRotation = options.labelRotation != null ? Number(options.labelRotation) : 0;
   const manual = options.manual || {};
+  // Line spacing between parallel routes that share an edge. 100 m is the
+  // default 4 px gap; 0 makes the lines overlap.
+  const spacingRaw = options.lineSpacing === undefined || options.lineSpacing === null
+    ? 100 : Number(options.lineSpacing);
+  const lineSpacingPx = Number.isFinite(spacingRaw)
+    ? (Math.max(0, Math.min(300, spacingRaw)) / 100) * 4 : 4;
 
   let minLon = Infinity, maxLon = -Infinity, minLat = Infinity, maxLat = -Infinity;
   const extend = (lon, lat) => {
@@ -181,7 +187,7 @@ export function renderMetro(container, geojson, options = {}) {
     const n = lines.length;
     for (let i = 0; i < n; i++) {
       const line = lines[i];
-      const offset = (i - (n - 1) / 2) * 4;
+      const offset = (i - (n - 1) / 2) * lineSpacingPx;
       // Offset each vertex perpendicular to the segment direction.
       const offsetCoords = coords.map((pt, idx) => {
         const a = coords[Math.max(0, idx - 1)];
@@ -333,7 +339,7 @@ export function renderMetro(container, geojson, options = {}) {
       const noteOffset = (sid, angle, idx, line) => {
         const rid = String(line.id || '');
         if (!sid || !rid) return;
-        const off = (idx - (lines.length - 1) / 2) * 4;
+        const off = (idx - (lines.length - 1) / 2) * lineSpacingPx;
         const vec = { x: -Math.sin(angle) * off, y: Math.cos(angle) * off, weight };
         let m = stopRouteOffsets.get(sid);
         if (!m) { m = new Map(); stopRouteOffsets.set(sid, m); }

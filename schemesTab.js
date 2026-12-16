@@ -129,8 +129,7 @@ const S = {
 
     mounted: false,
 
-        lineSpacing: 100,          // line spacing in meters for metro view (0 = disabled)
-    _lineSpacingTimer: null,
+    lineSpacing: 100,          // line spacing in meters for metro view (0 = disabled)
 };
 
 // Load persisted line spacing from localStorage
@@ -308,7 +307,7 @@ function metroRoutesKey() {
 
 function metroCurrentKey() {
 
-    return `${metroRoutesKey()}||rev:${S.metroRevision || 0}||ls:${S.lineSpacing}`;
+    return `${metroRoutesKey()}||rev:${S.metroRevision || 0}`;
 
 }
 
@@ -392,6 +391,24 @@ function metroPrepareWorkspace() {
 
 }
 
+function applyLineSpacing(raw) {
+
+    const v = Number(raw);
+
+    S.lineSpacing = Number.isFinite(v) ? Math.max(0, Math.min(300, v)) : 100;
+
+    const valEl = document.getElementById('schemeLineSpacingVal');
+
+    if (valEl) valEl.textContent = S.lineSpacing === 0 ? 'Off' : S.lineSpacing + ' m';
+
+    try { localStorage.setItem('metroLineSpacing', String(S.lineSpacing)); } catch (e) {}
+
+    // Spacing is applied when the SVG is drawn, so a redraw is enough.
+
+    render();
+
+}
+
 async function ensureMetroLayout() {
 
     if (S.mode !== 'metro' || S.selMode !== 'routes' || !S.checked.size) return false;
@@ -414,7 +431,7 @@ async function ensureMetroLayout() {
 
         const ws = metroPrepareWorkspace();
 
-        const result = await getMetroRouter().getMetroLayout(ws, { force: true, options: { layout: 'octilinear', lineSpacing: S.lineSpacing } });
+        const result = await getMetroRouter().getMetroLayout(ws, { force: true, options: { layout: 'octilinear' } });
 
         if (metroCurrentKey() !== key) return false;
 
@@ -502,7 +519,7 @@ function render() {
 
                 labelRotation: S.labelRotation, manual: S.manual, sheetSize: S.sheetSize,
 
-                showMarks: S.showMarks,
+                showMarks: S.showMarks, lineSpacing: S.lineSpacing,
 
             });
 
@@ -894,7 +911,7 @@ function metroSvgExport() {
 
         labelRotation: S.labelRotation, manual: S.manual, sheetSize: S.sheetSize,
 
-        showMarks: S.showMarks,
+        showMarks: S.showMarks, lineSpacing: S.lineSpacing,
 
     });
 
@@ -1208,41 +1225,7 @@ function wireEvents() {
 
         } else if (t.id === 'schemeLineSpacing') {
 
-            const v = Number(t.value);
-
-            S.lineSpacing = isNaN(v) ? 100 : Math.max(0, Math.min(300, v));
-
-            const valEl = document.getElementById('schemeLineSpacingVal');
-
-            if (valEl) valEl.textContent = S.lineSpacing === 0 ? 'Off' : S.lineSpacing + ' m';
-
-            // Persist to localStorage
-
-            try { localStorage.setItem('metroLineSpacing', String(S.lineSpacing)); } catch (e) {}
-
-            // Debounce the layout re-run
-
-            if (S._lineSpacingTimer) clearTimeout(S._lineSpacingTimer);
-
-            S._lineSpacingTimer = setTimeout(() => {
-
-                S.metroGeojson = null;
-
-                S.metroKey = null;
-
-                S.metroError = null;
-
-                S.metroPendingKey = null;
-
-                S.metroBusy = false;
-
-                S.metroLoading = false;
-
-                S.view = null;
-
-                render();
-
-            }, 300);
+            applyLineSpacing(t.value);
 
         } else if (t.id === 'schemeOsmToggle') {
 
@@ -1304,17 +1287,7 @@ function wireEvents() {
 
         } else if (t.id === 'schemeLineSpacing') {
 
-            const v = Number(t.value);
-
-            if (!isNaN(v)) {
-
-                S.lineSpacing = Math.max(0, Math.min(300, v));
-
-                const valEl = document.getElementById('schemeLineSpacingVal');
-
-                if (valEl) valEl.textContent = S.lineSpacing === 0 ? 'Off' : S.lineSpacing + ' m';
-
-            }
+            applyLineSpacing(t.value);
 
         }         else if (t.id === 'schemeLabelRotation') {
 
