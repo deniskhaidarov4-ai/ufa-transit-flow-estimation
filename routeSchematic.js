@@ -720,54 +720,7 @@ function computeCorridors(seqs, routeOrder) {
             degreeBySig.set(dk, (degreeBySig.get(dk) || 0) + 1);
         }
     }
-    const candy = new Set();
-    for (const [ek, set] of edgeRoutes) {
-        if (set.size < 2) continue;
-        const [a, b] = ek.split('\u0000');
-        const sig = sigOf(set);
-        if ((degreeBySig.get(`${sig}\u0000${a}`) || 0) >= 2 && (degreeBySig.get(`${sig}\u0000${b}`) || 0) >= 2) candy.add(ek);
-    }
-    return { edgeRoutes, candy, ordered, sigOf };
-}
-function candyRunsForSeq(seq, corridors) {
-    // Consecutive candy edges with an identical route set, as point-index runs
-    // into seq.nodeKeys/pts: [{ from, to, routes }] with to exclusive-ish
-    // (node indexes from..to inclusive).
-    const keys = seq.nodeKeys || [];
-    const runs = [];
-    let start = -1, sig = null, routes = null;
-    const flush = (endIdx) => {
-        if (start >= 0 && endIdx > start) runs.push({ from: start, to: endIdx, routes, sig });
-        start = -1; sig = null; routes = null;
-    };
-    for (let i = 1; i < keys.length; i++) {
-        const ek = corridorEdgeKey(String(keys[i - 1]), String(keys[i]));
-        if (!corridors.candy.has(ek)) { flush(i - 1); continue; }
-        const set = corridors.edgeRoutes.get(ek);
-        const s = corridors.sigOf(set);
-        if (start < 0) { start = i - 1; sig = s; routes = corridors.ordered(set); }
-        else if (s !== sig) { flush(i - 1); start = i - 1; sig = s; routes = corridors.ordered(set); }
-    }
-    flush(keys.length - 1);
-    return runs;
-}
-function candySvgForRuns(runsWithPts, colorOf, width, dashPx) {
-    let s = '';
-    for (const run of runsWithPts) {
-        const pts = run.pts;
-        if (!pts || pts.length < 2 || !run.routes || run.routes.length < 2) continue;
-        const d = `M${pts.map((p) => `${num(p.x)},${num(p.y)}`).join('L')}`;
-        const n = run.routes.length;
-        run.routes.forEach((rk, idx) => {
-            const col = colorOf(rk);
-            if (idx === 0) {
-                s += `<path class="candy-segment" d="${d}" fill="none" stroke="${esc(col)}" stroke-width="${num(width)}" stroke-linejoin="round" stroke-linecap="round"/>`;
-            } else {
-                s += `<path class="candy-segment" d="${d}" fill="none" stroke="${esc(col)}" stroke-width="${num(width)}" stroke-linejoin="round" stroke-linecap="butt" stroke-dasharray="${num(dashPx)} ${num(dashPx * (n - 1))}" stroke-dashoffset="${num(-idx * dashPx)}"/>`;
-            }
-        });
-    }
-    return s;
+    return { edgeRoutes, candy: new Set(), ordered, sigOf };
 }
 // The bearing a stop-to-stop glyph must point along: the direction of the NEXT
 // stop on the line. A backward fallback (last stop, or a repeated point) uses
@@ -922,7 +875,6 @@ export function buildGeographic(entries, ctx, options = {}) {
     const offsetForEdge = (aKey, bKey, routeKey) => {
         if (!aKey || !bKey || aKey === bKey) return 0;
         const ek = corridorEdgeKey(String(aKey), String(bKey));
-        if (corridors.candy.has(ek)) return 0;
         const set = corridors.edgeRoutes.get(ek);
         if (!set || set.size < 2) return 0;
         const arr = corridors.ordered(set);
@@ -1003,7 +955,7 @@ export function buildGeographic(entries, ctx, options = {}) {
             } else pts.push(...offsetPts);
             if (offsetPts.length >= 2) {
                 const ek = aKey && bKey && aKey !== bKey ? corridorEdgeKey(String(aKey), String(bKey)) : null;
-                if (!(ek && corridors.candy.has(ek))) {
+                if (ek) {
                     const mid = offsetPts[Math.floor(offsetPts.length / 2)];
                     const p0 = offsetPts[0], p1 = offsetPts[offsetPts.length - 1];
                     const ang = Math.atan2(p1.y - p0.y, p1.x - p0.x);
@@ -1024,23 +976,6 @@ export function buildGeographic(entries, ctx, options = {}) {
     }
     {
         const colorOf = (rk) => { const c = (list.find((e) => e.key === rk) || {}).color; return c ? (String(c).startsWith('#') ? c : '#' + String(c).replace(/^#/, '')) : '#0d6efd'; };
-        const seenRuns = new Set();
-        const runsWithPts = [];
-        for (const s of seqsRaw) {
-            const keys = collapsedKeysOf(s);
-            for (const run of candyRunsForSeq({ routeKey: s.entry.key, nodeKeys: keys }, corridors)) {
-                const runKeys = keys.slice(run.from, run.to + 1);
-                const dk = `${run.sig}|${runKeys.join('|')}`;
-                if (seenRuns.has(dk)) continue;
-                seenRuns.add(dk);
-                const rpts = runKeys.map((k) => {
-                    const nd = nodeMap.get(k);
-                    return nd ? { x: nd.x, y: nd.y } : centroidXY(k, { x: 0, y: 0 });
-                });
-                runsWithPts.push({ routes: run.routes, pts: rpts });
-            }
-        }
-        routesSvg += candySvgForRuns(runsWithPts, colorOf, 5.5, 11);
     }
     let arrows = '';
     for (const sg of segments) {
@@ -1098,11 +1033,12 @@ export function buildGeographic(entries, ctx, options = {}) {
     }
     const bg = o.backgroundImage ? backgroundImageTag({ ...o.backgroundImage, x: dataRect.x, y: dataRect.y, width: dataRect.width, height: dataRect.height }) : '';
     const leg = legendSvg(legend, o, padT + plotH + 42, W);
-    const svg = `${svgOpen(W, H, o)}<g id="background"><rect x="0" y="0" width="${W}" height="${H}" fill="#ffffff"/>${bg}</g>${titleTag(o, title, W)}<g id="routes">${routesSvg}${arrows}</g><g id="stops">${nodes.map((n) => stopGroup(n, o)).join('')}</g><g id="marks">${marks}${scaleSvg}</g><g id="labels">${labelTexts(placements, o)}</g>${leg.svg}</svg>`;
+    const footerText = `<text x="${num(W - 10)}" y="${num(H - 10)}" text-anchor="end" font-size="10" fill="#666" font-family="sans-serif">Generated by "code part"</text>`;
+    const svg = `${svgOpen(W, H, o)}<g id="background"><rect x="0" y="0" width="${W}" height="${H}" fill="#ffffff"/>${bg}</g>${titleTag(o, title, W)}<g id="routes">${routesSvg}${arrows}</g><g id="stops">${nodes.map((n) => stopGroup(n, o)).join('')}</g><g id="marks">${marks}${scaleSvg}</g><g id="labels">${labelTexts(placements, o)}</g>${leg.svg}${footerText}</svg>`;
     return {
         svg, nodes, bounds: { minX: 0, minY: 0, maxX: W, maxY: H, width: W, height: H },
         legend, segments, plotRect: plot, dataRect, boundsLatLon: boundsLL, lat0, placements,
-        candyEdges: [...corridors.candy],
+        candyEdges: [],
     };
 }
 export function osmTilePlan(bounds, targetW = 1024, targetH = 768) {
