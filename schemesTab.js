@@ -59,6 +59,9 @@ const S = {
     metroPendingKey: null,
     metroLoading: false,
     metroError: null,
+    metroRevision: 0,        // bumps when station groups change, so stale layouts are ignored
+    metroShownKey: null,     // route key of the Metro layout currently on screen
+    metroBusy: false,        // a Metro layout request is in flight
     showGroupCheck: false,   // station-group check panel (Metro mode)
     groupDraft: null,        // draft state for the Edit groups modal
     renderSeq: 0,
@@ -143,8 +146,11 @@ function metroInputKey(entries) {
     const parts = checked.map((e) => `${e.key}:${e.color}`);
     return parts.join('|');
 }
-function metroCurrentKey() {
+function metroRoutesKey() {
     return [...S.checked].sort().map((k) => `${k}:${S.colors[k] || ''}`).join('|');
+}
+function metroCurrentKey() {
+    return `${metroRoutesKey()}||rev:${S.metroRevision || 0}`;
 }
 function metroPrepareWorkspace() {
     const operators = {};
@@ -235,22 +241,37 @@ function render() {
     // Metro backend path (routes mode only; stop mode + Geographic unchanged).
     if (S.mode === 'metro' && S.selMode === 'routes') {
         const curKey = metroCurrentKey();
+        const routesKey = metroRoutesKey();
         if (S.metroGeojson && S.metroKey === curKey) {
             const renderResult = renderMetro(host, S.metroGeojson, { fontFamily: effectiveFont(), fontSize: S.fontSize, bold: S.bold, labelRotation: S.labelRotation, manual: S.manual, sheetSize: S.sheetSize, showMarks: S.showMarks });
             if (renderResult) {
+                S.metroShownKey = routesKey;
                 S.view = { x: 0, y: 0, w: renderResult.width, h: renderResult.height };
                 S._viewMode = S.mode;
                 applyView();
             }
             if (S.metroError) setStatus('');
+            if (S.metroBusy) { S.metroBusy = false; setStatus(''); }
             renderRouteChecklists();
             renderStopList();
             return;
         }
         if (S.metroError && S.metroKey === curKey) {
-            setStatus(`Metro backend request rejected (${S.metroError.code || S.metroError.message || 'error'}); showing local layout.`, true);
+            S.metroBusy = false;
+            setStatus(`Metro layout failed (${S.metroError.code || S.metroError.message || 'error'}). Showing the simple local layout.`, true);
         } else if (entries.length) {
-            if (S.metroLoading) setStatus('Loading Metro layout\u2026');
+            if (S.metroGeojson && S.metroShownKey === routesKey) {
+                // Same route selection is already drawn: keep it visible while the new layout builds.
+                S.metroBusy = true;
+                setStatus('Rebuilding Metro scheme\u2026');
+                showMetroBusy(host, 'Rebuilding Metro scheme\u2026');
+                void ensureMetroLayout();
+                renderRouteChecklists();
+                renderStopList();
+                return;
+            }
+            S.metroBusy = true;
+            setStatus('Building Metro layout\u2026');
             void ensureMetroLayout();
         }
         // fall through to local buildMetro while loading / on fatal error
@@ -258,6 +279,9 @@ function render() {
 
     const hadView = S.view && S.mode === S._viewMode;
     host.innerHTML = result.svg;
+    if (S.mode === 'metro' && S.selMode === 'routes' && S.metroBusy) {
+        showMetroBusy(host, 'Building Metro layout\u2026');
+    }
     if (!hadView || !S.view) {
         S.view = { x: 0, y: 0, w: result.bounds.width, h: result.bounds.height };
         S._viewMode = S.mode;
@@ -411,7 +435,7 @@ function slug() {
 }
 function metroSvgExport() {
     const host = document.createElement('div');
-    const out = renderMetro(host, S.metroGeojson, { fontFamily: effectiveFont(), fontSize: S.fontSize, bold: S.bold, labelRotation: S.labelRotation, sheetSize: S.sheetSize, showMarks: S.showMarks });
+    const out = renderMetro(host, S.metroGeojson, { fontFamily: effectiveFont(), fontSize: S.fontSize, bold: S.bold, labelRotation: S.labelRotation, manual: S.manual, sheetSize: S.sheetSize, showMarks: S.showMarks });
     if (!out || !out.svg) return null;
     const svg = out.svg.cloneNode(true);
     svg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
@@ -867,6 +891,18 @@ function setStatus(text, isError = false) {
         el.className = isError ? 'scheme-osm-note' : 'scheme-note';
     }
 }
+function showMetroBusy(host, text) {
+    if (!host) return;
+    let el = host.querySelector('.metro-busy');
+    if (!el) {
+        el = document.createElement('div');
+        el.className = 'metro-busy';
+        el.innerHTML = '<div class="metro-busy-box"><span class="metro-spinner" aria-hidden="true"></span><span class="metro-busy-text"></span></div>';
+        host.appendChild(el);
+    }
+    const t = el.querySelector('.metro-busy-text');
+    if (t) t.textContent = text || 'Rebuilding Metro scheme\u2026';
+}
 function controlsHtml() {
     const fontOpts = FONTS.map((f) => `<option value="${esc(f)}"${f === S.fontFamily ? ' selected' : ''}>${esc(f)}</option>`).join('');
     return `
@@ -1211,7 +1247,7 @@ function renderEditGroupList() {
             html += '<div style="color:#6c757d;">No groups for the stops in this scheme yet.</div>';
         }
         const autoGroups = draftAutoGroups();
-        html += `<div style="margin-top:12px; padding-top:8px; border-top:1px solid #dee2e6;"><b>Automatic groups in this scheme</b> — stops that Metro joins by name and distance. Ungroup keeps each stop separate.</div>`;
+        html += `<div style="margin-top:12px; padding-top:8px; border-top:1px solid #dee2e6;"><b>Automatic groups in this scheme</b> — stops that Metro joins by normalized name (text in parentheses is ignored). Ungroup keeps each stop separate.</div>`;
         if (autoGroups.length) {
             html += autoGroups.map((g) => `<div class="edit-auto-group-row" data-auto-group-id="${esc(g.id)}" style="margin:8px 0; padding:6px; border:1px dashed #ced4da; border-radius:6px;">
               <b>${esc(g.label)}</b>
@@ -1314,6 +1350,12 @@ function saveEditGroups() {
     modal.style.display = 'none';
     S.groupDraft = null;
     S.metroKey = null;
+    if (S.mode === 'metro' && S.selMode === 'routes') {
+        S.metroRevision = (S.metroRevision || 0) + 1;
+        S.metroError = null;
+        S.metroBusy = true;
+        setStatus('Groups saved. Rebuilding Metro scheme\u2026');
+    }
     window.saveState?.();
     render();
 }

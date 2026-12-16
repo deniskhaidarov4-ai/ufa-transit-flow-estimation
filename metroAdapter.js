@@ -29,19 +29,23 @@ function loomServiceStats(service) {
 
 const DIRECTIONAL_SUFFIX_RE = /\s*\((нечётная|нечетная|чётная|четная|в город|из города|в центр|из центра|обратно|туда|оттуда)\)\s*$/iu;
 
+const PAREN_TEXT_RE = /\([^)]*\)/g;
+
 export function normalizeStopName(name) {
   if (name === undefined || name === null) return '';
-  let s = String(name);
-  // Strip only trailing directional parentheticals, repeatedly if stacked.
-  let prev;
-  do {
-    prev = s;
-    s = s.replace(DIRECTIONAL_SUFFIX_RE, '');
-  } while (s !== prev);
+  // Drop every parenthesised part (directional or not), then fold case, ё and spaces.
+  let s = String(name).replace(PAREN_TEXT_RE, ' ');
   s = s.replace(/ё/gi, 'е');
   s = s.toLowerCase();
   s = s.replace(/\s+/g, ' ').trim();
   return s;
+}
+
+// Label for an automatic group: the base name without parenthesised text.
+function autoClusterLabel(name) {
+  const raw = String(name ?? '').trim();
+  const base = raw.replace(PAREN_TEXT_RE, ' ').replace(/\s+/g, ' ').trim();
+  return base || stripDirectionalSuffix(raw) || raw;
 }
 
 export function stripDirectionalSuffix(name) {
@@ -184,8 +188,8 @@ function canonicalStopFromMembers(id, members, { label, waypoint = false, explic
  * Returns { stops, byId, stopToCanonical, routeRefs, stats }.
  */
 export function buildCanonicalStops(workspace, options = {}) {
-  const maxAutoDist = options.autoClusterMaxDistM ?? AUTO_CLUSTER_MAX_DIST_M;
-  const maxDiameter = options.autoClusterMaxDiameterM ?? AUTO_CLUSTER_MAX_DIAMETER_M;
+  // Same normalized names now group at any distance; the old distance options
+  // are accepted for callers but no longer split a name bucket.
   const stopDatabase = (workspace && workspace.stopDatabase) || {};
   const unmerged = toIdSet(workspace && workspace.unmergedStops);
   const groups = normalizeStationGroups(workspace && workspace.stationGroups);
@@ -244,7 +248,25 @@ export function buildCanonicalStops(workspace, options = {}) {
     }
   }
 
-  // 3. Auto-cluster the rest by normalized name + distance guards.
+  // 3. Auto-cluster the rest by normalized name, at any distance. A pair of
+  // same-name stops that are consecutive on one route stays separate: merging
+  // them would collapse a real link in the route topology.
+  const pairKey = (a, b) => (a < b ? `${a}||${b}` : `${b}||${a}`);
+  const forbiddenPairs = new Set();
+  for (const route of getVisibleRoutes(workspace)) {
+    const ids = (route.stopIds || []).map(String);
+    for (let i = 0; i < ids.length - 1; i++) {
+      const a = ids[i];
+      const b = ids[i + 1];
+      if (!a || !b || a === b) continue;
+      const ra = rawById.get(a);
+      const rb = rawById.get(b);
+      if (!ra || !rb) continue;
+      const na = normalizeStopName(ra.name);
+      if (!na || na !== normalizeStopName(rb.name)) continue;
+      forbiddenPairs.add(pairKey(a, b));
+    }
+  }
   const buckets = new Map();
   for (const raw of rawStops) {
     if (assigned.has(raw.id)) continue;
@@ -263,15 +285,7 @@ export function buildCanonicalStops(workspace, options = {}) {
     for (const raw of bucket) {
       let placed = false;
       for (const cluster of localClusters) {
-        // Max cluster diameter guard against corridor chaining: the candidate
-        // must be within maxAutoDist of the seed AND within maxDiameter of every member.
-        const seed = cluster[0];
-        if (haversineMeters(raw.lat, raw.lon, seed.lat, seed.lon) > maxAutoDist) continue;
-        let ok = true;
-        for (const m of cluster) {
-          if (haversineMeters(raw.lat, raw.lon, m.lat, m.lon) > maxDiameter) { ok = false; break; }
-        }
-        if (!ok) continue;
+        if (cluster.some((m) => forbiddenPairs.has(pairKey(raw.id, m.id)))) continue;
         cluster.push(raw);
         placed = true;
         break;
@@ -282,7 +296,10 @@ export function buildCanonicalStops(workspace, options = {}) {
       for (const m of members) assigned.add(m.id);
       members.sort((a, b) => a.id.localeCompare(b.id));
       const canonicalId = stableCanonicalId(members.map((m) => m.id));
-      clusters.push(canonicalStopFromMembers(canonicalId, members, { label: stripDirectionalSuffix(members[0].name || '') }));
+      const label = members.length > 1
+        ? autoClusterLabel(members[0].name || '')
+        : stripDirectionalSuffix(members[0].name || '');
+      clusters.push(canonicalStopFromMembers(canonicalId, members, { label }));
     }
   }
 

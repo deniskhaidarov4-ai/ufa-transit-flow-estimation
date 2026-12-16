@@ -45,7 +45,7 @@ const SAMPLE_WS = {
 };
 
 const {
-    workspaceToLoomGeoJSON, reattachLoomOutput, stableCanonicalId, canonicalHash,
+    workspaceToLoomGeoJSON, buildCanonicalStops, reattachLoomOutput, stableCanonicalId, canonicalHash,
 } = await import('../../metroAdapter.js');
 const { createMetroRouter, CONTRACT_VERSION, isFatalRequestError } = await import('../../metroBackend.js');
 const { cloudUrlForHost, PROD_CLOUD_URL, DEV_CLOUD_URL } = await import('../../metroConfig.js');
@@ -333,6 +333,39 @@ check('canonicalHash is stable for the same input', () => {
     const a = canonicalHash(REQUEST.geojson);
     const b = canonicalHash(structuredClone(REQUEST.geojson));
     assert.equal(a, b);
+});
+
+check('same normalized name groups at any distance, with parentheses ignored', () => {
+    const ws = {
+        stopDatabase: {
+            x1: mk('Школа (север)', 54.7000, 55.9000),
+            x2: mk('школа (юг)', 54.9000, 56.1000),
+        },
+        operators: { Op: { visible: true, routes: {
+            R1: { visible: true, color: 'e11a2a', stopRefs: [{ id: 'x1' }] },
+            R2: { visible: true, color: '0d6efd', stopRefs: [{ id: 'x2' }] },
+        } } },
+        segmentCache: {}, segmentOverrides: {}, stationGroups: [], unmergedStops: [],
+    };
+    const c = buildCanonicalStops(ws);
+    const merged = c.stops.find((s) => s.members.includes('x1'));
+    assert.deepEqual(merged.members, ['x1', 'x2'], 'distant same-name stops share one canonical stop');
+    assert.equal(merged.label, 'Школа');
+});
+
+check('same-name stops consecutive on one route stay apart', () => {
+    const ws = {
+        stopDatabase: {
+            y1: mk('Магазин (1)', 54.7000, 55.9000),
+            y2: mk('Магазин (2)', 54.7500, 55.9500),
+        },
+        operators: { Op: { visible: true, routes: {
+            R1: { visible: true, color: 'e11a2a', stopRefs: [{ id: 'y1' }, { id: 'y2' }] },
+        } } },
+        segmentCache: {}, segmentOverrides: {}, stationGroups: [], unmergedStops: [],
+    };
+    const c = buildCanonicalStops(ws);
+    assert.notEqual(c.stopToCanonical.y1, c.stopToCanonical.y2, 'consecutive same-name stops are not merged');
 });
 
 console.log(`\nmetro: ${passed} passed`);

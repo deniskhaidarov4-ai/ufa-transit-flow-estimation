@@ -310,27 +310,42 @@ export function renderMetro(container, geojson, options = {}) {
 
     if (!waypoint && name) {
       const text = document.createElementNS(SVG_NS, 'text');
-      text.setAttribute('x', (coord.x + 9).toFixed(2));
-      text.setAttribute('y', (coord.y + 4).toFixed(2));
-      text.setAttribute('class', 'metro-label');
-      // apply per-stop manual rotation if set, otherwise fall back to global labelRotation
+      // apply per-stop manual rotation/side if set, otherwise fall back to global settings
       const pid = String(pt.properties.station_id || pt.properties.id || '');
       const rm = manual[pid] || {};
+      const side = rm.side || 'auto';
+      const fs = Number(fontSize) || 13;
+      let lx = coord.x + 9;
+      let ly = coord.y + 4;
+      let anchor = 'start';
+      if (side === 'left') {
+        lx = coord.x - 9; anchor = 'end';
+      } else if (side === 'above') {
+        lx = coord.x; ly = coord.y - 9; anchor = 'middle';
+      } else if (side === 'below') {
+        lx = coord.x; ly = coord.y + 9 + fs; anchor = 'middle';
+      }
+      const lxStr = lx.toFixed(2);
+      const lyStr = ly.toFixed(2);
+      text.setAttribute('x', lxStr);
+      text.setAttribute('y', lyStr);
+      if (anchor !== 'start') text.setAttribute('text-anchor', anchor);
+      text.setAttribute('class', 'metro-label');
       const rot = rm.rotation != null ? Number(rm.rotation) : Number(labelRotation);
       const weight = rm.highlight ? '700' : '';
       const style = 'font-family:' + fontFamily + '; font-size:' + fontSize + '; font-weight:' + fontBold + weight + ';';
       text.setAttribute('style', style);
-      if (rot) { text.setAttribute("transform", "rotate(" + rot + " " + (coord.x + 9).toFixed(2) + " " + (coord.y + 4).toFixed(2) + ")"); }
+      if (rot) { text.setAttribute("transform", "rotate(" + rot + " " + lxStr + " " + lyStr + ")"); }
       // tag text overrides the stop name
       // show route pills for end stops
-    const isEnd = p.isEnd || p.terminal;
-    const routeTexts = stopRouteLabels(geojson, id);
-    const label = rm.tag || name;
-    const labelText = isEnd && routeTexts.length ? label + ' ' + escapeText(routeTexts.join(', ')) : label;
-    text.textContent = labelText;
-    // hide label if marked
-    if (rm.hiddenLabel) text.setAttribute('visibility', 'hidden');
-    labelLayer.appendChild(text);
+      const isEnd = p.isEnd || p.terminal;
+      const routeTexts = stopRouteLabels(geojson, id);
+      const label = rm.tag || name;
+      const labelText = isEnd && routeTexts.length ? label + ' ' + escapeText(routeTexts.join(', ')) : label;
+      text.textContent = labelText;
+      // hide label if marked
+      if (rm.hiddenLabel) text.setAttribute('visibility', 'hidden');
+      labelLayer.appendChild(text);
     }
   }
 
