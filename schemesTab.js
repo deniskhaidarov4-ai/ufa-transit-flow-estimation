@@ -205,8 +205,8 @@ async function ensureMetroLayout() {
     const seq = S.renderSeq;
     try {
         const ws = metroPrepareWorkspace();
-        const endpoint = S.mode === 'geographic' ? '/api/geographic' : '/api/octilinearize';
-        const result = await getMetroRouter().getMetroLayout(ws, { force: true, endpoint });
+        const layout = S.mode === 'geographic' ? 'geographic' : 'octilinear';
+        const result = await getMetroRouter().getMetroLayout(ws, { force: true, options: { layout } });
         if (metroCurrentKey() !== key) return false;
         if (S.mode !== 'metro' && S.mode !== 'geographic') return false;
         S.metroGeojson = result.geojson
@@ -242,8 +242,8 @@ function render() {
         renderStopList();
         return;
     }
-    // Metro backend path (routes mode only; stop mode + Geographic unchanged).
-    if (S.mode === 'metro' && S.selMode === 'routes') {
+    // Metro backend path (routes mode only; geographic uses same backend now).
+    if ((S.mode === 'metro' && S.selMode === 'routes') || S.mode === 'geographic') {
         const curKey = metroCurrentKey();
         const routesKey = metroRoutesKey();
         if (S.metroGeojson && S.metroKey === curKey) {
@@ -877,7 +877,14 @@ function buildCurrent({ withBg = true } = {}) {
         hubStopId: S.mode === 'metro' && S.selMode === 'stop' ? S.focalStopId : null,
         backgroundImage: bg,
     });
-    result = S.mode === 'geographic' ? buildGeographic(entries, ctx, opts) : buildMetro(entries, ctx, opts);
+    if (S.mode === 'geographic') {
+        // Geographic mode: use backend geojson via renderMetro (analogous to metro)
+        // The actual rendering happens in render() via the metro backend path.
+        // Here we just provide a stub result for buildCurrent compatibility.
+        result = buildMetro(entries, ctx, opts);
+    } else {
+        result = buildMetro(entries, ctx, opts);
+    }
     // buildMetro is stubbed: keep its SVG, but give the result the canonical stops
     // of the current entries so the stop list and manual marks work without a solver.
     if (S.mode === 'metro' && result && !(result.nodes && result.nodes.length)) {
