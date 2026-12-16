@@ -298,7 +298,7 @@ export function renderMetro(container, geojson, options = {}) {
     noteAngle(from, outAngle);
     noteAngle(to, inAngle);
   }
-  const stopDotColors = (p, id) => {
+  const stopDotItems = (p, id) => {
     let ids = Array.isArray(p.routeIds) ? p.routeIds.map(String).filter(Boolean) : [];
     if (!ids.length) {
       const inc = incidentRoutes.get(id);
@@ -310,8 +310,29 @@ export function renderMetro(container, geojson, options = {}) {
       const lb = String((routeInfoAll.get(b) || {}).label || b);
       return la.localeCompare(lb, undefined, { numeric: true });
     });
-    if (!ids.length) return ['#495057'];
-    return ids.map((rid) => colorOf((routeInfoAll.get(rid) || {}).color || routeColor.get(rid) || '#0d6efd'));
+    if (!ids.length) return [{ rid: '', color: '#495057' }];
+    return ids.map((rid) => ({ rid, color: colorOf((routeInfoAll.get(rid) || {}).color || routeColor.get(rid) || '#0d6efd') }));
+  };
+  const isOneWayForRoute = (p, rid) => {
+    const by = p.oneWayByRoute || {};
+    if (rid && Object.prototype.hasOwnProperty.call(by, rid)) return !!by[rid];
+    return !!p.oneWay;
+  };
+  const oneWayAngleForRoute = (rid, id, p, coord) => {
+    const nid = String((p.nextStopByRoute || {})[rid] || '');
+    const next = nid ? projectedById.get(nid) : null;
+    if (next) {
+      const dx = next.x - coord.x;
+      const dy = next.y - coord.y;
+      if (Math.abs(dx) + Math.abs(dy) > 1e-6) return Math.atan2(dy, dx);
+    }
+    return oneWayTravelAngle(id, p, coord);
+  };
+  // A small equilateral triangle that points along +x, centred on the origin.
+  const trianglePath = (side) => {
+    const h = side * Math.sqrt(3) / 2;
+    const ap = 2 * h / 3, bs = h / 3, half = side / 2;
+    return `M ${ap.toFixed(2)} 0 L ${(-bs).toFixed(2)} ${(-half).toFixed(2)} L ${(-bs).toFixed(2)} ${half.toFixed(2)} Z`;
   };
 
   for (const pt of sortedPoints) {
@@ -327,11 +348,10 @@ export function renderMetro(container, geojson, options = {}) {
       (members.length > 1 ? `<div class="metro-tip-line">Merged stops: ${members.length}</div>` : '') +
       (p.bidirectional ? '<div class="metro-tip-line">Bidirectional</div>' : '');
 
-    // Pill marker: a white capsule holds one dot for each route at the stop.
-    // End stops keep squared corners; one-way stops get a tip toward the next stop.
+    // Pill marker only on topological nodes: stops where two or more route
+    // groups meet. Plain stops get a small white marker that matches line width.
     const marks = options.showMarks || {};
     const isEnd = !waypoint && (p.isEnd || p.terminal);
-    const isOneWay = !waypoint && p.oneWay;
     let glyph;
     let markerExtent = null;
     if (waypoint) {
@@ -344,63 +364,94 @@ export function renderMetro(container, geojson, options = {}) {
       glyph.setAttribute('stroke-width', '1');
       glyph.classList.add('metro-stop');
     } else {
-      const colors = stopDotColors(p, id);
-      const dotR = 2.3, dotGap = 1.2, pad = 2.8;
-      const th = 2 * (pad + dotR);
-      const len = Math.max(th, colors.length * (2 * dotR) + (colors.length - 1) * dotGap + 2 * pad);
-      const hh = th / 2, hw = len / 2;
-      const endShape = isEnd && !!marks.ends;
-      const tipShape = !endShape && isOneWay && !!marks.ticks && !p.isHub;
-      const lineInfo = stopLineAngles.get(id);
-      const baseAngle = tipShape
-        ? oneWayTravelAngle(id, p, coord)
-        : (lineInfo ? lineInfo.angle : 0);
-      const rot = baseAngle + Math.PI / 2;
-      const tipH = tipShape ? 3.2 : 0;
-      glyph = document.createElementNS(SVG_NS, 'g');
-      glyph.setAttribute('transform', `translate(${coord.x.toFixed(2)} ${coord.y.toFixed(2)}) rotate(${(rot * 180 / Math.PI).toFixed(2)})`);
-      glyph.classList.add('metro-stop');
-      if (endShape) glyph.classList.add('stop-end');
-      else if (tipShape) glyph.classList.add('stop-oneway');
-      if (p.bidirectional) glyph.classList.add('is-bidirectional');
-      let body;
-      if (tipShape) {
-        body = document.createElementNS(SVG_NS, 'path');
-        if (hw <= hh + 0.2) {
-          const tp = Math.min(2.4, hh * 0.55);
-          const yJoin = -Math.sqrt(Math.max(0, hh * hh - tp * tp));
-          body.setAttribute('d', `M 0 ${(-hh - tipH).toFixed(2)} L ${tp.toFixed(2)} ${yJoin.toFixed(2)} A ${hh.toFixed(2)} ${hh.toFixed(2)} 0 1 1 ${(-tp).toFixed(2)} ${yJoin.toFixed(2)} Z`);
-        } else {
-          const tp = Math.min(2.6, Math.max(0, hw - hh));
-          body.setAttribute('d', `M 0 ${(-hh - tipH).toFixed(2)} L ${tp.toFixed(2)} ${(-hh).toFixed(2)} L ${(hw - hh).toFixed(2)} ${(-hh).toFixed(2)} A ${hh.toFixed(2)} ${hh.toFixed(2)} 0 0 1 ${(hw - hh).toFixed(2)} ${hh.toFixed(2)} L ${(-hw + hh).toFixed(2)} ${hh.toFixed(2)} A ${hh.toFixed(2)} ${hh.toFixed(2)} 0 0 1 ${(-hw + hh).toFixed(2)} ${(-hh).toFixed(2)} L ${(-tp).toFixed(2)} ${(-hh).toFixed(2)} Z`);
-        }
-      } else {
-        body = document.createElementNS(SVG_NS, 'rect');
+      const items = stopDotItems(p, id);
+      const isNode = items.length >= 2;
+      if (isNode) {
+        const dotR = 2.3, dotGap = 1.2, pad = 2.8;
+        const th = 2 * (pad + dotR);
+        const len = Math.max(th, items.length * (2 * dotR) + (items.length - 1) * dotGap + 2 * pad);
+        const hh = th / 2, hw = len / 2;
+        const endShape = isEnd && !!marks.ends;
+        const lineInfo = stopLineAngles.get(id);
+        const baseAngle = lineInfo ? lineInfo.angle : 0;
+        const rot = baseAngle + Math.PI / 2;
+        glyph = document.createElementNS(SVG_NS, 'g');
+        glyph.setAttribute('transform', `translate(${coord.x.toFixed(2)} ${coord.y.toFixed(2)}) rotate(${(rot * 180 / Math.PI).toFixed(2)})`);
+        glyph.classList.add('metro-stop');
+        if (endShape) glyph.classList.add('stop-end');
+        if (p.bidirectional) glyph.classList.add('is-bidirectional');
+        const body = document.createElementNS(SVG_NS, 'rect');
         body.setAttribute('x', (-hw).toFixed(2));
         body.setAttribute('y', (-hh).toFixed(2));
         body.setAttribute('width', len.toFixed(2));
         body.setAttribute('height', th.toFixed(2));
         body.setAttribute('rx', (endShape ? 2.2 : hh).toFixed(2));
+        body.setAttribute('fill', '#ffffff');
+        body.setAttribute('stroke', '#212529');
+        body.setAttribute('stroke-width', '1.4');
+        body.setAttribute('stroke-linejoin', 'round');
+        body.classList.add('metro-stop-pill');
+        glyph.appendChild(body);
+        for (let i = 0; i < items.length; i++) {
+          const dx = -len / 2 + pad + dotR + i * (2 * dotR + dotGap);
+          if (isOneWayForRoute(p, items[i].rid)) {
+            const tri = document.createElementNS(SVG_NS, 'path');
+            const angle = oneWayAngleForRoute(items[i].rid, id, p, coord);
+            const local = angle - rot;
+            tri.setAttribute('d', trianglePath(dotR * 1.75));
+            tri.setAttribute('transform', `translate(${dx.toFixed(2)} 0) rotate(${(local * 180 / Math.PI).toFixed(2)})`);
+            tri.setAttribute('fill', items[i].color);
+            tri.setAttribute('stroke', '#ffffff');
+            tri.setAttribute('stroke-width', '0.6');
+            tri.setAttribute('stroke-linejoin', 'round');
+            tri.classList.add('metro-stop-triangle');
+            glyph.appendChild(tri);
+          } else {
+            const dot = document.createElementNS(SVG_NS, 'circle');
+            dot.setAttribute('cx', dx.toFixed(2));
+            dot.setAttribute('cy', '0');
+            dot.setAttribute('r', dotR.toFixed(2));
+            dot.setAttribute('fill', items[i].color);
+            dot.setAttribute('stroke', '#ffffff');
+            dot.setAttribute('stroke-width', '0.6');
+            dot.classList.add('metro-stop-dot');
+            glyph.appendChild(dot);
+          }
+        }
+        markerExtent = { hw, hh, rot };
+      } else {
+        // Plain stop: a small white dot or triangle, as wide as the route line.
+        const lineW = 4;
+        const item = items[0] || { rid: '', color: '#495057' };
+        const oneWay = isOneWayForRoute(p, item.rid);
+        const angle = oneWay ? oneWayAngleForRoute(item.rid, id, p, coord) : 0;
+        glyph = document.createElementNS(SVG_NS, 'g');
+        glyph.setAttribute('transform', `translate(${coord.x.toFixed(2)} ${coord.y.toFixed(2)})`);
+        glyph.classList.add('metro-stop');
+        glyph.classList.add('metro-stop-small');
+        if (oneWay) {
+          const tri = document.createElementNS(SVG_NS, 'path');
+          tri.setAttribute('d', trianglePath(lineW));
+          tri.setAttribute('transform', `rotate(${(angle * 180 / Math.PI).toFixed(2)})`);
+          tri.setAttribute('fill', '#ffffff');
+          tri.setAttribute('stroke', '#212529');
+          tri.setAttribute('stroke-width', '1');
+          tri.setAttribute('stroke-linejoin', 'round');
+          tri.classList.add('metro-stop-small-shape');
+          tri.classList.add('stop-oneway');
+          glyph.appendChild(tri);
+        } else {
+          const dot = document.createElementNS(SVG_NS, 'circle');
+          dot.setAttribute('cx', '0');
+          dot.setAttribute('cy', '0');
+          dot.setAttribute('r', (lineW / 2).toFixed(2));
+          dot.setAttribute('fill', '#ffffff');
+          dot.setAttribute('stroke', '#212529');
+          dot.setAttribute('stroke-width', '1');
+          dot.classList.add('metro-stop-small-shape');
+          glyph.appendChild(dot);
+        }
       }
-      body.setAttribute('fill', '#ffffff');
-      body.setAttribute('stroke', '#212529');
-      body.setAttribute('stroke-width', '1.4');
-      body.setAttribute('stroke-linejoin', 'round');
-      body.classList.add('metro-stop-pill');
-      glyph.appendChild(body);
-      for (let i = 0; i < colors.length; i++) {
-        const dot = document.createElementNS(SVG_NS, 'circle');
-        const dx = -len / 2 + pad + dotR + i * (2 * dotR + dotGap);
-        dot.setAttribute('cx', dx.toFixed(2));
-        dot.setAttribute('cy', '0');
-        dot.setAttribute('r', dotR.toFixed(2));
-        dot.setAttribute('fill', colors[i]);
-        dot.setAttribute('stroke', '#ffffff');
-        dot.setAttribute('stroke-width', '0.6');
-        dot.classList.add('metro-stop-dot');
-        glyph.appendChild(dot);
-      }
-      markerExtent = { hw, hh: hh + tipH, rot };
     }
     glyph.dataset.stopId = id;
     glyph.addEventListener('mouseenter', (evt) => { if (!pinned) { tooltip.dataset.pinned = ''; showTip(html, evt); } });
