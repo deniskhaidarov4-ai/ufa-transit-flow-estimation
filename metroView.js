@@ -408,13 +408,15 @@ export function renderMetro(container, geojson, options = {}) {
       glyph.classList.add('metro-stop');
     } else {
       const items = stopDotItems(p, id);
-      const isNode = isTopoNode(items, id);
+      // End stops always get a square capsule, even when they are plain stops.
+      const isEndCapsule = isEnd && !!marks.ends;
+      const isNode = isTopoNode(items, id) || isEndCapsule;
       if (isNode) {
         const dotR = 2.3, dotGap = 1.2, pad = 2.8;
         const th = 2 * (pad + dotR);
         const len = Math.max(th, items.length * (2 * dotR) + (items.length - 1) * dotGap + 2 * pad);
         const hh = th / 2, hw = len / 2;
-        const endShape = isEnd && !!marks.ends;
+        const endShape = isEndCapsule;
         const lineInfo = stopLineAngles.get(id);
         const baseAngle = lineInfo ? lineInfo.angle : 0;
         const rot = baseAngle + Math.PI / 2;
