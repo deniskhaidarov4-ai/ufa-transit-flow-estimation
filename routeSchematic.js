@@ -1240,10 +1240,11 @@ function segHitsRect(x1, y1, x2, y2, rect) {
 
 /* stubbed buildMetro ────────────────────────────────────────── */
 export function buildMetro(entries, ctx, options = {}) {
-    // stub: return empty scheme so UI does not crash; user can plug in real solver later
+    // stub: return empty scheme so UI does not crash; the tab shows the Metro
+    // loading state or the backend/client layout in place of this SVG.
     const W = 400, H = 300;
     const svg = `\<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
-\<rect x="0" y="0" width="${W}" height="${H}" fill="#fff"/>\<text x="20" y="20" fill="#000" font-family="PT Sans" font-size="14">Metro schematic (stubbed — replace buildMetro with real solver)\</text>\</svg>`;
+\<rect x="0" y="0" width="${W}" height="${H}" fill="#fff"/>\</svg>`;
     return {
         svg, nodes: [], bounds: { minX: 0, minY: 0, maxX: W, maxY: H, width: W, height: H },
         legend: { svg: "", height: 0 }, segments: [], candyEdges: [],
