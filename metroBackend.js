@@ -127,8 +127,8 @@ export function createMetroRouter(options = {}) {
   async function post(backend, probeResult, input, payloadOptions, timeoutMs) {
     const advertisedTier = probeResult.tier || (backend.kind === 'local' ? 'local-pc' : 'cloud-free');
     const requestedTier = payloadOptions && payloadOptions.requestTier === 'local-pc' ? 'local-pc' : advertisedTier;
-    // Layout options travel inside geojson.properties.options. A top-level
-    // "options" field is ignored by LOOM, so never send one.
+    // Layout options travel inside geojson.properties.options, and a top-level
+// "options" field is also sent so the backend receives it directly.
     const bodyOptions = { ...(payloadOptions.options || {}) };
     const geojson = {
       ...input,
@@ -141,8 +141,8 @@ export function createMetroRouter(options = {}) {
     const res = await timedFetch(fetchImpl, `${backend.url}${endpoint}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ geojson, tier: requestedTier }),
-    }, timeoutMs);
+      body: JSON.stringify({ geojson, tier: requestedTier, options: bodyOptions }),
+}, timeoutMs);
     let data = null;
     try { data = await res.json(); } catch (_) {}
     if (!res.ok) {

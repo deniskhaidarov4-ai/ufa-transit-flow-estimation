@@ -700,6 +700,11 @@ export function workspaceToLoomGeoJSON(workspace, options = {}) {
   // layout option — from nested options.options.layout or top-level options.layout
   const layout = (options && options.options && options.options.layout) || (options && options.layout);
   if (layout) cleanOptions.layout = layout;
+  // lineSpacing option — from options or nested options.options
+  const lineSpacing = (options && options.options && options.options.lineSpacing !== undefined)
+    ? options.options.lineSpacing
+    : (options && options.lineSpacing);
+  if (lineSpacing !== undefined && lineSpacing !== null && Number.isFinite(Number(lineSpacing))) cleanOptions.lineSpacing = Number(lineSpacing);
   return {
     type: 'FeatureCollection',
     properties: Object.keys(cleanOptions).length ? { options: cleanOptions } : {},

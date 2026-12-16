@@ -196,7 +196,7 @@ await checkAsync('mocked POST with the response fixture is accepted end to end',
     assert.deepEqual(posted, ['https://local-a.test/api/octilinearize'], 'one POST, to local-a');
 });
 
-await checkAsync('a mocked POST body is { geojson, tier } with options inside geojson.properties', async () => {
+await checkAsync('a mocked POST body is { geojson, tier, options } with options inside geojson.properties', async () => {
     const log = [];
     const router = createMetroRouter({
         backends: BACKENDS,
@@ -210,7 +210,7 @@ await checkAsync('a mocked POST body is { geojson, tier } with options inside ge
     await router.route(REQUEST.geojson, { options: { gridSize: '3' } });
     const post = log.find((r) => r.method === 'POST');
     const body = JSON.parse(post.body);
-    assert.ok(!('options' in body), 'no top-level options');
+    assert.deepEqual(body.options, { gridSize: '3' }, 'top-level options sent');
     assert.deepEqual(body.geojson.properties.options, { gridSize: '3' });
     assert.ok(body.tier, 'tier sent');
 });
