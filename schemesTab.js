@@ -96,6 +96,14 @@ const S = {
 
     osmEmbed: true,
 
+    editMode: false,
+
+    editedSvg: null,
+
+    selectedStop: null,
+
+    editedMarkers: {},
+
     manual: {},
 
     selectedNodeKey: null,
@@ -604,6 +612,8 @@ function render() {
 
             renderStopList();
 
+            applyEditedMarkers();
+
             return;
 
         }
@@ -631,6 +641,8 @@ function render() {
                 renderRouteChecklists();
 
                 renderStopList();
+
+                applyEditedMarkers();
 
                 return;
 
@@ -677,6 +689,8 @@ function render() {
     renderGroupCheck();
 
     renderStopList();
+
+    applyEditedMarkers();
 
     if (S.mode === 'geographic' && S.osm && result.boundsLatLon && (result.dataRect || result.plotRect)) {
 
@@ -841,6 +855,8 @@ function syncVisibility() {
     if (osmE) osmE.checked = S.osmEmbed;
 
     show('schemeParenRow', mode !== 'metro', false);
+
+    if (S.editMode) setupEditMode();
 
 }
 
@@ -1421,6 +1437,38 @@ function wireEvents() {
 
         else if (t.id === 'schemeDownloadPng') downloadPng();
 
+        else if (t.id === 'editModeBtn') {
+
+            S.editMode = !S.editMode;
+
+            if (S.editMode) {
+
+                setStatus('Edit mode enabled — stops can be selected and modified');
+
+                setupEditMode();
+
+            } else {
+
+                setStatus('Edit mode disabled');
+
+                S.selectedStop = null;
+
+            }
+
+            const btn = document.getElementById('editModeBtn');
+
+            if (btn) {
+
+                btn.textContent = S.editMode ? 'Exit Edit Mode' : 'Enter Edit Mode';
+
+                btn.style.background = S.editMode ? '#ffc107' : '#e2e6ea';
+
+            }
+
+            saveEditedState();
+
+        }
+
         else if (t.closest?.('#schemeEditGroupsBtn')) {
 
             const modal = document.getElementById('schemeEditGroupModal');
@@ -1571,15 +1619,211 @@ function wireEvents() {
 
         let drag = null;
 
+        let stopDrag = null;
+
+        function markerCenter(el) {
+
+            // Returns {x,y} in SVG coords for a stop marker element.
+
+            if (!el) return null;
+
+            if (el.classList && el.classList.contains('metro-stop')) {
+
+                const m = (el.getAttribute('transform') || '').match(/translate\(([-\d.]+)[ ,]+([\-\d.]+)\)/);
+
+                return m ? { x: Number(m[1]), y: Number(m[2]) } : { x: 0, y: 0 };
+
+            }
+
+            // schematic: read first shape (original coords; positions are absolute in the SVG)
+
+            let cx = 0, cy = 0, found = false;
+
+            const circle = el.querySelector('circle');
+
+            if (circle && circle.getAttribute('cx') != null) { cx = Number(circle.getAttribute('cx')); cy = Number(circle.getAttribute('cy')); found = true; }
+
+            if (!found) {
+
+                const rect = el.querySelector('rect:not(.shared-station-pill)');
+
+                if (rect) { cx = Number(rect.getAttribute('x')) + Number(rect.getAttribute('width'))/2; cy = Number(rect.getAttribute('y')) + Number(rect.getAttribute('height'))/2; found = true; }
+
+            }
+
+            if (!found) {
+
+                const poly = el.querySelector('polygon');
+
+                if (poly) {
+
+                    const pts = (poly.getAttribute('points') || '').trim().split(/\s+/).map((p) => p.split(',').map(Number));
+
+                    const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+
+                    cx = xs.reduce((a,b)=>a+b,0)/xs.length; cy = ys.reduce((a,b)=>a+b,0)/ys.length; found = true;
+
+                }
+
+            }
+
+            // Account for the group's translate transform (edited deltas live here), so this
+
+            // returns the RENDERED center, matching the metro branch above.
+
+            const gm = (el.getAttribute('transform') || '').match(/translate\(([-\d.]+)[ ,]+([\-\d.]+)\)/);
+
+            if (gm) { cx += Number(gm[1]); cy += Number(gm[2]); }
+
+            return { x: cx, y: cy };
+
+        }
+
+        function allMarkerCenters() {
+
+            const out = [];
+
+            document.querySelectorAll('#schemePreview g.scheme-stop, #schemePreview g.metro-stop').forEach((el) => {
+
+                const id = el.getAttribute('data-node-key') || el.getAttribute('data-stop-id');
+
+                const c = markerCenter(el);
+
+                const m = (S.editedMarkers || {})[id] || {};
+
+                const dx = Number(m.dx) || 0, dy = Number(m.dy) || 0;
+
+                out.push({ id, el, base: { x: c.x - dx, y: c.y - dy } });
+
+            });
+
+            return out;
+
+        }
+
         preview.addEventListener('pointerdown', (e) => {
+
+            if (S.editMode) {
+
+                const el = e.target.closest?.('[data-node-key], [data-stop-id]');
+
+                const id = el?.getAttribute('data-node-key') || el?.getAttribute('data-stop-id');
+
+                if (id && el && el.classList && (el.classList.contains('scheme-stop') || el.classList.contains('metro-stop'))) {
+
+                    const centers = allMarkerCenters();
+
+                    const dragged = centers.find((c) => c.id === id);
+
+                    const centroid = centers.length ? {
+
+                        x: centers.reduce((a,c) => a + c.base.x, 0) / centers.length,
+
+                        y: centers.reduce((a,c) => a + c.base.y, 0) / centers.length,
+
+                    } : { x: 0, y: 0 };
+
+                    const prev = (S.editedMarkers || {})[id] || {};
+
+                    stopDrag = {
+
+                        id, el, moved: false, startX: e.clientX, startY: e.clientY,
+
+                        view: S.view ? { ...S.view } : null,
+
+                        prevDx: Number(prev.dx) || 0, prevDy: Number(prev.dy) || 0,
+
+                        base: dragged ? dragged.base : (() => {
+                            const c = markerCenter(el);
+                            const m = (S.editedMarkers || {})[id] || {};
+                            return { x: c.x - (Number(m.dx) || 0), y: c.y - (Number(m.dy) || 0) };
+                        })(),
+
+                        centroid,
+
+                    };
+
+                    try { preview.setPointerCapture?.(e.pointerId); } catch (e) { /* synthetic / unavailable */ }
+
+                    e.preventDefault(); e.stopPropagation();
+
+                    return;
+
+                }
+
+            }
 
             drag = { x: e.clientX, y: e.clientY, moved: false, view: S.view ? { ...S.view } : null };
 
-            preview.setPointerCapture?.(e.pointerId);
+            try { preview.setPointerCapture?.(e.pointerId); } catch (e) { /* synthetic / unavailable */ }
 
         });
 
         preview.addEventListener('pointermove', (e) => {
+
+            if (stopDrag && stopDrag.view && S.view) {
+
+                const rect = preview.getBoundingClientRect();
+
+                const scaleX = stopDrag.view.w / Math.max(1, rect.width);
+
+                const scaleY = stopDrag.view.h / Math.max(1, rect.height);
+
+                const pointerDx = (e.clientX - stopDrag.startX) * scaleX;
+
+                const pointerDy = (e.clientY - stopDrag.startY) * scaleY;
+
+                if (Math.hypot(e.clientX - stopDrag.startX, e.clientY - stopDrag.startY) > 3) stopDrag.moved = true;
+
+                if (stopDrag.moved) {
+
+                    const step = 8;
+
+                    const base = stopDrag.base;
+
+                    const centroid = stopDrag.centroid;
+
+                    const newCenter = {
+
+                        x: base.x + stopDrag.prevDx + pointerDx,
+
+                        y: base.y + stopDrag.prevDy + pointerDy,
+
+                    };
+
+                    // snap to grid relative to centroid
+
+                    const snapped = {
+
+                        x: centroid.x + Math.round((newCenter.x - centroid.x) / step) * step,
+
+                        y: centroid.y + Math.round((newCenter.y - centroid.y) / step) * step,
+
+                    };
+
+                    const newDx = snapped.x - base.x;
+
+                    const newDy = snapped.y - base.y;
+
+                    stopDrag.currentDx = newDx;
+
+                    stopDrag.currentDy = newDy;
+
+                    if (stopDrag.el.classList.contains('metro-stop')) {
+
+                        stopDrag.el.setAttribute('transform', `translate(${snapped.x} ${snapped.y})`);
+
+                    } else {
+
+                        stopDrag.el.setAttribute('transform', `translate(${newDx} ${newDy})`);
+
+                    }
+
+                }
+
+                return;
+
+            }
 
             if (!drag || !drag.view || !S.view) return;
 
@@ -1609,6 +1853,42 @@ function wireEvents() {
 
         preview.addEventListener('pointerup', (e) => {
 
+            if (stopDrag) {
+
+                const sd = stopDrag;
+
+                stopDrag = null;
+
+                if (sd.moved) {
+
+                    const cur = { ...(S.editedMarkers[sd.id] || {}) };
+
+                    S.editedMarkers[sd.id] = { ...cur, dx: sd.currentDx || 0, dy: sd.currentDy || 0 };
+
+                    saveEditedState();
+
+                    render();
+
+                    return;
+
+                }
+
+                // click without drag in edit mode -> select stop & show marker panel
+
+                if (S.editMode) {
+
+                    S.selectedStop = sd.id;
+
+                    addMarkerTypePanel(sd.id);
+
+                    setupEditMode();
+
+                }
+
+                return;
+
+            }
+
             const wasDrag = drag;
 
             drag = null;
@@ -1616,6 +1896,8 @@ function wireEvents() {
             if (!wasDrag) return;
 
             if (wasDrag.moved) return;
+
+            if (S.editMode) return; // in edit mode, don't toggle highlight on click
 
             const g = e.target.closest?.('[data-node-key]');
 
@@ -1678,6 +1960,307 @@ function wireEvents() {
 function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
 
 
+function setupEditMode() {
+
+    const editBtn = document.getElementById('editModeBtn');
+
+    if (editBtn) {
+
+        editBtn.textContent = S.editMode ? 'Exit Edit Mode' : 'Enter Edit Mode';
+
+        editBtn.title = S.editMode ? 'Exit manual edit mode' : 'Enter manual edit mode for stop markers';
+
+        editBtn.style.background = S.editMode ? '#ffc107' : '#e2e6ea';
+
+    }
+
+    const preview = document.getElementById('schemePreview');
+
+    if (preview && S.selectedStop) addMarkerTypePanel(S.selectedStop);
+
+}
+
+
+function addMarkerTypePanel(stopKey) {
+
+    let panel = document.getElementById('markerTypePanel');
+
+    if (!panel) {
+
+        panel = document.createElement('div');
+
+        panel.id = 'markerTypePanel';
+
+        panel.style.position = 'absolute';
+
+        panel.style.bottom = '20px';
+
+        panel.style.right = '20px';
+
+        panel.style.background = 'white';
+
+        panel.style.padding = '12px';
+
+        panel.style.border = '1px solid #dee2e6';
+
+        panel.style.borderRadius = '6px';
+
+        panel.style.boxShadow = '0 2px 8px rgba(0,0,0,0.15)';
+
+        panel.style.zIndex = '1000';
+
+        panel.innerHTML = '<h4 style="margin:0 0 8px; font-size:14px;">Marker Settings</h4>' +
+
+            '<div style="margin-bottom:8px;">' +
+
+            '<label style="display:block; margin-bottom:4px; font-size:12px;">Type:</label>' +
+
+            '<select id="markerTypeSelect" style="width:100%; padding:4px; font-size:12px;">' +
+
+            '<option value="dot">Dot</option>' +
+
+            '<option value="triangle">Triangle</option>' +
+
+            '<option value="square">Square</option>' +
+
+            '</select>' +
+
+            '</div>' +
+
+            '<div style="margin-bottom:8px;">' +
+
+            '<label style="display:block; margin-bottom:4px; font-size:12px;">Rotation:</label>' +
+
+            '<select id="markerRotationSelect" style="width:100%; padding:4px; font-size:12px;">' +
+
+            '<option value="0">0°</option>' +
+
+            '<option value="15">15°</option>' +
+
+            '<option value="30">30°</option>' +
+
+            '<option value="45">45°</option>' +
+
+            '<option value="90">90°</option>' +
+
+            '</select>' +
+
+            '</div>' +
+
+            '<div style="text-align:right; margin-top:12px;">' +
+
+            '<button id="applyMarkerBtn" style="margin-right:8px; padding:4px 8px; font-size:12px;">Apply</button>' +
+
+            '<button id="cancelMarkerBtn" style="padding:4px 8px; font-size:12px;">Cancel</button>' +
+
+            '</div>';
+
+        document.body.appendChild(panel);
+
+    } else {
+
+        panel.style.display = 'block';
+
+    }
+
+    const applyBtn = document.getElementById('applyMarkerBtn');
+
+    const cancelBtn = document.getElementById('cancelMarkerBtn');
+
+    if (applyBtn) applyBtn.onclick = () => {
+
+        if (!S.selectedStop) { panel.style.display = 'none'; return; }
+
+        const type = document.getElementById('markerTypeSelect')?.value || 'dot';
+
+        const rot = Number(document.getElementById('markerRotationSelect')?.value || 0);
+
+        const cur = { ...(S.editedMarkers[S.selectedStop] || {}) };
+
+        S.editedMarkers[S.selectedStop] = { ...cur, type, rotation: rot };
+
+        saveEditedState();
+
+        panel.style.display = 'none';
+
+        render();
+
+    };
+
+    if (cancelBtn) cancelBtn.onclick = () => { panel.style.display = 'none'; };
+
+}
+
+
+function applyEditedMarkers() {
+
+    const markers = S.editedMarkers || {};
+
+    if (!Object.keys(markers).length) return;
+
+    // Schematic (thermometer / geographic / metro local) stop groups.
+
+    document.querySelectorAll('#schemePreview g.scheme-stop').forEach((g) => {
+
+        const key = g.getAttribute('data-node-key');
+
+        const m = markers[key];
+
+        if (!m) return;
+
+        const dx = Number(m.dx) || 0;
+
+        const dy = Number(m.dy) || 0;
+
+        if (dx || dy) g.setAttribute('transform', `translate(${dx} ${dy})`);
+
+        // Apply marker rotation to the shape elements inside the group.
+
+        if (m.rotation != null && Number.isFinite(Number(m.rotation))) {
+
+            const rot = Number(m.rotation);
+
+            for (const sh of g.querySelectorAll('circle, rect, polygon')) {
+
+                if (sh.classList.contains('shared-station-pill')) continue;
+
+                const cur = sh.getAttribute('transform') || '';
+
+                if (cur.includes('rotate(')) continue;
+
+                let cx = 0, cy = 0;
+
+                if (sh.tagName === 'circle') { cx = Number(sh.getAttribute('cx')) || 0; cy = Number(sh.getAttribute('cy')) || 0; }
+
+                else if (sh.tagName === 'rect') { cx = (Number(sh.getAttribute('x')) || 0) + (Number(sh.getAttribute('width')) || 0) / 2; cy = (Number(sh.getAttribute('y')) || 0) + (Number(sh.getAttribute('height')) || 0) / 2; }
+
+                else if (sh.tagName === 'polygon') {
+
+                    const pts = (sh.getAttribute('points') || '').trim().split(/\s+/).map((p) => p.split(',').map(Number));
+
+                    const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+
+                    cx = xs.reduce((a,b)=>a+b,0)/xs.length; cy = ys.reduce((a,b)=>a+b,0)/ys.length;
+
+                }
+
+                sh.setAttribute('transform', `rotate(${rot} ${cx} ${cy})`);
+
+            }
+
+        }
+
+    });
+
+    document.querySelectorAll('#schemePreview text.scheme-label').forEach((t) => {
+
+        const key = t.getAttribute('data-node-key');
+
+        const m = markers[key];
+
+        if (!m) return;
+
+        const dx = Number(m.dx) || 0;
+
+        const dy = Number(m.dy) || 0;
+
+        if (!dx && !dy) return;
+
+        const x = Number(t.getAttribute('x')) || 0;
+
+        const y = Number(t.getAttribute('y')) || 0;
+
+        t.setAttribute('x', String(x + dx));
+
+        t.setAttribute('y', String(y + dy));
+
+    });
+
+    // Metro backend stop glyphs.
+
+    document.querySelectorAll('#schemePreview g.metro-stop').forEach((g) => {
+
+        const id = g.getAttribute('data-stop-id');
+
+        const m = markers[id];
+
+        if (!m) return;
+
+        const dx = Number(m.dx) || 0;
+
+        const dy = Number(m.dy) || 0;
+
+        if (!dx && !dy) return;
+
+        const match = (g.getAttribute('transform') || '').match(/translate\(([-\d.]+)[ ,]+([\-\d.]+)\)/);
+
+        const cx = match ? Number(match[1]) : 0;
+
+        const cy = match ? Number(match[2]) : 0;
+
+        g.setAttribute('transform', `translate(${cx + dx} ${cy + dy})`);
+
+    });
+
+}
+
+
+function loadEditedState() {
+
+    try {
+
+        const stored = localStorage.getItem('metroEditedScheme');
+
+        if (stored) {
+
+            const data = JSON.parse(stored);
+
+            S.editMode = data.editMode || false;
+
+            S.editedSvg = data.editedSvg || null;
+
+            S.selectedStop = data.selectedStop || null;
+
+            S.editedMarkers = data.editedMarkers || {};
+
+        }
+
+    } catch (e) {
+
+        console.warn('[schemes] Failed to load edited scheme:', e);
+
+    }
+
+}
+
+
+function saveEditedState() {
+
+    try {
+
+        const data = {
+
+            editMode: S.editMode,
+
+            editedSvg: S.editedSvg,
+
+            selectedStop: S.selectedStop,
+
+            editedMarkers: S.editedMarkers,
+
+        };
+
+        localStorage.setItem('metroEditedScheme', JSON.stringify(data));
+
+    } catch (e) {
+
+        console.warn('[schemes] Failed to save edited scheme:', e);
+
+    }
+
+}
+
+
 
 export function mountSchemesTab() {
 
@@ -1698,6 +2281,8 @@ export function mountSchemesTab() {
     renderThermoOptions();
 
     renderStopOptions();
+
+    loadEditedState();
 
     syncVisibility();
 
@@ -2030,6 +2615,8 @@ function controlsHtml() {
           <option value="A4">A4</option>
 
         </select></div>
+
+    <button id="editModeBtn" style="margin-left:8px; vertical-align:middle; padding:4px 8px; font-size:12px; border:1px solid #6c757d; border-radius:4px; background:#e2e6ea;">Enter Edit Mode</button>
 
       <div id="schemeLineSpacingRow" class="scheme-field" style="display:none;">
 
