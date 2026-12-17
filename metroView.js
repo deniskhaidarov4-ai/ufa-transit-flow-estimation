@@ -83,11 +83,12 @@ export function renderMetro(container, geojson, options = {}) {
   const labelRotation = options.labelRotation != null ? Number(options.labelRotation) : 0;
   const manual = options.manual || {};
   // Line spacing between route lines, both on a shared edge and where
-  // branches diverge from a node. 100 m is the default 4 px gap; 0 overlaps.
+  // branches diverge from a node. 100 m gives 8 px center-to-center, so the
+  // 4 px strokes keep a 4 px gap; 0 overlaps.
   const spacingRaw = options.lineSpacing === undefined || options.lineSpacing === null
     ? 100 : Number(options.lineSpacing);
   const lineSpacingPx = Number.isFinite(spacingRaw)
-    ? (Math.max(0, Math.min(300, spacingRaw)) / 100) * 4 : 4;
+    ? (Math.max(0, Math.min(300, spacingRaw)) / 100) * 8 : 8;
 
   let minLon = Infinity, maxLon = -Infinity, minLat = Infinity, maxLat = -Infinity;
   const extend = (lon, lat) => {
@@ -221,6 +222,54 @@ export function renderMetro(container, geojson, options = {}) {
     return map && map.has(rid) ? map.get(rid) : null;
   };
 
+  // One offset axis per node, taken from its heaviest incident edge. Every
+  // route at the node gets one port on this axis. All edges that meet at the
+  // node use that same port for the route, so lines stay attached to their
+  // stop dots and do not swap order at a bend that has no node.
+  const nodeNormals = new Map();
+  for (const edge of edges) {
+    const p = edge.properties || {};
+    const lines = Array.isArray(p.lines) ? p.lines : [];
+    const coords = (edge.geometry.coordinates || []).map((c) => project(c[0], c[1]));
+    if (coords.length < 2) continue;
+    const sign = edgeSign(coords);
+    let totalLen = 0;
+    for (let j = 1; j < coords.length; j++) {
+      totalLen += Math.hypot(coords[j].x - coords[j - 1].x, coords[j].y - coords[j - 1].y);
+    }
+    const weight = Math.max(1, lines.length) * 1000 + totalLen;
+    const noteNormal = (sid, dx, dy) => {
+      if (!sid) return;
+      const len = Math.hypot(dx, dy) || 1;
+      const nx = (-dy / len) * sign;
+      const ny = (dx / len) * sign;
+      const cur = nodeNormals.get(sid);
+      if (!cur || weight > cur.weight) nodeNormals.set(sid, { nx, ny, weight });
+    };
+    const first = coords[0], second = coords[1];
+    const last = coords[coords.length - 1], prev = coords[coords.length - 2];
+    noteNormal(String(p.from || ''), second.x - first.x, second.y - first.y);
+    noteNormal(String(p.to || ''), last.x - prev.x, last.y - prev.y);
+  }
+  for (const [sid, n] of nodeNormals) {
+    const len = Math.hypot(n.nx, n.ny) || 1;
+    n.nx /= len;
+    n.ny /= len;
+  }
+  const nodePorts = new Map();
+  for (const [nodeId, laneMap] of nodeLanes) {
+    const axis = nodeNormals.get(nodeId) || { nx: 0, ny: 1 };
+    const ports = new Map();
+    for (const [rid, lane] of laneMap) {
+      ports.set(rid, { x: axis.nx * lane, y: axis.ny * lane, lane });
+    }
+    nodePorts.set(nodeId, ports);
+  }
+  const portAt = (nodeId, rid) => {
+    const m = nodePorts.get(String(nodeId || ''));
+    return m ? (m.get(String(rid || '')) || null) : null;
+  };
+
   for (const edge of edges) {
     const p = edge.properties || {};
     const lines = Array.isArray(p.lines) && p.lines.length ? p.lines : [{ id: 'default', label: '', color: '#0d6efd' }];
@@ -239,17 +288,36 @@ export function renderMetro(container, geojson, options = {}) {
       const line = lines[i];
       const rid = String(line.id || '');
       const ownLane = (i - (n - 1) / 2) * lineSpacingPx;
-      const startLane = laneAt(String(p.from || ''), rid) ?? ownLane;
-      const endLane = laneAt(String(p.to || ''), rid) ?? ownLane;
-      // Offset each vertex perpendicular to the segment direction.
-      const offsetCoords = coords.map((pt, idx) => {
+      const startPort = portAt(p.from, rid);
+      const endPort = portAt(p.to, rid);
+      const startLane = startPort ? startPort.lane : (laneAt(String(p.from || ''), rid) ?? ownLane);
+      const endLane = endPort ? endPort.lane : (laneAt(String(p.to || ''), rid) ?? ownLane);
+      // Offset each vertex perpendicular to the segment direction, but pull
+      // the two endpoints onto the node ports so lines meet marker dots.
+      const localNormal = (idx) => {
         const a = coords[Math.max(0, idx - 1)];
         const b = coords[Math.min(coords.length - 1, idx + 1)];
         const dx = b.x - a.x;
         const dy = b.y - a.y;
         const len = Math.hypot(dx, dy) || 1;
+        return { x: (-dy / len) * sign, y: (dx / len) * sign };
+      };
+      const nStart = localNormal(0);
+      const nEnd = localNormal(coords.length - 1);
+      const corrStart = startPort
+        ? { x: startPort.x - nStart.x * startLane, y: startPort.y - nStart.y * startLane }
+        : { x: 0, y: 0 };
+      const corrEnd = endPort
+        ? { x: endPort.x - nEnd.x * endLane, y: endPort.y - nEnd.y * endLane }
+        : { x: 0, y: 0 };
+      const offsetCoords = coords.map((pt, idx) => {
+        const ln = localNormal(idx);
         const lane = startLane + (endLane - startLane) * frac[idx];
-        return { x: pt.x + (-dy / len) * sign * lane, y: pt.y + (dx / len) * sign * lane };
+        const blend = frac[idx];
+        return {
+          x: pt.x + ln.x * lane + corrStart.x * (1 - blend) + corrEnd.x * blend,
+          y: pt.y + ln.y * lane + corrStart.y * (1 - blend) + corrEnd.y * blend,
+        };
       });
       const poly = document.createElementNS(SVG_NS, 'polyline');
       poly.setAttribute('points', offsetCoords.map((pt) => `${pt.x.toFixed(2)},${pt.y.toFixed(2)}`).join(' '));
@@ -287,6 +355,12 @@ export function renderMetro(container, geojson, options = {}) {
   // Station + label layer
   const stationLayer = document.createElementNS(SVG_NS, 'g');
   stationLayer.setAttribute('class', 'metro-stations');
+  const plainStationLayer = document.createElementNS(SVG_NS, 'g');
+  plainStationLayer.setAttribute('class', 'metro-stations-plain');
+  const capsuleStationLayer = document.createElementNS(SVG_NS, 'g');
+  capsuleStationLayer.setAttribute('class', 'metro-stations-capsules');
+  stationLayer.appendChild(plainStationLayer);
+  stationLayer.appendChild(capsuleStationLayer);
   svg.appendChild(stationLayer);
   const labelLayer = document.createElementNS(SVG_NS, 'g');
   labelLayer.setAttribute('class', 'metro-labels');
@@ -321,26 +395,11 @@ export function renderMetro(container, geojson, options = {}) {
     if (from && !travelAngles.has(from)) travelAngles.set(from, outAngle);
     if (to && !travelAngles.has(to)) travelAngles.set(to, inAngle);
   }
-  const oneWayTravelAngle = (id, p, coord) => {
-    const byRoute = p.oneWayByRoute || {};
-    const nextByRoute = p.nextStopByRoute || {};
-    for (const rid of Object.keys(byRoute)) {
-      if (!byRoute[rid]) continue;
-      const nid = String(nextByRoute[rid] || '');
-      const next = nid ? projectedById.get(nid) : null;
-      if (!next) continue;
-      const dx = next.x - coord.x;
-      const dy = next.y - coord.y;
-      if (Math.abs(dx) + Math.abs(dy) > 1e-6) return Math.atan2(dy, dx);
-    }
-    return travelAngles.has(id) ? travelAngles.get(id) : 0;
-  };
-
   // Local line direction and the route ids at each stop, for the pill markers.
   const incidentRoutes = new Map();
   const routeNeighbors = new Map(); // stop id -> Map(route id -> Set of neighbor stop ids)
+  const routeAngles = new Map(); // stop id -> Map(route id -> angle away from stop)
   const stopLineAngles = new Map();
-  const stopRouteOffsets = new Map();
   const normalizeLineAngle = (a) => {
     let x = a % Math.PI;
     if (x < -Math.PI / 2) x += Math.PI;
@@ -390,30 +449,25 @@ export function renderMetro(container, geojson, options = {}) {
     };
     noteAngle(from, outAngle);
     noteAngle(to, inAngle);
-    // Where each route line sits across the stop, so capsule dots line up
-    // with their own route line.
-    {
-      const noteOffset = (sid, tdx, tdy, idx, line) => {
-        const rid = String(line.id || '');
-        if (!sid || !rid) return;
-        const ownLane = (idx - (lines.length - 1) / 2) * lineSpacingPx;
-        const lane = laneAt(sid, rid) ?? ownLane;
-        const len = Math.hypot(tdx, tdy) || 1;
-        const vec = {
-          x: (-tdy / len) * sign * lane,
-          y: (tdx / len) * sign * lane,
-          weight,
-        };
-        let m = stopRouteOffsets.get(sid);
-        if (!m) { m = new Map(); stopRouteOffsets.set(sid, m); }
-        const cur = m.get(rid);
-        if (!cur || weight > cur.weight) m.set(rid, vec);
-      };
-      lines.forEach((line, idx) => {
-        noteOffset(from, startDx, startDy, idx, line);
-        noteOffset(to, endDx, endDy, idx, line);
-      });
+    const noteRouteAngle = (sid, rid, angle) => {
+      if (!sid || !rid) return;
+      let m = routeAngles.get(sid);
+      if (!m) { m = new Map(); routeAngles.set(sid, m); }
+      if (!m.has(rid)) m.set(rid, angle);
+    };
+    const awayFromTo = Math.atan2(prev.y - last.y, prev.x - last.x);
+    for (const line of lines) {
+      const rid = String(line.id || '');
+      noteRouteAngle(from, rid, outAngle);
+      noteRouteAngle(to, rid, awayFromTo);
     }
+  }
+  // Route markers use the same node ports as the line endpoints.
+  const stopRouteOffsets = new Map();
+  for (const [nid, ports] of nodePorts) {
+    const m = new Map();
+    for (const [rid, port] of ports) m.set(rid, { x: port.x, y: port.y, weight: 1 });
+    stopRouteOffsets.set(nid, m);
   }
   const stopDotItems = (p, id) => {
     let ids = Array.isArray(p.routeIds) ? p.routeIds.map(String).filter(Boolean) : [];
@@ -444,13 +498,17 @@ export function renderMetro(container, geojson, options = {}) {
     return sigs.some((sig) => sig !== sigs[0]);
   };
   const isOneWayForRoute = (p, rid) => {
-    const by = p.oneWayByRoute || {};
-    if (rid && Object.prototype.hasOwnProperty.call(by, rid)) return !!by[rid];
+    const by = p.oneWayByRoute;
+    if (by && typeof by === 'object' && Object.keys(by).length) {
+      return rid && Object.prototype.hasOwnProperty.call(by, rid) ? !!by[rid] : false;
+    }
     return !!p.oneWay;
   };
   const isEndForRoute = (p, rid) => {
-    const by = p.endByRoute || {};
-    if (rid && Object.prototype.hasOwnProperty.call(by, rid)) return !!by[rid];
+    const by = p.endByRoute;
+    if (by && typeof by === 'object' && Object.keys(by).length) {
+      return rid && Object.prototype.hasOwnProperty.call(by, rid) ? !!by[rid] : false;
+    }
     return !!(p.isEnd || p.terminal);
   };
   const oneWayAngleForRoute = (rid, id, p, coord) => {
@@ -461,7 +519,9 @@ export function renderMetro(container, geojson, options = {}) {
       const dy = next.y - coord.y;
       if (Math.abs(dx) + Math.abs(dy) > 1e-6) return Math.atan2(dy, dx);
     }
-    return oneWayTravelAngle(id, p, coord);
+    const byStop = routeAngles.get(id);
+    if (byStop && byStop.has(rid)) return byStop.get(rid);
+    return travelAngles.has(id) ? travelAngles.get(id) : 0;
   };
   // A small equilateral triangle that points along +x, centred on the origin.
   const trianglePath = (side) => {
@@ -489,6 +549,7 @@ export function renderMetro(container, geojson, options = {}) {
     const isEnd = !waypoint && (p.isEnd || p.terminal);
     let glyph;
     let markerExtent = null;
+    let isCapsuleMarker = false;
     if (waypoint) {
       glyph = document.createElementNS(SVG_NS, 'circle');
       glyph.setAttribute('cx', coord.x.toFixed(2));
@@ -505,17 +566,18 @@ export function renderMetro(container, geojson, options = {}) {
       const isEndCapsule = (isEnd || routeEnd) && !!marks.ends;
       const isNode = isTopoNode(items, id) || isEndCapsule;
       if (isNode) {
-        const dotR = 2.3, dotGap = 1.2, pad = 2.8;
+        isCapsuleMarker = true;
+        const dotR = 2.3, pad = 2.8;
         const th = 2 * (pad + dotR);
-        const len = Math.max(th, items.length * (2 * dotR) + (items.length - 1) * dotGap + 2 * pad);
-        const hh = th / 2, hw = len / 2;
+        const hh = th / 2;
         const endShape = isEndCapsule;
+        const axis = nodeNormals.get(id);
         const lineInfo = stopLineAngles.get(id);
         const baseAngle = lineInfo ? lineInfo.angle : 0;
-        const rot = baseAngle + Math.PI / 2;
+        const rot = axis ? Math.atan2(axis.ny, axis.nx) : baseAngle + Math.PI / 2;
+        const ax = Math.cos(rot), ay = Math.sin(rot);
         const offMap = stopRouteOffsets.get(id);
         if (offMap) {
-          const ax = Math.cos(rot), ay = Math.sin(rot);
           items.sort((a, b) => {
             const oa = offMap.get(a.rid), ob = offMap.get(b.rid);
             const sa = oa ? oa.x * ax + oa.y * ay : 0;
@@ -524,13 +586,23 @@ export function renderMetro(container, geojson, options = {}) {
             return 0;
           });
         }
+        // Place each dot at its route's actual line port along the node axis.
+        const xs = items.map((it) => {
+          const o = offMap ? offMap.get(it.rid) : null;
+          return o ? (o.x * ax + o.y * ay) : 0;
+        });
+        const minX = xs.length ? Math.min(...xs) : 0;
+        const maxX = xs.length ? Math.max(...xs) : 0;
+        const len = Math.max(th, (maxX - minX) + 2 * (dotR + pad));
+        const centerX = (minX + maxX) / 2;
+        const hw = Math.max(Math.abs(minX), Math.abs(maxX)) + dotR + pad;
         glyph = document.createElementNS(SVG_NS, 'g');
         glyph.setAttribute('transform', `translate(${coord.x.toFixed(2)} ${coord.y.toFixed(2)}) rotate(${(rot * 180 / Math.PI).toFixed(2)})`);
         glyph.classList.add('metro-stop');
         if (endShape) glyph.classList.add('stop-end');
         if (p.bidirectional) glyph.classList.add('is-bidirectional');
         const body = document.createElementNS(SVG_NS, 'rect');
-        body.setAttribute('x', (-hw).toFixed(2));
+        body.setAttribute('x', (centerX - len / 2).toFixed(2));
         body.setAttribute('y', (-hh).toFixed(2));
         body.setAttribute('width', len.toFixed(2));
         body.setAttribute('height', th.toFixed(2));
@@ -542,7 +614,7 @@ export function renderMetro(container, geojson, options = {}) {
         body.classList.add('metro-stop-pill');
         glyph.appendChild(body);
         for (let i = 0; i < items.length; i++) {
-          const dx = -len / 2 + pad + dotR + i * (2 * dotR + dotGap);
+          const dx = xs[i] || 0;
           if (isEndForRoute(p, items[i].rid)) {
             // End stop for this route: square route-colored marker.
             const side = dotR * 1.85;
@@ -628,7 +700,7 @@ export function renderMetro(container, geojson, options = {}) {
       showTip(html, evt);
       if (typeof options.onStopClick === 'function') options.onStopClick({ id, properties: p });
     });
-    stationLayer.appendChild(glyph);
+    (isCapsuleMarker ? capsuleStationLayer : plainStationLayer).appendChild(glyph);
 
     if (!waypoint && name) {
       const text = document.createElementNS(SVG_NS, 'text');
