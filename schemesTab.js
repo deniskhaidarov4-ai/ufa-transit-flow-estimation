@@ -1668,6 +1668,36 @@ function wireEvents() {
 
         }
 
+        // Subview navigation: Build / Edit
+
+        else if (t.classList?.contains('subview-btn')) {
+
+            const subview = t.dataset.subview;
+
+            if (subview === 'edit' && !S.editMode) {
+
+                S.editMode = true;
+
+                setStatus('Edit mode enabled — stops can be selected and modified');
+
+                setupEditMode();
+
+            } else if (subview === 'build' && S.editMode) {
+
+                S.editMode = false;
+
+                setStatus('Edit mode disabled');
+
+                S.selectedStop = null;
+
+            }
+
+            render();
+
+            return;
+
+        }
+
         // Undo scheme edit changes
 
         else if (t.id === 'schemeUndoBtn') {
@@ -2469,6 +2499,14 @@ function setupEditMode() {
 
     const preview = document.getElementById('schemePreview');
 
+    if (preview) {
+
+        preview.classList.toggle('edit-mode-active', S.editMode);
+
+    }
+
+    // Show marker type panel if a stop is selected
+
     if (preview && S.selectedStop) addMarkerTypePanel(S.selectedStop);
 
 }
@@ -3125,12 +3163,24 @@ function controlsHtml() {
 
         </select></div>
 
-    <button id="editModeBtn" style="margin-left:8px; vertical-align:middle; padding:4px 8px; font-size:12px; border:1px solid #6c757d; border-radius:4px; background:#e2e6ea;">Enter Edit Mode</button>
+    <!-- Subview navigation: Build / Edit -->
 
-      <div style="display:flex; gap:4px; margin-top:4px;">
+    <div style="display:flex; gap:4px; margin-top:4px; margin-bottom:8px; background:#f8f9fa; padding:6px; border-radius:6px;">
+      <button class="subview-btn is-active" data-subview="build" style="padding:4px 8px; font-size:11px; cursor:pointer;" ${S.editMode ? '' : 'background:#e2e6ea'}; aria-pressed="false">Build</button>
+      <button class="subview-btn" data-subview="edit" style="padding:4px 8px; font-size:11px; cursor:pointer;" ${S.editMode ? 'background:#e2e6ea' : ''}; aria-pressed="true">Edit</button>
+    </div>
+
+    <div id="schemeEditPanel" style="display:${S.editMode ? 'block' : 'none'}; background:#fff; padding:12px; border:1px solid #dee2e6; border-radius:6px; margin-top:8px; min-height:200px;">
+      <div style="margin-bottom:12px; display:flex; gap:8px; align-items:center;">
+        <button id="editModeBtn" style="padding:4px 8px; font-size:12px; cursor:pointer;" ${S.editMode ? 'background:#ffc107' : 'background:#e2e6ea'};>
+          ${S.editMode ? 'Exit Edit Mode' : 'Enter Edit Mode'}
+        </button>
         <button id="schemeUndoBtn" style="padding:2px 6px; font-size:11px; cursor:pointer;" ${S.undoStack.length === 0 ? 'disabled' : ''}>Undo</button>
         <button id="schemeRedoBtn" style="padding:2px 6px; font-size:11px; cursor:pointer;" ${S.redoStack.length === 0 ? 'disabled' : ''}>Redo</button>
+        <span style="color:#6c757d; font-size:11px;">Ctrl+click anchor stop to fix, drag moves others grid-snapped</span>
       </div>
+      <div id="schemeEditContent" style="margin-top:12px;"></div>
+    </div>
 
       <div id="schemeLineSpacingRow" class="scheme-field" style="display:none;">
 
