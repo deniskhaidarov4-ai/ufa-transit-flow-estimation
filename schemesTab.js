@@ -1618,9 +1618,9 @@ function wireEvents() {
     if (preview) {
 
         let drag = null;
-
         let stopDrag = null;
-
+        let selectedAnchorId = null;
+        let anchorDelta = { x: 0, y: 0 };
         function markerCenter(el) {
 
             // Returns {x,y} in SVG coords for a stop marker element.
@@ -1711,6 +1711,24 @@ function wireEvents() {
 
                 if (id && el && el.classList && (el.classList.contains('scheme-stop') || el.classList.contains('metro-stop'))) {
 
+                    // Ctrl+click sets anchor stop for follower drag
+
+                    if (e.ctrlKey) {
+
+                        selectedAnchorId = id;
+
+                        anchorDelta = { x: 0, y: 0 };
+
+                        render();
+
+                        return;
+
+                    }
+
+                    // Normal drag clears anchor
+
+                    selectedAnchorId = null;
+
                     const centers = allMarkerCenters();
 
                     const dragged = centers.find((c) => c.id === id);
@@ -1760,6 +1778,74 @@ function wireEvents() {
         });
 
         preview.addEventListener('pointermove', (e) => {
+
+            // If an anchor stop is selected, move all stops by the anchor delta (Ctrl-drag)
+
+            if (selectedAnchorId && stopDrag) {
+
+                const rect = preview.getBoundingClientRect();
+
+                const scaleX = stopDrag.view.w / Math.max(1, rect.width);
+
+                const scaleY = stopDrag.view.h / Math.max(1, rect.height);
+
+                anchorDelta.x += (e.clientX - (stopDrag?.startX || e.clientX)) * scaleX;
+                anchorDelta.y += (e.clientY - (stopDrag?.startY || e.clientY)) * scaleY;
+
+                // reset start so delta accumulates cleanly
+
+                stopDrag.startX = e.clientX;
+                stopDrag.startY = e.clientY;
+
+                // move all stops by anchor delta, grid-snapped
+
+                const step = 8;
+
+                const centers = allMarkerCenters();
+
+                const centroid = centers.length ? {
+
+                    x: centers.reduce((a,c) => a + c.base.x, 0) / centers.length,
+
+                    y: centers.reduce((a,c) => a + c.base.y, 0) / centers.length,
+
+                } : { x: 0, y: 0 };
+
+                const newBases = centers.map((c) => {
+
+                    const newX = c.base.x + anchorDelta.x;
+                    const newY = c.base.y + anchorDelta.y;
+                    return {
+
+                        x: centroid.x + Math.round((newX - centroid.x) / step) * step,
+
+                        y: centroid.y + Math.round((newY - centroid.y) / step) * step,
+
+                    };
+
+                });
+
+                // apply transforms to all markers
+
+                centers.forEach((c, i) => {
+
+                    const snapped = newBases[i];
+
+                    if (c.el.classList.contains('metro-stop')) {
+
+                        c.el.setAttribute('transform', `translate(${snapped.x} ${snapped.y})`);
+
+                    } else {
+
+                        c.el.setAttribute('transform', `translate(${snapped.x - c.base.x} ${snapped.y - c.base.y})`);
+
+                    }
+
+                });
+
+                return;
+
+            }
 
             if (stopDrag && stopDrag.view && S.view) {
 
@@ -1825,6 +1911,7 @@ function wireEvents() {
 
             }
 
+
             if (!drag || !drag.view || !S.view) return;
 
             const rect = preview.getBoundingClientRect();
@@ -1852,6 +1939,40 @@ function wireEvents() {
         });
 
         preview.addEventListener('pointerup', (e) => {
+
+            // If anchor mode was used, save all markers' deltas
+
+            if (selectedAnchorId) {
+
+                const centers = allMarkerCenters();
+
+                centers.forEach((c) => {
+
+                    const id = c.id;
+                    const m = (S.editedMarkers || {})[id] || {};
+                    const match = (c.el.getAttribute('transform') || '').match(/translate\(([-\d.]+)[ ,]+([\-\d.]+)\)/);
+                    const cur = { ...m };
+
+                    if (match) {
+
+                        cur.dx = Number(match[1]);
+                        cur.dy = Number(match[2]);
+
+                    }
+
+                    S.editedMarkers[id] = cur;
+
+                });
+
+                saveEditedState();
+
+                render();
+
+                selectedAnchorId = null;
+
+                return;
+
+            }
 
             if (stopDrag) {
 
