@@ -209,12 +209,31 @@ export function renderMetro(container, geojson, options = {}) {
       for (const rid of ids) set.add(rid);
     }
   }
+  // Global route order: ensures routes maintain relative left/right position
+  // across all nodes, preventing crossings when routes diverge at different points.
+  const allRouteIds = new Set();
+  for (const set of nodeRouteSets.values()) {
+    for (const rid of set) allRouteIds.add(rid);
+  }
+  const globalSorted = [...allRouteIds].sort(compareRouteIds);
+  const globalIndex = new Map();
+  globalSorted.forEach((rid, i) => globalIndex.set(rid, i));
+
   const nodeLanes = new Map();
   for (const [nodeId, set] of nodeRouteSets) {
     const sorted = [...set].sort(compareRouteIds);
     const count = sorted.length;
     const laneMap = new Map();
-    sorted.forEach((rid, i) => laneMap.set(rid, (i - (count - 1) / 2) * lineSpacingPx));
+    sorted.forEach((rid, i) => {
+      // Use global route index for consistency, adjusted for local node route count
+      const globalIdx = globalIndex.get(rid) ?? i;
+      // Blend global position with local spacing: each route keeps its global
+      // relative position but is spaced among local routes at this node
+      const localPos = (i - (count - 1) / 2) / Math.max(1, count - 1);
+      const globalPos = (globalIdx - (globalSorted.length - 1) / 2) / Math.max(1, globalSorted.length - 1);
+      const blended = localPos * 0.3 + globalPos * 0.7; // 70% global, 30% local
+      laneMap.set(rid, blended * (count - 1) / 2 * lineSpacingPx);
+    });
     nodeLanes.set(nodeId, laneMap);
   }
   const laneAt = (nodeId, rid) => {
