@@ -108,6 +108,11 @@ const S = {
 
     selectedNodeKey: null,
 
+    undoStack: [],
+
+    redoStack: [],
+
+
     osmCache: { key: null, dataUrl: null, failed: false },
     view: null,                      // {x,y,w,h} viewBox
 
@@ -1651,6 +1656,84 @@ function wireEvents() {
 
             saveEditedState();
 
+            // Initialize undo/redo stacks when entering edit mode
+
+            if (S.editMode) {
+
+                S.undoStack = [];
+
+                S.redoStack = [];
+
+            }
+
+        }
+
+        // Undo scheme edit changes
+
+        else if (t.id === 'schemeUndoBtn') {
+
+            if (!S.undoStack.length) return;
+
+            // Save current state to redo stack
+
+            S.redoStack.push({
+
+                editedMarkers: JSON.parse(JSON.stringify(S.editedMarkers)),
+
+                selectedStop: S.selectedStop,
+
+                editMode: S.editMode,
+
+            });
+
+            // Apply undo: pop last state from undo stack
+
+            const prev = S.undoStack.pop();
+
+            S.editedMarkers = prev.editedMarkers || {};
+
+            S.selectedStop = prev.selectedStop || null;
+
+            S.editMode = prev.editMode || false;
+
+            render();
+
+            return;
+
+        }
+
+        // Redo scheme edit changes
+
+        else if (t.id === 'schemeRedoBtn') {
+
+            if (!S.redoStack.length) return;
+
+            // Save current state to undo stack
+
+            S.undoStack.push({
+
+                editedMarkers: JSON.parse(JSON.stringify(S.editedMarkers)),
+
+                selectedStop: S.selectedStop,
+
+                editMode: S.editMode,
+
+            });
+
+            // Apply redo: pop last state from redo stack
+
+            const next = S.redoStack.pop();
+
+            S.editedMarkers = next.editedMarkers || {};
+
+            S.selectedStop = next.selectedStop || null;
+
+            S.editMode = next.editMode || false;
+
+            render();
+
+            return;
+
         }
 
         // Route order reordering is handled via SortableJS drag-and-drop
@@ -2167,6 +2250,22 @@ function wireEvents() {
 
             if (selectedAnchorId && stopDrag && stopDrag.moved) {
 
+                // Push to undo stack BEFORE making changes
+
+                S.undoStack.push({
+
+                    editedMarkers: JSON.parse(JSON.stringify(S.editedMarkers)),
+
+                    selectedStop: S.selectedStop,
+
+                    editMode: S.editMode,
+
+                });
+
+                // Clear redo stack when a new action is performed
+
+                S.redoStack = [];
+
                 const centers = allMarkerCenters();
 
                 centers.forEach((c) => {
@@ -2186,6 +2285,22 @@ function wireEvents() {
                     S.editedMarkers[id] = cur;
 
                 });
+
+                // Push to undo stack BEFORE making changes
+
+                S.undoStack.push({
+
+                    editedMarkers: JSON.parse(JSON.stringify(S.editedMarkers)),
+
+                    selectedStop: S.selectedStop,
+
+                    editMode: S.editMode,
+
+                });
+
+                // Clear redo stack when a new action is performed
+
+                S.redoStack = [];
 
                 saveEditedState();
 
@@ -2222,6 +2337,22 @@ function wireEvents() {
                 stopDrag = null;
 
                 if (sd.moved) {
+
+                    // Push to undo stack BEFORE making changes
+
+                    S.undoStack.push({
+
+                        editedMarkers: JSON.parse(JSON.stringify(S.editedMarkers)),
+
+                        selectedStop: S.selectedStop,
+
+                        editMode: S.editMode,
+
+                    });
+
+                    // Clear redo stack when a new action is performed
+
+                    S.redoStack = [];
 
                     const cur = { ...(S.editedMarkers[sd.id] || {}) };
 
@@ -2436,6 +2567,22 @@ function addMarkerTypePanel(stopKey) {
         const type = document.getElementById('markerTypeSelect')?.value || 'dot';
 
         const rot = Number(document.getElementById('markerRotationSelect')?.value || 0);
+
+        // Push to undo stack BEFORE making changes
+
+        S.undoStack.push({
+
+            editedMarkers: JSON.parse(JSON.stringify(S.editedMarkers)),
+
+            selectedStop: S.selectedStop,
+
+            editMode: S.editMode,
+
+        });
+
+        // Clear redo stack when a new action is performed
+
+        S.redoStack = [];
 
         const cur = { ...(S.editedMarkers[S.selectedStop] || {}) };
 
@@ -2979,6 +3126,11 @@ function controlsHtml() {
         </select></div>
 
     <button id="editModeBtn" style="margin-left:8px; vertical-align:middle; padding:4px 8px; font-size:12px; border:1px solid #6c757d; border-radius:4px; background:#e2e6ea;">Enter Edit Mode</button>
+
+      <div style="display:flex; gap:4px; margin-top:4px;">
+        <button id="schemeUndoBtn" style="padding:2px 6px; font-size:11px; cursor:pointer;" ${S.undoStack.length === 0 ? 'disabled' : ''}>Undo</button>
+        <button id="schemeRedoBtn" style="padding:2px 6px; font-size:11px; cursor:pointer;" ${S.redoStack.length === 0 ? 'disabled' : ''}>Redo</button>
+      </div>
 
       <div id="schemeLineSpacingRow" class="scheme-field" style="display:none;">
 
