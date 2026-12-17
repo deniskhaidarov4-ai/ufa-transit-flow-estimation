@@ -530,6 +530,65 @@ export function renderMetro(container, geojson, options = {}) {
     return `M ${ap.toFixed(2)} 0 L ${(-bs).toFixed(2)} ${(-half).toFixed(2)} L ${(-bs).toFixed(2)} ${half.toFixed(2)} Z`;
   };
 
+  // Precompute capsule layouts. Plain markers that overlap a capsule body are
+  // hidden so their white fill cannot peek out around the capsule edge.
+  const marks = options.showMarks || {};
+  const capsuleLayouts = new Map();
+  for (const pt of sortedPoints) {
+    const p = pt.properties || {};
+    if (p.waypoint) continue;
+    const id = String(p.station_id || p.id || '');
+    const coord = project(pt.geometry.coordinates[0], pt.geometry.coordinates[1]);
+    const items = stopDotItems(p, id);
+    const routeEnd = items.some((it) => isEndForRoute(p, it.rid));
+    const isEndCapsule = ((p.isEnd || p.terminal) || routeEnd) && !!marks.ends;
+    if (!(isTopoNode(items, id) || isEndCapsule)) continue;
+    const dotR = 2.3, pad = 2.8;
+    const th = 2 * (pad + dotR);
+    const hh = th / 2;
+    const endShape = isEndCapsule;
+    const axis = nodeNormals.get(id);
+    const lineInfo = stopLineAngles.get(id);
+    const baseAngle = lineInfo ? lineInfo.angle : 0;
+    const rot = axis ? Math.atan2(axis.ny, axis.nx) : baseAngle + Math.PI / 2;
+    const ax = Math.cos(rot), ay = Math.sin(rot);
+    const offMap = stopRouteOffsets.get(id);
+    if (offMap) {
+      items.sort((a, b) => {
+        const oa = offMap.get(a.rid), ob = offMap.get(b.rid);
+        const sa = oa ? oa.x * ax + oa.y * ay : 0;
+        const sb = ob ? ob.x * ax + ob.y * ay : 0;
+        if (Math.abs(sa - sb) > 1e-6) return sa - sb;
+        return 0;
+      });
+    }
+    const xs = items.map((it) => {
+      const o = offMap ? offMap.get(it.rid) : null;
+      return o ? (o.x * ax + o.y * ay) : 0;
+    });
+    const minX = xs.length ? Math.min(...xs) : 0;
+    const maxX = xs.length ? Math.max(...xs) : 0;
+    const len = Math.max(th, (maxX - minX) + 2 * (dotR + pad));
+    const centerX = (minX + maxX) / 2;
+    const hw = Math.max(Math.abs(minX), Math.abs(maxX)) + dotR + pad;
+    capsuleLayouts.set(pt, {
+      coord, items, dotR, th, hh, endShape, rot, xs, len, centerX, hw,
+      cos: ax, sin: ay, minLocalX: centerX - len / 2, maxLocalX: centerX + len / 2,
+    });
+  }
+  const capsuleFootprints = [...capsuleLayouts.values()];
+  const overlapsCapsule = (x, y, radius) => {
+    for (const cap of capsuleFootprints) {
+      const dx = x - cap.coord.x, dy = y - cap.coord.y;
+      const lx = dx * cap.cos + dy * cap.sin;
+      const ly = -dx * cap.sin + dy * cap.cos;
+      const cx = Math.max(cap.minLocalX, Math.min(cap.maxLocalX, lx));
+      const cy = Math.max(-cap.hh, Math.min(cap.hh, ly));
+      if (Math.hypot(lx - cx, ly - cy) < radius) return true;
+    }
+    return false;
+  };
+
   for (const pt of sortedPoints) {
     const p = pt.properties || {};
     const id = String(p.station_id || p.id || '');
@@ -545,7 +604,6 @@ export function renderMetro(container, geojson, options = {}) {
 
     // Pill marker only on topological nodes: stops where two or more route
     // groups meet. Plain stops get a small white marker that matches line width.
-    const marks = options.showMarks || {};
     const isEnd = !waypoint && (p.isEnd || p.terminal);
     let glyph;
     let markerExtent = null;
@@ -561,41 +619,10 @@ export function renderMetro(container, geojson, options = {}) {
       glyph.classList.add('metro-stop');
     } else {
       const items = stopDotItems(p, id);
-      // End stops always get a square capsule, even when they are plain stops.
-      const routeEnd = items.some((it) => isEndForRoute(p, it.rid));
-      const isEndCapsule = (isEnd || routeEnd) && !!marks.ends;
-      const isNode = isTopoNode(items, id) || isEndCapsule;
-      if (isNode) {
+      const capsule = capsuleLayouts.get(pt);
+      if (capsule) {
         isCapsuleMarker = true;
-        const dotR = 2.3, pad = 2.8;
-        const th = 2 * (pad + dotR);
-        const hh = th / 2;
-        const endShape = isEndCapsule;
-        const axis = nodeNormals.get(id);
-        const lineInfo = stopLineAngles.get(id);
-        const baseAngle = lineInfo ? lineInfo.angle : 0;
-        const rot = axis ? Math.atan2(axis.ny, axis.nx) : baseAngle + Math.PI / 2;
-        const ax = Math.cos(rot), ay = Math.sin(rot);
-        const offMap = stopRouteOffsets.get(id);
-        if (offMap) {
-          items.sort((a, b) => {
-            const oa = offMap.get(a.rid), ob = offMap.get(b.rid);
-            const sa = oa ? oa.x * ax + oa.y * ay : 0;
-            const sb = ob ? ob.x * ax + ob.y * ay : 0;
-            if (Math.abs(sa - sb) > 1e-6) return sa - sb;
-            return 0;
-          });
-        }
-        // Place each dot at its route's actual line port along the node axis.
-        const xs = items.map((it) => {
-          const o = offMap ? offMap.get(it.rid) : null;
-          return o ? (o.x * ax + o.y * ay) : 0;
-        });
-        const minX = xs.length ? Math.min(...xs) : 0;
-        const maxX = xs.length ? Math.max(...xs) : 0;
-        const len = Math.max(th, (maxX - minX) + 2 * (dotR + pad));
-        const centerX = (minX + maxX) / 2;
-        const hw = Math.max(Math.abs(minX), Math.abs(maxX)) + dotR + pad;
+        const { dotR, th, hh, endShape, rot, xs, len, centerX, hw } = capsule;
         glyph = document.createElementNS(SVG_NS, 'g');
         glyph.setAttribute('transform', `translate(${coord.x.toFixed(2)} ${coord.y.toFixed(2)}) rotate(${(rot * 180 / Math.PI).toFixed(2)})`);
         glyph.classList.add('metro-stop');
@@ -613,9 +640,10 @@ export function renderMetro(container, geojson, options = {}) {
         body.setAttribute('stroke-linejoin', 'round');
         body.classList.add('metro-stop-pill');
         glyph.appendChild(body);
-        for (let i = 0; i < items.length; i++) {
+        for (let i = 0; i < capsule.items.length; i++) {
+          const item = capsule.items[i];
           const dx = xs[i] || 0;
-          if (isEndForRoute(p, items[i].rid)) {
+          if (isEndForRoute(p, item.rid)) {
             // End stop for this route: square route-colored marker.
             const side = dotR * 1.85;
             const sq = document.createElementNS(SVG_NS, 'rect');
@@ -624,19 +652,19 @@ export function renderMetro(container, geojson, options = {}) {
             sq.setAttribute('width', side.toFixed(2));
             sq.setAttribute('height', side.toFixed(2));
             sq.setAttribute('rx', '0.5');
-            sq.setAttribute('fill', items[i].color);
+            sq.setAttribute('fill', item.color);
             sq.setAttribute('stroke', '#ffffff');
             sq.setAttribute('stroke-width', '0.6');
             sq.setAttribute('stroke-linejoin', 'round');
             sq.classList.add('metro-stop-square');
             glyph.appendChild(sq);
-          } else if (isOneWayForRoute(p, items[i].rid)) {
+          } else if (isOneWayForRoute(p, item.rid)) {
             const tri = document.createElementNS(SVG_NS, 'path');
-            const angle = oneWayAngleForRoute(items[i].rid, id, p, coord);
+            const angle = oneWayAngleForRoute(item.rid, id, p, coord);
             const local = angle - rot;
             tri.setAttribute('d', trianglePath(dotR * 1.75));
             tri.setAttribute('transform', `translate(${dx.toFixed(2)} 0) rotate(${(local * 180 / Math.PI).toFixed(2)})`);
-            tri.setAttribute('fill', items[i].color);
+            tri.setAttribute('fill', item.color);
             tri.setAttribute('stroke', '#ffffff');
             tri.setAttribute('stroke-width', '0.6');
             tri.setAttribute('stroke-linejoin', 'round');
@@ -647,7 +675,7 @@ export function renderMetro(container, geojson, options = {}) {
             dot.setAttribute('cx', dx.toFixed(2));
             dot.setAttribute('cy', '0');
             dot.setAttribute('r', dotR.toFixed(2));
-            dot.setAttribute('fill', items[i].color);
+            dot.setAttribute('fill', item.color);
             dot.setAttribute('stroke', '#ffffff');
             dot.setAttribute('stroke-width', '0.6');
             dot.classList.add('metro-stop-dot');
@@ -657,7 +685,8 @@ export function renderMetro(container, geojson, options = {}) {
         markerExtent = { hw, hh, rot };
       } else {
         // Plain stop: one small white dot or triangle per route, on its own
-        // route line, as wide as that line. One-way is per route.
+        // route line, as wide as that line. One-way is per route. Hide a
+        // shape that sits under a capsule so it cannot peek out beside it.
         const lineW = 4;
         const offMap = stopRouteOffsets.get(id);
         glyph = document.createElementNS(SVG_NS, 'g');
@@ -668,6 +697,7 @@ export function renderMetro(container, geojson, options = {}) {
           const off = offMap ? offMap.get(item.rid) : null;
           const ox = off ? off.x : 0;
           const oy = off ? off.y : 0;
+          if (overlapsCapsule(coord.x + ox, coord.y + oy, lineW / 2 + 0.8)) continue;
           if (!isEndForRoute(p, item.rid) && isOneWayForRoute(p, item.rid)) {
             const angle = oneWayAngleForRoute(item.rid, id, p, coord);
             const tri = document.createElementNS(SVG_NS, 'path');

@@ -535,4 +535,226 @@ await checkAsync('caller layout options override the defaults', async () => {
     assert.equal(body.geojson.properties.options.geoPen, 2);
 });
 
+// --- Renderer regression checks -------------------------------------------
+// A tiny DOM tree is enough to inspect the SVG nodes renderMetro creates.
+function fakeDom() {
+    class FNode {
+        constructor(tag) {
+            this.tagName = String(tag);
+            this.attrs = {};
+            this.children = [];
+            this.dataset = {};
+            this.style = {};
+            this._classes = new Set();
+            this.hidden = false;
+            this.innerHTML = '';
+            this.textContent = '';
+            const self = this;
+            this.classList = {
+                add(...names) { for (const n of names) self._classes.add(n); },
+                remove(...names) { for (const n of names) self._classes.delete(n); },
+                contains(name) { return self._classes.has(name); },
+            };
+        }
+        setAttribute(k, v) { this.attrs[k] = String(v); }
+        getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }
+        appendChild(child) { this.children.push(child); child.parentNode = this; return child; }
+        addEventListener() {}
+        getBoundingClientRect() { return { left: 0, top: 0, width: 900, height: 650 }; }
+        get offsetWidth() { return 200; }
+        get offsetHeight() { return 60; }
+    }
+    const oldCreate = document.createElement;
+    const oldCreateNS = document.createElementNS;
+    document.createElement = (tag) => new FNode(tag);
+    document.createElementNS = (_ns, tag) => new FNode(tag);
+    const container = new FNode('div');
+    container.clientWidth = 900;
+    container.clientHeight = 650;
+    return {
+        container,
+        restore() { document.createElement = oldCreate; document.createElementNS = oldCreateNS; },
+    };
+}
+
+const walkNodes = (node, fn) => {
+    if (!node) return;
+    fn(node);
+    for (const c of node.children || []) walkNodes(c, fn);
+};
+const hasClass = (node, name) => !!(node && node.classList && node.classList.contains(name));
+const parseTranslateRotate = (transform) => {
+    const t = /translate\(([-\d.]+)[ ,]+([-\d.]+)\)/.exec(transform || '');
+    const r = /rotate\(([-\d.]+)\)/.exec(transform || '');
+    return { x: t ? Number(t[1]) : 0, y: t ? Number(t[2]) : 0, rot: r ? Number(r[1]) * Math.PI / 180 : 0 };
+};
+const shapeLocalCenter = (s) => {
+    if (s.tagName === 'circle') return { tag: 'circle', x: Number(s.getAttribute('cx') || 0), y: Number(s.getAttribute('cy') || 0) };
+    if (s.tagName === 'rect') return {
+        tag: 'rect',
+        x: Number(s.getAttribute('x') || 0) + Number(s.getAttribute('width') || 0) / 2,
+        y: Number(s.getAttribute('y') || 0) + Number(s.getAttribute('height') || 0) / 2,
+    };
+    const t = /translate\(([-\d.]+)[ ,]+([-\d.]+)\)/.exec(s.getAttribute('transform') || '');
+    return { tag: 'path', x: t ? Number(t[1]) : 0, y: t ? Number(t[2]) : 0 };
+};
+const shapeWorldCenter = (glyph, s) => {
+    const local = shapeLocalCenter(s);
+    const g = parseTranslateRotate(glyph.getAttribute('transform'));
+    return {
+        x: g.x + local.x * Math.cos(g.rot) - local.y * Math.sin(g.rot),
+        y: g.y + local.x * Math.sin(g.rot) + local.y * Math.cos(g.rot),
+        tag: local.tag,
+        fill: s.getAttribute('fill'),
+        classes: s._classes,
+    };
+};
+const markerShapes = (glyph) => (glyph.children || []).filter((c) =>
+    hasClass(c, 'metro-stop-dot') || hasClass(c, 'metro-stop-triangle') ||
+    hasClass(c, 'metro-stop-square') || hasClass(c, 'metro-stop-small-shape'));
+
+const renderSvg = (geojson) => {
+    const dom = fakeDom();
+    try {
+        renderMetro(dom.container, geojson, { showMarks: { ends: true }, lineSpacing: 100, width: 900, height: 650 });
+        const lines = [];
+        const stops = new Map();
+        walkNodes(dom.container, (n) => {
+            if (hasClass(n, 'metro-edge')) {
+                const pts = String(n.getAttribute('points') || '').trim().split(/\s+/).map((p) => p.split(',').map(Number));
+                lines.push({ rid: n.dataset.routeId, from: n.dataset.from, to: n.dataset.to, pts });
+            }
+            if (hasClass(n, 'metro-stop')) {
+                const shapes = markerShapes(n).map((s) => shapeWorldCenter(n, s));
+                stops.set(n.dataset.stopId, { glyph: n, shapes });
+            }
+        });
+        return { lines, stops };
+    } finally {
+        dom.restore();
+    }
+};
+
+const ROUTE_LINES = [{ id: 'R1', label: 'R1', color: '#ff0000' }, { id: 'R2', label: 'R2', color: '#0000ff' }];
+const labelPoint = (id, lon, lat, extra = {}) => ({
+    type: 'Feature',
+    geometry: { type: 'Point', coordinates: [lon, lat] },
+    properties: {
+        id, station_id: id, station_label: id,
+        routeIds: ['R1', 'R2'],
+        oneWay: false, oneWayByRoute: { R1: false, R2: false },
+        nextStopByRoute: { R1: null, R2: null }, endByRoute: { R1: false, R2: false },
+        ...extra,
+    },
+});
+const lineFeature = (from, to, coords, lines = ROUTE_LINES) => ({
+    type: 'Feature',
+    geometry: { type: 'LineString', coordinates: coords },
+    properties: { from, to, lines },
+});
+const sharedBendGeoJSON = () => ({
+    type: 'FeatureCollection',
+    features: [
+        labelPoint('A', 0, 0),
+        labelPoint('B', 0.01, 0, {
+            oneWay: true,
+            oneWayByRoute: { R1: true, R2: false },
+            nextStopByRoute: { R1: 'C', R2: null },
+        }),
+        labelPoint('C', 0.01, 0.01, {
+            oneWay: true,
+            oneWayByRoute: { R1: true, R2: false },
+            nextStopByRoute: { R1: 'D', R2: null },
+        }),
+        labelPoint('D', 0.02, 0.01, { routeIds: ['R1'], oneWayByRoute: { R1: false }, endByRoute: { R1: true } }),
+        labelPoint('E', 0.01, 0.02, { routeIds: ['R2'], oneWayByRoute: { R2: false }, endByRoute: { R2: true } }),
+        labelPoint('F', 0.02, 0.02, { endByRoute: { R1: true, R2: false } }),
+        lineFeature('A', 'B', [[0, 0], [0.01, 0]]),
+        lineFeature('B', 'C', [[0.01, 0], [0.01, 0.01]]),
+        lineFeature('C', 'D', [[0.01, 0.01], [0.02, 0.01]], [ROUTE_LINES[0]]),
+        lineFeature('D', 'F', [[0.02, 0.01], [0.02, 0.02]], [ROUTE_LINES[0]]),
+        lineFeature('C', 'E', [[0.01, 0.01], [0.01, 0.02]], [ROUTE_LINES[1]]),
+        lineFeature('E', 'F', [[0.01, 0.02], [0.02, 0.02]], [ROUTE_LINES[1]]),
+    ],
+});
+
+check('renderer: lines meet marker dots, keep route order across a bend, and mark one-way/end per route', () => {
+    const { lines, stops } = renderSvg(sharedBendGeoJSON());
+    const endpointsAt = (stopId) => {
+        const out = [];
+        for (const l of lines) {
+            if (l.from === stopId) out.push({ rid: l.rid, x: l.pts[0][0], y: l.pts[0][1] });
+            if (l.to === stopId) out.push({ rid: l.rid, x: l.pts[l.pts.length - 1][0], y: l.pts[l.pts.length - 1][1] });
+        }
+        return out;
+    };
+    // Every line endpoint lands on a marker shape at the same stop.
+    for (const l of lines) {
+        for (const [stopId, pt] of [[l.from, l.pts[0]], [l.to, l.pts[l.pts.length - 1]]]) {
+            const stop = stops.get(stopId);
+            assert.ok(stop, `stop ${stopId} has a marker`);
+            const nearest = Math.min(...stop.shapes.map((s) => Math.hypot(s.x - pt[0], s.y - pt[1])));
+            assert.ok(nearest < 0.05, `${l.rid} line endpoint at ${stopId} meets a marker dot (off by ${nearest})`);
+        }
+    }
+    // At the plain bend B, each route keeps one point on both its edges.
+    const bPoints = {};
+    for (const rid of ['R1', 'R2']) {
+        const pts = endpointsAt('B').filter((p) => p.rid === rid);
+        assert.equal(pts.length, 2, `${rid} touches both sides of the bend`);
+        assert.ok(Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) < 0.02, `${rid} keeps its bend position`);
+        bPoints[rid] = pts[0];
+    }
+    assert.ok(Math.hypot(bPoints.R1.x - bPoints.R2.x, bPoints.R1.y - bPoints.R2.y) > 0.05, 'route lines stay in different lanes at the bend');
+    // One-way at B is only on R1; R2 keeps a plain circle.
+    const bShapes = stops.get('B').shapes;
+    const bR1 = bShapes.find((s) => Math.hypot(s.x - bPoints.R1.x, s.y - bPoints.R1.y) < 0.05);
+    const bR2 = bShapes.find((s) => Math.hypot(s.x - bPoints.R2.x, s.y - bPoints.R2.y) < 0.05);
+    assert.ok(bR1 && bR1.classes.has('stop-oneway'), 'R1 has the one-way triangle at B');
+    assert.ok(bR2 && bR2.tag === 'circle' && !bR2.classes.has('stop-oneway'), 'R2 has only a plain circle at B');
+    // Capsule C: triangle only for R1, dot for R2.
+    const cGlyph = stops.get('C').glyph;
+    const cShapes = markerShapes(cGlyph).map((s) => shapeWorldCenter(cGlyph, s));
+    const cTri = cShapes.filter((s) => hasClassText(s, 'metro-stop-triangle'));
+    const cDot = cShapes.filter((s) => hasClassText(s, 'metro-stop-dot'));
+    assert.equal(cTri.length, 1, 'C capsule has one triangle');
+    assert.equal(cTri[0].fill, '#ff0000', 'C triangle belongs to R1');
+    assert.equal(cDot.length, 1, 'C capsule has one dot');
+    assert.equal(cDot[0].fill, '#0000ff', 'C dot belongs to R2');
+    // Capsule F: end square only for R1, R2 stays a dot.
+    const fGlyph = stops.get('F').glyph;
+    const fShapes = markerShapes(fGlyph).map((s) => shapeWorldCenter(fGlyph, s));
+    const fSquare = fShapes.filter((s) => hasClassText(s, 'metro-stop-square'));
+    const fDot = fShapes.filter((s) => hasClassText(s, 'metro-stop-dot'));
+    assert.equal(fSquare.length, 1, 'F capsule has one end square');
+    assert.equal(fSquare[0].fill, '#ff0000', 'F end square belongs to R1');
+    assert.equal(fDot.length, 1, 'F capsule has one plain dot');
+    assert.equal(fDot[0].fill, '#0000ff', 'F dot belongs to R2');
+});
+
+// Branch the helper above: shape classes are stored on the fake node, not on the returned world object.
+function hasClassText(shape, name) {
+    return !!(shape && shape.classes && shape.classes.has(name));
+}
+
+check('renderer: a plain stop marker under a capsule is hidden, not left peeking out', () => {
+    const gj = {
+        type: 'FeatureCollection',
+        features: [
+            labelPoint('P0', 0, 0),
+            labelPoint('P1', 0.01, 0.01, { endByRoute: { R1: true, R2: true }, oneWayByRoute: { R1: false, R2: false } }),
+            labelPoint('P2', 0.01, 0.00995, { routeIds: ['R2'], oneWayByRoute: { R2: false }, endByRoute: { R2: false } }),
+            lineFeature('P0', 'P2', [[0, 0], [0.01, 0.00995]], [ROUTE_LINES[1]]),
+            lineFeature('P2', 'P1', [[0.01, 0.00995], [0.01, 0.01]], [ROUTE_LINES[1]]),
+            lineFeature('P0', 'P1', [[0, 0], [0.01, 0.01]], [ROUTE_LINES[0]]),
+        ],
+    };
+    const { stops } = renderSvg(gj);
+    const p2 = stops.get('P2');
+    assert.ok(p2 && hasClass(p2.glyph, 'metro-stop-small'), 'nearby stop is still a plain marker');
+    assert.equal(p2.shapes.length, 0, 'plain marker shape under the capsule is hidden');
+    const p1 = stops.get('P1');
+    assert.ok(p1 && p1.glyph.children.some((c) => hasClass(c, 'metro-stop-pill')), 'capsule is present');
+});
+
 console.log(`\nmetro: ${passed} passed`);
