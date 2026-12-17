@@ -142,6 +142,8 @@ const S = {
     lineSpacing: 100,          // line spacing in meters for metro view (0 = disabled)
 
     layoutOptions: getLayoutOptions(),
+
+    routeOrder: [],             // ordered list of route keys for parallel segment stacking
 };
 
 // Load persisted line spacing from localStorage
@@ -150,6 +152,15 @@ try {
     if (stored !== null) {
         const v = Number(stored);
         if (Number.isFinite(v)) S.lineSpacing = Math.max(0, Math.min(300, v));
+    }
+} catch (e) {}
+
+// Load persisted route order from localStorage
+try {
+    const stored = localStorage.getItem('metroRouteOrder');
+    if (stored !== null) {
+        const v = JSON.parse(stored);
+        if (Array.isArray(v)) S.routeOrder = v;
     }
 } catch (e) {}
 
@@ -284,6 +295,142 @@ function buildEntry(row, ctx) {
 function buildCtx() {
 
     return { stopsById: state.stopDatabase || {}, placeOfStop: placeMap() };
+
+}
+
+// Reorder the lines in geojson edges based on the user's route order.
+// Returns a new geojson with lines reordered; original is not modified.
+function applyRouteOrderToGeojson(geojson, routeOrder) {
+
+    if (!geojson || !Array.isArray(geojson.features) || !routeOrder || !routeOrder.length) return geojson;
+
+    const orderIndex = new Map(routeOrder.map((k, i) => [String(k), i]));
+
+    const sortLines = (lines) => {
+
+        if (!Array.isArray(lines) || lines.length < 2) return lines;
+
+        return [...lines].sort((a, b) => {
+
+            const ai = orderIndex.has(String(a.id)) ? orderIndex.get(String(a.id)) : Infinity;
+
+            const bi = orderIndex.has(String(b.id)) ? orderIndex.get(String(b.id)) : Infinity;
+
+            if (ai !== bi) return ai - bi;
+
+            // Fallback: keep original order for routes not in the list
+
+            return 0;
+
+        });
+
+    };
+
+    return {
+
+        ...geojson,
+
+        features: geojson.features.map((f) => {
+
+            if (!f || !f.properties || !Array.isArray(f.properties.lines)) return f;
+
+            return {
+
+                ...f,
+
+                properties: {
+
+                    ...f.properties,
+
+                    lines: sortLines(f.properties.lines),
+
+                },
+
+            };
+
+        }),
+
+    };
+
+}
+
+function populateRouteOrderList() {
+
+    const container = document.getElementById('schemeRouteOrderList');
+
+    if (!container) return;
+
+    const checked = [...S.checked];
+
+    // Initialize route order if empty or if routes changed
+
+    if (S.routeOrder.length === 0 || !checked.every((k) => S.routeOrder.includes(k))) {
+
+        S.routeOrder = [...checked];
+
+    } else {
+
+        // Remove unchecked routes from order
+
+        S.routeOrder = S.routeOrder.filter((k) => checked.includes(k));
+
+        // Add newly checked routes at the end
+
+        for (const k of checked) {
+
+            if (!S.routeOrder.includes(k)) S.routeOrder.push(k);
+
+        }
+
+    }
+
+    // Build the list HTML
+
+    const rows = S.routeOrder.map((key, idx) => {
+
+        const route = findRouteByKey(key);
+
+        const name = route ? route.name : key;
+
+        const color = route ? route.color : '#0d6efd';
+
+        return `<div style="display:flex; align-items:center; gap:6px; padding:2px 4px; border-bottom:1px solid #f0f0f0;" data-route-key="${esc(key)}">
+
+            <span style="width:12px; height:12px; background:${esc(color)}; border-radius:2px; display:inline-block;"></span>
+
+            <span style="flex:1; font-size:12px;">${esc(name)}</span>
+
+            <button type="button" class="route-order-btn" data-action="up" data-idx="${idx}" style="padding:2px 6px; font-size:11px; cursor:pointer;" ${idx === 0 ? 'disabled' : ''}>↑</button>
+
+            <button type="button" class="route-order-btn" data-action="down" data-idx="${idx}" style="padding:2px 6px; font-size:11px; cursor:pointer;" ${idx === S.routeOrder.length - 1 ? 'disabled' : ''}>↓</button>
+
+        </div>`;
+
+    }).join('');
+
+    container.innerHTML = rows || '<div style="color:#6c757d; font-size:12px; padding:4px;">No routes selected.</div>';
+
+}
+
+function findRouteByKey(key) {
+
+    for (const op of Object.keys(state.operators || {}).sort()) {
+
+        const routes = state.operators[op].routes || {};
+
+        for (const name of Object.keys(routes).sort()) {
+
+            const route = routes[name];
+
+            const k = `${op}||${name}`;
+
+            if (k === key) return { ...route, name, op };
+
+        }
+
+    }
+
+    return null;
 
 }
 
@@ -581,7 +728,11 @@ function render() {
 
         if (S.metroGeojson && S.metroKey === curKey) {
 
-            const renderResult = renderMetro(host, S.metroGeojson, {
+            // Apply route order to geojson edges before rendering
+
+            const orderedGeojson = applyRouteOrderToGeojson(S.metroGeojson, S.routeOrder);
+
+            const renderResult = renderMetro(host, orderedGeojson, {
 
                 fontFamily: effectiveFont(), fontSize: S.fontSize, bold: S.bold,
 
@@ -689,6 +840,9 @@ function render() {
     renderGroupCheck();
 
     renderStopList();
+
+    // Populate route order list for metro mode
+    if (S.mode === 'metro' && S.selMode === 'routes') populateRouteOrderList();
 
     applyEditedMarkers();
 
@@ -831,6 +985,8 @@ function syncVisibility() {
     show('schemeSheetRow', mode === 'geographic' || mode === 'metro', false);
 
     show('schemeLineSpacingRow', mode === 'metro', false);
+
+    show('schemeRouteOrderRow', mode === 'metro', false);
 
     show('schemeLayoutOptionsRow', mode === 'metro', false);
 
@@ -1466,6 +1622,38 @@ function wireEvents() {
             }
 
             saveEditedState();
+
+        }
+
+        else if (t.classList?.contains('route-order-btn')) {
+
+            const idx = Number(t.dataset.idx);
+
+            const action = t.dataset.action;
+
+            if (action === 'up' && idx > 0) {
+
+                const tmp = S.routeOrder[idx - 1];
+
+                S.routeOrder[idx - 1] = S.routeOrder[idx];
+
+                S.routeOrder[idx] = tmp;
+
+            } else if (action === 'down' && idx < S.routeOrder.length - 1) {
+
+                const tmp = S.routeOrder[idx + 1];
+
+                S.routeOrder[idx + 1] = S.routeOrder[idx];
+
+                S.routeOrder[idx] = tmp;
+
+            }
+
+            try { localStorage.setItem('metroRouteOrder', JSON.stringify(S.routeOrder)); } catch (e) {}
+
+            render();
+
+            return;
 
         }
 
@@ -2800,6 +2988,14 @@ function controlsHtml() {
         <input type="range" id="schemeLineSpacing" min="0" max="300" step="5" value="${S.lineSpacing}" aria-label="Line spacing">
 
         <div class="scheme-note">0 disables offset entirely.</div></div>
+
+      <div id="schemeRouteOrderRow" class="scheme-field" style="display:none;">
+
+        <span class="scheme-field-label">Route order (parallel segments):</span>
+
+        <div id="schemeRouteOrderList" style="max-height:200px; overflow:auto; border:1px solid #dee2e6; border-radius:6px; padding:4px; margin-top:4px;"></div>
+
+        <div class="scheme-note">Move routes up or down to change their stacking order in parallel segments.</div></div>
 
       <div id="schemeLayoutOptionsRow" class="scheme-field" style="display:none;">
 
