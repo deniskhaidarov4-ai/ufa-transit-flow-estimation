@@ -386,7 +386,7 @@ function populateRouteOrderList() {
 
     // Build the list HTML
 
-    const rows = S.routeOrder.map((key, idx) => {
+        const rows = S.routeOrder.map((key, idx) => {
 
         const route = findRouteByKey(key);
 
@@ -394,21 +394,49 @@ function populateRouteOrderList() {
 
         const color = route ? route.color : '#0d6efd';
 
-        return `<div style="display:flex; align-items:center; gap:6px; padding:2px 4px; border-bottom:1px solid #f0f0f0;" data-route-key="${esc(key)}">
+        return `<div style="display:flex; align-items:center; gap:6px; padding:2px 4px; border-bottom:1px solid #f0f0f0;" data-route-key="${esc(key)}" class="route-order-item">
+
+            <span class="route-order-handle" style="cursor:grab; color:#adb5bd; font-size:14px; user-select:none;">☰</span>
 
             <span style="width:12px; height:12px; background:${esc(color)}; border-radius:2px; display:inline-block;"></span>
 
             <span style="flex:1; font-size:12px;">${esc(name)}</span>
-
-            <button type="button" class="route-order-btn" data-action="up" data-idx="${idx}" style="padding:2px 6px; font-size:11px; cursor:pointer;" ${idx === 0 ? 'disabled' : ''}>↑</button>
-
-            <button type="button" class="route-order-btn" data-action="down" data-idx="${idx}" style="padding:2px 6px; font-size:11px; cursor:pointer;" ${idx === S.routeOrder.length - 1 ? 'disabled' : ''}>↓</button>
 
         </div>`;
 
     }).join('');
 
     container.innerHTML = rows || '<div style="color:#6c757d; font-size:12px; padding:4px;">No routes selected.</div>';
+
+    // Initialize drag-and-drop reordering via SortableJS
+
+    if (window.Sortable && S.routeOrder.length > 0) {
+
+        if (container._sortable) { try { container._sortable.destroy(); } catch (e) {} }
+
+        container._sortable = new Sortable(container, {
+
+            handle: '.route-order-handle',
+
+            animation: 150,
+
+            ghostClass: 'sortable-ghost',
+
+            onEnd: function () {
+
+                const items = container.querySelectorAll('.route-order-item');
+
+                S.routeOrder = Array.from(items).map((el) => el.getAttribute('data-route-key'));
+
+                try { localStorage.setItem('metroRouteOrder', JSON.stringify(S.routeOrder)); } catch (e) {}
+
+                render();
+
+            }
+
+        });
+
+    }
 
 }
 
@@ -1625,37 +1653,8 @@ function wireEvents() {
 
         }
 
-        else if (t.classList?.contains('route-order-btn')) {
-
-            const idx = Number(t.dataset.idx);
-
-            const action = t.dataset.action;
-
-            if (action === 'up' && idx > 0) {
-
-                const tmp = S.routeOrder[idx - 1];
-
-                S.routeOrder[idx - 1] = S.routeOrder[idx];
-
-                S.routeOrder[idx] = tmp;
-
-            } else if (action === 'down' && idx < S.routeOrder.length - 1) {
-
-                const tmp = S.routeOrder[idx + 1];
-
-                S.routeOrder[idx + 1] = S.routeOrder[idx];
-
-                S.routeOrder[idx] = tmp;
-
-            }
-
-            try { localStorage.setItem('metroRouteOrder', JSON.stringify(S.routeOrder)); } catch (e) {}
-
-            render();
-
-            return;
-
-        }
+        // Route order reordering is handled via SortableJS drag-and-drop
+        // (up/down buttons removed; see populateRouteOrderList).
 
         else if (t.closest?.('#schemeEditGroupsBtn')) {
 
@@ -2995,7 +2994,7 @@ function controlsHtml() {
 
         <div id="schemeRouteOrderList" style="max-height:200px; overflow:auto; border:1px solid #dee2e6; border-radius:6px; padding:4px; margin-top:4px;"></div>
 
-        <div class="scheme-note">Move routes up or down to change their stacking order in parallel segments.</div></div>
+        <div class="scheme-note">Drag routes by the handle (☰) to change their stacking order in parallel segments.</div></div>
 
       <div id="schemeLayoutOptionsRow" class="scheme-field" style="display:none;">
 
