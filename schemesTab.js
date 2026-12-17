@@ -1711,23 +1711,29 @@ function wireEvents() {
 
                 if (id && el && el.classList && (el.classList.contains('scheme-stop') || el.classList.contains('metro-stop'))) {
 
-                    // Ctrl+click sets anchor stop for follower drag
+                    // Ctrl+click: toggle or reassign anchor stop
 
                     if (e.ctrlKey) {
 
-                        selectedAnchorId = id;
+                        // Clicking the same anchor clears it
 
-                        anchorDelta = { x: 0, y: 0 };
+                        if (selectedAnchorId === id) {
+
+                            selectedAnchorId = null;
+                            render();
+                            return;
+
+                        }
+
+                        // Reassign anchor to the new stop
+
+                        selectedAnchorId = id;
 
                         render();
 
                         return;
 
                     }
-
-                    // Normal drag clears anchor
-
-                    selectedAnchorId = null;
 
                     const centers = allMarkerCenters();
 
@@ -1779,7 +1785,8 @@ function wireEvents() {
 
         preview.addEventListener('pointermove', (e) => {
 
-            // If an anchor stop is selected, move all stops by the anchor delta (Ctrl-drag)
+            // If an anchor stop is active: dragged stop moves, all other stops (except anchor)
+            // move by the same delta, preserving geometry (straight stays straight, angles rebuild)
 
             if (selectedAnchorId && stopDrag) {
 
@@ -1789,59 +1796,87 @@ function wireEvents() {
 
                 const scaleY = stopDrag.view.h / Math.max(1, rect.height);
 
-                anchorDelta.x += (e.clientX - (stopDrag?.startX || e.clientX)) * scaleX;
-                anchorDelta.y += (e.clientY - (stopDrag?.startY || e.clientY)) * scaleY;
+                const pointerDx = (e.clientX - stopDrag.startX) * scaleX;
 
-                // reset start so delta accumulates cleanly
+                const pointerDy = (e.clientY - stopDrag.startY) * scaleY;
 
-                stopDrag.startX = e.clientX;
-                stopDrag.startY = e.clientY;
+                if (Math.hypot(e.clientX - stopDrag.startX, e.clientY - stopDrag.startY) > 3) stopDrag.moved = true;
 
-                // move all stops by anchor delta, grid-snapped
+                if (stopDrag.moved) {
 
-                const step = 8;
+                    const step = 8;
 
-                const centers = allMarkerCenters();
+                    const base = stopDrag.base;
 
-                const centroid = centers.length ? {
+                    const centroid = stopDrag.centroid;
 
-                    x: centers.reduce((a,c) => a + c.base.x, 0) / centers.length,
+                    const newCenter = {
 
-                    y: centers.reduce((a,c) => a + c.base.y, 0) / centers.length,
+                        x: base.x + stopDrag.prevDx + pointerDx,
 
-                } : { x: 0, y: 0 };
-
-                const newBases = centers.map((c) => {
-
-                    const newX = c.base.x + anchorDelta.x;
-                    const newY = c.base.y + anchorDelta.y;
-                    return {
-
-                        x: centroid.x + Math.round((newX - centroid.x) / step) * step,
-
-                        y: centroid.y + Math.round((newY - centroid.y) / step) * step,
+                        y: base.y + stopDrag.prevDy + pointerDy,
 
                     };
 
-                });
+                    // snap to grid relative to centroid
 
-                // apply transforms to all markers
+                    const snapped = {
 
-                centers.forEach((c, i) => {
+                        x: centroid.x + Math.round((newCenter.x - centroid.x) / step) * step,
 
-                    const snapped = newBases[i];
+                        y: centroid.y + Math.round((newCenter.y - centroid.y) / step) * step,
 
-                    if (c.el.classList.contains('metro-stop')) {
+                    };
 
-                        c.el.setAttribute('transform', `translate(${snapped.x} ${snapped.y})`);
+                    const newDx = snapped.x - base.x;
+
+                    const newDy = snapped.y - base.y;
+
+                    stopDrag.currentDx = newDx;
+
+                    stopDrag.currentDy = newDy;
+
+                    const centers = allMarkerCenters();
+
+                    centers.forEach((c) => {
+
+                        // Anchor stays fixed — do not move it
+
+                        if (c.id === selectedAnchorId) return;
+
+                        const m = (S.editedMarkers || {})[c.id] || {};
+
+                        const prevDx = Number(m.dx) || 0;
+
+                        const prevDy = Number(m.dy) || 0;
+
+                        const cBase = c.base;
+
+                        if (c.el.classList.contains('metro-stop')) {
+
+                            c.el.setAttribute('transform', `translate(${cBase.x + prevDx + newDx} ${cBase.y + prevDy + newDy})`);
+
+                        } else {
+
+                            c.el.setAttribute('transform', `translate(${prevDx + newDx} ${prevDy + newDy})`);
+
+                        }
+
+                    });
+
+                    // Move the dragged stop itself
+
+                    if (stopDrag.el.classList.contains('metro-stop')) {
+
+                        stopDrag.el.setAttribute('transform', `translate(${snapped.x} ${snapped.y})`);
 
                     } else {
 
-                        c.el.setAttribute('transform', `translate(${snapped.x - c.base.x} ${snapped.y - c.base.y})`);
+                        stopDrag.el.setAttribute('transform', `translate(${newDx} ${newDy})`);
 
                     }
 
-                });
+                }
 
                 return;
 
@@ -1940,9 +1975,10 @@ function wireEvents() {
 
         preview.addEventListener('pointerup', (e) => {
 
-            // If anchor mode was used, save all markers' deltas
+            // If a drag happened while anchor is active, save all markers' deltas
+            // (anchor stays active — do NOT clear it here)
 
-            if (selectedAnchorId) {
+            if (selectedAnchorId && stopDrag && stopDrag.moved) {
 
                 const centers = allMarkerCenters();
 
@@ -1968,7 +2004,25 @@ function wireEvents() {
 
                 render();
 
-                selectedAnchorId = null;
+                stopDrag = null;
+
+                return;
+
+            }
+
+            // If anchor is active but no drag (just a click), select the stop for editing
+
+            if (selectedAnchorId && stopDrag) {
+
+                const sd = stopDrag;
+
+                stopDrag = null;
+
+                S.selectedStop = sd.id;
+
+                addMarkerTypePanel(sd.id);
+
+                setupEditMode();
 
                 return;
 
