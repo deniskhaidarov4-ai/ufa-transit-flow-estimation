@@ -822,7 +822,9 @@ function render() {
 
             populateRouteOrderList();
 
-            const orderedGeojson = applyRouteOrderToGeojson(S.metroGeojson, S.routeOrder, S.chainOrders);
+            const orderedGeojson = applyRouteOrderToGeojson(S.metroGeojson, S.routeOrder, S.chainOrders, {
+                activeChainKey: S.activeChain ? S.activeChain.key : null,
+            });
 
             const renderResult = renderMetro(host, orderedGeojson, {
 
@@ -1234,7 +1236,9 @@ function slug() {
 
 function metroSvgExport() {
 
-    const orderedGeojson = applyRouteOrderToGeojson(S.metroGeojson, S.routeOrder, S.chainOrders);
+    const orderedGeojson = applyRouteOrderToGeojson(S.metroGeojson, S.routeOrder, S.chainOrders, {
+        activeChainKey: S.activeChain ? S.activeChain.key : null,
+    });
 
     const out = renderMetro(document.createElement('div'), orderedGeojson, {
 
@@ -2335,7 +2339,9 @@ function renderEditorCanvas() {
     if (S.mode === 'metro' && S.selMode === 'routes') {
         const curKey = metroCurrentKey();
         if (S.metroGeojson && S.metroKey === curKey) {
-            const orderedGeojson = applyRouteOrderToGeojson(S.metroGeojson, S.routeOrder, S.chainOrders);
+            const orderedGeojson = applyRouteOrderToGeojson(S.metroGeojson, S.routeOrder, S.chainOrders, {
+                activeChainKey: S.activeChain ? S.activeChain.key : null,
+            });
             const rr = renderMetro(host, orderedGeojson, builderOptions({}));
             if (rr) {
                 finishEditorCanvas(rr.svg, { width: rr.width, height: rr.height });

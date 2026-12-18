@@ -240,15 +240,21 @@ export function chainRoutes(graph, edgeIds, baseOrder = []) {
 
 // Apply a base order to all edges, then override the listed chain edges with
 // their local orders. Returns a new GeoJSON; the input is not modified.
-export function applyRouteOrderToGeojson(geojson, baseOrder = [], chainOrders = {}) {
+export function applyRouteOrderToGeojson(geojson, baseOrder = [], chainOrders = {}, options = {}) {
     if (!geojson || !Array.isArray(geojson.features)) return geojson;
     const base = Array.isArray(baseOrder) ? baseOrder.map(String) : [];
+    const activeChainKey = options && options.activeChainKey != null ? String(options.activeChainKey) : null;
     const edgeOrders = new Map();
     if (chainOrders && typeof chainOrders === 'object') {
-        for (const entry of Object.values(chainOrders)) {
+        for (const [chainKey, entry] of Object.entries(chainOrders)) {
             if (!entry || !Array.isArray(entry.edgeIds) || !Array.isArray(entry.order)) continue;
             const order = entry.order.map(String);
-            for (const edgeId of entry.edgeIds) edgeOrders.set(String(edgeId), order);
+            const active = activeChainKey !== null && String(chainKey) === activeChainKey;
+            for (const edgeId of entry.edgeIds) {
+                const id = String(edgeId);
+                const prev = edgeOrders.get(id);
+                if (!prev || active || !prev.active) edgeOrders.set(id, { order, active });
+            }
         }
     }
     if (!base.length && !edgeOrders.size) return geojson;
@@ -271,14 +277,17 @@ export function applyRouteOrderToGeojson(geojson, baseOrder = [], chainOrders = 
         if (!f || !f.properties || !Array.isArray(f.properties.lines) || f.properties.lines.length < 2) return f;
         const edgeId = edgeIdOf(f);
         const chainOrder = edgeOrders.get(edgeId) || null;
-        const order = chainOrder || base;
+        const order = chainOrder ? chainOrder.order : base;
         if (!order.length) return f;
         const lines = sortLines(f.properties.lines, order);
         changed = true;
         const properties = { ...f.properties, lines };
         // Only chain edges carry a lane order. The renderer uses it to move
         // route lanes and capsule markers, not just paint stacking.
-        if (chainOrder) properties.laneOrder = [...order];
+        if (chainOrder) {
+            properties.laneOrder = [...order];
+            if (chainOrder.active) properties.laneOrderActive = true;
+        }
         return {
             ...f,
             properties,

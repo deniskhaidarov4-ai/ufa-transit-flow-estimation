@@ -221,19 +221,42 @@ export function renderMetro(container, geojson, options = {}) {
 
   // Chain edges carry the local route order chosen in the Schemes editor.
   // Reorder the lane slots at every node of that chain so the drawn line and
-  // the capsule marker move together with their route.
-  const nodeLaneOrder = new Map();
+  // the capsule marker move together with their route. When two chains meet
+  // at one capsule, the active chain wins; otherwise the base order wins, so
+  // the shared capsule always shows one stable order.
+  const nodeLaneCandidates = new Map();
   for (const edge of edges) {
     const p = edge.properties || {};
     if (!Array.isArray(p.laneOrder)) continue;
     const seq = p.laneOrder.map(String).filter(Boolean);
     if (seq.length < 2) continue;
+    const candidate = { seq, active: p.laneOrderActive === true, edgeId: String(p.id || '') };
     for (const nodeId of [String(p.from || ''), String(p.to || '')]) {
       if (!nodeId) continue;
-      const cur = nodeLaneOrder.get(nodeId);
-      if (!cur || seq.length > cur.length) nodeLaneOrder.set(nodeId, seq);
+      let list = nodeLaneCandidates.get(nodeId);
+      if (!list) { list = []; nodeLaneCandidates.set(nodeId, list); }
+      list.push(candidate);
     }
   }
+  const chooseNodeOrder = (candidates, set, sorted) => {
+    if (!candidates || !candidates.length) return [];
+    const activePool = candidates.filter((c) => c.active);
+    const pool = activePool.length ? activePool : candidates;
+    const normalized = pool
+      .map((c) => ({ ...c, seq: c.seq.filter((rid, i, all) => set.has(rid) && all.indexOf(rid) === i) }))
+      .filter((c) => c.seq.length >= 2);
+    if (!normalized.length) return [];
+    if (!activePool.length) {
+      const baseMatch = normalized.find((c) => {
+        const baseOrder = sorted.filter((rid) => c.seq.includes(rid));
+        return c.seq.length === baseOrder.length && c.seq.every((rid, i) => rid === baseOrder[i]);
+      });
+      if (baseMatch) return baseMatch.seq;
+    }
+    return normalized
+      .slice()
+      .sort((a, b) => b.seq.length - a.seq.length || a.seq.join('|').localeCompare(b.seq.join('|')))[0].seq;
+  };
 
   const nodeLanes = new Map();
   for (const [nodeId, set] of nodeRouteSets) {
@@ -251,7 +274,7 @@ export function renderMetro(container, geojson, options = {}) {
       return blended * (count - 1) / 2 * lineSpacingPx;
     });
     let order = sorted;
-    const wanted = (nodeLaneOrder.get(nodeId) || []).filter((rid, i, all) => set.has(rid) && all.indexOf(rid) === i);
+    const wanted = chooseNodeOrder(nodeLaneCandidates.get(nodeId), set, sorted);
     if (wanted.length >= 2) {
       const slots = [];
       sorted.forEach((rid, i) => { if (wanted.includes(rid)) slots.push(i); });

@@ -757,4 +757,32 @@ check('renderer: a plain stop marker under a capsule is hidden, not left peeking
     assert.ok(p1 && p1.glyph.children.some((c) => hasClass(c, 'metro-stop-pill')), 'capsule is present');
 });
 
+check('renderer: a shared border capsule follows the active chain order', () => {
+    const shared = () => ({
+        type: 'FeatureCollection',
+        features: [
+            labelPoint('A', 0, 0, { endByRoute: { R1: true, R2: true } }),
+            labelPoint('B', 0.01, 0, { endByRoute: { R1: true, R2: true } }),
+            labelPoint('C', 0.02, 0, { endByRoute: { R1: true, R2: true } }),
+            labelPoint('D', 0.01, -0.01, { routeIds: ['R1'], endByRoute: { R1: true }, oneWayByRoute: { R1: false } }),
+            { ...lineFeature('A', 'B', [[0, 0], [0.01, 0]]), properties: { from: 'A', to: 'B', lines: ROUTE_LINES, laneOrder: ['R1', 'R2'] } },
+            { ...lineFeature('B', 'C', [[0.01, 0], [0.02, 0]]), properties: { from: 'B', to: 'C', lines: ROUTE_LINES, laneOrder: ['R2', 'R1'], laneOrderActive: true } },
+            lineFeature('B', 'D', [[0.01, 0], [0.01, -0.01]], [ROUTE_LINES[0]]),
+        ],
+    });
+    const { lines, stops } = renderSvg(shared());
+    const edge = (from, to) => lines.filter((l) => l.from === from && l.to === to);
+    const active = edge('B', 'C');
+    const r1 = active.find((l) => l.rid === 'R1');
+    const r2 = active.find((l) => l.rid === 'R2');
+    assert.ok(r1 && r2, 'both routes are drawn on the active chain');
+    assert.ok(r2.pts[0][1] < r1.pts[0][1], 'R2 lane is above R1 on the active chain');
+    assert.ok(Math.abs(r2.pts[0][1] - r2.pts[1][1]) < 0.05, 'active chain stays straight at the shared border');
+    const bShapes = stops.get('B').shapes;
+    const blue = bShapes.find((s) => s.fill === '#0000ff');
+    const red = bShapes.find((s) => s.fill === '#ff0000');
+    assert.ok(blue && red, 'shared capsule has both colored markers');
+    assert.ok(blue.y < red.y, 'shared capsule markers follow the active chain order');
+});
+
 console.log(`\nmetro: ${passed} passed`);

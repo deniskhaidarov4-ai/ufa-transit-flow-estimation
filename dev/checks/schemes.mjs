@@ -907,6 +907,10 @@ check('route order: a chain reorder changes only its own segments', () => {
     assert.deepEqual(ordered.features[1].properties.laneOrder, ['r2', 'r1'], 'every segment of the chain carries its lane order');
     assert.equal(ordered.features[2].properties.laneOrder, undefined, 'edge outside the chain has no lane order');
     assert.deepEqual(geojson.features[0].properties.lines.map((l) => l.id), ['r1', 'r2'], 'input geojson is not changed');
+    const activeOrdered = applyRouteOrderToGeojson(geojson, ['r1', 'r2'], chains, { activeChainKey: chainKey });
+    assert.equal(activeOrdered.features[0].properties.laneOrderActive, true, 'active chain edge is marked active');
+    assert.equal(activeOrdered.features[1].properties.laneOrderActive, true, 'all active chain edges are marked active');
+    assert.equal(activeOrdered.features[2].properties.laneOrderActive, undefined, 'outside edge is not marked active');
 });
 
 console.log(`\nschemes: ${passed} checks passed${process.exitCode ? ' (with failures above)' : ''}`);
