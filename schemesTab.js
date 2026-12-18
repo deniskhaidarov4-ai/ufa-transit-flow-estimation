@@ -43,6 +43,10 @@ import { getMetroRouter } from './metroBackend.js';
 import { getLayoutOptions } from './metroConfig.js';
 
 import { renderMetro } from './metroView.js';
+import {
+    applyEditsToSvg, shiftStopLive, setSelectedMarker, setAnchorMarker, markerPositions,
+    markerBaseCenter, markerIsMetro, markerDisplayName, snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits,
+} from './schemeEditor.js';
 
 
 
@@ -96,21 +100,25 @@ const S = {
 
     osmEmbed: true,
 
-    editMode: false,
-
-    editedSvg: null,
+    activeSubview: 'build',
 
     selectedStop: null,
 
+    anchorStopId: null,
+
     editedMarkers: {},
+
+    editSchemeKey: null,
+
+    editHistory: { undo: [], redo: [] },
+
+    editorView: null,
+
+    editorBounds: null,
 
     manual: {},
 
     selectedNodeKey: null,
-
-    undoStack: [],
-
-    redoStack: [],
 
 
     osmCache: { key: null, dataUrl: null, failed: false },
@@ -727,6 +735,8 @@ function render() {
 
     const { result, entries } = buildCurrent({ withBg: true });
 
+    switchSchemeEdits();
+
     S.lastResult = result;
 
     S.lastEntries = entries;
@@ -746,6 +756,10 @@ function render() {
         renderGroupCheck();
 
         renderStopList();
+
+        syncEditUi();
+
+        if (S.activeSubview === 'editor') renderEditorCanvas();
 
         return;
 
@@ -796,7 +810,9 @@ function render() {
 
             renderStopList();
 
-            applyEditedMarkers();
+            populateRouteOrderList();
+
+            if (S.activeSubview === 'editor') renderEditorCanvas();
 
             return;
 
@@ -826,7 +842,7 @@ function render() {
 
                 renderStopList();
 
-                applyEditedMarkers();
+                if (S.activeSubview === 'editor') renderEditorCanvas();
 
                 return;
 
@@ -877,7 +893,7 @@ function render() {
     // Populate route order list for metro mode
     if (S.mode === 'metro' && S.selMode === 'routes') populateRouteOrderList();
 
-    applyEditedMarkers();
+    if (S.activeSubview === 'editor') renderEditorCanvas();
 
     if (S.mode === 'geographic' && S.osm && result.boundsLatLon && (result.dataRect || result.plotRect)) {
 
@@ -1045,7 +1061,7 @@ function syncVisibility() {
 
     show('schemeParenRow', mode !== 'metro', false);
 
-    if (S.editMode) setupEditMode();
+    syncEditUi();
 
 }
 
@@ -1173,7 +1189,9 @@ function slug() {
 
 function metroSvgExport() {
 
-    const out = renderMetro(document.createElement('div'), S.metroGeojson, {
+    const orderedGeojson = applyRouteOrderToGeojson(S.metroGeojson, S.routeOrder);
+
+    const out = renderMetro(document.createElement('div'), orderedGeojson, {
 
         fontFamily: effectiveFont(), fontSize: S.fontSize, bold: S.bold,
 
@@ -1185,6 +1203,8 @@ function metroSvgExport() {
     });
 
     if (!out || !out.svg) return null;
+
+    applyEditsToSvg(out.svg, S.editedMarkers);
 
     const svg = out.svg.cloneNode(true);
 
@@ -1198,6 +1218,20 @@ function metroSvgExport() {
 
     return { markup, width: out.width, height: out.height };
 
+}
+
+function exportSvgMarkup(svgText) {
+    try {
+        const doc = new DOMParser().parseFromString(svgText, 'image/svg+xml');
+        const root = doc.documentElement;
+        if (root && root.nodeName.toLowerCase() !== 'parsererror') {
+            applyEditsToSvg(root, S.editedMarkers);
+            return new XMLSerializer().serializeToString(root);
+        }
+    } catch (e) {
+        console.warn('[schemes] Could not apply edits to export:', e);
+    }
+    return svgText;
 }
 
 async function downloadSvg() {
@@ -1222,7 +1256,7 @@ async function downloadSvg() {
 
         if (!result) { setStatus('Nothing to download — build a scheme first.', true); return; }
 
-        text = `<?xml version="1.0" encoding="UTF-8"?>\n${result.svg}`;
+        text = `<?xml version="1.0" encoding="UTF-8"?>\n${exportSvgMarkup(result.svg)}`;
 
     }
 
@@ -1334,7 +1368,7 @@ async function downloadPng() {
 
         if (!result) { setStatus('Nothing to download — build a scheme first.', true); return; }
 
-        svgText = `<?xml version="1.0" encoding="UTF-8"?>\n${result.svg}`;
+        svgText = `<?xml version="1.0" encoding="UTF-8"?>\n${exportSvgMarkup(result.svg)}`;
 
         width = result.bounds.width;
 
@@ -1388,7 +1422,37 @@ function wireEvents() {
 
     const preview = document.getElementById('schemePreview');
 
+    const editorControls = document.getElementById('schemeEditorControls');
+
     const stopList = document.getElementById('schemeStopList');
+
+    editorControls?.addEventListener('click', (e) => {
+
+        const t = e.target;
+
+        if (t.id === 'schemeUndoBtn') { undoEdit(); }
+
+        else if (t.id === 'schemeRedoBtn') { redoEdit(); }
+
+        else if (t.id === 'schemeResetAllBtn') { resetAllEdits(); }
+
+        else if (t.id === 'schemeResetStopBtn') { resetSelectedEdit(); }
+
+        else if (t.id === 'schemeEditorDownloadSvg') downloadSvg();
+
+        else if (t.id === 'schemeEditorDownloadPng') downloadPng();
+
+    });
+
+    editorControls?.addEventListener('change', (e) => {
+
+        const t = e.target;
+
+        if (t.id === 'markerShapeSelect') updateSelectedEdit({ shape: t.value === 'default' ? null : t.value });
+
+        else if (t.id === 'markerRotationSelect') updateSelectedEdit({ rotation: Number(t.value) || 0 });
+
+    });
 
     controls?.addEventListener('change', (e) => {
 
@@ -1626,146 +1690,6 @@ function wireEvents() {
 
         else if (t.id === 'schemeDownloadPng') downloadPng();
 
-        else if (t.id === 'editModeBtn') {
-
-            S.editMode = !S.editMode;
-
-            if (S.editMode) {
-
-                setStatus('Edit mode enabled — stops can be selected and modified');
-
-                setupEditMode();
-
-            } else {
-
-                setStatus('Edit mode disabled');
-
-                S.selectedStop = null;
-
-            }
-
-            const btn = document.getElementById('editModeBtn');
-
-            if (btn) {
-
-                btn.textContent = S.editMode ? 'Exit Edit Mode' : 'Enter Edit Mode';
-
-                btn.style.background = S.editMode ? '#ffc107' : '#e2e6ea';
-
-            }
-
-            saveEditedState();
-
-            // Initialize undo/redo stacks when entering edit mode
-
-            if (S.editMode) {
-
-                S.undoStack = [];
-
-                S.redoStack = [];
-
-            }
-
-        }
-
-        // Subview navigation: Build / Edit
-
-        else if (t.classList?.contains('subview-btn')) {
-
-            const subview = t.dataset.subview;
-
-            if (subview === 'edit' && !S.editMode) {
-
-                S.editMode = true;
-
-                setStatus('Edit mode enabled — stops can be selected and modified');
-
-                setupEditMode();
-
-            } else if (subview === 'build' && S.editMode) {
-
-                S.editMode = false;
-
-                setStatus('Edit mode disabled');
-
-                S.selectedStop = null;
-
-            }
-
-            render();
-
-            return;
-
-        }
-
-        // Undo scheme edit changes
-
-        else if (t.id === 'schemeUndoBtn') {
-
-            if (!S.undoStack.length) return;
-
-            // Save current state to redo stack
-
-            S.redoStack.push({
-
-                editedMarkers: JSON.parse(JSON.stringify(S.editedMarkers)),
-
-                selectedStop: S.selectedStop,
-
-                editMode: S.editMode,
-
-            });
-
-            // Apply undo: pop last state from undo stack
-
-            const prev = S.undoStack.pop();
-
-            S.editedMarkers = prev.editedMarkers || {};
-
-            S.selectedStop = prev.selectedStop || null;
-
-            S.editMode = prev.editMode || false;
-
-            render();
-
-            return;
-
-        }
-
-        // Redo scheme edit changes
-
-        else if (t.id === 'schemeRedoBtn') {
-
-            if (!S.redoStack.length) return;
-
-            // Save current state to undo stack
-
-            S.undoStack.push({
-
-                editedMarkers: JSON.parse(JSON.stringify(S.editedMarkers)),
-
-                selectedStop: S.selectedStop,
-
-                editMode: S.editMode,
-
-            });
-
-            // Apply redo: pop last state from redo stack
-
-            const next = S.redoStack.pop();
-
-            S.editedMarkers = next.editedMarkers || {};
-
-            S.selectedStop = next.selectedStop || null;
-
-            S.editMode = next.editMode || false;
-
-            render();
-
-            return;
-
-        }
-
         // Route order reordering is handled via SortableJS drag-and-drop
         // (up/down buttons removed; see populateRouteOrderList).
 
@@ -1915,899 +1839,478 @@ function wireEvents() {
 
     });
 
-    if (preview) {
-
-        let drag = null;
-        let stopDrag = null;
-        let selectedAnchorId = null;
-        let anchorDelta = { x: 0, y: 0 };
-        function markerCenter(el) {
-
-            // Returns {x,y} in SVG coords for a stop marker element.
-
-            if (!el) return null;
-
-            if (el.classList && el.classList.contains('metro-stop')) {
-
-                const m = (el.getAttribute('transform') || '').match(/translate\(([-\d.]+)[ ,]+([\-\d.]+)\)/);
-
-                return m ? { x: Number(m[1]), y: Number(m[2]) } : { x: 0, y: 0 };
-
+    function svgPointFromEvent(host, e) {
+        const svg = host?.querySelector('svg');
+        if (!svg) return null;
+        try {
+            const pt = svg.createSVGPoint();
+            pt.x = e.clientX; pt.y = e.clientY;
+            const ctm = svg.getScreenCTM();
+            if (ctm && typeof pt.matrixTransform === 'function') {
+                const q = pt.matrixTransform(ctm.inverse());
+                return { x: q.x, y: q.y };
             }
-
-            // schematic: read first shape (original coords; positions are absolute in the SVG)
-
-            let cx = 0, cy = 0, found = false;
-
-            const circle = el.querySelector('circle');
-
-            if (circle && circle.getAttribute('cx') != null) { cx = Number(circle.getAttribute('cx')); cy = Number(circle.getAttribute('cy')); found = true; }
-
-            if (!found) {
-
-                const rect = el.querySelector('rect:not(.shared-station-pill)');
-
-                if (rect) { cx = Number(rect.getAttribute('x')) + Number(rect.getAttribute('width'))/2; cy = Number(rect.getAttribute('y')) + Number(rect.getAttribute('height'))/2; found = true; }
-
-            }
-
-            if (!found) {
-
-                const poly = el.querySelector('polygon');
-
-                if (poly) {
-
-                    const pts = (poly.getAttribute('points') || '').trim().split(/\s+/).map((p) => p.split(',').map(Number));
-
-                    const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
-
-                    cx = xs.reduce((a,b)=>a+b,0)/xs.length; cy = ys.reduce((a,b)=>a+b,0)/ys.length; found = true;
-
-                }
-
-            }
-
-            // Account for the group's translate transform (edited deltas live here), so this
-
-            // returns the RENDERED center, matching the metro branch above.
-
-            const gm = (el.getAttribute('transform') || '').match(/translate\(([-\d.]+)[ ,]+([\-\d.]+)\)/);
-
-            if (gm) { cx += Number(gm[1]); cy += Number(gm[2]); }
-
-            return { x: cx, y: cy };
-
+        } catch (err) { /* fall through */ }
+        const vb = (svg.getAttribute('viewBox') || '').split(/[ ,]+/).map(Number);
+        const rect = svg.getBoundingClientRect();
+        if (vb.length === 4 && rect.width && rect.height) {
+            return { x: vb[0] + (e.clientX - rect.left) / rect.width * vb[2], y: vb[1] + (e.clientY - rect.top) / rect.height * vb[3] };
         }
-
-        function allMarkerCenters() {
-
-            const out = [];
-
-            document.querySelectorAll('#schemePreview g.scheme-stop, #schemePreview g.metro-stop').forEach((el) => {
-
-                const id = el.getAttribute('data-node-key') || el.getAttribute('data-stop-id');
-
-                const c = markerCenter(el);
-
-                const m = (S.editedMarkers || {})[id] || {};
-
-                const dx = Number(m.dx) || 0, dy = Number(m.dy) || 0;
-
-                out.push({ id, el, base: { x: c.x - dx, y: c.y - dy } });
-
-            });
-
-            return out;
-
-        }
-
-        preview.addEventListener('pointerdown', (e) => {
-
-            if (S.editMode) {
-
-                const el = e.target.closest?.('[data-node-key], [data-stop-id]');
-
-                const id = el?.getAttribute('data-node-key') || el?.getAttribute('data-stop-id');
-
-                if (id && el && el.classList && (el.classList.contains('scheme-stop') || el.classList.contains('metro-stop'))) {
-
-                    // Ctrl+click: toggle or reassign anchor stop
-
-                    if (e.ctrlKey) {
-
-                        // Clicking the same anchor clears it
-
-                        if (selectedAnchorId === id) {
-
-                            selectedAnchorId = null;
-                            render();
-                            return;
-
-                        }
-
-                        // Reassign anchor to the new stop
-
-                        selectedAnchorId = id;
-
-                        render();
-
-                        return;
-
-                    }
-
-                    const centers = allMarkerCenters();
-
-                    const dragged = centers.find((c) => c.id === id);
-
-                    const centroid = centers.length ? {
-
-                        x: centers.reduce((a,c) => a + c.base.x, 0) / centers.length,
-
-                        y: centers.reduce((a,c) => a + c.base.y, 0) / centers.length,
-
-                    } : { x: 0, y: 0 };
-
-                    const prev = (S.editedMarkers || {})[id] || {};
-
-                    stopDrag = {
-
-                        id, el, moved: false, startX: e.clientX, startY: e.clientY,
-
-                        view: S.view ? { ...S.view } : null,
-
-                        prevDx: Number(prev.dx) || 0, prevDy: Number(prev.dy) || 0,
-
-                        base: dragged ? dragged.base : (() => {
-                            const c = markerCenter(el);
-                            const m = (S.editedMarkers || {})[id] || {};
-                            return { x: c.x - (Number(m.dx) || 0), y: c.y - (Number(m.dy) || 0) };
-                        })(),
-
-                        centroid,
-
-                    };
-
-                    try { preview.setPointerCapture?.(e.pointerId); } catch (e) { /* synthetic / unavailable */ }
-
-                    e.preventDefault(); e.stopPropagation();
-
-                    return;
-
-                }
-
-            }
-
-            drag = { x: e.clientX, y: e.clientY, moved: false, view: S.view ? { ...S.view } : null };
-
-            try { preview.setPointerCapture?.(e.pointerId); } catch (e) { /* synthetic / unavailable */ }
-
-        });
-
-        preview.addEventListener('pointermove', (e) => {
-
-            // If an anchor stop is active: dragged stop moves, all other stops (except anchor)
-            // move by the same delta, preserving geometry (straight stays straight, angles rebuild)
-
-            if (selectedAnchorId && stopDrag) {
-
-                const rect = preview.getBoundingClientRect();
-
-                const scaleX = stopDrag.view.w / Math.max(1, rect.width);
-
-                const scaleY = stopDrag.view.h / Math.max(1, rect.height);
-
-                const pointerDx = (e.clientX - stopDrag.startX) * scaleX;
-
-                const pointerDy = (e.clientY - stopDrag.startY) * scaleY;
-
-                if (Math.hypot(e.clientX - stopDrag.startX, e.clientY - stopDrag.startY) > 3) stopDrag.moved = true;
-
-                if (stopDrag.moved) {
-
-                    const step = 8;
-
-                    const base = stopDrag.base;
-
-                    const centroid = stopDrag.centroid;
-
-                    const newCenter = {
-
-                        x: base.x + stopDrag.prevDx + pointerDx,
-
-                        y: base.y + stopDrag.prevDy + pointerDy,
-
-                    };
-
-                    // snap to grid relative to centroid
-
-                    const snapped = {
-
-                        x: centroid.x + Math.round((newCenter.x - centroid.x) / step) * step,
-
-                        y: centroid.y + Math.round((newCenter.y - centroid.y) / step) * step,
-
-                    };
-
-                    const newDx = snapped.x - base.x;
-
-                    const newDy = snapped.y - base.y;
-
-                    stopDrag.currentDx = newDx;
-
-                    stopDrag.currentDy = newDy;
-
-                    const centers = allMarkerCenters();
-
-                    centers.forEach((c) => {
-
-                        // Anchor stays fixed — do not move it
-
-                        if (c.id === selectedAnchorId) return;
-
-                        const m = (S.editedMarkers || {})[c.id] || {};
-
-                        const prevDx = Number(m.dx) || 0;
-
-                        const prevDy = Number(m.dy) || 0;
-
-                        const cBase = c.base;
-
-                        if (c.el.classList.contains('metro-stop')) {
-
-                            c.el.setAttribute('transform', `translate(${cBase.x + prevDx + newDx} ${cBase.y + prevDy + newDy})`);
-
-                        } else {
-
-                            c.el.setAttribute('transform', `translate(${prevDx + newDx} ${prevDy + newDy})`);
-
-                        }
-
-                    });
-
-                    // Move the dragged stop itself
-
-                    if (stopDrag.el.classList.contains('metro-stop')) {
-
-                        stopDrag.el.setAttribute('transform', `translate(${snapped.x} ${snapped.y})`);
-
-                    } else {
-
-                        stopDrag.el.setAttribute('transform', `translate(${newDx} ${newDy})`);
-
-                    }
-
-                }
-
-                return;
-
-            }
-
-            if (stopDrag && stopDrag.view && S.view) {
-
-                const rect = preview.getBoundingClientRect();
-
-                const scaleX = stopDrag.view.w / Math.max(1, rect.width);
-
-                const scaleY = stopDrag.view.h / Math.max(1, rect.height);
-
-                const pointerDx = (e.clientX - stopDrag.startX) * scaleX;
-
-                const pointerDy = (e.clientY - stopDrag.startY) * scaleY;
-
-                if (Math.hypot(e.clientX - stopDrag.startX, e.clientY - stopDrag.startY) > 3) stopDrag.moved = true;
-
-                if (stopDrag.moved) {
-
-                    const step = 8;
-
-                    const base = stopDrag.base;
-
-                    const centroid = stopDrag.centroid;
-
-                    const newCenter = {
-
-                        x: base.x + stopDrag.prevDx + pointerDx,
-
-                        y: base.y + stopDrag.prevDy + pointerDy,
-
-                    };
-
-                    // snap to grid relative to centroid
-
-                    const snapped = {
-
-                        x: centroid.x + Math.round((newCenter.x - centroid.x) / step) * step,
-
-                        y: centroid.y + Math.round((newCenter.y - centroid.y) / step) * step,
-
-                    };
-
-                    const newDx = snapped.x - base.x;
-
-                    const newDy = snapped.y - base.y;
-
-                    stopDrag.currentDx = newDx;
-
-                    stopDrag.currentDy = newDy;
-
-                    if (stopDrag.el.classList.contains('metro-stop')) {
-
-                        stopDrag.el.setAttribute('transform', `translate(${snapped.x} ${snapped.y})`);
-
-                    } else {
-
-                        stopDrag.el.setAttribute('transform', `translate(${newDx} ${newDy})`);
-
-                    }
-
-                }
-
-                return;
-
-            }
-
-
-            if (!drag || !drag.view || !S.view) return;
-
-            const rect = preview.getBoundingClientRect();
-
-            const scaleX = drag.view.w / Math.max(1, rect.width);
-
-            const scaleY = drag.view.h / Math.max(1, rect.height);
-
-            const dx = (e.clientX - drag.x) * scaleX;
-
-            const dy = (e.clientY - drag.y) * scaleY;
-
-            if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 3) drag.moved = true;
-
-            if (drag.moved) {
-
-                S.view.x = drag.view.x - dx;
-
-                S.view.y = drag.view.y - dy;
-
-                applyView();
-
-            }
-
-        });
-
-        preview.addEventListener('pointerup', (e) => {
-
-            // If a drag happened while anchor is active, save all markers' deltas
-            // (anchor stays active — do NOT clear it here)
-
-            if (selectedAnchorId && stopDrag && stopDrag.moved) {
-
-                // Push to undo stack BEFORE making changes
-
-                S.undoStack.push({
-
-                    editedMarkers: JSON.parse(JSON.stringify(S.editedMarkers)),
-
-                    selectedStop: S.selectedStop,
-
-                    editMode: S.editMode,
-
-                });
-
-                // Clear redo stack when a new action is performed
-
-                S.redoStack = [];
-
-                const centers = allMarkerCenters();
-
-                centers.forEach((c) => {
-
-                    const id = c.id;
-                    const m = (S.editedMarkers || {})[id] || {};
-                    const match = (c.el.getAttribute('transform') || '').match(/translate\(([-\d.]+)[ ,]+([\-\d.]+)\)/);
-                    const cur = { ...m };
-
-                    if (match) {
-
-                        cur.dx = Number(match[1]);
-                        cur.dy = Number(match[2]);
-
-                    }
-
-                    S.editedMarkers[id] = cur;
-
-                });
-
-                // Push to undo stack BEFORE making changes
-
-                S.undoStack.push({
-
-                    editedMarkers: JSON.parse(JSON.stringify(S.editedMarkers)),
-
-                    selectedStop: S.selectedStop,
-
-                    editMode: S.editMode,
-
-                });
-
-                // Clear redo stack when a new action is performed
-
-                S.redoStack = [];
-
-                saveEditedState();
-
-                render();
-
-                stopDrag = null;
-
-                return;
-
-            }
-
-            // If anchor is active but no drag (just a click), select the stop for editing
-
-            if (selectedAnchorId && stopDrag) {
-
-                const sd = stopDrag;
-
-                stopDrag = null;
-
-                S.selectedStop = sd.id;
-
-                addMarkerTypePanel(sd.id);
-
-                setupEditMode();
-
-                return;
-
-            }
-
-            if (stopDrag) {
-
-                const sd = stopDrag;
-
-                stopDrag = null;
-
-                if (sd.moved) {
-
-                    // Push to undo stack BEFORE making changes
-
-                    S.undoStack.push({
-
-                        editedMarkers: JSON.parse(JSON.stringify(S.editedMarkers)),
-
-                        selectedStop: S.selectedStop,
-
-                        editMode: S.editMode,
-
-                    });
-
-                    // Clear redo stack when a new action is performed
-
-                    S.redoStack = [];
-
-                    const cur = { ...(S.editedMarkers[sd.id] || {}) };
-
-                    S.editedMarkers[sd.id] = { ...cur, dx: sd.currentDx || 0, dy: sd.currentDy || 0 };
-
-                    saveEditedState();
-
-                    render();
-
-                    return;
-
-                }
-
-                // click without drag in edit mode -> select stop & show marker panel
-
-                if (S.editMode) {
-
-                    S.selectedStop = sd.id;
-
-                    addMarkerTypePanel(sd.id);
-
-                    setupEditMode();
-
-                }
-
-                return;
-
-            }
-
-            const wasDrag = drag;
-
-            drag = null;
-
-            if (!wasDrag) return;
-
-            if (wasDrag.moved) return;
-
-            if (S.editMode) return; // in edit mode, don't toggle highlight on click
-
-            const g = e.target.closest?.('[data-node-key]');
-
-            if (g) {
-
-                const key = g.getAttribute('data-node-key');
-
-                S.selectedNodeKey = key;
-
-                const cur = S.manual[key] || {};
-
-                toggleManual(key, { highlight: !cur.highlight });
-
-                render();
-
-            }
-
-        });
-
-        preview.addEventListener('wheel', (e) => {
-
-            if (!S.view || !S.lastResult) return;
-
-            e.preventDefault();
-
-            const svg = preview.querySelector('svg');
-
-            if (!svg) return;
-
-            const rect = svg.getBoundingClientRect();
-
-            const fx = (e.clientX - rect.left) / Math.max(1, rect.width);
-
-            const fy = (e.clientY - rect.top) / Math.max(1, rect.height);
-
-            const cx = S.view.x + fx * S.view.w;
-
-            const cy = S.view.y + fy * S.view.h;
-
-            const factor = e.deltaY < 0 ? 0.85 : 1.18;
-
-            const nw = clamp(S.view.w * factor, 60, S.lastResult.bounds.width * 2);
-
-            const nh = nw * (S.view.h / Math.max(1, S.view.w));
-
-            S.view = {
-
-                x: cx - fx * nw, y: cy - fy * nh, w: nw, h: nh,
-
-            };
-
-            applyView();
-
-        }, { passive: false });
-
+        return null;
     }
 
+    function wirePanZoom(host, getView, setView, apply, boundsOf) {
+        if (!host) return;
+        let drag = null;
+        host.addEventListener('pointerdown', (e) => {
+            if (e.target.closest?.('.scheme-stop, .metro-stop, .scheme-edit-control')) return;
+            const p = svgPointFromEvent(host, e);
+            if (!p) return;
+            const v = getView();
+            drag = { start: p, view: v ? { ...v } : null, moved: false };
+            try { host.setPointerCapture?.(e.pointerId); } catch (err) { /* synthetic / unavailable */ }
+        });
+        host.addEventListener('pointermove', (e) => {
+            if (!drag || !drag.view) return;
+            const v = getView();
+            if (!v) return;
+            const p = svgPointFromEvent(host, e);
+            if (!p) return;
+            if (Math.hypot(p.x - drag.start.x, p.y - drag.start.y) > 3) drag.moved = true;
+            if (drag.moved) {
+                setView({ ...v, x: drag.view.x - (p.x - drag.start.x), y: drag.view.y - (p.y - drag.start.y) });
+                apply();
+            }
+        });
+        host.addEventListener('pointerup', () => { drag = null; });
+        host.addEventListener('pointercancel', () => { drag = null; });
+        host.addEventListener('wheel', (e) => {
+            const v = getView();
+            const bounds = boundsOf && boundsOf();
+            if (!v || !bounds) return;
+            e.preventDefault();
+            const svg = host.querySelector('svg');
+            if (!svg) return;
+            const rect = svg.getBoundingClientRect();
+            const fx = (e.clientX - rect.left) / Math.max(1, rect.width);
+            const fy = (e.clientY - rect.top) / Math.max(1, rect.height);
+            const cx = v.x + fx * v.w;
+            const cy = v.y + fy * v.h;
+            const factor = e.deltaY < 0 ? 0.85 : 1.18;
+            const nw = clamp(v.w * factor, 60, bounds.width * 2);
+            const nh = nw * (v.h / Math.max(1, v.w));
+            setView({ x: cx - fx * nw, y: cy - fy * nh, w: nw, h: nh });
+            apply();
+        }, { passive: false });
+    }
+
+    // Build preview: pan, zoom and click-for-manual-highlight. It stays the autogenerated canvas.
+    if (preview) {
+        wirePanZoom(preview, () => S.view, (v) => { S.view = v; }, applyView, () => (S.lastResult && S.lastResult.bounds) || null);
+        preview.addEventListener('click', (e) => {
+            const g = e.target.closest?.('[data-node-key]');
+            if (!g || !preview.contains(g)) return;
+            const key = g.getAttribute('data-node-key');
+            if (!key) return;
+            S.selectedNodeKey = key;
+            const cur = S.manual[key] || {};
+            toggleManual(key, { highlight: !cur.highlight });
+            render();
+        });
+    }
+
+    // Editor canvas: an independent canvas with its own viewBox and edit interactions.
+    const editorCanvas = document.getElementById('schemeEditCanvas');
+    if (editorCanvas) {
+        let editorDrag = null;
+        let stopDrag = null;
+        const editorSvg = () => editorCanvas.querySelector('svg');
+        wirePanZoom(editorCanvas, () => S.editorView, (v) => { S.editorView = v; }, applyEditorView, () => S.editorBounds || null);
+
+        editorCanvas.addEventListener('pointerdown', (e) => {
+            const el = e.target.closest?.('.scheme-stop, .metro-stop');
+            const key = el?.getAttribute('data-node-key') || el?.getAttribute('data-stop-id');
+            const p = svgPointFromEvent(editorCanvas, e);
+            if (!p) return;
+            if (el && key && editorCanvas.contains(el)) {
+                // Ctrl+click (or Cmd+click) sets/clears the persistent anchor stop.
+                if (e.ctrlKey || e.metaKey) {
+                    setSchemeAnchor(S.anchorStopId === key ? null : key);
+                    selectSchemeStop(key);
+                    e.preventDefault(); e.stopPropagation();
+                    return;
+                }
+                if (S.anchorStopId === key) {
+                    // The anchor stays fixed; a click selects it but never drags it.
+                    selectSchemeStop(key);
+                    e.preventDefault(); e.stopPropagation();
+                    return;
+                }
+                selectSchemeStop(key);
+                const root = editorSvg();
+                if (!root) return;
+                const positions = [];
+                const seen = new Set();
+                for (const m of markerPositions(root)) {
+                    if (seen.has(m.key)) continue;
+                    seen.add(m.key);
+                    positions.push(m);
+                }
+                const anchor = S.anchorStopId;
+                const groupKeys = anchor ? positions.filter((m) => m.key !== anchor) : positions.filter((m) => m.key === key);
+                const draggedBase = (positions.find((m) => m.key === key) || {}).base || markerBaseCenter(el);
+                const draggedPrev = (S.editedMarkers || {})[key] || {};
+                stopDrag = {
+                    key, el, base: draggedBase, start: p,
+                    group: groupKeys.map((m) => {
+                        const cur = (S.editedMarkers || {})[m.key] || {};
+                        return { key: m.key, prevDx: Number(cur.dx) || 0, prevDy: Number(cur.dy) || 0 };
+                    }),
+                    prevDx: Number(draggedPrev.dx) || 0, prevDy: Number(draggedPrev.dy) || 0,
+                    moveDx: 0, moveDy: 0, moved: false,
+                };
+                try { editorCanvas.setPointerCapture?.(e.pointerId); } catch (err) { /* synthetic / unavailable */ }
+                e.preventDefault(); e.stopPropagation();
+                return;
+            }
+            editorDrag = { start: p, view: S.editorView ? { ...S.editorView } : null, moved: false };
+            try { editorCanvas.setPointerCapture?.(e.pointerId); } catch (err) { /* synthetic / unavailable */ }
+        });
+
+        editorCanvas.addEventListener('pointermove', (e) => {
+            if (stopDrag) {
+                const p = svgPointFromEvent(editorCanvas, e);
+                if (!p) return;
+                const pointerDx = p.x - stopDrag.start.x;
+                const pointerDy = p.y - stopDrag.start.y;
+                if (Math.hypot(pointerDx, pointerDy) > 2) stopDrag.moved = true;
+                if (!stopDrag.moved) return;
+                const snapped = snapMarkerDelta(stopDrag.base.x, stopDrag.base.y, stopDrag.prevDx + pointerDx, stopDrag.prevDy + pointerDy);
+                const moveDx = snapped.dx - stopDrag.prevDx;
+                const moveDy = snapped.dy - stopDrag.prevDy;
+                if (moveDx === stopDrag.moveDx && moveDy === stopDrag.moveDy) return;
+                const root = editorSvg();
+                if (root) {
+                    for (const g of stopDrag.group) {
+                        const fromDx = g.prevDx + stopDrag.moveDx;
+                        const fromDy = g.prevDy + stopDrag.moveDy;
+                        const toDx = g.prevDx + moveDx;
+                        const toDy = g.prevDy + moveDy;
+                        if (fromDx !== toDx || fromDy !== toDy) {
+                            shiftStopLive(root, g.key, fromDx, fromDy, toDx, toDy);
+                        }
+                    }
+                }
+                stopDrag.moveDx = moveDx;
+                stopDrag.moveDy = moveDy;
+                return;
+            }
+            if (!editorDrag || !editorDrag.view || !S.editorView) return;
+            const p = svgPointFromEvent(editorCanvas, e);
+            if (!p) return;
+            if (Math.hypot(p.x - editorDrag.start.x, p.y - editorDrag.start.y) > 3) editorDrag.moved = true;
+            if (editorDrag.moved) {
+                S.editorView = { ...S.editorView, x: editorDrag.view.x - (p.x - editorDrag.start.x), y: editorDrag.view.y - (p.y - editorDrag.start.y) };
+                applyEditorView();
+            }
+        });
+
+        editorCanvas.addEventListener('pointerup', (e) => {
+            if (stopDrag) {
+                const sd = stopDrag;
+                stopDrag = null;
+                if (sd.moved) {
+                    pushEditHistory();
+                    for (const g of sd.group) {
+                        const cur = { ...((S.editedMarkers || {})[g.key] || {}) };
+                        const dx = g.prevDx + sd.moveDx;
+                        const dy = g.prevDy + sd.moveDy;
+                        if (dx || dy) { cur.dx = dx; cur.dy = dy; }
+                        else { delete cur.dx; delete cur.dy; }
+                        if (Object.keys(cur).length) S.editedMarkers[g.key] = cur;
+                        else delete S.editedMarkers[g.key];
+                    }
+                    saveCurrentEdits();
+                    renderEditorCanvas();
+                }
+                return;
+            }
+            const wasDrag = editorDrag;
+            editorDrag = null;
+            if (wasDrag && wasDrag.moved) return;
+            if (!e.target.closest?.('.scheme-stop, .metro-stop')) selectSchemeStop(null);
+        });
+        editorCanvas.addEventListener('pointercancel', () => { editorDrag = null; stopDrag = null; });
+    }
 }
+
 
 function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
 
 
-function setupEditMode() {
+const EDITS_STORAGE_KEY = 'schemeEdits.v2';
+let editsStore = null;
 
-    const editBtn = document.getElementById('editModeBtn');
-
-    if (editBtn) {
-
-        editBtn.textContent = S.editMode ? 'Exit Edit Mode' : 'Enter Edit Mode';
-
-        editBtn.title = S.editMode ? 'Exit manual edit mode' : 'Enter manual edit mode for stop markers';
-
-        editBtn.style.background = S.editMode ? '#ffc107' : '#e2e6ea';
-
+function normalizeStoreEntry(entry) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return { markers: {}, anchorStopId: null };
+    if (entry.markers && typeof entry.markers === 'object' && !Array.isArray(entry.markers)) {
+        return { markers: sanitizeMarkerEdits(entry.markers), anchorStopId: entry.anchorStopId ? String(entry.anchorStopId) : null };
     }
-
-    const preview = document.getElementById('schemePreview');
-
-    if (preview) {
-
-        preview.classList.toggle('edit-mode-active', S.editMode);
-
-    }
-
-    // Show marker type panel if a stop is selected
-
-    if (preview && S.selectedStop) addMarkerTypePanel(S.selectedStop);
-
+    // v1 stored a bare marker map.
+    return { markers: sanitizeMarkerEdits(entry), anchorStopId: null };
 }
 
-
-function addMarkerTypePanel(stopKey) {
-
-    let panel = document.getElementById('markerTypePanel');
-
-    if (!panel) {
-
-        panel = document.createElement('div');
-
-        panel.id = 'markerTypePanel';
-
-        panel.style.position = 'absolute';
-
-        panel.style.bottom = '20px';
-
-        panel.style.right = '20px';
-
-        panel.style.background = 'white';
-
-        panel.style.padding = '12px';
-
-        panel.style.border = '1px solid #dee2e6';
-
-        panel.style.borderRadius = '6px';
-
-        panel.style.boxShadow = '0 2px 8px rgba(0,0,0,0.15)';
-
-        panel.style.zIndex = '1000';
-
-        panel.innerHTML = '<h4 style="margin:0 0 8px; font-size:14px;">Marker Settings</h4>' +
-
-            '<div style="margin-bottom:8px;">' +
-
-            '<label style="display:block; margin-bottom:4px; font-size:12px;">Type:</label>' +
-
-            '<select id="markerTypeSelect" style="width:100%; padding:4px; font-size:12px;">' +
-
-            '<option value="dot">Dot</option>' +
-
-            '<option value="triangle">Triangle</option>' +
-
-            '<option value="square">Square</option>' +
-
-            '</select>' +
-
-            '</div>' +
-
-            '<div style="margin-bottom:8px;">' +
-
-            '<label style="display:block; margin-bottom:4px; font-size:12px;">Rotation:</label>' +
-
-            '<select id="markerRotationSelect" style="width:100%; padding:4px; font-size:12px;">' +
-
-            '<option value="0">0°</option>' +
-
-            '<option value="15">15°</option>' +
-
-            '<option value="30">30°</option>' +
-
-            '<option value="45">45°</option>' +
-
-            '<option value="90">90°</option>' +
-
-            '</select>' +
-
-            '</div>' +
-
-            '<div style="text-align:right; margin-top:12px;">' +
-
-            '<button id="applyMarkerBtn" style="margin-right:8px; padding:4px 8px; font-size:12px;">Apply</button>' +
-
-            '<button id="cancelMarkerBtn" style="padding:4px 8px; font-size:12px;">Cancel</button>' +
-
-            '</div>';
-
-        document.body.appendChild(panel);
-
-    } else {
-
-        panel.style.display = 'block';
-
+function readEditsStore() {
+    if (editsStore) return editsStore;
+    editsStore = {};
+    try {
+        const raw = localStorage.getItem(EDITS_STORAGE_KEY);
+        let parsed = raw ? JSON.parse(raw) : null;
+        if (!parsed) {
+            const legacy = localStorage.getItem('schemeEdits.v1');
+            parsed = legacy ? JSON.parse(legacy) : {};
+        }
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            for (const [k, v] of Object.entries(parsed)) editsStore[k] = normalizeStoreEntry(v);
+        }
+    } catch (e) {
+        console.warn('[schemes] Failed to load scheme edits:', e);
     }
-
-    const applyBtn = document.getElementById('applyMarkerBtn');
-
-    const cancelBtn = document.getElementById('cancelMarkerBtn');
-
-    if (applyBtn) applyBtn.onclick = () => {
-
-        if (!S.selectedStop) { panel.style.display = 'none'; return; }
-
-        const type = document.getElementById('markerTypeSelect')?.value || 'dot';
-
-        const rot = Number(document.getElementById('markerRotationSelect')?.value || 0);
-
-        // Push to undo stack BEFORE making changes
-
-        S.undoStack.push({
-
-            editedMarkers: JSON.parse(JSON.stringify(S.editedMarkers)),
-
-            selectedStop: S.selectedStop,
-
-            editMode: S.editMode,
-
-        });
-
-        // Clear redo stack when a new action is performed
-
-        S.redoStack = [];
-
-        const cur = { ...(S.editedMarkers[S.selectedStop] || {}) };
-
-        S.editedMarkers[S.selectedStop] = { ...cur, type, rotation: rot };
-
-        saveEditedState();
-
-        panel.style.display = 'none';
-
-        render();
-
-    };
-
-    if (cancelBtn) cancelBtn.onclick = () => { panel.style.display = 'none'; };
-
+    return editsStore;
 }
 
+function writeEditsStore() {
+    try { localStorage.setItem(EDITS_STORAGE_KEY, JSON.stringify(readEditsStore())); } catch (e) {
+        console.warn('[schemes] Failed to save scheme edits:', e);
+    }
+}
 
-function applyEditedMarkers() {
+function currentSchemeEditsKey() {
+    return schemeEditsKey({
+        mode: S.mode, thermoKey: S.thermoKey, collapse: S.collapse,
+        selMode: S.selMode, focalStopId: S.focalStopId, includeOpposite: S.includeOpposite,
+        firstNEnabled: S.firstNEnabled, firstN: S.firstN, checked: S.checked,
+    });
+}
 
+function switchSchemeEdits() {
+    const key = currentSchemeEditsKey();
+    if (S.editSchemeKey === key) return;
+    S.editSchemeKey = key;
+    const stored = normalizeStoreEntry(readEditsStore()[key]);
+    S.editedMarkers = JSON.parse(JSON.stringify(stored.markers || {}));
+    S.anchorStopId = stored.anchorStopId || null;
+    S.selectedStop = null;
+    S.editHistory = { undo: [], redo: [] };
+    S.editorView = null;
+}
+
+function saveCurrentEdits() {
+    const key = currentSchemeEditsKey();
+    const store = readEditsStore();
     const markers = S.editedMarkers || {};
+    if (Object.keys(markers).length || S.anchorStopId) {
+        store[key] = { markers: JSON.parse(JSON.stringify(markers)), anchorStopId: S.anchorStopId || null };
+    } else {
+        delete store[key];
+    }
+    writeEditsStore();
+}
 
-    if (!Object.keys(markers).length) return;
+function editHistorySnapshot() {
+    return {
+        editedMarkers: JSON.parse(JSON.stringify(S.editedMarkers || {})),
+        selectedStop: S.selectedStop,
+    };
+}
 
-    // Schematic (thermometer / geographic / metro local) stop groups.
+function pushEditHistory() {
+    if (!S.editHistory) S.editHistory = { undo: [], redo: [] };
+    S.editHistory.undo.push(editHistorySnapshot());
+    if (S.editHistory.undo.length > 100) S.editHistory.undo.shift();
+    S.editHistory.redo = [];
+}
 
-    document.querySelectorAll('#schemePreview g.scheme-stop').forEach((g) => {
+function restoreEditSnapshot(snap) {
+    S.editedMarkers = sanitizeMarkerEdits(snap && snap.editedMarkers ? JSON.parse(JSON.stringify(snap.editedMarkers)) : {});
+    S.selectedStop = snap && snap.selectedStop ? snap.selectedStop : null;
+    saveCurrentEdits();
+    renderEditorCanvas();
+}
 
-        const key = g.getAttribute('data-node-key');
+function undoEdit() {
+    const h = S.editHistory;
+    if (!h || !h.undo.length) return;
+    h.redo.push(editHistorySnapshot());
+    restoreEditSnapshot(h.undo.pop());
+}
 
-        const m = markers[key];
+function redoEdit() {
+    const h = S.editHistory;
+    if (!h || !h.redo.length) return;
+    h.undo.push(editHistorySnapshot());
+    restoreEditSnapshot(h.redo.pop());
+}
 
-        if (!m) return;
+function setSchemeAnchor(key) {
+    S.anchorStopId = key || null;
+    const root = document.querySelector('#schemeEditCanvas svg');
+    if (root) setAnchorMarker(root, S.anchorStopId);
+    saveCurrentEdits();
+    syncEditUi();
+    if (S.anchorStopId) setStatus('Anchor set. Drag another stop to move the whole scheme except the anchor.');
+    else setStatus('');
+}
 
-        const dx = Number(m.dx) || 0;
+function selectSchemeStop(key) {
+    S.selectedStop = key || null;
+    const root = document.querySelector('#schemeEditCanvas svg');
+    setSelectedMarker(root, S.selectedStop);
+    syncEditUi();
+}
 
-        const dy = Number(m.dy) || 0;
+function updateSelectedEdit(patch) {
+    const key = S.selectedStop;
+    if (!key) return;
+    pushEditHistory();
+    const cur = { ...((S.editedMarkers || {})[key] || {}) };
+    for (const [k, v] of Object.entries(patch || {})) {
+        if (v === null || v === undefined || v === '') delete cur[k];
+        else cur[k] = v;
+    }
+    if (Object.keys(cur).length) S.editedMarkers[key] = cur;
+    else delete S.editedMarkers[key];
+    saveCurrentEdits();
+    renderEditorCanvas();
+}
 
-        if (dx || dy) g.setAttribute('transform', `translate(${dx} ${dy})`);
+function resetSelectedEdit() {
+    const key = S.selectedStop;
+    if (!key || !(S.editedMarkers || {})[key]) return;
+    pushEditHistory();
+    delete S.editedMarkers[key];
+    saveCurrentEdits();
+    renderEditorCanvas();
+}
 
-        // Apply marker rotation to the shape elements inside the group.
+function resetAllEdits() {
+    if (!Object.keys(S.editedMarkers || {}).length) return;
+    pushEditHistory();
+    S.editedMarkers = {};
+    saveCurrentEdits();
+    renderEditorCanvas();
+}
 
-        if (m.rotation != null && Number.isFinite(Number(m.rotation))) {
+function applyEditorView() {
+    const svg = document.querySelector('#schemeEditCanvas svg');
+    if (!svg || !S.editorView) return;
+    svg.setAttribute('viewBox', `${S.editorView.x} ${S.editorView.y} ${S.editorView.w} ${S.editorView.h}`);
+}
 
-            const rot = Number(m.rotation);
+function finishEditorCanvas(root, bounds) {
+    S.editorBounds = bounds;
+    if (!S.editorView) S.editorView = { x: 0, y: 0, w: bounds.width, h: bounds.height };
+    applyEditorView();
+    applyEditsToSvg(root, S.editedMarkers || {});
+    setSelectedMarker(root, S.selectedStop);
+    setAnchorMarker(root, S.anchorStopId);
+}
 
-            for (const sh of g.querySelectorAll('circle, rect, polygon')) {
-
-                if (sh.classList.contains('shared-station-pill')) continue;
-
-                const cur = sh.getAttribute('transform') || '';
-
-                if (cur.includes('rotate(')) continue;
-
-                let cx = 0, cy = 0;
-
-                if (sh.tagName === 'circle') { cx = Number(sh.getAttribute('cx')) || 0; cy = Number(sh.getAttribute('cy')) || 0; }
-
-                else if (sh.tagName === 'rect') { cx = (Number(sh.getAttribute('x')) || 0) + (Number(sh.getAttribute('width')) || 0) / 2; cy = (Number(sh.getAttribute('y')) || 0) + (Number(sh.getAttribute('height')) || 0) / 2; }
-
-                else if (sh.tagName === 'polygon') {
-
-                    const pts = (sh.getAttribute('points') || '').trim().split(/\s+/).map((p) => p.split(',').map(Number));
-
-                    const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
-
-                    cx = xs.reduce((a,b)=>a+b,0)/xs.length; cy = ys.reduce((a,b)=>a+b,0)/ys.length;
-
-                }
-
-                sh.setAttribute('transform', `rotate(${rot} ${cx} ${cy})`);
-
+function renderEditorCanvas() {
+    if (S.activeSubview !== 'editor') { syncEditUi(); return; }
+    const host = document.getElementById('schemeEditCanvas');
+    if (!host) return;
+    switchSchemeEdits();
+    if (S.mode === 'metro' && S.selMode === 'routes') {
+        const curKey = metroCurrentKey();
+        if (S.metroGeojson && S.metroKey === curKey) {
+            const orderedGeojson = applyRouteOrderToGeojson(S.metroGeojson, S.routeOrder);
+            const rr = renderMetro(host, orderedGeojson, builderOptions({}));
+            if (rr) {
+                finishEditorCanvas(rr.svg, { width: rr.width, height: rr.height });
+                syncEditUi();
+                return;
             }
-
         }
-
-    });
-
-    document.querySelectorAll('#schemePreview text.scheme-label').forEach((t) => {
-
-        const key = t.getAttribute('data-node-key');
-
-        const m = markers[key];
-
-        if (!m) return;
-
-        const dx = Number(m.dx) || 0;
-
-        const dy = Number(m.dy) || 0;
-
-        if (!dx && !dy) return;
-
-        const x = Number(t.getAttribute('x')) || 0;
-
-        const y = Number(t.getAttribute('y')) || 0;
-
-        t.setAttribute('x', String(x + dx));
-
-        t.setAttribute('y', String(y + dy));
-
-    });
-
-    // Metro backend stop glyphs.
-
-    document.querySelectorAll('#schemePreview g.metro-stop').forEach((g) => {
-
-        const id = g.getAttribute('data-stop-id');
-
-        const m = markers[id];
-
-        if (!m) return;
-
-        const dx = Number(m.dx) || 0;
-
-        const dy = Number(m.dy) || 0;
-
-        if (!dx && !dy) return;
-
-        const match = (g.getAttribute('transform') || '').match(/translate\(([-\d.]+)[ ,]+([\-\d.]+)\)/);
-
-        const cx = match ? Number(match[1]) : 0;
-
-        const cy = match ? Number(match[2]) : 0;
-
-        g.setAttribute('transform', `translate(${cx + dx} ${cy + dy})`);
-
-    });
-
-}
-
-
-function loadEditedState() {
-
-    try {
-
-        const stored = localStorage.getItem('metroEditedScheme');
-
-        if (stored) {
-
-            const data = JSON.parse(stored);
-
-            S.editMode = data.editMode || false;
-
-            S.editedSvg = data.editedSvg || null;
-
-            S.selectedStop = data.selectedStop || null;
-
-            S.editedMarkers = data.editedMarkers || {};
-
+        if (S.metroError && S.metroKey === curKey) {
+            host.innerHTML = '<div class="scheme-note" style="padding:16px;">Metro layout failed. Return to Build and try again.</div>';
+            S.editorBounds = null;
+            syncEditUi();
+            return;
         }
-
-    } catch (e) {
-
-        console.warn('[schemes] Failed to load edited scheme:', e);
-
+        host.innerHTML = '<div class="metro-busy" style="position:static;"><div class="metro-busy-box"><span class="metro-spinner" aria-hidden="true"></span><span>Building Metro layout…</span></div></div>';
+        S.editorBounds = null;
+        if (!S.metroBusy) { S.metroBusy = true; void ensureMetroLayout(); }
+        syncEditUi();
+        return;
     }
-
+    const { result } = buildCurrent({ withBg: true });
+    if (!result) {
+        host.innerHTML = '<div class="scheme-note" style="padding:16px;">Select a route (thermometer) or check routes / pick a focal stop to build a scheme.</div>';
+        S.editorView = null;
+        S.editorBounds = null;
+        syncEditUi();
+        return;
+    }
+    host.innerHTML = result.svg;
+    const root = host.querySelector('svg');
+    if (root) finishEditorCanvas(root, result.bounds);
+    syncEditUi();
 }
 
-
-function saveEditedState() {
-
-    try {
-
-        const data = {
-
-            editMode: S.editMode,
-
-            editedSvg: S.editedSvg,
-
-            selectedStop: S.selectedStop,
-
-            editedMarkers: S.editedMarkers,
-
-        };
-
-        localStorage.setItem('metroEditedScheme', JSON.stringify(data));
-
-    } catch (e) {
-
-        console.warn('[schemes] Failed to save edited scheme:', e);
-
+function syncEditUi() {
+    const root = document.querySelector('#schemeEditCanvas svg');
+    const hist = S.editHistory || { undo: [], redo: [] };
+    const undoBtn = document.getElementById('schemeUndoBtn');
+    if (undoBtn) undoBtn.disabled = !hist.undo.length;
+    const redoBtn = document.getElementById('schemeRedoBtn');
+    if (redoBtn) redoBtn.disabled = !hist.redo.length;
+    const resetAllBtn = document.getElementById('schemeResetAllBtn');
+    if (resetAllBtn) resetAllBtn.disabled = !Object.keys(S.editedMarkers || {}).length;
+    const anchorEl = document.getElementById('schemeAnchorStatus');
+    if (anchorEl) {
+        anchorEl.textContent = S.anchorStopId
+            ? 'Anchor: ' + (markerDisplayName(root, S.anchorStopId) || S.anchorStopId) + ' (Ctrl+click to clear)'
+            : 'No anchor. Ctrl+click a stop to fix it.';
     }
-
+    const selInfo = document.getElementById('schemeEditSelectionText');
+    const fields = document.getElementById('schemeEditMarkerFields');
+    const resetStopBtn = document.getElementById('schemeResetStopBtn');
+    const key = S.selectedStop;
+    const edit = key ? ((S.editedMarkers || {})[key] || {}) : null;
+    if (!fields) return;
+    if (!key) {
+        fields.style.display = 'none';
+        if (selInfo) selInfo.textContent = 'Click a stop on the canvas to select it.';
+        return;
+    }
+    fields.style.display = 'flex';
+    if (selInfo) selInfo.textContent = markerDisplayName(root, key) || String(key);
+    const shapeSelect = document.getElementById('markerShapeSelect');
+    const shapeRow = document.getElementById('schemeEditShapeRow');
+    const shapeSupported = !markerIsMetro(root, key);
+    if (shapeRow) shapeRow.style.display = shapeSupported ? '' : 'none';
+    if (shapeSelect) {
+        shapeSelect.disabled = !shapeSupported;
+        shapeSelect.value = edit && edit.shape ? edit.shape : 'default';
+    }
+    const rotSelect = document.getElementById('markerRotationSelect');
+    if (rotSelect) rotSelect.value = String((edit && edit.rotation) || 0);
+    const offsetEl = document.getElementById('schemeEditOffsetText');
+    if (offsetEl) offsetEl.textContent = 'Offset: ' + Math.round(Number(edit && edit.dx) || 0) + ', ' + Math.round(Number(edit && edit.dy) || 0) + ' px';
+    if (resetStopBtn) resetStopBtn.disabled = !(edit && Object.keys(edit).length);
 }
 
-
+export function setSchemesSubview(view) {
+    const next = view === 'editor' ? 'editor' : 'build';
+    if (S.activeSubview === next) {
+        if (next === 'editor') renderEditorCanvas(); else syncEditUi();
+        return;
+    }
+    S.activeSubview = next;
+    if (next === 'editor') renderEditorCanvas();
+    else syncEditUi();
+}
 
 export function mountSchemesTab() {
 
@@ -2829,7 +2332,8 @@ export function mountSchemesTab() {
 
     renderStopOptions();
 
-    loadEditedState();
+    const activePanel = document.querySelector('#tabPanel-schemes .subview-panel.is-active');
+    S.activeSubview = activePanel && activePanel.dataset.subview === 'editor' ? 'editor' : 'build';
 
     syncVisibility();
 
@@ -2866,6 +2370,12 @@ function builderOptions(extra = {}) {
         showMarks: { ...S.showMarks },
 
         sheetSize: S.sheetSize,
+
+        lineSpacing: S.lineSpacing,
+
+        maxAggrDist: S.layoutOptions.maxAggrDist,
+
+        geoPen: S.layoutOptions.geoPen,
 
         manual: S.manual,
 
@@ -3031,9 +2541,11 @@ function buildCurrent({ withBg = true } = {}) {
 
 function setStatus(text, isError = false) {
 
-    const el = document.getElementById('schemeStatus');
+    for (const id of ['schemeStatus', 'schemeEditorStatus']) {
 
-    if (el) {
+        const el = document.getElementById(id);
+
+        if (!el) continue;
 
         el.textContent = text || '';
 
@@ -3162,25 +2674,6 @@ function controlsHtml() {
           <option value="A4">A4</option>
 
         </select></div>
-
-    <!-- Subview navigation: Build / Edit -->
-
-    <div style="display:flex; gap:4px; margin-top:4px; margin-bottom:8px; background:#f8f9fa; padding:6px; border-radius:6px;">
-      <button class="subview-btn is-active" data-subview="build" style="padding:4px 8px; font-size:11px; cursor:pointer;" ${S.editMode ? '' : 'background:#e2e6ea'}; aria-pressed="false">Build</button>
-      <button class="subview-btn" data-subview="edit" style="padding:4px 8px; font-size:11px; cursor:pointer;" ${S.editMode ? 'background:#e2e6ea' : ''}; aria-pressed="true">Edit</button>
-    </div>
-
-    <div id="schemeEditPanel" style="display:${S.editMode ? 'block' : 'none'}; background:#fff; padding:12px; border:1px solid #dee2e6; border-radius:6px; margin-top:8px; min-height:200px;">
-      <div style="margin-bottom:12px; display:flex; gap:8px; align-items:center;">
-        <button id="editModeBtn" style="padding:4px 8px; font-size:12px; cursor:pointer;" ${S.editMode ? 'background:#ffc107' : 'background:#e2e6ea'};>
-          ${S.editMode ? 'Exit Edit Mode' : 'Enter Edit Mode'}
-        </button>
-        <button id="schemeUndoBtn" style="padding:2px 6px; font-size:11px; cursor:pointer;" ${S.undoStack.length === 0 ? 'disabled' : ''}>Undo</button>
-        <button id="schemeRedoBtn" style="padding:2px 6px; font-size:11px; cursor:pointer;" ${S.redoStack.length === 0 ? 'disabled' : ''}>Redo</button>
-        <span style="color:#6c757d; font-size:11px;">Ctrl+click anchor stop to fix, drag moves others grid-snapped</span>
-      </div>
-      <div id="schemeEditContent" style="margin-top:12px;"></div>
-    </div>
 
       <div id="schemeLineSpacingRow" class="scheme-field" style="display:none;">
 

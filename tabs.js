@@ -72,6 +72,7 @@ export const SUBVIEWS = {
     stops: ['overview', 'schedules'],
     vehicles: ['models', 'fleet'],
     places: ['clusters', 'coverage'],
+    schemes: ['build', 'editor'],
     stats: ['pivot', 'report', 'demand', 'charts'],
     calibration: ['model', 'ridership', 'loads'],
     demandDistribution: ['timing', 'days']
@@ -4616,6 +4617,11 @@ function switchSubview(group, id) {
     if (group === 'stats' && _subviews[group] === 'demand') openDiagnosticsOnce();
     ensureTabData(false);
     syncActiveEditors(group, _subviews[group]);
+    if (group === 'schemes') {
+        import('./schemesTab.js')
+            .then((m) => { m.setSchemesSubview?.(_subviews.schemes); })
+            .catch((e) => console.error('Schemes view failed:', e));
+    }
 }
 
 function refreshStatsView() {

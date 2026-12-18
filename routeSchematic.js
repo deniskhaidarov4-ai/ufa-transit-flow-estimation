@@ -757,13 +757,14 @@ function routePillsSvg(n, routeKeys, list, pillH, fontPx) {
     const gap = 3;
     const total = widths.reduce((a, b) => a + b, 0) + gap * (entries.length - 1);
     let x = n.x - total / 2;
-    let s = '';
+    let s = `<g class="route-pills" data-node-key="${esc(n.key)}">`;
     entries.forEach((e, i) => {
         const w = widths[i];
         const text = String(e.name || '');
         s += `<g class="route-pill"><rect x="${num(x)}" y="${num(n.y + 14)}" width="${num(w)}" height="${num(pillH)}" rx="4" fill="${esc(e.color && String(e.color).startsWith('#') ? e.color : '#' + String(e.color || '0d6efd').replace(/^#/, ''))}"/><text x="${num(x + w / 2)}" y="${num(n.y + 14 + pillH * 0.72)}" text-anchor="middle" font-size="${num(fontPx)}" fill="#fff" font-weight="700">${esc(text)}</text></g>`;
         x += w + gap;
     });
+    s += '</g>';
     return s;
 }
 // An end stop of a multi-route scheme names the routes that finish there. The
@@ -794,7 +795,7 @@ function addEndPills(placements, nodes, list, o) {
         const left = p.anchor === 'start' ? p.x
             : p.anchor === 'end' ? p.x - textW - 5 - total
                 : p.x - textW / 2 - 5 - total;
-        let s = '<g class="route-pills">';
+        let s = `<g class="route-pills" data-node-key="${esc(p.key)}">`;
         let x = left;
         n.endRoutes.forEach((e, i) => {
             const w = widths[i];

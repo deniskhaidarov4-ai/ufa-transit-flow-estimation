@@ -783,6 +783,7 @@ export function renderMetro(container, geojson, options = {}) {
       text.setAttribute('y', lyStr);
       if (anchor !== 'start') text.setAttribute('text-anchor', anchor);
       text.setAttribute('class', 'metro-label');
+      text.setAttribute('data-stop-id', id);
       const rot = rm.rotation != null ? Number(rm.rotation) : Number(labelRotation);
       const weight = rm.highlight ? '700' : '';
       const style = 'font-family:' + fontFamily + '; font-size:' + fontSize + '; font-weight:' + fontBold + weight + ';';

@@ -12,6 +12,7 @@ const {
     dropSameNameNearEnds, METRO_MIN_STEP_PX, SEGMENT_CLEARANCE_PX,
 } = await import('../../routeSchematic.js');
 const { getMercatorY } = await import('../../geo.js');
+const { snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits } = await import('../../schemeEditor.js');
 
 let passed = 0;
 function check(name, fn) {
@@ -803,6 +804,34 @@ check('gated label layout: no label-label overlap, no foreign segment crossed, m
         assert.ok(!(r.x1 < 320 && r.x2 > 60 && r.y1 < 123 && r.y2 > 123),
             `label ${visible[i].key} is crossed by the foreign segment`);
     }
+});
+
+check('scheme editor: snapping aligns a stop center to the 8 px grid', () => {
+    const a = snapMarkerDelta(13, 7, 4, 5);
+    assert.deepEqual(a, { dx: 3, dy: 9 });
+    assert.equal((13 + a.dx) % 8, 0);
+    assert.equal((7 + a.dy) % 8, 0);
+    const b = snapMarkerDelta(16, 8, 5, -3);
+    assert.deepEqual(b, { dx: 8, dy: 0 });
+});
+
+check('scheme editor: edit identity is per scheme and sanitises stored values', () => {
+    const base = { mode: 'geographic', selMode: 'routes', checked: new Set(['op||1', 'op||2']) };
+    const k1 = schemeEditsKey(base);
+    const k2 = schemeEditsKey({ ...base, checked: new Set(['op||2', 'op||1']) });
+    const k3 = schemeEditsKey({ ...base, checked: new Set(['op||1']) });
+    assert.equal(k1, k2, 'route order in the set does not change identity');
+    assert.notEqual(k1, k3, 'checking another route is another scheme');
+    assert.notEqual(schemeEditsKey({ mode: 'thermometer', thermoKey: 'op||1', collapse: true }),
+        schemeEditsKey({ mode: 'thermometer', thermoKey: 'op||1', collapse: false }), 'thermometer identity includes collapse');
+    const clean = sanitizeMarkerEdits({
+        a: { dx: 8, dy: -4, shape: 'square', rotation: 405 },
+        b: { shape: 'nonsense', rotation: 'x' },
+        c: null,
+    });
+    assert.deepEqual(clean.a, { dx: 8, dy: -4, shape: 'square', rotation: 45 });
+    assert.equal(clean.b, undefined, 'invalid-only entries are dropped');
+    assert.equal(clean.c, undefined);
 });
 
 console.log(`\nschemes: ${passed} checks passed${process.exitCode ? ' (with failures above)' : ''}`);

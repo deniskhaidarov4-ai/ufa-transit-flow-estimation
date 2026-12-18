@@ -618,11 +618,69 @@
             </section>
 
             <section id="tabPanel-schemes" class="tab-panel" data-tab="schemes" role="tabpanel" aria-labelledby="tabBtn-schemes" aria-hidden="true">
-                <div class="schemes-layout">
-                    <div id="schemeControls" class="schemes-controls"><div class="view-note">Open Schemes to build a route scheme.</div></div>
-                    <div class="schemes-main">
-                        <div id="schemePreview" class="scheme-preview"></div>
-                        <div id="schemeStopList" class="scheme-stop-list"></div>
+                <div class="schemes-subview-shell">
+                    <nav class="subview-nav" data-subview-group="schemes" aria-label="Schemes view">
+                        <button class="subview-btn is-active" data-subview="build" role="tab" aria-selected="true">Build</button>
+                        <button class="subview-btn" data-subview="editor" role="tab" aria-selected="false">Editor</button>
+                    </nav>
+                    <div class="subview-panel is-active" data-subview="build" role="tabpanel" aria-label="Build scheme">
+                        <div class="schemes-layout">
+                            <div id="schemeControls" class="schemes-controls"><div class="view-note">Open Schemes to build a route scheme.</div></div>
+                            <div class="schemes-main">
+                                <div id="schemePreview" class="scheme-preview"></div>
+                                <div id="schemeStopList" class="scheme-stop-list"></div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="subview-panel" data-subview="editor" role="tabpanel" aria-label="Scheme editor" aria-hidden="true">
+                        <div class="scheme-editor-layout">
+                            <aside id="schemeEditorControls" class="scheme-editor-controls">
+                                <div class="scheme-field"><span class="scheme-field-label">Scheme editor</span>
+                                    <div class="scheme-note">A separate canvas. It starts from the current scheme and keeps your edits per scheme.</div>
+                                </div>
+                                <div class="scheme-edit-row">
+                                    <button type="button" class="scenario-btn" id="schemeUndoBtn" title="Undo the last edit">Undo</button>
+                                    <button type="button" class="scenario-btn" id="schemeRedoBtn" title="Redo the last undone edit">Redo</button>
+                                    <button type="button" class="scenario-btn" id="schemeResetAllBtn" title="Remove all edits in this scheme">Reset all</button>
+                                </div>
+                                <div class="scheme-edit-row">
+                                    <button type="button" class="scenario-btn is-primary" id="schemeEditorDownloadSvg">Download .svg</button>
+                                    <button type="button" class="scenario-btn" id="schemeEditorDownloadPng">Download .png</button>
+                                </div>
+                                <div id="schemeAnchorStatus" class="scheme-note">No anchor. Ctrl+click a stop to fix it.</div>
+                                <div id="schemeEditSelectionText" class="scheme-note">Click a stop on the canvas to select it.</div>
+                                <div id="schemeEditMarkerFields" style="display:none; flex-direction:column; gap:6px;">
+                                    <div id="schemeEditShapeRow" class="scheme-field"><span class="scheme-field-label">Marker shape</span>
+                                        <select id="markerShapeSelect" aria-label="Marker shape">
+                                            <option value="default">Default</option>
+                                            <option value="dot">Dot</option>
+                                            <option value="square">Square</option>
+                                            <option value="triangle">Triangle</option>
+                                        </select>
+                                    </div>
+                                    <div class="scheme-field"><span class="scheme-field-label">Marker rotation</span>
+                                        <select id="markerRotationSelect" aria-label="Marker rotation">
+                                            <option value="0">0°</option>
+                                            <option value="15">15°</option>
+                                            <option value="30">30°</option>
+                                            <option value="45">45°</option>
+                                            <option value="90">90°</option>
+                                            <option value="180">180°</option>
+                                            <option value="270">270°</option>
+                                        </select>
+                                    </div>
+                                    <div id="schemeEditOffsetText" class="scheme-note"></div>
+                                    <div class="scheme-edit-row">
+                                        <button type="button" class="scenario-btn" id="schemeResetStopBtn">Reset this stop</button>
+                                    </div>
+                                </div>
+                                <div class="scheme-note">Drag a stop to move it on an 8 px grid. Ctrl+click a stop to set an anchor. Drag another stop to move every stop except the anchor; the anchor stays fixed. Ctrl+click the anchor again to clear it. Route lines, labels and pills follow the stops.</div>
+                                <div id="schemeEditorStatus" class="scheme-note"></div>
+                            </aside>
+                            <div class="scheme-editor-stage">
+                                <div id="schemeEditCanvas" class="scheme-preview scheme-edit-canvas"></div>
+                            </div>
+                        </div>
                     </div>
                 </div>
             </section>
