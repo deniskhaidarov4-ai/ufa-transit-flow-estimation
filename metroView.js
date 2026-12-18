@@ -653,16 +653,21 @@ export function renderMetro(container, geojson, options = {}) {
     let slotAxis = 0;
     let slotCount = 0;
     if (waypoint) {
+      // Waypoints are geometry handles, not scheme symbols. In the editor they
+      // are drawn as a translucent highlight only, and exports strip them.
       glyph = document.createElementNS(SVG_NS, 'circle');
       glyph.setAttribute('cx', coord.x.toFixed(2));
       glyph.setAttribute('cy', coord.y.toFixed(2));
-      glyph.setAttribute('r', '4');
-      glyph.setAttribute('fill', '#ffffff');
-      glyph.setAttribute('stroke', '#495057');
-      glyph.setAttribute('stroke-width', '1.8');
+      glyph.setAttribute('r', '5.5');
+      glyph.setAttribute('fill', 'rgba(13,110,253,0.16)');
+      glyph.setAttribute('stroke', '#0d6efd');
+      glyph.setAttribute('stroke-width', '1.5');
+      glyph.setAttribute('stroke-dasharray', '2.5 2');
       glyph.classList.add('metro-stop');
       glyph.classList.add('metro-waypoint');
+      glyph.classList.add('scheme-editor-only');
       glyph.setAttribute('data-waypoint', '1');
+      glyph.setAttribute('data-editor-only', '1');
     } else {
       const items = stopDotItems(p, id);
       const capsule = capsuleLayouts.get(pt);

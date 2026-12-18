@@ -849,6 +849,8 @@ check('renderer: waypoints stay hidden in Build and show in the editor, joined t
     const w = shown.stops.get('W');
     assert.ok(w, 'editor view shows the waypoint');
     assert.ok(hasClass(w.glyph, 'metro-waypoint'), 'waypoint has its own style class');
+    assert.ok(hasClass(w.glyph, 'scheme-editor-only'), 'waypoint is an editor highlight only');
+    assert.notEqual(w.glyph.getAttribute('fill'), '#ffffff', 'waypoint is a highlight, not a scheme symbol');
     assert.equal(w.glyph.getAttribute('data-stop-id'), 'W', 'waypoint can be selected by its stop id');
     assert.ok(Number(w.glyph.getAttribute('r')) >= 3.5, 'waypoint is large enough to click');
     const wx = Number(w.glyph.getAttribute('cx'));

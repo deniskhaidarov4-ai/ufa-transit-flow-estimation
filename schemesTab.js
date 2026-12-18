@@ -52,6 +52,7 @@ import {
 import {
     buildChainGraph, findChainPath, defaultChainBorders, chainKeyOf, chainRoutes,
     nodeBaseOrder, nodeRouteIds, mergeNodeOrder, applyNodeOrdersToGeojson,
+    migrateChainOrdersToNodeOrders,
 } from './routeOrder.js';
 
 
@@ -443,6 +444,7 @@ function populateRouteOrderList() {
     }
 
     const graph = S.metroGeojson ? buildChainGraph(S.metroGeojson) : null;
+    if (graph) migrateLegacyChainOrders(currentSchemeEditsKey(), graph);
     if (!graph) {
         renderSavedChainList(null);
         showEmpty('Build a Metro layout to choose a chain of segments between capsules.');
@@ -1351,6 +1353,9 @@ function metroSvgExport() {
 
     const svg = out.svg.cloneNode(true);
 
+    // Waypoint handles and other editor-only marks never belong in a download.
+    for (const node of svg.querySelectorAll('.metro-waypoint, .scheme-editor-only, .scheme-anchor, .scheme-selected, .scheme-drag-guide, #schemeEditGrid')) node.remove();
+
     svg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
 
     svg.setAttribute('width', String(out.width));
@@ -1368,6 +1373,7 @@ function exportSvgMarkup(svgText) {
         const doc = new DOMParser().parseFromString(svgText, 'image/svg+xml');
         const root = doc.documentElement;
         if (root && root.nodeName.toLowerCase() !== 'parsererror') {
+            for (const node of root.querySelectorAll('.metro-waypoint, .scheme-editor-only, .scheme-anchor, .scheme-selected, .scheme-drag-guide, #schemeEditGrid')) node.remove();
             applyEditsToSvg(root, S.editedMarkers);
             return new XMLSerializer().serializeToString(root);
         }
@@ -2420,6 +2426,7 @@ function writeEditsStore() {
 }
 
 const NODE_ORDERS_KEY = 'schemeNodeOrders.v1';
+const LEGACY_CHAIN_ORDERS_KEY = 'schemeChainOrders.v1';
 let nodeOrdersStore = null;
 
 function readNodeOrdersStore() {
@@ -2453,6 +2460,60 @@ function readSchemeNodeOrderEntry(key) {
     const active = raw && raw.active && raw.active.start && raw.active.end
         ? { start: String(raw.active.start), end: String(raw.active.end) } : null;
     return { orders, active };
+}
+
+function readLegacyChainEntry(key) {
+    try {
+        const parsed = JSON.parse(localStorage.getItem(LEGACY_CHAIN_ORDERS_KEY) || '{}');
+        const raw = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed[key] : null;
+        if (!raw || !raw.chains || typeof raw.chains !== 'object' || Array.isArray(raw.chains)) return null;
+        const active = raw.active && raw.active.start && raw.active.end
+            ? { start: String(raw.active.start), end: String(raw.active.end) } : null;
+        return { chains: raw.chains, active };
+    } catch (e) {
+        return null;
+    }
+}
+
+function removeLegacyChainEntry(key) {
+    try {
+        const parsed = JSON.parse(localStorage.getItem(LEGACY_CHAIN_ORDERS_KEY) || '{}');
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !Object.prototype.hasOwnProperty.call(parsed, key)) return;
+        delete parsed[key];
+        if (Object.keys(parsed).length) localStorage.setItem(LEGACY_CHAIN_ORDERS_KEY, JSON.stringify(parsed));
+        else localStorage.removeItem(LEGACY_CHAIN_ORDERS_KEY);
+    } catch (e) {
+        console.warn('[schemes] Failed to remove legacy chain orders:', e);
+    }
+}
+
+// Upgrade a scheme's old per-chain orders into per-node marker orders once the
+// Metro layout is available. The legacy entry is removed so a later reset does
+// not bring old orders back.
+function migrateLegacyChainOrders(key, graph = null) {
+    if (!key) return false;
+    const all = readNodeOrdersStore();
+    if (all[key]) {
+        removeLegacyChainEntry(key);
+        return false;
+    }
+    const legacy = readLegacyChainEntry(key);
+    if (!legacy) return false;
+    const g = graph || (S.metroGeojson && S.metroKey === metroCurrentKey() ? buildChainGraph(S.metroGeojson) : null);
+    if (!g) return false;
+    const orders = migrateChainOrdersToNodeOrders(legacy.chains, g, S.routeOrder || []);
+    const active = legacy.active && g.nodes.has(legacy.active.start) && g.nodes.has(legacy.active.end)
+        ? legacy.active : null;
+    if (Object.keys(orders).length || active) {
+        all[key] = { orders, active };
+        writeNodeOrdersStore();
+    }
+    removeLegacyChainEntry(key);
+    if (S.editSchemeKey === key) {
+        S.nodeOrders = orders;
+        S.chainBorders = active;
+    }
+    return true;
 }
 
 function saveNodeOrders() {
@@ -2491,6 +2552,7 @@ function switchSchemeEdits() {
     S.nodeOrders = orderEntry.orders;
     S.chainBorders = orderEntry.active;
     S.activeChain = null;
+    migrateLegacyChainOrders(key);
 }
 
 function saveCurrentEdits() {

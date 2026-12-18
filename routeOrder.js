@@ -297,6 +297,35 @@ export function mergeNodeOrder(baseOrder, desired) {
     return out;
 }
 
+// Convert the legacy per-chain orders (schemeChainOrders.v1) into per-node
+// marker orders. Every stop on a chain path takes the chain's route order,
+// merged into its own base order so branch routes keep their slots.
+export function migrateChainOrdersToNodeOrders(chains, graph, baseOrder = []) {
+    const orders = {};
+    if (!graph || !chains || typeof chains !== 'object' || Array.isArray(chains)) return orders;
+    for (const entry of Object.values(chains)) {
+        if (!entry || !Array.isArray(entry.edgeIds) || !Array.isArray(entry.order)) continue;
+        const order = entry.order.map(String).filter(Boolean);
+        if (order.length < 2) continue;
+        const nodeIds = new Set();
+        if (entry.start) nodeIds.add(String(entry.start));
+        if (entry.end) nodeIds.add(String(entry.end));
+        for (const edgeId of entry.edgeIds) {
+            const edge = graph.edges && graph.edges.get(String(edgeId));
+            if (!edge) continue;
+            nodeIds.add(edge.from);
+            nodeIds.add(edge.to);
+        }
+        for (const nodeId of nodeIds) {
+            if (!graph.nodes || !graph.nodes.has(nodeId)) continue;
+            const base = nodeBaseOrder(graph, nodeId, baseOrder);
+            const merged = mergeNodeOrder(base, order);
+            if (merged.length >= 2) orders[nodeId] = merged;
+        }
+    }
+    return orders;
+}
+
 // Store the marker render order on each stop node. Edges carry no order:
 // every route line attaches to the port of its own route marker at both ends.
 // Returns a new GeoJSON; the input is not modified.

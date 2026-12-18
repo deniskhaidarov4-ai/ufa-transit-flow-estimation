@@ -15,7 +15,7 @@ const { getMercatorY } = await import('../../geo.js');
 const { snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits, stopsBetweenMarkers, moveMarkerSlot, applyEditsToSvg } = await import('../../schemeEditor.js');
 const {
     buildChainGraph, findChainPath, defaultChainBorders, chainKeyOf, chainRoutes,
-    nodeBaseOrder, mergeNodeOrder, applyNodeOrdersToGeojson,
+    nodeBaseOrder, mergeNodeOrder, applyNodeOrdersToGeojson, migrateChainOrdersToNodeOrders,
 } = await import('../../routeOrder.js');
 
 let passed = 0;
@@ -924,6 +924,41 @@ check('node marker order: reorder is stored on stop nodes and persists to a neig
     assert.equal(firstEdge.properties.laneOrder, undefined, 'no per-segment order is stored');
     assert.equal(geojson.features[0].properties.markerOrder, undefined, 'input geojson is not changed');
     assert.deepEqual(mergeNodeOrder(['r1', 'r2', 'r3'], ['r2', 'r3', 'r1']), ['r2', 'r3', 'r1'], 'a branch route keeps its slot when chain routes move');
+});
+
+check('legacy chain orders migrate to the same per-node marker order', () => {
+    const lines = (...ids) => ids.map((id) => ({ id, label: id, color: '#0d6efd' }));
+    const pt = (id, routeIds = ['r1', 'r2']) => ({
+        type: 'Feature', geometry: { type: 'Point', coordinates: [0, 0] },
+        properties: { station_id: id, station_label: id, routeIds },
+    });
+    const edge = (from, to, ids = ['r1', 'r2']) => ({
+        type: 'Feature', geometry: { type: 'LineString', coordinates: [[0, 0], [1, 1]] },
+        properties: { id: `seg_${from}__${to}`, from, to, lines: lines(...ids) },
+    });
+    const geojson = {
+        type: 'FeatureCollection',
+        features: [
+            pt('C1'), pt('P1'), pt('C2', ['r1', 'r2', 'r3']), pt('C3'),
+            edge('C1', 'P1'), edge('P1', 'C2'), edge('C2', 'C3', ['r1', 'r3']),
+        ],
+    };
+    const graph = buildChainGraph(geojson);
+    const chains = {
+        'C1~C2|seg_C1__P1,seg_P1__C2': {
+            start: 'C1', end: 'C2',
+            edgeIds: ['seg_C1__P1', 'seg_P1__C2'], order: ['r2', 'r1'],
+        },
+    };
+    const orders = migrateChainOrdersToNodeOrders(chains, graph, ['r1', 'r2', 'r3']);
+    assert.deepEqual(orders.C1, ['r2', 'r1'], 'the chain start stores the new marker order');
+    assert.deepEqual(orders.P1, ['r2', 'r1'], 'an inner stop stores the new marker order');
+    assert.deepEqual(orders.C2, ['r2', 'r1', 'r3'], 'a branch route keeps its slot');
+    assert.equal(orders.C3, undefined, 'a stop outside the chain is not written');
+    const ordered = applyNodeOrdersToGeojson(geojson, ['r1', 'r2', 'r3'], orders);
+    const pointOrder = (id) => ordered.features.find((f) => f.geometry.type === 'Point' && f.properties.station_id === id).properties.markerOrder;
+    assert.deepEqual(pointOrder('P1'), ['r2', 'r1'], 'migrated order reaches the rendered stop nodes');
+    assert.deepEqual(migrateChainOrdersToNodeOrders(null, graph, []), {}, 'missing legacy data migrates to nothing');
 });
 
 check('anchor drag: only stops between the anchor and the dragged stop move', () => {
