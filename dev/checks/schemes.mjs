@@ -12,9 +12,10 @@ const {
     dropSameNameNearEnds, METRO_MIN_STEP_PX, SEGMENT_CLEARANCE_PX,
 } = await import('../../routeSchematic.js');
 const { getMercatorY } = await import('../../geo.js');
-const { snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits } = await import('../../schemeEditor.js');
+const { snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits, stopsBetweenMarkers, moveMarkerSlot, applyEditsToSvg } = await import('../../schemeEditor.js');
 const {
-    buildChainGraph, findChainPath, defaultChainBorders, chainKeyOf, chainRoutes, applyRouteOrderToGeojson,
+    buildChainGraph, findChainPath, defaultChainBorders, chainKeyOf, chainRoutes,
+    nodeBaseOrder, mergeNodeOrder, applyNodeOrdersToGeojson,
 } = await import('../../routeOrder.js');
 
 let passed = 0;
@@ -831,10 +832,16 @@ check('scheme editor: edit identity is per scheme and sanitises stored values', 
         a: { dx: 8, dy: -4, shape: 'square', rotation: 405 },
         b: { shape: 'nonsense', rotation: 'x' },
         c: null,
+        d: { rotation: 0 },
+        e: { markerSlots: { R1: 2.4, R2: 'bad', '': 3 } },
     });
     assert.deepEqual(clean.a, { dx: 8, dy: -4, shape: 'square', rotation: 45 });
     assert.equal(clean.b, undefined, 'invalid-only entries are dropped');
     assert.equal(clean.c, undefined);
+    assert.deepEqual(clean.d, { rotation: 0 }, 'an explicit zero rotation override is kept');
+    assert.deepEqual(clean.e, { markerSlots: { R1: 2 } }, 'marker slots keep finite integer routes only');
+    assert.deepEqual(moveMarkerSlot({ R1: 0, R2: 1, R3: 2 }, 'R1', 2), { R1: 2, R2: 1, R3: 0 }, 'dropping on an occupied slot swaps the markers');
+    assert.deepEqual(moveMarkerSlot({ R1: 0, R2: 1 }, 'R1', 3), { R1: 3, R2: 1 }, 'dropping on an empty slot leaves a gap');
 });
 
 check('route order: chain borders are capsules around a parallel corridor', () => {
@@ -876,41 +883,109 @@ check('route order: chain borders are capsules around a parallel corridor', () =
     assert.deepEqual(chainRoutes(graph, forward.edgeIds, ['r2', 'r1']), ['r2', 'r1']);
 });
 
-check('route order: a chain reorder changes only its own segments', () => {
+check('node marker order: reorder is stored on stop nodes and persists to a neighboring chain', () => {
     const lines = (...ids) => ids.map((id) => ({ id, label: id, color: '#0d6efd' }));
-    const edge = (from, to, ids) => ({
+    const pt = (id) => ({
+        type: 'Feature', geometry: { type: 'Point', coordinates: [0, 0] },
+        properties: { station_id: id, station_label: id, routeIds: ['r1', 'r2'] },
+    });
+    const edge = (from, to) => ({
         type: 'Feature', geometry: { type: 'LineString', coordinates: [[0, 0], [1, 1]] },
-        properties: { id: `seg_${from}__${to}`, from, to, lines: lines(...ids) },
+        properties: { id: `seg_${from}__${to}`, from, to, lines: lines('r1', 'r2') },
     });
     const geojson = {
         type: 'FeatureCollection',
         features: [
-            edge('C1', 'P1', ['r1', 'r2']),
-            edge('P1', 'C2', ['r1', 'r2']),
-            edge('X1', 'X2', ['r1', 'r2']),
+            pt('C1'), pt('P1'), pt('C2'), pt('P2'), pt('C3'),
+            edge('C1', 'P1'), edge('P1', 'C2'), edge('C2', 'P2'), edge('P2', 'C3'),
         ],
     };
-    const chainKey = chainKeyOf('C1', 'C2', ['seg_C1__P1', 'seg_P1__C2']);
-    const chains = {
-        [chainKey]: {
-            start: 'C1', end: 'C2',
-            edgeIds: ['seg_C1__P1', 'seg_P1__C2'],
-            order: ['r2', 'r1'],
+    const graph = buildChainGraph(geojson);
+    const base = ['r1', 'r2'];
+    const left = findChainPath(graph, 'C1', 'C2');
+    const right = findChainPath(graph, 'C2', 'C3');
+    const nodeOrders = {};
+    for (const nid of left.nodeIds) {
+        nodeOrders[nid] = mergeNodeOrder(nodeBaseOrder(graph, nid, base), ['r2', 'r1']);
+    }
+    assert.deepEqual(nodeOrders.C2, ['r2', 'r1'], 'the shared capsule stores the new marker order');
+    assert.deepEqual(nodeOrders.P1, ['r2', 'r1'], 'an inner stop stores the new marker order');
+    const savedOnNeighbor = right.nodeIds.map((nid) => nodeOrders[nid]).find(Boolean);
+    assert.deepEqual(savedOnNeighbor, ['r2', 'r1'], 'selecting the neighbor chain finds the saved marker order');
+
+    const ordered = applyNodeOrdersToGeojson(geojson, base, nodeOrders);
+    const pointOrder = (id) => ordered.features.find((f) => f.geometry.type === 'Point' && f.properties.station_id === id).properties.markerOrder;
+    assert.deepEqual(pointOrder('C1'), ['r2', 'r1']);
+    assert.deepEqual(pointOrder('P1'), ['r2', 'r1']);
+    assert.deepEqual(pointOrder('C2'), ['r2', 'r1']);
+    assert.deepEqual(pointOrder('C3'), ['r1', 'r2'], 'a stop outside the chain keeps the base order');
+    const firstEdge = ordered.features.find((f) => f.geometry.type === 'LineString' && f.properties.id === 'seg_C1__P1');
+    assert.deepEqual(firstEdge.properties.lines.map((l) => l.id), ['r1', 'r2'], 'edges are not reordered or given a lane order');
+    assert.equal(firstEdge.properties.laneOrder, undefined, 'no per-segment order is stored');
+    assert.equal(geojson.features[0].properties.markerOrder, undefined, 'input geojson is not changed');
+    assert.deepEqual(mergeNodeOrder(['r1', 'r2', 'r3'], ['r2', 'r3', 'r1']), ['r2', 'r3', 'r1'], 'a branch route keeps its slot when chain routes move');
+});
+
+check('anchor drag: only stops between the anchor and the dragged stop move', () => {
+    const marker = (id, x, y) => ({
+        tagName: 'circle',
+        attrs: { 'data-stop-id': id, cx: String(x), cy: String(y) },
+        classList: { contains: (name) => name === 'metro-stop' },
+        getAttribute(key) { return this.attrs[key] ?? null; },
+    });
+    const edge = (from, to) => ({
+        tagName: 'polyline',
+        attrs: { 'data-from': from, 'data-to': to },
+        getAttribute(key) { return this.attrs[key] ?? null; },
+    });
+    const root = (markers, edges) => ({
+        querySelectorAll(selector) {
+            if (selector.includes('.scheme-stop, .metro-stop')) return markers;
+            if (selector === 'polyline.metro-edge') return edges;
+            return [];
         },
+        querySelector() { return null; },
+    });
+    const markers = [marker('C1', 0, 0), marker('P1', 80, 0), marker('C2', 160, 0), marker('C3', 240, 0)];
+    const edges = [edge('C1', 'P1'), edge('P1', 'C2'), edge('C2', 'C3')];
+    const chain = root(markers, edges);
+    assert.deepEqual(stopsBetweenMarkers(chain, 'C1', 'C2'), ['P1', 'C2'], 'anchor at the start moves the stops up to the dragged stop');
+    assert.deepEqual(stopsBetweenMarkers(chain, 'C2', 'C1'), ['P1', 'C1'], 'anchor at the far end moves the stops back to the dragged stop');
+    assert.deepEqual(stopsBetweenMarkers(chain, 'C2', 'C3'), ['C3'], 'a stop next to the anchor moves alone');
+    assert.deepEqual(stopsBetweenMarkers(root(markers, []), 'C1', 'C2'), ['P1', 'C2'], 'marker order is the fallback without usable lines');
+
+    const branched = root(
+        [marker('C1', 0, 0), marker('B', 80, 0), marker('C2', 160, 0), marker('D', 80, 80)],
+        [edge('C1', 'B'), edge('B', 'C2'), edge('B', 'D')],
+    );
+    assert.deepEqual(stopsBetweenMarkers(branched, 'D', 'C1'), ['B', 'C1'], 'a branch off the path stays put');
+    assert.deepEqual(stopsBetweenMarkers(branched, 'C1', 'D'), ['B', 'D'], 'the path to a branch stop includes only that branch');
+});
+
+check('scheme editor: moving a waypoint moves its marker and connected edges', () => {
+    const fakeNode = (tag, attrs = {}, classes = []) => ({
+        tagName: tag,
+        attrs: { ...attrs },
+        classList: { contains: (name) => classes.includes(name) },
+        getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+        setAttribute(k, v) { this.attrs[k] = String(v); },
+    });
+    const waypoint = fakeNode('circle', { 'data-stop-id': 'W', cx: '10', cy: '20', r: '4' }, ['metro-stop', 'metro-waypoint']);
+    const edgeA = fakeNode('polyline', { points: '0,0 10,20', 'data-from': 'A', 'data-to': 'W' }, ['metro-edge']);
+    const edgeB = fakeNode('polyline', { points: '10,20 30,20', 'data-from': 'W', 'data-to': 'B' }, ['metro-edge']);
+    const root = {
+        querySelectorAll(sel) {
+            if (sel === '.scheme-stop, .metro-stop') return [waypoint];
+            if (sel === 'polyline.metro-edge') return [edgeA, edgeB];
+            return [];
+        },
+        querySelector() { return null; },
     };
-    const ordered = applyRouteOrderToGeojson(geojson, ['r1', 'r2'], chains);
-    const idsOf = (i) => ordered.features[i].properties.lines.map((l) => l.id);
-    assert.deepEqual(idsOf(0), ['r2', 'r1'], 'first edge of the chain is reordered');
-    assert.deepEqual(idsOf(1), ['r2', 'r1'], 'second edge of the chain is reordered');
-    assert.deepEqual(idsOf(2), ['r1', 'r2'], 'edge outside the chain keeps the base order');
-    assert.deepEqual(ordered.features[0].properties.laneOrder, ['r2', 'r1'], 'chain edge carries its lane order');
-    assert.deepEqual(ordered.features[1].properties.laneOrder, ['r2', 'r1'], 'every segment of the chain carries its lane order');
-    assert.equal(ordered.features[2].properties.laneOrder, undefined, 'edge outside the chain has no lane order');
-    assert.deepEqual(geojson.features[0].properties.lines.map((l) => l.id), ['r1', 'r2'], 'input geojson is not changed');
-    const activeOrdered = applyRouteOrderToGeojson(geojson, ['r1', 'r2'], chains, { activeChainKey: chainKey });
-    assert.equal(activeOrdered.features[0].properties.laneOrderActive, true, 'active chain edge is marked active');
-    assert.equal(activeOrdered.features[1].properties.laneOrderActive, true, 'all active chain edges are marked active');
-    assert.equal(activeOrdered.features[2].properties.laneOrderActive, undefined, 'outside edge is not marked active');
+    applyEditsToSvg(root, { W: { dx: 8, dy: -8 } });
+    assert.equal(waypoint.getAttribute('cx'), '18', 'waypoint marker moves by dx');
+    assert.equal(waypoint.getAttribute('cy'), '12', 'waypoint marker moves by dy');
+    assert.equal(edgeA.getAttribute('points'), '0,0 18,12', 'edge ending at the waypoint follows it');
+    assert.equal(edgeB.getAttribute('points'), '18,12 30,20', 'edge starting at the waypoint follows it');
 });
 
 console.log(`\nschemes: ${passed} checks passed${process.exitCode ? ' (with failures above)' : ''}`);

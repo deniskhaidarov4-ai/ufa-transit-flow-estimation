@@ -48,14 +48,17 @@ export function renderMetro(container, geojson, options = {}) {
   container.innerHTML = '';
   const features = (geojson && geojson.features) || [];
   const allPoints = features.filter((f) => f && f.geometry && f.geometry.type === 'Point');
+  // Waypoints are geometry connectors, not stops. Build hides them by default;
+  // the Schemes editor turns them on so they can be selected, moved and bent.
+  const showWaypoints = !!options.showWaypoints;
   // LOOM may add junction points that are not stops (empty station_id, pointer id).
   // Do not draw them as stops; real stops always carry a canonical id.
   const points = allPoints.filter((f) => {
     const p = f.properties || {};
-    if (p.waypoint) return false;
     const sid = String(p.station_id || '');
     const pid = String(p.id || '');
-    return !!(sid || /^cs_/.test(pid));
+    if (!sid && !/^cs_/.test(pid)) return false;
+    return p.waypoint ? showWaypoints : true;
   });
   const edges = features.filter((f) => f && f.geometry && f.geometry.type === 'LineString');
   if (points.length === 0) {
@@ -89,6 +92,9 @@ export function renderMetro(container, geojson, options = {}) {
     ? 100 : Number(options.lineSpacing);
   const lineSpacingPx = Number.isFinite(spacingRaw)
     ? (Math.max(0, Math.min(300, spacingRaw)) / 100) * 8 : 8;
+  // Marker slots keep an even, readable spacing even when shared lines are off.
+  const slotSpacingPx = lineSpacingPx > 0 ? lineSpacingPx : 8;
+  const markerSlots = options.markerSlots && typeof options.markerSlots === 'object' ? options.markerSlots : {};
 
   let minLon = Infinity, maxLon = -Infinity, minLat = Infinity, maxLat = -Infinity;
   const extend = (lon, lat) => {
@@ -209,81 +215,42 @@ export function renderMetro(container, geojson, options = {}) {
       for (const rid of ids) set.add(rid);
     }
   }
-  // Global route order: ensures routes maintain relative left/right position
-  // across all nodes, preventing crossings when routes diverge at different points.
-  const allRouteIds = new Set();
-  for (const set of nodeRouteSets.values()) {
-    for (const rid of set) allRouteIds.add(rid);
+  // Marker order is stored on each stop node. At each node the routes present
+  // there take evenly spaced, centred slots in that node order. Lines attach
+  // to the port of their own route marker, never to a slot position.
+  const nodeMarkerOrders = new Map();
+  for (const pt of points) {
+    const pp = pt.properties || {};
+    const sid = String(pp.station_id || pp.id || '');
+    if (!sid || !Array.isArray(pp.markerOrder)) continue;
+    nodeMarkerOrders.set(sid, pp.markerOrder.map(String).filter(Boolean));
   }
-  const globalSorted = [...allRouteIds].sort(compareRouteIds);
-  const globalIndex = new Map();
-  globalSorted.forEach((rid, i) => globalIndex.set(rid, i));
-
-  // Chain edges carry the local route order chosen in the Schemes editor.
-  // Reorder the lane slots at every node of that chain so the drawn line and
-  // the capsule marker move together with their route. When two chains meet
-  // at one capsule, the active chain wins; otherwise the base order wins, so
-  // the shared capsule always shows one stable order.
-  const nodeLaneCandidates = new Map();
-  for (const edge of edges) {
-    const p = edge.properties || {};
-    if (!Array.isArray(p.laneOrder)) continue;
-    const seq = p.laneOrder.map(String).filter(Boolean);
-    if (seq.length < 2) continue;
-    const candidate = { seq, active: p.laneOrderActive === true, edgeId: String(p.id || '') };
-    for (const nodeId of [String(p.from || ''), String(p.to || '')]) {
-      if (!nodeId) continue;
-      let list = nodeLaneCandidates.get(nodeId);
-      if (!list) { list = []; nodeLaneCandidates.set(nodeId, list); }
-      list.push(candidate);
-    }
-  }
-  const chooseNodeOrder = (candidates, set, sorted) => {
-    if (!candidates || !candidates.length) return [];
-    const activePool = candidates.filter((c) => c.active);
-    const pool = activePool.length ? activePool : candidates;
-    const normalized = pool
-      .map((c) => ({ ...c, seq: c.seq.filter((rid, i, all) => set.has(rid) && all.indexOf(rid) === i) }))
-      .filter((c) => c.seq.length >= 2);
-    if (!normalized.length) return [];
-    if (!activePool.length) {
-      const baseMatch = normalized.find((c) => {
-        const baseOrder = sorted.filter((rid) => c.seq.includes(rid));
-        return c.seq.length === baseOrder.length && c.seq.every((rid, i) => rid === baseOrder[i]);
-      });
-      if (baseMatch) return baseMatch.seq;
-    }
-    return normalized
-      .slice()
-      .sort((a, b) => b.seq.length - a.seq.length || a.seq.join('|').localeCompare(b.seq.join('|')))[0].seq;
-  };
-
   const nodeLanes = new Map();
+  const nodeSlotIndices = new Map();
   for (const [nodeId, set] of nodeRouteSets) {
     const sorted = [...set].sort(compareRouteIds);
     const count = sorted.length;
     const laneMap = new Map();
-    const lanes = sorted.map((rid, i) => {
-      // Use global route index for consistency, adjusted for local node route count
-      const globalIdx = globalIndex.get(rid) ?? i;
-      // Blend global position with local spacing: each route keeps its global
-      // relative position but is spaced among local routes at this node
-      const localPos = (i - (count - 1) / 2) / Math.max(1, count - 1);
-      const globalPos = (globalIdx - (globalSorted.length - 1) / 2) / Math.max(1, globalSorted.length - 1);
-      const blended = localPos * 0.3 + globalPos * 0.7; // 70% global, 30% local
-      return blended * (count - 1) / 2 * lineSpacingPx;
-    });
-    let order = sorted;
-    const wanted = chooseNodeOrder(nodeLaneCandidates.get(nodeId), set, sorted);
-    if (wanted.length >= 2) {
-      const slots = [];
-      sorted.forEach((rid, i) => { if (wanted.includes(rid)) slots.push(i); });
-      if (slots.length === wanted.length) {
-        order = sorted.slice();
-        slots.forEach((slot, j) => { order[slot] = wanted[j]; });
-      }
+    const wanted = nodeMarkerOrders.get(nodeId) || [];
+    const order = [];
+    const seen = new Set();
+    for (const rid of wanted) {
+      if (set.has(rid) && !seen.has(rid)) { seen.add(rid); order.push(rid); }
     }
-    order.forEach((rid, i) => laneMap.set(rid, lanes[i]));
+    for (const rid of sorted) {
+      if (!seen.has(rid)) { seen.add(rid); order.push(rid); }
+    }
+    const override = markerSlots[nodeId] && typeof markerSlots[nodeId] === 'object' ? markerSlots[nodeId] : null;
+    const slotMap = new Map();
+    order.forEach((rid, i) => {
+      let slot = i;
+      if (override && Number.isFinite(Number(override[rid]))) slot = Math.round(Number(override[rid]));
+      slotMap.set(rid, slot);
+    });
+    // Evenly spaced, centred ports. Extra slot indices let a dragged marker
+    // leave a gap or extend the capsule; restore clears the override.
+    order.forEach((rid) => laneMap.set(rid, (slotMap.get(rid) - (count - 1) / 2) * slotSpacingPx));
+    nodeSlotIndices.set(nodeId, slotMap);
     nodeLanes.set(nodeId, laneMap);
   }
   const laneAt = (nodeId, rid) => {
@@ -636,13 +603,18 @@ export function renderMetro(container, geojson, options = {}) {
       const o = offMap ? offMap.get(it.rid) : null;
       return o ? (o.x * ax + o.y * ay) : 0;
     });
+    const slotMap = nodeSlotIndices.get(id);
+    const slots = items.map((it, i) => {
+      const s = slotMap && slotMap.has(it.rid) ? Number(slotMap.get(it.rid)) : i;
+      return Number.isFinite(s) ? Math.round(s) : i;
+    });
     const minX = xs.length ? Math.min(...xs) : 0;
     const maxX = xs.length ? Math.max(...xs) : 0;
     const len = Math.max(th, (maxX - minX) + 2 * (dotR + pad));
     const centerX = (minX + maxX) / 2;
     const hw = Math.max(Math.abs(minX), Math.abs(maxX)) + dotR + pad;
     capsuleLayouts.set(pt, {
-      coord, items, dotR, th, hh, endShape, rot, xs, len, centerX, hw,
+      coord, items, dotR, th, hh, endShape, rot, xs, slots, len, centerX, hw,
       cos: ax, sin: ay, minLocalX: centerX - len / 2, maxLocalX: centerX + len / 2,
     });
   }
@@ -678,21 +650,27 @@ export function renderMetro(container, geojson, options = {}) {
     let glyph;
     let markerExtent = null;
     let isCapsuleMarker = false;
+    let slotAxis = 0;
+    let slotCount = 0;
     if (waypoint) {
       glyph = document.createElementNS(SVG_NS, 'circle');
       glyph.setAttribute('cx', coord.x.toFixed(2));
       glyph.setAttribute('cy', coord.y.toFixed(2));
-      glyph.setAttribute('r', '2.6');
-      glyph.setAttribute('fill', '#495057');
+      glyph.setAttribute('r', '4');
+      glyph.setAttribute('fill', '#ffffff');
       glyph.setAttribute('stroke', '#495057');
-      glyph.setAttribute('stroke-width', '1');
+      glyph.setAttribute('stroke-width', '1.8');
       glyph.classList.add('metro-stop');
+      glyph.classList.add('metro-waypoint');
+      glyph.setAttribute('data-waypoint', '1');
     } else {
       const items = stopDotItems(p, id);
       const capsule = capsuleLayouts.get(pt);
       if (capsule) {
         isCapsuleMarker = true;
-        const { dotR, th, hh, endShape, rot, xs, len, centerX, hw } = capsule;
+        slotAxis = capsule.rot;
+        slotCount = capsule.items.length;
+        const { dotR, th, hh, endShape, rot, xs, slots, len, centerX, hw } = capsule;
         glyph = document.createElementNS(SVG_NS, 'g');
         glyph.setAttribute('transform', `translate(${coord.x.toFixed(2)} ${coord.y.toFixed(2)}) rotate(${(rot * 180 / Math.PI).toFixed(2)})`);
         glyph.classList.add('metro-stop');
@@ -713,6 +691,7 @@ export function renderMetro(container, geojson, options = {}) {
         for (let i = 0; i < capsule.items.length; i++) {
           const item = capsule.items[i];
           const dx = xs[i] || 0;
+          const slotIndex = slots && slots[i] != null ? slots[i] : i;
           if (isEndForRoute(p, item.rid)) {
             // End stop for this route: square route-colored marker.
             const side = dotR * 1.85;
@@ -727,6 +706,8 @@ export function renderMetro(container, geojson, options = {}) {
             sq.setAttribute('stroke-width', '0.6');
             sq.setAttribute('stroke-linejoin', 'round');
             sq.classList.add('metro-stop-square');
+            sq.setAttribute('data-route-id', item.rid || '');
+            sq.setAttribute('data-slot-index', String(slotIndex));
             glyph.appendChild(sq);
           } else if (isOneWayForRoute(p, item.rid)) {
             const tri = document.createElementNS(SVG_NS, 'path');
@@ -739,6 +720,8 @@ export function renderMetro(container, geojson, options = {}) {
             tri.setAttribute('stroke-width', '0.6');
             tri.setAttribute('stroke-linejoin', 'round');
             tri.classList.add('metro-stop-triangle');
+            tri.setAttribute('data-route-id', item.rid || '');
+            tri.setAttribute('data-slot-index', String(slotIndex));
             glyph.appendChild(tri);
           } else {
             const dot = document.createElementNS(SVG_NS, 'circle');
@@ -749,6 +732,8 @@ export function renderMetro(container, geojson, options = {}) {
             dot.setAttribute('stroke', '#ffffff');
             dot.setAttribute('stroke-width', '0.6');
             dot.classList.add('metro-stop-dot');
+            dot.setAttribute('data-route-id', item.rid || '');
+            dot.setAttribute('data-slot-index', String(slotIndex));
             glyph.appendChild(dot);
           }
         }
@@ -759,14 +744,20 @@ export function renderMetro(container, geojson, options = {}) {
         // shape that sits under a capsule so it cannot peek out beside it.
         const lineW = 4;
         const offMap = stopRouteOffsets.get(id);
+        const np = nodeNormals.get(id);
+        slotAxis = np ? Math.atan2(np.ny, np.nx) : 0;
+        slotCount = items.length;
+        const slotMap = nodeSlotIndices.get(id);
         glyph = document.createElementNS(SVG_NS, 'g');
         glyph.setAttribute('transform', `translate(${coord.x.toFixed(2)} ${coord.y.toFixed(2)})`);
         glyph.classList.add('metro-stop');
         glyph.classList.add('metro-stop-small');
-        for (const item of items) {
+        for (let i = 0; i < items.length; i++) {
+          const item = items[i];
           const off = offMap ? offMap.get(item.rid) : null;
           const ox = off ? off.x : 0;
           const oy = off ? off.y : 0;
+          const slotIndex = slotMap && slotMap.has(item.rid) ? slotMap.get(item.rid) : i;
           if (overlapsCapsule(coord.x + ox, coord.y + oy, lineW / 2 + 0.8)) continue;
           if (!isEndForRoute(p, item.rid) && isOneWayForRoute(p, item.rid)) {
             const angle = oneWayAngleForRoute(item.rid, id, p, coord);
@@ -776,6 +767,8 @@ export function renderMetro(container, geojson, options = {}) {
             tri.setAttribute('fill', '#ffffff');
             tri.classList.add('metro-stop-small-shape');
             tri.classList.add('stop-oneway');
+            tri.setAttribute('data-route-id', item.rid || '');
+            tri.setAttribute('data-slot-index', String(slotIndex));
             glyph.appendChild(tri);
           } else {
             const dot = document.createElementNS(SVG_NS, 'circle');
@@ -784,12 +777,20 @@ export function renderMetro(container, geojson, options = {}) {
             dot.setAttribute('r', (lineW / 2).toFixed(2));
             dot.setAttribute('fill', '#ffffff');
             dot.classList.add('metro-stop-small-shape');
+            dot.setAttribute('data-route-id', item.rid || '');
+            dot.setAttribute('data-slot-index', String(slotIndex));
             glyph.appendChild(dot);
           }
         }
       }
     }
+    if (!waypoint) {
+      glyph.setAttribute('data-slot-axis', (slotAxis * 180 / Math.PI).toFixed(3));
+      glyph.setAttribute('data-slot-spacing', String(slotSpacingPx));
+      glyph.setAttribute('data-slot-count', String(slotCount));
+    }
     glyph.dataset.stopId = id;
+    glyph.setAttribute('data-stop-id', id);
     glyph.addEventListener('mouseenter', (evt) => { if (!pinned) { tooltip.dataset.pinned = ''; showTip(html, evt); } });
     glyph.addEventListener('mousemove', (evt) => { if (tooltip.dataset.pinned !== '1') showTip(html, evt); });
     glyph.addEventListener('mouseleave', hideTip);

@@ -45,10 +45,13 @@ import { getLayoutOptions } from './metroConfig.js';
 import { renderMetro } from './metroView.js';
 import {
     applyEditsToSvg, shiftStopLive, setSelectedMarker, setAnchorMarker, markerPositions,
-    markerBaseCenter, markerIsMetro, markerDisplayName, snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits,
+    markerBaseCenter, markerIsMetro, markerIsWaypoint, markerDisplayName, snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits,
+    installEditorGrid, captureDragGuides, clearDragGuides, stopsBetweenMarkers,
+    moveMarkerSlot, metroMarkerLayout,
 } from './schemeEditor.js';
 import {
-    buildChainGraph, findChainPath, defaultChainBorders, chainKeyOf, chainRoutes, applyRouteOrderToGeojson,
+    buildChainGraph, findChainPath, defaultChainBorders, chainKeyOf, chainRoutes,
+    nodeBaseOrder, nodeRouteIds, mergeNodeOrder, applyNodeOrdersToGeojson,
 } from './routeOrder.js';
 
 
@@ -105,9 +108,9 @@ const S = {
 
     activeSubview: 'build',
 
-    selectedStop: null,
-
+        selectedStop: null,
     anchorStopId: null,
+    showGuides: true,
 
     editedMarkers: {},
 
@@ -119,7 +122,7 @@ const S = {
 
     editorBounds: null,
 
-    chainOrders: {},
+    nodeOrders: {},
 
     chainBorders: null,
 
@@ -175,6 +178,11 @@ try {
         const v = Number(stored);
         if (Number.isFinite(v)) S.lineSpacing = Math.max(0, Math.min(300, v));
     }
+} catch (e) {}
+
+// Load the previous-segment guide preference from localStorage
+try {
+    if (localStorage.getItem('schemeShowGuides') === '0') S.showGuides = false;
 } catch (e) {}
 
 // Load persisted route order from localStorage
@@ -339,12 +347,71 @@ function markActiveChain(root) {
     }
 }
 
+function clearNodeMarkerSlots(nodeIds) {
+    if (!Array.isArray(nodeIds) || !nodeIds.length) return;
+    let changed = false;
+    for (const rawId of nodeIds) {
+        const id = String(rawId);
+        const edit = S.editedMarkers && S.editedMarkers[id];
+        if (!edit || !edit.markerSlots) continue;
+        delete edit.markerSlots;
+        if (!Object.keys(edit).length) delete S.editedMarkers[id];
+        changed = true;
+    }
+    if (changed) saveCurrentEdits();
+}
+
 function resetActiveChainOrder() {
     const chain = S.activeChain;
-    if (!chain || !S.chainOrders[chain.key]) return;
-    delete S.chainOrders[chain.key];
-    saveChainOrders();
+    if (!chain || !Array.isArray(chain.nodeIds)) return;
+    const hasOverride = chain.nodeIds.some((id) => (Array.isArray(S.nodeOrders[id]) && S.nodeOrders[id].length)
+        || !!(S.editedMarkers?.[id]?.markerSlots && Object.keys(S.editedMarkers[id].markerSlots).length));
+    if (!hasOverride) return;
+    for (const id of chain.nodeIds) delete S.nodeOrders[id];
+    clearNodeMarkerSlots(chain.nodeIds);
+    saveNodeOrders();
     render();
+}
+
+function renderSavedChainList(graph, activeKey = null) {
+    const host = document.getElementById('schemeChainSavedList');
+    if (!host) return;
+    const targets = new Map();
+    host._chainOrderTargets = targets;
+    if (!graph) { host.innerHTML = ''; return; }
+    const rows = [];
+    for (const nodeId of graph.capsuleIds || []) {
+        const id = String(nodeId);
+        const custom = S.nodeOrders && S.nodeOrders[id];
+        if (!Array.isArray(custom) || custom.length < 2) continue;
+        const base = nodeBaseOrder(graph, id, S.routeOrder);
+        const order = mergeNodeOrder(base, custom);
+        if (order.length < 2) continue;
+        let partner = null;
+        let path = null;
+        for (const other of graph.capsuleIds || []) {
+            const oid = String(other);
+            if (oid === id) continue;
+            const p = findChainPath(graph, id, oid);
+            if (p && p.edgeIds.length) { partner = oid; path = p; break; }
+        }
+        if (!partner || !path) continue;
+        const key = chainKeyOf(id, partner, path.edgeIds);
+        if (targets.has(key)) continue;
+        targets.set(key, { start: id, end: partner });
+        const from = chainNodeLabel(graph, id);
+        const to = chainNodeLabel(graph, partner);
+        const names = order.map((routeKey) => {
+            const route = findRouteByKey(routeKey);
+            return route ? route.name : routeKey;
+        });
+        const active = activeKey != null && String(key) === String(activeKey);
+        rows.push(`<button type="button" class="scheme-chain-saved-item${active ? ' is-active' : ''}" data-chain-key="${esc(key)}" title="Select this marker order">
+            <span class="scheme-chain-saved-title">${esc(from)} — ${esc(to)}</span>
+            <span class="scheme-chain-saved-order">${esc(names.join(' → '))}</span>
+        </button>`);
+    }
+    host.innerHTML = rows.length ? rows.join('') : '<div class="scheme-note">No custom marker orders yet. Drag routes in a chain to save the marker order on its stops.</div>';
 }
 
 function populateRouteOrderList() {
@@ -377,19 +444,30 @@ function populateRouteOrderList() {
 
     const graph = S.metroGeojson ? buildChainGraph(S.metroGeojson) : null;
     if (!graph) {
+        renderSavedChainList(null);
         showEmpty('Build a Metro layout to choose a chain of segments between capsules.');
         return;
     }
 
     let pruned = false;
-    for (const [ck, entry] of Object.entries(S.chainOrders || {})) {
-        const validEdges = entry && Array.isArray(entry.edgeIds) && entry.edgeIds.length && entry.edgeIds.every((id) => graph.edges.has(id));
-        if (!validEdges || !findChainPath(graph, entry.start, entry.end)) {
-            delete S.chainOrders[ck];
+    for (const [nid, order] of Object.entries(S.nodeOrders || {})) {
+        const validRoutes = graph.nodes.has(String(nid)) ? nodeRouteIds(graph, nid) : [];
+        if (!Array.isArray(order) || !validRoutes.length) {
+            delete S.nodeOrders[nid];
+            pruned = true;
+            continue;
+        }
+        const clean = order.map(String).filter((rid, i, all) => validRoutes.includes(rid) && all.indexOf(rid) === i);
+        if (!clean.length) {
+            delete S.nodeOrders[nid];
+            pruned = true;
+        } else if (clean.length !== order.length) {
+            S.nodeOrders[nid] = clean;
             pruned = true;
         }
     }
-    if (pruned) saveChainOrders();
+    if (pruned) saveNodeOrders();
+    renderSavedChainList(graph, null);
 
     const capsuleIds = graph.capsuleIds || [];
     if (!capsuleIds.length || !graph.parallelEdgeIds.length) {
@@ -438,25 +516,29 @@ function populateRouteOrderList() {
 
     const chainKey = chainKeyOf(borders.start, borders.end, path.edgeIds);
     const baseRoutes = chainRoutes(graph, path.edgeIds, S.routeOrder);
-    let entry = S.chainOrders[chainKey] || null;
-    if (entry) {
-        const known = entry.order.filter((k) => baseRoutes.includes(k));
-        const order = [...known, ...baseRoutes.filter((k) => !known.includes(k))];
-        if (order.join('|') !== entry.order.join('|')) {
-            entry = { ...entry, start: borders.start, end: borders.end, edgeIds: [...path.edgeIds], order };
-            S.chainOrders[chainKey] = entry;
-            saveChainOrders();
-        }
+    const nodeIds = path.nodeIds.map(String);
+    let routeKeys = null;
+    for (const nid of nodeIds) {
+        const custom = Array.isArray(S.nodeOrders[nid]) && S.nodeOrders[nid].length ? S.nodeOrders[nid] : null;
+        if (!custom) continue;
+        const full = mergeNodeOrder(nodeBaseOrder(graph, nid, S.routeOrder), custom);
+        const chainOrder = full.filter((rid) => baseRoutes.includes(rid));
+        const order = [...chainOrder, ...baseRoutes.filter((rid) => !chainOrder.includes(rid))];
+        if (order.length >= 2) { routeKeys = order; break; }
     }
-    const routeKeys = entry ? entry.order : baseRoutes;
+    if (!routeKeys) routeKeys = baseRoutes;
+    const hasOverride = nodeIds.some((nid) => (Array.isArray(S.nodeOrders[nid]) && S.nodeOrders[nid].length)
+        || !!(S.editedMarkers?.[nid]?.markerSlots && Object.keys(S.editedMarkers[nid].markerSlots).length));
     S.activeChain = {
         key: chainKey,
         startId: borders.start,
         endId: borders.end,
         edgeIds: [...path.edgeIds],
+        nodeIds: [...nodeIds],
         routeKeys: [...routeKeys],
-        hasOverride: !!entry,
+        hasOverride,
     };
+    renderSavedChainList(graph, chainKey);
 
     const rows = routeKeys.map((key) => {
         const route = findRouteByKey(key);
@@ -464,17 +546,17 @@ function populateRouteOrderList() {
         const rawColor = String((route && route.color) || '0d6efd');
         const color = rawColor.startsWith('#') ? rawColor : `#${rawColor.replace(/^#/, '')}`;
         return `<div data-route-key="${esc(key)}" class="route-order-item">
-            <span class="route-order-handle" title="Drag to reorder inside this chain">☰</span>
+            <span class="route-order-handle" title="Drag to reorder route markers">☰</span>
             <span style="width:12px; height:12px; background:${esc(color)}; border-radius:2px; display:inline-block;"></span>
             <span style="flex:1; font-size:12px;">${esc(name)}</span>
         </div>`;
     }).join('');
     container.innerHTML = rows || '<div class="scheme-note">No routes on this chain.</div>';
-    if (resetBtn) resetBtn.disabled = !(entry && S.chainOrders[chainKey]);
+    if (resetBtn) resetBtn.disabled = !hasOverride;
     if (note) {
         const from = chainNodeLabel(graph, borders.start);
         const to = chainNodeLabel(graph, borders.end);
-        note.textContent = `Chain: ${from} — ${to} · ${path.edgeIds.length} segment${path.edgeIds.length === 1 ? '' : 's'}. Reorder changes only this chain${entry ? '' : ' (default order)'}.`;
+        note.textContent = `Chain: ${from} — ${to} · ${path.edgeIds.length} segment${path.edgeIds.length === 1 ? '' : 's'}. The order is saved on the stops of this chain, so a neighboring chain keeps it too.`;
     }
 
     if (window.Sortable && routeKeys.length > 1 && S.activeChain) {
@@ -486,12 +568,13 @@ function populateRouteOrderList() {
             onEnd: function () {
                 const items = container.querySelectorAll('.route-order-item');
                 const order = Array.from(items).map((el) => el.getAttribute('data-route-key'));
-                S.chainOrders[chain.key] = {
-                    start: chain.startId, end: chain.endId,
-                    edgeIds: [...chain.edgeIds], order,
-                };
+                for (const nid of chain.nodeIds) {
+                    const full = mergeNodeOrder(nodeBaseOrder(graph, nid, S.routeOrder), S.nodeOrders[nid]);
+                    S.nodeOrders[nid] = mergeNodeOrder(full, order);
+                }
+                clearNodeMarkerSlots(chain.nodeIds);
                 S.chainBorders = { start: chain.startId, end: chain.endId };
-                saveChainOrders();
+                saveNodeOrders();
                 render();
             },
         });
@@ -822,9 +905,7 @@ function render() {
 
             populateRouteOrderList();
 
-            const orderedGeojson = applyRouteOrderToGeojson(S.metroGeojson, S.routeOrder, S.chainOrders, {
-                activeChainKey: S.activeChain ? S.activeChain.key : null,
-            });
+            const orderedGeojson = applyNodeOrdersToGeojson(S.metroGeojson, S.routeOrder, S.nodeOrders);
 
             const renderResult = renderMetro(host, orderedGeojson, {
 
@@ -1234,17 +1315,30 @@ function slug() {
 
 }
 
+function markerSlotsByStop(edits = S.editedMarkers) {
+    const out = {};
+    for (const [stopKey, edit] of Object.entries(edits || {})) {
+        if (!edit || !edit.markerSlots || typeof edit.markerSlots !== 'object') continue;
+        const slots = {};
+        for (const [rid, slot] of Object.entries(edit.markerSlots)) {
+            const n = Number(slot);
+            if (Number.isFinite(n)) slots[String(rid)] = Math.round(n);
+        }
+        if (Object.keys(slots).length) out[String(stopKey)] = slots;
+    }
+    return out;
+}
+
 function metroSvgExport() {
 
-    const orderedGeojson = applyRouteOrderToGeojson(S.metroGeojson, S.routeOrder, S.chainOrders, {
-        activeChainKey: S.activeChain ? S.activeChain.key : null,
-    });
+    const orderedGeojson = applyNodeOrdersToGeojson(S.metroGeojson, S.routeOrder, S.nodeOrders);
 
     const out = renderMetro(document.createElement('div'), orderedGeojson, {
 
         fontFamily: effectiveFont(), fontSize: S.fontSize, bold: S.bold,
 
         labelRotation: S.labelRotation, manual: S.manual, sheetSize: S.sheetSize,
+        markerSlots: markerSlotsByStop(S.editedMarkers),
 
         showMarks: S.showMarks, lineSpacing: S.lineSpacing,
         maxAggrDist: S.layoutOptions.maxAggrDist, geoPen: S.layoutOptions.geoPen,
@@ -1472,6 +1566,8 @@ function wireEvents() {
     const preview = document.getElementById('schemePreview');
 
     const editorControls = document.getElementById('schemeEditorControls');
+    let markerRotationPushed = false;
+    let labelRotationPushed = false;
 
     const stopList = document.getElementById('schemeStopList');
 
@@ -1486,12 +1582,24 @@ function wireEvents() {
         else if (t.id === 'schemeResetAllBtn') { resetAllEdits(); }
 
         else if (t.id === 'schemeResetStopBtn') { resetSelectedEdit(); }
+        else if (t.id === 'schemeResetMarkersBtn') resetSelectedMarkerSlots();
 
         else if (t.id === 'schemeEditorDownloadSvg') downloadSvg();
 
         else if (t.id === 'schemeEditorDownloadPng') downloadPng();
 
         else if (t.id === 'schemeChainResetBtn') resetActiveChainOrder();
+        else if (t.closest?.('#schemeChainSavedList [data-chain-key]')) {
+            const btn = t.closest('[data-chain-key]');
+            const key = btn ? btn.getAttribute('data-chain-key') : null;
+            const host = document.getElementById('schemeChainSavedList');
+            const entry = key && host && host._chainOrderTargets ? host._chainOrderTargets.get(key) : null;
+            if (entry) {
+                S.chainBorders = { start: String(entry.start), end: String(entry.end) };
+                saveNodeOrders();
+                render();
+            }
+        }
 
     });
 
@@ -1501,7 +1609,35 @@ function wireEvents() {
 
         if (t.id === 'markerShapeSelect') updateSelectedEdit({ shape: t.value === 'default' ? null : t.value });
 
-        else if (t.id === 'markerRotationSelect') updateSelectedEdit({ rotation: Number(t.value) || 0 });
+        else if (t.id === 'markerRotationSlider') { markerRotationPushed = false; }
+        else if (t.id === 'editorLabelRotation') { labelRotationPushed = false; }
+        else if (t.id === 'editorLabelSide') {
+            const key = S.selectedStop;
+            if (key) {
+                pushEditHistory();
+                toggleManual(key, { side: t.value });
+                render();
+            }
+        }
+        else if (t.id === 'editorLabelRotationAuto') {
+            const key = S.selectedStop;
+            if (key) {
+                const slider = document.getElementById('editorLabelRotation');
+                const value = Number(slider ? slider.value : 0) || 0;
+                pushEditHistory();
+                toggleManual(key, { rotation: t.checked ? null : value });
+                render();
+            }
+        }
+
+        else if (t.id === 'schemeShowGuides') {
+            S.showGuides = !!t.checked;
+            try { localStorage.setItem('schemeShowGuides', S.showGuides ? '1' : '0'); } catch (err) { /* noop */ }
+            if (!S.showGuides) {
+                const root = document.querySelector('#schemeEditCanvas svg');
+                if (root) clearDragGuides(root);
+            }
+        }
 
         else if (t.id === 'schemeChainStart' || t.id === 'schemeChainEnd') {
             const startSel = document.getElementById('schemeChainStart');
@@ -1509,10 +1645,54 @@ function wireEvents() {
             const start = t.id === 'schemeChainStart' ? t.value : (startSel ? startSel.value : '');
             const end = t.id === 'schemeChainEnd' ? t.value : (endSel ? endSel.value : '');
             S.chainBorders = { start, end };
-            saveChainOrders();
+            saveNodeOrders();
             render();
         }
 
+    });
+
+    editorControls?.addEventListener('pointerdown', (e) => {
+        if (e.target?.id === 'markerRotationSlider') markerRotationPushed = false;
+        if (e.target?.id === 'editorLabelRotation') labelRotationPushed = false;
+    });
+
+    editorControls?.addEventListener('keydown', (e) => {
+        if (e.target?.id === 'markerRotationSlider' && !e.repeat) markerRotationPushed = false;
+        if (e.target?.id === 'editorLabelRotation' && !e.repeat) labelRotationPushed = false;
+    });
+
+    editorControls?.addEventListener('input', (e) => {
+        const t = e.target;
+        if (t?.id === 'editorLabelRotation') {
+            const key = S.selectedStop;
+            if (!key) return;
+            const value = Number(t.value) || 0;
+            const autoEl = document.getElementById('editorLabelRotationAuto');
+            if (autoEl) autoEl.checked = false;
+            const valEl = document.getElementById('editorLabelRotationVal');
+            if (valEl) valEl.textContent = `${value}°`;
+            const noteEl = document.getElementById('editorLabelRotationNote');
+            if (noteEl) noteEl.textContent = `Custom ${value}° · global ${S.labelRotation}°`;
+            if (!labelRotationPushed) {
+                pushEditHistory();
+                labelRotationPushed = true;
+            }
+            toggleManual(key, { rotation: value });
+            render();
+            return;
+        }
+        if (t?.id !== 'markerRotationSlider') return;
+        const value = Number(t.value) || 0;
+        const valEl = document.getElementById('markerRotationVal');
+        if (valEl) valEl.textContent = `${value}°`;
+        const noteEl = document.getElementById('markerRotationNote');
+        if (noteEl) noteEl.textContent = `Custom ${value}° · global ${S.labelRotation}°`;
+        if (!S.selectedStop) return;
+        if (!markerRotationPushed) {
+            pushEditHistory();
+            markerRotationPushed = true;
+        }
+        updateSelectedEdit({ rotation: value }, { history: false });
     });
 
     controls?.addEventListener('change', (e) => {
@@ -1917,47 +2097,72 @@ function wireEvents() {
         return null;
     }
 
-    function wirePanZoom(host, getView, setView, apply, boundsOf) {
+    function wirePanZoom(host, getView, setView, apply, boundsOf, options = {}) {
         if (!host) return;
         let drag = null;
+        const isMarker = (target) => !!target?.closest?.('.scheme-stop, .metro-stop');
+        const isControl = (target) => !!target?.closest?.('.scheme-edit-control');
         host.addEventListener('pointerdown', (e) => {
-            if (e.target.closest?.('.scheme-stop, .metro-stop, .scheme-edit-control')) return;
-            const p = svgPointFromEvent(host, e);
-            if (!p) return;
+            if (e.button !== 0 && e.button !== 1) return;
+            if (isControl(e.target)) return;
+            // A left drag on a stop belongs to the editor's stop drag, not panning.
+            if (e.button === 0 && isMarker(e.target)) return;
+            const svg = host.querySelector('svg');
             const v = getView();
-            drag = { start: p, view: v ? { ...v } : null, moved: false };
+            if (!svg || !v) return;
+            const rect = svg.getBoundingClientRect();
+            if (!rect.width || !rect.height) return;
+            let inv = null;
+            try {
+                const ctm = svg.getScreenCTM?.();
+                const inverse = ctm && typeof ctm.inverse === 'function' ? ctm.inverse() : null;
+                if (inverse) inv = { a: inverse.a, b: inverse.b, c: inverse.c, d: inverse.d };
+            } catch (err) { /* fall back to the SVG rect */ }
+            drag = {
+                pointerId: e.pointerId, button: e.button,
+                startX: e.clientX, startY: e.clientY,
+                view: { ...v }, rectW: rect.width, rectH: rect.height,
+                inv, moved: false,
+            };
             try { host.setPointerCapture?.(e.pointerId); } catch (err) { /* synthetic / unavailable */ }
+            if (e.button === 1) e.preventDefault();
         });
         host.addEventListener('pointermove', (e) => {
-            if (!drag || !drag.view) return;
-            const v = getView();
-            if (!v) return;
-            const p = svgPointFromEvent(host, e);
-            if (!p) return;
-            if (Math.hypot(p.x - drag.start.x, p.y - drag.start.y) > 3) drag.moved = true;
-            if (drag.moved) {
-                setView({ ...v, x: drag.view.x - (p.x - drag.start.x), y: drag.view.y - (p.y - drag.start.y) });
-                apply();
-            }
+            if (!drag || e.pointerId !== drag.pointerId) return;
+            const dxPx = e.clientX - drag.startX;
+            const dyPx = e.clientY - drag.startY;
+            if (!drag.moved && Math.hypot(dxPx, dyPx) > 3) drag.moved = true;
+            if (!drag.moved || !getView()) return;
+            const dx = drag.inv ? drag.inv.a * dxPx + drag.inv.c * dyPx : dxPx * drag.view.w / Math.max(1, drag.rectW);
+            const dy = drag.inv ? drag.inv.b * dxPx + drag.inv.d * dyPx : dyPx * drag.view.h / Math.max(1, drag.rectH);
+            setView({ ...drag.view, x: drag.view.x - dx, y: drag.view.y - dy });
+            apply();
+            e.preventDefault();
         });
-        host.addEventListener('pointerup', () => { drag = null; });
-        host.addEventListener('pointercancel', () => { drag = null; });
+        const finishDrag = (e, cancelled) => {
+            if (!drag || (e && e.pointerId !== drag.pointerId)) return;
+            const was = drag;
+            drag = null;
+            if (!cancelled && was.button === 0 && !was.moved && typeof options.onBlankClick === 'function') {
+                options.onBlankClick(e);
+            }
+        };
+        host.addEventListener('pointerup', (e) => finishDrag(e, false));
+        host.addEventListener('pointercancel', (e) => finishDrag(e, true));
+        host.addEventListener('auxclick', (e) => { if (e.button === 1) e.preventDefault(); });
         host.addEventListener('wheel', (e) => {
             const v = getView();
             const bounds = boundsOf && boundsOf();
             if (!v || !bounds) return;
             e.preventDefault();
-            const svg = host.querySelector('svg');
-            if (!svg) return;
-            const rect = svg.getBoundingClientRect();
-            const fx = (e.clientX - rect.left) / Math.max(1, rect.width);
-            const fy = (e.clientY - rect.top) / Math.max(1, rect.height);
-            const cx = v.x + fx * v.w;
-            const cy = v.y + fy * v.h;
+            const q = svgPointFromEvent(host, e);
+            if (!q) return;
+            const fx = (q.x - v.x) / Math.max(1e-9, v.w);
+            const fy = (q.y - v.y) / Math.max(1e-9, v.h);
             const factor = e.deltaY < 0 ? 0.85 : 1.18;
             const nw = clamp(v.w * factor, 60, bounds.width * 2);
             const nh = nw * (v.h / Math.max(1, v.w));
-            setView({ x: cx - fx * nw, y: cy - fy * nh, w: nw, h: nh });
+            setView({ x: q.x - fx * nw, y: q.y - fy * nh, w: nw, h: nh });
             apply();
         }, { passive: false });
     }
@@ -1980,125 +2185,196 @@ function wireEvents() {
     // Editor canvas: an independent canvas with its own viewBox and edit interactions.
     const editorCanvas = document.getElementById('schemeEditCanvas');
     if (editorCanvas) {
-        let editorDrag = null;
         let stopDrag = null;
+        let markerDrag = null;
         const editorSvg = () => editorCanvas.querySelector('svg');
-        wirePanZoom(editorCanvas, () => S.editorView, (v) => { S.editorView = v; }, applyEditorView, () => S.editorBounds || null);
+        wirePanZoom(editorCanvas, () => S.editorView, (v) => { S.editorView = v; }, applyEditorView, () => S.editorBounds || null, {
+            onBlankClick: () => selectSchemeStop(null),
+        });
 
         editorCanvas.addEventListener('pointerdown', (e) => {
+            if (e.button !== 0) return;
             const el = e.target.closest?.('.scheme-stop, .metro-stop');
             const key = el?.getAttribute('data-node-key') || el?.getAttribute('data-stop-id');
+            if (!el || !key || !editorCanvas.contains(el)) return;
             const p = svgPointFromEvent(editorCanvas, e);
             if (!p) return;
-            if (el && key && editorCanvas.contains(el)) {
-                // Ctrl+click (or Cmd+click) sets/clears the persistent anchor stop.
-                if (e.ctrlKey || e.metaKey) {
-                    setSchemeAnchor(S.anchorStopId === key ? null : key);
-                    selectSchemeStop(key);
-                    e.preventDefault(); e.stopPropagation();
-                    return;
-                }
-                if (S.anchorStopId === key) {
-                    // The anchor stays fixed; a click selects it but never drags it.
-                    selectSchemeStop(key);
-                    e.preventDefault(); e.stopPropagation();
-                    return;
-                }
+            // Ctrl+click (or Cmd+click) sets/clears the persistent anchor stop.
+            if (e.ctrlKey || e.metaKey) {
+                setSchemeAnchor(S.anchorStopId === key ? null : key);
                 selectSchemeStop(key);
-                const root = editorSvg();
-                if (!root) return;
-                const positions = [];
-                const seen = new Set();
-                for (const m of markerPositions(root)) {
-                    if (seen.has(m.key)) continue;
-                    seen.add(m.key);
-                    positions.push(m);
-                }
-                const anchor = S.anchorStopId;
-                const groupKeys = anchor ? positions.filter((m) => m.key !== anchor) : positions.filter((m) => m.key === key);
-                const draggedBase = (positions.find((m) => m.key === key) || {}).base || markerBaseCenter(el);
-                const draggedPrev = (S.editedMarkers || {})[key] || {};
-                stopDrag = {
-                    key, el, base: draggedBase, start: p,
-                    group: groupKeys.map((m) => {
-                        const cur = (S.editedMarkers || {})[m.key] || {};
-                        return { key: m.key, prevDx: Number(cur.dx) || 0, prevDy: Number(cur.dy) || 0 };
-                    }),
-                    prevDx: Number(draggedPrev.dx) || 0, prevDy: Number(draggedPrev.dy) || 0,
-                    moveDx: 0, moveDy: 0, moved: false,
-                };
-                try { editorCanvas.setPointerCapture?.(e.pointerId); } catch (err) { /* synthetic / unavailable */ }
                 e.preventDefault(); e.stopPropagation();
                 return;
             }
-            editorDrag = { start: p, view: S.editorView ? { ...S.editorView } : null, moved: false };
+            // In an already selected stop group, dragging one route marker
+            // moves that marker between slots; the capsule body still moves the stop.
+            const markerShape = e.target.closest?.('.metro-stop-dot, .metro-stop-triangle, .metro-stop-square, .metro-stop-small-shape');
+            if (S.selectedStop === key && markerShape && el.contains(markerShape)) {
+                const routeId = markerShape.getAttribute('data-route-id') || '';
+                const layout = routeId ? metroMarkerLayout(el) : null;
+                const slot = layout && layout.slots ? layout.slots[routeId] : null;
+                if (layout && slot != null) {
+                    const startCoord = (p.x - layout.origin.x) * layout.axis.x + (p.y - layout.origin.y) * layout.axis.y;
+                    const prevEdit = (S.editedMarkers || {})[key] || {};
+                    markerDrag = {
+                        pointerId: e.pointerId, key, routeId, layout,
+                        originalSlots: { ...layout.slots },
+                        originalSlot: Number(slot),
+                        startCoord, targetSlot: Number(slot),
+                        historyPushed: false,
+                        prevMarkerSlots: prevEdit.markerSlots ? { ...prevEdit.markerSlots } : null,
+                        prevNodeOrder: Array.isArray(S.nodeOrders[key]) ? [...S.nodeOrders[key]] : null,
+                    };
+                    try { editorCanvas.setPointerCapture?.(e.pointerId); } catch (err) { /* synthetic / unavailable */ }
+                    e.preventDefault(); e.stopPropagation();
+                    return;
+                }
+            }
+            if (S.anchorStopId === key) {
+                // The anchor stays fixed; a click selects it but never drags it.
+                selectSchemeStop(key);
+                e.preventDefault(); e.stopPropagation();
+                return;
+            }
+            selectSchemeStop(key);
+            const root = editorSvg();
+            if (!root) return;
+            const positions = [];
+            const seen = new Set();
+            for (const m of markerPositions(root)) {
+                if (seen.has(m.key)) continue;
+                seen.add(m.key);
+                positions.push(m);
+            }
+            const anchor = S.anchorStopId;
+            let groupKeys;
+            if (anchor) {
+                const between = new Set(stopsBetweenMarkers(root, anchor, key));
+                groupKeys = positions.filter((m) => between.has(String(m.key)));
+            } else {
+                groupKeys = positions.filter((m) => m.key === key);
+            }
+            const draggedBase = (positions.find((m) => m.key === key) || {}).base || markerBaseCenter(el);
+            const draggedPrev = (S.editedMarkers || {})[key] || {};
+            stopDrag = {
+                pointerId: e.pointerId,
+                key, el, base: draggedBase, start: p,
+                group: groupKeys.map((m) => {
+                    const cur = (S.editedMarkers || {})[m.key] || {};
+                    return { key: m.key, prevDx: Number(cur.dx) || 0, prevDy: Number(cur.dy) || 0 };
+                }),
+                prevDx: Number(draggedPrev.dx) || 0, prevDy: Number(draggedPrev.dy) || 0,
+                moveDx: 0, moveDy: 0, moved: false,
+            };
+            if (S.showGuides !== false) captureDragGuides(root, stopDrag.group.map((g) => g.key));
             try { editorCanvas.setPointerCapture?.(e.pointerId); } catch (err) { /* synthetic / unavailable */ }
+            e.preventDefault(); e.stopPropagation();
         });
 
         editorCanvas.addEventListener('pointermove', (e) => {
-            if (stopDrag) {
+            if (markerDrag && e.pointerId === markerDrag.pointerId) {
                 const p = svgPointFromEvent(editorCanvas, e);
                 if (!p) return;
-                const pointerDx = p.x - stopDrag.start.x;
-                const pointerDy = p.y - stopDrag.start.y;
-                if (Math.hypot(pointerDx, pointerDy) > 2) stopDrag.moved = true;
-                if (!stopDrag.moved) return;
-                const snapped = snapMarkerDelta(stopDrag.base.x, stopDrag.base.y, stopDrag.prevDx + pointerDx, stopDrag.prevDy + pointerDy);
-                const moveDx = snapped.dx - stopDrag.prevDx;
-                const moveDy = snapped.dy - stopDrag.prevDy;
-                if (moveDx === stopDrag.moveDx && moveDy === stopDrag.moveDy) return;
-                const root = editorSvg();
-                if (root) {
-                    for (const g of stopDrag.group) {
-                        const fromDx = g.prevDx + stopDrag.moveDx;
-                        const fromDy = g.prevDy + stopDrag.moveDy;
-                        const toDx = g.prevDx + moveDx;
-                        const toDy = g.prevDy + moveDy;
-                        if (fromDx !== toDx || fromDy !== toDy) {
-                            shiftStopLive(root, g.key, fromDx, fromDy, toDx, toDy);
-                        }
-                    }
+                const { layout, originalSlot, startCoord } = markerDrag;
+                const center = (layout.count - 1) / 2;
+                const startPos = startCoord / layout.spacing + center;
+                const curCoord = (p.x - layout.origin.x) * layout.axis.x + (p.y - layout.origin.y) * layout.axis.y;
+                const curPos = curCoord / layout.spacing + center;
+                const target = originalSlot + Math.round(curPos - startPos);
+                if (target === markerDrag.targetSlot) return;
+                markerDrag.targetSlot = target;
+                if (!markerDrag.historyPushed) {
+                    pushEditHistory();
+                    markerDrag.historyPushed = true;
                 }
-                stopDrag.moveDx = moveDx;
-                stopDrag.moveDy = moveDy;
+                const next = moveMarkerSlot(markerDrag.originalSlots, markerDrag.routeId, target);
+                const ordered = Object.entries(next)
+                    .sort((a, b) => Number(a[1]) - Number(b[1]) || String(a[0]).localeCompare(String(b[0])))
+                    .map(([rid]) => rid);
+                if (ordered.length) {
+                    S.nodeOrders[markerDrag.key] = ordered;
+                    saveNodeOrders();
+                }
+                updateSelectedEdit({ markerSlots: next }, { history: false });
+                e.preventDefault();
                 return;
             }
-            if (!editorDrag || !editorDrag.view || !S.editorView) return;
+            if (!stopDrag || e.pointerId !== stopDrag.pointerId) return;
             const p = svgPointFromEvent(editorCanvas, e);
             if (!p) return;
-            if (Math.hypot(p.x - editorDrag.start.x, p.y - editorDrag.start.y) > 3) editorDrag.moved = true;
-            if (editorDrag.moved) {
-                S.editorView = { ...S.editorView, x: editorDrag.view.x - (p.x - editorDrag.start.x), y: editorDrag.view.y - (p.y - editorDrag.start.y) };
-                applyEditorView();
+            const pointerDx = p.x - stopDrag.start.x;
+            const pointerDy = p.y - stopDrag.start.y;
+            if (Math.hypot(pointerDx, pointerDy) > 2) stopDrag.moved = true;
+            if (!stopDrag.moved) return;
+            const snapped = snapMarkerDelta(stopDrag.base.x, stopDrag.base.y, stopDrag.prevDx + pointerDx, stopDrag.prevDy + pointerDy);
+            const moveDx = snapped.dx - stopDrag.prevDx;
+            const moveDy = snapped.dy - stopDrag.prevDy;
+            if (moveDx === stopDrag.moveDx && moveDy === stopDrag.moveDy) return;
+            const root = editorSvg();
+            if (root) {
+                for (const g of stopDrag.group) {
+                    const fromDx = g.prevDx + stopDrag.moveDx;
+                    const fromDy = g.prevDy + stopDrag.moveDy;
+                    const toDx = g.prevDx + moveDx;
+                    const toDy = g.prevDy + moveDy;
+                    if (fromDx !== toDx || fromDy !== toDy) {
+                        shiftStopLive(root, g.key, fromDx, fromDy, toDx, toDy);
+                    }
+                }
             }
+            stopDrag.moveDx = moveDx;
+            stopDrag.moveDy = moveDy;
         });
 
         editorCanvas.addEventListener('pointerup', (e) => {
-            if (stopDrag) {
-                const sd = stopDrag;
-                stopDrag = null;
-                if (sd.moved) {
-                    pushEditHistory();
-                    for (const g of sd.group) {
-                        const cur = { ...((S.editedMarkers || {})[g.key] || {}) };
-                        const dx = g.prevDx + sd.moveDx;
-                        const dy = g.prevDy + sd.moveDy;
-                        if (dx || dy) { cur.dx = dx; cur.dy = dy; }
-                        else { delete cur.dx; delete cur.dy; }
-                        if (Object.keys(cur).length) S.editedMarkers[g.key] = cur;
-                        else delete S.editedMarkers[g.key];
-                    }
+            if (markerDrag && e.pointerId === markerDrag.pointerId) {
+                const md = markerDrag;
+                markerDrag = null;
+                if (md.historyPushed) {
                     saveCurrentEdits();
                     renderEditorCanvas();
                 }
                 return;
             }
-            const wasDrag = editorDrag;
-            editorDrag = null;
-            if (wasDrag && wasDrag.moved) return;
-            if (!e.target.closest?.('.scheme-stop, .metro-stop')) selectSchemeStop(null);
+            if (!stopDrag || e.pointerId !== stopDrag.pointerId) return;
+            const sd = stopDrag;
+            stopDrag = null;
+            const root = editorSvg();
+            if (root) clearDragGuides(root);
+            if (!sd.moved) return;
+            pushEditHistory();
+            for (const g of sd.group) {
+                const cur = { ...((S.editedMarkers || {})[g.key] || {}) };
+                const dx = g.prevDx + sd.moveDx;
+                const dy = g.prevDy + sd.moveDy;
+                if (dx || dy) { cur.dx = dx; cur.dy = dy; }
+                else { delete cur.dx; delete cur.dy; }
+                if (Object.keys(cur).length) S.editedMarkers[g.key] = cur;
+                else delete S.editedMarkers[g.key];
+            }
+            saveCurrentEdits();
+            renderEditorCanvas();
         });
-        editorCanvas.addEventListener('pointercancel', () => { editorDrag = null; stopDrag = null; });
+        editorCanvas.addEventListener('pointercancel', (e) => {
+            if (markerDrag && (e.pointerId === undefined || e.pointerId === markerDrag.pointerId)) {
+                const md = markerDrag;
+                markerDrag = null;
+                if (md.historyPushed) {
+                    if (S.editHistory && S.editHistory.undo.length) S.editHistory.undo.pop();
+                    const prev = md.prevMarkerSlots && Object.keys(md.prevMarkerSlots).length ? md.prevMarkerSlots : null;
+                    if (md.prevNodeOrder && md.prevNodeOrder.length) S.nodeOrders[md.key] = [...md.prevNodeOrder];
+                    else delete S.nodeOrders[md.key];
+                    saveNodeOrders();
+                    updateSelectedEdit({ markerSlots: prev }, { history: false });
+                }
+                return;
+            }
+            if (!stopDrag || e.pointerId === undefined || e.pointerId === stopDrag.pointerId) {
+                stopDrag = null;
+                const root = editorSvg();
+                if (root) clearDragGuides(root);
+            }
+        });
     }
 }
 
@@ -2143,56 +2419,54 @@ function writeEditsStore() {
     }
 }
 
-const CHAIN_ORDERS_KEY = 'schemeChainOrders.v1';
-let chainOrdersStore = null;
+const NODE_ORDERS_KEY = 'schemeNodeOrders.v1';
+let nodeOrdersStore = null;
 
-function readChainOrdersStore() {
-    if (chainOrdersStore) return chainOrdersStore;
-    chainOrdersStore = {};
+function readNodeOrdersStore() {
+    if (nodeOrdersStore) return nodeOrdersStore;
+    nodeOrdersStore = {};
     try {
-        const parsed = JSON.parse(localStorage.getItem(CHAIN_ORDERS_KEY) || '{}');
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) chainOrdersStore = parsed;
+        const parsed = JSON.parse(localStorage.getItem(NODE_ORDERS_KEY) || '{}');
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) nodeOrdersStore = parsed;
     } catch (e) {
-        console.warn('[schemes] Failed to load chain orders:', e);
+        console.warn('[schemes] Failed to load node marker orders:', e);
     }
-    return chainOrdersStore;
+    return nodeOrdersStore;
 }
 
-function writeChainOrdersStore() {
-    try { localStorage.setItem(CHAIN_ORDERS_KEY, JSON.stringify(readChainOrdersStore())); } catch (e) {
-        console.warn('[schemes] Failed to save chain orders:', e);
+function writeNodeOrdersStore() {
+    try { localStorage.setItem(NODE_ORDERS_KEY, JSON.stringify(readNodeOrdersStore())); } catch (e) {
+        console.warn('[schemes] Failed to save node marker orders:', e);
     }
 }
 
-function readSchemeChainEntry(key) {
-    const raw = readChainOrdersStore()[key];
-    const chains = {};
-    if (raw && raw.chains && typeof raw.chains === 'object' && !Array.isArray(raw.chains)) {
-        for (const [ck, entry] of Object.entries(raw.chains)) {
-            if (!entry || !Array.isArray(entry.edgeIds) || !Array.isArray(entry.order)) continue;
-            chains[String(ck)] = {
-                start: String(entry.start || ''), end: String(entry.end || ''),
-                edgeIds: entry.edgeIds.map(String), order: entry.order.map(String),
-            };
+function readSchemeNodeOrderEntry(key) {
+    const raw = readNodeOrdersStore()[key];
+    const orders = {};
+    if (raw && raw.orders && typeof raw.orders === 'object' && !Array.isArray(raw.orders)) {
+        for (const [nodeId, order] of Object.entries(raw.orders)) {
+            if (!Array.isArray(order)) continue;
+            const list = order.map(String).filter(Boolean);
+            if (list.length) orders[String(nodeId)] = [...new Set(list)];
         }
     }
     const active = raw && raw.active && raw.active.start && raw.active.end
         ? { start: String(raw.active.start), end: String(raw.active.end) } : null;
-    return { chains, active };
+    return { orders, active };
 }
 
-function saveChainOrders() {
+function saveNodeOrders() {
     const key = currentSchemeEditsKey();
-    const all = readChainOrdersStore();
-    if (Object.keys(S.chainOrders || {}).length || S.chainBorders) {
+    const all = readNodeOrdersStore();
+    if (Object.keys(S.nodeOrders || {}).length || S.chainBorders) {
         all[key] = {
-            chains: JSON.parse(JSON.stringify(S.chainOrders || {})),
+            orders: JSON.parse(JSON.stringify(S.nodeOrders || {})),
             active: S.chainBorders ? { start: String(S.chainBorders.start), end: String(S.chainBorders.end) } : null,
         };
     } else {
         delete all[key];
     }
-    writeChainOrdersStore();
+    writeNodeOrdersStore();
 }
 
 function currentSchemeEditsKey() {
@@ -2213,9 +2487,9 @@ function switchSchemeEdits() {
     S.selectedStop = null;
     S.editHistory = { undo: [], redo: [] };
     S.editorView = null;
-    const chainEntry = readSchemeChainEntry(key);
-    S.chainOrders = chainEntry.chains;
-    S.chainBorders = chainEntry.active;
+    const orderEntry = readSchemeNodeOrderEntry(key);
+    S.nodeOrders = orderEntry.orders;
+    S.chainBorders = orderEntry.active;
     S.activeChain = null;
 }
 
@@ -2235,6 +2509,8 @@ function editHistorySnapshot() {
     return {
         editedMarkers: JSON.parse(JSON.stringify(S.editedMarkers || {})),
         selectedStop: S.selectedStop,
+        manual: JSON.parse(JSON.stringify(S.manual || {})),
+        nodeOrders: JSON.parse(JSON.stringify(S.nodeOrders || {})),
     };
 }
 
@@ -2248,8 +2524,15 @@ function pushEditHistory() {
 function restoreEditSnapshot(snap) {
     S.editedMarkers = sanitizeMarkerEdits(snap && snap.editedMarkers ? JSON.parse(JSON.stringify(snap.editedMarkers)) : {});
     S.selectedStop = snap && snap.selectedStop ? snap.selectedStop : null;
+    if (snap && snap.manual && typeof snap.manual === 'object') {
+        S.manual = JSON.parse(JSON.stringify(snap.manual));
+    }
+    if (snap && snap.nodeOrders && typeof snap.nodeOrders === 'object') {
+        S.nodeOrders = JSON.parse(JSON.stringify(snap.nodeOrders));
+    }
     saveCurrentEdits();
-    renderEditorCanvas();
+    saveNodeOrders();
+    render();
 }
 
 function undoEdit() {
@@ -2272,7 +2555,7 @@ function setSchemeAnchor(key) {
     if (root) setAnchorMarker(root, S.anchorStopId);
     saveCurrentEdits();
     syncEditUi();
-    if (S.anchorStopId) setStatus('Anchor set. Drag another stop to move the whole scheme except the anchor.');
+    if (S.anchorStopId) setStatus('Anchor set. Drag another stop to move only the stops between it and the anchor.');
     else setStatus('');
 }
 
@@ -2283,10 +2566,10 @@ function selectSchemeStop(key) {
     syncEditUi();
 }
 
-function updateSelectedEdit(patch) {
+function updateSelectedEdit(patch, options = {}) {
     const key = S.selectedStop;
     if (!key) return;
-    pushEditHistory();
+    if (options.history !== false) pushEditHistory();
     const cur = { ...((S.editedMarkers || {})[key] || {}) };
     for (const [k, v] of Object.entries(patch || {})) {
         if (v === null || v === undefined || v === '') delete cur[k];
@@ -2300,19 +2583,46 @@ function updateSelectedEdit(patch) {
 
 function resetSelectedEdit() {
     const key = S.selectedStop;
-    if (!key || !(S.editedMarkers || {})[key]) return;
+    if (!key) return;
+    const hasMarkerEdit = !!(S.editedMarkers || {})[key];
+    const hasNodeOrder = Array.isArray(S.nodeOrders?.[key]) && S.nodeOrders[key].length > 0;
+    const manual = (S.manual && S.manual[key]) || {};
+    const hasLabelEdit = !!(manual.side && manual.side !== 'auto') || manual.rotation != null;
+    if (!hasMarkerEdit && !hasNodeOrder && !hasLabelEdit) return;
     pushEditHistory();
-    delete S.editedMarkers[key];
+    if (hasMarkerEdit) delete S.editedMarkers[key];
+    if (hasNodeOrder) { delete S.nodeOrders[key]; saveNodeOrders(); }
+    if (hasLabelEdit) {
+        const rest = { ...manual };
+        delete rest.side;
+        delete rest.rotation;
+        if (Object.keys(rest).length) S.manual[key] = rest;
+        else delete S.manual[key];
+    }
     saveCurrentEdits();
-    renderEditorCanvas();
+    render();
+}
+
+function resetSelectedMarkerSlots() {
+    const key = S.selectedStop;
+    const edit = key ? (S.editedMarkers || {})[key] : null;
+    if (!edit || !edit.markerSlots) return;
+    pushEditHistory();
+    if (S.nodeOrders && Object.prototype.hasOwnProperty.call(S.nodeOrders, key)) {
+        delete S.nodeOrders[key];
+        saveNodeOrders();
+    }
+    updateSelectedEdit({ markerSlots: null }, { history: false });
 }
 
 function resetAllEdits() {
-    if (!Object.keys(S.editedMarkers || {}).length) return;
+    const hasOrders = Object.keys(S.nodeOrders || {}).length > 0;
+    if (!Object.keys(S.editedMarkers || {}).length && !hasOrders) return;
     pushEditHistory();
     S.editedMarkers = {};
+    if (hasOrders) { S.nodeOrders = {}; saveNodeOrders(); }
     saveCurrentEdits();
-    renderEditorCanvas();
+    render();
 }
 
 function applyEditorView() {
@@ -2329,6 +2639,7 @@ function finishEditorCanvas(root, bounds) {
     setSelectedMarker(root, S.selectedStop);
     setAnchorMarker(root, S.anchorStopId);
     markActiveChain(root);
+    installEditorGrid(root);
 }
 
 function renderEditorCanvas() {
@@ -2339,10 +2650,8 @@ function renderEditorCanvas() {
     if (S.mode === 'metro' && S.selMode === 'routes') {
         const curKey = metroCurrentKey();
         if (S.metroGeojson && S.metroKey === curKey) {
-            const orderedGeojson = applyRouteOrderToGeojson(S.metroGeojson, S.routeOrder, S.chainOrders, {
-                activeChainKey: S.activeChain ? S.activeChain.key : null,
-            });
-            const rr = renderMetro(host, orderedGeojson, builderOptions({}));
+            const orderedGeojson = applyNodeOrdersToGeojson(S.metroGeojson, S.routeOrder, S.nodeOrders);
+            const rr = renderMetro(host, orderedGeojson, builderOptions({ markerSlots: markerSlotsByStop(S.editedMarkers), showWaypoints: true }));
             if (rr) {
                 finishEditorCanvas(rr.svg, { width: rr.width, height: rr.height });
                 syncEditUi();
@@ -2383,7 +2692,9 @@ function syncEditUi() {
     const redoBtn = document.getElementById('schemeRedoBtn');
     if (redoBtn) redoBtn.disabled = !hist.redo.length;
     const resetAllBtn = document.getElementById('schemeResetAllBtn');
-    if (resetAllBtn) resetAllBtn.disabled = !Object.keys(S.editedMarkers || {}).length;
+    if (resetAllBtn) resetAllBtn.disabled = !Object.keys(S.editedMarkers || {}).length && !Object.keys(S.nodeOrders || {}).length;
+    const guidesToggle = document.getElementById('schemeShowGuides');
+    if (guidesToggle) guidesToggle.checked = S.showGuides !== false;
     const anchorEl = document.getElementById('schemeAnchorStatus');
     if (anchorEl) {
         anchorEl.textContent = S.anchorStopId
@@ -2393,6 +2704,7 @@ function syncEditUi() {
     const selInfo = document.getElementById('schemeEditSelectionText');
     const fields = document.getElementById('schemeEditMarkerFields');
     const resetStopBtn = document.getElementById('schemeResetStopBtn');
+    const resetMarkersBtn = document.getElementById('schemeResetMarkersBtn');
     const key = S.selectedStop;
     const edit = key ? ((S.editedMarkers || {})[key] || {}) : null;
     if (!fields) return;
@@ -2405,17 +2717,47 @@ function syncEditUi() {
     if (selInfo) selInfo.textContent = markerDisplayName(root, key) || String(key);
     const shapeSelect = document.getElementById('markerShapeSelect');
     const shapeRow = document.getElementById('schemeEditShapeRow');
-    const shapeSupported = !markerIsMetro(root, key);
+    const shapeSupported = !markerIsMetro(root, key) && !markerIsWaypoint(root, key);
     if (shapeRow) shapeRow.style.display = shapeSupported ? '' : 'none';
     if (shapeSelect) {
         shapeSelect.disabled = !shapeSupported;
         shapeSelect.value = edit && edit.shape ? edit.shape : 'default';
     }
-    const rotSelect = document.getElementById('markerRotationSelect');
-    if (rotSelect) rotSelect.value = String((edit && edit.rotation) || 0);
+    const rotSlider = document.getElementById('markerRotationSlider');
+    const rotVal = document.getElementById('markerRotationVal');
+    const rotNote = document.getElementById('markerRotationNote');
+    const customRot = !!(edit && edit.rotation != null);
+    const globalRot = ((Math.round((Number(S.labelRotation) || 0) / 15) * 15) % 360 + 360) % 360;
+    const rotValue = customRot ? Number(edit.rotation) || 0 : globalRot;
+    if (rotSlider) rotSlider.value = String(rotValue);
+    if (rotVal) rotVal.textContent = `${rotValue}°`;
+    if (rotNote) rotNote.textContent = customRot ? `Custom ${rotValue}° · global ${globalRot}°` : `Global ${globalRot}°`;
+    const manual = (S.manual && S.manual[key]) || {};
+    const labelSideEl = document.getElementById('editorLabelSide');
+    if (labelSideEl) {
+        labelSideEl.value = ['right', 'left', 'above', 'below'].includes(manual.side) ? manual.side : 'auto';
+    }
+    const manualLabelRot = manual.rotation != null && Number.isFinite(Number(manual.rotation)) ? Number(manual.rotation) : null;
+    const labelRotValue = manualLabelRot != null ? manualLabelRot : globalRot;
+    const labelSlider = document.getElementById('editorLabelRotation');
+    const labelAuto = document.getElementById('editorLabelRotationAuto');
+    const labelVal = document.getElementById('editorLabelRotationVal');
+    const labelNote = document.getElementById('editorLabelRotationNote');
+    if (labelSlider) labelSlider.value = String(labelRotValue);
+    if (labelAuto) labelAuto.checked = manualLabelRot == null;
+    if (labelVal) labelVal.textContent = manualLabelRot == null ? `auto (${globalRot}°)` : `${labelRotValue}°`;
+    if (labelNote) {
+        labelNote.textContent = manualLabelRot == null
+            ? `Using global ${globalRot}°`
+            : `Custom ${labelRotValue}° · global ${globalRot}°`;
+    }
     const offsetEl = document.getElementById('schemeEditOffsetText');
     if (offsetEl) offsetEl.textContent = 'Offset: ' + Math.round(Number(edit && edit.dx) || 0) + ', ' + Math.round(Number(edit && edit.dy) || 0) + ' px';
-    if (resetStopBtn) resetStopBtn.disabled = !(edit && Object.keys(edit).length);
+    const hasLabelReset = !!(manual.side && manual.side !== 'auto') || manual.rotation != null;
+    const hasNodeOrder = Array.isArray(S.nodeOrders?.[key]) && S.nodeOrders[key].length > 0;
+    if (resetAllBtn) resetAllBtn.disabled = !Object.keys(S.editedMarkers || {}).length && !Object.keys(S.nodeOrders || {}).length;
+    if (resetStopBtn) resetStopBtn.disabled = !((edit && Object.keys(edit).length) || hasLabelReset || hasNodeOrder);
+    if (resetMarkersBtn) resetMarkersBtn.disabled = !(edit && edit.markerSlots && Object.keys(edit.markerSlots).length);
 }
 
 export function setSchemesSubview(view) {

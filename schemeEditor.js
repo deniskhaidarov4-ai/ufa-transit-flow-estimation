@@ -61,8 +61,16 @@ export function sanitizeMarkerEdits(raw) {
         if (Number.isFinite(Number(value.dy))) m.dy = num(value.dy);
         if (SHAPES.has(value.shape)) m.shape = value.shape;
         if (Number.isFinite(Number(value.rotation))) {
-            const r = ((num(value.rotation) % 360) + 360) % 360;
-            if (r) m.rotation = r;
+            m.rotation = ((num(value.rotation) % 360) + 360) % 360;
+        }
+        if (value.markerSlots && typeof value.markerSlots === 'object' && !Array.isArray(value.markerSlots)) {
+            const slots = {};
+            for (const [rid, slot] of Object.entries(value.markerSlots)) {
+                const n = Number(slot);
+                if (!rid || !Number.isFinite(n)) continue;
+                slots[String(rid)] = Math.max(-100, Math.min(100, Math.round(n)));
+            }
+            if (Object.keys(slots).length) m.markerSlots = slots;
         }
         if (Object.keys(m).length) out[key] = m;
     }
@@ -490,16 +498,260 @@ export function markerPositions(root) {
     return currentCenters(root).map((c) => ({ key: c.key, base: { x: c.base.x, y: c.base.y } }));
 }
 
+// Keys of the stops on the path between the anchor and the dragged stop,
+// including the dragged stop and excluding the anchor. The segment graph is
+// preferred so a branch is not dragged as a side effect; a marker-order
+// interval is the fallback when the lines cannot be matched to markers.
+export function stopsBetweenMarkers(root, anchorKey, draggedKey) {
+    if (!root || typeof root.querySelectorAll !== 'function') return [];
+    const anchor = String(anchorKey || '');
+    const dragged = String(draggedKey || '');
+    if (!anchor || !dragged) return [];
+    if (anchor === dragged) return [dragged];
+
+    const order = [];
+    const known = new Set();
+    for (const m of markerPositions(root)) {
+        const key = String(m.key);
+        if (!key || known.has(key)) continue;
+        known.add(key);
+        order.push(key);
+    }
+    if (!known.has(dragged)) return [];
+    if (!known.has(anchor)) return [dragged];
+
+    const centers = currentCenters(root);
+    const adjacency = new Map();
+    const addEdge = (a, b) => {
+        if (!a || !b || a === b) return;
+        if (!known.has(a) || !known.has(b)) return;
+        let na = adjacency.get(a);
+        if (!na) { na = new Set(); adjacency.set(a, na); }
+        let nb = adjacency.get(b);
+        if (!nb) { nb = new Set(); adjacency.set(b, nb); }
+        na.add(b);
+        nb.add(a);
+    };
+
+    for (const line of root.querySelectorAll('polyline.metro-edge')) {
+        addEdge(String(line.getAttribute('data-from') || ''), String(line.getAttribute('data-to') || ''));
+    }
+    const routeLayer = root.querySelector('#routes');
+    if (routeLayer && centers.length) {
+        for (const line of routeLayer.querySelectorAll('path, polyline')) {
+            const tag = line.tagName.toLowerCase();
+            const pts = tag === 'polyline' ? parsePolylinePoints(line) : parsePathPoints(line);
+            if (!pts || !pts.length) continue;
+            let prevKey = null;
+            for (let i = 0; i < pts.length; i++) {
+                if (tag !== 'polyline' && i > 0 && pts[i].cmd === 'M') prevKey = null;
+                const best = nearestCenter(pts[i], centers);
+                const key = best ? String(best.key) : '';
+                if (key) {
+                    if (prevKey) addEdge(prevKey, key);
+                    prevKey = key;
+                }
+            }
+        }
+    }
+
+    const prev = new Map();
+    const queue = [anchor];
+    const visited = new Set([anchor]);
+    while (queue.length) {
+        const cur = queue.shift();
+        if (cur === dragged) break;
+        for (const next of adjacency.get(cur) || []) {
+            if (visited.has(next)) continue;
+            visited.add(next);
+            prev.set(next, cur);
+            queue.push(next);
+        }
+    }
+    if (visited.has(dragged)) {
+        const path = [dragged];
+        let cur = dragged;
+        while (cur !== anchor) {
+            cur = prev.get(cur);
+            if (!cur) break;
+            path.push(cur);
+        }
+        if (cur === anchor) return path.reverse().slice(1);
+    }
+
+    const ia = order.indexOf(anchor);
+    const ik = order.indexOf(dragged);
+    if (ia >= 0 && ik >= 0) return ia < ik ? order.slice(ia + 1, ik + 1) : order.slice(ik, ia);
+    return [dragged];
+}
+
 export function markerIsMetro(root, key) {
     const el = findMarker(root, key);
     return isMetroEl(el);
 }
 
+export function markerIsWaypoint(root, key) {
+    const el = findMarker(root, key);
+    return !!(el && el.classList && el.classList.contains('metro-waypoint'));
+}
+
 export function markerDisplayName(root, key) {
     if (!root || !key) return '';
+    if (markerIsWaypoint(root, key)) return `Waypoint (${String(key)})`;
     for (const t of matchingTextEls(root, key)) {
         const text = (t.textContent || '').trim();
         if (text) return text;
     }
     return String(key);
+}
+
+// Move one route marker to a slot inside its stop group. Dropping on an
+// occupied slot swaps the two markers; an empty slot leaves a gap.
+export function moveMarkerSlot(slots, routeId, targetSlot) {
+    const rid = String(routeId || '');
+    const next = { ...(slots || {}) };
+    const from = Number(next[rid]);
+    const to = Math.round(Number(targetSlot));
+    if (!rid || !Number.isFinite(from) || !Number.isFinite(to)) return next;
+    const other = Object.keys(next).find((key) => key !== rid && Number(next[key]) === to);
+    next[rid] = to;
+    if (other) next[other] = Math.round(from);
+    return next;
+}
+
+// Slot layout of a rendered Metro stop group: its origin, axis, spacing and
+// the current route -> slot map. Used by the editor to drag one marker.
+export function metroMarkerLayout(group) {
+    if (!group || typeof group.querySelectorAll !== 'function') return null;
+    const transform = group.getAttribute('transform') || '';
+    const origin = parseTranslate(transform);
+    let angle = Number(group.getAttribute('data-slot-axis'));
+    if (!Number.isFinite(angle)) {
+        const m = transform.match(/rotate\(\s*(-?[\d.]+)/);
+        angle = m ? Number(m[1]) : 0;
+    }
+    const rad = angle * Math.PI / 180;
+    const spacingRaw = Number(group.getAttribute('data-slot-spacing'));
+    const spacing = Number.isFinite(spacingRaw) && spacingRaw > 0 ? spacingRaw : 8;
+    const slots = {};
+    for (const shape of group.querySelectorAll('[data-route-id]')) {
+        const rid = String(shape.getAttribute('data-route-id') || '');
+        const idx = Number(shape.getAttribute('data-slot-index'));
+        if (!rid || !Number.isFinite(idx)) continue;
+        slots[rid] = Math.round(idx);
+    }
+    const routeIds = Object.keys(slots);
+    if (!routeIds.length) return null;
+    const countRaw = Number(group.getAttribute('data-slot-count'));
+    const count = Number.isFinite(countRaw) && countRaw > 0 ? Math.round(countRaw) : routeIds.length;
+    return {
+        origin: { x: origin.x, y: origin.y },
+        axis: { x: Math.cos(rad), y: Math.sin(rad) },
+        spacing,
+        count,
+        slots,
+    };
+}
+
+// A transparent grey 8 px grid, drawn under the scheme content. It lives in
+// user space, so it follows the editor's viewBox while panning and zooming.
+export function installEditorGrid(root, step = MARKER_GRID_PX) {
+    if (!root || typeof root.querySelector !== 'function' || typeof root.insertBefore !== 'function') return;
+    for (const old of root.querySelectorAll('#schemeEditGrid, #schemeEditGridDefs')) old.remove();
+    const doc = root.ownerDocument || document;
+    const defs = doc.createElementNS(SVG_NS, 'defs');
+    defs.setAttribute('id', 'schemeEditGridDefs');
+    const pattern = doc.createElementNS(SVG_NS, 'pattern');
+    pattern.setAttribute('id', 'schemeEditGridPattern');
+    pattern.setAttribute('width', String(step));
+    pattern.setAttribute('height', String(step));
+    pattern.setAttribute('patternUnits', 'userSpaceOnUse');
+    const line = doc.createElementNS(SVG_NS, 'path');
+    line.setAttribute('d', `M ${step} 0 H 0 V ${step}`);
+    line.setAttribute('fill', 'none');
+    line.setAttribute('stroke', '#6c757d');
+    line.setAttribute('stroke-opacity', '0.24');
+    line.setAttribute('stroke-width', '1');
+    line.setAttribute('vector-effect', 'non-scaling-stroke');
+    pattern.appendChild(line);
+    defs.appendChild(pattern);
+    const rect = doc.createElementNS(SVG_NS, 'rect');
+    rect.setAttribute('id', 'schemeEditGrid');
+    rect.setAttribute('class', 'scheme-edit-grid');
+    rect.setAttribute('x', '-100000');
+    rect.setAttribute('y', '-100000');
+    rect.setAttribute('width', '200000');
+    rect.setAttribute('height', '200000');
+    rect.setAttribute('fill', 'url(#schemeEditGridPattern)');
+    rect.setAttribute('pointer-events', 'none');
+    let anchor = root.firstChild;
+    while (anchor && anchor.nodeType !== 1) anchor = anchor.nextSibling;
+    if (anchor && anchor.nodeName.toLowerCase() === 'rect' && anchor.getAttribute('fill') === '#ffffff') {
+        anchor = anchor.nextSibling;
+        while (anchor && anchor.nodeType !== 1) anchor = anchor.nextSibling;
+    } else {
+        while (anchor && (anchor.nodeName.toLowerCase() === 'defs' || anchor.id === 'background')) {
+            anchor = anchor.nextSibling;
+            while (anchor && anchor.nodeType !== 1) anchor = anchor.nextSibling;
+        }
+    }
+    root.insertBefore(defs, anchor || null);
+    root.insertBefore(rect, anchor || null);
+}
+
+function guideClone(el, tag) {
+    const clone = el.cloneNode(false);
+    clone.setAttribute('class', 'scheme-drag-guide');
+    clone.setAttribute('fill', 'none');
+    clone.setAttribute('stroke', '#1971c2');
+    clone.setAttribute('stroke-opacity', '0.6');
+    clone.setAttribute('stroke-width', '1.5');
+    clone.setAttribute('stroke-dasharray', '5 4');
+    clone.setAttribute('stroke-linecap', 'round');
+    clone.setAttribute('stroke-linejoin', 'round');
+    clone.setAttribute('vector-effect', 'non-scaling-stroke');
+    clone.setAttribute('pointer-events', 'none');
+    if (tag === 'polyline') clone.setAttribute('points', el.getAttribute('points') || '');
+    else clone.setAttribute('d', el.getAttribute('d') || '');
+    return clone;
+}
+
+// Keep copies of the segment paths that touch the stops being moved. The
+// copies stay at the pre-drag positions while the live segments move.
+export function captureDragGuides(root, movedKeys) {
+    if (!root || typeof root.querySelectorAll !== 'function') return null;
+    const moved = new Set([...(movedKeys || [])].map(String));
+    if (!moved.size) return null;
+    clearDragGuides(root);
+    const doc = root.ownerDocument || document;
+    const group = doc.createElementNS(SVG_NS, 'g');
+    group.setAttribute('class', 'scheme-drag-guides');
+    group.setAttribute('pointer-events', 'none');
+
+    const routeLayer = root.querySelector('#routes');
+    const centers = currentCenters(root);
+    const movedCenters = centers.filter((c) => moved.has(String(c.key)));
+    if (routeLayer && movedCenters.length) {
+        for (const line of routeLayer.querySelectorAll('path, polyline')) {
+            const tag = line.tagName.toLowerCase();
+            const pts = tag === 'polyline' ? parsePolylinePoints(line) : parsePathPoints(line);
+            if (!pts || !pts.length) continue;
+            if (!pts.some((p) => nearestCenter(p, movedCenters))) continue;
+            group.appendChild(guideClone(line, tag));
+        }
+    }
+    for (const line of root.querySelectorAll('polyline.metro-edge')) {
+        const from = String(line.getAttribute('data-from') || '');
+        const to = String(line.getAttribute('data-to') || '');
+        if (!moved.has(from) && !moved.has(to)) continue;
+        group.appendChild(guideClone(line, 'polyline'));
+    }
+    if (!group.childNodes.length) return null;
+    root.appendChild(group);
+    return group;
+}
+
+export function clearDragGuides(root) {
+    if (!root || typeof root.querySelectorAll !== 'function') return;
+    for (const g of root.querySelectorAll('.scheme-drag-guides')) g.remove();
 }

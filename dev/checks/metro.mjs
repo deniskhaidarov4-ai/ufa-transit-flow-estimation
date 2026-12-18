@@ -613,10 +613,10 @@ const markerShapes = (glyph) => (glyph.children || []).filter((c) =>
     hasClass(c, 'metro-stop-dot') || hasClass(c, 'metro-stop-triangle') ||
     hasClass(c, 'metro-stop-square') || hasClass(c, 'metro-stop-small-shape'));
 
-const renderSvg = (geojson) => {
+const renderSvg = (geojson, options = {}) => {
     const dom = fakeDom();
     try {
-        renderMetro(dom.container, geojson, { showMarks: { ends: true }, lineSpacing: 100, width: 900, height: 650 });
+        renderMetro(dom.container, geojson, { showMarks: { ends: true }, lineSpacing: 100, width: 900, height: 650, ...options });
         const lines = [];
         const stops = new Map();
         walkNodes(dom.container, (n) => {
@@ -757,32 +757,109 @@ check('renderer: a plain stop marker under a capsule is hidden, not left peeking
     assert.ok(p1 && p1.glyph.children.some((c) => hasClass(c, 'metro-stop-pill')), 'capsule is present');
 });
 
-check('renderer: a shared border capsule follows the active chain order', () => {
+check('renderer: node marker order flips markers and every line stays on its own color', () => {
     const shared = () => ({
         type: 'FeatureCollection',
         features: [
             labelPoint('A', 0, 0, { endByRoute: { R1: true, R2: true } }),
-            labelPoint('B', 0.01, 0, { endByRoute: { R1: true, R2: true } }),
+            labelPoint('B', 0.01, 0, { endByRoute: { R1: true, R2: true }, markerOrder: ['R2', 'R1'] }),
             labelPoint('C', 0.02, 0, { endByRoute: { R1: true, R2: true } }),
             labelPoint('D', 0.01, -0.01, { routeIds: ['R1'], endByRoute: { R1: true }, oneWayByRoute: { R1: false } }),
-            { ...lineFeature('A', 'B', [[0, 0], [0.01, 0]]), properties: { from: 'A', to: 'B', lines: ROUTE_LINES, laneOrder: ['R1', 'R2'] } },
-            { ...lineFeature('B', 'C', [[0.01, 0], [0.02, 0]]), properties: { from: 'B', to: 'C', lines: ROUTE_LINES, laneOrder: ['R2', 'R1'], laneOrderActive: true } },
+            lineFeature('A', 'B', [[0, 0], [0.01, 0]], ROUTE_LINES),
+            lineFeature('B', 'C', [[0.01, 0], [0.02, 0]], ROUTE_LINES),
             lineFeature('B', 'D', [[0.01, 0], [0.01, -0.01]], [ROUTE_LINES[0]]),
         ],
     });
     const { lines, stops } = renderSvg(shared());
-    const edge = (from, to) => lines.filter((l) => l.from === from && l.to === to);
-    const active = edge('B', 'C');
-    const r1 = active.find((l) => l.rid === 'R1');
-    const r2 = active.find((l) => l.rid === 'R2');
-    assert.ok(r1 && r2, 'both routes are drawn on the active chain');
-    assert.ok(r2.pts[0][1] < r1.pts[0][1], 'R2 lane is above R1 on the active chain');
-    assert.ok(Math.abs(r2.pts[0][1] - r2.pts[1][1]) < 0.05, 'active chain stays straight at the shared border');
     const bShapes = stops.get('B').shapes;
     const blue = bShapes.find((s) => s.fill === '#0000ff');
     const red = bShapes.find((s) => s.fill === '#ff0000');
     assert.ok(blue && red, 'shared capsule has both colored markers');
-    assert.ok(blue.y < red.y, 'shared capsule markers follow the active chain order');
+    assert.ok(blue.y < red.y, 'shared capsule markers follow the node marker order');
+    for (const [from, to] of [['B', 'C'], ['A', 'B']]) {
+        const edge = lines.filter((l) => l.from === from && l.to === to);
+        const r1 = edge.find((l) => l.rid === 'R1');
+        const r2 = edge.find((l) => l.rid === 'R2');
+        assert.ok(r1 && r2, `both routes are drawn on ${from}-${to}`);
+        const atB = (line) => (line.from === 'B' ? line.pts[0] : line.pts[line.pts.length - 1]);
+        const p1 = atB(r1);
+        const p2 = atB(r2);
+        assert.ok(Math.hypot(p2[0] - blue.x, p2[1] - blue.y) < 0.05, `R2 line on ${from}-${to} meets its blue marker`);
+        assert.ok(Math.hypot(p1[0] - red.x, p1[1] - red.y) < 0.05, `R1 line on ${from}-${to} meets its red marker`);
+    }
+});
+
+check('renderer: stop-group markers are equidistant by default and follow slot overrides', () => {
+    const three = [
+        { id: 'R1', label: 'R1', color: '#ff0000' },
+        { id: 'R2', label: 'R2', color: '#0000ff' },
+        { id: 'R3', label: 'R3', color: '#00aa00' },
+    ];
+    const allRoutes = { R1: false, R2: false, R3: false };
+    const point = (id, lon) => labelPoint(id, lon, 0, {
+        routeIds: ['R1', 'R2', 'R3'], terminal: true,
+        oneWayByRoute: allRoutes, endByRoute: allRoutes, nextStopByRoute: { R1: null, R2: null, R3: null },
+    });
+    const gj = {
+        type: 'FeatureCollection',
+        features: [
+            point('A', 0), point('B', 0.01), point('C', 0.02),
+            lineFeature('A', 'B', [[0, 0], [0.01, 0]], three),
+            lineFeature('B', 'C', [[0.01, 0], [0.02, 0]], three),
+        ],
+    };
+    const shapeByFill = (stops, fill) => stops.get('B').shapes.find((s) => s.fill === fill);
+    const defaultRun = renderSvg(gj);
+    const red = shapeByFill(defaultRun.stops, '#ff0000');
+    const blue = shapeByFill(defaultRun.stops, '#0000ff');
+    const green = shapeByFill(defaultRun.stops, '#00aa00');
+    const gap1 = Math.hypot(red.x - blue.x, red.y - blue.y);
+    const gap2 = Math.hypot(blue.x - green.x, blue.y - green.y);
+    assert.ok(Math.abs(gap1 - gap2) < 0.05, `default marker slots are equidistant (${gap1.toFixed(2)} vs ${gap2.toFixed(2)})`);
+    assert.ok(gap1 > 7.5 && gap1 < 8.5, 'default slot spacing follows the line spacing');
+
+    const movedRun = renderSvg(gj, { markerSlots: { B: { R1: 3, R2: 1, R3: 0 } } });
+    const movedRed = shapeByFill(movedRun.stops, '#ff0000');
+    const movedBlue = shapeByFill(movedRun.stops, '#0000ff');
+    const movedGreen = shapeByFill(movedRun.stops, '#00aa00');
+    assert.ok(movedRed.y > movedBlue.y && movedBlue.y > movedGreen.y, 'slot overrides reorder the capsule markers');
+    assert.ok(Math.abs(movedRed.y - movedBlue.y - 16) < 0.1, 'an empty outer slot leaves a gap');
+    const redLine = movedRun.lines.find((l) => l.rid === 'R1' && l.to === 'B');
+    const endpoint = redLine.pts[redLine.pts.length - 1];
+    assert.ok(Math.hypot(endpoint[0] - movedRed.x, endpoint[1] - movedRed.y) < 0.05, 'the route line follows its moved marker');
+});
+
+check('renderer: waypoints stay hidden in Build and show in the editor, joined to their lines', () => {
+    const one = [ROUTE_LINES[0]];
+    const gj = {
+        type: 'FeatureCollection',
+        features: [
+            labelPoint('A', 0, 0, { routeIds: ['R1'], oneWayByRoute: { R1: false }, endByRoute: { R1: true } }),
+            {
+                type: 'Feature', geometry: { type: 'Point', coordinates: [0.005, 0.005] },
+                properties: { id: 'W', station_id: 'W', station_label: '', label: '', waypoint: true, routeIds: ['R1'] },
+            },
+            labelPoint('B', 0.01, 0, { routeIds: ['R1'], oneWayByRoute: { R1: false }, endByRoute: { R1: true } }),
+            lineFeature('A', 'W', [[0, 0], [0.005, 0.005]], one),
+            lineFeature('W', 'B', [[0.005, 0.005], [0.01, 0]], one),
+        ],
+    };
+    assert.ok(!renderSvg(gj).stops.has('W'), 'Build view does not show waypoints');
+    const shown = renderSvg(gj, { showWaypoints: true });
+    const w = shown.stops.get('W');
+    assert.ok(w, 'editor view shows the waypoint');
+    assert.ok(hasClass(w.glyph, 'metro-waypoint'), 'waypoint has its own style class');
+    assert.equal(w.glyph.getAttribute('data-stop-id'), 'W', 'waypoint can be selected by its stop id');
+    assert.ok(Number(w.glyph.getAttribute('r')) >= 3.5, 'waypoint is large enough to click');
+    const wx = Number(w.glyph.getAttribute('cx'));
+    const wy = Number(w.glyph.getAttribute('cy'));
+    const near = (p) => Math.hypot(p[0] - wx, p[1] - wy) < 0.05;
+    const edge = shown.lines.filter((l) => l.rid === 'R1');
+    assert.equal(edge.length, 2, 'both waypoint edges are drawn');
+    const aw = edge.find((l) => l.from === 'A' && l.to === 'W');
+    const wb = edge.find((l) => l.from === 'W' && l.to === 'B');
+    assert.ok(aw && near(aw.pts[aw.pts.length - 1]), 'first edge ends at the waypoint');
+    assert.ok(wb && near(wb.pts[0]), 'second edge starts at the waypoint');
 });
 
 console.log(`\nmetro: ${passed} passed`);

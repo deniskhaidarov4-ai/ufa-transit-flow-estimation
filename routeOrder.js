@@ -1,8 +1,9 @@
-// routeOrder.js — local route order for chains of Metro segments.
+// routeOrder.js — marker order stored on Metro stop nodes.
 //
 // A chain is a path of edges with two or more routes between two border
-// capsules. Its order only sorts lines on the chain's edges; every other edge
-// keeps the base order. Pure helpers so the browser and dev checks share one rule.
+// capsules. Reordering a chain writes the marker order to every stop node on
+// that path. Edges store no order: each route line attaches to the port of its
+// own route marker at both ends. Pure helpers so the browser and checks share one rule.
 
 function pointId(feature) {
     const p = (feature && feature.properties) || {};
@@ -238,60 +239,86 @@ export function chainRoutes(graph, edgeIds, baseOrder = []) {
     });
 }
 
-// Apply a base order to all edges, then override the listed chain edges with
-// their local orders. Returns a new GeoJSON; the input is not modified.
-export function applyRouteOrderToGeojson(geojson, baseOrder = [], chainOrders = {}, options = {}) {
+// Routes present at one stop node, in a stable order for base ordering.
+export function nodeRouteIds(graph, nodeId) {
+    const id = String(nodeId || '');
+    const node = graph && graph.nodes ? graph.nodes.get(id) : null;
+    const raw = (node && node.raw) || {};
+    const routes = [];
+    const seen = new Set();
+    const add = (rid) => {
+        const key = String(rid == null ? '' : rid);
+        if (!key || seen.has(key)) return;
+        seen.add(key);
+        routes.push(key);
+    };
+    if (Array.isArray(raw.routeIds)) raw.routeIds.forEach(add);
+    for (const edgeId of (graph && graph.adjacency && graph.adjacency.get(id)) || []) {
+        const edge = graph.edges.get(edgeId);
+        if (!edge) continue;
+        for (const line of edge.lines) add(line.id);
+    }
+    return routes;
+}
+
+// Default marker order for a node: the base route order first, then any other
+// route that serves the node in its original order.
+export function nodeBaseOrder(graph, nodeId, baseOrder = []) {
+    const routes = nodeRouteIds(graph, nodeId);
+    const base = Array.isArray(baseOrder) ? baseOrder.map(String) : [];
+    const out = [];
+    const seen = new Set();
+    for (const rid of base) {
+        if (routes.includes(rid) && !seen.has(rid)) { seen.add(rid); out.push(rid); }
+    }
+    for (const rid of routes) {
+        if (!seen.has(rid)) { seen.add(rid); out.push(rid); }
+    }
+    return out;
+}
+
+// Reorder a node's marker order. The desired routes take the slots they
+// already occupy in the base order, so routes that branch off stay in place.
+export function mergeNodeOrder(baseOrder, desired) {
+    const base = Array.isArray(baseOrder) ? baseOrder.map(String) : [];
+    const want = [];
+    const seen = new Set();
+    for (const rid of Array.isArray(desired) ? desired : []) {
+        const key = String(rid == null ? '' : rid);
+        if (!base.includes(key) || seen.has(key)) continue;
+        seen.add(key);
+        want.push(key);
+    }
+    if (!want.length) return base.slice();
+    const slots = [];
+    base.forEach((rid, i) => { if (want.includes(rid)) slots.push(i); });
+    const out = base.slice();
+    slots.forEach((slot, i) => { out[slot] = want[i]; });
+    return out;
+}
+
+// Store the marker render order on each stop node. Edges carry no order:
+// every route line attaches to the port of its own route marker at both ends.
+// Returns a new GeoJSON; the input is not modified.
+export function applyNodeOrdersToGeojson(geojson, baseOrder = [], nodeOrders = {}) {
     if (!geojson || !Array.isArray(geojson.features)) return geojson;
     const base = Array.isArray(baseOrder) ? baseOrder.map(String) : [];
-    const activeChainKey = options && options.activeChainKey != null ? String(options.activeChainKey) : null;
-    const edgeOrders = new Map();
-    if (chainOrders && typeof chainOrders === 'object') {
-        for (const [chainKey, entry] of Object.entries(chainOrders)) {
-            if (!entry || !Array.isArray(entry.edgeIds) || !Array.isArray(entry.order)) continue;
-            const order = entry.order.map(String);
-            const active = activeChainKey !== null && String(chainKey) === activeChainKey;
-            for (const edgeId of entry.edgeIds) {
-                const id = String(edgeId);
-                const prev = edgeOrders.get(id);
-                if (!prev || active || !prev.active) edgeOrders.set(id, { order, active });
-            }
-        }
-    }
-    if (!base.length && !edgeOrders.size) return geojson;
-
-    const sortLines = (lines, order) => {
-        const index = new Map(order.map((id, i) => [id, i]));
-        return lines
-            .map((line, i) => ({ line, i }))
-            .sort((a, b) => {
-                const ai = index.has(String(a.line.id)) ? index.get(String(a.line.id)) : Infinity;
-                const bi = index.has(String(b.line.id)) ? index.get(String(b.line.id)) : Infinity;
-                if (ai !== bi) return ai - bi;
-                return a.i - b.i;
-            })
-            .map((x) => x.line);
-    };
-
+    const orders = nodeOrders && typeof nodeOrders === 'object' && !Array.isArray(nodeOrders) ? nodeOrders : {};
+    if (!base.length && !Object.keys(orders).length) return geojson;
+    const graph = buildChainGraph(geojson);
     let changed = false;
     const features = geojson.features.map((f) => {
-        if (!f || !f.properties || !Array.isArray(f.properties.lines) || f.properties.lines.length < 2) return f;
-        const edgeId = edgeIdOf(f);
-        const chainOrder = edgeOrders.get(edgeId) || null;
-        const order = chainOrder ? chainOrder.order : base;
-        if (!order.length) return f;
-        const lines = sortLines(f.properties.lines, order);
+        if (!f || !f.geometry || f.geometry.type !== 'Point' || !f.properties) return f;
+        const p = f.properties;
+        if (p.waypoint) return f;
+        const id = pointId(f);
+        if (!id) return f;
+        const ordered = mergeNodeOrder(nodeBaseOrder(graph, id, base), orders[id]);
+        if (!ordered.length) return f;
+        const prev = Array.isArray(p.markerOrder) ? p.markerOrder.map(String) : null;
+        if (prev && prev.length === ordered.length && prev.every((rid, i) => rid === ordered[i])) return f;
         changed = true;
-        const properties = { ...f.properties, lines };
-        // Only chain edges carry a lane order. The renderer uses it to move
-        // route lanes and capsule markers, not just paint stacking.
-        if (chainOrder) {
-            properties.laneOrder = [...order];
-            if (chainOrder.active) properties.laneOrderActive = true;
-        }
-        return {
-            ...f,
-            properties,
-        };
+        return { ...f, properties: { ...p, markerOrder: ordered } };
     });
     if (!changed) return geojson;
     return { ...geojson, features };
