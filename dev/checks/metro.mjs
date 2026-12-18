@@ -737,7 +737,7 @@ function hasClassText(shape, name) {
     return !!(shape && shape.classes && shape.classes.has(name));
 }
 
-check('renderer: a plain stop marker under a capsule is hidden, not left peeking out', () => {
+check('renderer: a plain stop marker near a capsule stays visible on top', () => {
     const gj = {
         type: 'FeatureCollection',
         features: [
@@ -752,9 +752,15 @@ check('renderer: a plain stop marker under a capsule is hidden, not left peeking
     const { stops } = renderSvg(gj);
     const p2 = stops.get('P2');
     assert.ok(p2 && hasClass(p2.glyph, 'metro-stop-small'), 'nearby stop is still a plain marker');
-    assert.equal(p2.shapes.length, 0, 'plain marker shape under the capsule is hidden');
+    assert.equal(p2.shapes.length, 1, 'plain marker shape near the capsule is not dropped');
+    assert.equal(p2.shapes[0].classes.has('metro-stop-small-shape'), true, 'plain marker keeps its shape');
+    assert.ok(p2.glyph.children.some((c) => c.getAttribute('stroke') === '#212529'), 'overlapping plain marker gets an outline');
     const p1 = stops.get('P1');
     assert.ok(p1 && p1.glyph.children.some((c) => hasClass(c, 'metro-stop-pill')), 'capsule is present');
+    const layer = p1.glyph.parentNode.parentNode;
+    const plainIndex = layer.children.findIndex((c) => String(c.getAttribute('class') || '').includes('metro-stations-plain'));
+    const capsuleIndex = layer.children.findIndex((c) => String(c.getAttribute('class') || '').includes('metro-stations-capsules'));
+    assert.ok(plainIndex > capsuleIndex, `plain stop markers paint above capsules (${plainIndex} vs ${capsuleIndex})`);
 });
 
 check('renderer: node marker order flips markers and every line stays on its own color', () => {

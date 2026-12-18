@@ -17,6 +17,10 @@ const {
     buildChainGraph, findChainPath, defaultChainBorders, chainKeyOf, chainRoutes,
     nodeBaseOrder, mergeNodeOrder, applyNodeOrdersToGeojson, migrateChainOrdersToNodeOrders,
 } = await import('../../routeOrder.js');
+const {
+    emptyGeometryEdits, sanitizeGeometryEdits, buildEditorGeometry,
+    addGeometryWaypoint, deleteGeometryVertex, canRemoveWaypoint,
+} = await import('../../schemeGeometry.js');
 
 let passed = 0;
 function check(name, fn) {
@@ -1021,6 +1025,107 @@ check('scheme editor: moving a waypoint moves its marker and connected edges', (
     assert.equal(waypoint.getAttribute('cy'), '12', 'waypoint marker moves by dy');
     assert.equal(edgeA.getAttribute('points'), '0,0 18,12', 'edge ending at the waypoint follows it');
     assert.equal(edgeB.getAttribute('points'), '18,12 30,20', 'edge starting at the waypoint follows it');
+});
+
+check('scheme editor: rotating a metro marker group turns its edge connection points', () => {
+    const fakeNode = (tag, attrs = {}, classes = []) => ({
+        tagName: tag,
+        attrs: { ...attrs },
+        classList: { contains: (name) => classes.includes(name) },
+        getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+        setAttribute(k, v) { this.attrs[k] = String(v); },
+    });
+    const makeRoot = () => {
+        const group = fakeNode('g', { 'data-stop-id': 'S', transform: 'translate(100 100) rotate(0)' }, ['metro-stop']);
+        const edgeA = fakeNode('polyline', { points: '100,96 200,100', 'data-from': 'S', 'data-to': 'T' }, ['metro-edge']);
+        const edgeB = fakeNode('polyline', { points: '20,100 100,96', 'data-from': 'U', 'data-to': 'S' }, ['metro-edge']);
+        const root = {
+            querySelectorAll(sel) {
+                if (sel === '.scheme-stop, .metro-stop') return [group];
+                if (sel === 'polyline.metro-edge') return [edgeA, edgeB];
+                return [];
+            },
+            querySelector() { return null; },
+        };
+        return { root, group, edgeA, edgeB };
+    };
+    const rotated = makeRoot();
+    applyEditsToSvg(rotated.root, { S: { rotation: 90 } });
+    assert.ok(rotated.group.getAttribute('transform').includes('rotate(90)'), 'marker group rotates');
+    assert.equal(rotated.edgeA.getAttribute('points'), '104,100 200,100', 'edge start at the rotated stop follows the turn');
+    assert.equal(rotated.edgeB.getAttribute('points'), '20,100 104,100', 'edge end at the rotated stop follows the turn');
+
+    const shifted = makeRoot();
+    applyEditsToSvg(shifted.root, { S: { dx: 8, dy: -8, rotation: 90 } });
+    assert.equal(shifted.edgeA.getAttribute('points'), '112,92 200,100', 'edge start also follows the stop shift');
+    assert.equal(shifted.edgeB.getAttribute('points'), '20,100 112,92', 'edge end also follows the stop shift');
+});
+
+check('scheme geometry: edge vertices become shared waypoint handles and can be deleted or added', () => {
+    const lines = (...ids) => ids.map((id) => ({ id, label: id, color: '#0d6efd' }));
+    const pt = (id, x, y, extra = {}) => ({
+        type: 'Feature', geometry: { type: 'Point', coordinates: [x, y] },
+        properties: { id, station_id: id, station_label: id, routeIds: ['R1', 'R2'], ...extra },
+    });
+    const edge = (id, from, to, coords, ids) => ({
+        type: 'Feature', geometry: { type: 'LineString', coordinates: coords },
+        properties: { id, from, to, lines: lines(...ids) },
+    });
+    const spurEdge = edge('seg_A__B', 'A', 'B', [[0, 0], [5, -5], [10, 0]], ['R1', 'R2']);
+    const gj = { type: 'FeatureCollection', features: [pt('A', 0, 0), pt('B', 10, 0), spurEdge] };
+    const edits = emptyGeometryEdits();
+    const built = buildEditorGeometry(gj, edits);
+    const wpId = 'gw:seg_A__B:v1';
+    const wp = built.geojson.features.find((f) => f.geometry.type === 'Point' && f.properties.id === wpId);
+    assert.ok(wp && wp.properties.waypoint, 'intermediate edge vertex becomes an editor waypoint');
+    assert.deepEqual(wp.geometry.coordinates, [5, -5], 'waypoint keeps the spur position');
+    const pieces = built.geojson.features.filter((f) => f.geometry.type === 'LineString');
+    assert.equal(pieces.length, 2, 'an edge with one spur vertex splits into two line pieces');
+    assert.deepEqual(pieces[0].properties.lines.map((l) => l.id), ['R1', 'R2'], 'all routes on the edge share the first piece');
+    assert.deepEqual(pieces[1].properties.lines.map((l) => l.id), ['R1', 'R2'], 'all routes on the edge share the second piece');
+    assert.equal(built.waypointMeta[wpId].type, 'vertex');
+    assert.equal(built.edgeMeta.seg_A__B.coords.length, 3);
+
+    // Delete the spur vertex: both routes return to a straight line.
+    const deleted = emptyGeometryEdits();
+    assert.ok(deleteGeometryVertex(deleted, built.edgeMeta.seg_A__B, 'seg_A__B', 1, wpId), 'spur vertex is removed');
+    const afterDelete = buildEditorGeometry(gj, deleted);
+    assert.ok(!afterDelete.geojson.features.some((f) => f.properties && f.properties.id === wpId), 'deleted spur handle is gone');
+    const straight = afterDelete.geojson.features.filter((f) => f.geometry.type === 'LineString');
+    assert.equal(straight.length, 1, 'one straight line remains after deleting the spur');
+    assert.deepEqual(straight[0].geometry.coordinates, [[0, 0], [10, 0]], 'line joins the remaining stops directly');
+    assert.deepEqual(straight[0].properties.lines.map((l) => l.id), ['R1', 'R2'], 'all routes stay on the joined line');
+
+    // Add a shared vertex on the straight segment.
+    const addedEdits = emptyGeometryEdits();
+    const flat = { type: 'FeatureCollection', features: [pt('A', 0, 0), pt('B', 10, 0), edge('seg_AB', 'A', 'B', [[0, 0], [10, 0]], ['R1', 'R2'])] };
+    const flatBuilt = buildEditorGeometry(flat, addedEdits);
+    assert.ok(addGeometryWaypoint(addedEdits, flatBuilt.edgeMeta.seg_AB, 'seg_AB', 0, [4, 2], 'gw:add:1'), 'waypoint is inserted on the segment');
+    const withAdded = buildEditorGeometry(flat, addedEdits);
+    const added = withAdded.geojson.features.find((f) => f.geometry.type === 'Point' && f.properties.id === 'gw:add:1');
+    assert.ok(added && added.properties.waypoint, 'added waypoint appears as an editor handle');
+    assert.deepEqual(added.geometry.coordinates, [4, 2], 'added waypoint keeps the clicked position');
+    const addedPieces = withAdded.geojson.features.filter((f) => f.geometry.type === 'LineString');
+    assert.equal(addedPieces.length, 2, 'adding a waypoint splits the segment');
+    for (const piece of addedPieces) {
+        assert.deepEqual(piece.properties.lines.map((l) => l.id), ['R1', 'R2'], 'each new piece carries all routes of the original segment');
+    }
+
+    // Removing an original Point waypoint joins its two edges.
+    const wpPoint = pt('W', 5, -5, { waypoint: true });
+    const viaWp = { type: 'FeatureCollection', features: [
+        pt('A', 0, 0), pt('B', 10, 0), wpPoint,
+        edge('e1', 'A', 'W', [[0, 0], [5, -5]], ['R1', 'R2']),
+        edge('e2', 'W', 'B', [[5, -5], [10, 0]], ['R1', 'R2']),
+    ] };
+    assert.equal(canRemoveWaypoint(viaWp, 'W'), true, 'a waypoint between two segments can be removed');
+    const removeEdits = sanitizeGeometryEdits({ removedWaypoints: ['W'] });
+    const merged = buildEditorGeometry(viaWp, removeEdits);
+    assert.ok(!merged.geojson.features.some((f) => f.geometry.type === 'Point' && f.properties.id === 'W'), 'removed waypoint point is gone');
+    const joined = merged.geojson.features.filter((f) => f.geometry.type === 'LineString');
+    assert.equal(joined.length, 1, 'the two edges join into one');
+    assert.deepEqual(joined[0].geometry.coordinates, [[0, 0], [10, 0]], 'the joined edge drops the waypoint bend');
+    assert.deepEqual(joined[0].properties.lines.map((l) => l.id), ['R1', 'R2'], 'all routes follow the joined edge');
 });
 
 console.log(`\nschemes: ${passed} checks passed${process.exitCode ? ' (with failures above)' : ''}`);

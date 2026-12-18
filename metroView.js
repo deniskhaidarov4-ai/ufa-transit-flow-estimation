@@ -368,6 +368,7 @@ export function renderMetro(container, geojson, options = {}) {
       poly.dataset.edgeId = p.id || `seg_${p.from || ''}__${p.to || ''}`;
       poly.dataset.from = p.from || '';
       poly.dataset.to = p.to || '';
+      if (p.editorBaseEdgeId) poly.dataset.baseEdgeId = String(p.editorBaseEdgeId);
       const fromName = stopLabel(points, p.from);
       const toName = stopLabel(points, p.to);
       const routeText = line.label || line.id || 'Route';
@@ -396,8 +397,10 @@ export function renderMetro(container, geojson, options = {}) {
   plainStationLayer.setAttribute('class', 'metro-stations-plain');
   const capsuleStationLayer = document.createElementNS(SVG_NS, 'g');
   capsuleStationLayer.setAttribute('class', 'metro-stations-capsules');
-  stationLayer.appendChild(plainStationLayer);
+  // Capsules first, then plain stop markers. A plain stop near a capsule must
+  // stay visible and clickable instead of disappearing under the capsule body.
   stationLayer.appendChild(capsuleStationLayer);
+  stationLayer.appendChild(plainStationLayer);
   svg.appendChild(stationLayer);
   const labelLayer = document.createElementNS(SVG_NS, 'g');
   labelLayer.setAttribute('class', 'metro-labels');
@@ -567,8 +570,8 @@ export function renderMetro(container, geojson, options = {}) {
     return `M ${ap.toFixed(2)} 0 L ${(-bs).toFixed(2)} ${(-half).toFixed(2)} L ${(-bs).toFixed(2)} ${half.toFixed(2)} Z`;
   };
 
-  // Precompute capsule layouts. Plain markers that overlap a capsule body are
-  // hidden so their white fill cannot peek out around the capsule edge.
+  // Precompute capsule layouts. Plain markers that overlap a capsule body get
+  // a dark outline so they stay visible on top of the white capsule.
   const marks = options.showMarks || {};
   const capsuleLayouts = new Map();
   for (const pt of sortedPoints) {
@@ -745,8 +748,8 @@ export function renderMetro(container, geojson, options = {}) {
         markerExtent = { hw, hh, rot };
       } else {
         // Plain stop: one small white dot or triangle per route, on its own
-        // route line, as wide as that line. One-way is per route. Hide a
-        // shape that sits under a capsule so it cannot peek out beside it.
+        // route line, as wide as that line. One-way is per route. A shape
+        // that overlaps a capsule gets an outline and stays on top.
         const lineW = 4;
         const offMap = stopRouteOffsets.get(id);
         const np = nodeNormals.get(id);
@@ -763,13 +766,14 @@ export function renderMetro(container, geojson, options = {}) {
           const ox = off ? off.x : 0;
           const oy = off ? off.y : 0;
           const slotIndex = slotMap && slotMap.has(item.rid) ? slotMap.get(item.rid) : i;
-          if (overlapsCapsule(coord.x + ox, coord.y + oy, lineW / 2 + 0.8)) continue;
+          const onCapsule = overlapsCapsule(coord.x + ox, coord.y + oy, lineW / 2 + 0.8);
           if (!isEndForRoute(p, item.rid) && isOneWayForRoute(p, item.rid)) {
             const angle = oneWayAngleForRoute(item.rid, id, p, coord);
             const tri = document.createElementNS(SVG_NS, 'path');
             tri.setAttribute('d', trianglePath(lineW));
             tri.setAttribute('transform', `translate(${ox.toFixed(2)} ${oy.toFixed(2)}) rotate(${(angle * 180 / Math.PI).toFixed(2)})`);
             tri.setAttribute('fill', '#ffffff');
+            if (onCapsule) { tri.setAttribute('stroke', '#212529'); tri.setAttribute('stroke-width', '0.8'); }
             tri.classList.add('metro-stop-small-shape');
             tri.classList.add('stop-oneway');
             tri.setAttribute('data-route-id', item.rid || '');
@@ -781,6 +785,7 @@ export function renderMetro(container, geojson, options = {}) {
             dot.setAttribute('cy', oy.toFixed(2));
             dot.setAttribute('r', (lineW / 2).toFixed(2));
             dot.setAttribute('fill', '#ffffff');
+            if (onCapsule) { dot.setAttribute('stroke', '#212529'); dot.setAttribute('stroke-width', '0.8'); }
             dot.classList.add('metro-stop-small-shape');
             dot.setAttribute('data-route-id', item.rid || '');
             dot.setAttribute('data-slot-index', String(slotIndex));

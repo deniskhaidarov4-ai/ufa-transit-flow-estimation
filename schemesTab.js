@@ -54,6 +54,10 @@ import {
     nodeBaseOrder, nodeRouteIds, mergeNodeOrder, applyNodeOrdersToGeojson,
     migrateChainOrdersToNodeOrders,
 } from './routeOrder.js';
+import {
+    emptyGeometryEdits, geometryEditsEmpty, sanitizeGeometryEdits, buildEditorGeometry,
+    addGeometryWaypoint, deleteGeometryVertex, canRemoveWaypoint,
+} from './schemeGeometry.js';
 
 
 
@@ -114,6 +118,10 @@ const S = {
     showGuides: true,
 
     editedMarkers: {},
+
+    geometryEdits: emptyGeometryEdits(),
+    editorGeometryMeta: null,
+    waypointAddMode: false,
 
     editSchemeKey: null,
 
@@ -340,7 +348,8 @@ function markActiveChain(root) {
     const borderIds = new Set([S.activeChain.startId, S.activeChain.endId].filter(Boolean).map(String));
     for (const poly of root.querySelectorAll('polyline.metro-edge')) {
         const eid = poly.getAttribute('data-edge-id') || `seg_${poly.getAttribute('data-from') || ''}__${poly.getAttribute('data-to') || ''}`;
-        if (edgeIds.has(eid)) poly.classList.add('chain-edge');
+        const baseEid = poly.getAttribute('data-base-edge-id') || '';
+        if (edgeIds.has(eid) || (baseEid && edgeIds.has(baseEid))) poly.classList.add('chain-edge');
     }
     for (const stop of root.querySelectorAll('.metro-stop')) {
         const sid = stop.getAttribute('data-stop-id') || '';
@@ -1161,6 +1170,15 @@ function syncVisibility() {
 
     show('schemeEditGroupRow', mode === 'metro', false);
 
+    show('schemeEditorEditGroupRow', mode === 'metro', false);
+
+    show('schemeEditorWaypointRow', mode === 'metro', false);
+
+    if (mode !== 'metro' && S.waypointAddMode) S.waypointAddMode = false;
+
+    const wpModeEl = document.getElementById('schemeWaypointAddMode');
+    if (wpModeEl) wpModeEl.checked = !!S.waypointAddMode;
+
     show('schemeSheetRow', mode === 'geographic' || mode === 'metro', false);
 
     show('schemeLineSpacingRow', mode === 'metro', false);
@@ -1333,7 +1351,13 @@ function markerSlotsByStop(edits = S.editedMarkers) {
 
 function metroSvgExport() {
 
-    const orderedGeojson = applyNodeOrdersToGeojson(S.metroGeojson, S.routeOrder, S.nodeOrders);
+    let orderedGeojson = applyNodeOrdersToGeojson(S.metroGeojson, S.routeOrder, S.nodeOrders);
+
+    // Editor-only geometry waypoints and spur removals affect only the Editor
+    // and downloads started there. Build view and other tabs stay untouched.
+    if (S.activeSubview === 'editor') {
+        orderedGeojson = buildEditorGeometry(orderedGeojson, S.geometryEdits).geojson;
+    }
 
     const out = renderMetro(document.createElement('div'), orderedGeojson, {
 
@@ -1588,11 +1612,14 @@ function wireEvents() {
         else if (t.id === 'schemeResetAllBtn') { resetAllEdits(); }
 
         else if (t.id === 'schemeResetStopBtn') { resetSelectedEdit(); }
+        else if (t.id === 'schemeDeleteWaypointBtn') deleteSelectedWaypoint();
         else if (t.id === 'schemeResetMarkersBtn') resetSelectedMarkerSlots();
 
         else if (t.id === 'schemeEditorDownloadSvg') downloadSvg();
 
         else if (t.id === 'schemeEditorDownloadPng') downloadPng();
+
+        else if (t.closest?.('#schemeEditorEditGroupsBtn')) openEditGroupsModal();
 
         else if (t.id === 'schemeChainResetBtn') resetActiveChainOrder();
         else if (t.closest?.('#schemeChainSavedList [data-chain-key]')) {
@@ -1634,6 +1661,12 @@ function wireEvents() {
                 toggleManual(key, { rotation: t.checked ? null : value });
                 render();
             }
+        }
+
+        else if (t.id === 'schemeWaypointAddMode') {
+            S.waypointAddMode = !!t.checked;
+            syncEditUi();
+            setStatus(S.waypointAddMode ? 'Waypoint addition mode. Click a line segment to add a waypoint.' : '');
         }
 
         else if (t.id === 'schemeShowGuides') {
@@ -1889,18 +1922,6 @@ function wireEvents() {
 
         }
 
-        else if (t.id === 'editGroupNewFilter') {
-
-            collectGroupDraft();
-
-            renderEditGroupList();
-
-            const f = document.getElementById('editGroupNewFilter');
-
-            if (f) { f.focus(); try { f.setSelectionRange(f.value.length, f.value.length); } catch (e) { /* noop */ } }
-
-        }
-
         else if (t.id === 'schemeFirstN') {
 
             S.firstN = Number(t.value) || 8;
@@ -1939,45 +1960,13 @@ function wireEvents() {
 
         else if (t.closest?.('#schemeEditGroupsBtn')) {
 
-            const modal = document.getElementById('schemeEditGroupModal');
-
-            if (modal) {
-
-                S.groupDraft = null;
-
-                modal.style.display = 'block';
-
-                renderEditGroupList();
-
-            }
-
-        } else if (t.closest?.('[data-cancel-edit-group]')) {
-
-            const modal = document.getElementById('schemeEditGroupModal');
-
-            if (modal) modal.style.display = 'none';
-
-            S.groupDraft = null;
-
-        } else if (t.closest?.('[data-save-edit-group]')) {
-
-            saveEditGroups();
-
-        } else if (t.closest?.('[data-create-edit-group]')) {
-
-            createEditGroup();
-
-        } else if (t.closest?.('[data-remove-edit-group]')) {
-
-            removeEditGroup(t.closest('[data-remove-edit-group]').dataset.removeEditGroup);
-
-        } else if (t.closest?.('[data-ungroup-auto]')) {
-
-            ungroupAutoGroup(t.closest('[data-ungroup-auto]').dataset.ungroupAuto);
+            openEditGroupsModal();
 
         }
 
     });
+
+    ensureEditGroupModalWired(document.getElementById('schemeEditGroupModal'));
 
     stopList?.addEventListener('change', (e) => {
 
@@ -2194,6 +2183,38 @@ function wireEvents() {
         let stopDrag = null;
         let markerDrag = null;
         const editorSvg = () => editorCanvas.querySelector('svg');
+
+        // Waypoint addition mode: capture a click on a line segment before the
+        // pan/stop handlers run, and insert one shared vertex for all routes.
+        editorCanvas.addEventListener('pointerdown', (e) => {
+            if (!S.waypointAddMode || e.button !== 0) return;
+            // Existing stops and waypoints stay selectable and draggable.
+            if (e.target?.closest?.('.scheme-stop, .metro-stop')) return;
+            const p = svgPointFromEvent(editorCanvas, e);
+            if (!p) return;
+            const hit = editorFindEdgeAt(editorCanvas, e, p);
+            if (!hit || !hit.el) return;
+            const edgeId = hit.el.getAttribute('data-edge-id') || '';
+            const meta = S.editorGeometryMeta && S.editorGeometryMeta.segmentMeta ? S.editorGeometryMeta.segmentMeta[edgeId] : null;
+            const edgeMeta = meta && S.editorGeometryMeta.edgeMeta ? S.editorGeometryMeta.edgeMeta[meta.baseEdgeId] : null;
+            if (!meta || !edgeMeta) return;
+            const u = hit.nearest ? hit.nearest.t : 0;
+            const a = meta.coords[0], b = meta.coords[1];
+            const coord = [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u];
+            const id = `gw:add:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 7)}`;
+            pushEditHistory();
+            if (!addGeometryWaypoint(S.geometryEdits, edgeMeta, meta.baseEdgeId, meta.segmentIndex, coord, id)) {
+                if (S.editHistory && S.editHistory.undo.length) S.editHistory.undo.pop();
+                return;
+            }
+            saveCurrentEdits();
+            S.selectedStop = id;
+            renderEditorCanvas();
+            setStatus('Waypoint added. Drag it to bend the lines; use Delete waypoint to remove it.');
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        }, true);
+
         wirePanZoom(editorCanvas, () => S.editorView, (v) => { S.editorView = v; }, applyEditorView, () => S.editorBounds || null, {
             onBlankClick: () => selectSchemeStop(null),
         });
@@ -2392,12 +2413,25 @@ const EDITS_STORAGE_KEY = 'schemeEdits.v2';
 let editsStore = null;
 
 function normalizeStoreEntry(entry) {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return { markers: {}, anchorStopId: null };
-    if (entry.markers && typeof entry.markers === 'object' && !Array.isArray(entry.markers)) {
-        return { markers: sanitizeMarkerEdits(entry.markers), anchorStopId: entry.anchorStopId ? String(entry.anchorStopId) : null };
+
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        return { markers: {}, anchorStopId: null, geometryEdits: emptyGeometryEdits() };
     }
+
+    if (entry.markers && typeof entry.markers === 'object' && !Array.isArray(entry.markers)) {
+
+        return {
+            markers: sanitizeMarkerEdits(entry.markers),
+            anchorStopId: entry.anchorStopId ? String(entry.anchorStopId) : null,
+            geometryEdits: sanitizeGeometryEdits(entry.geometryEdits),
+        };
+
+    }
+
     // v1 stored a bare marker map.
-    return { markers: sanitizeMarkerEdits(entry), anchorStopId: null };
+
+    return { markers: sanitizeMarkerEdits(entry), anchorStopId: null, geometryEdits: emptyGeometryEdits() };
+
 }
 
 function readEditsStore() {
@@ -2544,7 +2578,13 @@ function switchSchemeEdits() {
     S.editSchemeKey = key;
     const stored = normalizeStoreEntry(readEditsStore()[key]);
     S.editedMarkers = JSON.parse(JSON.stringify(stored.markers || {}));
+
+    S.geometryEdits = sanitizeGeometryEdits(stored.geometryEdits);
+    S.editorGeometryMeta = null;
+    S.waypointAddMode = false;
+
     S.anchorStopId = stored.anchorStopId || null;
+
     S.selectedStop = null;
     S.editHistory = { undo: [], redo: [] };
     S.editorView = null;
@@ -2559,21 +2599,39 @@ function saveCurrentEdits() {
     const key = currentSchemeEditsKey();
     const store = readEditsStore();
     const markers = S.editedMarkers || {};
-    if (Object.keys(markers).length || S.anchorStopId) {
-        store[key] = { markers: JSON.parse(JSON.stringify(markers)), anchorStopId: S.anchorStopId || null };
+    const geometry = sanitizeGeometryEdits(S.geometryEdits);
+
+    if (Object.keys(markers).length || S.anchorStopId || !geometryEditsEmpty(geometry)) {
+
+        store[key] = {
+            markers: JSON.parse(JSON.stringify(markers)),
+            anchorStopId: S.anchorStopId || null,
+            geometryEdits: geometry,
+        };
+
     } else {
+
         delete store[key];
+
     }
     writeEditsStore();
 }
 
 function editHistorySnapshot() {
+
     return {
+
         editedMarkers: JSON.parse(JSON.stringify(S.editedMarkers || {})),
+
         selectedStop: S.selectedStop,
+
         manual: JSON.parse(JSON.stringify(S.manual || {})),
+
         nodeOrders: JSON.parse(JSON.stringify(S.nodeOrders || {})),
+        geometryEdits: sanitizeGeometryEdits(S.geometryEdits),
+
     };
+
 }
 
 function pushEditHistory() {
@@ -2592,6 +2650,7 @@ function restoreEditSnapshot(snap) {
     if (snap && snap.nodeOrders && typeof snap.nodeOrders === 'object') {
         S.nodeOrders = JSON.parse(JSON.stringify(snap.nodeOrders));
     }
+    S.geometryEdits = sanitizeGeometryEdits(snap && snap.geometryEdits);
     saveCurrentEdits();
     saveNodeOrders();
     render();
@@ -2679,12 +2738,85 @@ function resetSelectedMarkerSlots() {
 
 function resetAllEdits() {
     const hasOrders = Object.keys(S.nodeOrders || {}).length > 0;
-    if (!Object.keys(S.editedMarkers || {}).length && !hasOrders) return;
+    const hasGeometry = !geometryEditsEmpty(S.geometryEdits);
+    if (!Object.keys(S.editedMarkers || {}).length && !hasOrders && !hasGeometry) return;
     pushEditHistory();
     S.editedMarkers = {};
     if (hasOrders) { S.nodeOrders = {}; saveNodeOrders(); }
+    if (hasGeometry) { S.geometryEdits = emptyGeometryEdits(); S.editorGeometryMeta = null; }
     saveCurrentEdits();
     render();
+}
+
+function deleteSelectedWaypoint() {
+    const key = S.selectedStop;
+    if (!key) return;
+    const root = document.querySelector('#schemeEditCanvas svg');
+    if (!markerIsWaypoint(root, key)) return;
+    const meta = S.editorGeometryMeta && S.editorGeometryMeta.waypointMeta ? S.editorGeometryMeta.waypointMeta[key] : null;
+    if (!meta) { setStatus('This waypoint cannot be deleted here.', true); return; }
+    pushEditHistory();
+    let ok = false;
+    if (meta.type === 'vertex') {
+        const edgeMeta = S.editorGeometryMeta.edgeMeta ? S.editorGeometryMeta.edgeMeta[meta.baseEdgeId] : null;
+        ok = deleteGeometryVertex(S.geometryEdits, edgeMeta, meta.baseEdgeId, meta.vertexIndex, key);
+        if (!ok) setStatus('Could not delete this waypoint.', true);
+    } else if (meta.type === 'point') {
+        if (!canRemoveWaypoint(S.editorGeometryMeta.baseGeojson, key)) {
+            setStatus('This waypoint joins more than two segments and cannot be removed.', true);
+        } else {
+            if (!Array.isArray(S.geometryEdits.removedWaypoints)) S.geometryEdits.removedWaypoints = [];
+            if (!S.geometryEdits.removedWaypoints.includes(key)) S.geometryEdits.removedWaypoints.push(key);
+            ok = true;
+        }
+    }
+    if (!ok) {
+        if (S.editHistory && S.editHistory.undo.length) S.editHistory.undo.pop();
+        return;
+    }
+    if (S.editedMarkers) delete S.editedMarkers[key];
+    saveCurrentEdits();
+    S.selectedStop = null;
+    renderEditorCanvas();
+    setStatus('Waypoint deleted.');
+}
+
+function editorPolylinePoints(el) {
+    return (el.getAttribute('points') || '').trim().split(/\s+/).map((pair) => {
+        const [x, y] = pair.split(',').map(Number);
+        return Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null;
+    }).filter(Boolean);
+}
+
+function editorNearestOnPolyline(p, pts) {
+    if (!p || !pts || pts.length < 2) return null;
+    let best = null;
+    for (let i = 0; i < pts.length - 1; i++) {
+        const a = pts[i], b = pts[i + 1];
+        const dx = b.x - a.x, dy = b.y - a.y;
+        const len2 = dx * dx + dy * dy;
+        const t = len2 ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2)) : 0;
+        const x = a.x + dx * t, y = a.y + dy * t;
+        const d = Math.hypot(p.x - x, p.y - y);
+        if (!best || d < best.d) best = { x, y, t, d, segment: i };
+    }
+    return best;
+}
+
+function editorFindEdgeAt(host, e, p) {
+    if (!host || !p || typeof host.querySelectorAll !== 'function') return null;
+    const direct = e && e.target && e.target.closest ? e.target.closest('polyline.metro-edge') : null;
+    if (direct && host.contains(direct)) {
+        const nearest = editorNearestOnPolyline(p, editorPolylinePoints(direct));
+        if (nearest) return { el: direct, nearest };
+    }
+    let best = null;
+    const threshold = 18;
+    for (const el of host.querySelectorAll('polyline.metro-edge')) {
+        const nearest = editorNearestOnPolyline(p, editorPolylinePoints(el));
+        if (nearest && nearest.d < threshold && (!best || nearest.d < best.nearest.d)) best = { el, nearest };
+    }
+    return best;
 }
 
 function applyEditorView() {
@@ -2711,9 +2843,17 @@ function renderEditorCanvas() {
     switchSchemeEdits();
     if (S.mode === 'metro' && S.selMode === 'routes') {
         const curKey = metroCurrentKey();
+        S.editorGeometryMeta = null;
         if (S.metroGeojson && S.metroKey === curKey) {
             const orderedGeojson = applyNodeOrdersToGeojson(S.metroGeojson, S.routeOrder, S.nodeOrders);
-            const rr = renderMetro(host, orderedGeojson, builderOptions({ markerSlots: markerSlotsByStop(S.editedMarkers), showWaypoints: true }));
+            const built = buildEditorGeometry(orderedGeojson, S.geometryEdits);
+            S.editorGeometryMeta = {
+                segmentMeta: built.segmentMeta,
+                waypointMeta: built.waypointMeta,
+                edgeMeta: built.edgeMeta,
+                baseGeojson: orderedGeojson,
+            };
+            const rr = renderMetro(host, built.geojson, builderOptions({ markerSlots: markerSlotsByStop(S.editedMarkers), showWaypoints: true }));
             if (rr) {
                 finishEditorCanvas(rr.svg, { width: rr.width, height: rr.height });
                 syncEditUi();
@@ -2754,7 +2894,17 @@ function syncEditUi() {
     const redoBtn = document.getElementById('schemeRedoBtn');
     if (redoBtn) redoBtn.disabled = !hist.redo.length;
     const resetAllBtn = document.getElementById('schemeResetAllBtn');
-    if (resetAllBtn) resetAllBtn.disabled = !Object.keys(S.editedMarkers || {}).length && !Object.keys(S.nodeOrders || {}).length;
+    if (resetAllBtn) resetAllBtn.disabled = !Object.keys(S.editedMarkers || {}).length && !Object.keys(S.nodeOrders || {}).length && geometryEditsEmpty(S.geometryEdits);
+    const deleteWpBtn = document.getElementById('schemeDeleteWaypointBtn');
+    const wpSelected = !!S.selectedStop && markerIsWaypoint(root, S.selectedStop);
+    if (deleteWpBtn) {
+        deleteWpBtn.style.display = wpSelected ? '' : 'none';
+        deleteWpBtn.disabled = !wpSelected;
+    }
+    const addModeEl = document.getElementById('schemeWaypointAddMode');
+    if (addModeEl) addModeEl.checked = !!S.waypointAddMode;
+    const editorCanvasEl = document.getElementById('schemeEditCanvas');
+    if (editorCanvasEl) editorCanvasEl.classList.toggle('is-adding-waypoints', !!S.waypointAddMode);
     const guidesToggle = document.getElementById('schemeShowGuides');
     if (guidesToggle) guidesToggle.checked = S.showGuides !== false;
     const anchorEl = document.getElementById('schemeAnchorStatus');
@@ -2817,7 +2967,6 @@ function syncEditUi() {
     if (offsetEl) offsetEl.textContent = 'Offset: ' + Math.round(Number(edit && edit.dx) || 0) + ', ' + Math.round(Number(edit && edit.dy) || 0) + ' px';
     const hasLabelReset = !!(manual.side && manual.side !== 'auto') || manual.rotation != null;
     const hasNodeOrder = Array.isArray(S.nodeOrders?.[key]) && S.nodeOrders[key].length > 0;
-    if (resetAllBtn) resetAllBtn.disabled = !Object.keys(S.editedMarkers || {}).length && !Object.keys(S.nodeOrders || {}).length;
     if (resetStopBtn) resetStopBtn.disabled = !((edit && Object.keys(edit).length) || hasLabelReset || hasNodeOrder);
     if (resetMarkersBtn) resetMarkersBtn.disabled = !(edit && edit.markerSlots && Object.keys(edit.markerSlots).length);
 }
@@ -3750,6 +3899,44 @@ function collectGroupDraft() {
 
     if (f) d.filter = f.value;
 
+}
+
+function ensureEditGroupModalWired(modal) {
+    if (!modal || modal.dataset.groupsWired === '1') return;
+    modal.dataset.groupsWired = '1';
+    modal.addEventListener('input', (e) => {
+        const t = e.target;
+        if (t?.id !== 'editGroupNewFilter') return;
+        collectGroupDraft();
+        renderEditGroupList();
+        const f = document.getElementById('editGroupNewFilter');
+        if (f) { f.focus(); try { f.setSelectionRange(f.value.length, f.value.length); } catch (err) { /* noop */ } }
+    });
+    modal.addEventListener('click', (e) => {
+        const t = e.target;
+        if (t.closest?.('[data-cancel-edit-group]')) {
+            modal.style.display = 'none';
+            S.groupDraft = null;
+        } else if (t.closest?.('[data-save-edit-group]')) {
+            saveEditGroups();
+        } else if (t.closest?.('[data-create-edit-group]')) {
+            createEditGroup();
+        } else if (t.closest?.('[data-remove-edit-group]')) {
+            removeEditGroup(t.closest('[data-remove-edit-group]').dataset.removeEditGroup);
+        } else if (t.closest?.('[data-ungroup-auto]')) {
+            ungroupAutoGroup(t.closest('[data-ungroup-auto]').dataset.ungroupAuto);
+        }
+    });
+}
+
+function openEditGroupsModal() {
+    const modal = document.getElementById('schemeEditGroupModal');
+    if (!modal) return;
+    if (modal.parentNode !== document.body) document.body.appendChild(modal);
+    ensureEditGroupModalWired(modal);
+    S.groupDraft = null;
+    modal.style.display = 'block';
+    renderEditGroupList();
 }
 
 function renderEditGroupList() {

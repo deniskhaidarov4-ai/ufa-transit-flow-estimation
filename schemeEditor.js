@@ -368,21 +368,47 @@ function shiftSchematicPaths(root, edits, centers) {
 
 function shiftMetroEdges(root, edits) {
     if (!root || typeof root.querySelectorAll !== 'function') return;
-    const delta = (key) => {
+    // Move an edge endpoint with its stop: rotate the port around the stop
+    // center (a rotated marker group turns its route markers), then translate.
+    const movePoint = (key, p) => {
         const m = edits && edits[key];
-        return m ? { dx: num(m.dx), dy: num(m.dy) } : null;
+        if (!m) return p;
+        const dx = num(m.dx);
+        const dy = num(m.dy);
+        const rot = num(m.rotation);
+        let x = p.x;
+        let y = p.y;
+        if (rot) {
+            const marker = findMarker(root, key);
+            if (marker && isMetroEl(marker) && marker.tagName.toLowerCase() !== 'circle') {
+                const base = markerBaseCenter(marker);
+                const rad = rot * Math.PI / 180;
+                const cos = Math.cos(rad);
+                const sin = Math.sin(rad);
+                const vx = x - base.x;
+                const vy = y - base.y;
+                x = base.x + vx * cos - vy * sin;
+                y = base.y + vx * sin + vy * cos;
+            }
+        }
+        return { x: x + dx, y: y + dy };
     };
     for (const el of root.querySelectorAll('polyline.metro-edge')) {
         const from = el.getAttribute('data-from') || '';
         const to = el.getAttribute('data-to') || '';
-        const fd = delta(from);
-        const td = delta(to);
+        const fd = edits && edits[from];
+        const td = edits && edits[to];
         if (!fd && !td) continue;
         const pts = parsePolylinePoints(el);
         if (pts.length < 2) continue;
         const out = pts.map((p) => ({ ...p }));
-        if (fd) { out[0].x += fd.dx; out[0].y += fd.dy; }
-        if (td) { const last = out.length - 1; out[last].x += td.dx; out[last].y += td.dy; }
+        if (fd) { const moved = movePoint(from, out[0]); out[0].x = moved.x; out[0].y = moved.y; }
+        if (td) {
+            const last = out.length - 1;
+            const moved = movePoint(to, out[last]);
+            out[last].x = moved.x;
+            out[last].y = moved.y;
+        }
         writePolylinePoints(el, out);
     }
 }
