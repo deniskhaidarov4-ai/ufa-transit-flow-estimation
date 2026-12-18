@@ -47,6 +47,9 @@ import {
     applyEditsToSvg, shiftStopLive, setSelectedMarker, setAnchorMarker, markerPositions,
     markerBaseCenter, markerIsMetro, markerDisplayName, snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits,
 } from './schemeEditor.js';
+import {
+    buildChainGraph, findChainPath, defaultChainBorders, chainKeyOf, chainRoutes, applyRouteOrderToGeojson,
+} from './routeOrder.js';
 
 
 
@@ -115,6 +118,12 @@ const S = {
     editorView: null,
 
     editorBounds: null,
+
+    chainOrders: {},
+
+    chainBorders: null,
+
+    activeChain: null,
 
     manual: {},
 
@@ -311,146 +320,182 @@ function buildCtx() {
 
 }
 
-// Reorder the lines in geojson edges based on the user's route order.
-// Returns a new geojson with lines reordered; original is not modified.
-function applyRouteOrderToGeojson(geojson, routeOrder) {
+function chainNodeLabel(graph, id) {
+    const node = graph && graph.nodes ? graph.nodes.get(String(id)) : null;
+    return node ? node.label : String(id || '');
+}
 
-    if (!geojson || !Array.isArray(geojson.features) || !routeOrder || !routeOrder.length) return geojson;
+function markActiveChain(root) {
+    if (!root || !S.activeChain || !Array.isArray(S.activeChain.edgeIds) || !S.activeChain.edgeIds.length) return;
+    const edgeIds = new Set(S.activeChain.edgeIds.map(String));
+    const borderIds = new Set([S.activeChain.startId, S.activeChain.endId].filter(Boolean).map(String));
+    for (const poly of root.querySelectorAll('polyline.metro-edge')) {
+        const eid = poly.getAttribute('data-edge-id') || `seg_${poly.getAttribute('data-from') || ''}__${poly.getAttribute('data-to') || ''}`;
+        if (edgeIds.has(eid)) poly.classList.add('chain-edge');
+    }
+    for (const stop of root.querySelectorAll('.metro-stop')) {
+        const sid = stop.getAttribute('data-stop-id') || '';
+        if (borderIds.has(sid)) stop.classList.add('chain-border');
+    }
+}
 
-    const orderIndex = new Map(routeOrder.map((k, i) => [String(k), i]));
-
-    const sortLines = (lines) => {
-
-        if (!Array.isArray(lines) || lines.length < 2) return lines;
-
-        return [...lines].sort((a, b) => {
-
-            const ai = orderIndex.has(String(a.id)) ? orderIndex.get(String(a.id)) : Infinity;
-
-            const bi = orderIndex.has(String(b.id)) ? orderIndex.get(String(b.id)) : Infinity;
-
-            if (ai !== bi) return ai - bi;
-
-            // Fallback: keep original order for routes not in the list
-
-            return 0;
-
-        });
-
-    };
-
-    return {
-
-        ...geojson,
-
-        features: geojson.features.map((f) => {
-
-            if (!f || !f.properties || !Array.isArray(f.properties.lines)) return f;
-
-            return {
-
-                ...f,
-
-                properties: {
-
-                    ...f.properties,
-
-                    lines: sortLines(f.properties.lines),
-
-                },
-
-            };
-
-        }),
-
-    };
-
+function resetActiveChainOrder() {
+    const chain = S.activeChain;
+    if (!chain || !S.chainOrders[chain.key]) return;
+    delete S.chainOrders[chain.key];
+    saveChainOrders();
+    render();
 }
 
 function populateRouteOrderList() {
-
     const container = document.getElementById('schemeRouteOrderList');
-
     if (!container) return;
+    if (container._sortable) { try { container._sortable.destroy(); } catch (e) {} container._sortable = null; }
+    const startSel = document.getElementById('schemeChainStart');
+    const endSel = document.getElementById('schemeChainEnd');
+    const resetBtn = document.getElementById('schemeChainResetBtn');
+    const note = document.getElementById('schemeChainNote');
+    const setControls = (enabled) => {
+        if (startSel) startSel.disabled = !enabled;
+        if (endSel) endSel.disabled = !enabled;
+        if (resetBtn) resetBtn.disabled = true;
+    };
+    const showEmpty = (text) => {
+        S.activeChain = null;
+        container.innerHTML = '<div class="scheme-note">No route chain selected.</div>';
+        if (note) note.textContent = text || '';
+        setControls(false);
+    };
 
     const checked = [...S.checked];
-
-    // Initialize route order if empty or if routes changed
-
     if (S.routeOrder.length === 0 || !checked.every((k) => S.routeOrder.includes(k))) {
-
         S.routeOrder = [...checked];
-
     } else {
-
-        // Remove unchecked routes from order
-
         S.routeOrder = S.routeOrder.filter((k) => checked.includes(k));
+        for (const k of checked) if (!S.routeOrder.includes(k)) S.routeOrder.push(k);
+    }
 
-        // Add newly checked routes at the end
+    const graph = S.metroGeojson ? buildChainGraph(S.metroGeojson) : null;
+    if (!graph) {
+        showEmpty('Build a Metro layout to choose a chain of segments between capsules.');
+        return;
+    }
 
-        for (const k of checked) {
-
-            if (!S.routeOrder.includes(k)) S.routeOrder.push(k);
-
+    let pruned = false;
+    for (const [ck, entry] of Object.entries(S.chainOrders || {})) {
+        const validEdges = entry && Array.isArray(entry.edgeIds) && entry.edgeIds.length && entry.edgeIds.every((id) => graph.edges.has(id));
+        if (!validEdges || !findChainPath(graph, entry.start, entry.end)) {
+            delete S.chainOrders[ck];
+            pruned = true;
         }
+    }
+    if (pruned) saveChainOrders();
 
+    const capsuleIds = graph.capsuleIds || [];
+    if (!capsuleIds.length || !graph.parallelEdgeIds.length) {
+        showEmpty('No parallel chain between capsules to reorder. Check two or more routes that share stops.');
+        return;
     }
 
-    // Build the list HTML
+    const options = capsuleIds
+        .map((id) => ({ id, label: chainNodeLabel(graph, id) }))
+        .sort((a, b) => a.label.localeCompare(b.label, 'ru'));
+    if (startSel) {
+        startSel.innerHTML = options.map((o) => `<option value="${esc(o.id)}">${esc(o.label)}</option>`).join('');
+        startSel.disabled = false;
+    }
+    if (endSel) {
+        endSel.innerHTML = options.map((o) => `<option value="${esc(o.id)}">${esc(o.label)}</option>`).join('');
+        endSel.disabled = false;
+    }
 
-        const rows = S.routeOrder.map((key, idx) => {
+    let borders = null;
+    if (S.chainBorders && capsuleIds.includes(String(S.chainBorders.start)) && capsuleIds.includes(String(S.chainBorders.end))) {
+        borders = { start: String(S.chainBorders.start), end: String(S.chainBorders.end) };
+    } else {
+        borders = defaultChainBorders(graph);
+    }
+    if (!borders) {
+        showEmpty('No connected chain between capsules. Check two routes that share a segment between capsules.');
+        return;
+    }
+    S.chainBorders = { start: borders.start, end: borders.end };
+    if (startSel) startSel.value = borders.start;
+    if (endSel) endSel.value = borders.end;
+    if (borders.start === borders.end) {
+        S.activeChain = null;
+        container.innerHTML = '<div class="scheme-note">Choose two different border capsules.</div>';
+        if (note) note.textContent = 'The start and end border must be different capsules.';
+        return;
+    }
+    const path = findChainPath(graph, borders.start, borders.end);
+    if (!path || !path.edgeIds.length) {
+        S.activeChain = null;
+        container.innerHTML = '<div class="scheme-note">No chain connects these border capsules.</div>';
+        if (note) note.textContent = 'Choose two border capsules on the same parallel corridor.';
+        return;
+    }
 
+    const chainKey = chainKeyOf(borders.start, borders.end, path.edgeIds);
+    const baseRoutes = chainRoutes(graph, path.edgeIds, S.routeOrder);
+    let entry = S.chainOrders[chainKey] || null;
+    if (entry) {
+        const known = entry.order.filter((k) => baseRoutes.includes(k));
+        const order = [...known, ...baseRoutes.filter((k) => !known.includes(k))];
+        if (order.join('|') !== entry.order.join('|')) {
+            entry = { ...entry, start: borders.start, end: borders.end, edgeIds: [...path.edgeIds], order };
+            S.chainOrders[chainKey] = entry;
+            saveChainOrders();
+        }
+    }
+    const routeKeys = entry ? entry.order : baseRoutes;
+    S.activeChain = {
+        key: chainKey,
+        startId: borders.start,
+        endId: borders.end,
+        edgeIds: [...path.edgeIds],
+        routeKeys: [...routeKeys],
+        hasOverride: !!entry,
+    };
+
+    const rows = routeKeys.map((key) => {
         const route = findRouteByKey(key);
-
         const name = route ? route.name : key;
-
-        const color = route ? route.color : '#0d6efd';
-
-        return `<div style="display:flex; align-items:center; gap:6px; padding:2px 4px; border-bottom:1px solid #f0f0f0;" data-route-key="${esc(key)}" class="route-order-item">
-
-            <span class="route-order-handle" style="cursor:grab; color:#adb5bd; font-size:14px; user-select:none;">☰</span>
-
+        const rawColor = String((route && route.color) || '0d6efd');
+        const color = rawColor.startsWith('#') ? rawColor : `#${rawColor.replace(/^#/, '')}`;
+        return `<div data-route-key="${esc(key)}" class="route-order-item">
+            <span class="route-order-handle" title="Drag to reorder inside this chain">☰</span>
             <span style="width:12px; height:12px; background:${esc(color)}; border-radius:2px; display:inline-block;"></span>
-
             <span style="flex:1; font-size:12px;">${esc(name)}</span>
-
         </div>`;
-
     }).join('');
-
-    container.innerHTML = rows || '<div style="color:#6c757d; font-size:12px; padding:4px;">No routes selected.</div>';
-
-    // Initialize drag-and-drop reordering via SortableJS
-
-    if (window.Sortable && S.routeOrder.length > 0) {
-
-        if (container._sortable) { try { container._sortable.destroy(); } catch (e) {} }
-
-        container._sortable = new Sortable(container, {
-
-            handle: '.route-order-handle',
-
-            animation: 150,
-
-            ghostClass: 'sortable-ghost',
-
-            onEnd: function () {
-
-                const items = container.querySelectorAll('.route-order-item');
-
-                S.routeOrder = Array.from(items).map((el) => el.getAttribute('data-route-key'));
-
-                try { localStorage.setItem('metroRouteOrder', JSON.stringify(S.routeOrder)); } catch (e) {}
-
-                render();
-
-            }
-
-        });
-
+    container.innerHTML = rows || '<div class="scheme-note">No routes on this chain.</div>';
+    if (resetBtn) resetBtn.disabled = !(entry && S.chainOrders[chainKey]);
+    if (note) {
+        const from = chainNodeLabel(graph, borders.start);
+        const to = chainNodeLabel(graph, borders.end);
+        note.textContent = `Chain: ${from} — ${to} · ${path.edgeIds.length} segment${path.edgeIds.length === 1 ? '' : 's'}. Reorder changes only this chain${entry ? '' : ' (default order)'}.`;
     }
 
+    if (window.Sortable && routeKeys.length > 1 && S.activeChain) {
+        const chain = S.activeChain;
+        container._sortable = new Sortable(container, {
+            handle: '.route-order-handle',
+            animation: 150,
+            ghostClass: 'sortable-ghost',
+            onEnd: function () {
+                const items = container.querySelectorAll('.route-order-item');
+                const order = Array.from(items).map((el) => el.getAttribute('data-route-key'));
+                S.chainOrders[chain.key] = {
+                    start: chain.startId, end: chain.endId,
+                    edgeIds: [...chain.edgeIds], order,
+                };
+                S.chainBorders = { start: chain.startId, end: chain.endId };
+                saveChainOrders();
+                render();
+            },
+        });
+    }
 }
 
 function findRouteByKey(key) {
@@ -775,9 +820,9 @@ function render() {
 
         if (S.metroGeojson && S.metroKey === curKey) {
 
-            // Apply route order to geojson edges before rendering
+            populateRouteOrderList();
 
-            const orderedGeojson = applyRouteOrderToGeojson(S.metroGeojson, S.routeOrder);
+            const orderedGeojson = applyRouteOrderToGeojson(S.metroGeojson, S.routeOrder, S.chainOrders);
 
             const renderResult = renderMetro(host, orderedGeojson, {
 
@@ -791,6 +836,8 @@ function render() {
             });
 
             if (renderResult) {
+
+                markActiveChain(host);
 
                 S.metroShownKey = routesKey;
 
@@ -809,8 +856,6 @@ function render() {
             renderRouteChecklists();
 
             renderStopList();
-
-            populateRouteOrderList();
 
             if (S.activeSubview === 'editor') renderEditorCanvas();
 
@@ -1035,7 +1080,7 @@ function syncVisibility() {
 
     show('schemeLineSpacingRow', mode === 'metro', false);
 
-    show('schemeRouteOrderRow', mode === 'metro', false);
+    show('schemeRouteOrderRow', mode === 'metro' && S.selMode === 'routes', false);
 
     show('schemeLayoutOptionsRow', mode === 'metro', false);
 
@@ -1189,7 +1234,7 @@ function slug() {
 
 function metroSvgExport() {
 
-    const orderedGeojson = applyRouteOrderToGeojson(S.metroGeojson, S.routeOrder);
+    const orderedGeojson = applyRouteOrderToGeojson(S.metroGeojson, S.routeOrder, S.chainOrders);
 
     const out = renderMetro(document.createElement('div'), orderedGeojson, {
 
@@ -1442,6 +1487,8 @@ function wireEvents() {
 
         else if (t.id === 'schemeEditorDownloadPng') downloadPng();
 
+        else if (t.id === 'schemeChainResetBtn') resetActiveChainOrder();
+
     });
 
     editorControls?.addEventListener('change', (e) => {
@@ -1451,6 +1498,16 @@ function wireEvents() {
         if (t.id === 'markerShapeSelect') updateSelectedEdit({ shape: t.value === 'default' ? null : t.value });
 
         else if (t.id === 'markerRotationSelect') updateSelectedEdit({ rotation: Number(t.value) || 0 });
+
+        else if (t.id === 'schemeChainStart' || t.id === 'schemeChainEnd') {
+            const startSel = document.getElementById('schemeChainStart');
+            const endSel = document.getElementById('schemeChainEnd');
+            const start = t.id === 'schemeChainStart' ? t.value : (startSel ? startSel.value : '');
+            const end = t.id === 'schemeChainEnd' ? t.value : (endSel ? endSel.value : '');
+            S.chainBorders = { start, end };
+            saveChainOrders();
+            render();
+        }
 
     });
 
@@ -1689,9 +1746,6 @@ function wireEvents() {
         } else if (t.id === 'schemeDownloadSvg') downloadSvg();
 
         else if (t.id === 'schemeDownloadPng') downloadPng();
-
-        // Route order reordering is handled via SortableJS drag-and-drop
-        // (up/down buttons removed; see populateRouteOrderList).
 
         else if (t.closest?.('#schemeEditGroupsBtn')) {
 
@@ -2085,6 +2139,58 @@ function writeEditsStore() {
     }
 }
 
+const CHAIN_ORDERS_KEY = 'schemeChainOrders.v1';
+let chainOrdersStore = null;
+
+function readChainOrdersStore() {
+    if (chainOrdersStore) return chainOrdersStore;
+    chainOrdersStore = {};
+    try {
+        const parsed = JSON.parse(localStorage.getItem(CHAIN_ORDERS_KEY) || '{}');
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) chainOrdersStore = parsed;
+    } catch (e) {
+        console.warn('[schemes] Failed to load chain orders:', e);
+    }
+    return chainOrdersStore;
+}
+
+function writeChainOrdersStore() {
+    try { localStorage.setItem(CHAIN_ORDERS_KEY, JSON.stringify(readChainOrdersStore())); } catch (e) {
+        console.warn('[schemes] Failed to save chain orders:', e);
+    }
+}
+
+function readSchemeChainEntry(key) {
+    const raw = readChainOrdersStore()[key];
+    const chains = {};
+    if (raw && raw.chains && typeof raw.chains === 'object' && !Array.isArray(raw.chains)) {
+        for (const [ck, entry] of Object.entries(raw.chains)) {
+            if (!entry || !Array.isArray(entry.edgeIds) || !Array.isArray(entry.order)) continue;
+            chains[String(ck)] = {
+                start: String(entry.start || ''), end: String(entry.end || ''),
+                edgeIds: entry.edgeIds.map(String), order: entry.order.map(String),
+            };
+        }
+    }
+    const active = raw && raw.active && raw.active.start && raw.active.end
+        ? { start: String(raw.active.start), end: String(raw.active.end) } : null;
+    return { chains, active };
+}
+
+function saveChainOrders() {
+    const key = currentSchemeEditsKey();
+    const all = readChainOrdersStore();
+    if (Object.keys(S.chainOrders || {}).length || S.chainBorders) {
+        all[key] = {
+            chains: JSON.parse(JSON.stringify(S.chainOrders || {})),
+            active: S.chainBorders ? { start: String(S.chainBorders.start), end: String(S.chainBorders.end) } : null,
+        };
+    } else {
+        delete all[key];
+    }
+    writeChainOrdersStore();
+}
+
 function currentSchemeEditsKey() {
     return schemeEditsKey({
         mode: S.mode, thermoKey: S.thermoKey, collapse: S.collapse,
@@ -2103,6 +2209,10 @@ function switchSchemeEdits() {
     S.selectedStop = null;
     S.editHistory = { undo: [], redo: [] };
     S.editorView = null;
+    const chainEntry = readSchemeChainEntry(key);
+    S.chainOrders = chainEntry.chains;
+    S.chainBorders = chainEntry.active;
+    S.activeChain = null;
 }
 
 function saveCurrentEdits() {
@@ -2214,6 +2324,7 @@ function finishEditorCanvas(root, bounds) {
     applyEditsToSvg(root, S.editedMarkers || {});
     setSelectedMarker(root, S.selectedStop);
     setAnchorMarker(root, S.anchorStopId);
+    markActiveChain(root);
 }
 
 function renderEditorCanvas() {
@@ -2224,7 +2335,7 @@ function renderEditorCanvas() {
     if (S.mode === 'metro' && S.selMode === 'routes') {
         const curKey = metroCurrentKey();
         if (S.metroGeojson && S.metroKey === curKey) {
-            const orderedGeojson = applyRouteOrderToGeojson(S.metroGeojson, S.routeOrder);
+            const orderedGeojson = applyRouteOrderToGeojson(S.metroGeojson, S.routeOrder, S.chainOrders);
             const rr = renderMetro(host, orderedGeojson, builderOptions({}));
             if (rr) {
                 finishEditorCanvas(rr.svg, { width: rr.width, height: rr.height });
@@ -2682,14 +2793,6 @@ function controlsHtml() {
         <input type="range" id="schemeLineSpacing" min="0" max="300" step="5" value="${S.lineSpacing}" aria-label="Line spacing">
 
         <div class="scheme-note">0 disables offset entirely.</div></div>
-
-      <div id="schemeRouteOrderRow" class="scheme-field" style="display:none;">
-
-        <span class="scheme-field-label">Route order (parallel segments):</span>
-
-        <div id="schemeRouteOrderList" style="max-height:200px; overflow:auto; border:1px solid #dee2e6; border-radius:6px; padding:4px; margin-top:4px;"></div>
-
-        <div class="scheme-note">Drag routes by the handle (☰) to change their stacking order in parallel segments.</div></div>
 
       <div id="schemeLayoutOptionsRow" class="scheme-field" style="display:none;">
 

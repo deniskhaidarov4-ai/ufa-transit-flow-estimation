@@ -219,12 +219,28 @@ export function renderMetro(container, geojson, options = {}) {
   const globalIndex = new Map();
   globalSorted.forEach((rid, i) => globalIndex.set(rid, i));
 
+  // Chain edges carry the local route order chosen in the Schemes editor.
+  // Reorder the lane slots at every node of that chain so the drawn line and
+  // the capsule marker move together with their route.
+  const nodeLaneOrder = new Map();
+  for (const edge of edges) {
+    const p = edge.properties || {};
+    if (!Array.isArray(p.laneOrder)) continue;
+    const seq = p.laneOrder.map(String).filter(Boolean);
+    if (seq.length < 2) continue;
+    for (const nodeId of [String(p.from || ''), String(p.to || '')]) {
+      if (!nodeId) continue;
+      const cur = nodeLaneOrder.get(nodeId);
+      if (!cur || seq.length > cur.length) nodeLaneOrder.set(nodeId, seq);
+    }
+  }
+
   const nodeLanes = new Map();
   for (const [nodeId, set] of nodeRouteSets) {
     const sorted = [...set].sort(compareRouteIds);
     const count = sorted.length;
     const laneMap = new Map();
-    sorted.forEach((rid, i) => {
+    const lanes = sorted.map((rid, i) => {
       // Use global route index for consistency, adjusted for local node route count
       const globalIdx = globalIndex.get(rid) ?? i;
       // Blend global position with local spacing: each route keeps its global
@@ -232,8 +248,19 @@ export function renderMetro(container, geojson, options = {}) {
       const localPos = (i - (count - 1) / 2) / Math.max(1, count - 1);
       const globalPos = (globalIdx - (globalSorted.length - 1) / 2) / Math.max(1, globalSorted.length - 1);
       const blended = localPos * 0.3 + globalPos * 0.7; // 70% global, 30% local
-      laneMap.set(rid, blended * (count - 1) / 2 * lineSpacingPx);
+      return blended * (count - 1) / 2 * lineSpacingPx;
     });
+    let order = sorted;
+    const wanted = (nodeLaneOrder.get(nodeId) || []).filter((rid, i, all) => set.has(rid) && all.indexOf(rid) === i);
+    if (wanted.length >= 2) {
+      const slots = [];
+      sorted.forEach((rid, i) => { if (wanted.includes(rid)) slots.push(i); });
+      if (slots.length === wanted.length) {
+        order = sorted.slice();
+        slots.forEach((slot, j) => { order[slot] = wanted[j]; });
+      }
+    }
+    order.forEach((rid, i) => laneMap.set(rid, lanes[i]));
     nodeLanes.set(nodeId, laneMap);
   }
   const laneAt = (nodeId, rid) => {
@@ -348,6 +375,7 @@ export function renderMetro(container, geojson, options = {}) {
       poly.setAttribute('stroke-opacity', '0.92');
       poly.classList.add('metro-edge');
       poly.dataset.routeId = line.id || '';
+      poly.dataset.edgeId = p.id || `seg_${p.from || ''}__${p.to || ''}`;
       poly.dataset.from = p.from || '';
       poly.dataset.to = p.to || '';
       const fromName = stopLabel(points, p.from);

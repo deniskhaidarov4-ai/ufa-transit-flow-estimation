@@ -42,6 +42,11 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helve
 .scheme-note { font-size: 11.5px; color: #868e96; line-height: 1.4; }
 .scheme-osm-note { font-size: 11.5px; color: #b02a37; }
 .scheme-edit-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.scheme-chain-list { max-height: 180px; overflow: auto; border: 1px solid #dee2e6; border-radius: 6px; padding: 4px; background: #fff; }
+.scheme-chain-list .route-order-item { display: flex; align-items: center; gap: 6px; padding: 3px 4px; border-bottom: 1px solid #f1f3f5; }
+.scheme-chain-list .route-order-handle { cursor: grab; color: #adb5bd; font-size: 14px; user-select: none; }
+.metro-edge.chain-edge { filter: drop-shadow(0 0 2px rgba(13, 110, 253, 0.65)); }
+.metro-stop.chain-border { filter: drop-shadow(0 0 4px #f08c00) drop-shadow(0 0 1px #e8590c); }
 .scheme-preview .edit-selected { filter: drop-shadow(0 0 3px #1971c2) drop-shadow(0 0 1px #1971c2); }
 .scheme-preview .edit-anchor { filter: drop-shadow(0 0 4px #f08c00) drop-shadow(0 0 1px #e8590c); }
 .scheme-preview .edit-selected.edit-anchor { filter: drop-shadow(0 0 4px #f08c00) drop-shadow(0 0 1px #e8590c); }

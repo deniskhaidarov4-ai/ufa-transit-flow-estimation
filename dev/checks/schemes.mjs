@@ -13,6 +13,9 @@ const {
 } = await import('../../routeSchematic.js');
 const { getMercatorY } = await import('../../geo.js');
 const { snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits } = await import('../../schemeEditor.js');
+const {
+    buildChainGraph, findChainPath, defaultChainBorders, chainKeyOf, chainRoutes, applyRouteOrderToGeojson,
+} = await import('../../routeOrder.js');
 
 let passed = 0;
 function check(name, fn) {
@@ -832,6 +835,78 @@ check('scheme editor: edit identity is per scheme and sanitises stored values', 
     assert.deepEqual(clean.a, { dx: 8, dy: -4, shape: 'square', rotation: 45 });
     assert.equal(clean.b, undefined, 'invalid-only entries are dropped');
     assert.equal(clean.c, undefined);
+});
+
+check('route order: chain borders are capsules around a parallel corridor', () => {
+    const lines = (...ids) => ids.map((id) => ({ id, label: id, color: '#0d6efd' }));
+    const pt = (id, extra = {}) => ({
+        type: 'Feature', geometry: { type: 'Point', coordinates: [0, 0] },
+        properties: { station_id: id, station_label: id, ...extra },
+    });
+    const edge = (from, to, ids) => ({
+        type: 'Feature', geometry: { type: 'LineString', coordinates: [[0, 0], [1, 1]] },
+        properties: { id: `seg_${from}__${to}`, from, to, lines: lines(...ids) },
+    });
+    const geojson = {
+        type: 'FeatureCollection',
+        features: [
+            pt('C1', { routeIds: ['r1', 'r2'], terminal: true }),
+            pt('P1', { routeIds: ['r1', 'r2'] }),
+            pt('C2', { routeIds: ['r1', 'r2'] }),
+            pt('C3', { routeIds: ['r1'], terminal: true }),
+            pt('C4', { routeIds: ['r2'], terminal: true }),
+            pt('X1', { routeIds: ['r1', 'r2'], terminal: true }),
+            pt('X2', { routeIds: ['r1', 'r2'], terminal: true }),
+            edge('C1', 'P1', ['r1', 'r2']),
+            edge('P1', 'C2', ['r1', 'r2']),
+            edge('C2', 'C3', ['r1']),
+            edge('C2', 'C4', ['r2']),
+            edge('X1', 'X2', ['r1', 'r2']),
+        ],
+    };
+    const graph = buildChainGraph(geojson);
+    assert.deepEqual([...graph.capsuleIds].sort(), ['C1', 'C2', 'X1', 'X2'], 'plain P1 is not a capsule border');
+    const borders = defaultChainBorders(graph);
+    assert.deepEqual(borders, { start: 'C1', end: 'C2' });
+    const forward = findChainPath(graph, 'C1', 'C2');
+    const reverse = findChainPath(graph, 'C2', 'C1');
+    assert.deepEqual(forward.edgeIds, ['seg_C1__P1', 'seg_P1__C2']);
+    assert.deepEqual(reverse.edgeIds.slice().reverse(), forward.edgeIds);
+    assert.equal(chainKeyOf('C1', 'C2', forward.edgeIds), chainKeyOf('C2', 'C1', reverse.edgeIds), 'chain key is stable when reversed');
+    assert.deepEqual(chainRoutes(graph, forward.edgeIds, ['r2', 'r1']), ['r2', 'r1']);
+});
+
+check('route order: a chain reorder changes only its own segments', () => {
+    const lines = (...ids) => ids.map((id) => ({ id, label: id, color: '#0d6efd' }));
+    const edge = (from, to, ids) => ({
+        type: 'Feature', geometry: { type: 'LineString', coordinates: [[0, 0], [1, 1]] },
+        properties: { id: `seg_${from}__${to}`, from, to, lines: lines(...ids) },
+    });
+    const geojson = {
+        type: 'FeatureCollection',
+        features: [
+            edge('C1', 'P1', ['r1', 'r2']),
+            edge('P1', 'C2', ['r1', 'r2']),
+            edge('X1', 'X2', ['r1', 'r2']),
+        ],
+    };
+    const chainKey = chainKeyOf('C1', 'C2', ['seg_C1__P1', 'seg_P1__C2']);
+    const chains = {
+        [chainKey]: {
+            start: 'C1', end: 'C2',
+            edgeIds: ['seg_C1__P1', 'seg_P1__C2'],
+            order: ['r2', 'r1'],
+        },
+    };
+    const ordered = applyRouteOrderToGeojson(geojson, ['r1', 'r2'], chains);
+    const idsOf = (i) => ordered.features[i].properties.lines.map((l) => l.id);
+    assert.deepEqual(idsOf(0), ['r2', 'r1'], 'first edge of the chain is reordered');
+    assert.deepEqual(idsOf(1), ['r2', 'r1'], 'second edge of the chain is reordered');
+    assert.deepEqual(idsOf(2), ['r1', 'r2'], 'edge outside the chain keeps the base order');
+    assert.deepEqual(ordered.features[0].properties.laneOrder, ['r2', 'r1'], 'chain edge carries its lane order');
+    assert.deepEqual(ordered.features[1].properties.laneOrder, ['r2', 'r1'], 'every segment of the chain carries its lane order');
+    assert.equal(ordered.features[2].properties.laneOrder, undefined, 'edge outside the chain has no lane order');
+    assert.deepEqual(geojson.features[0].properties.lines.map((l) => l.id), ['r1', 'r2'], 'input geojson is not changed');
 });
 
 console.log(`\nschemes: ${passed} checks passed${process.exitCode ? ' (with failures above)' : ''}`);

@@ -674,6 +674,18 @@
                                         <button type="button" class="scenario-btn" id="schemeResetStopBtn">Reset this stop</button>
                                     </div>
                                 </div>
+                                <div id="schemeRouteOrderRow" class="scheme-field" style="display:none;">
+                                    <span class="scheme-field-label">Local route order</span>
+                                    <div class="scheme-edit-row">
+                                        <label class="scheme-field" style="flex:1 1 110px;"><span class="scheme-field-label">Start border</span><select id="schemeChainStart" aria-label="Chain start capsule"></select></label>
+                                        <label class="scheme-field" style="flex:1 1 110px;"><span class="scheme-field-label">End border</span><select id="schemeChainEnd" aria-label="Chain end capsule"></select></label>
+                                    </div>
+                                    <div class="scheme-edit-row">
+                                        <button type="button" class="scenario-btn" id="schemeChainResetBtn" title="Remove the local order for this chain">Reset chain order</button>
+                                    </div>
+                                    <div id="schemeRouteOrderList" class="scheme-chain-list"></div>
+                                    <div id="schemeChainNote" class="scheme-note"></div>
+                                </div>
                                 <div class="scheme-note">Drag a stop to move it on an 8 px grid. Ctrl+click a stop to set an anchor. Drag another stop to move every stop except the anchor; the anchor stays fixed. Ctrl+click the anchor again to clear it. Route lines, labels and pills follow the stops.</div>
                                 <div id="schemeEditorStatus" class="scheme-note"></div>
                             </aside>
