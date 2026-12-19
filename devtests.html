@@ -89,6 +89,9 @@ import { getMercatorY, getCellRowFloat, getCellColFloat, getCellIndexAt, getCell
 import { loadPopulationGrid, getRawJSONPopulation } from './grid.js';
 import { loadBaselineGrid, computeEffectiveGrids, getBaselineData } from './baseline.js';
 import { state, SCHEMA_VERSION, POI_CATEGORIES, DEFAULT_GHOST_POP_SCALE, defaultGhostPopScale, normalizeGhostPopScale, ghostScaleFor, ghostScaleSignature } from './state.js';
+import { TRANSIT_MODES, DEFAULT_TRANSIT_MODE, MODE_LABELS, normalizeMode, modeLabel, modeGeometryGroup, routeModeLocked } from './transitModes.js';
+import { vehiclesForMode, defaultVehicleForMode } from './operatingModel.js';
+import { normalizeRouteNumber, normalizeRouteName, routeTitle } from './routeIdentity.js';
 import { findWaypointPaths, findWaypointPathTargets, insertStopRefsAfter } from './waypointPaths.js';
 import { migrateWorkspacePayload, migrationVersions, normalizeDutyRules, normalizeCostAssumptions, normalizeActiveRouteBySubview, routeStopIdsIn } from './workspaceMigrations.js';
 import { FARE_COLLECTION_MODES, DEFAULT_FARE_COLLECTION, normalizeFareCollection, fareSeconds, dwellSeconds, dwellMinutesPerRun, perRunCounts, dwellMapFromFlows } from './dwellModel.js';
@@ -191,6 +194,37 @@ function withoutFareCollection(operators) {
         for (const routeKey of Object.keys(routes)) {
             const route = routes[routeKey];
             if (route && typeof route === 'object') delete route.fareCollection;
+        }
+    }
+    return copy;
+}
+
+// v31 adds `mode` to every route and every vehicle. Older migration gates promise that nothing an
+// old payload already had moved — the new key is stripped here, the same way v12's fareCollection
+// is stripped below.
+function withoutMode(operators) {
+    const copy = JSON.parse(JSON.stringify(operators || {}));
+    for (const opKey of Object.keys(copy)) {
+        const routes = copy[opKey] && copy[opKey].routes;
+        if (!routes || typeof routes !== 'object') continue;
+        for (const routeKey of Object.keys(routes)) {
+            const route = routes[routeKey];
+            if (route && typeof route === 'object') delete route.mode;
+        }
+    }
+    return copy;
+}
+
+// v32 adds `number` and `name` to every route. The older migration gates strip those two new keys
+// as well, so a failure still means a value the old file actually carried was rewritten.
+function withoutRouteIdentity(operators) {
+    const copy = JSON.parse(JSON.stringify(operators || {}));
+    for (const opKey of Object.keys(copy)) {
+        const routes = copy[opKey] && copy[opKey].routes;
+        if (!routes || typeof routes !== 'object') continue;
+        for (const routeKey of Object.keys(routes)) {
+            const route = routes[routeKey];
+            if (route && typeof route === 'object') { delete route.number; delete route.name; }
         }
     }
     return copy;
@@ -2122,8 +2156,9 @@ check('operating model', 'vehicles store seats and capacity, and derive the rest
     const veh = normalizeVehicle({ seated: 30, capacity: 66 });
     // Stored record holds exactly what was entered, and nothing derived: a stored
     // derivation is a second copy that eventually disagrees with its source.
-    assert(JSON.stringify(Object.keys(veh).sort()) === JSON.stringify(['capacity', 'id', 'name', 'note', 'seated']),
+    assert(JSON.stringify(Object.keys(veh).sort()) === JSON.stringify(['capacity', 'id', 'mode', 'name', 'note', 'seated']),
         `persisted fields are ${Object.keys(veh).sort().join(',')}`);
+    assert(veh.mode === 'bus', `a vehicle with no mode must default to bus, got ${veh.mode}`);
     const derived = vehicleCapacities(veh);
     assert(derived.standing === 36 && derived.total === 66, `derived ${derived.standing}/${derived.total}`);
     // The stored shape is seats + capacity. A standing FLOOR AREA is not a stored field, and
@@ -2295,8 +2330,8 @@ check('schema v7', 'an old workspace migrates additively, with every existing fi
             continue;
         }
         if (key === 'operators') {
-            assert(JSON.stringify(withoutFareCollection(after.operators)) === JSON.stringify(before.operators),
-                'operators moved during migration (beyond the v12 fare field)');
+            assert(JSON.stringify(withoutFareCollection(withoutMode(withoutRouteIdentity(after.operators)))) === JSON.stringify(before.operators),
+                'operators moved during migration (beyond the v12 fare, v31 mode and v32 route identity fields)');
             continue;
         }
         if (key === 'modelConstants') {
@@ -2735,8 +2770,8 @@ check('schema v8', 'per-segment times migrate additively, and every earlier fiel
     for (const key of Object.keys(before)) {
         if (key === 'schemaVersion') continue;
         if (key === 'operators') {
-            assert(JSON.stringify(withoutFareCollection(after.operators)) === JSON.stringify(before.operators),
-                'operators moved during the v8 migration (beyond the v12 fare field)');
+            assert(JSON.stringify(withoutFareCollection(withoutMode(withoutRouteIdentity(after.operators)))) === JSON.stringify(before.operators),
+                'operators moved during the v8 migration (beyond the v12 fare, v31 mode and v32 route identity fields)');
             continue;
         }
         assert(JSON.stringify(after[key]) === JSON.stringify(before[key]), `${key} moved during the v8 migration`);
@@ -2744,9 +2779,9 @@ check('schema v8', 'per-segment times migrate additively, and every earlier fiel
 
     // A payload already at the current version can still arrive with junk in the field.
     const junk = migrateWorkspacePayload({ schemaVersion: 7, segmentTimes: { 'a||a': 5, 'x||y': 0, 'p||q': '12' }, operators: {} });
-    assert(junk.segmentTimes['p||q'] === 12, `kept ${JSON.stringify(junk.segmentTimes)}`);
-    assert(!('a||a' in junk.segmentTimes), 'a self-link must be dropped');
-    assert(!('x||y' in junk.segmentTimes), 'a zero-minute link must be dropped');
+    assert(junk.segmentTimes['bus|p||q'] === 12, `kept ${JSON.stringify(junk.segmentTimes)}`);
+    assert(!('bus|a||a' in junk.segmentTimes), 'a self-link must be dropped');
+    assert(!('bus|x||y' in junk.segmentTimes), 'a zero-minute link must be dropped');
 
     const twice = migrateWorkspacePayload(JSON.parse(JSON.stringify(after)));
     assert(JSON.stringify(twice) === JSON.stringify(after), 'a second v8 migration must change nothing');
@@ -2787,8 +2822,8 @@ check('schema v10', 'standing time moves onto the end stops, and nothing else mo
     // The version pins move with every schema bump (v17 pinned 16, v18 pinned 17, v20 pins 20): what
     // this check is about is that each step's own payload transform is additive, not the current
     // version number.
-    assert(SCHEMA_VERSION === 30, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 30`);
-    assert(JSON.stringify(migrationVersions()) === '[4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29]', `migrations ${JSON.stringify(migrationVersions())}`);
+    assert(SCHEMA_VERSION === 35, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 35`);
+    assert(JSON.stringify(migrationVersions()) === '[4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34]', `migrations ${JSON.stringify(migrationVersions())}`);
 
     const before = {
         schemaVersion: 9,
@@ -2822,10 +2857,13 @@ check('schema v10', 'standing time moves onto the end stops, and nothing else mo
     // one on the far terminus.
     assert(JSON.stringify(route.stopDwell) === '{"s1":7,"s2":11}',
         `both figures must be carried across: ${JSON.stringify(route.stopDwell)}`);
+    // v33 prefixes a typed link time with its mode; the value itself does not move.
+    assert(JSON.stringify(after.segmentTimes) === '{"bus|s1||s2":12}',
+        `the v33 step must prefix the key as bus, got ${JSON.stringify(after.segmentTimes)}`);
 
     // Everything else is byte-identical apart from the fields the step is allowed to touch.
     for (const key of Object.keys(before)) {
-        if (key === 'schemaVersion' || key === 'layovers' || key === 'operators') continue;
+        if (key === 'schemaVersion' || key === 'layovers' || key === 'operators' || key === 'segmentTimes') continue;
         assert(JSON.stringify(after[key]) === JSON.stringify(before[key]), `${key} moved during the v10 migration`);
     }
     // Within a route, only stopDwell may have changed.
@@ -2966,7 +3004,7 @@ check('schema v16', 'the observed loads get a home, and a workspace without one 
     // old payload has NO observations, so it must not gain a key — its load is byte-identical and no
     // model number can move, because nothing in the model reads the table.
     // (v21 pins this to 21 — the observation table itself still behaves exactly as below.)
-    assert(SCHEMA_VERSION === 30, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 30`);
+    assert(SCHEMA_VERSION === 35, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 35`);
 
     const legacy = migrateWorkspacePayload({
         schemaVersion: 15,
@@ -3283,31 +3321,33 @@ check('segment times', 'overrides are keyed by stop pair and never overwrite the
 
     // Clearing goes back to derived rather than storing a zero.
     setSegmentTime(overrides, 'a', 'b', null);
-    assert(!('a||b' in overrides), 'clearing must remove the key');
+    assert(!('bus|a||b' in overrides), 'clearing must remove the key');
     assert(segmentMinutes(overrides, 'a', 'b', 4).minutes === 4, 'cleared link must fall back to the default');
     return 'per stop pair, per direction, shared across routes';
 });
 
 check('segment times', 'junk is normalised away and normalising is idempotent', () => {
-    const junk = { 'a||b': '7.5', 'c||c': 3, 'nonsense': 4, 'd||e': -1, 'f||g': 0, 'h||i': 9999, 'j||k': 'abc', 'l||m': 0.2 };
+    const junk = { 'a||b': '7.5', 'c||c': 3, 'nonsense': 4, 'd||e': -1, 'f||g': 0, 'h||i': 9999, 'tram|h||i': 9999, 'j||k': 'abc', 'l||m': 0.2 };
     const clean = normalizeSegmentTimes(junk);
     // Whole minutes (owner, 2026-02-19): 7.5 becomes 8, and a link shorter than a minute is 1,
     // because a planner reads a timetable in minutes and a link cannot take no time.
-    assert(clean['a||b'] === 8, `a||b ${clean['a||b']}`);
-    assert(clean['l||m'] === 1, `a sub-minute link must be 1, got ${clean['l||m']}`);
+    assert(clean['bus|a||b'] === 8, `bus|a||b ${clean['bus|a||b']}`);
+    assert(clean['bus|l||m'] === 1, `a sub-minute link must be 1, got ${clean['bus|l||m']}`);
+    assert(clean['tram|h||i'] === 240, `every mode prefixes its key, got ${JSON.stringify(clean)}`);
     assert(roundSegmentMinutes(5.4) === 5 && roundSegmentMinutes(5.5) === 6, 'rounding is to nearest');
     assert(roundSegmentMinutes(0) === 1 && roundSegmentMinutes(-3) === 1, 'a link cannot take no time');
-    assert(Number.isInteger(clean['a||b']) && Number.isInteger(clean['h||i']), 'every stored time is a whole number');
-    assert(!('c||c' in clean), 'a link from a stop to itself must be dropped');
+    assert(Number.isInteger(clean['bus|a||b']) && Number.isInteger(clean['bus|h||i']), 'every stored time is a whole number');
+    assert(!('bus|c||c' in clean), 'a link from a stop to itself must be dropped');
     assert(!('nonsense' in clean), 'a key without a separator must be dropped');
-    assert(!('d||e' in clean) && !('f||g' in clean), 'zero and negative times must be dropped');
-    assert(clean['h||i'] === 240, `an absurd time must be clamped, got ${clean['h||i']}`);
-    assert(!('j||k' in clean), 'a non-numeric time must be dropped');
+    assert(!('bus|d||e' in clean) && !('bus|f||g' in clean), 'zero and negative times must be dropped');
+    assert(clean['bus|h||i'] === 240, `an absurd time must be clamped, got ${clean['bus|h||i']}`);
+    assert(!('bus|j||k' in clean), 'a non-numeric time must be dropped');
     assert(JSON.stringify(normalizeSegmentTimes(clean)) === JSON.stringify(clean), 'normalising must be idempotent');
     assert(JSON.stringify(normalizeSegmentTimes(null)) === '{}', 'null must give an empty map');
     assert(countOverrides(clean, [{ fromStopId: 'a', toStopId: 'b' }, { fromStopId: 'b', toStopId: 'a' }]).manual === 1,
         'counting must only count links that carry a typed time');
-    assert(segmentKey('a', 'b') === 'a||b', 'segment key format');
+    assert(segmentKey('a', 'b') === 'bus|a||b', 'segment key format carries the mode');
+    assert(segmentKey('a', 'b', 'trolleybus') === 'trolleybus|a||b', 'a mode key names its own mode');
     return 'whole minutes; dropped self-links, junk keys, zero/negative; clamped 9999 to 240';
 });
 
@@ -6102,8 +6142,8 @@ check('export/import', 'the vehicle dictionary survives a round trip through the
         // The export side must actually carry them, or nothing downstream can restore them.
         assert(Array.isArray(payload.vehicleLibrary) && payload.vehicleLibrary.length === 2,
             `exported payload carries ${payload.vehicleLibrary?.length} vehicles, expected 2`);
-        assert(payload.segmentTimes && payload.segmentTimes['a||b'] === 6,
-            'exported payload dropped the segment times');
+        assert(payload.segmentTimes && payload.segmentTimes['bus|a||b'] === 6,
+            `exported payload dropped the segment times: ${JSON.stringify(payload.segmentTimes)}`);
 
         // The import side: apply the payload to an empty target, the way a fresh load would.
         const target = {};
@@ -6112,7 +6152,7 @@ check('export/import', 'the vehicle dictionary survives a round trip through the
         assert(target.vehicleLibrary[0].name === 'Big bus' && target.vehicleLibrary[1].name === 'Minibus',
             'the vehicles came back in the wrong order or with the wrong names');
         assert(target.vehicleLibrary[0].seated === 30, `seats came back as ${target.vehicleLibrary[0].seated}`);
-        assert(target.segmentTimes['a||b'] === 6, `segment time came back as ${target.segmentTimes['a||b']}`);
+        assert(target.segmentTimes['bus|a||b'] === 6, `segment time came back as ${target.segmentTimes['bus|a||b']}`);
         assert(target.patterns.length === payload.patterns.length, 'the pattern library did not come back');
         assert(Array.isArray(target.dayTypes) && target.dayTypes.length >= 1, 'the day types did not come back');
         assert(target.activeDayTypeId, 'the active day type was left undefined');
@@ -6429,7 +6469,7 @@ check('schema v17', 'the shift rules get a home, the v21 block has ONE shape, an
     // The compatibility promise is the v15/v16 one: an old payload has NO duty rules, so it must not
     // gain a block — a v16 file loads byte-identically and runs on the engine's defaults in memory,
     // which is what makes this bump arithmetic-neutral (nothing in the model reads the rules at all).
-    assert(SCHEMA_VERSION === 30, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 30`);
+    assert(SCHEMA_VERSION === 35, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 35`);
 
     const legacy = migrateWorkspacePayload({ schemaVersion: 16, stopDatabase: {}, operators: {} });
     assert(legacy.schemaVersion === SCHEMA_VERSION, `schemaVersion ${legacy.schemaVersion}`);
@@ -6539,7 +6579,7 @@ check('schema v17', 'the shift rules get a home, the v21 block has ONE shape, an
 // timetable already gives). The gate is the migration: a v20 payload keeps the ten settings at the
 // figures it had, loses exactly those three keys, and an ABSENT block stays absent.
 check('schema v21', 'a v20 payload keeps its ten shift rules, loses the block cap, the block stops and the relief stand, and nothing else moves', () => {
-    assert(SCHEMA_VERSION === 30, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 30`);
+    assert(SCHEMA_VERSION === 35, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 35`);
 
     const operators = { Op: { routes: { R: { stopRefs: [{ id: 'a' }, { id: 'b', isEndStop: true }] } } } };
     const v20 = migrateWorkspacePayload({
@@ -6610,7 +6650,7 @@ check('schema v21', 'a v20 payload keeps its ten shift rules, loses the block ca
 // is deleted. A route with no list gets the default pair (first stop starts, last stop ends). The
 // migration filters ids against the stops the route visits and never moves a minute.
 check('schema v23', 'a v22 boundary list splits into starting AND ending sets, the old key is deleted, and save/load moves no run', () => {
-    assert(SCHEMA_VERSION === 30, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 30`);
+    assert(SCHEMA_VERSION === 35, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 35`);
     const service = {
         mode: 'timetable', span: [420, 1380], vehicleId: 'v1',
         departures: [480, 420],
@@ -6673,7 +6713,7 @@ check('schema v23', 'a v22 boundary list splits into starting AND ending sets, t
 // explicit per-route map keeps each route's own list, including an empty one, and every id is
 // filtered to a stop that exists on some route. No timetable, block or duty figure moves.
 check('schema v24', 'a v23 workspace gains restStops=null, a per-route list survives deduped and filtered, and save/load moves nothing', () => {
-    assert(SCHEMA_VERSION === 30, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 30`);
+    assert(SCHEMA_VERSION === 35, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 35`);
     const operators = { Op: { routes: { R: { stopRefs: [{ id: 'a' }, { id: 'b', isEndStop: true }] } } } };
     const v23 = migrateWorkspacePayload({
         schemaVersion: 23, stopDatabase: {}, operators,
@@ -8270,6 +8310,209 @@ check('stops', 'middle insertion reuses waypoint chains and moves the anchor to 
     insertStopRefsAfter(directRefs, 1, 'B', []);
     assert(directRefs.map(r => r.id).join('|') === 'A|P|B|Q', 'direct insertion must place the stop right after the anchor');
     return 'P→B offered 2 chains; inserted after P; anchor moved to B; B→D reused W7; direct insert kept middle order';
+});
+
+check('modes', 'the mode list is the six agreed modes, and every normaliser falls back to bus', () => {
+    assert(JSON.stringify(TRANSIT_MODES) === '["bus","trolleybus","tram","railroad","subway","ferry"]',
+        `modes ${JSON.stringify(TRANSIT_MODES)}`);
+    assert(DEFAULT_TRANSIT_MODE === 'bus', `default mode ${DEFAULT_TRANSIT_MODE}`);
+    for (const mode of TRANSIT_MODES) {
+        assert(normalizeMode(mode) === mode, `${mode} must stay ${mode}`);
+        assert(typeof MODE_LABELS[mode] === 'string' && MODE_LABELS[mode].length > 0, `${mode} needs a label`);
+    }
+    for (const bad of [undefined, null, '', 'BUS', 'metro', 42, {}, []]) {
+        assert(normalizeMode(bad) === 'bus', `${JSON.stringify(bad)} must become bus, got ${normalizeMode(bad)}`);
+    }
+    assert(normalizeMode('nonsense', 'tram') === 'tram', 'a valid fallback must be used');
+    assert(normalizeMode('tram', 'nonsense') === 'tram', 'a valid mode must beat a junk fallback');
+    assert(modeLabel('trolleybus') === 'Trolleybus' && modeLabel('junk') === 'Bus', 'labels must follow the mode');
+    assert(modeGeometryGroup('bus') === 'road' && modeGeometryGroup('trolleybus') === 'road',
+        'bus and trolleybus must share the road group');
+    for (const mode of ['tram', 'railroad', 'subway', 'ferry']) {
+        assert(modeGeometryGroup(mode) === 'line', `${mode} must use its own line`);
+    }
+    return 'six modes, bus default, unknown values repaired, road shared by bus and trolleybus';
+});
+
+check('modes', 'a route mode locks once the route has stops or a line', () => {
+    assert(routeModeLocked({ stopRefs: [] }) === false, 'an empty route must be free to change mode');
+    assert(routeModeLocked({ stopRefs: [{ id: 's1' }] }) === true, 'a route with a stop must be locked');
+    assert(routeModeLocked({ stopRefs: [], lineId: 'L1' }) === true, 'a route with a line must be locked');
+    assert(routeModeLocked(null) === false, 'no route is not locked');
+    return 'empty route free; stops and lines lock the mode';
+});
+
+check('modes', 'vehicle pickers see only the route mode and a wrong-mode vehicle is refused', () => {
+    const lib = [
+        normalizeVehicle({ id: 'bus1', name: 'Bus', seated: 30, capacity: 66, mode: 'bus' }),
+        normalizeVehicle({ id: 'tram1', name: 'Tram', seated: 40, capacity: 90, mode: 'tram' }),
+        normalizeVehicle({ id: 'bus2', name: 'Bus 2', seated: 20, capacity: 50, mode: 'bus' })
+    ];
+    assert(JSON.stringify(vehiclesForMode(lib, 'tram').map(v => v.id)) === '["tram1"]', 'only Tram models for a Tram route');
+    assert(JSON.stringify(vehiclesForMode(lib, 'bus').map(v => v.id)) === '["bus1","bus2"]', 'only Bus models for a Bus route');
+    assert(defaultVehicleForMode(lib, 'tram').id === 'tram1', 'the default is the first Tram model, not the first model');
+    assert(defaultVehicleForMode(lib, 'ferry') === null, 'no model of that mode gives no default');
+    assert(validateVehicle(normalizeVehicle({ id: 'x', name: 'X', seated: 30, capacity: 60, mode: 'bus' }), 'tram').ok === false,
+        'a Bus model must be refused for a Tram route');
+    return 'filtered by mode, first of the mode is the default, wrong mode refused';
+});
+
+check('editors', 'the Vehicles editor saves the mode chosen for a new model', () => {
+    const snapshot = state.vehicleLibrary;
+    state.vehicleLibrary = [];
+    try {
+        openVehicleEditor();
+        document.querySelector('#vehicleEditorModal [data-act="add-vehicle"]').click();
+        const modal = document.querySelector('#vehicleEditorModal');
+        const modeSelect = modal.querySelector('[data-field="mode"]');
+        assert(modeSelect, 'the vehicle row must have a mode selector');
+        assert(modeSelect.querySelectorAll('option').length === TRANSIT_MODES.length, 'every transit mode must be offered');
+        assert(modeSelect.value === 'bus', `a new vehicle must start as bus, got ${modeSelect.value}`);
+        modeSelect.value = 'tram';
+        modeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+        const seated = document.querySelector('#vehicleEditorModal [data-field="seated"]');
+        seated.value = '40';
+        seated.dispatchEvent(new Event('input', { bubbles: true }));
+        const cap = document.querySelector('#vehicleEditorModal [data-field="capacity"]');
+        cap.value = '90';
+        cap.dispatchEvent(new Event('input', { bubbles: true }));
+        document.querySelector('#vehicleEditorModal .editor-save').click();
+        assert(state.vehicleLibrary[0] && state.vehicleLibrary[0].mode === 'tram',
+            `saved mode is ${state.vehicleLibrary[0] && state.vehicleLibrary[0].mode}`);
+        return 'mode selector offered; new model starts bus; Tram saved';
+    } finally {
+        document.querySelectorAll('.editor-overlay').forEach(n => n.remove());
+        state.vehicleLibrary = snapshot;
+    }
+});
+
+check('editors', 'the route service editor filters vehicles by route mode, defaults to one, and refuses a wrong mode', () => {
+    const fixture = dutyFixture();
+    const vehiclesBefore = state.vehicleLibrary;
+    try {
+        fixture.install({ segmentMinutes: 30 });
+        const route = state.operators.Op.routes.R;
+        route.mode = 'tram';
+        state.vehicleLibrary = [
+            normalizeVehicle({ id: 'bus_only', name: 'Bus', seated: 30, capacity: 66, mode: 'bus' }),
+            normalizeVehicle({ id: 'tram_a', name: 'Tram A', seated: 40, capacity: 90, mode: 'tram' }),
+            normalizeVehicle({ id: 'tram_b', name: 'Tram B', seated: 30, capacity: 70, mode: 'tram' })
+        ];
+        route.service = { base: { mode: 'timetable', departures: [420, 450], span: [420, 480], vehicleId: 'bus_only' }, byDayType: {} };
+        const Host = document.createElement('div');
+        document.body.appendChild(Host);
+        openScheduleEditor({ opKey: 'Op', routeKey: 'R' }, { host: Host, saveScope: 'all' });
+        const modal = Host.querySelector('#scheduleEditorModal');
+        const select = modal.querySelector('[data-field="vehicle"]');
+        assert(select, 'the service editor must show a vehicle picker');
+        const values = [...select.querySelectorAll('option')].map(o => o.value).filter(Boolean);
+        assert(JSON.stringify(values) === '["tram_a","tram_b"]', `options must be Tram models only, got ${JSON.stringify(values)}`);
+        assert(select.value === '', 'a stored Bus vehicle must not appear selected for a Tram route');
+        // No edit has been made yet: opening the editor on a wrong-mode assignment must already
+        // refuse Save, so a planner cannot press Save and keep the wrong vehicle in place.
+        assert(modal.querySelector('.editor-banner.bad'), 'the wrong-mode vehicle must be refused before any edit');
+        assert(modal.querySelector('.editor-save').disabled === true, 'Save must be disabled immediately while the vehicle is wrong for the mode');
+        assert(route.service.base.vehicleId === 'bus_only', 'opening the editor must not change the stored service');
+        select.value = 'tram_a';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        assert(Host.querySelector('#scheduleEditorModal .editor-save').disabled === false, 'a Tram vehicle must be accepted');
+        // A blank route opens with the first Tram model, not the first model of the library.
+        fixture.install({ segmentMinutes: 30 });
+        const blankRoute = state.operators.Op.routes.R;
+        blankRoute.mode = 'tram';
+        blankRoute.service = null;
+        Host.innerHTML = '';
+        openScheduleEditor({ opKey: 'Op', routeKey: 'R' }, { host: Host, saveScope: 'all' });
+        const blankSelect = Host.querySelector('#scheduleEditorModal [data-field="vehicle"]');
+        assert(blankSelect && blankSelect.value === 'tram_a', `a blank route must default to the first Tram model, got ${blankSelect && blankSelect.value}`);
+        Host.remove();
+        return 'Bus model hidden for Tram route; wrong mode refused; blank route defaults to the first Tram model';
+    } finally {
+        document.querySelectorAll('.editor-overlay').forEach(n => n.remove());
+        state.vehicleLibrary = vehiclesBefore;
+        fixture.restore();
+    }
+});
+
+check('schema v31', 'every route and vehicle model gets mode bus, a valid mode survives, and nothing else moves', () => {
+    assert(SCHEMA_VERSION === 35, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 35`);
+    const before = {
+        schemaVersion: 30,
+        stopDatabase: { s1: { lat: 54.7, lon: 55.9, name: 'A' } },
+        operators: { op: { routes: {
+            '39': { stopRefs: [{ id: 's1' }], fareCollection: 'exit', note: 'kept' },
+            future: { stopRefs: [], mode: 'tram' }
+        } } },
+        vehicleLibrary: [
+            { id: 'veh1', name: 'Bus', seated: 30, capacity: 66, note: null },
+            { id: 'veh2', name: 'Tram', mode: 'tram', seated: 40, capacity: 90, note: 'keep' }
+        ]
+    };
+    const after = migrateWorkspacePayload(JSON.parse(JSON.stringify(before)));
+    assert(after.schemaVersion === SCHEMA_VERSION, `schemaVersion ${after.schemaVersion}`);
+    const route = after.operators.op.routes['39'];
+    assert(route.mode === 'bus', `a route with no mode must become bus, got ${route.mode}`);
+    assert(route.note === 'kept' && route.fareCollection === 'exit' && route.stopRefs[0].id === 's1',
+        'existing route fields must survive');
+    assert(after.operators.op.routes.future.mode === 'tram', 'a valid stored mode must survive');
+    assert(after.vehicleLibrary[0].mode === 'bus' && after.vehicleLibrary[1].mode === 'tram',
+        `vehicle modes ${JSON.stringify(after.vehicleLibrary.map(v => v.mode))}`);
+    assert(after.vehicleLibrary[0].seated === 30 && after.vehicleLibrary[1].note === 'keep',
+        'existing vehicle fields must survive');
+    assert(JSON.stringify(after.stopDatabase) === JSON.stringify(before.stopDatabase), 'stop data must not move');
+    // Junk is repaired on ANY load path, even a payload already stamped 31.
+    const junk = migrateWorkspacePayload({
+        schemaVersion: 31,
+        operators: { op: { routes: { r: { stopRefs: [], mode: 'flying' } } } },
+        vehicleLibrary: [{ id: 'v', name: 'V', mode: 42, seated: 1, capacity: 1 }]
+    });
+    assert(junk.operators.op.routes.r.mode === 'bus', `junk route mode became ${junk.operators.op.routes.r.mode}`);
+    assert(junk.vehicleLibrary[0].mode === 'bus', `junk vehicle mode became ${junk.vehicleLibrary[0].mode}`);
+    const twice = migrateWorkspacePayload(JSON.parse(JSON.stringify(after)));
+    assert(JSON.stringify(twice) === JSON.stringify(after), 'a second v31 pass must change nothing');
+    return 'v30 -> v31: mode bus on every route and vehicle, valid modes kept, every other field untouched, idempotent';
+});
+
+check('route identity', 'a route title shows the number first, then the name when present', () => {
+    assert(normalizeRouteNumber('  39  ') === '39', 'the number is trimmed');
+    assert(normalizeRouteNumber('', '39') === '39', 'an empty number falls back to the key');
+    assert(normalizeRouteName('  Airport Express  ') === 'Airport Express', 'the name is trimmed');
+    assert(normalizeRouteName(null) === '', 'a missing name is empty');
+    assert(routeTitle({ number: '39', name: 'Airport Express' }, '39') === '39 — Airport Express',
+        'a route with a name prints number then name');
+    assert(routeTitle({ number: '39', name: '' }, '39') === '39', 'a route with no name prints the number alone');
+    assert(routeTitle({}, '39') === '39', 'a route with no stored number falls back to its key');
+    return 'number trimmed, name trimmed, title is number — name or number alone';
+});
+
+check('schema v32', 'old route label becomes the number, the name starts empty, and nothing else moves', () => {
+    assert(SCHEMA_VERSION === 35, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 35`);
+    const before = {
+        schemaVersion: 31,
+        stopDatabase: { s1: { lat: 54.7, lon: 55.9, name: 'A' } },
+        operators: { op: { routes: {
+            '39': { stopRefs: [{ id: 's1' }], mode: 'bus', fareCollection: 'exit' },
+            '7': { stopRefs: [], mode: 'bus', name: 'Airport Express' }
+        } } }
+    };
+    const after = migrateWorkspacePayload(JSON.parse(JSON.stringify(before)));
+    assert(after.schemaVersion === SCHEMA_VERSION, `schemaVersion ${after.schemaVersion}`);
+    const r39 = after.operators.op.routes['39'];
+    assert(r39.number === '39', `a route with no stored name takes its key as the number, got ${r39.number}`);
+    assert(r39.name === '', `the new name starts empty, got ${JSON.stringify(r39.name)}`);
+    assert(r39.mode === 'bus' && r39.fareCollection === 'exit' && r39.stopRefs[0].id === 's1',
+        'existing route fields must survive');
+    const r7 = after.operators.op.routes['7'];
+    assert(r7.number === 'Airport Express', `a stored old name moves to number, got ${r7.number}`);
+    assert(r7.name === '', 'and the new name starts empty');
+    assert(routeTitle(r7, '7') === 'Airport Express', 'the title still reads Airport Express');
+    assert(JSON.stringify(after.stopDatabase) === JSON.stringify(before.stopDatabase), 'stop data must not move');
+    const junk = migrateWorkspacePayload({ schemaVersion: 32, operators: { op: { routes: { r: { name: 42 } } } } });
+    assert(junk.operators.op.routes.r.number === 'r' && junk.operators.op.routes.r.name === '',
+        'junk name is repaired on a payload already at 32');
+    const twice = migrateWorkspacePayload(JSON.parse(JSON.stringify(after)));
+    assert(JSON.stringify(twice) === JSON.stringify(after), 'a second v32 pass must change nothing');
+    return 'v31 -> v32: number from old label or key, name empty, other fields untouched, idempotent';
 });
 
 accessorSuites().catch(e => {

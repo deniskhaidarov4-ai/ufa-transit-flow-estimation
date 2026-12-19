@@ -13,6 +13,7 @@ export const SEGMENT_SPLIT_THRESHOLD_M = 30;
 const SAME_PLACE_RADIUS_M = 250;
 
 import { normalizeService, serviceStats } from './serviceSchedule.js';
+import { routeTitle } from './routeIdentity.js';
 
 // Headway/frequency for LOOM layout weighting (Task 5). Reuses the one service
 // expansion: headway modes use their (band-aware) mean headway, timetables and
@@ -147,7 +148,7 @@ export function getVisibleRoutes(workspace) {
         opKey,
         routeKey,
         id: `${opKey}||${routeKey}`,
-        label: routeKey,
+        label: routeTitle(route, routeKey),
         color: route.color || '0d6efd',
         stopIds,
         refs: refList,

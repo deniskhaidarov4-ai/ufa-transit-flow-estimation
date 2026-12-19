@@ -7,6 +7,7 @@
 import { POI_CATEGORIES } from './poiCategories.js';
 import { defaultOperatingModel } from './operatingModel.js';
 import { DEFAULT_DETERRENCE } from './demandmodel.js';
+import { defaultCurveRules } from './trackModel.js';
 export { POI_CATEGORIES };
 
 // v1 = pre-2.3.5b. v2 = 8-category POI schema. v3 = activeGridLayer. v4 = Baseline effective population & POI grids.
@@ -157,7 +158,28 @@ export { POI_CATEGORIES };
 //      duty-driven, so the departure list is the union of the runs. Both fields are ADDITIVE and an
 //      old payload has neither, so it loads unchanged and keeps its departure list. No model number
 //      moves.
-export const SCHEMA_VERSION = 30;
+// v31 = ROUTES AND VEHICLE MODELS CARRY A MODE (owner, 2026-12-19). `mode` is one of the six
+//      transit modes (transitModes.js). Every route and every vehicle that already exists gets
+//      `mode: 'bus'`, which is what every one of them was. The field is additive and nothing in the
+//      model reads it yet, so no number moves on load.
+// v32 = A ROUTE HAS A NUMBER AND A NAME (owner, 2026-12-19). Every route stores `number` (what
+//      the old route label was; the route key stays the number) and `name` (a new optional text,
+//      empty for every route that existed). An older payload's stored `name`, if any, moves to
+//      `number`; the route key is the fallback. Nothing in the model reads either text, so no
+//      number moves on load.
+// v33 = TYPED LINK TIMES BELONG TO A MODE (owner, 2026-12-19). `segmentTimes` keys gain a
+//      mode prefix: "mode|fromStopId||toStopId". Every old key is prefixed with `bus|`, which is
+//      what every stored route was, so every stored time still reads the same. A trolleybus route
+//      over the same stops no longer reads a bus time. No stored number moves.
+// v34 = CUSTOM TRACK GEOMETRY (owner, 2026-12-19). `trackLines` holds geometry as an object of
+//      its own: { id, name, mode, corners: [{ lat, lon, radiusM }] }. Routes pick a line of their
+//      own mode with `lineId`. `curveRules` holds the per-mode minimum radius, transition time
+//      and speed-by-radius table, seeded with the defaults. Nothing stored is moved.
+// v35 = DUTY RULES ARE PER MODE (owner, 2026-12-19). Trolleybuses (and the other non-bus modes)
+//      get their own shift-rule blocks in `dutyRulesByMode[mode]`; `dutyRules` stays the bus table.
+//      A non-bus mode reads only its own block (or the statutory defaults), never the bus values.
+//      Nothing stored is moved.
+export const SCHEMA_VERSION = 35;
 
 /** The persisted deterrence shape a brand-new workspace starts with (no peak typed yet). */
 export function defaultDeterrence() {
@@ -324,6 +346,9 @@ export const state = {
     // v20 and the three retired at v21 are gone. Never holds a derived block, duty or hour: duties.js recomputes them from the
     // rules every time they are asked for, so a stale plan can never be persisted.
     dutyRules: null,
+    // v35: shift-rule blocks for the NON-BUS modes, keyed by mode. Trolleybus rules are separate
+    // from bus rules: changing one never changes the other. Empty means no mode has saved rules.
+    dutyRulesByMode: {},
     // v18: per-route pricing, keyed `opKey||routeKey` -> { costPerVehicleKm?, farePerPassenger? }.
     // EMPTY MEANS UNPRICED, and that is not the same as priced at zero: the Routes tab's cost column
     // prints [not priced] for a route with no entry, because a worked-out ₽ per vehicle-km is a
@@ -361,6 +386,10 @@ export const state = {
     // while empty, so a workspace with no groups loads byte-identically.
     stationGroups: [],
     unmergedStops: [],
+    // v34: curve rule table per custom track mode (seeded with the defaults) and the stored
+    // geometry lines. A route picks one line of its own mode through `route.lineId`.
+    curveRules: defaultCurveRules(),
+    trackLines: [],
     segmentCacheVersion: 0,
     placeNameOverrides: {},
     placeCache: { result: null, sig: null },

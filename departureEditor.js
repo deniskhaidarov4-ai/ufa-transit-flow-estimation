@@ -27,12 +27,13 @@ import { state } from './state.js';
 import { openEditor, resolveEditorHost, editorHostHint } from './editorShell.js';
 import { escapeHtml } from './utils.js';
 import { saveWorkspace } from './persistence.js';
-import { resolveService } from './operatingModel.js';
+import { resolveService, findVehicle, defaultVehicleForMode, vehicleModeProblem } from './operatingModel.js';
 import { normalizeService, validateService, expandDepartures, expectedWaitMinutes, departureSlotOf, timeAtStopOf } from './serviceSchedule.js';
 import { routeCycleMinutes, stopOffsetsOfRoute } from './vehiclePositions.js';
 import { endStopIds } from './stopDwell.js';
 import { timeToMinutes, minutesToTime, DEFAULT_FLAT_WINDOW } from './demandProfiles.js';
 import { openScheduleEditor } from './scheduleEditor.js';
+import { routeTitle } from './routeIdentity.js';
 
 // A guard on what the DOM is asked to build: the model allows 2000 departures per direction, and a
 // table of 2000 inputs is not an editor. Above this the pane keeps the paste path and refuses to
@@ -50,7 +51,7 @@ function routeEntries() {
     for (const opKey of Object.keys(state.operators || {})) {
         const routes = state.operators[opKey].routes || {};
         for (const routeKey of Object.keys(routes)) {
-            out.push({ opKey, routeKey, route: routes[routeKey], label: opKey + ' · ' + routeKey });
+            out.push({ opKey, routeKey, route: routes[routeKey], label: opKey + ' · ' + routeTitle(routes[routeKey], routeKey) });
         }
     }
     return out;
@@ -175,17 +176,18 @@ export function legsOf(route) {
     return legs;
 }
 
-function blankService() {
+function blankService(route) {
+    const vehicle = defaultVehicleForMode(state.vehicleLibrary, route && route.mode);
     return normalizeService({
         mode: 'timetable',
         span: DEFAULT_FLAT_WINDOW,
-        vehicleId: state.vehicleLibrary?.[0]?.id || null
+        vehicleId: vehicle ? vehicle.id : null
     });
 }
 
 function specFor(entry) {
     const resolved = resolveService(entry.route, state.activeDayTypeId);
-    return { spec: normalizeService(resolved.spec || blankService()), source: resolved.source };
+    return { spec: normalizeService(resolved.spec || blankService(entry.route)), source: resolved.source };
 }
 
 // The times a route is actually running, whatever mode wrote them. A derived mode (headway or fleet)
@@ -264,6 +266,11 @@ function collectProblems(draft) {
         });
         const result = validateService(spec, { route: entry.route, cycleMinutes: current.cycleMinutes });
         for (const error of result.errors) problems.push(entry.label + ': ' + error);
+        // A wrong-mode vehicle cannot be saved with a timetable, even though this table
+        // does not pick vehicles itself.
+        const vehicle = spec.vehicleId ? findVehicle(state.vehicleLibrary, spec.vehicleId) : null;
+        const modeProblem = vehicleModeProblem(vehicle, entry.route.mode);
+        if (modeProblem) problems.push(entry.label + ': ' + modeProblem.charAt(0).toUpperCase() + modeProblem.slice(1) + '.');
     }
     return problems;
 }

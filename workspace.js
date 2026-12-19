@@ -2,7 +2,8 @@ import { state, SCHEMA_VERSION, defaultGhostPopScale, normalizeGhostPopScale, de
 import { defaultOperatingModel, applyPersistedOperatingModel } from './operatingModel.js';
 import { saveState, buildWorkspacePayload, migrateStopDatabase, getWorkspaceDoc, setWorkspaceDoc, deleteWorkspaceDoc, writeWorkspacePayload, backendName } from './firebase.js';
 import { migrateWorkspacePayload } from './hydration.js';
-import { normalizeDutyRules, normalizeRoutePricing, routeStopIdsIn } from './workspaceMigrations.js';
+import { normalizeDutyRules, normalizeDutyRulesByMode, normalizeRoutePricing, routeStopIdsIn } from './workspaceMigrations.js';
+import { normalizeCurveRules, normalizeTrackLines } from './trackModel.js';
 import { normalizeScenarioBase, normalizeScenarios, normalizeScenarioBar, normalizeScenarioStatsBase } from './scenarioStore.js';
 import { encodeWorkspaceData } from './workspaceCodec.js';
 import { workspaceHref, shareHref } from './workspaceUrl.js';
@@ -259,6 +260,8 @@ window.importWorkspace = function(e) {
             state.segmentOverrides = parsed.segmentOverrides || {};
             state.stationGroups = Array.isArray(parsed.stationGroups) ? parsed.stationGroups : [];
             state.unmergedStops = Array.isArray(parsed.unmergedStops) ? parsed.unmergedStops : [];
+            state.curveRules = normalizeCurveRules(parsed.curveRules);
+            state.trackLines = normalizeTrackLines(parsed.trackLines);
             state.sliders = parsed.sliders || { b0: 1.5, b1: 1.0, b2: 1.3 };
             state.tripPenalty = parsed.tripPenalty || { minKm: 0.4, fullKm: 1.0 };
             state.modelConstants = parsed.modelConstants || defaultModelConstants();
@@ -323,6 +326,7 @@ window.importWorkspace = function(e) {
             // duties view would otherwise inherit. A file that HAS them is repaired through the
             // engine's normaliser, exactly as the cold-load path does.
             state.dutyRules = normalizeDutyRules(parsed.dutyRules, routeStopIdsIn(state.operators));
+            state.dutyRulesByMode = normalizeDutyRulesByMode(parsed.dutyRulesByMode, routeStopIdsIn(state.operators));
             // v18: per-route pricing. An imported file without a pricing map leaves the workspace with
             // NO priced routes, not with the previous workspace's rates, which is the same bug class
             // the duty rules above would otherwise inherit. Absent reads as empty, and empty means

@@ -45,8 +45,11 @@ import { state } from './state.js';
 import { partnerZoneFlows } from './desireLines.js';
 import { canEditRole } from './globalRoles.js';
 import { escapeHtml } from './utils.js';
+import { routeTitle } from './routeIdentity.js';
 import { routeCapacityReport } from './routeCapacity.js';
 import { resolveService } from './operatingModel.js';
+import { normalizeMode } from './transitModes.js';
+import { dutyRulesForMode } from './modeDutyRules.js';
 import { buildTrack } from './vehiclePositions.js';
 import { displayDeparture } from './capacityLoads.js';
 import { assessLoad } from './demandLevels.js';
@@ -536,7 +539,7 @@ export function stopPassages(operators = state.operators || {}, dayTypeId = stat
         for (const routeKey in routeMap) {
             const route = routeMap[routeKey];
             const key = `${opKey}||${routeKey}`;
-            const routeLabel = String((route && route.name) || routeKey || '?');
+            const routeLabel = String(routeTitle(route, routeKey) || '?');
             const operatorLabel = String((operators[opKey] && operators[opKey].name) || opKey || '?');
             const refs = (Array.isArray(route && route.stopRefs) ? route.stopRefs : [])
                 .filter((ref) => ref && ref.id);
@@ -1579,7 +1582,7 @@ let _vehicleSource = null;
 // answer window and rebuilt when the rules that shape the partition move. It is a cache of the
 // engine's own output, never a second computation: the sort above is the only thing a click redoes.
 function vehicleFleet(data) {
-    const sig = [state.activeDayTypeId || 'default', JSON.stringify(state.dutyRules || null)].join('~');
+    const sig = [state.activeDayTypeId || 'default', JSON.stringify(state.dutyRules || null), JSON.stringify(state.dutyRulesByMode || null)].join('~');
     if (_vehicleSource && _vehicleSource.data === data && _vehicleSource.sig === sig) return _vehicleSource.value;
     const value = buildVehicleRows(data);
     _vehicleSource = { data, sig, value };
@@ -1607,7 +1610,7 @@ export function buildVehicleRows(data) {
             const route = routes[routeKey];
             let report = null;
             try {
-                report = dutyReport(route, route.service, state.dutyRules || {}, {
+                report = dutyReport(route, route.service, dutyRulesForMode(state.dutyRules, state.dutyRulesByMode, route.mode) || {}, {
                     dayTypeId: state.activeDayTypeId,
                     routeKey: `${opKey}||${routeKey}`,
                     stopLabel: (id) => stopName(id)
@@ -1709,7 +1712,7 @@ export function buildVehicleRows(data) {
                     routeKey,
                     // Printed names for the filters; the row still carries the keys the engine uses.
                     opName: (state.operators[opKey] && state.operators[opKey].name) || opKey,
-                    routeName: route.name || routeKey,
+                    routeName: routeTitle(route, routeKey),
                     busId: group.busId,
                     firstMinute,
                     lastMinute,
@@ -2136,7 +2139,7 @@ export function stopTableHtml(data) {
 // runs AFTER that clock is built. This view therefore reads dutyReport() for every route — the same
 // report the Shifts panel prints — so a gap caused by a meal is visible here as a gap, and a time
 // can be clicked through to the run and duty that own it.
-export function plannedStopEvents(operators = state.operators || {}, dayTypeId = state.activeDayTypeId, rules = state.dutyRules || {}) {
+export function plannedStopEvents(operators = state.operators || {}, dayTypeId = state.activeDayTypeId, rules = state.dutyRules || {}, rulesByMode = state.dutyRulesByMode || {}) {
     const byStop = new Map();
     const routes = [];
     const failures = [];
@@ -2152,14 +2155,17 @@ export function plannedStopEvents(operators = state.operators || {}, dayTypeId =
         const routeMap = (operators[opKey] && operators[opKey].routes) || {};
         for (const routeKey in routeMap) {
             const route = routeMap[routeKey];
-            const routeLabel = String((route && route.name) || routeKey || '?');
+            const routeLabel = String(routeTitle(route, routeKey) || '?');
             const refs = (Array.isArray(route && route.stopRefs) ? route.stopRefs : [])
                 .filter((ref) => ref && ref.id);
             if (!refs.length) continue;
             let report = null;
             let reason = '';
             try {
-                report = dutyReport(route, route.service, rules, { dayTypeId, routeKey: `${opKey}||${routeKey}` });
+                const routeRules = normalizeMode(route && route.mode) === 'bus'
+                    ? rules
+                    : (dutyRulesForMode(null, rulesByMode, route && route.mode) || {});
+                report = dutyReport(route, route.service, routeRules, { dayTypeId, routeKey: `${opKey}||${routeKey}` });
             } catch (e) {
                 reason = `the shift plan could not be built: ${e?.message || e}`;
             }
@@ -2229,7 +2235,7 @@ function stopScheduleSignature() {
         for (const routeKey in routeMap) {
             const route = routeMap[routeKey] || {};
             parts.push([
-                opKey, routeKey, operator.name || '', route.name || '', route.speedKmH || '',
+                opKey, routeKey, operator.name || '', route.number || '', route.name || '', route.mode || '', route.speedKmH || '',
                 JSON.stringify(route.service || null),
                 JSON.stringify(route.startBoundaries || []),
                 JSON.stringify(route.endBoundaries || []),
@@ -2246,12 +2252,12 @@ function stopScheduleSignature() {
         JSON.stringify(state.modelConstants || null),
         geometry
     ].join('~');
-    return [state.activeDayTypeId || '', JSON.stringify(state.dutyRules || null), runtime, parts.join(';')].join('~');
+    return [state.activeDayTypeId || '', JSON.stringify(state.dutyRules || null), JSON.stringify(state.dutyRulesByMode || null), runtime, parts.join(';')].join('~');
 }
 function activePlannedStopEvents() {
     const signature = stopScheduleSignature();
     if (_stopScheduleCache.signature === signature) return _stopScheduleCache.value;
-    const value = plannedStopEvents(state.operators || {}, state.activeDayTypeId, state.dutyRules || {});
+    const value = plannedStopEvents(state.operators || {}, state.activeDayTypeId, state.dutyRules || {}, state.dutyRulesByMode || {});
     _stopScheduleCache = { signature, value };
     return value;
 }

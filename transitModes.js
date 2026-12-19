@@ -1,0 +1,56 @@
+// transitModes.js — the transit modes a route and a vehicle model can belong to.
+//
+// Pure: no state import, no DOM, so the migration and the node checks can use it.
+// This is the single list of modes. A route and a vehicle model carry one, and every
+// reader goes through normalizeMode() so a missing or junk value lands on bus.
+
+export const TRANSIT_MODES = ['bus', 'trolleybus', 'tram', 'railroad', 'subway', 'ferry'];
+export const DEFAULT_TRANSIT_MODE = 'bus';
+
+export const MODE_LABELS = {
+    bus: 'Bus',
+    trolleybus: 'Trolleybus',
+    tram: 'Tram',
+    railroad: 'Railroad',
+    subway: 'Subway',
+    ferry: 'Ferry'
+};
+
+// The shared geometry group each mode belongs to. Bus and trolleybus share the road
+// network. The rail and water modes use their own drawn lines.
+export const MODE_GEOMETRY_GROUP = {
+    bus: 'road',
+    trolleybus: 'road',
+    tram: 'line',
+    railroad: 'line',
+    subway: 'line',
+    ferry: 'line'
+};
+
+export function isTransitMode(value) {
+    return typeof value === 'string' && TRANSIT_MODES.includes(value);
+}
+
+// Total and idempotent: a missing, unknown or malformed value becomes the fallback
+// (bus unless another valid mode is named). A valid mode is returned unchanged.
+export function normalizeMode(value, fallback = DEFAULT_TRANSIT_MODE) {
+    if (isTransitMode(value)) return value;
+    return isTransitMode(fallback) ? fallback : DEFAULT_TRANSIT_MODE;
+}
+
+export function modeLabel(value) {
+    return MODE_LABELS[normalizeMode(value)];
+}
+
+export function modeGeometryGroup(value) {
+    return MODE_GEOMETRY_GROUP[normalizeMode(value)];
+}
+
+// True once a route has stops or a drawn line. From then on its mode is fixed: its
+// stops, geometry and timings belong to the mode that built them. Road geometry can
+// only exist between stops, so stops already cover the drawn-segment case.
+export function routeModeLocked(route) {
+    if (!route || typeof route !== 'object') return false;
+    if (route.lineId) return true;
+    return Array.isArray(route.stopRefs) && route.stopRefs.length > 0;
+}

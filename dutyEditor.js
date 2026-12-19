@@ -59,9 +59,11 @@ import { rememberDutyRules } from './pendingDutyRules.js';
 import { dutyReport, dutyRuleTable, normalizeRules, MAX_SHIFT_MIN, MAX_SHIFT_12H_MIN, LUNCH_RANGE } from './duties.js';
 import { buildDutyTimeline, TIMELINE_KIND, LEG_COLOURS, TRIMMED_COLOUR } from './dutyTimeline.js';
 import { normalizeDutyRules, routeStopIdsIn } from './workspaceMigrations.js';
+import { normalizeMode, modeLabel } from './transitModes.js';
+import { dutyRulesForMode } from './modeDutyRules.js';
 import { DEFAULT_PERIODS } from './periods.js';
 import { endStopIds } from './stopDwell.js';
-import { resolveService } from './operatingModel.js';
+import { resolveService, vehiclesForMode, findVehicle, vehicleModeProblem } from './operatingModel.js';
 import { normalizeService } from './serviceSchedule.js';
 import { boundaryChoices } from './departureEditor.js';
 import { manualDutiesHtml, dutiesFromPlan, nextDutyId, parseTimeList, slotOfDeparture, MAX_MANUAL_DUTIES } from './manualDuties.js';
@@ -196,6 +198,7 @@ function routeContext() {
         opKey,
         routeKey,
         route,
+        mode: normalizeMode(route.mode),
         reliefChoices: routeStopChoices(route),
         window: null,
         windowView: windowLabelFor(null)
@@ -228,8 +231,9 @@ function adoptedServiceSpec(context, draft) {
 // saved (`state.dutyRules === null`), otherwise the stored block. Relief points are split in two,
 // because the checklist lists THIS route's stops only (every one of them — R12, not just the
 // terminals): a point chosen on another route must not be erased by saving this one.
-function draftFromStored(reliefChoices, routeKey = null) {
-    const applied = normalizeRules(state.dutyRules || {});
+function draftFromStored(reliefChoices, routeKey = null, mode = 'bus') {
+    const storedRules = dutyRulesForMode(state.dutyRules, state.dutyRulesByMode, mode);
+    const applied = normalizeRules(storedRules || {});
     const here = new Set(reliefChoices.map(choice => choice.id));
     const defaults = reliefChoices.filter(choice => choice.isEndStop).map(choice => choice.id);
     const stored = applied.restStops;
@@ -272,15 +276,16 @@ function draftFromStored(reliefChoices, routeKey = null) {
         otherRestStops,
         // The stored stand lengths, whole: this route's list is edited here, every other route's is
         // carried through untouched, exactly as the rest stops are.
-        manualStands: storedManualStands()
+        manualStands: storedManualStands(mode)
     };
 }
 
 // `dutyRules.manualStands` as the workspace holds it (schema 27), or an empty map for a workspace that
 // has never touched the timeline. Copied, never referenced: the draft must not be able to mutate the
 // saved block it was seeded from.
-function storedManualStands() {
-    const raw = state.dutyRules && state.dutyRules.manualStands;
+function storedManualStands(mode = 'bus') {
+    const block = dutyRulesForMode(state.dutyRules, state.dutyRulesByMode, mode);
+    const raw = block && block.manualStands;
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
     const out = {};
     for (const key of Object.keys(raw)) {
@@ -549,12 +554,13 @@ function dutiesTableHtml(report, selectedDutyId = null, route = null) {
         const bBlock = Math.min(...(b.blockIds || []).map(blockNumber), Number.MAX_SAFE_INTEGER);
         return aBlock - bBlock || dutyNumber(a.id) - dutyNumber(b.id);
     });
+    const modelsForRoute = vehiclesForMode(state.vehicleLibrary, route && route.mode);
     const modelSelect = (blockId) => {
         const selected = assignedModels[blockId] || '';
         return `<select data-field="block-vehicle" data-block-id="${escapeHtml(blockId)}" title="Vehicle model for ${escapeHtml(blockId)}; it follows the block across all of its duties"
                     style="max-width:150px;font-size:11px;">
             <option value="" ${selected ? '' : 'selected'}>Route default</option>
-            ${(state.vehicleLibrary || []).map(vehicle => `<option value="${escapeHtml(vehicle.id)}" ${selected === vehicle.id ? 'selected' : ''}>${escapeHtml(vehicle.name)}</option>`).join('')}
+            ${modelsForRoute.map(vehicle => `<option value="${escapeHtml(vehicle.id)}" ${selected === vehicle.id ? 'selected' : ''}>${escapeHtml(vehicle.name)}</option>`).join('')}
         </select>`;
     };
     const level = (value, limit) => value > limit + limits.shiftToleranceMin ? 'red'
@@ -1075,9 +1081,10 @@ function writeStand(draft, routeKey, entry) {
 
 // Does what the panel shows match what the workspace holds? Save is the only thing that writes, so the
 // bar has to be able to say "these lengths are not saved yet" without guessing.
-function standsAreStored(draft, routeKey) {
-    const saved = state.dutyRules && state.dutyRules.manualStands && typeof state.dutyRules.manualStands === 'object'
-        ? (state.dutyRules.manualStands[routeKey] || [])
+function standsAreStored(draft, routeKey, mode = 'bus') {
+    const block = dutyRulesForMode(state.dutyRules, state.dutyRulesByMode, mode);
+    const saved = block && block.manualStands && typeof block.manualStands === 'object'
+        ? (block.manualStands[routeKey] || [])
         : [];
     const shape = list => list.map(stand => `${Math.round(Number(stand.atMinute))}:${Number(stand.minutes) || 0}:${stand.kind || ''}`).join(',');
     return shape(routeStands(draft, routeKey)) === shape(Array.isArray(saved) ? saved : []);
@@ -1136,7 +1143,7 @@ function timelineHtml(draft, routeKey, context, extras) {
     };
     const bars = timeline.blocks.map(blockBox).join('');
     const draftBars = timeline.draft.blocks.map(draftBox).join('');
-    const stored = standsAreStored(draft, routeKey);
+    const stored = standsAreStored(draft, routeKey, context.mode);
     const changed = timeline.draft.shiftedBy > 0 || timeline.draft.inserted > 0 || timeline.totals.manualMinutes > 0;
     // The stand controls sit BELOW the bar, not inside it: a 5-minute stand is under 1% of an
     // eighteen-hour day, and a button that narrow cannot be hit.
@@ -1434,12 +1441,14 @@ function adoptPlanHtml(context, extras, draft) {
 function renderDuties(draft, context, extras) {
     computeReport(draft, context, extras);
 
-    const ruleBadge = state.dutyRules
+    const storedRules = dutyRulesForMode(state.dutyRules, state.dutyRulesByMode, context.mode);
+    const modeName = modeLabel(context.mode);
+    const ruleBadge = `<span class="pattern-badge dim" title="These rules apply only to ${escapeHtml(modeName)} routes.">${escapeHtml(modeName)} rules</span>` + (storedRules
         ? `<span class="pattern-badge dim" title="These are the values saved in this workspace. Where one differs from the statutory default, this workspace's value applies.">saved in workspace</span>`
-        : `<span class="pattern-badge" title="The statutory driver-hours limits: the law's numbers, applied until a planner saves this workspace's own values.">statutory</span>`;
-    const source = state.dutyRules
-        ? 'Saved in this workspace: <b>every number below</b> — the eleven shift rules — plus the relief stops. The verdict beside each one is the engine\'s own, for the value you see; a saved value replaces the statutory default for this workspace.'
-        : 'Nothing is saved into this workspace yet: every number below is the <b>statutory driver-hours limit</b> the engine applies by default. The first change a planner saves is stored with the workspace and replaces the default from then on.';
+        : `<span class="pattern-badge" title="The statutory driver-hours limits: the law's numbers, applied until a planner saves this workspace's own values.">statutory</span>`);
+    const source = storedRules
+        ? `Saved in this workspace for <b>${escapeHtml(modeName)}</b>: <b>every number below</b> — the eleven shift rules — plus the relief stops. The verdict beside each one is the engine\'s own, for the value you see; a saved value replaces the statutory default for ${escapeHtml(modeName)} routes.`
+        : `Nothing is saved into this workspace yet for <b>${escapeHtml(modeName)}</b>: every number below is the <b>statutory driver-hours limit</b> the engine applies by default. The first change a planner saves is stored with the workspace for ${escapeHtml(modeName)} routes only; ${escapeHtml(modeName)} rules do not copy bus values.`;
 
     const reliefPoints = (context.reliefChoices || []).filter(choice => choice.isEndStop || choice.isBoundary);
     const reliefChosen = reliefPoints.filter(choice => draft.reliefStops.includes(choice.id)).length;
@@ -1543,7 +1552,7 @@ export function openDutyEditor(options = {}) {
     context.choices = boundaryChoices(context.route);
 
     const routeKey = `${context.opKey}||${context.routeKey}`;
-    const stored = draftFromStored(context.reliefChoices, routeKey);
+    const stored = draftFromStored(context.reliefChoices, routeKey, context.mode);
     const draft = {
         values: { ...stored.values },
         reliefStops: stored.reliefStops.slice(),
@@ -1577,7 +1586,7 @@ export function openDutyEditor(options = {}) {
     function commit() {
         const list = problems();
         if (list.length) return list[0];
-        state.dutyRules = normalizeDutyRules({
+        const block = normalizeDutyRules({
             ...draft.values,
             reliefStops: [...draft.reliefStops, ...draft.otherReliefStops],
             restStops: { ...draft.otherRestStops, [routeKey]: [...draft.restStops] },
@@ -1585,9 +1594,15 @@ export function openDutyEditor(options = {}) {
             // finds both the rules and the bar the planner left behind.
             manualStands: draft.manualStands
         }, routeStopIdsIn(state.operators));
-        // Record the tiny decision synchronously before the asynchronous workspace save: a reload
-        // in the same breath must still find the relief tick the planner just made.
-        rememberDutyRules(state.activeWorkspaceId, state.dutyRules);
+        if (context.mode === 'bus') {
+            state.dutyRules = block;
+            // Record the tiny decision synchronously before the asynchronous workspace save: a reload
+            // in the same breath must still find the relief tick the planner just made.
+            rememberDutyRules(state.activeWorkspaceId, state.dutyRules);
+        } else if (block) {
+            // v35: trolleybus (and every other non-bus mode) keeps its own block; bus rules never change.
+            state.dutyRulesByMode = { ...(state.dutyRulesByMode || {}), [context.mode]: block };
+        }
         // The precise timetable is written from the duties, and only when the planner changed them:
         // opening the panel must not turn a converted timetable into an empty one.
         if (draft.dutiesTouched) {
@@ -1695,8 +1710,16 @@ export function openDutyEditor(options = {}) {
             const route = context.route;
             if (!route.blockVehicles || typeof route.blockVehicles !== 'object') route.blockVehicles = {};
             const chosen = event.target.value || '';
-            if (chosen) route.blockVehicles[blockId] = chosen;
-            else delete route.blockVehicles[blockId];
+            if (chosen) {
+                const vehicle = findVehicle(state.vehicleLibrary, chosen);
+                const modeProblem = vehicleModeProblem(vehicle, route.mode);
+                if (!vehicle || modeProblem) {
+                    alert(modeProblem ? modeProblem.charAt(0).toUpperCase() + modeProblem.slice(1) + '.' : 'The chosen vehicle no longer exists.');
+                    ui.refresh();
+                    return;
+                }
+                route.blockVehicles[blockId] = chosen;
+            } else delete route.blockVehicles[blockId];
             if (!Object.keys(route.blockVehicles).length) delete route.blockVehicles;
             saveWorkspace();
             ui.refresh();
