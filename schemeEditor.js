@@ -1,7 +1,7 @@
 // schemeEditor.js — the Schemes tab's SVG edit layer.
 //
 // Pure state/geometry helpers plus DOM appliers. Edits are a per-stop map:
-//   { [stopKey]: { dx, dy, shape?, rotation? } }
+//   { [stopKey]: { dx, dy, shape?, rotation?, markerShapes?, markerRotations? } }
 // The same functions edit the live preview and a freshly rendered SVG copy
 // (for export), so what the user sees is what they download.
 
@@ -175,6 +175,14 @@ export function sanitizeMarkerEdits(raw) {
                 if (angle) rotations[String(rid)] = angle;
             }
             if (Object.keys(rotations).length) m.markerRotations = rotations;
+        }
+        if (value.markerShapes && typeof value.markerShapes === 'object' && !Array.isArray(value.markerShapes)) {
+            const shapes = {};
+            for (const [rid, shapeName] of Object.entries(value.markerShapes)) {
+                if (!rid || !SHAPES.has(shapeName)) continue;
+                shapes[String(rid)] = shapeName;
+            }
+            if (Object.keys(shapes).length) m.markerShapes = shapes;
         }
         if (Object.keys(m).length) out[key] = m;
     }
@@ -364,6 +372,7 @@ export function routeMarkerShapeKind(shape) {
     if (!cls) return null;
     if (cls.contains('metro-stop-square')) return 'square';
     if (cls.contains('metro-stop-triangle') || cls.contains('stop-oneway')) return 'triangle';
+    if (cls.contains('metro-stop-dot') || cls.contains('metro-stop-small-shape')) return 'dot';
     return null;
 }
 
@@ -374,7 +383,7 @@ function applyRouteMarkerRotations(el, rotations) {
     const map = rotations && typeof rotations === 'object' ? rotations : {};
     for (const shape of el.querySelectorAll('[data-route-id]')) {
         const kind = routeMarkerShapeKind(shape);
-        if (!kind) continue;
+        if (kind !== 'square' && kind !== 'triangle') continue;
         const rid = String(shape.getAttribute('data-route-id') || '');
         let base = shape.getAttribute('data-edit-route-base');
         if (base == null) {
@@ -408,9 +417,10 @@ function metroTriangleD(side) {
 }
 
 // Replace route marker shapes inside a Metro stop or waypoint group with the
-// chosen shape. The override keeps the route, slot and paint, so lines,
-// reorder drag and per-route rotation keep working.
-function applyMetroShapeOverride(el, shapeName) {
+// chosen shape. With onlyRouteId set, only that route marker changes. The
+// override keeps the route, slot and paint, so lines, reorder drag and
+// per-route rotation keep working.
+function applyMetroShapeOverride(el, shapeName, onlyRouteId = null) {
     if (!el || !SHAPES.has(shapeName) || typeof el.querySelectorAll !== 'function') return;
     const small = !!(el.classList && el.classList.contains('metro-stop-small'));
     const baseR = small ? 2 : 2.3;
@@ -419,11 +429,10 @@ function applyMetroShapeOverride(el, shapeName) {
     const doc = el.ownerDocument || document;
     const make = (tag) => doc.createElementNS(SVG_NS, tag);
     for (const source of [...el.querySelectorAll('[data-route-id]')]) {
+        if (onlyRouteId != null && String(source.getAttribute('data-route-id') || '') !== String(onlyRouteId)) continue;
         const srcCls = source.classList;
         const tag = source.tagName.toLowerCase();
-        const currentKind = srcCls && srcCls.contains('metro-stop-square') ? 'square'
-            : (srcCls && (srcCls.contains('metro-stop-triangle') || srcCls.contains('stop-oneway'))) ? 'triangle'
-                : tag === 'circle' ? 'dot' : null;
+        const currentKind = routeMarkerShapeKind(source) || (tag === 'circle' ? 'dot' : null);
         if (currentKind === shapeName) continue;
         let cx;
         let cy;
@@ -475,6 +484,35 @@ function applyMetroShapeOverride(el, shapeName) {
         source.removeAttribute('data-route-id');
         source.removeAttribute('data-slot-index');
         el.appendChild(shape);
+    }
+}
+
+// Shape overrides for single route markers, keyed by route id.
+function applyRouteMarkerShapes(el, shapes) {
+    if (!el || !shapes || typeof shapes !== 'object' || typeof el.querySelectorAll !== 'function') return;
+    for (const [rid, shapeName] of Object.entries(shapes)) {
+        if (!SHAPES.has(shapeName)) continue;
+        applyMetroShapeOverride(el, shapeName, rid);
+    }
+}
+
+// A capsule takes its shape from the markers inside it: square-ended when at
+// least one square end-stop marker is present, a regular rounded capsule when
+// no square marker is present. Run this after shape overrides so the capsule
+// switches together with its markers.
+export function syncCapsuleShapes(root) {
+    if (!root || typeof root.querySelectorAll !== 'function') return;
+    for (const pill of root.querySelectorAll('rect.metro-stop-pill')) {
+        const group = pill.parentNode;
+        if (!group || typeof group.querySelectorAll !== 'function') continue;
+        const hasSquare = [...group.querySelectorAll('[data-route-id]')]
+            .some((sh) => sh.classList && sh.classList.contains('metro-stop-square'));
+        const height = num(pill.getAttribute('height'));
+        pill.setAttribute('rx', (hasSquare ? 2.2 : height / 2).toFixed(2));
+        const cls = group.classList;
+        if (!cls) continue;
+        if (hasSquare) cls.add?.('stop-end');
+        else cls.remove?.('stop-end');
     }
 }
 
@@ -648,6 +686,7 @@ export function applyEditsToSvg(root, edits = {}) {
         const el = findMarker(root, key);
         if (!el) continue;
         applyMarkerEdit(el, edit);
+        applyRouteMarkerShapes(el, edit.markerShapes);
         applyRouteMarkerRotations(el, edit.markerRotations);
         const labelDx = num(edit.dx) + num(edit.labelDx);
         const labelDy = num(edit.dy) + num(edit.labelDy);
@@ -657,6 +696,7 @@ export function applyEditsToSvg(root, edits = {}) {
             if (dx || dy) pill.setAttribute('transform', `translate(${fmt(dx)} ${fmt(dy)})`);
         }
     }
+    syncCapsuleShapes(root);
     shiftSchematicPaths(root, edits, centers);
     shiftMetroEdges(root, edits);
 }

@@ -12,7 +12,7 @@ const {
     dropSameNameNearEnds, METRO_MIN_STEP_PX, SEGMENT_CLEARANCE_PX,
 } = await import('../../routeSchematic.js');
 const { getMercatorY } = await import('../../geo.js');
-const { snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits, stopsBetweenMarkers, moveMarkerSlot, applyEditsToSvg, buildEditorWork, parseEditorWork } = await import('../../schemeEditor.js');
+const { snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits, stopsBetweenMarkers, moveMarkerSlot, applyEditsToSvg, buildEditorWork, parseEditorWork, syncCapsuleShapes } = await import('../../schemeEditor.js');
 const {
     buildChainGraph, findChainPath, defaultChainBorders, chainKeyOf, chainRoutes,
     nodeBaseOrder, mergeNodeOrder, applyNodeOrdersToGeojson, migrateChainOrdersToNodeOrders,
@@ -839,13 +839,13 @@ check('scheme editor: edit identity is per scheme and sanitises stored values', 
         b: { shape: 'nonsense', rotation: 'x' },
         c: null,
         d: { rotation: 0 },
-        e: { markerSlots: { R1: 2.4, R2: 'bad', '': 3 }, markerRotations: { R1: 405, R2: 'bad', R3: 0, R4: -90, '': 30 } },
+        e: { markerSlots: { R1: 2.4, R2: 'bad', '': 3 }, markerRotations: { R1: 405, R2: 'bad', R3: 0, R4: -90, '': 30 }, markerShapes: { R1: 'triangle', R2: 'nonsense', R3: 'dot', '': 'square' } },
     });
     assert.deepEqual(clean.a, { dx: 8, dy: -4, shape: 'square', rotation: 45 });
     assert.equal(clean.b, undefined, 'invalid-only entries are dropped');
     assert.equal(clean.c, undefined);
     assert.deepEqual(clean.d, { rotation: 0 }, 'an explicit zero rotation override is kept');
-    assert.deepEqual(clean.e, { markerSlots: { R1: 2 }, markerRotations: { R1: 45, R4: 270 } }, 'marker slots keep finite integer routes only and route rotations normalise');
+    assert.deepEqual(clean.e, { markerSlots: { R1: 2 }, markerRotations: { R1: 45, R4: 270 }, markerShapes: { R1: 'triangle', R3: 'dot' } }, 'marker slots keep finite integer routes only, route rotations normalise and route shapes keep valid shapes');
     assert.deepEqual(moveMarkerSlot({ R1: 0, R2: 1, R3: 2 }, 'R1', 2), { R1: 2, R2: 1, R3: 0 }, 'dropping on an occupied slot swaps the markers');
     assert.deepEqual(moveMarkerSlot({ R1: 0, R2: 1 }, 'R1', 3), { R1: 3, R2: 1 }, 'dropping on an empty slot leaves a gap');
 });
@@ -1149,7 +1149,7 @@ check('scheme editor: metro marker shape switches between circle, square and tri
     const makeRoot = () => {
         const group = fakeNode('g', { 'data-stop-id': 'S', transform: 'translate(100 100) rotate(0)' }, ['metro-stop']);
         group.ownerDocument = { createElementNS: (_ns, tag) => fakeNode(tag) };
-        const dot = fakeNode('circle', { 'data-route-id': 'R1', 'data-slot-index': '0', cx: '-4', cy: '0', r: '2.3', fill: '#ff0000', stroke: '#ffffff', 'stroke-width': '0.6' }, ['metro-stop-dot'], group);
+        const dot = fakeNode('circle', { 'data-route-id': 'R1', 'data-slot-index': '0', cx: '-4', cy: '0', r: '2.3', fill: '#ff0000', stroke: '#ffffff', 'stroke-width': '0.6' }, ['metro-stop-small-shape'], group);
         const sq = fakeNode('rect', { 'data-route-id': 'R2', 'data-slot-index': '1', x: '1.9', y: '-2.1', width: '4.2', height: '4.2', fill: '#0000ff' }, ['metro-stop-square'], group);
         group.children.push(dot, sq);
         group.querySelectorAll = (sel) => (sel === '[data-route-id]' ? group.children.filter((c) => c.getAttribute('data-route-id')) : []);
@@ -1183,6 +1183,88 @@ check('scheme editor: metro marker shape switches between circle, square and tri
     applyEditsToSvg(circleCase.root, { S: { shape: 'dot' } });
     assert.ok(circleCase.group.children.some((c) => c.tagName === 'circle' && c.getAttribute('data-route-id') === 'R2' && c.getAttribute('data-edit-shape') === 'dot'), 'square becomes a circle');
     assert.equal(circleCase.group.children.filter((c) => c.tagName === 'circle' && c.getAttribute('data-route-id') === 'R1').length, 1, 'a circle marker stays a single circle');
+
+    // Per-route shape changes only the chosen route marker.
+    const perRoute = makeRoot();
+    applyEditsToSvg(perRoute.root, { S: { markerShapes: { R1: 'triangle' }, markerRotations: { R1: 90 } } });
+    const r1Tri = perRoute.group.children.find((c) => c.getAttribute('data-route-id') === 'R1');
+    const r2Sq = perRoute.group.children.find((c) => c.getAttribute('data-route-id') === 'R2');
+    assert.equal(r1Tri.tagName, 'path', 'per-route shape turns only route R1 into a triangle');
+    assert.ok(r1Tri.classes.includes('metro-stop-triangle'), 'per-route triangle carries the triangle class');
+    assert.ok(r1Tri.getAttribute('transform').includes('rotate(90)'), 'per-route shape follows route rotation');
+    assert.equal(r1Tri.getAttribute('data-slot-index'), '0', 'per-route shape keeps its slot');
+    assert.equal(r1Tri.getAttribute('fill'), '#ff0000', 'per-route shape keeps its colour');
+    assert.equal(r2Sq.tagName, 'rect', 'route R2 keeps its original square');
+    assert.equal(r2Sq.getAttribute('display'), null, 'route R2 stays visible');
+
+    // A per-route shape overrides the stop-level shape for that route only.
+    const mixed = makeRoot();
+    applyEditsToSvg(mixed.root, { S: { shape: 'square', markerShapes: { R2: 'dot' } } });
+    const mixedR1 = mixed.group.children.find((c) => c.getAttribute('data-route-id') === 'R1');
+    const mixedR2 = mixed.group.children.find((c) => c.getAttribute('data-route-id') === 'R2');
+    assert.equal(mixedR1.tagName, 'rect', 'stop-level square applies to route R1');
+    assert.equal(mixedR2.tagName, 'circle', 'per-route circle overrides the stop-level square for route R2');
+});
+
+check('scheme editor: capsule shape follows the square end-stop markers inside it', () => {
+    const fakeNode = (tag, attrs = {}, classes = [], parent = null) => {
+        const node = {
+            tagName: tag,
+            attrs: { ...attrs },
+            classes: [...classes],
+            children: [],
+            parentNode: parent,
+            classList: {
+                contains: (name) => node.classes.includes(name),
+                add: (name) => { if (!node.classes.includes(name)) node.classes.push(name); },
+                remove: (name) => { node.classes = node.classes.filter((c) => c !== name); },
+            },
+            getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+            setAttribute(k, v) { this.attrs[k] = String(v); },
+            removeAttribute(k) { delete this.attrs[k]; },
+            appendChild(child) { child.parentNode = this; this.children.push(child); return child; },
+        };
+        return node;
+    };
+    const makeRoot = (withSquare = true) => {
+        const group = fakeNode('g', { 'data-stop-id': 'S', 'class': 'metro-stop' }, ['metro-stop']);
+        group.ownerDocument = { createElementNS: (_ns, tag) => fakeNode(tag) };
+        const pill = fakeNode('rect', { 'height': '10.2', 'rx': '5.10' }, ['metro-stop-pill'], group);
+        const dot = fakeNode('circle', { 'data-route-id': 'R1', 'data-slot-index': '0', cx: '-4', cy: '0', r: '2.3', fill: '#ff0000' }, ['metro-stop-dot'], group);
+        const sq = fakeNode('rect', { 'data-route-id': 'R2', 'data-slot-index': '1', x: '1.9', y: '-2.1', width: '4.2', height: '4.2', fill: '#0000ff' }, ['metro-stop-square'], group);
+        group.children.push(pill, dot);
+        if (withSquare) group.children.push(sq);
+        group.querySelectorAll = (sel) => (sel === '[data-route-id]' ? group.children.filter((c) => c.getAttribute('data-route-id')) : []);
+        const root = {
+            querySelectorAll(sel) {
+                if (sel === '.scheme-stop, .metro-stop') return [group];
+                if (sel === 'polyline.metro-edge') return [];
+                if (sel === 'rect.metro-stop-pill') return [pill];
+                return [];
+            },
+            querySelector() { return null; },
+        };
+        return { root, group, pill };
+    };
+
+    // A square end-stop marker keeps the capsule square-ended.
+    const withSquare = makeRoot();
+    syncCapsuleShapes(withSquare.root);
+    assert.equal(withSquare.pill.getAttribute('rx'), '2.20', 'capsule with an end square has square corners');
+    assert.ok(withSquare.group.classes.includes('stop-end'), 'capsule group carries the end-stop class');
+
+    // Changing the only square marker to a dot makes the capsule regular.
+    applyEditsToSvg(withSquare.root, { S: { markerShapes: { R2: 'dot' } } });
+    assert.equal(withSquare.pill.getAttribute('rx'), '5.10', 'capsule becomes rounded when no square marker remains');
+    assert.ok(!withSquare.group.classes.includes('stop-end'), 'end-stop class is removed from the regular capsule');
+
+    // Changing a dot marker to a square makes the capsule square-ended again.
+    const toSquare = makeRoot(false);
+    syncCapsuleShapes(toSquare.root);
+    assert.equal(toSquare.pill.getAttribute('rx'), '5.10', 'capsule with only dot markers is regular');
+    applyEditsToSvg(toSquare.root, { S: { markerShapes: { R1: 'square' } } });
+    assert.equal(toSquare.pill.getAttribute('rx'), '2.20', 'capsule becomes square-ended when a route marker turns into a square');
+    assert.ok(toSquare.group.classes.includes('stop-end'), 'end-stop class appears when a route marker turns into a square');
 });
 
 check('scheme geometry: edge vertices become shared waypoint handles and can be deleted or added', () => {

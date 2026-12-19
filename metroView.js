@@ -616,7 +616,9 @@ export function renderMetro(container, geojson, options = {}) {
     const dotR = 2.3, pad = 2.8;
     const th = 2 * (pad + dotR);
     const hh = th / 2;
-    const endShape = isEndCapsule;
+    // A capsule is square-ended when at least one route marker inside it is
+    // an end-stop square. With no end marker it stays a regular capsule.
+    const endShape = routeEnd;
     const xs = items.map((it) => {
       const o = offMap ? offMap.get(it.rid) : null;
       return o ? (o.x * ax + o.y * ay) : 0;

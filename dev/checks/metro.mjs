@@ -721,6 +721,8 @@ check('renderer: lines meet marker dots, keep route order across a bend, and mar
     assert.equal(cTri[0].fill, '#ff0000', 'C triangle belongs to R1');
     assert.equal(cDot.length, 1, 'C capsule has one dot');
     assert.equal(cDot[0].fill, '#0000ff', 'C dot belongs to R2');
+    assert.equal(cGlyph.children.find((c) => hasClass(c, 'metro-stop-pill')).getAttribute('rx'), '5.10', 'C capsule has rounded ends with no end square');
+    assert.ok(!hasClass(cGlyph, 'stop-end'), 'C capsule is not an end-stop capsule');
     // Capsule F: end square only for R1, R2 stays a dot.
     const fGlyph = stops.get('F').glyph;
     const fShapes = markerShapes(fGlyph).map((s) => shapeWorldCenter(fGlyph, s));
@@ -730,6 +732,7 @@ check('renderer: lines meet marker dots, keep route order across a bend, and mar
     assert.equal(fSquare[0].fill, '#ff0000', 'F end square belongs to R1');
     assert.equal(fDot.length, 1, 'F capsule has one plain dot');
     assert.equal(fDot[0].fill, '#0000ff', 'F dot belongs to R2');
+    assert.equal(fGlyph.children.find((c) => hasClass(c, 'metro-stop-pill')).getAttribute('rx'), '2.20', 'F capsule turns square-ended with one end square');
 });
 
 // Branch the helper above: shape classes are stored on the fake node, not on the returned world object.

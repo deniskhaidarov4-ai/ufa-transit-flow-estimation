@@ -1785,6 +1785,15 @@ function wireEvents() {
         else if (t.id === 'markerShapeSelect') updateSelectedEdit({ shape: t.value === 'default' ? null : t.value });
 
         else if (t.id === 'routeMarkerSelect') { S.selectedRouteMarker = t.value || null; syncEditUi(); }
+        else if (t.id === 'routeMarkerShapeSelect') {
+            const key = S.selectedStop;
+            const rid = S.selectedRouteMarker;
+            if (!key || !rid) return;
+            const cur = (S.editedMarkers || {})[key] || {};
+            const map = { ...(cur.markerShapes || {}) };
+            if (t.value === 'default') delete map[rid]; else map[rid] = t.value;
+            updateSelectedEdit({ markerShapes: Object.keys(map).length ? map : null });
+        }
         else if (t.id === 'routeMarkerRotationSlider') { routeMarkerRotationPushed = false; }
         else if (t.id === 'markerRotationSlider') { markerRotationPushed = false; }
         else if (t.id === 'editorLabelRotation') { labelRotationPushed = false; }
@@ -3148,7 +3157,7 @@ function routeMarkerSelection(shape) {
     return kind && routeId ? { routeId, kind } : null;
 }
 
-function rotatableRouteMarkers(root, key) {
+function routeMarkersForStop(root, key) {
     if (!root || typeof root.querySelectorAll !== 'function' || !key) return [];
     let marker = null;
     for (const el of root.querySelectorAll('.scheme-stop, .metro-stop')) {
@@ -3297,6 +3306,10 @@ function collectEditorChanges() {
         if (edit.markerRotations && Object.keys(edit.markerRotations).length) {
             parts.push('marker rotation ' + Object.entries(edit.markerRotations)
                 .map(([rid, deg]) => `${rid} ${Math.round(Number(deg) || 0)}°`).join(', '));
+        }
+        if (edit.markerShapes && Object.keys(edit.markerShapes).length) {
+            parts.push('marker shape ' + Object.entries(edit.markerShapes)
+                .map(([rid, shapeName]) => `${rid} ${shapeName}`).join(', '));
         }
         changes.push({
             kind: 'marker', key,
@@ -3621,7 +3634,7 @@ function syncEditUi() {
     if (rotSlider) rotSlider.value = String(rotValue);
     if (rotVal) rotVal.textContent = `${rotValue}°`;
     if (rotNote) rotNote.textContent = customRot ? `Custom ${rotValue}° · global ${globalRot}°` : `Global ${globalRot}°`;
-    const routeMarkers = rotatableRouteMarkers(root, key);
+    const routeMarkers = routeMarkersForStop(root, key);
     const routeIds = new Set(routeMarkers.map((m) => m.routeId));
     if (S.selectedRouteMarker && !routeIds.has(S.selectedRouteMarker)) S.selectedRouteMarker = null;
     const routeMarkerRow = document.getElementById('schemeEditRouteMarkerRow');
@@ -3631,22 +3644,30 @@ function syncEditUi() {
     const routeMarkerNote = document.getElementById('routeMarkerRotationNote');
     if (routeMarkerRow) routeMarkerRow.style.display = routeMarkers.length ? 'flex' : 'none';
     if (routeMarkerSelect) {
-        const options = ['<option value="">Select a triangle or square marker</option>']
+        const options = ['<option value="">Select a route marker</option>']
             .concat(routeMarkers.map((m) => `<option value="${esc(m.routeId)}">${esc(m.routeId)} (${m.kind})</option>`)).join('');
         if (routeMarkerSelect.innerHTML !== options) routeMarkerSelect.innerHTML = options;
         routeMarkerSelect.value = S.selectedRouteMarker || '';
     }
+    const selectedKind = (routeMarkers.find((m) => m.routeId === S.selectedRouteMarker) || {}).kind || null;
+    const routeShapeSelect = document.getElementById('routeMarkerShapeSelect');
+    if (routeShapeSelect) {
+        routeShapeSelect.disabled = !S.selectedRouteMarker;
+        const routeShape = S.selectedRouteMarker && edit && edit.markerShapes ? edit.markerShapes[S.selectedRouteMarker] : null;
+        routeShapeSelect.value = routeShape || 'default';
+    }
+    const canRotate = selectedKind === 'square' || selectedKind === 'triangle';
     const routeRot = S.selectedRouteMarker && edit && edit.markerRotations ? edit.markerRotations[S.selectedRouteMarker] : null;
     const routeRotValue = routeRot != null && Number.isFinite(Number(routeRot)) ? ((Math.round(Number(routeRot) / 15) * 15) % 360 + 360) % 360 : 0;
     if (routeMarkerSlider) {
-        routeMarkerSlider.disabled = !S.selectedRouteMarker;
+        routeMarkerSlider.disabled = !S.selectedRouteMarker || !canRotate;
         routeMarkerSlider.value = String(routeRotValue);
     }
     if (routeMarkerVal) routeMarkerVal.textContent = S.selectedRouteMarker ? `${routeRotValue}°` : '—';
     if (routeMarkerNote) {
-        routeMarkerNote.textContent = !S.selectedRouteMarker
-            ? 'Select a triangle or square route marker to rotate it.'
-            : (routeRotValue ? `Custom ${routeRotValue}° for route ${S.selectedRouteMarker}` : `Default 0° for route ${S.selectedRouteMarker}`);
+        if (!S.selectedRouteMarker) routeMarkerNote.textContent = 'Select a route marker to change its shape or rotation.';
+        else if (!canRotate) routeMarkerNote.textContent = `Route ${S.selectedRouteMarker} is a circle. Set its shape to square or triangle to rotate it.`;
+        else routeMarkerNote.textContent = routeRotValue ? `Custom ${routeRotValue}° for route ${S.selectedRouteMarker}` : `Default 0° for route ${S.selectedRouteMarker}`;
     }
     const manual = (S.manual && S.manual[key]) || {};
     const labelSideEl = document.getElementById('editorLabelSide');

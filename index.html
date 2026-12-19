@@ -703,9 +703,16 @@
                                     <div id="schemeEditRouteMarkerRow" class="scheme-field" style="display:none; flex-direction:column; gap:6px;">
                                         <span class="scheme-field-label">Individual route marker</span>
                                         <select id="routeMarkerSelect" aria-label="Individual route marker"></select>
+                                        <span class="scheme-field-label">Route marker shape</span>
+                                        <select id="routeMarkerShapeSelect" aria-label="Route marker shape" disabled>
+                                            <option value="default">Default</option>
+                                            <option value="dot">Circle</option>
+                                            <option value="square">Square</option>
+                                            <option value="triangle">Triangle</option>
+                                        </select>
                                         <span class="scheme-field-label">Route marker rotation: <span id="routeMarkerRotationVal">—</span></span>
                                         <input type="range" id="routeMarkerRotationSlider" min="0" max="345" step="15" value="0" aria-label="Route marker rotation" disabled>
-                                        <div id="routeMarkerRotationNote" class="scheme-note">Select a triangle or square route marker to rotate it.</div>
+                                        <div id="routeMarkerRotationNote" class="scheme-note">Select a route marker to change its shape or rotation.</div>
                                     </div>
                                     <div class="scheme-field"><span class="scheme-field-label">Label position</span>
                                         <select id="editorLabelSide" aria-label="Label position">
