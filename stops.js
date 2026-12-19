@@ -192,9 +192,7 @@ window.toggleStopMode = function(stopId) {
 };
 
 window.toggleStopType = function(stopId) { 
-    if (state.isViewingShared || !window.canEditActiveRoute()) return; 
-    const activeRoute = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName];
-    if (!activeRoute || !activeRoute.stopRefs.some(r => r.id === stopId)) return;
+    if (!window.canEditWorkspace()) return; 
     const s = state.stopDatabase[stopId]; 
     if (!s) return;
     s.isWaypoint = !s.isWaypoint; 

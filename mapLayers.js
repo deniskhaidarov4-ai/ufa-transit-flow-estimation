@@ -955,7 +955,10 @@ export function drawAllRoutes() {
     }
 
     const shouldRenderMarkers = state.inventoryMode || !!state.activeRouteName;
-    const bulkInventory = state.inventoryMode && Object.keys(state.stopDatabase).length > CANVAS_MARKER_LIMIT;
+    // Move Stop mode needs a DOM marker with a drag handler. The canvas bulk path has no
+    // dragging, so in this mode every visible stop is drawn as a normal, draggable marker.
+    const moveStopMode = getInteractionMode() === 'moveStop';
+    const bulkInventory = state.inventoryMode && !moveStopMode && Object.keys(state.stopDatabase).length > CANVAS_MARKER_LIMIT;
     if (shouldRenderMarkers) {
         const activeRefs = (state.activeOperatorName && state.activeRouteName)
             ? (state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.stopRefs || [])
@@ -1086,8 +1089,12 @@ export function drawAllRoutes() {
                 if (canEditGlobally) {
                     if (!s.isWaypoint && orphan) popupHTML += `<button class="popup-btn toggle-stop-mode-btn" data-id="${id}">${s.stopType === 'tram' ? '🚌 Make Bus' : '🚋 Make Tram'}</button>`;
                     if (canEditActive && !s.isWaypoint && s.stopType !== 'tram' && firstStopId === id && activeRefs.length >= 2 && !isRouteClosed) popupHTML += `<button class="popup-btn success add-stop-btn" data-id="${id}">🏁 Finish the route</button>`;
+                    // Any editable stop can be made a waypoint, not only a stop of the active route.
                     if (isUsedByActive && canEditActive) popupHTML += `<button class="popup-btn toggle-stop-type-btn" data-id="${id}">🔄 Make ${s.isWaypoint ? 'Stop' : 'Waypoint'}</button><button class="popup-btn danger remove-stop-btn" data-id="${id}">🗑️ Remove from Route</button>`;
-                    else if (!isUsedByActive && canEditActive && s.stopType !== 'tram') popupHTML += `<button class="popup-btn success add-stop-btn" data-id="${id}">🔗 Add to Active Route</button>`;
+                    else {
+                        if (!isUsedByActive && canEditActive && s.stopType !== 'tram') popupHTML += `<button class="popup-btn success add-stop-btn" data-id="${id}">🔗 Add to Active Route</button>`;
+                        if (!isUsedByActive) popupHTML += `<button class="popup-btn toggle-stop-type-btn" data-id="${id}">🔄 Make ${s.isWaypoint ? 'Stop' : 'Waypoint'}</button>`;
+                    }
                     popupHTML += `<button class="popup-btn rename-stop-btn" data-id="${id}">✏️ Rename</button>`;
                     popupHTML += `<button class="popup-btn dark delete-stop-btn" data-id="${id}">💀 Delete Globally</button>`;
                 }

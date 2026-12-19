@@ -2046,10 +2046,21 @@ export function stopTableHtml(data) {
         const busiestTitle = busiest
             ? `${fmtInt(busiest.count)} of this stop's ${fmtInt(passage.perDay)} whole-day passages fall in ${clockRange(busiest.hour)}: the busiest of the 24 hourly buckets the day total is summed from, earliest hour on a tie.`
             : dayTitle;
+        const lat = Number(row.lat);
+        const lon = Number(row.lon);
+        const hasCoords = row.lat !== null && row.lat !== undefined && row.lat !== ''
+            && row.lon !== null && row.lon !== undefined && row.lon !== ''
+            && Number.isFinite(lat) && Number.isFinite(lon)
+            && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180;
+        const coordText = `${stopCoordinate(row.lat)}, ${stopCoordinate(row.lon)}`;
+        const coordCell = hasCoords
+            ? `<button type="button" class="coord-link stop-focus-btn" data-lat="${lat}" data-lon="${lon}"
+                title="Show this stop on the map">${coordText}</button>`
+            : coordText;
         return `<tr>
             <td>${escapeHtml(row.name)}${provenanceBadge('assumed', 'The stop name as it stands in the workspace. Rename it in the sidebar (Manage stops) or on the map popup — the same mutation writes both.')}</td>
             <td>${escapeHtml(row.stopType)}${provenanceBadge('assumed', 'stop.stopType, the field the stop editor toggles. It is NOT measured: hydration fills \'bus\' for any stop that was never given a kind.')}</td>
-            <td class="num mono">${stopCoordinate(row.lat)}, ${stopCoordinate(row.lon)}</td>
+            <td class="num mono">${coordCell}</td>
             <td${row.placeName ? '' : ' class="view-note"'} title="${escapeHtml(placeTitle)}">${row.placeName ? escapeHtml(row.placeName) : '—'}</td>
             <td class="num" title="${escapeHtml(routeNames || 'No route calls here in this window')}">${flow ? flow.routes.size : '—'}</td>
             <td class="num" title="${escapeHtml(dayTitle)}">${dayText}</td>
@@ -2333,6 +2344,18 @@ function renderStopAnswers(data) {
     // host would need removing first; rebinding the fresh buttons is simpler and cannot double-fire.
     host.querySelectorAll('.stop-rename-btn').forEach((btn) => {
         btn.addEventListener('click', () => window.renameStop?.(btn.dataset.stopId));
+    });
+    host.querySelectorAll('.stop-focus-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            const lat = Number(btn.dataset.lat);
+            const lon = Number(btn.dataset.lon);
+            if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+            activateTab('map');
+            const map = window.ufaMap;
+            if (!map) return;
+            const zoom = Math.max(Number(map.getZoom()) || 12, 16);
+            map.setView([lat, lon], zoom);
+        });
     });
 }
 
