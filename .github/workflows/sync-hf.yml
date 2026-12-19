@@ -36,6 +36,8 @@ jobs:
           exclude: |
             README.prod.md
             AGENTS.md
+            ROADMAP.md
+            AGENTS_HISTORY.md
 
   sync-prod:
     if: github.ref == 'refs/heads/main'
@@ -67,3 +69,5 @@ jobs:
           exclude: |
             README.prod.md
             AGENTS.md
+            ROADMAP.md
+            AGENTS_HISTORY.md
