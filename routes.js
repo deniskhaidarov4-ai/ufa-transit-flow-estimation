@@ -7,6 +7,9 @@ window.selectRoute = function(op, rte) {
     if (state.isViewingShared) return; 
     state.activeOperatorName = op; 
     state.activeRouteName = rte;
+    state._insertAfterStopId = null;
+    state._insertAfterIndex = null;
+    state._manageStopsSig = null;
     // Mark this route as 'mine' only when I select it myself in this session.
     // A saved route from another user will not have this flag set when loaded.
     state._activeRouteMine = true;
@@ -130,6 +133,9 @@ window.clearRouteStops = function(op, rte) {
     if (!confirm(`Clear all stops from "${rte}"? Stops will remain on the map.`)) return;
 
     route.stopRefs = [];
+    state._insertAfterStopId = null;
+    state._insertAfterIndex = null;
+    state._manageStopsSig = null;
 
     queueHistoryAction('route_clear_stops', { routeKey: rte, operator: op });    saveState();
     window.updateUI();
@@ -169,6 +175,9 @@ window.createNewRoute = function() {
     
     state.activeOperatorName = targetOp;
     state.activeRouteName = newName;
+    state._insertAfterStopId = null;
+    state._insertAfterIndex = null;
+    state._manageStopsSig = null;
     state._activeRouteMine = true;
     
     queueHistoryAction('route_create', { routeKey: newName, operator: targetOp });    saveState();

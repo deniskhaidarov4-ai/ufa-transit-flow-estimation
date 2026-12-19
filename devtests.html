@@ -89,6 +89,7 @@ import { getMercatorY, getCellRowFloat, getCellColFloat, getCellIndexAt, getCell
 import { loadPopulationGrid, getRawJSONPopulation } from './grid.js';
 import { loadBaselineGrid, computeEffectiveGrids, getBaselineData } from './baseline.js';
 import { state, SCHEMA_VERSION, POI_CATEGORIES, DEFAULT_GHOST_POP_SCALE, defaultGhostPopScale, normalizeGhostPopScale, ghostScaleFor, ghostScaleSignature } from './state.js';
+import { findWaypointPaths, findWaypointPathTargets, insertStopRefsAfter } from './waypointPaths.js';
 import { migrateWorkspacePayload, migrationVersions, normalizeDutyRules, normalizeCostAssumptions, normalizeActiveRouteBySubview, routeStopIdsIn } from './workspaceMigrations.js';
 import { FARE_COLLECTION_MODES, DEFAULT_FARE_COLLECTION, normalizeFareCollection, fareSeconds, dwellSeconds, dwellMinutesPerRun, perRunCounts, dwellMapFromFlows } from './dwellModel.js';
 import { localAttraction, neighbourAttraction } from './attractionMath.js';
@@ -2787,7 +2788,7 @@ check('schema v10', 'standing time moves onto the end stops, and nothing else mo
     // this check is about is that each step's own payload transform is additive, not the current
     // version number.
     assert(SCHEMA_VERSION === 30, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 30`);
-    assert(JSON.stringify(migrationVersions()) === '[4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28]', `migrations ${JSON.stringify(migrationVersions())}`);
+    assert(JSON.stringify(migrationVersions()) === '[4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29]', `migrations ${JSON.stringify(migrationVersions())}`);
 
     const before = {
         schemaVersion: 9,
@@ -8238,6 +8239,37 @@ check('service', 'a precise day with 3 buses works exactly 3 buses and names any
         state.vehicleLibrary = vehiclesBefore;
         fixture.restore();
     }
+});
+
+check('stops', 'middle insertion reuses waypoint chains and moves the anchor to the added stop', () => {
+    const db = {
+        A: { id: 'A', isWaypoint: false }, P: { id: 'P', isWaypoint: false }, Q: { id: 'Q', isWaypoint: false },
+        B: { id: 'B', isWaypoint: false }, D: { id: 'D', isWaypoint: false },
+        W1: { id: 'W1', isWaypoint: true }, W2: { id: 'W2', isWaypoint: true },
+        W5: { id: 'W5', isWaypoint: true }, W6: { id: 'W6', isWaypoint: true }, W7: { id: 'W7', isWaypoint: true }
+    };
+    const operators = { Op: { routes: {
+        R1: { stopRefs: ['P', 'W1', 'W2', 'B', 'W7', 'D'].map(id => ({ id, isEndStop: false })) },
+        R2: { stopRefs: ['P', 'W5', 'W6', 'B'].map(id => ({ id, isEndStop: false })) },
+        R3: { stopRefs: ['A', 'P', 'Q'].map(id => ({ id, isEndStop: false })) }
+    } } };
+    const paths = findWaypointPaths(db, operators, 'P', 'B');
+    assert(paths.length === 2, `expected two chains P→B, got ${JSON.stringify(paths)}`);
+    assert(paths.some(p => p.join('|') === 'W1|W2') && paths.some(p => p.join('|') === 'W5|W6'), 'both existing chains must be offered');
+    assert(findWaypointPathTargets(db, operators, 'P').has('B'), 'middle target B must stay visible from P');
+    const refs = operators.Op.routes.R3.stopRefs;
+    let inserted = insertStopRefsAfter(refs, 1, 'B', paths.find(p => p.join('|') === 'W1|W2'));
+    assert(refs.map(r => r.id).join('|') === 'A|P|W1|W2|B|Q', `middle insertion placed wrong: ${refs.map(r => r.id).join('|')}`);
+    assert(inserted.stopIndex === 4, `anchor must move to new B at index 4, got ${inserted.stopIndex}`);
+    const nextChain = findWaypointPaths(db, operators, 'B', 'D');
+    assert(nextChain.length === 1 && nextChain[0].join('|') === 'W7', 'next stop D must reuse its chain from B');
+    inserted = insertStopRefsAfter(refs, inserted.stopIndex, 'D', nextChain[0]);
+    assert(refs.map(r => r.id).join('|') === 'A|P|W1|W2|B|W7|D|Q', `chained insertion placed wrong: ${refs.map(r => r.id).join('|')}`);
+    assert(inserted.stopIndex === 6, `anchor must move to D at index 6, got ${inserted.stopIndex}`);
+    const directRefs = ['A', 'P', 'Q'].map(id => ({ id, isEndStop: false }));
+    insertStopRefsAfter(directRefs, 1, 'B', []);
+    assert(directRefs.map(r => r.id).join('|') === 'A|P|B|Q', 'direct insertion must place the stop right after the anchor');
+    return 'P→B offered 2 chains; inserted after P; anchor moved to B; B→D reused W7; direct insert kept middle order';
 });
 
 accessorSuites().catch(e => {

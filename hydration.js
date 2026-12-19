@@ -266,6 +266,8 @@ export function applyHydratedWorkspace(parsed) {
     state._legFilterRouteKey = null;
     state._manageStopsSig = null;
     state._legToggleSig = null;
+    state._insertAfterStopId = null;
+    state._insertAfterIndex = null;
 
     if(document.getElementById('colorModeSelect')) document.getElementById('colorModeSelect').value = state.globalColorMode;
     if(document.getElementById('catchmentToggle')) document.getElementById('catchmentToggle').checked = state.showCatchment;

@@ -183,6 +183,7 @@ select { flex-grow: 1; padding: 8px; border-radius: 6px; border: 1px solid #ced4
 .badge.proposed { background: #6c757d; }
 
 .stop-list-item { display: flex; justify-content: space-between; align-items: center; padding: 6px 4px; font-size: 13px; border-bottom: 1px solid #f1f3f5; background: white; }
+.stop-list-item.insert-after-active { background: #e7f1ff; box-shadow: inset 3px 0 0 #0d6efd; }
 .stop-list-item.sortable-ghost { opacity: 0.4; background: #e7f1ff; }
 .route-order-item.sortable-ghost { opacity: 0.4; background: #e7f1ff; }
 .drag-handle { cursor: grab; color: #adb5bd; padding: 0 4px; font-size: 14px; }
@@ -192,6 +193,8 @@ select { flex-grow: 1; padding: 8px; border-radius: 6px; border: 1px solid #ced4
 .stop-actions { display: flex; gap: 4px; align-items: center; }
 .reorder-btn { background: #e9ecef; border: 1px solid #ced4da; color: #495057; padding: 2px 6px; border-radius: 4px; cursor: pointer; font-size: 11px; }
 .reorder-btn:hover:not(:disabled) { background: #dee2e6; }
+.reorder-btn.insert-after-btn.active { background: #0d6efd; border-color: #0d6efd; color: #fff; }
+.popup-btn.insert-after-btn { background: #0d6efd; color: #fff; }
 .reorder-btn:disabled { opacity: 0.3; cursor: not-allowed; }
 .quick-jump-btn { background: #f8f9fa; border: 1px solid #ced4da; color: #495057; padding: 2px 4px; border-radius: 4px; cursor: pointer; font-size: 10px; font-weight: bold; }
 .delete-link { color: #dc3545; cursor: pointer; font-weight: bold; text-decoration: none; font-size: 11px; margin-left: 4px; }

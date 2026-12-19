@@ -388,6 +388,10 @@ export const state = {
     drawingSegmentKey: null,
     drawingVertices: [],
     _pendingStopAdd: null,
+    // Where the next added stop is inserted in the active route, and which route stop the
+    // planner picked as that insertion point. Session-only, not persisted.
+    _insertAfterStopId: null,
+    _insertAfterIndex: null,
     // v7: which day type is active. Superseded in 2.4.2 by a period derived from the
     // day type's blocks; `period` stays 'daily' and inert until then.
     period: 'daily',
