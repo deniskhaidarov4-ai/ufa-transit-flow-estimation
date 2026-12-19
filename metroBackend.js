@@ -119,8 +119,15 @@ export function createMetroRouter(options = {}) {
     } catch (e) {
       const aborted = e && (e.name === 'AbortError' || e.code === 'ABORT_ERR');
       // A sleeping local desktop or a sleeping Render free service both look
-      // like a timeout. Keep them as "cold" so they are tried before fallback.
-      return { state: 'cold', tier: null, error: aborted ? 'timeout' : String(e && e.message ? e.message : e), elapsedMs: now() - started };
+      // like a timeout. Keep timeouts as "cold" so they are tried before
+      // fallback. A network error (unreachable host, DNS, TLS) means the
+      // candidate cannot answer, so it is down and must not be POSTed to.
+      return {
+        state: aborted ? 'cold' : 'down',
+        tier: null,
+        error: aborted ? 'timeout' : String(e && e.message ? e.message : e),
+        elapsedMs: now() - started,
+      };
     }
   }
 
@@ -284,7 +291,8 @@ export function createMetroRouter(options = {}) {
       fallback: true,
       errors,
     };
-    cache.set(cacheKey, { geojson: fallbackResult.geojson, backend: 'client-snap', tier: 'client-snap' });
+    // Never cache a client-snap fallback as a valid backend layout: a later
+    // non-forced call must reach Render again once it is free.
     emit(onStatus, { lastBackend: 'client-snap', lastTier: 'client-snap', lastError: errors.length ? errors[errors.length - 1] : null });
     return fallbackResult;
   }

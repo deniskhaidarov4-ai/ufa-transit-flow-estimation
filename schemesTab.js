@@ -158,7 +158,9 @@ const S = {
 
     metroKey: null,
 
-    metroPendingKey: null,
+    metroFallback: false,    // active metroGeojson came from the client-snap fallback
+
+    metroInFlightPromise: null, // single-flight getMetroLayout promise
 
     metroLoading: false,
 
@@ -753,124 +755,90 @@ function applyLineSpacing(raw) {
 
 }
 
-let layoutOptionsTimer = null;
-
+// A layout option is committed on `change` (slider release / committed value).
+// `input` only updates the displayed label and localStorage, so dragging the
+// slider does not send a POST every 300 ms.
 function updateLayoutOption(id, rawValue, normalizeInput) {
-
     const spec = id === 'schemeMaxAggrDist'
-
         ? { key: 'maxAggrDist', min: 0, max: 1000 }
-
         : { key: 'geoPen', min: 0, max: 100 };
-
     if (rawValue === '' && !normalizeInput) return;
-
     const num = Number(rawValue);
-
     const value = Number.isFinite(num)
-
         ? Math.max(spec.min, Math.min(spec.max, num))
-
         : S.layoutOptions[spec.key];
-
     S.layoutOptions[spec.key] = value;
-
     const valId = id === 'schemeMaxAggrDist' ? 'schemeMaxAggrDistVal' : 'schemeGeoPenVal';
-
     const valEl = document.getElementById(valId);
-
     if (valEl) valEl.textContent = String(value);
-
     if (normalizeInput) {
-
         const el = document.getElementById(id);
-
         if (el) el.value = String(value);
-
     }
-
     try { localStorage.setItem('metroLayoutOptions', JSON.stringify(S.layoutOptions)); } catch (e) {}
-
-    clearTimeout(layoutOptionsTimer);
-
-    layoutOptionsTimer = setTimeout(() => {
-
-        layoutOptionsTimer = null;
-
-        S.metroRevision = (S.metroRevision || 0) + 1;
-
-        S.metroPendingKey = null;
-
-        S.metroError = null;
-
-        render();
-
-    }, 300);
-
+    if (!normalizeInput) return;
+    S.metroRevision = (S.metroRevision || 0) + 1;
+    S.metroError = null;
+    S.metroFallback = false;
+    render();
 }
 
-async function ensureMetroLayout() {
+function launchMetroFollowUp() {
+    S.metroBusy = true;
+    setStatus('Rebuilding Metro scheme\u2026');
+    const host = document.getElementById('schemePreview');
+    if (host) showMetroBusy(host, 'Rebuilding Metro scheme\u2026');
+    void ensureMetroLayout();
+}
 
-    if (S.mode !== 'metro' || S.selMode !== 'routes' || !S.checked.size) return false;
-
+function ensureMetroLayout() {
+    if (S.mode !== 'metro' || S.selMode !== 'routes' || !S.checked.size) return Promise.resolve(false);
+    // Single flight: never start a second POST while one is in flight. The
+    // active promise's finally block launches one follow-up with the latest key.
+    if (S.metroInFlightPromise) return S.metroInFlightPromise;
     const key = metroCurrentKey();
-
-    if (S.metroPendingKey === key) return false;
-
-    if (S.metroKey === key && S.metroGeojson) return false;
-
-    if (S.metroKey === key && S.metroError) return false;
-
-    S.metroPendingKey = key;
-
+    if (S.metroKey === key && S.metroGeojson && !S.metroFallback) return Promise.resolve(false);
+    if (S.metroKey === key && S.metroError) return Promise.resolve(false);
+    if (S.metroKey === key) S.metroKey = null; // retrying a fallback: hide the stale preview
+    S.metroFallback = false;
     S.metroLoading = true;
-
-    const seq = S.renderSeq;
-
-    try {
-
-        const ws = metroPrepareWorkspace();
-
-        const result = await getMetroRouter().getMetroLayout(ws, { force: true, options: { layout: 'octilinear', ...S.layoutOptions } });
-
-        if (metroCurrentKey() !== key) return false;
-
-        if (S.mode !== 'metro') return false;
-
-        S.metroGeojson = result.geojson
-
-        S.metroKey = key;
-
-        S.metroError = null;
-
-        S.metroLoading = false;
-
-        S.metroPendingKey = null;
-
-        render();
-
-        return true;
-
-    } catch (e) {
-
-        if (metroCurrentKey() !== key) return false;
-
-        S.metroKey = key;
-
-        S.metroGeojson = null;
-
-        S.metroError = e;
-
-        S.metroLoading = false;
-
-        S.metroPendingKey = null;
-
-        render();
-
-        return true;
-
-    }
-
+    const requestKey = key;
+    const promise = (async () => {
+        try {
+            const ws = metroPrepareWorkspace();
+            const result = await getMetroRouter().getMetroLayout(ws, { force: true, options: { layout: 'octilinear', ...S.layoutOptions } });
+            if (metroCurrentKey() !== requestKey) return false;
+            S.metroGeojson = result.geojson;
+            S.metroKey = requestKey;
+            S.metroFallback = !!(result.fallback || result.backend === 'client-snap');
+            S.metroError = null;
+            S.metroLoading = false;
+            render();
+            return true;
+        } catch (e) {
+            if (metroCurrentKey() !== requestKey) return false;
+            S.metroKey = requestKey;
+            S.metroGeojson = null;
+            S.metroFallback = false;
+            S.metroError = e;
+            S.metroLoading = false;
+            render();
+            return true;
+        } finally {
+            S.metroInFlightPromise = null;
+            const stillMetro = S.mode === 'metro' && S.selMode === 'routes' && S.checked.size > 0;
+            if (stillMetro && metroCurrentKey() !== requestKey) {
+                // State changed while the active request ran: launch exactly one
+                // follow-up using the latest layout options; stale results were ignored.
+                launchMetroFollowUp();
+            } else if (!stillMetro) {
+                S.metroLoading = false;
+                S.metroBusy = false;
+            }
+        }
+    })();
+    S.metroInFlightPromise = promise;
+    return promise;
 }
 
 function render() {
@@ -948,9 +916,19 @@ function render() {
 
             }
 
-            if (S.metroError) setStatus('');
+            if (S.metroFallback) {
 
-            if (S.metroBusy) { S.metroBusy = false; setStatus(''); }
+                S.metroBusy = false;
+
+                setStatus('Cloud backend busy or unavailable — showing local preview (layout sliders not applied).', true);
+
+            } else {
+
+                if (S.metroError) setStatus('');
+
+                if (S.metroBusy) { S.metroBusy = false; setStatus(''); }
+
+            }
 
             renderRouteChecklists();
 
@@ -1819,9 +1797,9 @@ function wireEvents() {
 
             S.metroKey = null;
 
-            S.metroError = null;
+            S.metroFallback = false;
 
-            S.metroPendingKey = null;
+            S.metroError = null;
 
             S.metroBusy = false;
 
@@ -4609,6 +4587,8 @@ function saveEditGroups() {
     S.groupDraft = null;
 
     S.metroKey = null;
+
+    S.metroFallback = false;
 
     if (S.mode === 'metro' && S.selMode === 'routes') {
 

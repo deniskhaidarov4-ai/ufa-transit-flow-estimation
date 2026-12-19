@@ -301,6 +301,53 @@ await checkAsync('a timeout falls through, and the last candidate is client-snap
     assert.equal(result.geojson.properties.source, 'client-snap');
 });
 
+await checkAsync('client-snap fallback is not cached; a later non-forced call reaches the backend again', async () => {
+    let posts = 0;
+    const log = [];
+    const router = createMetroRouter({
+        backends: [{ id: 'cloud', url: 'https://cloud.test', kind: 'cloud' }],
+        fetchImpl: async (url, init = {}) => {
+            log.push({ url, method: init.method || 'GET' });
+            if ((init.method || 'GET') === 'GET') return jsonRes(HEALTHY('cloud-free'));
+            posts += 1;
+            if (posts === 1) return jsonRes({ error: { code: 'QUEUE_TIMEOUT', message: 'busy' } }, 503);
+            return jsonRes(structuredClone(RESPONSE));
+        },
+        probeTimeouts: { local: 50, cloud: 50 },
+        postTimeouts: { localHealthy: 500, localCold: 500, cloudHealthy: 500, cloudCold: 500 },
+    });
+    const first = await router.getMetroLayout(SAMPLE_WS, { force: true });
+    assert.equal(first.backend, 'client-snap');
+    assert.equal(first.fallback, true);
+    const second = await router.getMetroLayout(SAMPLE_WS);
+    assert.equal(second.backend, 'cloud', 'a fallback result must not be served from cache');
+    assert.equal(second.fallback, false);
+    assert.equal(second.cached, false);
+    assert.equal(postUrls(log).length, 2, 'the later call POSTs again');
+});
+
+await checkAsync('a network error probe is down and never POSTed to', async () => {
+    const log = [];
+    const router = createMetroRouter({
+        backends: BACKENDS,
+        fetchImpl: async (url, init = {}) => {
+            log.push({ url, method: init.method || 'GET' });
+            if ((init.method || 'GET') === 'GET') {
+                if (url.includes('local-a') || url.includes('local-b')) throw new TypeError('fetch failed');
+                return jsonRes(HEALTHY('cloud-free'));
+            }
+            return jsonRes(structuredClone(RESPONSE));
+        },
+        probeTimeouts: { local: 50, cloud: 50 },
+        postTimeouts: { localHealthy: 500, localCold: 500, cloudHealthy: 500, cloudCold: 500 },
+    });
+    const probe = await router.probe(BACKENDS[0]);
+    assert.equal(probe.state, 'down', 'an unreachable host is down, not cold');
+    const result = await router.getMetroLayout(SAMPLE_WS, { force: true });
+    assert.equal(result.backend, 'cloud', 'unreachable local hosts are skipped');
+    assert.deepEqual(postUrls(log), ['https://cloud.test/api/octilinearize']);
+});
+
 await checkAsync('400 BAD_REQUEST is a bug in the request: no retry, no fallback', async () => {
     const log = [];
     const router = createMetroRouter({
