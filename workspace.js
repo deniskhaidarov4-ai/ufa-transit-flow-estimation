@@ -248,6 +248,8 @@ window.importWorkspace = function(e) {
             state.routeLayerGroups = {};
             try { map.closePopup(); } catch (_) {}
             state._pendingStopAdd = null;
+            state._insertAfterStopId = null;
+            state._insertAfterIndex = null;
             const psm = document.getElementById('pathSelectionModal');
             if (psm) psm.classList.remove('show');
 
@@ -297,6 +299,8 @@ window.importWorkspace = function(e) {
             state._legFilterRouteKey = null;
             state._manageStopsSig = null;
             state._legToggleSig = null;
+            state._insertAfterStopId = null;
+            state._insertAfterIndex = null;
             state._expandedSegments = new Set();
             state.isHydrated = true;
             state._cloudStopCount = Object.keys(state.stopDatabase).length;

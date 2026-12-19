@@ -47,6 +47,12 @@ export function recalculateModel() {
         const routeStopRefs = activeRoute?.stopRefs || [];
         const canEdit = window.canEditActiveRoute();
         const routeCategory = activeRoute?.category || 'current';
+        let insertAfterIndex = -1;
+        if (state._insertAfterStopId) {
+            const stored = state._insertAfterIndex;
+            if (Number.isInteger(stored) && stored >= 0 && stored < routeStopRefs.length && routeStopRefs[stored]?.id === state._insertAfterStopId) insertAfterIndex = stored;
+            else insertAfterIndex = routeStopRefs.findIndex(r => r && r.id === state._insertAfterStopId);
+        }
         // Two independent boundary sets (schema 23), filtered to stops the route still visits.
         // The first and last stops are ordinary candidates: a new route marks them, and the planner
         // may untick either. A stop can be both a starting and an ending boundary.
@@ -55,10 +61,12 @@ export function recalculateModel() {
         const routeEndIds = (Array.isArray(activeRoute?.endBoundaries) ? activeRoute.endBoundaries : [])
             .filter(id => routeStopRefs.some(ref => ref.id === id));
 
-        const manageStopsSig = routeStopRefs.map(r => `${r.id}:${r.isEndStop ? 1 : 0}:${routeStartIds.includes(r.id) ? 1 : 0}:${routeEndIds.includes(r.id) ? 1 : 0}:${state.stopDatabase[r.id]?.name || ''}:${state.stopDatabase[r.id]?.isWaypoint ? 1 : 0}:${state.stopDatabase[r.id]?.population || 0}:${stopPoiCount(state.stopDatabase[r.id])}`).join('|') + `_${canEdit}_${routeStartIds.length}_${routeEndIds.length}`;
+        const manageStopsSig = routeStopRefs.map(r => `${r.id}:${r.isEndStop ? 1 : 0}:${routeStartIds.includes(r.id) ? 1 : 0}:${routeEndIds.includes(r.id) ? 1 : 0}:${state.stopDatabase[r.id]?.name || ''}:${state.stopDatabase[r.id]?.isWaypoint ? 1 : 0}:${state.stopDatabase[r.id]?.population || 0}:${stopPoiCount(state.stopDatabase[r.id])}`).join('|') + `_${canEdit}_${routeStartIds.length}_${routeEndIds.length}_${state._insertAfterStopId || ''}:${insertAfterIndex}`;
 
         if (routeStopRefs.length === 0) {
             if (manageContainer) manageContainer.style.display = "none";
+            const insertNote = document.getElementById('insertAfterNote');
+            if (insertNote) { insertNote.style.display = 'none'; insertNote.innerHTML = ''; }
             state._manageStopsSig = null;
         } else {
             if (manageContainer) manageContainer.style.display = "block";
@@ -68,10 +76,12 @@ export function recalculateModel() {
                 routeStopRefs.forEach((ref, i) => {
                     const s = state.stopDatabase[ref.id]; 
                     if (!s) return;
+                    const isInsertAnchor = i === insertAfterIndex;
                     const actions = canEdit
                         ? `<div class="stop-actions">
                             <button class="reorder-btn move-up-btn" title="Move Up" ${i === 0 ? 'disabled' : ''}>⬆️</button>
                             <button class="reorder-btn move-down-btn" title="Move Down" ${i === routeStopRefs.length - 1 ? 'disabled' : ''}>⬇️</button>
+                            <button class="reorder-btn insert-after-btn${isInsertAnchor ? ' active' : ''}" title="${isInsertAnchor ? 'Adding stops after this stop (click to clear)' : 'Add stops after this stop'}">${isInsertAnchor ? '✓' : '➕'}</button>
                             <button class="reorder-btn toggle-type-btn" title="Toggle Waypoint">🔄</button>
                             <a class="delete-link remove-stop-link">remove</a>
                            </div>`
@@ -103,7 +113,7 @@ export function recalculateModel() {
                     const attr = getAttractionMass(s);
 
                     rows.push(`
-                        <div class="stop-list-item" data-id="${ref.id}">
+                        <div class="stop-list-item${isInsertAnchor ? ' insert-after-active' : ''}" data-id="${ref.id}">
                             <div class="drag-handle" ${canEdit ? '' : 'style="display:none;"'}>⋮⋮</div>
                             <div class="pos-number" title="Edit Position">${i + 1}</div>
                             <div class="stop-info">
@@ -120,6 +130,19 @@ export function recalculateModel() {
                     `);
                 });
                 manageList.innerHTML = rows.join("");
+                const insertNote = document.getElementById('insertAfterNote');
+                if (insertNote) {
+                    if (canEdit && insertAfterIndex >= 0) {
+                        const anchorId = routeStopRefs[insertAfterIndex].id;
+                        const anchorName = state.stopDatabase[anchorId]?.name || anchorId;
+                        insertNote.innerHTML = `➕ Inserting after <b>${escapeHtml(anchorName)}</b> (position ${insertAfterIndex + 1}). Added stops go after it, and the insertion point moves to each new stop. <a href="#" class="delete-link clear-insert-after-link">clear</a>`;
+                        insertNote.style.display = 'block';
+                        insertNote.querySelector('.clear-insert-after-link')?.addEventListener('click', (e) => { e.preventDefault(); window.setInsertAfterStop(anchorId, insertAfterIndex); });
+                    } else {
+                        insertNote.style.display = 'none';
+                        insertNote.innerHTML = '';
+                    }
+                }
                 let boundaryNote = document.getElementById('blockBoundaryNote');
                 if (!boundaryNote && manageList.parentNode) {
                     boundaryNote = document.createElement('div');
@@ -154,6 +177,7 @@ export function recalculateModel() {
                         el.querySelector('.move-down-btn')?.addEventListener('click', () => window.moveStopInRoute(i, 1));
                         el.querySelector('.jump-top')?.addEventListener('click', () => window.moveStopToPosition(i, 0));
                         el.querySelector('.jump-bottom')?.addEventListener('click', () => window.moveStopToPosition(i, routeStopRefs.length - 1));
+                        el.querySelector('.insert-after-btn')?.addEventListener('click', () => window.setInsertAfterStop(ref.id, i));
                         el.querySelector('.toggle-type-btn')?.addEventListener('click', () => window.toggleStopType(ref.id));
                         el.querySelector('.remove-stop-link')?.addEventListener('click', () => window.removeStopFromRoute(ref.id));
                         el.querySelector('.end-stop-icon')?.addEventListener('click', (e) => { e.stopPropagation(); window.toggleEndStop(i); });

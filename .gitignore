@@ -8,13 +8,12 @@ Thumbs.db
 .DS_Store
 
 # Session notes.
-# AGENTS.md is TRACKED (owner, 2026-12-02): it carries the permanent working and deployment rules
-# and must exist at the root of the dev branch. It is safe to track because the deploy workflow
-# excludes it from the public Space (see .github/workflows/sync-hf.yml). AGENTS_HISTORY.md and
-# ROADMAP.md stay local only: they are working documents, not published files. Task chats must not
-# create handoff files either (owner's rule); the HANDOFF-* line remains only as a guard.
+# AGENTS.md is TRACKED (owner, 2026-12-02) and ROADMAP.md is TRACKED (owner, 2026-12-19):
+# both must exist at the root of the dev branch on GitHub. They are safe to track because the
+# deploy workflow excludes them from the public Space (see .github/workflows/sync-hf.yml).
+# AGENTS_HISTORY.md stays local only: it is a working document, not a published file. Task chats
+# must not create handoff files either (owner's rule); the HANDOFF-* line remains only as a guard.
 AGENTS_HISTORY.md
-ROADMAP.md
 HANDOFF-*.md
 
 # Python bytecode from dev/ tooling

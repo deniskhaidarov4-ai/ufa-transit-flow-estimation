@@ -5,6 +5,7 @@ import { fetchStopData } from './api.js';
 import { saveState, queueHistoryAction } from './firebase.js';
 import { setInteractionModeState } from './interactionMode.js';
 import { boundaryRefusal } from './serviceSchedule.js';
+import { findWaypointPaths, insertStopRefsAfter } from './waypointPaths.js';
 
 // A new route defaults to first=starting and last=ending. The arrays are kept even when empty:
 // deleting them would let a reload re-apply the default and undo an explicit "no boundary" choice.
@@ -25,35 +26,60 @@ function syncRouteBoundaryDefaults(route, previousLastId = null) {
 }
 
 function findPathsBetween(fromId, toId) {
-    const fromStop = state.stopDatabase[fromId];
-    const toStop = state.stopDatabase[toId];
-    if (!fromStop || fromStop.isWaypoint || !toStop || toStop.isWaypoint) return [];
+    return findWaypointPaths(state.stopDatabase, state.operators, fromId, toId);
+}
 
-    const uniquePaths = new Map();
+function resolveInsertAfterIndex(route) {
+    const refs = route && Array.isArray(route.stopRefs) ? route.stopRefs : [];
+    if (!refs.length || !state._insertAfterStopId) return -1;
+    const stored = state._insertAfterIndex;
+    if (Number.isInteger(stored) && stored >= 0 && stored < refs.length && refs[stored]?.id === state._insertAfterStopId) return stored;
+    return refs.findIndex(r => r && r.id === state._insertAfterStopId);
+}
 
-    for (let op in state.operators) {
-        for (let rte in state.operators[op].routes) {
-            const refs = state.operators[op].routes[rte].stopRefs;
-            for (let i = 0; i < refs.length; i++) {
-                if (refs[i].id === fromId) {
-                    const path = [];
-                    let j = i + 1;
-                    while (j < refs.length && state.stopDatabase[refs[j].id]?.isWaypoint) {
-                        path.push(refs[j].id);
-                        j++;
-                    }
-                    if (j < refs.length && refs[j].id === toId && path.length > 0) {
-                        const key = path.join('|');
-                        if (!uniquePaths.has(key)) {
-                            uniquePaths.set(key, path);
-                        }
-                    }
-                }
-            }
-        }
+function setInsertAfterAnchor(stopId, index = null) {
+    state._insertAfterStopId = stopId || null;
+    state._insertAfterIndex = Number.isInteger(index) ? index : null;
+    state._manageStopsSig = null;
+}
+
+window.setInsertAfterStop = function(stopId, index = null) {
+    if (state.isViewingShared || !window.canEditActiveRoute()) return;
+    const activeRoute = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName];
+    const refs = activeRoute && Array.isArray(activeRoute.stopRefs) ? activeRoute.stopRefs : [];
+    let idx = -1;
+    if (Number.isInteger(index) && index >= 0 && index < refs.length && refs[index]?.id === stopId) idx = index;
+    else idx = refs.findIndex(r => r && r.id === stopId);
+    if (idx < 0) return;
+    const wasActive = state._insertAfterStopId === stopId && resolveInsertAfterIndex(activeRoute) === idx;
+    if (wasActive) {
+        setInsertAfterAnchor(null);
+        showModeToast('Insertion point cleared. New stops go to the end of the route.');
+    } else {
+        setInsertAfterAnchor(stopId, idx);
+        const name = state.stopDatabase[stopId]?.name || stopId;
+        showModeToast(`Adding stops after ${name}. Click Add to Active Route on a stop.`);
     }
-    
-    return Array.from(uniquePaths.values());
+    window.updateUI?.();
+};
+
+// Insert a stop (and any chosen waypoint chain) after anchorIdx. Empty routes use anchorIdx -1.
+function insertStopAfterAnchor(route, anchorIdx, stopId, chain) {
+    const inserted = insertStopRefsAfter(route.stopRefs, anchorIdx, stopId, chain);
+    syncRouteBoundaryDefaults(route, inserted.previousLastId);
+    // The active insertion stop moves to the stop just added, so the next addition chains after it.
+    setInsertAfterAnchor(stopId, inserted.stopIndex);
+}
+
+function commitStopAddition(route, anchorIdx, stopId, chain, routeKey) {
+    const stop = state.stopDatabase[stopId];
+    insertStopAfterAnchor(route, anchorIdx, stopId, chain);
+    queueHistoryAction('stop_add_to_route', { stopId, stopName: (stop && stop.name) || stopId, routeKey });
+    saveState();
+    drawAllRoutes();
+    recalculateModel();
+    window.updateRoutePaths();
+    map.closePopup();
 }
 
 // v2.3.11.1 (A10): small toast helper for interaction-mode feedback.
@@ -196,6 +222,7 @@ window.toggleStopType = function(stopId) {
     const s = state.stopDatabase[stopId]; 
     if (!s) return;
     s.isWaypoint = !s.isWaypoint; 
+    if (s.isWaypoint && state._insertAfterStopId === stopId) setInsertAfterAnchor(null);
     delete s.exclusivePopulation;
     bumpStopVersion(stopId);
     // v2.3.11.1 (A8): capture version after the bump; discard fetch results
@@ -229,36 +256,29 @@ window.addStopToActiveRoute = function(stopId) {
     const stop = state.stopDatabase[stopId];
     if (stop && stop.stopType === "tram") return alert("Cannot add a Tram stop to a Bus route. (Tram routes coming soon.)");
     const activeRoute = state.operators[state.activeOperatorName].routes[state.activeRouteName]; 
-    if (activeRoute.stopRefs.length > 0 && activeRoute.stopRefs[activeRoute.stopRefs.length - 1].id === stopId) return; 
-    const previousLastId = activeRoute.stopRefs.length ? activeRoute.stopRefs[activeRoute.stopRefs.length - 1].id : null;
+    const refs = activeRoute.stopRefs;
+    const selectedAnchorIdx = resolveInsertAfterIndex(activeRoute);
+    const anchorIdx = selectedAnchorIdx >= 0 ? selectedAnchorIdx : refs.length - 1;
+    if (anchorIdx >= 0 && refs[anchorIdx].id === stopId && anchorIdx === refs.length - 1) return;
+    if (anchorIdx >= 0 && refs[anchorIdx + 1] && refs[anchorIdx + 1].id === stopId) return;
 
-    if (activeRoute.stopRefs.length > 0) {
-        const prevId = activeRoute.stopRefs[activeRoute.stopRefs.length - 1].id;
-        const paths = findPathsBetween(prevId, stopId);
+    if (refs.length === 0) {
+        commitStopAddition(activeRoute, -1, stopId, [], state.activeRouteName);
+        return;
+    }
 
-        if (paths.length === 0) {
-            activeRoute.stopRefs.push({ id: stopId, isEndStop: false });
-            syncRouteBoundaryDefaults(activeRoute, previousLastId);
-            queueHistoryAction('stop_add_to_route', { stopId, stopName: (stop && stop.name) || stopId, routeKey: state.activeRouteName });
-            saveState(); drawAllRoutes(); recalculateModel(); window.updateRoutePaths(); map.closePopup();
-        } else if (paths.length === 1) {
-            for (const wId of paths[0]) activeRoute.stopRefs.push({ id: wId, isEndStop: false });
-            activeRoute.stopRefs.push({ id: stopId, isEndStop: false });
-            syncRouteBoundaryDefaults(activeRoute, previousLastId);
-            queueHistoryAction('stop_add_to_route', { stopId, stopName: (stop && stop.name) || stopId, routeKey: state.activeRouteName });
-            saveState(); drawAllRoutes(); recalculateModel(); window.updateRoutePaths(); map.closePopup();
-        } else {
-            // v2.3.11.1 (A2): capture target operator/route so we can validate
-            // at confirm time. Guards against another tab hydrating and
-            // replacing state.operators while the modal is open.
-            state._pendingStopAdd = { op: state.activeOperatorName, rte: state.activeRouteName, fromId: prevId, toId: stopId, options: paths };
-            window.openPathSelectionModal(prevId, stopId, paths);
-        }
+    const anchorId = refs[anchorIdx].id;
+    const paths = findPathsBetween(anchorId, stopId);
+    if (paths.length === 0) {
+        commitStopAddition(activeRoute, anchorIdx, stopId, [], state.activeRouteName);
+    } else if (paths.length === 1) {
+        commitStopAddition(activeRoute, anchorIdx, stopId, paths[0], state.activeRouteName);
     } else {
-        activeRoute.stopRefs.push({ id: stopId, isEndStop: false }); 
-        syncRouteBoundaryDefaults(activeRoute, previousLastId);
-        queueHistoryAction('stop_add_to_route', { stopId, stopName: (stop && stop.name) || stopId, routeKey: state.activeRouteName });
-            saveState(); drawAllRoutes(); recalculateModel(); window.updateRoutePaths(); map.closePopup();
+        // v2.3.11.1 (A2): capture target operator/route and the insertion point so we can
+        // validate at confirm time. Guards against another tab hydrating and replacing
+        // state.operators while the modal is open.
+        state._pendingStopAdd = { op: state.activeOperatorName, rte: state.activeRouteName, fromId: anchorId, anchorIndex: anchorIdx, toId: stopId, options: paths };
+        window.openPathSelectionModal(anchorId, stopId, paths);
     }
 };
 
@@ -278,15 +298,16 @@ window.confirmAddStopWithWaypoints = function(selectedPathIndex) {
         return;
     }
 
-    const previousLastId = targetRoute.stopRefs.length ? targetRoute.stopRefs[targetRoute.stopRefs.length - 1].id : null;
-    if (selectedPathIndex >= 0 && selectedPathIndex < pending.options.length) {
-        for (const wId of pending.options[selectedPathIndex]) {
-            targetRoute.stopRefs.push({ id: wId, isEndStop: false });
-        }
+    const refs = targetRoute.stopRefs;
+    let anchorIdx = -1;
+    if (Number.isInteger(pending.anchorIndex) && pending.anchorIndex >= 0 && pending.anchorIndex < refs.length && refs[pending.anchorIndex]?.id === pending.fromId) {
+        anchorIdx = pending.anchorIndex;
     }
+    if (anchorIdx < 0) anchorIdx = refs.findIndex(r => r && r.id === pending.fromId);
+    if (anchorIdx < 0) anchorIdx = refs.length - 1;
 
-    targetRoute.stopRefs.push({ id: pending.toId, isEndStop: false });
-    syncRouteBoundaryDefaults(targetRoute, previousLastId);
+    const chain = (selectedPathIndex >= 0 && selectedPathIndex < pending.options.length) ? pending.options[selectedPathIndex] : [];
+    insertStopAfterAnchor(targetRoute, anchorIdx, pending.toId, chain);
     
     state._pendingStopAdd = null;
     document.getElementById('pathSelectionModal').classList.remove('show');
@@ -305,6 +326,7 @@ window.removeStopFromRoute = function(stopId) {
     const index = routeStops.findIndex(r => r.id === stopId); 
     if (index > -1) { 
         routeStops.splice(index, 1); 
+        if (state._insertAfterStopId === stopId) setInsertAfterAnchor(null);
         // A boundary that is no longer on the route cannot be one. Drop it from BOTH sets; keep the
         // (possibly empty) key so the planner's remaining choices are not replaced by defaults.
         for (const key of ['startBoundaries', 'endBoundaries']) {
@@ -335,6 +357,7 @@ window.deleteStopGlobally = function(stopId) {
     if (affectedRoute) deletedStop.routeKey = affectedRoute;
     queueHistoryAction('stop_remove', deletedStop);
     delete state.stopDatabase[stopId]; 
+    if (state._insertAfterStopId === stopId) setInsertAfterAnchor(null);
     bumpSegmentCacheVersion();
     queueHistoryAction('stop_remove_from_route', { stopId, stopName: (state.stopDatabase[stopId] && state.stopDatabase[stopId].name) || stopId, routeKey: state.activeRouteName });    saveState(); drawAllRoutes(); recalculateModel(); 
     if (state.activeRouteName && state.activeOperatorName) window.updateRoutePaths();
