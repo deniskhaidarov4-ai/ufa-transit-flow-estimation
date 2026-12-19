@@ -278,6 +278,82 @@ export function deleteGeometryVertex(edits, edgeMeta, baseEdgeId, vertexIndex, e
     return true;
 }
 
+// Alignment targets for one drag: marker coordinates plus line endpoints and
+// segment midpoints. The dragged markers and their own edges are left out by
+// the caller so a stop never snaps to its own moving geometry.
+export function alignmentTargets(points = [], segments = []) {
+    const out = [];
+    const seen = new Set();
+    const add = (x, y) => {
+        const px = Number(x), py = Number(y);
+        if (!Number.isFinite(px) || !Number.isFinite(py)) return;
+        const key = `${Math.round(px * 100)},${Math.round(py * 100)}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        out.push({ x: px, y: py });
+    };
+    for (const p of points || []) {
+        if (p) add(p.x, p.y);
+    }
+    for (const seg of segments || []) {
+        if (!Array.isArray(seg) || !seg.length) continue;
+        for (const p of seg) if (p) add(p.x, p.y);
+        for (let i = 0; i < seg.length - 1; i++) {
+            const a = seg[i], b = seg[i + 1];
+            if (!a || !b) continue;
+            add((Number(a.x) + Number(b.x)) / 2, (Number(a.y) + Number(b.y)) / 2);
+        }
+    }
+    return out;
+}
+
+// Snap one coordinate to the nearest vertical or horizontal axis of another
+// marker or line element. Each axis is independent, so a drag can align X only,
+// Y only, or both.
+export function snapAxisAlignment(point, opts = {}) {
+    const x0 = Number(point && point.x);
+    const y0 = Number(point && point.y);
+    const rawLimit = Number(opts.threshold);
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : 6;
+    const useX = opts.alignX !== false;
+    const useY = opts.alignY !== false;
+    let bestX = null, bestY = null;
+    if (Number.isFinite(x0) && Number.isFinite(y0)) {
+        for (const target of opts.targets || []) {
+            if (!target) continue;
+            const tx = Number(target.x), ty = Number(target.y);
+            if (useX && Number.isFinite(tx)) {
+                const d = Math.abs(tx - x0);
+                if (d <= limit && (!bestX || d < bestX.d)) bestX = { value: tx, d };
+            }
+            if (useY && Number.isFinite(ty)) {
+                const d = Math.abs(ty - y0);
+                if (d <= limit && (!bestY || d < bestY.d)) bestY = { value: ty, d };
+            }
+        }
+    }
+    return {
+        x: bestX ? bestX.value : x0,
+        y: bestY ? bestY.value : y0,
+        snappedX: !!bestX,
+        snappedY: !!bestY,
+        targetX: bestX ? bestX.value : null,
+        targetY: bestY ? bestY.value : null,
+    };
+}
+
+// Angle in degrees (0..180) between two rays given as vectors from one point.
+export function angleBetweenRays(a, b) {
+    const ax = Number(a && a.x) || 0;
+    const ay = Number(a && a.y) || 0;
+    const bx = Number(b && b.x) || 0;
+    const by = Number(b && b.y) || 0;
+    const la = Math.hypot(ax, ay), lb = Math.hypot(bx, by);
+    if (!la || !lb) return 0;
+    const dot = (ax * bx + ay * by) / (la * lb);
+    return Math.acos(Math.max(-1, Math.min(1, dot))) * 180 / Math.PI;
+}
+
 // Snap a dragged geometry waypoint to a nearby stop/waypoint, to a nearby
 // line segment, or else to the editor grid. Points win over lines.
 export function snapGeometryPoint(point, opts = {}) {

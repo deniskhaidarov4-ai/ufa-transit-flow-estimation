@@ -45,9 +45,11 @@ import { getLayoutOptions } from './metroConfig.js';
 import { renderMetro } from './metroView.js';
 import {
     applyEditsToSvg, shiftStopLive, setSelectedMarker, setAnchorMarker, markerPositions,
-    markerBaseCenter, markerIsMetro, markerIsWaypoint, markerDisplayName, snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits,
+    markerBaseCenter, markerIsWaypoint, markerDisplayName, routeMarkerShapeKind, snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits,
     installEditorGrid, captureDragGuides, clearDragGuides, stopsBetweenMarkers,
     moveMarkerSlot, metroMarkerLayout, markerCurrentPositions,
+    buildEditorWork, parseEditorWork,
+    renderAlignmentGuides, clearAlignmentGuides, updateDragGuideAngles,
 } from './schemeEditor.js';
 import {
     buildChainGraph, findChainPath, defaultChainBorders, chainKeyOf, chainRoutes,
@@ -58,6 +60,7 @@ import {
     emptyGeometryEdits, geometryEditsEmpty, sanitizeGeometryEdits, buildEditorGeometry,
     addGeometryWaypoint, deleteGeometryVertex, canRemoveWaypoint, snapGeometryPoint,
     beginGeometryEdgeMove, updateGeometryEdgeMove, routeConnectivityIssues, pruneGeometryEdits,
+    alignmentTargets, snapAxisAlignment,
 } from './schemeGeometry.js';
 
 
@@ -115,8 +118,13 @@ const S = {
     activeSubview: 'build',
 
         selectedStop: null,
+    selectedRouteMarker: null,
     anchorStopId: null,
     showGuides: true,
+    alignEnabled: true,
+    alignX: true,
+    alignY: true,
+    showAngles: true,
 
     editedMarkers: {},
 
@@ -197,6 +205,17 @@ try {
 // Load the previous-segment guide preference from localStorage
 try {
     if (localStorage.getItem('schemeShowGuides') === '0') S.showGuides = false;
+} catch (e) {}
+
+// Load alignment helper preferences from localStorage
+try {
+    const raw = JSON.parse(localStorage.getItem('schemeAlignPrefs') || 'null');
+    if (raw && typeof raw === 'object') {
+        if (raw.enabled === false) S.alignEnabled = false;
+        if (raw.alignX === false) S.alignX = false;
+        if (raw.alignY === false) S.alignY = false;
+        if (raw.showAngles === false) S.showAngles = false;
+    }
 } catch (e) {}
 
 // Load persisted route order from localStorage
@@ -1348,6 +1367,90 @@ function slug() {
 
 }
 
+function currentSchemeLabel() {
+    if (S.mode === 'thermometer') {
+        const route = findRouteByKey(S.thermoKey);
+        return route ? `Thermometer: ${route.name}` : 'Thermometer';
+    }
+    const names = [...(S.checked || [])].map((key) => {
+        const route = findRouteByKey(key);
+        return route ? route.name : key;
+    });
+    const kind = S.mode === 'metro' ? 'Metro' : 'Geographic';
+    return `${kind}: ${names.length ? names.join(', ') : 'no routes'}`;
+}
+
+function exportEditorWork() {
+    switchSchemeEdits();
+    const payload = buildEditorWork({
+        schemeKey: currentSchemeEditsKey(),
+        mode: S.mode,
+        label: currentSchemeLabel(),
+        markers: S.editedMarkers,
+        anchorStopId: S.anchorStopId,
+        geometryEdits: S.geometryEdits,
+        nodeOrders: S.nodeOrders,
+        chainBorders: S.chainBorders,
+        manual: S.manual,
+    });
+    const filename = `editor-work-${slug()}.json`;
+    downloadBlob(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), filename);
+    setStatus(`Editor work exported as ${filename}.`);
+}
+
+async function importEditorWorkFile(file) {
+    if (!file) return;
+    let raw;
+    try {
+        raw = JSON.parse(await file.text());
+    } catch (e) {
+        setStatus('Import failed: the file is not valid JSON.', true);
+        return;
+    }
+    let parsed;
+    try {
+        parsed = parseEditorWork(raw);
+    } catch (e) {
+        setStatus(`Import failed: ${e.message}`, true);
+        return;
+    }
+    switchSchemeEdits();
+    const currentKey = currentSchemeEditsKey();
+    const keyMatch = !parsed.schemeKey || parsed.schemeKey === currentKey;
+    const changes = collectEditorChanges();
+    const notes = [];
+    if (!keyMatch) {
+        notes.push(`This file was exported for another scheme (${parsed.schemeLabel || 'unknown scheme'}).`);
+    }
+    if (changes.length) {
+        notes.push(`The current scheme has ${changes.length} editor change${changes.length === 1 ? '' : 's'}.`);
+    }
+    if (notes.length && typeof window !== 'undefined' && typeof window.confirm === 'function') {
+        const ok = window.confirm(`${notes.join(' ')} Replace the current editor work with the imported file?`);
+        if (!ok) {
+            setStatus('Import cancelled.');
+            return;
+        }
+    }
+    pushEditHistory();
+    const edits = parsed.edits || {};
+    S.editedMarkers = JSON.parse(JSON.stringify(edits.markers || {}));
+    S.geometryEdits = sanitizeGeometryEdits(edits.geometryEdits);
+    S.editorGeometryMeta = null;
+    S.anchorStopId = edits.anchorStopId || null;
+    S.nodeOrders = JSON.parse(JSON.stringify(edits.nodeOrders || {}));
+    S.chainBorders = edits.chainBorders ? { ...edits.chainBorders } : null;
+    S.manual = JSON.parse(JSON.stringify(edits.manual || {}));
+    S.selectedStop = null;
+    S.selectedRouteMarker = null;
+    S.selectedWaypoints = [];
+    S.activeChain = null;
+    saveCurrentEdits();
+    saveNodeOrders();
+    render();
+    setStatus(`Editor work imported from ${file.name || 'file'}. Use Undo to go back.`);
+}
+
 function markerSlotsByStop(edits = S.editedMarkers) {
     const out = {};
     for (const [stopKey, edit] of Object.entries(edits || {})) {
@@ -1602,6 +1705,17 @@ function toggleManual(key, patch) {
 
 }
 
+function saveAlignPrefs() {
+    try {
+        localStorage.setItem('schemeAlignPrefs', JSON.stringify({
+            enabled: S.alignEnabled !== false,
+            alignX: S.alignX !== false,
+            alignY: S.alignY !== false,
+            showAngles: S.showAngles !== false,
+        }));
+    } catch (err) { /* noop */ }
+}
+
 function wireEvents() {
 
     const controls = document.getElementById('schemeControls');
@@ -1610,6 +1724,7 @@ function wireEvents() {
 
     const editorControls = document.getElementById('schemeEditorControls');
     let markerRotationPushed = false;
+    let routeMarkerRotationPushed = false;
     let labelRotationPushed = false;
     let labelDxPushed = false;
     let labelDyPushed = false;
@@ -1638,6 +1753,8 @@ function wireEvents() {
         else if (t.id === 'schemeEditorDownloadSvg') downloadSvg();
 
         else if (t.id === 'schemeEditorDownloadPng') downloadPng();
+        else if (t.id === 'schemeEditorExportWorkBtn') exportEditorWork();
+        else if (t.id === 'schemeEditorImportWorkBtn') document.getElementById('schemeEditorImportWorkInput')?.click();
 
         else if (t.closest?.('#schemeEditorEditGroupsBtn')) openEditGroupsModal();
 
@@ -1660,8 +1777,15 @@ function wireEvents() {
 
         const t = e.target;
 
-        if (t.id === 'markerShapeSelect') updateSelectedEdit({ shape: t.value === 'default' ? null : t.value });
+        if (t.id === 'schemeEditorImportWorkInput') {
+            const file = t.files && t.files[0];
+            t.value = '';
+            void importEditorWorkFile(file);
+        }
+        else if (t.id === 'markerShapeSelect') updateSelectedEdit({ shape: t.value === 'default' ? null : t.value });
 
+        else if (t.id === 'routeMarkerSelect') { S.selectedRouteMarker = t.value || null; syncEditUi(); }
+        else if (t.id === 'routeMarkerRotationSlider') { routeMarkerRotationPushed = false; }
         else if (t.id === 'markerRotationSlider') { markerRotationPushed = false; }
         else if (t.id === 'editorLabelRotation') { labelRotationPushed = false; }
         else if (t.id === 'editorLabelSide') {
@@ -1709,6 +1833,29 @@ function wireEvents() {
                 if (root) clearDragGuides(root);
             }
         }
+        else if (t.id === 'schemeAlignEnabled') {
+            S.alignEnabled = !!t.checked;
+            saveAlignPrefs();
+            syncEditUi();
+        }
+        else if (t.id === 'schemeAlignX') {
+            S.alignX = !!t.checked;
+            saveAlignPrefs();
+            syncEditUi();
+        }
+        else if (t.id === 'schemeAlignY') {
+            S.alignY = !!t.checked;
+            saveAlignPrefs();
+            syncEditUi();
+        }
+        else if (t.id === 'schemeShowAngles') {
+            S.showAngles = !!t.checked;
+            saveAlignPrefs();
+            const root = document.querySelector('#schemeEditCanvas svg');
+            if (root && !S.showAngles) {
+                for (const g of root.querySelectorAll('.scheme-drag-angles')) g.remove();
+            }
+        }
 
         else if (t.id === 'schemeChainStart' || t.id === 'schemeChainEnd') {
             const startSel = document.getElementById('schemeChainStart');
@@ -1724,6 +1871,7 @@ function wireEvents() {
 
     editorControls?.addEventListener('pointerdown', (e) => {
         if (e.target?.id === 'markerRotationSlider') markerRotationPushed = false;
+        if (e.target?.id === 'routeMarkerRotationSlider') routeMarkerRotationPushed = false;
         if (e.target?.id === 'editorLabelRotation') labelRotationPushed = false;
         if (e.target?.id === 'editorLabelDx') labelDxPushed = false;
         if (e.target?.id === 'editorLabelDy') labelDyPushed = false;
@@ -1731,6 +1879,7 @@ function wireEvents() {
 
     editorControls?.addEventListener('keydown', (e) => {
         if (e.target?.id === 'markerRotationSlider' && !e.repeat) markerRotationPushed = false;
+        if (e.target?.id === 'routeMarkerRotationSlider' && !e.repeat) routeMarkerRotationPushed = false;
         if (e.target?.id === 'editorLabelRotation' && !e.repeat) labelRotationPushed = false;
         if (e.target?.id === 'editorLabelDx' && !e.repeat) labelDxPushed = false;
         if (e.target?.id === 'editorLabelDy' && !e.repeat) labelDyPushed = false;
@@ -1769,6 +1918,25 @@ function wireEvents() {
             if (isX) { if (!labelDxPushed) { pushEditHistory(); labelDxPushed = true; } }
             else if (!labelDyPushed) { pushEditHistory(); labelDyPushed = true; }
             updateSelectedEdit({ labelDx, labelDy }, { history: false });
+            return;
+        }
+        if (t?.id === 'routeMarkerRotationSlider') {
+            const key = S.selectedStop;
+            const rid = S.selectedRouteMarker;
+            if (!key || !rid) return;
+            const value = ((Math.round((Number(t.value) || 0) / 15) * 15) % 360 + 360) % 360;
+            const valEl = document.getElementById('routeMarkerRotationVal');
+            if (valEl) valEl.textContent = `${value}°`;
+            const noteEl = document.getElementById('routeMarkerRotationNote');
+            if (noteEl) noteEl.textContent = value ? `Custom ${value}° for route ${rid}` : `Default 0° for route ${rid}`;
+            if (!routeMarkerRotationPushed) {
+                pushEditHistory();
+                routeMarkerRotationPushed = true;
+            }
+            const cur = (S.editedMarkers || {})[key] || {};
+            const map = { ...(cur.markerRotations || {}) };
+            if (value) map[rid] = value; else delete map[rid];
+            updateSelectedEdit({ markerRotations: Object.keys(map).length ? map : null }, { history: false });
             return;
         }
         if (t?.id === 'editorLabelRotation') {
@@ -2329,6 +2497,8 @@ function wireEvents() {
             const p = svgPointFromEvent(editorCanvas, e);
             if (!p) return;
             const rootNow = editorSvg();
+            const markerShape = e.target.closest?.('.metro-stop-dot, .metro-stop-triangle, .metro-stop-square, .metro-stop-small-shape');
+            const selectedShape = markerShape && el.contains(markerShape) ? routeMarkerSelection(markerShape) : null;
             // Shift+click waypoints selects several for one delete action.
             if (e.shiftKey && rootNow && markerIsWaypoint(rootNow, key)) {
                 const list = Array.isArray(S.selectedWaypoints) ? [...S.selectedWaypoints] : [];
@@ -2353,9 +2523,8 @@ function wireEvents() {
             }
             // In an already selected stop group, dragging one route marker
             // moves that marker between slots; the capsule body still moves the stop.
-            const markerShape = e.target.closest?.('.metro-stop-dot, .metro-stop-triangle, .metro-stop-square, .metro-stop-small-shape');
             if (S.reorderMarkersMode && markerShape && el.contains(markerShape)) {
-                if (S.selectedStop !== key) selectSchemeStop(key);
+                selectSchemeStop(key, selectedShape);
                 const routeId = markerShape.getAttribute('data-route-id') || '';
                 const layout = routeId ? metroMarkerLayout(el) : null;
                 const slot = layout && layout.slots ? layout.slots[routeId] : null;
@@ -2378,11 +2547,11 @@ function wireEvents() {
             }
             if (S.anchorStopId === key) {
                 // The anchor stays fixed; a click selects it but never drags it.
-                selectSchemeStop(key);
+                selectSchemeStop(key, selectedShape);
                 e.preventDefault(); e.stopPropagation();
                 return;
             }
-            selectSchemeStop(key);
+            selectSchemeStop(key, selectedShape);
             const root = editorSvg();
             if (!root) return;
             const positions = [];
@@ -2411,10 +2580,21 @@ function wireEvents() {
                     .filter((pts) => pts.length >= 2)
                     .map((pts) => pts.map((q) => ({ x: q.x, y: q.y })))
                 : [];
+            const movedKeySet = new Set(groupKeys.map((m) => String(m.key)));
+            const alignPoints = markerCurrentPositions(root)
+                .filter((m) => !movedKeySet.has(String(m.key)))
+                .map((m) => ({ x: m.x, y: m.y }));
+            const alignSegments = [...root.querySelectorAll('polyline.metro-edge')]
+                .filter((edgeEl) => !movedKeySet.has(String(edgeEl.getAttribute('data-from') || ''))
+                    && !movedKeySet.has(String(edgeEl.getAttribute('data-to') || '')))
+                .map((edgeEl) => editorPolylinePoints(edgeEl))
+                .filter((pts) => pts.length >= 2)
+                .map((pts) => pts.map((q) => ({ x: q.x, y: q.y })));
+            const alignTargets = alignmentTargets(alignPoints, alignSegments);
             stopDrag = {
                 pointerId: e.pointerId,
                 key, el, base: draggedBase, start: p,
-                isWaypoint: isWaypointDrag, snapPoints, snapSegments,
+                isWaypoint: isWaypointDrag, snapPoints, snapSegments, alignTargets,
                 group: groupKeys.map((m) => {
                     const cur = (S.editedMarkers || {})[m.key] || {};
                     return { key: m.key, prevDx: Number(cur.dx) || 0, prevDy: Number(cur.dy) || 0 };
@@ -2510,15 +2690,31 @@ function wireEvents() {
             const pointerDy = p.y - stopDrag.start.y;
             if (Math.hypot(pointerDx, pointerDy) > 2) stopDrag.moved = true;
             if (!stopDrag.moved) return;
+            const rawX = stopDrag.base.x + stopDrag.prevDx + pointerDx;
+            const rawY = stopDrag.base.y + stopDrag.prevDy + pointerDy;
+            const alignOn = S.alignEnabled !== false && !e.altKey;
+            const alignOpts = {
+                targets: stopDrag.alignTargets || [],
+                threshold: 6,
+                alignX: S.alignX !== false,
+                alignY: S.alignY !== false,
+            };
             let targetDx;
             let targetDy;
+            let align = null;
             if (stopDrag.isWaypoint && !e.altKey) {
                 const snappedPoint = snapGeometryPoint(
-                    { x: stopDrag.base.x + stopDrag.prevDx + pointerDx, y: stopDrag.base.y + stopDrag.prevDy + pointerDy },
+                    { x: rawX, y: rawY },
                     { gridStep: 8, points: stopDrag.snapPoints, segments: stopDrag.snapSegments, threshold: 12 }
                 );
-                targetDx = snappedPoint.x - stopDrag.base.x;
-                targetDy = snappedPoint.y - stopDrag.base.y;
+                let px = snappedPoint.x, py = snappedPoint.y;
+                if (alignOn && snappedPoint.snap === 'grid') {
+                    align = snapAxisAlignment({ x: rawX, y: rawY }, alignOpts);
+                    if (align.snappedX) px = align.x;
+                    if (align.snappedY) py = align.y;
+                }
+                targetDx = px - stopDrag.base.x;
+                targetDy = py - stopDrag.base.y;
             } else if (stopDrag.isWaypoint) {
                 targetDx = stopDrag.prevDx + pointerDx;
                 targetDy = stopDrag.prevDy + pointerDy;
@@ -2526,11 +2722,27 @@ function wireEvents() {
                 const snapped = snapMarkerDelta(stopDrag.base.x, stopDrag.base.y, stopDrag.prevDx + pointerDx, stopDrag.prevDy + pointerDy);
                 targetDx = snapped.dx;
                 targetDy = snapped.dy;
+                if (alignOn) {
+                    align = snapAxisAlignment({ x: rawX, y: rawY }, alignOpts);
+                    if (align.snappedX) targetDx = align.x - stopDrag.base.x;
+                    if (align.snappedY) targetDy = align.y - stopDrag.base.y;
+                }
             }
             const moveDx = targetDx - stopDrag.prevDx;
             const moveDy = targetDy - stopDrag.prevDy;
-            if (moveDx === stopDrag.moveDx && moveDy === stopDrag.moveDy) return;
             const root = editorSvg();
+            const aligned = !!(align && (align.snappedX || align.snappedY));
+            if (root) {
+                if (aligned) {
+                    renderAlignmentGuides(root, {
+                        x: align.snappedX ? align.targetX : null,
+                        y: align.snappedY ? align.targetY : null,
+                    });
+                } else {
+                    clearAlignmentGuides(root);
+                }
+            }
+            if (moveDx === stopDrag.moveDx && moveDy === stopDrag.moveDy) return;
             if (root) {
                 for (const g of stopDrag.group) {
                     const fromDx = g.prevDx + stopDrag.moveDx;
@@ -2540,6 +2752,11 @@ function wireEvents() {
                     if (fromDx !== toDx || fromDy !== toDy) {
                         shiftStopLive(root, g.key, fromDx, fromDy, toDx, toDy);
                     }
+                }
+                if (S.showGuides !== false && S.showAngles !== false) {
+                    updateDragGuideAngles(root);
+                } else {
+                    for (const g of root.querySelectorAll('.scheme-drag-angles')) g.remove();
                 }
             }
             stopDrag.moveDx = moveDx;
@@ -2806,6 +3023,7 @@ function switchSchemeEdits() {
     S.anchorStopId = stored.anchorStopId || null;
 
     S.selectedStop = null;
+    S.selectedRouteMarker = null;
     S.editHistory = { undo: [], redo: [] };
     S.editorView = null;
     const orderEntry = readSchemeNodeOrderEntry(key);
@@ -2864,6 +3082,7 @@ function pushEditHistory() {
 function restoreEditSnapshot(snap) {
     S.editedMarkers = sanitizeMarkerEdits(snap && snap.editedMarkers ? JSON.parse(JSON.stringify(snap.editedMarkers)) : {});
     S.selectedStop = snap && snap.selectedStop ? snap.selectedStop : null;
+    S.selectedRouteMarker = null;
     if (snap && snap.manual && typeof snap.manual === 'object') {
         S.manual = JSON.parse(JSON.stringify(snap.manual));
     }
@@ -2922,8 +3141,57 @@ function selectedWaypointIds() {
     return ids;
 }
 
-function selectSchemeStop(key) {
-    S.selectedStop = key || null;
+function routeMarkerSelection(shape) {
+    if (!shape) return null;
+    const kind = routeMarkerShapeKind(shape);
+    const routeId = shape.getAttribute?.('data-route-id') || '';
+    return kind && routeId ? { routeId, kind } : null;
+}
+
+function rotatableRouteMarkers(root, key) {
+    if (!root || typeof root.querySelectorAll !== 'function' || !key) return [];
+    let marker = null;
+    for (const el of root.querySelectorAll('.scheme-stop, .metro-stop')) {
+        if (String(el.getAttribute('data-stop-id') || el.getAttribute('data-node-key') || '') === String(key)) {
+            marker = el;
+            break;
+        }
+    }
+    if (!marker || typeof marker.querySelectorAll !== 'function') return [];
+    const out = [];
+    const seen = new Set();
+    for (const shape of marker.querySelectorAll('[data-route-id]')) {
+        const sel = routeMarkerSelection(shape);
+        if (!sel || seen.has(sel.routeId)) continue;
+        seen.add(sel.routeId);
+        out.push(sel);
+    }
+    return out;
+}
+
+function paintSelectedRouteMarker(root) {
+    if (!root || typeof root.querySelectorAll !== 'function') return;
+    for (const el of root.querySelectorAll('.edit-route-selected')) el.classList.remove('edit-route-selected');
+    const key = S.selectedStop;
+    const rid = S.selectedRouteMarker;
+    if (!key || !rid) return;
+    for (const el of root.querySelectorAll('.scheme-stop, .metro-stop')) {
+        if (String(el.getAttribute('data-stop-id') || el.getAttribute('data-node-key') || '') !== String(key)) continue;
+        if (typeof el.querySelectorAll !== 'function') continue;
+        for (const shape of el.querySelectorAll('[data-route-id]')) {
+            if (shape.getAttribute('data-route-id') === String(rid) && routeMarkerSelection(shape)) {
+                shape.classList.add('edit-route-selected');
+            }
+        }
+    }
+}
+
+function selectSchemeStop(key, routeMarker) {
+    const next = key || null;
+    const changed = String(next ?? '') !== String(S.selectedStop ?? '');
+    S.selectedStop = next;
+    if (!next || changed || routeMarker === null) S.selectedRouteMarker = null;
+    if (next && routeMarker && routeMarker.routeId) S.selectedRouteMarker = routeMarker.routeId;
     const root = document.querySelector('#schemeEditCanvas svg');
     if (!key) {
         S.selectedWaypoints = [];
@@ -2999,6 +3267,7 @@ function resetAllEdits() {
     S.editedMarkers = {};
     S.manual = {};
     S.selectedWaypoints = [];
+    S.selectedRouteMarker = null;
     if (hasOrders) { S.nodeOrders = {}; saveNodeOrders(); }
     if (hasGeometry) { S.geometryEdits = emptyGeometryEdits(); S.editorGeometryMeta = null; }
     saveCurrentEdits();
@@ -3025,6 +3294,10 @@ function collectEditorChanges() {
         if (edit.rotation != null) parts.push(`rotation ${edit.rotation}°`);
         if (edit.labelDx || edit.labelDy) parts.push(`label nudge ${Math.round(Number(edit.labelDx) || 0)}, ${Math.round(Number(edit.labelDy) || 0)} px`);
         if (edit.markerSlots && Object.keys(edit.markerSlots).length) parts.push('marker order');
+        if (edit.markerRotations && Object.keys(edit.markerRotations).length) {
+            parts.push('marker rotation ' + Object.entries(edit.markerRotations)
+                .map(([rid, deg]) => `${rid} ${Math.round(Number(deg) || 0)}°`).join(', '));
+        }
         changes.push({
             kind: 'marker', key,
             label: isWp ? `Waypoint ${shortId(key)}` : `Stop ${nameOf(key)}`,
@@ -3304,8 +3577,17 @@ function syncEditUi() {
     }
     renderChangesList();
     paintWaypointMultiSelection(root);
+    paintSelectedRouteMarker(root);
     const guidesToggle = document.getElementById('schemeShowGuides');
     if (guidesToggle) guidesToggle.checked = S.showGuides !== false;
+    const alignToggle = document.getElementById('schemeAlignEnabled');
+    if (alignToggle) alignToggle.checked = S.alignEnabled !== false;
+    const alignXToggle = document.getElementById('schemeAlignX');
+    const alignYToggle = document.getElementById('schemeAlignY');
+    if (alignXToggle) { alignXToggle.checked = S.alignX !== false; alignXToggle.disabled = S.alignEnabled === false; }
+    if (alignYToggle) { alignYToggle.checked = S.alignY !== false; alignYToggle.disabled = S.alignEnabled === false; }
+    const anglesToggle = document.getElementById('schemeShowAngles');
+    if (anglesToggle) anglesToggle.checked = S.showAngles !== false;
     const anchorEl = document.getElementById('schemeAnchorStatus');
     if (anchorEl) {
         anchorEl.textContent = S.anchorStopId
@@ -3328,12 +3610,8 @@ function syncEditUi() {
     if (selInfo) selInfo.textContent = markerDisplayName(root, key) || String(key);
     const shapeSelect = document.getElementById('markerShapeSelect');
     const shapeRow = document.getElementById('schemeEditShapeRow');
-    const shapeSupported = !markerIsMetro(root, key) && !markerIsWaypoint(root, key);
-    if (shapeRow) shapeRow.style.display = shapeSupported ? '' : 'none';
-    if (shapeSelect) {
-        shapeSelect.disabled = !shapeSupported;
-        shapeSelect.value = edit && edit.shape ? edit.shape : 'default';
-    }
+    if (shapeRow) shapeRow.style.display = '';
+    if (shapeSelect) shapeSelect.value = edit && edit.shape ? edit.shape : 'default';
     const rotSlider = document.getElementById('markerRotationSlider');
     const rotVal = document.getElementById('markerRotationVal');
     const rotNote = document.getElementById('markerRotationNote');
@@ -3343,6 +3621,33 @@ function syncEditUi() {
     if (rotSlider) rotSlider.value = String(rotValue);
     if (rotVal) rotVal.textContent = `${rotValue}°`;
     if (rotNote) rotNote.textContent = customRot ? `Custom ${rotValue}° · global ${globalRot}°` : `Global ${globalRot}°`;
+    const routeMarkers = rotatableRouteMarkers(root, key);
+    const routeIds = new Set(routeMarkers.map((m) => m.routeId));
+    if (S.selectedRouteMarker && !routeIds.has(S.selectedRouteMarker)) S.selectedRouteMarker = null;
+    const routeMarkerRow = document.getElementById('schemeEditRouteMarkerRow');
+    const routeMarkerSelect = document.getElementById('routeMarkerSelect');
+    const routeMarkerSlider = document.getElementById('routeMarkerRotationSlider');
+    const routeMarkerVal = document.getElementById('routeMarkerRotationVal');
+    const routeMarkerNote = document.getElementById('routeMarkerRotationNote');
+    if (routeMarkerRow) routeMarkerRow.style.display = routeMarkers.length ? 'flex' : 'none';
+    if (routeMarkerSelect) {
+        const options = ['<option value="">Select a triangle or square marker</option>']
+            .concat(routeMarkers.map((m) => `<option value="${esc(m.routeId)}">${esc(m.routeId)} (${m.kind})</option>`)).join('');
+        if (routeMarkerSelect.innerHTML !== options) routeMarkerSelect.innerHTML = options;
+        routeMarkerSelect.value = S.selectedRouteMarker || '';
+    }
+    const routeRot = S.selectedRouteMarker && edit && edit.markerRotations ? edit.markerRotations[S.selectedRouteMarker] : null;
+    const routeRotValue = routeRot != null && Number.isFinite(Number(routeRot)) ? ((Math.round(Number(routeRot) / 15) * 15) % 360 + 360) % 360 : 0;
+    if (routeMarkerSlider) {
+        routeMarkerSlider.disabled = !S.selectedRouteMarker;
+        routeMarkerSlider.value = String(routeRotValue);
+    }
+    if (routeMarkerVal) routeMarkerVal.textContent = S.selectedRouteMarker ? `${routeRotValue}°` : '—';
+    if (routeMarkerNote) {
+        routeMarkerNote.textContent = !S.selectedRouteMarker
+            ? 'Select a triangle or square route marker to rotate it.'
+            : (routeRotValue ? `Custom ${routeRotValue}° for route ${S.selectedRouteMarker}` : `Default 0° for route ${S.selectedRouteMarker}`);
+    }
     const manual = (S.manual && S.manual[key]) || {};
     const labelSideEl = document.getElementById('editorLabelSide');
     if (labelSideEl) {

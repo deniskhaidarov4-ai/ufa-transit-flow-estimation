@@ -651,6 +651,11 @@
                                     <button type="button" class="scenario-btn is-primary" id="schemeEditorDownloadSvg">Download .svg</button>
                                     <button type="button" class="scenario-btn" id="schemeEditorDownloadPng">Download .png</button>
                                 </div>
+                                <div class="scheme-edit-row">
+                                    <button type="button" class="scenario-btn" id="schemeEditorExportWorkBtn" title="Download this scheme's editor work as a JSON file to continue later or on another device">Export work</button>
+                                    <button type="button" class="scenario-btn" id="schemeEditorImportWorkBtn" title="Load editor work from a JSON file into the current scheme">Import work</button>
+                                    <input type="file" id="schemeEditorImportWorkInput" accept=".json,application/json" style="display:none;">
+                                </div>
                                 <div id="schemeEditorEditGroupRow" class="scheme-field" style="display:none;">
                                     <button type="button" class="scenario-btn" id="schemeEditorEditGroupsBtn">Edit groups</button>
                                 </div>
@@ -671,12 +676,22 @@
                                 <label class="scheme-note" style="display:flex; align-items:center; gap:6px; cursor:pointer;">
                                     <input type="checkbox" id="schemeShowGuides" checked> Show guidelines of previous segments while moving a stop
                                 </label>
+                                <label class="scheme-note" style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                                    <input type="checkbox" id="schemeAlignEnabled" checked> Snap to alignment axes while dragging
+                                </label>
+                                <div class="scheme-note" style="display:flex; flex-wrap:wrap; gap:10px; padding-left:18px;">
+                                    <label style="display:flex; align-items:center; gap:4px; cursor:pointer;"><input type="checkbox" id="schemeAlignX" checked> Vertical axis (same X)</label>
+                                    <label style="display:flex; align-items:center; gap:4px; cursor:pointer;"><input type="checkbox" id="schemeAlignY" checked> Horizontal axis (same Y)</label>
+                                </div>
+                                <label class="scheme-note" style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                                    <input type="checkbox" id="schemeShowAngles" checked> Show angle between blue guidelines and colored lines
+                                </label>
                                 <div id="schemeEditSelectionText" class="scheme-note">Click a stop on the canvas to select it.</div>
                                 <div id="schemeEditMarkerFields" style="display:none; flex-direction:column; gap:6px;">
                                     <div id="schemeEditShapeRow" class="scheme-field"><span class="scheme-field-label">Marker shape</span>
                                         <select id="markerShapeSelect" aria-label="Marker shape">
                                             <option value="default">Default</option>
-                                            <option value="dot">Dot</option>
+                                            <option value="dot">Circle</option>
                                             <option value="square">Square</option>
                                             <option value="triangle">Triangle</option>
                                         </select>
@@ -684,6 +699,13 @@
                                     <div class="scheme-field"><span class="scheme-field-label">Marker rotation: <span id="markerRotationVal">60°</span></span>
                                         <input type="range" id="markerRotationSlider" min="0" max="345" step="15" value="60" aria-label="Marker rotation">
                                         <div id="markerRotationNote" class="scheme-note">Global rotation</div>
+                                    </div>
+                                    <div id="schemeEditRouteMarkerRow" class="scheme-field" style="display:none; flex-direction:column; gap:6px;">
+                                        <span class="scheme-field-label">Individual route marker</span>
+                                        <select id="routeMarkerSelect" aria-label="Individual route marker"></select>
+                                        <span class="scheme-field-label">Route marker rotation: <span id="routeMarkerRotationVal">—</span></span>
+                                        <input type="range" id="routeMarkerRotationSlider" min="0" max="345" step="15" value="0" aria-label="Route marker rotation" disabled>
+                                        <div id="routeMarkerRotationNote" class="scheme-note">Select a triangle or square route marker to rotate it.</div>
                                     </div>
                                     <div class="scheme-field"><span class="scheme-field-label">Label position</span>
                                         <select id="editorLabelSide" aria-label="Label position">
@@ -729,7 +751,7 @@
                                         <div id="schemeChainSavedList" class="scheme-chain-saved-list"></div>
                                     </div>
                                 </div>
-                                <div class="scheme-note">Drag a stop to move it on an 8 px grid. Ctrl+click a stop to set an anchor. Drag another stop to move only the stops between it and the anchor; the anchor stays fixed. Ctrl+click the anchor again to clear it. Route lines, labels and pills follow the stops. Turn on Reorder route markers mode to drag one route marker between slots in a stop group; use Restore equidistant markers to reset the slots. Waypoints appear as blue highlighted handles in the editor only; drag one to bend the geometry connected to it. Waypoint drags snap to the grid, to nearby stops and waypoints, and to nearby lines; hold Alt to turn snapping off. Shift+click waypoints to select several, then Delete waypoint removes them all. Select a waypoint and use Delete waypoint to remove a bend or spur; turn on Waypoint addition mode and click a segment to add one shared waypoint for all routes. Turn on Move segment mode and drag a line to move all its waypoints together. Use the Changes list to revert one edit at a time. Press Ctrl+Z to undo and Ctrl+Shift+Z (or Ctrl+Y) to redo; these shortcuts are off while typing in an input. These geometry edits stay in the editor and its download; they are not part of the stored scheme or other views.</div>
+                                <div class="scheme-note">Drag a stop to move it on an 8 px grid. Ctrl+click a stop to set an anchor. Drag another stop to move only the stops between it and the anchor; the anchor stays fixed. Ctrl+click the anchor again to clear it. Route lines, labels and pills follow the stops. While dragging, a marker or waypoint snaps to the vertical or horizontal axis of other markers, waypoints, line points and segment midpoints, and blue axis guides show the match. Hold Alt to skip snapping. Blue dashed guidelines show the previous segments; their angle to the new colored lines is shown near the moved point. Click a triangle or square route marker, or pick it in Individual route marker, to rotate only that marker; Marker rotation turns the whole stop group. Turn on Reorder route markers mode to drag one route marker between slots in a stop group; use Restore equidistant markers to reset the slots. Waypoints appear as blue highlighted handles in the editor only; drag one to bend the geometry connected to it. Waypoint drags snap to the grid, to nearby stops and waypoints, and to nearby lines; hold Alt to turn snapping off. Shift+click waypoints to select several, then Delete waypoint removes them all. Select a waypoint and use Delete waypoint to remove a bend or spur; turn on Waypoint addition mode and click a segment to add one shared waypoint for all routes. Turn on Move segment mode and drag a line to move all its waypoints together. Use the Changes list to revert one edit at a time. Press Ctrl+Z to undo and Ctrl+Shift+Z (or Ctrl+Y) to redo; these shortcuts are off while typing in an input. Use Export work to save this scheme's editor work as a JSON file, and Import work to load it later or on another device into the same scheme. These geometry edits stay in the editor and its download; they are not part of the stored scheme or other views.</div>
                                 <div id="schemeEditorStatus" class="scheme-note"></div>
                             </aside>
                             <div class="scheme-editor-stage">

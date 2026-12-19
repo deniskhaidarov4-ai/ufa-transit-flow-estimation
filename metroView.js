@@ -570,16 +570,46 @@ export function renderMetro(container, geojson, options = {}) {
     return `M ${ap.toFixed(2)} 0 L ${(-bs).toFixed(2)} ${(-half).toFixed(2)} L ${(-bs).toFixed(2)} ${half.toFixed(2)} Z`;
   };
 
-  // Precompute capsule layouts. Plain markers that overlap a capsule body get
-  // a dark outline so they stay visible on top of the white capsule.
+  // Precompute capsule and waypoint layouts. Plain markers that overlap a
+  // capsule body get a dark outline so they stay visible on top of it.
   const marks = options.showMarks || {};
   const capsuleLayouts = new Map();
+  const waypointLayouts = new Map();
+  const sortByOffset = (list, offMap, ax, ay) => {
+    if (!offMap) return list;
+    return list.sort((a, b) => {
+      const oa = offMap.get(a.rid), ob = offMap.get(b.rid);
+      return (oa ? oa.x * ax + oa.y * ay : 0) - (ob ? ob.x * ax + ob.y * ay : 0);
+    });
+  };
+  const slotsFor = (list, id) => {
+    const slotMap = nodeSlotIndices.get(id);
+    return list.map((it, i) => {
+      const s = slotMap && slotMap.has(it.rid) ? Number(slotMap.get(it.rid)) : i;
+      return Number.isFinite(s) ? Math.round(s) : i;
+    });
+  };
   for (const pt of sortedPoints) {
     const p = pt.properties || {};
-    if (p.waypoint) continue;
     const id = String(p.station_id || p.id || '');
     const coord = project(pt.geometry.coordinates[0], pt.geometry.coordinates[1]);
     const items = stopDotItems(p, id);
+    const axis = nodeNormals.get(id);
+    const lineInfo = stopLineAngles.get(id);
+    const baseAngle = lineInfo ? lineInfo.angle : 0;
+    const rot = axis ? Math.atan2(axis.ny, axis.nx) : baseAngle + Math.PI / 2;
+    const ax = Math.cos(rot), ay = Math.sin(rot);
+    const offMap = stopRouteOffsets.get(id);
+    sortByOffset(items, offMap, ax, ay);
+    const slots = slotsFor(items, id);
+    if (p.waypoint) {
+      const xs = items.map((it, i) => {
+        const o = offMap ? offMap.get(it.rid) : null;
+        return o ? o.x * ax + o.y * ay : (slots[i] - (items.length - 1) / 2) * slotSpacingPx;
+      });
+      waypointLayouts.set(pt, { items, rot, xs, slots, count: items.length });
+      continue;
+    }
     const routeEnd = items.some((it) => isEndForRoute(p, it.rid));
     const isEndCapsule = ((p.isEnd || p.terminal) || routeEnd) && !!marks.ends;
     if (!(isTopoNode(items, id) || isEndCapsule)) continue;
@@ -587,49 +617,37 @@ export function renderMetro(container, geojson, options = {}) {
     const th = 2 * (pad + dotR);
     const hh = th / 2;
     const endShape = isEndCapsule;
-    const axis = nodeNormals.get(id);
-    const lineInfo = stopLineAngles.get(id);
-    const baseAngle = lineInfo ? lineInfo.angle : 0;
-    const rot = axis ? Math.atan2(axis.ny, axis.nx) : baseAngle + Math.PI / 2;
-    const ax = Math.cos(rot), ay = Math.sin(rot);
-    const offMap = stopRouteOffsets.get(id);
-    if (offMap) {
-      items.sort((a, b) => {
-        const oa = offMap.get(a.rid), ob = offMap.get(b.rid);
-        const sa = oa ? oa.x * ax + oa.y * ay : 0;
-        const sb = ob ? ob.x * ax + ob.y * ay : 0;
-        if (Math.abs(sa - sb) > 1e-6) return sa - sb;
-        return 0;
-      });
-    }
     const xs = items.map((it) => {
       const o = offMap ? offMap.get(it.rid) : null;
       return o ? (o.x * ax + o.y * ay) : 0;
-    });
-    const slotMap = nodeSlotIndices.get(id);
-    const slots = items.map((it, i) => {
-      const s = slotMap && slotMap.has(it.rid) ? Number(slotMap.get(it.rid)) : i;
-      return Number.isFinite(s) ? Math.round(s) : i;
     });
     const minX = xs.length ? Math.min(...xs) : 0;
     const maxX = xs.length ? Math.max(...xs) : 0;
     const len = Math.max(th, (maxX - minX) + 2 * (dotR + pad));
     const centerX = (minX + maxX) / 2;
     const hw = Math.max(Math.abs(minX), Math.abs(maxX)) + dotR + pad;
+    const rx = endShape ? 2.2 : hh;
     capsuleLayouts.set(pt, {
-      coord, items, dotR, th, hh, endShape, rot, xs, slots, len, centerX, hw,
+      coord, items, dotR, th, hh, endShape, rot, rx, xs, slots, len, centerX, hw,
       cos: ax, sin: ay, minLocalX: centerX - len / 2, maxLocalX: centerX + len / 2,
     });
   }
   const capsuleFootprints = [...capsuleLayouts.values()];
+  // Distance from a point to the rounded capsule body. Plain markers get an
+  // outline only when their own shape really overlaps the capsule, never just
+  // because they sit near a straight bounding-box corner.
   const overlapsCapsule = (x, y, radius) => {
     for (const cap of capsuleFootprints) {
       const dx = x - cap.coord.x, dy = y - cap.coord.y;
       const lx = dx * cap.cos + dy * cap.sin;
       const ly = -dx * cap.sin + dy * cap.cos;
-      const cx = Math.max(cap.minLocalX, Math.min(cap.maxLocalX, lx));
-      const cy = Math.max(-cap.hh, Math.min(cap.hh, ly));
-      if (Math.hypot(lx - cx, ly - cy) < radius) return true;
+      const halfW = (cap.maxLocalX - cap.minLocalX) / 2;
+      const midX = (cap.minLocalX + cap.maxLocalX) / 2;
+      const r = Math.min(cap.rx, halfW, cap.hh);
+      const qx = Math.abs(lx - midX) - (halfW - r);
+      const qy = Math.abs(ly) - (cap.hh - r);
+      const dist = Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - r;
+      if (dist < radius) return true;
     }
     return false;
   };
@@ -656,21 +674,49 @@ export function renderMetro(container, geojson, options = {}) {
     let slotAxis = 0;
     let slotCount = 0;
     if (waypoint) {
-      // Waypoints are geometry handles, not scheme symbols. In the editor they
-      // are drawn as a translucent highlight only, and exports strip them.
-      glyph = document.createElementNS(SVG_NS, 'circle');
-      glyph.setAttribute('cx', coord.x.toFixed(2));
-      glyph.setAttribute('cy', coord.y.toFixed(2));
-      glyph.setAttribute('r', '5.5');
-      glyph.setAttribute('fill', 'rgba(13,110,253,0.16)');
-      glyph.setAttribute('stroke', '#0d6efd');
-      glyph.setAttribute('stroke-width', '1.5');
-      glyph.setAttribute('stroke-dasharray', '2.5 2');
+      // Waypoints are editor-only geometry handles. They show one colored
+      // route marker per route, on the same slot axis as the lines, so route
+      // markers can be reordered and the group can be rotated like a stop.
+      const { items, rot, xs, slots, count } = waypointLayouts.get(pt);
+      const rotDeg = rot * 180 / Math.PI;
+      glyph = document.createElementNS(SVG_NS, 'g');
+      glyph.setAttribute('transform', `translate(${coord.x.toFixed(2)} ${coord.y.toFixed(2)}) rotate(${rotDeg.toFixed(2)})`);
       glyph.classList.add('metro-stop');
       glyph.classList.add('metro-waypoint');
       glyph.classList.add('scheme-editor-only');
       glyph.setAttribute('data-waypoint', '1');
       glyph.setAttribute('data-editor-only', '1');
+      glyph.setAttribute('data-slot-axis', rotDeg.toFixed(3));
+      glyph.setAttribute('data-slot-spacing', String(slotSpacingPx));
+      glyph.setAttribute('data-slot-count', String(count));
+      const halo = document.createElementNS(SVG_NS, 'rect');
+      halo.setAttribute('x', '-6');
+      halo.setAttribute('y', '-6');
+      halo.setAttribute('width', '12');
+      halo.setAttribute('height', '12');
+      halo.setAttribute('rx', '2');
+      halo.setAttribute('fill', 'rgba(13,110,253,0.16)');
+      halo.setAttribute('stroke', '#0d6efd');
+      halo.setAttribute('stroke-width', '1.2');
+      halo.setAttribute('stroke-dasharray', '2.5 2');
+      halo.classList.add('metro-waypoint-halo');
+      glyph.appendChild(halo);
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        const dx = Number(xs[i]) || 0;
+        const slotIndex = slots[i] != null ? slots[i] : i;
+        const dot = document.createElementNS(SVG_NS, 'circle');
+        dot.setAttribute('cx', dx.toFixed(2));
+        dot.setAttribute('cy', '0');
+        dot.setAttribute('r', '2.3');
+        dot.setAttribute('fill', item.color);
+        dot.setAttribute('stroke', '#ffffff');
+        dot.setAttribute('stroke-width', '0.6');
+        dot.classList.add('metro-stop-dot');
+        dot.setAttribute('data-route-id', item.rid || '');
+        dot.setAttribute('data-slot-index', String(slotIndex));
+        glyph.appendChild(dot);
+      }
     } else {
       const items = stopDotItems(p, id);
       const capsule = capsuleLayouts.get(pt);
@@ -766,8 +812,10 @@ export function renderMetro(container, geojson, options = {}) {
           const ox = off ? off.x : 0;
           const oy = off ? off.y : 0;
           const slotIndex = slotMap && slotMap.has(item.rid) ? slotMap.get(item.rid) : i;
-          const onCapsule = overlapsCapsule(coord.x + ox, coord.y + oy, lineW / 2 + 0.8);
-          if (!isEndForRoute(p, item.rid) && isOneWayForRoute(p, item.rid)) {
+          const oneWay = !isEndForRoute(p, item.rid) && isOneWayForRoute(p, item.rid);
+          const markerRadius = oneWay ? lineW / Math.sqrt(3) : lineW / 2;
+          const onCapsule = overlapsCapsule(coord.x + ox, coord.y + oy, markerRadius);
+          if (oneWay) {
             const angle = oneWayAngleForRoute(item.rid, id, p, coord);
             const tri = document.createElementNS(SVG_NS, 'path');
             tri.setAttribute('d', trianglePath(lineW));

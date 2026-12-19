@@ -12,7 +12,7 @@ const {
     dropSameNameNearEnds, METRO_MIN_STEP_PX, SEGMENT_CLEARANCE_PX,
 } = await import('../../routeSchematic.js');
 const { getMercatorY } = await import('../../geo.js');
-const { snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits, stopsBetweenMarkers, moveMarkerSlot, applyEditsToSvg } = await import('../../schemeEditor.js');
+const { snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits, stopsBetweenMarkers, moveMarkerSlot, applyEditsToSvg, buildEditorWork, parseEditorWork } = await import('../../schemeEditor.js');
 const {
     buildChainGraph, findChainPath, defaultChainBorders, chainKeyOf, chainRoutes,
     nodeBaseOrder, mergeNodeOrder, applyNodeOrdersToGeojson, migrateChainOrdersToNodeOrders,
@@ -21,6 +21,7 @@ const {
     emptyGeometryEdits, sanitizeGeometryEdits, buildEditorGeometry,
     addGeometryWaypoint, deleteGeometryVertex, canRemoveWaypoint, snapGeometryPoint,
     beginGeometryEdgeMove, updateGeometryEdgeMove, routeConnectivityIssues, pruneGeometryEdits,
+    alignmentTargets, snapAxisAlignment, angleBetweenRays,
 } = await import('../../schemeGeometry.js');
 
 let passed = 0;
@@ -838,15 +839,46 @@ check('scheme editor: edit identity is per scheme and sanitises stored values', 
         b: { shape: 'nonsense', rotation: 'x' },
         c: null,
         d: { rotation: 0 },
-        e: { markerSlots: { R1: 2.4, R2: 'bad', '': 3 } },
+        e: { markerSlots: { R1: 2.4, R2: 'bad', '': 3 }, markerRotations: { R1: 405, R2: 'bad', R3: 0, R4: -90, '': 30 } },
     });
     assert.deepEqual(clean.a, { dx: 8, dy: -4, shape: 'square', rotation: 45 });
     assert.equal(clean.b, undefined, 'invalid-only entries are dropped');
     assert.equal(clean.c, undefined);
     assert.deepEqual(clean.d, { rotation: 0 }, 'an explicit zero rotation override is kept');
-    assert.deepEqual(clean.e, { markerSlots: { R1: 2 } }, 'marker slots keep finite integer routes only');
+    assert.deepEqual(clean.e, { markerSlots: { R1: 2 }, markerRotations: { R1: 45, R4: 270 } }, 'marker slots keep finite integer routes only and route rotations normalise');
     assert.deepEqual(moveMarkerSlot({ R1: 0, R2: 1, R3: 2 }, 'R1', 2), { R1: 2, R2: 1, R3: 0 }, 'dropping on an occupied slot swaps the markers');
     assert.deepEqual(moveMarkerSlot({ R1: 0, R2: 1 }, 'R1', 3), { R1: 3, R2: 1 }, 'dropping on an empty slot leaves a gap');
+});
+
+check('scheme editor: exported work carries all edits and parses back safely', () => {
+    const payload = buildEditorWork({
+        schemeKey: 'metro|routes|||rev:0',
+        mode: 'metro',
+        label: 'Metro: Route 1',
+        markers: { A: { dx: 8, dy: -8, markerSlots: { R1: 2 }, markerRotations: { R2: 90 } } },
+        anchorStopId: 'A',
+        geometryEdits: { edges: { seg_A__B: { coords: [[0, 0], [4, 2], [8, 0]], ids: ['', 'gw:1', ''] } }, removedWaypoints: ['gw:old'] },
+        nodeOrders: { A: ['R2', 'R1', 'R2', ''], B: 'bad' },
+        chainBorders: { start: 'A', end: 'B' },
+        manual: { A: { side: 'left', rotation: 405, hiddenLabel: true, junk: 'x' } },
+    });
+    assert.equal(payload.format, 'scheme-editor-work');
+    assert.equal(payload.version, 1);
+    assert.equal(payload.scheme.key, 'metro|routes|||rev:0');
+    const parsed = parseEditorWork(JSON.parse(JSON.stringify(payload)));
+    assert.equal(parsed.schemeKey, 'metro|routes|||rev:0');
+    assert.equal(parsed.schemeMode, 'metro');
+    assert.equal(parsed.schemeLabel, 'Metro: Route 1');
+    assert.deepEqual(parsed.edits.markers, { A: { dx: 8, dy: -8, markerSlots: { R1: 2 }, markerRotations: { R2: 90 } } });
+    assert.equal(parsed.edits.anchorStopId, 'A');
+    assert.deepEqual(parsed.edits.geometryEdits.edges.seg_A__B, { coords: [[0, 0], [4, 2], [8, 0]], ids: ['', 'gw:1', ''] });
+    assert.deepEqual(parsed.edits.geometryEdits.removedWaypoints, ['gw:old']);
+    assert.deepEqual(parsed.edits.nodeOrders, { A: ['R2', 'R1'] });
+    assert.deepEqual(parsed.edits.chainBorders, { start: 'A', end: 'B' });
+    assert.deepEqual(parsed.edits.manual, { A: { side: 'left', rotation: 45, hiddenLabel: true } });
+    assert.throws(() => parseEditorWork(null), /Not an editor work file/);
+    assert.throws(() => parseEditorWork({ format: 'workspace', version: 1 }), /Not an editor work file/);
+    assert.throws(() => parseEditorWork({ format: 'scheme-editor-work', version: 99, edits: {} }), /Unsupported editor work version/);
 });
 
 check('route order: chain borders are capsules around a parallel corridor', () => {
@@ -1062,6 +1094,97 @@ check('scheme editor: rotating a metro marker group turns its edge connection po
     assert.equal(shifted.edgeB.getAttribute('points'), '20,100 112,92', 'edge end also follows the stop shift');
 });
 
+check('scheme editor: one route triangle or square marker rotates around its own center', () => {
+    const fakeNode = (tag, attrs = {}, classes = []) => ({
+        tagName: tag,
+        attrs: { ...attrs },
+        classList: { contains: (name) => classes.includes(name) },
+        getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+        setAttribute(k, v) { this.attrs[k] = String(v); },
+        removeAttribute(k) { delete this.attrs[k]; },
+    });
+    const tri = fakeNode('path', { 'data-route-id': 'R1', transform: 'translate(12 0) rotate(45)' }, ['metro-stop-triangle']);
+    const sq = fakeNode('rect', { 'data-route-id': 'R2', x: '4', y: '-3.7', width: '7.4', height: '7.4' }, ['metro-stop-square']);
+    const dot = fakeNode('circle', { 'data-route-id': 'R3', cx: '0', cy: '0', r: '2.3' }, ['metro-stop-dot']);
+    const group = fakeNode('g', { 'data-stop-id': 'S', transform: 'translate(100 100) rotate(0)' }, ['metro-stop']);
+    group.querySelectorAll = (sel) => (sel === '[data-route-id]' ? [tri, sq, dot] : []);
+    const root = {
+        querySelectorAll(sel) {
+            if (sel === '.scheme-stop, .metro-stop') return [group];
+            if (sel === 'polyline.metro-edge') return [];
+            return [];
+        },
+        querySelector() { return null; },
+    };
+    applyEditsToSvg(root, { S: { markerRotations: { R1: 90, R2: 30, R3: 45 } } });
+    assert.equal(tri.getAttribute('transform'), 'translate(12 0) rotate(45) rotate(90)', 'triangle keeps its direction and turns by 90 degrees in place');
+    assert.equal(sq.getAttribute('transform'), 'rotate(30 7.7 0)', 'square turns 30 degrees around its own center');
+    assert.equal(dot.getAttribute('transform'), null, 'dot marker is not rotated');
+    applyEditsToSvg(root, { S: { markerRotations: { R1: 90, R2: 30 } } });
+    assert.equal(tri.getAttribute('transform'), 'translate(12 0) rotate(45) rotate(90)', 'applying the same edit again does not stack rotation');
+    applyEditsToSvg(root, { S: { markerRotations: {} } });
+    assert.equal(tri.getAttribute('transform'), 'translate(12 0) rotate(45)', 'clearing the rotation restores the default triangle direction');
+    assert.equal(sq.getAttribute('transform'), null, 'clearing the rotation removes the square turn');
+});
+
+check('scheme editor: metro marker shape switches between circle, square and triangle', () => {
+    const fakeNode = (tag, attrs = {}, classes = [], parent = null) => {
+        const node = {
+            tagName: tag,
+            attrs: { ...attrs },
+            classes: [...classes],
+            children: [],
+            parentNode: parent,
+            classList: {
+                contains: (name) => node.classes.includes(name),
+                add: (name) => { if (!node.classes.includes(name)) node.classes.push(name); },
+            },
+            getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+            setAttribute(k, v) { this.attrs[k] = String(v); },
+            removeAttribute(k) { delete this.attrs[k]; },
+            appendChild(child) { child.parentNode = this; this.children.push(child); return child; },
+        };
+        return node;
+    };
+    const makeRoot = () => {
+        const group = fakeNode('g', { 'data-stop-id': 'S', transform: 'translate(100 100) rotate(0)' }, ['metro-stop']);
+        group.ownerDocument = { createElementNS: (_ns, tag) => fakeNode(tag) };
+        const dot = fakeNode('circle', { 'data-route-id': 'R1', 'data-slot-index': '0', cx: '-4', cy: '0', r: '2.3', fill: '#ff0000', stroke: '#ffffff', 'stroke-width': '0.6' }, ['metro-stop-dot'], group);
+        const sq = fakeNode('rect', { 'data-route-id': 'R2', 'data-slot-index': '1', x: '1.9', y: '-2.1', width: '4.2', height: '4.2', fill: '#0000ff' }, ['metro-stop-square'], group);
+        group.children.push(dot, sq);
+        group.querySelectorAll = (sel) => (sel === '[data-route-id]' ? group.children.filter((c) => c.getAttribute('data-route-id')) : []);
+        const root = {
+            querySelectorAll(sel) {
+                if (sel === '.scheme-stop, .metro-stop') return [group];
+                if (sel === 'polyline.metro-edge') return [];
+                return [];
+            },
+            querySelector() { return null; },
+        };
+        return { root, group };
+    };
+    const triCase = makeRoot();
+    applyEditsToSvg(triCase.root, { S: { shape: 'triangle', markerRotations: { R1: 90 } } });
+    const tri = triCase.group.children.find((c) => c.tagName === 'path' && c.getAttribute('data-route-id') === 'R1');
+    assert.ok(tri, 'dot becomes a triangle');
+    assert.ok(tri.classes.includes('metro-stop-triangle'), 'override carries the triangle class');
+    assert.equal(tri.getAttribute('data-slot-index'), '0', 'override keeps its slot');
+    assert.equal(tri.getAttribute('fill'), '#ff0000', 'override keeps its route colour');
+    assert.ok(tri.getAttribute('transform').includes('rotate(90)'), 'override follows individual route rotation');
+    const hiddenDot = triCase.group.children.find((c) => c.tagName === 'circle');
+    assert.equal(hiddenDot.getAttribute('display'), 'none', 'old dot is hidden');
+    assert.equal(hiddenDot.getAttribute('data-route-id'), null, 'old dot leaves the route marker query');
+
+    const sqCase = makeRoot();
+    applyEditsToSvg(sqCase.root, { S: { shape: 'square' } });
+    assert.ok(sqCase.group.children.some((c) => c.tagName === 'rect' && c.getAttribute('data-route-id') === 'R1' && c.getAttribute('data-edit-shape') === 'square'), 'dot becomes a square');
+
+    const circleCase = makeRoot();
+    applyEditsToSvg(circleCase.root, { S: { shape: 'dot' } });
+    assert.ok(circleCase.group.children.some((c) => c.tagName === 'circle' && c.getAttribute('data-route-id') === 'R2' && c.getAttribute('data-edit-shape') === 'dot'), 'square becomes a circle');
+    assert.equal(circleCase.group.children.filter((c) => c.tagName === 'circle' && c.getAttribute('data-route-id') === 'R1').length, 1, 'a circle marker stays a single circle');
+});
+
 check('scheme geometry: edge vertices become shared waypoint handles and can be deleted or added', () => {
     const lines = (...ids) => ids.map((id) => ({ id, label: id, color: '#0d6efd' }));
     const pt = (id, x, y, extra = {}) => ({
@@ -1127,6 +1250,33 @@ check('scheme geometry: edge vertices become shared waypoint handles and can be 
     assert.equal(joined.length, 1, 'the two edges join into one');
     assert.deepEqual(joined[0].geometry.coordinates, [[0, 0], [10, 0]], 'the joined edge drops the waypoint bend');
     assert.deepEqual(joined[0].properties.lines.map((l) => l.id), ['R1', 'R2'], 'all routes follow the joined edge');
+});
+
+check('scheme geometry: alignment axes use markers, line points and midpoints, and angles read in degrees', () => {
+    const targets = alignmentTargets([{ x: 100, y: 50 }], [[{ x: 0, y: 0 }, { x: 40, y: 20 }]]);
+    for (const point of [{ x: 100, y: 50 }, { x: 0, y: 0 }, { x: 40, y: 20 }, { x: 20, y: 10 }]) {
+        assert.ok(targets.some((t) => t.x === point.x && t.y === point.y), `alignment target ${point.x},${point.y} exists`);
+    }
+    const xOnly = snapAxisAlignment({ x: 103, y: 77 }, { targets, threshold: 6 });
+    assert.equal(xOnly.snappedX, true, 'X snaps to a nearby vertical axis');
+    assert.equal(xOnly.snappedY, false, 'Y stays free without a nearby horizontal axis');
+    assert.equal(xOnly.x, 100, 'snapped X is the target axis');
+    assert.equal(xOnly.y, 77, 'free Y keeps its value');
+    assert.equal(xOnly.targetX, 100, 'vertical guide position is reported');
+    const yOnly = snapAxisAlignment({ x: 33, y: 13 }, { targets, threshold: 6 });
+    assert.equal(yOnly.snappedX, false, 'X stays free when no vertical axis is close');
+    assert.equal(yOnly.snappedY, true, 'Y snaps to the segment midpoint height');
+    assert.equal(yOnly.y, 10, 'snapped Y is the midpoint row');
+    const offX = snapAxisAlignment({ x: 103, y: 52 }, { targets: [{ x: 100, y: 50 }], threshold: 6, alignX: false, alignY: true });
+    assert.equal(offX.snappedX, false, 'vertical axis snapping can be turned off');
+    assert.equal(offX.snappedY, true, 'horizontal axis snapping still works');
+    assert.equal(offX.x, 103, 'X is untouched when vertical snapping is off');
+    const far = snapAxisAlignment({ x: 107, y: 50 }, { targets: [{ x: 100, y: 50 }], threshold: 6 });
+    assert.equal(far.snappedX, false, 'targets beyond the threshold do not snap');
+    assert.ok(Math.abs(angleBetweenRays({ x: 1, y: 0 }, { x: 1, y: 1 }) - 45) < 1e-6, '45 degree angle');
+    assert.ok(Math.abs(angleBetweenRays({ x: 1, y: 0 }, { x: 0, y: 1 }) - 90) < 1e-6, '90 degree angle');
+    assert.ok(Math.abs(angleBetweenRays({ x: 1, y: 0 }, { x: -1, y: 0 }) - 180) < 1e-6, 'straight reversal is 180 degrees');
+    assert.equal(angleBetweenRays({ x: 0, y: 0 }, { x: 1, y: 1 }), 0, 'zero vector has no angle');
 });
 
 check('scheme geometry: waypoint snapping prefers points, then lines, then grid', () => {

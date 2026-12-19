@@ -5,7 +5,95 @@
 // The same functions edit the live preview and a freshly rendered SVG copy
 // (for export), so what the user sees is what they download.
 
+import { sanitizeGeometryEdits, angleBetweenRays } from './schemeGeometry.js';
+
 const SVG_NS = 'http://www.w3.org/2000/svg';
+
+const EDITOR_WORK_FORMAT = 'scheme-editor-work';
+const EDITOR_WORK_VERSION = 1;
+
+function sanitizeNodeOrders(raw) {
+    const out = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    for (const [nodeId, order] of Object.entries(raw)) {
+        if (!nodeId || !Array.isArray(order)) continue;
+        const list = [...new Set(order.map(String).filter(Boolean))];
+        if (list.length) out[String(nodeId)] = list;
+    }
+    return out;
+}
+
+function sanitizeChainBorders(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    if (!raw.start || !raw.end) return null;
+    return { start: String(raw.start), end: String(raw.end) };
+}
+
+function sanitizeManualMarks(raw) {
+    const out = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    for (const [key, value] of Object.entries(raw)) {
+        if (!key || !value || typeof value !== 'object' || Array.isArray(value)) continue;
+        const m = {};
+        if (typeof value.side === 'string' && value.side) m.side = value.side;
+        if (Number.isFinite(Number(value.rotation)) && value.rotation != null) {
+            m.rotation = ((num(value.rotation) % 360) + 360) % 360;
+        }
+        if (typeof value.tag === 'string' && value.tag) m.tag = value.tag;
+        if (value.hiddenLabel === true) m.hiddenLabel = true;
+        if (value.highlight === true) m.highlight = true;
+        if (Object.keys(m).length) out[String(key)] = m;
+    }
+    return out;
+}
+
+function sanitizeEditorWorkEdits(raw) {
+    const edit = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    return {
+        markers: sanitizeMarkerEdits(edit.markers),
+        anchorStopId: edit.anchorStopId ? String(edit.anchorStopId) : null,
+        geometryEdits: sanitizeGeometryEdits(edit.geometryEdits),
+        nodeOrders: sanitizeNodeOrders(edit.nodeOrders),
+        chainBorders: sanitizeChainBorders(edit.chainBorders),
+        manual: sanitizeManualMarks(edit.manual),
+    };
+}
+
+// Portable editor work for one scheme. Export on one device and import on
+// another to continue the same edits later.
+export function buildEditorWork(input = {}) {
+    const data = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+    return {
+        format: EDITOR_WORK_FORMAT,
+        version: EDITOR_WORK_VERSION,
+        exportedAt: new Date().toISOString(),
+        scheme: {
+            key: String(data.schemeKey || ''),
+            mode: String(data.mode || ''),
+            label: String(data.label || ''),
+        },
+        edits: sanitizeEditorWorkEdits(data),
+    };
+}
+
+export function parseEditorWork(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        throw new Error('Not an editor work file.');
+    }
+    if (raw.format !== EDITOR_WORK_FORMAT) {
+        throw new Error('Not an editor work file.');
+    }
+    if (Number(raw.version) !== EDITOR_WORK_VERSION) {
+        throw new Error(`Unsupported editor work version: ${raw.version}.`);
+    }
+    const scheme = raw.scheme && typeof raw.scheme === 'object' && !Array.isArray(raw.scheme) ? raw.scheme : {};
+    return {
+        schemeKey: String(scheme.key || ''),
+        schemeMode: String(scheme.mode || ''),
+        schemeLabel: String(scheme.label || ''),
+        edits: sanitizeEditorWorkEdits(raw.edits),
+    };
+}
 
 export const MARKER_GRID_PX = 8;
 const PATH_MATCH_RADIUS = 10;
@@ -77,6 +165,16 @@ export function sanitizeMarkerEdits(raw) {
                 slots[String(rid)] = Math.max(-100, Math.min(100, Math.round(n)));
             }
             if (Object.keys(slots).length) m.markerSlots = slots;
+        }
+        if (value.markerRotations && typeof value.markerRotations === 'object' && !Array.isArray(value.markerRotations)) {
+            const rotations = {};
+            for (const [rid, degrees] of Object.entries(value.markerRotations)) {
+                const n = Number(degrees);
+                if (!rid || !Number.isFinite(n)) continue;
+                const angle = ((n % 360) + 360) % 360;
+                if (angle) rotations[String(rid)] = angle;
+            }
+            if (Object.keys(rotations).length) m.markerRotations = rotations;
         }
         if (Object.keys(m).length) out[key] = m;
     }
@@ -261,6 +359,125 @@ function createShapeOverride(el, sourceShape, base, shapeName) {
     return shape;
 }
 
+export function routeMarkerShapeKind(shape) {
+    const cls = shape && shape.classList;
+    if (!cls) return null;
+    if (cls.contains('metro-stop-square')) return 'square';
+    if (cls.contains('metro-stop-triangle') || cls.contains('stop-oneway')) return 'triangle';
+    return null;
+}
+
+// Rotate one route's triangle or square marker around its own center inside a
+// stop group. The base transform is kept so repeated applies do not stack.
+function applyRouteMarkerRotations(el, rotations) {
+    if (!el || typeof el.querySelectorAll !== 'function') return;
+    const map = rotations && typeof rotations === 'object' ? rotations : {};
+    for (const shape of el.querySelectorAll('[data-route-id]')) {
+        const kind = routeMarkerShapeKind(shape);
+        if (!kind) continue;
+        const rid = String(shape.getAttribute('data-route-id') || '');
+        let base = shape.getAttribute('data-edit-route-base');
+        if (base == null) {
+            base = shape.getAttribute('transform') || '';
+            shape.setAttribute('data-edit-route-base', base);
+        }
+        const rot = num(map[rid]);
+        if (!rot) {
+            if (base) shape.setAttribute('transform', base);
+            else shape.removeAttribute?.('transform');
+            continue;
+        }
+        let transform;
+        if (kind === 'square') {
+            const cx = num(shape.getAttribute('x')) + num(shape.getAttribute('width')) / 2;
+            const cy = num(shape.getAttribute('y')) + num(shape.getAttribute('height')) / 2;
+            transform = `${base ? base + ' ' : ''}rotate(${fmt(rot)} ${fmt(cx)} ${fmt(cy)})`;
+        } else {
+            transform = `${base ? base + ' ' : ''}rotate(${fmt(rot)})`;
+        }
+        shape.setAttribute('transform', transform);
+    }
+}
+
+function metroTriangleD(side) {
+    const h = side * Math.sqrt(3) / 2;
+    const ap = 2 * h / 3;
+    const bs = h / 3;
+    const half = side / 2;
+    return `M ${fmt(ap)} 0 L ${fmt(-bs)} ${fmt(-half)} L ${fmt(-bs)} ${fmt(half)} Z`;
+}
+
+// Replace route marker shapes inside a Metro stop or waypoint group with the
+// chosen shape. The override keeps the route, slot and paint, so lines,
+// reorder drag and per-route rotation keep working.
+function applyMetroShapeOverride(el, shapeName) {
+    if (!el || !SHAPES.has(shapeName) || typeof el.querySelectorAll !== 'function') return;
+    const small = !!(el.classList && el.classList.contains('metro-stop-small'));
+    const baseR = small ? 2 : 2.3;
+    const squareSide = small ? baseR * 2 : baseR * 1.85;
+    const triSide = small ? baseR * 2 : baseR * 1.75;
+    const doc = el.ownerDocument || document;
+    const make = (tag) => doc.createElementNS(SVG_NS, tag);
+    for (const source of [...el.querySelectorAll('[data-route-id]')]) {
+        const srcCls = source.classList;
+        const tag = source.tagName.toLowerCase();
+        const currentKind = srcCls && srcCls.contains('metro-stop-square') ? 'square'
+            : (srcCls && (srcCls.contains('metro-stop-triangle') || srcCls.contains('stop-oneway'))) ? 'triangle'
+                : tag === 'circle' ? 'dot' : null;
+        if (currentKind === shapeName) continue;
+        let cx;
+        let cy;
+        if (tag === 'circle') {
+            cx = num(source.getAttribute('cx'));
+            cy = num(source.getAttribute('cy'));
+        } else if (tag === 'rect') {
+            cx = num(source.getAttribute('x')) + num(source.getAttribute('width')) / 2;
+            cy = num(source.getAttribute('y')) + num(source.getAttribute('height')) / 2;
+        } else {
+            const tr = parseTranslate(source.getAttribute('transform') || '');
+            cx = tr.x;
+            cy = tr.y;
+        }
+        let shape;
+        if (shapeName === 'square') {
+            shape = make('rect');
+            shape.setAttribute('x', fmt(cx - squareSide / 2));
+            shape.setAttribute('y', fmt(cy - squareSide / 2));
+            shape.setAttribute('width', fmt(squareSide));
+            shape.setAttribute('height', fmt(squareSide));
+            shape.setAttribute('rx', '0.5');
+        } else if (shapeName === 'triangle') {
+            shape = make('path');
+            shape.setAttribute('d', metroTriangleD(triSide));
+            shape.setAttribute('transform', `translate(${fmt(cx)} ${fmt(cy)}) rotate(-90)`);
+        } else {
+            shape = make('circle');
+            shape.setAttribute('cx', fmt(cx));
+            shape.setAttribute('cy', fmt(cy));
+            shape.setAttribute('r', fmt(baseR));
+        }
+        for (const attr of ['fill', 'stroke', 'stroke-width', 'stroke-linejoin']) {
+            const value = source.getAttribute(attr);
+            if (value != null) shape.setAttribute(attr, value);
+        }
+        if (shapeName === 'square' || shapeName === 'triangle') shape.setAttribute('stroke-linejoin', 'round');
+        const rid = source.getAttribute('data-route-id');
+        const slot = source.getAttribute('data-slot-index');
+        if (rid) shape.setAttribute('data-route-id', rid);
+        if (slot != null) shape.setAttribute('data-slot-index', slot);
+        if (srcCls && srcCls.contains('metro-stop-small-shape')) shape.classList.add('metro-stop-small-shape');
+        if (shapeName === 'square') shape.classList.add('metro-stop-square');
+        else if (shapeName === 'triangle') shape.classList.add('metro-stop-triangle');
+        else shape.classList.add('metro-stop-dot');
+        shape.classList.add('edit-shape-override');
+        shape.setAttribute('data-edit-shape', shapeName);
+        source.setAttribute('display', 'none');
+        source.removeAttribute('data-route-id');
+        source.removeAttribute('data-slot-index');
+        el.appendChild(shape);
+    }
+}
+
 function applyMarkerEdit(el, edit) {
     const base = markerBaseCenter(el);
     el.setAttribute('data-edit-base-x', fmt(base.x));
@@ -280,6 +497,7 @@ function applyMarkerEdit(el, edit) {
             if (rest) transform += ` ${rest}`;
             el.setAttribute('transform', transform);
         }
+        if (edit && SHAPES.has(edit.shape)) applyMetroShapeOverride(el, edit.shape);
     } else {
         el.setAttribute('transform', `translate(${fmt(dx)} ${fmt(dy)})`);
         const shape = primaryShape(el);
@@ -430,6 +648,7 @@ export function applyEditsToSvg(root, edits = {}) {
         const el = findMarker(root, key);
         if (!el) continue;
         applyMarkerEdit(el, edit);
+        applyRouteMarkerRotations(el, edit.markerRotations);
         const labelDx = num(edit.dx) + num(edit.labelDx);
         const labelDy = num(edit.dy) + num(edit.labelDy);
         for (const label of matchingTextEls(root, key)) applyLabelTransform(label, labelDx, labelDy);
@@ -628,11 +847,6 @@ export function stopsBetweenMarkers(root, anchorKey, draggedKey) {
     return [dragged];
 }
 
-export function markerIsMetro(root, key) {
-    const el = findMarker(root, key);
-    return isMetroEl(el);
-}
-
 export function markerIsWaypoint(root, key) {
     const el = findMarker(root, key);
     return !!(el && el.classList && el.classList.contains('metro-waypoint'));
@@ -770,6 +984,14 @@ export function captureDragGuides(root, movedKeys) {
     const group = doc.createElementNS(SVG_NS, 'g');
     group.setAttribute('class', 'scheme-drag-guides');
     group.setAttribute('pointer-events', 'none');
+    let pairSeq = 0;
+    const addGuide = (liveLine, tag) => {
+        const clone = guideClone(liveLine, tag);
+        const pairId = `dg${++pairSeq}`;
+        liveLine.setAttribute('data-guide-pair', pairId);
+        clone.setAttribute('data-guide-pair', pairId);
+        group.appendChild(clone);
+    };
 
     const routeLayer = root.querySelector('#routes');
     const centers = currentCenters(root);
@@ -780,21 +1002,137 @@ export function captureDragGuides(root, movedKeys) {
             const pts = tag === 'polyline' ? parsePolylinePoints(line) : parsePathPoints(line);
             if (!pts || !pts.length) continue;
             if (!pts.some((p) => nearestCenter(p, movedCenters))) continue;
-            group.appendChild(guideClone(line, tag));
+            addGuide(line, tag);
         }
     }
     for (const line of root.querySelectorAll('polyline.metro-edge')) {
         const from = String(line.getAttribute('data-from') || '');
         const to = String(line.getAttribute('data-to') || '');
         if (!moved.has(from) && !moved.has(to)) continue;
-        group.appendChild(guideClone(line, 'polyline'));
+        addGuide(line, 'polyline');
     }
     if (!group.childNodes.length) return null;
     root.appendChild(group);
     return group;
 }
 
+function guideLinePoints(el) {
+    if (!el) return null;
+    const tag = el.tagName.toLowerCase();
+    const pts = tag === 'polyline' ? parsePolylinePoints(el) : parsePathPoints(el);
+    return pts && pts.length >= 2 ? pts : null;
+}
+
+// Show the angle between each blue pre-drag guide and the live colored line it
+// now follows, at every moved endpoint. Labels sit beside the moved point.
+export function updateDragGuideAngles(root) {
+    if (!root || typeof root.querySelectorAll !== 'function') return;
+    for (const old of root.querySelectorAll('.scheme-drag-angles')) old.remove();
+    const liveByPair = new Map();
+    for (const el of root.querySelectorAll('polyline.metro-edge, #routes path, #routes polyline')) {
+        const pid = el.getAttribute('data-guide-pair');
+        if (pid && !liveByPair.has(pid)) liveByPair.set(pid, el);
+    }
+    const labels = [];
+    const counts = new Map();
+    for (const guide of root.querySelectorAll('.scheme-drag-guides [data-guide-pair]')) {
+        const pid = guide.getAttribute('data-guide-pair');
+        const live = liveByPair.get(pid);
+        if (!live) continue;
+        const gPts = guideLinePoints(guide);
+        const lPts = guideLinePoints(live);
+        if (!gPts || !lPts || gPts.length !== lPts.length) continue;
+        const last = gPts.length - 1;
+        for (const end of [0, last]) {
+            const gp = gPts[end], lp = lPts[end];
+            if (Math.hypot(gp.x - lp.x, gp.y - lp.y) < 0.01) continue;
+            const gRay = end === 0
+                ? { x: gPts[1].x - gPts[0].x, y: gPts[1].y - gPts[0].y }
+                : { x: gPts[last - 1].x - gPts[last].x, y: gPts[last - 1].y - gPts[last].y };
+            const lRay = end === 0
+                ? { x: lPts[1].x - lPts[0].x, y: lPts[1].y - lPts[0].y }
+                : { x: lPts[last - 1].x - lPts[last].x, y: lPts[last - 1].y - lPts[last].y };
+            const angle = angleBetweenRays(gRay, lRay);
+            if (angle < 0.05) continue;
+            const gLen = Math.hypot(gRay.x, gRay.y) || 1;
+            const lLen = Math.hypot(lRay.x, lRay.y) || 1;
+            let bx = gRay.x / gLen + lRay.x / lLen;
+            let by = gRay.y / gLen + lRay.y / lLen;
+            if (Math.hypot(bx, by) < 0.2) { bx = -lRay.y / lLen; by = lRay.x / lLen; }
+            const bl = Math.hypot(bx, by) || 1;
+            const spot = `${Math.round(lp.x)},${Math.round(lp.y)}`;
+            const idx = counts.get(spot) || 0;
+            counts.set(spot, idx + 1);
+            const radius = 26 + idx * 15;
+            labels.push({
+                x: lp.x + (bx / bl) * radius,
+                y: lp.y + (by / bl) * radius,
+                text: `${angle.toFixed(1)}°`,
+            });
+        }
+    }
+    if (!labels.length) return;
+    const doc = root.ownerDocument || document;
+    const group = doc.createElementNS(SVG_NS, 'g');
+    group.setAttribute('class', 'scheme-drag-angles');
+    group.setAttribute('pointer-events', 'none');
+    for (const label of labels) {
+        const text = doc.createElementNS(SVG_NS, 'text');
+        text.setAttribute('class', 'scheme-angle-label');
+        text.setAttribute('x', fmt(label.x));
+        text.setAttribute('y', fmt(label.y));
+        text.setAttribute('text-anchor', 'middle');
+        text.setAttribute('dominant-baseline', 'middle');
+        text.textContent = label.text;
+        group.appendChild(text);
+    }
+    root.appendChild(group);
+}
+
+export function clearAlignmentGuides(root) {
+    if (!root || typeof root.querySelectorAll !== 'function') return;
+    for (const g of root.querySelectorAll('.scheme-align-guides')) g.remove();
+}
+
+function viewBoxRect(root) {
+    const raw = root && root.getAttribute ? String(root.getAttribute('viewBox') || '') : '';
+    const vb = raw.trim().split(/[ ,]+/).map(Number);
+    if (vb.length === 4 && vb.every(Number.isFinite) && vb[2] > 0 && vb[3] > 0) {
+        return { x: vb[0], y: vb[1], w: vb[2], h: vb[3] };
+    }
+    const w = Number(root && root.getAttribute && root.getAttribute('width')) || 2000;
+    const h = Number(root && root.getAttribute && root.getAttribute('height')) || 2000;
+    return { x: 0, y: 0, w: Number.isFinite(w) && w > 0 ? w : 2000, h: Number.isFinite(h) && h > 0 ? h : 2000 };
+}
+
+// Blue alignment guides across the visible editor canvas for a snapped X or Y.
+export function renderAlignmentGuides(root, opts = {}) {
+    if (!root || typeof root.querySelectorAll !== 'function') return;
+    clearAlignmentGuides(root);
+    const x = Number(opts.x), y = Number(opts.y);
+    const hasX = opts.x != null && Number.isFinite(x);
+    const hasY = opts.y != null && Number.isFinite(y);
+    if (!hasX && !hasY) return;
+    const doc = root.ownerDocument || document;
+    const vb = viewBoxRect(root);
+    const group = doc.createElementNS(SVG_NS, 'g');
+    group.setAttribute('class', 'scheme-align-guides');
+    group.setAttribute('pointer-events', 'none');
+    const addLine = (x1, y1, x2, y2, axis) => {
+        const line = doc.createElementNS(SVG_NS, 'line');
+        line.setAttribute('class', 'scheme-align-guide');
+        line.setAttribute('data-axis', axis);
+        line.setAttribute('x1', fmt(x1)); line.setAttribute('y1', fmt(y1));
+        line.setAttribute('x2', fmt(x2)); line.setAttribute('y2', fmt(y2));
+        group.appendChild(line);
+    };
+    if (hasX) addLine(x, vb.y, x, vb.y + vb.h, 'x');
+    if (hasY) addLine(vb.x, y, vb.x + vb.w, y, 'y');
+    root.appendChild(group);
+}
+
 export function clearDragGuides(root) {
     if (!root || typeof root.querySelectorAll !== 'function') return;
-    for (const g of root.querySelectorAll('.scheme-drag-guides')) g.remove();
+    for (const el of root.querySelectorAll('[data-guide-pair]')) el.removeAttribute?.('data-guide-pair');
+    for (const g of root.querySelectorAll('.scheme-drag-guides, .scheme-drag-angles, .scheme-align-guides')) g.remove();
 }

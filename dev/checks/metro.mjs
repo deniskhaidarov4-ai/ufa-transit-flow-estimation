@@ -763,6 +763,63 @@ check('renderer: a plain stop marker near a capsule stays visible on top', () =>
     assert.ok(plainIndex > capsuleIndex, `plain stop markers paint above capsules (${plainIndex} vs ${capsuleIndex})`);
 });
 
+check('renderer: plain markers get an outline only when they overlap the capsule body', () => {
+    const baseFeatures = [
+        labelPoint('A', 0, 0),
+        labelPoint('M', 0.01, 0.01, { oneWayByRoute: { R1: false, R2: false } }),
+        labelPoint('Z', 0.02, 0.02),
+        labelPoint('Y', 0.02, 0, { routeIds: ['R2'], oneWayByRoute: { R2: false } }),
+        lineFeature('A', 'M', [[0, 0], [0.01, 0.01]], ROUTE_LINES),
+        lineFeature('M', 'Z', [[0.01, 0.01], [0.02, 0.02]], [ROUTE_LINES[0]]),
+        lineFeature('M', 'Y', [[0.01, 0.01], [0.02, 0]], [ROUTE_LINES[1]]),
+    ];
+    const base = { type: 'FeatureCollection', features: baseFeatures };
+    const dom = fakeDom();
+    let out;
+    try {
+        out = renderMetro(dom.container, base, { showMarks: { ends: true }, lineSpacing: 100, width: 900, height: 650 });
+    } finally {
+        dom.restore();
+    }
+    const findGlyph = (container, id) => {
+        let found = null;
+        walkNodes(container, (n) => { if (hasClass(n, 'metro-stop') && n.dataset.stopId === id) found = n; });
+        return found;
+    };
+    const mGlyph = findGlyph(dom.container, 'M');
+    const pill = mGlyph && mGlyph.children.find((c) => hasClass(c, 'metro-stop-pill'));
+    assert.ok(pill, 'test capsule has a pill body');
+    const g = parseTranslateRotate(mGlyph.getAttribute('transform'));
+    const halfW = Number(pill.getAttribute('width')) / 2;
+    const centerX = Number(pill.getAttribute('x')) + halfW;
+    const halfH = Number(pill.getAttribute('height')) / 2;
+    const p0 = out.project(0, 0), p1 = out.project(1, 0), p2 = out.project(0, 1);
+    const atLocal = (lx, ly) => {
+        const wx = g.x + (centerX + lx) * Math.cos(g.rot) - ly * Math.sin(g.rot);
+        const wy = g.y + (centerX + lx) * Math.sin(g.rot) + ly * Math.cos(g.rot);
+        return [(wx - p0.x) / (p1.x - p0.x), (wy - p0.y) / (p2.y - p0.y)];
+    };
+    // Corner of the bounding box, outside the rounded cap, and a point 0.4 px
+    // off the flat side: neither one touches the capsule.
+    const corner = atLocal(halfW - 0.05, halfH - 0.05);
+    const nearby = atLocal(0, halfH + 2.4);
+    const inside = atLocal(0, halfH - 1);
+    const gj = {
+        type: 'FeatureCollection',
+        features: [
+            ...baseFeatures,
+            labelPoint('Pout', corner[0], corner[1], { routeIds: ['R2'], oneWayByRoute: { R2: false } }),
+            labelPoint('Pnear', nearby[0], nearby[1], { routeIds: ['R2'], oneWayByRoute: { R2: false } }),
+            labelPoint('Pin', inside[0], inside[1], { routeIds: ['R2'], oneWayByRoute: { R2: false } }),
+        ],
+    };
+    const { stops } = renderSvg(gj);
+    const hasOutline = (id) => stops.get(id).glyph.children.some((c) => c.getAttribute('stroke') === '#212529');
+    assert.equal(hasOutline('Pout'), false, 'plain marker outside the rounded capsule corner has no outline');
+    assert.equal(hasOutline('Pnear'), false, 'plain marker just off the capsule side has no outline');
+    assert.equal(hasOutline('Pin'), true, 'plain marker overlapping the capsule body gets an outline');
+});
+
 check('renderer: node marker order flips markers and every line stays on its own color', () => {
     const shared = () => ({
         type: 'FeatureCollection',
@@ -858,9 +915,13 @@ check('renderer: waypoints stay hidden in Build and show in the editor, joined t
     assert.ok(hasClass(w.glyph, 'scheme-editor-only'), 'waypoint is an editor highlight only');
     assert.notEqual(w.glyph.getAttribute('fill'), '#ffffff', 'waypoint is a highlight, not a scheme symbol');
     assert.equal(w.glyph.getAttribute('data-stop-id'), 'W', 'waypoint can be selected by its stop id');
-    assert.ok(Number(w.glyph.getAttribute('r')) >= 3.5, 'waypoint is large enough to click');
-    const wx = Number(w.glyph.getAttribute('cx'));
-    const wy = Number(w.glyph.getAttribute('cy'));
+    const halo = w.glyph.children.find((c) => hasClass(c, 'metro-waypoint-halo'));
+    assert.ok(halo && Number(halo.getAttribute('width')) >= 8, 'waypoint halo is large enough to click and shows rotation');
+    assert.equal(w.shapes.length, 1, 'waypoint shows one colored route marker per route');
+    assert.equal(w.shapes[0].classes.has('metro-stop-dot'), true, 'waypoint route marker is a removable dot');
+    const wTr = parseTranslateRotate(w.glyph.getAttribute('transform'));
+    const wx = wTr.x;
+    const wy = wTr.y;
     const near = (p) => Math.hypot(p[0] - wx, p[1] - wy) < 0.05;
     const edge = shown.lines.filter((l) => l.rid === 'R1');
     assert.equal(edge.length, 2, 'both waypoint edges are drawn');
@@ -868,6 +929,35 @@ check('renderer: waypoints stay hidden in Build and show in the editor, joined t
     const wb = edge.find((l) => l.from === 'W' && l.to === 'B');
     assert.ok(aw && near(aw.pts[aw.pts.length - 1]), 'first edge ends at the waypoint');
     assert.ok(wb && near(wb.pts[0]), 'second edge starts at the waypoint');
+});
+
+check('renderer: waypoint route markers follow slot overrides and expose a slot layout', () => {
+    const gj = {
+        type: 'FeatureCollection',
+        features: [
+            labelPoint('A', 0, 0, { routeIds: ['R1', 'R2'], endByRoute: { R1: true, R2: true } }),
+            {
+                type: 'Feature', geometry: { type: 'Point', coordinates: [0.005, 0.005] },
+                properties: { id: 'W', station_id: 'W', station_label: '', label: '', waypoint: true, routeIds: ['R1', 'R2'] },
+            },
+            labelPoint('B', 0.01, 0, { routeIds: ['R1', 'R2'], endByRoute: { R1: true, R2: true } }),
+            lineFeature('A', 'W', [[0, 0], [0.005, 0.005]], ROUTE_LINES),
+            lineFeature('W', 'B', [[0.005, 0.005], [0.01, 0]], ROUTE_LINES),
+        ],
+    };
+    const def = renderSvg(gj, { showWaypoints: true });
+    const moved = renderSvg(gj, { showWaypoints: true, markerSlots: { W: { R1: 1, R2: 0 } } });
+    const wDef = def.stops.get('W');
+    const wMoved = moved.stops.get('W');
+    assert.equal(wMoved.shapes.length, 2, 'waypoint shows both route markers');
+    assert.ok(wDef.glyph.children.some((c) => c.getAttribute('data-route-id') === 'R1' && c.getAttribute('data-slot-index') === '0'), 'waypoint marker carries its route slot');
+    const redDef = wDef.shapes.find((s) => s.fill === '#ff0000');
+    const blueDef = wDef.shapes.find((s) => s.fill === '#0000ff');
+    const redMoved = wMoved.shapes.find((s) => s.fill === '#ff0000');
+    const blueMoved = wMoved.shapes.find((s) => s.fill === '#0000ff');
+    assert.ok(Math.hypot(redMoved.x - blueDef.x, redMoved.y - blueDef.y) < 0.1, 'swapped waypoint slot moves R1 to the old R2 position');
+    assert.ok(Math.hypot(blueMoved.x - redDef.x, blueMoved.y - redDef.y) < 0.1, 'swapped waypoint slot moves R2 to the old R1 position');
+    assert.ok(wMoved.glyph.getAttribute('data-slot-axis') != null && wMoved.glyph.getAttribute('data-slot-spacing') === '8', 'waypoint exposes its marker slot layout');
 });
 
 console.log(`\nmetro: ${passed} passed`);
