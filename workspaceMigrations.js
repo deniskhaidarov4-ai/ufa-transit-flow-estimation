@@ -42,6 +42,10 @@ import {
     normalizeRouteService,
     normalizeTargetLevel
 } from './operatingModel.js';
+import { normalizeMode } from './transitModes.js';
+import { normalizeCurveRules, normalizeTrackLines } from './trackModel.js';
+import { MODE_DUTY_RULE_MODES } from './modeDutyRules.js';
+import { normalizeRouteNumber, normalizeRouteName } from './routeIdentity.js';
 import { normalizeSegmentTimes } from './segmentTimes.js';
 import { normalizeFareCollection } from './dwellModel.js';
 import { normalizeStopDwell, endStopIds } from './stopDwell.js';
@@ -470,6 +474,79 @@ const PAYLOAD_MIGRATIONS = {
             else delete payload.unmergedStops;
         }
         return payload;
+    },
+    // v30 -> v31: every route and every vehicle model gets a `mode`. Everything stored before this
+    // step was a bus, so an absent or unknown value becomes 'bus'; a valid mode already in the
+    // payload is kept. The field is additive and nothing in the model reads it yet, so no number
+    // moves. The same repair runs unconditionally in migrateWorkspacePayload below.
+    30: (payload) => {
+        if (!payload || typeof payload !== 'object') return payload;
+        if (payload.operators && typeof payload.operators === 'object') {
+            for (const opKey of Object.keys(payload.operators)) {
+                const routes = payload.operators[opKey] && payload.operators[opKey].routes;
+                if (!routes || typeof routes !== 'object') continue;
+                for (const routeKey of Object.keys(routes)) {
+                    const route = routes[routeKey];
+                    if (route && typeof route === 'object') route.mode = normalizeMode(route.mode);
+                }
+            }
+        }
+        if (Array.isArray(payload.vehicleLibrary)) {
+            for (const vehicle of payload.vehicleLibrary) {
+                if (vehicle && typeof vehicle === 'object') vehicle.mode = normalizeMode(vehicle.mode);
+            }
+        }
+        return payload;
+    },
+    // v31 -> v32: a route gains `number` and a new optional `name`. Everything stored before this
+    // step was known by one label (the route key, or a stored `name` on imported routes), so that
+    // label becomes `number` and the new `name` starts empty. The key stays the number, exactly as
+    // it always did. No route geometry, timetable or model figure reads either text, so no number
+    // moves. The same repair runs unconditionally in migrateWorkspacePayload below.
+    31: (payload) => {
+        if (!payload || typeof payload !== 'object') return payload;
+        if (payload.operators && typeof payload.operators === 'object') {
+            for (const opKey of Object.keys(payload.operators)) {
+                const routes = payload.operators[opKey] && payload.operators[opKey].routes;
+                if (!routes || typeof routes !== 'object') continue;
+                for (const routeKey of Object.keys(routes)) {
+                    const route = routes[routeKey];
+                    if (!route || typeof route !== 'object') continue;
+                    const oldLabel = typeof route.name === 'string' && route.name.trim() ? route.name.trim() : '';
+                    route.number = normalizeRouteNumber(oldLabel || route.number, routeKey);
+                    route.name = '';
+                }
+            }
+        }
+        return payload;
+    },
+    // v32 -> v33: typed link times are keyed by mode. Every old key ("from||to") is read as a bus
+    // link and rewritten as "bus|from||to"; normalizeSegmentTimes runs unconditionally below too,
+    // so a hand-edited import lands in the same canonical form. No time value changes.
+    32: (payload) => {
+        if (!payload || typeof payload !== 'object') return payload;
+        if ('segmentTimes' in payload) payload.segmentTimes = normalizeSegmentTimes(payload.segmentTimes);
+        return payload;
+    },
+    // v33 -> v34: curve rules are seeded with the defaults; track lines stay absent until a line
+    // exists. The same repair runs unconditionally in migrateWorkspacePayload below.
+    33: (payload) => {
+        if (!payload || typeof payload !== 'object') return payload;
+        payload.curveRules = normalizeCurveRules(payload.curveRules);
+        if ('trackLines' in payload) payload.trackLines = normalizeTrackLines(payload.trackLines);
+        return payload;
+    },
+    // v34 -> v35: non-bus duty rules live under `dutyRulesByMode[mode]`. The bus table stays in
+    // `dutyRules`; an old payload has only bus routes, so it gains no by-mode key. A present
+    // by-mode map is repaired through the engine's normaliser and empty entries are dropped.
+    34: (payload) => {
+        if (!payload || typeof payload !== 'object') return payload;
+        if ('dutyRulesByMode' in payload) {
+            const clean = normalizeDutyRulesByMode(payload.dutyRulesByMode, routeStopIdsIn(payload.operators));
+            if (Object.keys(clean).length) payload.dutyRulesByMode = clean;
+            else delete payload.dutyRulesByMode;
+        }
+        return payload;
     }
 };
 
@@ -504,6 +581,13 @@ function normalizeRouteOperatingFields(payload) {
             // same unconditional-repair rule as the fields above), so a hand-edited import or a
             // payload from a future exporter still lands on a legal value.
             route.fareCollection = normalizeFareCollection(route.fareCollection);
+            // v31: every route carries a mode. Written for EVERY payload whatever its version,
+            // like the fields above, so a hand-edited import lands on a legal value too.
+            route.mode = normalizeMode(route.mode);
+            // v32: every route carries a number (the key is the fallback) and a name (empty by
+            // default). Repaired on every load path, so an old import cannot leave either unset.
+            route.number = normalizeRouteNumber(route.number, routeKey);
+            route.name = normalizeRouteName(route.name);
         }
     }
     // v22: boundaries and run spans are route-relative, so their repair has to see the route. It
@@ -537,6 +621,14 @@ export function migrateWorkspacePayload(parsed) {
     // v8: normalised unconditionally as well, for the same reason as everything above — a
     // payload already at the current version can still arrive with junk in this field.
     parsed.segmentTimes = normalizeSegmentTimes(parsed.segmentTimes);
+    // v34: the curve rule table is always present, seeded with the defaults, and a present line
+    // list is repaired on every load path. Lines are dropped when none survive (absent stays absent).
+    parsed.curveRules = normalizeCurveRules(parsed.curveRules);
+    if ('trackLines' in parsed) {
+        const cleanLines = normalizeTrackLines(parsed.trackLines);
+        if (cleanLines.length) parsed.trackLines = cleanLines;
+        else delete parsed.trackLines;
+    }
     // v10: standing time is normalised unconditionally, for the same reason as everything above — a
     // payload already at the current version can still arrive with junk in a route's stopDwell.
     normalizeRouteStopDwell(parsed);
@@ -598,6 +690,13 @@ export function migrateWorkspacePayload(parsed) {
         const clean = normalizeDutyRules(parsed.dutyRules, routeStopIdsIn(parsed.operators));
         if (clean) parsed.dutyRules = clean;
         else delete parsed.dutyRules;
+    }
+    // v35: the non-bus duty-rule blocks are repaired on every load path; absent stays absent, and
+    // a key for bus (which belongs in `dutyRules`) or an unknown mode is dropped.
+    if ('dutyRulesByMode' in parsed) {
+        const clean = normalizeDutyRulesByMode(parsed.dutyRulesByMode, routeStopIdsIn(parsed.operators));
+        if (Object.keys(clean).length) parsed.dutyRulesByMode = clean;
+        else delete parsed.dutyRulesByMode;
     }
     // v18: repair a present per-route pricing map on every load path, and DO NOT add one. Same rule as
     // the two above, for the same reason: a route nobody priced must stay unpriced (no 0 dropped in),
@@ -915,6 +1014,21 @@ function restStopsForSave(raw, known) {
     const out = {};
     for (const key of Object.keys(raw)) {
         if (Array.isArray(raw[key])) out[String(key)] = raw[key].filter(known);
+    }
+    return out;
+}
+
+// v35: one rules block per NON-BUS mode, keyed by mode name. Bus rules stay in `dutyRules`.
+// Only valid non-bus modes survive, each block is normalised by the engine's own normaliser, and
+// an empty or unusable block is dropped. A workspace with no non-bus rules gets `{}` here and no
+// persisted key.
+export function normalizeDutyRulesByMode(raw, allowedStopIds = null) {
+    const out = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    for (const mode of MODE_DUTY_RULE_MODES) {
+        if (!Object.prototype.hasOwnProperty.call(raw, mode)) continue;
+        const clean = normalizeDutyRules(raw[mode], allowedStopIds);
+        if (clean) out[mode] = clean;
     }
     return out;
 }

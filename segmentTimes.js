@@ -18,6 +18,8 @@
 // Direction: the key is ordered (from, to), so a one-way street can be slow in one direction
 // and normal in the other. A reverse link with no override simply gets the default.
 
+import { TRANSIT_MODES, normalizeMode } from './transitModes.js';
+
 export const SEGMENT_TIME_KEY_SEPARATOR = '||';
 // WHOLE MINUTES (owner, 2026-02-19: "Can we round segment times to whole minutes?"). A planner
 // reads a timetable in minutes, never in 3.7, and half-minute precision on a link is false
@@ -35,18 +37,33 @@ export function roundSegmentMinutes(value) {
     return Math.min(MAX_SEGMENT_MINUTES, Math.max(MIN_SEGMENT_MINUTES, Math.round(n)));
 }
 
-export function segmentKey(fromStopId, toStopId) {
+// v33: a typed time belongs to one MODE's link, not to every route over the stop pair.
+// Canonical key: "mode|fromStopId||toStopId". The mode keeps a trolleybus from reading a
+// bus time over the same stops. Split still reads a legacy "fromStopId||toStopId" key as
+// bus, which is what the migration prefixes.
+export function segmentKey(fromStopId, toStopId, mode = 'bus') {
     if (!fromStopId || !toStopId) return null;
-    return `${fromStopId}${SEGMENT_TIME_KEY_SEPARATOR}${toStopId}`;
+    return `${normalizeMode(mode)}|${fromStopId}${SEGMENT_TIME_KEY_SEPARATOR}${toStopId}`;
 }
 
 export function splitSegmentKey(key) {
     const text = String(key || '');
-    const at = text.indexOf(SEGMENT_TIME_KEY_SEPARATOR);
-    if (at <= 0 || at >= text.length - SEGMENT_TIME_KEY_SEPARATOR.length) return null;
+    let mode = 'bus';
+    let rest = text;
+    const bar = text.indexOf('|');
+    if (bar > 0) {
+        const prefix = text.slice(0, bar);
+        if (TRANSIT_MODES.includes(prefix)) {
+            mode = prefix;
+            rest = text.slice(bar + 1);
+        }
+    }
+    const at = rest.indexOf(SEGMENT_TIME_KEY_SEPARATOR);
+    if (at <= 0 || at >= rest.length - SEGMENT_TIME_KEY_SEPARATOR.length) return null;
     return {
-        fromStopId: text.slice(0, at),
-        toStopId: text.slice(at + SEGMENT_TIME_KEY_SEPARATOR.length)
+        mode,
+        fromStopId: rest.slice(0, at),
+        toStopId: rest.slice(at + SEGMENT_TIME_KEY_SEPARATOR.length)
     };
 }
 
@@ -67,18 +84,34 @@ export function normalizeSegmentTimes(raw) {
         if (parts.fromStopId === parts.toStopId) continue;
         const minutes = cleanMinutes(raw[key]);
         if (minutes == null) continue;
-        out[key] = minutes;
+        // Always written in the canonical mode-prefixed form, so a legacy key is upgraded here.
+        out[segmentKey(parts.fromStopId, parts.toStopId, parts.mode)] = minutes;
     }
     return out;
+}
+
+// The typed time for one mode's link, or null. A legacy unprefixed key is read as BUS only
+// (in-memory fixtures and old imports before the v33 migration), never for another mode.
+export function segmentTimeFor(overrides, fromStopId, toStopId, mode = 'bus') {
+    if (!overrides || typeof overrides !== 'object') return null;
+    const wanted = normalizeMode(mode);
+    const key = segmentKey(fromStopId, toStopId, wanted);
+    if (key && Number.isFinite(Number(overrides[key])) && Number(overrides[key]) > 0) return Number(overrides[key]);
+    if (wanted === 'bus') {
+        const legacy = `${fromStopId}${SEGMENT_TIME_KEY_SEPARATOR}${toStopId}`;
+        if (Number.isFinite(Number(overrides[legacy])) && Number(overrides[legacy]) > 0) return Number(overrides[legacy]);
+    }
+    return null;
 }
 
 // The time to use for one link: the typed value if there is one, otherwise the default.
 // `defaultMinutes` comes from the caller, which is the only thing that knows the length and
 // the speed. Returns the source as well, so the UI can show which links are the planner's.
-export function segmentMinutes(overrides, fromStopId, toStopId, defaultMinutes) {
-    const key = segmentKey(fromStopId, toStopId);
-    if (key && overrides && Number.isFinite(Number(overrides[key])) && Number(overrides[key]) > 0) {
-        return { minutes: Number(overrides[key]), source: 'manual', key };
+export function segmentMinutes(overrides, fromStopId, toStopId, defaultMinutes, mode = 'bus') {
+    const key = segmentKey(fromStopId, toStopId, mode);
+    const typed = segmentTimeFor(overrides, fromStopId, toStopId, mode);
+    if (typed != null) {
+        return { minutes: typed, source: 'manual', key };
     }
     const fallback = Number(defaultMinutes);
     return {
@@ -88,22 +121,23 @@ export function segmentMinutes(overrides, fromStopId, toStopId, defaultMinutes) 
     };
 }
 
-export function setSegmentTime(overrides, fromStopId, toStopId, minutes) {
-    const key = segmentKey(fromStopId, toStopId);
+export function setSegmentTime(overrides, fromStopId, toStopId, minutes, mode = 'bus') {
+    const key = segmentKey(fromStopId, toStopId, mode);
     if (!key) return overrides;
     const cleaned = cleanMinutes(minutes);
-    if (cleaned == null) delete overrides[key];
-    else overrides[key] = cleaned;
+    if (cleaned == null) {
+        delete overrides[key];
+        if (normalizeMode(mode) === 'bus') delete overrides[`${fromStopId}${SEGMENT_TIME_KEY_SEPARATOR}${toStopId}`];
+    } else overrides[key] = cleaned;
     return overrides;
 }
 
 // How many links in a route carry a typed time, so the UI can say "3 of 14 links are yours"
 // instead of implying the whole route was measured.
-export function countOverrides(overrides, links) {
+export function countOverrides(overrides, links, mode = 'bus') {
     let manual = 0;
     for (const link of Array.isArray(links) ? links : []) {
-        const key = segmentKey(link.fromStopId, link.toStopId);
-        if (key && overrides && Number(overrides[key]) > 0) manual++;
+        if (segmentTimeFor(overrides, link.fromStopId, link.toStopId, mode) != null) manual++;
     }
     return { manual, total: Array.isArray(links) ? links.length : 0 };
 }

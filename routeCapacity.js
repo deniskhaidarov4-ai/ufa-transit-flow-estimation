@@ -23,6 +23,7 @@ import { state } from './state.js';
 import { findVehicle, resolveService } from './operatingModel.js';
 import { expandDepartures } from './serviceSchedule.js';
 import { buildRouteProfile } from './routeProfile.js';
+import { dutyRulesForMode } from './modeDutyRules.js';
 import { routeFleet } from './busKinematics.js';
 import { dutyReport } from './duties.js';
 import { buildTrack, routeRunClock } from './vehiclePositions.js';
@@ -298,7 +299,7 @@ export function buildRouteCapacity(opKey, routeKey, od, options = {}) {
     }
 
     const cycleMinutes = clockTrack.cycleMinutes;
-    const expanded = expandDepartures(spec, { cycleMinutes, rules: state.dutyRules || null });
+    const expanded = expandDepartures(spec, { cycleMinutes, rules: dutyRulesForMode(state.dutyRules, state.dutyRulesByMode, route.mode) || null });
     if (expanded.needsCycle) {
         return {
             available: false, routeKey,
@@ -416,7 +417,7 @@ export function buildRouteCapacity(opKey, routeKey, od, options = {}) {
     // are both true, and this report must name the same runs the duty view shows.
     let shift = null;
     try {
-        const shiftReport = dutyReport(route, spec, state.dutyRules || {}, {
+        const shiftReport = dutyReport(route, spec, dutyRulesForMode(state.dutyRules, state.dutyRulesByMode, route.mode) || {}, {
             // The route-insights panel is where a planner judges a route, so it reads the same
             // repaired day the shifts panel plans (a day cut in the middle to fit its shift clock).
             shiftCuts: true,

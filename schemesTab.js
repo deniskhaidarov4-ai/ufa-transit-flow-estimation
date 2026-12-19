@@ -17,6 +17,7 @@
 // profiles, places, tile fetching, canvas).
 
 import { state } from './state.js';
+import { routeTitle } from './routeIdentity.js';
 
 import { buildRouteProfile } from './routeProfile.js';
 
@@ -25,6 +26,7 @@ import { getSegmentGeometry } from './api.js';
 import { computePlaces } from './places.js';
 
 import { normalizeRules, restStopsInForce } from './duties.js';
+import { dutyRulesForMode } from './modeDutyRules.js';
 
 import { escapeHtml } from './utils.js';
 
@@ -368,7 +370,7 @@ function buildEntry(row, ctx) {
 
     try {
 
-        const rules = normalizeRules(state.dutyRules);
+        const rules = normalizeRules(dutyRulesForMode(state.dutyRules, state.dutyRulesByMode, route.mode));
 
         const here = new Set(refs.map((r) => r.id));
 
@@ -378,7 +380,7 @@ function buildEntry(row, ctx) {
 
     let rests = new Set();
 
-    try { rests = new Set(restStopsInForce(route, state.dutyRules, row.key).map(String)); } catch (e) { /* none */ }
+    try { rests = new Set(restStopsInForce(route, dutyRulesForMode(state.dutyRules, state.dutyRulesByMode, route.mode), row.key).map(String)); } catch (e) { /* none */ }
 
     return {
 
@@ -478,7 +480,7 @@ function renderSavedChainList(graph, activeKey = null) {
         const to = chainNodeLabel(graph, partner);
         const names = order.map((routeKey) => {
             const route = findRouteByKey(routeKey);
-            return route ? route.name : routeKey;
+            return routeTitle(route, routeKey);
         });
         const active = activeKey != null && String(key) === String(activeKey);
         rows.push(`<button type="button" class="scheme-chain-saved-item${active ? ' is-active' : ''}" data-chain-key="${esc(key)}" title="Select this marker order">
@@ -618,7 +620,7 @@ function populateRouteOrderList() {
 
     const rows = routeKeys.map((key) => {
         const route = findRouteByKey(key);
-        const name = route ? route.name : key;
+        const name = routeTitle(route, key);
         const rawColor = String((route && route.color) || '0d6efd');
         const color = rawColor.startsWith('#') ? rawColor : `#${rawColor.replace(/^#/, '')}`;
         return `<div data-route-key="${esc(key)}" class="route-order-item">
@@ -748,7 +750,9 @@ function metroPrepareWorkspace() {
             color: String(S.colors[key] || route.color || '0d6efd').replace(/^#/, ''),
 
             stopRefs: (route.stopRefs || []).map((r) => (typeof r === 'string' ? { id: r } : { id: String(r.id), isEndStop: !!r.isEndStop })),
-
+            ...(route.mode ? { mode: route.mode } : {}),
+            ...(route.number ? { number: route.number } : {}),
+            ...(route.name ? { name: route.name } : {}),
         };
 
         for (const ref of (route.stopRefs || [])) {
@@ -1523,11 +1527,11 @@ function slug() {
 function currentSchemeLabel() {
     if (S.mode === 'thermometer') {
         const route = findRouteByKey(S.thermoKey);
-        return route ? `Thermometer: ${route.name}` : 'Thermometer';
+        return route ? `Thermometer: ${routeTitle(route, S.thermoKey)}` : 'Thermometer';
     }
     const names = [...(S.checked || [])].map((key) => {
         const route = findRouteByKey(key);
-        return route ? route.name : key;
+        return routeTitle(route, key);
     });
     const kind = S.mode === 'metro' ? 'Metro' : 'Geographic';
     return `${kind}: ${names.length ? names.join(', ') : 'no routes'}`;

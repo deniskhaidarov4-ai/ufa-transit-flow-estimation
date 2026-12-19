@@ -10,6 +10,8 @@ import { drawAllRoutes } from './mapLayers.js';
 import { openGridInspector } from './mapInspector.js';
 import { getInteractionMode } from './interactionMode.js';
 import { queueHistoryAction } from './firebase.js';
+import { syncStopWithLine } from './trackCurves.js';
+import { routeDesignSpeedKmH } from './trackModel.js';
 
 map.on('click', async (e) => {
     if (state.drawingMode) {
@@ -58,7 +60,15 @@ map.on('click', async (e) => {
 
     if (hasMyRoute) {
         const activeRoute = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName];
-        if (activeRoute) activeRoute.stopRefs.push({ id: newId, isEndStop: false });
+        if (activeRoute) {
+            activeRoute.stopRefs.push({ id: newId, isEndStop: false });
+            // A stop placed on a route with a custom line snaps to the nearest point on that line
+            // (within 40 m) and stores its chainage. A farther click stays off-line.
+            if (!makeWaypoint && activeRoute.lineId) {
+                syncStopWithLine(activeRoute, state.stopDatabase[newId], state.curveRules, state.trackLines,
+                    routeDesignSpeedKmH(activeRoute, state.modelConstants?.speedKmH));
+            }
+        }
         window.saveState?.();
         drawAllRoutes(); window.updateRoutePaths?.();
     } else { window.saveState?.(); drawAllRoutes(); }

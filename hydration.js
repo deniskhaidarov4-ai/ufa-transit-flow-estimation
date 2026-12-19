@@ -2,7 +2,8 @@ import { state, POI_CATEGORIES, zeroPoiFields, normalizeGhostPopScale } from './
 import { normalizeDeterrence } from './demandmodel.js';
 import { normalizeFareCollection } from './dwellModel.js';
 import { normalizeObservations } from './observations.js';
-import { normalizeCostAssumptions, normalizeActiveRouteBySubview } from './workspaceMigrations.js';
+import { normalizeCostAssumptions, normalizeActiveRouteBySubview, normalizeDutyRulesByMode } from './workspaceMigrations.js';
+import { normalizeCurveRules, normalizeTrackLines } from './trackModel.js';
 import { solveBeta0 } from './math.js';
 
 export function migrateStopDatabase(stops) {
@@ -131,6 +132,9 @@ export function applyHydratedWorkspace(parsed) {
     state.segmentOverrides = parsed.segmentOverrides || {};
     state.stationGroups = Array.isArray(parsed.stationGroups) ? parsed.stationGroups : [];
     state.unmergedStops = Array.isArray(parsed.unmergedStops) ? parsed.unmergedStops : [];
+    state.curveRules = normalizeCurveRules(parsed.curveRules);
+    state.trackLines = normalizeTrackLines(parsed.trackLines);
+    state.dutyRulesByMode = normalizeDutyRulesByMode(parsed.dutyRulesByMode, routeStopIdsIn(state.operators));
     let migratedPaths = false;
     for (let id in state.stopDatabase) {
         const s = state.stopDatabase[id];

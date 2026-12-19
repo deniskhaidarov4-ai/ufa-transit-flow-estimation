@@ -41,6 +41,7 @@ import { DEFAULT_FLAT_WINDOW, PROFILE_DIRECTIONS, normalizeBlocks, resolvePatter
 import { normalizeService, SERVICE_MODES } from './serviceSchedule.js';
 import { vehicleCapacities, ESTIMATE_PAX_PER_M2 } from './demandLevels.js';
 import { normalizeSegmentTimes } from './segmentTimes.js';
+import { normalizeMode, modeLabel } from './transitModes.js';
 
 // The built-in pattern. Empty profiles resolve to a flat 07:00–23:00 day
 // (demandProfiles.resolvePatternBlocks), so the default pattern describes exactly the
@@ -241,6 +242,8 @@ export function normalizeVehicle(raw, fallbackId = 'veh1') {
     return {
         id: text(v.id, fallbackId),
         name: text(v.name, 'Unnamed vehicle'),
+        // v31: every vehicle model belongs to one transit mode. Missing or junk lands on bus.
+        mode: normalizeMode(v.mode),
         seated: Math.max(0, Math.floor(Number(v.seated) || 0)),
         // The department's own estimate of what the vehicle carries. Deliberately NOT
         // stored as a standing area: the 3 pax/m² rule lives in the editor tooltip only
@@ -273,8 +276,31 @@ export function findVehicle(library, id) {
     return (Array.isArray(library) ? library : []).find(v => v.id === id) || null;
 }
 
+// v31: a vehicle model belongs to one transit mode. These helpers are the one place that
+// decides which models a route of a mode may pick.
+export function vehicleMatchesMode(vehicle, mode) {
+    return !!vehicle && normalizeMode(vehicle.mode) === normalizeMode(mode);
+}
+
+export function vehiclesForMode(library, mode) {
+    const wanted = normalizeMode(mode);
+    return (Array.isArray(library) ? library : []).filter(v => v && normalizeMode(v.mode) === wanted);
+}
+
+export function defaultVehicleForMode(library, mode) {
+    return vehiclesForMode(library, mode)[0] || null;
+}
+
+// A sentence for the editor when a chosen vehicle does not belong to the route's mode.
+// null means it fits (or there is no vehicle to judge).
+export function vehicleModeProblem(vehicle, mode) {
+    if (!vehicle || vehicleMatchesMode(vehicle, mode)) return null;
+    return `the selected vehicle "${vehicle.name || vehicle.id}" is a ${modeLabel(vehicle.mode)} vehicle, not a ${modeLabel(mode)} vehicle`;
+}
+
 // What the vehicle editor must refuse to save, in words a planner can act on.
-export function validateVehicle(vehicle) {
+// With expectedMode, a vehicle made for another mode is refused too.
+export function validateVehicle(vehicle, expectedMode) {
     const errors = [];
     const caps = vehicleCapacities(vehicle);
     if (caps.seated <= 0 && caps.total <= 0) errors.push('a vehicle must carry somebody');
@@ -283,6 +309,9 @@ export function validateVehicle(vehicle) {
     // fewer places than seats. Equal is fine (a seats-only vehicle).
     if (caps.capacityBelowSeats) {
         errors.push(`total capacity ${caps.typedCapacity} is below the ${caps.seated} seats — capacity can be equal to or above the seat count, never below`);
+    }
+    if (expectedMode != null && !vehicleMatchesMode(vehicle, expectedMode)) {
+        errors.push(`this is a ${modeLabel(vehicle && vehicle.mode)} vehicle, not a ${modeLabel(expectedMode)} vehicle`);
     }
     return { ok: errors.length === 0, errors };
 }

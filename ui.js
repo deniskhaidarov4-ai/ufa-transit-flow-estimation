@@ -1,5 +1,7 @@
 import { state } from './state.js';
 import { initLayerGroups, drawAllRoutes } from './map.js';
+import { modeLabel } from './transitModes.js';
+import { routeTitle } from './routeIdentity.js';
 import { recalculateModel, computeRouteOD, solveBeta0 } from './math.js';
 
 window.addEventListener('stateUpdated', () => { updateUI(); syncSlidersToDOM(); });
@@ -47,7 +49,9 @@ export function updateUI() {
         for (let op in state.operators) { 
             const group = document.createElement('optgroup'); group.label = op; 
             for (let rte in state.operators[op].routes) { 
-                const opt = document.createElement('option'); opt.value = `${op}||${rte}`; opt.innerText = rte; 
+                const opt = document.createElement('option'); opt.value = `${op}||${rte}`;
+                const route = state.operators[op].routes[rte];
+                opt.innerText = `${routeTitle(route, rte)} · ${modeLabel(route && route.mode)}`;
                 if (op === state.activeOperatorName && rte === state.activeRouteName) opt.selected = true; 
                 group.appendChild(opt); 
             } 
@@ -85,7 +89,8 @@ export function updateUI() {
                 colorDot.className = 'color-dot'; colorDot.style.backgroundColor = '#' + String(route.color || '0d6efd').replace(/^#/, '');
                 colorDot.onclick = (e) => { e.stopPropagation(); window.openRouteSettings(op, rte); };
                 const rteLabel = document.createElement('label');
-                rteLabel.innerHTML = `${rte} <span class="badge ${route.category}">${route.category}</span>`;
+                const modeText = modeLabel(route.mode);
+                rteLabel.innerHTML = `${routeTitle(route, rte)} <span class="mode-badge" title="Route mode: ${modeText}">${modeText}</span> <span class="badge ${route.category}">${route.category}</span>`;
                 rteLabel.querySelector('.badge').addEventListener('click', (e) => { e.stopPropagation(); window.toggleRouteCategory(op, rte); });
                 const actionsDiv = document.createElement('div');
                 actionsDiv.className = 'route-actions';
