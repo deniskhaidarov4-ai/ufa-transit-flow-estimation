@@ -7,6 +7,7 @@
 // utils.js imports the state hub, and a pure module must not pull it in.
 
 import { getDistance, getMercatorY } from './geo.js';
+import { lineStyleFor, lineLayers, routeStyleFor, sanitizeLineStyleOptions, segmentKey } from './schemeStyles.js';
 
 export const MERGE_MAX_KM = 1.0;
 export const BUNDLE_OFFSET_PX = 7;
@@ -239,7 +240,28 @@ function baseOptions(options = {}) {
         collapse: !!options.collapse,
         hubStopId: options.hubStopId || null,
         sheetSize: options.sheetSize || 'A2',
+        routeStyles: options.routeStyles && typeof options.routeStyles === 'object' ? options.routeStyles : {},
+        perSegment: options.perSegment && typeof options.perSegment === 'object' ? options.perSegment : {},
+        segmentStyles: options.segmentStyles && typeof options.segmentStyles === 'object' ? options.segmentStyles : {},
+        ...sanitizeLineStyleOptions(options),
     };
+}
+function lineStyleStateOf(o) {
+    return {
+        routeStyles: o.routeStyles || {},
+        perSegment: o.perSegment || {},
+        segmentStyles: o.segmentStyles || {},
+    };
+}
+function routeHexColor(value) {
+    const s = String(value || '0d6efd').trim();
+    return s.startsWith('#') ? s : '#' + s.replace(/^#/, '');
+}
+function styledRoutePath(d, color, width, style, o) {
+    return lineLayers(style, color, width, o).map((layer) => {
+        const dash = layer.dashArray ? ` stroke-dasharray="${esc(layer.dashArray)}"` : '';
+        return `<path d="${d}" fill="none" stroke="${esc(layer.color)}" stroke-width="${num(layer.width)}"${dash} stroke-linejoin="round" stroke-linecap="${layer.linecap || 'round'}"/>`;
+    }).join('');
 }
 function fontAttrs(o) {
     return `font-family="${esc(o.fontFamily)}" font-size="${num(o.fontSize)}"${o.bold ? ' font-weight="700"' : ''}`;
@@ -445,7 +467,16 @@ function legendSvg(items, o, topY, width) {
     items.forEach((it, idx) => {
         const col = idx % perRow, row = Math.floor(idx / perRow);
         const x = 16 + col * 340, y = topY + row * rowH;
-        s += `<rect x="${num(x)}" y="${num(y)}" width="18" height="6" rx="3" fill="${esc(it.color)}"/><text x="${num(x + 24)}" y="${num(y + o.fontSize * 0.85)}" ${fontAttrs(o)}>${esc(it.label)}</text>`;
+        const swatchColor = routeHexColor(it.color);
+        let swatch = `<rect x="${num(x)}" y="${num(y)}" width="18" height="6" rx="3" fill="${esc(swatchColor)}"/>`;
+        if (it.style === 'dashed' || it.style === 'outline') {
+            const layers = lineLayers(it.style, swatchColor, 5, o);
+            swatch = layers.map((layer) => {
+                const dash = layer.dashArray ? ` stroke-dasharray="${esc(layer.dashArray)}"` : '';
+                return `<line x1="${num(x)}" y1="${num(y + 3)}" x2="${num(x + 18)}" y2="${num(y + 3)}" stroke="${esc(layer.color)}" stroke-width="${num(Math.min(6, layer.width))}"${dash} stroke-linecap="${layer.linecap || 'round'}"/>`;
+            }).join('');
+        }
+        s += `${swatch}<text x="${num(x + 24)}" y="${num(y + o.fontSize * 0.85)}" ${fontAttrs(o)}>${esc(it.label)}</text>`;
     });
     s += `</g>`;
     return { svg: s, height: rows * rowH + 8 };
@@ -824,6 +855,8 @@ export function buildGeographic(entries, ctx, options = {}) {
     if (!boundsLL) return emptySvg(o, o.title || autoTitle(list, ctx, 'географическая схема'));
     const title = o.title || autoTitle(list, ctx, o.hubStopId ? `от ${displayName(ctx, o.hubStopId)}` : 'географическая схема');
     const legend = legendItems(list, ctx, o.stripParen);
+    const geoStyleState = lineStyleStateOf(o);
+    for (const it of legend) it.style = routeStyleFor(geoStyleState, it.routeKey);
     const SHEET_SCALE = { A0: 4, A1: 2, A2: 1, A3: 0.707, A4: 0.5 };
     const sheetScale = SHEET_SCALE[o.sheetSize] || 1;
     const W = Math.round(1240 * sheetScale);
@@ -915,7 +948,10 @@ export function buildGeographic(entries, ctx, options = {}) {
     };
     for (const seq of seqsRaw) {
         const entry = seq.entry;
+        const perSeg = !!(o.perSegment && o.perSegment[entry.key]);
         const pts = [];
+        const pieces = [];
+        let piece = { fromId: null, toId: null, pts: [] };
         const seqXys = seq.refs.map((r) => { const ll = latLon(ctx, r.id); return ll ? toXY(ll) : null; });
         const refCluster = seq.refs.map((r) => (r.isWaypoint ? null : clusterKeyOf(r.id)));
         const clusterAtOrBefore = [];
@@ -934,7 +970,12 @@ export function buildGeographic(entries, ctx, options = {}) {
                 addNode(cKey, cXY, entry, ref);
                 noteOccurrence(cKey, entry.key, !ref.isEndStop && seqClusterCounts.get(cKey) === 1, travelAngleFrom(seqXys, i));
             }
-            if (i === 0) { pts.push(cXY); return; }
+            if (i === 0) {
+                pts.push(cXY);
+                piece.pts.push(cXY);
+                if (!ref.isWaypoint) piece.fromId = String(ref.id);
+                return;
+            }
             const fromId = seq.refs[i - 1].id;
             const link = linkFor(entry, fromId, ref.id);
             let raw = link && Array.isArray(link.geom) && link.geom.length >= 2
@@ -954,6 +995,16 @@ export function buildGeographic(entries, ctx, options = {}) {
                 const lp = pts[pts.length - 1];
                 for (const p of offsetPts.slice(1)) pts.push(p);
             } else pts.push(...offsetPts);
+            if (perSeg) {
+                if (piece.pts.length) for (const p of offsetPts.slice(1)) piece.pts.push(p);
+                else piece.pts.push(...offsetPts);
+                if (!ref.isWaypoint) {
+                    const lastPoint = piece.pts[piece.pts.length - 1];
+                    piece.toId = String(ref.id);
+                    if (piece.fromId || piece.pts.length >= 2) pieces.push(piece);
+                    piece = { fromId: String(ref.id), toId: null, pts: lastPoint ? [lastPoint] : [] };
+                }
+            }
             if (offsetPts.length >= 2) {
                 const ek = aKey && bKey && aKey !== bKey ? corridorEdgeKey(String(aKey), String(bKey)) : null;
                 if (ek) {
@@ -968,11 +1019,27 @@ export function buildGeographic(entries, ctx, options = {}) {
             const firstCluster = refCluster.find((c) => c);
             let lastCluster = null;
             for (let i = refCluster.length - 1; i >= 0; i--) if (refCluster[i]) { lastCluster = refCluster[i]; break; }
-            if (firstCluster && firstCluster === lastCluster && pts.length >= 2) pts[0] = { ...pts[pts.length - 1] };
+            if (firstCluster && firstCluster === lastCluster && pts.length >= 2) {
+                pts[0] = { ...pts[pts.length - 1] };
+                if (pieces.length) pieces[0].pts[0] = { ...pts[pts.length - 1] };
+            }
         }
+        if (perSeg && piece.pts.length >= 2) pieces.push(piece);
         if (pts.length >= 2) {
-            const d = pts.map((p, i) => `${i ? 'L' : 'M'}${num(p.x)},${num(p.y)}`).join(' ');
-            routesSvg += `<path d="${d}" fill="none" stroke="${esc(entry.color && String(entry.color).startsWith('#') ? entry.color : '#' + String(entry.color || '0d6efd').replace(/^#/, ''))}" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round"/>`;
+            const routeColor = routeHexColor(entry.color);
+            if (perSeg && pieces.length) {
+                for (const part of pieces) {
+                    if (!part.pts || part.pts.length < 2) continue;
+                    const d = part.pts.map((p, i) => `${i ? 'L' : 'M'}${num(p.x)},${num(p.y)}`).join(' ');
+                    const key = part.fromId && part.toId ? segmentKey(part.fromId, part.toId) : null;
+                    const style = lineStyleFor(geoStyleState, entry.key, key || null);
+                    routesSvg += styledRoutePath(d, routeColor, 3.2, style, o);
+                }
+            } else {
+                const d = pts.map((p, i) => `${i ? 'L' : 'M'}${num(p.x)},${num(p.y)}`).join(' ');
+                const style = lineStyleFor(geoStyleState, entry.key, null);
+                routesSvg += styledRoutePath(d, routeColor, 3.2, style, o);
+            }
         }
     }
     {

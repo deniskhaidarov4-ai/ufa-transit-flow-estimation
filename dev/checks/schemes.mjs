@@ -23,6 +23,9 @@ const {
     beginGeometryEdgeMove, updateGeometryEdgeMove, routeConnectivityIssues, pruneGeometryEdits,
     alignmentTargets, snapAxisAlignment, angleBetweenRays,
 } = await import('../../schemeGeometry.js');
+const {
+    sanitizeLineStyleState, lineStyleFor, routeStyleFor, lineLayers, outlineWidths, segmentKey,
+} = await import('../../schemeStyles.js');
 
 let passed = 0;
 function check(name, fn) {
@@ -1476,6 +1479,127 @@ check('scheme editor: label nudge offsets are sanitized and applied to labels on
     applyEditsToSvg(root, { A: { dx: 8, dy: 8, labelDx: 10, labelDy: -6 } });
     assert.equal(marker.getAttribute('cx'), '18', 'marker keeps its own offset');
     assert.equal(label.getAttribute('transform'), 'translate(18 2) rotate(30 10 20)', 'label gets stop offset plus its own nudge');
+});
+
+check('line styles: route and segment resolution, sanitizing, and outline layers', () => {
+    const state = sanitizeLineStyleState({
+        routeStyles: { r1: 'outline', r2: 'dashed', r3: 'bad', r4: 'full' },
+        perSegment: { r1: true, r2: 'yes' },
+        segmentStyles: { r1: { seg1: 'dashed', seg2: 'full', bad: 'nope' }, r2: { seg1: 'bad' }, '': { seg1: 'dashed' } },
+        options: { outlineWidth: 99, markerOutlineWidth: 0, dashLength: -4, dashGap: 1000 },
+    });
+    assert.deepEqual(state.routeStyles, { r1: 'outline', r2: 'dashed' }, 'only dashed and outline route styles are kept');
+    assert.deepEqual(state.perSegment, { r1: true }, 'only true per-segment toggles are kept');
+    assert.deepEqual(state.segmentStyles, { r1: { seg1: 'dashed', seg2: 'full' } }, 'invalid segment styles and empty route maps are dropped');
+    assert.deepEqual(state.options, { outlineWidth: 3, markerOutlineWidth: 0.2, dashLength: 2, dashGap: 24 }, 'style options clamp to safe ranges');
+    assert.equal(lineStyleFor(state, 'r1', 'seg1'), 'dashed', 'a segment override wins when per-segment is on');
+    assert.equal(lineStyleFor(state, 'r1', 'other'), 'outline', 'other segments keep the route style');
+    assert.equal(lineStyleFor({ ...state, perSegment: {} }, 'r1', 'seg1'), 'outline', 'turning per-segment off restores the route style');
+    assert.equal(routeStyleFor(state, 'r1'), 'outline', 'markers read the route-level style');
+    assert.equal(routeStyleFor(state, 'r2'), 'dashed');
+    const outline = lineLayers('outline', '#e03131', 4, { outlineWidth: 1.5, markerOutlineWidth: 0.8, dashLength: 8, dashGap: 6 });
+    assert.equal(outline.length, 2, 'outline draws two layers');
+    assert.equal(outline[0].width, 4, 'outer colored layer keeps the route width');
+    assert.equal(outline[0].color, '#e03131');
+    assert.equal(outline[1].color, '#ffffff');
+    assert.equal(outline[1].width, 1, 'white inner layer is narrowed by the outline width on both sides');
+    assert.equal(outline[1].inner, true);
+    const dashed = lineLayers('dashed', '#1971c2', 4, { dashLength: 7, dashGap: 3 });
+    assert.equal(dashed.length, 1, 'dashed draws one line');
+    assert.equal(dashed[0].dashArray, '7 3');
+    assert.equal(dashed[0].linecap, 'butt');
+    assert.deepEqual(outlineWidths(7, 1.5), { outer: 7, inner: 4 }, 'active route outline scales with its wider line');
+    assert.equal(segmentKey('B', 'A'), segmentKey('A', 'B'), 'segment keys are undirected');
+});
+
+check('geographic: route styles draw dashed and outline lines and per-segment overrides split paths', () => {
+    const ctx = {
+        stopsById: {
+            A: { name: 'Alpha', lat: 54.7400, lon: 55.9600 },
+            B: { name: 'Beta', lat: 54.7410, lon: 55.9610 },
+            C: { name: 'Gamma', lat: 54.7420, lon: 55.9620 },
+        },
+        placeOfStop: {},
+    };
+    const entry = {
+        key: 'op||r1', name: 'r1', color: '#e03131', refs: [{ id: 'A' }, { id: 'B' }, { id: 'C' }], links: [],
+        startIds: new Set(), endIds: new Set(), reliefIds: new Set(), restIds: new Set(),
+    };
+    const routesOf = (svg) => (svg.match(/<g id="routes">([\s\S]*?)<\/g>/) || [])[1] || '';
+    const dashed = buildGeographic([entry], ctx, { routeStyles: { 'op||r1': 'dashed' }, dashLength: 10, dashGap: 4 });
+    const dRoutes = routesOf(dashed.svg);
+    assert.equal((dRoutes.match(/<path /g) || []).length, 1, 'dashed route keeps one path');
+    assert.ok(dRoutes.includes('stroke-dasharray="10 4"'), 'dashed path carries dash length and gap');
+
+    const outline = buildGeographic([entry], ctx, { routeStyles: { 'op||r1': 'outline' }, outlineWidth: 1.5 });
+    const oRoutes = routesOf(outline.svg);
+    assert.equal((oRoutes.match(/<path /g) || []).length, 2, 'outline route draws two paths');
+    assert.ok(oRoutes.includes('stroke="#e03131"'), 'outer path is route color');
+    assert.ok(oRoutes.includes('stroke="#ffffff"'), 'inner path is white');
+    assert.ok(oRoutes.includes('stroke-width="3.2"'), 'outer path keeps the geographic line width');
+    assert.ok(oRoutes.includes('stroke-width="0.4"'), 'inner path keeps a visible minimum width');
+    const legend = (outline.svg.match(/<g id="legend">([\s\S]*?)<\/g>/) || [])[1] || '';
+    assert.equal((legend.match(/<line /g) || []).length, 2, 'legend swatch shows both outline layers');
+
+    const perSegOptions = {
+        routeStyles: { 'op||r1': 'outline' }, perSegment: { 'op||r1': true },
+        segmentStyles: { 'op||r1': { [segmentKey('A', 'B')]: 'dashed' } },
+        dashLength: 6, dashGap: 3,
+    };
+    const split = routesOf(buildGeographic([entry], ctx, perSegOptions).svg);
+    assert.equal((split.match(/<path /g) || []).length, 3, 'per-segment split draws one dashed path and two outline paths');
+    assert.ok(split.includes('stroke-dasharray="6 3"'), 'the overridden segment is dashed');
+    const off = routesOf(buildGeographic([entry], ctx, { ...perSegOptions, perSegment: {} }).svg);
+    assert.equal((off.match(/<path /g) || []).length, 2, 'turning per-segment off draws the route style only');
+    assert.ok(!off.includes('stroke-dasharray'), 'segment overrides are ignored while per-segment is off');
+});
+
+check('scheme editor: outline line moves its colored and white layers together with the stop', () => {
+    const fakeNode = (tag, attrs = {}, classes = []) => ({
+        tagName: tag,
+        attrs: { ...attrs },
+        classList: { contains: (name) => classes.includes(name) },
+        getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+        setAttribute(k, v) { this.attrs[k] = String(v); },
+    });
+    const marker = fakeNode('circle', { 'data-stop-id': 'S', cx: '100', cy: '100', r: '2' }, ['metro-stop']);
+    const outer = fakeNode('polyline', { points: '100,100 200,100', 'data-from': 'S', 'data-to': 'T' }, ['metro-edge']);
+    const inner = fakeNode('polyline', { points: '100,100 200,100', 'data-from': 'S', 'data-to': 'T' }, ['metro-edge', 'metro-edge-inner']);
+    const root = {
+        querySelectorAll(sel) {
+            if (sel === '.scheme-stop, .metro-stop') return [marker];
+            if (sel === 'polyline.metro-edge') return [outer, inner];
+            return [];
+        },
+        querySelector() { return null; },
+    };
+    applyEditsToSvg(root, { S: { dx: 8, dy: -8 } });
+    assert.equal(outer.getAttribute('points'), '108,92 200,100', 'outer colored line follows the moved stop');
+    assert.equal(inner.getAttribute('points'), '108,92 200,100', 'white inner line follows the moved stop too');
+});
+
+check('line styles: editor work carries styles and options and sanitises them', () => {
+    const payload = buildEditorWork({
+        schemeKey: 'metro|routes', mode: 'metro', label: 'Metro',
+        lineStyles: {
+            routeStyles: { R1: 'outline', R2: 'bad' },
+            perSegment: { R1: true },
+            segmentStyles: { R1: { seg_A__B: 'dashed', seg_B__C: 'nope' } },
+            options: { outlineWidth: 2, markerOutlineWidth: 0.5, dashLength: 12, dashGap: 7 },
+        },
+    });
+    const parsed = parseEditorWork(JSON.parse(JSON.stringify(payload)));
+    assert.deepEqual(parsed.edits.lineStyles.routeStyles, { R1: 'outline' }, 'route styles survive export and import');
+    assert.deepEqual(parsed.edits.lineStyles.perSegment, { R1: true });
+    assert.deepEqual(parsed.edits.lineStyles.segmentStyles, { R1: { seg_A__B: 'dashed' } });
+    assert.deepEqual(parsed.edits.lineStyles.options, { outlineWidth: 2, markerOutlineWidth: 0.5, dashLength: 12, dashGap: 7 });
+    const bad = parseEditorWork({
+        format: 'scheme-editor-work', version: 1,
+        edits: { lineStyles: { routeStyles: { R1: 'nope' }, options: { markerOutlineWidth: 5, dashLength: -1 } } },
+    });
+    assert.deepEqual(bad.edits.lineStyles.routeStyles, {}, 'unknown route styles are dropped on import');
+    assert.equal(bad.edits.lineStyles.options.markerOutlineWidth, 1, 'import clamps marker outline to 1 px');
+    assert.equal(bad.edits.lineStyles.options.dashLength, 2, 'import clamps dash length');
 });
 
 console.log(`\nschemes: ${passed} checks passed${process.exitCode ? ' (with failures above)' : ''}`);

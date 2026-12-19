@@ -6,6 +6,7 @@
 // (for export), so what the user sees is what they download.
 
 import { sanitizeGeometryEdits, angleBetweenRays } from './schemeGeometry.js';
+import { sanitizeLineStyleState } from './schemeStyles.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -56,6 +57,7 @@ function sanitizeEditorWorkEdits(raw) {
         nodeOrders: sanitizeNodeOrders(edit.nodeOrders),
         chainBorders: sanitizeChainBorders(edit.chainBorders),
         manual: sanitizeManualMarks(edit.manual),
+        lineStyles: sanitizeLineStyleState(edit.lineStyles),
     };
 }
 
@@ -1046,6 +1048,7 @@ export function captureDragGuides(root, movedKeys) {
         }
     }
     for (const line of root.querySelectorAll('polyline.metro-edge')) {
+        if (line.classList && line.classList.contains('metro-edge-inner')) continue;
         const from = String(line.getAttribute('data-from') || '');
         const to = String(line.getAttribute('data-to') || '');
         if (!moved.has(from) && !moved.has(to)) continue;

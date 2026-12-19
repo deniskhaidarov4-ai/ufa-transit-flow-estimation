@@ -4,6 +4,8 @@
 // route colors from the workspace, white stop circles, #212529 text, light
 // borders and hover/click info. No external library.
 
+import { lineStyleFor, lineLayers, routeStyleFor, sanitizeLineStyleOptions } from './schemeStyles.js';
+
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 function escapeText(v) {
@@ -95,6 +97,18 @@ export function renderMetro(container, geojson, options = {}) {
   // Marker slots keep an even, readable spacing even when shared lines are off.
   const slotSpacingPx = lineSpacingPx > 0 ? lineSpacingPx : 8;
   const markerSlots = options.markerSlots && typeof options.markerSlots === 'object' ? options.markerSlots : {};
+  const styleState = {
+    routeStyles: options.routeStyles && typeof options.routeStyles === 'object' ? options.routeStyles : {},
+    perSegment: options.perSegment && typeof options.perSegment === 'object' ? options.perSegment : {},
+    segmentStyles: options.segmentStyles && typeof options.segmentStyles === 'object' ? options.segmentStyles : {},
+  };
+  const styleOptions = sanitizeLineStyleOptions({
+    outlineWidth: options.outlineWidth,
+    markerOutlineWidth: options.markerOutlineWidth,
+    dashLength: options.dashLength,
+    dashGap: options.dashGap,
+  });
+  const markerOutlineWidth = styleOptions.markerOutlineWidth;
 
   let minLon = Infinity, maxLon = -Infinity, minLat = Infinity, maxLat = -Infinity;
   const extend = (lon, lat) => {
@@ -355,38 +369,49 @@ export function renderMetro(container, geojson, options = {}) {
           y: pt.y + ln.y * lane + corrStart.y * (1 - blend) + corrEnd.y * blend,
         };
       });
-      const poly = document.createElementNS(SVG_NS, 'polyline');
-      poly.setAttribute('points', offsetCoords.map((pt) => `${pt.x.toFixed(2)},${pt.y.toFixed(2)}`).join(' '));
-      poly.setAttribute('fill', 'none');
-      poly.setAttribute('stroke', colorOf(line.color));
-      poly.setAttribute('stroke-width', String(options.activeRouteId && line.id === options.activeRouteId ? 7 : 4));
-      poly.setAttribute('stroke-linecap', 'round');
-      poly.setAttribute('stroke-linejoin', 'round');
-      poly.setAttribute('stroke-opacity', '0.92');
-      poly.classList.add('metro-edge');
-      poly.dataset.routeId = line.id || '';
-      poly.dataset.edgeId = p.id || `seg_${p.from || ''}__${p.to || ''}`;
-      poly.dataset.from = p.from || '';
-      poly.dataset.to = p.to || '';
-      if (p.editorBaseEdgeId) poly.dataset.baseEdgeId = String(p.editorBaseEdgeId);
+      const edgeKey = String(p.editorBaseEdgeId || p.id || `seg_${p.from || ''}__${p.to || ''}`);
+      const edgeStyle = lineStyleFor(styleState, rid, edgeKey);
+      const baseWidth = options.activeRouteId && line.id === options.activeRouteId ? 7 : 4;
+      const layers = lineLayers(edgeStyle, colorOf(line.color), baseWidth, styleOptions);
+      const pointsAttr = offsetCoords.map((pt) => `${pt.x.toFixed(2)},${pt.y.toFixed(2)}`).join(' ');
       const fromName = stopLabel(points, p.from);
       const toName = stopLabel(points, p.to);
       const routeText = line.label || line.id || 'Route';
       const html = `<div class="metro-tip-title"><span class="metro-tip-swatch" style="background:${colorOf(line.color)}"></span>${escapeText(routeText)}</div><div class="metro-tip-line">${escapeText(fromName)} → ${escapeText(toName)}</div>`;
-      poly.addEventListener('mouseenter', (evt) => {
-        tooltip.dataset.pinned = '';
-        showTip(html, evt);
-      });
-      poly.addEventListener('mousemove', (evt) => { if (tooltip.dataset.pinned !== '1') showTip(html, evt); });
-      poly.addEventListener('mouseleave', hideTip);
-      poly.addEventListener('click', (evt) => {
-        evt.stopPropagation();
-        pinned = true;
-        tooltip.dataset.pinned = '1';
-        showTip(html, evt);
-        if (typeof options.onRouteClick === 'function') options.onRouteClick(line.id);
-      });
-      edgeLayer.appendChild(poly);
+      for (const layer of layers) {
+        const poly = document.createElementNS(SVG_NS, 'polyline');
+        poly.setAttribute('points', pointsAttr);
+        poly.setAttribute('fill', 'none');
+        poly.setAttribute('stroke', layer.color);
+        poly.setAttribute('stroke-width', String(layer.width));
+        poly.setAttribute('stroke-linecap', layer.linecap || 'round');
+        poly.setAttribute('stroke-linejoin', 'round');
+        if (layer.dashArray) poly.setAttribute('stroke-dasharray', layer.dashArray);
+        poly.setAttribute('stroke-opacity', layer.inner ? '1' : '0.92');
+        poly.classList.add('metro-edge');
+        if (layer.inner) poly.classList.add('metro-edge-inner');
+        poly.dataset.routeId = line.id || '';
+        poly.dataset.edgeId = p.id || `seg_${p.from || ''}__${p.to || ''}`;
+        poly.dataset.from = p.from || '';
+        poly.dataset.to = p.to || '';
+        poly.dataset.lineStyle = edgeStyle;
+        poly.dataset.styleLayer = layer.inner ? 'inner' : 'outer';
+        if (p.editorBaseEdgeId) poly.dataset.baseEdgeId = String(p.editorBaseEdgeId);
+        poly.addEventListener('mouseenter', (evt) => {
+          tooltip.dataset.pinned = '';
+          showTip(html, evt);
+        });
+        poly.addEventListener('mousemove', (evt) => { if (tooltip.dataset.pinned !== '1') showTip(html, evt); });
+        poly.addEventListener('mouseleave', hideTip);
+        poly.addEventListener('click', (evt) => {
+          evt.stopPropagation();
+          pinned = true;
+          tooltip.dataset.pinned = '1';
+          showTip(html, evt);
+          if (typeof options.onRouteClick === 'function') options.onRouteClick(line.id);
+        });
+        edgeLayer.appendChild(poly);
+      }
     }
   }
 
@@ -711,9 +736,15 @@ export function renderMetro(container, geojson, options = {}) {
         dot.setAttribute('cx', dx.toFixed(2));
         dot.setAttribute('cy', '0');
         dot.setAttribute('r', '2.3');
-        dot.setAttribute('fill', item.color);
-        dot.setAttribute('stroke', '#ffffff');
-        dot.setAttribute('stroke-width', '0.6');
+        if (routeStyleFor(styleState, item.rid) === 'outline') {
+          dot.setAttribute('fill', '#ffffff');
+          dot.setAttribute('stroke', item.color);
+          dot.setAttribute('stroke-width', String(markerOutlineWidth));
+        } else {
+          dot.setAttribute('fill', item.color);
+          dot.setAttribute('stroke', '#ffffff');
+          dot.setAttribute('stroke-width', '0.6');
+        }
         dot.classList.add('metro-stop-dot');
         dot.setAttribute('data-route-id', item.rid || '');
         dot.setAttribute('data-slot-index', String(slotIndex));
@@ -757,9 +788,15 @@ export function renderMetro(container, geojson, options = {}) {
             sq.setAttribute('width', side.toFixed(2));
             sq.setAttribute('height', side.toFixed(2));
             sq.setAttribute('rx', '0.5');
-            sq.setAttribute('fill', item.color);
-            sq.setAttribute('stroke', '#ffffff');
-            sq.setAttribute('stroke-width', '0.6');
+            if (routeStyleFor(styleState, item.rid) === 'outline') {
+              sq.setAttribute('fill', '#ffffff');
+              sq.setAttribute('stroke', item.color);
+              sq.setAttribute('stroke-width', String(markerOutlineWidth));
+            } else {
+              sq.setAttribute('fill', item.color);
+              sq.setAttribute('stroke', '#ffffff');
+              sq.setAttribute('stroke-width', '0.6');
+            }
             sq.setAttribute('stroke-linejoin', 'round');
             sq.classList.add('metro-stop-square');
             sq.setAttribute('data-route-id', item.rid || '');
@@ -771,9 +808,15 @@ export function renderMetro(container, geojson, options = {}) {
             const local = angle - rot;
             tri.setAttribute('d', trianglePath(dotR * 1.75));
             tri.setAttribute('transform', `translate(${dx.toFixed(2)} 0) rotate(${(local * 180 / Math.PI).toFixed(2)})`);
-            tri.setAttribute('fill', item.color);
-            tri.setAttribute('stroke', '#ffffff');
-            tri.setAttribute('stroke-width', '0.6');
+            if (routeStyleFor(styleState, item.rid) === 'outline') {
+              tri.setAttribute('fill', '#ffffff');
+              tri.setAttribute('stroke', item.color);
+              tri.setAttribute('stroke-width', String(markerOutlineWidth));
+            } else {
+              tri.setAttribute('fill', item.color);
+              tri.setAttribute('stroke', '#ffffff');
+              tri.setAttribute('stroke-width', '0.6');
+            }
             tri.setAttribute('stroke-linejoin', 'round');
             tri.classList.add('metro-stop-triangle');
             tri.setAttribute('data-route-id', item.rid || '');
@@ -784,9 +827,15 @@ export function renderMetro(container, geojson, options = {}) {
             dot.setAttribute('cx', dx.toFixed(2));
             dot.setAttribute('cy', '0');
             dot.setAttribute('r', dotR.toFixed(2));
-            dot.setAttribute('fill', item.color);
-            dot.setAttribute('stroke', '#ffffff');
-            dot.setAttribute('stroke-width', '0.6');
+            if (routeStyleFor(styleState, item.rid) === 'outline') {
+              dot.setAttribute('fill', '#ffffff');
+              dot.setAttribute('stroke', item.color);
+              dot.setAttribute('stroke-width', String(markerOutlineWidth));
+            } else {
+              dot.setAttribute('fill', item.color);
+              dot.setAttribute('stroke', '#ffffff');
+              dot.setAttribute('stroke-width', '0.6');
+            }
             dot.classList.add('metro-stop-dot');
             dot.setAttribute('data-route-id', item.rid || '');
             dot.setAttribute('data-slot-index', String(slotIndex));
@@ -823,7 +872,10 @@ export function renderMetro(container, geojson, options = {}) {
             tri.setAttribute('d', trianglePath(lineW));
             tri.setAttribute('transform', `translate(${ox.toFixed(2)} ${oy.toFixed(2)}) rotate(${(angle * 180 / Math.PI).toFixed(2)})`);
             tri.setAttribute('fill', '#ffffff');
-            if (onCapsule) { tri.setAttribute('stroke', '#212529'); tri.setAttribute('stroke-width', '0.8'); }
+            if (routeStyleFor(styleState, item.rid) === 'outline') {
+              tri.setAttribute('stroke', item.color);
+              tri.setAttribute('stroke-width', String(markerOutlineWidth));
+            } else if (onCapsule) { tri.setAttribute('stroke', '#212529'); tri.setAttribute('stroke-width', '0.8'); }
             tri.classList.add('metro-stop-small-shape');
             tri.classList.add('stop-oneway');
             tri.setAttribute('data-route-id', item.rid || '');
@@ -835,7 +887,10 @@ export function renderMetro(container, geojson, options = {}) {
             dot.setAttribute('cy', oy.toFixed(2));
             dot.setAttribute('r', (lineW / 2).toFixed(2));
             dot.setAttribute('fill', '#ffffff');
-            if (onCapsule) { dot.setAttribute('stroke', '#212529'); dot.setAttribute('stroke-width', '0.8'); }
+            if (routeStyleFor(styleState, item.rid) === 'outline') {
+              dot.setAttribute('stroke', item.color);
+              dot.setAttribute('stroke-width', String(markerOutlineWidth));
+            } else if (onCapsule) { dot.setAttribute('stroke', '#212529'); dot.setAttribute('stroke-width', '0.8'); }
             dot.classList.add('metro-stop-small-shape');
             dot.setAttribute('data-route-id', item.rid || '');
             dot.setAttribute('data-slot-index', String(slotIndex));

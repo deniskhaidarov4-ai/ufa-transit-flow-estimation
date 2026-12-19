@@ -44,6 +44,9 @@ import { getLayoutOptions } from './metroConfig.js';
 
 import { renderMetro } from './metroView.js';
 import {
+    DEFAULT_LINE_STYLE_OPTIONS, sanitizeLineStyleState, sanitizeLineStyleOptions, segmentKey,
+} from './schemeStyles.js';
+import {
     applyEditsToSvg, shiftStopLive, setSelectedMarker, setAnchorMarker, markerPositions,
     markerBaseCenter, markerIsWaypoint, markerDisplayName, routeMarkerShapeKind, snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits,
     installEditorGrid, captureDragGuides, clearDragGuides, stopsBetweenMarkers,
@@ -187,6 +190,13 @@ const S = {
     mounted: false,
 
     lineSpacing: 100,          // line spacing in meters for metro view (0 = disabled)
+    routeStyles: {},           // routeKey -> 'dashed' | 'outline'
+    perSegment: {},            // routeKey -> true when segments override the route style
+    segmentStyles: {},         // routeKey -> { segmentId: 'full' | 'dashed' | 'outline' }
+    outlineWidth: DEFAULT_LINE_STYLE_OPTIONS.outlineWidth,
+    markerOutlineWidth: DEFAULT_LINE_STYLE_OPTIONS.markerOutlineWidth,
+    dashLength: DEFAULT_LINE_STYLE_OPTIONS.dashLength,
+    dashGap: DEFAULT_LINE_STYLE_OPTIONS.dashGap,
 
     layoutOptions: getLayoutOptions(),
 
@@ -199,6 +209,21 @@ try {
     if (stored !== null) {
         const v = Number(stored);
         if (Number.isFinite(v)) S.lineSpacing = Math.max(0, Math.min(300, v));
+    }
+} catch (e) {}
+
+// Load persisted line styles from localStorage
+try {
+    const raw = JSON.parse(localStorage.getItem('schemeLineStyles.v1') || 'null');
+    if (raw && typeof raw === 'object') {
+        const clean = sanitizeLineStyleState(raw);
+        S.routeStyles = clean.routeStyles;
+        S.perSegment = clean.perSegment;
+        S.segmentStyles = clean.segmentStyles;
+        S.outlineWidth = clean.options.outlineWidth;
+        S.markerOutlineWidth = clean.options.markerOutlineWidth;
+        S.dashLength = clean.options.dashLength;
+        S.dashGap = clean.options.dashGap;
     }
 } catch (e) {}
 
@@ -772,6 +797,100 @@ function applyLineSpacing(raw) {
 
 }
 
+function currentLineStyleState() {
+    return {
+        routeStyles: S.routeStyles || {},
+        perSegment: S.perSegment || {},
+        segmentStyles: S.segmentStyles || {},
+    };
+}
+
+function currentLineStyleOptions() {
+    return sanitizeLineStyleOptions({
+        outlineWidth: S.outlineWidth,
+        markerOutlineWidth: S.markerOutlineWidth,
+        dashLength: S.dashLength,
+        dashGap: S.dashGap,
+    });
+}
+
+function lineStyleRenderOptions() {
+    return { ...currentLineStyleState(), ...currentLineStyleOptions() };
+}
+
+function saveLineStyles() {
+    try {
+        localStorage.setItem('schemeLineStyles.v1', JSON.stringify({
+            ...currentLineStyleState(),
+            options: currentLineStyleOptions(),
+        }));
+    } catch (e) {}
+}
+
+function syncLineStyleLabels() {
+    const set = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
+    const setInput = (id, value) => { const el = document.getElementById(id); if (el) el.value = String(value); };
+    const opts = currentLineStyleOptions();
+    set('schemeOutlineWidthVal', `${opts.outlineWidth} px`);
+    set('schemeMarkerOutlineWidthVal', `${opts.markerOutlineWidth} px`);
+    set('schemeDashLengthVal', `${opts.dashLength} px`);
+    set('schemeDashGapVal', `${opts.dashGap} px`);
+    setInput('schemeOutlineWidth', opts.outlineWidth);
+    setInput('schemeMarkerOutlineWidth', opts.markerOutlineWidth);
+    setInput('schemeDashLength', opts.dashLength);
+    setInput('schemeDashGap', opts.dashGap);
+}
+
+function setRouteStyle(routeKey, value) {
+    if (!routeKey) return;
+    const style = value === 'dashed' || value === 'outline' ? value : 'full';
+    if (!S.routeStyles) S.routeStyles = {};
+    if (style === 'full') delete S.routeStyles[String(routeKey)];
+    else S.routeStyles[String(routeKey)] = style;
+    saveLineStyles();
+    render();
+}
+
+function setPerSegment(routeKey, enabled) {
+    if (!routeKey) return;
+    if (!S.perSegment) S.perSegment = {};
+    if (enabled) S.perSegment[String(routeKey)] = true;
+    else delete S.perSegment[String(routeKey)];
+    saveLineStyles();
+    render();
+}
+
+function setSegmentStyle(routeKey, segId, value) {
+    if (!routeKey || !segId) return;
+    if (!S.segmentStyles) S.segmentStyles = {};
+    const rk = String(routeKey);
+    const map = { ...(S.segmentStyles[rk] || {}) };
+    const style = value === 'full' || value === 'dashed' || value === 'outline' ? value : '';
+    if (style) map[String(segId)] = style;
+    else delete map[String(segId)];
+    if (Object.keys(map).length) S.segmentStyles[rk] = map;
+    else delete S.segmentStyles[rk];
+    saveLineStyles();
+    render();
+}
+
+function applyLineStyleOption(key, raw) {
+    const limits = {
+        outlineWidth: [0.5, 3, DEFAULT_LINE_STYLE_OPTIONS.outlineWidth],
+        markerOutlineWidth: [0.2, 1, DEFAULT_LINE_STYLE_OPTIONS.markerOutlineWidth],
+        dashLength: [2, 24, DEFAULT_LINE_STYLE_OPTIONS.dashLength],
+        dashGap: [2, 24, DEFAULT_LINE_STYLE_OPTIONS.dashGap],
+    };
+    const spec = limits[key];
+    if (!spec) return;
+    const n = Number(raw);
+    const value = Number.isFinite(n) ? Math.max(spec[0], Math.min(spec[1], n)) : spec[2];
+    S[key] = key === 'dashLength' || key === 'dashGap' ? Math.round(value) : Math.round(value * 10) / 10;
+    syncLineStyleLabels();
+    saveLineStyles();
+    render();
+}
+
 let layoutOptionsTimer = null;
 
 function updateLayoutOption(id, rawValue, normalizeInput) {
@@ -949,6 +1068,7 @@ function render() {
                 labelRotation: S.labelRotation, manual: S.manual, sheetSize: S.sheetSize,
 
                 showMarks: S.showMarks, lineSpacing: S.lineSpacing,
+                ...lineStyleRenderOptions(),
                 maxAggrDist: S.layoutOptions.maxAggrDist, geoPen: S.layoutOptions.geoPen,
 
             });
@@ -1215,6 +1335,8 @@ function syncVisibility() {
 
     show('schemeLineSpacingRow', mode === 'metro', false);
 
+    show('schemeLineStylesRow', mode === 'geographic' || mode === 'metro', true);
+
     show('schemeRouteOrderRow', mode === 'metro' && S.selMode === 'routes', false);
 
     show('schemeLayoutOptionsRow', mode === 'metro', false);
@@ -1392,6 +1514,7 @@ function exportEditorWork() {
         nodeOrders: S.nodeOrders,
         chainBorders: S.chainBorders,
         manual: S.manual,
+        lineStyles: { ...currentLineStyleState(), options: currentLineStyleOptions() },
     });
     const filename = `editor-work-${slug()}.json`;
     downloadBlob(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), filename);
@@ -1441,6 +1564,16 @@ async function importEditorWorkFile(file) {
     S.nodeOrders = JSON.parse(JSON.stringify(edits.nodeOrders || {}));
     S.chainBorders = edits.chainBorders ? { ...edits.chainBorders } : null;
     S.manual = JSON.parse(JSON.stringify(edits.manual || {}));
+    const importedStyles = sanitizeLineStyleState(edits.lineStyles);
+    S.routeStyles = importedStyles.routeStyles;
+    S.perSegment = importedStyles.perSegment;
+    S.segmentStyles = importedStyles.segmentStyles;
+    S.outlineWidth = importedStyles.options.outlineWidth;
+    S.markerOutlineWidth = importedStyles.options.markerOutlineWidth;
+    S.dashLength = importedStyles.options.dashLength;
+    S.dashGap = importedStyles.options.dashGap;
+    saveLineStyles();
+    syncLineStyleLabels();
     S.selectedStop = null;
     S.selectedRouteMarker = null;
     S.selectedWaypoints = [];
@@ -1483,6 +1616,7 @@ function metroSvgExport() {
         markerSlots: markerSlotsByStop(S.editedMarkers),
 
         showMarks: S.showMarks, lineSpacing: S.lineSpacing,
+        ...lineStyleRenderOptions(),
         maxAggrDist: S.layoutOptions.maxAggrDist, geoPen: S.layoutOptions.geoPen,
 
     });
@@ -2118,6 +2252,12 @@ function wireEvents() {
 
             S.colors[t.dataset.schemeColor] = t.value.replace(/^#/, ''); render();
 
+        } else if (t.dataset?.schemeStyle) {
+            setRouteStyle(t.dataset.schemeStyle, t.value);
+        } else if (t.dataset?.schemePerSegment !== undefined) {
+            setPerSegment(t.dataset.schemePerSegment, t.checked);
+        } else if (t.dataset?.schemeSegmentStyle) {
+            setSegmentStyle(t.dataset.schemeSegmentStyle, t.dataset.segmentId, t.value);
         } else if (t.id === 'schemeDownloadSvg') {
 
             downloadSvg();
@@ -2152,6 +2292,9 @@ function wireEvents() {
 
             applyLineSpacing(t.value);
 
+        } else if (t.id === 'schemeOutlineWidth' || t.id === 'schemeMarkerOutlineWidth' || t.id === 'schemeDashLength' || t.id === 'schemeDashGap') {
+            const key = t.id.replace(/^scheme/, '');
+            applyLineStyleOption(key.charAt(0).toLowerCase() + key.slice(1), t.value);
         } else if (t.id === 'schemeMaxAggrDist' || t.id === 'schemeGeoPen') {
 
             updateLayoutOption(t.id, t.value, false);
@@ -3777,6 +3920,7 @@ function builderOptions(extra = {}) {
         sheetSize: S.sheetSize,
 
         lineSpacing: S.lineSpacing,
+        ...lineStyleRenderOptions(),
 
         maxAggrDist: S.layoutOptions.maxAggrDist,
 
@@ -4088,6 +4232,19 @@ function controlsHtml() {
 
         <div class="scheme-note">0 disables offset entirely.</div></div>
 
+      <div id="schemeLineStylesRow" class="scheme-field" style="display:none;">
+        <span class="scheme-field-label">Line style settings</span>
+        <label style="display:flex; flex-direction:column; gap:4px;">Outline width (px): <span id="schemeOutlineWidthVal">${S.outlineWidth} px</span>
+          <input type="range" id="schemeOutlineWidth" min="0.5" max="3" step="0.5" value="${S.outlineWidth}" aria-label="Outline width"></label>
+        <label style="display:flex; flex-direction:column; gap:4px;">Stop marker outline (px, max 1): <span id="schemeMarkerOutlineWidthVal">${S.markerOutlineWidth} px</span>
+          <input type="range" id="schemeMarkerOutlineWidth" min="0.2" max="1" step="0.1" value="${S.markerOutlineWidth}" aria-label="Stop marker outline width"></label>
+        <label style="display:flex; flex-direction:column; gap:4px;">Dash length (px): <span id="schemeDashLengthVal">${S.dashLength} px</span>
+          <input type="range" id="schemeDashLength" min="2" max="24" step="1" value="${S.dashLength}" aria-label="Dash length"></label>
+        <label style="display:flex; flex-direction:column; gap:4px;">Dash gap (px): <span id="schemeDashGapVal">${S.dashGap} px</span>
+          <input type="range" id="schemeDashGap" min="2" max="24" step="1" value="${S.dashGap}" aria-label="Dash gap"></label>
+        <div class="scheme-note">Set each route's style in the route list: Full color, Dashed, or Outline (colored border, white inside). Turn on Per segment to style one segment differently. Outline style also makes that route's stop markers white with a colored outline.</div>
+      </div>
+
       <div id="schemeLayoutOptionsRow" class="scheme-field" style="display:none;">
 
         <span class="scheme-field-label" title="Adjust how the backend lays out routes and branches.">Layout options <span aria-hidden="true" title="Adjust how the backend lays out routes and branches.">ⓘ</span></span>
@@ -4206,6 +4363,98 @@ function controlsHtml() {
 
 }
 
+function segmentEndpointName(id) {
+    const key = String(id || '');
+    const stop = (state.stopDatabase || {})[key];
+    return (stop && stop.name) || key;
+}
+
+function segmentsForRoute(key) {
+    const out = [];
+    const seen = new Set();
+    const add = (id, fromId, toId, fromName, toName) => {
+        const sid = String(id || '');
+        if (!sid || seen.has(sid)) return;
+        seen.add(sid);
+        out.push({
+            id: sid,
+            fromId: String(fromId || ''),
+            toId: String(toId || ''),
+            fromName: fromName || segmentEndpointName(fromId),
+            toName: toName || segmentEndpointName(toId),
+        });
+    };
+    if (S.mode === 'metro' && S.selMode === 'routes' && S.metroGeojson) {
+        const labels = new Map();
+        for (const f of S.metroGeojson.features || []) {
+            if (!f || !f.geometry || f.geometry.type !== 'Point') continue;
+            const p = f.properties || {};
+            const id = String(p.station_id || p.id || '');
+            if (id) labels.set(id, p.station_label || p.label || (p.waypoint ? 'Waypoint' : id));
+        }
+        for (const f of S.metroGeojson.features || []) {
+            if (!f || !f.geometry || f.geometry.type !== 'LineString') continue;
+            const p = f.properties || {};
+            const hasRoute = Array.isArray(p.lines) && p.lines.some((l) => String((l && l.id) || '') === String(key));
+            if (!hasRoute) continue;
+            const segId = String(p.editorBaseEdgeId || p.id || `seg_${p.from || ''}__${p.to || ''}`);
+            add(segId, p.from, p.to,
+                labels.get(String(p.from)) || String(p.from || ''),
+                labels.get(String(p.to)) || String(p.to || ''));
+        }
+        if (out.length) return out;
+    }
+    const entry = (S.lastEntries || []).find((e) => e && e.key === key);
+    if (!entry) return out;
+    const refs = Array.isArray(entry.slices) && entry.slices.length
+        ? entry.slices.flatMap((s) => s.refs || [])
+        : (entry.refs || []);
+    const stops = refs.filter((r) => r && r.id && !r.isWaypoint);
+    for (let i = 1; i < stops.length; i++) {
+        const a = stops[i - 1].id;
+        const b = stops[i].id;
+        const id = segmentKey(a, b);
+        if (!id) continue;
+        add(id, a, b, segmentEndpointName(a), segmentEndpointName(b));
+    }
+    return out;
+}
+
+function routeRowHtml(r, destByKey) {
+    const routeStyle = S.routeStyles && S.routeStyles[r.key] ? S.routeStyles[r.key] : 'full';
+    const perSegment = !!(S.perSegment && S.perSegment[r.key]);
+    const segMap = (S.segmentStyles && S.segmentStyles[r.key]) || {};
+    const opt = (value, label, current) => `<option value="${value}"${current === value ? ' selected' : ''}>${label}</option>`;
+    const segments = perSegment ? segmentsForRoute(r.key) : [];
+    const segmentHtml = perSegment ? `<div class="scheme-route-segments">${
+        segments.length
+            ? segments.map((seg) => {
+                const current = segMap[seg.id] || '';
+                const title = `${seg.fromName} → ${seg.toName}`;
+                return `<div class="scheme-segment-row">`
+                    + `<span class="scheme-segment-name" title="${esc(title)}">${esc(title)}</span>`
+                    + `<select data-scheme-segment-style="${esc(r.key)}" data-segment-id="${esc(seg.id)}" aria-label="Segment style ${esc(title)}">`
+                    + opt('', 'Route style', current)
+                    + opt('full', 'Full color', current)
+                    + opt('dashed', 'Dashed', current)
+                    + opt('outline', 'Outline', current)
+                    + `</select></div>`;
+            }).join('')
+            : '<div class="scheme-note">No segments loaded yet. They appear after the scheme builds.</div>'
+    }</div>` : '';
+    return `
+      <div class="scheme-route-row">
+        <label class="scheme-route-name"><input type="checkbox" data-scheme-route="${esc(r.key)}"${S.checked.has(r.key) ? ' checked' : ''}> ${esc(r.op)} · <b>${esc(r.name)}</b></label>
+        ${destByKey[r.key] ? `<span class="scheme-dest">→ ${esc(destByKey[r.key])}</span>` : ''}
+        <input type="color" data-scheme-color="${esc(r.key)}" value="#${esc(String(r.color).replace(/^#/, ''))}" aria-label="Route colour ${esc(r.name)}">
+        <select class="scheme-route-style-select" data-scheme-style="${esc(r.key)}" title="Line style for ${esc(r.name)}" aria-label="Line style for ${esc(r.name)}">
+          ${opt('full', 'Full color', routeStyle)}${opt('dashed', 'Dashed', routeStyle)}${opt('outline', 'Outline', routeStyle)}
+        </select>
+        <label class="scheme-route-per-segment" title="Apply line styles to individual segments"><input type="checkbox" data-scheme-per-segment="${esc(r.key)}"${perSegment ? ' checked' : ''}> Per segment</label>
+        ${segmentHtml}
+      </div>`;
+}
+
 function renderRouteChecklists() {
 
     const filter = (document.getElementById('schemeRouteFilter')?.value || '').toLowerCase();
@@ -4228,17 +4477,7 @@ function renderRouteChecklists() {
 
     }
 
-    const html = rows.map((r) => `
-
-      <div class="scheme-route-row">
-
-        <label style="flex:1 1 auto;"><input type="checkbox" data-scheme-route="${esc(r.key)}"${S.checked.has(r.key) ? ' checked' : ''}> ${esc(r.op)} · <b>${esc(r.name)}</b></label>
-
-        ${destByKey[r.key] ? `<span class="scheme-dest">→ ${esc(destByKey[r.key])}</span>` : ''}
-
-        <input type="color" data-scheme-color="${esc(r.key)}" value="#${esc(String(r.color).replace(/^#/, ''))}" aria-label="Route colour ${esc(r.name)}">
-
-      </div>`).join('') || '<div class="scheme-note">No routes match.</div>';
+    const html = rows.map((r) => routeRowHtml(r, destByKey)).join('') || '<div class="scheme-note">No routes match.</div>';
 
     for (const id of ['schemeRouteList', 'schemeRouteListB']) {
 

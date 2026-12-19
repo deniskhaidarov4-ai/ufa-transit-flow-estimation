@@ -606,6 +606,8 @@ const shapeWorldCenter = (glyph, s) => {
         y: g.y + local.x * Math.sin(g.rot) + local.y * Math.cos(g.rot),
         tag: local.tag,
         fill: s.getAttribute('fill'),
+        stroke: s.getAttribute('stroke'),
+        strokeWidth: s.getAttribute('stroke-width'),
         classes: s._classes,
     };
 };
@@ -622,7 +624,12 @@ const renderSvg = (geojson, options = {}) => {
         walkNodes(dom.container, (n) => {
             if (hasClass(n, 'metro-edge')) {
                 const pts = String(n.getAttribute('points') || '').trim().split(/\s+/).map((p) => p.split(',').map(Number));
-                lines.push({ rid: n.dataset.routeId, from: n.dataset.from, to: n.dataset.to, pts });
+                lines.push({
+                    rid: n.dataset.routeId, from: n.dataset.from, to: n.dataset.to, pts,
+                    style: n.dataset.lineStyle || 'full', layer: n.dataset.styleLayer || 'outer',
+                    stroke: n.getAttribute('stroke'), strokeWidth: n.getAttribute('stroke-width'),
+                    dashArray: n.getAttribute('stroke-dasharray'), linecap: n.getAttribute('stroke-linecap'),
+                });
             }
             if (hasClass(n, 'metro-stop')) {
                 const shapes = markerShapes(n).map((s) => shapeWorldCenter(n, s));
@@ -961,6 +968,56 @@ check('renderer: waypoint route markers follow slot overrides and expose a slot 
     assert.ok(Math.hypot(redMoved.x - blueDef.x, redMoved.y - blueDef.y) < 0.1, 'swapped waypoint slot moves R1 to the old R2 position');
     assert.ok(Math.hypot(blueMoved.x - redDef.x, blueMoved.y - redDef.y) < 0.1, 'swapped waypoint slot moves R2 to the old R1 position');
     assert.ok(wMoved.glyph.getAttribute('data-slot-axis') != null && wMoved.glyph.getAttribute('data-slot-spacing') === '8', 'waypoint exposes its marker slot layout');
+});
+
+check('renderer: route line styles draw dashed and outline lines, per-segment overrides, and outline markers', () => {
+    const one = [ROUTE_LINES[0]];
+    const gj = {
+        type: 'FeatureCollection',
+        features: [
+            labelPoint('A', 0, 0, { endByRoute: { R1: true, R2: true }, oneWayByRoute: { R1: false, R2: false } }),
+            labelPoint('B', 0.01, 0, { endByRoute: { R1: true, R2: true }, oneWayByRoute: { R1: false, R2: false } }),
+            labelPoint('C', 0.02, 0, { routeIds: ['R1'], endByRoute: { R1: true }, oneWayByRoute: { R1: false } }),
+            labelPoint('D', 0.01, 0.01, { routeIds: ['R2'], endByRoute: { R2: true }, oneWayByRoute: { R2: false } }),
+            lineFeature('A', 'B', [[0, 0], [0.01, 0]], ROUTE_LINES),
+            lineFeature('B', 'C', [[0.01, 0], [0.02, 0]], one),
+            lineFeature('B', 'D', [[0.01, 0], [0.01, 0.01]], [ROUTE_LINES[1]]),
+        ],
+    };
+    const out = renderSvg(gj, {
+        routeStyles: { R1: 'outline', R2: 'dashed' },
+        perSegment: { R1: true },
+        segmentStyles: { R1: { seg_A__B: 'full' } },
+        outlineWidth: 1.5, markerOutlineWidth: 5, dashLength: 9, dashGap: 5,
+    });
+    const edge = (rid, from, to) => out.lines.filter((l) => l.rid === rid && l.from === from && l.to === to);
+    const r1ab = edge('R1', 'A', 'B');
+    assert.equal(r1ab.length, 1, 'per-segment full override draws one R1 line');
+    assert.equal(r1ab[0].style, 'full');
+    assert.equal(r1ab[0].stroke, '#ff0000');
+    const r2ab = edge('R2', 'A', 'B');
+    assert.equal(r2ab.length, 1, 'dashed route draws one line');
+    assert.equal(r2ab[0].style, 'dashed');
+    assert.equal(r2ab[0].dashArray, '9 5', 'dash length and gap reach SVG');
+    assert.equal(r2ab[0].linecap, 'butt', 'dashed line uses butt caps so gaps stay open');
+    const r1bc = edge('R1', 'B', 'C');
+    assert.equal(r1bc.length, 2, 'outline route draws a colored line and a white inner line');
+    assert.equal(r1bc[0].stroke, '#ff0000');
+    assert.equal(r1bc[0].strokeWidth, '4', 'outline outer layer keeps the route line width');
+    assert.equal(r1bc[1].layer, 'inner');
+    assert.equal(r1bc[1].stroke, '#ffffff');
+    assert.equal(r1bc[1].strokeWidth, '1', 'white inner line leaves a 1.5 px border on each side');
+
+    const cShape = out.stops.get('C').shapes[0];
+    assert.equal(cShape.fill, '#ffffff', 'outline route plain marker becomes white');
+    assert.equal(cShape.stroke, '#ff0000', 'plain white marker gets the route color outline');
+    assert.equal(cShape.strokeWidth, '1', 'marker outline width is capped at 1 px');
+    const bShapes = out.stops.get('B').shapes;
+    const red = bShapes.find((s) => s.stroke === '#ff0000');
+    const blue = bShapes.find((s) => s.fill === '#0000ff');
+    assert.ok(red && red.fill === '#ffffff', 'colored capsule marker becomes white with colored outline');
+    assert.equal(red.strokeWidth, '1', 'capsule marker outline respects the 1 px cap');
+    assert.ok(blue && blue.fill === '#0000ff', 'dashed route keeps its colored stop markers');
 });
 
 console.log(`\nmetro: ${passed} passed`);
