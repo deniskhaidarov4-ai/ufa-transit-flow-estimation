@@ -251,51 +251,30 @@ export function buildCanonicalStops(workspace, options = {}) {
     }
   }
 
-  // 3. Auto-cluster the rest by normalized name, at any distance. Two members
-  // join the same cluster only when their topology agrees:
-  //  - same-name stops consecutive on one route stay apart (merging would drop a link);
-  //  - farther apart than SAME_PLACE_RADIUS_M, they need a shared normalized
-  //    neighbour name, so paired platforms join but same-name stops in
-  //    different places stay separate.
+  // 3. Auto-cluster the rest by normalized name, only at the same place. Two
+  // members join the same cluster only when:
+  //  - they are within SAME_PLACE_RADIUS_M of each other; and
+  //  - they are not consecutive same-name stops on one route (merging would
+  //    drop a link).
+  // Same-name stops in different places must stay separate, even when they
+  // share a neighbor name, so a distant real stop is never hidden.
   const pairKey = (a, b) => (a < b ? `${a}||${b}` : `${b}||${a}`);
   const forbiddenPairs = new Set();
-  const neighborsById = new Map();
   for (const route of getVisibleRoutes(workspace)) {
     const ids = (route.stopIds || []).map(String);
-    for (let i = 0; i < ids.length; i++) {
-      const id = ids[i];
-      if (!id) continue;
-      if (!neighborsById.has(id)) neighborsById.set(id, new Set());
-      const near = neighborsById.get(id);
-      for (const j of [i - 1, i + 1]) {
-        if (j < 0 || j >= ids.length) continue;
-        const nid = ids[j];
-        if (!nid || nid === id) continue;
-        const nr = rawById.get(nid);
-        const nname = nr ? normalizeStopName(nr.name) : '';
-        if (nname) near.add(nname);
-        if (j === i + 1) {
-          const a = rawById.get(id);
-          const b = nr;
-          if (!a || !b) continue;
-          const na = normalizeStopName(a.name);
-          if (!na || na !== normalizeStopName(b.name)) continue;
-          forbiddenPairs.add(pairKey(id, nid));
-        }
-      }
+    for (let i = 0; i < ids.length - 1; i++) {
+      const a = rawById.get(ids[i]);
+      const b = rawById.get(ids[i + 1]);
+      if (!a || !b) continue;
+      const na = normalizeStopName(a.name);
+      if (!na || na !== normalizeStopName(b.name)) continue;
+      forbiddenPairs.add(pairKey(a.id, b.id));
     }
   }
   const samePlace = (a, b) => haversineMeters(a.lat, a.lon, b.lat, b.lon) <= SAME_PLACE_RADIUS_M;
-  const shareNeighbor = (a, b) => {
-    const na = neighborsById.get(a.id);
-    const nb = neighborsById.get(b.id);
-    if (!na || !nb || !na.size || !nb.size) return false;
-    for (const n of na) if (nb.has(n)) return true;
-    return false;
-  };
   const canJoin = (a, b) => {
     if (forbiddenPairs.has(pairKey(a.id, b.id))) return false;
-    return samePlace(a, b) || shareNeighbor(a, b);
+    return samePlace(a, b);
   };
   const buckets = new Map();
   for (const raw of rawStops) {

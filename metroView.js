@@ -4,7 +4,7 @@
 // route colors from the workspace, white stop circles, #212529 text, light
 // borders and hover/click info. No external library.
 
-import { lineStyleFor, lineLayers, routeStyleFor, sanitizeLineStyleOptions } from './schemeStyles.js';
+import { lineStyleFor, lineLayers, routeStyleFor, sanitizeLineStyleOptions, usesOutlineMarkerStyle } from './schemeStyles.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -352,23 +352,46 @@ export function renderMetro(container, geojson, options = {}) {
         const len = Math.hypot(dx, dy) || 1;
         return { x: (-dy / len) * sign, y: (dx / len) * sign };
       };
-      const nStart = localNormal(0);
-      const nEnd = localNormal(coords.length - 1);
-      const corrStart = startPort
-        ? { x: startPort.x - nStart.x * startLane, y: startPort.y - nStart.y * startLane }
-        : { x: 0, y: 0 };
-      const corrEnd = endPort
-        ? { x: endPort.x - nEnd.x * endLane, y: endPort.y - nEnd.y * endLane }
-        : { x: 0, y: 0 };
-      const offsetCoords = coords.map((pt, idx) => {
+      // Keep the whole edge on its own normal so lanes stay parallel. When a
+      // node's marker axis differs from the edge normal, join the marker port
+      // to the parallel lane with a short jog near the node instead of
+      // fanning the correction across the entire edge.
+      const rawCoords = coords.map((pt, idx) => {
         const ln = localNormal(idx);
         const lane = startLane + (endLane - startLane) * frac[idx];
-        const blend = frac[idx];
-        return {
-          x: pt.x + ln.x * lane + corrStart.x * (1 - blend) + corrEnd.x * blend,
-          y: pt.y + ln.y * lane + corrStart.y * (1 - blend) + corrEnd.y * blend,
-        };
+        return { x: pt.x + ln.x * lane, y: pt.y + ln.y * lane };
       });
+      const lastIdx = coords.length - 1;
+      const startPoint = startPort
+        ? { x: coords[0].x + startPort.x, y: coords[0].y + startPort.y }
+        : rawCoords[0];
+      const endPoint = endPort
+        ? { x: coords[lastIdx].x + endPort.x, y: coords[lastIdx].y + endPort.y }
+        : rawCoords[lastIdx];
+      const startDiff = Math.hypot(startPoint.x - rawCoords[0].x, startPoint.y - rawCoords[0].y);
+      const endDiff = Math.hypot(endPoint.x - rawCoords[lastIdx].x, endPoint.y - rawCoords[lastIdx].y);
+      const jog = total > 1e-6 ? Math.min(12, total * 0.25) : 0;
+      const dirBetween = (a, b) => {
+        const dx = b.x - a.x, dy = b.y - a.y;
+        const len = Math.hypot(dx, dy) || 1;
+        return { x: dx / len, y: dy / len };
+      };
+      const dStart = dirBetween(coords[0], coords[1]);
+      const dEnd = dirBetween(coords[lastIdx - 1], coords[lastIdx]);
+      const offsetCoords = [];
+      if (startDiff > 0.05 && jog > 0.5) {
+        offsetCoords.push(startPoint);
+        offsetCoords.push({ x: rawCoords[0].x + dStart.x * jog, y: rawCoords[0].y + dStart.y * jog });
+      } else {
+        offsetCoords.push(startDiff > 0.05 ? startPoint : rawCoords[0]);
+      }
+      for (let idx = 1; idx < lastIdx; idx++) offsetCoords.push(rawCoords[idx]);
+      if (endDiff > 0.05 && jog > 0.5) {
+        offsetCoords.push({ x: rawCoords[lastIdx].x - dEnd.x * jog, y: rawCoords[lastIdx].y - dEnd.y * jog });
+        offsetCoords.push(endPoint);
+      } else {
+        offsetCoords.push(endDiff > 0.05 ? endPoint : rawCoords[lastIdx]);
+      }
       const edgeKey = String(p.editorBaseEdgeId || p.id || `seg_${p.from || ''}__${p.to || ''}`);
       const edgeStyle = lineStyleFor(styleState, rid, edgeKey);
       const baseWidth = options.activeRouteId && line.id === options.activeRouteId ? 7 : 4;
@@ -387,7 +410,7 @@ export function renderMetro(container, geojson, options = {}) {
         poly.setAttribute('stroke-linecap', layer.linecap || 'round');
         poly.setAttribute('stroke-linejoin', 'round');
         if (layer.dashArray) poly.setAttribute('stroke-dasharray', layer.dashArray);
-        poly.setAttribute('stroke-opacity', layer.inner ? '1' : '0.92');
+        poly.setAttribute('stroke-opacity', String(layer.opacity != null ? layer.opacity : (layer.inner ? '1' : '0.92')));
         poly.classList.add('metro-edge');
         if (layer.inner) poly.classList.add('metro-edge-inner');
         poly.dataset.routeId = line.id || '';
@@ -395,7 +418,7 @@ export function renderMetro(container, geojson, options = {}) {
         poly.dataset.from = p.from || '';
         poly.dataset.to = p.to || '';
         poly.dataset.lineStyle = edgeStyle;
-        poly.dataset.styleLayer = layer.inner ? 'inner' : 'outer';
+        poly.dataset.styleLayer = layer.role || (layer.inner ? 'inner' : 'outer');
         if (p.editorBaseEdgeId) poly.dataset.baseEdgeId = String(p.editorBaseEdgeId);
         poly.addEventListener('mouseenter', (evt) => {
           tooltip.dataset.pinned = '';
@@ -659,26 +682,6 @@ export function renderMetro(container, geojson, options = {}) {
       cos: ax, sin: ay, minLocalX: centerX - len / 2, maxLocalX: centerX + len / 2,
     });
   }
-  const capsuleFootprints = [...capsuleLayouts.values()];
-  // Distance from a point to the rounded capsule body. Plain markers get an
-  // outline only when their own shape really overlaps the capsule, never just
-  // because they sit near a straight bounding-box corner.
-  const overlapsCapsule = (x, y, radius) => {
-    for (const cap of capsuleFootprints) {
-      const dx = x - cap.coord.x, dy = y - cap.coord.y;
-      const lx = dx * cap.cos + dy * cap.sin;
-      const ly = -dx * cap.sin + dy * cap.cos;
-      const halfW = (cap.maxLocalX - cap.minLocalX) / 2;
-      const midX = (cap.minLocalX + cap.maxLocalX) / 2;
-      const r = Math.min(cap.rx, halfW, cap.hh);
-      const qx = Math.abs(lx - midX) - (halfW - r);
-      const qy = Math.abs(ly) - (cap.hh - r);
-      const dist = Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - r;
-      if (dist < radius) return true;
-    }
-    return false;
-  };
-
   for (const pt of sortedPoints) {
     const p = pt.properties || {};
     const id = String(p.station_id || p.id || '');
@@ -736,7 +739,7 @@ export function renderMetro(container, geojson, options = {}) {
         dot.setAttribute('cx', dx.toFixed(2));
         dot.setAttribute('cy', '0');
         dot.setAttribute('r', '2.3');
-        if (routeStyleFor(styleState, item.rid) === 'outline') {
+        if (usesOutlineMarkerStyle(routeStyleFor(styleState, item.rid))) {
           dot.setAttribute('fill', '#ffffff');
           dot.setAttribute('stroke', item.color);
           dot.setAttribute('stroke-width', String(markerOutlineWidth));
@@ -788,7 +791,7 @@ export function renderMetro(container, geojson, options = {}) {
             sq.setAttribute('width', side.toFixed(2));
             sq.setAttribute('height', side.toFixed(2));
             sq.setAttribute('rx', '0.5');
-            if (routeStyleFor(styleState, item.rid) === 'outline') {
+            if (usesOutlineMarkerStyle(routeStyleFor(styleState, item.rid))) {
               sq.setAttribute('fill', '#ffffff');
               sq.setAttribute('stroke', item.color);
               sq.setAttribute('stroke-width', String(markerOutlineWidth));
@@ -808,7 +811,7 @@ export function renderMetro(container, geojson, options = {}) {
             const local = angle - rot;
             tri.setAttribute('d', trianglePath(dotR * 1.75));
             tri.setAttribute('transform', `translate(${dx.toFixed(2)} 0) rotate(${(local * 180 / Math.PI).toFixed(2)})`);
-            if (routeStyleFor(styleState, item.rid) === 'outline') {
+            if (usesOutlineMarkerStyle(routeStyleFor(styleState, item.rid))) {
               tri.setAttribute('fill', '#ffffff');
               tri.setAttribute('stroke', item.color);
               tri.setAttribute('stroke-width', String(markerOutlineWidth));
@@ -827,7 +830,7 @@ export function renderMetro(container, geojson, options = {}) {
             dot.setAttribute('cx', dx.toFixed(2));
             dot.setAttribute('cy', '0');
             dot.setAttribute('r', dotR.toFixed(2));
-            if (routeStyleFor(styleState, item.rid) === 'outline') {
+            if (usesOutlineMarkerStyle(routeStyleFor(styleState, item.rid))) {
               dot.setAttribute('fill', '#ffffff');
               dot.setAttribute('stroke', item.color);
               dot.setAttribute('stroke-width', String(markerOutlineWidth));
@@ -845,8 +848,8 @@ export function renderMetro(container, geojson, options = {}) {
         markerExtent = { hw, hh, rot };
       } else {
         // Plain stop: one small white dot or triangle per route, on its own
-        // route line, as wide as that line. One-way is per route. A shape
-        // that overlaps a capsule gets an outline and stays on top.
+        // route line, as wide as that line. One-way is per route. Plain
+        // markers never get an automatic black outline, even near a capsule.
         const lineW = 4;
         const offMap = stopRouteOffsets.get(id);
         const np = nodeNormals.get(id);
@@ -864,18 +867,16 @@ export function renderMetro(container, geojson, options = {}) {
           const oy = off ? off.y : 0;
           const slotIndex = slotMap && slotMap.has(item.rid) ? slotMap.get(item.rid) : i;
           const oneWay = !isEndForRoute(p, item.rid) && isOneWayForRoute(p, item.rid);
-          const markerRadius = oneWay ? lineW / Math.sqrt(3) : lineW / 2;
-          const onCapsule = overlapsCapsule(coord.x + ox, coord.y + oy, markerRadius);
           if (oneWay) {
             const angle = oneWayAngleForRoute(item.rid, id, p, coord);
             const tri = document.createElementNS(SVG_NS, 'path');
             tri.setAttribute('d', trianglePath(lineW));
             tri.setAttribute('transform', `translate(${ox.toFixed(2)} ${oy.toFixed(2)}) rotate(${(angle * 180 / Math.PI).toFixed(2)})`);
             tri.setAttribute('fill', '#ffffff');
-            if (routeStyleFor(styleState, item.rid) === 'outline') {
+            if (usesOutlineMarkerStyle(routeStyleFor(styleState, item.rid))) {
               tri.setAttribute('stroke', item.color);
               tri.setAttribute('stroke-width', String(markerOutlineWidth));
-            } else if (onCapsule) { tri.setAttribute('stroke', '#212529'); tri.setAttribute('stroke-width', '0.8'); }
+            }
             tri.classList.add('metro-stop-small-shape');
             tri.classList.add('stop-oneway');
             tri.setAttribute('data-route-id', item.rid || '');
@@ -887,10 +888,10 @@ export function renderMetro(container, geojson, options = {}) {
             dot.setAttribute('cy', oy.toFixed(2));
             dot.setAttribute('r', (lineW / 2).toFixed(2));
             dot.setAttribute('fill', '#ffffff');
-            if (routeStyleFor(styleState, item.rid) === 'outline') {
+            if (usesOutlineMarkerStyle(routeStyleFor(styleState, item.rid))) {
               dot.setAttribute('stroke', item.color);
               dot.setAttribute('stroke-width', String(markerOutlineWidth));
-            } else if (onCapsule) { dot.setAttribute('stroke', '#212529'); dot.setAttribute('stroke-width', '0.8'); }
+            }
             dot.classList.add('metro-stop-small-shape');
             dot.setAttribute('data-route-id', item.rid || '');
             dot.setAttribute('data-slot-index', String(slotIndex));
@@ -925,6 +926,30 @@ export function renderMetro(container, geojson, options = {}) {
       const rm = manual[pid] || {};
       const side = rm.side || 'auto';
       const fs = Number(fontSize) || 13;
+      const label = rm.tag || name;
+      const labelText = label;
+      // Only routes that finish at this stop (square end markers in the
+      // capsule) get route-number pills beside the name.
+      const endRoutes = stopDotItems(p, id)
+        .filter((it) => it.rid && isEndForRoute(p, it.rid))
+        .map((it) => {
+          const info = routeInfoAll.get(it.rid) || {};
+          return {
+            rid: it.rid,
+            name: String(info.label || it.rid),
+            color: colorOf(info.color || it.color),
+          };
+        });
+      const pillH = Math.max(11, Math.round(fs * 0.95));
+      const pillFs = Math.max(8, Math.round(fs * 0.72));
+      const pillGap = 3;
+      const nameGap = 5;
+      const pillWidth = (routeName) => Math.max(pillH + 2, 7 + String(routeName || '').length * 5.5);
+      const pillWidths = endRoutes.map((e) => pillWidth(e.name));
+      const pillTotal = pillWidths.reduce((a, b) => a + b, 0) + pillGap * Math.max(0, endRoutes.length - 1);
+      const hasPills = endRoutes.length > 0;
+      const textW = Math.max(10, 0.62 * fs * String(labelText || '').length);
+      const blockW = hasPills ? pillTotal + nameGap + textW : textW;
       let padX = 9, padY = 9;
       if (markerExtent) {
         const c = Math.abs(Math.cos(markerExtent.rot));
@@ -934,15 +959,79 @@ export function renderMetro(container, geojson, options = {}) {
         padX = Math.max(9, bx + 4);
         padY = Math.max(9, by + 4);
       }
+      const labelAngle = rm.labelRotation != null && Number.isFinite(Number(rm.labelRotation))
+        ? ((Number(rm.labelRotation) % 360) + 360) % 360 : null;
       let lx = coord.x + padX;
       let ly = coord.y + 4;
       let anchor = 'start';
-      if (side === 'left') {
+      let blockLeft = hasPills ? lx : null;
+      if (labelAngle != null) {
+        // Label rotation around the marker: 0° right, 90° below, 180° left,
+        // 270° above. Text rotation stays independent below.
+        const w = Math.max(10, blockW);
+        const h = fs * 1.3;
+        const ur = labelAngle * Math.PI / 180;
+        const ux = Math.cos(ur), uy = Math.sin(ur);
+        const dist = Math.max(padX, padY) + Math.max((w * Math.abs(ux)) / 2, (h * Math.abs(uy)) / 2);
+        const cx = coord.x + ux * dist;
+        const cy = coord.y + uy * dist;
+        blockLeft = hasPills ? cx - blockW / 2 : null;
+        lx = hasPills ? blockLeft + pillTotal + nameGap + textW / 2 : cx;
+        ly = cy + fs * 0.35;
+        anchor = 'middle';
+      } else if (side === 'left') {
         lx = coord.x - padX; anchor = 'end';
+        blockLeft = hasPills ? lx - textW - nameGap - pillTotal : null;
       } else if (side === 'above') {
         lx = coord.x; ly = coord.y - padY; anchor = 'middle';
+        if (hasPills) {
+          blockLeft = lx - blockW / 2;
+          lx = blockLeft + pillTotal + nameGap + textW / 2;
+        }
       } else if (side === 'below') {
         lx = coord.x; ly = coord.y + padY + fs; anchor = 'middle';
+        if (hasPills) {
+          blockLeft = lx - blockW / 2;
+          lx = blockLeft + pillTotal + nameGap + textW / 2;
+        }
+      } else if (hasPills) {
+        blockLeft = lx;
+        lx += pillTotal + nameGap;
+      }
+      const rot = rm.rotation != null ? Number(rm.rotation) : Number(labelRotation);
+      if (hasPills && !rm.hiddenLabel) {
+        const pillGroup = document.createElementNS(SVG_NS, 'g');
+        pillGroup.setAttribute('class', 'route-pills metro-route-pills');
+        pillGroup.setAttribute('data-stop-id', id);
+        pillGroup.setAttribute('data-node-key', id);
+        const pillTop = ly - pillH + pillFs * 0.28;
+        let px = blockLeft;
+        endRoutes.forEach((e, i) => {
+          const w = pillWidths[i];
+          const rect = document.createElementNS(SVG_NS, 'rect');
+          rect.setAttribute('class', 'route-pill');
+          rect.setAttribute('x', px.toFixed(2));
+          rect.setAttribute('y', pillTop.toFixed(2));
+          rect.setAttribute('width', w.toFixed(2));
+          rect.setAttribute('height', String(pillH));
+          rect.setAttribute('rx', (pillH / 2).toFixed(2));
+          rect.setAttribute('fill', e.color);
+          rect.setAttribute('data-route-id', e.rid);
+          pillGroup.appendChild(rect);
+          const pillText = document.createElementNS(SVG_NS, 'text');
+          pillText.setAttribute('class', 'route-pill-text');
+          pillText.setAttribute('x', (px + w / 2).toFixed(2));
+          pillText.setAttribute('y', (pillTop + pillH * 0.74).toFixed(2));
+          pillText.setAttribute('text-anchor', 'middle');
+          pillText.setAttribute('font-size', String(pillFs));
+          pillText.setAttribute('fill', '#ffffff');
+          pillText.setAttribute('font-weight', '700');
+          pillText.setAttribute('style', 'font-family:' + fontFamily + ';');
+          pillText.textContent = e.name;
+          pillGroup.appendChild(pillText);
+          px += w + pillGap;
+        });
+        labelLayer.appendChild(pillGroup);
       }
       const lxStr = lx.toFixed(2);
       const lyStr = ly.toFixed(2);
@@ -951,17 +1040,11 @@ export function renderMetro(container, geojson, options = {}) {
       if (anchor !== 'start') text.setAttribute('text-anchor', anchor);
       text.setAttribute('class', 'metro-label');
       text.setAttribute('data-stop-id', id);
-      const rot = rm.rotation != null ? Number(rm.rotation) : Number(labelRotation);
+      if (labelAngle != null) text.setAttribute('data-label-angle', String(labelAngle));
       const weight = rm.highlight ? '700' : '';
       const style = 'font-family:' + fontFamily + '; font-size:' + fontSize + '; font-weight:' + fontBold + weight + ';';
       text.setAttribute('style', style);
       if (rot) { text.setAttribute("transform", "rotate(" + rot + " " + lxStr + " " + lyStr + ")"); }
-      // tag text overrides the stop name
-      // show route pills for end stops
-      const isEnd = p.isEnd || p.terminal;
-      const routeTexts = stopRouteLabels(geojson, id);
-      const label = rm.tag || name;
-      const labelText = isEnd && routeTexts.length ? label + ' ' + escapeText(routeTexts.join(', ')) : label;
       text.textContent = labelText;
       // hide label if marked
       if (rm.hiddenLabel) text.setAttribute('visibility', 'hidden');

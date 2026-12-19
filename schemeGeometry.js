@@ -6,6 +6,8 @@
 // segment by clicking it. These edits live only in the scheme's editor state;
 // the workspace and the stored Metro GeoJSON are never changed.
 
+import { octiIndex, octiUnit } from './octilinearSnap.js';
+
 function isCoord(c) {
     return Array.isArray(c) && c.length >= 2 && Number.isFinite(Number(c[0])) && Number.isFinite(Number(c[1]));
 }
@@ -278,6 +280,70 @@ export function deleteGeometryVertex(edits, edgeMeta, baseEdgeId, vertexIndex, e
     return true;
 }
 
+// Return the waypoint ids on the path between two stop markers. The path uses
+// the current editor edges, including edge vertices and original waypoint
+// Points. A branch that leaves the path is not included.
+export function waypointIdsBetweenStops(edgeMeta, waypointMeta, stopA, stopB) {
+    const a = String(stopA == null ? '' : stopA);
+    const b = String(stopB == null ? '' : stopB);
+    if (!a || !b || a === b || !edgeMeta || typeof edgeMeta !== 'object') return [];
+    const edges = Object.values(edgeMeta)
+        .filter((e) => e && e.from != null && e.to != null && String(e.from) !== String(e.to))
+        .slice()
+        .sort((x, y) => String(x.baseEdgeId || '').localeCompare(String(y.baseEdgeId || '')));
+    const adj = new Map();
+    const add = (from, to, edge) => {
+        const key = String(from);
+        if (!adj.has(key)) adj.set(key, []);
+        adj.get(key).push({ to: String(to), edge });
+    };
+    for (const edge of edges) {
+        add(edge.from, edge.to, edge);
+        add(edge.to, edge.from, edge);
+    }
+    if (!adj.has(a) || !adj.has(b)) return [];
+    const parent = new Map([[a, null]]);
+    const queue = [a];
+    while (queue.length) {
+        const cur = queue.shift();
+        if (cur === b) break;
+        for (const step of adj.get(cur) || []) {
+            if (parent.has(step.to)) continue;
+            parent.set(step.to, { prev: cur, edge: step.edge });
+            queue.push(step.to);
+        }
+    }
+    if (!parent.has(b)) return [];
+    const nodes = [];
+    const pathEdges = [];
+    let cur = b;
+    while (cur !== null) {
+        nodes.push(cur);
+        const p = parent.get(cur);
+        if (!p) break;
+        pathEdges.push(p.edge);
+        cur = p.prev;
+    }
+    nodes.reverse();
+    pathEdges.reverse();
+    const meta = waypointMeta && typeof waypointMeta === 'object' ? waypointMeta : {};
+    const ids = [];
+    const seen = new Set();
+    const push = (id) => {
+        const k = String(id == null ? '' : id);
+        if (!k || k === a || k === b || seen.has(k) || !meta[k]) return;
+        seen.add(k);
+        ids.push(k);
+    };
+    for (let i = 0; i < pathEdges.length; i++) {
+        push(nodes[i]);
+        const edge = pathEdges[i];
+        const row = Array.isArray(edge.ids) ? edge.ids : [];
+        for (let j = 1; j < row.length - 1; j++) push(row[j]);
+    }
+    return ids;
+}
+
 // Alignment targets for one drag: marker coordinates plus line endpoints and
 // segment midpoints. The dragged markers and their own edges are left out by
 // the caller so a stop never snaps to its own moving geometry.
@@ -342,6 +408,17 @@ export function snapAxisAlignment(point, opts = {}) {
     };
 }
 
+// Angle in degrees (0..180) of a segment from the horizontal grid's 0°.
+// Horizontal is 0°, a rising diagonal is 45°, vertical is 90°, and a falling
+// diagonal is 135°. SVG y grows downward, so flip dy before atan2.
+export function segmentAngleFromHorizontalDeg(a, b) {
+    const dx = Number(b && b.x) - Number(a && a.x);
+    const dy = Number(b && b.y) - Number(a && a.y);
+    if (![dx, dy].every(Number.isFinite) || Math.hypot(dx, dy) < 1e-9) return 0;
+    const deg = Math.atan2(-dy, dx) * 180 / Math.PI;
+    return ((deg % 180) + 180) % 180;
+}
+
 // Angle in degrees (0..180) between two rays given as vectors from one point.
 export function angleBetweenRays(a, b) {
     const ax = Number(a && a.x) || 0;
@@ -352,6 +429,47 @@ export function angleBetweenRays(a, b) {
     if (!la || !lb) return 0;
     const dot = (ax * bx + ay * by) / (la * lb);
     return Math.acos(Math.max(-1, Math.min(1, dot))) * 180 / Math.PI;
+}
+
+// Snap a dragged point so the line from a pivot to that point sits at a
+// 45-degree step relative to an example line. The point keeps its distance
+// from the pivot. Returns null when the pointer is too far from a step.
+export function snapRelativeAngle(point, opts = {}) {
+    const px = Number(point && point.x), py = Number(point && point.y);
+    const pivot = opts && opts.pivot;
+    const qx = Number(pivot && pivot.x), qy = Number(pivot && pivot.y);
+    const ref = Number(opts && opts.referenceAngle);
+    if (![px, py, qx, qy, ref].every(Number.isFinite)) return null;
+    const dx = px - qx, dy = py - qy;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 1e-6) return null;
+    const rawStep = Number(opts && opts.stepDeg);
+    const stepDeg = Number.isFinite(rawStep) && rawStep > 0 ? rawStep : 45;
+    const step = stepDeg * Math.PI / 180;
+    const angle = Math.atan2(dy, dx);
+    const k = Math.round((angle - ref) / step);
+    const target = ref + k * step;
+    const twoPi = Math.PI * 2;
+    let diff = angle - target;
+    diff = ((diff + Math.PI) % twoPi + twoPi) % twoPi - Math.PI;
+    const rawThreshold = Number(opts && opts.thresholdDeg);
+    const threshold = (Number.isFinite(rawThreshold) && rawThreshold >= 0 ? rawThreshold : 10) * Math.PI / 180;
+    if (Math.abs(diff) > threshold) return null;
+    const deltaDeg = (((target - ref) * 180 / Math.PI) % 180 + 180) % 180;
+    const angleDeg = (((target * 180 / Math.PI) % 180) + 180) % 180;
+    return {
+        x: qx + Math.cos(target) * dist,
+        y: qy + Math.sin(target) * dist,
+        snapped: true,
+        angle: target,
+        angleDeg,
+        referenceAngle: ref,
+        deltaDeg,
+        stepDeg,
+        diffDeg: diff * 180 / Math.PI,
+        distance: dist,
+        pivot: { x: qx, y: qy },
+    };
 }
 
 // Snap a dragged geometry waypoint to a nearby stop/waypoint, to a nearby
@@ -390,6 +508,165 @@ export function snapGeometryPoint(point, opts = {}) {
     }
     if (bestLine) return { x: bestLine.x, y: bestLine.y, snap: 'line' };
     return { x: Math.round(x0 / grid) * grid, y: Math.round(y0 / grid) * grid, snap: 'grid' };
+}
+
+// Max deviation in degrees from the nearest 45° bearing across a point graph.
+export function graphOctilinearDeviation(nodes, edges) {
+    const points = new Map();
+    for (const n of nodes || []) {
+        if (!n) continue;
+        const key = String(n.key == null ? '' : n.key);
+        const x = Number(n.x), y = Number(n.y);
+        if (key && Number.isFinite(x) && Number.isFinite(y)) points.set(key, { x, y });
+    }
+    let max = 0;
+    for (const e of edges || []) {
+        const a = points.get(String(e && e.from != null ? e.from : ''));
+        const b = points.get(String(e && e.to != null ? e.to : ''));
+        if (!a || !b) continue;
+        const dx = b.x - a.x, dy = b.y - a.y;
+        if (Math.hypot(dx, dy) < 1e-9) continue;
+        const angle = Math.atan2(dy, dx) / (Math.PI / 4);
+        const dev = Math.abs(angle - Math.round(angle)) * 45;
+        if (dev > max) max = dev;
+    }
+    return max;
+}
+
+// Rebuild a graph of editor points so every edge is horizontal, vertical, or
+// diagonal (a multiple of 45°). Each connected component keeps one pinned
+// point (the first requested pin key, else the smallest key).
+export function snapOctilinearPositions(nodes, edges, options = {}) {
+    const positions = new Map();
+    const original = new Map();
+    for (const n of nodes || []) {
+        if (!n) continue;
+        const key = String(n.key == null ? '' : n.key);
+        if (!key) continue;
+        const x = Number(n.x), y = Number(n.y);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+        positions.set(key, { x, y });
+        original.set(key, { x, y });
+    }
+    const ids = [...positions.keys()].sort();
+    if (!ids.length) {
+        return {
+            positions: {}, edges: [], pinnedKeys: [], changedKeys: [],
+            maxDeviationBefore: 0, maxDeviationAfter: 0,
+        };
+    }
+
+    const edgeList = [];
+    const seenEdges = new Set();
+    for (const e of edges || []) {
+        const from = String(e && e.from != null ? e.from : '');
+        const to = String(e && e.to != null ? e.to : '');
+        if (!from || !to || from === to || !positions.has(from) || !positions.has(to)) continue;
+        const a = from < to ? from : to;
+        const b = from < to ? to : from;
+        const key = `${a}||${b}`;
+        if (seenEdges.has(key)) continue;
+        seenEdges.add(key);
+        edgeList.push({ from: a, to: b });
+    }
+
+    const before = graphOctilinearDeviation(nodes, edgeList);
+    const constraints = [];
+    for (const edge of edgeList) {
+        const pa = positions.get(edge.from), pb = positions.get(edge.to);
+        const dx = pb.x - pa.x, dy = pb.y - pa.y;
+        if (Math.hypot(dx, dy) < 1e-9) continue;
+        const k = octiIndex(dx, dy);
+        constraints.push({ a: edge.from, b: edge.to, k, u: octiUnit(k) });
+    }
+
+    const adj = new Map(ids.map((id) => [id, []]));
+    for (const edge of edgeList) {
+        adj.get(edge.from).push(edge.to);
+        adj.get(edge.to).push(edge.from);
+    }
+    const wantedPins = new Set((Array.isArray(options.pinKeys) ? options.pinKeys : []).map(String).filter(Boolean));
+    const pinned = new Set();
+    const visited = new Set();
+    for (const start of ids) {
+        if (visited.has(start)) continue;
+        const component = [];
+        const stack = [start];
+        visited.add(start);
+        while (stack.length) {
+            const cur = stack.pop();
+            component.push(cur);
+            for (const next of adj.get(cur) || []) {
+                if (!visited.has(next)) { visited.add(next); stack.push(next); }
+            }
+        }
+        component.sort();
+        const root = component.find((id) => wantedPins.has(id)) || component[0];
+        pinned.add(root);
+    }
+    const rootSet = new Set(pinned);
+
+    const iterations = Number.isFinite(Number(options.iterations)) ? Number(options.iterations) : 4000;
+    const tol = Number.isFinite(Number(options.tolerance)) ? Number(options.tolerance) : 1e-11;
+
+    const project = (passes, stopAt) => {
+        for (let pass = 0; pass < passes; pass++) {
+            let maxResidual = 0;
+            for (const c of constraints) {
+                const pa = positions.get(c.a), pb = positions.get(c.b);
+                const dx = pb.x - pa.x, dy = pb.y - pa.y;
+                let nx, ny;
+                if (c.k === 0 || c.k === 4) { nx = 0; ny = 1; }
+                else if (c.k === 2 || c.k === 6) { nx = 1; ny = 0; }
+                else { nx = -c.u.y; ny = c.u.x; }
+                const r = nx * dx + ny * dy;
+                if (Math.abs(r) > maxResidual) maxResidual = Math.abs(r);
+                if (Math.abs(r) < 1e-15) continue;
+                const wa = rootSet.has(c.a) ? 0 : 1;
+                const wb = rootSet.has(c.b) ? 0 : 1;
+                const total = wa + wb;
+                if (!total) continue;
+                const ca = wa / total, cb = wb / total;
+                pa.x += nx * r * ca;
+                pa.y += ny * r * ca;
+                pb.x -= nx * r * cb;
+                pb.y -= ny * r * cb;
+            }
+            if (maxResidual < stopAt) return maxResidual;
+        }
+        return null;
+    };
+
+    project(iterations, tol);
+    for (const id of pinned) {
+        const p = positions.get(id), o = original.get(id);
+        p.x = o.x; p.y = o.y;
+    }
+    for (let pass = 0; pass < 64; pass++) {
+        const residual = project(1, 1e-12);
+        for (const id of pinned) {
+            const p = positions.get(id), o = original.get(id);
+            p.x = o.x; p.y = o.y;
+        }
+        if (residual != null && residual < 1e-12) break;
+    }
+
+    const out = {};
+    const changedKeys = [];
+    for (const id of ids) {
+        const p = positions.get(id), o = original.get(id);
+        out[id] = { x: p.x, y: p.y };
+        if (Math.hypot(p.x - o.x, p.y - o.y) > 0.009) changedKeys.push(id);
+    }
+    const maxDeviationAfter = graphOctilinearDeviation(ids.map((key) => ({ key, ...out[key] })), edgeList);
+    return {
+        positions: out,
+        edges: edgeList,
+        pinnedKeys: [...pinned],
+        changedKeys,
+        maxDeviationBefore: before,
+        maxDeviationAfter,
+    };
 }
 
 // Snapshot an edge's coordinates before a whole-segment move. A straight edge

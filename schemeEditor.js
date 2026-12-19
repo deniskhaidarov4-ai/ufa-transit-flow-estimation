@@ -5,7 +5,7 @@
 // The same functions edit the live preview and a freshly rendered SVG copy
 // (for export), so what the user sees is what they download.
 
-import { sanitizeGeometryEdits, angleBetweenRays } from './schemeGeometry.js';
+import { sanitizeGeometryEdits, angleBetweenRays, segmentAngleFromHorizontalDeg, snapOctilinearPositions } from './schemeGeometry.js';
 import { sanitizeLineStyleState } from './schemeStyles.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -40,12 +40,55 @@ function sanitizeManualMarks(raw) {
         if (Number.isFinite(Number(value.rotation)) && value.rotation != null) {
             m.rotation = ((num(value.rotation) % 360) + 360) % 360;
         }
+        if (Number.isFinite(Number(value.labelRotation)) && value.labelRotation != null) {
+            m.labelRotation = ((num(value.labelRotation) % 360) + 360) % 360;
+        }
         if (typeof value.tag === 'string' && value.tag) m.tag = value.tag;
         if (value.hiddenLabel === true) m.hiddenLabel = true;
         if (value.highlight === true) m.highlight = true;
         if (Object.keys(m).length) out[String(key)] = m;
     }
     return out;
+}
+
+export const TRANSFER_LINK_STYLES = ['connector', 'dotted'];
+
+// One stable, undirected key per pair of stop groups. The link id is the key,
+// so a pair can have only one transfer link style at a time.
+export function transferLinkKey(a, b) {
+    const x = String(a || '');
+    const y = String(b || '');
+    if (!x || !y || x === y) return '';
+    return x < y ? `${x}||${y}` : `${y}||${x}`;
+}
+
+export function sanitizeTransferLinks(raw) {
+    const list = Array.isArray(raw) ? raw : [];
+    const byKey = new Map();
+    for (const item of list) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        const from = String(item.from || '');
+        const to = String(item.to || '');
+        const key = transferLinkKey(from, to);
+        if (!key) continue;
+        const style = TRANSFER_LINK_STYLES.includes(item.style) ? item.style : null;
+        if (!style) continue;
+        byKey.set(key, { id: key, from, to, style });
+    }
+    return [...byKey.values()];
+}
+
+// Transfer link stroke layers, painted bottom to top. Both link kinds use
+// black. A capsule connector is a black-outlined white corridor; a dotted
+// walking link is a row of black round dots.
+export function transferLinkLayers(style) {
+    if (style === 'dotted') {
+        return [{ stroke: '#000000', width: 2, linecap: 'round', dashArray: '1 5', opacity: 1 }];
+    }
+    return [
+        { stroke: '#000000', width: 6, linecap: 'round', opacity: 1 },
+        { stroke: '#ffffff', width: 3.4, linecap: 'round', opacity: 1 },
+    ];
 }
 
 function sanitizeEditorWorkEdits(raw) {
@@ -58,6 +101,8 @@ function sanitizeEditorWorkEdits(raw) {
         chainBorders: sanitizeChainBorders(edit.chainBorders),
         manual: sanitizeManualMarks(edit.manual),
         lineStyles: sanitizeLineStyleState(edit.lineStyles),
+        transferLinks: sanitizeTransferLinks(edit.transferLinks),
+        directionArrows: sanitizeDirectionArrows(edit.directionArrows),
     };
 }
 
@@ -95,6 +140,141 @@ export function parseEditorWork(raw) {
         schemeLabel: String(scheme.label || ''),
         edits: sanitizeEditorWorkEdits(raw.edits),
     };
+}
+
+// Direction arrows are per segment. The segment id is the stable feature id,
+// with the undirected endpoint pair as a fallback. Direction is relative to
+// the segment's from -> to orientation.
+export function directionArrowKey(edgeId, from, to) {
+    const e = String(edgeId == null ? '' : edgeId).trim();
+    if (e) return e;
+    const a = String(from == null ? '' : from);
+    const b = String(to == null ? '' : to);
+    if (!a || !b || a === b) return '';
+    return a < b ? `${a}||${b}` : `${b}||${a}`;
+}
+
+export function sanitizeDirectionArrows(raw) {
+    const list = Array.isArray(raw) ? raw : [];
+    const byId = new Map();
+    for (const item of list) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        const from = String(item.from == null ? '' : item.from);
+        const to = String(item.to == null ? '' : item.to);
+        if (!from || !to || from === to) continue;
+        const edgeId = String(item.edgeId == null ? '' : item.edgeId);
+        const id = String(item.id || '').trim() || directionArrowKey(edgeId, from, to);
+        if (!id) continue;
+        const direction = item.direction === 'reverse' ? 'reverse' : 'forward';
+        byId.set(id, { id, edgeId, from, to, direction });
+    }
+    return [...byId.values()];
+}
+
+function directionArrowLayerFor(root) {
+    if (!root || typeof root.querySelector !== 'function') return null;
+    let layer = root.querySelector('.scheme-direction-arrows');
+    if (layer) {
+        if (typeof layer.removeChild === 'function') {
+            while (layer.firstChild) layer.removeChild(layer.firstChild);
+        } else if (typeof layer.replaceChildren === 'function') {
+            layer.replaceChildren();
+        }
+        return layer;
+    }
+    const doc = root.ownerDocument || document;
+    if (!doc || typeof doc.createElementNS !== 'function') return null;
+    layer = doc.createElementNS(SVG_NS, 'g');
+    layer.setAttribute('class', 'scheme-direction-arrows');
+    layer.setAttribute('pointer-events', 'none');
+    const anchor = root.querySelector('.metro-stations') || root.querySelector('#stops') || null;
+    if (anchor && anchor.parentNode && typeof anchor.parentNode.insertBefore === 'function') {
+        anchor.parentNode.insertBefore(layer, anchor);
+    } else if (typeof root.appendChild === 'function') {
+        root.appendChild(layer);
+    } else {
+        return null;
+    }
+    return layer;
+}
+
+// Draw a series of small grey triangles along each marked segment. The path
+// follows the current marker centers so arrows follow moved stops and edited
+// geometry. Missing endpoints are skipped.
+export function renderDirectionArrows(root, marks = []) {
+    if (!root || typeof root.querySelectorAll !== 'function') return null;
+    const layer = directionArrowLayerFor(root);
+    if (!layer) return null;
+    const clean = sanitizeDirectionArrows(marks);
+    if (!clean.length) return layer;
+    const byKey = new Map(currentCenters(root).map((c) => [String(c.key), c]));
+    const polylines = [...root.querySelectorAll('polyline.metro-edge')];
+    const doc = root.ownerDocument || document;
+    for (const mark of clean) {
+        let a = byKey.get(mark.from);
+        let b = byKey.get(mark.to);
+        let fromKey = mark.from, toKey = mark.to;
+        if (!a || !b) {
+            const el = (mark.edgeId && polylines.find((p) => String(p.getAttribute('data-edge-id') || '') === mark.edgeId))
+                || polylines.find((p) => {
+                    const f = String(p.getAttribute('data-from') || ''), t = String(p.getAttribute('data-to') || '');
+                    return (f === mark.from && t === mark.to) || (f === mark.to && t === mark.from);
+                });
+            if (!el) continue;
+            const pts = parsePolylinePoints(el);
+            if (pts.length < 2) continue;
+            const elFrom = String(el.getAttribute('data-from') || '');
+            const elTo = String(el.getAttribute('data-to') || '');
+            if (elFrom === mark.to && elTo === mark.from) {
+                a = pts[pts.length - 1]; b = pts[0];
+            } else if (elFrom === mark.from && elTo === mark.to) {
+                a = pts[0]; b = pts[pts.length - 1];
+            } else if (mark.from < mark.to) {
+                a = pts[0]; b = pts[pts.length - 1];
+            } else {
+                a = pts[pts.length - 1]; b = pts[0];
+            }
+            fromKey = mark.from; toKey = mark.to;
+        }
+        const dx = Number(b.x) - Number(a.x), dy = Number(b.y) - Number(a.y);
+        const len = Math.hypot(dx, dy);
+        if (!Number.isFinite(len) || len < 8) continue;
+        const baseUx = dx / len, baseUy = dy / len;
+        const ux = mark.direction === 'reverse' ? -baseUx : baseUx;
+        const uy = mark.direction === 'reverse' ? -baseUy : baseUy;
+        const nx = -uy, ny = ux;
+        const margin = Math.min(22, len * 0.22);
+        const usable = len - 2 * margin;
+        const spacing = 26;
+        const count = usable <= 6 ? 1 : Math.max(1, Math.floor(usable / spacing) + 1);
+        const g = doc.createElementNS(SVG_NS, 'g');
+        g.setAttribute('class', 'scheme-direction-mark');
+        g.setAttribute('data-direction-id', mark.id);
+        g.setAttribute('data-edge-id', mark.edgeId || '');
+        g.setAttribute('data-from', fromKey);
+        g.setAttribute('data-to', toKey);
+        g.setAttribute('data-direction', mark.direction);
+        g.setAttribute('pointer-events', 'none');
+        for (let i = 0; i < count; i++) {
+            const dist = count === 1 ? len / 2 : margin + usable * (i / (count - 1));
+            const cx = Number(a.x) + baseUx * dist;
+            const cy = Number(a.y) + baseUy * dist;
+            const tipX = cx + ux * 3.5, tipY = cy + uy * 3.5;
+            const baseX = cx - ux * 2.7, baseY = cy - uy * 2.7;
+            const half = 3.0;
+            const points = `${fmt(tipX)},${fmt(tipY)} ${fmt(baseX + nx * half)},${fmt(baseY + ny * half)} ${fmt(baseX - nx * half)},${fmt(baseY - ny * half)}`;
+            const tri = doc.createElementNS(SVG_NS, 'polygon');
+            tri.setAttribute('class', 'scheme-direction-arrow');
+            tri.setAttribute('points', points);
+            tri.setAttribute('fill', '#6c757d');
+            tri.setAttribute('stroke', '#ffffff');
+            tri.setAttribute('stroke-width', '0.7');
+            tri.setAttribute('stroke-linejoin', 'round');
+            g.appendChild(tri);
+        }
+        layer.appendChild(g);
+    }
+    return layer;
 }
 
 export const MARKER_GRID_PX = 8;
@@ -703,6 +883,75 @@ export function applyEditsToSvg(root, edits = {}) {
     shiftMetroEdges(root, edits);
 }
 
+function transferLayerFor(root) {
+    if (!root || typeof root.querySelector !== 'function') return null;
+    let layer = root.querySelector('.scheme-transfer-links');
+    if (layer) {
+        if (typeof layer.removeChild === 'function') {
+            while (layer.firstChild) layer.removeChild(layer.firstChild);
+        } else if (typeof layer.replaceChildren === 'function') {
+            layer.replaceChildren();
+        }
+        return layer;
+    }
+    const doc = root.ownerDocument || document;
+    if (!doc || typeof doc.createElementNS !== 'function') return null;
+    layer = doc.createElementNS(SVG_NS, 'g');
+    layer.setAttribute('class', 'scheme-transfer-links');
+    layer.setAttribute('pointer-events', 'none');
+    const anchor = root.querySelector('.metro-stations') || root.querySelector('#stops') || null;
+    if (anchor && anchor.parentNode && typeof anchor.parentNode.insertBefore === 'function') {
+        anchor.parentNode.insertBefore(layer, anchor);
+    } else if (typeof root.appendChild === 'function') {
+        root.appendChild(layer);
+    } else {
+        return null;
+    }
+    return layer;
+}
+
+// Draw editor-only transfer links below the stop groups. Keys are marker keys
+// (data-node-key in Geographic, data-stop-id in Metro). Missing or waypoint
+// endpoints are skipped; links follow stops through edits and live drags.
+export function renderTransferLinks(root, links = []) {
+    if (!root || typeof root.querySelectorAll !== 'function') return null;
+    const layer = transferLayerFor(root);
+    if (!layer) return null;
+    const clean = sanitizeTransferLinks(links);
+    if (!clean.length) return layer;
+    const byKey = new Map(currentCenters(root).map((c) => [String(c.key), c]));
+    const doc = root.ownerDocument || document;
+    for (const link of clean) {
+        const a = byKey.get(link.from);
+        const b = byKey.get(link.to);
+        if (!a || !b) continue;
+        if (markerIsWaypoint(root, link.from) || markerIsWaypoint(root, link.to)) continue;
+        const g = doc.createElementNS(SVG_NS, 'g');
+        g.setAttribute('class', 'scheme-transfer-link');
+        g.setAttribute('data-link-id', link.id);
+        g.setAttribute('data-link-style', link.style);
+        g.setAttribute('data-from', link.from);
+        g.setAttribute('data-to', link.to);
+        g.setAttribute('pointer-events', 'none');
+        for (const spec of transferLinkLayers(link.style)) {
+            const line = doc.createElementNS(SVG_NS, 'line');
+            line.setAttribute('x1', fmt(a.x));
+            line.setAttribute('y1', fmt(a.y));
+            line.setAttribute('x2', fmt(b.x));
+            line.setAttribute('y2', fmt(b.y));
+            line.setAttribute('fill', 'none');
+            line.setAttribute('stroke', spec.stroke);
+            line.setAttribute('stroke-width', String(spec.width));
+            line.setAttribute('stroke-linecap', spec.linecap || 'round');
+            if (spec.dashArray) line.setAttribute('stroke-dasharray', spec.dashArray);
+            if (spec.opacity != null && spec.opacity !== 1) line.setAttribute('stroke-opacity', String(spec.opacity));
+            g.appendChild(line);
+        }
+        layer.appendChild(g);
+    }
+    return layer;
+}
+
 // Live increment during a drag: move one stop from (fromDx,fromDy) to
 // (toDx,toDy) without re-rendering the whole preview. Labels, pills and
 // connected route lines follow by the same step.
@@ -791,6 +1040,63 @@ export function setAnchorMarker(root, key) {
 
 export function markerPositions(root) {
     return currentCenters(root).map((c) => ({ key: c.key, base: { x: c.base.x, y: c.base.y } }));
+}
+
+// Build the connected marker graph of the editor canvas and snap it so every
+// drawn line is horizontal, vertical, or 45° diagonal. Works for Metro edges
+// (polyline.metro-edge) and for route paths in the other scheme types.
+export function editorOctilinearPlan(root, options = {}) {
+    if (!root || typeof root.querySelectorAll !== 'function') return null;
+    const centers = currentCenters(root);
+    const nodes = [];
+    const byKey = new Map();
+    for (const c of centers) {
+        const key = c.key == null ? '' : String(c.key);
+        if (!key || byKey.has(key)) continue;
+        const node = { key, x: c.x, y: c.y, base: { x: c.base.x, y: c.base.y } };
+        byKey.set(key, node);
+        nodes.push(node);
+    }
+    if (!nodes.length) return null;
+
+    const edges = [];
+    const seen = new Set();
+    const addEdge = (from, to) => {
+        const a = String(from == null ? '' : from);
+        const b = String(to == null ? '' : to);
+        if (!a || !b || a === b || !byKey.has(a) || !byKey.has(b)) return;
+        const x = a < b ? a : b, y = a < b ? b : a;
+        const key = `${x}||${y}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        edges.push({ from: x, to: y });
+    };
+
+    for (const line of root.querySelectorAll('polyline.metro-edge')) {
+        addEdge(line.getAttribute('data-from'), line.getAttribute('data-to'));
+    }
+    const routeLayer = root.querySelector('#routes');
+    if (routeLayer && typeof routeLayer.querySelectorAll === 'function') {
+        const list = nodes.map((n) => ({ key: n.key, x: n.x, y: n.y }));
+        for (const line of routeLayer.querySelectorAll('path, polyline')) {
+            const isPolyline = String(line.tagName || '').toLowerCase() === 'polyline';
+            const pts = isPolyline ? parsePolylinePoints(line) : parsePathPoints(line);
+            if (!pts || !pts.length) continue;
+            let prevKey = null;
+            for (const p of pts) {
+                if (!isPolyline && p.cmd === 'M') prevKey = null;
+                const best = nearestCenter(p, list);
+                if (!best) continue;
+                const key = String(best.key);
+                if (prevKey && prevKey !== key) addEdge(prevKey, key);
+                prevKey = key;
+            }
+        }
+    }
+
+    const pinKeys = options.anchorKey ? [options.anchorKey] : [];
+    const plan = snapOctilinearPositions(nodes, edges, { pinKeys });
+    return { nodes, ...plan };
 }
 
 // Current on-canvas centers of all markers (edits already applied), for
@@ -954,6 +1260,8 @@ export function metroMarkerLayout(group) {
 
 // A transparent grey 8 px grid, drawn under the scheme content. It lives in
 // user space, so it follows the editor's viewBox while panning and zooming.
+// Both diagonals of every cell are drawn with a fainter stroke, so the 45°
+// guides are always visible without competing with the scheme lines.
 export function installEditorGrid(root, step = MARKER_GRID_PX) {
     if (!root || typeof root.querySelector !== 'function' || typeof root.insertBefore !== 'function') return;
     for (const old of root.querySelectorAll('#schemeEditGrid, #schemeEditGridDefs')) old.remove();
@@ -973,6 +1281,15 @@ export function installEditorGrid(root, step = MARKER_GRID_PX) {
     line.setAttribute('stroke-width', '1');
     line.setAttribute('vector-effect', 'non-scaling-stroke');
     pattern.appendChild(line);
+    const diagonal = doc.createElementNS(SVG_NS, 'path');
+    diagonal.setAttribute('class', 'scheme-edit-grid-diagonals');
+    diagonal.setAttribute('d', `M 0 0 L ${step} ${step} M ${step} 0 L 0 ${step}`);
+    diagonal.setAttribute('fill', 'none');
+    diagonal.setAttribute('stroke', '#6c757d');
+    diagonal.setAttribute('stroke-opacity', '0.12');
+    diagonal.setAttribute('stroke-width', '1');
+    diagonal.setAttribute('vector-effect', 'non-scaling-stroke');
+    pattern.appendChild(diagonal);
     defs.appendChild(pattern);
     const rect = doc.createElementNS(SVG_NS, 'rect');
     rect.setAttribute('id', 'schemeEditGrid');
@@ -1015,8 +1332,21 @@ function guideClone(el, tag) {
     return clone;
 }
 
+function keysAlongPoints(pts, centers) {
+    const out = [];
+    for (const p of pts || []) {
+        const best = nearestCenter(p, centers);
+        const key = best ? String(best.key) : '';
+        if (!key) continue;
+        if (out[out.length - 1] !== key) out.push(key);
+    }
+    return out;
+}
+
 // Keep copies of the segment paths that touch the stops being moved. The
-// copies stay at the pre-drag positions while the live segments move.
+// copies stay at the pre-drag positions while the live segments move. Add one
+// bolder centreline per stop-group segment, so multiple routes sharing the
+// same segment do not hide the whole segment's axis.
 export function captureDragGuides(root, movedKeys) {
     if (!root || typeof root.querySelectorAll !== 'function') return null;
     const moved = new Set([...(movedKeys || [])].map(String));
@@ -1037,7 +1367,20 @@ export function captureDragGuides(root, movedKeys) {
 
     const routeLayer = root.querySelector('#routes');
     const centers = currentCenters(root);
+    const centersByKey = new Map(centers.map((c) => [String(c.key), c]));
     const movedCenters = centers.filter((c) => moved.has(String(c.key)));
+    const segmentPairs = [];
+    const seenSegments = new Set();
+    const addSegmentGuide = (a, b) => {
+        const from = String(a || ''), to = String(b || '');
+        if (!from || !to || from === to) return;
+        if (!moved.has(from) && !moved.has(to)) return;
+        if (!centersByKey.has(from) || !centersByKey.has(to)) return;
+        const key = from < to ? `${from}||${to}` : `${to}||${from}`;
+        if (seenSegments.has(key)) return;
+        seenSegments.add(key);
+        segmentPairs.push({ from, to });
+    };
     if (routeLayer && movedCenters.length) {
         for (const line of routeLayer.querySelectorAll('path, polyline')) {
             const tag = line.tagName.toLowerCase();
@@ -1045,6 +1388,8 @@ export function captureDragGuides(root, movedKeys) {
             if (!pts || !pts.length) continue;
             if (!pts.some((p) => nearestCenter(p, movedCenters))) continue;
             addGuide(line, tag);
+            const keys = keysAlongPoints(pts, centers);
+            for (let i = 1; i < keys.length; i++) addSegmentGuide(keys[i - 1], keys[i]);
         }
     }
     for (const line of root.querySelectorAll('polyline.metro-edge')) {
@@ -1053,6 +1398,28 @@ export function captureDragGuides(root, movedKeys) {
         const to = String(line.getAttribute('data-to') || '');
         if (!moved.has(from) && !moved.has(to)) continue;
         addGuide(line, 'polyline');
+        addSegmentGuide(from, to);
+    }
+    for (const pair of segmentPairs) {
+        const a = centersByKey.get(pair.from), b = centersByKey.get(pair.to);
+        if (!a || !b) continue;
+        const line = doc.createElementNS(SVG_NS, 'line');
+        line.setAttribute('class', 'scheme-drag-segment-guide');
+        line.setAttribute('data-segment-from', pair.from);
+        line.setAttribute('data-segment-to', pair.to);
+        line.setAttribute('x1', fmt(a.x));
+        line.setAttribute('y1', fmt(a.y));
+        line.setAttribute('x2', fmt(b.x));
+        line.setAttribute('y2', fmt(b.y));
+        line.setAttribute('fill', 'none');
+        line.setAttribute('stroke', '#0d6efd');
+        line.setAttribute('stroke-width', '2.6');
+        line.setAttribute('stroke-opacity', '0.85');
+        line.setAttribute('stroke-dasharray', '10 5');
+        line.setAttribute('stroke-linecap', 'round');
+        line.setAttribute('vector-effect', 'non-scaling-stroke');
+        line.setAttribute('pointer-events', 'none');
+        group.appendChild(line);
     }
     if (!group.childNodes.length) return null;
     root.appendChild(group);
@@ -1066,17 +1433,49 @@ function guideLinePoints(el) {
     return pts && pts.length >= 2 ? pts : null;
 }
 
-// Show the angle between each blue pre-drag guide and the live colored line it
-// now follows, at every moved endpoint. Labels sit beside the moved point.
-export function updateDragGuideAngles(root) {
+// Update the bold whole-segment guides, then show the angle between each blue
+// pre-drag guide and the live colored line at every moved endpoint, plus the
+// absolute angle of each whole segment from the horizontal grid's 0°.
+export function updateDragGuideAngles(root, options = {}) {
     if (!root || typeof root.querySelectorAll !== 'function') return;
+    const showAngles = options.showAngles !== false;
+    const centers = currentCenters(root);
+    const centersByKey = new Map(centers.map((c) => [String(c.key), c]));
+    for (const line of root.querySelectorAll('.scheme-drag-segment-guide')) {
+        const from = centersByKey.get(String(line.getAttribute('data-segment-from') || ''));
+        const to = centersByKey.get(String(line.getAttribute('data-segment-to') || ''));
+        if (!from || !to) continue;
+        line.setAttribute('x1', fmt(from.x));
+        line.setAttribute('y1', fmt(from.y));
+        line.setAttribute('x2', fmt(to.x));
+        line.setAttribute('y2', fmt(to.y));
+    }
     for (const old of root.querySelectorAll('.scheme-drag-angles')) old.remove();
+    if (!showAngles) return;
+    const labels = [];
+    for (const line of root.querySelectorAll('.scheme-drag-segment-guide')) {
+        const p1 = { x: Number(line.getAttribute('x1')), y: Number(line.getAttribute('y1')) };
+        const p2 = { x: Number(line.getAttribute('x2')), y: Number(line.getAttribute('y2')) };
+        const dx = p2.x - p1.x, dy = p2.y - p1.y;
+        const len = Math.hypot(dx, dy);
+        if (!Number.isFinite(len) || len < 0.01) continue;
+        const angle = segmentAngleFromHorizontalDeg(p1, p2);
+        const rounded = Math.round(angle * 10) / 10;
+        let nx = -dy / len, ny = dx / len;
+        if (ny > 0) { nx = -nx; ny = -ny; }
+        labels.push({
+            kind: 'segment',
+            cls: 'scheme-angle-label scheme-segment-angle-label',
+            x: (p1.x + p2.x) / 2 + nx * 16,
+            y: (p1.y + p2.y) / 2 + ny * 16,
+            text: `${(rounded >= 180 ? 0 : rounded).toFixed(1)}°`,
+        });
+    }
     const liveByPair = new Map();
     for (const el of root.querySelectorAll('polyline.metro-edge, #routes path, #routes polyline')) {
         const pid = el.getAttribute('data-guide-pair');
         if (pid && !liveByPair.has(pid)) liveByPair.set(pid, el);
     }
-    const labels = [];
     const counts = new Map();
     for (const guide of root.querySelectorAll('.scheme-drag-guides [data-guide-pair]')) {
         const pid = guide.getAttribute('data-guide-pair');
@@ -1108,6 +1507,8 @@ export function updateDragGuideAngles(root) {
             counts.set(spot, idx + 1);
             const radius = 26 + idx * 15;
             labels.push({
+                kind: 'delta',
+                cls: 'scheme-angle-label',
                 x: lp.x + (bx / bl) * radius,
                 y: lp.y + (by / bl) * radius,
                 text: `${angle.toFixed(1)}°`,
@@ -1121,7 +1522,8 @@ export function updateDragGuideAngles(root) {
     group.setAttribute('pointer-events', 'none');
     for (const label of labels) {
         const text = doc.createElementNS(SVG_NS, 'text');
-        text.setAttribute('class', 'scheme-angle-label');
+        text.setAttribute('class', label.cls || 'scheme-angle-label');
+        text.setAttribute('data-angle-kind', label.kind);
         text.setAttribute('x', fmt(label.x));
         text.setAttribute('y', fmt(label.y));
         text.setAttribute('text-anchor', 'middle');
@@ -1174,8 +1576,53 @@ export function renderAlignmentGuides(root, opts = {}) {
     root.appendChild(group);
 }
 
+export function clearAngleAlignGuide(root) {
+    if (!root || typeof root.querySelectorAll !== 'function') return;
+    for (const g of root.querySelectorAll('.scheme-angle-align-guides')) g.remove();
+}
+
+// Orange guide for angle alignment: the example line direction through the
+// pivot point, the snapped line to the dragged point, and its step label.
+export function renderAngleAlignGuide(root, opts = {}) {
+    if (!root || typeof root.querySelectorAll !== 'function') return;
+    clearAngleAlignGuide(root);
+    const pivot = opts.pivot, point = opts.point;
+    const px = Number(pivot && pivot.x), py = Number(pivot && pivot.y);
+    const tx = Number(point && point.x), ty = Number(point && point.y);
+    if (![px, py, tx, ty].every(Number.isFinite)) return;
+    const doc = root.ownerDocument || document;
+    const group = doc.createElementNS(SVG_NS, 'g');
+    group.setAttribute('class', 'scheme-angle-align-guides');
+    group.setAttribute('pointer-events', 'none');
+    const ref = Number(opts.referenceAngle);
+    if (Number.isFinite(ref)) {
+        const r = 110;
+        const refLine = doc.createElementNS(SVG_NS, 'line');
+        refLine.setAttribute('class', 'scheme-angle-ref-line');
+        refLine.setAttribute('x1', fmt(px - Math.cos(ref) * r));
+        refLine.setAttribute('y1', fmt(py - Math.sin(ref) * r));
+        refLine.setAttribute('x2', fmt(px + Math.cos(ref) * r));
+        refLine.setAttribute('y2', fmt(py + Math.sin(ref) * r));
+        group.appendChild(refLine);
+    }
+    const snapLine = doc.createElementNS(SVG_NS, 'line');
+    snapLine.setAttribute('class', 'scheme-angle-snap-line');
+    snapLine.setAttribute('x1', fmt(px));
+    snapLine.setAttribute('y1', fmt(py));
+    snapLine.setAttribute('x2', fmt(tx));
+    snapLine.setAttribute('y2', fmt(ty));
+    group.appendChild(snapLine);
+    const label = doc.createElementNS(SVG_NS, 'text');
+    label.setAttribute('class', 'scheme-angle-label scheme-angle-align-label');
+    label.setAttribute('x', fmt(tx + 8));
+    label.setAttribute('y', fmt(ty - 8));
+    label.textContent = `${Math.round(Number(opts.deltaDeg) || 0)}° from example`;
+    group.appendChild(label);
+    root.appendChild(group);
+}
+
 export function clearDragGuides(root) {
     if (!root || typeof root.querySelectorAll !== 'function') return;
     for (const el of root.querySelectorAll('[data-guide-pair]')) el.removeAttribute?.('data-guide-pair');
-    for (const g of root.querySelectorAll('.scheme-drag-guides, .scheme-drag-angles, .scheme-align-guides')) g.remove();
+    for (const g of root.querySelectorAll('.scheme-drag-guides, .scheme-drag-angles, .scheme-align-guides, .scheme-angle-align-guides')) g.remove();
 }

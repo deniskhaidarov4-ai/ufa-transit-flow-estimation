@@ -12,19 +12,21 @@ const {
     dropSameNameNearEnds, METRO_MIN_STEP_PX, SEGMENT_CLEARANCE_PX,
 } = await import('../../routeSchematic.js');
 const { getMercatorY } = await import('../../geo.js');
-const { snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits, stopsBetweenMarkers, moveMarkerSlot, applyEditsToSvg, buildEditorWork, parseEditorWork, syncCapsuleShapes } = await import('../../schemeEditor.js');
+const { snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits, stopsBetweenMarkers, moveMarkerSlot, applyEditsToSvg, buildEditorWork, parseEditorWork, syncCapsuleShapes, sanitizeTransferLinks, transferLinkKey, transferLinkLayers, renderTransferLinks, sanitizeDirectionArrows, directionArrowKey, renderDirectionArrows, editorOctilinearPlan, installEditorGrid, captureDragGuides, updateDragGuideAngles, shiftStopLive } = await import('../../schemeEditor.js');
 const {
     buildChainGraph, findChainPath, defaultChainBorders, chainKeyOf, chainRoutes,
     nodeBaseOrder, mergeNodeOrder, applyNodeOrdersToGeojson, migrateChainOrdersToNodeOrders,
 } = await import('../../routeOrder.js');
 const {
     emptyGeometryEdits, sanitizeGeometryEdits, buildEditorGeometry,
-    addGeometryWaypoint, deleteGeometryVertex, canRemoveWaypoint, snapGeometryPoint,
+    addGeometryWaypoint, deleteGeometryVertex, canRemoveWaypoint, snapGeometryPoint, waypointIdsBetweenStops,
     beginGeometryEdgeMove, updateGeometryEdgeMove, routeConnectivityIssues, pruneGeometryEdits,
-    alignmentTargets, snapAxisAlignment, angleBetweenRays,
+    alignmentTargets, snapAxisAlignment, snapRelativeAngle, angleBetweenRays,
+    segmentAngleFromHorizontalDeg,
+    snapOctilinearPositions, graphOctilinearDeviation,
 } = await import('../../schemeGeometry.js');
 const {
-    sanitizeLineStyleState, lineStyleFor, routeStyleFor, lineLayers, outlineWidths, segmentKey,
+    sanitizeLineStyleState, lineStyleFor, routeStyleFor, lineLayers, outlineWidths, haloWidths, segmentKey, usesOutlineMarkerStyle,
 } = await import('../../schemeStyles.js');
 
 let passed = 0;
@@ -346,6 +348,35 @@ check('label rotation: global default, manual override; stripParen drops (text)'
     assert.ok(th.svg.includes('rotate(60 '), 'rotated label transform in thermometer svg');
     const nx = buildGeographic([loopEntry], ctx, { stripParen: true });
     assert.ok(nx.svg.includes('>Бета<') && !nx.svg.includes('(север)'), 'parenthesis stripped in geographic labels');
+});
+
+check('label rotation: marker angle and text rotation are independent', () => {
+    const node = { key: 'alpha', stopId: 'alpha', label: 'Альфа', x: 100, y: 100, radius: 5 };
+    const right = placeLabels([node], {
+        fontSize: 13, labelRotation: 0,
+        manual: { alpha: { labelRotation: 0, rotation: 45 } },
+    })[0];
+    assert.equal(right.rotation, 45, 'text rotation stays 45°');
+    assert.equal(right.labelRotation, 0, 'label angle is recorded separately');
+    assert.ok(right.x > 110, '0° puts the label to the right of the marker');
+    assert.ok(Math.abs(right.y - (100 + 13 * 0.35)) < 1e-6, 'right-side label keeps its vertical baseline');
+
+    const below = placeLabels([node], {
+        fontSize: 13, labelRotation: 0,
+        manual: { alpha: { labelRotation: 90, rotation: 45 } },
+    })[0];
+    assert.equal(below.rotation, 45, 'changing the marker angle does not change text rotation');
+    assert.ok(Math.abs(below.x - 100) < 1e-6, '90° puts the label centered below the marker');
+    assert.ok(below.y > 115, '90° moves the label below the marker');
+
+    const left = placeLabels([node], { fontSize: 13, manual: { alpha: { labelRotation: 180 } } })[0];
+    assert.ok(left.x < 90, '180° puts the label to the left of the marker');
+    const above = placeLabels([node], { fontSize: 13, manual: { alpha: { labelRotation: 270 } } })[0];
+    assert.ok(above.y < 90, '270° puts the label above the marker');
+
+    const geo = buildGeographic([loopEntry], ctx, { labelRotation: 0, manual: { alpha: { labelRotation: 90, rotation: 45 } } });
+    assert.ok(geo.svg.includes('rotate(45 '), 'SVG text uses the text rotation');
+    assert.ok(!geo.svg.includes('rotate(90 '), 'SVG text does not use the marker angle');
 });
 
 check('manual label side is forced, even where scoring would prefer another side', () => {
@@ -863,7 +894,7 @@ check('scheme editor: exported work carries all edits and parses back safely', (
         geometryEdits: { edges: { seg_A__B: { coords: [[0, 0], [4, 2], [8, 0]], ids: ['', 'gw:1', ''] } }, removedWaypoints: ['gw:old'] },
         nodeOrders: { A: ['R2', 'R1', 'R2', ''], B: 'bad' },
         chainBorders: { start: 'A', end: 'B' },
-        manual: { A: { side: 'left', rotation: 405, hiddenLabel: true, junk: 'x' } },
+        manual: { A: { side: 'left', rotation: 405, labelRotation: 450, hiddenLabel: true, junk: 'x' } },
     });
     assert.equal(payload.format, 'scheme-editor-work');
     assert.equal(payload.version, 1);
@@ -878,7 +909,7 @@ check('scheme editor: exported work carries all edits and parses back safely', (
     assert.deepEqual(parsed.edits.geometryEdits.removedWaypoints, ['gw:old']);
     assert.deepEqual(parsed.edits.nodeOrders, { A: ['R2', 'R1'] });
     assert.deepEqual(parsed.edits.chainBorders, { start: 'A', end: 'B' });
-    assert.deepEqual(parsed.edits.manual, { A: { side: 'left', rotation: 45, hiddenLabel: true } });
+    assert.deepEqual(parsed.edits.manual, { A: { side: 'left', rotation: 45, labelRotation: 90, hiddenLabel: true } });
     assert.throws(() => parseEditorWork(null), /Not an editor work file/);
     assert.throws(() => parseEditorWork({ format: 'workspace', version: 1 }), /Not an editor work file/);
     assert.throws(() => parseEditorWork({ format: 'scheme-editor-work', version: 99, edits: {} }), /Unsupported editor work version/);
@@ -1337,6 +1368,31 @@ check('scheme geometry: edge vertices become shared waypoint handles and can be 
     assert.deepEqual(joined[0].properties.lines.map((l) => l.id), ['R1', 'R2'], 'all routes follow the joined edge');
 });
 
+check('scheme geometry: waypoints between two stops follow the connecting path and skip branches', () => {
+    const edgeMeta = {
+        e1: { baseEdgeId: 'e1', from: 'A', to: 'B', coords: [[0, 0], [1, 1], [2, 0], [3, 1], [4, 0]], ids: ['A', 'w1', 'w2', 'w3', 'B'] },
+        e2: { baseEdgeId: 'e2', from: 'B', to: 'C', coords: [[4, 0], [5, 1], [6, 0]], ids: ['B', 'w4', 'C'] },
+        e3: { baseEdgeId: 'e3', from: 'B', to: 'D', coords: [[4, 0], [5, -1], [6, 0]], ids: ['B', 'wd', 'D'] },
+    };
+    const waypointMeta = {
+        w1: { type: 'vertex' }, w2: { type: 'vertex' }, w3: { type: 'vertex' },
+        w4: { type: 'vertex' }, wd: { type: 'vertex' },
+    };
+    assert.deepEqual(waypointIdsBetweenStops(edgeMeta, waypointMeta, 'A', 'B'), ['w1', 'w2', 'w3'], 'all waypoints on the edge between two stops are found');
+    assert.deepEqual(waypointIdsBetweenStops(edgeMeta, waypointMeta, 'A', 'C'), ['w1', 'w2', 'w3', 'w4'], 'a path through another stop keeps waypoints on both edges');
+    assert.deepEqual(waypointIdsBetweenStops(edgeMeta, waypointMeta, 'B', 'A'), ['w1', 'w2', 'w3'], 'the path works in both directions');
+    assert.deepEqual(waypointIdsBetweenStops(edgeMeta, waypointMeta, 'A', 'D'), ['w1', 'w2', 'w3', 'wd'], 'a branch to the target keeps its own waypoints');
+    assert.deepEqual(waypointIdsBetweenStops(edgeMeta, waypointMeta, 'C', 'A'), ['w4', 'w1', 'w2', 'w3'], 'waypoints come back in path order');
+    assert.deepEqual(waypointIdsBetweenStops(edgeMeta, waypointMeta, 'A', 'A'), [], 'the same stop has no range');
+    assert.deepEqual(waypointIdsBetweenStops(edgeMeta, waypointMeta, 'A', 'Z'), [], 'an unconnected stop has no range');
+
+    const pointMeta = {
+        eA: { baseEdgeId: 'eA', from: 'A', to: 'W', coords: [[0, 0], [2, 2]], ids: ['A', 'W'] },
+        eB: { baseEdgeId: 'eB', from: 'W', to: 'B', coords: [[2, 2], [4, 0]], ids: ['W', 'B'] },
+    };
+    assert.deepEqual(waypointIdsBetweenStops(pointMeta, { W: { type: 'point' } }, 'A', 'B'), ['W'], 'an original waypoint point between two edges is included');
+});
+
 check('scheme geometry: alignment axes use markers, line points and midpoints, and angles read in degrees', () => {
     const targets = alignmentTargets([{ x: 100, y: 50 }], [[{ x: 0, y: 0 }, { x: 40, y: 20 }]]);
     for (const point of [{ x: 100, y: 50 }, { x: 0, y: 0 }, { x: 40, y: 20 }, { x: 20, y: 10 }]) {
@@ -1362,6 +1418,24 @@ check('scheme geometry: alignment axes use markers, line points and midpoints, a
     assert.ok(Math.abs(angleBetweenRays({ x: 1, y: 0 }, { x: 0, y: 1 }) - 90) < 1e-6, '90 degree angle');
     assert.ok(Math.abs(angleBetweenRays({ x: 1, y: 0 }, { x: -1, y: 0 }) - 180) < 1e-6, 'straight reversal is 180 degrees');
     assert.equal(angleBetweenRays({ x: 0, y: 0 }, { x: 1, y: 1 }), 0, 'zero vector has no angle');
+});
+
+check('scheme geometry: relative angle snap sets a line at 45-degree steps to an example line', () => {
+    const pivot = { x: 100, y: 100 };
+    const r = 80;
+    const ref = 20 * Math.PI / 180;
+    const at = (deg) => ({ x: pivot.x + Math.cos(deg * Math.PI / 180) * r, y: pivot.y + Math.sin(deg * Math.PI / 180) * r });
+    const snapped = snapRelativeAngle(at(20 + 45 + 5), { pivot, referenceAngle: ref, stepDeg: 45, thresholdDeg: 10 });
+    assert.ok(snapped, 'a line near the next 45-degree step snaps');
+    assert.ok(Math.abs(snapped.deltaDeg - 45) < 1e-6, 'snapped step is 45 degrees from the example');
+    assert.ok(Math.abs(snapped.angle - (ref + Math.PI / 4)) < 1e-6, 'snapped angle is example angle plus 45 degrees');
+    assert.ok(Math.abs(snapped.distance - r) < 1e-6, 'snap keeps the dragged point distance from the pivot');
+    const flipped = snapRelativeAngle(at(20 + 180 + 45), { pivot, referenceAngle: ref, stepDeg: 45, thresholdDeg: 10 });
+    assert.ok(flipped && Math.abs(flipped.deltaDeg - 45) < 1e-6, 'dragging the opposite direction keeps the same line step');
+    const parallel = snapRelativeAngle(at(20 + 3), { pivot, referenceAngle: ref, stepDeg: 45, thresholdDeg: 10 });
+    assert.ok(parallel && parallel.deltaDeg < 1e-6, 'a line near the example line snaps parallel at 0 degrees');
+    const far = snapRelativeAngle(at(20 + 20), { pivot, referenceAngle: ref, stepDeg: 45, thresholdDeg: 10 });
+    assert.equal(far, null, 'a line far from every 45-degree step stays free');
 });
 
 check('scheme geometry: waypoint snapping prefers points, then lines, then grid', () => {
@@ -1483,20 +1557,25 @@ check('scheme editor: label nudge offsets are sanitized and applied to labels on
 
 check('line styles: route and segment resolution, sanitizing, and outline layers', () => {
     const state = sanitizeLineStyleState({
-        routeStyles: { r1: 'outline', r2: 'dashed', r3: 'bad', r4: 'full' },
+        routeStyles: { r1: 'outline', r2: 'dashed', r3: 'track', r4: 'halo', r5: 'bad', r6: 'full' },
         perSegment: { r1: true, r2: 'yes' },
-        segmentStyles: { r1: { seg1: 'dashed', seg2: 'full', bad: 'nope' }, r2: { seg1: 'bad' }, '': { seg1: 'dashed' } },
+        segmentStyles: { r1: { seg1: 'dashed', seg2: 'full', seg3: 'track', seg4: 'halo', bad: 'nope' }, r2: { seg1: 'bad' }, '': { seg1: 'dashed' } },
         options: { outlineWidth: 99, markerOutlineWidth: 0, dashLength: -4, dashGap: 1000 },
     });
-    assert.deepEqual(state.routeStyles, { r1: 'outline', r2: 'dashed' }, 'only dashed and outline route styles are kept');
+    assert.deepEqual(state.routeStyles, { r1: 'outline', r2: 'dashed', r3: 'track', r4: 'halo' }, 'only supported route styles are kept');
     assert.deepEqual(state.perSegment, { r1: true }, 'only true per-segment toggles are kept');
-    assert.deepEqual(state.segmentStyles, { r1: { seg1: 'dashed', seg2: 'full' } }, 'invalid segment styles and empty route maps are dropped');
+    assert.deepEqual(state.segmentStyles, { r1: { seg1: 'dashed', seg2: 'full', seg3: 'track', seg4: 'halo' } }, 'invalid segment styles and empty route maps are dropped');
     assert.deepEqual(state.options, { outlineWidth: 3, markerOutlineWidth: 0.2, dashLength: 2, dashGap: 24 }, 'style options clamp to safe ranges');
     assert.equal(lineStyleFor(state, 'r1', 'seg1'), 'dashed', 'a segment override wins when per-segment is on');
     assert.equal(lineStyleFor(state, 'r1', 'other'), 'outline', 'other segments keep the route style');
     assert.equal(lineStyleFor({ ...state, perSegment: {} }, 'r1', 'seg1'), 'outline', 'turning per-segment off restores the route style');
     assert.equal(routeStyleFor(state, 'r1'), 'outline', 'markers read the route-level style');
     assert.equal(routeStyleFor(state, 'r2'), 'dashed');
+    assert.equal(lineStyleFor(state, 'r3', null), 'track');
+    assert.equal(lineStyleFor(state, 'r4', null), 'halo');
+    assert.equal(usesOutlineMarkerStyle('outline'), true, 'outline route markers are white with a colored outline');
+    assert.equal(usesOutlineMarkerStyle('track'), true, 'track route markers are white with a colored outline');
+    assert.equal(usesOutlineMarkerStyle('halo'), false, 'halo route markers keep colored fill');
     const outline = lineLayers('outline', '#e03131', 4, { outlineWidth: 1.5, markerOutlineWidth: 0.8, dashLength: 8, dashGap: 6 });
     assert.equal(outline.length, 2, 'outline draws two layers');
     assert.equal(outline[0].width, 4, 'outer colored layer keeps the route width');
@@ -1509,6 +1588,25 @@ check('line styles: route and segment resolution, sanitizing, and outline layers
     assert.equal(dashed[0].dashArray, '7 3');
     assert.equal(dashed[0].linecap, 'butt');
     assert.deepEqual(outlineWidths(7, 1.5), { outer: 7, inner: 4 }, 'active route outline scales with its wider line');
+    const track = lineLayers('track', '#e03131', 4, { outlineWidth: 1.5, markerOutlineWidth: 0.8, dashLength: 8, dashGap: 6 });
+    assert.equal(track.length, 3, 'track draws colored outline, white inside, and center dash layers');
+    assert.equal(track[0].color, '#e03131');
+    assert.equal(track[0].width, 4, 'track outer keeps the route width');
+    assert.equal(track[1].color, '#ffffff');
+    assert.equal(track[1].width, 1, 'track white inside narrows by the outline width on both sides');
+    assert.equal(track[2].color, '#e03131', 'track center dashes use the route color');
+    assert.equal(track[2].width, 0.6, 'track center dashes stay inside the white core');
+    assert.equal(track[2].dashArray, '8 6');
+    assert.equal(track[2].linecap, 'butt');
+    const halo = lineLayers('halo', '#1971c2', 4, { outlineWidth: 1.5, markerOutlineWidth: 0.8, dashLength: 8, dashGap: 6 });
+    assert.equal(halo.length, 2, 'halo draws a translucent halo and a solid casing');
+    assert.equal(halo[0].color, '#1971c2');
+    assert.equal(halo[0].width, 7, 'halo is wider than the base line');
+    assert.equal(halo[0].opacity, 0.28, 'halo layer is translucent');
+    assert.equal(halo[1].color, '#1971c2', 'halo casing uses the same color');
+    assert.equal(halo[1].width, 4, 'halo casing keeps the base width');
+    assert.equal(halo[1].opacity, 1, 'halo casing is solid');
+    assert.deepEqual(haloWidths(7, 1.5), { halo: 10, casing: 7 }, 'active route halo widens around its wider casing');
     assert.equal(segmentKey('B', 'A'), segmentKey('A', 'B'), 'segment keys are undirected');
 });
 
@@ -1552,6 +1650,31 @@ check('geographic: route styles draw dashed and outline lines and per-segment ov
     const off = routesOf(buildGeographic([entry], ctx, { ...perSegOptions, perSegment: {} }).svg);
     assert.equal((off.match(/<path /g) || []).length, 2, 'turning per-segment off draws the route style only');
     assert.ok(!off.includes('stroke-dasharray'), 'segment overrides are ignored while per-segment is off');
+
+    const track = routesOf(buildGeographic([entry], ctx, { routeStyles: { 'op||r1': 'track' }, outlineWidth: 1.5, dashLength: 10, dashGap: 4 }).svg);
+    assert.equal((track.match(/<path /g) || []).length, 3, 'track route draws three paths');
+    assert.ok(track.includes('stroke="#e03131"'), 'track outer and center dashes use the route color');
+    assert.ok(track.includes('stroke="#ffffff"'), 'track inner path is white');
+    assert.ok(track.includes('stroke-dasharray="10 4"'), 'track center path carries the dash pattern');
+    assert.ok(track.includes('stroke-width="0.4"'), 'white inside keeps a visible minimum width on geographic lines');
+
+    const halo = routesOf(buildGeographic([entry], ctx, { routeStyles: { 'op||r1': 'halo' }, outlineWidth: 1.5 }).svg);
+    assert.equal((halo.match(/<path /g) || []).length, 2, 'halo route draws halo and casing paths');
+    assert.ok(halo.includes('stroke="#e03131"'), 'halo and casing use the route color');
+    assert.ok(halo.includes('stroke-opacity="0.28"'), 'halo layer is translucent');
+    assert.ok(halo.includes('stroke-width="6.2"'), 'halo widens the geographic base width by the outline width on both sides');
+    assert.ok(halo.includes('stroke-width="3.2"'), 'halo casing keeps the geographic base width');
+    const haloLegend = (buildGeographic([entry], ctx, { routeStyles: { 'op||r1': 'halo' }, outlineWidth: 1.5 }).svg.match(/<g id="legend">([\s\S]*?)<\/g>/) || [])[1] || '';
+    assert.equal((haloLegend.match(/<line /g) || []).length, 2, 'legend swatch shows both halo layers');
+
+    const mixed = routesOf(buildGeographic([entry], ctx, {
+        routeStyles: { 'op||r1': 'track' }, perSegment: { 'op||r1': true },
+        segmentStyles: { 'op||r1': { [segmentKey('A', 'B')]: 'halo' } },
+        outlineWidth: 1.5, dashLength: 6, dashGap: 3,
+    }).svg);
+    assert.equal((mixed.match(/<path /g) || []).length, 5, 'per-segment halo override splits one halo segment and one track segment into five paths');
+    assert.ok(mixed.includes('stroke-opacity="0.28"'), 'the overridden segment is halo');
+    assert.ok(mixed.includes('stroke-dasharray="6 3"'), 'the rest of the route keeps its track center dashes');
 });
 
 check('scheme editor: outline line moves its colored and white layers together with the stop', () => {
@@ -1600,6 +1723,497 @@ check('line styles: editor work carries styles and options and sanitises them', 
     assert.deepEqual(bad.edits.lineStyles.routeStyles, {}, 'unknown route styles are dropped on import');
     assert.equal(bad.edits.lineStyles.options.markerOutlineWidth, 1, 'import clamps marker outline to 1 px');
     assert.equal(bad.edits.lineStyles.options.dashLength, 2, 'import clamps dash length');
+});
+
+check('scheme editor: transfer links sanitize, survive editor work, and draw black connector and dotted links', () => {
+    const clean = sanitizeTransferLinks([
+        { from: 'A', to: 'B', style: 'connector' },
+        { from: 'B', to: 'A', style: 'dotted' },
+        { from: 'A', to: 'A', style: 'connector' },
+        { from: 'A', to: 'C', style: 'bad' },
+        { from: 'D', to: 'E', style: 'dotted' },
+    ]);
+    assert.equal(transferLinkKey('B', 'A'), 'A||B', 'transfer link keys are undirected');
+    assert.equal(transferLinkKey('A', 'A'), '', 'a stop group cannot link to itself');
+    assert.equal(clean.length, 2, 'valid unique pairs survive sanitizing');
+    assert.deepEqual(clean.find((l) => l.id === 'A||B'), { id: 'A||B', from: 'B', to: 'A', style: 'dotted' }, 'the last style for one pair wins');
+
+    const connector = transferLinkLayers('connector');
+    assert.equal(connector.length, 2, 'capsule connector draws black outer and white inner lines');
+    assert.equal(connector[0].stroke, '#000000');
+    assert.equal(connector[0].width, 6);
+    assert.equal(connector[1].stroke, '#ffffff');
+    assert.equal(connector[1].width, 3.4);
+    const dotted = transferLinkLayers('dotted');
+    assert.equal(dotted.length, 1, 'dotted walking link draws one black dotted line');
+    assert.equal(dotted[0].stroke, '#000000');
+    assert.equal(dotted[0].dashArray, '1 5');
+    assert.equal(dotted[0].linecap, 'round');
+
+    const payload = buildEditorWork({
+        schemeKey: 'metro|routes', mode: 'metro', label: 'Metro',
+        transferLinks: clean,
+    });
+    const parsed = parseEditorWork(JSON.parse(JSON.stringify(payload)));
+    assert.deepEqual(parsed.edits.transferLinks, clean, 'transfer links survive editor work export and import');
+    const bad = parseEditorWork({
+        format: 'scheme-editor-work', version: 1,
+        edits: { transferLinks: [{ from: 'A', to: 'B' }, { from: 'A', to: 'C', style: 'bad' }, { from: 'A', to: 'A', style: 'dotted' }] },
+    });
+    assert.deepEqual(bad.edits.transferLinks, [], 'unknown or self transfer links are dropped on import');
+
+    const makeEl = (tag, attrs = {}, classes = []) => {
+        const el = {
+            tagName: tag, attrs: { ...attrs }, children: [], parentNode: null,
+            _classes: new Set(classes),
+            get firstChild() { return this.children[0] || null; },
+            getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+            setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'class') this._classes = new Set(String(v).split(/\s+/).filter(Boolean)); },
+            removeAttribute(k) { delete this.attrs[k]; },
+            appendChild(c) { this.children.push(c); c.parentNode = this; return c; },
+            removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); c.parentNode = null; return c; },
+            insertBefore(c, before) { const i = this.children.indexOf(before); if (i >= 0) this.children.splice(i, 0, c); else this.children.push(c); c.parentNode = this; return c; },
+            querySelectorAll(sel) {
+                const out = [];
+                const matchOne = (node, part) => {
+                    if (part.startsWith('#')) return node.getAttribute('id') === part.slice(1);
+                    const m = part.match(/^([a-z0-9-]*)(?:\.([\w-]+))?$/i);
+                    if (!m) return false;
+                    if (m[1] && node.tagName.toLowerCase() !== m[1].toLowerCase()) return false;
+                    if (m[2] && !node._classes.has(m[2])) return false;
+                    return true;
+                };
+                const walk = (node) => {
+                    for (const child of node.children) {
+                        if (sel.split(',').some((part) => matchOne(child, part.trim()))) out.push(child);
+                        walk(child);
+                    }
+                };
+                walk(this);
+                return out;
+            },
+            querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+        };
+        el.classList = {
+            contains: (name) => el._classes.has(name),
+            add: (name) => el._classes.add(name),
+            remove: (name) => el._classes.delete(name),
+            toggle: (name, on) => (on ? el._classes.add(name) : el._classes.delete(name)),
+        };
+        return el;
+    };
+    const doc = { createElementNS: (_ns, tag) => { const el = makeEl(tag); el.ownerDocument = doc; return el; } };
+    const root = makeEl('svg');
+    root.ownerDocument = doc;
+    const stations = makeEl('g', { class: 'metro-stations' }, ['metro-stations']);
+    root.appendChild(stations);
+    const marker = (id, x, y, extra = []) => {
+        const g = makeEl('g', { 'data-stop-id': id, transform: `translate(${x} ${y}) rotate(0)` }, ['metro-stop', ...extra]);
+        g.ownerDocument = doc;
+        stations.appendChild(g);
+        return g;
+    };
+    marker('A', 10, 20);
+    marker('B', 50, 60);
+    marker('P', 70, 80, ['metro-stop-small']);
+    marker('W', 100, 100, ['metro-waypoint']);
+    const links = [
+        { from: 'A', to: 'B', style: 'connector' },
+        { from: 'A', to: 'P', style: 'dotted' },
+        { from: 'A', to: 'W', style: 'dotted' },
+        { from: 'A', to: 'MISSING', style: 'dotted' },
+    ];
+    const layer = renderTransferLinks(root, links);
+    assert.ok(layer, 'transfer link layer is created');
+    assert.ok(root.children.indexOf(layer) < root.children.indexOf(stations), 'transfer links draw below the stop groups');
+    assert.equal(layer.children.length, 2, 'two valid links draw; waypoint and missing endpoints are skipped');
+    const byStyle = (style) => layer.children.find((g) => g.getAttribute('data-link-style') === style);
+    const conn = byStyle('connector');
+    assert.equal(conn.children.length, 2, 'connector link draws outer black and inner white lines');
+    assert.equal(conn.children[0].getAttribute('stroke'), '#000000');
+    assert.equal(conn.children[0].getAttribute('stroke-width'), '6');
+    assert.equal(conn.children[1].getAttribute('stroke'), '#ffffff');
+    assert.equal(conn.children[0].getAttribute('x1'), '10');
+    assert.equal(conn.children[0].getAttribute('y1'), '20');
+    assert.equal(conn.children[0].getAttribute('x2'), '50');
+    assert.equal(conn.children[0].getAttribute('y2'), '60');
+    const dot = byStyle('dotted');
+    assert.ok(dot, 'dotted link to a plain marker stop group draws');
+    assert.equal(dot.children.length, 1);
+    assert.equal(dot.children[0].getAttribute('stroke'), '#000000');
+    assert.equal(dot.children[0].getAttribute('stroke-dasharray'), '1 5');
+    assert.equal(dot.children[0].getAttribute('x2'), '70', 'dotted link ends at the plain marker group');
+    assert.equal(dot.children[0].getAttribute('y2'), '80');
+
+    applyEditsToSvg(root, { A: { dx: 8, dy: -8 } });
+    renderTransferLinks(root, links);
+    const movedLayer = root.querySelector('.scheme-transfer-links');
+    const movedConn = movedLayer.children.find((g) => g.getAttribute('data-link-style') === 'connector');
+    assert.equal(movedConn.children[0].getAttribute('x1'), '18', 'transfer link follows a moved stop group');
+    assert.equal(movedConn.children[0].getAttribute('y1'), '12');
+});
+
+check('scheme editor: direction arrows sanitize, survive editor work, draw grey triangles, and follow moves', () => {
+    assert.equal(directionArrowKey('edge-1', 'A', 'B'), 'edge-1', 'edge id is the direction mark key');
+    assert.equal(directionArrowKey('', 'B', 'A'), 'A||B', 'missing edge id falls back to the undirected endpoints');
+    const clean = sanitizeDirectionArrows([
+        { edgeId: 'e1', from: 'A', to: 'B', direction: 'forward' },
+        { edgeId: 'e2', from: 'B', to: 'C', direction: 'bad' },
+        { edgeId: 'e2', from: 'B', to: 'C', direction: 'reverse' },
+        { from: 'D', to: 'D', direction: 'forward' },
+    ]);
+    assert.equal(clean.length, 2, 'valid unique direction marks survive sanitizing');
+    assert.equal(clean.find((m) => m.id === 'e1').direction, 'forward', 'default direction is forward');
+    assert.equal(clean.find((m) => m.id === 'e2').direction, 'reverse', 'the last direction for one segment wins');
+    const payload = buildEditorWork({ schemeKey: 'metro|routes', mode: 'metro', directionArrows: clean });
+    const parsed = parseEditorWork(JSON.parse(JSON.stringify(payload)));
+    assert.deepEqual(parsed.edits.directionArrows, clean, 'direction arrows survive editor work export and import');
+
+    const makeEl = (tag, attrs = {}, classes = []) => {
+        const el = {
+            tagName: tag, attrs: { ...attrs }, children: [], parentNode: null,
+            _classes: new Set(classes),
+            get firstChild() { return this.children[0] || null; },
+            getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+            setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'class') this._classes = new Set(String(v).split(/\s+/).filter(Boolean)); },
+            removeAttribute(k) { delete this.attrs[k]; },
+            appendChild(c) { this.children.push(c); c.parentNode = this; return c; },
+            removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); c.parentNode = null; return c; },
+            insertBefore(c, before) { const i = this.children.indexOf(before); if (i >= 0) this.children.splice(i, 0, c); else this.children.push(c); c.parentNode = this; return c; },
+            querySelectorAll(sel) {
+                const out = [];
+                const matchOne = (node, part) => {
+                    if (part.startsWith('#')) return node.getAttribute('id') === part.slice(1);
+                    const m = part.match(/^([a-z0-9-]*)(?:\.([\w-]+))?$/i);
+                    if (!m) return false;
+                    if (m[1] && node.tagName.toLowerCase() !== m[1].toLowerCase()) return false;
+                    if (m[2] && !node._classes.has(m[2])) return false;
+                    return true;
+                };
+                const walk = (node) => {
+                    for (const child of node.children) {
+                        if (sel.split(',').some((part) => matchOne(child, part.trim()))) out.push(child);
+                        walk(child);
+                    }
+                };
+                walk(this);
+                return out;
+            },
+            querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+        };
+        el.classList = {
+            contains: (name) => el._classes.has(name),
+            add: (name) => el._classes.add(name),
+            remove: (name) => el._classes.delete(name),
+            toggle: (name, on) => (on ? el._classes.add(name) : el._classes.delete(name)),
+        };
+        return el;
+    };
+    const doc = { createElementNS: (_ns, tag) => { const el = makeEl(tag); el.ownerDocument = doc; return el; } };
+    const root = makeEl('svg');
+    root.ownerDocument = doc;
+    const stations = makeEl('g', { class: 'metro-stations' }, ['metro-stations']);
+    root.appendChild(stations);
+    const marker = (id, x, y) => {
+        const g = makeEl('g', { 'data-stop-id': id, transform: `translate(${x} ${y}) rotate(0)` }, ['metro-stop']);
+        g.ownerDocument = doc;
+        stations.appendChild(g);
+        return g;
+    };
+    marker('A', 10, 20);
+    marker('B', 110, 20);
+    marker('C', 110, 120);
+    const marks = [
+        { edgeId: 'e1', from: 'A', to: 'B', direction: 'forward' },
+        { edgeId: 'e2', from: 'B', to: 'C', direction: 'reverse' },
+    ];
+    const layer = renderDirectionArrows(root, marks);
+    assert.ok(layer, 'direction arrow layer is created');
+    assert.ok(root.children.indexOf(layer) < root.children.indexOf(stations), 'direction arrows draw below stop groups');
+    assert.equal(layer.children.length, 2, 'two marked segments draw');
+    const forward = layer.children.find((g) => g.getAttribute('data-direction-id') === 'e1');
+    assert.ok(forward && forward.getAttribute('data-direction') === 'forward', 'forward mark keeps its direction');
+    const forwardArrows = forward.children.filter((c) => c.classList.contains('scheme-direction-arrow'));
+    assert.ok(forwardArrows.length >= 2, 'a long segment gets a series of triangles');
+    const firstPts = forwardArrows[0].getAttribute('points').split(' ').map((p) => p.split(',').map(Number));
+    assert.ok(firstPts[0][0] > firstPts[1][0], 'forward arrow tip points toward the segment end');
+    assert.equal(forwardArrows[0].getAttribute('fill'), '#6c757d', 'arrows are grey');
+    const reverse = layer.children.find((g) => g.getAttribute('data-direction-id') === 'e2');
+    assert.ok(reverse && reverse.getAttribute('data-direction') === 'reverse', 'reverse mark keeps its direction');
+    const reversePts = reverse.children[0].getAttribute('points').split(' ').map((p) => p.split(',').map(Number));
+    assert.ok(reversePts[0][1] < reversePts[1][1], 'reverse arrow points opposite the segment orientation');
+    const before = forwardArrows[0].getAttribute('points');
+    applyEditsToSvg(root, { A: { dx: 8, dy: -8 } });
+    renderDirectionArrows(root, marks);
+    const movedLayer = root.querySelector('.scheme-direction-arrows');
+    const movedForward = movedLayer.children.find((g) => g.getAttribute('data-direction-id') === 'e1');
+    assert.notEqual(movedForward.children[0].getAttribute('points'), before, 'direction arrows follow a moved stop');
+});
+
+check('scheme geometry: octilinear rebuild snaps a stop graph to 45° lines', () => {
+    const nodes = [
+        { key: 'A', x: 0, y: 0 },
+        { key: 'B', x: 100, y: 12 },
+        { key: 'C', x: 190, y: 100 },
+        { key: 'D', x: 300, y: 110 },
+    ];
+    const edges = [{ from: 'A', to: 'B' }, { from: 'B', to: 'C' }, { from: 'C', to: 'D' }];
+    const before = graphOctilinearDeviation(nodes, edges);
+    assert.ok(before > 5, `test graph starts off-axis (${before.toFixed(1)}°)`);
+    const plan = snapOctilinearPositions(nodes, edges);
+    assert.ok(plan.maxDeviationAfter < 1e-6, `all lines are octilinear (max deviation ${plan.maxDeviationAfter})`);
+    assert.ok(Math.abs(plan.positions.A.x) < 1e-9 && Math.abs(plan.positions.A.y) < 1e-9, 'the default root stays fixed');
+    assert.ok(plan.changedKeys.includes('B') && plan.changedKeys.includes('C'), 'off-axis stops move');
+    const checkEdges = plan.edges.map((e) => ({ ...e, x: plan.positions[e.from].x, y: plan.positions[e.from].y, x2: plan.positions[e.to].x, y2: plan.positions[e.to].y }));
+    for (const e of checkEdges) {
+        const angle = Math.atan2(e.y2 - e.y, e.x2 - e.x) * 180 / Math.PI;
+        const dev = Math.abs(angle - Math.round(angle / 45) * 45);
+        assert.ok(dev < 1e-6, `edge ${e.from}-${e.to} has a 45° multiple bearing (got ${angle}°)`);
+    }
+
+    const anchored = snapOctilinearPositions(nodes, edges, { pinKeys: ['C'] });
+    assert.deepEqual(anchored.pinnedKeys, ['C'], 'a requested anchor becomes the pinned root');
+    assert.equal(anchored.positions.C.x, 190, 'anchored stop keeps X');
+    assert.equal(anchored.positions.C.y, 100, 'anchored stop keeps Y');
+    assert.ok(anchored.maxDeviationAfter < 1e-6, 'lines stay octilinear around the anchor');
+    const deduped = snapOctilinearPositions(nodes, [...edges, { from: 'B', to: 'A' }]);
+    assert.equal(deduped.edges.length, 3, 'duplicate undirected edges count once');
+});
+
+check('scheme editor: octilinear plan reads metro edges and reports pinned anchor', () => {
+    const marker = (key, x, y) => ({
+        tagName: 'g',
+        attrs: { 'data-stop-id': key, transform: `translate(${x} ${y})` },
+        classList: { contains: (name) => name === 'metro-stop' },
+        getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+        setAttribute(k, v) { this.attrs[k] = String(v); },
+    });
+    const edge = (from, to) => ({
+        tagName: 'polyline',
+        attrs: { 'data-from': from, 'data-to': to },
+        getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+    });
+    const markers = [marker('A', 0, 0), marker('B', 100, 16), marker('C', 200, 120)];
+    const edges = [edge('A', 'B'), edge('B', 'C')];
+    const root = {
+        querySelectorAll(sel) {
+            if (sel.includes('.scheme-stop, .metro-stop')) return markers;
+            if (sel === 'polyline.metro-edge') return edges;
+            return [];
+        },
+        querySelector() { return null; },
+    };
+    const plan = editorOctilinearPlan(root, { anchorKey: 'A' });
+    assert.ok(plan, 'a plan is returned');
+    assert.equal(plan.edges.length, 2, 'both metro edges are read');
+    assert.ok(plan.pinnedKeys.includes('A'), 'the anchor stop is pinned');
+    assert.ok(plan.maxDeviationBefore > 5, 'the starting metro lines are not octilinear');
+    assert.ok(plan.maxDeviationAfter < 1e-6, 'the rebuilt metro lines are octilinear');
+    const a = plan.nodes.find((n) => n.key === 'A');
+    assert.deepEqual(a.base, { x: 0, y: 0 }, 'base center is kept for offset edits');
+    assert.ok(plan.changedKeys.includes('B'), 'the off-axis stop is marked changed');
+});
+
+check('scheme editor: octilinear plan reads connected route paths for a geographic scheme', () => {
+    const circle = (cx, cy) => ({
+        tagName: 'circle',
+        attrs: { cx: String(cx), cy: String(cy) },
+        classList: { contains: (name) => name === 'stop-end' },
+        getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+    });
+    const marker = (key, x, y) => {
+        const shape = circle(x, y);
+        return {
+            tagName: 'g',
+            attrs: { 'data-node-key': key },
+            classList: { contains: (name) => name === 'scheme-stop' },
+            getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+            querySelectorAll(sel) { return sel === 'circle, rect, polygon' ? [shape] : []; },
+        };
+    };
+    const path = {
+        tagName: 'path',
+        attrs: { d: 'M100,100 L200,110 L300,200' },
+        getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+    };
+    const routeLayer = { querySelectorAll(sel) { return sel === 'path, polyline' ? [path] : []; } };
+    const markers = [marker('A', 100, 100), marker('B', 200, 110), marker('C', 300, 200)];
+    const root = {
+        querySelectorAll(sel) {
+            if (sel.includes('.scheme-stop, .metro-stop')) return markers;
+            return [];
+        },
+        querySelector(sel) { return sel === '#routes' ? routeLayer : null; },
+    };
+    const plan = editorOctilinearPlan(root);
+    assert.ok(plan, 'a plan is returned');
+    assert.equal(plan.edges.length, 2, 'consecutive route stops form two edges');
+    assert.ok(plan.maxDeviationAfter < 1e-6, 'geographic rebuilding uses the same octilinear solver');
+});
+
+check('scheme editor: grid draws faint 45° diagonal guides in both directions', () => {
+    const mk = (tag) => ({
+        tagName: tag,
+        nodeName: tag,
+        attrs: {},
+        children: [],
+        setAttribute(k, v) { this.attrs[k] = String(v); },
+        getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+        appendChild(c) { this.children.push(c); return c; },
+    });
+    const doc = { createElementNS: (_ns, tag) => mk(tag) };
+    const root = {
+        ownerDocument: doc,
+        firstChild: null,
+        children: [],
+        querySelectorAll() { return []; },
+        querySelector() { return null; },
+        insertBefore(node) { this.children.push(node); return node; },
+    };
+    installEditorGrid(root, 8);
+    const defs = root.children.find((n) => n.getAttribute('id') === 'schemeEditGridDefs');
+    const pattern = defs && defs.children.find((n) => n.getAttribute('id') === 'schemeEditGridPattern');
+    assert.ok(pattern, 'grid pattern is in the SVG defs');
+    const lines = pattern.children.filter((n) => n.tagName === 'path');
+    assert.equal(lines.length, 2, 'grid pattern has axis lines and diagonal lines');
+    const diag = lines.find((n) => n.getAttribute('class') === 'scheme-edit-grid-diagonals');
+    assert.ok(diag, 'diagonal guide path exists');
+    assert.equal(diag.getAttribute('d'), 'M 0 0 L 8 8 M 8 0 L 0 8', 'both 45° diagonals cover each grid cell');
+    assert.equal(diag.getAttribute('stroke'), '#6c757d', 'diagonals use the grid color');
+    assert.equal(diag.getAttribute('stroke-opacity'), '0.12', 'diagonals are fainter than the axis grid (0.24)');
+    assert.equal(diag.getAttribute('vector-effect'), 'non-scaling-stroke', 'diagonal lines keep a thin stroke at any zoom');
+});
+
+check('scheme editor: bold whole-segment drag guide shows angle from horizontal 0°', () => {
+    assert.equal(segmentAngleFromHorizontalDeg({ x: 0, y: 0 }, { x: 10, y: 0 }), 0, 'horizontal is 0°');
+    assert.ok(Math.abs(segmentAngleFromHorizontalDeg({ x: 0, y: 10 }, { x: 10, y: 0 }) - 45) < 1e-9, 'rising diagonal is 45°');
+    assert.ok(Math.abs(segmentAngleFromHorizontalDeg({ x: 0, y: 10 }, { x: 0, y: 0 }) - 90) < 1e-9, 'vertical is 90°');
+    assert.ok(Math.abs(segmentAngleFromHorizontalDeg({ x: 0, y: 0 }, { x: 10, y: 10 }) - 135) < 1e-9, 'falling diagonal is 135°');
+    assert.ok(Math.abs(segmentAngleFromHorizontalDeg({ x: 10, y: 0 }, { x: 0, y: 0 })) < 1e-9, 'leftward horizontal is still 0°');
+
+    const mk = (tag, attrs = {}, classes = []) => {
+        const node = {
+            tagName: tag, nodeName: tag, attrs: { ...attrs }, children: [], parentNode: null,
+            _classes: new Set(classes),
+            get childNodes() { return this.children; },
+            get firstChild() { return this.children[0] || null; },
+            getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+            setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'class') this._classes = new Set(String(v).split(/\s+/).filter(Boolean)); },
+            removeAttribute(k) { delete this.attrs[k]; },
+            appendChild(c) { this.children.push(c); c.parentNode = this; return c; },
+            insertBefore(c, b) { const i = this.children.indexOf(b); if (i >= 0) this.children.splice(i, 0, c); else this.children.push(c); c.parentNode = this; return c; },
+            remove() { if (this.parentNode) { const i = this.parentNode.children.indexOf(this); if (i >= 0) this.parentNode.children.splice(i, 1); } this.parentNode = null; },
+            cloneNode() { const c = mk(this.tagName, this.attrs, [...this._classes]); c.ownerDocument = this.ownerDocument; return c; },
+            querySelectorAll(sel) { return queryAll(this, sel); },
+            querySelector(sel) { return queryAll(this, sel)[0] || null; },
+        };
+        node.classList = {
+            contains: (name) => node._classes.has(name),
+            add: (name) => node._classes.add(name),
+            remove: (name) => node._classes.delete(name),
+        };
+        return node;
+    };
+    const matchesSimple = (node, part) => {
+        if (!node || !node.tagName) return false;
+        let rest = String(part || '').trim();
+        if (!rest) return false;
+        const attrs = [];
+        rest = rest.replace(/\[([^\]=]+)(?:="?([^\]"]*)"?)?\]/g, (_m, k, v) => { attrs.push([k, v]); return ''; });
+        let id = '';
+        const classes = [];
+        const tokens = rest.match(/([a-zA-Z0-9-]+|\.[\w-]+|#[\w-]+)/g) || [];
+        for (const tok of tokens) {
+            if (tok.startsWith('.')) classes.push(tok.slice(1));
+            else if (tok.startsWith('#')) id = tok.slice(1);
+            else if (/\./.test(tok) || node.tagName.toLowerCase() !== tok.toLowerCase()) return false;
+        }
+        if (id && node.getAttribute('id') !== id) return false;
+        for (const c of classes) if (!node._classes.has(c)) return false;
+        for (const [k, v] of attrs) {
+            const val = node.getAttribute(k);
+            if (val == null) return false;
+            if (v != null && v !== '' && val !== v) return false;
+        }
+        return true;
+    };
+    const queryAll = (rootNode, selector) => {
+        const out = [];
+        const groups = String(selector).split(',').map((s) => s.trim()).filter(Boolean);
+        const walk = (node) => {
+            for (const child of node.children) {
+                for (const group of groups) {
+                    const parts = group.split(/\s+/).filter(Boolean);
+                    if (!matchesSimple(child, parts[parts.length - 1])) continue;
+                    let ok = true;
+                    let anc = child.parentNode;
+                    for (let i = parts.length - 2; i >= 0 && ok; i--) {
+                        let found = false;
+                        while (anc) {
+                            if (matchesSimple(anc, parts[i])) { found = true; break; }
+                            anc = anc.parentNode;
+                        }
+                        if (!found) ok = false;
+                    }
+                    if (ok) { out.push(child); break; }
+                }
+                walk(child);
+            }
+        };
+        walk(rootNode);
+        return out;
+    };
+
+    const doc = { createElementNS: (_ns, tag) => { const n = mk(tag); n.ownerDocument = doc; return n; } };
+    const root = mk('svg');
+    root.ownerDocument = doc;
+    const marker = (key, x, y) => {
+        const el = mk('circle', { 'data-stop-id': key, cx: String(x), cy: String(y) }, ['metro-stop']);
+        root.appendChild(el);
+        return el;
+    };
+    const edge = (from, to, x1, y1, x2, y2) => {
+        const el = mk('polyline', { 'data-from': from, 'data-to': to, points: `${x1},${y1} ${x2},${y2}` }, ['metro-edge']);
+        root.appendChild(el);
+        return el;
+    };
+    marker('A', 0, 100);
+    marker('B', 100, 0);
+    edge('A', 'B', 0, 96, 100, 2);
+    edge('A', 'B', 0, 104, 100, 0);
+
+    const guides = captureDragGuides(root, ['B']);
+    assert.ok(guides, 'drag guides are created');
+    assert.equal(root.querySelectorAll('.scheme-drag-guide').length, 2, 'both individual route guides are kept');
+    const segGuides = root.querySelectorAll('.scheme-drag-segment-guide');
+    assert.equal(segGuides.length, 1, 'routes sharing one segment produce one bold whole-segment guide');
+    assert.equal(segGuides[0].getAttribute('data-segment-from'), 'A');
+    assert.equal(segGuides[0].getAttribute('data-segment-to'), 'B');
+    assert.equal(segGuides[0].getAttribute('stroke-width'), '2.6', 'whole-segment guide is thicker than the route guides');
+    assert.equal(segGuides[0].getAttribute('x1'), '0');
+    assert.equal(segGuides[0].getAttribute('y1'), '100');
+    assert.equal(segGuides[0].getAttribute('x2'), '100');
+    assert.equal(segGuides[0].getAttribute('y2'), '0');
+
+    updateDragGuideAngles(root);
+    let labels = root.querySelectorAll('.scheme-angle-label');
+    const segLabel = labels.find((l) => l.getAttribute('data-angle-kind') === 'segment');
+    assert.ok(segLabel, 'whole-segment angle label exists');
+    assert.equal(segLabel.textContent, '45.0°', 'segment label reads the absolute angle from horizontal 0°');
+    assert.ok(segLabel.getAttribute('class').includes('scheme-segment-angle-label'), 'segment label has its dominant class');
+
+    shiftStopLive(root, 'B', 0, 0, 100, 100);
+    updateDragGuideAngles(root);
+    const movedGuide = root.querySelector('.scheme-drag-segment-guide');
+    assert.equal(movedGuide.getAttribute('x2'), '200', 'bold guide follows the live stop');
+    assert.equal(movedGuide.getAttribute('y2'), '100');
+    labels = root.querySelectorAll('.scheme-angle-label');
+    const movedLabel = labels.find((l) => l.getAttribute('data-angle-kind') === 'segment');
+    assert.equal(movedLabel.textContent, '0.0°', 'segment angle updates to horizontal 0° while dragging');
+    assert.ok(labels.some((l) => l.getAttribute('data-angle-kind') === 'delta'), 'individual delta labels are still shown');
+
+    updateDragGuideAngles(root, { showAngles: false });
+    assert.equal(root.querySelectorAll('.scheme-drag-angles').length, 0, 'angle labels hide when the angle checkbox is off');
 });
 
 console.log(`\nschemes: ${passed} checks passed${process.exitCode ? ' (with failures above)' : ''}`);

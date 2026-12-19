@@ -335,7 +335,7 @@ check('canonicalHash is stable for the same input', () => {
     assert.equal(a, b);
 });
 
-check('same normalized name groups at any distance when a neighbor name matches', () => {
+check('far same-name stops stay apart even when a neighbor name matches', () => {
     const ws = {
         stopDatabase: {
             p1: mk('Общежитие (нечётная)', 54.6990, 55.8990),
@@ -350,9 +350,11 @@ check('same normalized name groups at any distance when a neighbor name matches'
         segmentCache: {}, segmentOverrides: {}, stationGroups: [], unmergedStops: [],
     };
     const c = buildCanonicalStops(ws);
-    const merged = c.stops.find((s) => s.members.includes('x1'));
-    assert.deepEqual(merged.members, ['x1', 'x2'], 'distant same-name stops with a shared neighbor share one canonical stop');
-    assert.equal(merged.label, 'Школа');
+    assert.notEqual(c.stopToCanonical.x1, c.stopToCanonical.x2, 'distant same-name stops with a shared neighbor stay separate');
+    const first = c.byId.get(c.stopToCanonical.x1);
+    const second = c.byId.get(c.stopToCanonical.x2);
+    assert.deepEqual(first.members, ['x1'], 'the north stop stays at its own place');
+    assert.deepEqual(second.members, ['x2'], 'the south stop stays at its own place');
 });
 
 check('distant same-name stops in different places stay apart', () => {
@@ -582,7 +584,7 @@ const walkNodes = (node, fn) => {
     fn(node);
     for (const c of node.children || []) walkNodes(c, fn);
 };
-const hasClass = (node, name) => !!(node && node.classList && node.classList.contains(name));
+const hasClass = (node, name) => !!(node && ((node.classList && node.classList.contains(name)) || String((node.getAttribute && node.getAttribute('class')) || '').split(/\s+/).includes(name)));
 const parseTranslateRotate = (transform) => {
     const t = /translate\(([-\d.]+)[ ,]+([-\d.]+)\)/.exec(transform || '');
     const r = /rotate\(([-\d.]+)\)/.exec(transform || '');
@@ -621,7 +623,11 @@ const renderSvg = (geojson, options = {}) => {
         renderMetro(dom.container, geojson, { showMarks: { ends: true }, lineSpacing: 100, width: 900, height: 650, ...options });
         const lines = [];
         const stops = new Map();
+        const labels = [];
+        const pillGroups = [];
         walkNodes(dom.container, (n) => {
+            if (hasClass(n, 'metro-label')) labels.push(n);
+            if (hasClass(n, 'route-pills')) pillGroups.push(n);
             if (hasClass(n, 'metro-edge')) {
                 const pts = String(n.getAttribute('points') || '').trim().split(/\s+/).map((p) => p.split(',').map(Number));
                 lines.push({
@@ -629,6 +635,7 @@ const renderSvg = (geojson, options = {}) => {
                     style: n.dataset.lineStyle || 'full', layer: n.dataset.styleLayer || 'outer',
                     stroke: n.getAttribute('stroke'), strokeWidth: n.getAttribute('stroke-width'),
                     dashArray: n.getAttribute('stroke-dasharray'), linecap: n.getAttribute('stroke-linecap'),
+                    opacity: n.getAttribute('stroke-opacity'),
                 });
             }
             if (hasClass(n, 'metro-stop')) {
@@ -636,7 +643,7 @@ const renderSvg = (geojson, options = {}) => {
                 stops.set(n.dataset.stopId, { glyph: n, shapes });
             }
         });
-        return { lines, stops };
+        return { lines, stops, labels, pillGroups };
     } finally {
         dom.restore();
     }
@@ -742,6 +749,87 @@ check('renderer: lines meet marker dots, keep route order across a bend, and mar
     assert.equal(fGlyph.children.find((c) => hasClass(c, 'metro-stop-pill')).getAttribute('rx'), '2.20', 'F capsule turns square-ended with one end square');
 });
 
+check('renderer: parallel route lanes stay parallel through a corner with different node port axes', () => {
+    const R3 = { id: 'R3', label: 'R3', color: '#00aa00' };
+    const three = [...ROUTE_LINES, R3];
+    const point = (id, lon, lat) => labelPoint(id, lon, lat, {
+        routeIds: ['R1', 'R2', 'R3'],
+        oneWayByRoute: { R1: false, R2: false, R3: false },
+        endByRoute: { R1: false, R2: false, R3: false },
+        nextStopByRoute: { R1: null, R2: null, R3: null },
+    });
+    const gj = {
+        type: 'FeatureCollection',
+        features: [
+            point('A', 0, 0),
+            point('B', 0.01, 0.02),
+            point('H', 0.03, 0),
+            point('V', 0.01, 0.05),
+            lineFeature('A', 'H', [[0, 0], [0.03, 0]], three),
+            lineFeature('B', 'V', [[0.01, 0.02], [0.01, 0.05]], three),
+            lineFeature('A', 'B', [[0, 0], [0.01, 0.02]], ROUTE_LINES),
+        ],
+    };
+    const { lines } = renderSvg(gj);
+    const diagonal = lines.filter((l) => l.from === 'A' && l.to === 'B');
+    const r1 = diagonal.find((l) => l.rid === 'R1');
+    const r2 = diagonal.find((l) => l.rid === 'R2');
+    assert.ok(r1 && r2, 'both routes draw on the diagonal edge');
+    assert.ok(Math.max(r1.pts.length, r2.pts.length) >= 4, 'an offset corner lane gets short jog points near the nodes');
+    const midDir = (l) => {
+        const a = l.pts.length >= 4 ? l.pts[1] : l.pts[0];
+        const b = l.pts.length >= 4 ? l.pts[l.pts.length - 2] : l.pts[l.pts.length - 1];
+        const dx = b[0] - a[0], dy = b[1] - a[1];
+        const len = Math.hypot(dx, dy) || 1;
+        return { x: dx / len, y: dy / len };
+    };
+    const d1 = midDir(r1), d2 = midDir(r2);
+    const cross = Math.abs(d1.x * d2.y - d1.y * d2.x);
+    assert.ok(cross < 1e-4, `lane middle sections stay parallel (cross ${cross})`);
+});
+
+check('renderer: end-stop name pills show only routes with square markers in the capsule', () => {
+    const all = [
+        { id: 'R1', label: '1', color: '#ff0000' },
+        { id: 'R2', label: '2', color: '#0000ff' },
+        { id: 'R3', label: '3', color: '#00aa00' },
+    ];
+    const stop = labelPoint('S', 0.01, 0, {
+        station_label: 'Terminal', label: 'Terminal', terminal: true,
+        routeIds: ['R1', 'R2', 'R3'],
+        oneWayByRoute: { R1: false, R2: false, R3: false },
+        endByRoute: { R1: true, R2: false, R3: true },
+        nextStopByRoute: { R1: null, R2: null, R3: null },
+    });
+    const gj = {
+        type: 'FeatureCollection',
+        features: [
+            labelPoint('A', 0, 0, {
+                routeIds: ['R1', 'R2', 'R3'],
+                oneWayByRoute: { R1: false, R2: false, R3: false },
+                endByRoute: { R1: false, R2: false, R3: false },
+            }),
+            stop,
+            lineFeature('A', 'S', [[0, 0], [0.01, 0]], all),
+        ],
+    };
+    const out = renderSvg(gj);
+    const label = out.labels.find((t) => t.getAttribute('data-stop-id') === 'S');
+    assert.ok(label, 'end stop has a label');
+    assert.equal(label.textContent, 'Terminal', 'end-stop name has no plain route numbers appended');
+    const group = out.pillGroups.find((g) => g.getAttribute('data-stop-id') === 'S');
+    assert.ok(group, 'end stop has a route pill group');
+    const pills = group.children.filter((c) => hasClass(c, 'route-pill'));
+    const pillTexts = group.children.filter((c) => c.tagName === 'text');
+    assert.deepEqual(pills.map((r) => r.getAttribute('data-route-id')), ['R1', 'R3'], 'only ending routes get pills');
+    assert.deepEqual(pillTexts.map((t) => t.textContent), ['1', '3'], 'pills use route names, not stop route list');
+    assert.deepEqual(pills.map((r) => r.getAttribute('fill')), ['#ff0000', '#00aa00'], 'pills use their route colors');
+    const squares = out.stops.get('S').glyph.children
+        .filter((c) => hasClass(c, 'metro-stop-square'))
+        .map((c) => c.getAttribute('data-route-id'));
+    assert.deepEqual(squares, ['R1', 'R3'], 'pill routes match the square end markers in the capsule');
+});
+
 // Branch the helper above: shape classes are stored on the fake node, not on the returned world object.
 function hasClassText(shape, name) {
     return !!(shape && shape.classes && shape.classes.has(name));
@@ -764,7 +852,7 @@ check('renderer: a plain stop marker near a capsule stays visible on top', () =>
     assert.ok(p2 && hasClass(p2.glyph, 'metro-stop-small'), 'nearby stop is still a plain marker');
     assert.equal(p2.shapes.length, 1, 'plain marker shape near the capsule is not dropped');
     assert.equal(p2.shapes[0].classes.has('metro-stop-small-shape'), true, 'plain marker keeps its shape');
-    assert.ok(p2.glyph.children.some((c) => c.getAttribute('stroke') === '#212529'), 'overlapping plain marker gets an outline');
+    assert.ok(!p2.glyph.children.some((c) => c.getAttribute('stroke') === '#212529'), 'overlapping plain marker has no automatic black outline');
     const p1 = stops.get('P1');
     assert.ok(p1 && p1.glyph.children.some((c) => hasClass(c, 'metro-stop-pill')), 'capsule is present');
     const layer = p1.glyph.parentNode.parentNode;
@@ -773,7 +861,7 @@ check('renderer: a plain stop marker near a capsule stays visible on top', () =>
     assert.ok(plainIndex > capsuleIndex, `plain stop markers paint above capsules (${plainIndex} vs ${capsuleIndex})`);
 });
 
-check('renderer: plain markers get an outline only when they overlap the capsule body', () => {
+check('renderer: plain markers never get an automatic black outline, even inside a capsule', () => {
     const baseFeatures = [
         labelPoint('A', 0, 0),
         labelPoint('M', 0.01, 0.01, { oneWayByRoute: { R1: false, R2: false } }),
@@ -825,9 +913,9 @@ check('renderer: plain markers get an outline only when they overlap the capsule
     };
     const { stops } = renderSvg(gj);
     const hasOutline = (id) => stops.get(id).glyph.children.some((c) => c.getAttribute('stroke') === '#212529');
-    assert.equal(hasOutline('Pout'), false, 'plain marker outside the rounded capsule corner has no outline');
-    assert.equal(hasOutline('Pnear'), false, 'plain marker just off the capsule side has no outline');
-    assert.equal(hasOutline('Pin'), true, 'plain marker overlapping the capsule body gets an outline');
+    assert.equal(hasOutline('Pout'), false, 'plain marker outside the rounded capsule corner has no black outline');
+    assert.equal(hasOutline('Pnear'), false, 'plain marker just off the capsule side has no black outline');
+    assert.equal(hasOutline('Pin'), false, 'plain marker inside the capsule body has no automatic black outline');
 });
 
 check('renderer: node marker order flips markers and every line stays on its own color', () => {
@@ -1018,6 +1106,73 @@ check('renderer: route line styles draw dashed and outline lines, per-segment ov
     assert.ok(red && red.fill === '#ffffff', 'colored capsule marker becomes white with colored outline');
     assert.equal(red.strokeWidth, '1', 'capsule marker outline respects the 1 px cap');
     assert.ok(blue && blue.fill === '#0000ff', 'dashed route keeps its colored stop markers');
+});
+
+check('renderer: track and halo styles draw their layers and work with per-segment overrides', () => {
+    const one = [ROUTE_LINES[0]];
+    const gj = {
+        type: 'FeatureCollection',
+        features: [
+            labelPoint('A', 0, 0, { endByRoute: { R1: true, R2: true }, oneWayByRoute: { R1: false, R2: false } }),
+            labelPoint('B', 0.01, 0, { endByRoute: { R1: true, R2: true }, oneWayByRoute: { R1: false, R2: false } }),
+            labelPoint('C', 0.02, 0, { routeIds: ['R1'], endByRoute: { R1: true }, oneWayByRoute: { R1: false } }),
+            labelPoint('D', 0.01, 0.01, { routeIds: ['R2'], endByRoute: { R2: true }, oneWayByRoute: { R2: false } }),
+            lineFeature('A', 'B', [[0, 0], [0.01, 0]], ROUTE_LINES),
+            lineFeature('B', 'C', [[0.01, 0], [0.02, 0]], one),
+            lineFeature('B', 'D', [[0.01, 0], [0.01, 0.01]], [ROUTE_LINES[1]]),
+        ],
+    };
+    const out = renderSvg(gj, {
+        routeStyles: { R1: 'track', R2: 'halo' },
+        perSegment: { R1: true, R2: true },
+        segmentStyles: { R1: { seg_B__C: 'halo' }, R2: { seg_B__D: 'track' } },
+        outlineWidth: 1.5, markerOutlineWidth: 5, dashLength: 9, dashGap: 5,
+    });
+    const edge = (rid, from, to) => out.lines.filter((l) => l.rid === rid && l.from === from && l.to === to);
+
+    const track = edge('R1', 'A', 'B');
+    assert.equal(track.length, 3, 'track route draws colored outline, white inside, and center dash layers');
+    assert.equal(track[0].layer, 'outer');
+    assert.equal(track[0].stroke, '#ff0000');
+    assert.equal(track[0].strokeWidth, '4', 'track outer layer keeps the route line width');
+    assert.equal(track[1].layer, 'inner');
+    assert.equal(track[1].stroke, '#ffffff');
+    assert.equal(track[1].strokeWidth, '1', 'track white inside keeps the outline inset');
+    assert.equal(track[2].layer, 'dash');
+    assert.equal(track[2].stroke, '#ff0000', 'track center dashes use the route color');
+    assert.equal(track[2].dashArray, '9 5', 'track center dashes use the dash length and gap');
+    assert.equal(track[2].linecap, 'butt', 'track center dashes have butt caps');
+    assert.equal(track[2].strokeWidth, '0.6', 'track center dash stays inside the white core');
+
+    const halo = edge('R1', 'B', 'C');
+    assert.equal(halo.length, 2, 'per-segment halo override draws halo and casing layers');
+    assert.equal(halo[0].layer, 'halo');
+    assert.equal(halo[0].stroke, '#ff0000');
+    assert.equal(halo[0].strokeWidth, '7', 'halo is wider than the base route line');
+    assert.equal(halo[0].opacity, '0.28', 'halo layer is translucent');
+    assert.equal(halo[1].layer, 'casing');
+    assert.equal(halo[1].stroke, '#ff0000', 'halo casing uses the same route color');
+    assert.equal(halo[1].strokeWidth, '4', 'halo casing keeps the base route width');
+    assert.equal(halo[1].opacity, '1', 'halo casing is solid');
+
+    const r2ab = edge('R2', 'A', 'B');
+    assert.equal(r2ab[0].layer, 'halo', 'route-level halo style applies to the shared segment');
+    assert.equal(r2ab[0].stroke, '#0000ff');
+    assert.equal(r2ab[0].opacity, '0.28');
+    const r2bd = edge('R2', 'B', 'D');
+    assert.equal(r2bd.length, 3, 'per-segment track override draws three layers');
+    assert.equal(r2bd[2].layer, 'dash');
+    assert.equal(r2bd[2].stroke, '#0000ff');
+
+    const cShape = out.stops.get('C').shapes[0];
+    assert.equal(cShape.fill, '#ffffff', 'track route plain marker becomes white');
+    assert.equal(cShape.stroke, '#ff0000', 'track route plain marker gets the route color outline');
+    assert.equal(cShape.strokeWidth, '1', 'track marker outline width is capped at 1 px');
+    const bShapes = out.stops.get('B').shapes;
+    const red = bShapes.find((s) => s.stroke === '#ff0000');
+    const blue = bShapes.find((s) => s.fill === '#0000ff');
+    assert.ok(red && red.fill === '#ffffff', 'track capsule marker becomes white with colored outline');
+    assert.ok(blue && blue.fill === '#0000ff', 'halo route marker keeps its colored fill');
 });
 
 console.log(`\nmetro: ${passed} passed`);

@@ -1,12 +1,14 @@
 // schemeStyles.js — pure helpers for per-route scheme line styles.
 //
-// A route can be drawn as full color (default), dashed, or as a colored
-// outline with white inside. The style is set for the whole route. A per-route
-// toggle allows individual segments to override it. Outline style also turns
-// the route's stop markers white with a colored outline.
+// A route can be drawn as full color (default), dashed, outline (colored
+// border, white inside), track (railway: colored border, white inside,
+// colored center dashes), or halo (translucent same-color halo around a solid
+// same-color casing). The style is set for the whole route. A per-route
+// toggle allows individual segments to override it. Outline and track styles
+// also turn the route's stop markers white with a colored outline.
 
-export const LINE_STYLES = ['full', 'dashed', 'outline'];
-export const ROUTE_LINE_STYLES = ['dashed', 'outline'];
+export const LINE_STYLES = ['full', 'dashed', 'outline', 'track', 'halo'];
+export const ROUTE_LINE_STYLES = ['dashed', 'outline', 'track', 'halo'];
 
 export const DEFAULT_LINE_STYLE_OPTIONS = {
     outlineWidth: 1.5,
@@ -47,7 +49,7 @@ export function sanitizeRouteStyles(raw) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
     for (const [key, value] of Object.entries(raw)) {
         if (!key) continue;
-        if (value === 'dashed' || value === 'outline') out[String(key)] = value;
+        if (ROUTE_LINE_STYLES.includes(value)) out[String(key)] = value;
     }
     return out;
 }
@@ -97,14 +99,20 @@ export function lineStyleFor(state, routeId, segmentId = null) {
         return normalizeLineStyleValue(segments[String(segmentId)]);
     }
     const routeStyle = state && state.routeStyles ? state.routeStyles[rid] : null;
-    return routeStyle === 'dashed' || routeStyle === 'outline' ? routeStyle : 'full';
+    return ROUTE_LINE_STYLES.includes(routeStyle) ? routeStyle : 'full';
 }
 
 // Route-level style only. Stop markers belong to the route, not to one segment.
 export function routeStyleFor(state, routeId) {
     const rid = String(routeId || '');
     const routeStyle = state && state.routeStyles ? state.routeStyles[rid] : null;
-    return routeStyle === 'dashed' || routeStyle === 'outline' ? routeStyle : 'full';
+    return ROUTE_LINE_STYLES.includes(routeStyle) ? routeStyle : 'full';
+}
+
+// Outline and track styles draw their route markers as white shapes with a
+// colored outline. Dashed, halo, and full-color routes keep colored markers.
+export function usesOutlineMarkerStyle(style) {
+    return style === 'outline' || style === 'track';
 }
 
 export function dashArrayAttr(dashLength, dashGap) {
@@ -121,8 +129,17 @@ export function outlineWidths(baseWidth, outlineWidth) {
     return { outer: base, inner };
 }
 
+// Halo style: a translucent same-color halo wider than the solid same-color
+// casing. The casing stays at the base width so route lanes stay aligned.
+export function haloWidths(baseWidth, outlineWidth) {
+    const base = Number.isFinite(Number(baseWidth)) ? Number(baseWidth) : 4;
+    const opts = sanitizeLineStyleOptions({ outlineWidth });
+    return { halo: base + 2 * opts.outlineWidth, casing: base };
+}
+
 // SVG stroke layers, painted bottom to top. Outline uses a colored line below
-// and a narrower white line above; no extra geometry is needed.
+// and a narrower white line above. Track adds colored dashes in the center.
+// Halo uses a wider translucent same-color line below a solid same-color line.
 export function lineLayers(style, color, width, options = {}) {
     const stroke = color || '#0d6efd';
     const base = Number.isFinite(Number(width)) ? Number(width) : 4;
@@ -141,6 +158,30 @@ export function lineLayers(style, color, width, options = {}) {
         return [
             { color: stroke, width: outer, linecap: 'round', inner: false },
             { color: '#ffffff', width: inner, linecap: 'round', inner: true },
+        ];
+    }
+    if (style === 'track') {
+        const { outer, inner } = outlineWidths(base, opts.outlineWidth);
+        const dashWidth = Math.max(0.6, Math.min(opts.outlineWidth, inner * 0.6));
+        return [
+            { color: stroke, width: outer, linecap: 'round', inner: false, opacity: 1, role: 'outer' },
+            { color: '#ffffff', width: inner, linecap: 'round', inner: true, opacity: 1, role: 'inner' },
+            {
+                color: stroke,
+                width: dashWidth,
+                linecap: 'butt',
+                inner: true,
+                opacity: 1,
+                role: 'dash',
+                dashArray: `${opts.dashLength} ${opts.dashGap}`,
+            },
+        ];
+    }
+    if (style === 'halo') {
+        const { halo, casing } = haloWidths(base, opts.outlineWidth);
+        return [
+            { color: stroke, width: halo, linecap: 'round', inner: false, opacity: 0.28, role: 'halo' },
+            { color: stroke, width: casing, linecap: 'round', inner: true, opacity: 1, role: 'casing' },
         ];
     }
     return [{ color: stroke, width: base, linecap: 'round', inner: false }];

@@ -260,7 +260,8 @@ function routeHexColor(value) {
 function styledRoutePath(d, color, width, style, o) {
     return lineLayers(style, color, width, o).map((layer) => {
         const dash = layer.dashArray ? ` stroke-dasharray="${esc(layer.dashArray)}"` : '';
-        return `<path d="${d}" fill="none" stroke="${esc(layer.color)}" stroke-width="${num(layer.width)}"${dash} stroke-linejoin="round" stroke-linecap="${layer.linecap || 'round'}"/>`;
+        const opacity = layer.opacity != null ? ` stroke-opacity="${esc(String(layer.opacity))}"` : '';
+        return `<path d="${d}" fill="none" stroke="${esc(layer.color)}" stroke-width="${num(layer.width)}"${dash}${opacity} stroke-linejoin="round" stroke-linecap="${layer.linecap || 'round'}"/>`;
     }).join('');
 }
 function fontAttrs(o) {
@@ -306,7 +307,7 @@ export function placeLabels(nodes, options) {
     if (gated) {
         const prioOf = (n) => {
             const m = (o.manual && o.manual[n.key]) || {};
-            if ((m.side && m.side !== 'auto') || m.rotation != null || m.hiddenLabel) return 0;
+            if ((m.side && m.side !== 'auto') || m.rotation != null || m.labelRotation != null || m.hiddenLabel) return 0;
             if ((n.routeKeys || []).length >= 2) return 1;
             if (n.isEnd) return 2;
             return 3;
@@ -329,6 +330,8 @@ export function placeLabels(nodes, options) {
         const h = fs * 1.3;
         const r = node.radius || 5;
         const baseRotation = manual.rotation != null ? (((Number(manual.rotation) || 0) % 360) + 360) % 360 : (o.metroLabels ? 0 : (o.labelRotation || 0));
+        const manualLabelAngle = manual.labelRotation != null && Number.isFinite(Number(manual.labelRotation))
+            ? ((Number(manual.labelRotation) % 360) + 360) % 360 : null;
         let rotation = baseRotation;
         const glyphRect = { x1: node.x - r - 2, y1: node.y - r - 2, x2: node.x + r + 2, y2: node.y + r + 2 };
         const aabbFor = (tx, ty, rect, cosR, sinR) => {
@@ -403,20 +406,40 @@ export function placeLabels(nodes, options) {
             }
             return bestForRot;
         };
-        let best = evaluate(baseRotation);
-        if (o.metroLabels && gated && manual.rotation == null && !forced && best && best.score > 1000) {
-            const incRaw = Number(node.metroLabelAngle);
-            const inc = Number.isFinite(incRaw) ? ((Math.round(incRaw / 45) * 45) % 360 + 360) % 360 : 0;
-            let fallback = null;
-            if (inc === 0 || inc === 180) {
-                // Horizontal corridor: tilt the colliding label by 45 degrees.
-                fallback = node.metroLabelHint === 'above' ? -45 : 45;
-            } else {
-                fallback = inc <= 180 ? inc : inc - 360;
-            }
-            if (fallback != null && ((fallback % 360) + 360) % 360 !== ((baseRotation % 360) + 360) % 360) {
-                const alt = evaluate(fallback);
-                if (alt && alt.score < best.score) { best = alt; rotation = fallback; }
+        let best = null;
+        if (manualLabelAngle != null) {
+            // Label rotation around the marker: 0° right, 90° below, 180° left,
+            // 270° above (clockwise in screen space). Text keeps its own rotation.
+            const ur = manualLabelAngle * Math.PI / 180;
+            const ux = Math.cos(ur), uy = Math.sin(ur);
+            const dist = r + 8 + Math.max((w * Math.abs(ux)) / 2, (h * Math.abs(uy)) / 2);
+            const cx = node.x + ux * dist;
+            const cy = node.y + uy * dist;
+            const tx = cx;
+            const ty = cy + fs * 0.35;
+            const rect0 = { x1: cx - w / 2, y1: cy - h / 2, x2: cx + w / 2, y2: cy + h / 2 };
+            const rr = rotation * Math.PI / 180;
+            best = {
+                side: 'auto', tx, ty, anchor: 'middle',
+                rect: aabbFor(tx, ty, rect0, Math.cos(rr), Math.sin(rr)),
+                score: 0,
+            };
+        } else {
+            best = evaluate(baseRotation);
+            if (o.metroLabels && gated && manual.rotation == null && !forced && best && best.score > 1000) {
+                const incRaw = Number(node.metroLabelAngle);
+                const inc = Number.isFinite(incRaw) ? ((Math.round(incRaw / 45) * 45) % 360 + 360) % 360 : 0;
+                let fallback = null;
+                if (inc === 0 || inc === 180) {
+                    // Horizontal corridor: tilt the colliding label by 45 degrees.
+                    fallback = node.metroLabelHint === 'above' ? -45 : 45;
+                } else {
+                    fallback = inc <= 180 ? inc : inc - 360;
+                }
+                if (fallback != null && ((fallback % 360) + 360) % 360 !== ((baseRotation % 360) + 360) % 360) {
+                    const alt = evaluate(fallback);
+                    if (alt && alt.score < best.score) { best = alt; rotation = fallback; }
+                }
             }
         }
         if (best && !(gated && (!text || manual.hiddenLabel))) placed.push(best.rect);
@@ -425,6 +448,7 @@ export function placeLabels(nodes, options) {
             tag: manual.tag || '', side: manual.side || 'auto',
             hiddenLabel: !!manual.hiddenLabel, highlight: !!manual.highlight,
             rotation,
+            labelRotation: manualLabelAngle,
             x: best ? best.tx : node.x, y: best ? best.ty : node.y,
             anchor: best ? best.anchor : 'start', resolvedSide: best ? best.side : 'right',
             rect: best ? best.rect : null,
@@ -469,11 +493,12 @@ function legendSvg(items, o, topY, width) {
         const x = 16 + col * 340, y = topY + row * rowH;
         const swatchColor = routeHexColor(it.color);
         let swatch = `<rect x="${num(x)}" y="${num(y)}" width="18" height="6" rx="3" fill="${esc(swatchColor)}"/>`;
-        if (it.style === 'dashed' || it.style === 'outline') {
+        if (it.style && it.style !== 'full') {
             const layers = lineLayers(it.style, swatchColor, 5, o);
             swatch = layers.map((layer) => {
                 const dash = layer.dashArray ? ` stroke-dasharray="${esc(layer.dashArray)}"` : '';
-                return `<line x1="${num(x)}" y1="${num(y + 3)}" x2="${num(x + 18)}" y2="${num(y + 3)}" stroke="${esc(layer.color)}" stroke-width="${num(Math.min(6, layer.width))}"${dash} stroke-linecap="${layer.linecap || 'round'}"/>`;
+                const opacity = layer.opacity != null ? ` stroke-opacity="${esc(String(layer.opacity))}"` : '';
+                return `<line x1="${num(x)}" y1="${num(y + 3)}" x2="${num(x + 18)}" y2="${num(y + 3)}" stroke="${esc(layer.color)}" stroke-width="${num(Math.min(6, layer.width))}"${dash}${opacity} stroke-linecap="${layer.linecap || 'round'}"/>`;
             }).join('');
         }
         s += `${swatch}<text x="${num(x + 24)}" y="${num(y + o.fontSize * 0.85)}" ${fontAttrs(o)}>${esc(it.label)}</text>`;
@@ -681,7 +706,7 @@ export function buildThermometer(entry, ctx, options = {}) {
     const thermManual = { ...(o.manual || {}) };
     nodes.forEach((n, i) => {
         const m = thermManual[n.key] || {};
-        if (m.side && m.side !== 'auto') return;
+        if ((m.side && m.side !== 'auto') || m.labelRotation != null) return;
         thermManual[n.key] = { ...m, side: n.isEnd || i % 2 === 0 ? 'below' : 'above' };
     });
     const placements = placeLabels(nodes, { ...o, manual: thermManual });

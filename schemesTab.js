@@ -44,15 +44,19 @@ import { getLayoutOptions } from './metroConfig.js';
 
 import { renderMetro } from './metroView.js';
 import {
-    DEFAULT_LINE_STYLE_OPTIONS, sanitizeLineStyleState, sanitizeLineStyleOptions, segmentKey,
+    DEFAULT_LINE_STYLE_OPTIONS, LINE_STYLES, ROUTE_LINE_STYLES, sanitizeLineStyleState, sanitizeLineStyleOptions, segmentKey,
 } from './schemeStyles.js';
 import {
     applyEditsToSvg, shiftStopLive, setSelectedMarker, setAnchorMarker, markerPositions,
     markerBaseCenter, markerIsWaypoint, markerDisplayName, routeMarkerShapeKind, snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits,
+    editorOctilinearPlan,
     installEditorGrid, captureDragGuides, clearDragGuides, stopsBetweenMarkers,
     moveMarkerSlot, metroMarkerLayout, markerCurrentPositions,
     buildEditorWork, parseEditorWork,
     renderAlignmentGuides, clearAlignmentGuides, updateDragGuideAngles,
+    renderAngleAlignGuide, clearAngleAlignGuide,
+    sanitizeTransferLinks, transferLinkKey, renderTransferLinks,
+    sanitizeDirectionArrows, directionArrowKey, renderDirectionArrows,
 } from './schemeEditor.js';
 import {
     buildChainGraph, findChainPath, defaultChainBorders, chainKeyOf, chainRoutes,
@@ -61,9 +65,9 @@ import {
 } from './routeOrder.js';
 import {
     emptyGeometryEdits, geometryEditsEmpty, sanitizeGeometryEdits, buildEditorGeometry,
-    addGeometryWaypoint, deleteGeometryVertex, canRemoveWaypoint, snapGeometryPoint,
+    addGeometryWaypoint, deleteGeometryVertex, canRemoveWaypoint, snapGeometryPoint, waypointIdsBetweenStops,
     beginGeometryEdgeMove, updateGeometryEdgeMove, routeConnectivityIssues, pruneGeometryEdits,
-    alignmentTargets, snapAxisAlignment,
+    alignmentTargets, snapAxisAlignment, snapRelativeAngle,
 } from './schemeGeometry.js';
 
 
@@ -128,6 +132,7 @@ const S = {
     alignX: true,
     alignY: true,
     showAngles: true,
+    octilinearMode: false,
 
     editedMarkers: {},
 
@@ -137,7 +142,10 @@ const S = {
     waypointAddMode: false,
     segmentMoveMode: false,
     reorderMarkersMode: false,
+    angleAlignMode: false,
+    angleRef: null,
     selectedWaypoints: [],
+    selectedStopEndpoints: [],
 
     editSchemeKey: null,
 
@@ -192,7 +200,15 @@ const S = {
     lineSpacing: 100,          // line spacing in meters for metro view (0 = disabled)
     routeStyles: {},           // routeKey -> 'dashed' | 'outline'
     perSegment: {},            // routeKey -> true when segments override the route style
-    segmentStyles: {},         // routeKey -> { segmentId: 'full' | 'dashed' | 'outline' }
+    segmentStyles: {},         // routeKey -> { segmentId: 'full' | 'dashed' | 'outline' | 'track' | 'halo' }
+    transferLinks: [],         // editor-only manual links: { id, from, to, style: 'connector' | 'dotted' }
+    transferMode: false,
+    transferStyle: 'connector',
+    transferFrom: null,
+    directionArrowMode: false,
+    directionArrowDir: 'forward',
+    directionArrows: [],         // editor-only segment arrows: { id, edgeId, from, to, direction }
+
     outlineWidth: DEFAULT_LINE_STYLE_OPTIONS.outlineWidth,
     markerOutlineWidth: DEFAULT_LINE_STYLE_OPTIONS.markerOutlineWidth,
     dashLength: DEFAULT_LINE_STYLE_OPTIONS.dashLength,
@@ -828,9 +844,17 @@ function saveLineStyles() {
 }
 
 function syncLineStyleLabels() {
+    const opts = currentLineStyleOptions();
+    for (const el of document.querySelectorAll('[data-line-style-val]')) {
+        const key = el.dataset.lineStyleVal;
+        if (key && Object.prototype.hasOwnProperty.call(opts, key)) el.textContent = `${opts[key]} px`;
+    }
+    for (const el of document.querySelectorAll('[data-line-style-option]')) {
+        const key = el.dataset.lineStyleOption;
+        if (key && Object.prototype.hasOwnProperty.call(opts, key)) el.value = String(opts[key]);
+    }
     const set = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
     const setInput = (id, value) => { const el = document.getElementById(id); if (el) el.value = String(value); };
-    const opts = currentLineStyleOptions();
     set('schemeOutlineWidthVal', `${opts.outlineWidth} px`);
     set('schemeMarkerOutlineWidthVal', `${opts.markerOutlineWidth} px`);
     set('schemeDashLengthVal', `${opts.dashLength} px`);
@@ -843,7 +867,7 @@ function syncLineStyleLabels() {
 
 function setRouteStyle(routeKey, value) {
     if (!routeKey) return;
-    const style = value === 'dashed' || value === 'outline' ? value : 'full';
+    const style = ROUTE_LINE_STYLES.includes(value) ? value : 'full';
     if (!S.routeStyles) S.routeStyles = {};
     if (style === 'full') delete S.routeStyles[String(routeKey)];
     else S.routeStyles[String(routeKey)] = style;
@@ -865,7 +889,7 @@ function setSegmentStyle(routeKey, segId, value) {
     if (!S.segmentStyles) S.segmentStyles = {};
     const rk = String(routeKey);
     const map = { ...(S.segmentStyles[rk] || {}) };
-    const style = value === 'full' || value === 'dashed' || value === 'outline' ? value : '';
+    const style = LINE_STYLES.includes(value) ? value : '';
     if (style) map[String(segId)] = style;
     else delete map[String(segId)];
     if (Object.keys(map).length) S.segmentStyles[rk] = map;
@@ -1318,10 +1342,17 @@ function syncVisibility() {
 
     show('schemeEditorWaypointRow', mode === 'metro', false);
 
+    show('schemeDirectionArrowRow', mode === 'metro', false);
+
+    show('schemeAngleAlignRow', mode === 'metro', false);
+
     if (mode !== 'metro') {
         S.waypointAddMode = false;
         S.segmentMoveMode = false;
         S.reorderMarkersMode = false;
+        S.angleAlignMode = false;
+        S.angleRef = null;
+        S.directionArrowMode = false;
     }
 
     const wpModeEl = document.getElementById('schemeWaypointAddMode');
@@ -1515,6 +1546,8 @@ function exportEditorWork() {
         chainBorders: S.chainBorders,
         manual: S.manual,
         lineStyles: { ...currentLineStyleState(), options: currentLineStyleOptions() },
+        transferLinks: S.transferLinks,
+        directionArrows: S.directionArrows,
     });
     const filename = `editor-work-${slug()}.json`;
     downloadBlob(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), filename);
@@ -1564,6 +1597,13 @@ async function importEditorWorkFile(file) {
     S.nodeOrders = JSON.parse(JSON.stringify(edits.nodeOrders || {}));
     S.chainBorders = edits.chainBorders ? { ...edits.chainBorders } : null;
     S.manual = JSON.parse(JSON.stringify(edits.manual || {}));
+    S.transferLinks = sanitizeTransferLinks(edits.transferLinks);
+    S.directionArrows = sanitizeDirectionArrows(edits.directionArrows);
+    S.transferMode = false;
+    S.transferFrom = null;
+    S.angleAlignMode = false;
+    S.angleRef = null;
+    S.directionArrowMode = false;
     const importedStyles = sanitizeLineStyleState(edits.lineStyles);
     S.routeStyles = importedStyles.routeStyles;
     S.perSegment = importedStyles.perSegment;
@@ -1577,6 +1617,7 @@ async function importEditorWorkFile(file) {
     S.selectedStop = null;
     S.selectedRouteMarker = null;
     S.selectedWaypoints = [];
+    S.selectedStopEndpoints = [];
     S.activeChain = null;
     saveCurrentEdits();
     saveNodeOrders();
@@ -1624,6 +1665,8 @@ function metroSvgExport() {
     if (!out || !out.svg) return null;
 
     applyEditsToSvg(out.svg, S.editedMarkers);
+    renderTransferLinks(out.svg, S.transferLinks);
+    renderDirectionArrows(out.svg, S.directionArrows || []);
 
     const svg = out.svg.cloneNode(true);
 
@@ -1649,6 +1692,8 @@ function exportSvgMarkup(svgText) {
         if (root && root.nodeName.toLowerCase() !== 'parsererror') {
             for (const node of root.querySelectorAll('.metro-waypoint, .scheme-editor-only, .scheme-anchor, .scheme-selected, .scheme-drag-guide, #schemeEditGrid')) node.remove();
             applyEditsToSvg(root, S.editedMarkers);
+            renderTransferLinks(root, S.transferLinks);
+            renderDirectionArrows(root, S.directionArrows || []);
             return new XMLSerializer().serializeToString(root);
         }
     } catch (e) {
@@ -1833,7 +1878,7 @@ function toggleManual(key, patch) {
 
     const m = S.manual[key];
 
-    const empty = !m.tag && (!m.side || m.side === 'auto') && m.rotation == null && !m.hiddenLabel && !m.highlight;
+    const empty = !m.tag && (!m.side || m.side === 'auto') && m.rotation == null && m.labelRotation == null && !m.hiddenLabel && !m.highlight;
 
     if (empty) delete S.manual[key];
 
@@ -1860,6 +1905,7 @@ function wireEvents() {
     let markerRotationPushed = false;
     let routeMarkerRotationPushed = false;
     let labelRotationPushed = false;
+    let labelAnglePushed = false;
     let labelDxPushed = false;
     let labelDyPushed = false;
 
@@ -1881,7 +1927,8 @@ function wireEvents() {
         else if (t.id === 'schemeResetAllBtn') { resetAllEdits(); }
 
         else if (t.id === 'schemeResetStopBtn') { resetSelectedEdit(); }
-        else if (t.id === 'schemeDeleteWaypointBtn') deleteSelectedWaypoint();
+        else if (t.id === 'schemeOctilinearBtn') applyOctilinearGeometry({ history: true, render: true });
+        else if (t.id === 'schemeDeleteWaypointBtn') deleteWaypointsFromSelection();
         else if (t.id === 'schemeResetMarkersBtn') resetSelectedMarkerSlots();
 
         else if (t.id === 'schemeEditorDownloadSvg') downloadSvg();
@@ -1916,6 +1963,9 @@ function wireEvents() {
             t.value = '';
             void importEditorWorkFile(file);
         }
+        else if (t.dataset?.schemeStyle) setRouteStyle(t.dataset.schemeStyle, t.value);
+        else if (t.dataset?.schemePerSegment !== undefined) setPerSegment(t.dataset.schemePerSegment, t.checked);
+        else if (t.dataset?.schemeSegmentStyle) setSegmentStyle(t.dataset.schemeSegmentStyle, t.dataset.segmentId, t.value);
         else if (t.id === 'markerShapeSelect') updateSelectedEdit({ shape: t.value === 'default' ? null : t.value });
 
         else if (t.id === 'routeMarkerSelect') { S.selectedRouteMarker = t.value || null; syncEditUi(); }
@@ -1931,6 +1981,7 @@ function wireEvents() {
         else if (t.id === 'routeMarkerRotationSlider') { routeMarkerRotationPushed = false; }
         else if (t.id === 'markerRotationSlider') { markerRotationPushed = false; }
         else if (t.id === 'editorLabelRotation') { labelRotationPushed = false; }
+        else if (t.id === 'editorLabelAngle') { labelAnglePushed = false; }
         else if (t.id === 'editorLabelSide') {
             const key = S.selectedStop;
             if (key) {
@@ -1949,23 +2000,99 @@ function wireEvents() {
                 render();
             }
         }
+        else if (t.id === 'editorLabelAngleAuto') {
+            const key = S.selectedStop;
+            if (key) {
+                const slider = document.getElementById('editorLabelAngle');
+                const value = Number(slider ? slider.value : 0) || 0;
+                pushEditHistory();
+                toggleManual(key, { labelRotation: t.checked ? null : value });
+                render();
+            }
+        }
 
         else if (t.id === 'schemeWaypointAddMode') {
             S.waypointAddMode = !!t.checked;
-            if (S.waypointAddMode) S.segmentMoveMode = false;
+            if (S.waypointAddMode) { S.segmentMoveMode = false; S.reorderMarkersMode = false; S.transferMode = false; S.transferFrom = null; S.angleAlignMode = false; S.angleRef = null; S.directionArrowMode = false; }
             syncEditUi();
             setStatus(S.waypointAddMode ? 'Waypoint addition mode. Click a line segment to add a waypoint.' : '');
         }
         else if (t.id === 'schemeSegmentMoveMode') {
             S.segmentMoveMode = !!t.checked;
-            if (S.segmentMoveMode) S.waypointAddMode = false;
+            if (S.segmentMoveMode) { S.waypointAddMode = false; S.reorderMarkersMode = false; S.transferMode = false; S.transferFrom = null; S.angleAlignMode = false; S.angleRef = null; S.directionArrowMode = false; }
             syncEditUi();
             setStatus(S.segmentMoveMode ? 'Move segment mode. Drag a line to move all its waypoints together.' : '');
         }
         else if (t.id === 'schemeReorderMode') {
             S.reorderMarkersMode = !!t.checked;
+            if (S.reorderMarkersMode) {
+                S.waypointAddMode = false;
+                S.segmentMoveMode = false;
+                S.transferMode = false;
+                S.transferFrom = null;
+                S.angleAlignMode = false;
+                S.angleRef = null;
+                S.directionArrowMode = false;
+            }
             syncEditUi();
             setStatus(S.reorderMarkersMode ? 'Reorder markers mode. Drag one route marker between slots in a stop group.' : '');
+        }
+        else if (t.id === 'schemeTransferMode') {
+            S.transferMode = !!t.checked;
+            S.transferFrom = null;
+            if (S.transferMode) {
+                S.waypointAddMode = false;
+                S.segmentMoveMode = false;
+                S.reorderMarkersMode = false;
+                S.angleAlignMode = false;
+                S.angleRef = null;
+                S.directionArrowMode = false;
+            }
+            syncEditUi();
+            setStatus(S.transferMode ? 'Transfer link mode. Click a first stop group, then a second stop group to link them.' : '');
+        }
+        else if (t.id === 'schemeAngleAlignMode') {
+            S.angleAlignMode = !!t.checked;
+            if (S.angleAlignMode) {
+                S.waypointAddMode = false;
+                S.segmentMoveMode = false;
+                S.reorderMarkersMode = false;
+                S.transferMode = false;
+                S.transferFrom = null;
+                S.directionArrowMode = false;
+            } else {
+                S.angleRef = null;
+                const root = document.querySelector('#schemeEditCanvas svg');
+                if (root) clearAngleAlignGuide(root);
+            }
+            syncEditUi();
+            setStatus(S.angleAlignMode
+                ? (S.angleRef ? 'Angle alignment mode. Drag a stop or waypoint; its line snaps to 45° steps from the example line.' : 'Angle alignment mode. Click an example line first.')
+                : '');
+        }
+        else if (t.id === 'schemeDirectionArrowMode') {
+            S.directionArrowMode = !!t.checked;
+            if (S.directionArrowMode) {
+                S.waypointAddMode = false;
+                S.segmentMoveMode = false;
+                S.reorderMarkersMode = false;
+                S.transferMode = false;
+                S.transferFrom = null;
+                S.angleAlignMode = false;
+                S.angleRef = null;
+                const root = document.querySelector('#schemeEditCanvas svg');
+                if (root) clearAngleAlignGuide(root);
+            }
+            syncEditUi();
+            setStatus(S.directionArrowMode ? 'Direction arrows mode. Pick a direction, then click a line segment.' : '');
+        }
+        else if (t.id === 'schemeDirectionArrowDir') {
+            S.directionArrowDir = t.value === 'reverse' ? 'reverse' : 'forward';
+            syncEditUi();
+        }
+        else if (t.id === 'schemeTransferStyle') {
+            S.transferStyle = t.value === 'dotted' ? 'dotted' : 'connector';
+            syncEditUi();
         }
 
         else if (t.id === 'schemeShowGuides') {
@@ -1990,6 +2117,13 @@ function wireEvents() {
             S.alignY = !!t.checked;
             saveAlignPrefs();
             syncEditUi();
+        }
+        else if (t.id === 'schemeOctilinearMode') {
+            S.octilinearMode = !!t.checked;
+            syncEditUi();
+            setStatus(S.octilinearMode
+                ? 'Octilinear mode. Drag a stop or waypoint; lines rebuild to 45° and 90° when you release.'
+                : '');
         }
         else if (t.id === 'schemeShowAngles') {
             S.showAngles = !!t.checked;
@@ -2016,6 +2150,7 @@ function wireEvents() {
         if (e.target?.id === 'markerRotationSlider') markerRotationPushed = false;
         if (e.target?.id === 'routeMarkerRotationSlider') routeMarkerRotationPushed = false;
         if (e.target?.id === 'editorLabelRotation') labelRotationPushed = false;
+        if (e.target?.id === 'editorLabelAngle') labelAnglePushed = false;
         if (e.target?.id === 'editorLabelDx') labelDxPushed = false;
         if (e.target?.id === 'editorLabelDy') labelDyPushed = false;
     });
@@ -2024,6 +2159,7 @@ function wireEvents() {
         if (e.target?.id === 'markerRotationSlider' && !e.repeat) markerRotationPushed = false;
         if (e.target?.id === 'routeMarkerRotationSlider' && !e.repeat) routeMarkerRotationPushed = false;
         if (e.target?.id === 'editorLabelRotation' && !e.repeat) labelRotationPushed = false;
+        if (e.target?.id === 'editorLabelAngle' && !e.repeat) labelAnglePushed = false;
         if (e.target?.id === 'editorLabelDx' && !e.repeat) labelDxPushed = false;
         if (e.target?.id === 'editorLabelDy' && !e.repeat) labelDyPushed = false;
     });
@@ -2046,8 +2182,29 @@ function wireEvents() {
         else undoEdit();
     });
 
+    // Delete or Backspace removes selected waypoints, or all waypoints between
+    // two Shift+clicked stops. Skip text fields and dialogs so typing is safe.
+    document.addEventListener('keydown', (e) => {
+        if (S.activeSubview !== 'editor' || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+        const keyName = String(e.key || '');
+        if (keyName !== 'Delete' && keyName !== 'Backspace') return;
+        const panel = document.querySelector('#tabPanel-schemes .subview-panel[data-subview="editor"]');
+        if (!panel?.classList.contains('is-active') || panel.closest('[aria-hidden="true"]')) return;
+        const target = e.target instanceof Element ? e.target : document.activeElement;
+        if (target?.matches?.('input, textarea, select') || target?.isContentEditable) return;
+        if (document.querySelector('.modal-backdrop, dialog[open]')) return;
+        if (selectedWaypointIds().length || selectedStopRangeIds().length === 2) {
+            e.preventDefault();
+            deleteWaypointsFromSelection();
+        }
+    });
+
     editorControls?.addEventListener('input', (e) => {
         const t = e.target;
+        if (t?.dataset?.lineStyleOption) {
+            applyLineStyleOption(t.dataset.lineStyleOption, t.value);
+            return;
+        }
         if (t?.id === 'editorLabelDx' || t?.id === 'editorLabelDy') {
             const key = S.selectedStop;
             if (!key) return;
@@ -2082,6 +2239,24 @@ function wireEvents() {
             updateSelectedEdit({ markerRotations: Object.keys(map).length ? map : null }, { history: false });
             return;
         }
+        if (t?.id === 'editorLabelAngle') {
+            const key = S.selectedStop;
+            if (!key) return;
+            const value = Number(t.value) || 0;
+            const autoEl = document.getElementById('editorLabelAngleAuto');
+            if (autoEl) autoEl.checked = false;
+            const valEl = document.getElementById('editorLabelAngleVal');
+            if (valEl) valEl.textContent = `${value}°`;
+            const noteEl = document.getElementById('editorLabelAngleNote');
+            if (noteEl) noteEl.textContent = `Custom ${value}° around marker · 0° right, 90° below`;
+            if (!labelAnglePushed) {
+                pushEditHistory();
+                labelAnglePushed = true;
+            }
+            toggleManual(key, { labelRotation: value });
+            render();
+            return;
+        }
         if (t?.id === 'editorLabelRotation') {
             const key = S.selectedStop;
             if (!key) return;
@@ -2091,7 +2266,7 @@ function wireEvents() {
             const valEl = document.getElementById('editorLabelRotationVal');
             if (valEl) valEl.textContent = `${value}°`;
             const noteEl = document.getElementById('editorLabelRotationNote');
-            if (noteEl) noteEl.textContent = `Custom ${value}° · global ${S.labelRotation}°`;
+            if (noteEl) noteEl.textContent = `Custom text ${value}° · global ${S.labelRotation}°`;
             if (!labelRotationPushed) {
                 pushEditHistory();
                 labelRotationPushed = true;
@@ -2292,9 +2467,9 @@ function wireEvents() {
 
             applyLineSpacing(t.value);
 
-        } else if (t.id === 'schemeOutlineWidth' || t.id === 'schemeMarkerOutlineWidth' || t.id === 'schemeDashLength' || t.id === 'schemeDashGap') {
-            const key = t.id.replace(/^scheme/, '');
-            applyLineStyleOption(key.charAt(0).toLowerCase() + key.slice(1), t.value);
+        } else if (t.dataset?.lineStyleOption || t.id === 'schemeOutlineWidth' || t.id === 'schemeMarkerOutlineWidth' || t.id === 'schemeDashLength' || t.id === 'schemeDashGap') {
+            const key = t.dataset?.lineStyleOption || (t.id.replace(/^scheme/, '').replace(/^./, (ch) => ch.toLowerCase()));
+            applyLineStyleOption(key, t.value);
         } else if (t.id === 'schemeMaxAggrDist' || t.id === 'schemeGeoPen') {
 
             updateLayoutOption(t.id, t.value, false);
@@ -2373,7 +2548,7 @@ function wireEvents() {
 
                 S.manual[n.key] = { ...cur, hiddenLabel: want };
 
-                if (!want && !cur.tag && (!cur.side || cur.side === 'auto') && cur.rotation == null && !cur.highlight) {
+                if (!want && !cur.tag && (!cur.side || cur.side === 'auto') && cur.rotation == null && cur.labelRotation == null && !cur.highlight) {
 
                     delete S.manual[n.key];
 
@@ -2637,6 +2812,70 @@ function wireEvents() {
             e.stopImmediatePropagation();
         }, true);
 
+        // Direction arrows mode: click a line segment to add or update its
+        // grey direction triangles. Clicking with the same direction removes it.
+        editorCanvas.addEventListener('pointerdown', (e) => {
+            if (!S.directionArrowMode || e.button !== 0) return;
+            if (e.target?.closest?.('.scheme-stop, .metro-stop')) return;
+            const p = svgPointFromEvent(editorCanvas, e);
+            if (!p) return;
+            const hit = editorFindEdgeAt(editorCanvas, e, p);
+            if (!hit || !hit.el) return;
+            const edgeId = String(hit.el.getAttribute('data-edge-id') || '');
+            const from = String(hit.el.getAttribute('data-from') || '');
+            const to = String(hit.el.getAttribute('data-to') || '');
+            const id = directionArrowKey(edgeId, from, to);
+            if (!id || !from || !to) return;
+            const dir = S.directionArrowDir === 'reverse' ? 'reverse' : 'forward';
+            const list = sanitizeDirectionArrows(S.directionArrows || []);
+            const existing = list.find((mark) => mark.id === id);
+            pushEditHistory();
+            if (existing && existing.direction === dir) {
+                S.directionArrows = list.filter((mark) => mark.id !== id);
+                setStatus('Direction arrows removed.');
+            } else {
+                S.directionArrows = sanitizeDirectionArrows([
+                    ...list.filter((mark) => mark.id !== id),
+                    { id, edgeId, from, to, direction: dir },
+                ]);
+                setStatus(dir === 'reverse'
+                    ? 'Direction arrows set reverse (line end → start).'
+                    : 'Direction arrows set forward (line start → end).');
+            }
+            saveCurrentEdits();
+            renderEditorCanvas();
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        }, true);
+
+        // Angle alignment mode: click an example line segment, then drag a
+        // stop or waypoint to snap its line to 45-degree steps from it.
+        editorCanvas.addEventListener('pointerdown', (e) => {
+            if (!S.angleAlignMode || e.button !== 0) return;
+            if (e.target?.closest?.('.scheme-stop, .metro-stop')) return;
+            const p = svgPointFromEvent(editorCanvas, e);
+            if (!p) return;
+            const hit = editorFindEdgeAt(editorCanvas, e, p);
+            if (!hit || !hit.el) return;
+            const pts = editorPolylinePoints(hit.el);
+            const seg = hit.nearest && Number.isFinite(Number(hit.nearest.segment)) ? Number(hit.nearest.segment) : 0;
+            const a = pts[seg], b = pts[seg + 1];
+            if (!a || !b || Math.hypot(b.x - a.x, b.y - a.y) < 1e-6) return;
+            const angle = Math.atan2(b.y - a.y, b.x - a.x);
+            const angleDeg = (((angle * 180 / Math.PI) % 180) + 180) % 180;
+            S.angleRef = {
+                edgeId: hit.el.getAttribute('data-edge-id') || '',
+                from: hit.el.getAttribute('data-from') || '',
+                to: hit.el.getAttribute('data-to') || '',
+                angle,
+                angleDeg,
+            };
+            syncEditUi();
+            setStatus(`Example line selected at ${angleDeg.toFixed(1)}° from horizontal. Drag a stop or waypoint; its line snaps to 45° steps from it.`);
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        }, true);
+
         wirePanZoom(editorCanvas, () => S.editorView, (v) => { S.editorView = v; }, applyEditorView, () => S.editorBounds || null, {
             onBlankClick: () => selectSchemeStop(null),
         });
@@ -2651,8 +2890,15 @@ function wireEvents() {
             const rootNow = editorSvg();
             const markerShape = e.target.closest?.('.metro-stop-dot, .metro-stop-triangle, .metro-stop-square, .metro-stop-small-shape');
             const selectedShape = markerShape && el.contains(markerShape) ? routeMarkerSelection(markerShape) : null;
+            if (S.transferMode) {
+                e.preventDefault();
+                e.stopPropagation();
+                handleTransferMarkerClick(key, rootNow);
+                return;
+            }
             // Shift+click waypoints selects several for one delete action.
             if (e.shiftKey && rootNow && markerIsWaypoint(rootNow, key)) {
+                S.selectedStopEndpoints = [];
                 const list = Array.isArray(S.selectedWaypoints) ? [...S.selectedWaypoints] : [];
                 const at = list.indexOf(key);
                 if (at >= 0) list.splice(at, 1); else list.push(key);
@@ -2662,6 +2908,28 @@ function wireEvents() {
                 paintWaypointMultiSelection(rootNow);
                 syncEditUi();
                 setStatus(list.length ? `${list.length} waypoint${list.length === 1 ? '' : 's'} selected. Use Delete waypoint to remove them.` : '');
+                e.preventDefault();
+                e.stopPropagation();
+                return;
+            }
+            // Shift+click two stop markers selects the stops for a waypoint range.
+            if (e.shiftKey && rootNow && !markerIsWaypoint(rootNow, key)) {
+                const list = Array.isArray(S.selectedStopEndpoints) ? S.selectedStopEndpoints.map(String) : [];
+                const at = list.indexOf(String(key));
+                if (at >= 0) {
+                    if (list.length > 1) list.splice(at, 1);
+                } else if (list.length < 2) list.push(String(key));
+                else list.splice(1, 1, String(key));
+                S.selectedStopEndpoints = [...new Set(list)];
+                S.selectedWaypoints = [];
+                S.selectedStop = list.includes(String(key)) ? String(key) : (list[list.length - 1] || null);
+                S.selectedRouteMarker = null;
+                setSelectedMarker(rootNow, S.selectedStop);
+                paintWaypointMultiSelection(rootNow);
+                syncEditUi();
+                setStatus(S.selectedStopEndpoints.length === 2
+                    ? 'Two stops selected. Press Delete, or use Delete waypoints between stops, to remove all waypoints between them.'
+                    : 'Select a second stop with Shift+click to delete the waypoints between the two stops.');
                 e.preventDefault();
                 e.stopPropagation();
                 return;
@@ -2743,10 +3011,48 @@ function wireEvents() {
                 .filter((pts) => pts.length >= 2)
                 .map((pts) => pts.map((q) => ({ x: q.x, y: q.y })));
             const alignTargets = alignmentTargets(alignPoints, alignSegments);
+            let angleReference = null;
+            const anglePivots = [];
+            if (S.angleAlignMode && S.angleRef && root) {
+                const refId = String(S.angleRef.edgeId || '');
+                for (const edgeEl of root.querySelectorAll('polyline.metro-edge')) {
+                    if (refId && String(edgeEl.getAttribute('data-edge-id') || '') !== refId) continue;
+                    const pts = editorPolylinePoints(edgeEl);
+                    let longest = null;
+                    for (let i = 0; i < pts.length - 1; i++) {
+                        const a = pts[i], b = pts[i + 1];
+                        const len = Math.hypot(b.x - a.x, b.y - a.y);
+                        if (len > 1e-6 && (!longest || len > longest.len)) longest = { a, b, len };
+                    }
+                    if (longest) {
+                        angleReference = Math.atan2(longest.b.y - longest.a.y, longest.b.x - longest.a.x);
+                        break;
+                    }
+                }
+                if (!Number.isFinite(angleReference)) angleReference = Number(S.angleRef.angle);
+                if (Number.isFinite(angleReference)) {
+                    const posByKey = new Map(markerCurrentPositions(root).map((m) => [String(m.key), m]));
+                    const seen = new Set();
+                    for (const edgeEl of root.querySelectorAll('polyline.metro-edge')) {
+                        const from = String(edgeEl.getAttribute('data-from') || '');
+                        const to = String(edgeEl.getAttribute('data-to') || '');
+                        let nk = null;
+                        if (from === String(key)) nk = to;
+                        else if (to === String(key)) nk = from;
+                        if (!nk || nk === String(key) || movedKeySet.has(nk) || seen.has(nk)) continue;
+                        const pos = posByKey.get(nk);
+                        if (pos) {
+                            seen.add(nk);
+                            anglePivots.push({ key: nk, x: pos.x, y: pos.y });
+                        }
+                    }
+                }
+            }
             stopDrag = {
                 pointerId: e.pointerId,
                 key, el, base: draggedBase, start: p,
                 isWaypoint: isWaypointDrag, snapPoints, snapSegments, alignTargets,
+                angleReference, anglePivots, angleSnap: null,
                 group: groupKeys.map((m) => {
                     const cur = (S.editedMarkers || {})[m.key] || {};
                     return { key: m.key, prevDx: Number(cur.dx) || 0, prevDy: Number(cur.dy) || 0 };
@@ -2880,6 +3186,26 @@ function wireEvents() {
                     if (align.snappedY) targetDy = align.y - stopDrag.base.y;
                 }
             }
+            let angleSnap = null;
+            if (S.angleAlignMode && stopDrag.angleReference != null && stopDrag.anglePivots && stopDrag.anglePivots.length && !e.altKey) {
+                let best = null;
+                for (const pivot of stopDrag.anglePivots) {
+                    const cand = snapRelativeAngle({ x: rawX, y: rawY }, {
+                        pivot,
+                        referenceAngle: stopDrag.angleReference,
+                        stepDeg: 45,
+                        thresholdDeg: 10,
+                    });
+                    if (cand && (!best || Math.abs(cand.diffDeg) < Math.abs(best.diffDeg))) best = { ...cand, pivotKey: pivot.key };
+                }
+                if (best) {
+                    angleSnap = best;
+                    targetDx = best.x - stopDrag.base.x;
+                    targetDy = best.y - stopDrag.base.y;
+                    align = null;
+                }
+            }
+            stopDrag.angleSnap = angleSnap;
             const moveDx = targetDx - stopDrag.prevDx;
             const moveDy = targetDy - stopDrag.prevDy;
             const root = editorSvg();
@@ -2893,6 +3219,16 @@ function wireEvents() {
                 } else {
                     clearAlignmentGuides(root);
                 }
+                if (angleSnap) {
+                    renderAngleAlignGuide(root, {
+                        pivot: angleSnap.pivot,
+                        point: { x: stopDrag.base.x + targetDx, y: stopDrag.base.y + targetDy },
+                        referenceAngle: stopDrag.angleReference,
+                        deltaDeg: angleSnap.deltaDeg,
+                    });
+                } else {
+                    clearAngleAlignGuide(root);
+                }
             }
             if (moveDx === stopDrag.moveDx && moveDy === stopDrag.moveDy) return;
             if (root) {
@@ -2905,8 +3241,10 @@ function wireEvents() {
                         shiftStopLive(root, g.key, fromDx, fromDy, toDx, toDy);
                     }
                 }
-                if (S.showGuides !== false && S.showAngles !== false) {
-                    updateDragGuideAngles(root);
+                if ((S.transferLinks || []).length) renderTransferLinks(root, S.transferLinks);
+                if ((S.directionArrows || []).length) renderDirectionArrows(root, S.directionArrows);
+                if (S.showGuides !== false) {
+                    updateDragGuideAngles(root, { showAngles: S.showAngles !== false });
                 } else {
                     for (const g of root.querySelectorAll('.scheme-drag-angles')) g.remove();
                 }
@@ -2922,9 +3260,12 @@ function wireEvents() {
                 if (sd.moved && sd.snapshot) {
                     const baseGeo = S.editorGeometryMeta && S.editorGeometryMeta.baseGeojson;
                     S.geometryEdits = pruneGeometryEdits(baseGeo, S.geometryEdits);
+                    const octiNote = S.octilinearMode
+                        ? applyOctilinearGeometry({ history: false, render: false })
+                        : '';
                     saveCurrentEdits();
                     renderEditorCanvas();
-                    setStatus('Line moved. Use Undo to restore it.');
+                    setStatus(octiNote || 'Line moved. Use Undo to restore it.', /still deviate/.test(octiNote));
                 }
                 return;
             }
@@ -2941,7 +3282,10 @@ function wireEvents() {
             const sd = stopDrag;
             stopDrag = null;
             const root = editorSvg();
-            if (root) clearDragGuides(root);
+            if (root) {
+                clearDragGuides(root);
+                clearAngleAlignGuide(root);
+            }
             if (!sd.moved) return;
             pushEditHistory();
             for (const g of sd.group) {
@@ -2953,8 +3297,13 @@ function wireEvents() {
                 if (Object.keys(cur).length) S.editedMarkers[g.key] = cur;
                 else delete S.editedMarkers[g.key];
             }
+            const octiNote = S.octilinearMode
+                ? applyOctilinearGeometry({ history: false, render: false })
+                : '';
             saveCurrentEdits();
             renderEditorCanvas();
+            if (octiNote) setStatus(octiNote, /still deviate/.test(octiNote));
+            else if (sd.angleSnap) setStatus(`Line aligned at ${Math.round(sd.angleSnap.deltaDeg)}° to the example line.`);
         });
         editorCanvas.addEventListener('pointercancel', (e) => {
             if (segmentDrag && (e.pointerId === undefined || e.pointerId === segmentDrag.pointerId)) {
@@ -2984,7 +3333,10 @@ function wireEvents() {
             if (!stopDrag || e.pointerId === undefined || e.pointerId === stopDrag.pointerId) {
                 stopDrag = null;
                 const root = editorSvg();
-                if (root) clearDragGuides(root);
+                if (root) {
+                    clearDragGuides(root);
+                    clearAngleAlignGuide(root);
+                }
             }
         });
     }
@@ -3000,7 +3352,7 @@ let editsStore = null;
 function normalizeStoreEntry(entry) {
 
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-        return { markers: {}, anchorStopId: null, geometryEdits: emptyGeometryEdits() };
+        return { markers: {}, anchorStopId: null, geometryEdits: emptyGeometryEdits(), transferLinks: [], directionArrows: [] };
     }
 
     if (entry.markers && typeof entry.markers === 'object' && !Array.isArray(entry.markers)) {
@@ -3009,13 +3361,15 @@ function normalizeStoreEntry(entry) {
             markers: sanitizeMarkerEdits(entry.markers),
             anchorStopId: entry.anchorStopId ? String(entry.anchorStopId) : null,
             geometryEdits: sanitizeGeometryEdits(entry.geometryEdits),
+            transferLinks: sanitizeTransferLinks(entry.transferLinks),
+            directionArrows: sanitizeDirectionArrows(entry.directionArrows),
         };
 
     }
 
     // v1 stored a bare marker map.
 
-    return { markers: sanitizeMarkerEdits(entry), anchorStopId: null, geometryEdits: emptyGeometryEdits() };
+    return { markers: sanitizeMarkerEdits(entry), anchorStopId: null, geometryEdits: emptyGeometryEdits(), transferLinks: [], directionArrows: [] };
 
 }
 
@@ -3165,12 +3519,20 @@ function switchSchemeEdits() {
     S.editedMarkers = JSON.parse(JSON.stringify(stored.markers || {}));
 
     S.geometryEdits = sanitizeGeometryEdits(stored.geometryEdits);
+    S.transferLinks = sanitizeTransferLinks(stored.transferLinks);
+    S.directionArrows = sanitizeDirectionArrows(stored.directionArrows);
+    S.transferMode = false;
+    S.transferFrom = null;
     S.editorGeometryMeta = null;
     S.editorProject = null;
     S.waypointAddMode = false;
     S.segmentMoveMode = false;
     S.reorderMarkersMode = false;
+    S.angleAlignMode = false;
+    S.angleRef = null;
+    S.directionArrowMode = false;
     S.selectedWaypoints = [];
+    S.selectedStopEndpoints = [];
 
     S.anchorStopId = stored.anchorStopId || null;
 
@@ -3191,12 +3553,16 @@ function saveCurrentEdits() {
     const markers = S.editedMarkers || {};
     const geometry = sanitizeGeometryEdits(S.geometryEdits);
 
-    if (Object.keys(markers).length || S.anchorStopId || !geometryEditsEmpty(geometry)) {
+    const transferLinks = sanitizeTransferLinks(S.transferLinks || []);
+    const directionArrows = sanitizeDirectionArrows(S.directionArrows || []);
+    if (Object.keys(markers).length || S.anchorStopId || !geometryEditsEmpty(geometry) || transferLinks.length || directionArrows.length) {
 
         store[key] = {
             markers: JSON.parse(JSON.stringify(markers)),
             anchorStopId: S.anchorStopId || null,
             geometryEdits: geometry,
+            transferLinks,
+            directionArrows,
         };
 
     } else {
@@ -3219,6 +3585,8 @@ function editHistorySnapshot() {
 
         nodeOrders: JSON.parse(JSON.stringify(S.nodeOrders || {})),
         geometryEdits: sanitizeGeometryEdits(S.geometryEdits),
+        transferLinks: JSON.parse(JSON.stringify(S.transferLinks || [])),
+        directionArrows: JSON.parse(JSON.stringify(S.directionArrows || [])),
 
     };
 
@@ -3242,6 +3610,10 @@ function restoreEditSnapshot(snap) {
         S.nodeOrders = JSON.parse(JSON.stringify(snap.nodeOrders));
     }
     S.geometryEdits = sanitizeGeometryEdits(snap && snap.geometryEdits);
+    S.transferLinks = sanitizeTransferLinks(snap && snap.transferLinks);
+    S.directionArrows = sanitizeDirectionArrows(snap && snap.directionArrows);
+    S.selectedStopEndpoints = [];
+    S.transferFrom = null;
     saveCurrentEdits();
     saveNodeOrders();
     render();
@@ -3275,11 +3647,30 @@ function paintWaypointMultiSelection(root) {
     if (!root || typeof root.querySelectorAll !== 'function') return;
     for (const el of root.querySelectorAll('.edit-multi-selected')) el.classList.remove('edit-multi-selected');
     const ids = new Set((Array.isArray(S.selectedWaypoints) ? S.selectedWaypoints : []).map(String));
-    if (!ids.size) return;
-    for (const el of root.querySelectorAll('.metro-waypoint')) {
-        const k = el.getAttribute('data-node-key') || el.getAttribute('data-stop-id');
-        if (k && ids.has(String(k))) el.classList.add('edit-multi-selected');
+    if (ids.size) {
+        for (const el of root.querySelectorAll('.metro-waypoint')) {
+            const k = el.getAttribute('data-node-key') || el.getAttribute('data-stop-id');
+            if (k && ids.has(String(k))) el.classList.add('edit-multi-selected');
+        }
     }
+    const stops = new Set((Array.isArray(S.selectedStopEndpoints) ? S.selectedStopEndpoints : []).map(String));
+    if (stops.size < 2) return;
+    for (const el of root.querySelectorAll('.scheme-stop, .metro-stop')) {
+        const k = el.getAttribute('data-node-key') || el.getAttribute('data-stop-id') || '';
+        if (k && stops.has(String(k)) && !markerIsWaypoint(root, k)) el.classList.add('edit-multi-selected');
+    }
+}
+
+function selectedStopRangeIds() {
+    const root = document.querySelector('#schemeEditCanvas svg');
+    const ids = [];
+    for (const k of Array.isArray(S.selectedStopEndpoints) ? S.selectedStopEndpoints : []) {
+        const key = String(k == null ? '' : k);
+        if (!key || ids.includes(key)) continue;
+        if (root && markerIsWaypoint(root, key)) continue;
+        ids.push(key);
+    }
+    return ids;
 }
 
 function selectedWaypointIds() {
@@ -3347,14 +3738,58 @@ function selectSchemeStop(key, routeMarker) {
     const root = document.querySelector('#schemeEditCanvas svg');
     if (!key) {
         S.selectedWaypoints = [];
+        S.selectedStopEndpoints = [];
     } else if (root && markerIsWaypoint(root, key)) {
         S.selectedWaypoints = [String(key)];
+        S.selectedStopEndpoints = [];
     } else {
         S.selectedWaypoints = [];
+        S.selectedStopEndpoints = [String(key)];
     }
     setSelectedMarker(root, S.selectedStop);
     paintWaypointMultiSelection(root);
     syncEditUi();
+}
+
+function handleTransferMarkerClick(key, root) {
+    if (!key) return;
+    if (root && markerIsWaypoint(root, key)) {
+        setStatus('Transfer links connect stop groups, not waypoints.', true);
+        return;
+    }
+    if (!S.transferFrom) {
+        S.transferFrom = String(key);
+        syncEditUi();
+        setStatus(`Transfer start: ${markerDisplayName(root, key) || key}. Click a second stop group.`);
+        return;
+    }
+    if (String(S.transferFrom) === String(key)) {
+        S.transferFrom = null;
+        syncEditUi();
+        setStatus('Transfer start cleared. Click a stop group to start again.');
+        return;
+    }
+    const from = String(S.transferFrom);
+    const to = String(key);
+    const style = S.transferStyle === 'dotted' ? 'dotted' : 'connector';
+    const id = transferLinkKey(from, to);
+    const existing = (S.transferLinks || []).find((link) => link.id === id);
+    if (existing && existing.style === style) {
+        S.transferFrom = null;
+        syncEditUi();
+        setStatus('These stop groups already have this transfer link.');
+        return;
+    }
+    pushEditHistory();
+    S.transferLinks = sanitizeTransferLinks([
+        ...(S.transferLinks || []).filter((link) => link.id !== id),
+        { id, from, to, style },
+    ]);
+    S.transferFrom = null;
+    saveCurrentEdits();
+    renderEditorCanvas();
+    const label = style === 'dotted' ? 'Dotted walking link' : 'Capsule connector';
+    setStatus(`${label}: ${markerDisplayName(root, from) || from} ↔ ${markerDisplayName(root, to) || to}.`);
 }
 
 function updateSelectedEdit(patch, options = {}) {
@@ -3378,7 +3813,7 @@ function resetSelectedEdit() {
     const hasMarkerEdit = !!(S.editedMarkers || {})[key];
     const hasNodeOrder = Array.isArray(S.nodeOrders?.[key]) && S.nodeOrders[key].length > 0;
     const manual = (S.manual && S.manual[key]) || {};
-    const hasLabelEdit = !!(manual.side && manual.side !== 'auto') || manual.rotation != null;
+    const hasLabelEdit = !!(manual.side && manual.side !== 'auto') || manual.rotation != null || manual.labelRotation != null;
     if (!hasMarkerEdit && !hasNodeOrder && !hasLabelEdit) return;
     pushEditHistory();
     if (hasMarkerEdit) delete S.editedMarkers[key];
@@ -3387,6 +3822,7 @@ function resetSelectedEdit() {
         const rest = { ...manual };
         delete rest.side;
         delete rest.rotation;
+        delete rest.labelRotation;
         if (Object.keys(rest).length) S.manual[key] = rest;
         else delete S.manual[key];
     }
@@ -3415,13 +3851,20 @@ function resetAllEdits() {
     }
     const hasOrders = Object.keys(S.nodeOrders || {}).length > 0;
     const hasGeometry = !geometryEditsEmpty(S.geometryEdits);
+    const hasTransfer = (S.transferLinks || []).length > 0;
+    const hasDirectionArrows = (S.directionArrows || []).length > 0;
     pushEditHistory();
     S.editedMarkers = {};
     S.manual = {};
     S.selectedWaypoints = [];
+    S.selectedStopEndpoints = [];
     S.selectedRouteMarker = null;
+    S.transferMode = false;
+    S.transferFrom = null;
     if (hasOrders) { S.nodeOrders = {}; saveNodeOrders(); }
     if (hasGeometry) { S.geometryEdits = emptyGeometryEdits(); S.editorGeometryMeta = null; }
+    if (hasTransfer) S.transferLinks = [];
+    if (hasDirectionArrows) S.directionArrows = [];
     saveCurrentEdits();
     render();
     setStatus('All edits reset.');
@@ -3473,7 +3916,8 @@ function collectEditorChanges() {
         if (!m || typeof m !== 'object' || !Object.keys(m).length) continue;
         const parts = [];
         if (m.side && m.side !== 'auto') parts.push(`side ${m.side}`);
-        if (m.rotation != null) parts.push(`rotation ${m.rotation}°`);
+        if (m.labelRotation != null) parts.push(`label angle ${m.labelRotation}°`);
+        if (m.rotation != null) parts.push(`text rotation ${m.rotation}°`);
         if (m.tag) parts.push(`tag "${m.tag}"`);
         if (m.hiddenLabel) parts.push('hidden');
         if (m.highlight) parts.push('highlight');
@@ -3494,6 +3938,22 @@ function collectEditorChanges() {
     const removed = S.geometryEdits && Array.isArray(S.geometryEdits.removedWaypoints) ? S.geometryEdits.removedWaypoints : [];
     for (const wid of removed) {
         changes.push({ kind: 'removedWp', key: wid, label: `Removed waypoint ${shortId(wid)}`, detail: 'line joined straight' });
+    }
+    for (const link of S.transferLinks || []) {
+        const styleText = link.style === 'dotted' ? 'dotted walking link' : 'capsule connector';
+        changes.push({
+            kind: 'transfer', key: link.id,
+            label: `Transfer link · ${nameOf(link.from)} ↔ ${nameOf(link.to)}`,
+            detail: styleText,
+        });
+    }
+    for (const mark of S.directionArrows || []) {
+        const reverse = mark.direction === 'reverse';
+        changes.push({
+            kind: 'direction', key: mark.id,
+            label: `Direction arrows · ${nameOf(reverse ? mark.to : mark.from)} → ${nameOf(reverse ? mark.from : mark.to)}`,
+            detail: reverse ? 'reverse (line end → start)' : 'forward (line start → end)',
+        });
     }
     return changes;
 }
@@ -3533,6 +3993,10 @@ function revertEditorChange(kind, key) {
         if (S.geometryEdits && Array.isArray(S.geometryEdits.removedWaypoints)) {
             S.geometryEdits.removedWaypoints = S.geometryEdits.removedWaypoints.filter((id) => String(id) !== k);
         }
+    } else if (kind === 'transfer') {
+        S.transferLinks = sanitizeTransferLinks((S.transferLinks || []).filter((link) => link.id !== k));
+    } else if (kind === 'direction') {
+        S.directionArrows = sanitizeDirectionArrows((S.directionArrows || []).filter((mark) => mark.id !== k));
     } else {
         if (S.editHistory && S.editHistory.undo.length) S.editHistory.undo.pop();
         return;
@@ -3542,8 +4006,33 @@ function revertEditorChange(kind, key) {
     setStatus('Change reverted.');
 }
 
+function deleteWaypointsFromSelection() {
+    if (selectedWaypointIds().length) {
+        deleteSelectedWaypoint();
+        return;
+    }
+    deleteWaypointsBetweenSelectedStops();
+}
+
+function deleteWaypointsBetweenSelectedStops() {
+    const stops = selectedStopRangeIds();
+    if (stops.length !== 2) return;
+    const meta = S.editorGeometryMeta;
+    const ids = waypointIdsBetweenStops(meta && meta.edgeMeta, meta && meta.waypointMeta, stops[0], stops[1]);
+    if (!ids.length) {
+        setStatus('No waypoints between these two stops.', true);
+        return;
+    }
+    deleteWaypointIds(ids, { betweenStops: true });
+}
+
 function deleteSelectedWaypoint() {
     const ids = selectedWaypointIds();
+    if (!ids.length) return;
+    deleteWaypointIds(ids, { betweenStops: false });
+}
+
+function deleteWaypointIds(ids, options = {}) {
     if (!ids.length) return;
     const metaAll = S.editorGeometryMeta && S.editorGeometryMeta.waypointMeta ? S.editorGeometryMeta.waypointMeta : null;
     if (!metaAll) { setStatus('This waypoint cannot be deleted here.', true); return; }
@@ -3587,8 +4076,13 @@ function deleteSelectedWaypoint() {
     saveCurrentEdits();
     S.selectedStop = null;
     S.selectedWaypoints = [];
+    S.selectedStopEndpoints = [];
     renderEditorCanvas();
-    setStatus(ids.length > 1 ? `${ids.length} waypoints deleted.` : 'Waypoint deleted.');
+    if (options.betweenStops) {
+        setStatus(`${ids.length} waypoint${ids.length === 1 ? '' : 's'} deleted between the two stops.`);
+    } else {
+        setStatus(ids.length > 1 ? `${ids.length} waypoints deleted.` : 'Waypoint deleted.');
+    }
 }
 
 function editorPolylinePoints(el) {
@@ -3635,11 +4129,52 @@ function applyEditorView() {
     svg.setAttribute('viewBox', `${S.editorView.x} ${S.editorView.y} ${S.editorView.w} ${S.editorView.h}`);
 }
 
+function applyOctilinearGeometry({ history = true, render = true } = {}) {
+    const root = document.querySelector('#schemeEditCanvas svg');
+    if (!root) return '';
+    const plan = editorOctilinearPlan(root, { anchorKey: S.anchorStopId });
+    if (!plan) return '';
+    const hasEdges = !!(plan.edges && plan.edges.length);
+    const changed = new Set(plan.changedKeys || []);
+    if (!hasEdges || !changed.size) {
+        const note = hasEdges ? 'Lines are already octilinear.' : 'No connected lines to rebuild.';
+        if (render) setStatus(note);
+        return note;
+    }
+    if (history) pushEditHistory();
+    if (!S.editedMarkers || typeof S.editedMarkers !== 'object') S.editedMarkers = {};
+    for (const node of plan.nodes) {
+        if (!changed.has(node.key)) continue;
+        const target = plan.positions[node.key];
+        if (!target) continue;
+        const cur = { ...(S.editedMarkers[node.key] || {}) };
+        const dx = Math.round((target.x - node.base.x) * 100) / 100;
+        const dy = Math.round((target.y - node.base.y) * 100) / 100;
+        if (Math.abs(dx) < 0.01) delete cur.dx; else cur.dx = dx;
+        if (Math.abs(dy) < 0.01) delete cur.dy; else cur.dy = dy;
+        if (Object.keys(cur).length) S.editedMarkers[node.key] = cur;
+        else delete S.editedMarkers[node.key];
+    }
+    if (render) {
+        saveCurrentEdits();
+        renderEditorCanvas();
+    }
+    const dev = Number.isFinite(plan.maxDeviationAfter) ? plan.maxDeviationAfter : 0;
+    const moved = changed.size;
+    const note = dev > 0.05
+        ? `Octilinear rebuild moved ${moved} stop group${moved === 1 ? '' : 's'}, but some lines still deviate by up to ${dev.toFixed(1)}°.`
+        : `Rebuilt ${moved} stop group${moved === 1 ? '' : 's'} to octilinear lines.`;
+    if (render) setStatus(note, dev > 0.05);
+    return note;
+}
+
 function finishEditorCanvas(root, bounds) {
     S.editorBounds = bounds;
     if (!S.editorView) S.editorView = { x: 0, y: 0, w: bounds.width, h: bounds.height };
     applyEditorView();
     applyEditsToSvg(root, S.editedMarkers || {});
+    renderTransferLinks(root, S.transferLinks || []);
+    renderDirectionArrows(root, S.directionArrows || []);
     setSelectedMarker(root, S.selectedStop);
     paintWaypointMultiSelection(root);
     setAnchorMarker(root, S.anchorStopId);
@@ -3714,10 +4249,17 @@ function syncEditUi() {
     }
     const deleteWpBtn = document.getElementById('schemeDeleteWaypointBtn');
     const selectedWps = selectedWaypointIds();
+    const rangeStops = selectedStopRangeIds();
     if (deleteWpBtn) {
-        deleteWpBtn.style.display = selectedWps.length ? '' : 'none';
-        deleteWpBtn.disabled = !selectedWps.length;
-        deleteWpBtn.textContent = selectedWps.length > 1 ? `Delete ${selectedWps.length} waypoints` : 'Delete waypoint';
+        const between = !selectedWps.length && rangeStops.length === 2;
+        deleteWpBtn.style.display = selectedWps.length || between ? '' : 'none';
+        deleteWpBtn.disabled = !selectedWps.length && !between;
+        deleteWpBtn.textContent = selectedWps.length > 1
+            ? `Delete ${selectedWps.length} waypoints`
+            : between ? 'Delete waypoints between stops' : 'Delete waypoint';
+        deleteWpBtn.title = between
+            ? 'Delete all waypoints on the line between the two selected stop markers'
+            : 'Delete selected waypoint(s) and keep the lines on the remaining stops and waypoints';
     }
     const addModeEl = document.getElementById('schemeWaypointAddMode');
     if (addModeEl) addModeEl.checked = !!S.waypointAddMode;
@@ -3725,15 +4267,66 @@ function syncEditUi() {
     if (segModeEl) segModeEl.checked = !!S.segmentMoveMode;
     const reorderEl = document.getElementById('schemeReorderMode');
     if (reorderEl) reorderEl.checked = !!S.reorderMarkersMode;
+    const octiModeEl = document.getElementById('schemeOctilinearMode');
+    if (octiModeEl) octiModeEl.checked = !!S.octilinearMode;
+    const transferModeEl = document.getElementById('schemeTransferMode');
+    if (transferModeEl) transferModeEl.checked = !!S.transferMode;
+    const transferStyleEl = document.getElementById('schemeTransferStyle');
+    if (transferStyleEl) transferStyleEl.value = S.transferStyle === 'dotted' ? 'dotted' : 'connector';
+    const transferNoteEl = document.getElementById('schemeTransferNote');
+    if (transferNoteEl) {
+        transferNoteEl.textContent = S.transferMode
+            ? (S.transferFrom ? 'First stop group selected. Click a second stop group to link. Click the same group to clear.' : 'Click a stop group, then a second stop group to link them.')
+            : 'Turn on the mode, pick a link style, then click two stop groups. Links appear in Changes; Revert removes one.';
+    }
+    const directionModeEl = document.getElementById('schemeDirectionArrowMode');
+    if (directionModeEl) directionModeEl.checked = !!S.directionArrowMode;
+    const directionDirEl = document.getElementById('schemeDirectionArrowDir');
+    if (directionDirEl) directionDirEl.value = S.directionArrowDir === 'reverse' ? 'reverse' : 'forward';
+    const directionNoteEl = document.getElementById('schemeDirectionArrowNote');
+    if (directionNoteEl) {
+        directionNoteEl.textContent = S.directionArrowMode
+            ? `Click a line segment to ${S.directionArrowDir === 'reverse' ? 'show arrows from line end to start' : 'show arrows from line start to end'}. Click it again to remove the arrows.`
+            : 'Turn on the mode, pick a direction, then click a line segment. Grey triangles show the direction. Click the same segment again with the same direction to remove it.';
+    }
+    const angleModeEl = document.getElementById('schemeAngleAlignMode');
+    if (angleModeEl) angleModeEl.checked = !!S.angleAlignMode;
+    const angleNoteEl = document.getElementById('schemeAngleAlignNote');
+    if (angleNoteEl) {
+        if (!S.angleAlignMode) {
+            angleNoteEl.textContent = 'Turn on the mode, click an example line segment, then drag a stop or waypoint. The dragged line snaps to 0°, 45°, 90° or 135° from the example line. Hold Alt to skip snapping.';
+        } else if (!S.angleRef) {
+            angleNoteEl.textContent = 'Click an example line segment on the canvas.';
+        } else {
+            const deg = Number.isFinite(Number(S.angleRef.angleDeg)) ? Number(S.angleRef.angleDeg) : 0;
+            angleNoteEl.textContent = `Example line: ${deg.toFixed(1)}° from horizontal. Drag a stop or waypoint; its line snaps to 0°, 45°, 90° or 135° from it.`;
+        }
+    }
     const editorCanvasEl = document.getElementById('schemeEditCanvas');
     if (editorCanvasEl) {
         editorCanvasEl.classList.toggle('is-adding-waypoints', !!S.waypointAddMode);
         editorCanvasEl.classList.toggle('is-moving-segments', !!S.segmentMoveMode);
         editorCanvasEl.classList.toggle('is-reordering-markers', !!S.reorderMarkersMode);
+        editorCanvasEl.classList.toggle('is-adding-transfer-links', !!S.transferMode);
+        editorCanvasEl.classList.toggle('is-angle-aligning', !!S.angleAlignMode);
+        editorCanvasEl.classList.toggle('is-direction-arrows', !!S.directionArrowMode);
+    }
+    if (root && typeof root.querySelectorAll === 'function') {
+        const refId = S.angleAlignMode && S.angleRef ? String(S.angleRef.edgeId || '') : '';
+        for (const edgeEl of root.querySelectorAll('polyline.metro-edge')) {
+            const match = !!refId && String(edgeEl.getAttribute('data-edge-id') || '') === refId;
+            edgeEl.classList.toggle('angle-reference-edge', match);
+        }
     }
     renderChangesList();
     paintWaypointMultiSelection(root);
     paintSelectedRouteMarker(root);
+    if (root && typeof root.querySelectorAll === 'function') {
+        for (const el of root.querySelectorAll('.scheme-stop, .metro-stop')) {
+            const k = el.getAttribute('data-node-key') || el.getAttribute('data-stop-id') || '';
+            el.classList.toggle('edit-transfer-from', !!S.transferFrom && String(k) === String(S.transferFrom));
+        }
+    }
     const guidesToggle = document.getElementById('schemeShowGuides');
     if (guidesToggle) guidesToggle.checked = S.showGuides !== false;
     const alignToggle = document.getElementById('schemeAlignEnabled');
@@ -3817,6 +4410,20 @@ function syncEditUi() {
     if (labelSideEl) {
         labelSideEl.value = ['right', 'left', 'above', 'below'].includes(manual.side) ? manual.side : 'auto';
     }
+    const manualLabelAngle = manual.labelRotation != null && Number.isFinite(Number(manual.labelRotation)) ? ((Math.round(Number(manual.labelRotation) / 15) * 15) % 360 + 360) % 360 : null;
+    const labelAngleValue = manualLabelAngle != null ? manualLabelAngle : 0;
+    const labelAngleSlider = document.getElementById('editorLabelAngle');
+    const labelAngleAuto = document.getElementById('editorLabelAngleAuto');
+    const labelAngleVal = document.getElementById('editorLabelAngleVal');
+    const labelAngleNote = document.getElementById('editorLabelAngleNote');
+    if (labelAngleSlider) labelAngleSlider.value = String(labelAngleValue);
+    if (labelAngleAuto) labelAngleAuto.checked = manualLabelAngle == null;
+    if (labelAngleVal) labelAngleVal.textContent = manualLabelAngle == null ? 'auto' : `${labelAngleValue}°`;
+    if (labelAngleNote) {
+        labelAngleNote.textContent = manualLabelAngle == null
+            ? 'Uses label position (auto or chosen side).'
+            : `Custom ${labelAngleValue}° around marker · 0° right, 90° below.`;
+    }
     const manualLabelRot = manual.rotation != null && Number.isFinite(Number(manual.rotation)) ? Number(manual.rotation) : null;
     const labelRotValue = manualLabelRot != null ? manualLabelRot : globalRot;
     const labelSlider = document.getElementById('editorLabelRotation');
@@ -3829,7 +4436,7 @@ function syncEditUi() {
     if (labelNote) {
         labelNote.textContent = manualLabelRot == null
             ? `Using global ${globalRot}°`
-            : `Custom ${labelRotValue}° · global ${globalRot}°`;
+            : `Custom text ${labelRotValue}° · global ${globalRot}°`;
     }
     const labelDx = Math.round(Number(edit && edit.labelDx) || 0);
     const labelDy = Math.round(Number(edit && edit.labelDy) || 0);
@@ -3843,7 +4450,7 @@ function syncEditUi() {
     if (labelDyVal) labelDyVal.textContent = `${labelDy} px`;
     const offsetEl = document.getElementById('schemeEditOffsetText');
     if (offsetEl) offsetEl.textContent = 'Offset: ' + Math.round(Number(edit && edit.dx) || 0) + ', ' + Math.round(Number(edit && edit.dy) || 0) + ' px';
-    const hasLabelReset = !!(manual.side && manual.side !== 'auto') || manual.rotation != null;
+    const hasLabelReset = !!(manual.side && manual.side !== 'auto') || manual.rotation != null || manual.labelRotation != null;
     const hasNodeOrder = Array.isArray(S.nodeOrders?.[key]) && S.nodeOrders[key].length > 0;
     if (resetStopBtn) resetStopBtn.disabled = !((edit && Object.keys(edit).length) || hasLabelReset || hasNodeOrder);
     if (resetMarkersBtn) resetMarkersBtn.disabled = !(edit && edit.markerSlots && Object.keys(edit.markerSlots).length);
@@ -4234,15 +4841,15 @@ function controlsHtml() {
 
       <div id="schemeLineStylesRow" class="scheme-field" style="display:none;">
         <span class="scheme-field-label">Line style settings</span>
-        <label style="display:flex; flex-direction:column; gap:4px;">Outline width (px): <span id="schemeOutlineWidthVal">${S.outlineWidth} px</span>
-          <input type="range" id="schemeOutlineWidth" min="0.5" max="3" step="0.5" value="${S.outlineWidth}" aria-label="Outline width"></label>
-        <label style="display:flex; flex-direction:column; gap:4px;">Stop marker outline (px, max 1): <span id="schemeMarkerOutlineWidthVal">${S.markerOutlineWidth} px</span>
-          <input type="range" id="schemeMarkerOutlineWidth" min="0.2" max="1" step="0.1" value="${S.markerOutlineWidth}" aria-label="Stop marker outline width"></label>
-        <label style="display:flex; flex-direction:column; gap:4px;">Dash length (px): <span id="schemeDashLengthVal">${S.dashLength} px</span>
-          <input type="range" id="schemeDashLength" min="2" max="24" step="1" value="${S.dashLength}" aria-label="Dash length"></label>
-        <label style="display:flex; flex-direction:column; gap:4px;">Dash gap (px): <span id="schemeDashGapVal">${S.dashGap} px</span>
-          <input type="range" id="schemeDashGap" min="2" max="24" step="1" value="${S.dashGap}" aria-label="Dash gap"></label>
-        <div class="scheme-note">Set each route's style in the route list: Full color, Dashed, or Outline (colored border, white inside). Turn on Per segment to style one segment differently. Outline style also makes that route's stop markers white with a colored outline.</div>
+        <label style="display:flex; flex-direction:column; gap:4px;">Outline / halo width (px): <span id="schemeOutlineWidthVal" data-line-style-val="outlineWidth">${S.outlineWidth} px</span>
+          <input type="range" id="schemeOutlineWidth" data-line-style-option="outlineWidth" min="0.5" max="3" step="0.5" value="${S.outlineWidth}" aria-label="Outline width"></label>
+        <label style="display:flex; flex-direction:column; gap:4px;">Stop marker outline (px, max 1): <span id="schemeMarkerOutlineWidthVal" data-line-style-val="markerOutlineWidth">${S.markerOutlineWidth} px</span>
+          <input type="range" id="schemeMarkerOutlineWidth" data-line-style-option="markerOutlineWidth" min="0.2" max="1" step="0.1" value="${S.markerOutlineWidth}" aria-label="Stop marker outline width"></label>
+        <label style="display:flex; flex-direction:column; gap:4px;">Dash length (px): <span id="schemeDashLengthVal" data-line-style-val="dashLength">${S.dashLength} px</span>
+          <input type="range" id="schemeDashLength" data-line-style-option="dashLength" min="2" max="24" step="1" value="${S.dashLength}" aria-label="Dash length"></label>
+        <label style="display:flex; flex-direction:column; gap:4px;">Dash gap (px): <span id="schemeDashGapVal" data-line-style-val="dashGap">${S.dashGap} px</span>
+          <input type="range" id="schemeDashGap" data-line-style-option="dashGap" min="2" max="24" step="1" value="${S.dashGap}" aria-label="Dash gap"></label>
+        <div class="scheme-note">Set each route's style in the route list: Full color, Dashed, Outline (colored border, white inside), Track (colored border, white inside, colored center dashes), or Halo (translucent same-color halo around a solid same-color casing). Turn on Per segment to style one segment differently. Outline and Track also make that route's stop markers white with a colored outline.</div>
       </div>
 
       <div id="schemeLayoutOptionsRow" class="scheme-field" style="display:none;">
@@ -4323,9 +4930,9 @@ function controlsHtml() {
 
       <label><input type="checkbox" id="schemeBold"> Bold</label>
 
-      <div class="scheme-field"><span class="scheme-field-label">Label rotation: <span id="schemeLabelRotationVal">${S.labelRotation}°</span></span>
+      <div class="scheme-field"><span class="scheme-field-label">Text rotation inside labels: <span id="schemeLabelRotationVal">${S.labelRotation}°</span></span>
 
-        <input type="range" id="schemeLabelRotation" min="0" max="345" step="15" value="${S.labelRotation}" aria-label="Label rotation"></div>
+        <input type="range" id="schemeLabelRotation" min="0" max="345" step="15" value="${S.labelRotation}" aria-label="Text rotation inside labels"></div>
 
       <span id="schemeParenRow"><label><input type="checkbox" id="schemeStripParen"> Remove parenthetical text from stop names</label></span>
 
@@ -4420,11 +5027,15 @@ function segmentsForRoute(key) {
     return out;
 }
 
-function routeRowHtml(r, destByKey) {
+const LINE_STYLE_LABELS = { full: 'Full color', dashed: 'Dashed', outline: 'Outline', track: 'Track', halo: 'Halo' };
+
+function routeStyleControlHtml(r) {
     const routeStyle = S.routeStyles && S.routeStyles[r.key] ? S.routeStyles[r.key] : 'full';
     const perSegment = !!(S.perSegment && S.perSegment[r.key]);
     const segMap = (S.segmentStyles && S.segmentStyles[r.key]) || {};
     const opt = (value, label, current) => `<option value="${value}"${current === value ? ' selected' : ''}>${label}</option>`;
+    const styleOpts = (current) => LINE_STYLES.map((value) => opt(value, LINE_STYLE_LABELS[value] || value, current)).join('');
+    const segmentStyleOpts = (current) => opt('', 'Route style', current) + styleOpts(current);
     const segments = perSegment ? segmentsForRoute(r.key) : [];
     const segmentHtml = perSegment ? `<div class="scheme-route-segments">${
         segments.length
@@ -4434,24 +5045,35 @@ function routeRowHtml(r, destByKey) {
                 return `<div class="scheme-segment-row">`
                     + `<span class="scheme-segment-name" title="${esc(title)}">${esc(title)}</span>`
                     + `<select data-scheme-segment-style="${esc(r.key)}" data-segment-id="${esc(seg.id)}" aria-label="Segment style ${esc(title)}">`
-                    + opt('', 'Route style', current)
-                    + opt('full', 'Full color', current)
-                    + opt('dashed', 'Dashed', current)
-                    + opt('outline', 'Outline', current)
+                    + segmentStyleOpts(current)
                     + `</select></div>`;
             }).join('')
             : '<div class="scheme-note">No segments loaded yet. They appear after the scheme builds.</div>'
     }</div>` : '';
     return `
+        <select class="scheme-route-style-select" data-scheme-style="${esc(r.key)}" title="Line style for ${esc(r.name)}" aria-label="Line style for ${esc(r.name)}">
+          ${styleOpts(routeStyle)}
+        </select>
+        <label class="scheme-route-per-segment" title="Apply line styles to individual segments"><input type="checkbox" data-scheme-per-segment="${esc(r.key)}"${perSegment ? ' checked' : ''}> Per segment</label>
+        ${segmentHtml}`;
+}
+
+function editorLineStyleRowsHtml() {
+    const rows = allRouteRows();
+    const active = S.mode === 'thermometer'
+        ? rows.filter((r) => r.key === S.thermoKey)
+        : rows.filter((r) => S.checked.has(r.key));
+    if (!active.length) return '<div class="scheme-note">No routes in this scheme yet.</div>';
+    return active.map((r) => `<div class="scheme-route-row"><span class="scheme-route-name"><b>${esc(r.op)} · ${esc(r.name)}</b></span>${routeStyleControlHtml(r)}</div>`).join('');
+}
+
+function routeRowHtml(r, destByKey) {
+    return `
       <div class="scheme-route-row">
         <label class="scheme-route-name"><input type="checkbox" data-scheme-route="${esc(r.key)}"${S.checked.has(r.key) ? ' checked' : ''}> ${esc(r.op)} · <b>${esc(r.name)}</b></label>
         ${destByKey[r.key] ? `<span class="scheme-dest">→ ${esc(destByKey[r.key])}</span>` : ''}
         <input type="color" data-scheme-color="${esc(r.key)}" value="#${esc(String(r.color).replace(/^#/, ''))}" aria-label="Route colour ${esc(r.name)}">
-        <select class="scheme-route-style-select" data-scheme-style="${esc(r.key)}" title="Line style for ${esc(r.name)}" aria-label="Line style for ${esc(r.name)}">
-          ${opt('full', 'Full color', routeStyle)}${opt('dashed', 'Dashed', routeStyle)}${opt('outline', 'Outline', routeStyle)}
-        </select>
-        <label class="scheme-route-per-segment" title="Apply line styles to individual segments"><input type="checkbox" data-scheme-per-segment="${esc(r.key)}"${perSegment ? ' checked' : ''}> Per segment</label>
-        ${segmentHtml}
+        ${routeStyleControlHtml(r)}
       </div>`;
 }
 
@@ -4492,6 +5114,10 @@ function renderRouteChecklists() {
         el.innerHTML = html;
 
     }
+
+    const editorList = document.getElementById('schemeEditorLineStyleList');
+    if (editorList) editorList.innerHTML = editorLineStyleRowsHtml();
+    syncLineStyleLabels();
 
 }
 
