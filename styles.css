@@ -73,7 +73,18 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helve
 .scheme-edit-canvas svg { cursor: grab; }
 .scheme-edit-canvas.is-adding-waypoints svg { cursor: crosshair; }
 .scheme-edit-canvas.is-adding-waypoints .metro-edge { cursor: crosshair; }
+.scheme-edit-canvas.is-moving-segments svg { cursor: default; }
+.scheme-edit-canvas.is-moving-segments .metro-edge { cursor: move; }
 .scheme-edit-canvas .scheme-stop, .scheme-edit-canvas .metro-stop { cursor: move; }
+.scheme-edit-canvas.is-reordering-markers .metro-stop [data-route-id] { cursor: grab; }
+.scheme-edit-canvas.is-reordering-markers .metro-stop [data-route-id]:active { cursor: grabbing; }
+.scheme-preview .edit-multi-selected { filter: drop-shadow(0 0 4px #7048e8) drop-shadow(0 0 1px #7048e8); }
+.scheme-changes-list { display: flex; flex-direction: column; gap: 4px; max-height: 190px; overflow: auto; }
+.scheme-change-row { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border: 1px solid #dee2e6; border-radius: 5px; background: #fff; }
+.scheme-change-text { flex: 1 1 auto; min-width: 0; font-size: 11.5px; line-height: 1.3; color: #343a40; }
+.scheme-change-text b { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scheme-change-text span { color: #868e96; font-size: 11px; }
+.scheme-change-row .scenario-btn { padding: 3px 6px; font-size: 10.5px; }
 .scheme-edit-canvas .metro-stop.edit-selected [data-route-id] { cursor: grab; }
 .scheme-edit-canvas .metro-stop.edit-selected [data-route-id]:active { cursor: grabbing; }
 @media (max-width: 860px) { .schemes-subview-shell { height: auto; min-height: 100%; } .schemes-subview-shell > .subview-panel { flex: 0 0 auto; } .scheme-editor-layout { flex-direction: column; } .scheme-editor-controls { flex: 0 0 auto; width: auto; } .scheme-editor-stage { min-height: 360px; } .scheme-edit-canvas { min-height: 360px; } }

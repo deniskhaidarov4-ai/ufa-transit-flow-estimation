@@ -872,7 +872,7 @@ export function renderMetro(container, geojson, options = {}) {
   });
 
   container.appendChild(root);
-  return { root, svg, tooltip, width, height };
+  return { root, svg, tooltip, width, height, project };
 }
 
 function stopLabel(points, id) {

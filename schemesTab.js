@@ -47,7 +47,7 @@ import {
     applyEditsToSvg, shiftStopLive, setSelectedMarker, setAnchorMarker, markerPositions,
     markerBaseCenter, markerIsMetro, markerIsWaypoint, markerDisplayName, snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits,
     installEditorGrid, captureDragGuides, clearDragGuides, stopsBetweenMarkers,
-    moveMarkerSlot, metroMarkerLayout,
+    moveMarkerSlot, metroMarkerLayout, markerCurrentPositions,
 } from './schemeEditor.js';
 import {
     buildChainGraph, findChainPath, defaultChainBorders, chainKeyOf, chainRoutes,
@@ -56,7 +56,8 @@ import {
 } from './routeOrder.js';
 import {
     emptyGeometryEdits, geometryEditsEmpty, sanitizeGeometryEdits, buildEditorGeometry,
-    addGeometryWaypoint, deleteGeometryVertex, canRemoveWaypoint,
+    addGeometryWaypoint, deleteGeometryVertex, canRemoveWaypoint, snapGeometryPoint,
+    beginGeometryEdgeMove, updateGeometryEdgeMove, routeConnectivityIssues, pruneGeometryEdits,
 } from './schemeGeometry.js';
 
 
@@ -121,7 +122,11 @@ const S = {
 
     geometryEdits: emptyGeometryEdits(),
     editorGeometryMeta: null,
+    editorProject: null,
     waypointAddMode: false,
+    segmentMoveMode: false,
+    reorderMarkersMode: false,
+    selectedWaypoints: [],
 
     editSchemeKey: null,
 
@@ -1174,10 +1179,18 @@ function syncVisibility() {
 
     show('schemeEditorWaypointRow', mode === 'metro', false);
 
-    if (mode !== 'metro' && S.waypointAddMode) S.waypointAddMode = false;
+    if (mode !== 'metro') {
+        S.waypointAddMode = false;
+        S.segmentMoveMode = false;
+        S.reorderMarkersMode = false;
+    }
 
     const wpModeEl = document.getElementById('schemeWaypointAddMode');
     if (wpModeEl) wpModeEl.checked = !!S.waypointAddMode;
+    const segModeEl = document.getElementById('schemeSegmentMoveMode');
+    if (segModeEl) segModeEl.checked = !!S.segmentMoveMode;
+    const reorderModeEl = document.getElementById('schemeReorderMode');
+    if (reorderModeEl) reorderModeEl.checked = !!S.reorderMarkersMode;
 
     show('schemeSheetRow', mode === 'geographic' || mode === 'metro', false);
 
@@ -1598,12 +1611,19 @@ function wireEvents() {
     const editorControls = document.getElementById('schemeEditorControls');
     let markerRotationPushed = false;
     let labelRotationPushed = false;
+    let labelDxPushed = false;
+    let labelDyPushed = false;
 
     const stopList = document.getElementById('schemeStopList');
 
     editorControls?.addEventListener('click', (e) => {
 
         const t = e.target;
+        const revertBtn = t.closest?.('[data-revert-kind]');
+        if (revertBtn) {
+            revertEditorChange(revertBtn.getAttribute('data-revert-kind'), revertBtn.getAttribute('data-revert-key'));
+            return;
+        }
 
         if (t.id === 'schemeUndoBtn') { undoEdit(); }
 
@@ -1665,8 +1685,20 @@ function wireEvents() {
 
         else if (t.id === 'schemeWaypointAddMode') {
             S.waypointAddMode = !!t.checked;
+            if (S.waypointAddMode) S.segmentMoveMode = false;
             syncEditUi();
             setStatus(S.waypointAddMode ? 'Waypoint addition mode. Click a line segment to add a waypoint.' : '');
+        }
+        else if (t.id === 'schemeSegmentMoveMode') {
+            S.segmentMoveMode = !!t.checked;
+            if (S.segmentMoveMode) S.waypointAddMode = false;
+            syncEditUi();
+            setStatus(S.segmentMoveMode ? 'Move segment mode. Drag a line to move all its waypoints together.' : '');
+        }
+        else if (t.id === 'schemeReorderMode') {
+            S.reorderMarkersMode = !!t.checked;
+            syncEditUi();
+            setStatus(S.reorderMarkersMode ? 'Reorder markers mode. Drag one route marker between slots in a stop group.' : '');
         }
 
         else if (t.id === 'schemeShowGuides') {
@@ -1693,15 +1725,34 @@ function wireEvents() {
     editorControls?.addEventListener('pointerdown', (e) => {
         if (e.target?.id === 'markerRotationSlider') markerRotationPushed = false;
         if (e.target?.id === 'editorLabelRotation') labelRotationPushed = false;
+        if (e.target?.id === 'editorLabelDx') labelDxPushed = false;
+        if (e.target?.id === 'editorLabelDy') labelDyPushed = false;
     });
 
     editorControls?.addEventListener('keydown', (e) => {
         if (e.target?.id === 'markerRotationSlider' && !e.repeat) markerRotationPushed = false;
         if (e.target?.id === 'editorLabelRotation' && !e.repeat) labelRotationPushed = false;
+        if (e.target?.id === 'editorLabelDx' && !e.repeat) labelDxPushed = false;
+        if (e.target?.id === 'editorLabelDy' && !e.repeat) labelDyPushed = false;
     });
 
     editorControls?.addEventListener('input', (e) => {
         const t = e.target;
+        if (t?.id === 'editorLabelDx' || t?.id === 'editorLabelDy') {
+            const key = S.selectedStop;
+            if (!key) return;
+            const isX = t.id === 'editorLabelDx';
+            const value = Number(t.value) || 0;
+            const valEl = document.getElementById(isX ? 'editorLabelDxVal' : 'editorLabelDyVal');
+            if (valEl) valEl.textContent = `${value} px`;
+            const cur = (S.editedMarkers || {})[key] || {};
+            const labelDx = isX ? (value ? value : null) : (cur.labelDx != null ? cur.labelDx : null);
+            const labelDy = isX ? (cur.labelDy != null ? cur.labelDy : null) : (value ? value : null);
+            if (isX) { if (!labelDxPushed) { pushEditHistory(); labelDxPushed = true; } }
+            else if (!labelDyPushed) { pushEditHistory(); labelDyPushed = true; }
+            updateSelectedEdit({ labelDx, labelDy }, { history: false });
+            return;
+        }
         if (t?.id === 'editorLabelRotation') {
             const key = S.selectedStop;
             if (!key) return;
@@ -2182,6 +2233,7 @@ function wireEvents() {
     if (editorCanvas) {
         let stopDrag = null;
         let markerDrag = null;
+        let segmentDrag = null;
         const editorSvg = () => editorCanvas.querySelector('svg');
 
         // Waypoint addition mode: capture a click on a line segment before the
@@ -2209,8 +2261,40 @@ function wireEvents() {
             }
             saveCurrentEdits();
             S.selectedStop = id;
+            S.selectedWaypoints = [id];
             renderEditorCanvas();
             setStatus('Waypoint added. Drag it to bend the lines; use Delete waypoint to remove it.');
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        }, true);
+
+        // Move segment mode: drag any line segment to move all interior
+        // waypoints of its edge together, or to bend a straight edge.
+        editorCanvas.addEventListener('pointerdown', (e) => {
+            if (!S.segmentMoveMode || e.button !== 0) return;
+            if (e.target?.closest?.('.scheme-stop, .metro-stop')) return;
+            const p = svgPointFromEvent(editorCanvas, e);
+            if (!p) return;
+            const hit = editorFindEdgeAt(editorCanvas, e, p);
+            if (!hit || !hit.el) return;
+            const edgeId = hit.el.getAttribute('data-edge-id') || '';
+            const meta = S.editorGeometryMeta && S.editorGeometryMeta.segmentMeta ? S.editorGeometryMeta.segmentMeta[edgeId] : null;
+            const edgeMeta = meta && S.editorGeometryMeta.edgeMeta ? S.editorGeometryMeta.edgeMeta[meta.baseEdgeId] : null;
+            if (!meta || !edgeMeta) return;
+            const u = hit.nearest ? hit.nearest.t : 0;
+            const a = meta.coords[0], b = meta.coords[1];
+            const grab = [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u];
+            segmentDrag = {
+                pointerId: e.pointerId,
+                baseEdgeId: meta.baseEdgeId,
+                edgeMeta,
+                grab,
+                start: p,
+                snapshot: null,
+                moved: false,
+                historyPushed: false,
+            };
+            try { editorCanvas.setPointerCapture?.(e.pointerId); } catch (err) { /* synthetic / unavailable */ }
             e.preventDefault();
             e.stopImmediatePropagation();
         }, true);
@@ -2226,6 +2310,22 @@ function wireEvents() {
             if (!el || !key || !editorCanvas.contains(el)) return;
             const p = svgPointFromEvent(editorCanvas, e);
             if (!p) return;
+            const rootNow = editorSvg();
+            // Shift+click waypoints selects several for one delete action.
+            if (e.shiftKey && rootNow && markerIsWaypoint(rootNow, key)) {
+                const list = Array.isArray(S.selectedWaypoints) ? [...S.selectedWaypoints] : [];
+                const at = list.indexOf(key);
+                if (at >= 0) list.splice(at, 1); else list.push(key);
+                S.selectedWaypoints = list;
+                S.selectedStop = list.length ? list[list.length - 1] : null;
+                setSelectedMarker(rootNow, S.selectedStop);
+                paintWaypointMultiSelection(rootNow);
+                syncEditUi();
+                setStatus(list.length ? `${list.length} waypoint${list.length === 1 ? '' : 's'} selected. Use Delete waypoint to remove them.` : '');
+                e.preventDefault();
+                e.stopPropagation();
+                return;
+            }
             // Ctrl+click (or Cmd+click) sets/clears the persistent anchor stop.
             if (e.ctrlKey || e.metaKey) {
                 setSchemeAnchor(S.anchorStopId === key ? null : key);
@@ -2236,7 +2336,8 @@ function wireEvents() {
             // In an already selected stop group, dragging one route marker
             // moves that marker between slots; the capsule body still moves the stop.
             const markerShape = e.target.closest?.('.metro-stop-dot, .metro-stop-triangle, .metro-stop-square, .metro-stop-small-shape');
-            if (S.selectedStop === key && markerShape && el.contains(markerShape)) {
+            if (S.reorderMarkersMode && markerShape && el.contains(markerShape)) {
+                if (S.selectedStop !== key) selectSchemeStop(key);
                 const routeId = markerShape.getAttribute('data-route-id') || '';
                 const layout = routeId ? metroMarkerLayout(el) : null;
                 const slot = layout && layout.slots ? layout.slots[routeId] : null;
@@ -2283,9 +2384,19 @@ function wireEvents() {
             }
             const draggedBase = (positions.find((m) => m.key === key) || {}).base || markerBaseCenter(el);
             const draggedPrev = (S.editedMarkers || {})[key] || {};
+            const isWaypointDrag = markerIsWaypoint(root, key);
+            const snapPoints = isWaypointDrag ? markerCurrentPositions(root, key).map((m) => ({ x: m.x, y: m.y })) : [];
+            const snapSegments = isWaypointDrag
+                ? [...root.querySelectorAll('polyline.metro-edge')]
+                    .filter((edgeEl) => edgeEl.getAttribute('data-from') !== key && edgeEl.getAttribute('data-to') !== key)
+                    .map((edgeEl) => editorPolylinePoints(edgeEl))
+                    .filter((pts) => pts.length >= 2)
+                    .map((pts) => pts.map((q) => ({ x: q.x, y: q.y })))
+                : [];
             stopDrag = {
                 pointerId: e.pointerId,
                 key, el, base: draggedBase, start: p,
+                isWaypoint: isWaypointDrag, snapPoints, snapSegments,
                 group: groupKeys.map((m) => {
                     const cur = (S.editedMarkers || {})[m.key] || {};
                     return { key: m.key, prevDx: Number(cur.dx) || 0, prevDy: Number(cur.dy) || 0 };
@@ -2299,6 +2410,54 @@ function wireEvents() {
         });
 
         editorCanvas.addEventListener('pointermove', (e) => {
+            if (segmentDrag && e.pointerId === segmentDrag.pointerId) {
+                const p = svgPointFromEvent(editorCanvas, e);
+                if (!p) return;
+                const rawDx = p.x - segmentDrag.start.x;
+                const rawDy = p.y - segmentDrag.start.y;
+                if (!segmentDrag.moved && Math.hypot(rawDx, rawDy) <= 2) return;
+                segmentDrag.moved = true;
+                let dx = rawDx;
+                let dy = rawDy;
+                if (!e.altKey) {
+                    dx = Math.round(rawDx / 8) * 8;
+                    dy = Math.round(rawDy / 8) * 8;
+                }
+                if (!segmentDrag.snapshot && dx === 0 && dy === 0) {
+                    e.preventDefault();
+                    return;
+                }
+                if (!segmentDrag.snapshot) {
+                    if (!segmentDrag.historyPushed) {
+                        pushEditHistory();
+                        segmentDrag.historyPushed = true;
+                    }
+                    const bendId = `gw:seg:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 7)}`;
+                    segmentDrag.snapshot = beginGeometryEdgeMove(S.geometryEdits, segmentDrag.edgeMeta, segmentDrag.baseEdgeId, segmentDrag.grab, bendId);
+                    if (!segmentDrag.snapshot) {
+                        if (S.editHistory && S.editHistory.undo.length) S.editHistory.undo.pop();
+                        segmentDrag.historyPushed = false;
+                        return;
+                    }
+                }
+                let geoDx = dx;
+                let geoDy = dy;
+                if (typeof S.editorProject === 'function') {
+                    const p0 = S.editorProject(0, 0);
+                    const px = S.editorProject(1, 0);
+                    const py = S.editorProject(0, 1);
+                    const kx = px.x - p0.x;
+                    const ky = py.y - p0.y;
+                    if (Number.isFinite(kx) && kx !== 0) geoDx = dx / kx;
+                    if (Number.isFinite(ky) && ky !== 0) geoDy = dy / ky;
+                }
+                if (updateGeometryEdgeMove(S.geometryEdits, segmentDrag.snapshot, geoDx, geoDy)) {
+                    saveCurrentEdits();
+                    renderEditorCanvas();
+                }
+                e.preventDefault();
+                return;
+            }
             if (markerDrag && e.pointerId === markerDrag.pointerId) {
                 const p = svgPointFromEvent(editorCanvas, e);
                 if (!p) return;
@@ -2333,9 +2492,25 @@ function wireEvents() {
             const pointerDy = p.y - stopDrag.start.y;
             if (Math.hypot(pointerDx, pointerDy) > 2) stopDrag.moved = true;
             if (!stopDrag.moved) return;
-            const snapped = snapMarkerDelta(stopDrag.base.x, stopDrag.base.y, stopDrag.prevDx + pointerDx, stopDrag.prevDy + pointerDy);
-            const moveDx = snapped.dx - stopDrag.prevDx;
-            const moveDy = snapped.dy - stopDrag.prevDy;
+            let targetDx;
+            let targetDy;
+            if (stopDrag.isWaypoint && !e.altKey) {
+                const snappedPoint = snapGeometryPoint(
+                    { x: stopDrag.base.x + stopDrag.prevDx + pointerDx, y: stopDrag.base.y + stopDrag.prevDy + pointerDy },
+                    { gridStep: 8, points: stopDrag.snapPoints, segments: stopDrag.snapSegments, threshold: 12 }
+                );
+                targetDx = snappedPoint.x - stopDrag.base.x;
+                targetDy = snappedPoint.y - stopDrag.base.y;
+            } else if (stopDrag.isWaypoint) {
+                targetDx = stopDrag.prevDx + pointerDx;
+                targetDy = stopDrag.prevDy + pointerDy;
+            } else {
+                const snapped = snapMarkerDelta(stopDrag.base.x, stopDrag.base.y, stopDrag.prevDx + pointerDx, stopDrag.prevDy + pointerDy);
+                targetDx = snapped.dx;
+                targetDy = snapped.dy;
+            }
+            const moveDx = targetDx - stopDrag.prevDx;
+            const moveDy = targetDy - stopDrag.prevDy;
             if (moveDx === stopDrag.moveDx && moveDy === stopDrag.moveDy) return;
             const root = editorSvg();
             if (root) {
@@ -2354,6 +2529,18 @@ function wireEvents() {
         });
 
         editorCanvas.addEventListener('pointerup', (e) => {
+            if (segmentDrag && e.pointerId === segmentDrag.pointerId) {
+                const sd = segmentDrag;
+                segmentDrag = null;
+                if (sd.moved && sd.snapshot) {
+                    const baseGeo = S.editorGeometryMeta && S.editorGeometryMeta.baseGeojson;
+                    S.geometryEdits = pruneGeometryEdits(baseGeo, S.geometryEdits);
+                    saveCurrentEdits();
+                    renderEditorCanvas();
+                    setStatus('Line moved. Use Undo to restore it.');
+                }
+                return;
+            }
             if (markerDrag && e.pointerId === markerDrag.pointerId) {
                 const md = markerDrag;
                 markerDrag = null;
@@ -2383,6 +2570,17 @@ function wireEvents() {
             renderEditorCanvas();
         });
         editorCanvas.addEventListener('pointercancel', (e) => {
+            if (segmentDrag && (e.pointerId === undefined || e.pointerId === segmentDrag.pointerId)) {
+                const sd = segmentDrag;
+                segmentDrag = null;
+                if (sd.historyPushed && S.editHistory && S.editHistory.undo.length) {
+                    const snap = S.editHistory.undo.pop();
+                    if (snap) S.geometryEdits = sanitizeGeometryEdits(snap.geometryEdits);
+                    saveCurrentEdits();
+                    renderEditorCanvas();
+                }
+                return;
+            }
             if (markerDrag && (e.pointerId === undefined || e.pointerId === markerDrag.pointerId)) {
                 const md = markerDrag;
                 markerDrag = null;
@@ -2581,7 +2779,11 @@ function switchSchemeEdits() {
 
     S.geometryEdits = sanitizeGeometryEdits(stored.geometryEdits);
     S.editorGeometryMeta = null;
+    S.editorProject = null;
     S.waypointAddMode = false;
+    S.segmentMoveMode = false;
+    S.reorderMarkersMode = false;
+    S.selectedWaypoints = [];
 
     S.anchorStopId = stored.anchorStopId || null;
 
@@ -2680,10 +2882,40 @@ function setSchemeAnchor(key) {
     else setStatus('');
 }
 
+function paintWaypointMultiSelection(root) {
+    if (!root || typeof root.querySelectorAll !== 'function') return;
+    for (const el of root.querySelectorAll('.edit-multi-selected')) el.classList.remove('edit-multi-selected');
+    const ids = new Set((Array.isArray(S.selectedWaypoints) ? S.selectedWaypoints : []).map(String));
+    if (!ids.size) return;
+    for (const el of root.querySelectorAll('.metro-waypoint')) {
+        const k = el.getAttribute('data-node-key') || el.getAttribute('data-stop-id');
+        if (k && ids.has(String(k))) el.classList.add('edit-multi-selected');
+    }
+}
+
+function selectedWaypointIds() {
+    const root = document.querySelector('#schemeEditCanvas svg');
+    const ids = [];
+    const add = (k) => {
+        if (k && markerIsWaypoint(root, k) && !ids.includes(String(k))) ids.push(String(k));
+    };
+    for (const k of Array.isArray(S.selectedWaypoints) ? S.selectedWaypoints : []) add(k);
+    add(S.selectedStop);
+    return ids;
+}
+
 function selectSchemeStop(key) {
     S.selectedStop = key || null;
     const root = document.querySelector('#schemeEditCanvas svg');
+    if (!key) {
+        S.selectedWaypoints = [];
+    } else if (root && markerIsWaypoint(root, key)) {
+        S.selectedWaypoints = [String(key)];
+    } else {
+        S.selectedWaypoints = [];
+    }
     setSelectedMarker(root, S.selectedStop);
+    paintWaypointMultiSelection(root);
     syncEditUi();
 }
 
@@ -2737,48 +2969,179 @@ function resetSelectedMarkerSlots() {
 }
 
 function resetAllEdits() {
+    const changes = collectEditorChanges();
+    if (!changes.length) return;
+    if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
+        const ok = window.confirm(`Discard all ${changes.length} change${changes.length === 1 ? '' : 's'} in this scheme?`);
+        if (!ok) return;
+    }
     const hasOrders = Object.keys(S.nodeOrders || {}).length > 0;
     const hasGeometry = !geometryEditsEmpty(S.geometryEdits);
-    if (!Object.keys(S.editedMarkers || {}).length && !hasOrders && !hasGeometry) return;
     pushEditHistory();
     S.editedMarkers = {};
+    S.manual = {};
+    S.selectedWaypoints = [];
     if (hasOrders) { S.nodeOrders = {}; saveNodeOrders(); }
     if (hasGeometry) { S.geometryEdits = emptyGeometryEdits(); S.editorGeometryMeta = null; }
     saveCurrentEdits();
     render();
+    setStatus('All edits reset.');
 }
 
-function deleteSelectedWaypoint() {
-    const key = S.selectedStop;
-    if (!key) return;
+function shortId(id) {
+    const s = String(id == null ? '' : id);
+    return s.length > 16 ? s.slice(0, 13) + '…' : s;
+}
+
+function collectEditorChanges() {
     const root = document.querySelector('#schemeEditCanvas svg');
-    if (!markerIsWaypoint(root, key)) return;
-    const meta = S.editorGeometryMeta && S.editorGeometryMeta.waypointMeta ? S.editorGeometryMeta.waypointMeta[key] : null;
-    if (!meta) { setStatus('This waypoint cannot be deleted here.', true); return; }
-    pushEditHistory();
-    let ok = false;
-    if (meta.type === 'vertex') {
-        const edgeMeta = S.editorGeometryMeta.edgeMeta ? S.editorGeometryMeta.edgeMeta[meta.baseEdgeId] : null;
-        ok = deleteGeometryVertex(S.geometryEdits, edgeMeta, meta.baseEdgeId, meta.vertexIndex, key);
-        if (!ok) setStatus('Could not delete this waypoint.', true);
-    } else if (meta.type === 'point') {
-        if (!canRemoveWaypoint(S.editorGeometryMeta.baseGeojson, key)) {
-            setStatus('This waypoint joins more than two segments and cannot be removed.', true);
-        } else {
-            if (!Array.isArray(S.geometryEdits.removedWaypoints)) S.geometryEdits.removedWaypoints = [];
-            if (!S.geometryEdits.removedWaypoints.includes(key)) S.geometryEdits.removedWaypoints.push(key);
-            ok = true;
-        }
+    const changes = [];
+    const edits = S.editedMarkers || {};
+    const nameOf = (key) => markerDisplayName(root, key) || shortId(key);
+    for (const [key, edit] of Object.entries(edits)) {
+        if (!edit || typeof edit !== 'object' || !Object.keys(edit).length) continue;
+        const isWp = markerIsWaypoint(root, key) || !!(S.editorGeometryMeta && S.editorGeometryMeta.waypointMeta && S.editorGeometryMeta.waypointMeta[key]);
+        const parts = [];
+        if (edit.dx || edit.dy) parts.push(`moved ${Math.round(Number(edit.dx) || 0)}, ${Math.round(Number(edit.dy) || 0)} px`);
+        if (edit.shape) parts.push(`shape ${edit.shape}`);
+        if (edit.rotation != null) parts.push(`rotation ${edit.rotation}°`);
+        if (edit.labelDx || edit.labelDy) parts.push(`label nudge ${Math.round(Number(edit.labelDx) || 0)}, ${Math.round(Number(edit.labelDy) || 0)} px`);
+        if (edit.markerSlots && Object.keys(edit.markerSlots).length) parts.push('marker order');
+        changes.push({
+            kind: 'marker', key,
+            label: isWp ? `Waypoint ${shortId(key)}` : `Stop ${nameOf(key)}`,
+            detail: parts.join(' · ') || 'edited',
+        });
     }
-    if (!ok) {
+    for (const key of Object.keys(S.nodeOrders || {})) {
+        if (edits[key] && edits[key].markerSlots) continue;
+        if (!Array.isArray(S.nodeOrders[key]) || !S.nodeOrders[key].length) continue;
+        changes.push({
+            kind: 'order', key,
+            label: `Marker order · ${markerIsWaypoint(root, key) ? shortId(key) : nameOf(key)}`,
+            detail: `${S.nodeOrders[key].length} routes`,
+        });
+    }
+    for (const [key, m] of Object.entries(S.manual || {})) {
+        if (!m || typeof m !== 'object' || !Object.keys(m).length) continue;
+        const parts = [];
+        if (m.side && m.side !== 'auto') parts.push(`side ${m.side}`);
+        if (m.rotation != null) parts.push(`rotation ${m.rotation}°`);
+        if (m.tag) parts.push(`tag "${m.tag}"`);
+        if (m.hiddenLabel) parts.push('hidden');
+        if (m.highlight) parts.push('highlight');
+        if (!parts.length) continue;
+        changes.push({ kind: 'manual', key, label: `Label · ${nameOf(key)}`, detail: parts.join(' · ') });
+    }
+    const edges = S.geometryEdits && S.geometryEdits.edges ? S.geometryEdits.edges : {};
+    for (const baseId of Object.keys(edges)) {
+        const entry = edges[baseId] || {};
+        const meta = S.editorGeometryMeta && S.editorGeometryMeta.edgeMeta ? S.editorGeometryMeta.edgeMeta[baseId] : null;
+        const coords = Array.isArray(entry.coords) ? entry.coords : [];
+        changes.push({
+            kind: 'edge', key: baseId,
+            label: meta ? `Line ${shortId(meta.from)} → ${shortId(meta.to)}` : `Line ${shortId(baseId)}`,
+            detail: `${coords.length} point${coords.length === 1 ? '' : 's'}`,
+        });
+    }
+    const removed = S.geometryEdits && Array.isArray(S.geometryEdits.removedWaypoints) ? S.geometryEdits.removedWaypoints : [];
+    for (const wid of removed) {
+        changes.push({ kind: 'removedWp', key: wid, label: `Removed waypoint ${shortId(wid)}`, detail: 'line joined straight' });
+    }
+    return changes;
+}
+
+function renderChangesList() {
+    const host = document.getElementById('schemeChangesList');
+    if (!host) return;
+    const changes = collectEditorChanges();
+    if (!changes.length) {
+        host.innerHTML = '<div class="scheme-note">No changes yet.</div>';
+        return;
+    }
+    host.innerHTML = changes.map((c) => `<div class="scheme-change-row">`
+        + `<div class="scheme-change-text"><b>${esc(c.label)}</b><span>${esc(c.detail || '')}</span></div>`
+        + `<button type="button" class="scenario-btn" data-revert-kind="${esc(c.kind)}" data-revert-key="${esc(c.key)}" title="Revert this change">Revert</button>`
+        + `</div>`).join('');
+}
+
+function revertEditorChange(kind, key) {
+    if (!kind || key == null) return;
+    const k = String(key);
+    pushEditHistory();
+    if (kind === 'marker') {
+        if (S.editedMarkers) delete S.editedMarkers[k];
+        if (S.nodeOrders && Object.prototype.hasOwnProperty.call(S.nodeOrders, k)) {
+            delete S.nodeOrders[k];
+            saveNodeOrders();
+        }
+    } else if (kind === 'order') {
+        if (S.nodeOrders) delete S.nodeOrders[k];
+        saveNodeOrders();
+    } else if (kind === 'manual') {
+        if (S.manual) delete S.manual[k];
+    } else if (kind === 'edge') {
+        if (S.geometryEdits && S.geometryEdits.edges) delete S.geometryEdits.edges[k];
+    } else if (kind === 'removedWp') {
+        if (S.geometryEdits && Array.isArray(S.geometryEdits.removedWaypoints)) {
+            S.geometryEdits.removedWaypoints = S.geometryEdits.removedWaypoints.filter((id) => String(id) !== k);
+        }
+    } else {
         if (S.editHistory && S.editHistory.undo.length) S.editHistory.undo.pop();
         return;
     }
-    if (S.editedMarkers) delete S.editedMarkers[key];
+    saveCurrentEdits();
+    render();
+    setStatus('Change reverted.');
+}
+
+function deleteSelectedWaypoint() {
+    const ids = selectedWaypointIds();
+    if (!ids.length) return;
+    const metaAll = S.editorGeometryMeta && S.editorGeometryMeta.waypointMeta ? S.editorGeometryMeta.waypointMeta : null;
+    if (!metaAll) { setStatus('This waypoint cannot be deleted here.', true); return; }
+    const prospective = sanitizeGeometryEdits(JSON.parse(JSON.stringify(S.geometryEdits || {})));
+    if (!Array.isArray(prospective.removedWaypoints)) prospective.removedWaypoints = [];
+    const vertexJobs = new Map();
+    let removedAny = false;
+    for (const id of ids) {
+        const meta = metaAll[id];
+        if (!meta) continue;
+        if (meta.type === 'vertex') {
+            const baseId = String(meta.baseEdgeId);
+            if (!vertexJobs.has(baseId)) vertexJobs.set(baseId, []);
+            vertexJobs.get(baseId).push({ index: meta.vertexIndex, id });
+        } else if (meta.type === 'point') {
+            if (!canRemoveWaypoint(S.editorGeometryMeta.baseGeojson, id)) continue;
+            if (!prospective.removedWaypoints.includes(id)) prospective.removedWaypoints.push(id);
+            removedAny = true;
+        }
+    }
+    for (const [baseId, jobs] of vertexJobs) {
+        const edgeMeta = S.editorGeometryMeta.edgeMeta ? S.editorGeometryMeta.edgeMeta[baseId] : null;
+        if (!edgeMeta) continue;
+        jobs.sort((a, b) => b.index - a.index);
+        for (const job of jobs) {
+            if (deleteGeometryVertex(prospective, edgeMeta, baseId, job.index, job.id)) removedAny = true;
+        }
+    }
+    if (!removedAny) {
+        setStatus('This waypoint cannot be removed here.', true);
+        return;
+    }
+    const broken = routeConnectivityIssues(S.editorGeometryMeta.baseGeojson, prospective);
+    if (broken.length) {
+        setStatus(`Warning: this deletion would break route${broken.length === 1 ? '' : 's'} ${broken.join(', ')}. Nothing changed.`, true);
+        return;
+    }
+    pushEditHistory();
+    S.geometryEdits = pruneGeometryEdits(S.editorGeometryMeta.baseGeojson, prospective);
+    if (S.editedMarkers) for (const id of ids) delete S.editedMarkers[id];
     saveCurrentEdits();
     S.selectedStop = null;
+    S.selectedWaypoints = [];
     renderEditorCanvas();
-    setStatus('Waypoint deleted.');
+    setStatus(ids.length > 1 ? `${ids.length} waypoints deleted.` : 'Waypoint deleted.');
 }
 
 function editorPolylinePoints(el) {
@@ -2831,6 +3194,7 @@ function finishEditorCanvas(root, bounds) {
     applyEditorView();
     applyEditsToSvg(root, S.editedMarkers || {});
     setSelectedMarker(root, S.selectedStop);
+    paintWaypointMultiSelection(root);
     setAnchorMarker(root, S.anchorStopId);
     markActiveChain(root);
     installEditorGrid(root);
@@ -2855,6 +3219,7 @@ function renderEditorCanvas() {
             };
             const rr = renderMetro(host, built.geojson, builderOptions({ markerSlots: markerSlotsByStop(S.editedMarkers), showWaypoints: true }));
             if (rr) {
+                S.editorProject = typeof rr.project === 'function' ? rr.project : null;
                 finishEditorCanvas(rr.svg, { width: rr.width, height: rr.height });
                 syncEditUi();
                 return;
@@ -2893,18 +3258,34 @@ function syncEditUi() {
     if (undoBtn) undoBtn.disabled = !hist.undo.length;
     const redoBtn = document.getElementById('schemeRedoBtn');
     if (redoBtn) redoBtn.disabled = !hist.redo.length;
+    const changes = collectEditorChanges();
     const resetAllBtn = document.getElementById('schemeResetAllBtn');
-    if (resetAllBtn) resetAllBtn.disabled = !Object.keys(S.editedMarkers || {}).length && !Object.keys(S.nodeOrders || {}).length && geometryEditsEmpty(S.geometryEdits);
+    if (resetAllBtn) {
+        resetAllBtn.disabled = !changes.length;
+        resetAllBtn.textContent = changes.length ? `Reset all (${changes.length})` : 'Reset all';
+        resetAllBtn.title = changes.length ? `Discard all ${changes.length} change${changes.length === 1 ? '' : 's'} in this scheme` : 'No edits to reset';
+    }
     const deleteWpBtn = document.getElementById('schemeDeleteWaypointBtn');
-    const wpSelected = !!S.selectedStop && markerIsWaypoint(root, S.selectedStop);
+    const selectedWps = selectedWaypointIds();
     if (deleteWpBtn) {
-        deleteWpBtn.style.display = wpSelected ? '' : 'none';
-        deleteWpBtn.disabled = !wpSelected;
+        deleteWpBtn.style.display = selectedWps.length ? '' : 'none';
+        deleteWpBtn.disabled = !selectedWps.length;
+        deleteWpBtn.textContent = selectedWps.length > 1 ? `Delete ${selectedWps.length} waypoints` : 'Delete waypoint';
     }
     const addModeEl = document.getElementById('schemeWaypointAddMode');
     if (addModeEl) addModeEl.checked = !!S.waypointAddMode;
+    const segModeEl = document.getElementById('schemeSegmentMoveMode');
+    if (segModeEl) segModeEl.checked = !!S.segmentMoveMode;
+    const reorderEl = document.getElementById('schemeReorderMode');
+    if (reorderEl) reorderEl.checked = !!S.reorderMarkersMode;
     const editorCanvasEl = document.getElementById('schemeEditCanvas');
-    if (editorCanvasEl) editorCanvasEl.classList.toggle('is-adding-waypoints', !!S.waypointAddMode);
+    if (editorCanvasEl) {
+        editorCanvasEl.classList.toggle('is-adding-waypoints', !!S.waypointAddMode);
+        editorCanvasEl.classList.toggle('is-moving-segments', !!S.segmentMoveMode);
+        editorCanvasEl.classList.toggle('is-reordering-markers', !!S.reorderMarkersMode);
+    }
+    renderChangesList();
+    paintWaypointMultiSelection(root);
     const guidesToggle = document.getElementById('schemeShowGuides');
     if (guidesToggle) guidesToggle.checked = S.showGuides !== false;
     const anchorEl = document.getElementById('schemeAnchorStatus');
@@ -2963,6 +3344,16 @@ function syncEditUi() {
             ? `Using global ${globalRot}°`
             : `Custom ${labelRotValue}° · global ${globalRot}°`;
     }
+    const labelDx = Math.round(Number(edit && edit.labelDx) || 0);
+    const labelDy = Math.round(Number(edit && edit.labelDy) || 0);
+    const labelDxEl = document.getElementById('editorLabelDx');
+    const labelDyEl = document.getElementById('editorLabelDy');
+    const labelDxVal = document.getElementById('editorLabelDxVal');
+    const labelDyVal = document.getElementById('editorLabelDyVal');
+    if (labelDxEl) labelDxEl.value = String(labelDx);
+    if (labelDyEl) labelDyEl.value = String(labelDy);
+    if (labelDxVal) labelDxVal.textContent = `${labelDx} px`;
+    if (labelDyVal) labelDyVal.textContent = `${labelDy} px`;
     const offsetEl = document.getElementById('schemeEditOffsetText');
     if (offsetEl) offsetEl.textContent = 'Offset: ' + Math.round(Number(edit && edit.dx) || 0) + ', ' + Math.round(Number(edit && edit.dy) || 0) + ' px';
     const hasLabelReset = !!(manual.side && manual.side !== 'auto') || manual.rotation != null;

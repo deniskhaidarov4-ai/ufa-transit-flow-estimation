@@ -278,6 +278,194 @@ export function deleteGeometryVertex(edits, edgeMeta, baseEdgeId, vertexIndex, e
     return true;
 }
 
+// Snap a dragged geometry waypoint to a nearby stop/waypoint, to a nearby
+// line segment, or else to the editor grid. Points win over lines.
+export function snapGeometryPoint(point, opts = {}) {
+    const x0 = Number(point && point.x);
+    const y0 = Number(point && point.y);
+    if (!Number.isFinite(x0) || !Number.isFinite(y0)) return null;
+    const grid = Math.max(1, Number(opts.gridStep) || 8);
+    const rawThreshold = Number(opts.threshold);
+    const limit = Number.isFinite(rawThreshold) && rawThreshold > 0 ? rawThreshold : 10;
+    let bestPoint = null;
+    for (const p of opts.points || []) {
+        const px = Number(p && p.x);
+        const py = Number(p && p.y);
+        if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
+        const d = Math.hypot(px - x0, py - y0);
+        if (d <= limit && (!bestPoint || d < bestPoint.d)) bestPoint = { x: px, y: py, d };
+    }
+    if (bestPoint) return { x: bestPoint.x, y: bestPoint.y, snap: 'point' };
+    let bestLine = null;
+    for (const seg of opts.segments || []) {
+        if (!Array.isArray(seg) || seg.length < 2) continue;
+        for (let i = 0; i < seg.length - 1; i++) {
+            const a = seg[i], b = seg[i + 1];
+            if (!a || !b) continue;
+            const ax = Number(a.x), ay = Number(a.y), bx = Number(b.x), by = Number(b.y);
+            if (![ax, ay, bx, by].every(Number.isFinite)) continue;
+            const dx = bx - ax, dy = by - ay;
+            const len2 = dx * dx + dy * dy;
+            const t = len2 ? Math.max(0, Math.min(1, ((x0 - ax) * dx + (y0 - ay) * dy) / len2)) : 0;
+            const x = ax + dx * t, y = ay + dy * t;
+            const d = Math.hypot(x0 - x, y0 - y);
+            if (d <= limit && (!bestLine || d < bestLine.d)) bestLine = { x, y, d };
+        }
+    }
+    if (bestLine) return { x: bestLine.x, y: bestLine.y, snap: 'line' };
+    return { x: Math.round(x0 / grid) * grid, y: Math.round(y0 / grid) * grid, snap: 'grid' };
+}
+
+// Snapshot an edge's coordinates before a whole-segment move. A straight edge
+// gets one new bend at the grabbed point, so the drag has vertices to move.
+export function beginGeometryEdgeMove(edits, edgeMeta, baseEdgeId, grabCoord, bendId) {
+    const store = snapshotEdgeEdit(edits, edgeMeta, baseEdgeId);
+    if (!store || !Array.isArray(store.coords) || store.coords.length < 2) return null;
+    if (!Array.isArray(store.ids)) store.ids = store.coords.map((_, i) => (i === 0 ? edgeMeta.from : i === store.coords.length - 1 ? edgeMeta.to : ''));
+    if (store.coords.length === 2 && bendId && isCoord(grabCoord)) {
+        store.coords.splice(1, 0, copyCoord(grabCoord));
+        store.ids.splice(1, 0, String(bendId));
+    }
+    return {
+        baseEdgeId: String(baseEdgeId),
+        coords: store.coords.map(copyCoord),
+        ids: store.ids.slice(),
+    };
+}
+
+// Move every interior vertex of an edge by (dx, dy); stop endpoints stay fixed.
+export function updateGeometryEdgeMove(edits, snapshot, dx, dy) {
+    if (!edits || !edits.edges || !snapshot) return false;
+    const entry = edits.edges[snapshot.baseEdgeId];
+    if (!entry || !Array.isArray(entry.coords) || entry.coords.length !== snapshot.coords.length) return false;
+    const nx = Number(dx) || 0;
+    const ny = Number(dy) || 0;
+    const last = snapshot.coords.length - 1;
+    entry.coords = snapshot.coords.map((c, i) => (i === 0 || i === last ? copyCoord(c) : [c[0] + nx, c[1] + ny]));
+    entry.ids = snapshot.ids.slice();
+    return true;
+}
+
+function sameCoords(a, b) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+        if (Math.abs(Number(a[i][0]) - Number(b[i][0])) > 1e-9) return false;
+        if (Math.abs(Number(a[i][1]) - Number(b[i][1])) > 1e-9) return false;
+    }
+    return true;
+}
+
+// Drop edge overrides that match the original edge exactly. Deleting every
+// added waypoint (or moving a line back) leaves coords equal to the base edge;
+// such overrides have no effect and must not show up as changes.
+export function pruneGeometryEdits(baseGeojson, edits) {
+    const clean = sanitizeGeometryEdits(edits);
+    if (!baseGeojson) return clean;
+    const baseById = new Map();
+    for (const f of Array.isArray(baseGeojson.features) ? baseGeojson.features : []) {
+        if (!f || !f.geometry || f.geometry.type !== 'LineString') continue;
+        const p = f.properties || {};
+        const from = String(p.from || '');
+        const to = String(p.to || '');
+        if (!from || !to || from === to) continue;
+        const id = edgeIdOf(f);
+        const coords = Array.isArray(f.geometry.coordinates) ? f.geometry.coordinates.filter(isCoord).map(copyCoord) : [];
+        if (coords.length < 2) continue;
+        const last = coords.length - 1;
+        const ids = coords.map((_, i) => (i === 0 ? from : i === last ? to : geometryVertexId(id, i)));
+        baseById.set(id, { coords, ids });
+    }
+    for (const [id, entry] of Object.entries(clean.edges)) {
+        const base = baseById.get(id);
+        if (!base) continue;
+        if (!sameCoords(entry.coords, base.coords)) continue;
+        if (!Array.isArray(entry.ids) || entry.ids.length !== base.ids.length) continue;
+        if (entry.ids.every((value, i) => String(value) === String(base.ids[i]))) delete clean.edges[id];
+    }
+    return clean;
+}
+
+function routeStopConnectivity(geojson) {
+    const features = Array.isArray(geojson && geojson.features) ? geojson.features : [];
+    const stops = new Set();
+    for (const f of features) {
+        if (!f || !f.geometry || f.geometry.type !== 'Point') continue;
+        const p = f.properties || {};
+        if (p.waypoint) continue;
+        const id = String(p.station_id || p.id || '');
+        if (id) stops.add(id);
+    }
+    const edgesByRoute = new Map();
+    for (const f of features) {
+        if (!f || !f.geometry || f.geometry.type !== 'LineString') continue;
+        const p = f.properties || {};
+        const from = String(p.from || ''), to = String(p.to || '');
+        if (!from || !to || from === to) continue;
+        for (const line of p.lines || []) {
+            const rid = String(line && line.id != null ? line.id : '');
+            if (!rid) continue;
+            if (!edgesByRoute.has(rid)) edgesByRoute.set(rid, []);
+            edgesByRoute.get(rid).push([from, to]);
+        }
+    }
+    const signatures = new Map();
+    for (const [rid, pairs] of edgesByRoute) {
+        const adj = new Map();
+        const add = (a, b) => {
+            if (!adj.has(a)) adj.set(a, new Set());
+            if (!adj.has(b)) adj.set(b, new Set());
+            adj.get(a).add(b);
+            adj.get(b).add(a);
+        };
+        for (const [a, b] of pairs) add(a, b);
+        const compOf = new Map();
+        let comp = 0;
+        for (const node of adj.keys()) {
+            if (compOf.has(node)) continue;
+            const queue = [node];
+            compOf.set(node, comp);
+            while (queue.length) {
+                const cur = queue.pop();
+                for (const next of adj.get(cur) || []) {
+                    if (compOf.has(next)) continue;
+                    compOf.set(next, comp);
+                    queue.push(next);
+                }
+            }
+            comp++;
+        }
+        const groups = new Map();
+        for (const stop of stops) {
+            if (!compOf.has(stop)) continue;
+            const c = compOf.get(stop);
+            if (!groups.has(c)) groups.set(c, []);
+            groups.get(c).push(stop);
+        }
+        const sig = new Set();
+        for (const members of groups.values()) {
+            members.sort();
+            for (let i = 1; i < members.length; i++) sig.add(`${members[0]}|${members[i]}`);
+        }
+        signatures.set(rid, sig);
+    }
+    return signatures;
+}
+
+// Route ids whose stop-to-stop connectivity would be lost by the edits.
+export function routeConnectivityIssues(baseGeojson, edits) {
+    if (!baseGeojson) return [];
+    const base = routeStopConnectivity(buildEditorGeometry(baseGeojson, emptyGeometryEdits()).geojson);
+    const next = routeStopConnectivity(buildEditorGeometry(baseGeojson, edits).geojson);
+    const broken = [];
+    for (const [rid, before] of base) {
+        const after = next.get(rid) || new Set();
+        for (const pair of before) {
+            if (!after.has(pair)) { broken.push(rid); break; }
+        }
+    }
+    return broken;
+}
+
 export function canRemoveWaypoint(geojson, waypointId) {
     const id = String(waypointId || '');
     if (!id) return false;

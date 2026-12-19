@@ -63,6 +63,12 @@ export function sanitizeMarkerEdits(raw) {
         if (Number.isFinite(Number(value.rotation))) {
             m.rotation = ((num(value.rotation) % 360) + 360) % 360;
         }
+        if (Number.isFinite(Number(value.labelDx)) && Number(value.labelDx) !== 0) {
+            m.labelDx = Math.max(-400, Math.min(400, num(value.labelDx)));
+        }
+        if (Number.isFinite(Number(value.labelDy)) && Number(value.labelDy) !== 0) {
+            m.labelDy = Math.max(-400, Math.min(400, num(value.labelDy)));
+        }
         if (value.markerSlots && typeof value.markerSlots === 'object' && !Array.isArray(value.markerSlots)) {
             const slots = {};
             for (const [rid, slot] of Object.entries(value.markerSlots)) {
@@ -424,7 +430,9 @@ export function applyEditsToSvg(root, edits = {}) {
         const el = findMarker(root, key);
         if (!el) continue;
         applyMarkerEdit(el, edit);
-        for (const label of matchingTextEls(root, key)) applyLabelTransform(label, num(edit.dx), num(edit.dy));
+        const labelDx = num(edit.dx) + num(edit.labelDx);
+        const labelDy = num(edit.dy) + num(edit.labelDy);
+        for (const label of matchingTextEls(root, key)) applyLabelTransform(label, labelDx, labelDy);
         for (const pill of matchingPills(root, key)) {
             const dx = num(edit.dx), dy = num(edit.dy);
             if (dx || dy) pill.setAttribute('transform', `translate(${fmt(dx)} ${fmt(dy)})`);
@@ -522,6 +530,15 @@ export function setAnchorMarker(root, key) {
 
 export function markerPositions(root) {
     return currentCenters(root).map((c) => ({ key: c.key, base: { x: c.base.x, y: c.base.y } }));
+}
+
+// Current on-canvas centers of all markers (edits already applied), for
+// snapping a dragged waypoint to other stops and waypoints.
+export function markerCurrentPositions(root, excludeKey = null) {
+    const skip = excludeKey == null ? null : String(excludeKey);
+    return currentCenters(root)
+        .filter((c) => c.key && String(c.key) !== skip)
+        .map((c) => ({ key: String(c.key), x: c.x, y: c.y }));
 }
 
 // Keys of the stops on the path between the anchor and the dragged stop,

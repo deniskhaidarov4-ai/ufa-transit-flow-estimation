@@ -19,7 +19,8 @@ const {
 } = await import('../../routeOrder.js');
 const {
     emptyGeometryEdits, sanitizeGeometryEdits, buildEditorGeometry,
-    addGeometryWaypoint, deleteGeometryVertex, canRemoveWaypoint,
+    addGeometryWaypoint, deleteGeometryVertex, canRemoveWaypoint, snapGeometryPoint,
+    beginGeometryEdgeMove, updateGeometryEdgeMove, routeConnectivityIssues, pruneGeometryEdits,
 } = await import('../../schemeGeometry.js');
 
 let passed = 0;
@@ -1126,6 +1127,123 @@ check('scheme geometry: edge vertices become shared waypoint handles and can be 
     assert.equal(joined.length, 1, 'the two edges join into one');
     assert.deepEqual(joined[0].geometry.coordinates, [[0, 0], [10, 0]], 'the joined edge drops the waypoint bend');
     assert.deepEqual(joined[0].properties.lines.map((l) => l.id), ['R1', 'R2'], 'all routes follow the joined edge');
+});
+
+check('scheme geometry: waypoint snapping prefers points, then lines, then grid', () => {
+    const p = snapGeometryPoint({ x: 102, y: 101 }, {
+        gridStep: 8,
+        points: [{ x: 100, y: 100 }],
+        segments: [[{ x: 0, y: 0 }, { x: 0, y: 200 }]],
+        threshold: 12,
+    });
+    assert.deepEqual([p.x, p.y, p.snap], [100, 100, 'point'], 'nearby stop wins over line and grid');
+    const l = snapGeometryPoint({ x: 1, y: 201 }, {
+        gridStep: 8,
+        points: [{ x: 100, y: 100 }],
+        segments: [[{ x: 0, y: 0 }, { x: 0, y: 200 }]],
+        threshold: 12,
+    });
+    assert.deepEqual([l.x, l.y, l.snap], [0, 200, 'line'], 'nearby line wins over grid');
+    const g = snapGeometryPoint({ x: 11, y: -5 }, { gridStep: 8, points: [], segments: [] });
+    assert.deepEqual([g.x, g.y, g.snap], [8, -8, 'grid'], 'no nearby target falls back to the 8 px grid');
+});
+
+check('scheme geometry: a move-segment drag shifts every interior waypoint and keeps stops fixed', () => {
+    const pt = (id, x, y) => ({
+        type: 'Feature', geometry: { type: 'Point', coordinates: [x, y] },
+        properties: { id, station_id: id, station_label: id },
+    });
+    const lines = [{ id: 'R1', label: 'R1', color: '#0d6efd' }];
+    const edge = (id, from, to, coords) => ({
+        type: 'Feature', geometry: { type: 'LineString', coordinates: coords },
+        properties: { id, from, to, lines },
+    });
+    const flat = { type: 'FeatureCollection', features: [pt('A', 0, 0), pt('B', 10, 0), edge('seg_AB', 'A', 'B', [[0, 0], [10, 0]])] };
+    const built = buildEditorGeometry(flat, emptyGeometryEdits());
+    const edits = emptyGeometryEdits();
+    const snap = beginGeometryEdgeMove(edits, built.edgeMeta.seg_AB, 'seg_AB', [4, 2], 'gw:seg:1');
+    assert.ok(snap, 'a straight edge gets one bend at the grabbed point');
+    assert.deepEqual(edits.edges.seg_AB.coords, [[0, 0], [4, 2], [10, 0]], 'bend starts at the click position');
+    assert.ok(updateGeometryEdgeMove(edits, snap, 8, -8), 'the move updates the edge override');
+    assert.deepEqual(edits.edges.seg_AB.coords, [[0, 0], [12, -6], [10, 0]], 'interior vertex moves; stops stay fixed');
+    const moved = buildEditorGeometry(flat, edits);
+    const wp = moved.geojson.features.find((f) => f.properties && f.properties.id === 'gw:seg:1');
+    assert.deepEqual(wp.geometry.coordinates, [12, -6], 'moved bend is rendered at the dragged position');
+    assert.ok(pruneGeometryEdits(flat, edits).edges.seg_AB, 'a moved line override is kept');
+    const restored = sanitizeGeometryEdits(JSON.parse(JSON.stringify(edits)));
+    restored.edges.seg_AB.coords = [[0, 0], [10, 0]];
+    restored.edges.seg_AB.ids = ['A', 'B'];
+    assert.deepEqual(pruneGeometryEdits(flat, restored).edges, {}, 'an override equal to the base edge is removed');
+    const keptIds = sanitizeGeometryEdits(JSON.parse(JSON.stringify(edits)));
+    keptIds.edges.seg_AB.coords = [[0, 0], [10, 0]];
+    keptIds.edges.seg_AB.ids = ['A', 'gw:add:1'];
+    assert.ok(pruneGeometryEdits(flat, keptIds).edges.seg_AB, 'same coords with different vertex ids is kept');
+    assert.ok(snap, 'snapshot is returned for the drag');
+
+    const chain = { type: 'FeatureCollection', features: [pt('A', 0, 0), pt('B', 10, 0), edge('seg_AB', 'A', 'B', [[0, 0], [3, 3], [7, 3], [10, 0]])] };
+    const chainBuilt = buildEditorGeometry(chain, emptyGeometryEdits());
+    const chainEdits = emptyGeometryEdits();
+    const chainSnap = beginGeometryEdgeMove(chainEdits, chainBuilt.edgeMeta.seg_AB, 'seg_AB', [2, 1], 'unused');
+    assert.equal(chainEdits.edges.seg_AB.coords.length, 4, 'an edge with waypoints gets no extra bend');
+    updateGeometryEdgeMove(chainEdits, chainSnap, 0, 4);
+    assert.deepEqual(chainEdits.edges.seg_AB.coords, [[0, 0], [3, 7], [7, 7], [10, 0]], 'all interior waypoints move together');
+    assert.deepEqual(routeConnectivityIssues(chain, chainEdits), [], 'moving a segment keeps the route connected');
+});
+
+check('scheme geometry: deleting one vertex rebuilds the line between the remaining vertices', () => {
+    const pt = (id, x, y) => ({
+        type: 'Feature', geometry: { type: 'Point', coordinates: [x, y] },
+        properties: { id, station_id: id, station_label: id },
+    });
+    const edge = {
+        type: 'Feature', geometry: { type: 'LineString', coordinates: [[0, 0], [2, 3], [8, 3], [10, 0]] },
+        properties: { id: 'seg_AB', from: 'A', to: 'B', lines: [{ id: 'R1', label: 'R1', color: '#0d6efd' }] },
+    };
+    const gj = { type: 'FeatureCollection', features: [pt('A', 0, 0), pt('B', 10, 0), edge] };
+    const built = buildEditorGeometry(gj, emptyGeometryEdits());
+    const edits = emptyGeometryEdits();
+    const middle = 'gw:seg_AB:v2';
+    assert.ok(deleteGeometryVertex(edits, built.edgeMeta.seg_AB, 'seg_AB', 2, middle), 'middle vertex is removed');
+    const after = buildEditorGeometry(gj, edits);
+    assert.deepEqual(edits.edges.seg_AB.coords, [[0, 0], [2, 3], [10, 0]], 'remaining vertex and stops join directly');
+    const line = after.geojson.features.find((f) => f.geometry.type === 'LineString' && f.properties.editorSegmentIndex === 1);
+    assert.deepEqual(line.geometry.coordinates, [[2, 3], [10, 0]], 'second segment rebuilds from the remaining waypoint to the stop');
+    assert.deepEqual(routeConnectivityIssues(gj, edits), [], 'route stays connected after the rebuild');
+
+    assert.ok(edits.edges.seg_AB.coords.length === 3, 'removing original vertices keeps a real override, not an empty one');
+    const flatGj = { type: 'FeatureCollection', features: [pt('A', 0, 0), pt('B', 10, 0), { ...edge, geometry: { type: 'LineString', coordinates: [[0, 0], [10, 0]] } }] };
+    const flatBuilt = buildEditorGeometry(flatGj, emptyGeometryEdits());
+    const flatEdits = emptyGeometryEdits();
+    assert.ok(addGeometryWaypoint(flatEdits, flatBuilt.edgeMeta.seg_AB, 'seg_AB', 0, [5, 2], 'gw:add:end'), 'waypoint is added on the straight edge');
+    assert.ok(deleteGeometryVertex(flatEdits, built.edgeMeta.seg_AB, 'seg_AB', 1, 'gw:add:end'), 'the added waypoint is deleted');
+    assert.deepEqual(pruneGeometryEdits(flatGj, flatEdits).edges, {}, 'deleting an added waypoint leaves no empty line override');
+});
+
+check('scheme editor: label nudge offsets are sanitized and applied to labels only', () => {
+    const clean = sanitizeMarkerEdits({ A: { dx: 8, labelDx: 10, labelDy: -6 } });
+    assert.equal(clean.A.labelDx, 10, 'labelDx survives sanitizing');
+    assert.equal(clean.A.labelDy, -6, 'labelDy survives sanitizing');
+    const fakeNode = (tag, attrs = {}, classes = []) => ({
+        tagName: tag,
+        attrs: { ...attrs },
+        classList: { contains: (name) => classes.includes(name) },
+        getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+        setAttribute(k, v) { this.attrs[k] = String(v); },
+        removeAttribute(k) { delete this.attrs[k]; },
+    });
+    const marker = fakeNode('circle', { 'data-stop-id': 'A', cx: '10', cy: '20' }, ['metro-stop']);
+    const label = fakeNode('text', { 'data-stop-id': 'A', transform: 'rotate(30 10 20)' }, ['metro-label']);
+    const root = {
+        querySelectorAll(sel) {
+            if (sel === '.scheme-stop, .metro-stop') return [marker];
+            if (sel === 'text.scheme-label, text.metro-label') return [label];
+            return [];
+        },
+        querySelector() { return null; },
+    };
+    applyEditsToSvg(root, { A: { dx: 8, dy: 8, labelDx: 10, labelDy: -6 } });
+    assert.equal(marker.getAttribute('cx'), '18', 'marker keeps its own offset');
+    assert.equal(label.getAttribute('transform'), 'translate(18 2) rotate(30 10 20)', 'label gets stop offset plus its own nudge');
 });
 
 console.log(`\nschemes: ${passed} checks passed${process.exitCode ? ' (with failures above)' : ''}`);
