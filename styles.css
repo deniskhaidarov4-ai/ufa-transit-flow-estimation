@@ -102,6 +102,8 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helve
 .scheme-edit-canvas.is-adding-transfer-links .metro-stop { cursor: crosshair; }
 .scheme-preview .scheme-transfer-links,
 .scheme-preview .scheme-transfer-link { pointer-events: none; }
+.scheme-edit-canvas .scheme-transfer-link { pointer-events: all; cursor: pointer; }
+.scheme-edit-canvas .scheme-transfer-link.edit-transfer-selected { filter: drop-shadow(0 0 4px #e03131) drop-shadow(0 0 1px #e03131); }
 .scheme-preview .scheme-direction-arrows,
 .scheme-preview .scheme-direction-mark,
 .scheme-preview .scheme-direction-arrow { pointer-events: none; }

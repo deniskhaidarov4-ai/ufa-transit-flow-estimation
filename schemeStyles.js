@@ -2,16 +2,18 @@
 //
 // A route can be drawn as full color (default), dashed, outline (colored
 // border, white inside), track (railway: colored border, white inside,
-// colored center dashes), or halo (translucent same-color halo around a solid
-// same-color casing). The style is set for the whole route. A per-route
-// toggle allows individual segments to override it. Outline and track styles
-// also turn the route's stop markers white with a colored outline.
+// colored center dashes), or halo (solid same-color outer casing with a
+// translucent same-color core). The style is set for the whole route. A
+// per-route toggle allows individual segments to override it. Outline and
+// track styles also turn the route's stop markers white with a colored
+// outline.
 
 export const LINE_STYLES = ['full', 'dashed', 'outline', 'track', 'halo'];
 export const ROUTE_LINE_STYLES = ['dashed', 'outline', 'track', 'halo'];
 
 export const DEFAULT_LINE_STYLE_OPTIONS = {
     outlineWidth: 1.5,
+    haloWidth: 1.5,
     markerOutlineWidth: 0.8,
     dashLength: 8,
     dashGap: 6,
@@ -19,6 +21,7 @@ export const DEFAULT_LINE_STYLE_OPTIONS = {
 
 const STYLE_LIMITS = {
     outlineWidth: [0.5, 3],
+    haloWidth: [0.5, 3],
     markerOutlineWidth: [0.2, 1],
     dashLength: [2, 24],
     dashGap: [2, 24],
@@ -129,17 +132,21 @@ export function outlineWidths(baseWidth, outlineWidth) {
     return { outer: base, inner };
 }
 
-// Halo style: a translucent same-color halo wider than the solid same-color
-// casing. The casing stays at the base width so route lanes stay aligned.
-export function haloWidths(baseWidth, outlineWidth) {
+// Halo style: a solid outer casing with a translucent core inside. The halo
+// width sets the solid outer casing thickness on each side; the translucent
+// core stays at the base width so route lanes stay aligned.
+export function haloWidths(baseWidth, haloWidth) {
     const base = Number.isFinite(Number(baseWidth)) ? Number(baseWidth) : 4;
-    const opts = sanitizeLineStyleOptions({ outlineWidth });
-    return { halo: base + 2 * opts.outlineWidth, casing: base };
+    const opts = sanitizeLineStyleOptions({ haloWidth });
+    return { halo: base + 2 * opts.haloWidth, casing: base };
 }
 
 // SVG stroke layers, painted bottom to top. Outline uses a colored line below
 // and a narrower white line above. Track adds colored dashes in the center.
-// Halo uses a wider translucent same-color line below a solid same-color line.
+// Halo paints a solid same-color outer line first, then a narrower white
+// overlay at 0.72 opacity. Over the solid casing that gives the same tint as
+// 28% route color over white, so the outside is solid and the inside is
+// translucent.
 export function lineLayers(style, color, width, options = {}) {
     const stroke = color || '#0d6efd';
     const base = Number.isFinite(Number(width)) ? Number(width) : 4;
@@ -178,10 +185,10 @@ export function lineLayers(style, color, width, options = {}) {
         ];
     }
     if (style === 'halo') {
-        const { halo, casing } = haloWidths(base, opts.outlineWidth);
+        const { halo, casing } = haloWidths(base, opts.haloWidth);
         return [
-            { color: stroke, width: halo, linecap: 'round', inner: false, opacity: 0.28, role: 'halo' },
-            { color: stroke, width: casing, linecap: 'round', inner: true, opacity: 1, role: 'casing' },
+            { color: stroke, width: halo, linecap: 'round', inner: false, opacity: 1, role: 'casing' },
+            { color: '#ffffff', width: casing, linecap: 'round', inner: true, opacity: 0.72, role: 'halo' },
         ];
     }
     return [{ color: stroke, width: base, linecap: 'round', inner: false }];

@@ -659,8 +659,10 @@
                                 </div>
                                 <div id="schemeEditorLineStylesRow" class="scheme-field">
                                     <span class="scheme-field-label">Line style editor</span>
-                                    <label style="display:flex; flex-direction:column; gap:4px;">Outline / halo width (px): <span data-line-style-val="outlineWidth">1.5 px</span>
+                                    <label style="display:flex; flex-direction:column; gap:4px;">Outline width (px): <span data-line-style-val="outlineWidth">1.5 px</span>
                                         <input type="range" data-line-style-option="outlineWidth" min="0.5" max="3" step="0.5" value="1.5" aria-label="Outline width"></label>
+                                    <label style="display:flex; flex-direction:column; gap:4px;">Halo width (px): <span data-line-style-val="haloWidth">1.5 px</span>
+                                        <input type="range" data-line-style-option="haloWidth" min="0.5" max="3" step="0.5" value="1.5" aria-label="Halo width"></label>
                                     <label style="display:flex; flex-direction:column; gap:4px;">Stop marker outline (px, max 1): <span data-line-style-val="markerOutlineWidth">0.8 px</span>
                                         <input type="range" data-line-style-option="markerOutlineWidth" min="0.2" max="1" step="0.1" value="0.8" aria-label="Stop marker outline width"></label>
                                     <label style="display:flex; flex-direction:column; gap:4px;">Dash length (px): <span data-line-style-val="dashLength">8 px</span>
@@ -695,7 +697,7 @@
                                         <option value="connector">Capsule connector (black outline, white inside)</option>
                                         <option value="dotted">Dotted walking link (black dots)</option>
                                     </select>
-                                    <div id="schemeTransferNote" class="scheme-note">Turn on the mode, pick a link style, then click two stop groups. Links appear in Changes; Revert removes one.</div>
+                                    <div id="schemeTransferNote" class="scheme-note">Turn on the mode, pick a link style, then click two stop groups. Click a link to select it, then press Delete or click it again to remove it. Revert in Changes also removes one.</div>
                                 </div>
                                 <div id="schemeDirectionArrowRow" class="scheme-field">
                                     <span class="scheme-field-label">Direction arrows</span>

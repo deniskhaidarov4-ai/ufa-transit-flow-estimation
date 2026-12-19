@@ -124,10 +124,13 @@ export function buildEditorGeometry(geojson, edits = emptyGeometryEdits()) {
         const p = f.properties || {};
         const from = String(p.from || '');
         const to = String(p.to || '');
-        if (!from || !to || from === to) continue;
+        if (!from || !to) continue;
         const baseId = edgeIdOf(f);
         const coords = Array.isArray(f.geometry.coordinates) ? f.geometry.coordinates.filter(isCoord).map(copyCoord) : [];
         if (coords.length < 2) continue;
+        // A self-loop needs at least one interior vertex; a two-point loop has
+        // no editable geometry to split.
+        if (from === to && coords.length < 3) continue;
         const last = coords.length - 1;
         const ids = coords.map((_, i) => (i === 0 ? from : i === last ? to : geometryVertexId(baseId, i)));
         const edge = {

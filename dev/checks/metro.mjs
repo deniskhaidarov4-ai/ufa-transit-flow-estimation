@@ -50,6 +50,7 @@ const {
 const { createMetroRouter, CONTRACT_VERSION, isFatalRequestError } = await import('../../metroBackend.js');
 const { cloudUrlForHost, PROD_CLOUD_URL, DEV_CLOUD_URL, DEFAULT_LAYOUT_OPTIONS, getLayoutOptions } = await import('../../metroConfig.js');
 const { renderMetro } = await import('../../metroView.js');
+const { buildEditorGeometry } = await import('../../schemeGeometry.js');
 
 let passed = 0;
 const results = [];
@@ -1058,6 +1059,31 @@ check('renderer: waypoint route markers follow slot overrides and expose a slot 
     assert.ok(wMoved.glyph.getAttribute('data-slot-axis') != null && wMoved.glyph.getAttribute('data-slot-spacing') === '8', 'waypoint exposes its marker slot layout');
 });
 
+check('renderer: editor lines connect only stops and waypoints, with no extra knee vertices', () => {
+    const gj = {
+        type: 'FeatureCollection',
+        features: [
+            labelPoint('A', 0, 0, { routeIds: ['R1', 'R2'], endByRoute: { R1: false, R2: false } }),
+            labelPoint('B', 0.02, 0.01, { routeIds: ['R1', 'R2'], endByRoute: { R1: false, R2: false } }),
+            lineFeature('A', 'B', [[0, 0], [0.005, 0.005], [0.02, 0.01]]),
+        ],
+    };
+    const built = buildEditorGeometry(gj);
+    const wp = built.geojson.features.find((f) => f.geometry.type === 'Point' && f.properties.waypoint);
+    assert.ok(wp, 'the edge bend becomes a waypoint');
+    const out = renderSvg(built.geojson, { showWaypoints: true });
+    const nodes = (key) => out.stops.get(key).shapes;
+    for (const line of out.lines) {
+        assert.equal(line.pts.length, 2, `${line.rid} ${line.from}->${line.to} is one straight piece with no uneditable knee`);
+        for (const [key, point] of [[line.from, line.pts[0]], [line.to, line.pts[line.pts.length - 1]]]) {
+            const shapes = nodes(key);
+            assert.ok(shapes && shapes.length, `node ${key} has an editable marker`);
+            const nearest = Math.min(...shapes.map((s) => Math.hypot(s.x - point[0], s.y - point[1])));
+            assert.ok(nearest < 0.05, `${line.rid} endpoint at ${key} lands on its marker (off by ${nearest})`);
+        }
+    }
+});
+
 check('renderer: route line styles draw dashed and outline lines, per-segment overrides, and outline markers', () => {
     const one = [ROUTE_LINES[0]];
     const gj = {
@@ -1126,7 +1152,7 @@ check('renderer: track and halo styles draw their layers and work with per-segme
         routeStyles: { R1: 'track', R2: 'halo' },
         perSegment: { R1: true, R2: true },
         segmentStyles: { R1: { seg_B__C: 'halo' }, R2: { seg_B__D: 'track' } },
-        outlineWidth: 1.5, markerOutlineWidth: 5, dashLength: 9, dashGap: 5,
+        outlineWidth: 1.5, haloWidth: 2, markerOutlineWidth: 5, dashLength: 9, dashGap: 5,
     });
     const edge = (rid, from, to) => out.lines.filter((l) => l.rid === rid && l.from === from && l.to === to);
 
@@ -1145,20 +1171,23 @@ check('renderer: track and halo styles draw their layers and work with per-segme
     assert.equal(track[2].strokeWidth, '0.6', 'track center dash stays inside the white core');
 
     const halo = edge('R1', 'B', 'C');
-    assert.equal(halo.length, 2, 'per-segment halo override draws halo and casing layers');
-    assert.equal(halo[0].layer, 'halo');
+    assert.equal(halo.length, 2, 'per-segment halo override draws outer casing and translucent inner layers');
+    assert.equal(halo[0].layer, 'casing', 'solid outer casing is painted first');
     assert.equal(halo[0].stroke, '#ff0000');
-    assert.equal(halo[0].strokeWidth, '7', 'halo is wider than the base route line');
-    assert.equal(halo[0].opacity, '0.28', 'halo layer is translucent');
-    assert.equal(halo[1].layer, 'casing');
-    assert.equal(halo[1].stroke, '#ff0000', 'halo casing uses the same route color');
-    assert.equal(halo[1].strokeWidth, '4', 'halo casing keeps the base route width');
-    assert.equal(halo[1].opacity, '1', 'halo casing is solid');
+    assert.equal(halo[0].strokeWidth, '8', 'halo outer width follows haloWidth, not outlineWidth');
+    assert.equal(halo[0].opacity, '1', 'halo outer casing is solid');
+    assert.equal(halo[1].layer, 'halo', 'translucent inner core is painted above the casing');
+    assert.equal(halo[1].stroke, '#ffffff', 'white overlay lightens the inner core');
+    assert.equal(halo[1].strokeWidth, '4', 'halo inner core keeps the base route width');
+    assert.equal(halo[1].opacity, '0.72', 'halo inner core is translucent');
 
     const r2ab = edge('R2', 'A', 'B');
-    assert.equal(r2ab[0].layer, 'halo', 'route-level halo style applies to the shared segment');
+    assert.equal(r2ab[0].layer, 'casing', 'route-level halo style applies to the shared segment');
     assert.equal(r2ab[0].stroke, '#0000ff');
-    assert.equal(r2ab[0].opacity, '0.28');
+    assert.equal(r2ab[0].strokeWidth, '8');
+    assert.equal(r2ab[0].opacity, '1');
+    assert.equal(r2ab[1].layer, 'halo');
+    assert.equal(r2ab[1].opacity, '0.72');
     const r2bd = edge('R2', 'B', 'D');
     assert.equal(r2bd.length, 3, 'per-segment track override draws three layers');
     assert.equal(r2bd[2].layer, 'dash');

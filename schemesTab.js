@@ -126,6 +126,7 @@ const S = {
 
         selectedStop: null,
     selectedRouteMarker: null,
+    selectedTransferLink: null,
     anchorStopId: null,
     showGuides: true,
     alignEnabled: true,
@@ -210,6 +211,7 @@ const S = {
     directionArrows: [],         // editor-only segment arrows: { id, edgeId, from, to, direction }
 
     outlineWidth: DEFAULT_LINE_STYLE_OPTIONS.outlineWidth,
+    haloWidth: DEFAULT_LINE_STYLE_OPTIONS.haloWidth,
     markerOutlineWidth: DEFAULT_LINE_STYLE_OPTIONS.markerOutlineWidth,
     dashLength: DEFAULT_LINE_STYLE_OPTIONS.dashLength,
     dashGap: DEFAULT_LINE_STYLE_OPTIONS.dashGap,
@@ -237,6 +239,7 @@ try {
         S.perSegment = clean.perSegment;
         S.segmentStyles = clean.segmentStyles;
         S.outlineWidth = clean.options.outlineWidth;
+        S.haloWidth = clean.options.haloWidth;
         S.markerOutlineWidth = clean.options.markerOutlineWidth;
         S.dashLength = clean.options.dashLength;
         S.dashGap = clean.options.dashGap;
@@ -824,6 +827,7 @@ function currentLineStyleState() {
 function currentLineStyleOptions() {
     return sanitizeLineStyleOptions({
         outlineWidth: S.outlineWidth,
+        haloWidth: S.haloWidth,
         markerOutlineWidth: S.markerOutlineWidth,
         dashLength: S.dashLength,
         dashGap: S.dashGap,
@@ -856,10 +860,12 @@ function syncLineStyleLabels() {
     const set = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
     const setInput = (id, value) => { const el = document.getElementById(id); if (el) el.value = String(value); };
     set('schemeOutlineWidthVal', `${opts.outlineWidth} px`);
+    set('schemeHaloWidthVal', `${opts.haloWidth} px`);
     set('schemeMarkerOutlineWidthVal', `${opts.markerOutlineWidth} px`);
     set('schemeDashLengthVal', `${opts.dashLength} px`);
     set('schemeDashGapVal', `${opts.dashGap} px`);
     setInput('schemeOutlineWidth', opts.outlineWidth);
+    setInput('schemeHaloWidth', opts.haloWidth);
     setInput('schemeMarkerOutlineWidth', opts.markerOutlineWidth);
     setInput('schemeDashLength', opts.dashLength);
     setInput('schemeDashGap', opts.dashGap);
@@ -901,6 +907,7 @@ function setSegmentStyle(routeKey, segId, value) {
 function applyLineStyleOption(key, raw) {
     const limits = {
         outlineWidth: [0.5, 3, DEFAULT_LINE_STYLE_OPTIONS.outlineWidth],
+        haloWidth: [0.5, 3, DEFAULT_LINE_STYLE_OPTIONS.haloWidth],
         markerOutlineWidth: [0.2, 1, DEFAULT_LINE_STYLE_OPTIONS.markerOutlineWidth],
         dashLength: [2, 24, DEFAULT_LINE_STYLE_OPTIONS.dashLength],
         dashGap: [2, 24, DEFAULT_LINE_STYLE_OPTIONS.dashGap],
@@ -1609,6 +1616,7 @@ async function importEditorWorkFile(file) {
     S.perSegment = importedStyles.perSegment;
     S.segmentStyles = importedStyles.segmentStyles;
     S.outlineWidth = importedStyles.options.outlineWidth;
+    S.haloWidth = importedStyles.options.haloWidth;
     S.markerOutlineWidth = importedStyles.options.markerOutlineWidth;
     S.dashLength = importedStyles.options.dashLength;
     S.dashGap = importedStyles.options.dashGap;
@@ -1616,6 +1624,7 @@ async function importEditorWorkFile(file) {
     syncLineStyleLabels();
     S.selectedStop = null;
     S.selectedRouteMarker = null;
+    S.selectedTransferLink = null;
     S.selectedWaypoints = [];
     S.selectedStopEndpoints = [];
     S.activeChain = null;
@@ -1657,6 +1666,7 @@ function metroSvgExport() {
         markerSlots: markerSlotsByStop(S.editedMarkers),
 
         showMarks: S.showMarks, lineSpacing: S.lineSpacing,
+        editorGeometry: S.activeSubview === 'editor',
         ...lineStyleRenderOptions(),
         maxAggrDist: S.layoutOptions.maxAggrDist, geoPen: S.layoutOptions.geoPen,
 
@@ -2193,6 +2203,11 @@ function wireEvents() {
         const target = e.target instanceof Element ? e.target : document.activeElement;
         if (target?.matches?.('input, textarea, select') || target?.isContentEditable) return;
         if (document.querySelector('.modal-backdrop, dialog[open]')) return;
+        if (S.selectedTransferLink) {
+            e.preventDefault();
+            deleteSelectedTransferLink();
+            return;
+        }
         if (selectedWaypointIds().length || selectedStopRangeIds().length === 2) {
             e.preventDefault();
             deleteWaypointsFromSelection();
@@ -2467,7 +2482,7 @@ function wireEvents() {
 
             applyLineSpacing(t.value);
 
-        } else if (t.dataset?.lineStyleOption || t.id === 'schemeOutlineWidth' || t.id === 'schemeMarkerOutlineWidth' || t.id === 'schemeDashLength' || t.id === 'schemeDashGap') {
+        } else if (t.dataset?.lineStyleOption || t.id === 'schemeOutlineWidth' || t.id === 'schemeHaloWidth' || t.id === 'schemeMarkerOutlineWidth' || t.id === 'schemeDashLength' || t.id === 'schemeDashGap') {
             const key = t.dataset?.lineStyleOption || (t.id.replace(/^scheme/, '').replace(/^./, (ch) => ch.toLowerCase()));
             applyLineStyleOption(key, t.value);
         } else if (t.id === 'schemeMaxAggrDist' || t.id === 'schemeGeoPen') {
@@ -2660,10 +2675,13 @@ function wireEvents() {
         if (!host) return;
         let drag = null;
         const isMarker = (target) => !!target?.closest?.('.scheme-stop, .metro-stop');
+        const isTransferLink = (target) => !!target?.closest?.('.scheme-transfer-link');
         const isControl = (target) => !!target?.closest?.('.scheme-edit-control');
         host.addEventListener('pointerdown', (e) => {
             if (e.button !== 0 && e.button !== 1) return;
             if (isControl(e.target)) return;
+            // A left click on a transfer link selects or deletes it; do not pan.
+            if (e.button === 0 && isTransferLink(e.target)) return;
             // A left drag on a stop belongs to the editor's stop drag, not panning.
             if (e.button === 0 && isMarker(e.target)) return;
             const svg = host.querySelector('svg');
@@ -2882,6 +2900,28 @@ function wireEvents() {
 
         editorCanvas.addEventListener('pointerdown', (e) => {
             if (e.button !== 0) return;
+            const linkEl = e.target.closest?.('.scheme-transfer-link');
+            if (linkEl && editorCanvas.contains(linkEl)) {
+                const id = linkEl.getAttribute('data-link-id') || '';
+                if (!id) return;
+                e.preventDefault();
+                e.stopPropagation();
+                if (S.selectedTransferLink && String(S.selectedTransferLink) === String(id)) {
+                    deleteSelectedTransferLink();
+                    return;
+                }
+                const rootNow = editorSvg();
+                selectTransferLink(id, rootNow);
+                const link = (S.transferLinks || []).find((item) => item.id === id);
+                if (link) {
+                    const fromName = markerDisplayName(rootNow, link.from) || link.from;
+                    const toName = markerDisplayName(rootNow, link.to) || link.to;
+                    setStatus(`Transfer link selected: ${fromName} ↔ ${toName}. Press Delete to remove it, or click it again.`);
+                } else {
+                    setStatus('Transfer link selected. Press Delete to remove it, or click it again.');
+                }
+                return;
+            }
             const el = e.target.closest?.('.scheme-stop, .metro-stop');
             const key = el?.getAttribute('data-node-key') || el?.getAttribute('data-stop-id');
             if (!el || !key || !editorCanvas.contains(el)) return;
@@ -3538,6 +3578,7 @@ function switchSchemeEdits() {
 
     S.selectedStop = null;
     S.selectedRouteMarker = null;
+    S.selectedTransferLink = null;
     S.editHistory = { undo: [], redo: [] };
     S.editorView = null;
     const orderEntry = readSchemeNodeOrderEntry(key);
@@ -3603,6 +3644,7 @@ function restoreEditSnapshot(snap) {
     S.editedMarkers = sanitizeMarkerEdits(snap && snap.editedMarkers ? JSON.parse(JSON.stringify(snap.editedMarkers)) : {});
     S.selectedStop = snap && snap.selectedStop ? snap.selectedStop : null;
     S.selectedRouteMarker = null;
+    S.selectedTransferLink = null;
     if (snap && snap.manual && typeof snap.manual === 'object') {
         S.manual = JSON.parse(JSON.stringify(snap.manual));
     }
@@ -3729,9 +3771,53 @@ function paintSelectedRouteMarker(root) {
     }
 }
 
+function paintSelectedTransferLink(root) {
+    if (!root || typeof root.querySelectorAll !== 'function') return;
+    const id = S.selectedTransferLink ? String(S.selectedTransferLink) : '';
+    for (const el of root.querySelectorAll('.scheme-transfer-link')) {
+        el.classList.toggle('edit-transfer-selected', !!id && String(el.getAttribute('data-link-id') || '') === id);
+    }
+}
+
+function selectTransferLink(id, root) {
+    const next = id ? String(id) : null;
+    S.selectedTransferLink = next;
+    if (next) {
+        S.selectedStop = null;
+        S.selectedRouteMarker = null;
+        S.selectedWaypoints = [];
+        S.selectedStopEndpoints = [];
+        if (root) {
+            setSelectedMarker(root, null);
+            paintWaypointMultiSelection(root);
+        }
+    }
+    paintSelectedTransferLink(root);
+    syncEditUi();
+}
+
+function deleteSelectedTransferLink() {
+    const id = S.selectedTransferLink ? String(S.selectedTransferLink) : '';
+    if (!id) return;
+    const links = S.transferLinks || [];
+    if (!links.some((link) => link.id === id)) {
+        S.selectedTransferLink = null;
+        syncEditUi();
+        return;
+    }
+    pushEditHistory();
+    S.transferLinks = sanitizeTransferLinks(links.filter((link) => link.id !== id));
+    S.selectedTransferLink = null;
+    S.transferFrom = null;
+    saveCurrentEdits();
+    renderEditorCanvas();
+    setStatus('Transfer link deleted. Use Undo to restore it.');
+}
+
 function selectSchemeStop(key, routeMarker) {
     const next = key || null;
     const changed = String(next ?? '') !== String(S.selectedStop ?? '');
+    S.selectedTransferLink = null;
     S.selectedStop = next;
     if (!next || changed || routeMarker === null) S.selectedRouteMarker = null;
     if (next && routeMarker && routeMarker.routeId) S.selectedRouteMarker = routeMarker.routeId;
@@ -3748,11 +3834,14 @@ function selectSchemeStop(key, routeMarker) {
     }
     setSelectedMarker(root, S.selectedStop);
     paintWaypointMultiSelection(root);
+    paintSelectedTransferLink(root);
     syncEditUi();
 }
 
 function handleTransferMarkerClick(key, root) {
     if (!key) return;
+    S.selectedTransferLink = null;
+    paintSelectedTransferLink(root);
     if (root && markerIsWaypoint(root, key)) {
         setStatus('Transfer links connect stop groups, not waypoints.', true);
         return;
@@ -3859,6 +3948,7 @@ function resetAllEdits() {
     S.selectedWaypoints = [];
     S.selectedStopEndpoints = [];
     S.selectedRouteMarker = null;
+    S.selectedTransferLink = null;
     S.transferMode = false;
     S.transferFrom = null;
     if (hasOrders) { S.nodeOrders = {}; saveNodeOrders(); }
@@ -3995,6 +4085,7 @@ function revertEditorChange(kind, key) {
         }
     } else if (kind === 'transfer') {
         S.transferLinks = sanitizeTransferLinks((S.transferLinks || []).filter((link) => link.id !== k));
+        if (S.selectedTransferLink && String(S.selectedTransferLink) === String(k)) S.selectedTransferLink = null;
     } else if (kind === 'direction') {
         S.directionArrows = sanitizeDirectionArrows((S.directionArrows || []).filter((mark) => mark.id !== k));
     } else {
@@ -4177,6 +4268,7 @@ function finishEditorCanvas(root, bounds) {
     renderDirectionArrows(root, S.directionArrows || []);
     setSelectedMarker(root, S.selectedStop);
     paintWaypointMultiSelection(root);
+    paintSelectedTransferLink(root);
     setAnchorMarker(root, S.anchorStopId);
     markActiveChain(root);
     installEditorGrid(root);
@@ -4199,7 +4291,7 @@ function renderEditorCanvas() {
                 edgeMeta: built.edgeMeta,
                 baseGeojson: orderedGeojson,
             };
-            const rr = renderMetro(host, built.geojson, builderOptions({ markerSlots: markerSlotsByStop(S.editedMarkers), showWaypoints: true }));
+            const rr = renderMetro(host, built.geojson, builderOptions({ markerSlots: markerSlotsByStop(S.editedMarkers), showWaypoints: true, editorGeometry: true }));
             if (rr) {
                 S.editorProject = typeof rr.project === 'function' ? rr.project : null;
                 finishEditorCanvas(rr.svg, { width: rr.width, height: rr.height });
@@ -4320,6 +4412,7 @@ function syncEditUi() {
     }
     renderChangesList();
     paintWaypointMultiSelection(root);
+    paintSelectedTransferLink(root);
     paintSelectedRouteMarker(root);
     if (root && typeof root.querySelectorAll === 'function') {
         for (const el of root.querySelectorAll('.scheme-stop, .metro-stop')) {
@@ -4841,15 +4934,17 @@ function controlsHtml() {
 
       <div id="schemeLineStylesRow" class="scheme-field" style="display:none;">
         <span class="scheme-field-label">Line style settings</span>
-        <label style="display:flex; flex-direction:column; gap:4px;">Outline / halo width (px): <span id="schemeOutlineWidthVal" data-line-style-val="outlineWidth">${S.outlineWidth} px</span>
+        <label style="display:flex; flex-direction:column; gap:4px;">Outline width (px): <span id="schemeOutlineWidthVal" data-line-style-val="outlineWidth">${S.outlineWidth} px</span>
           <input type="range" id="schemeOutlineWidth" data-line-style-option="outlineWidth" min="0.5" max="3" step="0.5" value="${S.outlineWidth}" aria-label="Outline width"></label>
+        <label style="display:flex; flex-direction:column; gap:4px;">Halo width (px): <span id="schemeHaloWidthVal" data-line-style-val="haloWidth">${S.haloWidth} px</span>
+          <input type="range" id="schemeHaloWidth" data-line-style-option="haloWidth" min="0.5" max="3" step="0.5" value="${S.haloWidth}" aria-label="Halo width"></label>
         <label style="display:flex; flex-direction:column; gap:4px;">Stop marker outline (px, max 1): <span id="schemeMarkerOutlineWidthVal" data-line-style-val="markerOutlineWidth">${S.markerOutlineWidth} px</span>
           <input type="range" id="schemeMarkerOutlineWidth" data-line-style-option="markerOutlineWidth" min="0.2" max="1" step="0.1" value="${S.markerOutlineWidth}" aria-label="Stop marker outline width"></label>
         <label style="display:flex; flex-direction:column; gap:4px;">Dash length (px): <span id="schemeDashLengthVal" data-line-style-val="dashLength">${S.dashLength} px</span>
           <input type="range" id="schemeDashLength" data-line-style-option="dashLength" min="2" max="24" step="1" value="${S.dashLength}" aria-label="Dash length"></label>
         <label style="display:flex; flex-direction:column; gap:4px;">Dash gap (px): <span id="schemeDashGapVal" data-line-style-val="dashGap">${S.dashGap} px</span>
           <input type="range" id="schemeDashGap" data-line-style-option="dashGap" min="2" max="24" step="1" value="${S.dashGap}" aria-label="Dash gap"></label>
-        <div class="scheme-note">Set each route's style in the route list: Full color, Dashed, Outline (colored border, white inside), Track (colored border, white inside, colored center dashes), or Halo (translucent same-color halo around a solid same-color casing). Turn on Per segment to style one segment differently. Outline and Track also make that route's stop markers white with a colored outline.</div>
+        <div class="scheme-note">Set each route's style in the route list: Full color, Dashed, Outline (colored border, white inside), Track (colored border, white inside, colored center dashes), or Halo (solid same-color outer casing with a translucent same-color core inside). Turn on Per segment to style one segment differently. Outline and Track also make that route's stop markers white with a colored outline.</div>
       </div>
 
       <div id="schemeLayoutOptionsRow" class="scheme-field" style="display:none;">

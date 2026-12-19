@@ -898,7 +898,6 @@ function transferLayerFor(root) {
     if (!doc || typeof doc.createElementNS !== 'function') return null;
     layer = doc.createElementNS(SVG_NS, 'g');
     layer.setAttribute('class', 'scheme-transfer-links');
-    layer.setAttribute('pointer-events', 'none');
     const anchor = root.querySelector('.metro-stations') || root.querySelector('#stops') || null;
     if (anchor && anchor.parentNode && typeof anchor.parentNode.insertBefore === 'function') {
         anchor.parentNode.insertBefore(layer, anchor);
@@ -932,7 +931,6 @@ export function renderTransferLinks(root, links = []) {
         g.setAttribute('data-link-style', link.style);
         g.setAttribute('data-from', link.from);
         g.setAttribute('data-to', link.to);
-        g.setAttribute('pointer-events', 'none');
         for (const spec of transferLinkLayers(link.style)) {
             const line = doc.createElementNS(SVG_NS, 'line');
             line.setAttribute('x1', fmt(a.x));
@@ -947,6 +945,19 @@ export function renderTransferLinks(root, links = []) {
             if (spec.opacity != null && spec.opacity !== 1) line.setAttribute('stroke-opacity', String(spec.opacity));
             g.appendChild(line);
         }
+        const hit = doc.createElementNS(SVG_NS, 'line');
+        hit.setAttribute('class', 'transfer-link-hit');
+        hit.setAttribute('x1', fmt(a.x));
+        hit.setAttribute('y1', fmt(a.y));
+        hit.setAttribute('x2', fmt(b.x));
+        hit.setAttribute('y2', fmt(b.y));
+        hit.setAttribute('fill', 'none');
+        hit.setAttribute('stroke', '#000000');
+        hit.setAttribute('stroke-opacity', '0');
+        hit.setAttribute('stroke-width', '12');
+        hit.setAttribute('stroke-linecap', 'round');
+        hit.setAttribute('pointer-events', 'stroke');
+        g.appendChild(hit);
         layer.appendChild(g);
     }
     return layer;
@@ -1260,21 +1271,24 @@ export function metroMarkerLayout(group) {
 
 // A transparent grey 8 px grid, drawn under the scheme content. It lives in
 // user space, so it follows the editor's viewBox while panning and zooming.
-// Both diagonals of every cell are drawn with a fainter stroke, so the 45°
-// guides are always visible without competing with the scheme lines.
+// The 45° guides form a diamond grid whose vertices are regular grid lattice
+// points. One diagonal per cell, alternating by checkerboard, keeps them
+// crossing only at those grid points (never at cell centres). The diagonal
+// lines are drawn thinner and fainter than the axis grid.
 export function installEditorGrid(root, step = MARKER_GRID_PX) {
     if (!root || typeof root.querySelector !== 'function' || typeof root.insertBefore !== 'function') return;
     for (const old of root.querySelectorAll('#schemeEditGrid, #schemeEditGridDefs')) old.remove();
     const doc = root.ownerDocument || document;
+    const period = step * 2;
     const defs = doc.createElementNS(SVG_NS, 'defs');
     defs.setAttribute('id', 'schemeEditGridDefs');
     const pattern = doc.createElementNS(SVG_NS, 'pattern');
     pattern.setAttribute('id', 'schemeEditGridPattern');
-    pattern.setAttribute('width', String(step));
-    pattern.setAttribute('height', String(step));
+    pattern.setAttribute('width', String(period));
+    pattern.setAttribute('height', String(period));
     pattern.setAttribute('patternUnits', 'userSpaceOnUse');
     const line = doc.createElementNS(SVG_NS, 'path');
-    line.setAttribute('d', `M ${step} 0 H 0 V ${step}`);
+    line.setAttribute('d', `M 0 0 H ${period} M 0 ${step} H ${period} M 0 0 V ${period} M ${step} 0 V ${period}`);
     line.setAttribute('fill', 'none');
     line.setAttribute('stroke', '#6c757d');
     line.setAttribute('stroke-opacity', '0.24');
@@ -1283,11 +1297,11 @@ export function installEditorGrid(root, step = MARKER_GRID_PX) {
     pattern.appendChild(line);
     const diagonal = doc.createElementNS(SVG_NS, 'path');
     diagonal.setAttribute('class', 'scheme-edit-grid-diagonals');
-    diagonal.setAttribute('d', `M 0 0 L ${step} ${step} M ${step} 0 L 0 ${step}`);
+    diagonal.setAttribute('d', `M 0 0 L ${step} ${step} L ${period} 0 M 0 ${period} L ${step} ${step} L ${period} ${period}`);
     diagonal.setAttribute('fill', 'none');
     diagonal.setAttribute('stroke', '#6c757d');
     diagonal.setAttribute('stroke-opacity', '0.12');
-    diagonal.setAttribute('stroke-width', '1');
+    diagonal.setAttribute('stroke-width', '0.5');
     diagonal.setAttribute('vector-effect', 'non-scaling-stroke');
     pattern.appendChild(diagonal);
     defs.appendChild(pattern);

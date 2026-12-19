@@ -102,8 +102,14 @@ export function renderMetro(container, geojson, options = {}) {
     perSegment: options.perSegment && typeof options.perSegment === 'object' ? options.perSegment : {},
     segmentStyles: options.segmentStyles && typeof options.segmentStyles === 'object' ? options.segmentStyles : {},
   };
+  // The Editor draws each line straight between editable nodes (stops or
+  // waypoints). Build keeps short jog points near a node so parallel lanes
+  // stay parallel through a corner; in the Editor such a jog would be a bend
+  // with no editable handle.
+  const nodeAnchoredLines = !!options.editorGeometry || showWaypoints;
   const styleOptions = sanitizeLineStyleOptions({
     outlineWidth: options.outlineWidth,
+    haloWidth: options.haloWidth,
     markerOutlineWidth: options.markerOutlineWidth,
     dashLength: options.dashLength,
     dashGap: options.dashGap,
@@ -379,18 +385,25 @@ export function renderMetro(container, geojson, options = {}) {
       const dStart = dirBetween(coords[0], coords[1]);
       const dEnd = dirBetween(coords[lastIdx - 1], coords[lastIdx]);
       const offsetCoords = [];
-      if (startDiff > 0.05 && jog > 0.5) {
+      if (nodeAnchoredLines) {
+        // Straight from one node marker port to the next, with no extra bend.
+        offsetCoords.push(startPoint);
+        for (let idx = 1; idx < lastIdx; idx++) offsetCoords.push(rawCoords[idx]);
+        offsetCoords.push(endPoint);
+      } else if (startDiff > 0.05 && jog > 0.5) {
         offsetCoords.push(startPoint);
         offsetCoords.push({ x: rawCoords[0].x + dStart.x * jog, y: rawCoords[0].y + dStart.y * jog });
       } else {
         offsetCoords.push(startDiff > 0.05 ? startPoint : rawCoords[0]);
       }
-      for (let idx = 1; idx < lastIdx; idx++) offsetCoords.push(rawCoords[idx]);
-      if (endDiff > 0.05 && jog > 0.5) {
-        offsetCoords.push({ x: rawCoords[lastIdx].x - dEnd.x * jog, y: rawCoords[lastIdx].y - dEnd.y * jog });
-        offsetCoords.push(endPoint);
-      } else {
-        offsetCoords.push(endDiff > 0.05 ? endPoint : rawCoords[lastIdx]);
+      if (!nodeAnchoredLines) {
+        for (let idx = 1; idx < lastIdx; idx++) offsetCoords.push(rawCoords[idx]);
+        if (endDiff > 0.05 && jog > 0.5) {
+          offsetCoords.push({ x: rawCoords[lastIdx].x - dEnd.x * jog, y: rawCoords[lastIdx].y - dEnd.y * jog });
+          offsetCoords.push(endPoint);
+        } else {
+          offsetCoords.push(endDiff > 0.05 ? endPoint : rawCoords[lastIdx]);
+        }
       }
       const edgeKey = String(p.editorBaseEdgeId || p.id || `seg_${p.from || ''}__${p.to || ''}`);
       const edgeStyle = lineStyleFor(styleState, rid, edgeKey);

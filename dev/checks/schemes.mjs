@@ -1366,6 +1366,17 @@ check('scheme geometry: edge vertices become shared waypoint handles and can be 
     assert.equal(joined.length, 1, 'the two edges join into one');
     assert.deepEqual(joined[0].geometry.coordinates, [[0, 0], [10, 0]], 'the joined edge drops the waypoint bend');
     assert.deepEqual(joined[0].properties.lines.map((l) => l.id), ['R1', 'R2'], 'all routes follow the joined edge');
+
+    // A self-loop edge still exposes every bend as a waypoint and splits into
+    // editable pieces that start and end at the stop marker.
+    const loopEdge = edge('seg_loop', 'A', 'A', [[0, 0], [5, 5], [10, 0]], ['R1']);
+    const loopBuilt = buildEditorGeometry({ type: 'FeatureCollection', features: [pt('A', 0, 0), loopEdge] });
+    const loopWps = loopBuilt.geojson.features.filter((f) => f.geometry.type === 'Point' && f.properties.waypoint);
+    assert.equal(loopWps.length, 1, 'a self-loop bend becomes a waypoint');
+    const loopPieces = loopBuilt.geojson.features.filter((f) => f.geometry.type === 'LineString');
+    assert.equal(loopPieces.length, 2, 'a self-loop splits into editable pieces');
+    assert.equal(loopPieces[0].properties.from, 'A');
+    assert.equal(loopPieces[loopPieces.length - 1].properties.to, 'A', 'the loop ends back on its stop marker');
 });
 
 check('scheme geometry: waypoints between two stops follow the connecting path and skip branches', () => {
@@ -1560,12 +1571,12 @@ check('line styles: route and segment resolution, sanitizing, and outline layers
         routeStyles: { r1: 'outline', r2: 'dashed', r3: 'track', r4: 'halo', r5: 'bad', r6: 'full' },
         perSegment: { r1: true, r2: 'yes' },
         segmentStyles: { r1: { seg1: 'dashed', seg2: 'full', seg3: 'track', seg4: 'halo', bad: 'nope' }, r2: { seg1: 'bad' }, '': { seg1: 'dashed' } },
-        options: { outlineWidth: 99, markerOutlineWidth: 0, dashLength: -4, dashGap: 1000 },
+        options: { outlineWidth: 99, haloWidth: 0.1, markerOutlineWidth: 0, dashLength: -4, dashGap: 1000 },
     });
     assert.deepEqual(state.routeStyles, { r1: 'outline', r2: 'dashed', r3: 'track', r4: 'halo' }, 'only supported route styles are kept');
     assert.deepEqual(state.perSegment, { r1: true }, 'only true per-segment toggles are kept');
     assert.deepEqual(state.segmentStyles, { r1: { seg1: 'dashed', seg2: 'full', seg3: 'track', seg4: 'halo' } }, 'invalid segment styles and empty route maps are dropped');
-    assert.deepEqual(state.options, { outlineWidth: 3, markerOutlineWidth: 0.2, dashLength: 2, dashGap: 24 }, 'style options clamp to safe ranges');
+    assert.deepEqual(state.options, { outlineWidth: 3, haloWidth: 0.5, markerOutlineWidth: 0.2, dashLength: 2, dashGap: 24 }, 'style options clamp to safe ranges and keep outline and halo widths separate');
     assert.equal(lineStyleFor(state, 'r1', 'seg1'), 'dashed', 'a segment override wins when per-segment is on');
     assert.equal(lineStyleFor(state, 'r1', 'other'), 'outline', 'other segments keep the route style');
     assert.equal(lineStyleFor({ ...state, perSegment: {} }, 'r1', 'seg1'), 'outline', 'turning per-segment off restores the route style');
@@ -1576,7 +1587,7 @@ check('line styles: route and segment resolution, sanitizing, and outline layers
     assert.equal(usesOutlineMarkerStyle('outline'), true, 'outline route markers are white with a colored outline');
     assert.equal(usesOutlineMarkerStyle('track'), true, 'track route markers are white with a colored outline');
     assert.equal(usesOutlineMarkerStyle('halo'), false, 'halo route markers keep colored fill');
-    const outline = lineLayers('outline', '#e03131', 4, { outlineWidth: 1.5, markerOutlineWidth: 0.8, dashLength: 8, dashGap: 6 });
+    const outline = lineLayers('outline', '#e03131', 4, { outlineWidth: 1.5, haloWidth: 2, markerOutlineWidth: 0.8, dashLength: 8, dashGap: 6 });
     assert.equal(outline.length, 2, 'outline draws two layers');
     assert.equal(outline[0].width, 4, 'outer colored layer keeps the route width');
     assert.equal(outline[0].color, '#e03131');
@@ -1588,7 +1599,7 @@ check('line styles: route and segment resolution, sanitizing, and outline layers
     assert.equal(dashed[0].dashArray, '7 3');
     assert.equal(dashed[0].linecap, 'butt');
     assert.deepEqual(outlineWidths(7, 1.5), { outer: 7, inner: 4 }, 'active route outline scales with its wider line');
-    const track = lineLayers('track', '#e03131', 4, { outlineWidth: 1.5, markerOutlineWidth: 0.8, dashLength: 8, dashGap: 6 });
+    const track = lineLayers('track', '#e03131', 4, { outlineWidth: 1.5, haloWidth: 2, markerOutlineWidth: 0.8, dashLength: 8, dashGap: 6 });
     assert.equal(track.length, 3, 'track draws colored outline, white inside, and center dash layers');
     assert.equal(track[0].color, '#e03131');
     assert.equal(track[0].width, 4, 'track outer keeps the route width');
@@ -1598,15 +1609,18 @@ check('line styles: route and segment resolution, sanitizing, and outline layers
     assert.equal(track[2].width, 0.6, 'track center dashes stay inside the white core');
     assert.equal(track[2].dashArray, '8 6');
     assert.equal(track[2].linecap, 'butt');
-    const halo = lineLayers('halo', '#1971c2', 4, { outlineWidth: 1.5, markerOutlineWidth: 0.8, dashLength: 8, dashGap: 6 });
-    assert.equal(halo.length, 2, 'halo draws a translucent halo and a solid casing');
-    assert.equal(halo[0].color, '#1971c2');
-    assert.equal(halo[0].width, 7, 'halo is wider than the base line');
-    assert.equal(halo[0].opacity, 0.28, 'halo layer is translucent');
-    assert.equal(halo[1].color, '#1971c2', 'halo casing uses the same color');
-    assert.equal(halo[1].width, 4, 'halo casing keeps the base width');
-    assert.equal(halo[1].opacity, 1, 'halo casing is solid');
-    assert.deepEqual(haloWidths(7, 1.5), { halo: 10, casing: 7 }, 'active route halo widens around its wider casing');
+    const halo = lineLayers('halo', '#1971c2', 4, { outlineWidth: 0.5, haloWidth: 2, markerOutlineWidth: 0.8, dashLength: 8, dashGap: 6 });
+    assert.equal(halo.length, 2, 'halo draws a solid outer casing and a translucent core');
+    assert.equal(halo[0].color, '#1971c2', 'halo outer casing uses the route color');
+    assert.equal(halo[0].width, 8, 'halo outer width follows haloWidth, not outlineWidth');
+    assert.equal(halo[0].opacity, 1, 'halo outer casing is solid');
+    assert.equal(halo[0].role, 'casing', 'solid outer casing is painted first');
+    assert.equal(halo[1].color, '#ffffff', 'white overlay lightens the inner core');
+    assert.equal(halo[1].width, 4, 'halo inner core keeps the base width');
+    assert.equal(halo[1].opacity, 0.72, 'halo inner core is translucent');
+    assert.equal(halo[1].role, 'halo', 'translucent core is painted above the outer casing');
+    assert.equal(halo[1].inner, true);
+    assert.deepEqual(haloWidths(7, 2), { halo: 11, casing: 7 }, 'active route halo widens by the halo width, not the outline width');
     assert.equal(segmentKey('B', 'A'), segmentKey('A', 'B'), 'segment keys are undirected');
 });
 
@@ -1658,22 +1672,24 @@ check('geographic: route styles draw dashed and outline lines and per-segment ov
     assert.ok(track.includes('stroke-dasharray="10 4"'), 'track center path carries the dash pattern');
     assert.ok(track.includes('stroke-width="0.4"'), 'white inside keeps a visible minimum width on geographic lines');
 
-    const halo = routesOf(buildGeographic([entry], ctx, { routeStyles: { 'op||r1': 'halo' }, outlineWidth: 1.5 }).svg);
-    assert.equal((halo.match(/<path /g) || []).length, 2, 'halo route draws halo and casing paths');
-    assert.ok(halo.includes('stroke="#e03131"'), 'halo and casing use the route color');
-    assert.ok(halo.includes('stroke-opacity="0.28"'), 'halo layer is translucent');
-    assert.ok(halo.includes('stroke-width="6.2"'), 'halo widens the geographic base width by the outline width on both sides');
-    assert.ok(halo.includes('stroke-width="3.2"'), 'halo casing keeps the geographic base width');
-    const haloLegend = (buildGeographic([entry], ctx, { routeStyles: { 'op||r1': 'halo' }, outlineWidth: 1.5 }).svg.match(/<g id="legend">([\s\S]*?)<\/g>/) || [])[1] || '';
+    const halo = routesOf(buildGeographic([entry], ctx, { routeStyles: { 'op||r1': 'halo' }, outlineWidth: 0.5, haloWidth: 2 }).svg);
+    assert.equal((halo.match(/<path /g) || []).length, 2, 'halo route draws solid outer and translucent inner paths');
+    assert.ok(halo.includes('stroke="#e03131"'), 'halo outer casing uses the route color');
+    assert.ok(halo.includes('stroke="#ffffff"'), 'halo inner path is the translucent white overlay');
+    assert.ok(halo.indexOf('stroke="#e03131"') < halo.indexOf('stroke="#ffffff"'), 'solid outer casing is drawn before the translucent inner core');
+    assert.ok(halo.includes('stroke-opacity="0.72"'), 'halo inner core is translucent');
+    assert.ok(halo.includes('stroke-width="7.2"'), 'halo widens the geographic base width by haloWidth on both sides');
+    assert.ok(halo.includes('stroke-width="3.2"'), 'halo inner core keeps the geographic base width');
+    const haloLegend = (buildGeographic([entry], ctx, { routeStyles: { 'op||r1': 'halo' }, outlineWidth: 0.5, haloWidth: 2 }).svg.match(/<g id="legend">([\s\S]*?)<\/g>/) || [])[1] || '';
     assert.equal((haloLegend.match(/<line /g) || []).length, 2, 'legend swatch shows both halo layers');
 
     const mixed = routesOf(buildGeographic([entry], ctx, {
         routeStyles: { 'op||r1': 'track' }, perSegment: { 'op||r1': true },
         segmentStyles: { 'op||r1': { [segmentKey('A', 'B')]: 'halo' } },
-        outlineWidth: 1.5, dashLength: 6, dashGap: 3,
+        outlineWidth: 1.5, haloWidth: 2, dashLength: 6, dashGap: 3,
     }).svg);
     assert.equal((mixed.match(/<path /g) || []).length, 5, 'per-segment halo override splits one halo segment and one track segment into five paths');
-    assert.ok(mixed.includes('stroke-opacity="0.28"'), 'the overridden segment is halo');
+    assert.ok(mixed.includes('stroke-opacity="0.72"'), 'the overridden segment is halo');
     assert.ok(mixed.includes('stroke-dasharray="6 3"'), 'the rest of the route keeps its track center dashes');
 });
 
@@ -1708,20 +1724,21 @@ check('line styles: editor work carries styles and options and sanitises them', 
             routeStyles: { R1: 'outline', R2: 'bad' },
             perSegment: { R1: true },
             segmentStyles: { R1: { seg_A__B: 'dashed', seg_B__C: 'nope' } },
-            options: { outlineWidth: 2, markerOutlineWidth: 0.5, dashLength: 12, dashGap: 7 },
+            options: { outlineWidth: 2, haloWidth: 3, markerOutlineWidth: 0.5, dashLength: 12, dashGap: 7 },
         },
     });
     const parsed = parseEditorWork(JSON.parse(JSON.stringify(payload)));
     assert.deepEqual(parsed.edits.lineStyles.routeStyles, { R1: 'outline' }, 'route styles survive export and import');
     assert.deepEqual(parsed.edits.lineStyles.perSegment, { R1: true });
     assert.deepEqual(parsed.edits.lineStyles.segmentStyles, { R1: { seg_A__B: 'dashed' } });
-    assert.deepEqual(parsed.edits.lineStyles.options, { outlineWidth: 2, markerOutlineWidth: 0.5, dashLength: 12, dashGap: 7 });
+    assert.deepEqual(parsed.edits.lineStyles.options, { outlineWidth: 2, haloWidth: 3, markerOutlineWidth: 0.5, dashLength: 12, dashGap: 7 });
     const bad = parseEditorWork({
         format: 'scheme-editor-work', version: 1,
-        edits: { lineStyles: { routeStyles: { R1: 'nope' }, options: { markerOutlineWidth: 5, dashLength: -1 } } },
+        edits: { lineStyles: { routeStyles: { R1: 'nope' }, options: { markerOutlineWidth: 5, haloWidth: 0, dashLength: -1 } } },
     });
     assert.deepEqual(bad.edits.lineStyles.routeStyles, {}, 'unknown route styles are dropped on import');
     assert.equal(bad.edits.lineStyles.options.markerOutlineWidth, 1, 'import clamps marker outline to 1 px');
+    assert.equal(bad.edits.lineStyles.options.haloWidth, 0.5, 'import clamps halo width');
     assert.equal(bad.edits.lineStyles.options.dashLength, 2, 'import clamps dash length');
 });
 
@@ -1829,21 +1846,25 @@ check('scheme editor: transfer links sanitize, survive editor work, and draw bla
     assert.equal(layer.children.length, 2, 'two valid links draw; waypoint and missing endpoints are skipped');
     const byStyle = (style) => layer.children.find((g) => g.getAttribute('data-link-style') === style);
     const conn = byStyle('connector');
-    assert.equal(conn.children.length, 2, 'connector link draws outer black and inner white lines');
+    assert.equal(conn.children.length, 3, 'connector link draws outer black, inner white, and a wide hit line');
     assert.equal(conn.children[0].getAttribute('stroke'), '#000000');
     assert.equal(conn.children[0].getAttribute('stroke-width'), '6');
     assert.equal(conn.children[1].getAttribute('stroke'), '#ffffff');
+    assert.equal(conn.children[2].getAttribute('class'), 'transfer-link-hit');
+    assert.equal(conn.children[2].getAttribute('stroke-width'), '12');
+    assert.equal(conn.children[2].getAttribute('pointer-events'), 'stroke');
     assert.equal(conn.children[0].getAttribute('x1'), '10');
     assert.equal(conn.children[0].getAttribute('y1'), '20');
     assert.equal(conn.children[0].getAttribute('x2'), '50');
     assert.equal(conn.children[0].getAttribute('y2'), '60');
     const dot = byStyle('dotted');
     assert.ok(dot, 'dotted link to a plain marker stop group draws');
-    assert.equal(dot.children.length, 1);
+    assert.equal(dot.children.length, 2);
     assert.equal(dot.children[0].getAttribute('stroke'), '#000000');
     assert.equal(dot.children[0].getAttribute('stroke-dasharray'), '1 5');
     assert.equal(dot.children[0].getAttribute('x2'), '70', 'dotted link ends at the plain marker group');
     assert.equal(dot.children[0].getAttribute('y2'), '80');
+    assert.equal(dot.children[1].getAttribute('class'), 'transfer-link-hit');
 
     applyEditsToSvg(root, { A: { dx: 8, dy: -8 } });
     renderTransferLinks(root, links);
@@ -2051,7 +2072,7 @@ check('scheme editor: octilinear plan reads connected route paths for a geograph
     assert.ok(plan.maxDeviationAfter < 1e-6, 'geographic rebuilding uses the same octilinear solver');
 });
 
-check('scheme editor: grid draws faint 45° diagonal guides in both directions', () => {
+check('scheme editor: grid draws thin 45° diamond guides on the same lattice points', () => {
     const mk = (tag) => ({
         tagName: tag,
         nodeName: tag,
@@ -2074,13 +2095,18 @@ check('scheme editor: grid draws faint 45° diagonal guides in both directions',
     const defs = root.children.find((n) => n.getAttribute('id') === 'schemeEditGridDefs');
     const pattern = defs && defs.children.find((n) => n.getAttribute('id') === 'schemeEditGridPattern');
     assert.ok(pattern, 'grid pattern is in the SVG defs');
+    assert.equal(pattern.getAttribute('width'), '16', 'pattern repeats every two grid steps');
+    assert.equal(pattern.getAttribute('height'), '16', 'pattern repeats every two grid steps');
     const lines = pattern.children.filter((n) => n.tagName === 'path');
     assert.equal(lines.length, 2, 'grid pattern has axis lines and diagonal lines');
+    const axis = lines.find((n) => n.getAttribute('class') !== 'scheme-edit-grid-diagonals');
+    assert.equal(axis.getAttribute('d'), 'M 0 0 H 16 M 0 8 H 16 M 0 0 V 16 M 8 0 V 16', 'axis lines keep the 8 px grid');
     const diag = lines.find((n) => n.getAttribute('class') === 'scheme-edit-grid-diagonals');
     assert.ok(diag, 'diagonal guide path exists');
-    assert.equal(diag.getAttribute('d'), 'M 0 0 L 8 8 M 8 0 L 0 8', 'both 45° diagonals cover each grid cell');
+    assert.equal(diag.getAttribute('d'), 'M 0 0 L 8 8 L 16 0 M 0 16 L 8 8 L 16 16', '45° guides are one diagonal per cell and meet only at 8 px lattice points');
     assert.equal(diag.getAttribute('stroke'), '#6c757d', 'diagonals use the grid color');
     assert.equal(diag.getAttribute('stroke-opacity'), '0.12', 'diagonals are fainter than the axis grid (0.24)');
+    assert.equal(diag.getAttribute('stroke-width'), '0.5', 'diagonal lines are thinner than the axis grid (1)');
     assert.equal(diag.getAttribute('vector-effect'), 'non-scaling-stroke', 'diagonal lines keep a thin stroke at any zoom');
 });
 
