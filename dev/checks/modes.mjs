@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { SCHEMA_VERSION } from '../../state.js';
 import {
     TRANSIT_MODES, DEFAULT_TRANSIT_MODE, MODE_LABELS, MODE_GEOMETRY_GROUP,
-    isTransitMode, normalizeMode, modeLabel, modeGeometryGroup, routeModeLocked
+    isTransitMode, normalizeMode, modeLabel, modeGeometryGroup, routeModeLocked, stopTypeForMode
 } from '../../transitModes.js';
 import { migrateWorkspacePayload, migrationVersions } from '../../workspaceMigrations.js';
 import {
@@ -50,6 +50,19 @@ check('the mode list is the six agreed modes, bus first', () => {
         assert.equal(modeGeometryGroup(mode), 'line', `${mode} must use its own line`);
     }
     return 'six modes; bus and trolleybus share the road group; four modes use a line';
+});
+
+check('a new stop takes the route mode, and road routes and orphans stay bus', () => {
+    assert.equal(stopTypeForMode('bus'), 'bus');
+    assert.equal(stopTypeForMode('trolleybus'), 'bus');
+    assert.equal(stopTypeForMode('tram'), 'tram');
+    assert.equal(stopTypeForMode('railroad'), 'railroad');
+    assert.equal(stopTypeForMode('subway'), 'subway');
+    assert.equal(stopTypeForMode('ferry'), 'ferry');
+    assert.equal(stopTypeForMode(null), 'bus', 'no route is an orphan bus stop');
+    assert.equal(stopTypeForMode(undefined), 'bus');
+    assert.equal(stopTypeForMode('junk'), 'bus');
+    return 'rail and water routes keep their own stop kind; road routes and orphans are bus';
 });
 
 check('normalizeMode keeps a valid mode and repairs junk to bus', () => {

@@ -2,6 +2,7 @@ import { state, normalizeGhostPopScale } from './state.js';
 import { normalizeMode, routeModeLocked } from './transitModes.js';
 import { normalizeRouteNumber, normalizeRouteName } from './routeIdentity.js';
 import { TRACK_MODES, routeDesignSpeedKmH } from './trackModel.js';
+import { openGeometryEditor } from './trackEditor.js';
 import { syncStopWithLine } from './trackCurves.js';
 import { normalizeDeterrence } from './demandmodel.js';
 import { getInteractionMode, onInteractionModeChange } from './interactionMode.js';
@@ -392,6 +393,11 @@ document.getElementById('toggleAdvancedBtn')?.addEventListener('click', window.t
 document.getElementById('loadWorkspaceBtn')?.addEventListener('click', window.loadWorkspaceById);
 document.getElementById('shareBtn')?.addEventListener('click', window.copyShareLink);
 document.getElementById('newRouteBtn')?.addEventListener('click', window.createNewRoute);
+document.getElementById('openGeometryEditorBtn')?.addEventListener('click', () => {
+    if (state.isViewingShared) return alert('Read-only view.');
+    if (state.isWorkspaceLocked) return alert('Workspace is locked.');
+    openGeometryEditor();
+});
 document.getElementById('cancelNewRouteBtn')?.addEventListener('click', window.cancelNewRoute);
 document.getElementById('confirmNewRouteBtn')?.addEventListener('click', window.confirmNewRoute);
 document.getElementById('newOperatorBtn')?.addEventListener('click', window.createNewOperator);
@@ -459,7 +465,7 @@ document.getElementById('applyRouteSettingsBtn')?.addEventListener('click', () =
     // v34: the route picks a line of its own mode. A stop on the line stores its chainage; a stop
     // farther than 40 m from the line stays off-line and is reported, not moved silently.
     const lineSelect = document.getElementById('rs_line');
-    const chosenLineId = TRACK_MODES.includes(requestedMode) && lineSelect && lineSelect.value !== '__create__' ? lineSelect.value : '';
+    const chosenLineId = TRACK_MODES.includes(requestedMode) && lineSelect ? lineSelect.value : '';
     const chosenLine = (Array.isArray(state.trackLines) ? state.trackLines : []).find(l => l && l.id === chosenLineId && normalizeMode(l.mode) === requestedMode);
     if (chosenLine) {
         route.lineId = chosenLine.id;

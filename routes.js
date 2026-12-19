@@ -4,7 +4,7 @@ import { saveState, queueHistoryAction } from './firebase.js';
 import { normalizeRouteService } from './operatingModel.js';
 import { TRANSIT_MODES, MODE_LABELS, DEFAULT_TRANSIT_MODE, normalizeMode, routeModeLocked } from './transitModes.js';
 import { normalizeRouteNumber, normalizeRouteName } from './routeIdentity.js';
-import { openTrackEditor, fillLineSelect, lineStopsReport } from './trackEditor.js';
+import { fillLineSelect, lineStopsReport } from './trackEditor.js';
 import { TRACK_MODES, normalizeCurveRules, RULE_MODES, routeDesignSpeedKmH } from './trackModel.js';
 import { projectStopOnLine } from './trackCurves.js';
 
@@ -87,14 +87,13 @@ window.openRouteSettings = function(op, rte) {
 };
 
 // Step 11/12: the line picker and the stops-on-line list inside Route Settings.
-// A route picks a line of its own mode; "Create custom line…" opens the track editor.
+// A route picks a line of its own mode. Lines are created and edited in the sidebar geometry editor.
 function renderRouteLinePanel(op, rte, modeOverride) {
     const route = state.operators?.[op]?.routes?.[rte];
     if (!route) return;
     const mode = normalizeMode(modeOverride || route.mode);
     const row = document.getElementById('rs_line_row');
     const select = document.getElementById('rs_line');
-    const editBtn = document.getElementById('rs_edit_line');
     const hint = document.getElementById('rs_line_hint');
     const stopsHost = document.getElementById('rs_line_stops');
     if (!row || !select) return;
@@ -105,12 +104,12 @@ function renderRouteLinePanel(op, rte, modeOverride) {
     fillLineSelect(select, mode, currentRouteSelection);
     const modeChanged = mode !== normalizeMode(route.mode);
     if (hint) hint.innerText = modeChanged
-        ? 'A line belongs to one mode. Pick a line for the new mode, or create one.'
-        : 'The route runs on this line. Several routes can share one line.';
+        ? 'A line belongs to one mode. Pick a line for the new mode. Create or edit lines in the sidebar Geometry editor.'
+        : 'The route runs on this line. Several routes can share one line. Create or edit lines in the sidebar Geometry editor.';
 
     const refreshStops = () => {
         if (!stopsHost) return;
-        const selectedId = select.value && select.value !== '__create__' ? select.value : '';
+        const selectedId = select.value || '';
         if (!selectedId) {
             stopsHost.innerHTML = '<span class="hint small">No custom line selected. Stops stay where they are on the map.</span>';
             return;
@@ -134,29 +133,7 @@ function renderRouteLinePanel(op, rte, modeOverride) {
         stopsHost.innerHTML = warn + rows;
     };
 
-    select.onchange = () => {
-        if (select.value === '__create__') {
-            const previous = currentRouteSelection;
-            openTrackEditor(mode, {
-                onSaved: (newId) => {
-                    fillLineSelect(select, mode, newId);
-                    refreshStops();
-                }
-            });
-            // The select returns to the stored line while the editor is open; a save selects the new line.
-            select.value = previous;
-            return;
-        }
-        refreshStops();
-    };
-    if (editBtn) editBtn.onclick = () => {
-        const chosen = select.value;
-        if (chosen === '__create__') { select.onchange(); return; }
-        openTrackEditor(mode, {
-            lineId: chosen,
-            onSaved: (newId) => { fillLineSelect(select, mode, newId); refreshStops(); }
-        });
-    };
+    select.onchange = () => { refreshStops(); };
     stopsHost.onclick = (ev) => {
         const btn = ev.target.closest && ev.target.closest('[data-rs-snap-stop]');
         if (!btn) return;

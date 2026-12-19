@@ -287,6 +287,11 @@ select { flex-grow: 1; padding: 8px; border-radius: 6px; border: 1px solid #ced4
 
 .modal-overlay { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); z-index: 3000; align-items: center; justify-content: center; }
 .modal-overlay.show { display: flex; }
+
+/* The geometry editor is a tool that stays open while the planner uses the map. Its overlay
+   lets map clicks, drags and zoom through; only the panel itself takes pointer events. */
+#trackEditorModal.modal-overlay { background: transparent; pointer-events: none; align-items: flex-start; justify-content: flex-end; padding: 12px; box-sizing: border-box; }
+#trackEditorModal .modal-content { box-shadow: 0 4px 20px rgba(0,0,0,0.25); border: 1px solid #dee2e6; box-sizing: border-box; }
 .modal-content { background: white; padding: 20px; border-radius: 8px; box-shadow: 0 4px 15px rgba(0,0,0,0.2); width: 320px; display: flex; flex-direction: column; gap: 15px; }
 .modal-content h3 { margin: 0; font-size: 18px; }
 .modal-content select, .modal-content input { width: 100%; padding: 10px; border-radius: 6px; border: 1px solid #ced4da; box-sizing: border-box; }

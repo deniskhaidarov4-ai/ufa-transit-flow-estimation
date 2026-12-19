@@ -104,10 +104,7 @@
             <div><label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;">Mode</label><select id="rs_mode"></select><div id="rs_mode_hint" class="hint small" style="margin-top: 3px;"></div></div>
             <div id="rs_line_row">
                 <label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;">Custom line (track geometry)</label>
-                <div style="display: flex; gap: 6px; align-items: center;">
-                    <select id="rs_line" style="flex: 1;"></select>
-                    <button type="button" id="rs_edit_line" class="cancel-btn" style="padding: 4px 9px;">Edit line</button>
-                </div>
+                <select id="rs_line" style="width: 100%;"></select>
                 <div id="rs_line_hint" class="hint small" style="margin-top: 3px;"></div>
                 <div id="rs_line_stops" style="margin-top: 6px; font-size: 12px; color: #495057;"></div>
             </div>
@@ -320,6 +317,7 @@
             </div>
             <button id="openGridOffsetBtn" class="action-btn secondary" style="display: none; width: 100%; font-size: 12px; padding: 6px; margin-top: 5px;">📐 Align Grid</button>
             <button id="openNetworkSettingsBtn" class="action-btn secondary" style="width: 100%; font-size: 12px; padding: 6px; margin-top: 5px;">🌐 Network Settings</button>
+            <button id="openGeometryEditorBtn" class="action-btn secondary" style="width: 100%; font-size: 12px; padding: 6px; margin-top: 5px;" title="Create and edit custom track lines for tram, railroad, subway and ferry">📐 Geometry editor</button>
         </div>
 
         <!-- 3-Way Mode Toggle: map interaction belongs with the map options above, not below the route list. -->

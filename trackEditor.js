@@ -34,10 +34,16 @@ function ruleFor(mode) {
     return clone(rules[mode] || defaultCurveRules()[mode]);
 }
 
-function activeSpeed() {
+// Default design speed for a line of this mode. The geometry editor is workspace-wide, not
+// route-specific, so the model's speed is the fallback and a matching active route is only a hint.
+function defaultSpeed(mode) {
     const op = state.operators && state.operators[state.activeOperatorName];
     const route = op && op.routes && op.routes[state.activeRouteName];
-    return routeDesignSpeedKmH(route, state.modelConstants && state.modelConstants.speedKmH);
+    if (route && normalizeMode(route.mode) === mode) {
+        return routeDesignSpeedKmH(route, state.modelConstants && state.modelConstants.speedKmH);
+    }
+    const fallback = Number(state.modelConstants && state.modelConstants.speedKmH);
+    return Number.isFinite(fallback) && fallback > 0 ? fallback : 20;
 }
 
 function boundsFor(corners) {
@@ -88,8 +94,12 @@ function ensureModal() {
         modal.id = 'trackEditorModal';
         modal.className = 'modal-overlay';
         modal.innerHTML = `
-            <div class="modal-content" style="max-width: 820px; width: 820px;">
-              <h3 id="te_title">Custom track line</h3>
+            <div class="modal-content" style="max-width: 680px; width: 680px; max-height: calc(100vh - 24px); overflow-y: auto; pointer-events: auto;">
+              <h3 id="te_title">Geometry editor</h3>
+              <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
+                <div style="flex:1 1 160px;"><label style="font-size:11px; font-weight:bold; display:block;">Mode</label><select id="te_mode" style="width:100%;"></select></div>
+                <div style="flex:1 1 220px;"><label style="font-size:11px; font-weight:bold; display:block;">Line</label><select id="te_line" style="width:100%;"></select></div>
+              </div>
               <div class="hint small" id="te_mode_label" style="margin-bottom: 6px;"></div>
               <div id="te_view" style="position: relative; border: 1px solid #dee2e6; border-radius: 6px; height: 300px; background: #f8f9fa; overflow: hidden; cursor: crosshair;">
                 <svg id="te_svg" width="100%" height="100%" viewBox="0 0 ${VIEW_W} ${VIEW_H}" preserveAspectRatio="xMidYMid meet" style="display:block;"></svg>
@@ -278,6 +288,22 @@ function wireModal() {
         }
     });
 
+    modal.addEventListener('change', (ev) => {
+        if (!editor) return;
+        const t = ev.target;
+        if (t.id === 'te_mode') {
+            loadEditor({ mode: t.value, existing: null });
+            return;
+        }
+        if (t.id === 'te_line') {
+            const id = t.value;
+            const existing = id && id !== '__new__'
+                ? (Array.isArray(state.trackLines) ? state.trackLines : []).find(l => l && l.id === id)
+                : null;
+            loadEditor({ mode: existing ? existing.mode : editor.mode, existing });
+        }
+    });
+
     modal.addEventListener('input', (ev) => {
         if (!editor) return;
         const t = ev.target;
@@ -356,38 +382,76 @@ function wireModal() {
     });
 }
 
-export function openTrackEditor(mode, options = {}) {
-    const wanted = normalizeMode(mode);
-    if (!TRACK_MODES.includes(wanted)) {
-        alert(`${modeLabel(wanted)} routes use road stops, not custom track geometry.`);
-        return false;
+function fillEditorModeSelect(select, selected) {
+    if (!select) return;
+    select.innerHTML = '';
+    for (const mode of TRACK_MODES) {
+        const opt = document.createElement('option');
+        opt.value = mode;
+        opt.innerText = modeLabel(mode);
+        if (mode === selected) opt.selected = true;
+        select.appendChild(opt);
     }
-    const modal = ensureModal();
-    wireModal();
-    const existing = options.lineId
-        ? (Array.isArray(state.trackLines) ? state.trackLines : []).find(l => l && l.id === options.lineId) : null;
+    select.value = selected;
+}
+
+function fillEditorLineSelect(select, mode, selectedLineId) {
+    if (!select) return;
+    select.innerHTML = '';
+    const lines = linesForMode(mode);
+    const optNew = document.createElement('option');
+    optNew.value = '__new__';
+    optNew.innerText = 'New line';
+    select.appendChild(optNew);
+    for (const line of lines) {
+        const opt = document.createElement('option');
+        opt.value = line.id;
+        opt.innerText = `${line.name} (${line.corners.length} corners)`;
+        if (line.id === selectedLineId) opt.selected = true;
+        select.appendChild(opt);
+    }
+    select.value = selectedLineId && lines.some(l => l.id === selectedLineId) ? selectedLineId : '__new__';
+}
+
+function loadEditor({ mode, existing }) {
+    const wanted = normalizeMode(mode);
     const ruleModes = RULE_MODES.includes(wanted);
+    const corners = existing ? clone(existing.corners) : [];
     editor = {
         mode: wanted,
         lineId: existing ? existing.id : null,
         name: existing ? existing.name : defaultTrackLineName(wanted, state.trackLines),
-        corners: existing ? clone(existing.corners) : [],
+        corners,
         rules: ruleFor(wanted),
-        speedKmH: activeSpeed(),
+        speedKmH: defaultSpeed(wanted),
         // Bounds stay fixed while corners are added by clicks, so each click lands where the
         // planner clicked. Editing latitude or longitude re-fits the view on purpose.
-        bounds: boundsFor(existing ? clone(existing.corners) : []),
-        selected: null,
-        onSaved: typeof options.onSaved === 'function' ? options.onSaved : null
+        bounds: boundsFor(clone(corners)),
+        selected: null
     };
     if (!ruleModes) editor.rules = null;
     document.getElementById('te_title').innerText = existing ? 'Edit custom track line' : 'Create custom track line';
-    document.getElementById('te_mode_label').innerText = `${modeLabel(wanted)} · ${ruleModes ? 'minimum radius, transition curve and curve speed cap apply.' : 'schematic line, no curve rules.'}`;
+    document.getElementById('te_mode_label').innerText = `${modeLabel(wanted)} · ${ruleModes ? 'minimum radius, transition curve and curve speed cap apply.' : 'schematic line, no curve rules.'} · Click the map outside this panel to place orphan ${modeLabel(wanted)} stops.`;
+    fillEditorModeSelect(document.getElementById('te_mode'), wanted);
+    fillEditorLineSelect(document.getElementById('te_line'), wanted, existing ? existing.id : null);
     document.getElementById('te_name').value = editor.name;
     document.getElementById('te_speed').value = editor.speedKmH;
     renderCornerTable();
     renderRules();
     refreshPreview();
+}
+
+// The mode of the open geometry editor, or null when the editor is closed. The map uses this
+// as a separate placement level: a click places an orphan stop of this mode, not an active-route stop.
+export function getGeometryEditorMode() {
+    return editor ? editor.mode : null;
+}
+
+export function openGeometryEditor(options = {}) {
+    const modal = ensureModal();
+    wireModal();
+    const preferred = TRACK_MODES.includes(normalizeMode(options.mode)) ? normalizeMode(options.mode) : TRACK_MODES[0];
+    loadEditor({ mode: preferred, existing: null });
     modal.classList.add('show');
     return true;
 }
@@ -490,14 +554,12 @@ function saveTrackEditor() {
         }
     }
     const savedId = line.id;
-    const callback = editor.onSaved;
     saveState();
     try { window.updateUI && window.updateUI(); } catch (_) {}
     import('./map.js').then(m => {
         try { m.updateAllLayerVisibilities && m.updateAllLayerVisibilities(); m.drawAllRoutes && m.drawAllRoutes(); } catch (_) {}
     }).catch(() => {});
     closeTrackEditor();
-    if (callback) callback(savedId, movedStops);
     return { ok: true, lineId: savedId, line, movedStops };
 }
 
@@ -521,12 +583,6 @@ export function fillLineSelect(select, mode, selectedLineId) {
         opt.innerText = `${line.name} (${line.corners.length} corners)`;
         if (line.id === selectedLineId) opt.selected = true;
         select.appendChild(opt);
-    }
-    if (TRACK_MODES.includes(wanted)) {
-        const optCreate = document.createElement('option');
-        optCreate.value = '__create__';
-        optCreate.innerText = 'Create custom line…';
-        select.appendChild(optCreate);
     }
     select.value = selectedLineId && linesForMode(wanted).some(l => l.id === selectedLineId) ? selectedLineId : '';
 }

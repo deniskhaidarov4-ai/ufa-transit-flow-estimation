@@ -46,6 +46,14 @@ export function modeGeometryGroup(value) {
     return MODE_GEOMETRY_GROUP[normalizeMode(value)];
 }
 
+// The stop kind a new stop gets on a route of this mode. Bus and trolleybus share road
+// stops (kind 'bus'). A rail or water route gives a stop of its own mode. A missing mode
+// becomes bus, so an orphan stop stays a bus stop.
+export function stopTypeForMode(value) {
+    const mode = normalizeMode(value);
+    return mode === 'trolleybus' ? 'bus' : mode;
+}
+
 // True once a route has stops or a drawn line. From then on its mode is fixed: its
 // stops, geometry and timings belong to the mode that built them. Road geometry can
 // only exist between stops, so stops already cover the drawn-segment case.

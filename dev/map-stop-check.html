@@ -122,6 +122,7 @@ async function run() {
     record('a nearby map click snaps the stop to the custom line and stores chainage', () => {
         assert(route.stopRefs.length === 1, `expected 1 stop ref, got ${route.stopRefs.length}`);
         assert(stop1 && !stop1.isWaypoint, 'the click must create a normal stop');
+        assert(stop1.stopType === 'tram', `a tram route stop must be tram, got ${stop1.stopType}`);
         assert(Math.abs(stop1.lat - onLineClick.lat) < 1e-4, `lat moved to ${stop1.lat}`);
         assert(Math.abs(stop1.lon - lonL) < 1e-4, `lon did not snap to the line: ${stop1.lon}`);
         const chain = route.stopChainage && route.stopChainage[stop1Id];
@@ -152,6 +153,7 @@ async function run() {
     const stop3 = stop3Id && state.stopDatabase[stop3Id];
     record('a shift-click waypoint is not snapped and stores no chainage', () => {
         assert(stop3 && stop3.isWaypoint, 'shift-click did not create a waypoint');
+        assert(stop3.stopType === 'bus', 'a waypoint stays a bus-kind marker');
         assert(Math.abs(stop3.lat - waypointClick.lat) < 1e-3 && Math.abs(stop3.lon - waypointClick.lon) < 1e-3,
             `waypoint at (${stop3.lat}, ${stop3.lon}), clicked (${waypointClick.lat}, ${waypointClick.lon})`);
         assert(!(route.stopChainage && route.stopChainage[stop3Id] != null), 'waypoint must not get a chainage');
@@ -170,6 +172,45 @@ async function run() {
         assert(!(route.stopChainage && route.stopChainage[stop4Id] != null), 'plain route must not get chainage');
         return 'stop keeps the clicked point';
     });
+
+    // No active route: the click makes an orphan, and an orphan stays a bus stop.
+    state.activeRouteName = null;
+    state._activeRouteMine = false;
+    state.inventoryMode = true;
+    const beforeOrphanIds = new Set(Object.keys(state.stopDatabase));
+    clickMapAt(54.690, 55.950);
+    await wait(20);
+    const orphanId = Object.keys(state.stopDatabase).find(id => !beforeOrphanIds.has(id));
+    const orphan = orphanId && state.stopDatabase[orphanId];
+    record('a click with no active route makes an orphan bus stop', () => {
+        assert(orphan, 'expected the orphan stop to exist');
+        assert(orphan.stopType === 'bus', `orphan stop must be bus, got ${orphan.stopType}`);
+        assert(!route.stopRefs.some(r => r.id === orphan.id), 'orphan stop must not join the route');
+        return 'orphan stop stays bus';
+    });
+
+    // The open geometry editor is its own placement level. It places an orphan stop of its mode
+    // even when an active route exists and the interaction toggle is Default (not Add Stop).
+    state.activeOperatorName = 'TestOp';
+    state.activeRouteName = 'T1';
+    state._activeRouteMine = true;
+    state.inventoryMode = false;
+    setInteractionModeState('default');
+    const { openGeometryEditor } = await import('../trackEditor.js');
+    openGeometryEditor({ mode: 'railroad' });
+    await wait(20);
+    const beforeGeoIds = new Set(Object.keys(state.stopDatabase));
+    clickMapAt(54.685, 55.955);
+    await wait(20);
+    const geoId = Object.keys(state.stopDatabase).find(id => !beforeGeoIds.has(id));
+    const geoStop = geoId && state.stopDatabase[geoId];
+    record('geometry editor places an orphan stop of its mode above the interaction toggles', () => {
+        assert(geoStop, 'expected a geometry-editor stop');
+        assert(geoStop.stopType === 'railroad', `expected a railroad stop, got ${geoStop.stopType}`);
+        assert(!route.stopRefs.some(r => r.id === geoStop.id), 'geometry-editor stop must not join the active route');
+        return 'orphan railroad stop';
+    });
+    document.getElementById('te_cancel')?.click();
 
     route.lineId = 'line_check';
     result.mode = result.fail ? 'failed' : 'done';
