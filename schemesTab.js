@@ -1736,6 +1736,24 @@ function wireEvents() {
         if (e.target?.id === 'editorLabelDy' && !e.repeat) labelDyPushed = false;
     });
 
+    // Ctrl/Cmd+Z undoes and Ctrl/Cmd+Shift+Z (or Ctrl+Y) redoes in the editor.
+    // Skip when focus is in a text field or other input so typing keeps its own undo.
+    document.addEventListener('keydown', (e) => {
+        if (S.activeSubview !== 'editor' || !(e.ctrlKey || e.metaKey) || e.isComposing || e.altKey) return;
+        const panel = document.querySelector('#tabPanel-schemes .subview-panel[data-subview="editor"]');
+        if (!panel?.classList.contains('is-active') || panel.closest('[aria-hidden="true"]')) return;
+        const key = String(e.key || '').toLowerCase();
+        const redo = (key === 'z' && e.shiftKey) || (key === 'y' && !e.shiftKey);
+        if (!redo && key !== 'z') return;
+        const target = e.target instanceof Element ? e.target : document.activeElement;
+        if (target?.matches?.('input, textarea, select') || target?.isContentEditable) return;
+        const h = S.editHistory;
+        if (redo ? !h?.redo.length : !h?.undo.length) return;
+        e.preventDefault();
+        if (redo) redoEdit();
+        else undoEdit();
+    });
+
     editorControls?.addEventListener('input', (e) => {
         const t = e.target;
         if (t?.id === 'editorLabelDx' || t?.id === 'editorLabelDy') {
