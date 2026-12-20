@@ -1,4 +1,5 @@
 import { state } from './state.js';
+import { t } from './i18n.js';
 import { map, updateAllLayerVisibilities, drawAllRoutes } from './map.js';
 import { saveState, queueHistoryAction } from './firebase.js';
 import { normalizeRouteService } from './operatingModel.js';
@@ -15,7 +16,7 @@ function fillModeSelect(select, selected) {
     for (const mode of TRANSIT_MODES) {
         const opt = document.createElement('option');
         opt.value = mode;
-        opt.innerText = MODE_LABELS[mode];
+        opt.innerText = t('mode.' + mode);
         if (mode === wanted) opt.selected = true;
         select.appendChild(opt);
     }
@@ -66,7 +67,7 @@ window.toggleRouteCategory = (op, rte) => {
 
 window.openRouteSettings = function(op, rte) {
     if (state.isViewingShared) return;
-    if (state.isWorkspaceLocked) return alert("Workspace is locked.");
+    if (state.isWorkspaceLocked) return alert(t('ui.alert.workspaceLocked'));
     const route = state.operators[op].routes[rte];
     document.getElementById('rs_name').value = normalizeRouteNumber(route.number, rte);
     const routeNameInput = document.getElementById('rs_label');
@@ -78,8 +79,8 @@ window.openRouteSettings = function(op, rte) {
     if (modeSelect) modeSelect.disabled = locked;
     const modeHint = document.getElementById('rs_mode_hint');
     if (modeHint) modeHint.innerText = locked
-        ? 'Locked: this route already has stops or geometry, so its mode cannot change.'
-        : 'The mode can change until the route has stops or geometry.';
+        ? t('ui.routeSettings.modeLocked')
+        : t('ui.routeSettings.modeOpen');
     const opSelect = document.getElementById('rs_operator'); opSelect.innerHTML = ""; for (let o in state.operators) { const opt = document.createElement('option'); opt.value = o; opt.innerText = o; if (o === op) opt.selected = true; opSelect.appendChild(opt); }
     if (modeSelect) modeSelect.onchange = () => renderRouteLinePanel(op, rte, modeSelect.value);
     renderRouteLinePanel(op, rte);
@@ -105,31 +106,31 @@ function renderRouteLinePanel(op, rte, modeOverride) {
     fillLineSelect(select, mode, currentRouteSelection);
     const modeChanged = mode !== normalizeMode(route.mode);
     if (hint) hint.innerText = modeChanged
-        ? 'A line belongs to one mode. Pick a line for the new mode, or create one.'
-        : 'The route runs on this line. Several routes can share one line.';
+        ? t('ui.routeSettings.lineOtherMode')
+        : t('ui.routeSettings.lineShared');
 
     const refreshStops = () => {
         if (!stopsHost) return;
         const selectedId = select.value && select.value !== '__create__' ? select.value : '';
         if (!selectedId) {
-            stopsHost.innerHTML = '<span class="hint small">No custom line selected. Stops stay where they are on the map.</span>';
+            stopsHost.innerHTML = `<span class="hint small">${t('ui.routeSettings.noLine')}</span>`;
             return;
         }
         const report = lineStopsReport(route, selectedId);
         if (!report.ok) { stopsHost.innerHTML = `<span style="color:#c92a2a;">${report.reason}</span>`; return; }
         if (!report.stops.length) {
-            stopsHost.innerHTML = '<span class="hint small">This route has no stops yet. Add stops after saving the line; each stop snaps to the nearest point on the line and keeps its chainage.</span>';
+            stopsHost.innerHTML = `<span class="hint small">${t('ui.routeSettings.noStops')}</span>`;
             return;
         }
         const rows = report.stops.map(s => {
             if (s.error) return `<div>• ${s.name}: ${s.error}</div>`;
             if (s.offLine) {
-                return `<div style="margin-bottom:3px;">• <b>${s.name}</b> is off the line (${Math.round(s.distanceM)} m away) <button type="button" class="cancel-btn" data-rs-snap-stop="${s.id}" style="padding:1px 7px; margin-left:4px;">Move to line</button></div>`;
+                return `<div style="margin-bottom:3px;">• <b>${s.name}</b> ${t('ui.routeSettings.offLine', { m: Math.round(s.distanceM) })} <button type="button" class="cancel-btn" data-rs-snap-stop="${s.id}" style="padding:1px 7px; margin-left:4px;">${t('ui.routeSettings.moveToLine')}</button></div>`;
             }
-            return `<div style="margin-bottom:3px;">• ${s.name} — chainage ${Math.round(s.chainageM)} m, on line</div>`;
+            return `<div style="margin-bottom:3px;">• ${s.name} ${t('ui.routeSettings.onLine', { m: Math.round(s.chainageM) })}</div>`;
         }).join('');
         const warn = report.orderMismatch
-            ? '<div style="color:#e67700; margin-bottom:4px;">Warning: the stop order does not match the order along the line.</div>'
+            ? `<div style="color:#e67700; margin-bottom:4px;">${t('ui.routeSettings.orderMismatch')}</div>`
             : '';
         stopsHost.innerHTML = warn + rows;
     };
@@ -168,7 +169,7 @@ function renderRouteLinePanel(op, rte, modeOverride) {
         const rule = RULE_MODES.includes(mode) ? normalizeCurveRules(state.curveRules)[mode] : null;
         const ownSpeed = routeDesignSpeedKmH(route, state.modelConstants?.speedKmH);
         const snap = projectStopOnLine(line, rule, stop.lat, stop.lon, ownSpeed);
-        if (!snap.ok) return alert(snap.reason || 'The line has no valid shape.');
+        if (!snap.ok) return alert(snap.reason || t('ui.alert.lineNoShape'));
         stop.lat = snap.lat; stop.lon = snap.lon;
         route.stopChainage = route.stopChainage || {};
         route.stopChainage[stopId] = snap.chainageM;
@@ -183,8 +184,8 @@ function renderRouteLinePanel(op, rte, modeOverride) {
 window.renderRouteLinePanel = renderRouteLinePanel;
 
 window.forkRoute = function(op, rte) {
-    if (state.isViewingShared) return alert("Read-only view.");
-    if (state.isWorkspaceLocked) return alert("Workspace is locked.");
+    if (state.isViewingShared) return alert(t('ui.alert.readOnly'));
+    if (state.isWorkspaceLocked) return alert(t('ui.alert.workspaceLocked'));
     const sourceRoute = state.operators[op]?.routes?.[rte];
     if (!sourceRoute) return;
 
@@ -231,12 +232,12 @@ window.forkRoute = function(op, rte) {
 };
 
 window.deleteRoute = function(op, rte) {
-    if (state.isViewingShared) return alert("Read-only view.");
-    if (state.isWorkspaceLocked) return alert("Workspace is locked.");
+    if (state.isViewingShared) return alert(t('ui.alert.readOnly'));
+    if (state.isWorkspaceLocked) return alert(t('ui.alert.workspaceLocked'));
     const route = state.operators[op]?.routes?.[rte];
     if (!route) return;
-    if (route.category !== "proposed") return alert("Only Proposed routes can be deleted.");
-    if (!confirm(`Delete the proposed route "${rte}"? This cannot be undone.`)) return;
+    if (route.category !== "proposed") return alert(t('ui.alert.onlyProposedDelete'));
+    if (!confirm(t('ui.alert.deleteProposedConfirm', { route: rte }))) return;
 
     const layerKey = `${op}||${rte}`;
     if (state.routeLayerGroups[layerKey]) {
@@ -257,13 +258,13 @@ window.deleteRoute = function(op, rte) {
 };
 
 window.clearRouteStops = function(op, rte) {
-    if (state.isViewingShared) return alert("Read-only view.");
-    if (state.isWorkspaceLocked) return alert("Workspace is locked.");
+    if (state.isViewingShared) return alert(t('ui.alert.readOnly'));
+    if (state.isWorkspaceLocked) return alert(t('ui.alert.workspaceLocked'));
     const route = state.operators[op]?.routes?.[rte];
     if (!route) return;
-    if (route.category !== "proposed") return alert("Clear is available only on Proposed routes.");
-    if (route.stopRefs.length === 0) return alert("This route has no stops to clear.");
-    if (!confirm(`Clear all stops from "${rte}"? Stops will remain on the map.`)) return;
+    if (route.category !== "proposed") return alert(t('ui.alert.clearOnlyProposed'));
+    if (route.stopRefs.length === 0) return alert(t('ui.alert.routeNoStops'));
+    if (!confirm(t('ui.alert.clearRouteConfirm', { route: rte }))) return;
 
     route.stopRefs = [];
     state._insertAfterStopId = null;
@@ -275,14 +276,14 @@ window.clearRouteStops = function(op, rte) {
 };
 
 window.createNewRoute = function() {
-    if (state.isViewingShared) return alert("Read-only view.");
-    if (state.isWorkspaceLocked) return alert("Workspace is locked.");
+    if (state.isViewingShared) return alert(t('ui.alert.readOnly'));
+    if (state.isWorkspaceLocked) return alert(t('ui.alert.workspaceLocked'));
     
     let targetOp = state.activeOperatorName;
     if (!targetOp || !state.operators[targetOp]) {
         targetOp = Object.keys(state.operators)[0];
     }
-    if (!targetOp) return alert("No operators exist. Create an operator first.");
+    if (!targetOp) return alert(t('ui.alert.noOperators'));
     
     const defaultName = `New Route ${Object.keys(state.operators[targetOp].routes).length + 1}`;
     const nameInput = document.getElementById('nr_name');
@@ -301,14 +302,14 @@ window.cancelNewRoute = function() {
 };
 
 window.confirmNewRoute = function() {
-    if (state.isViewingShared) return alert("Read-only view.");
-    if (state.isWorkspaceLocked) return alert("Workspace is locked.");
+    if (state.isViewingShared) return alert(t('ui.alert.readOnly'));
+    if (state.isWorkspaceLocked) return alert(t('ui.alert.workspaceLocked'));
     const targetOp = window.newRouteContext && window.newRouteContext.targetOp;
-    if (!targetOp || !state.operators[targetOp]) return alert("The operator no longer exists.");
+    if (!targetOp || !state.operators[targetOp]) return alert(t('ui.alert.operatorGone'));
     const newName = normalizeRouteNumber(document.getElementById('nr_name')?.value || '');
-    if (!newName) return alert("Route number cannot be empty.");
+    if (!newName) return alert(t('ui.alert.routeNumberEmpty'));
     if (state.operators[targetOp].routes[newName]) {
-        return alert(`A route with number "${newName}" already exists in "${targetOp}".`);
+        return alert(t('ui.alert.routeExistsInOp', { route: newName, operator: targetOp }));
     }
     const newLabel = normalizeRouteName(document.getElementById('nr_label')?.value || '');
     const newMode = normalizeMode(document.getElementById('nr_mode')?.value);
@@ -343,16 +344,16 @@ window.confirmNewRoute = function() {
 };
 
 window.createNewOperator = function() {
-    if (state.isViewingShared) return alert("Read-only view.");
-    if (state.isWorkspaceLocked) return alert("Workspace is locked.");
+    if (state.isViewingShared) return alert(t('ui.alert.readOnly'));
+    if (state.isWorkspaceLocked) return alert(t('ui.alert.workspaceLocked'));
     
     const defaultName = `Operator ${Object.keys(state.operators).length + 1}`;
-    const userInput = prompt("New operator name:", defaultName);
+    const userInput = prompt(t('ui.alert.operatorPrompt'), defaultName);
     if (userInput === null) return;
     const newName = userInput.trim();
-    if (!newName) return alert("Operator name cannot be empty.");
+    if (!newName) return alert(t('ui.alert.operatorNameEmpty'));
     if (state.operators[newName]) {
-        return alert(`An operator named "${newName}" already exists.`);
+        return alert(t('ui.alert.operatorExists', { name: newName }));
     }
     
     state.operators[newName] = {
@@ -381,14 +382,14 @@ window.createNewOperator = function() {
 };
 
 window.deleteOperator = function(op) {
-    if (state.isViewingShared) return alert("Read-only view.");
-    if (state.isWorkspaceLocked) return alert("Workspace is locked.");
+    if (state.isViewingShared) return alert(t('ui.alert.readOnly'));
+    if (state.isWorkspaceLocked) return alert(t('ui.alert.workspaceLocked'));
     if (!state.operators[op]) return;
     if (Object.keys(state.operators).length <= 1) {
-        return alert("Cannot delete the last operator. Create another operator first.");
+        return alert(t('ui.alert.lastOperator'));
     }
     const routeCount = Object.keys(state.operators[op].routes).length;
-    if (!confirm(`Delete operator "${op}" and its ${routeCount} route(s)? This cannot be undone.`)) return;
+    if (!confirm(t('ui.alert.deleteOperatorConfirm', { op, count: routeCount }))) return;
 
     for (let rte in state.operators[op].routes) {
         const key = `${op}||${rte}`;

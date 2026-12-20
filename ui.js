@@ -1,10 +1,25 @@
 import { state } from './state.js';
 import { initLayerGroups, drawAllRoutes } from './map.js';
-import { modeLabel } from './transitModes.js';
+import { modeLabel, normalizeMode } from './transitModes.js';
 import { routeTitle } from './routeIdentity.js';
 import { recalculateModel, computeRouteOD, solveBeta0 } from './math.js';
+import { t, applyI18n } from './i18n.js';
 
 window.addEventListener('stateUpdated', () => { updateUI(); syncSlidersToDOM(); });
+// A language switch repaints only the sidebar labels and tooltips this module owns. It must not
+// call updateUI(): that redraws the map and recalculates the model, which a label change does not need.
+window.addEventListener('languageChanged', () => { repaintSidebarLabels(); syncSlidersToDOM(); });
+
+// Data values keep their stored form ('bus', 'current'); only the label a person reads is translated.
+function modeTextOf(mode) {
+    return t('mode.' + normalizeMode(mode));
+}
+
+function categoryText(category) {
+    if (category === 'current') return t('sidebar.categoryCurrent');
+    if (category === 'proposed') return t('sidebar.categoryProposed');
+    return category;
+}
 
 export function toggleSection(sectionId) {
     const el = document.getElementById(sectionId);
@@ -35,11 +50,7 @@ export function updateUI() {
         clearBtn.style.display = (activeRoute && activeRoute.category === "proposed") ? "block" : "none";
     }
     
-    const lockBtn = document.getElementById('globalLockBtn');
-    if(lockBtn) {
-        if (state.isWorkspaceLocked) { lockBtn.classList.add('locked'); lockBtn.innerText = "🔒 Locked"; }
-        else { lockBtn.classList.remove('locked'); lockBtn.innerText = "🔓 Lock All"; }
-    }
+    paintLockButton();
     
     if (window.updateRetryButton) window.updateRetryButton();
     
@@ -51,7 +62,7 @@ export function updateUI() {
             for (let rte in state.operators[op].routes) { 
                 const opt = document.createElement('option'); opt.value = `${op}||${rte}`;
                 const route = state.operators[op].routes[rte];
-                opt.innerText = `${routeTitle(route, rte)} · ${modeLabel(route && route.mode)}`;
+                opt.innerText = `${routeTitle(route, rte)} · ${modeTextOf(route && route.mode)}`;
                 if (op === state.activeOperatorName && rte === state.activeRouteName) opt.selected = true; 
                 group.appendChild(opt); 
             } 
@@ -73,7 +84,8 @@ export function updateUI() {
                 const opDeleteBtn = document.createElement('span');
                 opDeleteBtn.className = 'route-action-btn';
                 opDeleteBtn.innerText = '🗑️';
-                opDeleteBtn.title = 'Delete Operator';
+                opDeleteBtn.dataset.i18nTitle = 'sidebar.deleteOperatorTitle';
+                opDeleteBtn.title = t('sidebar.deleteOperatorTitle');
                 opDeleteBtn.onclick = (e) => { e.stopPropagation(); window.deleteOperator(op); };
                 opHeader.appendChild(opDeleteBtn);
             }
@@ -89,18 +101,18 @@ export function updateUI() {
                 colorDot.className = 'color-dot'; colorDot.style.backgroundColor = '#' + String(route.color || '0d6efd').replace(/^#/, '');
                 colorDot.onclick = (e) => { e.stopPropagation(); window.openRouteSettings(op, rte); };
                 const rteLabel = document.createElement('label');
-                const modeText = modeLabel(route.mode);
-                rteLabel.innerHTML = `${routeTitle(route, rte)} <span class="mode-badge" title="Route mode: ${modeText}">${modeText}</span> <span class="badge ${route.category}">${route.category}</span>`;
+                const modeText = modeTextOf(route.mode);
+                rteLabel.innerHTML = `${routeTitle(route, rte)} <span class="mode-badge" data-mode-key="${normalizeMode(route.mode)}" title="${t('sidebar.routeModeTitle', { mode: modeText })}">${modeText}</span> <span class="badge ${route.category}" data-category="${route.category}">${categoryText(route.category)}</span>`;
                 rteLabel.querySelector('.badge').addEventListener('click', (e) => { e.stopPropagation(); window.toggleRouteCategory(op, rte); });
                 const actionsDiv = document.createElement('div');
                 actionsDiv.className = 'route-actions';
                 const forkIcon = document.createElement('span');
-                forkIcon.className = 'route-action-btn'; forkIcon.innerText = '🔀'; forkIcon.title = 'Fork as Proposed';
+                forkIcon.className = 'route-action-btn'; forkIcon.innerText = '🔀'; forkIcon.dataset.i18nTitle = 'sidebar.forkProposedTitle'; forkIcon.title = t('sidebar.forkProposedTitle');
                 forkIcon.onclick = (e) => { e.stopPropagation(); window.forkRoute(op, rte); };
                 actionsDiv.appendChild(forkIcon);
                 if (route.category === 'proposed') {
                     const delIcon = document.createElement('span');
-                    delIcon.className = 'route-action-btn'; delIcon.innerText = '🗑️'; delIcon.title = 'Delete Proposed Route';
+                    delIcon.className = 'route-action-btn'; delIcon.innerText = '🗑️'; delIcon.dataset.i18nTitle = 'sidebar.deleteProposedTitle'; delIcon.title = t('sidebar.deleteProposedTitle');
                     delIcon.onclick = (e) => { e.stopPropagation(); window.deleteRoute(op, rte); };
                     actionsDiv.appendChild(delIcon);
                 }
@@ -138,6 +150,44 @@ export function updateUI() {
     }
 }
 window.updateUI = updateUI;
+
+function paintLockButton() {
+    const lockBtn = document.getElementById('globalLockBtn');
+    if (!lockBtn) return;
+    if (state.isWorkspaceLocked) { lockBtn.classList.add('locked'); lockBtn.innerText = t('sidebar.locked'); }
+    else { lockBtn.classList.remove('locked'); lockBtn.innerText = t('sidebar.lockAll'); }
+}
+
+// Text-only repaint for a language switch: the lock button, the retry button and the tooltips of the
+// route tree that is already on screen. No model solve, no map redraw, no tree rebuild.
+function repaintSidebarLabels() {
+    paintLockButton();
+    if (window.updateRetryButton) window.updateRetryButton();
+    const tree = document.getElementById('visibilityTree');
+    if (tree) {
+        applyI18n(tree);
+        tree.querySelectorAll('.mode-badge[data-mode-key]').forEach((el) => {
+            const text = modeTextOf(el.dataset.modeKey);
+            el.textContent = text;
+            el.title = t('sidebar.routeModeTitle', { mode: text });
+        });
+        tree.querySelectorAll('.badge[data-category]').forEach((el) => {
+            el.textContent = categoryText(el.dataset.category);
+        });
+    }
+    // The route selector's mode word is a translated label too; the option values stay the same.
+    const select = document.getElementById('routeSelect');
+    if (select) {
+        select.querySelectorAll('optgroup').forEach((group) => {
+            group.querySelectorAll('option').forEach((opt) => {
+                const rte = String(opt.value || '').split('||')[1];
+                const route = state.operators?.[group.label]?.routes?.[rte];
+                if (route) opt.innerText = `${routeTitle(route, rte)} · ${modeTextOf(route.mode)}`;
+            });
+        });
+    }
+}
+window.repaintSidebarLabels = repaintSidebarLabels;
 
 export function syncSlidersToDOM() {
     if(document.getElementById('colorModeSelect')) document.getElementById('colorModeSelect').value = state.globalColorMode;

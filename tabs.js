@@ -42,6 +42,7 @@
 // pull the whole map chain in with it.
 
 import { state } from './state.js';
+import { t, translateUi } from './i18n.js';
 import { partnerZoneFlows } from './desireLines.js';
 import { canEditRole } from './globalRoles.js';
 import { escapeHtml } from './utils.js';
@@ -91,9 +92,16 @@ export const PROVENANCE = {
     unpriced: { kind: 'unpriced', label: 'not priced', title: 'No cost per vehicle-km and no fare have been typed in this workspace, so no cost can be shown without inventing one.' }
 };
 
+const PROVENANCE_KEYS = {
+    measured: ['ui.provMeasured', 'ui.provMeasuredTitle'],
+    assumed: ['ui.provAssumed', 'ui.provAssumedTitle'],
+    uncalibrated: ['ui.provUncalibrated', 'ui.provUncalibratedTitle'],
+    unpriced: ['ui.notPriced', 'ui.provUnpricedTitle']
+};
 export function provenanceBadge(kind, title) {
     const p = PROVENANCE[kind] || PROVENANCE.uncalibrated;
-    return `<span class="prov-badge prov-${p.kind}" title="${escapeHtml(title || p.title)}">${p.label}</span>`;
+    const keys = PROVENANCE_KEYS[p.kind] || PROVENANCE_KEYS.uncalibrated;
+    return `<span class="prov-badge prov-${p.kind}" title="${escapeHtml(title || t(keys[1]))}">${escapeHtml(t(keys[0]))}</span>`;
 }
 
 // ── Tab / sub-view state (pure DOM, so the page checks can drive it) ──────────────
@@ -222,18 +230,29 @@ function stopName(id) {
     return state.stopDatabase?.[id]?.name || id || '?';
 }
 
+// Built-in window names carry a dictionary key; a label the planner edited in the workspace stays
+// as typed, in any language (same rule as periodSelector.js).
+const DEFAULT_WINDOW_KEYS = { am: 'period.am', day: 'period.day', pm: 'period.pm', night: 'period.night' };
+function displayPeriodLabel(period) {
+    const key = DEFAULT_WINDOW_KEYS[period.id];
+    if (!key) return period.label;
+    const builtIn = DEFAULT_PERIODS.find((p) => p.id === period.id);
+    if (!builtIn || builtIn.label !== period.label || builtIn.emoji !== period.emoji) return period.label;
+    return t(key);
+}
+
 function activePeriodInfo() {
     const id = state.period || 'daily';
-    if (id === 'daily') return { id: 'daily', label: 'Whole day', clock: 'all day' };
+    if (id === 'daily') return { id: 'daily', label: t('ui.wholeDay'), clock: t('ui.allDay') };
     const list = Array.isArray(state.periods) && state.periods.length ? state.periods : DEFAULT_PERIODS;
     const period = list.find((p) => p && p.id === id);
-    if (!period) return { id: 'daily', label: 'Whole day', clock: 'all day' };
-    return { id, label: period.label, clock: `${clockLabel(period.from)}–${clockLabel(period.to)}` };
+    if (!period) return { id: 'daily', label: t('ui.wholeDay'), clock: t('ui.allDay') };
+    return { id, label: displayPeriodLabel(period), clock: `${clockLabel(period.from)}–${clockLabel(period.to)}` };
 }
 
 function periodChoices() {
     const list = Array.isArray(state.periods) && state.periods.length ? state.periods : DEFAULT_PERIODS;
-    return [{ id: 'daily', label: 'Whole day', emoji: '📅' }, ...list.map((p) => ({ id: p.id, label: p.label, emoji: p.emoji || '' }))];
+    return [{ id: 'daily', label: t('ui.wholeDay'), emoji: '📅' }, ...list.map((p) => ({ id: p.id, label: displayPeriodLabel(p), emoji: p.emoji || '' }))];
 }
 
 function directionLabel(leg) {
@@ -1201,16 +1220,22 @@ function routeSortHeader(key, label) {
     const active = ROUTE_SORT.key === key;
     const mark = active ? (ROUTE_SORT.dir === -1 ? ' ▼' : ' ▲') : '';
     const next = active && ROUTE_SORT.dir === -1 ? 'ascending' : 'descending';
-    const name = ROUTE_SORT_LABELS[key] || label;
+    const name = label;
     return '<button class="sort-btn' + (active ? ' is-sorted' : '') + '" data-sort="' + key
-        + '" title="Sort by ' + name + ' (' + next + ')" aria-label="Sort by ' + name
+        + '" title="' + escapeHtml(t('ui.sortByTitle', { name, dir: t(next === 'ascending' ? 'ui.ascending' : 'ui.descending') }))
+        + '" aria-label="' + escapeHtml(t('ui.sortByLabel', { name }))
         + '" aria-sort="' + (active ? (ROUTE_SORT.dir === -1 ? 'descending' : 'ascending') : 'none')
         + '">' + label + mark + '</button>';
 }
 
 export function routeTableHtml(data) {
+    // The cached answer carries the period label of the language it was collected in. Repaint the
+    // label from the current language when the window is still the active one.
+    if (data && data.period && data.period.id === (state.period || 'daily')) {
+        data = { ...data, period: activePeriodInfo() };
+    }
     if (!data.ready) {
-        return `<div class="hint small">${escapeHtml(data.reason || 'No routes to report.')}</div>`;
+        return `<div class="hint small">${escapeHtml(data.reason || t('ui.noRoutesReport'))}</div>`;
     }
     const proposedTotal = data.routes.filter((row) => row.category === 'proposed').length;
     const excluded = _routeHideProposed ? proposedTotal : 0;
@@ -1219,19 +1244,19 @@ export function routeTableHtml(data) {
     const body = rows.map((row) => {
         const interval = row.minIntervalMin == null
             ? `<td class="num">—</td>`
-            : `<td class="num" title="Smallest gap between two consecutive departures in this window">${fmtInt(row.minIntervalMin)} min</td>`;
+            : `<td class="num" title="${escapeHtml(t('ui.smallestGapTitle'))}">${fmtInt(row.minIntervalMin)} min</td>`;
         if (!row.available) {
             return `<tr${row.active ? ' class="is-active-route"' : ''}>
                 <td><span class="route-link">${escapeHtml(row.routeKey)}</span></td>
                 <td>${escapeHtml(row.operator || '')}</td>
                 ${interval}
-                <td colspan="6" class="view-note">${escapeHtml(row.reason)}${provenanceBadge('uncalibrated')}</td>
+                <td colspan="6" class="view-note">${escapeHtml(translateUi(row.reason))}${provenanceBadge('uncalibrated')}</td>
                 ${routePriceCell(row)}
                 <td class="num">—</td><td class="num">—</td>
             </tr>`;
         }
         return `<tr${row.active ? ' class="is-active-route"' : ''}>
-            <td><button class="route-link" data-op="${escapeHtml(row.opKey)}" data-rte="${escapeHtml(row.routeKey)}" title="Show this route in the panel below">${escapeHtml(row.routeKey)}</button>
+            <td><button class="route-link" data-op="${escapeHtml(row.opKey)}" data-rte="${escapeHtml(row.routeKey)}" title="${escapeHtml(t('ui.showRouteBelowTitle'))}">${escapeHtml(row.routeKey)}</button>
                 <span class="badge ${row.category}">${escapeHtml(row.category)}</span></td>
             <td>${escapeHtml(row.operator || '')}</td>
             ${interval}
@@ -1246,11 +1271,12 @@ export function routeTableHtml(data) {
         </tr>`;
     }).join('');
 
+    const routesWord = (count) => t(count === 1 ? 'ui.routeWord' : 'ui.routesWord');
     return `<div class="view-note"><b>${escapeHtml(data.period.label)}</b> (${escapeHtml(data.period.clock)}) ·
-            ${rows.filter((r) => r.available).length} of ${rows.length} route${rows.length === 1 ? '' : 's'} with a capacity read-out.
-            ${excluded ? `${excluded} proposed route${excluded === 1 ? '' : 's'} hidden by the filter beside the table.`
-                : (proposedTotal ? `${proposedTotal} proposed route${proposedTotal === 1 ? '' : 's'} INCLUDED.` : '')}
-            <label class="view-note small" style="display:inline-flex;align-items:center;gap:4px"><input type="checkbox" id="routeHideProposed"${_routeHideProposed ? ' checked' : ''}> hide proposed routes</label>
+            ${t('ui.routesTableCount', { shown: rows.filter((r) => r.available).length, total: rows.length, routes: routesWord(rows.length) })}
+            ${excluded ? t('ui.routesProposedHidden', { count: excluded, routes: routesWord(excluded) })
+                : (proposedTotal ? t('ui.routesProposedIncluded', { count: proposedTotal, routes: routesWord(proposedTotal) }) : '')}
+            <label class="view-note small" style="display:inline-flex;align-items:center;gap:4px"><input type="checkbox" id="routeHideProposed"${_routeHideProposed ? ' checked' : ''}> ${escapeHtml(t('ui.hideProposedRoutes'))}</label>
             Riders = demand in the window; Boardings = people who got on; Peak load = busiest single departure;
             Load factor = peak ÷ seats; Unmet is what this route's later departures could not absorb; Vehicles = minimum fleet for the day.
             Operator is the workspace's own operator key; Min interval is the smallest gap between two departures
@@ -1260,19 +1286,19 @@ export function routeTableHtml(data) {
             has no vehicle), Recovery is fare revenue ÷ that cost.</div>
         <div class="answers-scroll"><table class="answers-table">
             <thead><tr>
-                <th>${routeSortHeader('route', 'Route')}</th>
-                <th>${routeSortHeader('operator', 'Operator')}</th>
-                <th class="num">${routeSortHeader('minInterval', 'Min interval')}${provenanceBadge('assumed', 'Computed from the departures the window was solved with: the smallest gap between two consecutive departures. Not a published service frequency.')}</th>
-                <th class="num">${routeSortHeader('riders', 'Riders')}${provenanceBadge('uncalibrated')}</th>
-                <th class="num">${routeSortHeader('boardings', 'Boardings')}${provenanceBadge('uncalibrated')}</th>
-                <th class="num">${routeSortHeader('peakLoad', 'Peak load')}${provenanceBadge('uncalibrated')}</th>
-                <th class="num">${routeSortHeader('loadFactor', 'Load factor')}${provenanceBadge('uncalibrated')}</th>
-                <th class="num">${routeSortHeader('unmet', 'Unmet')}${provenanceBadge('uncalibrated')}</th>
-                <th class="num">${routeSortHeader('vehicles', 'Vehicles')}${provenanceBadge('assumed')}</th>
-                <th>Price <span class="prov-badge prov-assumed" title="Saved with the workspace. A route with no saved figures inherits the fallback typed above (also saved, since schema 19); with neither it stays not priced.">saved</span></th>
-                <th class="num">${routeSortHeader('cost', 'Cost ₽')}${costColumnBadge()}</th>
-                <th class="num">${routeSortHeader('cask', 'CASK ₽')}${costColumnBadge()}</th>
-                <th class="num">${routeSortHeader('recovery', 'Recovery')}</th>
+                <th>${routeSortHeader('route', t('ui.routeLabel'))}</th>
+                <th>${routeSortHeader('operator', t('ui.operatorLabel'))}</th>
+                <th class="num">${routeSortHeader('minInterval', t('ui.minInterval'))}${provenanceBadge('assumed', t('ui.minIntervalTitle'))}</th>
+                <th class="num">${routeSortHeader('riders', t('ui.ridersWord'))}${provenanceBadge('uncalibrated')}</th>
+                <th class="num">${routeSortHeader('boardings', t('ui.boardings'))}${provenanceBadge('uncalibrated')}</th>
+                <th class="num">${routeSortHeader('peakLoad', t('ui.peakLoad'))}${provenanceBadge('uncalibrated')}</th>
+                <th class="num">${routeSortHeader('loadFactor', t('ui.loadFactor'))}${provenanceBadge('uncalibrated')}</th>
+                <th class="num">${routeSortHeader('unmet', t('ui.unmet'))}${provenanceBadge('uncalibrated')}</th>
+                <th class="num">${routeSortHeader('vehicles', t('ui.vehiclesHeading'))}${provenanceBadge('assumed')}</th>
+                <th>${escapeHtml(t('ui.price'))} <span class="prov-badge prov-assumed" title="${escapeHtml(t('ui.priceBadgeTitle'))}">${escapeHtml(t('ui.savedBadge'))}</span></th>
+                <th class="num">${routeSortHeader('cost', t('ui.costRub'))}${costColumnBadge()}</th>
+                <th class="num">${routeSortHeader('cask', t('ui.caskRub'))}${costColumnBadge()}</th>
+                <th class="num">${routeSortHeader('recovery', t('ui.recovery'))}</th>
             </tr></thead>
             <tbody>${body || '<tr><td colspan="13" class="view-note">No routes.</td></tr>'}</tbody>
         </table></div>`;
@@ -1339,8 +1365,9 @@ function pct(rate) {
 
 function gateBadge(gate) {
     const passed = Boolean(gate && gate.passed === true);
-    const label = `${(gate && gate.id) || '2.4.4'} — ${String((gate && gate.status) || 'not passed').toUpperCase()}`;
-    return `<span class="gate-badge gate-${passed ? 'passed' : 'not-passed'}" title="${escapeHtml((gate && gate.note) || '')}">${escapeHtml(label)}</span>`;
+    const status = gate && gate.status === 'not passed' ? t('ui.loads.notPassed') : String((gate && gate.status) || t('ui.loads.notPassed'));
+    const label = `${(gate && gate.id) || '2.4.4'} — ${translateUi(status).toUpperCase()}`;
+    return `<span class="gate-badge gate-${passed ? 'passed' : 'not-passed'}" title="${escapeHtml(translateUi((gate && gate.note) || ''))}">${escapeHtml(label)}</span>`;
 }
 
 function gateCriteriaHtml(gate) {
@@ -1348,7 +1375,7 @@ function gateCriteriaHtml(gate) {
     if (!criteria.length) return '';
     return `<ul class="gate-criteria">${criteria.map((c) => {
         const state = c && c.state === 'met' ? 'met' : 'not-met';
-        return `<li class="gate-criterion is-${state}">${state === 'met' ? '✓' : '✗'} ${escapeHtml(c && c.label)} — ${escapeHtml(c && c.detail)}</li>`;
+        return `<li class="gate-criterion is-${state}">${state === 'met' ? '✓' : '✗'} ${escapeHtml(translateUi(c && c.label))} — ${escapeHtml(translateUi(c && c.detail))}</li>`;
     }).join('')}</ul>`;
 }
 
@@ -1374,27 +1401,27 @@ function confusionHtml(confusion) {
 function scoredListHtml(title, rows, line) {
     if (!Array.isArray(rows) || !rows.length) return '';
     const shown = rows.slice(0, 20);
-    const more = rows.length > shown.length ? `<div class="view-note">…and ${rows.length - shown.length} more.</div>` : '';
-    return `<div class="view-note"><b>${escapeHtml(title)}</b> ${rows.length} row${rows.length === 1 ? '' : 's'}${rows.length > shown.length ? `, first ${shown.length} shown` : ''}</div>
-        <ul class="obs-row-list">${shown.map((r) => `<li>${escapeHtml(line(r))}</li>`).join('')}</ul>${more}`;
+    const more = rows.length > shown.length ? `<div class="view-note">${escapeHtml(t('ui.loads.moreTail', { count: rows.length - shown.length }))}</div>` : '';
+    const countText = translateUi(`${rows.length} row${rows.length === 1 ? '' : 's'}${rows.length > shown.length ? `, first ${shown.length} shown` : ''}`);
+    return `<div class="view-note"><b>${escapeHtml(translateUi(title))}</b> ${escapeHtml(countText)}</div>
+        <ul class="obs-row-list">${shown.map((r) => `<li>${escapeHtml(translateUi(line(r)))}</li>`).join('')}</ul>${more}`;
 }
 
 /** The readout, as HTML. Says "not passed" in words whether or not any row exists. */
 export function validationReadoutHtml(result) {
     const gate = result && result.gate ? result.gate : null;
     const head = `<div class="obs-validation-head">
-            <h3>Observed vs predicted ${provenanceBadge('uncalibrated')}</h3>
+            <h3>${escapeHtml(t('ui.observedVsPredicted'))} ${provenanceBadge('uncalibrated')}</h3>
             ${gateBadge(gate)}
         </div>
-        <div class="view-note">${escapeHtml((gate && gate.note) || 'The 2.4.4 gate is not passed.')}</div>`;
+        <div class="view-note">${escapeHtml(translateUi((gate && gate.note) || t('ui.loads.gateNotPassed')))}</div>`;
     const criteria = gateCriteriaHtml(gate);
 
     if (!result || !result.ready) {
         return `<section class="obs-validation" id="obsValidation">
             ${head}
-            <div class="view-note"><b>No observations have been entered</b>, so there is nothing to compare the model with. ${escapeHtml((result && result.reason) || '')}</div>
-            <div class="view-note">Nothing synthetic is substituted: with no rows there is no matrix, because a matrix of zeros would read as
-                perfect agreement with nothing. The gate is not passed and cannot be until the department's own counts exist.</div>
+            <div class="view-note"><b>${escapeHtml(t('ui.loads.noObsTitle'))}</b>${escapeHtml(t('ui.loads.noObsTail'))} ${escapeHtml(translateUi((result && result.reason) || ''))}</div>
+            <div class="view-note">${escapeHtml(t('ui.obsNothingSynthetic'))}</div>
             ${criteria}
         </section>`;
     }
@@ -1407,11 +1434,7 @@ export function validationReadoutHtml(result) {
 
     return `<section class="obs-validation" id="obsValidation">
         ${head}
-        <div class="view-note"><b>${fmtInt(coverageInfo.count)} observed row${coverageInfo.count === 1 ? '' : 's'}</b>
-            over ${fmtInt((coverageInfo.routes || []).length)} route${(coverageInfo.routes || []).length === 1 ? '' : 's'}
-            · ${fmtInt(coverageInfo.departures)} departure${coverageInfo.departures === 1 ? '' : 's'}
-            · ${fmtInt(coverageInfo.scorable)} scored
-            · ${fmtInt(coverageInfo.unscorable)} could not be joined to the model.</div>
+        <div class="view-note">${fmtInt(coverageInfo.count)} observed row${coverageInfo.count === 1 ? '' : 's'} over ${fmtInt((coverageInfo.routes || []).length)} route${(coverageInfo.routes || []).length === 1 ? '' : 's'} · ${fmtInt(coverageInfo.departures)} departure${coverageInfo.departures === 1 ? '' : 's'} · ${fmtInt(coverageInfo.scorable)} scored · ${fmtInt(coverageInfo.unscorable)} could not be joined to the model.</div>
         ${agreement.scored ? '' : '<div class="view-note"><b>Nothing could be joined</b>, so the table below is empty on purpose: an empty matrix measures nothing, and the reasons are listed further down rather than folded into a zero.</div>'}
         ${confusionHtml(result.confusion)}
         <div class="obs-rates">
@@ -1429,11 +1452,11 @@ export function validationReadoutHtml(result) {
             `${r.routeKey} leg ${Number(r.legIndex) + 1} · ${r.stopId} · ${clockLabel(r.departureMin)} — ${r.reason}`)}
         ${scoredListHtml('Observations outside the vehicle\'s own scale', result.offScale, (r) =>
             `${r.routeKey} leg ${Number(r.legIndex) + 1} · ${r.stopId} · ${clockLabel(r.departureMin)} — observed ${r.observed}, this vehicle carries ${(r.vehicleLabels || []).join('/')}`)}
-        <div class="view-note">${escapeHtml(saturatedRoutes.status === 'measured'
-            ? 'Saturation compared against the department\'s supplied list.'
-            : (saturatedRoutes.note || 'the department has not supplied the routes it knows are saturated'))}.</div>
+        <div class="view-note">${escapeHtml(translateUi(saturatedRoutes.status === 'measured'
+            ? t('ui.loads.satSuppliedList')
+            : (saturatedRoutes.note || t('ui.loads.satNotSuppliedShort'))))}.</div>
         ${criteria}
-        <div class="view-note">${escapeHtml(result.note || '')} Every figure above is uncalibrated: nothing in the demand model has been fitted to these rows.</div>
+        <div class="view-note">${escapeHtml(translateUi(result.note || ''))} ${escapeHtml(t('ui.loads.uncalibratedEvery'))}</div>
     </section>`;
 }
 
@@ -1456,7 +1479,7 @@ function renderObservedVsPredicted(data) {
         if (select.dataset.sig !== sig) {
             select.innerHTML = choices.length
                 ? choices.map((c) => `<option value="${escapeHtml(c.key)}">${escapeHtml(c.label)}</option>`).join('')
-                : '<option value="">No routes in this workspace</option>';
+                : `<option value="">${escapeHtml(t('ui.loads.noRoutesOption'))}</option>`;
             select.dataset.sig = sig;
             if (current && choices.some((c) => c.key === current)) select.value = current;
         }
@@ -1466,7 +1489,7 @@ function renderObservedVsPredicted(data) {
         _obsEditorBound = true;
         button.addEventListener('click', () => {
             const [opKey, routeKey] = String(select ? select.value : '').split('||');
-            if (!opKey || !routeKey) { window.alert('This workspace has no routes to observe yet.'); return; }
+            if (!opKey || !routeKey) { window.alert(t('ui.loads.noRoutesAlert')); return; }
             openObservationEditor({ opKey, routeKey, onSaved: () => renderObservedVsPredicted(data) });
         });
     }
@@ -1474,7 +1497,7 @@ function renderObservedVsPredicted(data) {
     try {
         result = observedVsPredicted(data);
     } catch (e) {
-        host.innerHTML = `<div class="hint small">The observed-vs-predicted readout could not be built: ${escapeHtml(e?.message || e)}</div>`;
+        host.innerHTML = `<div class="hint small">${escapeHtml(translateUi('The observed-vs-predicted readout could not be built: '))}${escapeHtml(e?.message || e)}</div>`;
         return;
     }
     host.innerHTML = validationReadoutHtml(result);
@@ -1776,7 +1799,7 @@ export function vehicleFleetHtml(fleet, filter = VEHICLE_FILTER) {
         const shown = missing.slice(0, 12);
         const more = missing.length > shown.length ? `<div class='view-note'>…and ${missing.length - shown.length} more route(s) without a fleet.</div>` : '';
         const reasons = shown.length
-            ? `<ul class='obs-row-list'>${shown.map((m) => `<li>${escapeHtml(`${m.opKey} · ${m.routeKey}`)} — ${escapeHtml(m.reason)}</li>`).join('')}</ul>`
+            ? `<ul class='obs-row-list'>${shown.map((m) => `<li>${escapeHtml(`${m.opKey} · ${m.routeKey}`)} — ${escapeHtml(translateUi(m.reason))}</li>`).join('')}</ul>`
             : '';
         return `<div class='view-note'><b>No vehicles.</b> Every route in this workspace is without timetabled service, so the timetable and the duty engine derive no bus to list. Nothing is shown rather than an empty table.</div>${reasons}${more}`;
     }
@@ -1849,7 +1872,7 @@ export function vehicleFleetHtml(fleet, filter = VEHICLE_FILTER) {
     const shownMissing = missing.slice(0, 8);
     const missingHtml = missing.length
         ? `<div class='view-note'><b>${missing.length} route(s) with no vehicle in this list:</b>
-            ${shownMissing.map((m) => `${escapeHtml(m.opKey)} · ${escapeHtml(m.routeKey)} — ${escapeHtml(m.reason)}`).join('; ')}${missing.length > shownMissing.length ? `; …and ${missing.length - shownMissing.length} more.` : '.'}</div>`
+            ${shownMissing.map((m) => `${escapeHtml(m.opKey)} · ${escapeHtml(m.routeKey)} — ${escapeHtml(translateUi(m.reason))}`).join('; ')}${missing.length > shownMissing.length ? `; …and ${missing.length - shownMissing.length} more.` : '.'}</div>`
         : '';
 
     return `${filtersHtml}
@@ -2089,37 +2112,28 @@ export function stopTableHtml(data) {
         return (found && found.name) ? String(found.name) : id;
     })();
     const dayUnknown = rows.length - dayRows;
-    return `<div class="view-note"><b>${escapeHtml(data.period.label)}</b> (${escapeHtml(data.period.clock)}) ·
-            ${rows.length.toLocaleString()} stop${rows.length === 1 ? '' : 's'} in this workspace, ${served.toLocaleString()} called at in this window.
-            <b>Routes</b>, <b>Boardings</b>, <b>Alightings</b>, <b>Load passing</b> and <b>Unmet</b> are the SELECTED
-            WINDOW's figures: Routes = how many routes call here, the rest summed over those routes (load passing is the
-            busiest single departure), and — means no route called here.
-            <b>Buses/day</b> and <b>Busiest hour</b> are the WHOLE DAY on the active calendar, <b>${escapeHtml(dayType)}</b>,
-            and do not move with the period selector: they count every vehicle passage at the stop from each route's
-            own departure list, timed by the same run clock the map and the capacity panel use. <b>Busiest hour</b> prints
-            the whole hour as a window — <b>07:00–08:00 (40)</b> is the hour starting at 07:00 holding 40 passages, not
-            40 rows between 06:00 and 07:00 — and the column sorts by that count of buses, never by the clock. Both are
-            schedule assumptions — they are only
-            as good as the service described in Route service, not observations. ${dayUnknown
-                ? `${dayUnknown.toLocaleString()} stop${dayUnknown === 1 ? '' : 's'} print — because the day cannot be totalled: no route calls there, or at least one route calling there has no timed service (a partial day is not the day).`
-                : (rows.length ? 'Every stop here has a timed service on every route that calls at it.' : '')}
-            <b>Renaming</b> is an edit: use the pencil in the sidebar's Manage stops (or the map popup) — both call the
-            same renameStop(), so there is nothing to synchronise. <b>Coordinates</b> are the stop's stored WGS84 point,
-            four decimals (~11 m). <b>Place</b> is the model's own place cluster, not a city district; a stop with no
-            cluster shows —.</div>
+    const countLine = t('ui.stopsCountLine', { shown: rows.length.toLocaleString(), served: served.toLocaleString(), stops: t('ui.stopCountWord', { count: rows.length }) });
+    const dayNote = dayUnknown
+        ? translateUi(`${dayUnknown.toLocaleString()} stop${dayUnknown === 1 ? '' : 's'} print — because the day cannot be totalled: no route calls there, or at least one route calling there has no timed service (a partial day is not the day).`)
+        : (rows.length ? t('ui.tabs.everyStopTimed') : '');
+    return `<div class="view-note"><b>${escapeHtml(data.period.label)}</b> (${escapeHtml(data.period.clock)}) · ${t('ui.tabs.stopsNoteHtml', {
+        countLine,
+        day: escapeHtml(dayType),
+        dayNote: escapeHtml(dayNote)
+    })}</div>
         <table class="answers-table stops-table">
             <thead><tr>
-                <th aria-sort="${stopSortAria('name')}">${stopSortHeader('name', 'Stop')}</th>
-                <th aria-sort="${stopSortAria('type')}">${stopSortHeader('type', 'Type')}</th>
-                <th class="num" aria-sort="${stopSortAria('coordinates')}">${stopSortHeader('coordinates', 'Coordinates')}</th>
-                <th aria-sort="${stopSortAria('place')}">${stopSortHeader('place', 'Place')}</th>
-                <th class="num" aria-sort="${stopSortAria('routes')}">${stopSortHeader('routes', 'Routes')}</th>
-                <th class="num" aria-sort="${stopSortAria('perDay')}">${stopSortHeader('perDay', 'Buses/day')}${provenanceBadge('assumed', 'Vehicle passages at this stop across the whole day: each route\'s own departure list and the run clock, not the selected period.')}</th>
-                <th class="num" aria-sort="${stopSortAria('busiest')}">${stopSortHeader('busiest', 'Busiest hour')}${provenanceBadge('assumed', 'The clock hour with the most of this stop\'s whole-day passages, printed as the WINDOW it covers (07:00–08:00 means the hour starting at 07:00, not 06:00–07:00), with the count in brackets. The argmax of the same 24 hourly buckets the day total is summed from, and the column sorts by that COUNT, not by the hour of day.')}</th>
-                <th class="num" aria-sort="${stopSortAria('boardings')}">${stopSortHeader('boardings', 'Boardings')}${provenanceBadge('uncalibrated')}</th>
-                <th class="num" aria-sort="${stopSortAria('alightings')}">${stopSortHeader('alightings', 'Alightings')}${provenanceBadge('uncalibrated')}</th>
-                <th class="num" aria-sort="${stopSortAria('loadPassing')}">${stopSortHeader('loadPassing', 'Load passing')}${provenanceBadge('uncalibrated')}</th>
-                <th class="num" aria-sort="${stopSortAria('unmet')}">${stopSortHeader('unmet', 'Unmet')}${provenanceBadge('uncalibrated')}</th>
+                <th aria-sort="${stopSortAria('name')}">${stopSortHeader('name', t('ui.stopWord'))}</th>
+                <th aria-sort="${stopSortAria('type')}">${stopSortHeader('type', t('ui.typeWord'))}</th>
+                <th class="num" aria-sort="${stopSortAria('coordinates')}">${stopSortHeader('coordinates', t('ui.coordinatesWord'))}</th>
+                <th aria-sort="${stopSortAria('place')}">${stopSortHeader('place', t('ui.placeWord'))}</th>
+                <th class="num" aria-sort="${stopSortAria('routes')}">${stopSortHeader('routes', t('ui.routesHeading'))}</th>
+                <th class="num" aria-sort="${stopSortAria('perDay')}">${stopSortHeader('perDay', t('ui.busesPerDay'))}${provenanceBadge('assumed', t('ui.passagesWholeDayTitle'))}</th>
+                <th class="num" aria-sort="${stopSortAria('busiest')}">${stopSortHeader('busiest', t('ui.busiestHour'))}${provenanceBadge('assumed', t('ui.busiestHourTitle'))}</th>
+                <th class="num" aria-sort="${stopSortAria('boardings')}">${stopSortHeader('boardings', t('ui.boardings'))}${provenanceBadge('uncalibrated')}</th>
+                <th class="num" aria-sort="${stopSortAria('alightings')}">${stopSortHeader('alightings', t('ui.alightingsWord'))}${provenanceBadge('uncalibrated')}</th>
+                <th class="num" aria-sort="${stopSortAria('loadPassing')}">${stopSortHeader('loadPassing', t('ui.loadPassing'))}${provenanceBadge('uncalibrated')}</th>
+                <th class="num" aria-sort="${stopSortAria('unmet')}">${stopSortHeader('unmet', t('ui.unmet'))}${provenanceBadge('uncalibrated')}</th>
                 <th class="num" title="Renaming is an edit: it writes through renameStop(), the mutation the sidebar and the map popup already use">Rename</th>
             </tr></thead>
             <tbody>${body || '<tr><td colspan="12" class="view-note">This workspace has no stops.</td></tr>'}</tbody>
@@ -2307,7 +2321,7 @@ function stopScheduleBodyHtml(stop) {
         ? `<p class="hint small" style="margin:8px 0 0;">${fmtInt(missing)} route${missing === 1 ? '' : 's'} calling here ${missing === 1 ? 'has' : 'have'} no planned shift runs, so this list is partial.</p>`
         : '';
     if (events.length) return table + missingNote;
-    return `<p class="view-note" style="margin:8px 0 0;">${escapeHtml(passage.reason || 'No planned run calls at this stop.')}</p>`;
+    return `<p class="view-note" style="margin:8px 0 0;">${escapeHtml(translateUi(passage.reason) || 'No planned run calls at this stop.')}</p>`;
 }
 
 export function stopScheduleHtml(rows, options = {}) {
@@ -2328,9 +2342,7 @@ export function stopScheduleHtml(rows, options = {}) {
     }).join('');
     const total = stops.reduce((sum, stop) => sum + (Array.isArray(stop.passage && stop.passage.events)
         ? stop.passage.events.length : 0), 0);
-    return `<p class="view-note" style="margin:0 0 6px;">Every planned call at every stop across the active day type, read from the same planned runs
-        the Shifts panel builds — so a meal break, rest stop or service-end split appears here as the gap it really is. Unfold a stop to read
-        its calls by clock hour, with their route; click a time to open that run in Shifts. ${fmtInt(stops.length)} stops · ${fmtInt(total)} calls.</p>
+    return `<p class="view-note" style="margin:0 0 6px;">${escapeHtml(t('ui.schedulesNote'))} ${escapeHtml(t('ui.schedulesCountLine', { stops: fmtInt(stops.length), calls: fmtInt(total) }))}.</p>
         <div class="stop-schedule-list">${sections || '<p class="view-note">This workspace has no stops.</p>'}</div>`;
 }
 
@@ -2712,7 +2724,7 @@ export async function buildPlaceRows() {
 
     return {
         ready: places.length > 0,
-        reason: places.length ? '' : 'This workspace has no places: the clustering runs over stops, and none is mapped yet.',
+        reason: places.length ? '' : t('ui.placesEmpty'),
         period,
         reachKm: partition && partition.totals && Number(partition.totals.maxAccessKm) > 0
             ? Number(partition.totals.maxAccessKm) : reachKm,
@@ -3000,11 +3012,13 @@ export function statsFilterCounts(data, filters = _statsFilters) {
 export function statsFilterNote(data, filters = _statsFilters) {
     const counts = statsFilterCounts(data, filters);
     const parts = [];
-    parts.push(filters && filters.operator ? `operator ${filters.operator} only (${counts.byOperator} route(s) from other operators excluded)` : 'all operators');
+    parts.push(filters && filters.operator
+        ? t('ui.stats.filterOperatorOnly', { op: filters.operator, count: counts.byOperator })
+        : t('ui.stats.filterAllOperators'));
     parts.push(filters && filters.hideProposed
-        ? `proposed routes hidden (category === 'proposed': ${counts.proposed} of ${counts.total} route(s) excluded)`
-        : `proposed routes INCLUDED (${counts.proposed} route(s) with category === 'proposed')`);
-    return `${counts.kept} of ${counts.total} route(s) in view — ${parts.join(' · ')}.`;
+        ? t('ui.stats.filterHideProposed', { count: counts.proposed, total: counts.total })
+        : t('ui.stats.filterIncludeProposed', { count: counts.proposed }));
+    return t('ui.stats.filterNote', { kept: counts.kept, total: counts.total, parts: parts.join(' · ') });
 }
 
 function renderStatsFilters(data) {
@@ -3077,9 +3091,11 @@ function statsSortButton(state, key, label) {
     const active = state.key === key;
     const mark = active ? (state.dir === -1 ? ' ▼' : ' ▲') : '';
     const next = active && state.dir === -1 ? 'ascending' : 'descending';
+    const shown = translateUi(label);
+    const title = t('ui.sortByTitle', { name: shown, dir: t(next === 'descending' ? 'ui.descending' : 'ui.ascending') });
     return '<button class="sort-btn' + (active ? ' is-sorted' : '') + '" data-sort="' + escapeHtml(String(key))
-        + '" title="Sort by ' + escapeHtml(label) + ' (' + next + ')" aria-label="Sort by ' + escapeHtml(label)
-        + '">' + escapeHtml(label) + mark + '</button>';
+        + '" title="' + escapeHtml(title) + '" aria-label="' + escapeHtml(t('ui.sortByLabel', { name: shown }))
+        + '">' + escapeHtml(shown) + mark + '</button>';
 }
 
 // ── Answers · Pivot ─────────────────────────────────────────────────────────────
@@ -3522,7 +3538,12 @@ async function buildPivot(force = false) {
         // different from the one the Routes tab and the report show.
         keptRoutes = filterStatsRoutes(data.routes);
         records = filterStatsRecords(data.records, keptRoutes);
-        note = `${data.period.label} (${data.period.clock}) · ${records.length.toLocaleString()} stop-call rows from ${keptRoutes.filter((r) => r.available).length} routes. ${statsFilterNote(data)}`;
+        note = t('ui.tabs.pivotNote', {
+            period: `${data.period.label} (${data.period.clock})`,
+            rows: records.length.toLocaleString(),
+            routes: keptRoutes.filter((r) => r.available).length,
+            filters: statsFilterNote(data)
+        });
         renderStatsFilters(data);
     }
 
@@ -3727,7 +3748,7 @@ function reportFigures(data) {
             figure('Average speed', `${fmtDec(state.modelConstants?.speedKmH, 1)} km/h`, 'assumed', 'Travel-time assumption in Model Calibration.'),
             figure('Wait time', `${fmtDec(state.modelConstants?.waitTimeMin, 1)} min`, 'assumed', 'Wait penalty assumption in Model Calibration.'),
             figure('Walk radius', `${fmtDec(typeof window.getMaxAccessWalkKm === 'function' ? window.getMaxAccessWalkKm() : state.modelConstants?.walkAccessKm, 2)} km`, 'assumed', 'How far a resident will walk to a stop.'),
-            figure('Observed trip length', Number(state.modelConstants?.observedTripKm) > 0 ? `${fmtDec(state.modelConstants.observedTripKm, 2)} km` : 'not measured',
+            figure('Observed trip length', Number(state.modelConstants?.observedTripKm) > 0 ? `${fmtDec(state.modelConstants.observedTripKm, 2)} km` : t('ui.calib.observedPlaceholder'),
                 Number(state.modelConstants?.observedTripKm) > 0 ? 'measured' : 'assumed',
                 'The one external anchor. While it is blank the distance decay peak is a placeholder.'),
             figure('Deterrence form', state.deterrence?.form === 'power' ? 'falls steadily' : 'peaks, then falls', 'assumed', 'The decay form travels with the workspace (schema 15).')
@@ -4000,7 +4021,7 @@ export function reportHtml(model = {}) {
             </tr></thead>
             <tbody>${routeSet.rows.map((row) => {
                 if (!row.available) {
-                    return `<tr><td>${escapeHtml(row.routeKey)}</td><td colspan="9" class="view-note">${escapeHtml(row.reason)}</td></tr>`;
+                    return `<tr><td>${escapeHtml(row.routeKey)}</td><td colspan="9" class="view-note">${escapeHtml(translateUi(row.reason))}</td></tr>`;
                 }
                 const cost = routeCost(row);
                 return `<tr><td>${escapeHtml(row.routeKey)}</td>
@@ -4071,7 +4092,9 @@ export function reportHtml(model = {}) {
         return '';
     })()}${comparisonTableHtml(model.scenarioComparison)}</div>` : ''}
         <div class="report-foot">
-            ${meta.generatedAt ? `Generated ${escapeHtml(meta.generatedAt)} · ` : ''}${meta.workspace ? `Workspace ${escapeHtml(meta.workspace)} · ` : ''}${meta.period ? `Period ${escapeHtml(meta.period)}` : ''}
+            ${[meta.generatedAt ? t('ui.tabs.reportMetaGenerated', { date: meta.generatedAt }) : '',
+               meta.workspace ? t('ui.tabs.reportMetaWorkspace', { ws: translateUi(meta.workspace) }) : '',
+               meta.period ? t('ui.tabs.reportMetaPeriod', { period: meta.period }) : ''].filter(Boolean).map(escapeHtml).join(' · ')}
             <br>Every figure above is the same function's output as the Answers tabs and the route panel: routeCapacityReport(),
             displayDeparture(), assessLoad() and getNetworkSummary(). No number is recalculated for this page, and the cost
             column is the same window.getRouteOperatingCost() seam the Answers table reads.
@@ -4155,18 +4178,20 @@ export async function buildReport({ force = false } = {}) {
         renderReport(_reportModel);
         renderStatsFilters(data);
         if (metaEl) {
+            const routeSummary = translateUi(`${data.routeCount} route${data.routeCount === 1 ? '' : 's'}, ${data.stopCount.toLocaleString()} stop calls`);
+            const metaTail = baseline
+                ? translateUi(`deltas are against the saved Baseline snapshot (${new Date(baseline.capturedAt).toLocaleString()}); a route whose current/proposed status differs prints no delta.`)
+                : t('ui.tabs.printsSame');
             metaEl.innerHTML = `${escapeHtml(data.period.label)} (${escapeHtml(data.period.clock)}) · `
-                + `${data.routeCount} route${data.routeCount === 1 ? '' : 's'}, ${data.stopCount.toLocaleString()} stop calls · `
+                + `${escapeHtml(routeSummary)} · `
                 + `${escapeHtml(statsFilterNote(data))} · `
-                + (baseline
-                    ? `deltas are against the saved Baseline snapshot (${escapeHtml(new Date(baseline.capturedAt).toLocaleString())}); a route whose current/proposed status differs prints no delta.`
-                    : 'prints the same numbers the Routes tab and the route panel show.');
+                + escapeHtml(metaTail);
         }
     } catch (e) {
         console.error('Report failed:', e);
         if (seq === _reportSeq) {
             _lastReport = null;
-            host.innerHTML = `<div class="hint small">The report could not be built: ${escapeHtml(e?.message || e)}</div>`;
+            host.innerHTML = `<div class="hint small">${escapeHtml(t('ui.tabs.reportFailed', { msg: e?.message || e }))}</div>`;
         }
     } finally {
         if (seq === _reportSeq) setBusyLabel('report', null);
@@ -4692,7 +4717,7 @@ function renderAnswersPeriodNote() {
     const info = activePeriodInfo();
     // A period is a solve, not a filter: the Places tab prints the window's own per-place trade, and
     // the coverage columns deliberately do not move with it (they are geometry, not demand).
-    const html = `${escapeHtml(info.label)} · ${escapeHtml(info.clock)} — a period is its own solve, not a filter.`;
+    const html = `${escapeHtml(info.label)} · ${escapeHtml(info.clock)} ${t('ui.periodOwnSolve')}`;
     for (const id of PERIOD_NOTE_HOSTS) {
         const el = document.getElementById(id);
         if (el) el.innerHTML = html;
@@ -4982,6 +5007,18 @@ export function initTabs() {
 
     // The seam ui.js calls. Kept on window so ui.js needs no import from this module.
     window.refreshTabViews = scheduleRefresh;
+
+    // A language switch repaints the strings this module builds with t() from data it already has.
+    window.addEventListener('languageChanged', () => {
+        refreshCostAssumptions();
+        _routeBarSig = '';
+        renderSubviewRouteBar();
+        renderAnswersPeriodButtons();
+        renderAnswersPeriodNote();
+        if (_activeTab === 'history') renderHistoryUI();
+        const cached = _dataSource && _dataSource.value;
+        if (cached && _activeTab && _activeTab !== 'map') renderActiveData(cached, false);
+    });
 
     // Console affordances for a one-line check on a real workspace:
     //   getAnswerData().then(d => d.routes[0])

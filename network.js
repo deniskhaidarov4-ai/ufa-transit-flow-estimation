@@ -5,6 +5,7 @@ import { drawAllRoutes } from './map.js';
 import { getRawJSONPopulation, isPopulationGridLoaded } from './grid.js';
 import { getBaselineData, getEffectivePopulation } from './baseline.js';
 import { setBusyLabel } from './busy.js';
+import { t } from './i18n.js';
 
 // ── Path healing ──
 let isUpdatingPaths = false;
@@ -277,15 +278,15 @@ export function updateRetryButton(done, total) {
     const btn = document.getElementById('retryMissingOsmBtn');
     if (!btn) return;
     if (isRetryingOsm) {
-        btn.innerText = `⏹ Stop Retrying (${done || 0}/${total || 0})…`;
+        btn.innerText = t('sidebar.stopRetrying', { done: done || 0, total: total || 0 });
         btn.disabled = false; btn.style.display = 'block'; return;
     }
     if (typeof done === 'number' && typeof total === 'number' && total > 0 && done < total) {
-        btn.innerText = `🔄 Retrying (${done}/${total})…`; btn.style.display = 'block'; return;
+        btn.innerText = t('sidebar.retrying', { done, total }); btn.style.display = 'block'; return;
     }
     const count = countMissingOsmStops();
     if (count === 0) { btn.style.display = 'none'; btn.disabled = false; }
-    else { btn.style.display = 'block'; btn.disabled = false; btn.innerText = `🔄 Retry Missing OSM Data (${count})`; }
+    else { btn.style.display = 'block'; btn.disabled = false; btn.innerText = t('sidebar.retryOsmCount', { count }); }
 }
 
 document.getElementById('retryMissingOsmBtn')?.addEventListener('click', async () => {

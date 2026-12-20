@@ -11,6 +11,21 @@
 // envelope they just wrote or read.
 
 import { describeStorageUsage } from './workspaceCodec.js';
+import { t } from './i18n.js';
+
+// The last reading, so a language switch can repaint the tooltip in the new language.
+let last = null;
+
+const SOURCE_KEYS = {
+    saved: 'storage.sourceSaved',
+    loaded: 'storage.sourceLoaded',
+    'local backup': 'storage.sourceLocalBackup'
+};
+
+function sourceLabel(source) {
+    const key = SOURCE_KEYS[source];
+    return key ? t(key) : source;
+}
 
 /**
  * Paint the meter. `bytes` is the total stored size (envelope, or manifest plus
@@ -22,6 +37,7 @@ import { describeStorageUsage } from './workspaceCodec.js';
 export function updateStorageMeter(bytes, source = '', opts = {}) {
     const el = document.getElementById('storageMeter');
     if (!el) return null;
+    last = { bytes, source, opts };
     const usage = describeStorageUsage(bytes, opts);
 
     const text = document.getElementById('smText');
@@ -33,7 +49,7 @@ export function updateStorageMeter(bytes, source = '', opts = {}) {
     }
     el.dataset.level = usage.level;
     el.style.display = '';
-    el.title = usage.detail + (source ? `\n\nLast ${source}.` : '');
+    el.title = usage.detail + (source ? `\n\n${t('storage.last', { source: sourceLabel(source) })}` : '');
     return usage;
 }
 
@@ -42,4 +58,10 @@ export function updateStorageMeter(bytes, source = '', opts = {}) {
 export function hideStorageMeter() {
     const el = document.getElementById('storageMeter');
     if (el) el.style.display = 'none';
+}
+
+if (typeof window !== 'undefined') {
+    window.addEventListener('languageChanged', () => {
+        if (last) updateStorageMeter(last.bytes, last.source, last.opts);
+    });
 }

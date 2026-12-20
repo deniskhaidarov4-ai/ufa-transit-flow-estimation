@@ -13,6 +13,7 @@
 // escapeHtml for anything user-supplied.
 
 import { escapeHtml } from './utils.js';
+import { t } from './i18n.js';
 
 let openCount = 0;
 
@@ -82,7 +83,7 @@ export function openEditor({
             <div class="editor-body"></div>
             <div class="editor-banner" style="display:none;"></div>
             <div class="modal-actions" style="margin-top:10px;">
-                <button class="cancel-btn editor-cancel" style="flex:1;" title="Discard these changes and reload this view from the workspace">Revert</button>
+                <button class="cancel-btn editor-cancel" style="flex:1;" title="${escapeHtml(t('ui.editor.revertTitle'))}">Revert</button>
                 <button class="confirm-btn editor-save" style="flex:2;">${saveText()}</button>
             </div>`;
     } else {

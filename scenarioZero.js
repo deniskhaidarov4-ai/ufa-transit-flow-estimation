@@ -9,6 +9,7 @@
 // written. A capped reassignment run is shown as capped, never rounded up to 'converged'.
 
 import { state } from './state.js';
+import { t } from './i18n.js';
 import { computeAllAllocations } from './allocation.js';
 import { computePlaces } from './places.js';
 import { getDemandPlaceOD, getDemandRate, isDemandModelEnabled, setDemandRate } from './demandwiring.js';
@@ -48,17 +49,17 @@ function restoreRate(previous) {
  * computation. Returns rows; throws when the demand model is unavailable.
  */
 export function measureScenarioZeroBand(rates = null) {
-    if (!isDemandModelEnabled()) throw new Error('The demand model is disabled on this page.');
+    if (!isDemandModelEnabled()) throw new Error(t('ui.zero.disabled'));
     const band = rates || Object.fromEntries(CASES.map(c => [c.key, rateFor(c.key)]));
     const previous = { persisted: state.demandRate, effective: getDemandRate() };
     const rows = [];
     try {
         for (const item of CASES) {
             const rate = Number(band[item.key]);
-            if (!Number.isFinite(rate) || rate <= 0) throw new Error(`The ${item.label.toLowerCase()} rate is not a positive number.`);
+            if (!Number.isFinite(rate) || rate <= 0) throw new Error(t('ui.zero.badRate', { label: t('ui.zero.' + item.key) }));
             setDemandRate(rate);
             const demand = getDemandPlaceOD({ places: computePlaces(), force: true });
-            if (!demand || !demand.ready) throw new Error(demand?.reason || 'The demand matrix is not ready.');
+            if (!demand || !demand.ready) throw new Error(demand?.reason || t('ui.zero.notReady'));
             const alloc = computeAllAllocations(demand.matrix);
             const s = alloc.summary || {};
             rows.push({
@@ -81,15 +82,18 @@ export function measureScenarioZeroBand(rates = null) {
     return { rows, previousRate: previous.effective };
 }
 
+let _lastZeroResult = null;
+
 function renderRows(result) {
     const body = $('scenarioZeroBody');
     if (!body) return;
+    _lastZeroResult = result;
     const rows = result.rows.map(row => {
         const convergence = row.converged
-            ? 'converged'
-            : `<span class="scenario-zero-warn">capped at ${fmt(row.iterations)}</span>`;
+            ? t('ui.zeroConverged')
+            : `<span class="scenario-zero-warn">${t('ui.zero.cappedAtValue', { n: fmt(row.iterations) })}</span>`;
         return `<tr>
-            <th scope="row">${row.label}</th>
+            <th scope="row">${t('ui.zero.' + row.key)}</th>
             <td class="sz-num">${fmt(row.rate, 1)}</td>
             <td class="sz-num">${fmt(row.demand)}</td>
             <td class="sz-num">${fmt(row.carried)}</td>
@@ -102,16 +106,13 @@ function renderRows(result) {
     const unattributed = result.rows.reduce((sum, row) => sum + row.unattributed, 0);
     body.innerHTML = `
         <table class="scenario-zero-table">
-            <thead><tr><th>Case</th><th>Rate</th><th>Demand</th><th>Carried</th><th>Rejected</th><th>Moved</th><th>Reassignment</th></tr></thead>
+            <thead><tr><th>${t('ui.zeroCase')}</th><th>${t('ui.zeroRate')}</th><th>${t('ui.zeroDemand')}</th><th>${t('ui.zeroCarried')}</th><th>${t('ui.zeroRejected')}</th><th>${t('ui.zeroMoved')}</th><th>${t('ui.zeroReassignment')}</th></tr></thead>
             <tbody>${rows}</tbody>
         </table>
         <div class="scenario-zero-note">
-            Each row re-solves the demand matrix at that trip rate and then applies the SAME routes, timetable, fleet and shift rules.
-            <b>Demand</b> is every place-pair leg at that rate. Pairs no current route serves are in neither carried nor rejected,
-            so the two are not a split of demand. <b>Carried</b> is after capacity reassignment; <b>rejected</b> had no later departure or same-pair route left;
-            <b>moved</b> was carried by another route on the same place pair. The working rate is restored to ${fmt(result.previousRate, 1)} after the measurement.
-            ${anyCapped ? '<br><b class="scenario-zero-warn">One or more rows hit the reassignment cap.</b> Those are lower bounds on rejection, not final counts.' : ''}
-            ${unattributed > 0 ? `<br><b class="scenario-zero-warn">${fmt(unattributed)} refusals had no named place pair</b> across the band and are not in the per-pair totals.` : ''}
+            ${t('ui.zeroRowNote')} ${fmt(result.previousRate, 1)} ${t('ui.zeroAfterMeasurement')}
+            ${anyCapped ? `<br><b class="scenario-zero-warn">${t('ui.zeroCappedWarn')}</b> ${t('ui.zeroCappedWarnB')}` : ''}
+            ${unattributed > 0 ? `<br><b class="scenario-zero-warn">${t('ui.zero.unattributed', { n: fmt(unattributed) })}</b> ${t('ui.zeroUnattributedB')}` : ''}
         </div>`;
 }
 
@@ -120,7 +121,7 @@ export function openScenarioZero() {
     if (!modal) return;
     const body = $('scenarioZeroBody');
     modal.classList.add('show');
-    if (body) body.innerHTML = '<div class="scenario-zero-loading">Solving the active plan at three rates… On a large network this can take a minute; the page will not respond until it finishes.</div>';
+    if (body) body.innerHTML = `<div class="scenario-zero-loading">${t('ui.zeroLoading')}</div>`;
     // Paint the loading line before the synchronous solve takes the main thread. A bare rAF
     // callback runs before the next paint, so on a large network the modal would look frozen.
     requestAnimationFrame(() => setTimeout(() => {
@@ -128,7 +129,7 @@ export function openScenarioZero() {
             renderRows(measureScenarioZeroBand());
         } catch (e) {
             const message = e && e.message ? e.message : String(e);
-            if (body) body.innerHTML = `<div class="scenario-zero-loading scenario-zero-warn">Could not measure the band: ${escapeHtml(message)}</div>`;
+            if (body) body.innerHTML = `<div class="scenario-zero-loading scenario-zero-warn">${escapeHtml(t('ui.zeroMeasureFailed'))} ${escapeHtml(message)}</div>`;
             console.error('[baseline] rate-band measurement failed', e);
         }
     }, 0));
@@ -149,6 +150,9 @@ function init() {
     });
     document.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') close();
+    });
+    window.addEventListener('languageChanged', () => {
+        if (_lastZeroResult && $('scenarioZeroModal')?.classList.contains('show')) renderRows(_lastZeroResult);
     });
 }
 

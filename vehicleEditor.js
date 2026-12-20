@@ -15,8 +15,9 @@
 // treating it as seats-only.
 
 import { state } from './state.js';
+import { t } from './i18n.js';
 import { normalizeVehicle, validateVehicle, normalizeOperatingModel } from './operatingModel.js';
-import { TRANSIT_MODES, MODE_LABELS, normalizeMode } from './transitModes.js';
+import { TRANSIT_MODES, normalizeMode } from './transitModes.js';
 import { vehicleCapacities, estimateCapacity, ESTIMATE_PAX_PER_M2, ESTIMATE_NOTE, levelBands } from './demandLevels.js';
 import { openEditor } from './editorShell.js';
 import { escapeHtml } from './utils.js';
@@ -33,8 +34,8 @@ export function openVehicleEditor(options = {}) {
 
     const ui = openEditor({
         id: 'vehicleEditorModal',
-        title: '🚌 Vehicles',
-        subtitle: `Seats and the capacity you plan to. ${ESTIMATE_NOTE}`,
+        title: t('ui.vehicleEditorTitle'),
+        subtitle: t('ui.vehicleEditorSubtitle', { note: t('ui.estimateNote') }),
         width: '820px',
         // Inline mounting for the Vehicles tab: the SAME editor, same validation and Save, so the
         // tab and the modal cannot drift apart.
@@ -76,7 +77,7 @@ export function openVehicleEditor(options = {}) {
         } else if (act === 'remove-vehicle') {
             const v = draft.vehicles[Number(target.dataset.index)];
             if (!v) return;
-            if (!confirm(`Remove "${v.name}"?`)) return;
+            if (!confirm(t('ui.alert.removeVehicleConfirm', { name: v.name }))) return;
             draft.vehicles.splice(Number(target.dataset.index), 1);
             ui.refresh();
         } else if (act === 'estimate') {
@@ -85,13 +86,15 @@ export function openVehicleEditor(options = {}) {
             const v = draft.vehicles[index];
             const area = Number(draft.estimates[v.id]);
             if (!(area > 0)) {
-                alert('Enter a floor area in square metres first.');
+                alert(t('ui.alert.enterFloorArea'));
                 return;
             }
             const est = estimateCapacity(v.seated, area);
             draft.vehicles[index] = { ...v, capacity: est.capacity };
-            alert(`With ${v.seated} seats and ${area} m² of free floor, that is about ${est.standing} standing ` +
-                  `passengers at ${ESTIMATE_PAX_PER_M2}/m², so a capacity of ${est.capacity}.`);
+            alert(t('ui.alert.estimateStanding', {
+                seated: v.seated, area, standing: est.standing,
+                perM2: ESTIMATE_PAX_PER_M2, capacity: est.capacity
+            }));
             ui.refresh();
         }
     });
@@ -133,7 +136,7 @@ function renderVehicles(draft) {
         const bands = levelBands(v);
         const unknown = v.capacity <= 0;
         const modeOptions = TRANSIT_MODES.map(mode =>
-            `<option value="${mode}" ${normalizeMode(v.mode) === mode ? 'selected' : ''}>${MODE_LABELS[mode]}</option>`).join('');
+            `<option value="${mode}" ${normalizeMode(v.mode) === mode ? 'selected' : ''}>${escapeHtml(t('mode.' + mode))}</option>`).join('');
         return `
         <tr class="${unknown ? 'row-warn' : ''}">
             <td><input type="text" value="${escapeHtml(v.name)}" data-field="name" data-index="${i}" style="width:120px;"></td>
@@ -141,18 +144,18 @@ function renderVehicles(draft) {
             <td><input type="number" min="0" step="1" value="${v.seated}" data-field="seated" data-index="${i}" style="width:70px;"></td>
             <td>
                 <input type="number" min="0" step="1" value="${v.capacity}" data-field="capacity" data-index="${i}"
-                       style="width:80px;" title="${escapeHtml(ESTIMATE_NOTE)}">
+                       style="width:80px;" title="${escapeHtml(t('ui.estimateNote'))}">
             </td>
-            <td>${unknown ? '<span class="bad">not set</span>' : caps.standing}</td>
+            <td>${unknown ? `<span class="bad">${escapeHtml(t('ui.notSet'))}</span>` : caps.standing}</td>
             <td>${unknown ? '—' : `${caps.total}`}</td>
             <td class="hint small">${unknown
-                ? 'no capacity set'
+                ? escapeHtml(t('ui.noCapacitySet'))
                 : bands.map(b => `${b.level} to ${Math.round(b.max)}`).join(' · ')}</td>
             <td>
                 <input type="number" min="0" step="0.5" value="${draft.estimates[v.id] || ''}" placeholder="m²"
                        data-field="estimate-area" data-index="${i}" style="width:60px;"
-                       title="${escapeHtml(ESTIMATE_NOTE)}">
-                <button class="mini-btn" data-act="estimate" data-index="${i}" title="${escapeHtml(ESTIMATE_NOTE)}">=</button>
+                       title="${escapeHtml(t('ui.estimateNote'))}">
+                <button class="mini-btn" data-act="estimate" data-index="${i}" title="${escapeHtml(t('ui.estimateNote'))}">=</button>
             </td>
             <td><button class="mini-btn danger" data-act="remove-vehicle" data-index="${i}">✕</button></td>
         </tr>`;
@@ -161,22 +164,18 @@ function renderVehicles(draft) {
     return `
     <table class="block-table">
         <thead><tr>
-            <th>Name</th><th>Mode</th><th>Seats</th><th>Capacity</th><th>Standing</th><th>Total</th>
-            <th>Load scale</th><th title="${escapeHtml(ESTIMATE_NOTE)}">Floor area → capacity</th><th></th>
+            <th>${escapeHtml(t('ui.nameWord'))}</th><th>${escapeHtml(t('ui.vehicleMode'))}</th><th>${escapeHtml(t('ui.seats'))}</th><th>${escapeHtml(t('ui.capacity'))}</th><th>${escapeHtml(t('ui.standing'))}</th><th>${escapeHtml(t('ui.total'))}</th>
+            <th>${escapeHtml(t('ui.loadScale'))}</th><th title="${escapeHtml(t('ui.estimateNote'))}">${escapeHtml(t('ui.floorAreaCapacity'))}</th><th></th>
         </tr></thead>
-        <tbody>${rows || '<tr><td colspan="9" class="hint">No vehicles yet. Routes cannot be given a frequency until there is something to run.</td></tr>'}</tbody>
+        <tbody>${rows || `<tr><td colspan="9" class="hint">${escapeHtml(t('ui.noVehiclesYet'))}</td></tr>`}</tbody>
     </table>
     <div class="editor-btn-row">
-        <button class="mini-btn" data-act="add-vehicle">＋ Add vehicle</button>
+        <button class="mini-btn" data-act="add-vehicle">${escapeHtml(t('ui.addVehicle'))}</button>
     </div>
     <div class="hint small">
-        <b>Capacity</b> is the total number of passengers you plan to carry, seated plus standing.
-        Standing room is worked out as capacity − seats, so the two can never disagree.
-        ${escapeHtml(ESTIMATE_NOTE)} The <b>=</b> button is a calculator only: it suggests a capacity and stores nothing.
+        ${escapeHtml(t('ui.vehicleCapacityNote', { note: t('ui.estimateNote') }))}
     </div>
     <div class="hint small">
-        The department's load scale uses these numbers: level 3 ends at the seat count, level 4 at seats
-        plus half the standing room, level 5 at full capacity. “5+” is not a level — it means people were
-        left behind, and it comes from demand, not from the vehicle.
+        ${escapeHtml(t('ui.vehicleLevelsNote'))}
     </div>`;
 }

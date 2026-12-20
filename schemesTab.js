@@ -17,6 +17,7 @@
 // profiles, places, tile fetching, canvas).
 
 import { state } from './state.js';
+import { t } from './i18n.js';
 import { routeTitle } from './routeIdentity.js';
 
 import { buildRouteProfile } from './routeProfile.js';
@@ -1587,15 +1588,15 @@ async function importEditorWorkFile(file) {
     const changes = collectEditorChanges();
     const notes = [];
     if (!keyMatch) {
-        notes.push(`This file was exported for another scheme (${parsed.schemeLabel || 'unknown scheme'}).`);
+        notes.push(t('ui.schemes.otherScheme', { label: parsed.schemeLabel || t('ui.schemes.unknownScheme') }));
     }
     if (changes.length) {
-        notes.push(`The current scheme has ${changes.length} editor change${changes.length === 1 ? '' : 's'}.`);
+        notes.push(changes.length === 1 ? t('ui.schemes.oneChange') : t('ui.schemes.manyChanges', { count: changes.length }));
     }
     if (notes.length && typeof window !== 'undefined' && typeof window.confirm === 'function') {
-        const ok = window.confirm(`${notes.join(' ')} Replace the current editor work with the imported file?`);
+        const ok = window.confirm(`${notes.join(' ')} ${t('ui.schemes.importReplace')}`);
         if (!ok) {
-            setStatus('Import cancelled.');
+            setStatus(t('ui.schemes.importCancelled'));
             return;
         }
     }
@@ -3939,7 +3940,9 @@ function resetAllEdits() {
     const changes = collectEditorChanges();
     if (!changes.length) return;
     if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
-        const ok = window.confirm(`Discard all ${changes.length} change${changes.length === 1 ? '' : 's'} in this scheme?`);
+        const ok = window.confirm(changes.length === 1
+            ? t('ui.schemes.discardOne')
+            : t('ui.schemes.discardMany', { count: changes.length }));
         if (!ok) return;
     }
     const hasOrders = Object.keys(S.nodeOrders || {}).length > 0;

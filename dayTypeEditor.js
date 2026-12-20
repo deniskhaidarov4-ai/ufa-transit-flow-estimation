@@ -16,6 +16,7 @@
 //     pattern" is also one setting.
 
 import { state, POI_CATEGORIES } from './state.js';
+import { t } from './i18n.js';
 import { POI_CATEGORY_LABELS } from './poiCategories.js';
 import {
     defaultDayType, normalizeDayType, normalizeOperatingModel, resolvePatternFor, DEFAULT_PATTERN_ID
@@ -93,7 +94,7 @@ export function openDayTypeEditor(host = null, { onCancel = null, onSaved = null
             draft.selectedDayTypeId = target.dataset.id;
             ui.refresh();
         } else if (act === 'add-day') {
-            const name = prompt('Name this day type (for example "Sunday" or "Term-time weekday"):');
+            const name = prompt(t('ui.alert.dayTypeNamePrompt'));
             if (!name) return;
             const created = normalizeDayType({ id: `dt_${Date.now().toString(36)}`, name: name.trim() });
             draft.dayTypes.push(created);
@@ -101,7 +102,7 @@ export function openDayTypeEditor(host = null, { onCancel = null, onSaved = null
             ui.refresh();
         } else if (act === 'rename-day') {
             const dt = draft.dayTypes.find(d => d.id === draft.selectedDayTypeId);
-            const name = prompt('Day name:', dt.name);
+            const name = prompt(t('ui.alert.dayNamePrompt'), dt.name);
             if (!name) return;
             dt.name = name.trim();
             ui.refresh();
@@ -116,11 +117,11 @@ export function openDayTypeEditor(host = null, { onCancel = null, onSaved = null
             ui.refresh();
         } else if (act === 'delete-day') {
             if (draft.dayTypes.length <= 1) {
-                alert('A workspace needs at least one day type.');
+                alert(t('ui.alert.needDayType'));
                 return;
             }
             const dt = draft.dayTypes.find(d => d.id === draft.selectedDayTypeId);
-            if (!confirm(`Delete "${dt.name}"? Its patterns stay in the library.`)) return;
+            if (!confirm(t('ui.alert.deleteDayConfirm', { name: dt.name }))) return;
             draft.dayTypes = draft.dayTypes.filter(d => d.id !== draft.selectedDayTypeId);
             if (draft.activeDayTypeId === dt.id) draft.activeDayTypeId = draft.dayTypes[0].id;
             draft.selectedDayTypeId = draft.dayTypes[0].id;
@@ -132,7 +133,7 @@ export function openDayTypeEditor(host = null, { onCancel = null, onSaved = null
             const source = draft.dayTypes.find(d => d.id === draft.copySourceId);
             const target = draft.dayTypes.find(d => d.id === draft.selectedDayTypeId);
             if (!source || !target || source.id === target.id) {
-                alert('Choose a different day to copy from.');
+                alert(t('ui.alert.chooseOtherDay'));
                 return;
             }
             // "Use all patterns used as Sunday across the categories" — one action, whole map.

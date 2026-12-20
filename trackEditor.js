@@ -9,6 +9,7 @@
 //
 // Ferry is schematic: there are no radius fields and no rules.
 import { state } from './state.js';
+import { t } from './i18n.js';
 import { saveState } from './firebase.js';
 import { normalizeMode, modeLabel } from './transitModes.js';
 import {
@@ -359,7 +360,7 @@ function wireModal() {
 export function openTrackEditor(mode, options = {}) {
     const wanted = normalizeMode(mode);
     if (!TRACK_MODES.includes(wanted)) {
-        alert(`${modeLabel(wanted)} routes use road stops, not custom track geometry.`);
+        alert(t('ui.alert.trackOnRoadStops', { mode: t('mode.' + wanted) }));
         return false;
     }
     const modal = ensureModal();
@@ -381,8 +382,8 @@ export function openTrackEditor(mode, options = {}) {
         onSaved: typeof options.onSaved === 'function' ? options.onSaved : null
     };
     if (!ruleModes) editor.rules = null;
-    document.getElementById('te_title').innerText = existing ? 'Edit custom track line' : 'Create custom track line';
-    document.getElementById('te_mode_label').innerText = `${modeLabel(wanted)} · ${ruleModes ? 'minimum radius, transition curve and curve speed cap apply.' : 'schematic line, no curve rules.'}`;
+    document.getElementById('te_title').innerText = existing ? t('ui.track.editTitle') : t('ui.track.createTitle');
+    document.getElementById('te_mode_label').innerText = `${t('mode.' + wanted)} · ${ruleModes ? t('ui.track.curveRule') : t('ui.track.schematic')}`;
     document.getElementById('te_name').value = editor.name;
     document.getElementById('te_speed').value = editor.speedKmH;
     renderCornerTable();

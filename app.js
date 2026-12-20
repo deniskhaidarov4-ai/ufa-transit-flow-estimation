@@ -35,6 +35,10 @@ import './drawing.js';
 import { initSimulationPanel } from './simulationPanel.js';
 import { initPeriodSelector } from './periodSelector.js';
 import { registerSaveState } from './persistence.js';
+import { initI18n, t } from './i18n.js';
+
+// Language first: translate the static sidebar, tab bar and scenario bar before any panel renders.
+initI18n();
 
 // The editors save through this seam rather than importing firebase.js themselves: that
 // chain reaches map.js -> leaflet.js and needs a live map, which a modal does not.
@@ -127,10 +131,10 @@ window.openPathSelectionModal = function(fromId, toId, options) {
         const li = document.createElement('label');
         li.className = `psm-option ${idx === 0 ? 'selected' : ''}`;
         
-        let labelText = 'Direct connection (No waypoints)';
+        let labelText = t('ui.pathDirect');
         if (path.length > 0) {
             const wNames = path.map(id => state.stopDatabase[id]?.name || id);
-            labelText = `Via ${wNames.join(' ➡️ ')}`;
+            labelText = `${t('ui.pathVia')} ${wNames.join(' ➡️ ')}`;
         }
         
         li.innerHTML = `
@@ -239,7 +243,7 @@ document.getElementById('reviewEditBtn')?.addEventListener('click', () => {
 
 // ── Overlap Modal ──
 window.openOverlapModal = function() {
-    if (!state.activeRouteName || !state.activeOperatorName) return alert("Select a route first.");
+    if (!state.activeRouteName || !state.activeOperatorName) return alert(t('ui.alert.selectRoute'));
     const select = document.getElementById('overlapTargetSelect');
     select.innerHTML = '';
     let count = 0;
@@ -251,7 +255,7 @@ window.openOverlapModal = function() {
             select.appendChild(opt); count++;
         }
     }
-    if (count === 0) select.innerHTML = '<option value="">No other routes available</option>';
+    if (count === 0) select.innerHTML = `<option value="">${t('ui.overlapNoRoutes')}</option>`;
     const resultsEl = document.getElementById('overlapResults');
     if (resultsEl) { resultsEl.style.display = 'none'; resultsEl.innerHTML = ''; }
     document.getElementById('overlapModal').classList.add('show');
@@ -260,14 +264,14 @@ window.openOverlapModal = function() {
 window.runOverlapAnalysis = function() {
     const target = document.getElementById('overlapTargetSelect').value;
     const resultsEl = document.getElementById('overlapResults');
-    if (!target) { resultsEl.style.display = 'block'; resultsEl.innerHTML = '⚠️ No comparison route selected.'; return; }
+    if (!target) { resultsEl.style.display = 'block'; resultsEl.innerHTML = t('ui.overlapNoTarget'); return; }
     const [targetOp, targetRte] = target.split('||');
     const activeRefs = state.operators[state.activeOperatorName]?.routes[state.activeRouteName]?.stopRefs || [];
     const targetRefs = state.operators[targetOp]?.routes[targetRte]?.stopRefs || [];
     const activeStops = activeRefs.map(r => state.stopDatabase[r.id]).filter(s => s && !s.isWaypoint && !isNaN(s.lat) && !isNaN(s.lon));
     const targetStops = targetRefs.map(r => state.stopDatabase[r.id]).filter(s => s && !s.isWaypoint && !isNaN(s.lat) && !isNaN(s.lon));
     if (activeStops.length === 0 || targetStops.length === 0) {
-        resultsEl.style.display = 'block'; resultsEl.innerHTML = '⚠️ One of the routes has no valid stops to compare.'; return;
+        resultsEl.style.display = 'block'; resultsEl.innerHTML = t('ui.overlap.noValidStops'); return;
     }
     const dist = (lat1, lon1, lat2, lon2) => {
         const R = 6371; const dLat = (lat2 - lat1) * Math.PI / 180; const dLon = (lon2 - lon1) * Math.PI / 180;
@@ -282,10 +286,10 @@ window.runOverlapAnalysis = function() {
         }
     }
     const pct = ((overlaps.length / activeStops.length) * 100).toFixed(1);
-    let html = `<div style="font-weight: bold; margin-bottom: 8px; color: ${overlaps.length > 0 ? '#fd7e14' : '#198754'};">${overlaps.length} of ${activeStops.length} active stops (${pct}%) share 400m catchment with "${targetRte}"</div>`;
+    let html = `<div style="font-weight: bold; margin-bottom: 8px; color: ${overlaps.length > 0 ? '#fd7e14' : '#198754'};">${t('ui.overlap.summary', { overlaps: overlaps.length, total: activeStops.length, pct, route: targetRte })}</div>`;
     if (overlaps.length > 0) {
         html += '<div style="max-height: 220px; overflow-y: auto;">';
-        overlaps.forEach(o => { html += `<div style="padding: 4px 0; border-bottom: 1px solid #f1f3f5;">• <b>${o.active}</b> ↔ <b>${o.target}</b> <span style="color: #6c757d;">(${(o.dist * 1000).toFixed(0)} m)</span></div>`; });
+        overlaps.forEach(o => { html += `<div style="padding: 4px 0; border-bottom: 1px solid #f1f3f5;">• <b>${o.active}</b> ↔ <b>${o.target}</b> <span style="color: #6c757d;">(${(o.dist * 1000).toFixed(0)} ${t('ui.metreShort')})</span></div>`; });
         html += '</div>';
     }
     resultsEl.style.display = 'block'; resultsEl.innerHTML = html;
@@ -315,7 +319,7 @@ document.getElementById('closeGlobalCalibrationBtn')?.addEventListener('click', 
 document.getElementById('calibPreviewBtn')?.addEventListener('click', () => {
     if (state.isViewingShared) return;
     const result = solveBeta0();
-    if (!result) return alert("Enter annual ridership for at least one route with non-zero model output.");
+    if (!result) return alert(t('ui.alert.ridershipNeeded'));
     const clamped = Math.max(0.1, Math.min(10, result.solved));
     state.sliders.b0 = clamped;
     calibPreviewActive = true;
@@ -326,7 +330,7 @@ document.getElementById('calibPreviewBtn')?.addEventListener('click', () => {
 document.getElementById('calibrateWorkspaceBtn')?.addEventListener('click', () => {
     if (state.isViewingShared) return;
     const result = solveBeta0();
-    if (!result) return alert("Enter annual ridership for at least one route with non-zero model output.");
+    if (!result) return alert(t('ui.alert.ridershipNeeded'));
     const clamped = Math.max(0.1, Math.min(10, result.solved));
     state.sliders.b0 = clamped;
     calibPreviewActive = false;
@@ -436,20 +440,20 @@ document.getElementById('applyRouteSettingsBtn')?.addEventListener('click', () =
         const newColor = document.getElementById('rs_color').value;
     // Strip # prefix so route.color is stored without it (Task 4).
     const cleanColor = newColor.replace(/^#/, '');
-    if (!newName) { alert("Route number cannot be empty."); return; }
-    if (!state.operators[newOperator]) { alert("Target operator no longer exists."); return; }
+    if (!newName) { alert(t('ui.alert.routeNumberEmpty')); return; }
+    if (!state.operators[newOperator]) { alert(t('ui.alert.targetOperatorGone')); return; }
     const nameChanged = newName !== rte;
     const opChanged = newOperator !== op;
     if (nameChanged || opChanged) {
         if (state.operators[newOperator]?.routes[newName]) {
-            alert("A route with that number already exists in the target operator.");
+            alert(t('ui.alert.routeNumberExists'));
             return;
         }
     }
     const route = state.operators[op].routes[rte];
     const requestedMode = normalizeMode(document.getElementById('rs_mode')?.value);
     if (requestedMode !== normalizeMode(route.mode) && routeModeLocked(route)) {
-        alert("Route mode cannot change: this route already has stops or geometry.");
+        alert(t('ui.alert.routeModeLocked'));
         return;
     }
     route.mode = requestedMode;
@@ -595,12 +599,13 @@ function refreshObservedTripStatus() {
     const speed = Number(state.modelConstants?.speedKmH) || 18;
     const wait = Number.isFinite(Number(state.modelConstants?.waitTimeMin)) ? Number(state.modelConstants.waitTimeMin) : 1.5;
     if (!(Number.isFinite(km) && km > 0)) {
-        el.innerHTML = '<b>Not measured.</b> The peaked distance-decay form would use a placeholder peak; nothing in the model is anchored to an observation yet.';
+        el.innerHTML = t('ui.calib.observedNotMeasuredHtml');
         return;
     }
     const minutes = (km / speed) * 60 + wait;
-    el.innerHTML = `<b>${km.toFixed(2)} km</b> ≈ <b>${minutes.toFixed(1)} min</b> at ${speed} km/h with ${wait} min wait. `
-        + 'The peaked form would peak here. Its decay beyond the peak stays an assumption — one measurement anchors one number.';
+    el.innerHTML = t('ui.calib.observedMeasuredHtml', {
+        km: km.toFixed(2), minutes: minutes.toFixed(1), speed, wait
+    });
 }
 
 document.getElementById('model_observedTripKm')?.addEventListener('change', (e) => {
@@ -656,24 +661,19 @@ function refreshDeterrenceUI() {
 
     if (!el) return;
     if (!peaked) {
-        el.innerHTML = '<b>The previous decay.</b> Every destination is weighted by c<sup>&minus;'
-            + (Number(state?.sliders?.b2) > 0 ? Number(state.sliders.b2).toFixed(2) : '1.30')
-            + '</sup>, so the nearest destination is always the most attractive. The model shipped with this '
-            + 'form and it is kept bit-identical for comparison; the app now opens with the peaked form.';
+        el.innerHTML = t('ui.calib.prevDecayHtml', {
+            b2: Number(state?.sliders?.b2) > 0 ? Number(state.sliders.b2).toFixed(2) : '1.30'
+        });
     } else {
         const source = d.source === 'observed'
-            ? 'from the trip length you measured'
-            : d.source === 'explicit' ? 'set by hand' : 'a placeholder peak, because no trip length has been measured';
+            ? t('ui.calib.sourceObserved')
+            : d.source === 'explicit' ? t('ui.calib.sourceExplicit') : t('ui.calib.sourceAssumed');
         const peakText = Number(d.peakMin).toFixed(1);
         const decayText = Number(d.decay ?? 0).toFixed(3);
-        el.innerHTML = '<b>The default decay.</b> The peak is <b>'
-            + peakText + ' min</b> (' + source + '), falling at ' + decayText + ' per '
-            + 'minute beyond it. '
-            + (d.source === 'assumed'
-                ? 'This form is the default since 2.4.3.1; the peak is a PLACEHOLDER, not a calibration, '
-                  + 'and the status above says so. '
-                : '')
-            + 'To share exactly these numbers, share the address bar; to see the previous form, set the selector to "Falls steadily".';
+        el.innerHTML = t('ui.calib.deterrenceHtml', {
+            peak: peakText, source, decay: decayText,
+            assumed: d.source === 'assumed' ? t('ui.calib.assumedNote') : ''
+        });
     }
 }
 

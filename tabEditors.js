@@ -178,3 +178,15 @@ export function mountedEditor(tab, subview) {
 export function mountedEditorKeys() {
     return [...mounted.keys()].filter((key) => mounted.get(key)?.editor?.overlay?.isConnected);
 }
+
+// A language switch repaints hosted editors from their live draft (refresh() rebuilds the body and
+// keeps the values already typed), so strings built with t() inside a render are not left in the
+// old language.
+if (typeof window !== 'undefined') {
+    window.addEventListener('languageChanged', () => {
+        for (const entry of mounted.values()) {
+            if (!entry.editor?.overlay?.isConnected) continue;
+            try { entry.editor.refresh?.(); } catch (e) { console.error('Editor did not repaint after a language switch:', e); }
+        }
+    });
+}

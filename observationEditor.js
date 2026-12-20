@@ -23,6 +23,7 @@
 // projection: the table is inert data with a good home, which is what keeps 2.4.4a arithmetic-neutral.
 
 import { state } from './state.js';
+import { t } from './i18n.js';
 import { openEditor } from './editorShell.js';
 import { escapeHtml } from './utils.js';
 import { saveWorkspace } from './persistence.js';
@@ -184,7 +185,7 @@ function renderObservations(draft, context) {
 export function openObservationEditor(options = {}) {
     const context = routeContext(options);
     if (!context) {
-        alert('Open a route first: observations are recorded per route.');
+        alert(t('ui.alert.openRouteObs'));
         return null;
     }
 

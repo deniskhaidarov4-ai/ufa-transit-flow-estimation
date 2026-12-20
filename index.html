@@ -12,17 +12,17 @@
 <body>
 
     <!-- v2.3.11.5 dev seam: revealed only by firebase.local.js. Invisible in production. -->
-    <div id="devModeBanner" style="display:none;position:fixed;top:44px;left:auto;right:12px;bottom:auto;z-index:9999;max-width:min(320px,calc(100vw - 24px));background:#7a2630;color:#fff;font:600 11px/1.35 -apple-system,Segoe UI,sans-serif;text-align:left;padding:5px 9px;border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,.35);letter-spacing:.1px;pointer-events:none;">🧪 TEST MODE — cloud sync disabled.</div>
+    <div id="devModeBanner" style="display:none;position:fixed;top:44px;left:auto;right:12px;bottom:auto;z-index:9999;max-width:min(320px,calc(100vw - 24px));background:#7a2630;color:#fff;font:600 11px/1.35 -apple-system,Segoe UI,sans-serif;text-align:left;padding:5px 9px;border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,.35);letter-spacing:.1px;pointer-events:none;" data-i18n="banner.testMode">🧪 TEST MODE — cloud sync disabled.</div>
 
     <div id="authModal" class="modal-overlay auth-modal show">
         <div class="modal-content">
-            <h3>🔐 Cloud Sync Login</h3>
-            <p style="margin: 0; font-size: 13px; color: #495057;">Log in to save and load your routes across devices.</p>
-            <input type="email" id="authEmail" placeholder="Email">
-            <input type="password" id="authPassword" placeholder="Password">
-            <div class="modal-actions"><button class="confirm-btn" id="loginBtn" style="width:100%;">Log In</button></div>
+            <h3 data-i18n="auth.title">🔐 Cloud Sync Login</h3>
+            <p style="margin: 0; font-size: 13px; color: #495057;" data-i18n="auth.intro">Log in to save and load your routes across devices.</p>
+            <input type="email" id="authEmail" placeholder="Email" data-i18n-placeholder="auth.email">
+            <input type="password" id="authPassword" placeholder="Password" data-i18n-placeholder="auth.password">
+            <div class="modal-actions"><button class="confirm-btn" id="loginBtn" style="width:100%;" data-i18n="auth.logIn">Log In</button></div>
             <div style="text-align:center; margin-top:8px;">
-                <button id="guestLoginBtn" class="mini-btn" style="width:100%;">Continue as viewer (guest)</button>
+                <button id="guestLoginBtn" class="mini-btn" style="width:100%;" data-i18n="auth.guest">Continue as viewer (guest)</button>
             </div>
             <div id="authStatus" style="font-size: 13px; color: #198754; font-weight: bold; text-align: center;"></div>
         </div>
@@ -30,38 +30,38 @@
 
     <div id="pathSelectionModal" class="modal-overlay">
         <div class="modal-content" style="width: 420px;">
-            <h3>🔀 Select Connection Path</h3>
-            <p style="margin: 0; font-size: 13px; color: #495057;">Multiple paths found between <b id="psm_fromName"></b> and <b id="psm_toName"></b>. Choose how to connect them:</p>
+            <h3 data-i18n="modal.path.title">🔀 Select Connection Path</h3>
+            <p style="margin: 0; font-size: 13px; color: #495057;"><span data-i18n="modal.path.intro">Multiple paths found between</span> <b id="psm_fromName"></b> <span data-i18n="modal.path.and">and</span> <b id="psm_toName"></b>. <span data-i18n="modal.path.choose">Choose how to connect them:</span></p>
             <div id="psm_optionsList" style="max-height: 250px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; margin-top: 10px;"></div>
             <div class="modal-actions" style="margin-top: 15px;">
-                <button class="cancel-btn" id="psmCancelBtn">Cancel</button>
-                <button class="confirm-btn" id="psmConfirmBtn">Confirm Selection</button>
+                <button class="cancel-btn" id="psmCancelBtn" data-i18n="modal.cancel">Cancel</button>
+                <button class="confirm-btn" id="psmConfirmBtn" data-i18n="modal.path.confirm">Confirm Selection</button>
             </div>
         </div>
     </div>
 
     <div id="needsReviewModal" class="modal-overlay">
         <div class="modal-content">
-            <h3>⚠️ Segment Review Required</h3>
-            <p style="margin: 0; font-size: 13px; color: #495057;">A stop on this segment was moved more than 50 meters. Would you like to confirm the automatically fetched road path, or open the drawing editor to manually adjust it?</p>
+            <h3 data-i18n="modal.review.title">⚠️ Segment Review Required</h3>
+            <p style="margin: 0; font-size: 13px; color: #495057;" data-i18n="modal.review.text">A stop on this segment was moved more than 50 meters. Would you like to confirm the automatically fetched road path, or open the drawing editor to manually adjust it?</p>
             <div class="modal-actions" style="margin-top: 15px; display: flex; gap: 6px;">
-                <button class="cancel-btn" id="reviewCancelBtn" style="flex: 1; padding: 8px;">Cancel</button>
-                <button class="action-btn secondary" id="reviewOsrmBtn" style="flex: 1; padding: 8px;">Confirm OSRM</button>
-                <button class="confirm-btn" id="reviewEditBtn" style="flex: 1; padding: 8px;">Open Editor</button>
+                <button class="cancel-btn" id="reviewCancelBtn" style="flex: 1; padding: 8px;" data-i18n="modal.cancel">Cancel</button>
+                <button class="action-btn secondary" id="reviewOsrmBtn" style="flex: 1; padding: 8px;" data-i18n="modal.review.osrm">Confirm OSRM</button>
+                <button class="confirm-btn" id="reviewEditBtn" style="flex: 1; padding: 8px;" data-i18n="modal.review.edit">Open Editor</button>
             </div>
         </div>
     </div>
 
     <div id="gridOffsetModal" class="modal-overlay">
         <div class="modal-content draggable-modal" id="gridOffsetModalContent" style="width: 340px;">
-            <h3 class="drag-handle">📐 Grid Alignment</h3>
-            <p style="margin: 0; font-size: 13px; color: #495057;">Nudge the selected grid visually until it aligns with the roads.</p>
+            <h3 class="drag-handle" data-i18n="modal.grid.title">📐 Grid Alignment</h3>
+            <p style="margin: 0; font-size: 13px; color: #495057;" data-i18n="modal.grid.text">Nudge the selected grid visually until it aligns with the roads.</p>
             
             <div style="margin-top: 8px;">
-                <label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;">Target Grid:</label>
+                <label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;" data-i18n="modal.grid.target">Target Grid:</label>
                 <select id="gridOffsetTarget" style="width: 100%; padding: 6px; border-radius: 4px; border: 1px solid #ced4da;">
-                    <option value="pop">Population Grid (GHSL)</option>
-                    <option value="baseline">Baseline POI Grid</option>
+                    <option value="pop" data-i18n="modal.grid.pop">Population Grid (GHSL)</option>
+                    <option value="baseline" data-i18n="modal.grid.baseline">Baseline POI Grid</option>
                 </select>
             </div>
 
@@ -72,77 +72,77 @@
                 <button class="action-btn secondary" style="width: 60px;" onclick="window.nudgeGrid(0.001, 0)">➡️</button>
             </div>
             <div class="weight-grid">
-                <span>Offset X (Lon)</span><input type="number" id="grid_offset_x" step="0.0001" value="0">
-                <span>Offset Y (Lat)</span><input type="number" id="grid_offset_y" step="0.0001" value="0">
+                <span data-i18n="modal.grid.offsetX">Offset X (Lon)</span><input type="number" id="grid_offset_x" step="0.0001" value="0">
+                <span data-i18n="modal.grid.offsetY">Offset Y (Lat)</span><input type="number" id="grid_offset_y" step="0.0001" value="0">
             </div>
             <div class="modal-actions" style="margin-top: 15px; display: flex; gap: 6px;">
-                <button class="cancel-btn" id="cancelGridOffsetBtn" style="flex: 1; padding: 8px;">Cancel</button>
-                <button class="action-btn secondary" id="resetGridOffsetBtn" style="flex: 1; padding: 8px;">Zero Offset</button>
-                <button class="confirm-btn" id="applyGridOffsetBtn" style="flex: 1; padding: 8px;">Apply</button>
+                <button class="cancel-btn" id="cancelGridOffsetBtn" style="flex: 1; padding: 8px;" data-i18n="modal.cancel">Cancel</button>
+                <button class="action-btn secondary" id="resetGridOffsetBtn" style="flex: 1; padding: 8px;" data-i18n="modal.grid.zero">Zero Offset</button>
+                <button class="confirm-btn" id="applyGridOffsetBtn" style="flex: 1; padding: 8px;" data-i18n="modal.apply">Apply</button>
             </div>
         </div>
     </div>
 
     <div id="newRouteModal" class="modal-overlay">
         <div class="modal-content">
-            <h3>➕ New Route</h3>
-            <div><label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;">Number of route</label><input type="text" id="nr_name"></div>
-            <div><label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;">Name of route (optional)</label><input type="text" id="nr_label" placeholder="For example: Airport Express"></div>
-            <div><label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;">Mode</label><select id="nr_mode"></select></div>
+            <h3 data-i18n="modal.newRoute.title">➕ New Route</h3>
+            <div><label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;" data-i18n="modal.route.number">Number of route</label><input type="text" id="nr_name"></div>
+            <div><label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;" data-i18n="modal.route.name">Name of route (optional)</label><input type="text" id="nr_label" placeholder="For example: Airport Express" data-i18n-placeholder="modal.route.namePlaceholder"></div>
+            <div><label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;" data-i18n="modal.route.mode">Mode</label><select id="nr_mode"></select></div>
             <div class="modal-actions">
-                <button class="cancel-btn" id="cancelNewRouteBtn">Cancel</button>
-                <button class="confirm-btn" id="confirmNewRouteBtn">Create</button>
+                <button class="cancel-btn" id="cancelNewRouteBtn" data-i18n="modal.cancel">Cancel</button>
+                <button class="confirm-btn" id="confirmNewRouteBtn" data-i18n="modal.newRoute.create">Create</button>
             </div>
         </div>
     </div>
 
     <div id="routeSettingsModal" class="modal-overlay">
         <div class="modal-content">
-            <h3>⚙️ Route Settings</h3>
-            <div><label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;">Number of route</label><input type="text" id="rs_name"></div>
-            <div><label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;">Name of route (optional)</label><input type="text" id="rs_label" placeholder="For example: Airport Express"></div>
-            <div><label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;">Mode</label><select id="rs_mode"></select><div id="rs_mode_hint" class="hint small" style="margin-top: 3px;"></div></div>
+            <h3 data-i18n="modal.routeSettings.title">⚙️ Route Settings</h3>
+            <div><label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;" data-i18n="modal.route.number">Number of route</label><input type="text" id="rs_name"></div>
+            <div><label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;" data-i18n="modal.route.name">Name of route (optional)</label><input type="text" id="rs_label" placeholder="For example: Airport Express" data-i18n-placeholder="modal.route.namePlaceholder"></div>
+            <div><label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;" data-i18n="modal.route.mode">Mode</label><select id="rs_mode"></select><div id="rs_mode_hint" class="hint small" style="margin-top: 3px;"></div></div>
             <div id="rs_line_row">
-                <label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;">Custom line (track geometry)</label>
+                <label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;" data-i18n="modal.routeSettings.customLine">Custom line (track geometry)</label>
                 <div style="display: flex; gap: 6px; align-items: center;">
                     <select id="rs_line" style="flex: 1;"></select>
-                    <button type="button" id="rs_edit_line" class="cancel-btn" style="padding: 4px 9px;">Edit line</button>
+                    <button type="button" id="rs_edit_line" class="cancel-btn" style="padding: 4px 9px;" data-i18n="modal.routeSettings.editLine">Edit line</button>
                 </div>
                 <div id="rs_line_hint" class="hint small" style="margin-top: 3px;"></div>
                 <div id="rs_line_stops" style="margin-top: 6px; font-size: 12px; color: #495057;"></div>
             </div>
-            <div><label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;">Category</label><select id="rs_category"><option value="current">Current</option><option value="proposed">Proposed</option></select></div>
-            <div><label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;">Operator</label><select id="rs_operator"></select></div>
-            <div><label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;">Color</label><input type="color" id="rs_color" style="height: 40px; cursor: pointer;"></div>
+            <div><label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;" data-i18n="modal.routeSettings.category">Category</label><select id="rs_category"><option value="current" data-i18n="modal.routeSettings.current">Current</option><option value="proposed" data-i18n="modal.routeSettings.proposed">Proposed</option></select></div>
+            <div><label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;" data-i18n="modal.routeSettings.operator">Operator</label><select id="rs_operator"></select></div>
+            <div><label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;" data-i18n="modal.routeSettings.color">Color</label><input type="color" id="rs_color" style="height: 40px; cursor: pointer;"></div>
             <div class="modal-actions">
-                <button class="cancel-btn" id="closeRouteSettingsBtn">Cancel</button>
-                <button class="confirm-btn" id="applyRouteSettingsBtn">Apply</button>
+                <button class="cancel-btn" id="closeRouteSettingsBtn" data-i18n="modal.cancel">Cancel</button>
+                <button class="confirm-btn" id="applyRouteSettingsBtn" data-i18n="modal.apply">Apply</button>
             </div>
         </div>
     </div>
 
     <div id="overlapModal" class="modal-overlay">
         <div class="modal-content">
-            <h3>🔍 Catchment Overlap</h3>
-            <p style="margin: 0; font-size: 13px; color: #495057;">Compare the 400m catchments of the active route against another route.</p>
-            <div><label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;">Compare against:</label><select id="overlapTargetSelect"></select></div>
+            <h3 data-i18n="modal.overlap.title">🔍 Catchment Overlap</h3>
+            <p style="margin: 0; font-size: 13px; color: #495057;" data-i18n="modal.overlap.text">Compare the 400m catchments of the active route against another route.</p>
+            <div><label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;" data-i18n="modal.overlap.compare">Compare against:</label><select id="overlapTargetSelect"></select></div>
             <div id="overlapResults" style="display: none; margin-top: 15px; background: #f8f9fa; padding: 10px; border-radius: 6px; border: 1px solid #dee2e6; font-size: 13px;"></div>
             <div class="modal-actions">
-                <button class="cancel-btn" id="closeOverlapModalBtn">Close</button>
-                <button class="confirm-btn" id="runOverlapAnalysisBtn">Analyze</button>
+                <button class="cancel-btn" id="closeOverlapModalBtn" data-i18n="modal.close">Close</button>
+                <button class="confirm-btn" id="runOverlapAnalysisBtn" data-i18n="modal.overlap.analyze">Analyze</button>
             </div>
         </div>
     </div>
 
     <div id="matrixModal" class="modal-overlay">
         <div class="modal-content" style="width: auto; max-width: 95vw;">
-            <h3 id="matrixTitle">🔢 O-D Trip Matrix</h3>
-            <p style="margin: 0; font-size: 13px; color: #495057;">Origin (rows) to Destination (columns) daily flows.</p>
+            <h3 id="matrixTitle" data-i18n="modal.matrix.title">🔢 O-D Trip Matrix</h3>
+            <p style="margin: 0; font-size: 13px; color: #495057;" data-i18n="modal.matrix.text">Origin (rows) to Destination (columns) daily flows.</p>
             <div id="matrixViewToggle" class="view-toggle"></div>
             <div id="matrixLegToggle" class="leg-toggle"></div>
             <div id="matrixContainer" class="matrix-container"></div>
             <div class="modal-actions">
-                <button class="cancel-btn" id="closeMatrixModalBtn">Close</button>
+                <button class="cancel-btn" id="closeMatrixModalBtn" data-i18n="modal.close">Close</button>
             </div>
         </div>
     </div>
@@ -153,14 +153,14 @@
         <div class="modal-content scenario-zero-content">
             <div class="scenario-zero-head">
                 <div>
-                    <h3 id="scenarioZeroTitle">Baseline — trip-rate band</h3>
-                    <div class="scenario-zero-sub">The active scenario at low, central and high demand. Capacity reassignment included.</div>
+                    <h3 id="scenarioZeroTitle" data-i18n="modal.zero.title">Baseline — trip-rate band</h3>
+                    <div class="scenario-zero-sub" data-i18n="modal.zero.sub">The active scenario at low, central and high demand. Capacity reassignment included.</div>
                 </div>
-                <button id="closeScenarioZeroBtn" class="scenario-zero-close" type="button" aria-label="Close">×</button>
+                <button id="closeScenarioZeroBtn" class="scenario-zero-close" type="button" aria-label="Close" data-i18n-aria-label="modal.close">×</button>
             </div>
             <div id="scenarioZeroBody" class="scenario-zero-body"></div>
             <div class="modal-actions">
-                <button class="cancel-btn" id="scenarioZeroDiagnosticsBtn" type="button">Demand diagnostics</button>
+                <button class="cancel-btn" id="scenarioZeroDiagnosticsBtn" type="button" data-i18n="modal.zero.diagnostics">Demand diagnostics</button>
             </div>
         </div>
     </div>
@@ -174,47 +174,50 @@
 
     <div id="networkSettingsModal" class="modal-overlay">
         <div class="modal-content" style="width: 480px; max-height: 90vh; overflow-y: auto;">
-            <h3>🌐 Network Settings (Overpass Mirrors)</h3>
-            <p style="margin: 0; font-size: 13px; color: #495057;">If the app cannot fetch OSM data, test the mirrors below. You can add your own custom Overpass endpoints to bypass local network blocks.</p>
+            <h3 data-i18n="modal.network.title">🌐 Network Settings (Overpass Mirrors)</h3>
+            <p style="margin: 0; font-size: 13px; color: #495057;" data-i18n="modal.network.text">If the app cannot fetch OSM data, test the mirrors below. You can add your own custom Overpass endpoints to bypass local network blocks.</p>
             
             <div style="margin-top: 15px;">
-                <h4 style="margin: 0 0 5px 0; font-size: 14px;">Global Mirrors (Synced)</h4>
+                <h4 style="margin: 0 0 5px 0; font-size: 14px;" data-i18n="modal.network.global">Global Mirrors (Synced)</h4>
                 <div id="globalMirrorsList" style="display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px;"></div>
                 <div style="display: flex; gap: 5px;">
-                    <button class="action-btn secondary" id="testGlobalMirrorsBtn" style="font-size: 12px; padding: 6px; flex: 1;">Test Global Mirrors</button>
-                    <button class="action-btn" id="saveGlobalMirrorsBtn" style="font-size: 12px; padding: 6px; flex: 1; display: none; background: #198754;">Save to Firebase</button>
+                    <button class="action-btn secondary" id="testGlobalMirrorsBtn" style="font-size: 12px; padding: 6px; flex: 1;" data-i18n="modal.network.testGlobal">Test Global Mirrors</button>
+                    <button class="action-btn" id="saveGlobalMirrorsBtn" style="font-size: 12px; padding: 6px; flex: 1; display: none; background: #198754;" data-i18n="modal.network.saveFirebase">Save to Firebase</button>
                 </div>
             </div>
 
             <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 10px 0;">
 
             <div>
-                <h4 style="margin: 0 0 5px 0; font-size: 14px;">Local Overrides (Your Device)</h4>
+                <h4 style="margin: 0 0 5px 0; font-size: 14px;" data-i18n="modal.network.local">Local Overrides (Your Device)</h4>
                 <div id="localMirrorsList" style="display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px;"></div>
                 <div style="display: flex; gap: 5px;">
                     <input type="text" id="newMirrorInput" placeholder="https://my-custom-overpass.com/api/interpreter" style="flex-grow: 1; padding: 6px; font-size: 12px; border: 1px solid #ced4da; border-radius: 4px;">
-                    <button class="action-btn" id="addMirrorBtn" style="font-size: 12px; padding: 6px 10px;">Add</button>
+                    <button class="action-btn" id="addMirrorBtn" style="font-size: 12px; padding: 6px 10px;" data-i18n="modal.network.add">Add</button>
                 </div>
                 <div style="display: flex; gap: 5px; margin-top: 8px;">
-                    <button class="action-btn secondary" id="testLocalMirrorsBtn" style="font-size: 12px; padding: 6px; flex: 1;">Test Local Mirrors</button>
-                    <button class="action-btn secondary" id="saveLocalMirrorsBtn" style="font-size: 12px; padding: 6px; flex: 1;">Save Local Overrides</button>
+                    <button class="action-btn secondary" id="testLocalMirrorsBtn" style="font-size: 12px; padding: 6px; flex: 1;" data-i18n="modal.network.testLocal">Test Local Mirrors</button>
+                    <button class="action-btn secondary" id="saveLocalMirrorsBtn" style="font-size: 12px; padding: 6px; flex: 1;" data-i18n="modal.network.saveLocal">Save Local Overrides</button>
                 </div>
             </div>
             
             <div class="modal-actions" style="margin-top: 15px;">
-                <button class="cancel-btn" id="closeNetworkSettingsBtn" style="width: 100%;">Close</button>
+                <button class="cancel-btn" id="closeNetworkSettingsBtn" style="width: 100%;" data-i18n="modal.close">Close</button>
             </div>
         </div>
     </div>
 
     <div id="sidebar">
+        <div id="langBar" style="display: flex; justify-content: flex-end; margin-bottom: 6px;">
+            <button id="langToggleBtn" class="mini-btn" type="button" title="Change language" aria-label="Change language">Переключиться на русский</button>
+        </div>
         <div id="userStatusBar" style="display: none;">
-            <span>☁️ Cloud Synced</span>
+            <span data-i18n="sidebar.cloudSynced">☁️ Cloud Synced</span>
             
             <div style="display: flex; gap: 5px;">
-                <button id="globalLockBtn" title="Lock Entire Workspace">🔓 Lock All</button>
-                <button id="shareBtn" title="Copy Share Link">🔗 Share</button>
-                <button id="inviteBtn" title="Invite Editor">👥 Invite</button>
+                <button id="globalLockBtn" title="Lock Entire Workspace" data-i18n-title="sidebar.lockAllTitle">🔓 Lock All</button>
+                <button id="shareBtn" title="Copy Share Link" data-i18n-title="sidebar.shareTitle" data-i18n="sidebar.share">🔗 Share</button>
+                <button id="inviteBtn" title="Invite Editor" data-i18n-title="sidebar.inviteTitle" data-i18n="sidebar.invite">👥 Invite</button>
             </div>
         </div>
 
@@ -223,111 +226,111 @@
         <!-- Always visible while a session exists, so a guest or viewer can log out
              even when the editor status bar above is hidden in read-only mode. -->
         <div id="sessionBar" style="display: none;">
-            <span id="sessionIdentity">👤 Viewer</span>
+            <span id="sessionIdentity" data-i18n="sidebar.viewer">👤 Viewer</span>
             <span id="globalRoleDisplay" style="margin-left: 8px; font-weight: bold; color: var(--role-color);">—</span>
             <div style="display: flex; gap: 6px;">
-                <button id="sessionLoginBtn" style="display: none;" title="Switch to an email account">Log In</button>
-                <button id="logoutBtn">Log Out</button>
+                <button id="sessionLoginBtn" style="display: none;" title="Switch to an email account" data-i18n-title="sidebar.switchAccountTitle" data-i18n="sidebar.logIn">Log In</button>
+                <button id="logoutBtn" data-i18n="sidebar.logOut">Log Out</button>
             </div>
         </div>
-        <div id="populationErrorBanner" class="error-banner" style="display:none;">⚠️ Population data failed to load. Showing placeholder estimates — do not rely on these numbers.</div>
+        <div id="populationErrorBanner" class="error-banner" style="display:none;" data-i18n="sidebar.popError">⚠️ Population data failed to load. Showing placeholder estimates — do not rely on these numbers.</div>
         
         <div id="voronoiPendingBanner" style="display:none; background: #fff3cd; color: #664d03; padding: 8px 10px; border-radius: 6px; font-size: 12px; font-weight: bold; border-left: 4px solid #ffc107; margin-bottom: 8px;">
-            ⏳ <span id="voronoiPendingText">0</span> stop(s) pending place refinement
+            ⏳ <span id="voronoiPendingText">0</span> <span id="voronoiPendingLabel" data-i18n="sidebar.voronoiPending">stop(s) pending place refinement</span>
         </div>
 
         <div id="periodSelectorBlock" style="margin-bottom:8px;padding:8px;border:1px solid #dee2e6;border-radius:6px;background:#f8f9fa;">
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                <span style="font-weight:bold;font-size:12px;">Showing:</span>
+                <span style="font-weight:bold;font-size:12px;" data-i18n="sidebar.showing">Showing:</span>
                 <div id="periodButtons" style="display:flex;gap:4px;flex-wrap:wrap;"></div>
             </div>
             <div id="periodNote" style="font-size:10px;color:#495057;margin-top:4px;"></div>
         </div>
 
         <div class="workspace-selector">
-            <span style="font-weight: bold;">Workspace:</span>
+            <span style="font-weight: bold;" data-i18n="sidebar.workspace">Workspace:</span>
             <select id="workspaceSelect"></select>
-            <button id="renameWorkspaceBtn" class="action-btn secondary" title="Rename workspace">✏️</button>
-            <button id="forkWorkspaceBtn" class="action-btn secondary" title="Fork current workspace into a new one">📋</button>
-            <button id="newWorkspaceBtn" class="action-btn" title="Create blank workspace">➕</button>
-            <button id="deleteWorkspaceBtn" class="action-btn secondary" title="Delete current workspace">🗑️</button>
+            <button id="renameWorkspaceBtn" class="action-btn secondary" title="Rename workspace" data-i18n-title="sidebar.renameWorkspaceTitle">✏️</button>
+            <button id="forkWorkspaceBtn" class="action-btn secondary" title="Fork current workspace into a new one" data-i18n-title="sidebar.forkWorkspaceTitle">📋</button>
+            <button id="newWorkspaceBtn" class="action-btn" title="Create blank workspace" data-i18n-title="sidebar.newWorkspaceTitle">➕</button>
+            <button id="deleteWorkspaceBtn" class="action-btn secondary" title="Delete current workspace" data-i18n-title="sidebar.deleteWorkspaceTitle">🗑️</button>
             <div style="display: flex; gap: 5px; width: 100%; margin-top: 5px;">
-                <button id="exportWorkspaceBtn" class="action-btn secondary" style="flex: 1;" title="Download Backup JSON">⬇️ Export</button>
-                <button id="importWorkspaceBtn" class="action-btn secondary" style="flex: 1;" title="Upload Backup JSON">⬆️ Import</button>
+                <button id="exportWorkspaceBtn" class="action-btn secondary" style="flex: 1;" title="Download Backup JSON" data-i18n-title="sidebar.exportTitle" data-i18n="sidebar.export">⬇️ Export</button>
+                <button id="importWorkspaceBtn" class="action-btn secondary" style="flex: 1;" title="Upload Backup JSON" data-i18n-title="sidebar.importTitle" data-i18n="sidebar.import">⬆️ Import</button>
                 <input type="file" id="importFileInput" accept=".json" style="display: none;">
             </div>
             <div id="storageMeter" class="storage-meter" style="display: none;" data-level="ok">
-                <div class="sm-head"><span>Workspace size</span><span id="smText">—</span></div>
+                <div class="sm-head"><span data-i18n="sidebar.workspaceSize">Workspace size</span><span id="smText">—</span></div>
                 <div class="sm-track"><div id="smFill" class="sm-fill" data-level="ok" style="width: 0%;"></div></div>
             </div>
             <span id="workspaceRoleDisplay" style="margin-left: 8px; font-weight: bold; color: var(--role-color); margin-top: 8px; display: block;">—</span>
-            <div class="advanced-toggle" id="toggleAdvancedBtn">Advanced / Paste ID</div>
+            <div class="advanced-toggle" id="toggleAdvancedBtn" data-i18n="sidebar.advanced">Advanced / Paste ID</div>
             <div id="advancedInputBlock" class="advanced-input">
-                <div id="currentWorkspaceIdDisplay" style="font-size: 11px; padding: 6px 8px; background: #fff; border: 1px solid #ced4da; border-radius: 4px; margin-bottom: 6px; word-break: break-all; font-family: monospace; cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: 4px;" title="Click to copy">
+                <div id="currentWorkspaceIdDisplay" style="font-size: 11px; padding: 6px 8px; background: #fff; border: 1px solid #ced4da; border-radius: 4px; margin-bottom: 6px; word-break: break-all; font-family: monospace; cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: 4px;" title="Click to copy" data-i18n-title="sidebar.clickToCopy">
                     <span id="wsIdText" style="flex: 1; overflow: hidden; text-overflow: ellipsis;">—</span>
                     <span id="wsIdCopyHint" style="display: none; color: #198754; font-family: inherit;">✅</span>
                 </div>
-                <input type="text" id="workspaceIdInput" placeholder="Paste Workspace ID here">
-                <button id="loadWorkspaceBtn" class="action-btn" style="width: 100%; margin-top: 5px;">Load ID</button>
+                <input type="text" id="workspaceIdInput" placeholder="Paste Workspace ID here" data-i18n-placeholder="sidebar.pasteIdPlaceholder">
+                <button id="loadWorkspaceBtn" class="action-btn" style="width: 100%; margin-top: 5px;" data-i18n="sidebar.loadId">Load ID</button>
             </div>
         </div>
 
         <div class="global-settings">
             <div>
-                <span>Color Mode:</span>
+                <span data-i18n="sidebar.colorMode">Color Mode:</span>
                 <select id="colorModeSelect">
-                    <option value="flow">Load Flow</option>
-                    <option value="route">Route Identity</option>
+                    <option value="flow" data-i18n="sidebar.colorFlow">Load Flow</option>
+                    <option value="route" data-i18n="sidebar.colorRoute">Route Identity</option>
                 </select>
             </div>
-            <label class="checkbox-group"><input type="checkbox" id="catchmentToggle"> Show 400m Catchments</label>
-            <label class="checkbox-group"><input type="checkbox" id="inventoryToggle"> Show Full Stop Inventory</label>
+            <label class="checkbox-group"><input type="checkbox" id="catchmentToggle"> <span data-i18n="sidebar.catchments">Show 400m Catchments</span></label>
+            <label class="checkbox-group"><input type="checkbox" id="inventoryToggle"> <span data-i18n="sidebar.inventory">Show Full Stop Inventory</span></label>
             
             <div style="display: flex; align-items: center; gap: 5px; width: 100%; margin-top: 5px;">
-                <span>Grid Layer:</span>
+                <span data-i18n="sidebar.gridLayer">Grid Layer:</span>
                 <select id="gridLayerSelect" style="flex-grow: 1; padding: 4px; font-size: 12px;">
-                    <option value="none">None</option>
-                    <optgroup label="Population">
-                        <option value="pop">GHSL Population</option>
+                    <option value="none" data-i18n="grid.none">None</option>
+                    <optgroup label="Population" data-i18n-label="grid.groupPopulation">
+                        <option value="pop" data-i18n="grid.pop">GHSL Population</option>
                     </optgroup>
-                    <optgroup label="Total POI">
-                        <option value="poi_total">Total POI Attraction</option>
-                        <option value="poi_total_raw">Total POI Raw Count</option>
+                    <optgroup label="Total POI" data-i18n-label="grid.groupTotalPoi">
+                        <option value="poi_total" data-i18n="grid.poiTotal">Total POI Attraction</option>
+                        <option value="poi_total_raw" data-i18n="grid.poiTotalRaw">Total POI Raw Count</option>
                     </optgroup>
-                    <optgroup label="Category Attraction">
-                        <option value="poi_office">Office Attraction</option>
-                        <option value="poi_retail">Retail Attraction</option>
-                        <option value="poi_factory">Factory Attraction</option>
-                        <option value="poi_health">Health Attraction</option>
-                        <option value="poi_edu">Education Attraction</option>
-                        <option value="poi_park">Park Attraction</option>
-                        <option value="poi_culture">Culture Attraction</option>
-                        <option value="poi_transport">Transport Attraction</option>
+                    <optgroup label="Category Attraction" data-i18n-label="grid.groupCategory">
+                        <option value="poi_office" data-i18n="grid.poiOffice">Office Attraction</option>
+                        <option value="poi_retail" data-i18n="grid.poiRetail">Retail Attraction</option>
+                        <option value="poi_factory" data-i18n="grid.poiFactory">Factory Attraction</option>
+                        <option value="poi_health" data-i18n="grid.poiHealth">Health Attraction</option>
+                        <option value="poi_edu" data-i18n="grid.poiEdu">Education Attraction</option>
+                        <option value="poi_park" data-i18n="grid.poiPark">Park Attraction</option>
+                        <option value="poi_culture" data-i18n="grid.poiCulture">Culture Attraction</option>
+                        <option value="poi_transport" data-i18n="grid.poiTransport">Transport Attraction</option>
                     </optgroup>
-                    <optgroup label="Land Use">
-                        <option value="poi_residential">Residential Share</option>
+                    <optgroup label="Land Use" data-i18n-label="grid.groupLandUse">
+                        <option value="poi_residential" data-i18n="grid.poiResidential">Residential Share</option>
                     </optgroup>
-                    <optgroup label="Demand Zones">
-                        <option value="demand_trip_origin">Trip origins (production, trips/km²)</option>
-                        <option value="demand_trip_destination">Trip destinations (attraction, trips/km²)</option>
-                        <option value="demand_trip_density">Trip density (total, origins + destinations, trips/km²)</option>
-                        <option value="demand_partners">Tour partners (click a zone)</option>
+                    <optgroup label="Demand Zones" data-i18n-label="grid.groupDemandZones">
+                        <option value="demand_trip_origin" data-i18n="grid.demandTripOrigin">Trip origins (production, trips/km²)</option>
+                        <option value="demand_trip_destination" data-i18n="grid.demandTripDestination">Trip destinations (attraction, trips/km²)</option>
+                        <option value="demand_trip_density" data-i18n="grid.demandTripDensity">Trip density (total, origins + destinations, trips/km²)</option>
+                        <option value="demand_partners" data-i18n="grid.demandPartners">Tour partners (click a zone)</option>
                     </optgroup>
-                    <optgroup label="Demand Model">
-                        <option value="places">Places (destination set)</option>
+                    <optgroup label="Demand Model" data-i18n-label="grid.groupDemandModel">
+                        <option value="places" data-i18n="grid.places">Places (destination set)</option>
                     </optgroup>
                 </select>
             </div>
-            <button id="openGridOffsetBtn" class="action-btn secondary" style="display: none; width: 100%; font-size: 12px; padding: 6px; margin-top: 5px;">📐 Align Grid</button>
-            <button id="openNetworkSettingsBtn" class="action-btn secondary" style="width: 100%; font-size: 12px; padding: 6px; margin-top: 5px;">🌐 Network Settings</button>
+            <button id="openGridOffsetBtn" class="action-btn secondary" style="display: none; width: 100%; font-size: 12px; padding: 6px; margin-top: 5px;" data-i18n="sidebar.alignGrid">📐 Align Grid</button>
+            <button id="openNetworkSettingsBtn" class="action-btn secondary" style="width: 100%; font-size: 12px; padding: 6px; margin-top: 5px;" data-i18n="sidebar.networkSettings">🌐 Network Settings</button>
         </div>
 
         <!-- 3-Way Mode Toggle: map interaction belongs with the map options above, not below the route list. -->
         <div class="mode-toggle-container">
-            <button id="mode_default" class="mode-btn active" onclick="window.setInteractionMode('default')">🖱️ Default</button>
-            <button id="mode_addStop" class="mode-btn" title="Add a stop by clicking the map. The new stop joins the active route only if you selected that route yourself." onclick="window.setInteractionMode('addStop')">📍 Add Stop</button>
-            <button id="mode_moveStop" class="mode-btn" title="Drag a stop to move it. Outside this mode a stop cannot be dragged, so a zoomed-out map cannot move the network by accident." onclick="window.setInteractionMode('moveStop')">🖱️ Move Stop</button>
-            <button id="mode_inspectGrid" class="mode-btn" onclick="window.setInteractionMode('inspectGrid')">🔍 Inspect Grid</button>
+            <button id="mode_default" class="mode-btn active" onclick="window.setInteractionMode('default')" data-i18n="sidebar.modeDefault">🖱️ Default</button>
+            <button id="mode_addStop" class="mode-btn" title="Add a stop by clicking the map. The new stop joins the active route only if you selected that route yourself." data-i18n-title="sidebar.modeAddStopTitle" onclick="window.setInteractionMode('addStop')" data-i18n="sidebar.modeAddStop">📍 Add Stop</button>
+            <button id="mode_moveStop" class="mode-btn" title="Drag a stop to move it. Outside this mode a stop cannot be dragged, so a zoomed-out map cannot move the network by accident." data-i18n-title="sidebar.modeMoveStopTitle" onclick="window.setInteractionMode('moveStop')" data-i18n="sidebar.modeMoveStop">🖱️ Move Stop</button>
+            <button id="mode_inspectGrid" class="mode-btn" onclick="window.setInteractionMode('inspectGrid')" data-i18n="sidebar.modeInspectGrid">🔍 Inspect Grid</button>
         </div>
 
         <!-- ANIMATION CONTROLS LIVE IN THE SIDEBAR (owner, 2026-02-21), directly under the
@@ -336,24 +339,24 @@
              Vehicles toggle all read the single minute in simulationClock.js. -->
         <div id="animationPanelHost">
             <div id="simulationPanel" class="sim-clock">
-                <label class="sim-clock-label" for="simulationTimeInput">Clock</label>
-                <input type="time" id="simulationTimeInput" step="300" value="08:00" title="The minute every visible route answers">
-                <button id="simulationStepBtn" class="action-btn secondary sim-step" title="Step forward 5 minutes">+5</button>
-                <button id="simulationBusesToggle" class="action-btn secondary sim-toggle" title="Show the vehicles of every route switched on, at this time">🚌 Vehicles: off</button>
-                <div id="simulationSummary" class="hint small sim-summary">Off. The map shows routes, not vehicles.</div>
+                <label class="sim-clock-label" for="simulationTimeInput" data-i18n="sim.clock">Clock</label>
+                <input type="time" id="simulationTimeInput" step="300" value="08:00" title="The minute every visible route answers" data-i18n-title="sim.timeTitle">
+                <button id="simulationStepBtn" class="action-btn secondary sim-step" title="Step forward 5 minutes" data-i18n-title="sim.stepTitle">+5</button>
+                <button id="simulationBusesToggle" class="action-btn secondary sim-toggle" title="Show the vehicles of every route switched on, at this time" data-i18n-title="sim.toggleTitle">🚌 Vehicles: off</button>
+                <div id="simulationSummary" class="hint small sim-summary" data-i18n="sim.off">Off. The map shows routes, not vehicles.</div>
             </div>
         </div>
 
         <div class="control-group">
             <div class="route-selector">
                 <select id="routeSelect"></select>
-                <button id="deselectRouteBtn" class="action-btn secondary" title="Deselect Route">✖</button>
+                <button id="deselectRouteBtn" class="action-btn secondary" title="Deselect Route" data-i18n-title="sidebar.deselectRouteTitle">✖</button>
                 <button id="newRouteBtn" class="action-btn">➕</button>
             </div>
             <div style="display: flex; gap: 5px; margin-bottom: 5px;">
-                <button id="newOperatorBtn" class="action-btn secondary" style="width: 100%;">➕ Add New Operator</button>
+                <button id="newOperatorBtn" class="action-btn secondary" style="width: 100%;" data-i18n="sidebar.addOperator">➕ Add New Operator</button>
             </div>
-            <label style="font-size: 12px; text-transform: uppercase; color: #6c757d; margin-top: 5px;">Operators & Routes</label>
+            <label style="font-size: 12px; text-transform: uppercase; color: #6c757d; margin-top: 5px;" data-i18n="sidebar.operatorsRoutes">Operators &amp; Routes</label>
             <div id="visibilityTree" class="tree-container"></div>
         </div>
 
@@ -364,16 +367,16 @@
              same mutators, so there is nothing to synchronise between them. -->
         <div class="sidebar-edit-block" id="sidebarRouteEditBlock">
             <div class="section-header" data-target="sidebarRouteEditSection">
-                <h2 id="sidebarRouteEditHeader">✏️ Editing the active route</h2>
+                <h2 id="sidebarRouteEditHeader" data-i18n="sidebar.editActiveRoute">✏️ Editing the active route</h2>
                 <span id="sidebarRouteEditIcon">▼</span>
             </div>
             <div id="sidebarRouteEditSection" class="section-content">
                 <div id="manageStopsContainer">
-                    <label style="font-size: 12px; text-transform: uppercase; color: #6c757d; font-weight: 600;">Manage Stops</label>
+                    <label style="font-size: 12px; text-transform: uppercase; color: #6c757d; font-weight: 600;" data-i18n="sidebar.manageStops">Manage Stops</label>
                     <div id="insertAfterNote" class="hint small" style="margin:4px 0 6px; display:none;"></div>
                     <div id="manageStopsList"></div>
                 </div>
-                <div class="hint small" style="margin:4px 0 6px;">
+                <div class="hint small" style="margin:4px 0 6px;" data-i18n="sidebar.manageStopsHint">
                     Drag a stop to reorder it · pencil to rename · the segment table below edits ONE link's
                     manual override, not the whole route. Load figures are deliberately absent: this list is
                     for editing, and Routes › Segment load shows the same links with their riders.
@@ -381,20 +384,20 @@
                 <table id="segmentsEditTable" class="segments-edit-table">
                     <thead><tr>
                         <th style="width: 22px;"></th>
-                        <th>Segment</th>
-                        <th class="num" title="Great-circle length of this link, from the stop coordinates">Km</th>
+                        <th data-i18n="sidebar.colSegment">Segment</th>
+                        <th class="num" title="Great-circle length of this link, from the stop coordinates" data-i18n-title="sidebar.colKmTitle" data-i18n="sidebar.colKm">Km</th>
                     </tr></thead>
                     <tbody></tbody>
                 </table>
-                <button id="clearBtn" style="background: #6c757d; margin-top: 10px; display: none;">🧹 Clear Current Route</button>
+                <button id="clearBtn" style="background: #6c757d; margin-top: 10px; display: none;" data-i18n="sidebar.clearRoute">🧹 Clear Current Route</button>
             </div>
         </div>
 
         <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
         
-        <button id="retryMissingOsmBtn" class="action-btn warning" style="display: none; width: 100%; margin-top: 5px;">🔄 Retry Missing OSM Data</button>
+        <button id="retryMissingOsmBtn" class="action-btn warning" style="display: none; width: 100%; margin-top: 5px;" data-i18n="sidebar.retryOsm">🔄 Retry Missing OSM Data</button>
 
-        <div class="hint small" style="margin-top: 6px;">The eight tabs beside this sidebar are Map, Routes, Stops, Vehicles, Places, Stats, Calibration and Demand distribution, and every view that once had a shortcut button opens there: vehicle models and fleet in Vehicles, calibration (model, ridership, observed loads) in Calibration, capacity and route service in Routes, demand diagnostics in Stats, and days &amp; trip timing in Demand distribution. The sidebar edits; the tabs show what the model computed from those edits. A place is derived from its stops, so it is edited through them. Network settings still opens here as a dialog.</div>
+        <div class="hint small" style="margin-top: 6px;" data-i18n="sidebar.bottomHint">The eight tabs beside this sidebar are Map, Routes, Stops, Vehicles, Places, Stats, Calibration and Demand distribution, and every view that once had a shortcut button opens there: vehicle models and fleet in Vehicles, calibration (model, ridership, observed loads) in Calibration, capacity and route service in Routes, demand diagnostics in Stats, and days &amp; trip timing in Demand distribution. The sidebar edits; the tabs show what the model computed from those edits. A place is derived from its stops, so it is edited through them. Network settings still opens here as a dialog.</div>
     </div>
 
     <!-- 2.4.7 (Wave 4) — ONE surface, seven tabs, ONE stage.
@@ -406,39 +409,39 @@
          overrides are edited there. These tabs show what the model computes from those edits; nothing
          here writes state except the per-route price inputs, which go through setRoutePricing(). -->
     <div id="stage">
-        <nav id="tabBar" role="tablist" aria-label="Workspace views">
-            <button id="tabBtn-map" class="tab-btn is-active" data-tab="map" role="tab" aria-selected="true" aria-controls="tabPanel-map">🗺️ Map</button>
-            <button id="tabBtn-routes" class="tab-btn" data-tab="routes" role="tab" aria-selected="false" aria-controls="tabPanel-routes">🛣️ Routes</button>
-            <button id="tabBtn-stops" class="tab-btn" data-tab="stops" role="tab" aria-selected="false" aria-controls="tabPanel-stops">🚏 Stops</button>
-            <button id="tabBtn-vehicles" class="tab-btn" data-tab="vehicles" role="tab" aria-selected="false" aria-controls="tabPanel-vehicles">🚌 Vehicles</button>
-            <button id="tabBtn-places" class="tab-btn" data-tab="places" role="tab" aria-selected="false" aria-controls="tabPanel-places">📍 Places</button>
-            <button id="tabBtn-schemes" class="tab-btn" data-tab="schemes" role="tab" aria-selected="false" aria-controls="tabPanel-schemes">🧩 Schemes</button>
-            <button id="tabBtn-stats" class="tab-btn" data-tab="stats" role="tab" aria-selected="false" aria-controls="tabPanel-stats">📊 Stats</button>
-            <button id="tabBtn-calibration" class="tab-btn" data-tab="calibration" role="tab" aria-selected="false" aria-controls="tabPanel-calibration">⚖️ Calibration</button>
-            <button id="tabBtn-demandDistribution" class="tab-btn" data-tab="demandDistribution" role="tab" aria-selected="false" aria-controls="tabPanel-demandDistribution">🧭 Demand distribution</button>
+        <nav id="tabBar" role="tablist" aria-label="Workspace views" data-i18n-aria-label="tab.barAria">
+            <button id="tabBtn-map" class="tab-btn is-active" data-tab="map" role="tab" aria-selected="true" aria-controls="tabPanel-map" data-i18n="tab.map">🗺️ Map</button>
+            <button id="tabBtn-routes" class="tab-btn" data-tab="routes" role="tab" aria-selected="false" aria-controls="tabPanel-routes" data-i18n="tab.routes">🛣️ Routes</button>
+            <button id="tabBtn-stops" class="tab-btn" data-tab="stops" role="tab" aria-selected="false" aria-controls="tabPanel-stops" data-i18n="tab.stops">🚏 Stops</button>
+            <button id="tabBtn-vehicles" class="tab-btn" data-tab="vehicles" role="tab" aria-selected="false" aria-controls="tabPanel-vehicles" data-i18n="tab.vehicles">🚌 Vehicles</button>
+            <button id="tabBtn-places" class="tab-btn" data-tab="places" role="tab" aria-selected="false" aria-controls="tabPanel-places" data-i18n="tab.places">📍 Places</button>
+            <button id="tabBtn-schemes" class="tab-btn" data-tab="schemes" role="tab" aria-selected="false" aria-controls="tabPanel-schemes" data-i18n="tab.schemes">🧩 Schemes</button>
+            <button id="tabBtn-stats" class="tab-btn" data-tab="stats" role="tab" aria-selected="false" aria-controls="tabPanel-stats" data-i18n="tab.stats">📊 Stats</button>
+            <button id="tabBtn-calibration" class="tab-btn" data-tab="calibration" role="tab" aria-selected="false" aria-controls="tabPanel-calibration" data-i18n="tab.calibration">⚖️ Calibration</button>
+            <button id="tabBtn-demandDistribution" class="tab-btn" data-tab="demandDistribution" role="tab" aria-selected="false" aria-controls="tabPanel-demandDistribution" data-i18n="tab.demandDistribution">🧭 Demand distribution</button>
             <!-- Owner only, revealed by refreshRolesTab() once the session resolves. -->
-            <button id="tabBtn-roles" class="tab-btn" data-tab="roles" role="tab" aria-selected="false" aria-controls="tabPanel-roles" style="display: none;">👥 Roles & Users</button>
+            <button id="tabBtn-roles" class="tab-btn" data-tab="roles" role="tab" aria-selected="false" aria-controls="tabPanel-roles" style="display: none;" data-i18n="tab.roles">👥 Roles &amp; Users</button>
             <!-- Owner only, revealed by refreshRolesTab() once the session resolves. -->
-            <button id="tabBtn-history" class="tab-btn" data-tab="history" role="tab" aria-selected="false" aria-controls="tabPanel-history" style="display: none;">📜 History</button>
+            <button id="tabBtn-history" class="tab-btn" data-tab="history" role="tab" aria-selected="false" aria-controls="tabPanel-history" style="display: none;" data-i18n="tab.history">📜 History</button>
         </nav>
 
         <!-- 2.5.1 — the scenario bar. It sits between the tabs and the panels so a scenario is a
              property of the WHOLE workspace, not of one view: switch here and every tab follows.
              Nothing in this bar autosaves: ordinary edits autosave the working state, and a scenario
              changes only when Save / Save as is pressed. -->
-        <div id="scenarioBar" class="scenario-bar" role="region" aria-label="Scenario">
+        <div id="scenarioBar" class="scenario-bar" role="region" aria-label="Scenario" data-i18n-aria-label="scenario.region">
             <div class="scenario-row">
-                <span class="scenario-kicker">Baseline / scenarios</span>
-                <select id="scenarioSelect" aria-label="Choose a scenario" title="Choose a saved scenario"></select>
-                <button id="scenarioSwitchBtn" class="scenario-btn is-primary" type="button" title="Load the selected scenario's model inputs">Switch</button>
-                <button id="scenarioSaveBtn" class="scenario-btn" type="button" title="Overwrite the active scenario with the current model inputs">Save</button>
-                <button id="scenarioSaveAsBtn" class="scenario-btn" type="button" title="Store the current model inputs as a new scenario">Save as…</button>
-                <button id="scenarioDeleteBtn" class="scenario-btn is-danger" type="button" title="Delete the selected scenario">Delete</button>
-                <button id="scenarioRollbackBtn" class="scenario-btn" type="button" title="Undo the last switch or rollback">Roll back</button>
+                <span class="scenario-kicker" data-i18n="scenario.kicker">Baseline / scenarios</span>
+                <select id="scenarioSelect" aria-label="Choose a scenario" title="Choose a saved scenario" data-i18n-aria-label="scenario.selectAria" data-i18n-title="scenario.selectTitle"></select>
+                <button id="scenarioSwitchBtn" class="scenario-btn is-primary" type="button" title="Load the selected scenario's model inputs" data-i18n-title="scenario.switchTitle" data-i18n="scenario.switch">Switch</button>
+                <button id="scenarioSaveBtn" class="scenario-btn" type="button" title="Overwrite the active scenario with the current model inputs" data-i18n-title="scenario.saveTitle" data-i18n="scenario.save">Save</button>
+                <button id="scenarioSaveAsBtn" class="scenario-btn" type="button" title="Store the current model inputs as a new scenario" data-i18n-title="scenario.saveAsTitle" data-i18n="scenario.saveAs">Save as…</button>
+                <button id="scenarioDeleteBtn" class="scenario-btn is-danger" type="button" title="Delete the selected scenario" data-i18n-title="scenario.deleteTitle" data-i18n="scenario.delete">Delete</button>
+                <button id="scenarioRollbackBtn" class="scenario-btn" type="button" title="Undo the last switch or rollback" data-i18n-title="scenario.rollbackTitle" data-i18n="scenario.rollback">Roll back</button>
                 <span class="scenario-spacer"></span>
-                <button id="scenarioRateBtn" class="scenario-btn is-ghost" type="button" title="Compare the active scenario at the low, central and high trip rate">Rate band</button>
+                <button id="scenarioRateBtn" class="scenario-btn is-ghost" type="button" title="Compare the active scenario at the low, central and high trip rate" data-i18n-title="scenario.rateBandTitle" data-i18n="scenario.rateBand">Rate band</button>
             </div>
-            <div id="scenarioNote" class="scenario-note">Baseline is the reference day. Save it to move the reference; scenarios show their delta against it.</div>
+            <div id="scenarioNote" class="scenario-note" data-i18n="scenario.noteDefault">Baseline is the reference day. Save it to move the reference; scenarios show their delta against it.</div>
         </div>
 
         <div id="tabPanels">
@@ -842,7 +845,7 @@
                                         <div id="schemeChainSavedList" class="scheme-chain-saved-list"></div>
                                     </div>
                                 </div>
-                                <div class="scheme-note">Drag a stop to move it on an 8 px grid. Ctrl+click a stop to set an anchor. Drag another stop to move only the stops between it and the anchor; the anchor stays fixed. Ctrl+click the anchor again to clear it. Route lines, labels and pills follow the stops. While dragging, a marker or waypoint snaps to the vertical or horizontal axis of other markers, waypoints, line points and segment midpoints, and blue axis guides show the match. Hold Alt to skip snapping. Blue dashed guidelines show the previous segments; their angle to the new colored lines is shown near the moved point. Click a triangle or square route marker, or pick it in Individual route marker, to rotate only that marker; Marker rotation turns the whole stop group. Turn on Reorder route markers mode to drag one route marker between slots in a stop group; use Restore equidistant markers to reset the slots. Waypoints appear as blue highlighted handles in the editor only; drag one to bend the geometry connected to it. Waypoint drags snap to the grid, to nearby stops and waypoints, and to nearby lines; hold Alt to turn snapping off. Shift+click waypoints to select several, then press Delete (or Backspace) to remove them all. Select a waypoint and use Delete waypoint to remove a bend or spur. Shift+click two stop markers to select both ends of a line, then press Delete (or Backspace) to remove all waypoints between them. Turn on Waypoint addition mode and click a segment to add one shared waypoint for all routes. Turn on Move segment mode and drag a line to move all its waypoints together. Use Angle alignment mode: click an example line, then drag a stop or waypoint; its line snaps to 45° steps from the example line. Use the Changes list to revert one edit at a time. Press Ctrl+Z to undo and Ctrl+Shift+Z (or Ctrl+Y) to redo; these shortcuts are off while typing in an input. Transfer links connect two stop groups with a black capsule connector or a black dotted walking link; turn on Add transfer link mode, pick the style, then click the two groups. Direction arrows show a segment as a directional line with small grey triangles; turn on Add direction arrows mode, pick forward or reverse, then click a line segment. Click it again with the same direction to remove the arrows. Links appear in the Changes list and can be reverted one at a time. Use Export work to save this scheme's editor work as a JSON file, and Import work to load it later or on another device into the same scheme. These geometry edits stay in the editor and its download; they are not part of the stored scheme or other views.</div>
+                                <div class="scheme-note" data-i18n="ui.schemes.dragNote">Drag a stop to move it on an 8 px grid. Ctrl+click a stop to set an anchor. Drag another stop to move only the stops between it and the anchor; the anchor stays fixed. Ctrl+click the anchor again to clear it. Route lines, labels and pills follow the stops. While dragging, a marker or waypoint snaps to the vertical or horizontal axis of other markers, waypoints, line points and segment midpoints, and blue axis guides show the match. Hold Alt to skip snapping. Blue dashed guidelines show the previous segments; their angle to the new colored lines is shown near the moved point. Click a triangle or square route marker, or pick it in Individual route marker, to rotate only that marker; Marker rotation turns the whole stop group. Turn on Reorder route markers mode to drag one route marker between slots in a stop group; use Restore equidistant markers to reset the slots. Waypoints appear as blue highlighted handles in the editor only; drag one to bend the geometry connected to it. Waypoint drags snap to the grid, to nearby stops and waypoints, and to nearby lines; hold Alt to turn snapping off. Shift+click waypoints to select several, then press Delete (or Backspace) to remove them all. Select a waypoint and use Delete waypoint to remove a bend or spur. Shift+click two stop markers to select both ends of a line, then press Delete (or Backspace) to remove all waypoints between them. Turn on Waypoint addition mode and click a segment to add one shared waypoint for all routes. Turn on Move segment mode and drag a line to move all its waypoints together. Use Angle alignment mode: click an example line, then drag a stop or waypoint; its line snaps to 45° steps from the example line. Use the Changes list to revert one edit at a time. Press Ctrl+Z to undo and Ctrl+Shift+Z (or Ctrl+Y) to redo; these shortcuts are off while typing in an input. Transfer links connect two stop groups with a black capsule connector or a black dotted walking link; turn on Add transfer link mode, pick the style, then click the two groups. Direction arrows show a segment as a directional line with small grey triangles; turn on Add direction arrows mode, pick forward or reverse, then click a line segment. Click it again with the same direction to remove the arrows. Links appear in the Changes list and can be reverted one at a time. Use Export work to save this scheme's editor work as a JSON file, and Import work to load it later or on another device into the same scheme. These geometry edits stay in the editor and its download; they are not part of the stored scheme or other views.</div>
                                 <div id="schemeEditorStatus" class="scheme-note"></div>
                             </aside>
                             <div class="scheme-editor-stage">
@@ -1004,35 +1007,35 @@
                         <!-- Moved from the calibration modal. The id `calibrationModal` stays because app.js
                              and ui.js fill these inputs by id; without its overlay classes it is a panel. -->
                         <div id="calibrationModal" class="tab-view calibration-view">
-                    <h3 style="margin:0 0 4px;">⚖️ Model Calibration & Weights</h3>
-                    <div class="hint">Adjust the global scaling factors.</div>
+                    <h3 style="margin:0 0 4px;" data-i18n="ui.calib.modelTitle">⚖️ Model Calibration & Weights</h3>
+                    <div class="hint" data-i18n="ui.calib.adjustHint">Adjust the global scaling factors.</div>
                     <div class="control-group">
-                        <label>Volume Scaling (β0)</label>
+                        <label data-i18n="ui.calib.volumeScaling">Volume Scaling (β0)</label>
                         <input type="number" id="modal_b0" min="0.1" max="10" step="0.1" value="1.5">
                     </div>
                     <div class="control-group">
-                        <label>Demand Elasticity (β1)</label>
+                        <label data-i18n="ui.calib.demandElasticity">Demand Elasticity (β1)</label>
                         <input type="number" id="modal_b1" min="0.5" max="2.5" step="0.05" value="1.0">
                     </div>
                     <div class="control-group">
-                        <label>Travel Time Decay (β2)</label>
+                        <label data-i18n="ui.calib.travelTimeDecay">Travel Time Decay (β2)</label>
                         <input type="number" id="modal_b2" min="0.5" max="3.0" step="0.05" value="1.3">
                     </div>
 
                     <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
-                    <h4 style="margin: 0; font-size: 14px; color: #495057;">⏱️ Travel Time Assumptions</h4>
+                    <h4 style="margin: 0; font-size: 14px; color: #495057;" data-i18n="ui.calib.travelTimeHeading">⏱️ Travel Time Assumptions</h4>
                     <div class="weight-grid">
-                        <span>Avg Speed (km/h)</span><input type="number" id="model_speed" value="18.0" step="0.5" min="1">
-                        <span>Wait Time (min)</span><input type="number" id="model_wait" value="1.5" step="0.5" min="0">
-                        <span>Gravity Scale</span><input type="number" id="model_scale" value="0.01" step="0.001" min="0.001">
+                        <span data-i18n="ui.calib.avgSpeed">Avg Speed (km/h)</span><input type="number" id="model_speed" value="18.0" step="0.5" min="1">
+                        <span data-i18n="ui.calib.waitTime">Wait Time (min)</span><input type="number" id="model_wait" value="1.5" step="0.5" min="0">
+                        <span data-i18n="ui.calib.gravityScale">Gravity Scale</span><input type="number" id="model_scale" value="0.01" step="0.001" min="0.001">
                     </div>
 
                     <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
-                    <h4 style="margin: 0; font-size: 14px; color: #495057;">📏 Observed Trip Length (calibration anchor)</h4>
+                    <h4 style="margin: 0; font-size: 14px; color: #495057;" data-i18n="ui.calib.observedHeading">📏 Observed Trip Length (calibration anchor)</h4>
                     <div class="weight-grid">
-                        <span>Avg bus trip (km)</span><input type="number" id="model_observedTripKm" value="" step="0.1" min="0" placeholder="not measured">
+                        <span data-i18n="ui.calib.observedLabel">Avg bus trip (km)</span><input type="number" id="model_observedTripKm" value="" step="0.1" min="0" placeholder="not measured" data-i18n-placeholder="ui.calib.observedPlaceholder">
                     </div>
-                    <div class="hint" id="observedTripHint" style="font-size: 11px; padding: 8px;">
+                    <div class="hint" id="observedTripHint" style="font-size: 11px; padding: 8px;" data-i18n="ui.calib.observedHint">
                         Leave empty until the department measures it: the average distance a passenger actually
                         rides, boarding to alighting. When it is set, the peaked distance-decay form (the default)
                         peaks at that trip length instead of the 15-minute placeholder, and the app can report
@@ -1042,43 +1045,43 @@
                     <div class="hint" id="observedTripStatus" style="font-size: 11px; padding: 8px;"></div>
 
                     <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
-                    <h4 style="margin: 0; font-size: 14px; color: #495057;">🧭 Distance Decay</h4>
+                    <h4 style="margin: 0; font-size: 14px; color: #495057;" data-i18n="ui.calib.decayHeading">🧭 Distance Decay</h4>
                     <div class="weight-grid">
-                        <span>Form</span>
+                        <span data-i18n="ui.calib.formLabel">Form</span>
                         <select id="deterrenceForm" style="width: 100%; padding: 2px 4px;">
-                            <option value="peaked">Rises to a preferred trip length, then falls (default)</option>
-                            <option value="power">Falls steadily with distance (previous default)</option>
+                            <option value="peaked" data-i18n="ui.calib.optPeaked">Rises to a preferred trip length, then falls (default)</option>
+                            <option value="power" data-i18n="ui.calib.optPower">Falls steadily with distance (previous default)</option>
                         </select>
-                        <span>Peak (min)</span><input type="number" id="deterrencePeak" value="" step="1" min="0" placeholder="15, or the measured trip">
-                        <span>Fall beyond peak (/min)</span><input type="number" id="deterrenceDecay" value="0.05" step="0.01" min="0.001">
+                        <span data-i18n="ui.calib.peakLabel">Peak (min)</span><input type="number" id="deterrencePeak" value="" step="1" min="0" placeholder="15, or the measured trip" data-i18n-placeholder="ui.calib.peakPlaceholder">
+                        <span data-i18n="ui.calib.fallLabel">Fall beyond peak (/min)</span><input type="number" id="deterrenceDecay" value="0.05" step="0.01" min="0.001">
                     </div>
                     <div class="hint" id="deterrenceStatus" style="font-size: 11px; padding: 8px;"></div>
 
                     <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
-                    <h4 style="margin: 0; font-size: 14px; color: #495057;">📐 Trip Length Penalty</h4>
+                    <h4 style="margin: 0; font-size: 14px; color: #495057;" data-i18n="ui.calib.penaltyHeading">📐 Trip Length Penalty</h4>
                     <div class="weight-grid">
-                        <span>Min cutoff (km)</span><input type="number" id="tp_minKm" value="0.4" step="0.05" min="0">
-                        <span>Full demand at (km)</span><input type="number" id="tp_fullKm" value="1.0" step="0.1" min="0.05">
+                        <span data-i18n="ui.calib.minCutoff">Min cutoff (km)</span><input type="number" id="tp_minKm" value="0.4" step="0.05" min="0">
+                        <span data-i18n="ui.calib.fullDemandAt">Full demand at (km)</span><input type="number" id="tp_fullKm" value="1.0" step="0.1" min="0.05">
                     </div>
-                    <div class="hint" style="font-size: 11px; padding: 8px;">O-D trips shorter than the cutoff carry no load; between cutoff and full demand, load ramps smoothly (smoothstep).</div>
+                    <div class="hint" style="font-size: 11px; padding: 8px;" data-i18n="ui.calib.penaltyHint">O-D trips shorter than the cutoff carry no load; between cutoff and full demand, load ramps smoothly (smoothstep).</div>
                     <div class="weight-grid" style="margin-top: 6px;">
-                        <span>Walk to stop (km)</span><input type="number" id="model_walkAccessKm" value="" step="0.1" min="0" placeholder="follows full demand">
+                        <span data-i18n="ui.calib.walkLabel">Walk to stop (km)</span><input type="number" id="model_walkAccessKm" value="" step="0.1" min="0" placeholder="follows full demand" data-i18n-placeholder="ui.calib.walkPlaceholder">
                     </div>
-                    <div class="hint" id="walkAccessHint" style="font-size: 11px; padding: 8px;">
+                    <div class="hint" id="walkAccessHint" style="font-size: 11px; padding: 8px;" data-i18n-html="ui.calib.walkHintHtml">
                         How far a resident will walk to reach a stop. Leave empty to follow the <b>Full demand at</b>
                         distance above, so the reach of every stop is derived from a number you can see rather than a
                         hidden constant. Setting it makes the choice explicit, and it travels with an export.
                     </div>
 
                     <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
-                    <h4 style="margin: 0; font-size: 14px; color: #495057;">🎯 Allocation Sensitivity</h4>
+                    <h4 style="margin: 0; font-size: 14px; color: #495057;" data-i18n="ui.calib.allocationHeading">🎯 Allocation Sensitivity</h4>
                     <div class="weight-grid">
-                        <span>Sensitivity (1–10)</span><input type="number" id="allocation_sensitivity" min="1" max="10" step="1" value="5">
+                        <span data-i18n="ui.calib.sensitivityLabel">Sensitivity (1–10)</span><input type="number" id="allocation_sensitivity" min="1" max="10" step="1" value="5">
                     </div>
-                    <div class="hint" style="font-size: 11px; padding: 8px;">Higher = passengers more strongly prefer faster routes (softmax β = sensitivity × 0.03).</div>
+                    <div class="hint" style="font-size: 11px; padding: 8px;" data-i18n="ui.calib.allocationHint">Higher = passengers more strongly prefer faster routes (softmax β = sensitivity × 0.03).</div>
 
                     <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
-                    <h4 style="margin: 0; font-size: 14px; color: #495057;">🏢 Category Weights</h4>
+                    <h4 style="margin: 0; font-size: 14px; color: #495057;" data-i18n="ui.calib.categoryHeading">🏢 Category Weights</h4>
                     <div class="weight-grid">
                         <span>🏢 Office</span><input type="number" id="w_office" value="3.5" step="0.5" min="0">
                         <span>🛍️ Retail & Food</span><input type="number" id="w_retail" value="2.0" step="0.5" min="0">
@@ -1091,7 +1094,7 @@
                     </div>
 
                     <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
-                    <h4 style="margin: 0; font-size: 14px; color: #495057;">👻 Ghost Population to Attraction Scale</h4>
+                    <h4 style="margin: 0; font-size: 14px; color: #495057;" data-i18n="ui.calib.ghostHeading">👻 Ghost Population to Attraction Scale</h4>
                     <div class="weight-grid">
                         <span>🏢 Office</span><input type="number" id="gs_office" value="200" step="50" min="1">
                         <span>🛍️ Retail & Food</span><input type="number" id="gs_retail" value="200" step="50" min="1">
@@ -1102,7 +1105,7 @@
                         <span>🎭 Culture & Stadiums</span><input type="number" id="gs_culture" value="200" step="50" min="1">
                         <span>🚉 Transport Hubs</span><input type="number" id="gs_transport" value="200" step="50" min="1">
                     </div>
-                    <div class="hint" style="font-size: 11px; padding: 8px;">How many non-residential ("ghost") people one unit of building of each category accounts for, i.e. how much destination attraction survives. Separate from the category weights above: those say how much building one OSM POI represents, these say how many people a unit of that building accounts for. Higher = that category attracts less. <b>Placeholder values (200) — not sourced.</b></div>
+                    <div class="hint" style="font-size: 11px; padding: 8px;" data-i18n-html="ui.calib.ghostHintHtml">How many non-residential ("ghost") people one unit of building of each category accounts for, i.e. how much destination attraction survives. Separate from the category weights above: those say how much building one OSM POI represents, these say how many people a unit of that building accounts for. Higher = that category attracts less. <b>Placeholder values (200) — not sourced.</b></div>
 
 
                         </div>

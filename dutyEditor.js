@@ -52,6 +52,7 @@
 // `state.dutyRules` until Save, and Save writes the rules and the workspace together.
 
 import { state } from './state.js';
+import { t, tp, translateUi } from './i18n.js';
 import { openEditor, resolveEditorHost, editorHostHint } from './editorShell.js';
 import { escapeHtml } from './utils.js';
 import { saveWorkspace } from './persistence.js';
@@ -309,20 +310,20 @@ function ruleProblems(values) {
     for (const field of RULE_FIELDS) {
         const raw = values[field.key];
         if (field.kind === 'checkbox') {
-            if (typeof raw !== 'boolean') out.push(`${field.label} is a switch: it is either on or off.`);
+            if (typeof raw !== 'boolean')             out.push(t('ui.duty.ruleProblemBool', { label: field.label }));
             continue;
         }
         const n = Number(raw);
         if (!Number.isFinite(n) || n < field.floor) {
-            out.push(`${field.label} must be a number of minutes of at least ${field.floor}.`);
+            out.push(t('ui.duty.ruleProblemMin', { label: field.label, floor: field.floor }));
             continue;
         }
         if (field.allowed && !field.allowed.includes(n)) {
-            out.push(`${field.label} must be ${field.allowed.join(' or ')} minutes: the department runs a ${MAX_SHIFT_MIN / 60}-hour shift, and a 12-hour one only as the opted-in urban case. ${MAX_SHIFT_12H_MIN} takes effect only with the 12-hour opt-in on.`);
+            out.push(t('ui.duty.ruleProblemAllowed', { label: field.label, allowed: field.allowed.join(' or '), dayHours: MAX_SHIFT_MIN / 60, twelve: MAX_SHIFT_12H_MIN }));
             continue;
         }
         if (field.ceiling !== undefined && n > field.ceiling) {
-            out.push(`${field.label} must be between ${field.floor} and ${field.ceiling} minutes; ${n} would not be saved.`);
+            out.push(t('ui.duty.ruleProblemRange', { label: field.label, floor: field.floor, ceiling: field.ceiling, value: n }));
         }
     }
     // The one CROSS-FIELD rule: the 720-min ceiling exists only with the opt-in. The engine clamps it
@@ -330,13 +331,13 @@ function ruleProblems(values) {
     // the reason rather than silently reduced, because the planner is the one who can turn it on.
     const shift = Number(values.maxShiftMin);
     if (shift === MAX_SHIFT_12H_MIN && values.allow12hUrban !== true) {
-        out.push(`${MAX_SHIFT_12H_MIN}-min shifts need the 12-hour urban opt-in: tick it, or set max shift back to ${MAX_SHIFT_MIN}.`);
+        out.push(t('ui.duty.ruleProblemOptIn', { twelve: MAX_SHIFT_12H_MIN, day: MAX_SHIFT_MIN }));
     }
     // The second: the lunch is a RANGE, so its two ends must also be the right way round.
     const lunchMin = Number(values.lunchMinMin);
     const lunchMax = Number(values.lunchMaxMin);
     if (Number.isFinite(lunchMin) && Number.isFinite(lunchMax) && lunchMin > lunchMax) {
-        out.push(`Lunch minimum (${lunchMin} min) must not be longer than lunch maximum (${lunchMax} min).`);
+        out.push(t('ui.duty.ruleProblemLunch', { min: lunchMin, max: lunchMax }));
     }
     return out;
 }
@@ -351,13 +352,13 @@ function ruleAdvisories(values) {
     const limits = normalizeRules(values);
     if (!limits.reliefStops.length) {
         out.push({
-            text: 'No relief point is declared, so a change of driver is refused: the engine reports the day whole instead of handing the bus over at a stop nobody nominated.',
+            text: t('ui.duty.noReliefAdvisory'),
             applied: false
         });
     }
     out.push(limits.allow12hUrban
-        ? { text: `12-hour urban shifts ARE opted in: a shift may run up to ${MAX_SHIFT_12H_MIN} min, and that is saved with this workspace.`, applied: true }
-        : { text: `12-hour urban shifts are not opted in: no shift longer than ${MAX_SHIFT_MIN} min can be produced here, and a ${MAX_SHIFT_12H_MIN}-min ask is refused rather than reduced.`, applied: true });
+        ? { text: t('ui.duty.advisory12hOn', { twelve: MAX_SHIFT_12H_MIN }), applied: true }
+        : { text: t('ui.duty.advisory12hOff', { day: MAX_SHIFT_MIN, twelve: MAX_SHIFT_12H_MIN }), applied: true });
     return out;
 }
 
@@ -367,8 +368,8 @@ function ruleAdvisories(values) {
 
 // How a setting is shown in a sentence: minutes for a number, on/off for the opt-in.
 function shownValue(value) {
-    if (typeof value === 'boolean') return value ? 'on' : 'off';
-    return `${value} min`;
+    if (typeof value === 'boolean') return value ? t('ui.duty.on') : t('ui.duty.off');
+    return t('ui.sch.minValue', { min: value });
 }
 
 // The engine's verdict for one setting, from duties.dutyRuleTable() so this table cannot drift from
@@ -388,7 +389,15 @@ function ruleSourceLine(values) {
     const numeric = table.rows.filter(row => row.unit !== 'rule');
     const changed = numeric.filter(row => row.value !== row.default);
     const defaulted = numeric.filter(row => row.value === row.default);
-    const named = row => `${row.label.toLowerCase()} ${shownValue(row.value)}`;
+    const RULE_LABEL_KEYS = {
+        maxShiftMin: 'ui.duty.maxShift', allow12hUrban: 'ui.duty.shift12h',
+        maxContinuousDrivingMin: 'ui.duty.maxCont', shiftToleranceMin: 'ui.duty.tolerance',
+        specialBreakMin: 'ui.duty.specialBreak', maxDailyDrivingMin: 'ui.duty.maxDaily',
+        maxRestBetweenPartsMin: 'ui.duty.maxRest', lunchThresholdMin: 'ui.duty.lunchThreshold',
+        lunchMinMin: 'ui.duty.lunchMin', lunchMaxMin: 'ui.duty.lunchMax',
+        secondLunchAfterMin: 'ui.duty.secondLunch'
+    };
+    const named = row => `${t(RULE_LABEL_KEYS[row.key] || row.key).toLowerCase()} ${shownValue(row.value)}`;
     const kept = defaulted.length
         ? `Statutory limits still in force: ${defaulted.map(named).join(', ')}.`
         : 'Nothing here is still a statutory default.';
@@ -409,7 +418,7 @@ function rulesTableHtml(values) {
         const shown = blank ? '' : numberValue(raw);
         const own = table.rows.find(entry => entry.key === field.key);
         const defaultLine = own
-            ? `<div class="hint small" style="margin:0;background:none;border:none;padding:0;">default ${escapeHtml(shownValue(own.default))}</div>`
+            ? `<div class="hint small" style="margin:0;background:none;border:none;padding:0;">${escapeHtml(t('ui.duty.defaultLine', { value: shownValue(own.default) }))}</div>`
             : '';
         const control = field.kind === 'checkbox'
             ? `<input id="dutyRule-${field.key}" data-field="${field.key}" type="checkbox"${raw === true ? ' checked' : ''} style="width:auto;"></td>`
@@ -451,10 +460,10 @@ function reliefPickerHtml(draft, context) {
     const chosen = choices.filter(choice => draft.reliefStops.includes(choice.id)).length;
     const rows = choices.map(choice => {
         const checked = draft.reliefStops.includes(choice.id) ? ' checked' : '';
-        const boundaryTag = choice.isStartBoundary && choice.isEndBoundary ? 'start & end boundary'
-            : choice.isStartBoundary ? 'starting boundary'
-                : choice.isEndBoundary ? 'ending boundary' : null;
-        const tags = [choice.isEndStop ? 'end stop' : null, boundaryTag].filter(Boolean);
+        const boundaryTag = choice.isStartBoundary && choice.isEndBoundary ? t('ui.duty.tagBothBoundary')
+            : choice.isStartBoundary ? t('ui.duty.tagStartBoundary')
+                : choice.isEndBoundary ? t('ui.duty.tagEndBoundary') : null;
+        const tags = [choice.isEndStop ? t('ui.duty.tagEndStop') : null, boundaryTag].filter(Boolean);
         const badge = tags.length ? ` <span class="dim" style="font-size:11px;">(${tags.join(' · ')})</span>` : '';
         return `<tr>
             <td style="width:28px;"><input type="checkbox" data-field="reliefStop" data-stop-id="${escapeHtml(choice.id)}"
@@ -464,8 +473,10 @@ function reliefPickerHtml(draft, context) {
         </tr>`;
     }).join('');
     const others = draft.otherReliefStops.length
-        ? `<div class="hint small" style="margin-top:2px;">${plural(draft.otherReliefStops.length, 'relief point', 'relief points')}
-             chosen on other routes are kept as they are: this checklist lists this route's stops.</div>`
+        ? `<div class="hint small" style="margin-top:2px;">${escapeHtml(t('ui.duty.otherRelief', {
+            count: draft.otherReliefStops.length,
+            points: tp('ui.duty.reliefPointsWord', draft.otherReliefStops.length)
+        }))}</div>`
         : '';
     // Folded until somebody opens it: the checklist can be long, and the limits above it are what a
     // planner comes here to change.
@@ -501,8 +512,8 @@ function restPickerHtml(draft, context) {
     const chosen = choices.filter(choice => draft.restStops.includes(choice.id)).length;
     const rows = choices.map(choice => {
         const checked = draft.restStops.includes(choice.id) ? ' checked' : '';
-        const tags = [choice.isEndStop ? 'end stop' : null,
-            (choice.isStartBoundary || choice.isEndBoundary) ? 'boundary' : null].filter(Boolean);
+        const tags = [choice.isEndStop ? t('ui.duty.tagEndStop') : null,
+            (choice.isStartBoundary || choice.isEndBoundary) ? t('ui.duty.tagBoundary') : null].filter(Boolean);
         const badge = tags.length ? ` <span class="dim" style="font-size:11px;">(${tags.join(' · ')})</span>` : '';
         return `<tr>
             <td style="width:28px;"><input type="checkbox" data-field="restStop" data-stop-id="${escapeHtml(choice.id)}"
@@ -513,8 +524,10 @@ function restPickerHtml(draft, context) {
     }).join('');
     const otherCount = Object.keys(draft.otherRestStops || {}).length;
     const others = otherCount
-        ? `<div class="hint small" style="margin-top:2px;">${plural(otherCount, 'other route', 'other routes')}
-             keep their own rest lists; this checklist changes only this route.</div>`
+        ? `<div class="hint small" style="margin-top:2px;">${escapeHtml(t('ui.duty.otherRest', {
+            count: otherCount,
+            routes: tp('ui.duty.otherRouteWord', otherCount)
+        }))}</div>`
         : '';
     return `<div>
         <div class="hint small" style="margin-top:4px;">
@@ -557,9 +570,9 @@ function dutiesTableHtml(report, selectedDutyId = null, route = null) {
     const modelsForRoute = vehiclesForMode(state.vehicleLibrary, route && route.mode);
     const modelSelect = (blockId) => {
         const selected = assignedModels[blockId] || '';
-        return `<select data-field="block-vehicle" data-block-id="${escapeHtml(blockId)}" title="Vehicle model for ${escapeHtml(blockId)}; it follows the block across all of its duties"
+        return `<select data-field="block-vehicle" data-block-id="${escapeHtml(blockId)}" title="${escapeHtml(t('ui.duty.modelTitle', { block: blockId }))}"
                     style="max-width:150px;font-size:11px;">
-            <option value="" ${selected ? '' : 'selected'}>Route default</option>
+            <option value="" ${selected ? '' : 'selected'}>${escapeHtml(t('ui.duty.routeDefault'))}</option>
             ${modelsForRoute.map(vehicle => `<option value="${escapeHtml(vehicle.id)}" ${selected === vehicle.id ? 'selected' : ''}>${escapeHtml(vehicle.name)}</option>`).join('')}
         </select>`;
     };
@@ -584,28 +597,35 @@ function dutiesTableHtml(report, selectedDutyId = null, route = null) {
         const excepted = duty.legalException === true;
         const bits = [];
         for (const lunch of duty.lunches || []) {
-            bits.push(`lunch ${Math.round(lunch.minutes)} min at ${clockLabel(lunch.atMinute)} (${stopName(lunch.afterStopId)})`
-                + (lunch.stoodMin > lunch.minutes ? ` of a ${Math.round(lunch.stoodMin)}-min stand` : ''));
+            const lunchMinutes = Math.round(lunch.minutes);
+            const lunchTime = clockLabel(lunch.atMinute);
+            const lunchStop = stopName(lunch.afterStopId);
+            bits.push(lunch.stoodMin > lunch.minutes
+                ? t('ui.duty.lunchBitStand', { min: lunchMinutes, time: lunchTime, stop: lunchStop, stand: Math.round(lunch.stoodMin) })
+                : t('ui.duty.lunchBit', { min: lunchMinutes, time: lunchTime, stop: lunchStop }));
         }
         if (duty.lunchOwed) {
-            bits.push(`lunch owed${duty.lunchRequired > 1 ? ' ×' + duty.lunchRequired : ''} — no stand of ${limits.lunchMinMin}-${limits.lunchMaxMin} min the timetable can give`);
+            bits.push(t('ui.duty.lunchOwedFull', {
+                times: duty.lunchRequired > 1 ? ' ×' + duty.lunchRequired : '',
+                min: limits.lunchMinMin, max: limits.lunchMaxMin
+            }));
         }
         for (const b of (duty.breaks || []).filter(entry => entry.kind === 'special')) {
-            bits.push(`special break ${Math.round(b.minutes)} min at ${clockLabel(b.atMinute)} (${stopName(b.afterStopId)})`);
+            bits.push(t('ui.duty.specialBit', { min: Math.round(b.minutes), time: clockLabel(b.atMinute), stop: stopName(b.afterStopId) }));
         }
         if (duty.breakOwed && !duty.lunchOwed) {
-            bits.push(`special break owed — the continuous-driving clock passed ${limits.maxContinuousDrivingMin} min`);
+            bits.push(t('ui.duty.specialOwed', { min: limits.maxContinuousDrivingMin }));
         }
         for (const rest of duty.rests || []) {
-            if (rest.minutes > 0) bits.push(`rest ${Math.round(rest.minutes)} min at ${clockLabel(rest.atMinute)}`);
+            if (rest.minutes > 0) bits.push(t('ui.duty.restBit', { min: Math.round(rest.minutes), time: clockLabel(rest.atMinute) }));
         }
         if (duty.handover) {
             // The stand it USED and which of the three stands it was, in the engine's own words.
-            const kind = duty.handover.kind === 'lunch' ? 'lunch'
-                : duty.handover.kind === 'special' ? 'special break' : 'rest between parts';
-            bits.push(`relief at ${stopName(duty.handover.stopId)}: change during the ${Math.round(duty.handover.minutes)}-min ${kind}, 0 min extra`);
+            const kind = duty.handover.kind === 'lunch' ? t('ui.duty.kindLunch')
+                : duty.handover.kind === 'special' ? t('ui.duty.kindSpecial') : t('ui.duty.tlKindRest');
+            bits.push(t('ui.duty.reliefBit', { stop: stopName(duty.handover.stopId), min: Math.round(duty.handover.minutes), kind }));
         }
-        if (!bits.length) bits.push('— none');
+        if (!bits.length) bits.push(t('ui.duty.partNone'));
         const selected = selectedDutyId === duty.id;
         const classes = [
             (duty.breakOwed || excepted || daily || continuous || shift) ? 'row-warn' : '',
@@ -616,7 +636,7 @@ function dutiesTableHtml(report, selectedDutyId = null, route = null) {
         if (overDaily || overContinuous || overShift) styles.push('background:#f8d7da;');
         if (selected) styles.push('box-shadow:inset 3px 0 0 #0d6efd;background:#e7f1ff;');
         return `<tr class="${classes}" data-duty-id="${escapeHtml(duty.id)}" tabindex="0" role="button"
-            aria-pressed="${selected ? 'true' : 'false'}" title="Select this duty to filter the runs below; click again to clear"
+            aria-pressed="${selected ? 'true' : 'false'}" title="${escapeHtml(t('ui.duty.selectDutyTitle'))}"
             style="cursor:pointer;${styles.join('')}">
             <td><b>${escapeHtml(duty.id)}</b></td>
             <td>${(duty.blockIds || []).length
@@ -626,9 +646,9 @@ function dutiesTableHtml(report, selectedDutyId = null, route = null) {
             <td>${escapeHtml(duty.runIds.join(', '))}</td>
             <td title="From when the driver is on duty">${clockLabel(duty.startMinute)}</td>
             <td>${clockLabel(duty.endMinute)}</td>
-            ${cell(daily, Math.round(duty.drivingMin) + ' min', 'Against the max daily driving limit (' + limits.maxDailyDrivingMin + ' min inside one shift; yellow within ' + limits.shiftToleranceMin + ' min tolerance)')}
-            ${cell(continuous, Math.round(duty.longestContinuousMin || 0) + ' min', 'Against the max continuous driving limit (' + limits.maxContinuousDrivingMin + ' min since a stand or lunch of 10 min or more; yellow within ' + limits.shiftToleranceMin + ' min tolerance)')}
-            ${cell(shift, Math.round(duty.shiftMin || 0) + ' min', 'Against the max shift limit (' + limits.maxShiftMin + ' min, lunch excluded; yellow within ' + limits.shiftToleranceMin + ' min tolerance)')}
+            ${cell(daily, Math.round(duty.drivingMin) + ' min', t('ui.duty.againstDaily', { a: limits.maxDailyDrivingMin, b: limits.shiftToleranceMin }))}
+            ${cell(continuous, Math.round(duty.longestContinuousMin || 0) + ' min', t('ui.duty.againstCont', { a: limits.maxContinuousDrivingMin, b: limits.shiftToleranceMin }))}
+            ${cell(shift, Math.round(duty.shiftMin || 0) + ' min', t('ui.duty.againstShift', { a: limits.maxShiftMin, b: limits.shiftToleranceMin }))}
             <td>${bits.join(' · ')}</td>
         </tr>`;
     }).join('');
@@ -669,8 +689,7 @@ function runStopsHtml(run) {
         </tr>`;
     }).join('');
     return `<tr class="run-detail-row"><td colspan="8" style="background:#f8f9fa;padding:4px 8px 8px;">
-        <div class="hint small" style="margin:0 0 2px;"><b>${escapeHtml(run.id)}</b> — every stop on this run.
-            Arrival is when the bus reaches the stop; departure adds the stand it takes there.</div>
+        <div class="hint small" style="margin:0 0 2px;"><b>${escapeHtml(run.id)}</b> ${escapeHtml(t('ui.duty.runStopsNote'))}</div>
         <table class="block-table" style="margin-top:2px;">
             <thead><tr><th>Stop</th><th>Arrives</th><th>Departs</th><th>Stand</th><th>Leg</th></tr></thead>
             <tbody>${rows}</tbody>
@@ -752,7 +771,7 @@ function runsTableHtml(report, selectedDutyId = null, openRunId = null, runLegFi
         const open = openRunId === run.id;
         const row = `<tr class="run-row${open ? ' run-row-open' : ''}" data-run-id="${escapeHtml(run.id)}"
                 tabindex="0" role="button" aria-expanded="${open ? 'true' : 'false'}"
-                title="Show every stop time on this run; click again to close"
+                title="${escapeHtml(t('ui.duty.runStopsTitle'))}"
                 style="cursor:pointer;${open ? 'background:#e7f1ff;' : ''}">
             <td><b>${escapeHtml(run.id)}</b></td>
             <td>${escapeHtml(stopName(run.startStopId))} → ${escapeHtml(stopName(run.endStopId))}</td>
@@ -766,30 +785,30 @@ function runsTableHtml(report, selectedDutyId = null, openRunId = null, runLegFi
         return open ? row + runStopsHtml(run) : row;
     }).join('');
     const legToggle = legs.length > 1
-        ? `<div class="leg-toggle" role="group" aria-label="Filter runs by route leg">
-            <button type="button" data-run-leg="all" class="${activeLeg === 'all' ? 'active' : ''}" title="Show every run">All legs</button>
+        ? `<div class="leg-toggle" role="group" aria-label="${escapeHtml(t('ui.duty.filterLegAria'))}">
+            <button type="button" data-run-leg="all" class="${activeLeg === 'all' ? 'active' : ''}" title="${escapeHtml(t('ui.duty.showEveryRun'))}">${escapeHtml(t('ui.duty.allLegs'))}</button>
             ${legs.map((leg) => `<button type="button" data-run-leg="${leg.index}" class="${activeLeg === leg.index ? 'active' : ''}"
-                title="Show only runs on ${escapeHtml(leg.label)}">${escapeHtml(leg.label)}</button>`).join('')}
+                title="${escapeHtml(t('ui.duty.onlyLegTitle', { leg: leg.label }))}">${escapeHtml(leg.label)}</button>`).join('')}
         </div>`
         : '';
     const filters = [];
-    if (selectedDuty) filters.push(`the runs worked by <b>${escapeHtml(selectedDuty.id)}</b>`);
-    if (activeLeg !== 'all') filters.push(`the <b>${escapeHtml(legs[activeLeg].label)}</b> leg`);
+    if (selectedDuty) filters.push(`${t('ui.duty.runsWorkedBy')} <b>${escapeHtml(selectedDuty.id)}</b>`);
+    if (activeLeg !== 'all') filters.push(escapeHtml(t('ui.duty.filterByLeg', { leg: legs[activeLeg].label })));
     const clearDuty = selectedDuty
-        ? '<button class="mini-btn" data-clear-duty="1" style="margin-left:6px;">Show all duties</button>'
+        ? `<button class="mini-btn" data-clear-duty="1" style="margin-left:6px;">${escapeHtml(t('ui.duty.showAllDuties'))}</button>`
         : '';
     const filterNote = filters.length
-        ? `<p class="hint small" style="margin:0 0 4px;">Showing <b>${visible.length}</b> of ${report.runs.length} runs — only ${filters.join(' and ')}.${clearDuty}</p>`
-        : '<p class="hint small" style="margin:0 0 4px;">Select a duty above or a leg below to filter this table. Runs stay in departure order.</p>';
-    const body = rows || '<tr><td colspan="8" class="view-note">No runs match this filter.</td></tr>';
-    return `${filterNote}${legToggle}<p class="hint small" style="margin:0 0 4px;">Runs are numbered in departure order — <b>R1</b> is the first run of the day, <b>R2</b> the next — and those ids do not change when the table is filtered. A generated departure can produce several end-stop-to-end-stop legs, so those legs are consecutive run numbers, not one number per garage trip. Click a run to see its stop times; click a leg above to see only that leg.</p>
+        ? `<p class="hint small" style="margin:0 0 4px;">${escapeHtml(t('ui.duty.runsShowing'))} <b>${visible.length}</b> ${escapeHtml(t('ui.duty.runsOf'))} ${report.runs.length} ${escapeHtml(t('ui.duty.runsOnly'))} ${filters.join(' ' + escapeHtml(t('ui.stopsTableNoteB')) + ' ')}.${clearDuty}</p>`
+        : `<p class="hint small" style="margin:0 0 4px;">${escapeHtml(t('ui.duty.selectDutyHint'))}</p>`;
+    const body = rows || `<tr><td colspan="8" class="view-note">${escapeHtml(t('ui.duty.noRunsFilter'))}</td></tr>`;
+    return `${filterNote}${legToggle}<p class="hint small" style="margin:0 0 4px;">${escapeHtml(t('ui.duty.runsOrderHint'))}</p>
     <table class="block-table runs-table">
         <thead><tr>
             <th>Run</th>
             <th>Stop to stop</th>
-            <th title="Departure from the first stop">Departs</th>
-            <th title="Arrival at the last stop, including the stands it pays for inside the run">Arrives</th>
-            <th>Driving</th><th title="Sum of the route profile's link lengths over this leg">Distance</th>
+            <th title="${escapeHtml(t('ui.duty.firstStopTitle'))}">Departs</th>
+            <th title="${escapeHtml(t('ui.duty.lastStopTitle'))}">Arrives</th>
+            <th>Driving</th><th title="${escapeHtml(t('ui.duty.legLength'))}">Distance</th>
             <th>Block</th><th>Duty</th>
         </tr></thead>
         <tbody>${body}</tbody>
@@ -802,9 +821,9 @@ function runsTableHtml(report, selectedDutyId = null, openRunId = null, runLegFi
 function foldableListHtml(items, limit = 8) {
     const head = items.slice(0, limit).join('');
     const rest = items.slice(limit);
-    const tail = rest.length ? `<li class="dim">… and ${rest.length} more, below.</li>` : '';
+    const tail = rest.length ? `<li class="dim">${escapeHtml(t('ui.duty.moreBelow', { count: rest.length }))}</li>` : '';
     const fold = rest.length
-        ? `<details style="margin-top:4px;"><summary style="cursor:pointer;">Show the other ${rest.length}</summary>
+        ? `<details style="margin-top:4px;"><summary style="cursor:pointer;">${escapeHtml(t('ui.duty.showOther', { count: rest.length }))}</summary>
              <ul style="margin:4px 0 0 16px;padding:0;">${rest.join('')}</ul></details>`
         : '';
     return `<ul style="margin:4px 0 0 16px;padding:0;">${head}${tail}</ul>${fold}`;
@@ -817,14 +836,10 @@ function autoBreakHtml(report) {
     if (!meals && !rests) return '';
     const parts = [];
     if (meals) {
-        parts.push('To meet the lunch and special-break rules the engine placed '
-            + plural(meals, 'stand', 'stands')
-            + ' and moved that run and the rest of its block later, so a driver can actually take them.');
+        parts.push(t('ui.duty.autoBreakMeals', { stands: tp('ui.duty.standCountWord', meals) }));
     }
     if (rests) {
-        parts.push('To reset the continuous-driving clock before its limit the engine inserted '
-            + plural(rests, '10-minute stand', '10-minute stands')
-            + ' at an end stop between runs, moving that run and the rest of its block later.');
+        parts.push(t('ui.duty.autoBreakRests', { stands: tp('ui.duty.tenMinStandWord', rests) }));
     }
     const shiftCuts = Number(report.shiftCuts) || 0;
     if (shiftCuts) {
@@ -832,21 +847,21 @@ function autoBreakHtml(report) {
         // What the cut COSTS is the only thing that matters to a planner: the widest daytime gap it
         // leaves at one stop. The run count stays in the report (`report.shiftCuts`) for the audit.
         const head = report.daytimeHeadway;
-        parts.push('To bring the SHIFT clock under its limit without another vehicle the engine took '
-            + plural(shiftCuts, 'run', 'runs') + ' (' + (Number(report.shiftCutMin) || 0) + ' min of driving) out of the middle of the day'
-            + (window ? ` between ${clockLabel(window.fromMinute)} and ${clockLabel(window.toMinute)}` : '')
-            + (Array.isArray(report.shiftCutStops) && report.shiftCutStops.length
-                ? `, resting at ${report.shiftCutStops.join(', ')}` : '')
-            + '. The biggest daytime headway (10:00–16:00) is now '
-            + (head && head.minutes != null
-                ? `${head.minutes} min at ${head.stopId}, ${clockLabel(head.fromMinute)}→${clockLabel(head.toMinute)}`
-                : 'not measurable, because no stop has two departures in that window')
-            + ': that is a deliberate cut to the daytime service, not a violation, and the runs table shows it');
+        const headText = head && head.minutes != null
+            ? t('ui.duty.autoBreakHead', { min: head.minutes, stop: head.stopId, from: clockLabel(head.fromMinute), to: clockLabel(head.toMinute) })
+            : t('ui.duty.autoBreakHeadNone');
+        parts.push(t('ui.duty.autoBreakShift', {
+            runs: tp('ui.duty.runCountWord', shiftCuts),
+            min: Number(report.shiftCutMin) || 0,
+            where: window ? t('ui.duty.autoBreakBetween', { from: clockLabel(window.fromMinute), to: clockLabel(window.toMinute) }) : '',
+            stops: Array.isArray(report.shiftCutStops) && report.shiftCutStops.length ? t('ui.duty.autoBreakResting', { stops: report.shiftCutStops.join(', ') }) : '',
+            head: headText
+        }));
     }
     return '<div class="hint small" style="color:#664d03;background:#fff3cd;border:1px solid #ffecb5;border-radius:5px;padding:6px 8px;margin-bottom:6px;">'
-        + '🍽️ <b>This is a generated timetable (headway or fleet).</b> ' + parts.join(' ')
-        + ' The runs table below shows the moved times. '
-        + 'A <b>full timetable</b> is never edited this way: that mode only reports whether the schedule complies.'
+        + '🍽️ <b>' + escapeHtml(t('ui.duty.autoBreakTitle')) + '</b> ' + parts.join(' ')
+        + ' ' + escapeHtml(t('ui.duty.autoBreakFooter')) + ' '
+        + escapeHtml(t('ui.duty.autoBreakFull'))
         + '</div>';
 }
 
@@ -901,12 +916,12 @@ function verdictHtml(report) {
     const noteList = notes.length
         ? `<div style="margin-top:6px;"><b>What the engine had to do to keep the plan legal</b> (it cannot ask, so it
              says what it did, even when the answer above is "inside these rules"):
-             ${foldableListHtml(notes.map(n => `<li>${escapeHtml(n)}</li>`))}</div>`
+             ${foldableListHtml(notes.map(n => `<li>${escapeHtml(translateUi(n))}</li>`))}</div>`
         : '';
     if (!report.runs.length) {
-        const reason = (report.violations[0] && report.violations[0].reason)
+        const reason = translateUi((report.violations[0] && report.violations[0].reason)
             || report.verdict.reasons[0]
-            || 'the engine produced no runs for this route';
+            || 'the engine produced no runs for this route');
         return `<div class="hint small" style="color:#842029;background:#f8d7da;border:1px solid #f5c2c7;border-radius:5px;padding:6px 8px;">
                 ⛔ <b>No plan can be built for this route.</b> ${escapeHtml(reason)}
             </div>
@@ -916,7 +931,7 @@ function verdictHtml(report) {
             </div>`;
     }
     if (report.ok && report.legalException) {
-        const exceptions = (report.exceptions || []).map(e => `<li>${escapeHtml(e.reason)}</li>`);
+        const exceptions = (report.exceptions || []).map(e => `<li>${escapeHtml(translateUi(e.reason))}</li>`);
         return `<div class="hint small" style="color:#664d03;background:#fff3cd;border:1px solid #ffecb5;border-radius:5px;padding:6px 8px;">
                 🟡 <b>The plan is legal only by using the legal exception.</b> Each duty below is inside the limit PLUS
                 the ${escapeHtml(String(report.rules.shiftToleranceMin))}-min tolerance, so it is flagged yellow, not red:
@@ -926,14 +941,18 @@ function verdictHtml(report) {
             </div>`;
     }
     if (report.ok) {
+        const worked = t('ui.duty.workedBy', {
+            runs: tp('ui.duty.runCountWord', report.runs.length),
+            blocks: tp('ui.duty.blockCountWord', report.blocks.length),
+            duties: tp('ui.duty.countWord', report.duties.length)
+        });
         return `<div class="hint small" style="color:#0f5132;background:#d1e7dd;border:1px solid #badbcc;border-radius:5px;padding:6px 8px;">
-                ✅ <b>The engine covers this route inside these rules.</b> ${plural(report.runs.length, 'run', 'runs')} worked by
-                ${plural(report.blocks.length, 'block', 'blocks')} and ${plural(report.duties.length, 'duty', 'duties')}, with no violation.
+                ✅ <b>The engine covers this route inside these rules.</b> ${escapeHtml(worked)}
                 ${noteList}
                 ${autoBreakHtml(report)}
             </div>`;
     }
-    const reasons = report.violations.map(v => `<li>${escapeHtml(v.reason)}</li>`);
+    const reasons = report.violations.map(v => `<li>${escapeHtml(translateUi(v.reason))}</li>`);
     return `${feasibilityHtml(report)}
         <div class="hint small" style="color:#842029;background:#f8d7da;border:1px solid #f5c2c7;border-radius:5px;padding:6px 8px;">
             ⚠️ <b>The plan below is the work that has to be done.</b> The per-duty reasons it breaks a limit are
@@ -974,8 +993,9 @@ function totalsHtml(report) {
             <div class="metric-card">
                 <div class="metric-label">Non-revenue running</div>
                 <div class="metric-value">${deadheadKm.toFixed(1)} km</div>
-                <div class="hint small">${deadheadHours.toFixed(1)} h at the garage ends, no passengers — inside the two
-                    figures on the left, out of the service ones${Number.isFinite(revenueKm) ? ` (${revenueKm.toFixed(1)} km in service)` : ''}</div>
+                <div class="hint small">${escapeHtml(Number.isFinite(revenueKm)
+                    ? t('ui.duty.garageHintKm', { h: deadheadHours.toFixed(1), km: revenueKm.toFixed(1) })
+                    : t('ui.duty.garageHint', { h: deadheadHours.toFixed(1) }))}</div>
             </div>
         </div>
         <div class="hint small" style="margin-top:2px;">
@@ -1095,6 +1115,13 @@ function clockOf(minute) {
     return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(((m % 60) + 60) % 60).padStart(2, '0');
 }
 
+const TL_KIND_KEYS = {
+    run: 'ui.duty.tlKindRun', lunch: 'ui.duty.kindLunch', special: 'ui.duty.kindSpecial',
+    rest: 'ui.duty.tlKindRest', stand: 'ui.duty.tlKindStand', 'shift-cut': 'ui.duty.tlKindShiftCut',
+    garage: 'ui.duty.tlKindGarage'
+};
+const tlKindLabel = kind => t(TL_KIND_KEYS[kind] || 'ui.duty.tlKindStand');
+
 function timelineHtml(draft, routeKey, context, extras) {
     const report = extras.report;
     const duty = (report.duties || []).find(entry => entry.id === extras.selectedDutyId);
@@ -1115,9 +1142,16 @@ function timelineHtml(draft, routeKey, context, extras) {
         mealMax: Number(ltRules.lunchMaxMin) || 0,
         specialMin: Number(ltRules.specialBreakMin) || 0
     });
-    const blockBox = block => `<div title="${escapeHtml(block.kind === 'run'
-        ? `${block.label} · ${block.spanText}${block.trimmed ? ' · shortened by the engine' : ''}`
-        : `${block.label} at ${clockOf(block.start)}–${clockOf(block.start + block.minutes)}${block.fits ? '' : ' · does not fit the gap'}`)}"
+    const blockTitle = block => block.kind === 'run'
+        ? `${translateUi(block.label)} · ${block.spanText}${block.trimmed ? ' · ' + translateUi('shortened by the engine') : ''}`
+        : `${translateUi(block.label)} ${t('ui.duty.tlAt', { time: clockOf(block.start) + '–' + clockOf(block.start + block.minutes) })}${block.fits ? '' : ' · ' + translateUi('does not fit the gap')}`;
+    const draftTitle = block => {
+        const moved = block.kind === 'run' && block.pushedBy > 0;
+        return block.kind === 'run'
+            ? `${translateUi(block.label)} · ${block.spanText} · ${moved ? translateUi('moved ' + block.pushedBy + ' min later by your stands') : translateUi('where the timetable puts it')}`
+            : `${translateUi(block.label)} ${t('ui.duty.tlAt', { time: clockOf(block.start) + '–' + clockOf(block.start + block.minutes) })}${block.inserted ? ' · ' + translateUi('inserted, the timetable leaves no gap here') : ''}`;
+    };
+    const blockBox = block => `<div title="${escapeHtml(blockTitle(block))}"
         style="position:absolute;left:${block.leftPct.toFixed(3)}%;width:${block.widthPct.toFixed(3)}%;`
         + `top:${block.row === 0 ? '4px' : '30px'};height:${block.row === 0 ? '22px' : '18px'};`
         + `background:${block.colour};border-radius:3px;`
@@ -1131,9 +1165,7 @@ function timelineHtml(draft, routeKey, context, extras) {
         const text = block.kind === 'run'
             ? `${block.runId || ''}${moved ? ` +${block.pushedBy}′` : ''}`
             : `${block.minutes}′${block.inserted ? ' new' : ''}`;
-        return `<div title="${escapeHtml(block.kind === 'run'
-            ? `${block.label} · ${block.spanText}${moved ? ` · moved ${block.pushedBy} min later by your stands` : ' · where the timetable puts it'}`
-            : `${block.label} at ${clockOf(block.start)}–${clockOf(block.start + block.minutes)}${block.inserted ? ' · inserted, the timetable leaves no gap here' : ''}`)}"
+        return `<div title="${escapeHtml(draftTitle(block))}"
             style="position:absolute;left:${block.leftPct.toFixed(3)}%;width:${block.widthPct.toFixed(3)}%;`
             + `top:${block.row === 0 ? '4px' : '30px'};height:${block.row === 0 ? '22px' : '18px'};`
             + `background:${block.colour};opacity:.55;border-radius:3px;border:1px dashed #495057;`
@@ -1155,8 +1187,8 @@ function timelineHtml(draft, routeKey, context, extras) {
     // shown when the planner has not chosen one; choosing one stores it with the length, so "add a
     // lunch here" survives a reload instead of being an unlabelled 45 minutes.
     const kindChoices = ['stand', 'rest', 'lunch', 'special', 'shift-cut'];
-    const kindSelect = (block, at) => `<select data-tl-kind="${at}" data-at="${at}" data-stop="${escapeHtml(block.stopId || '')}" data-minutes="${block.requested}" title="What this stand is" style="font-size:11px;padding:1px 2px;">
-        ${kindChoices.map(kind => `<option value="${kind}" ${block.kind === kind ? 'selected' : ''}>${escapeHtml(TIMELINE_KIND[kind].label)}</option>`).join('')}
+    const kindSelect = (block, at) => `<select data-tl-kind="${at}" data-at="${at}" data-stop="${escapeHtml(block.stopId || '')}" data-minutes="${block.requested}" title="${escapeHtml(t('ui.duty.tlWhatStand'))}" style="font-size:11px;padding:1px 2px;">
+        ${kindChoices.map(kind => `<option value="${kind}" ${block.kind === kind ? 'selected' : ''}>${escapeHtml(tlKindLabel(kind))}</option>`).join('')}
     </select>`;
     const stands = controlStands.map(block => {
         const at = block.atMinute;
@@ -1168,13 +1200,13 @@ function timelineHtml(draft, routeKey, context, extras) {
             <b>${escapeHtml(clockOf(block.start))}–${escapeHtml(clockOf(block.start + block.minutes))}</b>
             ${kindSelect(block, at)}
             <input type="number" data-tl="set" data-at="${at}" data-stop="${escapeHtml(block.stopId || '')}" data-kind="${escapeHtml(block.kind || '')}" value="${block.requested}"
-                   min="0" max="180" step="5" style="width:56px;" title="Set exact minutes">
-            <button class="mini-btn" ${attrs.replace('data-tl="grow"', 'data-tl="shrink5"')} title="Five minutes shorter">−5</button>
-            <button class="mini-btn" ${attrs.replace('data-tl="grow"', 'data-tl="shrink"')} title="One minute shorter">−</button>
-            <button class="mini-btn" ${attrs} title="One minute longer">＋</button>
-            <button class="mini-btn" ${attrs.replace('data-tl="grow"', 'data-tl="grow5"')} title="Five minutes longer">+5</button>
-            <button class="mini-btn" data-tl="remove" data-at="${at}" data-stop="${escapeHtml(block.stopId || '')}" title="Take this stand out of the bar">✕</button>
-            ${block.manual ? `<button class="mini-btn" data-tl="reset" data-at="${at}" data-stop="${escapeHtml(block.stopId || '')}" title="Back to the engine's own length">↺</button>` : ''}
+                   min="0" max="180" step="5" style="width:56px;" title="${escapeHtml(t('ui.duty.tlSetExact'))}">
+            <button class="mini-btn" ${attrs.replace('data-tl="grow"', 'data-tl="shrink5"')} title="${escapeHtml(t('ui.duty.tlShorter5'))}">−5</button>
+            <button class="mini-btn" ${attrs.replace('data-tl="grow"', 'data-tl="shrink"')} title="${escapeHtml(t('ui.duty.tlShorter1'))}">−</button>
+            <button class="mini-btn" ${attrs} title="${escapeHtml(t('ui.duty.tlLonger1'))}">＋</button>
+            <button class="mini-btn" ${attrs.replace('data-tl="grow"', 'data-tl="grow5"')} title="${escapeHtml(t('ui.duty.tlLonger5'))}">+5</button>
+            <button class="mini-btn" data-tl="remove" data-at="${at}" data-stop="${escapeHtml(block.stopId || '')}" title="${escapeHtml(t('ui.duty.tlRemoveStand'))}">✕</button>
+            ${block.manual ? `<button class="mini-btn" data-tl="reset" data-at="${at}" data-stop="${escapeHtml(block.stopId || '')}" title="${escapeHtml(t('ui.duty.tlResetLength'))}">↺</button>` : ''}
         </div>`;
     }).join('');
     // Where the duty's runs meet with NO stand to lengthen, the only way in is to insert one. Two
@@ -1224,58 +1256,59 @@ function timelineHtml(draft, routeKey, context, extras) {
     const inserts = insertPoints.map(point => `<div class="hint small" style="display:flex;gap:6px;align-items:center;margin:2px 0;flex-wrap:wrap;">
             <span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:#fff;border:1px dashed #495057;"></span>
             <b>${escapeHtml(clockOf(point.at))}</b> ${point.gap > 0
-                ? `no stand (the ${point.gap}-min gap the engine left is unused)`
-                : 'no gap: the next run leaves at the same minute'}
+                ? escapeHtml(t('ui.duty.tlNoStandGap', { gap: point.gap }))
+                : escapeHtml(t('ui.duty.tlNoGap'))}
             ${['rest', 'lunch', 'special', 'shift-cut'].map(kind => {
                 const minutes = insertLength(kind, point.gap);
                 const needs = kindNeeds[kind] || 0;
                 const tooShort = needs > 0 && minutes < needs;
+                const kindName = tlKindLabel(kind);
                 const title = tooShort
-                    ? `Insert ${minutes} min of stand here: a ${escapeHtml(TIMELINE_KIND[kind].label)} needs ${needs} min, so this would stay a plain stand and the ${kind === 'lunch' ? 'lunch' : 'special break'} is still owed`
-                    : `Insert a ${minutes}-minute ${escapeHtml(TIMELINE_KIND[kind].label)} here${point.gap > 0 && minutes < insertDefaults[kind] ? ` (the ${point.gap}-min gap is all the timetable leaves)` : '; the runs after it move'}`;
-                return `<button class="mini-btn" data-tl="insert" data-kind="${kind}" data-at="${point.at}" data-stop="${escapeHtml(point.stopId)}" data-minutes="${minutes}" title="${title}">＋ ${escapeHtml(TIMELINE_KIND[kind].label)}</button>`;
+                    ? t('ui.duty.tlInsertTooShort', { minutes, kind: kindName, needs, owed: kind === 'lunch' ? t('ui.duty.kindLunch') : t('ui.duty.kindSpecial') })
+                    : t('ui.duty.tlInsertTitle', { minutes, kind: kindName, gapNote: point.gap > 0 && minutes < insertDefaults[kind] ? t('ui.duty.tlInsertGapNote', { gap: point.gap }) : t('ui.duty.tlInsertMoves') });
+                return `<button class="mini-btn" data-tl="insert" data-kind="${kind}" data-at="${point.at}" data-stop="${escapeHtml(point.stopId)}" data-minutes="${minutes}" title="${escapeHtml(title)}">＋ ${escapeHtml(kindName)}</button>`;
             }).join(' ')}
         </div>`).join('');
     const legend = [
-        ['green / blue', 'the legs of the route'],
-        [TRIMMED_COLOUR, 'a run the engine shortened (boundary, meal cut or short turn)'],
-        [TIMELINE_KIND.lunch.colour, 'lunch'],
-        [TIMELINE_KIND.special.colour, 'special break'],
-        [TIMELINE_KIND.stand.colour, 'stand / rest between parts'],
-        [TIMELINE_KIND['shift-cut'].colour, 'gap rest (a split-shift pause; the engine cuts one, or you add one)']
+        [t('ui.duty.tlLegGreen'), t('ui.duty.tlLegGreenNote')],
+        [TRIMMED_COLOUR, t('ui.duty.tlTrimmedNote')],
+        [TIMELINE_KIND.lunch.colour, tlKindLabel('lunch')],
+        [TIMELINE_KIND.special.colour, tlKindLabel('special')],
+        [TIMELINE_KIND.stand.colour, t('ui.duty.tlStandLegend')],
+        [TIMELINE_KIND['shift-cut'].colour, t('ui.duty.tlGapRestLegend')]
     ].map(([colour, label]) => `<span style="display:inline-flex;gap:4px;align-items:center;margin-right:10px;">
         <span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:${colour};"></span>${escapeHtml(label)}</span>`).join('');
     const warnings = (timeline.warnings.length || timeline.outside.length)
         ? `<div class="hint small" style="color:#664d03;background:#fff3cd;border:1px solid #ffecb5;border-radius:5px;padding:4px 6px;margin:3px 0;">
-            ${timeline.warnings.map(w => `<div>⚠️ ${escapeHtml(w)}</div>`).join('')}
-            ${timeline.outside.map(o => `<div>⚠️ ${escapeHtml(String(o.block))}: ${escapeHtml(o.why)}</div>`).join('')}
+            ${timeline.warnings.map(w => `<div>⚠️ ${escapeHtml(translateUi(w))}</div>`).join('')}
+            ${timeline.outside.map(o => `<div>⚠️ ${escapeHtml(String(o.block))}: ${escapeHtml(translateUi(o.why))}</div>`).join('')}
         </div>`
         : '';
     const savedNote = stored
-        ? `<span class="pattern-badge" title="These lengths are in this workspace's shift rules and come back when it is reopened.">saved with the workspace</span>`
-        : `<span class="pattern-badge" style="background:#fff3cd;color:#664d03;" title="Save the panel to keep these lengths; before that they live only on this screen.">not saved yet</span>`;
-    return `<div class="metric-label" style="margin-top:8px;">Timeline — duty ${escapeHtml(duty.id)} ${savedNote}</div>
-        <div class="hint small">Every run is as wide as its travel time; the bar is clamped to the route's
-        service span (${span ? escapeHtml(clockOf(span[0]) + '–' + clockOf(span[1])) : 'none declared'}).</div>
-        <div class="hint small" style="margin:4px 0 0;"><b>The engine's plan</b> — what the timetable and the rules derive.</div>
+        ? `<span class="pattern-badge" title="${escapeHtml(t('ui.duty.tlSavedTitle'))}">${escapeHtml(t('ui.duty.tlSavedBadge'))}</span>`
+        : `<span class="pattern-badge" style="background:#fff3cd;color:#664d03;" title="${escapeHtml(t('ui.duty.tlUnsavedTitle'))}">${escapeHtml(t('ui.duty.tlUnsavedBadge'))}</span>`;
+    const spanText = span ? clockOf(span[0]) + '–' + clockOf(span[1]) : t('ui.duty.tlNoneDeclared');
+    const draftNote = changed
+        ? (timeline.draft.shiftedBy > 0
+            ? t('ui.duty.tlDraftShifted', { min: timeline.draft.shiftedBy })
+            : t('ui.duty.tlDraftNotEngine'))
+        : t('ui.duty.tlDraftNone');
+    const totalsLine = t('ui.duty.tlTotals', {
+        engineRun: timeline.totals.runMinutes, engineBreak: timeline.totals.breakMinutes, engineCovered: timeline.totals.covered,
+        draftRun: timeline.draftTotals.runMinutes, draftBreak: timeline.draftTotals.breakMinutes, draftCovered: timeline.draftTotals.covered
+    });
+    return `<div class="metric-label" style="margin-top:8px;">${escapeHtml(t('ui.duty.tlHeading', { id: duty.id }))} ${savedNote}</div>
+        <div class="hint small">${escapeHtml(t('ui.duty.tlSpanHint', { span: spanText }))}</div>
+        <div class="hint small" style="margin:4px 0 0;"><b>${escapeHtml(t('ui.duty.tlEnginePlan'))}</b> ${escapeHtml(t('ui.duty.tlEnginePlanNote'))}</div>
         <div style="position:relative;height:54px;border:1px solid #dee2e6;border-radius:4px;background:#f8f9fa;margin:2px 0 4px;">${bars}</div>
-        <div class="hint small" style="margin:4px 0 0;"><b>Your draft</b> — the stand lengths saved with this workspace${changed
-            ? `; ${timeline.draft.shiftedBy > 0
-                ? `they move the later runs by up to ${timeline.draft.shiftedBy} min`
-                : 'they are not the engine\'s lengths'}`
-            : ' (none set: this is the engine\'s plan, followed)'}.</div>
+        <div class="hint small" style="margin:4px 0 0;"><b>${escapeHtml(t('ui.duty.tlDraft'))}</b> ${escapeHtml(t('ui.duty.tlDraftSaved') + draftNote)}.</div>
         <div style="position:relative;height:54px;border:1px dashed #adb5bd;border-radius:4px;background:#fff;margin:2px 0 4px;">${draftBars}</div>
         <div class="hint small" style="margin:2px 0 4px;">${legend}</div>
         ${stands}${inserts}
-        ${stands || inserts ? '' : '<div class="hint small">No stand between this duty\'s runs, so there is no gap to lengthen: the timetable leaves none.</div>'}
+        ${stands || inserts ? '' : `<div class="hint small">${escapeHtml(t('ui.duty.tlNoStand'))}</div>`}
         ${warnings}
         <div class="hint small" style="margin:2px 0 4px;">
-            Engine: <b>${timeline.totals.runMinutes}</b> min driven · <b>${timeline.totals.breakMinutes}</b> min stood ·
-            covers <b>${timeline.totals.covered}</b> min.
-            Draft: <b>${timeline.draftTotals.runMinutes}</b> min driven · <b>${timeline.draftTotals.breakMinutes}</b> min stood ·
-            covers <b>${timeline.draftTotals.covered}</b> min.
-            A length here is stored with the workspace and painted beside the plan, not inside it: the duty,
-            its runs and its legality are still the engine's.
+            ${escapeHtml(totalsLine)}
         </div>`;
 }
 
@@ -1292,18 +1325,22 @@ function planSectionHtml(context, extras, draft) {
         <div class="metric-label" style="margin-top:8px;">Duties (drivers)</div>
         ${dutiesTableHtml(report, extras.selectedDutyId, context.route)}
         ${extras.selectedDutyId ? timelineHtml(draft, `${context.opKey}||${context.routeKey}`, context, extras) : ''}
-        <div class="metric-label" style="margin-top:8px;">Runs (${plural(report.runs.length, 'departure', 'departures')})</div>
+        <div class="metric-label" style="margin-top:8px;">${escapeHtml(t('ui.duty.runsSection', { list: tp('ui.duty.departureCountWord', report.runs.length) }))}</div>
         <div style="overflow-x:auto;">${runsTableHtml(report, extras.selectedDutyId, extras.openRunId, extras.runLegFilter)}</div>`;
 }
 
 function totalsSectionHtml(report) {
     if (!report) return '';
+    const runsDetail = translateUi(report.provenance.runs.detail);
+    const turnaroundDetail = translateUi(report.provenance.turnaround.detail);
+    const reliefDetail = translateUi(report.provenance.relief.detail);
+    const rulesDetail = translateUi(report.provenance.rules.detail);
     return `${totalsHtml(report)}
         <div class="hint small" style="margin-top:4px;">
-            <b>Provenance.</b> ${escapeHtml(report.provenance.runs.detail)} ·
-            turnaround ${escapeHtml(report.provenance.turnaround.detail)} ·
-            driver change ${escapeHtml(report.provenance.relief.detail)} ·
-            ${escapeHtml(report.provenance.rules.detail)}.
+            <b>${escapeHtml(t('ui.duty.provenance'))}</b> ${escapeHtml(runsDetail)} ·
+            ${escapeHtml(t('ui.duty.turnaroundWord'))} ${escapeHtml(turnaroundDetail)} ·
+            ${escapeHtml(t('ui.duty.driverChangeWord'))} ${escapeHtml(reliefDetail)} ·
+            ${escapeHtml(rulesDetail)}.
         </div>`;
 }
 
@@ -1395,24 +1432,22 @@ function adoptPlanHtml(context, extras, draft) {
     const runCount = report && Array.isArray(report.runs)
         ? report.runs.filter(run => run && !run.garage).length
         : 0;
-    const modeName = context.serviceMode === 'basic' ? 'Basic' : 'the generator';
+    const modeName = context.serviceMode === 'basic' ? t('ui.duty.basic') : t('ui.duty.generator');
     if (context.serviceMode === 'timetable') {
-        const reason = 'This day is already a precise timetable, so there are no generated duties to copy. Edit the duties below directly.';
+        const reason = t('ui.duty.adoptAlreadyReason');
         return `<div class="capacity-block" style="border-left:3px solid #6c757d;">
             <div class="capacity-head"><span class="capacity-title">Editing the duties</span><span class="pattern-badge dim" title="Precise keeps the runs you write">precise</span></div>
-            <div class="hint small" style="margin:2px 0 6px;">These duties are already the timetable. You can change each run's time, From stop and To stop below.</div>
+            <div class="hint small" style="margin:2px 0 6px;">${escapeHtml(t('ui.duty.alreadyTimetable'))}</div>
             ${disabledAdoptButton(reason)}
             ${adoptPlanReasonHtml(reason)}
         </div>`;
     }
     if (!dutyCount) {
-        const reason = 'No generated duties to copy yet. Give the route a working day (Basic or headway with a span) first, then this button becomes active.';
+        const reason = t('ui.duty.adoptNoneReason');
         return `<div class="capacity-block" style="border-left:3px solid #6c757d;">
             <div class="capacity-head"><span class="capacity-title">Editing the duties</span></div>
             <div class="hint small" style="margin:2px 0 6px;">
-                This route's timetable is generated by ${escapeHtml(modeName)}, so its duties are a
-                result. There is no plan to copy yet, so there are no duties to edit: give the route a
-                working day first.
+                ${escapeHtml(t('ui.duty.noDutiesBody', { mode: modeName }))}
             </div>
             ${disabledAdoptButton(reason)}
             ${adoptPlanReasonHtml(reason)}
@@ -1425,12 +1460,12 @@ function adoptPlanHtml(context, extras, draft) {
             <span class="pattern-badge dim" title="Basic works the timetable out for you; precise keeps the runs you write">generated</span>
         </div>
         <div class="hint small" style="margin:2px 0 6px;">
-            This route's timetable is generated by ${escapeHtml(modeName)}, so its <b>${dutyCount}</b>
-            dut${dutyCount === 1 ? 'y' : 'ies'} (${runCount} run${runCount === 1 ? '' : 's'}) are a result, not an input.
-            ${changed
-                ? 'They are copied into the duty list below. Edit them there, then Save: the day becomes a <b>precise</b> timetable.'
-                : `Copy them into a precise timetable to change them by hand. Every run keeps its time; from then on these duties are the timetable.`}
-            Garage runs are not copied, because they carry no passenger.
+            ${escapeHtml(t('ui.duty.genSentence', {
+                mode: modeName,
+                duties: tp('ui.duty.countWord', dutyCount),
+                runs: tp('ui.sch.runCountWord', runCount),
+                tail: changed ? t('ui.duty.alreadyCopiedFull') : t('ui.duty.copiedToPrecise')
+            }))}
         </div>
         ${changed
             ? disabledAdoptButton('Duties have already been copied into the duty list below. Edit them there, then Save.') + adoptPlanReasonHtml('Duties have already been copied into the duty list below. Edit them there, then Save: the day becomes a precise timetable.')
@@ -1537,7 +1572,7 @@ export function openDutyEditor(options = {}) {
     if (!context) {
         // A hosted editor states the condition in its view; an alert belongs to the modal path.
         if (!editorHostHint(options.host, 'Select a route first: shift rules and the plan they produce are per route.')) {
-            alert('Open a route first: duties are planned per route.');
+            alert(t('ui.alert.openRouteDuties'));
         }
         return null;
     }
@@ -1714,7 +1749,7 @@ export function openDutyEditor(options = {}) {
                 const vehicle = findVehicle(state.vehicleLibrary, chosen);
                 const modeProblem = vehicleModeProblem(vehicle, route.mode);
                 if (!vehicle || modeProblem) {
-                    alert(modeProblem ? modeProblem.charAt(0).toUpperCase() + modeProblem.slice(1) + '.' : 'The chosen vehicle no longer exists.');
+                    alert(modeProblem ? modeProblem.charAt(0).toUpperCase() + modeProblem.slice(1) + '.' : t('ui.alert.vehicleGone'));
                     ui.refresh();
                     return;
                 }

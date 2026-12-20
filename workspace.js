@@ -1,4 +1,5 @@
 import { state, SCHEMA_VERSION, defaultGhostPopScale, normalizeGhostPopScale, defaultModelConstants, defaultDeterrence } from './state.js';
+import { t } from './i18n.js';
 import { defaultOperatingModel, applyPersistedOperatingModel } from './operatingModel.js';
 import { saveState, buildWorkspacePayload, migrateStopDatabase, getWorkspaceDoc, setWorkspaceDoc, deleteWorkspaceDoc, writeWorkspacePayload, backendName } from './firebase.js';
 import { migrateWorkspacePayload } from './hydration.js';
@@ -90,13 +91,13 @@ async function createBlankWorkspaceInDb(name) {
 }
 
 window.forkWorkspace = async function() {
-    if (!state.currentUserId || !state.currentUserEmail) return alert("Please log in with an account to fork a workspace.");
-    if (!state.isFirebaseReady || !state.activeWorkspaceId) return alert("Workspace not loaded.");
-    const sourceName = state.allMyWorkspaces.find(w => w.id === state.activeWorkspaceId)?.name || "Workspace";
-    const userInput = prompt("Name for the forked workspace:", sourceName + " (Copy)");
+    if (!state.currentUserId || !state.currentUserEmail) return alert(t('ui.alert.loginToFork'));
+    if (!state.isFirebaseReady || !state.activeWorkspaceId) return alert(t('ui.alert.workspaceNotLoaded'));
+    const sourceName = state.allMyWorkspaces.find(w => w.id === state.activeWorkspaceId)?.name || t('ui.workspaceWord');
+    const userInput = prompt(t('ui.alert.forkPrompt'), sourceName + " (Copy)");
     if (userInput === null) return;
     const newName = userInput.trim();
-    if (!newName) return alert("Name cannot be empty.");
+    if (!newName) return alert(t('ui.alert.nameEmpty'));
     try {
         const payload = buildWorkspacePayload();
         payload.workspaceName = newName;
@@ -108,35 +109,35 @@ window.forkWorkspace = async function() {
         });
         localStorage.setItem('myWorkspaceId', newId);
         window.location.href = workspaceHref(newId);
-    } catch(e) { console.error(e); alert("Fork failed: " + e.message); }
+    } catch(e) { console.error(e); alert(t('ui.alert.forkFailed', { message: e.message })); }
 };
 
 window.createEmptyWorkspace = async function() {
-    if (!state.currentUserId || !state.currentUserEmail) return alert("Please log in with an account to create a workspace.");
-    if (!state.isFirebaseReady) return alert("Not ready.");
-    const userInput = prompt("Name for the new workspace:", "Untitled Workspace");
+    if (!state.currentUserId || !state.currentUserEmail) return alert(t('ui.alert.loginToCreate'));
+    if (!state.isFirebaseReady) return alert(t('ui.alert.notReady'));
+    const userInput = prompt(t('ui.alert.newWsPrompt'), t('ui.alert.untitledWorkspace'));
     if (userInput === null) return;
     const newName = userInput.trim();
-    if (!newName) return alert("Name cannot be empty.");
+    if (!newName) return alert(t('ui.alert.nameEmpty'));
     try {
         const newId = await createBlankWorkspaceInDb(newName);
         localStorage.setItem('myWorkspaceId', newId);
         window.location.href = workspaceHref(newId);
-    } catch(e) { console.error(e); alert("Creation failed: " + e.message); }
+    } catch(e) { console.error(e); alert(t('ui.alert.creationFailed', { message: e.message })); }
 };
 
 window.deleteWorkspace = async function() {
-    if (!state.isFirebaseReady || !state.activeWorkspaceId) return alert("Workspace not loaded.");
+    if (!state.isFirebaseReady || !state.activeWorkspaceId) return alert(t('ui.alert.workspaceNotLoaded'));
     const current = state.allMyWorkspaces.find(w => w.id === state.activeWorkspaceId);
-    if (!current) return alert("Workspace not found.");
+    if (!current) return alert(t('ui.alert.workspaceNotFound'));
     const canAppOwnerDelete = state.globalRole === 'app_owner' || state.isGlobalAdmin;
-    if (current.role !== 'owner' && !canAppOwnerDelete) return alert("Only the workspace owner can delete it.");
-    if (!confirm(`Delete workspace "${current.name}"? This cannot be undone.`)) return;
+    if (current.role !== 'owner' && !canAppOwnerDelete) return alert(t('ui.alert.onlyOwnerDelete'));
+    if (!confirm(t('ui.alert.deleteWsConfirm', { name: current.name }))) return;
     const deletedId = state.activeWorkspaceId;
     try {
         await deleteWorkspaceDoc(deletedId);
         localStorage.removeItem('backup_' + deletedId);
-    } catch(e) { console.error(e); return alert("Delete failed: " + e.message); }
+    } catch(e) { console.error(e); return alert(t('ui.alert.deleteFailed', { message: e.message })); }
     state.allMyWorkspaces = state.allMyWorkspaces.filter(w => w.id !== deletedId);
     if (state.allMyWorkspaces.length > 0) {
         const next = state.allMyWorkspaces[0];
@@ -147,16 +148,16 @@ window.deleteWorkspace = async function() {
             const newId = await createBlankWorkspaceInDb("New Workspace");
             localStorage.setItem('myWorkspaceId', newId);
             window.location.href = workspaceHref(newId);
-        } catch(e) { console.error(e); alert("Deleted, but could not create a fresh workspace: " + e.message); }
+        } catch(e) { console.error(e); alert(t('ui.alert.deletedFreshFailed', { message: e.message })); }
     }
 };
 
 window.renameWorkspace = function() {
-    if (state.isViewingShared) return alert("Read-only view.");
-    if (!state.isFirebaseReady || !state.activeWorkspaceId) return alert("Workspace not loaded.");
+    if (state.isViewingShared) return alert(t('ui.alert.readOnly'));
+    if (!state.isFirebaseReady || !state.activeWorkspaceId) return alert(t('ui.alert.workspaceNotLoaded'));
     const current = state.allMyWorkspaces.find(w => w.id === state.activeWorkspaceId);
-    const currentName = current?.name || "Workspace";
-    const userInput = prompt("Rename workspace:", currentName);
+    const currentName = current?.name || t('ui.workspaceWord');
+    const userInput = prompt(t('ui.alert.renameWsPrompt'), currentName);
     if (userInput === null) return;
     const newName = userInput.trim();
     if (!newName || newName === currentName) return;
@@ -172,32 +173,32 @@ window.toggleAdvancedInput = function() {
 };
 
 window.loadWorkspaceById = async function() {
-    if (!state.isFirebaseReady) return alert("Not ready.");
+    if (!state.isFirebaseReady) return alert(t('ui.alert.notReady'));
     const input = document.getElementById('workspaceIdInput');
     if (!input) return;
     const id = input.value.trim();
-    if (!id) return alert("Paste a workspace ID first.");
+    if (!id) return alert(t('ui.alert.pasteIdFirst'));
     try {
         const docSnap = await getWorkspaceDoc(id);
-        if (!docSnap.exists()) return alert("Workspace not found.");
+        if (!docSnap.exists()) return alert(t('ui.alert.workspaceNotFound'));
         localStorage.setItem('myWorkspaceId', id);
         window.location.href = workspaceHref(id);
-    } catch(e) { console.error(e); alert("Load failed: " + e.message); }
+    } catch(e) { console.error(e); alert(t('ui.alert.loadFailed', { message: e.message })); }
 };
 
 window.copyShareLink = async function() {
-    if (!state.activeWorkspaceId) return alert("No active workspace.");
+    if (!state.activeWorkspaceId) return alert(t('ui.alert.noActiveWorkspace'));
     // Test mode keeps the workspace in this browser only, so a link would open test
     // data on the other side. Say so instead of handing out a dead link.
     if (backendName === 'local') {
-        return alert("This page is in test mode, so a shared link would show test data, not this workspace.\n\nOpen the site with ?cloud=1, log in, then copy the link again.");
+        return alert(t('ui.alert.testModeShare'));
     }
     const url = shareHref(state.activeWorkspaceId);
     try {
         await navigator.clipboard.writeText(url);
         const btn = document.getElementById('shareBtn');
-        if (btn) { const orig = btn.innerText; btn.innerText = "✅ Copied"; setTimeout(() => { btn.innerText = orig; }, 1500); }
-    } catch(e) { prompt("Copy this link:", url); }
+        if (btn) { const orig = btn.innerText; btn.innerText = t('ui.copied'); setTimeout(() => { btn.innerText = orig; }, 1500); }
+    } catch(e) { prompt(t('ui.alert.copyLinkPrompt'), url); }
 };
 
 window.exportWorkspace = function() {
@@ -216,15 +217,15 @@ window.importWorkspace = function(e) {
     const file = e.target.files[0];
     if (!file) return;
 
-    if (state.isViewingShared) { alert("Read-only view. Import is disabled."); e.target.value = ''; return; }
-    if (state.isWorkspaceLocked) { alert("Workspace is locked. Unlock it first."); e.target.value = ''; return; }
+    if (state.isViewingShared) { alert(t('ui.alert.readOnlyImport')); e.target.value = ''; return; }
+    if (state.isWorkspaceLocked) { alert(t('ui.alert.lockedUnlockFirst')); e.target.value = ''; return; }
 
     const reader = new FileReader();
     reader.onload = async (event) => {
         try {
             const parsed = migrateWorkspacePayload(JSON.parse(event.target.result));
             if (!parsed.stopDatabase || !parsed.operators) throw new Error("Invalid workspace JSON format.");
-            if (!confirm("This will overwrite your current workspace with the file data. Proceed?")) return;
+            if (!confirm(t('ui.alert.importConfirm'))) return;
 
             const incomingSchema = parsed.schemaVersion || 1;
             if (incomingSchema > SCHEMA_VERSION) {
@@ -372,8 +373,8 @@ window.importWorkspace = function(e) {
                 if (s && !s.isWaypoint && s.exclusivePopulation === undefined) { anyPending = true; break; }
             }
             if (anyPending && window.scheduleVoronoiRecompute) window.scheduleVoronoiRecompute();
-            alert("Workspace imported successfully.");
-        } catch (err) { console.error(err); alert("Failed to import: " + err.message); }
+            alert(t('ui.alert.importOk'));
+        } catch (err) { console.error(err); alert(t('ui.alert.importFailed', { message: err.message })); }
     };
     reader.readAsText(file);
     e.target.value = ''; 

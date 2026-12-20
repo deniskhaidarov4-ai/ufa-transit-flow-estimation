@@ -19,6 +19,7 @@
 // same element, because that is the question a planner asks right after drawing a peak.
 
 import { state } from './state.js';
+import { t } from './i18n.js';
 import { POI_CATEGORIES, POI_CATEGORY_LABELS, categoryLabel, DIRECTION_LABELS } from './poiCategories.js';
 import {
     SLOT_MINUTES, SLOTS_PER_DAY, PROFILE_DIRECTIONS, DEFAULT_FLAT_WINDOW,
@@ -187,8 +188,8 @@ export function openPulseEditor(host = null, { onCancel = null, onSaved = null }
 
     const ui = openEditor({
         id: 'pulseEditorModal',
-        title: '🕗 Trip timing — patterns',
-        subtitle: 'When each category&rsquo;s trips happen. A pattern is shared by any number of days.',
+        title: t('ui.pulse.title'),
+        subtitle: t('ui.pulse.subtitleHtml'),
         width: '980px',
         host: typeof host === 'object' && host && host.nodeType === 1 ? host : (typeof host === 'string' ? host : null),
         onCancel,
@@ -260,7 +261,7 @@ function handleClick(draft, data, ui) {
     if (act === 'clear-place') {
         const pattern = draft.patterns.find(p => p.id === draft.selectedPatternId);
         if (!pattern || !draft.selectedCellKey) return;
-        if (!confirm("Remove this place's own timing? It will go back to the pattern's timing.")) return;
+        if (!confirm(t('ui.alert.removePlaceTiming'))) return;
         delete (pattern.cellOverrides || {})[draft.selectedCellKey];
         ui.refresh();
         return;
@@ -286,7 +287,7 @@ function handleClick(draft, data, ui) {
         return;
     }
     if (act === 'add-pattern') {
-        const name = prompt('Name this pattern (for example "Weekday commuter"):');
+        const name = prompt(t('ui.alert.pulseNamePrompt'));
         if (!name) return;
         const id = `pat_${Date.now().toString(36)}`;
         const created = defaultPattern(id, name.trim());
@@ -298,7 +299,7 @@ function handleClick(draft, data, ui) {
     if (act === 'rename-pattern') {
         const pattern = draft.patterns.find(p => p.id === draft.selectedPatternId);
         if (!pattern) return;
-        const name = prompt('Pattern name:', pattern.name);
+        const name = prompt(t('ui.alert.patternNamePrompt'), pattern.name);
         if (!name) return;
         pattern.name = name.trim();
         ui.refresh();
@@ -320,16 +321,16 @@ function handleClick(draft, data, ui) {
     }
     if (act === 'delete-pattern') {
         if (draft.patterns.length <= 1) {
-            alert('A workspace needs at least one pattern.');
+            alert(t('ui.alert.needPattern'));
             return;
         }
         const inUse = draft.dayTypes.filter(dt => Object.values(dt.categoryPattern || {}).includes(draft.selectedPatternId));
         if (inUse.length) {
-            alert(`This pattern is used by ${inUse.map(d => d.name).join(', ')}. Change those days first.`);
+            alert(t('ui.alert.patternUsed', { days: inUse.map(d => d.name).join(', ') }));
             return;
         }
         const pattern = draft.patterns.find(p => p.id === draft.selectedPatternId);
-        if (!confirm(`Delete the pattern "${pattern ? pattern.name : ''}"?`)) return;
+        if (!confirm(t('ui.alert.deletePatternConfirm', { name: pattern ? pattern.name : '' }))) return;
         draft.patterns = draft.patterns.filter(p => p.id !== draft.selectedPatternId);
         if (draft.defaultPatternId === draft.selectedPatternId) draft.defaultPatternId = draft.patterns[0].id;
         draft.selectedPatternId = draft.patterns[0].id;
@@ -353,7 +354,7 @@ function handleClick(draft, data, ui) {
         }
         const end = Math.min(1440, start + 60);
         if (end <= start) {
-            alert('There is no room left in the day. Shorten an existing block first.');
+            alert(t('ui.alert.dayFull'));
             return;
         }
         list.push({ from: start, to: end, share: 0 });
@@ -450,15 +451,15 @@ function renderEditor(draft, refresh) {
     const patternList = draft.patterns.map(p => `
         <button class="pattern-row ${p.id === pattern.id ? 'active' : ''}" data-act="select-pattern" data-id="${escapeHtml(p.id)}">
             <span class="pattern-name">${escapeHtml(p.name)}</span>
-            ${p.id === draft.defaultPatternId ? '<span class="pattern-badge">default</span>' : ''}
-            ${p.provenance && p.provenance.placeholder ? '<span class="pattern-badge warn" title="No source recorded">unsourced</span>' : ''}
+            ${p.id === draft.defaultPatternId ? `<span class="pattern-badge">${escapeHtml(t('ui.pulse.defaultBadge'))}</span>` : ''}
+            ${p.provenance && p.provenance.placeholder ? `<span class="pattern-badge warn" title="${escapeHtml(t('ui.pulse.noSource'))}">${escapeHtml(t('ui.pulse.unsourced'))}</span>` : ''}
         </button>`).join('');
 
     const categoryTabs = POI_CATEGORIES.map(cat => {
         const entry = pattern.profiles && pattern.profiles[cat];
         const described = entry && (Array.isArray(entry.out) || Array.isArray(entry.in));
         return `<button class="cat-tab ${cat === draft.selectedCategory ? 'active' : ''} ${described ? 'described' : ''}"
-                    data-act="select-category" data-id="${cat}" title="${described ? 'Has its own timing' : 'Inherits the default flat day'}">
+                    data-act="select-category" data-id="${cat}" title="${described ? escapeHtml(t('ui.pulse.ownTiming')) : escapeHtml(t('ui.pulse.inherits'))}">
                     ${POI_CATEGORY_LABELS[cat].emoji} ${POI_CATEGORY_LABELS[cat].label}${described ? ' •' : ''}
                 </button>`;
     }).join('');
@@ -492,9 +493,12 @@ function renderEditor(draft, refresh) {
 
     const totalLine = drawn
         ? `<div class="total-line ${Math.abs(total - 1) > 1e-6 ? 'bad' : 'ok'}">
-               ${percentText(total)}% of the ${draft.selectedDirection === 'out' ? 'outgoing' : 'incoming'} day assigned
+               ${t('ui.pulse.assignedLine', {
+                    percent: percentText(total),
+                    direction: t(draft.selectedDirection === 'out' ? 'ui.pulse.outgoingDay' : 'ui.pulse.incomingDay')
+               })}
                ${Math.abs(total - 1) > 1e-6
-                    ? `<strong> — ${percentText(1 - total)}% left unallocated</strong>`
+                    ? `<strong> — ${t('ui.pulse.leftUnallocated', { percent: percentText(1 - total) })}</strong>`
                     : ''}
            </div>`
         : `<div class="total-line dim">Not described — this category inherits the default flat day, 07:00–23:00 (6.25% of the day in the peak hour).</div>`;
