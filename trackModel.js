@@ -12,7 +12,7 @@
 // Stored geometry is nodes, segment kinds, curve radii, turns and spiral lengths. The path is
 // built on every read by trackCurves.js; changing a rule never silently changes the saved shape.
 import { normalizeMode } from './transitModes.js';
-import { convertCornerLineToSegments, cleanCurveProfile } from './trackCurves.js';
+import { convertCornerLineToSegments, cleanCurveProfile, curveProfileRadiusM } from './trackCurves.js';
 
 export const TRACK_MODES = ['tram', 'railroad', 'subway', 'ferry'];
 export const RULE_MODES = ['tram', 'railroad', 'subway'];
@@ -209,6 +209,8 @@ export function normalizeTrackLines(raw) {
                     if (profile) {
                         curve.profile = profile;
                         curve.startHeadingRad = Number(s.startHeadingRad);
+                        const profileRadiusM = curveProfileRadiusM(profile);
+                        if (Number.isFinite(profileRadiusM) && profileRadiusM > 0) curve.radiusM = profileRadiusM;
                     }
                 }
                 segments.push(curve);

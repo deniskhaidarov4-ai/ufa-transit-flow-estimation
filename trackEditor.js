@@ -24,9 +24,10 @@ import {
     routeDesignSpeedKmH
 } from './trackModel.js';
 import {
-    buildTrackGeometry, pointAtChainage, projectStopOnLine, validateDependentLines,
+    buildTrackGeometry, pointAtChainage, projectStopOnLine, validateDependentLines, lineClosureProblems,
     moveNodeInLine, insertNodeOnLine, solveCurveRadiusForTangentPoint, curveEndpointFromStart,
-    profileCurveEndpointFromStart, scaleProfileCurvatures, cleanCurveProfile, defaultSpiralM
+    profileCurveEndpointFromStart, scaleProfileCurvatures, cleanCurveProfile, defaultSpiralM,
+    MAX_CURVE_RADIUS_M
 } from './trackCurves.js';
 
 const MODE_COLORS = { tram: '#dc3545', railroad: '#6f42c1', subway: '#0d6efd', ferry: '#0ca678' };
@@ -626,6 +627,11 @@ function changeSegmentRadius(index, value) {
         setStatusText(`Curve radius ${Math.round(radiusM)} m is below the minimum ${Number(rule.minRadiusM)} m.`, '#c92a2a');
         return false;
     }
+    if (radiusM > MAX_CURVE_RADIUS_M) {
+        const converted = changeSegmentKind(index, 'straight');
+        if (converted) setStatusText(`Segment ${index + 1} became straight: radius ${Math.round(radiusM)} m is over the ${MAX_CURVE_RADIUS_M} m limit.`, '#2b8a3e');
+        return converted;
+    }
     const geometry = geometryNow();
     if (!geometry.ok) {
         restoreSnapshot(before);
@@ -643,7 +649,7 @@ function changeSegmentRadius(index, value) {
     const oldEndM = proj.toM(oldNodes[index + 1].lat, oldNodes[index + 1].lon);
     const turnSign = seg.turn === 'right' ? -1 : 1;
     const profile = info.profile;
-    const oldRadiusM = Number(seg.radiusM);
+    const oldRadiusM = Number(info.radiusM);
     const scaledProfile = profile ? scaleProfileCurvatures(profile, oldRadiusM / radiusM) : null;
     const endpoint = profile
         ? profileCurveEndpointFromStart(startM, info.startHeadingRad, scaledProfile, turnSign)
@@ -1374,6 +1380,26 @@ export function handleGeometryEditorMapClick(latlng) {
     const snapped = findLineSnap(lat, lon);
     const connection = snapped ? snapped.connection : null;
     if (snapped) { lat = snapped.lat; lon = snapped.lon; }
+    // A click near the first point closes a loop exactly. This gives the last node the same
+    // coordinates as the first node.
+    let closesLoop = false;
+    if (!snapped && editor.nodes.length >= 2 && map && typeof map.latLngToContainerPoint === 'function') {
+        const first = editor.nodes[0];
+        if (first) {
+            try {
+                const clickPt = map.latLngToContainerPoint([lat, lon]);
+                const firstPt = map.latLngToContainerPoint([Number(first.lat), Number(first.lon)]);
+                const px = Math.hypot(clickPt.x - firstPt.x, clickPt.y - firstPt.y);
+                const mPerLon = METERS_PER_DEG_LAT * Math.cos(lat * Math.PI / 180);
+                const meters = Math.hypot((Number(first.lon) - lon) * mPerLon, (Number(first.lat) - lat) * METERS_PER_DEG_LAT);
+                if (px <= 16 && meters <= 150) {
+                    lat = Number(first.lat);
+                    lon = Number(first.lon);
+                    closesLoop = true;
+                }
+            } catch (_) {}
+        }
+    }
 
     const lastNode = editor.nodes[editor.nodes.length - 1];
     if (lastNode && Math.abs(Number(lastNode.lat) - lat) < 1e-7 && Math.abs(Number(lastNode.lon) - lon) < 1e-7) {
@@ -1428,7 +1454,7 @@ export function handleGeometryEditorMapClick(latlng) {
     const d = { x: targetM.x - A.x, y: targetM.y - A.y };
     const along = d.x * h.x + d.y * h.y;
     const perp = d.x * h.y - d.y * h.x;
-    if (!(along > 0.2)) {
+    if (!(along > 0.2) && !(closesLoop && editor.mode === 'ferry')) {
         setStatusText('Point not placed: place the next point ahead of the last point.', '#c92a2a');
         return { action: 'corner', snappedTo: snapped ? snapped.line.name : null, rejected: 'behind' };
     }
@@ -1622,6 +1648,15 @@ function saveTrackEditor() {
             .map(p => `• ${p.name}: ${p.errors.map(e => e.message).join(' ')}`)
             .join('\n');
         return rejectSave('Save rejected. A connected line no longer obeys the curve rules.', details);
+    }
+    // A finished line must have no free ends. The line itself must loop back to its start, or
+    // both ends must connect to other lines. The same rule applies to its connected network.
+    const closureProblems = lineClosureProblems(state.trackLines, [line.id]);
+    if (closureProblems.length) {
+        const details = closureProblems
+            .map(p => `• ${p.name}: free ${p.openEnds.join(' and ')}`)
+            .join('\n');
+        return rejectSave('Save rejected. Close the line back to its start, or connect both ends to other lines.', details);
     }
     // Before the shape moves, record the chainage of any stop that sits on the OLD line but has
     // no stored chainage yet, so a shape change moves it with the line too.

@@ -80,7 +80,8 @@ import { state } from './state.js';
 import { buildRoutePath } from './busKinematics.js';
 import { expandDepartures, runsServingStop } from './serviceSchedule.js';
 import { roundSegmentMinutes, segmentTimeFor } from './segmentTimes.js';
-import { normalizeMode } from './transitModes.js';
+import { normalizeMode, isCustomGeometryMode } from './transitModes.js';
+import { customRoutePathResolver } from './trackCurves.js';
 import { dwellPauses, endStopIds } from './stopDwell.js';
 import { MINUTES_PER_DAY } from './demandProfiles.js';
 import { getDistance } from './geo.js';
@@ -359,7 +360,7 @@ function serviceSignature(service) {
 // version, the speed, each stop's coordinates, and each link's typed time and path. A stop dragged,
 // a link retyped or a polyline re-fetched therefore builds a new track rather than drawing the old
 // one — a stale cache is exactly the failure this module must not have.
-function stateSignature(ids, speedKmH, overrides) {
+function stateSignature(ids, speedKmH, overrides, linkPath = getSegmentPath) {
     let h = 2166136261 >>> 0;
     h = hashNumber(h, state.segmentCacheVersion || 0);
     h = hashNumber(h, speedKmH);
@@ -374,7 +375,7 @@ function stateSignature(ids, speedKmH, overrides) {
         const toId = ids[i];
         const typed = Number(overrides ? overrides[`${fromId}||${toId}`] : NaN);
         h = hashNumber(h, Number.isFinite(typed) ? typed : 0);
-        const path = getSegmentPath(fromId, toId);
+        const path = linkPath(fromId, toId);
         h = hashNumber(h, path ? path.length : 0);
         const first = path && Array.isArray(path[0]) ? path[0] : null;
         h = hashNumber(h, first ? first[0] : NaN);
@@ -467,17 +468,24 @@ export function buildTrack(route, service, options = {}) {
         : (state.segmentTimes || {});
     const dwellConfig = dwellConfigFor(route, options);
     const dwellFor = dwellConfig.resolve;
+    const customMode = isCustomGeometryMode(route && route.mode);
+    const custom = customMode
+        ? customRoutePathResolver(route, state.stopDatabase, state.trackLines, state.curveRules, speedKmH)
+        : null;
+    const getPath = customMode
+        ? (fromId, toId) => (custom ? custom.pathBetween(fromId, toId) : null)
+        : (fromId, toId) => getSegmentPath(fromId, toId);
 
     // The dwell key is part of the prefix: a track built with no standing time is a different track
     // from the schedule's own clock, and handing one to the other's caller is exactly the stale
     // cache this signature exists to prevent.
-    const prefix = `${routeIdOf(route)}:${serviceSignature(service)}:${stateSignature(ids, speedKmH, overrides)}:${dwellConfig.key}:`;
+    const prefix = `${routeIdOf(route)}:${serviceSignature(service)}:${stateSignature(ids, speedKmH, overrides, getPath)}:${dwellConfig.key}:`;
     const signature = `${prefix}${fromMin}:${toMin}`;
 
     const path = buildRoutePath(
         ids,
         getStop,
-        (fromId, toId) => getSegmentPath(fromId, toId),
+        getPath,
         // Every link gets a time: the planner's rounded figure if there is one, otherwise length ÷
         // speed exactly. The clamp to the kinematic minimum happens below, once.
         (fromId, toId, km) => {
@@ -516,7 +524,7 @@ export function buildTrack(route, service, options = {}) {
         const statedMinutes = Number.isFinite(stated) && stated > 0 ? stated : kinematicMinutes;
         const minutes = Math.max(statedMinutes, kinematicMinutes);
         if (Number.isFinite(stated) && stated > 0 && stated < kinematicMinutes - 1e-12) clampedLinks++;
-        const geometry = hasUsablePath(getSegmentPath(raw.fromStopId, raw.toStopId)) ? 'path' : 'straight';
+        const geometry = hasUsablePath(getPath(raw.fromStopId, raw.toStopId)) ? 'path' : 'straight';
         if (geometry === 'straight') straightLinks++;
         links.push({
             fromStopId: raw.fromStopId,

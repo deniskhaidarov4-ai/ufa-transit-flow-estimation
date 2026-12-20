@@ -14,9 +14,12 @@ import {
 import {
     buildTrackGeometry, routeCurveCapKmH, projectStopOnLine, pointAtChainage,
     validateDependentLines, moveNodeInLine, insertNodeOnLine, solveCurveRadiusForTangentPoint,
-    defaultSpiralM, convertCornerLineToSegments
+    defaultSpiralM, convertCornerLineToSegments, curveProfileRadiusM, MAX_CURVE_RADIUS_M,
+    lineClosureProblems, lineIsClosedLoop
 } from '../../trackCurves.js';
 import { segmentMinutes, setSegmentTime, normalizeSegmentTimes, segmentKey } from '../../segmentTimes.js';
+import { getValidSegments } from '../../allocation.js';
+import { buildRouteProfile } from '../../routeProfile.js';
 
 let passed = 0, failed = 0;
 function check(name, fn) {
@@ -345,8 +348,21 @@ check('split a migrated curve at 25%, 50% and 75% at 50 km/h, including inside i
         const right = result.line.segments[curveIndex + 1];
         assert.equal(left.kind, 'curve');
         assert.equal(right.kind, 'curve');
-        assert.equal(left.radiusM, 50);
-        assert.equal(right.radiusM, 50);
+        const leftRadiusM = curveProfileRadiusM(left.profile);
+        const rightRadiusM = curveProfileRadiusM(right.profile);
+        assert.ok(Math.abs(left.radiusM - leftRadiusM) < 1e-9, `left radius ${left.radiusM} is its geometric value ${leftRadiusM}`);
+        assert.ok(Math.abs(right.radiusM - rightRadiusM) < 1e-9, `right radius ${right.radiusM} is its geometric value ${rightRadiusM}`);
+        assert.ok(Math.abs(result.geometry.segments[curveIndex].radiusM - leftRadiusM) < 1e-9, 'geometry reports the left geometric radius');
+        assert.ok(Math.abs(result.geometry.segments[curveIndex + 1].radiusM - rightRadiusM) < 1e-9, 'geometry reports the right geometric radius');
+        if (frac === 0.25) {
+            assert.ok(left.radiusM > 50.5, `25% left piece inside the entry spiral has radius ${left.radiusM}`);
+            assert.ok(Math.abs(right.radiusM - 50) < 1e-9, 'the 25% right piece still reaches R=50');
+        } else if (frac === 0.5) {
+            assert.ok(Math.abs(left.radiusM - 50) < 1e-9 && Math.abs(right.radiusM - 50) < 1e-9, 'the 50% pieces both reach R=50');
+        } else {
+            assert.ok(Math.abs(left.radiusM - 50) < 1e-9, 'the 75% left piece still reaches R=50');
+            assert.ok(right.radiusM > 50.5, `75% right piece inside the exit spiral has radius ${right.radiusM}`);
+        }
         assert.ok(Array.isArray(left.profile) && left.profile.length > 0, 'the left curve has a curvature profile');
         assert.ok(Array.isArray(right.profile) && right.profile.length > 0, 'the right curve has a curvature profile');
         assert.equal(buildTrackGeometry(result.line, rules.tram, 50).ok, true, `${Math.round(frac * 100)}% split builds`);
@@ -358,10 +374,14 @@ check('split a migrated curve at 25%, 50% and 75% at 50 km/h, including inside i
         assert.equal(onOld.ok, true);
         assert.ok(onOld.distanceM < 0.1, `${Math.round(frac * 100)}% node stays on the old path (${onOld.distanceM} m)`);
         assert.ok(Math.abs(onOld.chainageM - chainageM) < 0.5, 'the new node keeps the clicked chainage');
-        // Save and reload: normalisation keeps the profile and the line still builds.
-        const normalized = normalizeTrackLines([cloneJson(result.line)]);
+        // Save and reload: normalisation keeps the profile and fills its geometric radius.
+        const stale = cloneJson(result.line);
+        stale.segments[curveIndex].radiusM = 50;
+        const normalized = normalizeTrackLines([stale]);
         assert.equal(normalized.length, 1);
         assert.equal(normalized[0].segments[curveIndex].profile?.length > 0, true, 'normalisation keeps the profile');
+        assert.ok(Math.abs(normalized[0].segments[curveIndex].radiusM - leftRadiusM) < 1e-9,
+            'normalisation replaces an old shared radius with the geometric one');
         const rebuilt = buildTrackGeometry(normalized[0], rules.tram, 50);
         assert.equal(rebuilt.ok, true, 'the normalized split line builds');
         assert.ok(Math.abs(rebuilt.lengthM - before.lengthM) < 0.5);
@@ -410,6 +430,12 @@ check('split an already-split curve again inside a transition spiral at 50 km/h'
     const curveSegs = second.line.segments.filter(s => s.kind === 'curve');
     assert.equal(curveSegs.length, 3, 'three curve segments after two splits');
     assert.ok(curveSegs.every(s => Array.isArray(s.profile) && s.profile.length > 0), 'each curve piece has a profile');
+    assert.ok(curveSegs.every(s => Math.abs(s.radiusM - curveProfileRadiusM(s.profile)) < 1e-9),
+        'each curve piece stores its own geometric radius');
+    for (let i = 0; i < second.line.segments.length; i++) {
+        const seg = second.line.segments[i];
+        if (seg.kind === 'curve') assert.ok(Math.abs(second.geometry.segments[i].radiusM - seg.radiusM) < 1e-9);
+    }
 
     const built = second.geometry;
     assert.equal(built.ok, true, JSON.stringify(built.errors));
@@ -436,6 +462,234 @@ check('split an already-split curve again inside a transition spiral at 50 km/h'
     assert.ok(Math.abs(rebuilt.lengthM - original.lengthM) < 0.5);
     assert.equal(rebuilt.curveCapKmH, 35);
     return `25% then 75% (exit spiral) split; 3 tangent curves; length, path, cap 35 kept`;
+});
+
+check('split pieces above the huge radius limit become straights', () => {
+    const rules = defaultCurveRules();
+    const hugeM = MAX_CURVE_RADIUS_M + 100000;
+    const line = lineOfNodes([node(0, 0, 'a'), node(0, 600, 'b')], [curve('a', 'b', hugeM, 'left', 0, 'c')]);
+    const before = buildTrackGeometry(line, rules.tram, 50);
+    assert.equal(before.ok, true, JSON.stringify(before.errors));
+    const mid = pointAtChainage(line, rules.tram, before.lengthM / 2, 50);
+    assert.equal(mid.ok, true);
+    const result = insertNodeOnLine(line, 0, mid.lat, mid.lon, rules.tram, 50);
+    assert.equal(result.ok, true, result.reason);
+    assert.ok(result.line.segments.every(s => s.kind === 'straight'), 'both nearly straight pieces become straights');
+    assert.equal(result.geometry.curveCapKmH, null, 'straights have no curve speed cap');
+    assert.ok(Math.abs(result.geometry.lengthM - before.lengthM) < 0.01, 'the path length barely changes');
+    const splitNode = result.line.nodes[1];
+    const onOld = projectStopOnLine(line, rules.tram, splitNode.lat, splitNode.lon, 50);
+    assert.equal(onOld.ok, true);
+    assert.ok(onOld.distanceM < 0.01, `the split point stays on the old path (${onOld.distanceM} m)`);
+    return `R=${hugeM} m split; two straights; cap removed; path kept`;
+});
+
+check('custom mode route paths follow the drawn line, not OSRM', () => {
+    const rules = defaultCurveRules();
+    const line = convertCornerLineToSegments({
+        id: 'old50', name: 'Old 50 km/h tram', mode: 'tram',
+        corners: [corner(0, 0), corner(1200, 0, 50), corner(1200, 1200)]
+    }, rules.tram, 50);
+    const geometry = buildTrackGeometry(line, rules.tram, 50);
+    assert.equal(geometry.ok, true, JSON.stringify(geometry.errors));
+    const curveInfo = geometry.segments.find(s => s.kind === 'curve');
+    const chainages = [curveInfo.startChainageM, (curveInfo.startChainageM + curveInfo.endChainageM) / 2, curveInfo.endChainageM];
+    const ids = ['cs1', 'cs2', 'cs3'];
+    const stopDatabase = {};
+    const stopChainage = {};
+    chainages.forEach((chainageM, i) => {
+        const p = pointAtChainage(line, rules.tram, chainageM, 50);
+        assert.equal(p.ok, true);
+        stopDatabase[ids[i]] = { id: ids[i], name: ids[i], lat: p.lat, lon: p.lon, stopType: 'tram' };
+        stopChainage[ids[i]] = chainageM;
+    });
+    const fakeOsrm = [[LAT0 + 5, LON0 + 5], [LAT0 + 5.1, LON0 + 5.1]];
+    const saved = {
+        stopDatabase: state.stopDatabase, trackLines: state.trackLines, curveRules: state.curveRules,
+        segmentCache: state.segmentCache, segmentTimes: state.segmentTimes
+    };
+    try {
+        state.stopDatabase = stopDatabase;
+        state.trackLines = [line];
+        state.curveRules = { ...defaultCurveRules(), tram: rules.tram };
+        state.segmentCache = {
+            [`${ids[0]}||${ids[1]}`]: fakeOsrm,
+            [`${ids[1]}||${ids[2]}`]: fakeOsrm
+        };
+        state.segmentTimes = {};
+        const route = {
+            mode: 'tram', lineId: line.id, stopRefs: ids.map(id => ({ id, isEndStop: false })),
+            stopChainage, speedKmH: 50
+        };
+        const segments = getValidSegments(route.stopRefs, route);
+        assert.equal(segments.length, 2, `expected two route segments, got ${segments.length}`);
+        const halfSpan = (curveInfo.endChainageM - curveInfo.startChainageM) / 2;
+        for (const seg of segments) {
+            assert.ok(Math.abs(seg.dist * 1000 - halfSpan) < 1, `segment follows the curve (${seg.dist * 1000} vs ${halfSpan})`);
+            assert.ok(seg.path.length > 3, 'segment path is sampled along the curve');
+        }
+        const profile = buildRouteProfile(route);
+        assert.ok(Math.abs(profile.path.totalKm * 1000 - (curveInfo.endChainageM - curveInfo.startChainageM)) < 2,
+            `route profile length follows the curve (${profile.path.totalKm * 1000} m)`);
+        assert.ok(profile.path.points.length > 3, 'route profile path follows the curve');
+        assert.ok(profile.links.every(l => !l.straight), 'custom route links are not marked as straight');
+        const reverse = { ...route, stopRefs: ids.slice().reverse().map(id => ({ id, isEndStop: false })) };
+        const reverseSegments = getValidSegments(reverse.stopRefs, reverse);
+        assert.equal(reverseSegments.length, 2);
+        const reverseStart = stopDatabase[ids[2]];
+        assert.ok(Math.abs(reverseSegments[0].path[0][0] - reverseStart.lat) < 1e-6
+            && Math.abs(reverseSegments[0].path[0][1] - reverseStart.lon) < 1e-6,
+            'a reversed route follows the line backwards');
+        const noLineSegments = getValidSegments(route.stopRefs, { ...route, lineId: '' });
+        assert.equal(noLineSegments[0].path.length, 2, 'a custom route without a line uses a straight, not OSRM');
+    } finally {
+        Object.assign(state, saved);
+    }
+    return 'route segments, profile and reverse order follow the line; cached OSRM path ignored';
+});
+
+check('closed geometry: a line must loop back or connect both ends to another line', () => {
+    const conn = (lineId, at, chainageM = 0) => ({ lineId, at, chainageM });
+    const open = { id: 'open', name: 'Open line', mode: 'tram', nodes: [node(0, 0, 'o1'), node(100, 0, 'o2')], segments: [straight('o1', 'o2')] };
+    const openProblem = lineClosureProblems([open], ['open']);
+    assert.equal(openProblem.length, 1);
+    assert.deepEqual(openProblem[0].openEnds, ['start', 'end']);
+    assert.equal(lineClosureProblems([open], null).length, 1, 'all lines are checked when no seed is given');
+
+    const loop = { ...open, id: 'loop', name: 'Loop line', nodes: [node(0, 0, 'l1'), node(100, 0, 'l2'), node(0, 0.2, 'l3')] };
+    assert.equal(lineIsClosedLoop(loop), true, 'a 0.2 m return to start closes the loop');
+    assert.equal(lineClosureProblems([loop], ['loop']).length, 0);
+    const gap = { ...open, id: 'gap', name: 'Gap line', nodes: [node(0, 0, 'g1'), node(100, 0, 'g2'), node(0, 2, 'g3')] };
+    assert.equal(lineIsClosedLoop(gap), false, 'a 2 m gap is not closed');
+    assert.deepEqual(lineClosureProblems([gap], ['gap'])[0].openEnds, ['start', 'end']);
+
+    const lineA = {
+        id: 'A', name: 'Line A', mode: 'tram', segments: [straight('a1', 'a2')],
+        nodes: [
+            { ...node(0, 0, 'a1'), connection: conn('B', 'start') },
+            { ...node(100, 0, 'a2'), connection: conn('B', 'end') }
+        ]
+    };
+    const lineB = {
+        id: 'B', name: 'Line B', mode: 'tram', segments: [straight('b1', 'b2')],
+        nodes: [
+            { ...node(0, 0, 'b1'), connection: conn('A', 'start') },
+            { ...node(100, 0, 'b2'), connection: conn('A', 'end') }
+        ]
+    };
+    assert.equal(lineClosureProblems([lineA, lineB], ['A']).length, 0, 'two lines joined at both ends close the network');
+    const lineBBroken = { ...lineB, nodes: [lineB.nodes[0], { ...lineB.nodes[1] }] };
+    delete lineBBroken.nodes[1].connection;
+    const networkProblem = lineClosureProblems([lineA, lineBBroken], ['A']);
+    assert.equal(networkProblem.length, 1, 'the connected component includes the second line');
+    assert.equal(networkProblem[0].lineId, 'B');
+    assert.deepEqual(networkProblem[0].openEnds, ['end']);
+    assert.equal(lineClosureProblems([lineA, lineBBroken, open], ['A']).length, 1, 'unconnected open lines do not block this network');
+    assert.equal(lineClosureProblems([lineA, lineBBroken, open], null).length, 2, 'checking all lines finds the unrelated open line too');
+
+    const wrongMode = { ...open, id: 'C', name: 'Ferry line', mode: 'ferry', nodes: [
+        { ...node(0, 0, 'c1'), connection: conn('B', 'start') }, node(100, 0, 'c2')
+    ] };
+    assert.deepEqual(lineClosureProblems([lineA, lineB, wrongMode], ['C'])[0].openEnds, ['start', 'end'],
+        'a connection to another mode does not close an end');
+    const selfRef = { ...open, id: 'D', name: 'Self line', nodes: [
+        { ...node(0, 0, 'd1'), connection: conn('D', 'start') }, node(100, 0, 'd2')
+    ] };
+    assert.deepEqual(lineClosureProblems([selfRef], ['D'])[0].openEnds, ['start', 'end'],
+        'a self reference does not close an end');
+    return 'loops close within 0.5 m; connected lines need both ends; connected component checked';
+});
+
+check('adding a segment at the end keeps every earlier segment geometry unchanged', () => {
+    const rule = { ...defaultCurveRules().tram, transitionSeconds: 1 };
+    const oldLine = {
+        id: 'long', name: 'Long tram line', mode: 'tram',
+        corners: [
+            corner(0, 0), corner(1200, 0, 80), corner(1500, 700, 100),
+            corner(900, 1500, 90), corner(-200, 1700, 120), corner(-600, 2300)
+        ]
+    };
+    const line = convertCornerLineToSegments(oldLine, rule, 50);
+    const before = buildTrackGeometry(line, rule, 50);
+    assert.equal(before.ok, true, JSON.stringify(before.errors));
+    const last = line.nodes[line.nodes.length - 1];
+    const lastInfo = before.segments[before.segments.length - 1];
+    const h = { x: Math.cos(lastInfo.endHeadingRad), y: Math.sin(lastInfo.endHeadingRad) };
+    const nextNode = {
+        id: 'end2',
+        lat: last.lat + (h.y * 400) / M_PER_LAT,
+        lon: last.lon + (h.x * 400) / M_PER_LON
+    };
+    const extended = {
+        ...line,
+        nodes: line.nodes.concat([nextNode]),
+        segments: line.segments.concat([straight(last.id, nextNode.id, 's_end')])
+    };
+    const after = buildTrackGeometry(extended, rule, 50);
+    assert.equal(after.ok, true, JSON.stringify(after.errors));
+    for (let i = 0; i < line.segments.length; i++) {
+        const a = before.segments[i];
+        const b = after.segments[i];
+        assert.ok(Math.abs(a.lengthM - b.lengthM) < 1e-9, `segment ${i + 1} keeps its length`);
+        assert.ok(Math.abs(a.startHeadingRad - b.startHeadingRad) < 1e-9, `segment ${i + 1} keeps its start heading`);
+        assert.ok(Math.abs(a.endHeadingRad - b.endHeadingRad) < 1e-9, `segment ${i + 1} keeps its end heading`);
+        assert.equal(a.startChainageM, b.startChainageM, `segment ${i + 1} keeps its chainage`);
+    }
+    for (let i = 0; i < line.nodes.length; i++) {
+        assert.equal(line.nodes[i].lat, extended.nodes[i].lat);
+        assert.equal(line.nodes[i].lon, extended.nodes[i].lon);
+    }
+    for (let i = 0; i < before.polyline.length; i++) {
+        const p = before.polyline[i];
+        const q = after.polyline[i];
+        assert.ok(Math.abs(p[0] - q[0]) < 1e-12 && Math.abs(p[1] - q[1]) < 1e-12, `path point ${i} stays the same`);
+    }
+    const newStraight = after.segments[after.segments.length - 1];
+    assert.ok(Math.abs(newStraight.startHeadingRad - lastInfo.endHeadingRad) < 1e-9,
+        'the new straight starts along the previous end heading');
+
+    // A curved new segment uses the previous end heading for its start tangent. All existing
+    // geometry, including the previous segment, must stay exactly the same.
+    const spiralM = defaultSpiralM(rule, 50);
+    const targetM = { x: h.x * 300 - h.y * 150, y: h.y * 300 + h.x * 150 };
+    const solved = solveCurveRadiusForTangentPoint({ x: 0, y: 0 }, lastInfo.endHeadingRad, targetM, spiralM);
+    assert.equal(solved.ok, true, solved.reason);
+    const curveNode = {
+        id: 'end3',
+        lat: last.lat + targetM.y / M_PER_LAT,
+        lon: last.lon + targetM.x / M_PER_LON
+    };
+    const curved = {
+        ...line,
+        nodes: line.nodes.concat([curveNode]),
+        segments: line.segments.concat([
+            curve(last.id, curveNode.id, solved.radiusM, solved.turn, spiralM, 's_curve_end')
+        ])
+    };
+    const withCurve = buildTrackGeometry(curved, rule, 50);
+    assert.equal(withCurve.ok, true, JSON.stringify(withCurve.errors));
+    for (let i = 0; i < line.segments.length; i++) {
+        const a = before.segments[i];
+        const b = withCurve.segments[i];
+        assert.ok(Math.abs(a.lengthM - b.lengthM) < 1e-9, `curved append keeps segment ${i + 1} length`);
+        assert.ok(Math.abs(a.startHeadingRad - b.startHeadingRad) < 1e-9, `curved append keeps segment ${i + 1} start heading`);
+        assert.ok(Math.abs(a.endHeadingRad - b.endHeadingRad) < 1e-9, `curved append keeps segment ${i + 1} end heading`);
+    }
+    for (let i = 0; i < before.polyline.length; i++) {
+        const p = before.polyline[i];
+        const q = withCurve.polyline[i];
+        assert.ok(Math.abs(p[0] - q[0]) < 1e-12 && Math.abs(p[1] - q[1]) < 1e-12,
+            `curved append keeps path point ${i}`);
+    }
+    const newCurve = withCurve.segments[withCurve.segments.length - 1];
+    assert.ok(Math.abs(newCurve.startHeadingRad - lastInfo.endHeadingRad) < 1e-9,
+        'the new curve starts smoothly from the previous end heading');
+    const joint = Math.atan2(
+        Math.sin(lastInfo.endHeadingRad - newCurve.startHeadingRad),
+        Math.cos(lastInfo.endHeadingRad - newCurve.startHeadingRad)
+    );
+    assert.ok(Math.abs(joint) < 0.002, `the new curve joint is smooth (${joint} rad)`);
+    return 'straight and curve appends connect smoothly; all earlier segments stay identical';
 });
 
 check('schema v36: old corner lines migrate to explicit nodes and segments, absent stays absent', () => {

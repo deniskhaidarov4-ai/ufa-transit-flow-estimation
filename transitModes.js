@@ -46,6 +46,11 @@ export function modeGeometryGroup(value) {
     return MODE_GEOMETRY_GROUP[normalizeMode(value)];
 }
 
+// Tram, railroad, subway and ferry use drawn lines, not OSRM road geometry.
+export function isCustomGeometryMode(value) {
+    return modeGeometryGroup(value) === 'line';
+}
+
 // The stop kind a new stop gets on a route of this mode. Bus and trolleybus share road
 // stops (kind 'bus'). A rail or water route gives a stop of its own mode. A missing mode
 // becomes bus, so an orphan stop stays a bus stop.
