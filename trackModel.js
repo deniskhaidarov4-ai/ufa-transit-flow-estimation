@@ -127,6 +127,15 @@ export function newTrackLineId() {
     return `line_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
+function normalizeConnection(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const lineId = typeof raw.lineId === 'string' ? raw.lineId.trim() : '';
+    const at = raw.at === 'start' || raw.at === 'end' || raw.at === 'interior' ? raw.at : null;
+    const chainageM = Number(raw.chainageM);
+    if (!lineId || !at || !Number.isFinite(chainageM) || chainageM < 0) return null;
+    return { lineId, at, chainageM };
+}
+
 export function normalizeTrackLines(raw) {
     if (!Array.isArray(raw)) return [];
     const out = [];
@@ -142,7 +151,10 @@ export function normalizeTrackLines(raw) {
             const lon = Number(c.lon);
             if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
             const radiusM = mode === 'ferry' ? null : finitePositive(c.radiusM);
-            corners.push({ lat, lon, radiusM });
+            const corner = { lat, lon, radiusM };
+            const connection = normalizeConnection(c.connection);
+            if (connection) corner.connection = connection;
+            corners.push(corner);
         }
         if (corners.length < 2) continue;
         let id = typeof item.id === 'string' && item.id.trim() ? item.id.trim() : newTrackLineId();
@@ -150,6 +162,17 @@ export function normalizeTrackLines(raw) {
         usedIds.add(id);
         const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : defaultTrackLineName(mode, out);
         out.push({ id, name, mode, corners });
+    }
+    // A connection is valid only when it points to another existing line of the same mode.
+    // Broken references are dropped; the stored coordinate stays where it was.
+    const byId = new Map(out.map(line => [line.id, line]));
+    for (const line of out) {
+        for (const corner of line.corners) {
+            const connection = corner.connection;
+            if (!connection) continue;
+            const target = connection.lineId === line.id ? null : byId.get(connection.lineId);
+            if (!target || target.mode !== line.mode) delete corner.connection;
+        }
     }
     return out;
 }

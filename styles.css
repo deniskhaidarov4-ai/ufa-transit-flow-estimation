@@ -303,6 +303,10 @@ select { flex-grow: 1; padding: 8px; border-radius: 6px; border: 1px solid #ced4
 .te-corner-table th { position: sticky; top: 0; background: #f8f9fa; color: #495057; font-size: 10px; text-transform: uppercase; text-align: left; padding: 5px 4px; border-bottom: 1px solid #dee2e6; z-index: 1; }
 .te-corner-table td { padding: 4px 3px; border-bottom: 1px solid #f1f3f5; vertical-align: middle; }
 .te-corner-table tr.selected td { background: #fff8db; }
+.te-corner-table tr.te-corner-ghost { opacity: 0.4; background: #e7f1ff; }
+.te-drag-handle { display: inline-block; width: 12px; margin-right: 3px; color: #adb5bd; cursor: grab; user-select: none; }
+.te-drag-handle:active { cursor: grabbing; }
+.te-drag-spacer { display: inline-block; width: 12px; margin-right: 3px; }
 .te-corner-table input { width: 100%; padding: 4px 5px; font-size: 12px; border-radius: 4px; }
 .te-rules-details { border: 1px solid #dee2e6; border-radius: 6px; background: #fff; font-size: 12px; }
 .te-rules-details > summary { cursor: pointer; padding: 6px 8px; font-weight: 700; color: #495057; background: #f8f9fa; border-radius: 5px; }

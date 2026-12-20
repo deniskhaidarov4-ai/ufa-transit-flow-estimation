@@ -11,7 +11,7 @@ import {
     defaultCurveRules, normalizeCurveRules, validateCurveRule, normalizeTrackLines,
     TRACK_MODES, RULE_MODES
 } from '../../trackModel.js';
-import { buildTrackGeometry, routeCurveCapKmH, projectStopOnLine, pointAtChainage } from '../../trackCurves.js';
+import { buildTrackGeometry, routeCurveCapKmH, projectStopOnLine, pointAtChainage, solveCornerCurveOptions, validateDependentLines } from '../../trackCurves.js';
 import { segmentMinutes, setSegmentTime, normalizeSegmentTimes, segmentKey } from '../../segmentTimes.js';
 
 let passed = 0, failed = 0;
@@ -125,6 +125,84 @@ check('live checks: minimum radius and overlapping arcs are refused, never fixed
     assert.equal(cross.ok, false);
     assert.ok(cross.errors.some(e => e.code === 'self-cross' || e.code === 'arc-overlap'), JSON.stringify(cross.errors));
     return 'radius-too-small, arc-overlap, radius-missing and self-cross refused';
+});
+
+check('blueprint curve solver: straight first two vertices, then one or two curve options for a turn', () => {
+    const rule = defaultCurveRules().tram;
+    const straight = solveCornerCurveOptions(lineOf(corner(0, 0), corner(500, 0), corner(1000, 0)), rule, 50);
+    assert.equal(straight.length, 0, 'three collinear vertices need no curve');
+    const line = lineOf(corner(0, 0), corner(1200, 0), corner(1200, 1200));
+    const options = solveCornerCurveOptions(line, rule, 50);
+    assert.ok(options.length >= 1 && options.length <= 2, `expected one or two options, got ${options.length}`);
+    assert.equal(options[0].radiusM, rule.minRadiusM, 'the tight option uses the mode minimum radius');
+    assert.ok(options.every(o => o.radiusM >= rule.minRadiusM), 'every option obeys the minimum radius');
+    assert.ok(options.every(o => o.polyline.length >= 2), 'every option carries a drawable trial polyline');
+    assert.ok(options[0].arc && options[0].arc.cornerIndex === 1, 'the new turn is the solved corner');
+    if (options.length === 2) {
+        assert.ok(options[1].radiusM > options[0].radiusM, 'the second option is the larger-radius curve');
+        assert.notEqual(JSON.stringify(options[1].polyline), JSON.stringify(options[0].polyline), 'the two options are different curves');
+    }
+    const tight = lineOf(corner(0, 0), corner(100, 0), corner(100, 100));
+    assert.ok(solveCornerCurveOptions(tight, defaultCurveRules().railroad, 50).length === 0,
+        'a turn too small for the mode minimum offers no curve');
+    return `${options.length} option(s): ${options.map(o => 'R=' + o.radiusM).join(', ')}; straight turn has none`;
+});
+
+check('track line connections: stored references survive normalisation and broken links are dropped', () => {
+    const lines = normalizeTrackLines([
+        { id: 'host', name: 'Host', mode: 'tram', corners: [{ lat: 54.70, lon: 55.90 }, { lat: 54.71, lon: 55.90 }] },
+        { id: 'dep', name: 'Dep', mode: 'tram', corners: [
+            { lat: 54.70, lon: 55.90, connection: { lineId: 'host', at: 'start', chainageM: 0 } },
+            { lat: 54.72, lon: 55.91, connection: { lineId: 'missing', at: 'end', chainageM: 10 } }
+        ] },
+        { id: 'self', name: 'Self', mode: 'tram', corners: [
+            { lat: 54.70, lon: 55.90, connection: { lineId: 'self', at: 'start', chainageM: 0 } },
+            { lat: 54.72, lon: 55.91 }
+        ] },
+        { id: 'ferry', name: 'Ferry', mode: 'ferry', corners: [
+            { lat: 54.70, lon: 55.90, connection: { lineId: 'host', at: 'start', chainageM: 0 } },
+            { lat: 54.72, lon: 55.91 }
+        ] }
+    ]);
+    const host = lines.find(l => l.id === 'host');
+    const dep = lines.find(l => l.id === 'dep');
+    assert.ok(!('connection' in host.corners[0]), 'a plain corner gains no connection key');
+    assert.deepEqual(dep.corners[0].connection, { lineId: 'host', at: 'start', chainageM: 0 },
+        'a valid same-mode connection survives normalisation');
+    assert.ok(!('connection' in dep.corners[1]), 'a connection to a missing line is dropped');
+    assert.ok(!('connection' in lines.find(l => l.id === 'self').corners[0]), 'a self connection is dropped');
+    assert.ok(!('connection' in lines.find(l => l.id === 'ferry').corners[0]),
+        'a connection to a line of another mode is dropped');
+    const twice = JSON.stringify(normalizeTrackLines(lines));
+    assert.equal(twice, JSON.stringify(lines), 'a second normalisation pass changes nothing');
+    return 'connection reference kept; missing/self/wrong-mode dropped; idempotent';
+});
+
+check('track line connections: a host move that breaks a dependent line is rejected', () => {
+    const rule = defaultCurveRules().tram;
+    const host = { id: 'host', name: 'Host', mode: 'tram', corners: [corner(0, 0), corner(0, 200)] };
+    const connection = { lineId: 'host', at: 'start', chainageM: 0 };
+    const dep = { id: 'dep', name: 'Dep', mode: 'tram', corners: [
+        { ...corner(0, 0), connection },
+        corner(100, 0, 25),
+        corner(100, 100)
+    ] };
+    const lines = [host, dep];
+    assert.equal(buildTrackGeometry(dep, rule, 20).ok, true, 'the dependent line starts valid');
+    assert.deepEqual(validateDependentLines(host, lines, rule, 20), [], 'a valid host line reports no problems');
+    // Move the host start 95 m east. The dependent first leg shrinks to 5 m, too short for R=25.
+    host.corners[0] = corner(95, 0);
+    dep.corners[0] = { ...corner(95, 0), connection };
+    assert.equal(buildTrackGeometry(host, rule, 20).ok, true, 'the host line itself stays valid');
+    const problems = validateDependentLines(host, lines, rule, 20);
+    assert.equal(problems.length, 1, 'the broken dependent line is reported');
+    assert.equal(problems[0].lineId, 'dep', 'the report names the dependent line');
+    assert.ok(problems[0].errors.some(e => e.code === 'arc-overlap'),
+        'the short leg is reported as an arc-overlap; got ' + JSON.stringify(problems[0].errors));
+    dep.corners[1].radiusM = 10;
+    const small = validateDependentLines(host, lines, rule, 20);
+    assert.ok(small[0].errors.some(e => e.code === 'radius-too-small'), 'a radius below the minimum is caught too');
+    return 'arc-overlap and minimum radius reject the host save';
 });
 
 check('schema v34: curve rules are seeded and lines are stored only when present', () => {
