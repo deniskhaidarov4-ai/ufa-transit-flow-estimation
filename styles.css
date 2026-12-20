@@ -292,6 +292,24 @@ select { flex-grow: 1; padding: 8px; border-radius: 6px; border: 1px solid #ced4
    lets map clicks, drags and zoom through; only the panel itself takes pointer events. */
 #trackEditorModal.modal-overlay { background: transparent; pointer-events: none; align-items: flex-start; justify-content: flex-end; padding: 12px; box-sizing: border-box; }
 #trackEditorModal .modal-content { box-shadow: 0 4px 20px rgba(0,0,0,0.25); border: 1px solid #dee2e6; box-sizing: border-box; }
+#trackEditorModal .modal-content.te-panel { pointer-events: auto; width: 440px; max-width: calc(100vw - 24px); max-height: calc(100vh - 24px); overflow-y: auto; gap: 10px; padding: 16px; }
+.te-map-tools { display: flex; flex-direction: column; gap: 6px; }
+.te-place-toggle { display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 600; background: #f8f9fa; border: 1px solid #dee2e6; border-radius: 6px; padding: 7px 9px; cursor: pointer; }
+.te-place-toggle input { width: auto; padding: 0; margin: 0; }
+.te-corner-box { border: 1px solid #dee2e6; border-radius: 6px; overflow: hidden; background: #fff; }
+.te-section-title { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: #495057; background: #f8f9fa; padding: 5px 8px; border-bottom: 1px solid #dee2e6; }
+.te-corner-scroll { max-height: 240px; overflow: auto; }
+.te-corner-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.te-corner-table th { position: sticky; top: 0; background: #f8f9fa; color: #495057; font-size: 10px; text-transform: uppercase; text-align: left; padding: 5px 4px; border-bottom: 1px solid #dee2e6; z-index: 1; }
+.te-corner-table td { padding: 4px 3px; border-bottom: 1px solid #f1f3f5; vertical-align: middle; }
+.te-corner-table tr.selected td { background: #fff8db; }
+.te-corner-table input { width: 100%; padding: 4px 5px; font-size: 12px; border-radius: 4px; }
+.te-rules-details { border: 1px solid #dee2e6; border-radius: 6px; background: #fff; font-size: 12px; }
+.te-rules-details > summary { cursor: pointer; padding: 6px 8px; font-weight: 700; color: #495057; background: #f8f9fa; border-radius: 5px; }
+.te-rules-details[open] > summary { border-bottom: 1px solid #dee2e6; border-radius: 5px 5px 0 0; }
+.te-rules-body { padding: 8px; }
+.te-line-confirm { font-size: 12.5px; line-height: 1.4; }
+.te-corner-icon span { display: block; width: 20px; height: 20px; border-radius: 50%; border: 2px solid #fff; color: #fff; font: 700 11px/16px sans-serif; text-align: center; box-sizing: border-box; box-shadow: 0 1px 3px rgba(0,0,0,.4); }
 .modal-content { background: white; padding: 20px; border-radius: 8px; box-shadow: 0 4px 15px rgba(0,0,0,0.2); width: 320px; display: flex; flex-direction: column; gap: 15px; }
 .modal-content h3 { margin: 0; font-size: 18px; }
 .modal-content select, .modal-content input { width: 100%; padding: 10px; border-radius: 6px; border: 1px solid #ced4da; box-sizing: border-box; }

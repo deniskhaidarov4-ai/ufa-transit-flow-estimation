@@ -13,7 +13,7 @@ import { queueHistoryAction } from './firebase.js';
 import { syncStopWithLine } from './trackCurves.js';
 import { routeDesignSpeedKmH } from './trackModel.js';
 import { stopTypeForMode } from './transitModes.js';
-import { getGeometryEditorMode } from './trackEditor.js';
+import { handleGeometryEditorMapClick } from './trackEditor.js';
 
 function nearExistingStop(lat, lon) {
     for (let id in state.stopDatabase) {
@@ -70,15 +70,17 @@ map.on('click', async (e) => {
         return;
     }
 
-    // The open geometry editor is a separate placement level, above the Add/Move/Inspect toggles.
-    // A click places an orphan stop of the editor's mode, even when an active route exists.
-    const geometryMode = getGeometryEditorMode();
-    if (geometryMode) {
+    // The open geometry editor is a separate level above the Add/Move/Inspect toggles. By default
+    // a click adds a corner to the line. Only when its stop toggle is on does a click place an
+    // orphan stop of the editor's mode, even when an active route exists.
+    const geometryClick = handleGeometryEditorMapClick(e.latlng);
+    if (geometryClick && geometryClick.action !== 'stop') return;
+    if (geometryClick) {
         if (!state.isFirebaseReady) return;
         if (!window.canEditWorkspace()) return;
         const lat = e.latlng.lat; const lon = e.latlng.lng;
         if (nearExistingStop(lat, lon)) return;
-        const newId = createStopRecord(lat, lon, { stopType: geometryMode });
+        const newId = createStopRecord(lat, lon, { stopType: geometryClick.mode });
         window.saveState?.();
         drawAllRoutes();
         if (window.updateRetryButton) window.updateRetryButton();

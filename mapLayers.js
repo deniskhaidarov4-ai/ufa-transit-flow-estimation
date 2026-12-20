@@ -616,7 +616,7 @@ function drawDemandZoneLayer(layerType) {
 }
 
 const busSvg = `<svg viewBox="0 0 24 24" width="24" height="24" fill="#0d6efd" stroke="#ffffff" stroke-width="1.5" stroke-linejoin="round"><path d="M4 16c0 .88.39 1.67 1 2.22V20c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1h8v1c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1.78c.61-.55 1-1.34 1-2.22V6c0-3.5-3.58-4-8-4s-8 .5-8 4v10zm3.5 1c-.83 0-1.5-.67-1.5-1.5S6.67 14 7.5 14s1.5.67 1.5 1.5S8.33 17 7.5 17zm9 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm1.5-6H6V6h12v5z"/></svg>`;
-const tramSvg = `<svg viewBox="0 0 24 24" width="24" height="24" fill="#0d6efd" stroke="#ffffff" stroke-width="1.5" stroke-linejoin="round"><path d="M19 16.94V8.5c0-2.79-2.61-3.4-6.01-3.49l.76-1.51H17V2H7v1.5h4.75l-.76 1.52C7.86 5.11 5 5.73 5 8.5v8.44c0 1.45 1.19 2.66 2.59 2.97L6 21.5v.5h2.23l2-2H14l2 2h2v-.5L16.5 20h-.08c1.4-.31 2.58-1.52 2.58-2.97zm-7-3.94c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm-4.5-6h9v4h-9v-4zm-1.5 9.88c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm9 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5z"/></svg>`;
+const tramSvg = `<svg viewBox="0 0 24 24" width="24" height="24" fill="#dc3545" stroke="#ffffff" stroke-width="1.5" stroke-linejoin="round"><path d="M19 16.94V8.5c0-2.79-2.61-3.4-6.01-3.49l.76-1.51H17V2H7v1.5h4.75l-.76 1.52C7.86 5.11 5 5.73 5 8.5v8.44c0 1.45 1.19 2.66 2.59 2.97L6 21.5v.5h2.23l2-2H14l2 2h2v-.5L16.5 20h-.08c1.4-.31 2.58-1.52 2.58-2.97zm-7-3.94c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm-4.5-6h9v4h-9v-4zm-1.5 9.88c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm9 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5z"/></svg>`;
 
 const busIcon = L.divIcon({ className: 'custom-stop-icon', html: busSvg, iconSize: [24, 24], iconAnchor: [12, 24], popupAnchor: [0, -24] });
 const tramIcon = L.divIcon({ className: 'custom-stop-icon', html: tramSvg, iconSize: [24, 24], iconAnchor: [12, 24], popupAnchor: [0, -24] });
@@ -668,7 +668,7 @@ const StopGlyphMarker = L.CircleMarker.extend({
         }
         ctx.beginPath();
         ctx.arc(p.x, p.y, 7, 0, Math.PI * 2);
-        ctx.fillStyle = '#0d6efd';
+        ctx.fillStyle = this.options.color || '#0d6efd';
         ctx.fill();
         ctx.lineWidth = 2;
         ctx.strokeStyle = '#ffffff';
@@ -958,7 +958,10 @@ export function drawAllRoutes() {
     const shouldRenderMarkers = state.inventoryMode || !!state.activeRouteName;
     // Move Stop mode needs a DOM marker with a drag handler. The canvas bulk path has no
     // dragging, so in this mode every visible stop is drawn as a normal, draggable marker.
-    const moveStopMode = getInteractionMode() === 'moveStop';
+    // The geometry editor is a separate level above the main interaction mode toggles.
+    const moveStopMode = state._geometryEditorOpen
+        ? !!state._geometryEditorMoveStops
+        : getInteractionMode() === 'moveStop';
     const bulkInventory = state.inventoryMode && !moveStopMode && Object.keys(state.stopDatabase).length > CANVAS_MARKER_LIMIT;
     if (shouldRenderMarkers) {
         const activeRefs = (state.activeOperatorName && state.activeRouteName)
@@ -1013,9 +1016,11 @@ export function drawAllRoutes() {
                     // element per stop. Not draggable (route stops keep their draggable icons),
                     // but it opens the same popup with the same actions and looks like a stop,
                     // not like a waypoint (owner, 2026-02-20).
-                    const glyph = s.stopType === 'tram' ? stopGlyphs.tram : stopGlyphs.bus;
+                    const isTram = s.stopType === 'tram';
+                    const glyph = isTram ? stopGlyphs.tram : stopGlyphs.bus;
                     marker = new StopGlyphMarker([s.lat, s.lon], {
-                        radius: 12, renderer: inventoryRenderer, glyph
+                        radius: 12, renderer: inventoryRenderer, glyph,
+                        color: isTram ? '#dc3545' : '#0d6efd'
                     }).addTo(inventoryMarkerLayer);
                 }
                 else { const icon = s.stopType === "tram" ? tramIcon : busIcon; marker = L.marker([s.lat, s.lon], { icon: icon }).addTo(globalMarkerLayer); }
@@ -1027,7 +1032,7 @@ export function drawAllRoutes() {
                 // leaving the mode cannot leave a half-wired marker behind.
                 if (canEditGlobally) {
                     if (marker.dragging) {
-                        if (getInteractionMode() === 'moveStop') marker.dragging.enable();
+                        if (moveStopMode) marker.dragging.enable();
                         else marker.dragging.disable();
                     }
                     marker.on('dragend', function(e) {

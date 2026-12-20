@@ -1,15 +1,20 @@
-// trackEditor.js — the custom track editor modal.
+// trackEditor.js — the custom track editor panel.
 //
-// Opens from the route line picker in Route Settings. The planner clicks corners in the sketch
-// canvas, gives each interior corner a radius and edits the mode's curve rules. The preview is
-// built by trackCurves.buildTrackGeometry() on every change: straights between corners, circular
-// arcs with the planner's radii, and transition curves when the rule has transitionSeconds > 0.
-// Live checks show the minimum-radius, arc-overlap and self-cross errors. The editor never
-// shrinks a radius by itself; a refused shape cannot be saved.
+// Opens from the sidebar. The planner clicks the main map to add corners by default, edits each
+// interior corner's radius in the corner list, and can unfold the mode's curve rules. The map
+// preview is built by trackCurves.buildTrackGeometry() on every change: straights between corners,
+// circular arcs with the planner's radii, and transition curves when the rule has
+// transitionSeconds > 0. Live checks show the minimum-radius, arc-overlap and self-cross errors.
+// The editor never shrinks a radius by itself; a refused shape cannot be saved.
+//
+// Add Stop and Move Stop toggles in the panel switch map clicks from adding corners to placing
+// orphan stops of the editor's mode or dragging stops. Other lines of the same mode show
+// transparent on the map; a click asks for confirmation before selecting one for editing.
 //
 // Ferry is schematic: there are no radius fields and no rules.
 import { state } from './state.js';
 import { saveState } from './firebase.js';
+import { map } from './leaflet.js';
 import { normalizeMode, modeLabel } from './transitModes.js';
 import {
     TRACK_MODES, RULE_MODES, validateCurveRule, normalizeCurveRules,
@@ -17,12 +22,11 @@ import {
 } from './trackModel.js';
 import { buildTrackGeometry, pointAtChainage, projectStopOnLine } from './trackCurves.js';
 
-const VIEW_W = 760;
-const VIEW_H = 300;
-const DEFAULT_CENTER = { lat: 54.7388, lon: 55.9721, spanLat: 0.035, spanLon: 0.07 };
+const MODE_COLORS = { tram: '#dc3545', railroad: '#6f42c1', subway: '#0d6efd', ferry: '#0ca678' };
+const PREVIEW_PANE = 'tePreviewPane';
 
-// State the Route Settings dialog can set to remember the line it wants selected after a save.
 let editor = null;
+let previewLayer = null;
 
 function clone(value) {
     return JSON.parse(JSON.stringify(value));
@@ -46,40 +50,35 @@ function defaultSpeed(mode) {
     return Number.isFinite(fallback) && fallback > 0 ? fallback : 20;
 }
 
-function boundsFor(corners) {
-    if (!corners.length) {
-        return {
-            minLat: DEFAULT_CENTER.lat - DEFAULT_CENTER.spanLat / 2,
-            maxLat: DEFAULT_CENTER.lat + DEFAULT_CENTER.spanLat / 2,
-            minLon: DEFAULT_CENTER.lon - DEFAULT_CENTER.spanLon / 2,
-            maxLon: DEFAULT_CENTER.lon + DEFAULT_CENTER.spanLon / 2
-        };
-    }
-    const lats = corners.map(c => Number(c.lat));
-    const lons = corners.map(c => Number(c.lon));
-    let minLat = Math.min(...lats), maxLat = Math.max(...lats);
-    let minLon = Math.min(...lons), maxLon = Math.max(...lons);
-    let spanLat = Math.max(maxLat - minLat, 0.01);
-    let spanLon = Math.max(maxLon - minLon, 0.02);
-    if (corners.length === 1) {
-        minLat -= spanLat * 0.5; maxLat += spanLat * 0.5;
-        minLon -= spanLon * 0.5; maxLon += spanLon * 0.5;
-    }
-    const padLat = spanLat * 0.18, padLon = spanLon * 0.18;
-    minLat -= padLat; maxLat += padLat; minLon -= padLon; maxLon += padLon;
-    return { minLat, maxLat, minLon, maxLon };
+function modeColor(mode) {
+    return MODE_COLORS[normalizeMode(mode)] || '#0d6efd';
 }
 
-function toSvg(lat, lon, b) {
-    const x = ((Number(lon) - b.minLon) / (b.maxLon - b.minLon)) * VIEW_W;
-    const y = VIEW_H - ((Number(lat) - b.minLat) / (b.maxLat - b.minLat)) * VIEW_H;
-    return { x, y };
+function ensurePreviewLayer() {
+    if (!map.getPane(PREVIEW_PANE)) {
+        const pane = map.createPane(PREVIEW_PANE);
+        pane.style.zIndex = '450';
+    }
+    if (!previewLayer) previewLayer = L.layerGroup().addTo(map);
+    return previewLayer;
 }
 
-function fromSvg(x, y, b) {
-    const lon = b.minLon + (x / VIEW_W) * (b.maxLon - b.minLon);
-    const lat = b.minLat + ((VIEW_H - y) / VIEW_H) * (b.maxLat - b.minLat);
-    return { lat, lon };
+function refreshMapMarkers() {
+    if (typeof window.drawAllRoutes === 'function') {
+        window.drawAllRoutes();
+        return;
+    }
+    import('./mapLayers.js').then(m => {
+        try { m.drawAllRoutes && m.drawAllRoutes(); } catch (_) {}
+    }).catch(() => {});
+}
+
+function syncEditorToolCheckboxes() {
+    const add = document.getElementById('te_place_stops');
+    const move = document.getElementById('te_move_stops');
+    if (add) add.checked = !!(editor && editor.placeStops);
+    if (move) move.checked = !!(editor && editor.moveStops);
+    state._geometryEditorMoveStops = !!(editor && editor.moveStops);
 }
 
 function esc(text) {
@@ -94,27 +93,27 @@ function ensureModal() {
         modal.id = 'trackEditorModal';
         modal.className = 'modal-overlay';
         modal.innerHTML = `
-            <div class="modal-content" style="max-width: 680px; width: 680px; max-height: calc(100vh - 24px); overflow-y: auto; pointer-events: auto;">
+            <div class="modal-content te-panel">
               <h3 id="te_title">Geometry editor</h3>
-              <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
-                <div style="flex:1 1 160px;"><label style="font-size:11px; font-weight:bold; display:block;">Mode</label><select id="te_mode" style="width:100%;"></select></div>
-                <div style="flex:1 1 220px;"><label style="font-size:11px; font-weight:bold; display:block;">Line</label><select id="te_line" style="width:100%;"></select></div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <div style="flex:1 1 140px;"><label style="font-size:11px; font-weight:bold; display:block;">Mode</label><select id="te_mode" style="width:100%;"></select></div>
+                <div style="flex:1 1 200px;"><label style="font-size:11px; font-weight:bold; display:block;">Line</label><select id="te_line" style="width:100%;"></select></div>
               </div>
-              <div class="hint small" id="te_mode_label" style="margin-bottom: 6px;"></div>
-              <div id="te_view" style="position: relative; border: 1px solid #dee2e6; border-radius: 6px; height: 300px; background: #f8f9fa; overflow: hidden; cursor: crosshair;">
-                <svg id="te_svg" width="100%" height="100%" viewBox="0 0 ${VIEW_W} ${VIEW_H}" preserveAspectRatio="xMidYMid meet" style="display:block;"></svg>
-                <div id="te_empty" class="hint small" style="position:absolute; left:12px; bottom:10px; background:rgba(255,255,255,.85); padding:3px 8px; border-radius:4px;">Click the canvas to add corners. Click near an existing corner to select it.</div>
+              <div class="hint small" id="te_mode_label"></div>
+              <div class="te-map-tools">
+                <label class="te-place-toggle"><input type="checkbox" id="te_place_stops"><span id="te_place_stops_label">Click map to place stops</span></label>
+                <label class="te-place-toggle"><input type="checkbox" id="te_move_stops"><span>Drag stops to move them</span></label>
               </div>
-              <div style="display:flex; gap:8px; align-items:flex-end; margin-top:8px; flex-wrap:wrap;">
-                <div style="flex:1 1 180px;"><label style="font-size:11px; font-weight:bold; display:block;">Line name</label><input id="te_name" type="text" style="width:100%;"></div>
-                <div style="flex:0 0 130px;"><label style="font-size:11px; font-weight:bold; display:block;">Design speed (km/h)</label><input id="te_speed" type="number" min="1" max="250" step="1" style="width:100%;"></div>
-                <button id="te_add_corner" class="cancel-btn" type="button">Add corner</button>
+              <div class="hint small" id="te_map_hint">Click the map to add a corner. Click a corner number to select it.</div>
+              <div style="display:flex; gap:8px; align-items:flex-end; flex-wrap:wrap;">
+                <div style="flex:1 1 170px;"><label style="font-size:11px; font-weight:bold; display:block;">Line name</label><input id="te_name" type="text" style="width:100%;"></div>
+                <div style="flex:0 0 120px;"><label style="font-size:11px; font-weight:bold; display:block;">Design speed (km/h)</label><input id="te_speed" type="number" min="1" max="250" step="1" style="width:100%;"></div>
                 <button id="te_remove_corner" class="cancel-btn" type="button">Remove last</button>
               </div>
-              <div id="te_corner_table" style="margin-top:8px; max-height:130px; overflow:auto;"></div>
-              <div id="te_rules" style="margin-top:8px;"></div>
-              <div id="te_status" style="margin-top:8px; font-size:12px; white-space:pre-line;"></div>
-              <div id="te_summary" style="margin-top:4px; font-size:12px; color:#495057;"></div>
+              <div id="te_corner_table"></div>
+              <div id="te_rules"></div>
+              <div id="te_status" style="font-size:12px; white-space:pre-line;"></div>
+              <div id="te_summary" style="font-size:12px; color:#495057;"></div>
               <div class="modal-actions">
                 <button id="te_cancel" class="cancel-btn" type="button">Cancel</button>
                 <button id="te_save" class="confirm-btn" type="button">Save line</button>
@@ -136,37 +135,105 @@ function geometryNow() {
     return buildTrackGeometry(line, rule, editor.speedKmH);
 }
 
-function refreshPreview() {
-    const modal = document.getElementById('trackEditorModal');
-    if (!modal || !editor) return;
-    const svg = document.getElementById('te_svg');
-    const b = editor.bounds || boundsFor(editor.corners);
-    const geometry = geometryNow();
-    const parts = [];
-    parts.push(`<rect x="0" y="0" width="${VIEW_W}" height="${VIEW_H}" fill="#f8f9fa"/>`);
-    // Faint grid so the sketch reads as a drawing surface.
-    for (let x = 40; x < VIEW_W; x += 40) parts.push(`<line x1="${x}" y1="0" x2="${x}" y2="${VIEW_H}" stroke="#e9ecef" stroke-width="1"/>`);
-    for (let y = 40; y < VIEW_H; y += 40) parts.push(`<line x1="0" y1="${y}" x2="${VIEW_W}" y2="${y}" stroke="#e9ecef" stroke-width="1"/>`);
+function lineGeometryFor(line) {
+    const mode = normalizeMode(line.mode);
+    return buildTrackGeometry({ corners: line.corners || [] }, ruleFor(mode), defaultSpeed(mode));
+}
 
-    // If the shape is refused, still show the corner skeleton dashed so the planner sees the corners.
-    if (!geometry.ok && editor.corners.length >= 2) {
-        const pts = editor.corners.map(c => toSvg(c.lat, c.lon, b)).map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
-        parts.push(`<polyline points="${pts}" fill="none" stroke="#adb5bd" stroke-width="2" stroke-dasharray="6 5"/>`);
+function showLineConfirmPopup(line, latlng) {
+    const content = document.createElement('div');
+    content.className = 'te-line-confirm';
+    content.innerHTML = `<div><b>${esc(line.name)}</b></div>
+        <div class="hint small">Use this line in the geometry editor?</div>
+        <div style="display:flex; gap:6px; justify-content:flex-end; margin-top:6px;">
+            <button type="button" class="cancel-btn" data-te-line-cancel>Cancel</button>
+            <button type="button" class="confirm-btn" data-te-line-use>Use line</button>
+        </div>`;
+    L.DomEvent.disableClickPropagation(content);
+    L.DomEvent.disableScrollPropagation(content);
+    content.querySelector('[data-te-line-cancel]').addEventListener('click', () => map.closePopup());
+    content.querySelector('[data-te-line-use]').addEventListener('click', () => {
+        map.closePopup();
+        if (!editor) return;
+        loadEditor({ mode: line.mode, existing: line });
+    });
+    L.popup({ closeButton: true, minWidth: 180 }).setLatLng(latlng).setContent(content).openOn(map);
+}
+
+function renderMapPreview(geometry) {
+    const layer = ensurePreviewLayer();
+    layer.clearLayers();
+    const color = modeColor(editor.mode);
+    const pane = PREVIEW_PANE;
+
+    // Other lines of this mode are transparent map options. Clicking one asks before it replaces
+    // the line being edited.
+    for (const line of Array.isArray(state.trackLines) ? state.trackLines : []) {
+        if (!line || line.id === editor.lineId || normalizeMode(line.mode) !== editor.mode) continue;
+        const otherGeometry = lineGeometryFor(line);
+        const pts = otherGeometry.ok
+            ? otherGeometry.polyline
+            : (line.corners || []).map(c => [Number(c.lat), Number(c.lon)]);
+        if (pts.length < 2 || pts.some(p => !Number.isFinite(p[0]) || !Number.isFinite(p[1]))) continue;
+        const option = L.polyline(pts, {
+            pane, color, weight: 5, opacity: 0.22, dashArray: '5 5',
+            interactive: true, bubblingMouseEvents: false
+        }).addTo(layer);
+        option.on('click', (ev) => {
+            if (!editor) return;
+            L.DomEvent.stopPropagation(ev);
+            showLineConfirmPopup(line, ev.latlng);
+        });
     }
-    if (geometry.ok && geometry.polyline.length >= 2) {
-        const pts = geometry.polyline.map(([lat, lon]) => toSvg(lat, lon, b)).map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
-        parts.push(`<polyline points="${pts}" fill="none" stroke="#0d6efd" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>`);
+
+    // The line being edited. A refused shape shows its corner skeleton dashed.
+    if (editor.corners.length >= 2) {
+        if (geometry.ok && geometry.polyline.length >= 2) {
+            L.polyline(geometry.polyline, {
+                pane, color, weight: 5, opacity: 0.9, interactive: false
+            }).addTo(layer);
+        } else {
+            const skeleton = editor.corners
+                .filter(c => Number.isFinite(Number(c.lat)) && Number.isFinite(Number(c.lon)))
+                .map(c => [Number(c.lat), Number(c.lon)]);
+            if (skeleton.length >= 2) {
+                L.polyline(skeleton, {
+                    pane, color, weight: 3, opacity: 0.8, dashArray: '6 5', interactive: false
+                }).addTo(layer);
+            }
+        }
     }
+
     editor.corners.forEach((c, i) => {
-        const p = toSvg(c.lat, c.lon, b);
+        const lat = Number(c.lat), lon = Number(c.lon);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
         const isEnd = i === 0 || i === editor.corners.length - 1;
         const radiusLabel = !isEnd && editor.mode !== 'ferry'
             ? (Number(c.radiusM) > 0 ? `R=${c.radiusM}` : 'R?')
             : '';
-        parts.push(`<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="6" fill="${editor.selected === i ? '#ffc107' : '#dc3545'}" stroke="#fff" stroke-width="2"/>`);
-        parts.push(`<text x="${(p.x + 9).toFixed(1)}" y="${(p.y - 7).toFixed(1)}" font-size="11" fill="#212529" font-weight="bold">${i + 1}${radiusLabel ? ' · ' + esc(radiusLabel) : ''}</text>`);
+        const fill = editor.selected === i ? '#ffc107' : '#dc3545';
+        const icon = L.divIcon({
+            className: 'te-corner-icon',
+            html: `<span style="background:${fill};">${i + 1}</span>`,
+            iconSize: [20, 20], iconAnchor: [10, 10]
+        });
+        const marker = L.marker([lat, lon], { icon, keyboard: false, bubblingMouseEvents: false }).addTo(layer);
+        if (radiusLabel) marker.bindTooltip(`${i + 1} · ${esc(radiusLabel)}`, { direction: 'right', offset: [10, 0] });
+        marker.on('click', (ev) => {
+            L.DomEvent.stopPropagation(ev);
+            if (!editor) return;
+            editor.selected = i;
+            renderCornerTable();
+            refreshPreview();
+        });
     });
-    svg.innerHTML = parts.join('');
+}
+
+function refreshPreview() {
+    const modal = document.getElementById('trackEditorModal');
+    if (!modal || !editor) return;
+    const geometry = geometryNow();
+    renderMapPreview(geometry);
 
     const status = document.getElementById('te_status');
     if (!geometry.ok) {
@@ -196,54 +263,66 @@ function renderCornerTable() {
     const host = document.getElementById('te_corner_table');
     if (!host) return;
     if (!editor.corners.length) {
-        host.innerHTML = '<div class="hint small">No corners yet. Click the canvas to add the first corner. Corners 1 and the last are the line ends; interior corners carry the radius.</div>';
+        host.innerHTML = `<div class="te-corner-box">
+            <div class="te-section-title">Corners (0)</div>
+            <div class="hint small" style="padding:8px;">No corners yet. Click the map to add the first corner. Corners 1 and the last are the line ends; interior corners carry the radius.</div>
+        </div>`;
         return;
     }
     const rows = editor.corners.map((c, i) => {
         const isEnd = i === 0 || i === editor.corners.length - 1;
         const radiusCell = editor.mode === 'ferry'
-            ? '<span class="hint small">no radius (schematic)</span>'
+            ? '<span class="hint small">no radius</span>'
             : isEnd
                 ? '<span class="hint small">end point</span>'
-                : `<input type="number" data-te-radius="${i}" min="1" step="1" value="${c.radiusM == null ? '' : esc(c.radiusM)}" placeholder="radius, m" style="width:90px;">`;
-        return `<tr>
-            <td style="padding:2px 4px; font-weight:bold;">${i + 1}${isEnd ? ' (end)' : ''}</td>
-            <td style="padding:2px 4px;"><input type="number" data-te-lat="${i}" step="0.0001" value="${Number(c.lat).toFixed(5)}" style="width:105px;"></td>
-            <td style="padding:2px 4px;"><input type="number" data-te-lon="${i}" step="0.0001" value="${Number(c.lon).toFixed(5)}" style="width:105px;"></td>
-            <td style="padding:2px 4px;">${radiusCell}</td>
-            <td style="padding:2px 4px;"><button type="button" class="cancel-btn" data-te-remove="${i}" style="padding:2px 7px;">Remove</button></td>
+                : `<input type="number" data-te-radius="${i}" min="1" step="1" value="${c.radiusM == null ? '' : esc(c.radiusM)}" placeholder="radius, m">`;
+        return `<tr class="${editor.selected === i ? 'selected' : ''}">
+            <td style="font-weight:bold;">${i + 1}${isEnd ? ' <span class="hint small">(end)</span>' : ''}</td>
+            <td><input type="number" data-te-lat="${i}" step="0.0001" value="${Number(c.lat).toFixed(5)}"></td>
+            <td><input type="number" data-te-lon="${i}" step="0.0001" value="${Number(c.lon).toFixed(5)}"></td>
+            <td>${radiusCell}</td>
+            <td><button type="button" class="cancel-btn" data-te-remove="${i}" style="padding:2px 7px;">Remove</button></td>
         </tr>`;
     }).join('');
-    host.innerHTML = `<table style="width:100%; font-size:12px; border-collapse:collapse;">
-        <thead><tr style="text-align:left; color:#6c757d;"><th>Corner</th><th>Latitude</th><th>Longitude</th><th>Radius</th><th></th></tr></thead>
-        <tbody>${rows}</tbody></table>`;
+    host.innerHTML = `<div class="te-corner-box">
+        <div class="te-section-title">Corners (${editor.corners.length})</div>
+        <div class="te-corner-scroll"><table class="te-corner-table">
+            <thead><tr><th>#</th><th>Latitude</th><th>Longitude</th><th>Radius (m)</th><th></th></tr></thead>
+            <tbody>${rows}</tbody></table></div>
+    </div>`;
 }
 
 function renderRules() {
     if (!editor) return;
     const host = document.getElementById('te_rules');
     if (!host) return;
+    const open = editor.rulesOpen ? ' open' : '';
     if (!RULE_MODES.includes(editor.mode)) {
-        host.innerHTML = '<div class="hint small" style="background:#e7f5ff; border:1px solid #a5d8ff; border-radius:6px; padding:6px 8px;">Ferry track is schematic: no minimum radius, no transition curve and no curve speed cap. Sharp corners are allowed.</div>';
+        host.innerHTML = `<details class="te-rules-details"${open}>
+            <summary>Curve rules for ${esc(modeLabel(editor.mode))} (none)</summary>
+            <div class="te-rules-body"><div class="hint small">Ferry track is schematic: no minimum radius, no transition curve and no curve speed cap. Sharp corners are allowed.</div></div>
+        </details>`;
         return;
     }
     const rule = editor.rules;
     const rows = (rule.speedByRadius || []).map((row, i) => `
         <tr>
-            <td style="padding:2px 4px;"><input type="number" data-rule-radius="${i}" min="1" step="1" value="${esc(row.radiusM)}" style="width:90px;"> m</td>
-            <td style="padding:2px 4px;"><input type="number" data-rule-speed="${i}" min="1" step="1" value="${esc(row.speedKmH)}" style="width:90px;"> km/h</td>
+            <td style="padding:2px 4px;"><input type="number" data-rule-radius="${i}" min="1" step="1" value="${esc(row.radiusM)}" style="width:80px;"> m</td>
+            <td style="padding:2px 4px;"><input type="number" data-rule-speed="${i}" min="1" step="1" value="${esc(row.speedKmH)}" style="width:80px;"> km/h</td>
             <td style="padding:2px 4px;"><button type="button" class="cancel-btn" data-rule-remove="${i}" style="padding:2px 7px;">Remove</button></td>
         </tr>`).join('');
-    host.innerHTML = `<div style="border:1px solid #dee2e6; border-radius:6px; padding:8px; font-size:12px;">
-        <div style="font-weight:bold; margin-bottom:4px;">Curve rules for ${esc(modeLabel(editor.mode))}</div>
-        <div style="display:flex; gap:14px; flex-wrap:wrap; margin-bottom:6px;">
-            <label>Minimum radius: <input type="number" id="te_rule_min" min="1" step="1" value="${esc(rule.minRadiusM)}" style="width:80px;"> m</label>
-            <label>Transition time: <input type="number" id="te_rule_transition" min="0" step="0.5" value="${esc(rule.transitionSeconds)}" style="width:70px;"> s</label>
+    host.innerHTML = `<details class="te-rules-details"${open}>
+        <summary>Curve rules for ${esc(modeLabel(editor.mode))}</summary>
+        <div class="te-rules-body">
+            <div style="display:flex; gap:14px; flex-wrap:wrap; margin-bottom:6px;">
+                <label>Minimum radius: <input type="number" id="te_rule_min" min="1" step="1" value="${esc(rule.minRadiusM)}" style="width:80px;"> m</label>
+                <label>Transition time: <input type="number" id="te_rule_transition" min="0" step="0.5" value="${esc(rule.transitionSeconds)}" style="width:70px;"> s</label>
+            </div>
+            <table style="border-collapse:collapse;"><thead><tr style="text-align:left; color:#6c757d;"><th>Radius at or below</th><th>Max speed on the arc</th><th></th></tr></thead><tbody>${rows}</tbody></table>
+            <button type="button" class="cancel-btn" id="te_rule_add" style="margin-top:5px; padding:2px 8px;">Add speed row</button>
+            <div class="hint small" style="margin-top:4px;">A speed row below the minimum radius is refused. The minimum radius itself is a hard limit, not a speed row.</div>
         </div>
-        <table style="border-collapse:collapse;"><thead><tr style="text-align:left; color:#6c757d;"><th>Radius at or below</th><th>Max speed on the arc</th><th></th></tr></thead><tbody>${rows}</tbody></table>
-        <button type="button" class="cancel-btn" id="te_rule_add" style="margin-top:5px; padding:2px 8px;">Add speed row</button>
-        <div class="hint small" style="margin-top:4px;">A speed row below the minimum radius is refused. The minimum radius itself is a hard limit, not a speed row.</div>
-    </div>`;
+    </details>`;
 }
 
 function wireModal() {
@@ -255,14 +334,6 @@ function wireModal() {
         if (!editor) return;
         if (ev.target.id === 'te_cancel') { closeTrackEditor(); return; }
         if (ev.target.id === 'te_save') { saveTrackEditor(); return; }
-        if (ev.target.id === 'te_add_corner') {
-            const b = editor.bounds || boundsFor(editor.corners);
-            const lat = (b.minLat + b.maxLat) / 2;
-            const lon = (b.minLon + b.maxLon) / 2 + (editor.corners.length % 5) * 0.004;
-            editor.corners.push({ lat, lon, radiusM: editor.mode === 'ferry' ? null : (editor.rules ? editor.rules.minRadiusM : null) });
-            editor.selected = editor.corners.length - 1;
-            renderCornerTable(); refreshPreview(); return;
-        }
         if (ev.target.id === 'te_remove_corner') {
             editor.corners.pop();
             editor.selected = null;
@@ -288,9 +359,27 @@ function wireModal() {
         }
     });
 
+    modal.addEventListener('toggle', (ev) => {
+        if (!editor) return;
+        const t = ev.target;
+        if (t && t.classList && t.classList.contains('te-rules-details')) editor.rulesOpen = !!t.open;
+    }, true);
+
     modal.addEventListener('change', (ev) => {
         if (!editor) return;
         const t = ev.target;
+        if (t.id === 'te_place_stops' || t.id === 'te_move_stops') {
+            if (t.id === 'te_place_stops') {
+                editor.placeStops = !!t.checked;
+                if (editor.placeStops) editor.moveStops = false;
+            } else {
+                editor.moveStops = !!t.checked;
+                if (editor.moveStops) editor.placeStops = false;
+            }
+            syncEditorToolCheckboxes();
+            refreshMapMarkers();
+            return;
+        }
         if (t.id === 'te_mode') {
             loadEditor({ mode: t.value, existing: null });
             return;
@@ -313,12 +402,12 @@ function wireModal() {
         if (t.id === 'te_rule_transition') { editor.rules.transitionSeconds = Number(t.value); refreshPreview(); return; }
         if (t.hasAttribute('data-te-lat')) {
             const i = Number(t.getAttribute('data-te-lat'));
-            if (editor.corners[i]) { editor.corners[i].lat = Number(t.value); editor.bounds = boundsFor(editor.corners); refreshPreview(); }
+            if (editor.corners[i]) { editor.corners[i].lat = Number(t.value); refreshPreview(); }
             return;
         }
         if (t.hasAttribute('data-te-lon')) {
             const i = Number(t.getAttribute('data-te-lon'));
-            if (editor.corners[i]) { editor.corners[i].lon = Number(t.value); editor.bounds = boundsFor(editor.corners); refreshPreview(); }
+            if (editor.corners[i]) { editor.corners[i].lon = Number(t.value); refreshPreview(); }
             return;
         }
         if (t.hasAttribute('data-te-radius')) {
@@ -326,18 +415,6 @@ function wireModal() {
             if (editor.corners[i]) {
                 editor.corners[i].radiusM = t.value === '' ? null : Number(t.value);
                 refreshPreview();
-                // Keep the corner labels in the sketch current without rebuilding the focused input.
-                const svg = document.getElementById('te_svg');
-                if (svg) {
-                    const b = editor.bounds || boundsFor(editor.corners);
-                    const label = svg.querySelectorAll('text')[i];
-                    if (label) {
-                        const p = toSvg(editor.corners[i].lat, editor.corners[i].lon, b);
-                        label.setAttribute('x', (p.x + 9).toFixed(1));
-                        label.setAttribute('y', (p.y - 7).toFixed(1));
-                        label.textContent = `${i + 1} · ${editor.corners[i].radiusM > 0 ? 'R=' + editor.corners[i].radiusM : 'R?'}`;
-                    }
-                }
             }
             return;
         }
@@ -356,29 +433,6 @@ function wireModal() {
                 refreshPreview();
             }
         }
-    });
-
-    const svg = document.getElementById('te_svg');
-    svg.addEventListener('click', (ev) => {
-        if (!editor) return;
-        const rect = svg.getBoundingClientRect();
-        if (!rect.width || !rect.height) return;
-        const x = ((ev.clientX - rect.left) / rect.width) * VIEW_W;
-        const y = ((ev.clientY - rect.top) / rect.height) * VIEW_H;
-        const b = editor.bounds || boundsFor(editor.corners);
-        const pt = fromSvg(x, y, b);
-        // A click on an existing corner selects it instead of adding a duplicate.
-        let nearest = -1, nearestPx = Infinity;
-        editor.corners.forEach((c, i) => {
-            const p = toSvg(c.lat, c.lon, b);
-            const d = Math.hypot(p.x - x, p.y - y);
-            if (d < nearestPx) { nearestPx = d; nearest = i; }
-        });
-        if (nearest >= 0 && nearestPx <= 10) { editor.selected = nearest; refreshPreview(); return; }
-        const radiusM = editor.mode === 'ferry' ? null : (editor.rules ? editor.rules.minRadiusM : null);
-        editor.corners.push({ lat: pt.lat, lon: pt.lon, radiusM });
-        editor.selected = editor.corners.length - 1;
-        renderCornerTable(); refreshPreview();
     });
 }
 
@@ -424,27 +478,43 @@ function loadEditor({ mode, existing }) {
         corners,
         rules: ruleFor(wanted),
         speedKmH: defaultSpeed(wanted),
-        // Bounds stay fixed while corners are added by clicks, so each click lands where the
-        // planner clicked. Editing latitude or longitude re-fits the view on purpose.
-        bounds: boundsFor(clone(corners)),
-        selected: null
+        selected: null,
+        placeStops: false,
+        moveStops: false,
+        rulesOpen: false
     };
     if (!ruleModes) editor.rules = null;
     document.getElementById('te_title').innerText = existing ? 'Edit custom track line' : 'Create custom track line';
-    document.getElementById('te_mode_label').innerText = `${modeLabel(wanted)} · ${ruleModes ? 'minimum radius, transition curve and curve speed cap apply.' : 'schematic line, no curve rules.'} · Click the map outside this panel to place orphan ${modeLabel(wanted)} stops.`;
+    document.getElementById('te_mode_label').innerText = `${modeLabel(wanted)} · ${ruleModes ? 'minimum radius, transition curve and curve speed cap apply.' : 'schematic line, no curve rules.'}`;
     fillEditorModeSelect(document.getElementById('te_mode'), wanted);
     fillEditorLineSelect(document.getElementById('te_line'), wanted, existing ? existing.id : null);
+    const placeLabel = document.getElementById('te_place_stops_label');
+    if (placeLabel) placeLabel.innerText = `Click map to place orphan ${modeLabel(wanted)} stops`;
+    state._geometryEditorOpen = true;
+    syncEditorToolCheckboxes();
     document.getElementById('te_name').value = editor.name;
     document.getElementById('te_speed').value = editor.speedKmH;
     renderCornerTable();
     renderRules();
     refreshPreview();
+    refreshMapMarkers();
 }
 
-// The mode of the open geometry editor, or null when the editor is closed. The map uses this
-// as a separate placement level: a click places an orphan stop of this mode, not an active-route stop.
-export function getGeometryEditorMode() {
-    return editor ? editor.mode : null;
+// The map calls this on every click while the geometry editor is open. With both stop toggles off,
+// a click adds a corner (the default editor behaviour). Add Stop places an orphan stop of the
+// editor's mode; Move Stop consumes the click while dragging is enabled on the markers.
+export function handleGeometryEditorMapClick(latlng) {
+    if (!editor || !latlng) return null;
+    if (editor.moveStops) return { action: 'move' };
+    if (editor.placeStops) return { action: 'stop', mode: editor.mode };
+    const lat = Number(latlng.lat), lon = Number(latlng.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return { action: 'corner' };
+    const radiusM = editor.mode === 'ferry' ? null : (editor.rules ? editor.rules.minRadiusM : null);
+    editor.corners.push({ lat, lon, radiusM });
+    editor.selected = editor.corners.length - 1;
+    renderCornerTable();
+    refreshPreview();
+    return { action: 'corner' };
 }
 
 export function openGeometryEditor(options = {}) {
@@ -457,8 +527,16 @@ export function openGeometryEditor(options = {}) {
 }
 
 function closeTrackEditor() {
+    if (previewLayer) {
+        map.removeLayer(previewLayer);
+        previewLayer = null;
+    }
+    map.closePopup();
     document.getElementById('trackEditorModal')?.classList.remove('show');
     editor = null;
+    state._geometryEditorOpen = false;
+    state._geometryEditorMoveStops = false;
+    refreshMapMarkers();
 }
 
 function saveTrackEditor() {

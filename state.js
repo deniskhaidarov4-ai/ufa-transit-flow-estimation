@@ -283,6 +283,9 @@ export const state = {
     // saved active route is a route this user created). A route saved by another
     // user must not capture stops this user adds — those stops stay orphans.
     _activeRouteMine: false,
+    // Geometry editor map tools: separate from the main interaction mode while the panel is open.
+    _geometryEditorOpen: false,
+    _geometryEditorMoveStops: false,
     routeLayerGroups: {},  
     allMyWorkspaces: [],
     currentWorkspaceOwnerId: null,

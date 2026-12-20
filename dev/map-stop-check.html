@@ -189,8 +189,9 @@ async function run() {
         return 'orphan stop stays bus';
     });
 
-    // The open geometry editor is its own placement level. It places an orphan stop of its mode
-    // even when an active route exists and the interaction toggle is Default (not Add Stop).
+    // The open geometry editor adds a corner on a map click by default. The stop toggle is off by
+    // default, and only when it is on does a click place an orphan stop of its mode above the
+    // interaction toggles.
     state.activeOperatorName = 'TestOp';
     state.activeRouteName = 'T1';
     state._activeRouteMine = true;
@@ -199,16 +200,54 @@ async function run() {
     const { openGeometryEditor } = await import('../trackEditor.js');
     openGeometryEditor({ mode: 'railroad' });
     await wait(20);
-    const beforeGeoIds = new Set(Object.keys(state.stopDatabase));
+    const placeToggle = document.getElementById('te_place_stops');
+    const cornerRows = () => document.querySelectorAll('#te_corner_table tbody tr').length;
+    const beforeCornerIds = new Set(Object.keys(state.stopDatabase));
+    const cornersBefore = cornerRows();
     clickMapAt(54.685, 55.955);
+    await wait(20);
+    const cornerId = Object.keys(state.stopDatabase).find(id => !beforeCornerIds.has(id));
+    record('geometry editor map click adds a corner by default, with the stop toggle off', () => {
+        assert(placeToggle && placeToggle.checked === false, 'stop toggle must be off by default');
+        assert(!cornerId, 'a default geometry-editor click must not add a stop');
+        assert(cornerRows() === cornersBefore + 1, `expected ${cornersBefore + 1} corners, got ${cornerRows()}`);
+        return 'corner added, no stop placed';
+    });
+    placeToggle.checked = true;
+    placeToggle.dispatchEvent(new Event('change', { bubbles: true }));
+    await wait(10);
+    const beforeGeoIds = new Set(Object.keys(state.stopDatabase));
+    const cornersWithToggle = cornerRows();
+    clickMapAt(54.680, 55.965);
     await wait(20);
     const geoId = Object.keys(state.stopDatabase).find(id => !beforeGeoIds.has(id));
     const geoStop = geoId && state.stopDatabase[geoId];
-    record('geometry editor places an orphan stop of its mode above the interaction toggles', () => {
+    record('the editor stop toggle places an orphan stop of its mode above the interaction toggles', () => {
         assert(geoStop, 'expected a geometry-editor stop');
         assert(geoStop.stopType === 'railroad', `expected a railroad stop, got ${geoStop.stopType}`);
         assert(!route.stopRefs.some(r => r.id === geoStop.id), 'geometry-editor stop must not join the active route');
+        assert(cornerRows() === cornersWithToggle, 'placing a stop must not add a corner');
         return 'orphan railroad stop';
+    });
+    // The editor has its own Move Stop toggle. It is exclusive with Add Stop and controls marker
+    // dragging while the editor is open, regardless of the main interaction mode.
+    const moveToggle = document.getElementById('te_move_stops');
+    moveToggle.checked = true;
+    moveToggle.dispatchEvent(new Event('change', { bubbles: true }));
+    await wait(60);
+    const draggingOn = document.querySelectorAll('.leaflet-marker-draggable').length;
+    record('the editor Move Stop toggle enables dragging and turns off Add Stop', () => {
+        assert(placeToggle.checked === false, 'Add Stop must turn off when Move Stop turns on');
+        assert(draggingOn > 0, 'expected draggable stop markers');
+        return `${draggingOn} draggable marker(s)`;
+    });
+    moveToggle.checked = false;
+    moveToggle.dispatchEvent(new Event('change', { bubbles: true }));
+    await wait(60);
+    const draggingOff = document.querySelectorAll('.leaflet-marker-draggable').length;
+    record('turning the editor Move Stop toggle off disables dragging', () => {
+        assert(draggingOff === 0, `expected no draggable markers, got ${draggingOff}`);
+        return 'dragging off';
     });
     document.getElementById('te_cancel')?.click();
 
