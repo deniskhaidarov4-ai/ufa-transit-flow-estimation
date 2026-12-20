@@ -290,13 +290,6 @@ export function renderMetro(container, geojson, options = {}) {
   // route at the node gets one port on this axis. All edges that meet at the
   // node use that same port for the route, so lines stay attached to their
   // stop dots and do not swap order at a bend that has no node.
-  const waypointNodeIds = new Set();
-  for (const pt of points) {
-    const pp = pt.properties || {};
-    if (!pp.waypoint) continue;
-    const sid = String(pp.station_id || pp.id || '');
-    if (sid) waypointNodeIds.add(sid);
-  }
   const nodeNormals = new Map();
   for (const edge of edges) {
     const p = edge.properties || {};
@@ -331,8 +324,7 @@ export function renderMetro(container, geojson, options = {}) {
   const nodePorts = new Map();
   for (const [nodeId, laneMap] of nodeLanes) {
     const axis = nodeNormals.get(nodeId) || { nx: 0, ny: 1 };
-    const spacingFactor = waypointNodeIds.has(nodeId)
-      ? 1 : capsuleSpacingFactor(Math.atan2(axis.ny, axis.nx) * 180 / Math.PI);
+    const spacingFactor = capsuleSpacingFactor(Math.atan2(axis.ny, axis.nx) * 180 / Math.PI);
     const ports = new Map();
     for (const [rid, lane] of laneMap) {
       const scaledLane = lane * spacingFactor;
@@ -682,15 +674,15 @@ export function renderMetro(container, geojson, options = {}) {
     const offMap = stopRouteOffsets.get(id);
     sortByOffset(items, offMap, ax, ay);
     const slots = slotsFor(items, id);
+    const spacing = slotSpacingPx * capsuleSpacingFactor(rot * 180 / Math.PI);
     if (p.waypoint) {
       const xs = items.map((it, i) => {
         const o = offMap ? offMap.get(it.rid) : null;
-        return o ? o.x * ax + o.y * ay : (slots[i] - (items.length - 1) / 2) * slotSpacingPx;
+        return o ? o.x * ax + o.y * ay : (slots[i] - (items.length - 1) / 2) * spacing;
       });
-      waypointLayouts.set(pt, { items, rot, xs, slots, count: items.length });
+      waypointLayouts.set(pt, { items, rot, xs, slots, count: items.length, spacing });
       continue;
     }
-    const spacing = slotSpacingPx * capsuleSpacingFactor(rot * 180 / Math.PI);
     const routeEnd = items.some((it) => isEndForRoute(p, it.rid));
     const isEndCapsule = ((p.isEnd || p.terminal) || routeEnd) && !!marks.ends;
     if (!(isTopoNode(items, id) || isEndCapsule)) continue;
@@ -741,8 +733,11 @@ export function renderMetro(container, geojson, options = {}) {
       // Waypoints are editor-only geometry handles. They show one colored
       // route marker per route, on the same slot axis as the lines, so route
       // markers can be reordered and the group can be rotated like a stop.
-      const { items, rot, xs, slots, count } = waypointLayouts.get(pt);
+      const { items, rot, xs, slots, count, spacing } = waypointLayouts.get(pt);
       const rotDeg = rot * 180 / Math.PI;
+      slotAxis = rot;
+      slotSpacing = spacing;
+      slotCount = count;
       glyph = document.createElementNS(SVG_NS, 'g');
       glyph.setAttribute('transform', `translate(${coord.x.toFixed(2)} ${coord.y.toFixed(2)}) rotate(${rotDeg.toFixed(2)})`);
       glyph.classList.add('metro-stop');
@@ -750,9 +745,6 @@ export function renderMetro(container, geojson, options = {}) {
       glyph.classList.add('scheme-editor-only');
       glyph.setAttribute('data-waypoint', '1');
       glyph.setAttribute('data-editor-only', '1');
-      glyph.setAttribute('data-slot-axis', rotDeg.toFixed(3));
-      glyph.setAttribute('data-slot-spacing', String(slotSpacingPx));
-      glyph.setAttribute('data-slot-count', String(count));
       const halo = document.createElementNS(SVG_NS, 'rect');
       halo.setAttribute('x', '-6');
       halo.setAttribute('y', '-6');
@@ -936,12 +928,10 @@ export function renderMetro(container, geojson, options = {}) {
         }
       }
     }
-    if (!waypoint) {
-      glyph.setAttribute('data-slot-axis', (slotAxis * 180 / Math.PI).toFixed(3));
-      glyph.setAttribute('data-slot-spacing', String(slotSpacing));
-      glyph.setAttribute('data-slot-base-spacing', String(slotSpacingPx));
-      glyph.setAttribute('data-slot-count', String(slotCount));
-    }
+    glyph.setAttribute('data-slot-axis', (slotAxis * 180 / Math.PI).toFixed(3));
+    glyph.setAttribute('data-slot-spacing', String(slotSpacing));
+    glyph.setAttribute('data-slot-base-spacing', String(slotSpacingPx));
+    glyph.setAttribute('data-slot-count', String(slotCount));
     glyph.dataset.stopId = id;
     glyph.setAttribute('data-stop-id', id);
     glyph.addEventListener('mouseenter', (evt) => { if (!pinned) { tooltip.dataset.pinned = ''; showTip(html, evt); } });

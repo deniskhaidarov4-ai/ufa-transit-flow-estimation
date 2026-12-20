@@ -1111,6 +1111,30 @@ check('scheme editor: tilted capsules spread their markers and pill by the trig 
     assert.ok(Math.abs(Number(group2.getAttribute('data-slot-spacing')) - 8) < 0.01, 'spacing uses the 90° angle to the grid, not the 45° slider value');
     assert.ok(Math.abs(Number(dotA2.getAttribute('cx')) + 4) < 0.05, 'first marker returns to the vertical spacing');
     assert.ok(Math.abs(Number(dotB2.getAttribute('cx')) - 4) < 0.05, 'second marker returns to the vertical spacing');
+
+    // A waypoint group gets the same spacing on rotation, and its edges stay
+    // attached to the spread route markers.
+    const wpGroup = fakeNode('g', { 'data-stop-id': 'W', transform: 'translate(50 50) rotate(90)', 'data-slot-axis': '90', 'data-slot-spacing': '8', 'data-slot-base-spacing': '8' }, ['metro-stop', 'metro-waypoint']);
+    const wpDotA = fakeNode('circle', { 'data-route-id': 'R1', 'data-slot-index': '0', cx: '-4', cy: '0', r: '2.3' }, ['metro-stop-dot']);
+    const wpDotB = fakeNode('circle', { 'data-route-id': 'R2', 'data-slot-index': '1', cx: '4', cy: '0', r: '2.3' }, ['metro-stop-dot']);
+    wpGroup.children = [wpDotA, wpDotB];
+    wpGroup.querySelectorAll = (sel) => (sel === '[data-route-id]' ? wpGroup.children.filter((c) => c.getAttribute('data-route-id')) : []);
+    wpGroup.querySelector = () => null;
+    const wpEdge = fakeNode('polyline', { points: '50,54 150,50', 'data-from': 'W', 'data-to': 'T' }, ['metro-edge']);
+    const wpRoot = {
+        querySelectorAll(sel) {
+            if (sel === '.scheme-stop, .metro-stop') return [wpGroup];
+            if (sel === 'polyline.metro-edge') return [wpEdge];
+            return [];
+        },
+        querySelector() { return null; },
+    };
+    applyEditsToSvg(wpRoot, { W: { rotation: 45 } });
+    const wpSpacing = Number(wpGroup.getAttribute('data-slot-spacing'));
+    assert.ok(Math.abs(wpSpacing - 8 * Math.SQRT2) < 0.01, `waypoint spacing follows the 45° tilt (${wpSpacing})`);
+    assert.ok(Math.abs(Number(wpDotA.getAttribute('cx')) + 4 * Math.SQRT2) < 0.05, 'first waypoint marker spreads to the left');
+    assert.ok(Math.abs(Number(wpDotB.getAttribute('cx')) - 4 * Math.SQRT2) < 0.05, 'second waypoint marker spreads to the right');
+    assert.equal(wpEdge.getAttribute('points'), '46,54 150,50', 'waypoint edge endpoint moves to the spread marker');
 });
 
 check('scheme editor: capsule rotation reset snaps the total angle to 15° steps', () => {
