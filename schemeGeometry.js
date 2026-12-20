@@ -412,10 +412,11 @@ export function snapAxisAlignment(point, opts = {}) {
 }
 
 // Marker slots inside a tilted stop group or capsule keep their horizontal or
-// vertical spread on screen. At 0°/90° the factor is 1; at 45° it is about
-// 1.41 (1 / max(|cos|, |sin|)).
-export function capsuleSpacingFactor(angleDeg) {
-    const deg = Number(angleDeg);
+// vertical spread on screen. Callers pass the total angle to the global grid
+// (generated axis plus any editor rotation). At 0°/90° the factor is 1; at 45°
+// it is about 1.41 (1 / max(|cos|, |sin|)).
+export function capsuleSpacingFactor(gridAngleDeg) {
+    const deg = Number(gridAngleDeg);
     if (!Number.isFinite(deg)) return 1;
     const rad = deg * Math.PI / 180;
     const major = Math.max(Math.abs(Math.cos(rad)), Math.abs(Math.sin(rad)));

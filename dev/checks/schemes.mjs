@@ -1089,6 +1089,28 @@ check('scheme editor: tilted capsules spread their markers and pill by the trig 
     assert.ok(Math.abs(pillWidth - (10.2 + 8 * Math.SQRT2)) < 0.05, 'pill grows to hold the spread markers');
     assert.ok(Math.abs(Number(pill.getAttribute('x')) + pillWidth / 2) < 0.05, 'pill stays centred on the markers');
     assert.equal(edge.getAttribute('points'), '96,104 200,100', 'edge endpoint moves to the spread marker');
+
+    // A generated diagonal (45°) capsule plus a 45° slider edit sits vertical
+    // to the grid (90°). Its spacing returns to 8, not the slider's 45° value.
+    const baseSpacing = 8 * Math.SQRT2;
+    const group2 = fakeNode('g', { 'data-stop-id': 'D', transform: 'translate(100 100) rotate(45)', 'data-slot-axis': '45', 'data-slot-spacing': String(baseSpacing), 'data-slot-base-spacing': '8' }, ['metro-stop']);
+    const pill2 = fakeNode('rect', { x: '-5.1', y: '-5.1', width: String(10.2 + baseSpacing), height: '10.2' }, ['metro-stop-pill']);
+    const dotA2 = fakeNode('circle', { 'data-route-id': 'R1', 'data-slot-index': '0', cx: String(-baseSpacing / 2), cy: '0', r: '2.3' }, ['metro-stop-dot']);
+    const dotB2 = fakeNode('circle', { 'data-route-id': 'R2', 'data-slot-index': '1', cx: String(baseSpacing / 2), cy: '0', r: '2.3' }, ['metro-stop-dot']);
+    group2.children = [pill2, dotA2, dotB2];
+    group2.querySelectorAll = (sel) => (sel === '[data-route-id]' ? group2.children.filter((c) => c.getAttribute('data-route-id')) : []);
+    group2.querySelector = (sel) => (sel === 'rect.metro-stop-pill' ? pill2 : null);
+    const root2 = {
+        querySelectorAll(sel) {
+            if (sel === '.scheme-stop, .metro-stop') return [group2];
+            return [];
+        },
+        querySelector() { return null; },
+    };
+    applyEditsToSvg(root2, { D: { rotation: 45 } });
+    assert.ok(Math.abs(Number(group2.getAttribute('data-slot-spacing')) - 8) < 0.01, 'spacing uses the 90° angle to the grid, not the 45° slider value');
+    assert.ok(Math.abs(Number(dotA2.getAttribute('cx')) + 4) < 0.05, 'first marker returns to the vertical spacing');
+    assert.ok(Math.abs(Number(dotB2.getAttribute('cx')) - 4) < 0.05, 'second marker returns to the vertical spacing');
 });
 
 check('scheme editor: capsule rotation reset snaps the total angle to 15° steps', () => {
