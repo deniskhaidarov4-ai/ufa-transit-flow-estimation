@@ -1312,7 +1312,8 @@ function connectedLineIds(lines, seedIds = null) {
 }
 
 // One problem for each line in the component (all lines when seedIds is omitted) that has a free
-// start or end. Each problem names its open ends.
+// start or end. Each problem names its open ends. A blueprint line is exempt: it is saved even
+// with open ends and routes can use it.
 export function lineClosureProblems(lines, seedIds = null) {
     const all = Array.isArray(lines) ? lines : [];
     const byId = lineMapOf(all);
@@ -1320,6 +1321,7 @@ export function lineClosureProblems(lines, seedIds = null) {
     const problems = [];
     for (const line of all) {
         if (!line || !ids.has(line.id)) continue;
+        if (line.blueprint === true) continue;
         const ends = lineEndClosure(line, byId, all);
         if (ends.closed) continue;
         const openEnds = [];

@@ -1,7 +1,7 @@
 import { state, normalizeGhostPopScale } from './state.js';
 import { normalizeMode, routeModeLocked } from './transitModes.js';
 import { normalizeRouteNumber, normalizeRouteName } from './routeIdentity.js';
-import { openGeometryEditor } from './trackEditor.js';
+import { openGeometryEditor, closeGeometryEditor } from './trackEditor.js';
 import { normalizeDeterrence } from './demandmodel.js';
 import { getInteractionMode, onInteractionModeChange } from './interactionMode.js';
 import './busy.js';
@@ -392,6 +392,9 @@ document.getElementById('loadWorkspaceBtn')?.addEventListener('click', window.lo
 document.getElementById('shareBtn')?.addEventListener('click', window.copyShareLink);
 document.getElementById('newRouteBtn')?.addEventListener('click', window.createNewRoute);
 document.getElementById('openGeometryEditorBtn')?.addEventListener('click', () => {
+    // The button toggles: with the editor open, a click closes it (like Cancel) instead of
+    // reopening a blank line and wiping the draft that is being worked on.
+    if (state._geometryEditorOpen) { closeGeometryEditor(); return; }
     if (state.isViewingShared) return alert('Read-only view.');
     if (state.isWorkspaceLocked) return alert('Workspace is locked.');
     openGeometryEditor();

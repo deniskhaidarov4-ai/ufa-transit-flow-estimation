@@ -1,6 +1,7 @@
 // trackModel.js — the stored shape of custom track geometry and its curve rules.
 //
-// A LINE is geometry on its own: { id, name, mode, nodes, segments }.
+// A LINE is geometry on its own: { id, name, mode, nodes, segments, blueprint? }. A blueprint
+// line is a saved draft that may have open ends; routes can still use it.
 // A node is a point on the final line: { id, lat, lon, connection? }.
 // A segment is an explicit straight or curve between two neighbouring nodes:
 //   straight: { id, kind: 'straight', from, to }
@@ -263,6 +264,7 @@ export function normalizeTrackLines(raw) {
         const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : defaultTrackLineName(mode, out);
         const line = { id, name, mode, nodes, segments };
         if (item.needsReview === true || source.needsReview === true) line.needsReview = true;
+        if (item.blueprint === true || source.blueprint === true) line.blueprint = true;
         out.push(line);
     }
     // A connection is valid only when it points to another existing line of the same mode.

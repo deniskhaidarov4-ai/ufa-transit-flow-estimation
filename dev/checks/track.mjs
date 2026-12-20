@@ -602,6 +602,34 @@ check('closed geometry: a line must loop back or connect both ends to another li
     return 'loops close within 0.5 m; connected lines need both ends; connected component checked';
 });
 
+check('blueprint lines: saved open, skipped by the closure check, usable in a route path', () => {
+    const openBlueprint = normalizeTrackLines([{
+        id: 'bp', name: 'Open blueprint', mode: 'tram', blueprint: true,
+        nodes: [node(0, 0, 'b1'), node(100, 0, 'b2')], segments: [straight('b1', 'b2')]
+    }]);
+    assert.equal(openBlueprint.length, 1, 'blueprint line must normalize');
+    assert.equal(openBlueprint[0].blueprint, true, 'blueprint flag must survive normalization');
+    const plain = normalizeTrackLines([{ ...openBlueprint[0], blueprint: false }]);
+    assert.equal(plain[0].blueprint, undefined, 'a normal line must not carry the blueprint flag');
+    assert.equal(lineClosureProblems(openBlueprint, ['bp']).length, 0, 'a blueprint line is exempt from the closure rule');
+    const normalOpen = { ...openBlueprint[0] };
+    delete normalOpen.blueprint;
+    assert.equal(lineClosureProblems([normalOpen], ['bp']).length, 1, 'the same open line without the flag is refused');
+
+    const resolver = customRoutePathResolver(
+        {
+            mode: 'tram', lines: [{ lineId: 'bp' }], stopRefs: [{ id: 's1' }, { id: 's2' }],
+            stopPositions: { s1: { lineId: 'bp', chainageM: 10 }, s2: { lineId: 'bp', chainageM: 90 } }
+        },
+        { s1: { lat: 0, lon: 0.0001 }, s2: { lat: 0, lon: 0.0008 } },
+        openBlueprint, {}, 20
+    );
+    assert(resolver, 'resolver must exist for a route with a blueprint line');
+    const path = resolver.pathBetween('s1', 's2');
+    assert(path && path.length >= 2, 'a route on a blueprint line must get a path');
+    return 'blueprint flag persists; closure skipped; route path resolves';
+});
+
 check('adding a segment at the end keeps every earlier segment geometry unchanged', () => {
     const rule = { ...defaultCurveRules().tram, transitionSeconds: 1 };
     const oldLine = {

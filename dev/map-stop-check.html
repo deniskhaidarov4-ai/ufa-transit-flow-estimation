@@ -34,7 +34,7 @@ chainage, while a far click and a shift-click waypoint stay where they are.</div
 <script type="module">
 import { state } from '../state.js';
 import { defaultCurveRules } from '../trackModel.js';
-import { projectStopOnLine, convertCornerLineToSegments } from '../trackCurves.js';
+import { projectStopOnLine, convertCornerLineToSegments, customRoutePathResolver } from '../trackCurves.js';
 import { setInteractionModeState } from '../interactionMode.js';
 import { map } from '../leaflet.js';
 import '../mapInteraction.js';
@@ -277,6 +277,194 @@ async function run() {
         return 'stop dragging off, corner added, point marker draggable';
     });
     document.getElementById('te_cancel')?.click();
+    await wait(40);
+
+    // Clicking point 1 closes the loop. Its marker covers the point, so the click is delivered
+    // to the marker, not to the map. Place a gentle ring of points, then click the first marker.
+    const clickMapOffset = (dx, dy) => {
+        const center = map.latLngToContainerPoint(map.getCenter());
+        const el = document.getElementById('map');
+        const rect = el.getBoundingClientRect();
+        el.dispatchEvent(new MouseEvent('click', {
+            bubbles: true, cancelable: true, view: window, button: 0,
+            clientX: rect.left + center.x + dx, clientY: rect.top + center.y + dy
+        }));
+    };
+    const clickFirstCornerMarker = () => {
+        const marker = document.querySelector('.te-corner-icon');
+        if (!marker) return false;
+        const rect = marker.getBoundingClientRect();
+        marker.dispatchEvent(new MouseEvent('click', {
+            bubbles: true, cancelable: true, view: window, button: 0,
+            clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2
+        }));
+        return true;
+    };
+    openGeometryEditor({ mode: 'railroad' });
+    await wait(40);
+    for (let k = 0; k < 8; k++) {
+        const angle = k * Math.PI / 4;
+        clickMapOffset(Math.cos(angle) * 100, Math.sin(angle) * 100);
+        await wait(25);
+    }
+    const ringRows = cornerRows();
+    clickFirstCornerMarker();
+    await wait(60);
+    record('clicking point 1 closes the loop back to the first point', () => {
+        assert(ringRows === 8, `expected 8 ring points, got ${ringRows}`);
+        assert(cornerRows() === 9, `expected 9 points after closing the loop, got ${cornerRows()}`);
+        const marks = [...document.querySelectorAll('.te-corner-icon')];
+        const a = marks[0] && marks[0].getBoundingClientRect();
+        const b = marks[marks.length - 1] && marks[marks.length - 1].getBoundingClientRect();
+        assert(a && b && Math.abs(a.left - b.left) < 1 && Math.abs(a.top - b.top) < 1,
+            'the last point must sit on point 1');
+        const statusEl = document.getElementById('te_status');
+        assert(statusEl && /Blueprint OK/.test(statusEl.textContent), `closing click status: ${statusEl && statusEl.textContent}`);
+        return '9th point placed on point 1';
+    });
+    document.getElementById('te_cancel')?.click();
+    await wait(40);
+    openGeometryEditor({ mode: 'railroad' });
+    await wait(40);
+    clickMapOffset(-90, 0);
+    await wait(25);
+    clickMapOffset(90, 0);
+    await wait(25);
+    clickFirstCornerMarker();
+    await wait(60);
+    record('a closing click whose turn cannot fit explains how to fix it', () => {
+        const statusText = (document.getElementById('te_status') || {}).textContent || '';
+        assert(cornerRows() === 2, `a refused close must not add a point, got ${cornerRows()} points`);
+        assert(/Cannot close the loop/.test(statusText), `expected a close-loop message, got: ${statusText}`);
+        assert(/Add a point ahead/.test(statusText), `the message must say how to fix it: ${statusText}`);
+        return 'close refused with a next step';
+    });
+    document.getElementById('te_cancel')?.click();
+    await wait(40);
+
+    // Save as blueprint keeps an open line for routes. The stop attached to it gets a see-through
+    // orthogonal connector to the draft geometry while the editor is open.
+    const linesBeforeBlueprint = state.trackLines.length;
+    openGeometryEditor({ mode: 'railroad' });
+    await wait(40);
+    clickMapOffset(-100, 60);
+    await wait(25);
+    clickMapOffset(100, 60);
+    await wait(25);
+    document.getElementById('te_save')?.click();
+    await wait(60);
+    const normalSaveStatus = (document.getElementById('te_status') || {}).textContent || '';
+    const normalSaveCount = state.trackLines.length;
+    document.getElementById('te_save_blueprint')?.click();
+    await wait(80);
+    const blueprintLine = state.trackLines.find(l => l && l.mode === 'railroad');
+    const blueprintStatus = (document.getElementById('te_status') || {}).textContent || '';
+    record('Save as blueprint saves an open line that a route can use', () => {
+        assert(normalSaveStatus.includes('Save as blueprint'), `the refused Save line must point to Save as blueprint: ${normalSaveStatus}`);
+        assert(normalSaveCount === linesBeforeBlueprint, 'Save line must not add an open line');
+        assert(blueprintLine, 'Save as blueprint must add the railroad line');
+        assert(blueprintLine.blueprint === true, 'the saved line must carry the blueprint flag');
+        assert(blueprintLine.nodes.length === 2, `expected an open 2-point line, got ${blueprintLine.nodes.length} points`);
+        assert(blueprintStatus.includes('Saved as blueprint'), `save status: ${blueprintStatus}`);
+        const p1 = blueprintLine.nodes[0], p2 = blueprintLine.nodes[1];
+        state.stopDatabase.bp1 = { id: 'bp1', name: 'Blueprint stop 1', lat: (p1.lat + p2.lat) / 2 + 0.001, lon: (p1.lon + p2.lon) / 2, stopType: 'railroad' };
+        state.stopDatabase.bp2 = { id: 'bp2', name: 'Blueprint stop 2', lat: p1.lat + (p2.lat - p1.lat) * 0.25, lon: p1.lon + (p2.lon - p1.lon) * 0.25, stopType: 'railroad' };
+        const bpRoute = {
+            number: 'B1', name: 'Blueprint route', mode: 'railroad', lines: [{ lineId: blueprintLine.id }],
+            stopRefs: [{ id: 'bp1' }, { id: 'bp2' }],
+            stopPositions: {
+                bp1: { lineId: blueprintLine.id, chainageM: 100 },
+                bp2: { lineId: blueprintLine.id, chainageM: 10 }
+            },
+            visible: true, category: 'current', color: '6f42c1'
+        };
+        state.operators.TestOp.routes.B1 = bpRoute;
+        const resolver = customRoutePathResolver(bpRoute, state.stopDatabase, state.trackLines, state.curveRules, 20);
+        const path = resolver && resolver.pathBetween('bp2', 'bp1');
+        assert(resolver && path && path.length >= 2, 'a route must get a path along the blueprint line');
+        return 'open line saved as blueprint; route path resolves';
+    });
+    document.getElementById('te_tool_point')?.click();
+    await wait(60);
+    record('an attached stop gets a transparent orthogonal connector in the open editor', () => {
+        const connectors = [...document.querySelectorAll('path.te-stop-connector')];
+        assert(connectors.length === 1, `expected 1 connector for the off-line attached stop, got ${connectors.length}`);
+        const opacity = Number(connectors[0].getAttribute('stroke-opacity'));
+        assert(Number.isFinite(opacity) && opacity > 0 && opacity < 1, `connector must be see-through, stroke-opacity ${opacity}`);
+        const d = connectors[0].getAttribute('d') || '';
+        assert(d.length > 0, 'connector must draw a line');
+        return `connector drawn with opacity ${opacity}`;
+    });
+    document.getElementById('te_cancel')?.click();
+    await wait(40);
+    delete state.stopDatabase.bp1;
+    delete state.stopDatabase.bp2;
+    delete state.operators.TestOp.routes.B1;
+    state.trackLines = state.trackLines.filter(l => l !== blueprintLine);
+
+    // Hovering a non-active line highlights it and shows the connection point. A click on its
+    // segment creates point 1 of the empty active line as a connected point; saving the new line
+    // adds the matching named node to the host line. The "Use this line" popup is gone.
+    const lineCheckBefore = JSON.parse(JSON.stringify(state.trackLines.find(l => l && l.id === 'line_check')));
+    openGeometryEditor({ mode: 'tram' });
+    await wait(60);
+    const hostPath = document.querySelector('path.te-host-line');
+    const hostPoint = map.latLngToContainerPoint(L.latLng(54.710, 55.90));
+    const mapRect = document.getElementById('map').getBoundingClientRect();
+    const hostClientX = mapRect.left + hostPoint.x;
+    const hostClientY = mapRect.top + hostPoint.y;
+    const fireOnHost = (type) => hostPath.dispatchEvent(new MouseEvent(type, {
+        bubbles: true, cancelable: true, view: window, button: 0, clientX: hostClientX, clientY: hostClientY
+    }));
+    let hoveredClass = false;
+    let previewMarker = false;
+    if (hostPath) {
+        fireOnHost('mouseover');
+        fireOnHost('mousemove');
+        await wait(40);
+        hoveredClass = hostPath.classList.contains('te-host-line-hover');
+        previewMarker = !!document.querySelector('path.te-connection-preview');
+    }
+    record('hovering another line highlights it and shows the connection point', () => {
+        assert(hostPath, 'expected the saved tram line as a host line path');
+        assert(hoveredClass, 'hovered host line must get the highlight class');
+        assert(previewMarker, 'hover must show the connection point preview');
+        return 'host line highlighted; connection point shown';
+    });
+    if (hostPath) fireOnHost('click');
+    await wait(80);
+    const firstRowText = (document.querySelector('#te_corner_table tbody tr') || {}).textContent || '';
+    record('clicking a host line segment creates point 1 connected to that line', () => {
+        assert(cornerRows() === 1, `expected 1 point on the empty active line, got ${cornerRows()}`);
+        assert(/connected to Check tram line/.test(firstRowText), `point 1 must show the connection: ${firstRowText}`);
+        assert(!document.querySelector('.te-line-confirm'), 'the old Use this line popup must not open');
+        return 'point 1 created with connection';
+    });
+    clickMapOffset(160, 70);
+    await wait(40);
+    document.getElementById('te_save_blueprint')?.click();
+    await wait(80);
+    const newTramLine = state.trackLines.find(l => l && l.mode === 'tram' && l.id !== 'line_check');
+    const hostAfterSave = state.trackLines.find(l => l && l.id === 'line_check');
+    record('saving the new line adds a named junction node on the host line', () => {
+        assert(newTramLine, 'expected the new tram line to be saved as a blueprint');
+        assert(newTramLine.nodes[0] && newTramLine.nodes[0].connection && newTramLine.nodes[0].connection.lineId === 'line_check',
+            'point 1 must keep its connection to the host line');
+        assert(hostAfterSave && hostAfterSave.nodes.length === lineCheckBefore.nodes.length + 1,
+            `host line must gain one node, got ${hostAfterSave && hostAfterSave.nodes.length} vs ${lineCheckBefore.nodes.length}`);
+        const shared = newTramLine.nodes[0];
+        const mPerLon = 111320 * Math.cos(shared.lat * Math.PI / 180);
+        const hostHasShared = hostAfterSave.nodes.some(n => Math.hypot((n.lon - shared.lon) * mPerLon, (n.lat - shared.lat) * 111320) <= 0.5);
+        assert(hostHasShared, 'host line must have a node at the shared connection point');
+        return 'host node inserted at the connection point';
+    });
+    document.getElementById('te_cancel')?.click();
+    await wait(40);
+    state.trackLines = state.trackLines.filter(l => l !== newTramLine);
+    if (hostAfterSave) {
+        hostAfterSave.nodes = lineCheckBefore.nodes;
+        hostAfterSave.segments = lineCheckBefore.segments;
+    }
 
     route.lines = [{ lineId: 'line_check' }];
     result.mode = result.fail ? 'failed' : 'done';

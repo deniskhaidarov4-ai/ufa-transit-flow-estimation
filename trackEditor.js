@@ -7,11 +7,13 @@
 // between straight and curve and edit a curve radius. Nodes drag on the map with a live preview;
 // the prefix keeps its shape and the suffix follows the new tangent. An invalid edit is refused
 // and the previous shape is restored. Click the line to add a point on it; double-click a point
-// to remove it. The editor never saves until Save line is pressed.
+// to remove it. The editor never saves until Save line or Save as blueprint is pressed. A
+// blueprint line may keep open ends and routes can use it.
 //
 // Add Stop and Move Stop toggles switch map clicks from adding points to placing orphan stops of
-// the editor's mode or dragging stops. Other lines of the same mode show transparent on the map;
-// a click asks for confirmation before selecting one for editing.
+// the editor's mode or dragging stops. Other lines of the same mode show as pale dashed lines;
+// hovering one highlights it and shows the connection point that a click places. Another line
+// is chosen for editing only through the Line selector.
 //
 // Ferry is schematic: there are no radius rules and sharp corners are allowed.
 import { state } from './state.js';
@@ -88,7 +90,7 @@ function refreshMapMarkers() {
 }
 
 const EDITOR_TOOLS = ['point', 'stop', 'move'];
-const POINT_TOOL_HINT = 'Click the map to add the next point. A point along the current heading continues straight; a point to the side adds a tangent curve. Drag a point to move it. Click the line to add a point on it. Double-click a point to remove it. Change a segment type or radius in the table.';
+const POINT_TOOL_HINT = 'Click the map to add the next point. A point along the current heading continues straight; a point to the side adds a tangent curve. Click point 1 to close the loop. Drag a point to move it. Click the line to add a point on it. Double-click a point to remove it. Change a segment type or radius in the table.';
 
 function syncEditorToolToggle() {
     const tool = editor && EDITOR_TOOLS.includes(editor.tool) ? editor.tool : 'point';
@@ -151,6 +153,7 @@ function ensureModal() {
               <div id="te_summary" style="font-size:12px; color:#495057;"></div>
               <div class="modal-actions">
                 <button id="te_cancel" class="cancel-btn" type="button">Cancel</button>
+                <button id="te_save_blueprint" class="cancel-btn" type="button" title="Save this line even when it has open ends. Routes can use it.">Save as blueprint</button>
                 <button id="te_save" class="confirm-btn" type="button">Save line</button>
               </div>
             </div>`;
@@ -166,6 +169,40 @@ function currentRule() {
 
 function lineShape() {
     return { id: editor.lineId || 'draft', name: editor.name, mode: editor.mode, nodes: editor.nodes, segments: editor.segments };
+}
+
+// Stops attached to the edited line with a stored chainage. Their lat/lon stays at its saved
+// place while the draft shape changes, so the editor draws a see-through orthogonal line from
+// each attached stop to the nearest point on the draft geometry.
+function attachedStopConnectorSegments() {
+    if (!editor || !editor.lineId) return [];
+    const mode = normalizeMode(editor.mode);
+    const shape = lineShape();
+    const rule = currentRule();
+    const speed = editor.speedKmH;
+    const seen = new Set();
+    const segments = [];
+    for (const op of Object.values(state.operators || {})) {
+        for (const route of Object.values((op && op.routes) || {})) {
+            if (!route || normalizeMode(route.mode) !== mode) continue;
+            if (!routeLineSequenceOf(route).some(item => item.lineId === editor.lineId)) continue;
+            const positions = routeStopPositionsOf(route);
+            for (const ref of Array.isArray(route.stopRefs) ? route.stopRefs : []) {
+                const stopId = ref && ref.id;
+                if (!stopId || seen.has(stopId)) continue;
+                const row = positions[stopId];
+                if (!row || row.lineId !== editor.lineId) continue;
+                const stop = state.stopDatabase && state.stopDatabase[stopId];
+                if (!stop || !Number.isFinite(Number(stop.lat)) || !Number.isFinite(Number(stop.lon))) continue;
+                const lat = Number(stop.lat), lon = Number(stop.lon);
+                const snap = projectStopOnLine(shape, rule, lat, lon, speed);
+                if (!snap.ok || snap.distanceM < 0.05) continue;
+                seen.add(stopId);
+                segments.push([[lat, lon], [snap.lat, snap.lon]]);
+            }
+        }
+    }
+    return segments;
 }
 
 function geometryNow() {
@@ -382,26 +419,6 @@ function findLineSnap(lat, lon) {
         line: best.line,
         connection: { lineId: best.line.id, at: best.which, chainageM }
     };
-}
-
-function showLineConfirmPopup(line, latlng) {
-    const content = document.createElement('div');
-    content.className = 'te-line-confirm';
-    content.innerHTML = `<div><b>${esc(line.name)}</b></div>
-        <div class="hint small">Use this line in the geometry editor?</div>
-        <div style="display:flex; gap:6px; justify-content:flex-end; margin-top:6px;">
-            <button type="button" class="cancel-btn" data-te-line-cancel>Cancel</button>
-            <button type="button" class="confirm-btn" data-te-line-use>Use line</button>
-        </div>`;
-    L.DomEvent.disableClickPropagation(content);
-    L.DomEvent.disableScrollPropagation(content);
-    content.querySelector('[data-te-line-cancel]').addEventListener('click', () => map.closePopup());
-    content.querySelector('[data-te-line-use]').addEventListener('click', () => {
-        map.closePopup();
-        if (!editor) return;
-        loadEditor({ mode: line.mode, existing: line });
-    });
-    L.popup({ closeButton: true, minWidth: 180 }).setLatLng(latlng).setContent(content).openOn(map);
 }
 
 function setStatusText(text, color) {
@@ -930,8 +947,9 @@ function renderMapPreview(geometry, options = {}) {
     const color = modeColor(editor.mode);
     const pane = PREVIEW_PANE;
 
-    // Other lines of this mode are transparent map options. Clicking one asks before it replaces
-    // the line being edited. Their points are also snap targets for a connected point.
+    // Other lines of this mode show as pale dashed lines. In "Add a point" a hover highlights the
+    // line and shows the connection point that a click places. A click on a segment creates a
+    // connected point on the active line (its first point when the line is empty).
     for (const line of otherLinesOfMode()) {
         const otherGeometry = lineGeometryFor(line);
         const pts = otherGeometry.ok
@@ -940,15 +958,46 @@ function renderMapPreview(geometry, options = {}) {
         if (pts.length < 2 || pts.some(p => !Number.isFinite(p[0]) || !Number.isFinite(p[1]))) continue;
         const option = L.polyline(pts, {
             pane, color, weight: 5, opacity: 0.22, dashArray: '5 5',
-            interactive: pointTool, bubblingMouseEvents: false
+            interactive: pointTool, bubblingMouseEvents: false, className: 'te-host-line'
         }).addTo(layer);
-        if (pointTool) {
-            option.on('click', (ev) => {
-                if (!editor) return;
-                L.DomEvent.stopPropagation(ev);
-                showLineConfirmPopup(line, ev.latlng);
-            });
-        }
+        if (!pointTool) continue;
+        const snapOnHost = (latlng) => {
+            if (!latlng) return null;
+            const snap = projectStopOnLine(line, currentRule(), latlng.lat, latlng.lng, editor.speedKmH);
+            return snap.ok ? { lat: snap.lat, lon: snap.lon } : null;
+        };
+        let snapMarker = null;
+        const showHostSnap = (latlng) => {
+            const snap = snapOnHost(latlng);
+            if (!snap) return;
+            if (!snapMarker) {
+                snapMarker = L.circleMarker([snap.lat, snap.lon], {
+                    pane, radius: 5, color: '#198754', weight: 3, fillColor: '#ffffff', fillOpacity: 1,
+                    interactive: false, className: 'te-connection-preview'
+                }).addTo(layer);
+            } else snapMarker.setLatLng([snap.lat, snap.lon]);
+        };
+        const clearHostHover = () => {
+            option.setStyle({ opacity: 0.22, weight: 5, dashArray: '5 5' });
+            const el = option.getElement && option.getElement();
+            if (el) el.classList.remove('te-host-line-hover');
+            if (snapMarker) { layer.removeLayer(snapMarker); snapMarker = null; }
+        };
+        option.on('mouseover', (ev) => {
+            option.setStyle({ opacity: 0.9, weight: 6, dashArray: '8 5' });
+            const el = option.getElement && option.getElement();
+            if (el) el.classList.add('te-host-line-hover');
+            showHostSnap(ev.latlng);
+        });
+        option.on('mousemove', (ev) => showHostSnap(ev.latlng));
+        option.on('mouseout', clearHostHover);
+        option.on('click', (ev) => {
+            if (!editor) return;
+            L.DomEvent.stopPropagation(ev);
+            const snap = snapOnHost(ev.latlng);
+            if (!snap) return;
+            handleGeometryEditorMapClick(L.latLng(snap.lat, snap.lon));
+        });
     }
 
     if (editor.nodes.length >= 2) {
@@ -980,6 +1029,12 @@ function renderMapPreview(geometry, options = {}) {
             }
         }
     }
+    for (const pair of attachedStopConnectorSegments()) {
+        L.polyline(pair, {
+            pane, color: '#495057', weight: 1.5, opacity: 0.35,
+            dashArray: '2 4', interactive: false, className: 'te-stop-connector'
+        }).addTo(layer);
+    }
     if (keepMarkers) return;
     if (vertexLayer) vertexLayer.clearLayers();
     nodeMarkers = [];
@@ -1001,9 +1056,11 @@ function renderMapPreview(geometry, options = {}) {
         });
         // Point editing (select, drag, double-click remove) belongs to the "Add a point" tool.
         // In the stop tools the points stay visible as a reference but let map clicks through.
+        const canCloseLoop = pointTool && i === 0 && editor.nodes.length >= 2;
         const marker = L.marker([lat, lon], {
             icon, keyboard: false, interactive: pointTool, bubblingMouseEvents: false,
-            draggable: pointTool, autoPan: true
+            draggable: pointTool, autoPan: true,
+            title: canCloseLoop ? 'Click to close the loop' : ''
         }).addTo(vertexLayer);
         if (label && pointTool) marker.bindTooltip(`${i + 1} · ${esc(label)}`, { direction: 'right', offset: [10, 0] });
         if (pointTool) {
@@ -1019,6 +1076,14 @@ function renderMapPreview(geometry, options = {}) {
             marker.on('click', (ev) => {
                 L.DomEvent.stopPropagation(ev);
                 if (!editor || Date.now() < suppressVertexClickUntil) return;
+                // A click on point 1 closes the loop. The marker covers the point, so this must
+                // run here; a plain map click near point 1 never reaches the map handler.
+                if (i === 0 && editor.nodes.length >= 2) {
+                    lastVertexClick = { index: -1, time: 0 };
+                    const first = editor.nodes[0];
+                    handleGeometryEditorMapClick(L.latLng(Number(first.lat), Number(first.lon)), { closeLoop: true });
+                    return;
+                }
                 const now = Date.now();
                 if (lastVertexClick.index === i && now - lastVertexClick.time < 400) {
                     lastVertexClick = { index: -1, time: 0 };
@@ -1046,6 +1111,7 @@ function refreshPreview() {
     const status = document.getElementById('te_status');
     const summary = document.getElementById('te_summary');
     const saveBtn = document.getElementById('te_save');
+    const blueprintBtn = document.getElementById('te_save_blueprint');
     if (editor.nodes.length < 2) {
         if (status) {
             status.style.color = '#495057';
@@ -1081,6 +1147,7 @@ function refreshPreview() {
         }
     }
     if (saveBtn) saveBtn.disabled = !geometry.ok;
+    if (blueprintBtn) blueprintBtn.disabled = !geometry.ok;
 }
 
 function renderNodeTable() {
@@ -1200,8 +1267,9 @@ function wireModal() {
 
     modal.addEventListener('click', (ev) => {
         if (!editor) return;
-        if (ev.target.id === 'te_cancel') { closeTrackEditor(); return; }
+        if (ev.target.id === 'te_cancel') { closeGeometryEditor(); return; }
         if (ev.target.id === 'te_save') { saveTrackEditor(); return; }
+        if (ev.target.id === 'te_save_blueprint') { saveTrackEditor({ blueprint: true }); return; }
         const toolBtn = ev.target.closest && ev.target.closest('[data-te-tool]');
         if (toolBtn && modal.contains(toolBtn)) {
             setEditorTool(toolBtn.getAttribute('data-te-tool'));
@@ -1389,20 +1457,26 @@ function loadEditor({ mode, existing }) {
 // next point (a click along the current heading extends a straight, any other click adds a
 // tangent curve through the clicked point). "Add a stop" places an orphan stop of the editor's
 // mode. "Move a stop" does nothing on click; stops can only be dragged in that tool.
-export function handleGeometryEditorMapClick(latlng) {
+export function handleGeometryEditorMapClick(latlng, options = {}) {
     if (!editor || !latlng) return null;
     if (editor.tool === 'move') return { action: 'move' };
     if (editor.tool === 'stop') return { action: 'stop', mode: editor.mode };
     let lat = Number(latlng.lat), lon = Number(latlng.lng);
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) return { action: 'corner' };
 
-    const snapped = findLineSnap(lat, lon);
+    // A marker click on point 1 passes closeLoop: it closes the loop at point 1 without line snap.
+    const forcedClose = options.closeLoop === true && editor.nodes.length >= 2;
+    const snapped = forcedClose ? null : findLineSnap(lat, lon);
     const connection = snapped ? snapped.connection : null;
     if (snapped) { lat = snapped.lat; lon = snapped.lon; }
     // A click near the first point closes a loop exactly. This gives the last node the same
     // coordinates as the first node.
     let closesLoop = false;
-    if (!snapped && editor.nodes.length >= 2 && map && typeof map.latLngToContainerPoint === 'function') {
+    if (forcedClose) {
+        const first = editor.nodes[0];
+        lat = Number(first.lat); lon = Number(first.lon);
+        closesLoop = true;
+    } else if (!snapped && editor.nodes.length >= 2 && map && typeof map.latLngToContainerPoint === 'function') {
         const first = editor.nodes[0];
         if (first) {
             try {
@@ -1473,9 +1547,15 @@ export function handleGeometryEditorMapClick(latlng) {
     const d = { x: targetM.x - A.x, y: targetM.y - A.y };
     const along = d.x * h.x + d.y * h.y;
     const perp = d.x * h.y - d.y * h.x;
+    const closeHint = 'Add a point ahead of the last point to make the closing turn gentler, then click point 1 again.';
+    const rejectPlacement = (message, rejected) => {
+        setStatusText(`${closesLoop ? 'Cannot close the loop' : 'Point not placed'}: ${message}`, '#c92a2a');
+        return { action: 'corner', snappedTo: snapped ? snapped.line.name : null, rejected };
+    };
     if (!(along > 0.2) && !(closesLoop && editor.mode === 'ferry')) {
-        setStatusText('Point not placed: place the next point ahead of the last point.', '#c92a2a');
-        return { action: 'corner', snappedTo: snapped ? snapped.line.name : null, rejected: 'behind' };
+        return rejectPlacement(closesLoop
+            ? 'point 1 is not ahead of the last segment. Add a point ahead of the last point, then click point 1 again.'
+            : 'place the next point ahead of the last point.', 'behind');
     }
 
     const rule = currentRule();
@@ -1510,13 +1590,16 @@ export function handleGeometryEditorMapClick(latlng) {
                 nextNodes.push(node);
                 nextSegments.push({ id: newTrackSegmentId(), kind: 'straight', from: lastNode.id, to: node.id });
             } else {
-                setStatusText(`Point not placed: ${solved.reason}. Place the point farther from the last point or make the turn gentler.`, '#c92a2a');
-                return { action: 'corner', snappedTo: snapped ? snapped.line.name : null, rejected: 'curve-solve' };
+                return rejectPlacement(closesLoop
+                    ? `${solved.reason}. ${closeHint}`
+                    : `${solved.reason}. Place the point farther from the last point or make the turn gentler.`, 'curve-solve');
             }
         } else {
             if (rule && Number(rule.minRadiusM) > 0 && solved.radiusM < Number(rule.minRadiusM) - 1e-9) {
-                setStatusText(`Point not placed: this turn needs radius ${Math.round(solved.radiusM)} m, below the minimum ${Number(rule.minRadiusM)} m. Place the point farther from the last point or make the turn gentler.`, '#c92a2a');
-                return { action: 'corner', snappedTo: snapped ? snapped.line.name : null, rejected: 'min-radius' };
+                const radiusText = `this turn needs radius ${Math.round(solved.radiusM)} m, below the minimum ${Number(rule.minRadiusM)} m.`;
+                return rejectPlacement(closesLoop
+                    ? `${radiusText} ${closeHint}`
+                    : `${radiusText} Place the point farther from the last point or make the turn gentler.`, 'min-radius');
             }
             const node = { id: newTrackNodeId(), lat, lon };
             if (proposedConnection) node.connection = proposedConnection;
@@ -1529,8 +1612,7 @@ export function handleGeometryEditorMapClick(latlng) {
     }
     const built = buildTrackGeometry({ nodes: nextNodes, segments: nextSegments }, rule, editor.speedKmH);
     if (!built.ok) {
-        setStatusText('Point not placed: ' + built.errors.map(e => e.message).join(' '), '#c92a2a');
-        return { action: 'corner', snappedTo: snapped ? snapped.line.name : null, rejected: 'build' };
+        return rejectPlacement(built.errors.map(e => e.message).join(' '), 'build');
     }
     editor.nodes = nextNodes;
     editor.segments = nextSegments;
@@ -1550,7 +1632,9 @@ export function openGeometryEditor(options = {}) {
     return true;
 }
 
-function closeTrackEditor() {
+// Close the editor without saving, same as Cancel. The sidebar Geometry editor button calls
+// this when the editor is already open, so a second click closes it instead of starting over.
+export function closeGeometryEditor() {
     if (dragFrame != null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(dragFrame);
     dragFrame = null;
     dragState = null;
@@ -1571,8 +1655,54 @@ function closeTrackEditor() {
     refreshMapMarkers();
 }
 
-function saveTrackEditor() {
+// A connection at a segment interior needs a named node on the host line too, so Route Settings
+// can pick that node as a switch. Save inserts the missing node into the host line; a host node
+// already within 0.5 m of the shared point needs no change.
+function addHostJunctionNodes(activeLine) {
+    const problems = [];
+    const mode = normalizeMode(activeLine.mode);
+    const hostRule = RULE_MODES.includes(mode) ? ruleFor(mode) : null;
+    const hostSpeed = defaultSpeed(mode);
+    for (const node of activeLine.nodes) {
+        const connection = node && node.connection;
+        if (!connection || !connection.lineId) continue;
+        const host = findTrackLine(connection.lineId);
+        if (!host || host.id === activeLine.id || normalizeMode(host.mode) !== mode) continue;
+        const mPerLon = METERS_PER_DEG_LAT * Math.max(0.01, Math.cos(Number(node.lat) * Math.PI / 180));
+        const hasNode = (host.nodes || []).some(n =>
+            Math.hypot((Number(n.lon) - Number(node.lon)) * mPerLon, (Number(n.lat) - Number(node.lat)) * METERS_PER_DEG_LAT) <= 0.5);
+        if (hasNode) continue;
+        const geometry = buildTrackGeometry({ nodes: host.nodes, segments: host.segments }, hostRule, hostSpeed);
+        if (!geometry.ok) {
+            problems.push(`• ${host.name || host.id}: ${geometry.errors.map(e => e.message).join(' ')}`);
+            continue;
+        }
+        const snap = projectStopOnLine(host, hostRule, node.lat, node.lon, hostSpeed);
+        if (!snap.ok || snap.distanceM > 1) {
+            problems.push(`• ${host.name || host.id}: the connection point is not on the line`);
+            continue;
+        }
+        let segIndex = 0;
+        for (const info of geometry.segments) {
+            if (snap.chainageM >= info.startChainageM - 1e-6 && snap.chainageM <= info.endChainageM + 1e-6) {
+                segIndex = info.index;
+                break;
+            }
+        }
+        const inserted = insertNodeOnLine({ nodes: host.nodes, segments: host.segments }, segIndex, snap.lat, snap.lon, hostRule, hostSpeed);
+        if (!inserted.ok) {
+            problems.push(`• ${host.name || host.id}: ${inserted.reason}`);
+            continue;
+        }
+        host.nodes = inserted.line.nodes;
+        host.segments = inserted.line.segments;
+    }
+    return problems;
+}
+
+function saveTrackEditor(options = {}) {
     if (!editor) return { ok: false, reason: 'no editor open' };
+    const asBlueprint = options.blueprint === true;
     const mode = editor.mode;
     const name = String(editor.name || '').trim() || defaultTrackLineName(mode, state.trackLines);
     let cleanRule = null;
@@ -1642,8 +1772,10 @@ function saveTrackEditor() {
         line.nodes = nodes;
         line.segments = segments;
         delete line.needsReview;
+        if (asBlueprint) line.blueprint = true; else delete line.blueprint;
     } else {
         line = { id: newTrackLineId(), name, mode, nodes, segments };
+        if (asBlueprint) line.blueprint = true;
         state.trackLines.push(line);
     }
     if (cleanRule) {
@@ -1668,14 +1800,21 @@ function saveTrackEditor() {
             .join('\n');
         return rejectSave('Save rejected. A connected line no longer obeys the curve rules.', details);
     }
+    const junctionProblems = addHostJunctionNodes(line);
+    if (junctionProblems.length) {
+        return rejectSave('Save rejected. A host line could not take the connection point.', junctionProblems.join('\n'));
+    }
     // A finished line must have no free ends. The line itself must loop back to its start, or
     // both ends must connect to other lines. The same rule applies to its connected network.
-    const closureProblems = lineClosureProblems(state.trackLines, [line.id]);
-    if (closureProblems.length) {
-        const details = closureProblems
-            .map(p => `• ${p.name}: free ${p.openEnds.join(' and ')}`)
-            .join('\n');
-        return rejectSave('Save rejected. Close the line back to its start, or connect both ends to other lines.', details);
+    // A blueprint line skips this check; routes can still use it.
+    if (!asBlueprint) {
+        const closureProblems = lineClosureProblems(state.trackLines, [line.id]);
+        if (closureProblems.length) {
+            const details = closureProblems
+                .map(p => `• ${p.name}: free ${p.openEnds.join(' and ')}`)
+                .join('\n');
+            return rejectSave('Save rejected. Close the line back to its start, or connect both ends to other lines. To keep an open line, use Save as blueprint.', details);
+        }
     }
     // A route that uses a line must keep a valid switch between every neighbouring pair.
     const switchProblemKeys = (lines) => {
@@ -1799,9 +1938,10 @@ function saveTrackEditor() {
         const notes = [];
         if (movedStops) notes.push(`${movedStops} stop(s) moved with the line`);
         if (sync.changed) notes.push(`${sync.changed} connected point(s) updated`);
-        status.innerText = notes.length ? `Saved. ${notes.join('; ')}.` : 'Saved.';
+        const head = asBlueprint ? 'Saved as blueprint.' : 'Saved.';
+        status.innerText = notes.length ? `${head} ${notes.join('; ')}.` : head;
     }
-    return { ok: true, lineId: savedId, line, movedStops, movedConnected: sync.changed };
+    return { ok: true, lineId: savedId, line, blueprint: asBlueprint, movedStops, movedConnected: sync.changed };
 }
 
 // Helpers Route Settings uses to show the line picker and stop chainage.
