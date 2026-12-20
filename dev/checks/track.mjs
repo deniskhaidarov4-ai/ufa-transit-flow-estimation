@@ -625,6 +625,49 @@ check('closed geometry: a line must loop back or connect both ends to another li
     return 'loops close within 0.5 m; connected lines need both ends; connected component checked';
 });
 
+check('closed loop route path uses the closing segment when it is shorter', () => {
+    const ring = {
+        id: 'ring', name: 'Ring line', mode: 'ferry',
+        nodes: [node(0, 0, 'r1'), node(1000, 0, 'r2'), node(1000, 1000, 'r3'), node(0, 1000, 'r4')],
+        segments: [straight('r1', 'r2'), straight('r2', 'r3'), straight('r3', 'r4'), straight('r4', 'r1')]
+    };
+    const stopDb = {
+        sStart: { id: 'sStart', ...node(0, 0) },
+        sAfter: { id: 'sAfter', ...node(100, 0) },
+        sBefore: { id: 'sBefore', ...node(0, 100) }
+    };
+    const route = {
+        mode: 'ferry', lines: [{ lineId: 'ring' }], stopRefs: [{ id: 'sStart' }, { id: 'sAfter' }, { id: 'sBefore' }],
+        stopPositions: {
+            sStart: { lineId: 'ring', chainageM: 0 },
+            sAfter: { lineId: 'ring', chainageM: 100 },
+            sBefore: { lineId: 'ring', chainageM: 3900 }
+        }
+    };
+    const pathLengthM = (points) => {
+        let total = 0;
+        for (let i = 1; i < points.length; i++) {
+            total += Math.hypot(
+                (points[i][0] - points[i - 1][0]) * M_PER_LAT,
+                (points[i][1] - points[i - 1][1]) * M_PER_LON
+            );
+        }
+        return total;
+    };
+    const resolver = customRoutePathResolver(route, stopDb, [ring], {}, 20);
+    assert.ok(resolver, 'the loop route resolves');
+    const direct = resolver.pathBetween('sStart', 'sAfter');
+    assert.ok(Math.abs(pathLengthM(direct) - 100) < 2, `direct loop leg keeps 100 m, got ${pathLengthM(direct)}`);
+    const closing = resolver.pathBetween('sBefore', 'sStart');
+    assert.ok(Array.isArray(closing) && closing.length >= 2, 'the closing leg exists');
+    assert.ok(Math.abs(pathLengthM(closing) - 100) < 2, `closing leg uses the closing segment, got ${pathLengthM(closing)} m`);
+    const closingReverse = resolver.pathBetween('sStart', 'sBefore');
+    assert.ok(Math.abs(pathLengthM(closingReverse) - 100) < 2, `reverse closing leg is also short, got ${pathLengthM(closingReverse)} m`);
+    const across = resolver.pathBetween('sBefore', 'sAfter');
+    assert.ok(Math.abs(pathLengthM(across) - 200) < 2, `leg across point 1 is 200 m, got ${pathLengthM(across)} m`);
+    return 'loop legs across point 1 use the closing segment, not the long way back';
+});
+
 check('a line closed by connection points needs no closing segment back to point 1', () => {
     const conn = (lineId, at) => ({ lineId, at, chainageM: 0 });
     const host = {

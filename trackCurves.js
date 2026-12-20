@@ -922,10 +922,43 @@ export function buildTrackPathSampler(line, curveRule, routeSpeedKmH = 20) {
         const [lat, lon] = pts[pts.length - 1];
         return { lat, lon, chainageM: lengthM };
     };
+    const loopClosed = lineIsClosedLoop(line);
+    const appendUnique = (out, p) => {
+        const last = out[out.length - 1];
+        if (last && latLonDistanceM({ lat: last[0], lon: last[1] }, { lat: p[0], lon: p[1] }) <= JOIN_DEDUPE_M) return;
+        out.push([p[0], p[1]]);
+    };
+    const forwardSlice = (fromC, toC) => {
+        const out = [];
+        const start = pointAt(fromC);
+        appendUnique(out, [start.lat, start.lon]);
+        for (let i = 1; i < pts.length - 1; i++) {
+            if (cumulative[i] > fromC + 1e-6 && cumulative[i] < toC - 1e-6) appendUnique(out, pts[i]);
+        }
+        const end = pointAt(toC);
+        appendUnique(out, [end.lat, end.lon]);
+        return out;
+    };
     const pathBetween = (fromChainageM, toChainageM) => {
         const a = clamp(Number(fromChainageM) || 0, 0, lengthM);
         const b = clamp(Number(toChainageM) || 0, 0, lengthM);
         if (Math.abs(b - a) < 1e-6) return { ok: true, points: [], lengthM: 0 };
+        const directLen = Math.abs(b - a);
+        // On a closed loop, a leg can cross point 1 through the closing segment. Use that
+        // wrap when it is shorter than walking back over the rest of the line.
+        const wrapLen = loopClosed ? Math.max(0, lengthM - directLen) : Infinity;
+        if (loopClosed && wrapLen < directLen - 1e-6) {
+            let points;
+            if (b < a) {
+                points = forwardSlice(a, lengthM);
+                for (const p of forwardSlice(0, b)) appendUnique(points, p);
+            } else {
+                points = forwardSlice(b, lengthM);
+                for (const p of forwardSlice(0, a)) appendUnique(points, p);
+                points.reverse();
+            }
+            return { ok: true, points, lengthM: wrapLen };
+        }
         const forward = b > a;
         const lo = Math.min(a, b);
         const hi = Math.max(a, b);
