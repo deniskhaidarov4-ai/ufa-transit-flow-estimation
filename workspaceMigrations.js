@@ -44,6 +44,7 @@ import {
 } from './operatingModel.js';
 import { normalizeMode } from './transitModes.js';
 import { normalizeCurveRules, normalizeTrackLines } from './trackModel.js';
+import { convertCornerLineToSegments } from './trackCurves.js';
 import { MODE_DUTY_RULE_MODES } from './modeDutyRules.js';
 import { normalizeRouteNumber, normalizeRouteName } from './routeIdentity.js';
 import { normalizeSegmentTimes } from './segmentTimes.js';
@@ -546,6 +547,28 @@ const PAYLOAD_MIGRATIONS = {
             if (Object.keys(clean).length) payload.dutyRulesByMode = clean;
             else delete payload.dutyRulesByMode;
         }
+        return payload;
+    },
+    // v35 -> v36: lines change from corner + radius data to nodes on the final centreline plus
+    // explicit straight/curve segments. Old corners become tangent points and curve segments with
+    // the old radius, turn and spiral length, so the path, curve speed cap and stop chainage keep
+    // their values. A line that cannot be expanded safely becomes a straight chain with
+    // needsReview: true and keeps its points and valid connections.
+    35: (payload) => {
+        if (!payload || typeof payload !== 'object') return payload;
+        const rules = normalizeCurveRules(payload.curveRules);
+        payload.curveRules = rules;
+        if (!Array.isArray(payload.trackLines)) return payload;
+        const speed = Number(payload.modelConstants && payload.modelConstants.speedKmH);
+        const speedKmH = Number.isFinite(speed) && speed > 0 ? speed : 20;
+        payload.trackLines = payload.trackLines.map(line => {
+            if (!line || typeof line !== 'object') return line;
+            if (Array.isArray(line.nodes) && Array.isArray(line.segments)) return line;
+            if (!Array.isArray(line.corners) || line.corners.length < 2) return line;
+            const mode = normalizeMode(line.mode);
+            const rule = mode === 'ferry' ? null : rules[mode] || null;
+            return convertCornerLineToSegments(line, rule, speedKmH);
+        });
         return payload;
     }
 };

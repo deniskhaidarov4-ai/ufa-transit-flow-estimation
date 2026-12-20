@@ -34,7 +34,7 @@ chainage, while a far click and a shift-click waypoint stay where they are.</div
 <script type="module">
 import { state } from '../state.js';
 import { defaultCurveRules } from '../trackModel.js';
-import { projectStopOnLine } from '../trackCurves.js';
+import { projectStopOnLine, convertCornerLineToSegments } from '../trackCurves.js';
 import { setInteractionModeState } from '../interactionMode.js';
 import { map } from '../leaflet.js';
 import '../mapInteraction.js';
@@ -67,7 +67,7 @@ state.inventoryMode = false;
 state._activeRouteMine = true;
 state.modelConstants = { ...(state.modelConstants || {}), speedKmH: 20 };
 state.curveRules = defaultCurveRules();
-state.trackLines = [{
+state.trackLines = [convertCornerLineToSegments({
     id: 'line_check', name: 'Check tram line', mode: 'tram',
     corners: [
         { lat: lat0, lon: lonL, radiusM: null },
@@ -75,7 +75,7 @@ state.trackLines = [{
         { lat: lat1, lon: lonR, radiusM: 50 },
         { lat: lat0, lon: lonR, radiusM: null }
     ]
-}];
+}, state.curveRules.tram, 20)];
 state.operators = {
     TestOp: {
         visible: true,

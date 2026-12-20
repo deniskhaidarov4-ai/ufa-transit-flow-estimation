@@ -179,7 +179,10 @@ export { POI_CATEGORIES };
 //      get their own shift-rule blocks in `dutyRulesByMode[mode]`; `dutyRules` stays the bus table.
 //      A non-bus mode reads only its own block (or the statutory defaults), never the bus values.
 //      Nothing stored is moved.
-export const SCHEMA_VERSION = 35;
+// v36 = EXPLICIT TRACK SEGMENTS (owner, 2026-12-20). A line stores nodes on the final centreline
+//      and ordered straight/curve segments. Old corner lines are expanded into the same shape at
+//      migration, keeping their radius, path, curve cap, stop chainage and valid connections.
+export const SCHEMA_VERSION = 36;
 
 /** The persisted deterrence shape a brand-new workspace starts with (no peak typed yet). */
 export function defaultDeterrence() {
