@@ -19,9 +19,11 @@
 import { state } from './state.js';
 import { routeTitle } from './routeIdentity.js';
 
-import { buildRouteProfile } from './routeProfile.js';
+import { buildRouteProfile, routeSpeed } from './routeProfile.js';
 
 import { getSegmentGeometry } from './api.js';
+import { isCustomGeometryMode } from './transitModes.js';
+import { customRoutePathResolver } from './trackCurves.js';
 
 import { computePlaces } from './places.js';
 
@@ -350,11 +352,19 @@ function buildEntry(row, ctx) {
 
     try {
 
+        const customMode = isCustomGeometryMode(route.mode);
+        const custom = customMode
+            ? customRoutePathResolver(route, state.stopDatabase, state.trackLines, state.curveRules, routeSpeed(route).speedKmH)
+            : null;
+        const pathOf = customMode
+            ? (fromId, toId) => (custom ? custom.pathBetween(fromId, toId) : null)
+            : (fromId, toId) => (getSegmentGeometry(fromId, toId) || null);
+
         links = buildRouteProfile(route).links.map((l) => ({
 
             fromStopId: l.fromStopId, toStopId: l.toStopId, km: l.km, minutes: l.minutes,
 
-            geom: getSegmentGeometry(l.fromStopId, l.toStopId) || null,
+            geom: pathOf(l.fromStopId, l.toStopId),
 
         }));
 

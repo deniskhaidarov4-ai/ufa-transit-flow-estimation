@@ -43,7 +43,7 @@ import {
     normalizeTargetLevel
 } from './operatingModel.js';
 import { normalizeMode } from './transitModes.js';
-import { normalizeCurveRules, normalizeTrackLines } from './trackModel.js';
+import { normalizeCurveRules, normalizeTrackLines, normalizeRouteLineSequence, normalizeRouteStopPositions } from './trackModel.js';
 import { convertCornerLineToSegments } from './trackCurves.js';
 import { MODE_DUTY_RULE_MODES } from './modeDutyRules.js';
 import { normalizeRouteNumber, normalizeRouteName } from './routeIdentity.js';
@@ -570,6 +570,47 @@ const PAYLOAD_MIGRATIONS = {
             return convertCornerLineToSegments(line, rule, speedKmH);
         });
         return payload;
+    },
+    // v36 -> v37: a route's single line becomes an ordered line sequence, and its stop chainages
+    // become stop positions on named lines. The geometry and every chainage keep their values.
+    // A route with no line gains neither key; old keys are removed.
+    36: (payload) => {
+        if (!payload || typeof payload !== 'object') return payload;
+        const operators = payload.operators;
+        if (!operators || typeof operators !== 'object') return payload;
+        for (const opKey of Object.keys(operators)) {
+            const routes = operators[opKey] && operators[opKey].routes;
+            if (!routes || typeof routes !== 'object') continue;
+            for (const routeKey of Object.keys(routes)) {
+                const route = routes[routeKey];
+                if (!route || typeof route !== 'object') continue;
+                const oldLineId = typeof route.lineId === 'string' ? route.lineId.trim() : '';
+                if (Array.isArray(route.lines)) {
+                    const cleanLines = normalizeRouteLineSequence(route.lines);
+                    if (cleanLines.length) route.lines = cleanLines;
+                    else delete route.lines;
+                } else if (oldLineId) {
+                    route.lines = [{ lineId: oldLineId }];
+                }
+                if (route.stopPositions && typeof route.stopPositions === 'object') {
+                    const cleanPositions = normalizeRouteStopPositions(route.stopPositions);
+                    if (Object.keys(cleanPositions).length) route.stopPositions = cleanPositions;
+                    else delete route.stopPositions;
+                } else if (oldLineId && route.stopChainage && typeof route.stopChainage === 'object') {
+                    const positions = {};
+                    for (const stopId of Object.keys(route.stopChainage)) {
+                        const chainageM = Number(route.stopChainage[stopId]);
+                        if (!stopId || !Number.isFinite(chainageM) || chainageM < 0) continue;
+                        positions[stopId] = { lineId: oldLineId, chainageM };
+                    }
+                    const cleanPositions = normalizeRouteStopPositions(positions);
+                    if (Object.keys(cleanPositions).length) route.stopPositions = cleanPositions;
+                }
+                delete route.lineId;
+                delete route.stopChainage;
+            }
+        }
+        return payload;
     }
 };
 
@@ -611,6 +652,18 @@ function normalizeRouteOperatingFields(payload) {
             // default). Repaired on every load path, so an old import cannot leave either unset.
             route.number = normalizeRouteNumber(route.number, routeKey);
             route.name = normalizeRouteName(route.name);
+            // v37: route line sequences and stop positions are repaired on every load path.
+            // Absent stays absent.
+            if ('lines' in route) {
+                const cleanLines = normalizeRouteLineSequence(route.lines);
+                if (cleanLines.length) route.lines = cleanLines;
+                else delete route.lines;
+            }
+            if ('stopPositions' in route) {
+                const cleanPositions = normalizeRouteStopPositions(route.stopPositions);
+                if (Object.keys(cleanPositions).length) route.stopPositions = cleanPositions;
+                else delete route.stopPositions;
+            }
         }
     }
     // v22: boundaries and run spans are route-relative, so their repair has to see the route. It

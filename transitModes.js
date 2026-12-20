@@ -46,6 +46,11 @@ export function modeGeometryGroup(value) {
     return MODE_GEOMETRY_GROUP[normalizeMode(value)];
 }
 
+// Tram, railroad, subway and ferry use drawn lines, not OSRM road geometry.
+export function isCustomGeometryMode(value) {
+    return modeGeometryGroup(value) === 'line';
+}
+
 // The stop kind a new stop gets on a route of this mode. Bus and trolleybus share road
 // stops (kind 'bus'). A rail or water route gives a stop of its own mode. A missing mode
 // becomes bus, so an orphan stop stays a bus stop.
@@ -54,11 +59,21 @@ export function stopTypeForMode(value) {
     return mode === 'trolleybus' ? 'bus' : mode;
 }
 
+// A stop joins a route of its own kind: bus and trolleybus routes take bus stops, and a rail
+// or water route takes stops of its own mode. A waypoint may join any route, because it only
+// marks geometry between route stops.
+export function stopFitsRoute(stop, route) {
+    if (!stop) return false;
+    if (stop.isWaypoint) return true;
+    return (stop.stopType || 'bus') === stopTypeForMode(route && route.mode);
+}
+
 // True once a route has stops or a drawn line. From then on its mode is fixed: its
 // stops, geometry and timings belong to the mode that built them. Road geometry can
 // only exist between stops, so stops already cover the drawn-segment case.
 export function routeModeLocked(route) {
     if (!route || typeof route !== 'object') return false;
     if (route.lineId) return true;
+    if (Array.isArray(route.lines) && route.lines.some(entry => entry && entry.lineId)) return true;
     return Array.isArray(route.stopRefs) && route.stopRefs.length > 0;
 }

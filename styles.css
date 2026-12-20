@@ -293,9 +293,13 @@ select { flex-grow: 1; padding: 8px; border-radius: 6px; border: 1px solid #ced4
 #trackEditorModal.modal-overlay { background: transparent; pointer-events: none; align-items: flex-start; justify-content: flex-end; padding: 12px; box-sizing: border-box; }
 #trackEditorModal .modal-content { box-shadow: 0 4px 20px rgba(0,0,0,0.25); border: 1px solid #dee2e6; box-sizing: border-box; }
 #trackEditorModal .modal-content.te-panel { pointer-events: auto; width: 440px; max-width: calc(100vw - 24px); max-height: calc(100vh - 24px); overflow-y: auto; gap: 10px; padding: 16px; }
-.te-map-tools { display: flex; flex-direction: column; gap: 6px; }
-.te-place-toggle { display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 600; background: #f8f9fa; border: 1px solid #dee2e6; border-radius: 6px; padding: 7px 9px; cursor: pointer; }
-.te-place-toggle input { width: auto; padding: 0; margin: 0; }
+#trackEditorModal .modal-content.te-panel > * { flex: 0 0 auto; }
+.te-map-tools { position: sticky; top: 0; z-index: 4; display: flex; gap: 0; border: 1px solid #dee2e6; border-radius: 6px; overflow: hidden; background: #f8f9fa; }
+.te-tool-btn { flex: 1 1 0; appearance: none; border: 0; border-right: 1px solid #dee2e6; background: transparent; font: inherit; font-size: 12px; font-weight: 600; color: #495057; padding: 7px 6px; cursor: pointer; }
+.te-tool-btn:last-child { border-right: 0; }
+.te-tool-btn:hover { background: #eef1f4; }
+.te-tool-btn.active { background: #0d6efd; color: #fff; }
+.te-tool-btn:focus-visible { outline: 2px solid #0d6efd; outline-offset: -2px; }
 .te-corner-box { border: 1px solid #dee2e6; border-radius: 6px; overflow: hidden; background: #fff; }
 .te-section-title { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: #495057; background: #f8f9fa; padding: 5px 8px; border-bottom: 1px solid #dee2e6; }
 .te-corner-scroll { max-height: 240px; overflow: auto; }
@@ -308,6 +312,10 @@ select { flex-grow: 1; padding: 8px; border-radius: 6px; border: 1px solid #ced4
 .te-drag-handle:active { cursor: grabbing; }
 .te-drag-spacer { display: inline-block; width: 12px; margin-right: 3px; }
 .te-corner-table input { width: 100%; padding: 4px 5px; font-size: 12px; border-radius: 4px; }
+.te-segment-table { table-layout: fixed; }
+#trackEditorModal .te-corner-table select, #trackEditorModal .te-corner-table input { width: 100%; min-width: 0; box-sizing: border-box; padding: 3px 4px; font-size: 12px; border-radius: 4px; }
+#trackEditorModal .te-corner-table select { padding: 3px 2px; font-size: 11.5px; }
+#trackEditorModal .te-segment-table th, #trackEditorModal .te-segment-table td { overflow: hidden; }
 .te-rules-details { border: 1px solid #dee2e6; border-radius: 6px; background: #fff; font-size: 12px; }
 .te-rules-details > summary { cursor: pointer; padding: 6px 8px; font-weight: 700; color: #495057; background: #f8f9fa; border-radius: 5px; }
 .te-rules-details[open] > summary { border-bottom: 1px solid #dee2e6; border-radius: 5px 5px 0 0; }
@@ -316,9 +324,19 @@ select { flex-grow: 1; padding: 8px; border-radius: 6px; border: 1px solid #ced4
 .te-corner-icon { cursor: grab; }
 .leaflet-dragging .te-corner-icon { cursor: grabbing; }
 .te-corner-icon span { display: block; width: 20px; height: 20px; border-radius: 50%; border: 2px solid #fff; color: #fff; font: 700 11px/16px sans-serif; text-align: center; box-sizing: border-box; box-shadow: 0 1px 3px rgba(0,0,0,.4); }
+.te-corner-icon.te-close-ready span { background: #ffc107 !important; border-color: #0d6efd !important; color: #212529 !important; transform: scale(1.35); box-shadow: 0 0 0 4px rgba(13,110,253,.35), 0 1px 3px rgba(0,0,0,.4); }
+.leaflet-container.te-close-ready-cursor { cursor: pointer; }
 .modal-content { background: white; padding: 20px; border-radius: 8px; box-shadow: 0 4px 15px rgba(0,0,0,0.2); width: 320px; display: flex; flex-direction: column; gap: 15px; }
 .modal-content h3 { margin: 0; font-size: 18px; }
 .modal-content select, .modal-content input { width: 100%; padding: 10px; border-radius: 6px; border: 1px solid #ced4da; box-sizing: border-box; }
+.rs-seq-row { display: flex; flex-direction: column; gap: 4px; padding: 6px; margin-bottom: 6px; border: 1px solid #dee2e6; border-radius: 6px; background: #f8f9fa; }
+.rs-seq-head { display: flex; align-items: center; gap: 4px; }
+.rs-seq-index { font-size: 12px; font-weight: bold; margin-right: auto; }
+.rs-seq-row select { padding: 4px 6px; font-size: 12px; }
+.rs-seq-btn { padding: 1px 6px; font-size: 12px; }
+.rs-seq-nodes { display: flex; gap: 4px; }
+.rs-seq-node { flex: 1; min-width: 0; font-size: 11px; color: #495057; }
+.rs-seq-node select { width: 100%; margin-top: 2px; }
 .modal-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 10px; }
 .modal-actions button { width: auto; padding: 8px 16px; }
 .modal-actions .cancel-btn { background: #6c757d; }

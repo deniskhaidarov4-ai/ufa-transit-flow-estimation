@@ -14,10 +14,11 @@ import { routeCycleMinutes } from './vehiclePositions.js';
 import { buildRouteCapacity } from './routeCapacity.js';
 import { routeSpeed } from './routeProfile.js';
 import { segmentTimeFor, roundSegmentMinutes } from './segmentTimes.js';
-import { routeCurveCapKmH } from './trackCurves.js';
+import { routeCurveCapKmH, customRoutePathResolver } from './trackCurves.js';
+import { isCustomGeometryMode } from './transitModes.js';
 import { dutyRulesForMode } from './modeDutyRules.js';
 
-export function getValidSegments(routeStopRefs) {
+export function getValidSegments(routeStopRefs, route = null) {
     if (!Array.isArray(routeStopRefs)) return [];
     const segments = []; 
     let currentStartId = null; 
@@ -26,6 +27,10 @@ export function getValidSegments(routeStopRefs) {
     let currentSubSegments = [];
     let lastStopId = null;
     let legIndex = 0;
+    const customMode = !!(route && isCustomGeometryMode(route.mode));
+    const custom = customMode
+        ? customRoutePathResolver(route, state.stopDatabase, state.trackLines, state.curveRules, routeSpeed(route).speedKmH)
+        : null;
 
     for (let i = 0; i < routeStopRefs.length; i++) {
         const ref = routeStopRefs[i]; 
@@ -51,7 +56,9 @@ export function getValidSegments(routeStopRefs) {
                     const ptLon = prev.trajectoryLon !== undefined ? prev.trajectoryLon : pLon;
 
                     const subKey = `${prevRef.id}||${s.id}`;
-                    const geo = getSegmentGeometry(prevRef.id, s.id);
+                    const geo = customMode
+                        ? (custom ? custom.pathBetween(prevRef.id, s.id) : null)
+                        : getSegmentGeometry(prevRef.id, s.id);
                     
                     const hopDist = getRoadDistance(geo, {lat: ptLat, lon: ptLon}, {lat: tLat, lon: tLon});
                     currentDist += hopDist;
@@ -1034,7 +1041,7 @@ function solveAllocations(matrixOverride = null, options = {}) {
                 waitFallbacks++;
             }
             waitPenalties[routeKey] = { minutes: waitPenalty, state: waitState };
-            const segments = getValidSegments(route.stopRefs);
+            const segments = getValidSegments(route.stopRefs, route);
             const legStops = getLegStopLists(segments);
 
             allocByCell[routeKey] = {};

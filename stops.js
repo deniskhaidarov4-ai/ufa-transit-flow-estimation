@@ -6,6 +6,15 @@ import { saveState, queueHistoryAction } from './firebase.js';
 import { setInteractionModeState } from './interactionMode.js';
 import { boundaryRefusal } from './serviceSchedule.js';
 import { findWaypointPaths, insertStopRefsAfter } from './waypointPaths.js';
+import { stopFitsRoute, modeLabel } from './transitModes.js';
+import { syncRouteStopsWithLines } from './trackCurves.js';
+import { routeDesignSpeedKmH } from './trackModel.js';
+
+function syncRouteStopsToLines(route) {
+    if (!route) return;
+    syncRouteStopsWithLines(route, state.stopDatabase, state.curveRules, state.trackLines,
+        routeDesignSpeedKmH(route, state.modelConstants && state.modelConstants.speedKmH));
+}
 
 // A new route defaults to first=starting and last=ending. The arrays are kept even when empty:
 // deleting them would let a reload re-apply the default and undo an explicit "no boundary" choice.
@@ -74,6 +83,7 @@ function insertStopAfterAnchor(route, anchorIdx, stopId, chain) {
 function commitStopAddition(route, anchorIdx, stopId, chain, routeKey) {
     const stop = state.stopDatabase[stopId];
     insertStopAfterAnchor(route, anchorIdx, stopId, chain);
+    syncRouteStopsToLines(route);
     queueHistoryAction('stop_add_to_route', { stopId, stopName: (stop && stop.name) || stopId, routeKey });
     saveState();
     drawAllRoutes();
@@ -253,9 +263,13 @@ window.toggleStopType = function(stopId) {
 
 window.addStopToActiveRoute = function(stopId) { 
     if (state.isViewingShared || !window.canEditActiveRoute()) return; 
+    const activeRoute = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName];
+    if (!activeRoute) return;
     const stop = state.stopDatabase[stopId];
-    if (stop && stop.stopType === "tram") return alert("Cannot add a Tram stop to a Bus route. (Tram routes coming soon.)");
-    const activeRoute = state.operators[state.activeOperatorName].routes[state.activeRouteName]; 
+    if (!stop) return;
+    if (!stopFitsRoute(stop, activeRoute)) {
+        return alert(`Cannot add a ${modeLabel(stop.stopType || 'bus')} stop to a ${modeLabel(activeRoute.mode)} route.`);
+    }
     const refs = activeRoute.stopRefs;
     const selectedAnchorIdx = resolveInsertAfterIndex(activeRoute);
     const anchorIdx = selectedAnchorIdx >= 0 ? selectedAnchorIdx : refs.length - 1;
@@ -308,6 +322,7 @@ window.confirmAddStopWithWaypoints = function(selectedPathIndex) {
 
     const chain = (selectedPathIndex >= 0 && selectedPathIndex < pending.options.length) ? pending.options[selectedPathIndex] : [];
     insertStopAfterAnchor(targetRoute, anchorIdx, pending.toId, chain);
+    syncRouteStopsToLines(targetRoute);
     
     state._pendingStopAdd = null;
     document.getElementById('pathSelectionModal').classList.remove('show');

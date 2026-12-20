@@ -34,7 +34,7 @@ chainage, while a far click and a shift-click waypoint stay where they are.</div
 <script type="module">
 import { state } from '../state.js';
 import { defaultCurveRules } from '../trackModel.js';
-import { projectStopOnLine, convertCornerLineToSegments } from '../trackCurves.js';
+import { projectStopOnLine, convertCornerLineToSegments, customRoutePathResolver } from '../trackCurves.js';
 import { setInteractionModeState } from '../interactionMode.js';
 import { map } from '../leaflet.js';
 import '../mapInteraction.js';
@@ -80,7 +80,7 @@ state.operators = {
     TestOp: {
         visible: true,
         routes: {
-            T1: { number: 'T1', name: 'Check route', mode: 'tram', lineId: 'line_check', stopRefs: [], visible: true, category: 'current', color: '0d6efd', annualRidership: 0 }
+            T1: { number: 'T1', name: 'Check route', mode: 'tram', lines: [{ lineId: 'line_check' }], stopPositions: {}, stopRefs: [], visible: true, category: 'current', color: '0d6efd', annualRidership: 0 }
         }
     }
 };
@@ -89,6 +89,7 @@ state.activeRouteName = 'T1';
 window.canEditWorkspace = () => true;
 window.canEditActiveRoute = () => true;
 window.saveState = () => {};
+window.confirm = () => true;
 // Stop the background POI lookup from reaching the network; the click path runs before it.
 window.fetch = () => new Promise(() => {});
 
@@ -125,7 +126,7 @@ async function run() {
         assert(stop1.stopType === 'tram', `a tram route stop must be tram, got ${stop1.stopType}`);
         assert(Math.abs(stop1.lat - onLineClick.lat) < 1e-4, `lat moved to ${stop1.lat}`);
         assert(Math.abs(stop1.lon - lonL) < 1e-4, `lon did not snap to the line: ${stop1.lon}`);
-        const chain = route.stopChainage && route.stopChainage[stop1Id];
+        const chain = route.stopPositions && route.stopPositions[stop1Id] && route.stopPositions[stop1Id].chainageM;
         assert(Number.isFinite(chain), 'chainage was not stored');
         const expected = (onLineClick.lat - lat0) * 111320;
         assert(Math.abs(chain - expected) < 5, `chainage ${chain.toFixed(1)} m, expected about ${expected.toFixed(1)} m`);
@@ -143,7 +144,7 @@ async function run() {
         assert(stop2, 'second stop missing');
         assert(Math.abs(stop2.lat - offClick.lat) < 1e-3 && Math.abs(stop2.lon - offClick.lon) < 1e-3,
             `far stop moved to (${stop2.lat}, ${stop2.lon}), clicked (${offClick.lat}, ${offClick.lon})`);
-        assert(!(route.stopChainage && route.stopChainage[stop2Id] != null), 'far stop must not get a chainage');
+        assert(!(route.stopPositions && route.stopPositions[stop2Id] != null), 'far stop must not get a chainage');
         return `left at (${stop2.lat.toFixed(5)}, ${stop2.lon.toFixed(5)})`;
     });
 
@@ -156,11 +157,12 @@ async function run() {
         assert(stop3.stopType === 'bus', 'a waypoint stays a bus-kind marker');
         assert(Math.abs(stop3.lat - waypointClick.lat) < 1e-3 && Math.abs(stop3.lon - waypointClick.lon) < 1e-3,
             `waypoint at (${stop3.lat}, ${stop3.lon}), clicked (${waypointClick.lat}, ${waypointClick.lon})`);
-        assert(!(route.stopChainage && route.stopChainage[stop3Id] != null), 'waypoint must not get a chainage');
+        assert(!(route.stopPositions && route.stopPositions[stop3Id] != null), 'waypoint must not get a chainage');
         return 'waypoint stays at the click';
     });
 
-    route.lineId = '';
+    delete route.lines;
+    delete route.stopPositions;
     const plainClick = clickMapAt(54.705, 55.915);
     await wait(20);
     const stop4Id = route.stopRefs[3] && route.stopRefs[3].id;
@@ -169,7 +171,7 @@ async function run() {
         assert(route.stopRefs.length === 4, `expected 4 stop refs, got ${route.stopRefs.length}`);
         assert(stop4 && Math.abs(stop4.lat - plainClick.lat) < 1e-3 && Math.abs(stop4.lon - plainClick.lon) < 1e-3,
             `plain stop at (${stop4 && stop4.lat}, ${stop4 && stop4.lon}), clicked (${plainClick.lat}, ${plainClick.lon})`);
-        assert(!(route.stopChainage && route.stopChainage[stop4Id] != null), 'plain route must not get chainage');
+        assert(!(route.stopPositions && route.stopPositions[stop4Id] != null), 'plain route must not get chainage');
         return 'stop keeps the clicked point';
     });
 
@@ -189,9 +191,9 @@ async function run() {
         return 'orphan stop stays bus';
     });
 
-    // The open geometry editor adds a corner on a map click by default. The stop toggle is off by
-    // default, and only when it is on does a click place an orphan stop of its mode above the
-    // interaction toggles.
+    // The open geometry editor has a three-position tool toggle: Add a point, Add a stop and
+    // Move a stop. Add a point is the default, Add a stop places an orphan stop of the editor's
+    // mode above the interaction toggles, and Move a stop ignores map clicks but allows dragging.
     state.activeOperatorName = 'TestOp';
     state.activeRouteName = 'T1';
     state._activeRouteMine = true;
@@ -200,58 +202,478 @@ async function run() {
     const { openGeometryEditor } = await import('../trackEditor.js');
     openGeometryEditor({ mode: 'railroad' });
     await wait(20);
-    const placeToggle = document.getElementById('te_place_stops');
+    const pointTool = document.getElementById('te_tool_point');
+    const stopTool = document.getElementById('te_tool_stop');
+    const moveTool = document.getElementById('te_tool_move');
     const cornerRows = () => document.querySelectorAll('#te_corner_table tbody tr').length;
-    const beforeCornerIds = new Set(Object.keys(state.stopDatabase));
+    // The editor's point markers are draggable in Add a point; only the stop markers matter here.
+    const draggableStops = () => [...document.querySelectorAll('.leaflet-marker-draggable')]
+        .filter(el => !el.classList.contains('te-corner-icon')).length;
+    const stopIdsNow = () => new Set(Object.keys(state.stopDatabase));
+    const newStopIdSince = (before) => Object.keys(state.stopDatabase).find(id => !before.has(id));
+    record('the geometry editor opens with the three-position tool toggle on Add a point', () => {
+        assert(pointTool && stopTool && moveTool, 'expected the three tool buttons');
+        assert(pointTool.getAttribute('aria-pressed') === 'true'
+            && stopTool.getAttribute('aria-pressed') === 'false'
+            && moveTool.getAttribute('aria-pressed') === 'false', 'Add a point must be pressed by default');
+        assert(pointTool.textContent.trim() === 'Add a point'
+            && stopTool.textContent.trim() === 'Add a stop'
+            && moveTool.textContent.trim() === 'Move a stop', 'tool labels must match the three positions');
+        return 'Add a point pressed; Add a stop and Move a stop unpressed';
+    });
     const cornersBefore = cornerRows();
+    const beforePointClick = stopIdsNow();
     clickMapAt(54.685, 55.955);
     await wait(20);
-    const cornerId = Object.keys(state.stopDatabase).find(id => !beforeCornerIds.has(id));
-    record('geometry editor map click adds a corner by default, with the stop toggle off', () => {
-        assert(placeToggle && placeToggle.checked === false, 'stop toggle must be off by default');
-        assert(!cornerId, 'a default geometry-editor click must not add a stop');
+    record('Add a point: a map click adds a point and no stop', () => {
+        assert(!newStopIdSince(beforePointClick), 'a point click must not add a stop');
         assert(cornerRows() === cornersBefore + 1, `expected ${cornersBefore + 1} corners, got ${cornerRows()}`);
         return 'corner added, no stop placed';
     });
-    placeToggle.checked = true;
-    placeToggle.dispatchEvent(new Event('change', { bubbles: true }));
-    await wait(10);
-    const beforeGeoIds = new Set(Object.keys(state.stopDatabase));
-    const cornersWithToggle = cornerRows();
+    stopTool.click();
+    await wait(60);
+    const cornersWithStopTool = cornerRows();
+    const beforeStopClick = stopIdsNow();
     clickMapAt(54.680, 55.965);
     await wait(20);
-    const geoId = Object.keys(state.stopDatabase).find(id => !beforeGeoIds.has(id));
+    const geoId = newStopIdSince(beforeStopClick);
     const geoStop = geoId && state.stopDatabase[geoId];
-    record('the editor stop toggle places an orphan stop of its mode above the interaction toggles', () => {
+    record('Add a stop: a map click places an orphan stop of its mode and no point', () => {
+        assert(pointTool.getAttribute('aria-pressed') === 'false' && stopTool.getAttribute('aria-pressed') === 'true'
+            && moveTool.getAttribute('aria-pressed') === 'false', 'Add a stop must be the only pressed tool');
         assert(geoStop, 'expected a geometry-editor stop');
         assert(geoStop.stopType === 'railroad', `expected a railroad stop, got ${geoStop.stopType}`);
         assert(!route.stopRefs.some(r => r.id === geoStop.id), 'geometry-editor stop must not join the active route');
-        assert(cornerRows() === cornersWithToggle, 'placing a stop must not add a corner');
+        assert(cornerRows() === cornersWithStopTool, 'placing a stop must not add a corner');
         return 'orphan railroad stop';
     });
-    // The editor has its own Move Stop toggle. It is exclusive with Add Stop and controls marker
-    // dragging while the editor is open, regardless of the main interaction mode.
-    const moveToggle = document.getElementById('te_move_stops');
-    moveToggle.checked = true;
-    moveToggle.dispatchEvent(new Event('change', { bubbles: true }));
+    moveTool.click();
     await wait(60);
-    const draggingOn = document.querySelectorAll('.leaflet-marker-draggable').length;
-    record('the editor Move Stop toggle enables dragging and turns off Add Stop', () => {
-        assert(placeToggle.checked === false, 'Add Stop must turn off when Move Stop turns on');
+    const draggingOn = draggableStops();
+    const cornersWithMoveTool = cornerRows();
+    const stopsWithMoveTool = stopIdsNow();
+    clickMapAt(54.675, 55.975);
+    await wait(20);
+    record('Move a stop: a map click does nothing and stop markers become draggable', () => {
+        assert(pointTool.getAttribute('aria-pressed') === 'false' && stopTool.getAttribute('aria-pressed') === 'false'
+            && moveTool.getAttribute('aria-pressed') === 'true', 'Move a stop must be the only pressed tool');
         assert(draggingOn > 0, 'expected draggable stop markers');
-        return `${draggingOn} draggable marker(s)`;
+        assert(cornerRows() === cornersWithMoveTool, 'a Move a stop click must not add a point');
+        assert(!newStopIdSince(stopsWithMoveTool), 'a Move a stop click must not add a stop');
+        return `${draggingOn} draggable marker(s), click ignored`;
     });
-    moveToggle.checked = false;
-    moveToggle.dispatchEvent(new Event('change', { bubbles: true }));
+    pointTool.click();
     await wait(60);
-    const draggingOff = document.querySelectorAll('.leaflet-marker-draggable').length;
-    record('turning the editor Move Stop toggle off disables dragging', () => {
-        assert(draggingOff === 0, `expected no draggable markers, got ${draggingOff}`);
-        return 'dragging off';
+    const draggingOff = draggableStops();
+    const cornersWithPointTool = cornerRows();
+    clickMapAt(54.670, 55.985);
+    await wait(20);
+    record('back on Add a point: stop dragging turns off, points stay draggable and a map click adds a point', () => {
+        assert(pointTool.getAttribute('aria-pressed') === 'true' && moveTool.getAttribute('aria-pressed') === 'false',
+            'Add a point must be pressed again');
+        assert(draggingOff === 0, `expected no draggable stop markers, got ${draggingOff}`);
+        assert(document.querySelectorAll('.te-corner-icon.leaflet-marker-draggable').length > 0,
+            'point markers must stay draggable in Add a point');
+        assert(cornerRows() === cornersWithPointTool + 1, `expected ${cornersWithPointTool + 1} corners, got ${cornerRows()}`);
+        return 'stop dragging off, corner added, point marker draggable';
     });
     document.getElementById('te_cancel')?.click();
+    await wait(40);
 
-    route.lineId = 'line_check';
+    // Clicking point 1 closes the loop. Its marker covers the point, so the click is delivered
+    // to the marker, not to the map. Place a gentle ring of points, then click the first marker.
+    const clickMapOffset = (dx, dy) => {
+        const center = map.latLngToContainerPoint(map.getCenter());
+        const el = document.getElementById('map');
+        const rect = el.getBoundingClientRect();
+        el.dispatchEvent(new MouseEvent('click', {
+            bubbles: true, cancelable: true, view: window, button: 0,
+            clientX: rect.left + center.x + dx, clientY: rect.top + center.y + dy
+        }));
+    };
+    const clickFirstCornerMarker = () => {
+        const marker = document.querySelector('.te-corner-icon');
+        if (!marker) return false;
+        const rect = marker.getBoundingClientRect();
+        marker.dispatchEvent(new MouseEvent('click', {
+            bubbles: true, cancelable: true, view: window, button: 0,
+            clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2
+        }));
+        return true;
+    };
+    const dispatchOnMapAt = (type, clientX, clientY) => {
+        const el = document.getElementById('map');
+        el.dispatchEvent(new MouseEvent(type, {
+            bubbles: true, cancelable: true, view: window, button: 0, clientX, clientY
+        }));
+    };
+    openGeometryEditor({ mode: 'railroad' });
+    await wait(40);
+    for (let k = 0; k < 8; k++) {
+        const angle = k * Math.PI / 4;
+        clickMapOffset(Math.cos(angle) * 100, Math.sin(angle) * 100);
+        await wait(25);
+    }
+    const ringRows = cornerRows();
+    clickFirstCornerMarker();
+    await wait(60);
+    record('clicking point 1 closes the loop with a closing segment back to point 1', () => {
+        assert(ringRows === 8, `expected 8 ring points, got ${ringRows}`);
+        assert(cornerRows() === 8, `closing the loop must keep 8 points and add no duplicate point, got ${cornerRows()}`);
+        const segRows = [...document.querySelectorAll('#te_segment_table tbody tr')];
+        assert(segRows.length === 8, `expected 8 segments for a closed 8-point loop, got ${segRows.length}`);
+        const lastSegText = segRows[7] ? segRows[7].textContent : '';
+        assert(/8\s*→\s*1/.test(lastSegText), `the last segment must go from point 8 to point 1, got: ${lastSegText}`);
+        const statusEl = document.getElementById('te_status');
+        assert(statusEl && /Loop closed at point 1/.test(statusEl.textContent), `closing click status: ${statusEl && statusEl.textContent}`);
+        return '8 points, 8 segments, segment 8 → 1';
+    });
+    document.getElementById('te_cancel')?.click();
+    await wait(40);
+    // A click near point 1 must snap to point 1 and close the loop, not add a new point.
+    // Hovering near point 1 must also highlight the marker and show the close cursor.
+    openGeometryEditor({ mode: 'railroad' });
+    await wait(40);
+    for (let k = 0; k < 8; k++) {
+        const angle = k * Math.PI / 4;
+        clickMapOffset(Math.cos(angle) * 100, Math.sin(angle) * 100);
+        await wait(25);
+    }
+    const nearFirst = document.querySelector('.te-corner-icon');
+    const nr = nearFirst.getBoundingClientRect();
+    const p1x = nr.left + nr.width / 2, p1y = nr.top + nr.height / 2;
+    dispatchOnMapAt('mousemove', p1x + 18, p1y);
+    await wait(30);
+    const nearHoverHighlighted = nearFirst.classList.contains('te-close-ready')
+        && document.getElementById('map').classList.contains('te-close-ready-cursor');
+    dispatchOnMapAt('click', p1x + 20, p1y);
+    await wait(60);
+    record('hovering near point 1 highlights it and a nearby click closes the loop at point 1', () => {
+        assert(nearHoverHighlighted, 'hovering near point 1 must highlight the marker and show the close cursor');
+        assert(cornerRows() === 8, `the near click must use point 1, not add a 9th point, got ${cornerRows()} points`);
+        assert(document.querySelectorAll('.te-corner-icon').length === 8, 'the closed loop must keep exactly 8 point markers');
+        const segRows = [...document.querySelectorAll('#te_segment_table tbody tr')];
+        assert(segRows.length === 8, `expected 8 segments after near-click close, got ${segRows.length}`);
+        const lastSegText = segRows[7] ? segRows[7].textContent : '';
+        assert(/8\s*→\s*1/.test(lastSegText), `the near click must close segment 8 → 1, got: ${lastSegText}`);
+        return 'highlighted near point 1; near click closed the loop with segment 8 → 1 and no duplicate point';
+    });
+    const statusTextNow = () => (document.getElementById('te_status') || {}).textContent || '';
+    const removePointBtn = document.querySelector('[data-te-remove="2"]');
+    if (removePointBtn) removePointBtn.click();
+    await wait(30);
+    const removedStatus = statusTextNow();
+    const pointsAfterRemoveAttempt = cornerRows();
+    const segCountAfterRemoveAttempt = document.querySelectorAll('#te_segment_table tbody tr').length;
+    let kindRefusalStatus = '';
+    let turnRefusalStatus = '';
+    let radiusRefusalStatus = '';
+    const closingKind = document.querySelector('[data-te-seg-kind="7"]');
+    if (closingKind) {
+        closingKind.value = 'straight';
+        closingKind.dispatchEvent(new Event('change', { bubbles: true }));
+        await wait(25);
+        kindRefusalStatus = statusTextNow();
+    }
+    const closingTurn = document.querySelector('[data-te-seg-turn="7"]');
+    if (closingTurn) {
+        closingTurn.value = closingTurn.value === 'left' ? 'right' : 'left';
+        closingTurn.dispatchEvent(new Event('change', { bubbles: true }));
+        await wait(25);
+        turnRefusalStatus = statusTextNow();
+    }
+    const closingRadius = document.querySelector('[data-te-seg-radius="7"]');
+    if (closingRadius) {
+        closingRadius.value = String(Number(closingRadius.value) + 10);
+        closingRadius.dispatchEvent(new Event('change', { bubbles: true }));
+        await wait(25);
+        radiusRefusalStatus = statusTextNow();
+    }
+    record('closed loop point removal and closing-segment edits are refused clearly', () => {
+        assert(pointsAfterRemoveAttempt === 8, `a refused removal must keep 8 points, got ${pointsAfterRemoveAttempt}`);
+        assert(segCountAfterRemoveAttempt === 8, `a refused removal must keep 8 segments, got ${segCountAfterRemoveAttempt}`);
+        assert(/Point not removed:.*closed at point 1/.test(removedStatus), `removal message: ${removedStatus}`);
+        assert(closingKind && /Cannot change the closing segment back to point 1/.test(kindRefusalStatus), `kind message: ${kindRefusalStatus}`);
+        assert(closingTurn && /Cannot change the closing curve back to point 1/.test(turnRefusalStatus), `turn message: ${turnRefusalStatus}`);
+        assert(closingRadius && /Cannot change the radius of the closing curve back to point 1/.test(radiusRefusalStatus), `radius message: ${radiusRefusalStatus}`);
+        return 'removal, kind, turn and radius edits refused with clear messages';
+    });
+    const point3Lat = document.querySelector('[data-te-lat="2"]');
+    const point3Lon = document.querySelector('[data-te-lon="2"]');
+    const dragStart = { lat: Number(point3Lat.value), lon: Number(point3Lon.value) };
+    let closedMarkerLayer = null;
+    map.eachLayer(layer => {
+        if (closedMarkerLayer || !layer || typeof layer.getLatLng !== 'function' || !layer.options || !layer.options.draggable) return;
+        const p = layer.getLatLng();
+        if (Math.abs(p.lat - dragStart.lat) < 1e-4 && Math.abs(p.lng - dragStart.lon) < 1e-4) closedMarkerLayer = layer;
+    });
+    const dragStartPoint = map.latLngToContainerPoint([dragStart.lat, dragStart.lon]);
+    const dragTarget = map.containerPointToLatLng([dragStartPoint.x + 14, dragStartPoint.y - 8]);
+    if (closedMarkerLayer) {
+        closedMarkerLayer.setLatLng(dragTarget);
+        closedMarkerLayer.fire('dragstart', { target: closedMarkerLayer });
+        closedMarkerLayer.fire('drag', { target: closedMarkerLayer });
+        closedMarkerLayer.fire('dragend', { target: closedMarkerLayer });
+    }
+    await wait(80);
+    record('dragging a point on a closed loop keeps the loop closed at point 1', () => {
+        const dragStatus = statusTextNow();
+        assert(closedMarkerLayer, 'expected a draggable marker for point 3');
+        assert(/Point 3 moved/.test(dragStatus), `closed-loop drag status: ${dragStatus}`);
+        assert(cornerRows() === 8, `dragging must keep 8 points, got ${cornerRows()}`);
+        const segRows = [...document.querySelectorAll('#te_segment_table tbody tr')];
+        assert(segRows.length === 8, `dragging must keep 8 segments, got ${segRows.length}`);
+        const lastSegText = segRows[7] ? segRows[7].textContent : '';
+        assert(/8\s*→\s*1/.test(lastSegText), `the closing segment must still be 8 → 1, got: ${lastSegText}`);
+        const movedLat = Number(document.querySelector('[data-te-lat="2"]').value);
+        const movedLon = Number(document.querySelector('[data-te-lon="2"]').value);
+        assert(Number.isFinite(movedLat) && Number.isFinite(movedLon), 'point 3 must keep valid coordinates');
+        assert(Math.abs(movedLat - dragStart.lat) > 1e-6 || Math.abs(movedLon - dragStart.lon) > 1e-6,
+            `point 3 must move from the drag start, still at ${movedLat}, ${movedLon}`);
+        return `point 3 moved; 8 points, 8 segments, closing segment 8 → 1`;
+    });
+    const linesBeforeClosedSave = state.trackLines.length;
+    const closedName = document.getElementById('te_name');
+    if (closedName) {
+        closedName.value = 'Closed loop check';
+        closedName.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    document.getElementById('te_save')?.click();
+    await wait(80);
+    const savedClosed = state.trackLines[state.trackLines.length - 1];
+    record('a closed loop saves with its closing segment and no duplicate point', () => {
+        assert(state.trackLines.length === linesBeforeClosedSave + 1, 'the closed loop regular save must add one line');
+        assert(savedClosed && savedClosed.nodes.length === 8, `saved loop must have 8 points, got ${savedClosed && savedClosed.nodes.length}`);
+        assert(savedClosed && savedClosed.segments.length === 8, `saved loop must have 8 segments, got ${savedClosed && savedClosed.segments.length}`);
+        const firstId = savedClosed.nodes[0].id;
+        const lastNode = savedClosed.nodes[savedClosed.nodes.length - 1];
+        const closingSeg = savedClosed.segments[savedClosed.segments.length - 1];
+        assert(lastNode.id !== firstId, 'the saved loop must not repeat point 1 as a new point');
+        assert(closingSeg.from === lastNode.id && closingSeg.to === firstId,
+            'the saved last segment must connect the last point back to point 1');
+        return 'saved 8 points and 8 segments; closing segment 8 → 1';
+    });
+    if (state.trackLines.length > linesBeforeClosedSave) state.trackLines.pop();
+    document.getElementById('te_cancel')?.click();
+    await wait(40);
+    openGeometryEditor({ mode: 'railroad' });
+    await wait(40);
+    clickMapOffset(-90, 0);
+    await wait(25);
+    clickMapOffset(90, 0);
+    await wait(25);
+    clickFirstCornerMarker();
+    await wait(60);
+    record('a closing click whose turn cannot fit explains how to fix it', () => {
+        const statusText = (document.getElementById('te_status') || {}).textContent || '';
+        assert(cornerRows() === 2, `a refused close must not add a point, got ${cornerRows()} points`);
+        assert(/Cannot close the loop/.test(statusText), `expected a close-loop message, got: ${statusText}`);
+        assert(/Add a point ahead/.test(statusText), `the message must say how to fix it: ${statusText}`);
+        return 'close refused with a next step';
+    });
+    document.getElementById('te_cancel')?.click();
+    await wait(40);
+
+    // Save as blueprint keeps an open line for routes. The stop attached to it gets a see-through
+    // orthogonal connector to the draft geometry while the editor is open.
+    const linesBeforeBlueprint = state.trackLines.length;
+    openGeometryEditor({ mode: 'railroad' });
+    await wait(40);
+    clickMapOffset(-100, 60);
+    await wait(25);
+    clickMapOffset(100, 60);
+    await wait(25);
+    document.getElementById('te_save')?.click();
+    await wait(60);
+    const normalSaveStatus = (document.getElementById('te_status') || {}).textContent || '';
+    const normalSaveCount = state.trackLines.length;
+    document.getElementById('te_save_blueprint')?.click();
+    await wait(80);
+    const blueprintLine = state.trackLines.find(l => l && l.mode === 'railroad');
+    const blueprintStatus = (document.getElementById('te_status') || {}).textContent || '';
+    record('Save as blueprint saves an open line that a route can use', () => {
+        assert(normalSaveStatus.includes('Save as blueprint'), `the refused Save line must point to Save as blueprint: ${normalSaveStatus}`);
+        assert(normalSaveCount === linesBeforeBlueprint, 'Save line must not add an open line');
+        assert(blueprintLine, 'Save as blueprint must add the railroad line');
+        assert(blueprintLine.blueprint === true, 'the saved line must carry the blueprint flag');
+        assert(blueprintLine.nodes.length === 2, `expected an open 2-point line, got ${blueprintLine.nodes.length} points`);
+        assert(blueprintStatus.includes('Saved as blueprint'), `save status: ${blueprintStatus}`);
+        const p1 = blueprintLine.nodes[0], p2 = blueprintLine.nodes[1];
+        state.stopDatabase.bp1 = { id: 'bp1', name: 'Blueprint stop 1', lat: (p1.lat + p2.lat) / 2 + 0.001, lon: (p1.lon + p2.lon) / 2, stopType: 'railroad' };
+        state.stopDatabase.bp2 = { id: 'bp2', name: 'Blueprint stop 2', lat: p1.lat + (p2.lat - p1.lat) * 0.25, lon: p1.lon + (p2.lon - p1.lon) * 0.25, stopType: 'railroad' };
+        const bpRoute = {
+            number: 'B1', name: 'Blueprint route', mode: 'railroad', lines: [{ lineId: blueprintLine.id }],
+            stopRefs: [{ id: 'bp1' }, { id: 'bp2' }],
+            stopPositions: {
+                bp1: { lineId: blueprintLine.id, chainageM: 100 },
+                bp2: { lineId: blueprintLine.id, chainageM: 10 }
+            },
+            visible: true, category: 'current', color: '6f42c1'
+        };
+        state.operators.TestOp.routes.B1 = bpRoute;
+        const resolver = customRoutePathResolver(bpRoute, state.stopDatabase, state.trackLines, state.curveRules, 20);
+        const path = resolver && resolver.pathBetween('bp2', 'bp1');
+        assert(resolver && path && path.length >= 2, 'a route must get a path along the blueprint line');
+        return 'open line saved as blueprint; route path resolves';
+    });
+    document.getElementById('te_tool_point')?.click();
+    await wait(60);
+    record('an attached stop gets a transparent orthogonal connector in the open editor', () => {
+        const connectors = [...document.querySelectorAll('path.te-stop-connector')];
+        assert(connectors.length === 1, `expected 1 connector for the off-line attached stop, got ${connectors.length}`);
+        const opacity = Number(connectors[0].getAttribute('stroke-opacity'));
+        assert(Number.isFinite(opacity) && opacity > 0 && opacity < 1, `connector must be see-through, stroke-opacity ${opacity}`);
+        const d = connectors[0].getAttribute('d') || '';
+        assert(d.length > 0, 'connector must draw a line');
+        return `connector drawn with opacity ${opacity}`;
+    });
+    document.getElementById('te_cancel')?.click();
+    await wait(40);
+    delete state.stopDatabase.bp1;
+    delete state.stopDatabase.bp2;
+    delete state.operators.TestOp.routes.B1;
+    state.trackLines = state.trackLines.filter(l => l !== blueprintLine);
+
+    // Hovering a non-active line highlights it and shows the connection point. A click on its
+    // segment creates point 1 of the empty active line as a connected point; saving the new line
+    // adds the matching named node to the host line. The "Use this line" popup is gone.
+    const lineCheckBefore = JSON.parse(JSON.stringify(state.trackLines.find(l => l && l.id === 'line_check')));
+    openGeometryEditor({ mode: 'tram' });
+    await wait(60);
+    const hostPath = document.querySelector('path.te-host-line');
+    const hostPoint = map.latLngToContainerPoint(L.latLng(54.710, 55.90));
+    const mapRect = document.getElementById('map').getBoundingClientRect();
+    const hostClientX = mapRect.left + hostPoint.x;
+    const hostClientY = mapRect.top + hostPoint.y;
+    const fireOnHost = (type) => hostPath.dispatchEvent(new MouseEvent(type, {
+        bubbles: true, cancelable: true, view: window, button: 0, clientX: hostClientX, clientY: hostClientY
+    }));
+    let hoveredClass = false;
+    let previewMarker = false;
+    if (hostPath) {
+        fireOnHost('mouseover');
+        fireOnHost('mousemove');
+        await wait(40);
+        hoveredClass = hostPath.classList.contains('te-host-line-hover');
+        previewMarker = !!document.querySelector('path.te-connection-preview');
+    }
+    record('hovering another line highlights it and shows the connection point', () => {
+        assert(hostPath, 'expected the saved tram line as a host line path');
+        assert(hoveredClass, 'hovered host line must get the highlight class');
+        assert(previewMarker, 'hover must show the connection point preview');
+        return 'host line highlighted; connection point shown';
+    });
+    if (hostPath) fireOnHost('click');
+    await wait(80);
+    const firstRowText = (document.querySelector('#te_corner_table tbody tr') || {}).textContent || '';
+    record('clicking a host line segment creates point 1 connected to that line', () => {
+        assert(cornerRows() === 1, `expected 1 point on the empty active line, got ${cornerRows()}`);
+        assert(/connected to Check tram line/.test(firstRowText), `point 1 must show the connection: ${firstRowText}`);
+        assert(!document.querySelector('.te-line-confirm'), 'the old Use this line popup must not open');
+        return 'point 1 created with connection';
+    });
+    clickMapOffset(160, 70);
+    await wait(40);
+    document.getElementById('te_save_blueprint')?.click();
+    await wait(80);
+    const newTramLine = state.trackLines.find(l => l && l.mode === 'tram' && l.id !== 'line_check');
+    const hostAfterSave = state.trackLines.find(l => l && l.id === 'line_check');
+    record('saving the new line adds a named junction node on the host line', () => {
+        assert(newTramLine, 'expected the new tram line to be saved as a blueprint');
+        assert(newTramLine.nodes[0] && newTramLine.nodes[0].connection && newTramLine.nodes[0].connection.lineId === 'line_check',
+            'point 1 must keep its connection to the host line');
+        assert(hostAfterSave && hostAfterSave.nodes.length === lineCheckBefore.nodes.length + 1,
+            `host line must gain one node, got ${hostAfterSave && hostAfterSave.nodes.length} vs ${lineCheckBefore.nodes.length}`);
+        const shared = newTramLine.nodes[0];
+        const mPerLon = 111320 * Math.cos(shared.lat * Math.PI / 180);
+        const hostHasShared = hostAfterSave.nodes.some(n => Math.hypot((n.lon - shared.lon) * mPerLon, (n.lat - shared.lat) * 111320) <= 0.5);
+        assert(hostHasShared, 'host line must have a node at the shared connection point');
+        return 'host node inserted at the connection point';
+    });
+    document.getElementById('te_cancel')?.click();
+    await wait(40);
+    state.trackLines = state.trackLines.filter(l => l !== newTramLine);
+    if (hostAfterSave) {
+        hostAfterSave.nodes = lineCheckBefore.nodes;
+        hostAfterSave.segments = lineCheckBefore.segments;
+    }
+
+    // The reported loss path: re-open the editor (New line active, saved line available), use
+    // Move a stop and click the map. A saved line must stay byte-for-byte unchanged.
+    const savedLineBefore = JSON.stringify(state.trackLines.find(l => l && l.id === 'line_check'));
+    openGeometryEditor({ mode: 'tram' });
+    await wait(40);
+    document.getElementById('te_tool_move')?.click();
+    await wait(20);
+    clickMapAt(54.708, 55.92);
+    await wait(20);
+    document.getElementById('te_cancel')?.click();
+    await wait(30);
+    const savedLineAfter = JSON.stringify(state.trackLines.find(l => l && l.id === 'line_check'));
+    record('re-opening the editor and using Move a stop keeps a saved line intact', () => {
+        assert(savedLineAfter === savedLineBefore, 'the saved line changed after re-open and Move a stop');
+        return 'same saved node and segment data';
+    });
+
+    // A large inventory stays on the canvas except stops in the Move a stop viewport and the active
+    // route. Those visible stops stay draggable DOM markers, so the map cannot hang on thousands of
+    // DOM markers while every stop the planner can see remains draggable.
+    openGeometryEditor({ mode: 'tram' });
+    await wait(40);
+    const bulkBase = Object.values(state.stopDatabase)[0];
+    const visibleBulkLat = 54.708, visibleBulkLon = 55.92;
+    state.stopDatabase.bulk_check_visible = {
+        ...bulkBase, id: 'bulk_check_visible', name: 'Bulk visible stop',
+        lat: visibleBulkLat, lon: visibleBulkLon
+    };
+    for (let i = 0; i < 399; i++) {
+        const id = `bulk_check_${i}`;
+        state.stopDatabase[id] = {
+            ...bulkBase, id, name: `Bulk check ${i}`,
+            lat: 56.00 + (i % 20) * 0.001, lon: 57.00 + Math.floor(i / 20) * 0.001
+        };
+    }
+    state.inventoryMode = true;
+    document.getElementById('te_tool_move')?.click();
+    await wait(80);
+    const bulkDomMarkers = document.querySelectorAll('.leaflet-marker-icon').length;
+    let visibleBulkDraggable = false;
+    map.eachLayer(layer => {
+        if (!layer || typeof layer.getLatLng !== 'function' || !layer.options || typeof layer.fire !== 'function') return;
+        const p = layer.getLatLng();
+        if (Math.abs(p.lat - visibleBulkLat) < 1e-6 && Math.abs(p.lng - visibleBulkLon) < 1e-6) {
+            visibleBulkDraggable = !!(layer.dragging && layer.dragging.enabled());
+        }
+    });
+    record('Move a stop keeps a large inventory draggable and off-canvas in DOM markers', () => {
+        assert(bulkDomMarkers <= 12, `expected only visible/active DOM markers, got ${bulkDomMarkers}`);
+        assert(visibleBulkDraggable, 'a visible inventory stop must be a draggable DOM marker');
+        return `${bulkDomMarkers} DOM marker(s) with 400 inventory stops; visible stop draggable`;
+    });
+    map.setView([56.0095, 57.0095], 13, { animate: false });
+    await wait(250);
+    let farBulkDraggable = false;
+    map.eachLayer(layer => {
+        if (!layer || typeof layer.getLatLng !== 'function' || !layer.options || typeof layer.fire !== 'function') return;
+        const p = layer.getLatLng();
+        if (Math.abs(p.lat - 56.00) < 1e-6 && Math.abs(p.lng - 57.00) < 1e-6) {
+            farBulkDraggable = !!(layer.dragging && layer.dragging.enabled());
+        }
+    });
+    const bulkDomMarkersAfterPan = document.querySelectorAll('.leaflet-marker-icon').length;
+    record('panning in Move a stop makes newly visible inventory stops draggable', () => {
+        assert(farBulkDraggable, 'a stop that scrolled into view must become a draggable DOM marker');
+        assert(bulkDomMarkersAfterPan > bulkDomMarkers, 'panning must rebuild the visible DOM markers');
+        return `${bulkDomMarkersAfterPan} visible DOM marker(s) after pan`;
+    });
+    delete state.stopDatabase.bulk_check_visible;
+    for (let i = 0; i < 399; i++) delete state.stopDatabase[`bulk_check_${i}`];
+    state.inventoryMode = false;
+    map.setView([54.708, 55.92], 13, { animate: false });
+    document.getElementById('te_cancel')?.click();
+    await wait(40);
+
+    route.lines = [{ lineId: 'line_check' }];
     result.mode = result.fail ? 'failed' : 'done';
     const ok = result.fail === 0;
     summary.className = 'summary ' + (ok ? 'ok' : 'bad');

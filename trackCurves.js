@@ -7,19 +7,40 @@
 //
 // The builder never changes a stored radius or a segment kind. It returns errors instead.
 // Ferry has no radius rules and allows sharp joints.
-import { normalizeMode } from './transitModes.js';
+import { normalizeMode, modeGeometryGroup } from './transitModes.js';
 
 const METERS_PER_DEG_LAT = 111320;
 const EPS = 1e-6;
 const CHORD_M = 1.5;
 const JOINT_TOL_RAD = 0.002;
+// Joined slices from two neighbouring lines remove a repeated switch point within this distance.
+const JOIN_DEDUPE_M = 0.05;
+// A curve tighter than this is still a curve. Above it, a piece that stays smooth as a straight
+// becomes one instead.
+export const MAX_CURVE_RADIUS_M = 100000;
 
+// A closed loop has one segment per point: the last segment goes from the last point
+// back to point 1. The points stay unique, so no duplicate point sits on point 1.
+export function isLoopGeometry(line) {
+    const nodes = Array.isArray(line && line.nodes) ? line.nodes : [];
+    const segments = Array.isArray(line && line.segments) ? line.segments : [];
+    if (nodes.length < 2 || segments.length !== nodes.length) return false;
+    const first = nodes[0];
+    const lastNode = nodes[nodes.length - 1];
+    const closing = segments[segments.length - 1];
+    return !!(first && lastNode && closing && closing.from === lastNode.id && closing.to === first.id);
+}
+
+// Use the first node as the projection origin. Adding a node at the end must not change the
+// scale for earlier segments: the old average latitude did that and made the whole line rebuild.
 function makeProjection(points) {
-    const lat0 = points.reduce((sum, p) => sum + Number(p.lat), 0) / points.length;
+    const first = points && points[0] ? points[0] : { lat: 0, lon: 0 };
+    const lat0 = Number(first.lat);
+    const lon0 = Number(first.lon);
     const mPerDegLon = METERS_PER_DEG_LAT * Math.max(0.01, Math.cos(lat0 * Math.PI / 180));
     return {
-        toM: (lat, lon) => ({ x: (Number(lon) - Number(points[0].lon)) * mPerDegLon, y: (Number(lat) - lat0) * METERS_PER_DEG_LAT }),
-        toLatLon: (p) => [lat0 + p.y / METERS_PER_DEG_LAT, Number(points[0].lon) + p.x / mPerDegLon]
+        toM: (lat, lon) => ({ x: (Number(lon) - lon0) * mPerDegLon, y: (Number(lat) - lat0) * METERS_PER_DEG_LAT }),
+        toLatLon: (p) => [lat0 + p.y / METERS_PER_DEG_LAT, lon0 + p.x / mPerDegLon]
     };
 }
 
@@ -160,6 +181,24 @@ function symmetricCurveProfile(radiusM, spiralM, arcSweepRad) {
     if (R * sweep > EPS) out.push({ lengthM: R * sweep, fromCurvature: 1 / R, toCurvature: 1 / R });
     if (ls > EPS) out.push({ lengthM: ls, fromCurvature: 1 / R, toCurvature: 0 });
     return out;
+}
+
+// Tightest radius on a curvature profile: the smallest radius (largest curvature) along it.
+// A profile with no curvature has no finite radius.
+export function curveProfileRadiusM(raw) {
+    const profile = cleanCurveProfile(raw);
+    if (!profile) return null;
+    let maxK = 0;
+    for (const el of profile) maxK = Math.max(maxK, el.fromCurvature, el.toCurvature);
+    return maxK > 1e-12 ? 1 / maxK : Infinity;
+}
+
+function curveProfileTurnRad(raw) {
+    const profile = cleanCurveProfile(raw);
+    if (!profile) return 0;
+    let turn = 0;
+    for (const el of profile) turn += (el.fromCurvature + el.toCurvature) * 0.5 * el.lengthM;
+    return turn;
 }
 
 export function scaleProfileCurvatures(profile, factor) {
@@ -341,18 +380,20 @@ function buildSegmentGeometry(A, B, seg, rule) {
         };
     }
     const radiusM = Number(seg.radiusM);
-    if (!Number.isFinite(radiusM) || !(radiusM > 0)) {
-        return { ok: false, error: { code: 'radius-missing', message: 'A curve segment needs a radius above zero.' } };
-    }
-    if (rule && Number(rule.minRadiusM) > 0 && radiusM < Number(rule.minRadiusM) - 1e-9) {
-        return { ok: false, error: { code: 'radius-too-small',
-            message: `A curve has radius ${Math.round(radiusM)} m, below the minimum ${Number(rule.minRadiusM)} m.` } };
-    }
     const turnSign = seg.turn === 'right' ? -1 : 1;
     const hasStartHeading = seg.startHeadingRad !== null && seg.startHeadingRad !== undefined
         && Number.isFinite(Number(seg.startHeadingRad));
     const profile = hasStartHeading ? cleanCurveProfile(seg.profile) : null;
     if (profile) {
+        const profileRadiusM = curveProfileRadiusM(profile);
+        if (!(profileRadiusM > 0)) {
+            return { ok: false, error: { code: 'radius-missing', message: 'A curve segment needs a radius above zero.' } };
+        }
+        if (rule && Number(rule.minRadiusM) > 0 && Number.isFinite(profileRadiusM)
+            && profileRadiusM < Number(rule.minRadiusM) - 1e-9) {
+            return { ok: false, error: { code: 'radius-too-small',
+                message: `A curve has radius ${Math.round(profileRadiusM)} m, below the minimum ${Number(rule.minRadiusM)} m.` } };
+        }
         const startHeadingRad = Number(seg.startHeadingRad);
         const path = profileCurvePath(A, startHeadingRad, profile, turnSign);
         const gap = len(sub(B, path.end));
@@ -364,13 +405,13 @@ function buildSegmentGeometry(A, B, seg, rule) {
         if (gap > 1e-6) points.push(B);
         let lengthM = 0;
         for (let i = 1; i < points.length; i++) lengthM += len(sub(points[i], points[i - 1]));
-        const speedKmH = rule ? speedCapForRadius(rule, radiusM) : null;
+        const speedKmH = rule && Number.isFinite(profileRadiusM) ? speedCapForRadius(rule, profileRadiusM) : null;
         return {
             ok: true,
             kind: 'curve',
             points,
             lengthM,
-            radiusM,
+            radiusM: profileRadiusM,
             spiralM: Number(seg.spiralM) || 0,
             profile,
             thetaRad: path.totalTurn,
@@ -378,6 +419,13 @@ function buildSegmentGeometry(A, B, seg, rule) {
             endHeadingRad: path.endHeading,
             speedKmH
         };
+    }
+    if (!Number.isFinite(radiusM) || !(radiusM > 0)) {
+        return { ok: false, error: { code: 'radius-missing', message: 'A curve segment needs a radius above zero.' } };
+    }
+    if (rule && Number(rule.minRadiusM) > 0 && radiusM < Number(rule.minRadiusM) - 1e-9) {
+        return { ok: false, error: { code: 'radius-too-small',
+            message: `A curve has radius ${Math.round(radiusM)} m, below the minimum ${Number(rule.minRadiusM)} m.` } };
     }
     const d = sub(B, A);
     const chordM = len(d);
@@ -438,13 +486,16 @@ export function buildTrackGeometry(line, curveRule, routeSpeedKmH = 20) {
             errors.push({ code: 'bad-node', nodeIndex: i, message: `Point ${i + 1} has no valid position.` });
         }
     }
-    if (segments.length !== nodes.length - 1) {
-        errors.push({ code: 'broken-chain', message: 'Every pair of neighbouring points needs one segment.' });
+    const loop = isLoopGeometry(line);
+    if (segments.length !== nodes.length - 1 && !loop) {
+        errors.push({ code: 'broken-chain', message: 'Every pair of neighbouring points needs one segment, and a closed loop needs a closing segment back to point 1.' });
     }
     for (let i = 0; i < segments.length; i++) {
         const s = segments[i];
-        if (!s || s.from !== nodes[i].id || s.to !== nodes[i + 1].id) {
-            errors.push({ code: 'broken-chain', message: `Segment ${i + 1} does not connect points ${i + 1} and ${i + 2}.` });
+        const toIndex = loop && i === nodes.length - 1 ? 0 : i + 1;
+        const next = nodes[toIndex];
+        if (!s || !next || s.from !== nodes[i].id || s.to !== next.id) {
+            errors.push({ code: 'broken-chain', message: `Segment ${i + 1} does not connect points ${i + 1} and ${toIndex + 1}.` });
         }
     }
     if (errors.length) {
@@ -457,7 +508,8 @@ export function buildTrackGeometry(line, curveRule, routeSpeedKmH = 20) {
     const built = [];
     const allPoints = [P[0]];
     for (let i = 0; i < segments.length; i++) {
-        const part = buildSegmentGeometry(P[i], P[i + 1], segments[i], rule);
+        const toIndex = loop && i === nodes.length - 1 ? 0 : i + 1;
+        const part = buildSegmentGeometry(P[i], P[toIndex], segments[i], rule);
         if (!part.ok) {
             const e = part.error || { code: 'bad-segment', message: `Segment ${i + 1} cannot be built.` };
             errors.push({ ...e, segmentIndex: i });
@@ -497,12 +549,13 @@ export function buildTrackGeometry(line, curveRule, routeSpeedKmH = 20) {
         const part = built[i];
         const seg = segments[i];
         lengthM += part.lengthM;
+        const toIndex = loop && i === nodes.length - 1 ? 0 : i + 1;
         const entry = {
             index: i,
             id: seg.id,
             kind: part.kind,
             from: nodes[i].id,
-            to: nodes[i + 1].id,
+            to: nodes[toIndex].id,
             startChainageM: chainageM,
             endChainageM: chainageM + part.lengthM,
             lengthM: part.lengthM,
@@ -602,6 +655,29 @@ export function moveNodeInLine(line, nodeIndex, lat, lon, curveRule, routeSpeedK
         const [la, lo] = proj.toLatLon(moved);
         next.nodes[j] = { ...next.nodes[j], lat: la, lon: lo };
     }
+    // A closed loop keeps its last segment back to point 1. The last point turned with the
+    // suffix, so solve the closing segment again from its new start heading.
+    if (isLoopGeometry(next)) {
+        const closeIdx = next.segments.length - 1;
+        const closeSeg = next.segments[closeIdx];
+        const closeInfo = before.segments[closeIdx];
+        const closeStart = next.nodes[next.nodes.length - 1];
+        const closeEnd = next.nodes[0];
+        const closeStartM = proj.toM(closeStart.lat, closeStart.lon);
+        const closeEndM = proj.toM(closeEnd.lat, closeEnd.lon);
+        const closeHeading = normAngle(closeInfo.startHeadingRad + deltaAngle);
+        if (closeSeg.kind === 'curve') {
+            delete closeSeg.profile;
+            delete closeSeg.startHeadingRad;
+            const solved = solveCurveRadiusForTangentPoint(closeStartM, closeHeading, closeEndM, Number(closeSeg.spiralM) || 0);
+            if (!solved.ok) return { ok: false, reason: solved.reason || 'no curve fits the closing segment' };
+            if (curveRule && Number(curveRule.minRadiusM) > 0 && solved.radiusM < Number(curveRule.minRadiusM) - 1e-9) {
+                return { ok: false, reason: `the closing curve needs radius ${Math.round(solved.radiusM)} m, below the minimum ${Number(curveRule.minRadiusM)} m` };
+            }
+            closeSeg.radiusM = solved.radiusM;
+            closeSeg.turn = solved.turn;
+        }
+    }
     const geometry = buildTrackGeometry(next, curveRule, routeSpeedKmH);
     return {
         ok: geometry.ok,
@@ -655,21 +731,35 @@ export function insertNodeOnLine(line, segmentIndex, lat, lon, curveRule, routeS
     const leftPath = profileCurvePath(A, startHeading, split.left, turnSign);
     const [nodeLat, nodeLon] = proj.toLatLon(leftPath.end);
     const node = { id: makeTrackId('n'), lat: nodeLat, lon: nodeLon };
-    const base = { kind: 'curve', radiusM, turn, spiralM: Number(old.spiralM) || 0 };
-    const left = {
-        ...base, id: makeTrackId('s'), from: old.from, to: node.id,
-        profile: split.left, startHeadingRad: startHeading
-    };
-    const right = {
-        ...base, id: makeTrackId('s'), from: node.id, to: old.to,
-        profile: split.right, startHeadingRad: leftPath.endHeading
-    };
-    const next = {
+    const spiralM = Number(old.spiralM) || 0;
+    const leftRadiusM = curveProfileRadiusM(split.left);
+    const rightRadiusM = curveProfileRadiusM(split.right);
+    const leftId = makeTrackId('s');
+    const rightId = makeTrackId('s');
+    const curvePiece = (id, from, to, profile, pieceRadiusM, pieceStartHeading) => ({
+        id, kind: 'curve', from, to,
+        radiusM: Number.isFinite(pieceRadiusM) && pieceRadiusM > 0 ? pieceRadiusM : radiusM,
+        turn, spiralM, profile, startHeadingRad: pieceStartHeading
+    });
+    const leftCurve = curvePiece(leftId, old.from, node.id, split.left, leftRadiusM, startHeading);
+    const rightCurve = curvePiece(rightId, node.id, old.to, split.right, rightRadiusM, leftPath.endHeading);
+    const leftStraight = { id: leftId, kind: 'straight', from: old.from, to: node.id };
+    const rightStraight = { id: rightId, kind: 'straight', from: node.id, to: old.to };
+    const hugeLeft = leftRadiusM > MAX_CURVE_RADIUS_M && curveProfileTurnRad(split.left) <= JOINT_TOL_RAD;
+    const hugeRight = rightRadiusM > MAX_CURVE_RADIUS_M && curveProfileTurnRad(split.right) <= JOINT_TOL_RAD;
+    const nextNodes = nodes.slice(0, segmentIndex + 1).concat([node], nodes.slice(segmentIndex + 1));
+    const withPieces = (left, right) => ({
         ...line,
-        nodes: nodes.slice(0, segmentIndex + 1).concat([node], nodes.slice(segmentIndex + 1)),
+        nodes: nextNodes,
         segments: segments.slice(0, segmentIndex).concat([left, right], segments.slice(segmentIndex + 1))
-    };
-    const geometry = buildTrackGeometry(next, curveRule, routeSpeedKmH);
+    });
+    let next = withPieces(hugeLeft ? leftStraight : leftCurve, hugeRight ? rightStraight : rightCurve);
+    let geometry = buildTrackGeometry(next, curveRule, routeSpeedKmH);
+    if (!geometry.ok && (hugeLeft || hugeRight)) {
+        // A huge-radius piece may still need its curvature to keep the neighbouring joint smooth.
+        next = withPieces(leftCurve, rightCurve);
+        geometry = buildTrackGeometry(next, curveRule, routeSpeedKmH);
+    }
     if (!geometry.ok) {
         return { ok: false, reason: geometry.errors.map(e => e.message).join(' '), errors: geometry.errors };
     }
@@ -806,6 +896,395 @@ export function convertCornerLineToSegments(oldLine, curveRule, routeSpeedKmH = 
     return out;
 }
 
+// Build a reusable sampler over a line's built polyline. Route paths for custom modes use this
+// instead of OSRM. Chainages are metres from the first node.
+export function buildTrackPathSampler(line, curveRule, routeSpeedKmH = 20) {
+    const geometry = buildTrackGeometry(line, curveRule, routeSpeedKmH);
+    if (!geometry.ok) return { ok: false, reason: geometry.errors.map(e => e.message).join(' '), geometry };
+    const pts = geometry.polyline;
+    if (pts.length < 2) return { ok: false, reason: 'the line has no shape', geometry };
+    const proj = makeProjection(pts.map(([lat, lon]) => ({ lat, lon })));
+    const ms = pts.map(([lat, lon]) => proj.toM(lat, lon));
+    const cumulative = [0];
+    for (let i = 1; i < ms.length; i++) cumulative.push(cumulative[i - 1] + len(sub(ms[i], ms[i - 1])));
+    const lengthM = cumulative[cumulative.length - 1];
+    const pointAt = (chainageM) => {
+        const want = clamp(Number(chainageM) || 0, 0, lengthM);
+        for (let i = 1; i < ms.length; i++) {
+            if (cumulative[i] >= want || i === ms.length - 1) {
+                const segLen = cumulative[i] - cumulative[i - 1];
+                const t = segLen > 0 ? clamp((want - cumulative[i - 1]) / segLen, 0, 1) : 0;
+                const p = add(ms[i - 1], mul(sub(ms[i], ms[i - 1]), t));
+                const [lat, lon] = proj.toLatLon(p);
+                return { lat, lon, chainageM: want };
+            }
+        }
+        const [lat, lon] = pts[pts.length - 1];
+        return { lat, lon, chainageM: lengthM };
+    };
+    const loopClosed = lineIsClosedLoop(line);
+    const appendUnique = (out, p) => {
+        const last = out[out.length - 1];
+        if (last && latLonDistanceM({ lat: last[0], lon: last[1] }, { lat: p[0], lon: p[1] }) <= JOIN_DEDUPE_M) return;
+        out.push([p[0], p[1]]);
+    };
+    const forwardSlice = (fromC, toC) => {
+        const out = [];
+        const start = pointAt(fromC);
+        appendUnique(out, [start.lat, start.lon]);
+        for (let i = 1; i < pts.length - 1; i++) {
+            if (cumulative[i] > fromC + 1e-6 && cumulative[i] < toC - 1e-6) appendUnique(out, pts[i]);
+        }
+        const end = pointAt(toC);
+        appendUnique(out, [end.lat, end.lon]);
+        return out;
+    };
+    const pathBetween = (fromChainageM, toChainageM) => {
+        const a = clamp(Number(fromChainageM) || 0, 0, lengthM);
+        const b = clamp(Number(toChainageM) || 0, 0, lengthM);
+        if (Math.abs(b - a) < 1e-6) return { ok: true, points: [], lengthM: 0 };
+        const directLen = Math.abs(b - a);
+        // On a closed loop, a leg can cross point 1 through the closing segment. Use that
+        // wrap when it is shorter than walking back over the rest of the line.
+        const wrapLen = loopClosed ? Math.max(0, lengthM - directLen) : Infinity;
+        if (loopClosed && wrapLen < directLen - 1e-6) {
+            let points;
+            if (b < a) {
+                points = forwardSlice(a, lengthM);
+                for (const p of forwardSlice(0, b)) appendUnique(points, p);
+            } else {
+                points = forwardSlice(b, lengthM);
+                for (const p of forwardSlice(0, a)) appendUnique(points, p);
+                points.reverse();
+            }
+            return { ok: true, points, lengthM: wrapLen };
+        }
+        const forward = b > a;
+        const lo = Math.min(a, b);
+        const hi = Math.max(a, b);
+        const points = [];
+        const start = pointAt(a);
+        points.push([start.lat, start.lon]);
+        const inner = [];
+        for (let i = 1; i < pts.length - 1; i++) {
+            if (cumulative[i] > lo + 1e-6 && cumulative[i] < hi - 1e-6) inner.push(pts[i]);
+        }
+        if (!forward) inner.reverse();
+        for (const p of inner) points.push(p);
+        const end = pointAt(b);
+        points.push([end.lat, end.lon]);
+        return { ok: true, points, lengthM: hi - lo };
+    };
+    const project = (lat, lon) => {
+        const q = proj.toM(Number(lat), Number(lon));
+        let best = null;
+        for (let i = 1; i < ms.length; i++) {
+            const a = ms[i - 1], b = ms[i];
+            const ab = sub(b, a);
+            const l2 = dot(ab, ab);
+            const t = l2 > 0 ? clamp(dot(sub(q, a), ab) / l2, 0, 1) : 0;
+            const foot = add(a, mul(ab, t));
+            const d = len(sub(q, foot));
+            if (!best || d < best.distanceM) {
+                const segLen = cumulative[i] - cumulative[i - 1];
+                const [la, lo] = proj.toLatLon(foot);
+                best = { lat: la, lon: lo, chainageM: cumulative[i - 1] + t * segLen, distanceM: d };
+            }
+        }
+        return best ? { ok: true, ...best } : { ok: false, reason: 'the line has no shape' };
+    };
+    return { ok: true, geometry, lengthM, pointAt, pathBetween, project };
+}
+
+// Ordered line sequence of a route. A saved `route.lines` sequence wins; an old single-line
+// route (route.lineId) is read as a one-line sequence so runtime UI code keeps working.
+export function routeLineSequenceOf(route) {
+    const raw = route && Array.isArray(route.lines) ? route.lines : [];
+    const sequence = [];
+    for (const item of raw) {
+        if (!item || typeof item !== 'object') continue;
+        const lineId = typeof item.lineId === 'string' ? item.lineId.trim() : '';
+        if (!lineId) continue;
+        const entry = { lineId };
+        if (typeof item.enterNodeId === 'string' && item.enterNodeId.trim()) entry.enterNodeId = item.enterNodeId.trim();
+        if (typeof item.exitNodeId === 'string' && item.exitNodeId.trim()) entry.exitNodeId = item.exitNodeId.trim();
+        sequence.push(entry);
+    }
+    if (sequence.length) return sequence;
+    const legacyId = route && typeof route.lineId === 'string' ? route.lineId.trim() : '';
+    return legacyId ? [{ lineId: legacyId }] : [];
+}
+
+// Stop positions of a route. A saved `route.stopPositions` map wins; an old single-line route
+// converts its stopChainage map on its one line. Invalid rows are dropped.
+export function routeStopPositionsOf(route) {
+    const out = {};
+    const raw = route && route.stopPositions;
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+        for (const stopId of Object.keys(raw)) {
+            if (!stopId) continue;
+            const row = raw[stopId];
+            if (!row || typeof row !== 'object') continue;
+            const lineId = typeof row.lineId === 'string' ? row.lineId.trim() : '';
+            const chainageM = Number(row.chainageM);
+            if (!lineId || !Number.isFinite(chainageM) || chainageM < 0) continue;
+            out[stopId] = { lineId, chainageM };
+        }
+        if (Object.keys(out).length) return out;
+    }
+    const sequence = routeLineSequenceOf(route);
+    const legacy = route && route.stopChainage;
+    if (sequence.length === 1 && legacy && typeof legacy === 'object' && !Array.isArray(legacy)) {
+        for (const stopId of Object.keys(legacy)) {
+            if (!stopId) continue;
+            const chainageM = Number(legacy[stopId]);
+            if (!Number.isFinite(chainageM) || chainageM < 0) continue;
+            out[stopId] = { lineId: sequence[0].lineId, chainageM };
+        }
+    }
+    return out;
+}
+
+// Chainage of a named node on one sequence entry, measured along the entry's built line.
+function entryNodeChainageM(entry, nodeId) {
+    const nodes = entry && entry.line && Array.isArray(entry.line.nodes) ? entry.line.nodes : [];
+    const index = nodes.findIndex(n => n && n.id === nodeId);
+    if (index < 0) return null;
+    if (index === 0) return 0;
+    const segment = entry.geometry && Array.isArray(entry.geometry.segments)
+        ? entry.geometry.segments[index - 1] : null;
+    if (!segment || !Number.isFinite(segment.endChainageM)) return null;
+    return clamp(segment.endChainageM, 0, entry.sampler.lengthM);
+}
+
+// A switch needs both node IDs, an explicit connection between the two lines, and one shared
+// point. The connection is required: matching coordinates alone are not a switch.
+function switchProblemBetweenItems(prevItem, nextItem, prevLine, nextLine) {
+    if (!prevLine || !nextLine) return { code: 'switch-line-unusable' };
+    if (!prevItem || !nextItem || !prevItem.exitNodeId || !nextItem.enterNodeId) return { code: 'switch-node-missing' };
+    const prevNodes = Array.isArray(prevLine.nodes) ? prevLine.nodes : [];
+    const nextNodes = Array.isArray(nextLine.nodes) ? nextLine.nodes : [];
+    const prevNode = prevNodes.find(n => n && n.id === prevItem.exitNodeId);
+    const nextNode = nextNodes.find(n => n && n.id === nextItem.enterNodeId);
+    if (!prevNode || !nextNode) return { code: 'switch-node-missing' };
+    const linked = Boolean(prevNode.connection && prevNode.connection.lineId === nextLine.id)
+        || Boolean(nextNode.connection && nextNode.connection.lineId === prevLine.id);
+    if (!linked) return { code: 'switch-not-connected' };
+    if (latLonDistanceM(prevNode, nextNode) > CLOSED_LOOP_TOLERANCE_M) return { code: 'switch-gap' };
+    return null;
+}
+
+function switchProblemBetween(prevEntry, prevItem, nextEntry, nextItem) {
+    if (!prevEntry.ok || !nextEntry.ok) return { code: 'switch-line-unusable' };
+    return switchProblemBetweenItems(prevItem, nextItem, prevEntry.line, nextEntry.line);
+}
+
+// Problems at every switch of a route's line sequence, in order. The list is empty when every
+// neighbouring pair shares a named, connected, coincident switch point.
+export function routeSwitchProblems(route, trackLines) {
+    const mode = normalizeMode(route && route.mode);
+    if (modeGeometryGroup(mode) !== 'line' || !route) return [];
+    const sequence = routeLineSequenceOf(route);
+    if (sequence.length < 2) return [];
+    const allLines = Array.isArray(trackLines) ? trackLines : [];
+    const byId = new Map();
+    for (const line of allLines) {
+        if (line && typeof line.id === 'string' && normalizeMode(line.mode) === mode) byId.set(line.id, line);
+    }
+    const problems = [];
+    for (let i = 0; i + 1 < sequence.length; i++) {
+        const problem = switchProblemBetweenItems(sequence[i], sequence[i + 1], byId.get(sequence[i].lineId), byId.get(sequence[i + 1].lineId));
+        if (problem) {
+            problems.push({ ...problem, boundary: i, fromLineId: sequence[i].lineId, toLineId: sequence[i + 1].lineId });
+        }
+    }
+    return problems;
+}
+
+// One route's path resolver over its ordered custom lines. Returns null for road routes or a
+// route without a line. Each stop is placed by a route.stopPositions row on one line; an old
+// single-line route uses stopChainage; a stop with neither falls back to the nearest point.
+// A path crosses a switch only when the switch is valid; otherwise it returns null so the
+// caller draws a straight between stops. Every switch problem is named in resolver.warnings.
+export function customRoutePathResolver(route, stopDb, trackLines, curveRules, routeSpeedKmH = 20) {
+    const mode = normalizeMode(route && route.mode);
+    if (modeGeometryGroup(mode) !== 'line' || !route) return null;
+    const sequence = routeLineSequenceOf(route);
+    if (!sequence.length) return null;
+    const allLines = Array.isArray(trackLines) ? trackLines : [];
+    const rule = mode === 'ferry' ? null : (curveRules && curveRules[mode]) || null;
+    const warnings = [];
+    const warn = (warning) => {
+        const key = JSON.stringify(warning);
+        if (!warnings.some(w => JSON.stringify(w) === key)) warnings.push(warning);
+    };
+    const entries = sequence.map((item, index) => {
+        const line = allLines.find(l => l && l.id === item.lineId && normalizeMode(l.mode) === mode);
+        if (!line) {
+            warn({ code: 'line-missing', index, lineId: item.lineId });
+            return { index, lineId: item.lineId, ok: false };
+        }
+        const sampler = buildTrackPathSampler(line, rule, routeSpeedKmH);
+        if (!sampler.ok) {
+            warn({ code: 'line-broken', index, lineId: item.lineId });
+            return { index, lineId: item.lineId, ok: false, reason: sampler.reason };
+        }
+        let enterChainageM = 0;
+        let exitChainageM = sampler.lengthM;
+        if (item.enterNodeId) {
+            const chainageM = entryNodeChainageM({ line, geometry: sampler.geometry, sampler }, item.enterNodeId);
+            if (chainageM == null) {
+                warn({ code: 'switch-node-missing', index, lineId: item.lineId, side: 'enter', nodeId: item.enterNodeId });
+                return { index, lineId: item.lineId, ok: false };
+            }
+            enterChainageM = chainageM;
+        }
+        if (item.exitNodeId) {
+            const chainageM = entryNodeChainageM({ line, geometry: sampler.geometry, sampler }, item.exitNodeId);
+            if (chainageM == null) {
+                warn({ code: 'switch-node-missing', index, lineId: item.lineId, side: 'exit', nodeId: item.exitNodeId });
+                return { index, lineId: item.lineId, ok: false };
+            }
+            exitChainageM = chainageM;
+        }
+        return { index, lineId: item.lineId, ok: true, line, sampler, geometry: sampler.geometry, enterChainageM, exitChainageM };
+    });
+    const switchProblems = [];
+    for (let i = 0; i + 1 < entries.length; i++) {
+        const problem = switchProblemBetween(entries[i], sequence[i], entries[i + 1], sequence[i + 1]);
+        switchProblems.push(problem);
+        if (problem) {
+            warn({ ...problem, boundary: i, fromLineId: sequence[i].lineId, toLineId: sequence[i + 1].lineId });
+        }
+    }
+    const stopCache = new Map();
+    const storedPosition = (stopId) => {
+        const positions = route.stopPositions && typeof route.stopPositions === 'object' ? route.stopPositions : null;
+        const row = positions && positions[stopId];
+        if (!row || typeof row !== 'object') return { absent: true };
+        const lineId = typeof row.lineId === 'string' ? row.lineId.trim() : '';
+        const chainageM = Number(row.chainageM);
+        if (!lineId || !Number.isFinite(chainageM) || chainageM < 0) return { absent: true };
+        const index = entries.findIndex(entry => entry.ok && entry.lineId === lineId);
+        if (index < 0) {
+            warn({ code: 'stop-line-not-in-route', stopId, lineId });
+            return { invalid: true };
+        }
+        return { position: { index, chainageM: clamp(chainageM, 0, entries[index].sampler.lengthM), source: 'position' } };
+    };
+    const stopInfo = (stopId) => {
+        if (stopCache.has(stopId)) return stopCache.get(stopId);
+        const stored = storedPosition(stopId);
+        if (stored.invalid) {
+            stopCache.set(stopId, null);
+            return null;
+        }
+        let position = stored.position || null;
+        if (!position) {
+            const legacyChainage = route.stopChainage && Number(route.stopChainage[stopId]);
+            if (Number.isFinite(legacyChainage) && entries.length === 1 && entries[0].ok) {
+                position = { index: 0, chainageM: clamp(legacyChainage, 0, entries[0].sampler.lengthM), source: 'legacy-chainage' };
+            } else {
+                const stop = stopDb && stopDb[stopId];
+                if (!stop) {
+                    warn({ code: 'stop-missing', stopId });
+                    stopCache.set(stopId, null);
+                    return null;
+                }
+                let best = null;
+                for (const entry of entries) {
+                    if (!entry.ok) continue;
+                    const projected = entry.sampler.project(Number(stop.lat), Number(stop.lon));
+                    if (projected.ok && (!best || projected.distanceM < best.projected.distanceM)) {
+                        best = { entry, projected };
+                    }
+                }
+                if (!best) {
+                    stopCache.set(stopId, null);
+                    return null;
+                }
+                position = {
+                    index: best.entry.index,
+                    chainageM: clamp(best.projected.chainageM, 0, best.entry.sampler.lengthM),
+                    source: 'projected'
+                };
+            }
+        }
+        const entry = entries[position.index];
+        if (!entry || !entry.ok) {
+            stopCache.set(stopId, null);
+            return null;
+        }
+        const lo = Math.min(entry.enterChainageM, entry.exitChainageM);
+        const hi = Math.max(entry.enterChainageM, entry.exitChainageM);
+        const info = { ...position, chainageM: clamp(position.chainageM, lo, hi) };
+        stopCache.set(stopId, info);
+        return info;
+    };
+    const slicePiece = (entry, fromChainageM, toChainageM) => {
+        const slice = entry.sampler.pathBetween(fromChainageM, toChainageM);
+        return slice && slice.ok ? slice.points : null;
+    };
+    const joinPieces = (pieces) => {
+        const points = [];
+        for (const piece of pieces) {
+            for (const p of piece) {
+                const last = points[points.length - 1];
+                if (last && latLonDistanceM({ lat: last[0], lon: last[1] }, { lat: p[0], lon: p[1] }) <= JOIN_DEDUPE_M) continue;
+                points.push([p[0], p[1]]);
+            }
+        }
+        return points.length >= 2 ? points : null;
+    };
+    const firstOk = entries.find(entry => entry.ok) || null;
+    return {
+        mode,
+        sequence,
+        entries,
+        switchProblems,
+        warnings,
+        line: firstOk ? firstOk.line : null,
+        geometry: firstOk ? firstOk.geometry : null,
+        sampler: firstOk ? firstOk.sampler : null,
+        stopInfo,
+        chainageOf(stopId) {
+            const info = stopInfo(stopId);
+            return info ? info.chainageM : null;
+        },
+        pathBetween(fromStopId, toStopId) {
+            if (fromStopId === toStopId) return null;
+            const from = stopInfo(fromStopId);
+            const to = stopInfo(toStopId);
+            if (!from || !to) return null;
+            if (from.index === to.index) {
+                const entry = entries[from.index];
+                if (!entry || !entry.ok) return null;
+                const slice = entry.sampler.pathBetween(from.chainageM, to.chainageM);
+                return slice.ok && slice.points.length >= 2 ? slice.points : null;
+            }
+            const loIndex = Math.min(from.index, to.index);
+            const hiIndex = Math.max(from.index, to.index);
+            for (let i = loIndex; i < hiIndex; i++) if (switchProblems[i]) return null;
+            const pieces = [];
+            if (from.index < to.index) {
+                pieces.push(slicePiece(entries[from.index], from.chainageM, entries[from.index].exitChainageM));
+                for (let i = from.index + 1; i < to.index; i++) {
+                    pieces.push(slicePiece(entries[i], entries[i].enterChainageM, entries[i].exitChainageM));
+                }
+                pieces.push(slicePiece(entries[to.index], entries[to.index].enterChainageM, to.chainageM));
+            } else {
+                pieces.push(slicePiece(entries[from.index], from.chainageM, entries[from.index].enterChainageM));
+                for (let i = from.index - 1; i > to.index; i--) {
+                    pieces.push(slicePiece(entries[i], entries[i].exitChainageM, entries[i].enterChainageM));
+                }
+                pieces.push(slicePiece(entries[to.index], entries[to.index].exitChainageM, to.chainageM));
+            }
+            if (pieces.some(piece => piece === null)) return null;
+            return joinPieces(pieces);
+        }
+    };
+}
+
 // Check every line connected to a host line after the host shape changes.
 export function validateDependentLines(hostLine, lines, curveRule, routeSpeedKmH = 20) {
     if (!hostLine || !Array.isArray(lines)) return [];
@@ -824,6 +1303,110 @@ export function validateDependentLines(hostLine, lines, curveRule, routeSpeedKmH
     return problems;
 }
 
+// A line is closed when its two ends are not free. An end is closed when the line itself loops
+// back to its first point (a closing segment to point 1, or an older saved loop whose last point
+// sits on point 1), or when the end node has a connection to another line of the same mode.
+// A connected network is closed when every line in its connected component passes this test.
+export const CLOSED_LOOP_TOLERANCE_M = 0.5;
+
+function latLonDistanceM(a, b) {
+    const lat0 = (Number(a.lat) + Number(b.lat)) / 2 * Math.PI / 180;
+    const dx = (Number(b.lon) - Number(a.lon)) * METERS_PER_DEG_LAT * Math.max(0.01, Math.cos(lat0));
+    const dy = (Number(b.lat) - Number(a.lat)) * METERS_PER_DEG_LAT;
+    return Math.hypot(dx, dy);
+}
+
+export function lineIsClosedLoop(line) {
+    if (isLoopGeometry(line)) return true;
+    const nodes = Array.isArray(line && line.nodes) ? line.nodes : [];
+    if (nodes.length < 2) return false;
+    const a = nodes[0], b = nodes[nodes.length - 1];
+    if (!a || !b) return false;
+    const coords = [Number(a.lat), Number(a.lon), Number(b.lat), Number(b.lon)];
+    if (!coords.every(Number.isFinite)) return false;
+    return latLonDistanceM(a, b) <= CLOSED_LOOP_TOLERANCE_M;
+}
+
+function lineMapOf(lines) {
+    const byId = new Map();
+    for (const line of Array.isArray(lines) ? lines : []) {
+        if (line && typeof line.id === 'string' && line.id) byId.set(line.id, line);
+    }
+    return byId;
+}
+
+function endConnectedToOtherLine(line, node, byId) {
+    const connection = node && node.connection;
+    if (!connection || typeof connection !== 'object') return false;
+    const target = byId.get(connection.lineId);
+    if (!target || target.id === line.id) return false;
+    return normalizeMode(target.mode) === normalizeMode(line.mode);
+}
+
+export function lineEndClosure(line, lineById = null, lines = null) {
+    const byId = lineById instanceof Map ? lineById : lineMapOf(lines || []);
+    const nodes = Array.isArray(line && line.nodes) ? line.nodes : [];
+    const loop = lineIsClosedLoop(line);
+    const startClosed = loop || endConnectedToOtherLine(line, nodes[0], byId);
+    const endClosed = loop || endConnectedToOtherLine(line, nodes[nodes.length - 1], byId);
+    return { closed: startClosed && endClosed, loop, startClosed, endClosed };
+}
+
+function connectedLineIds(lines, seedIds = null) {
+    const all = Array.isArray(lines) ? lines : [];
+    const byId = lineMapOf(all);
+    const adjacency = new Map();
+    for (const line of all) {
+        if (!line || !byId.has(line.id)) continue;
+        if (!adjacency.has(line.id)) adjacency.set(line.id, new Set());
+        for (const node of Array.isArray(line.nodes) ? line.nodes : []) {
+            const connection = node && node.connection;
+            const target = connection && byId.get(connection.lineId);
+            if (!target || target.id === line.id) continue;
+            if (normalizeMode(target.mode) !== normalizeMode(line.mode)) continue;
+            if (!adjacency.has(target.id)) adjacency.set(target.id, new Set());
+            adjacency.get(line.id).add(target.id);
+            adjacency.get(target.id).add(line.id);
+        }
+    }
+    const seeds = seedIds == null
+        ? all.map(line => line && line.id).filter(id => id && byId.has(id))
+        : (Array.isArray(seedIds) ? seedIds : [seedIds]).filter(id => byId.has(id));
+    const seen = new Set();
+    const queue = [];
+    for (const id of seeds) if (!seen.has(id)) { seen.add(id); queue.push(id); }
+    while (queue.length) {
+        const id = queue.shift();
+        for (const next of adjacency.get(id) || []) {
+            if (seen.has(next)) continue;
+            seen.add(next);
+            queue.push(next);
+        }
+    }
+    return seen;
+}
+
+// One problem for each line in the component (all lines when seedIds is omitted) that has a free
+// start or end. Each problem names its open ends. A blueprint line is exempt: it is saved even
+// with open ends and routes can use it.
+export function lineClosureProblems(lines, seedIds = null) {
+    const all = Array.isArray(lines) ? lines : [];
+    const byId = lineMapOf(all);
+    const ids = connectedLineIds(all, seedIds);
+    const problems = [];
+    for (const line of all) {
+        if (!line || !ids.has(line.id)) continue;
+        if (line.blueprint === true) continue;
+        const ends = lineEndClosure(line, byId, all);
+        if (ends.closed) continue;
+        const openEnds = [];
+        if (!ends.startClosed) openEnds.push('start');
+        if (!ends.endClosed) openEnds.push('end');
+        problems.push({ lineId: line.id, name: line.name || line.id, openEnds });
+    }
+    return problems;
+}
+
 // Radius that the rule's default transition should use for a new curve of this mode.
 export function defaultSpiralM(curveRule, speedKmH) {
     if (!curveRule) return 0;
@@ -833,16 +1416,26 @@ export function defaultSpiralM(curveRule, speedKmH) {
     return (speed / 3.6) * sec;
 }
 
+// The route runs at the lowest curve cap of every line in its sequence. A missing, wrong-mode,
+// broken or ferry line gives no cap of its own.
 export function routeCurveCapKmH(route, curveRules, trackLines, routeSpeedKmH) {
-    const lineId = route && route.lineId;
-    if (!lineId) return null;
-    const line = (Array.isArray(trackLines) ? trackLines : []).find(l => l && l.id === lineId);
-    if (!line || normalizeMode(line.mode) !== normalizeMode(route.mode)) return null;
-    if (normalizeMode(line.mode) === 'ferry') return null;
-    const rule = curveRules && curveRules[normalizeMode(line.mode)];
+    const mode = normalizeMode(route && route.mode);
+    if (modeGeometryGroup(mode) !== 'line') return null;
+    const sequence = routeLineSequenceOf(route);
+    if (!sequence.length || mode === 'ferry') return null;
+    const rule = curveRules && curveRules[mode];
     if (!rule) return null;
-    const geometry = buildTrackGeometry(line, rule, routeSpeedKmH);
-    return geometry.ok ? geometry.curveCapKmH : null;
+    const allLines = Array.isArray(trackLines) ? trackLines : [];
+    let cap = null;
+    for (const item of sequence) {
+        const line = allLines.find(l => l && l.id === item.lineId && normalizeMode(l.mode) === mode);
+        if (!line) continue;
+        const geometry = buildTrackGeometry(line, rule, routeSpeedKmH);
+        if (geometry.ok && Number.isFinite(geometry.curveCapKmH) && geometry.curveCapKmH > 0) {
+            cap = cap == null ? geometry.curveCapKmH : Math.min(cap, geometry.curveCapKmH);
+        }
+    }
+    return cap;
 }
 
 // Point at a distance along the line. Used by stops and connected points.
@@ -869,28 +1462,79 @@ export function pointAtChainage(line, curveRule, chainageM, routeSpeedKmH = 20) 
     return { ok: true, lat, lon, chainageM: geometry.lengthM };
 }
 
-export function syncStopWithLine(route, stop, curveRules, trackLines, routeSpeedKmH = 20) {
-    if (!route || !stop || !route.lineId) return { ok: false, reason: 'no-line' };
+function routeLineSnap(route, lat, lon, curveRules, trackLines, routeSpeedKmH) {
+    const sequence = routeLineSequenceOf(route);
+    if (!sequence.length) return { ok: false, reason: 'no-line' };
     const mode = normalizeMode(route.mode);
-    const line = (Array.isArray(trackLines) ? trackLines : []).find(l => l && l.id === route.lineId);
-    if (!line || normalizeMode(line.mode) !== mode) return { ok: false, reason: 'line-missing' };
+    const available = Array.isArray(trackLines) ? trackLines : [];
+    const candidates = [];
+    for (const item of sequence) {
+        const line = available.find(l => l && l.id === item.lineId && normalizeMode(l.mode) === mode);
+        if (line) candidates.push(line);
+    }
+    if (!candidates.length) return { ok: false, reason: 'line-missing' };
     const rule = mode === 'ferry' ? null : (curveRules && curveRules[mode]) || null;
-    if (route.stopChainage && typeof route.stopChainage === 'object') delete route.stopChainage[stop.id];
-    const snap = projectStopOnLine(line, rule, stop.lat, stop.lon, routeSpeedKmH);
-    if (!snap.ok) return snap;
+    let best = null;
+    for (const line of candidates) {
+        const snap = projectStopOnLine(line, rule, lat, lon, routeSpeedKmH);
+        if (snap.ok && (!best || snap.distanceM < best.snap.distanceM)) best = { line, snap };
+    }
+    if (!best) return { ok: false, reason: 'the line has no shape' };
+    return { ok: true, sequence, best };
+}
+
+export function syncStopWithLine(route, stop, curveRules, trackLines, routeSpeedKmH = 20) {
+    if (!route || !stop) return { ok: false, reason: 'no-line' };
+    const found = routeLineSnap(route, stop.lat, stop.lon, curveRules, trackLines, routeSpeedKmH);
+    if (!found.ok) return found;
+    const { line, snap } = found.best;
     if (snap.distanceM > 40) {
         return { ok: true, snapped: false, offLine: true, distanceM: snap.distanceM };
     }
     stop.lat = snap.lat;
     stop.lon = snap.lon;
-    route.stopChainage = route.stopChainage || {};
-    route.stopChainage[stop.id] = snap.chainageM;
-    return { ok: true, snapped: true, onLine: true, chainageM: snap.chainageM, distanceM: snap.distanceM };
+    const positions = routeStopPositionsOf(route);
+    positions[stop.id] = { lineId: line.id, chainageM: snap.chainageM };
+    // A write promotes an old single-line route to the schema 37 shape.
+    route.lines = found.sequence.map(item => ({ ...item }));
+    route.stopPositions = positions;
+    delete route.lineId;
+    delete route.stopChainage;
+    return { ok: true, snapped: true, onLine: true, lineId: line.id, chainageM: snap.chainageM, distanceM: snap.distanceM };
+}
+
+// Attach every unattached non-waypoint stop of a route to the nearest route line within 40 m.
+export function syncRouteStopsWithLines(route, stopDb, curveRules, trackLines, routeSpeedKmH = 20) {
+    if (!route) return { ok: false, reason: 'no-line', attached: 0 };
+    const sequence = routeLineSequenceOf(route);
+    if (!sequence.length) return { ok: false, reason: 'no-line', attached: 0 };
+    const lineIds = new Set(sequence.map(item => item.lineId));
+    const positions = routeStopPositionsOf(route);
+    let attached = 0;
+    for (const ref of Array.isArray(route.stopRefs) ? route.stopRefs : []) {
+        const id = ref && ref.id;
+        if (!id) continue;
+        const stop = stopDb && stopDb[id];
+        if (!stop || stop.isWaypoint) continue;
+        if (positions[id] && lineIds.has(positions[id].lineId)) continue;
+        const found = routeLineSnap(route, stop.lat, stop.lon, curveRules, trackLines, routeSpeedKmH);
+        if (!found.ok || !found.best.snap.ok || found.best.snap.distanceM > 40) continue;
+        stop.lat = found.best.snap.lat;
+        stop.lon = found.best.snap.lon;
+        positions[id] = { lineId: found.best.line.id, chainageM: found.best.snap.chainageM };
+        attached++;
+    }
+    if (!attached) return { ok: true, attached: 0 };
+    route.lines = sequence.map(item => ({ ...item }));
+    route.stopPositions = positions;
+    delete route.lineId;
+    delete route.stopChainage;
+    return { ok: true, attached };
 }
 
 // Nearest point on a line to a location, by distance along the sampled geometry.
-export function projectStopOnLine(line, curveRule, lat, lon, routeSpeedKmH = 20) {
-    const geometry = buildTrackGeometry(line, curveRule, routeSpeedKmH);
+export function projectStopOnLine(line, curveRule, lat, lon, routeSpeedKmH = 20, prebuiltGeometry = null) {
+    const geometry = prebuiltGeometry || buildTrackGeometry(line, curveRule, routeSpeedKmH);
     if (!geometry.ok) return { ok: false, reason: geometry.errors.map(e => e.message).join(' ') };
     const pts = geometry.polyline;
     if (pts.length < 2) return { ok: false, reason: 'the line has no shape' };

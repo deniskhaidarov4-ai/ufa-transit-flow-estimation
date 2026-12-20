@@ -1,18 +1,24 @@
 // trackModel.js — the stored shape of custom track geometry and its curve rules.
 //
-// A LINE is geometry on its own: { id, name, mode, nodes, segments }.
+// A LINE is geometry on its own: { id, name, mode, nodes, segments, blueprint? }. A blueprint
+// line is a saved draft that may have open ends; routes can still use it.
 // A node is a point on the final line: { id, lat, lon, connection? }.
 // A segment is an explicit straight or curve between two neighbouring nodes:
 //   straight: { id, kind: 'straight', from, to }
 //   curve:    { id, kind: 'curve', from, to, radiusM, turn: 'left'|'right', spiralM }
-// Routes pick a line of their own mode (route.lineId), and several routes may share one line.
+// A route stores an ordered line sequence in `route.lines`. Each entry is
+// { lineId, enterNodeId?, exitNodeId? }. A switch between neighbouring entries names the exit
+// node of the previous line and the entry node of the next line; those nodes must share an
+// explicit connection. A stop on a route stores its position on one line in
+// `route.stopPositions[stopId] = { lineId, chainageM }`. Old single-line route fields
+// (route.lineId / route.stopChainage) are migrated to this shape at schema 37.
 // The curve rules per custom mode say the hard minimum radius, the transition (spiral) time and
 // the speed allowed by radius. Trolleybus and bus are not track modes: they share road geometry.
 //
 // Stored geometry is nodes, segment kinds, curve radii, turns and spiral lengths. The path is
 // built on every read by trackCurves.js; changing a rule never silently changes the saved shape.
 import { normalizeMode } from './transitModes.js';
-import { convertCornerLineToSegments, cleanCurveProfile } from './trackCurves.js';
+import { convertCornerLineToSegments, cleanCurveProfile, curveProfileRadiusM } from './trackCurves.js';
 
 export const TRACK_MODES = ['tram', 'railroad', 'subway', 'ferry'];
 export const RULE_MODES = ['tram', 'railroad', 'subway'];
@@ -149,6 +155,41 @@ export function newTrackSegmentId() {
     return `seg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
+// Ordered line sequence of a route. Invalid entries are dropped; absent stays absent.
+export function normalizeRouteLineSequence(raw) {
+    if (!Array.isArray(raw)) return [];
+    const out = [];
+    for (const item of raw) {
+        if (!item || typeof item !== 'object') continue;
+        const lineId = typeof item.lineId === 'string' ? item.lineId.trim() : '';
+        if (!lineId) continue;
+        const entry = { lineId };
+        const enterNodeId = typeof item.enterNodeId === 'string' && item.enterNodeId.trim() ? item.enterNodeId.trim() : null;
+        const exitNodeId = typeof item.exitNodeId === 'string' && item.exitNodeId.trim() ? item.exitNodeId.trim() : null;
+        if (enterNodeId) entry.enterNodeId = enterNodeId;
+        if (exitNodeId) entry.exitNodeId = exitNodeId;
+        out.push(entry);
+    }
+    return out;
+}
+
+// Stop positions on a route: stopId -> { lineId, chainageM }. A chainage is metres from the
+// first node of that line. Invalid rows are dropped.
+export function normalizeRouteStopPositions(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const out = {};
+    for (const stopId of Object.keys(raw)) {
+        if (!stopId) continue;
+        const row = raw[stopId];
+        if (!row || typeof row !== 'object') continue;
+        const lineId = typeof row.lineId === 'string' ? row.lineId.trim() : '';
+        const chainageM = Number(row.chainageM);
+        if (!lineId || !Number.isFinite(chainageM) || chainageM < 0) continue;
+        out[stopId] = { lineId, chainageM };
+    }
+    return out;
+}
+
 export function normalizeTrackLines(raw) {
     if (!Array.isArray(raw)) return [];
     const out = [];
@@ -184,13 +225,16 @@ export function normalizeTrackLines(raw) {
         const byNode = new Map(nodes.map(n => [n.id, n]));
         const segments = [];
         const rawSegments = Array.isArray(source.segments) ? source.segments : [];
-        let broken = rawSegments.length !== nodes.length - 1;
+        // A closed loop has one segment per point: the last segment returns to point 1.
+        const loop = rawSegments.length === nodes.length;
+        let broken = !loop && rawSegments.length !== nodes.length - 1;
         for (let i = 0; !broken && i < rawSegments.length; i++) {
             const s = rawSegments[i];
             if (!s || typeof s !== 'object') { broken = true; break; }
             const from = typeof s.from === 'string' ? s.from.trim() : '';
             const to = typeof s.to === 'string' ? s.to.trim() : '';
-            if (from !== nodes[i].id || to !== nodes[i + 1].id || !byNode.has(from) || !byNode.has(to)) {
+            const toIndex = loop && i === nodes.length - 1 ? 0 : i + 1;
+            if (from !== nodes[i].id || to !== nodes[toIndex].id || !byNode.has(from) || !byNode.has(to)) {
                 broken = true; break;
             }
             if (s.kind !== 'straight' && s.kind !== 'curve') { broken = true; break; }
@@ -209,18 +253,21 @@ export function normalizeTrackLines(raw) {
                     if (profile) {
                         curve.profile = profile;
                         curve.startHeadingRad = Number(s.startHeadingRad);
+                        const profileRadiusM = curveProfileRadiusM(profile);
+                        if (Number.isFinite(profileRadiusM) && profileRadiusM > 0) curve.radiusM = profileRadiusM;
                     }
                 }
                 segments.push(curve);
             }
         }
-        if (broken || segments.length !== nodes.length - 1) continue;
+        if (broken || segments.length !== (loop ? nodes.length : nodes.length - 1)) continue;
         let id = typeof item.id === 'string' && item.id.trim() ? item.id.trim() : newTrackLineId();
         while (usedIds.has(id)) id = newTrackLineId();
         usedIds.add(id);
         const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : defaultTrackLineName(mode, out);
         const line = { id, name, mode, nodes, segments };
         if (item.needsReview === true || source.needsReview === true) line.needsReview = true;
+        if (item.blueprint === true || source.blueprint === true) line.blueprint = true;
         out.push(line);
     }
     // A connection is valid only when it points to another existing line of the same mode.
