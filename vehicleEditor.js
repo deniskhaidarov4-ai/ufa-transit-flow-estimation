@@ -16,6 +16,7 @@
 
 import { state } from './state.js';
 import { normalizeVehicle, validateVehicle, normalizeOperatingModel } from './operatingModel.js';
+import { TRANSIT_MODES, MODE_LABELS, normalizeMode } from './transitModes.js';
 import { vehicleCapacities, estimateCapacity, ESTIMATE_PAX_PER_M2, ESTIMATE_NOTE, levelBands } from './demandLevels.js';
 import { openEditor } from './editorShell.js';
 import { escapeHtml } from './utils.js';
@@ -95,6 +96,16 @@ export function openVehicleEditor(options = {}) {
         }
     });
 
+    ui.body.addEventListener('change', (event) => {
+        const field = event.target.dataset.field;
+        if (field !== 'mode') return;
+        const index = Number(event.target.dataset.index);
+        const v = draft.vehicles[index];
+        if (!v) return;
+        v.mode = normalizeMode(event.target.value);
+        ui.refresh();
+    });
+
     ui.body.addEventListener('input', (event) => {
         const field = event.target.dataset.field;
         if (!field) return;
@@ -121,9 +132,12 @@ function renderVehicles(draft) {
         const caps = vehicleCapacities(v);
         const bands = levelBands(v);
         const unknown = v.capacity <= 0;
+        const modeOptions = TRANSIT_MODES.map(mode =>
+            `<option value="${mode}" ${normalizeMode(v.mode) === mode ? 'selected' : ''}>${MODE_LABELS[mode]}</option>`).join('');
         return `
         <tr class="${unknown ? 'row-warn' : ''}">
             <td><input type="text" value="${escapeHtml(v.name)}" data-field="name" data-index="${i}" style="width:120px;"></td>
+            <td><select data-field="mode" data-index="${i}" style="width:100px;">${modeOptions}</select></td>
             <td><input type="number" min="0" step="1" value="${v.seated}" data-field="seated" data-index="${i}" style="width:70px;"></td>
             <td>
                 <input type="number" min="0" step="1" value="${v.capacity}" data-field="capacity" data-index="${i}"
@@ -147,10 +161,10 @@ function renderVehicles(draft) {
     return `
     <table class="block-table">
         <thead><tr>
-            <th>Name</th><th>Seats</th><th>Capacity</th><th>Standing</th><th>Total</th>
+            <th>Name</th><th>Mode</th><th>Seats</th><th>Capacity</th><th>Standing</th><th>Total</th>
             <th>Load scale</th><th title="${escapeHtml(ESTIMATE_NOTE)}">Floor area → capacity</th><th></th>
         </tr></thead>
-        <tbody>${rows || '<tr><td colspan="8" class="hint">No vehicles yet. Routes cannot be given a frequency until there is something to run.</td></tr>'}</tbody>
+        <tbody>${rows || '<tr><td colspan="9" class="hint">No vehicles yet. Routes cannot be given a frequency until there is something to run.</td></tr>'}</tbody>
     </table>
     <div class="editor-btn-row">
         <button class="mini-btn" data-act="add-vehicle">＋ Add vehicle</button>

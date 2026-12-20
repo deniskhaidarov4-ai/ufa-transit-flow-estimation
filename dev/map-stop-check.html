@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Map stop check — custom line snap and chainage</title>
+<link rel="icon" href="data:,">
+<base href="/">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<style>
+  body { font: 13px/1.5 -apple-system, Segoe UI, sans-serif; margin: 0; padding: 20px; background: #12141a; color: #d8dde6; }
+  h1 { font-size: 16px; margin: 0 0 4px; }
+  .sub { color: #8b95a5; margin-bottom: 12px; }
+  .summary { padding: 10px 14px; border-radius: 6px; margin-bottom: 12px; font-weight: 600; }
+  .ok { background: #10331f; color: #6ee7a8; border: 1px solid #1e6b43; }
+  .bad { background: #3a1418; color: #ff9b9b; border: 1px solid #7a2630; }
+  .wait { background: #2a2a16; color: #e8d98a; border: 1px solid #6b6326; }
+  table { border-collapse: collapse; width: 100%; max-width: 900px; margin-bottom: 12px; }
+  td, th { text-align: left; padding: 4px 8px; border-bottom: 1px solid #23262f; vertical-align: top; }
+  th { color: #8b95a5; font-weight: 500; font-size: 11px; text-transform: uppercase; }
+  .pass { color: #6ee7a8; } .fail { color: #ff9b9b; font-weight: 600; }
+  #map { width: 720px; height: 420px; border: 1px solid #343a40; border-radius: 6px; }
+</style>
+</head>
+<body>
+<h1>Map stop check — custom line snap and chainage</h1>
+<div class="sub">Loads the real Leaflet map and <code>mapInteraction.js</code>. A DOM click on the map goes through
+Leaflet's click event to the production handler. Checks that a stop near a custom line snaps to it and stores
+chainage, while a far click and a shift-click waypoint stay where they are.</div>
+<div id="summary" class="summary wait">Running…</div>
+<table><thead><tr><th>Check</th><th>Result</th></tr></thead><tbody id="rows"></tbody></table>
+<div id="map"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script type="module">
+import { state } from '../state.js';
+import { defaultCurveRules } from '../trackModel.js';
+import { projectStopOnLine, convertCornerLineToSegments } from '../trackCurves.js';
+import { setInteractionModeState } from '../interactionMode.js';
+import { map } from '../leaflet.js';
+import '../mapInteraction.js';
+
+const rows = document.getElementById('rows');
+const summary = document.getElementById('summary');
+const result = { mode: 'running', pass: 0, fail: 0, failures: [] };
+
+function record(name, fn) {
+    try {
+        const note = fn();
+        result.pass++;
+        rows.insertAdjacentHTML('beforeend', `<tr><td>${name}</td><td class="pass">pass${note ? ' — ' + note : ''}</td></tr>`);
+    } catch (error) {
+        result.fail++;
+        result.failures.push(name + ': ' + (error && error.message ? error.message : String(error)));
+        rows.insertAdjacentHTML('beforeend', `<tr><td>${name}</td><td class="fail">fail — ${error && error.message ? error.message : error}</td></tr>`);
+    }
+}
+function assert(ok, message) { if (!ok) throw new Error(message); }
+const wait = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms));
+
+const lat0 = 54.70, lat1 = 54.72, lonL = 55.90, lonR = 55.94;
+state.stopDatabase = { far: { id: 'far', name: 'Far stop', lat: 54.80, lon: 56.10, stopType: 'bus' } };
+state.nextStopId = 1;
+state.isFirebaseReady = true;
+state.isViewingShared = false;
+state.isWorkspaceLocked = false;
+state.inventoryMode = false;
+state._activeRouteMine = true;
+state.modelConstants = { ...(state.modelConstants || {}), speedKmH: 20 };
+state.curveRules = defaultCurveRules();
+state.trackLines = [convertCornerLineToSegments({
+    id: 'line_check', name: 'Check tram line', mode: 'tram',
+    corners: [
+        { lat: lat0, lon: lonL, radiusM: null },
+        { lat: lat1, lon: lonL, radiusM: 50 },
+        { lat: lat1, lon: lonR, radiusM: 50 },
+        { lat: lat0, lon: lonR, radiusM: null }
+    ]
+}, state.curveRules.tram, 20)];
+state.operators = {
+    TestOp: {
+        visible: true,
+        routes: {
+            T1: { number: 'T1', name: 'Check route', mode: 'tram', lineId: 'line_check', stopRefs: [], visible: true, category: 'current', color: '0d6efd', annualRidership: 0 }
+        }
+    }
+};
+state.activeOperatorName = 'TestOp';
+state.activeRouteName = 'T1';
+window.canEditWorkspace = () => true;
+window.canEditActiveRoute = () => true;
+window.saveState = () => {};
+// Stop the background POI lookup from reaching the network; the click path runs before it.
+window.fetch = () => new Promise(() => {});
+
+map.setView([54.708, 55.92], 13);
+
+const route = state.operators.TestOp.routes.T1;
+const clickMapAt = (lat, lon, shiftKey = false) => {
+    const point = map.latLngToContainerPoint(L.latLng(lat, lon));
+    const el = document.getElementById('map');
+    const rect = el.getBoundingClientRect();
+    const event = new MouseEvent('click', {
+        bubbles: true, cancelable: true, view: window, button: 0,
+        clientX: rect.left + point.x, clientY: rect.top + point.y,
+        shiftKey
+    });
+    // Ask Leaflet what lat/lon this exact DOM event means, so the check compares against the
+    // click Leaflet actually delivered (the container border shifts it by a pixel).
+    const clicked = map.mouseEventToLatLng(event);
+    el.dispatchEvent(event);
+    return { lat: clicked.lat, lon: clicked.lng };
+};
+
+async function run() {
+    setInteractionModeState('addStop');
+    await wait(30);
+
+    const onLineClick = clickMapAt(54.71, 55.9005);
+    await wait(20);
+    const stop1Id = route.stopRefs[0] && route.stopRefs[0].id;
+    const stop1 = stop1Id && state.stopDatabase[stop1Id];
+    record('a nearby map click snaps the stop to the custom line and stores chainage', () => {
+        assert(route.stopRefs.length === 1, `expected 1 stop ref, got ${route.stopRefs.length}`);
+        assert(stop1 && !stop1.isWaypoint, 'the click must create a normal stop');
+        assert(stop1.stopType === 'tram', `a tram route stop must be tram, got ${stop1.stopType}`);
+        assert(Math.abs(stop1.lat - onLineClick.lat) < 1e-4, `lat moved to ${stop1.lat}`);
+        assert(Math.abs(stop1.lon - lonL) < 1e-4, `lon did not snap to the line: ${stop1.lon}`);
+        const chain = route.stopChainage && route.stopChainage[stop1Id];
+        assert(Number.isFinite(chain), 'chainage was not stored');
+        const expected = (onLineClick.lat - lat0) * 111320;
+        assert(Math.abs(chain - expected) < 5, `chainage ${chain.toFixed(1)} m, expected about ${expected.toFixed(1)} m`);
+        const projected = projectStopOnLine(state.trackLines[0], state.curveRules.tram, stop1.lat, stop1.lon, 20);
+        assert(projected.ok && projected.distanceM < 1, `snapped stop is ${projected.ok ? projected.distanceM.toFixed(2) : projected.reason} m from the line`);
+        return `snapped to (${stop1.lat.toFixed(5)}, ${stop1.lon.toFixed(5)}), chainage ${Math.round(chain)} m`;
+    });
+
+    const offClick = clickMapAt(54.71, 55.911);
+    await wait(20);
+    const stop2Id = route.stopRefs[1] && route.stopRefs[1].id;
+    const stop2 = stop2Id && state.stopDatabase[stop2Id];
+    record('a far map click stays off the line and stores no chainage', () => {
+        assert(route.stopRefs.length === 2, `expected 2 stop refs, got ${route.stopRefs.length}`);
+        assert(stop2, 'second stop missing');
+        assert(Math.abs(stop2.lat - offClick.lat) < 1e-3 && Math.abs(stop2.lon - offClick.lon) < 1e-3,
+            `far stop moved to (${stop2.lat}, ${stop2.lon}), clicked (${offClick.lat}, ${offClick.lon})`);
+        assert(!(route.stopChainage && route.stopChainage[stop2Id] != null), 'far stop must not get a chainage');
+        return `left at (${stop2.lat.toFixed(5)}, ${stop2.lon.toFixed(5)})`;
+    });
+
+    const waypointClick = clickMapAt(54.705, 55.9002, true);
+    await wait(20);
+    const stop3Id = route.stopRefs[2] && route.stopRefs[2].id;
+    const stop3 = stop3Id && state.stopDatabase[stop3Id];
+    record('a shift-click waypoint is not snapped and stores no chainage', () => {
+        assert(stop3 && stop3.isWaypoint, 'shift-click did not create a waypoint');
+        assert(stop3.stopType === 'bus', 'a waypoint stays a bus-kind marker');
+        assert(Math.abs(stop3.lat - waypointClick.lat) < 1e-3 && Math.abs(stop3.lon - waypointClick.lon) < 1e-3,
+            `waypoint at (${stop3.lat}, ${stop3.lon}), clicked (${waypointClick.lat}, ${waypointClick.lon})`);
+        assert(!(route.stopChainage && route.stopChainage[stop3Id] != null), 'waypoint must not get a chainage');
+        return 'waypoint stays at the click';
+    });
+
+    route.lineId = '';
+    const plainClick = clickMapAt(54.705, 55.915);
+    await wait(20);
+    const stop4Id = route.stopRefs[3] && route.stopRefs[3].id;
+    const stop4 = stop4Id && state.stopDatabase[stop4Id];
+    record('a route with no custom line keeps the plain map click behaviour', () => {
+        assert(route.stopRefs.length === 4, `expected 4 stop refs, got ${route.stopRefs.length}`);
+        assert(stop4 && Math.abs(stop4.lat - plainClick.lat) < 1e-3 && Math.abs(stop4.lon - plainClick.lon) < 1e-3,
+            `plain stop at (${stop4 && stop4.lat}, ${stop4 && stop4.lon}), clicked (${plainClick.lat}, ${plainClick.lon})`);
+        assert(!(route.stopChainage && route.stopChainage[stop4Id] != null), 'plain route must not get chainage');
+        return 'stop keeps the clicked point';
+    });
+
+    // No active route: the click makes an orphan, and an orphan stays a bus stop.
+    state.activeRouteName = null;
+    state._activeRouteMine = false;
+    state.inventoryMode = true;
+    const beforeOrphanIds = new Set(Object.keys(state.stopDatabase));
+    clickMapAt(54.690, 55.950);
+    await wait(20);
+    const orphanId = Object.keys(state.stopDatabase).find(id => !beforeOrphanIds.has(id));
+    const orphan = orphanId && state.stopDatabase[orphanId];
+    record('a click with no active route makes an orphan bus stop', () => {
+        assert(orphan, 'expected the orphan stop to exist');
+        assert(orphan.stopType === 'bus', `orphan stop must be bus, got ${orphan.stopType}`);
+        assert(!route.stopRefs.some(r => r.id === orphan.id), 'orphan stop must not join the route');
+        return 'orphan stop stays bus';
+    });
+
+    // The open geometry editor adds a corner on a map click by default. The stop toggle is off by
+    // default, and only when it is on does a click place an orphan stop of its mode above the
+    // interaction toggles.
+    state.activeOperatorName = 'TestOp';
+    state.activeRouteName = 'T1';
+    state._activeRouteMine = true;
+    state.inventoryMode = false;
+    setInteractionModeState('default');
+    const { openGeometryEditor } = await import('../trackEditor.js');
+    openGeometryEditor({ mode: 'railroad' });
+    await wait(20);
+    const placeToggle = document.getElementById('te_place_stops');
+    const cornerRows = () => document.querySelectorAll('#te_corner_table tbody tr').length;
+    const beforeCornerIds = new Set(Object.keys(state.stopDatabase));
+    const cornersBefore = cornerRows();
+    clickMapAt(54.685, 55.955);
+    await wait(20);
+    const cornerId = Object.keys(state.stopDatabase).find(id => !beforeCornerIds.has(id));
+    record('geometry editor map click adds a corner by default, with the stop toggle off', () => {
+        assert(placeToggle && placeToggle.checked === false, 'stop toggle must be off by default');
+        assert(!cornerId, 'a default geometry-editor click must not add a stop');
+        assert(cornerRows() === cornersBefore + 1, `expected ${cornersBefore + 1} corners, got ${cornerRows()}`);
+        return 'corner added, no stop placed';
+    });
+    placeToggle.checked = true;
+    placeToggle.dispatchEvent(new Event('change', { bubbles: true }));
+    await wait(10);
+    const beforeGeoIds = new Set(Object.keys(state.stopDatabase));
+    const cornersWithToggle = cornerRows();
+    clickMapAt(54.680, 55.965);
+    await wait(20);
+    const geoId = Object.keys(state.stopDatabase).find(id => !beforeGeoIds.has(id));
+    const geoStop = geoId && state.stopDatabase[geoId];
+    record('the editor stop toggle places an orphan stop of its mode above the interaction toggles', () => {
+        assert(geoStop, 'expected a geometry-editor stop');
+        assert(geoStop.stopType === 'railroad', `expected a railroad stop, got ${geoStop.stopType}`);
+        assert(!route.stopRefs.some(r => r.id === geoStop.id), 'geometry-editor stop must not join the active route');
+        assert(cornerRows() === cornersWithToggle, 'placing a stop must not add a corner');
+        return 'orphan railroad stop';
+    });
+    // The editor has its own Move Stop toggle. It is exclusive with Add Stop and controls marker
+    // dragging while the editor is open, regardless of the main interaction mode.
+    const moveToggle = document.getElementById('te_move_stops');
+    moveToggle.checked = true;
+    moveToggle.dispatchEvent(new Event('change', { bubbles: true }));
+    await wait(60);
+    const draggingOn = document.querySelectorAll('.leaflet-marker-draggable').length;
+    record('the editor Move Stop toggle enables dragging and turns off Add Stop', () => {
+        assert(placeToggle.checked === false, 'Add Stop must turn off when Move Stop turns on');
+        assert(draggingOn > 0, 'expected draggable stop markers');
+        return `${draggingOn} draggable marker(s)`;
+    });
+    moveToggle.checked = false;
+    moveToggle.dispatchEvent(new Event('change', { bubbles: true }));
+    await wait(60);
+    const draggingOff = document.querySelectorAll('.leaflet-marker-draggable').length;
+    record('turning the editor Move Stop toggle off disables dragging', () => {
+        assert(draggingOff === 0, `expected no draggable markers, got ${draggingOff}`);
+        return 'dragging off';
+    });
+    document.getElementById('te_cancel')?.click();
+
+    route.lineId = 'line_check';
+    result.mode = result.fail ? 'failed' : 'done';
+    const ok = result.fail === 0;
+    summary.className = 'summary ' + (ok ? 'ok' : 'bad');
+    summary.textContent = ok ? `${result.pass}/${result.pass} map stop checks passed` : `${result.fail} failed, ${result.pass} passed`;
+    window.__RESULT = result;
+}
+
+run().catch(error => {
+    result.mode = 'error';
+    result.failures.push('harness: ' + (error && (error.stack || error.message) || String(error)));
+    result.fail++;
+    summary.className = 'summary bad';
+    summary.textContent = 'Check stopped: ' + (error && error.message ? error.message : error);
+    window.__RESULT = result;
+});
+</script>
+</body>
+</html>

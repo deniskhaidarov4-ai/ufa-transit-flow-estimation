@@ -12,6 +12,10 @@ import { DEFAULT_PERIODS } from './periods.js';
 import { normalizeFareCollection, dwellMapFromFlows } from './dwellModel.js';
 import { routeCycleMinutes } from './vehiclePositions.js';
 import { buildRouteCapacity } from './routeCapacity.js';
+import { routeSpeed } from './routeProfile.js';
+import { segmentTimeFor, roundSegmentMinutes } from './segmentTimes.js';
+import { routeCurveCapKmH } from './trackCurves.js';
+import { dutyRulesForMode } from './modeDutyRules.js';
 
 export function getValidSegments(routeStopRefs) {
     if (!Array.isArray(routeStopRefs)) return [];
@@ -909,7 +913,6 @@ function solveAllocations(matrixOverride = null, options = {}) {
     const departureMinutesInWindow = {};
     const windowUsed = {};
 
-    const speedKmH = state.modelConstants?.speedKmH ?? 18.0;
     const waitTimeMin = state.modelConstants?.waitTimeMin ?? 1.5;
     // Second pass: a map of computed per-stop dwell minutes. Absent on the first pass, where every
     // hop keeps the flat constant, which is what the model did before dwell was modelled.
@@ -919,6 +922,11 @@ function solveAllocations(matrixOverride = null, options = {}) {
         for (const rte in state.operators[op].routes) {
             const route = state.operators[op].routes[rte];
             const routeKey = `${op}||${rte}`;
+            // Step 7: this route's own speed (falling back to the workspace speed) and its
+            // mode's typed link times, not the global 18 km/h and not the bus time table.
+            const routeSpeedInfo = routeSpeed(route);
+            const curveCap = routeCurveCapKmH(route, state.curveRules, state.trackLines, routeSpeedInfo.speedKmH);
+            const routeSpeedKmH = curveCap != null ? Math.min(routeSpeedInfo.speedKmH, curveCap) : routeSpeedInfo.speedKmH;
             // Waiting for THIS route in THIS window. A route with NO departures in the window is not
             // a choice, so it drops out of the choice set (§8d(4), owner's ruling: "a route with no
             // departures in that period drops out of the route choice set for that period — a
@@ -966,7 +974,7 @@ function solveAllocations(matrixOverride = null, options = {}) {
                 if ((serviceSpec.mode === 'fleet' || serviceSpec.mode === 'basic') && !(Number(cycleMinutes) > 0)) {
                     cycleMinutes = routeCycleMinutes(route);
                 }
-                const departureList = expandDepartures(serviceSpec, { cycleMinutes, rules: state.dutyRules || null });
+                const departureList = expandDepartures(serviceSpec, { cycleMinutes, rules: dutyRulesForMode(state.dutyRules, state.dutyRulesByMode, route.mode) || null });
                 if (departureList.needsCycle) {
                     waitState = 'no-cycle';
                     waitFallbacks++;
@@ -1062,7 +1070,18 @@ function solveAllocations(matrixOverride = null, options = {}) {
                     const dwellMin = dwellMap && Number.isFinite(dwellMap[dwellKey])
                         ? dwellMap[dwellKey]
                         : waitTimeMin;
-                    tAt[i] = tAt[i - 1] + (seg.dist / speedKmH) * 60.0 + dwellMin;
+                    // Typed times win per sub-link; the rest is length ÷ this route's speed,
+                    // rounded to whole minutes exactly as routeProfile does.
+                    const subs = Array.isArray(seg.subSegments) && seg.subSegments.length
+                        ? seg.subSegments
+                        : [{ fromId: seg.startId, toId: seg.endId, dist: seg.dist }];
+                    let travelMin = 0;
+                    for (const sub of subs) {
+                        const typed = segmentTimeFor(state.segmentTimes, sub.fromId, sub.toId, route.mode);
+                        if (typed != null) travelMin += roundSegmentMinutes(typed);
+                        else travelMin += routeSpeedKmH > 0 ? (sub.dist / routeSpeedKmH) * 60.0 : 0;
+                    }
+                    tAt[i] = tAt[i - 1] + travelMin + dwellMin;
                 }
                 // Keep a first-visit view for callers that want "time at stop id"; it is NOT used
                 // for pair costs, where only the position is unambiguous.

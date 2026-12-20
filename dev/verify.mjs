@@ -28,8 +28,14 @@ registerHooks(stub);
 await import('./linkcheck.mjs');
 console.log('--- model checks ---');
 await import('./checks.mjs');
+console.log('--- mode checks ---');
+await import('./checks/modes.mjs');
+console.log('--- track checks ---');
+await import('./checks/track.mjs');
 console.log('--- schemes checks ---');
 await import('./checks/schemes.mjs');
+console.log('--- metro checks ---');
+await import('./checks/metro.mjs');
 
 if (process.exitCode) {
     console.log('\nFAILED — do not commit.');

@@ -1,0 +1,917 @@
+// trackCurves.js — pure geometry for custom track lines.
+//
+// A line is an ordered chain of nodes (points on the final line) and segments between them.
+// A straight segment is a line. A curve segment is a circular arc with a symmetric transition
+// spiral at each end. Its total turn is solved from the chord between its two nodes, radius,
+// spiral length and turn direction. Every interior joint must be smooth for a ruled mode.
+//
+// The builder never changes a stored radius or a segment kind. It returns errors instead.
+// Ferry has no radius rules and allows sharp joints.
+import { normalizeMode } from './transitModes.js';
+
+const METERS_PER_DEG_LAT = 111320;
+const EPS = 1e-6;
+const CHORD_M = 1.5;
+const JOINT_TOL_RAD = 0.002;
+
+function makeProjection(points) {
+    const lat0 = points.reduce((sum, p) => sum + Number(p.lat), 0) / points.length;
+    const mPerDegLon = METERS_PER_DEG_LAT * Math.max(0.01, Math.cos(lat0 * Math.PI / 180));
+    return {
+        toM: (lat, lon) => ({ x: (Number(lon) - Number(points[0].lon)) * mPerDegLon, y: (Number(lat) - lat0) * METERS_PER_DEG_LAT }),
+        toLatLon: (p) => [lat0 + p.y / METERS_PER_DEG_LAT, Number(points[0].lon) + p.x / mPerDegLon]
+    };
+}
+
+function sub(a, b) { return { x: a.x - b.x, y: a.y - b.y }; }
+function add(a, b) { return { x: a.x + b.x, y: a.y + b.y }; }
+function mul(a, k) { return { x: a.x * k, y: a.y * k }; }
+function len(a) { return Math.hypot(a.x, a.y); }
+function unit(a) { const l = len(a); return l > EPS ? { x: a.x / l, y: a.y / l } : { x: 1, y: 0 }; }
+function cross(a, b) { return a.x * b.y - a.y * b.x; }
+function dot(a, b) { return a.x * b.x + a.y * b.y; }
+function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+function normAngle(a) { return Math.atan2(Math.sin(a), Math.cos(a)); }
+function angleDiff(a, b) { return Math.abs(normAngle(a - b)); }
+
+export function makeTrackId(prefix) {
+    return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function speedCapForRadius(rule, radiusM) {
+    const rows = (rule && Array.isArray(rule.speedByRadius)) ? rule.speedByRadius : [];
+    if (!rows.length) return null;
+    const sorted = rows.slice().sort((a, b) => a.radiusM - b.radiusM);
+    for (const row of sorted) if (row.radiusM >= radiusM - EPS) return row.speedKmH;
+    return sorted[sorted.length - 1].speedKmH;
+}
+
+function segmentIntersect(a, b, c, d) {
+    const r = sub(b, a);
+    const s = sub(d, c);
+    const denom = cross(r, s);
+    if (Math.abs(denom) < 1e-9) return false;
+    const t = cross(sub(c, a), s) / denom;
+    const u = cross(sub(c, a), r) / denom;
+    return t > 1e-6 && t < 1 - 1e-6 && u > 1e-6 && u < 1 - 1e-6;
+}
+
+function hasSelfCross(pointsM) {
+    if (pointsM.length < 4) return false;
+    const step = Math.max(1, Math.ceil(pointsM.length / 220));
+    const pts = [];
+    for (let i = 0; i < pointsM.length; i += step) pts.push(pointsM[i]);
+    if (pts[pts.length - 1] !== pointsM[pointsM.length - 1]) pts.push(pointsM[pointsM.length - 1]);
+    for (let i = 0; i < pts.length - 1; i++) {
+        for (let j = i + 2; j < pts.length - 1; j++) {
+            if (segmentIntersect(pts[i], pts[i + 1], pts[j], pts[j + 1])) return true;
+        }
+    }
+    return false;
+}
+
+function pushCircleArc(out, start, heading, turn, radius, angle, chordGap) {
+    if (!(angle > EPS)) return start;
+    const left = { x: -Math.sin(heading) * turn, y: Math.cos(heading) * turn };
+    const center = add(start, mul(left, radius));
+    const maxStep = 2 * Math.asin(Math.min(1, chordGap / (2 * radius)));
+    const n = Math.max(1, Math.ceil(angle / Math.max(1e-5, maxStep)));
+    const delta = angle / n;
+    let p = start;
+    for (let i = 0; i < n; i++) {
+        const rel = sub(p, center);
+        const cos = Math.cos(delta * turn);
+        const sin = Math.sin(delta * turn);
+        p = add(center, { x: rel.x * cos - rel.y * sin, y: rel.x * sin + rel.y * cos });
+        out.push(p);
+    }
+    return p;
+}
+
+function pushSpiral(out, start, heading, turn, radius, length, fromZero) {
+    if (!(length > EPS)) return { point: start, heading };
+    const n = Math.max(4, Math.ceil(length / CHORD_M));
+    const dl = length / n;
+    let p = start;
+    let h = heading;
+    for (let i = 0; i < n; i++) {
+        const k0 = fromZero ? (i / n) / radius : (1 - i / n) / radius;
+        const k1 = fromZero ? ((i + 1) / n) / radius : (1 - (i + 1) / n) / radius;
+        const hMid = h + turn * ((k0 + k1) * 0.5) * dl * 0.5;
+        p = { x: p.x + Math.cos(hMid) * dl, y: p.y + Math.sin(hMid) * dl };
+        h += turn * ((k0 + k1) * 0.5) * dl;
+        out.push(p);
+    }
+    return { point: p, heading: h };
+}
+
+// The old spiral rule capped a long transition when it would take almost the whole turn.
+// Keep the same rule so an old line expands into the same path.
+function effectiveSpiral(radiusM, spiralM, theta) {
+    let ls = Math.max(0, Number(spiralM) || 0);
+    if (!(ls > 0) || !(radiusM > 0) || !(theta > 0)) return 0;
+    let beta = ls / (2 * radiusM);
+    if (2 * beta >= theta * 0.9) ls = radiusM * theta * 0.4;
+    return ls;
+}
+
+// Local curve starts at (0,0) heading 0. Positive turn goes left.
+function localCurvePoints(radiusM, spiralM, theta, turnSign) {
+    const ls = effectiveSpiral(radiusM, spiralM, theta);
+    const beta = ls / (2 * radiusM);
+    const delta = Math.max(0, theta - 2 * beta);
+    const pts = [];
+    let state = { point: { x: 0, y: 0 }, heading: 0 };
+    if (ls > 0) state = pushSpiral(pts, state.point, state.heading, turnSign, radiusM, ls, true);
+    const arcHeading = state.heading;
+    if (delta > EPS) {
+        state.point = pushCircleArc(pts, state.point, arcHeading, turnSign, radiusM, delta, CHORD_M);
+        state.heading = arcHeading + turnSign * delta;
+    }
+    if (ls > 0) state = pushSpiral(pts, state.point, state.heading, turnSign, radiusM, ls, false);
+    return { pts, end: state.point, endHeading: state.heading, ls, beta, delta };
+}
+
+// A split curve stores a curvature profile: elements with a length and a curvature that
+// changes linearly from its start to its end. A split anywhere, including inside a transition
+// spiral, becomes two profiles that share the exact split point and tangent.
+export function cleanCurveProfile(raw) {
+    if (!Array.isArray(raw) || !raw.length) return null;
+    const out = [];
+    for (const el of raw) {
+        if (!el || typeof el !== 'object') return null;
+        const lengthM = Number(el.lengthM);
+        const k0 = Number(el.fromCurvature);
+        const k1 = Number(el.toCurvature);
+        if (!(Number.isFinite(lengthM) && lengthM > 0)) return null;
+        if (!(Number.isFinite(k0) && k0 >= 0 && Number.isFinite(k1) && k1 >= 0)) return null;
+        out.push({ lengthM, fromCurvature: k0, toCurvature: k1 });
+    }
+    return out;
+}
+
+function symmetricCurveProfile(radiusM, spiralM, arcSweepRad) {
+    const R = Number(radiusM);
+    const ls = Math.max(0, Number(spiralM) || 0);
+    const sweep = Math.max(0, Number(arcSweepRad) || 0);
+    const out = [];
+    if (!(R > 0)) return out;
+    if (ls > EPS) out.push({ lengthM: ls, fromCurvature: 0, toCurvature: 1 / R });
+    if (R * sweep > EPS) out.push({ lengthM: R * sweep, fromCurvature: 1 / R, toCurvature: 1 / R });
+    if (ls > EPS) out.push({ lengthM: ls, fromCurvature: 1 / R, toCurvature: 0 });
+    return out;
+}
+
+export function scaleProfileCurvatures(profile, factor) {
+    const clean = cleanCurveProfile(profile);
+    return clean ? clean.map(el => ({
+        lengthM: el.lengthM,
+        fromCurvature: el.fromCurvature * factor,
+        toCurvature: el.toCurvature * factor
+    })) : [];
+}
+
+function pushProfileElement(points, startPoint, heading, turnSign, lengthM, k0, k1) {
+    if (!(lengthM > EPS)) return { point: startPoint, heading };
+    if (Math.abs(k1 - k0) < 1e-12) {
+        if (k0 < 1e-12) {
+            const end = {
+                x: startPoint.x + Math.cos(heading) * lengthM,
+                y: startPoint.y + Math.sin(heading) * lengthM
+            };
+            points.push(end);
+            return { point: end, heading };
+        }
+        const angle = k0 * lengthM;
+        const end = pushCircleArc(points, startPoint, heading, turnSign, 1 / k0, angle, CHORD_M);
+        return { point: end, heading: heading + turnSign * angle };
+    }
+    const n = Math.max(4, Math.ceil(lengthM / CHORD_M));
+    const dl = lengthM / n;
+    let p = startPoint;
+    let h = heading;
+    for (let i = 0; i < n; i++) {
+        const ka = k0 + (k1 - k0) * (i / n);
+        const kb = k0 + (k1 - k0) * ((i + 1) / n);
+        const km = (ka + kb) * 0.5;
+        const hMid = h + turnSign * km * dl * 0.5;
+        p = { x: p.x + Math.cos(hMid) * dl, y: p.y + Math.sin(hMid) * dl };
+        h += turnSign * km * dl;
+        points.push(p);
+    }
+    return { point: p, heading: h };
+}
+
+function profileCurvePath(startM, startHeading, profile, turnSign) {
+    const points = [startM];
+    let state = { point: startM, heading: startHeading };
+    let totalTurn = 0;
+    for (const el of profile) {
+        state = pushProfileElement(points, state.point, state.heading, turnSign, el.lengthM, el.fromCurvature, el.toCurvature);
+        totalTurn += (el.fromCurvature + el.toCurvature) * 0.5 * el.lengthM;
+    }
+    return { points, end: state.point, endHeading: state.heading, totalTurn };
+}
+
+export function profileCurveEndpointFromStart(startM, startHeading, profile, turnSign) {
+    const clean = cleanCurveProfile(profile);
+    if (!clean) return null;
+    const path = profileCurvePath(startM, startHeading, clean, turnSign);
+    return { end: path.end, endHeading: path.endHeading };
+}
+
+function splitProfileAt(profile, xM) {
+    const left = [];
+    const right = [];
+    let position = 0;
+    for (const el of profile) {
+        const len = el.lengthM;
+        const start = position;
+        const end = position + len;
+        if (xM >= end - 1e-9) {
+            left.push({ ...el });
+        } else if (xM <= start + 1e-9) {
+            right.push({ ...el });
+        } else {
+            const frac = clamp((xM - start) / len, 0, 1);
+            const kMid = el.fromCurvature + (el.toCurvature - el.fromCurvature) * frac;
+            const leftLen = len * frac;
+            const rightLen = len * (1 - frac);
+            if (leftLen > EPS) left.push({ lengthM: leftLen, fromCurvature: el.fromCurvature, toCurvature: kMid });
+            if (rightLen > EPS) right.push({ lengthM: rightLen, fromCurvature: kMid, toCurvature: el.toCurvature });
+        }
+        position = end;
+    }
+    return { left, right };
+}
+
+function chordForTheta(radiusM, spiralM, theta, turnSign = 1) {
+    const local = localCurvePoints(radiusM, spiralM, theta, turnSign);
+    return len(local.end);
+}
+
+// Find the total turn (no more than 180 degrees) for a curve with this chord.
+function solveCurveTheta(radiusM, spiralM, chordM, turnSign) {
+    if (!(radiusM > 0)) return { ok: false, code: 'radius-missing', message: 'A curve needs a radius above zero.' };
+    if (!(chordM > EPS)) return { ok: false, code: 'curve-too-short', message: 'A curve needs two different points.' };
+    const maxChord = chordForTheta(radiusM, spiralM, Math.PI, turnSign);
+    if (maxChord + 0.01 < chordM) {
+        return { ok: false, code: 'curve-chord-too-long',
+            message: `The curve radius ${Math.round(radiusM)} m is too small for the distance between its points.` };
+    }
+    let lo = 1e-6;
+    let hi = Math.PI;
+    for (let i = 0; i < 34; i++) {
+        const mid = (lo + hi) / 2;
+        if (chordForTheta(radiusM, spiralM, mid, turnSign) < chordM) lo = mid;
+        else hi = mid;
+    }
+    const theta = (lo + hi) / 2;
+    const local = localCurvePoints(radiusM, spiralM, theta, turnSign);
+    return {
+        ok: true,
+        theta,
+        ls: local.ls,
+        beta: local.beta,
+        delta: local.delta,
+        arcLengthM: radiusM * local.delta,
+        spiralM: local.ls
+    };
+}
+
+export function solveCurveRadiusForTangentPoint(startM, startHeading, endM, spiralM) {
+    const d = sub(endM, startM);
+    const chordM = len(d);
+    if (!(chordM > EPS)) return { ok: false, reason: 'the point is on the previous point' };
+    const h = { x: Math.cos(startHeading), y: Math.sin(startHeading) };
+    const along = dot(d, h);
+    const side = cross(h, d);
+    if (along <= 1e-5) return { ok: false, reason: 'the point must lie ahead of the previous heading' };
+    if (Math.abs(side) < 0.01) return { ok: false, reason: 'this point is on a straight line' };
+    const turnSign = side > 0 ? 1 : -1;
+    const theta = 2 * Math.atan2(Math.abs(side), along);
+    if (!(theta > 1e-5) || theta >= Math.PI - 1e-5) return { ok: false, reason: 'the turn is too sharp' };
+    const chordAtRadius = (r) => chordForTheta(r, spiralM, theta, turnSign);
+    let lo = 1e-4;
+    let hi = Math.max(1, chordM * 2);
+    while (chordAtRadius(hi) < chordM && hi < 1e7) hi *= 2;
+    if (chordAtRadius(hi) < chordM) return { ok: false, reason: 'no circle fits this point' };
+    for (let i = 0; i < 46; i++) {
+        const mid = (lo + hi) / 2;
+        if (chordAtRadius(mid) < chordM) lo = mid;
+        else hi = mid;
+    }
+    const radiusM = (lo + hi) / 2;
+    return {
+        ok: true,
+        radiusM,
+        turnSign,
+        turn: turnSign > 0 ? 'left' : 'right',
+        thetaRad: theta,
+        chordM
+    };
+}
+
+export function curveEndpointFromStart(startM, startHeading, radiusM, spiralM, turnSign, theta) {
+    const local = localCurvePoints(radiusM, spiralM, theta, turnSign);
+    const cos = Math.cos(startHeading);
+    const sin = Math.sin(startHeading);
+    const end = {
+        x: startM.x + local.end.x * cos - local.end.y * sin,
+        y: startM.y + local.end.x * sin + local.end.y * cos
+    };
+    return { end, endHeading: startHeading + turnSign * theta, local };
+}
+
+function buildSegmentGeometry(A, B, seg, rule) {
+    if (!seg || seg.kind === 'straight') {
+        const d = sub(B, A);
+        const lengthM = len(d);
+        if (!(lengthM > 1e-4)) {
+            return { ok: false, error: { code: 'segment-too-short', message: 'A segment has the same point at both ends.' } };
+        }
+        const heading = Math.atan2(d.y, d.x);
+        return {
+            ok: true,
+            kind: 'straight',
+            points: [A, B],
+            lengthM,
+            startHeadingRad: heading,
+            endHeadingRad: heading
+        };
+    }
+    const radiusM = Number(seg.radiusM);
+    if (!Number.isFinite(radiusM) || !(radiusM > 0)) {
+        return { ok: false, error: { code: 'radius-missing', message: 'A curve segment needs a radius above zero.' } };
+    }
+    if (rule && Number(rule.minRadiusM) > 0 && radiusM < Number(rule.minRadiusM) - 1e-9) {
+        return { ok: false, error: { code: 'radius-too-small',
+            message: `A curve has radius ${Math.round(radiusM)} m, below the minimum ${Number(rule.minRadiusM)} m.` } };
+    }
+    const turnSign = seg.turn === 'right' ? -1 : 1;
+    const hasStartHeading = seg.startHeadingRad !== null && seg.startHeadingRad !== undefined
+        && Number.isFinite(Number(seg.startHeadingRad));
+    const profile = hasStartHeading ? cleanCurveProfile(seg.profile) : null;
+    if (profile) {
+        const startHeadingRad = Number(seg.startHeadingRad);
+        const path = profileCurvePath(A, startHeadingRad, profile, turnSign);
+        const gap = len(sub(B, path.end));
+        if (gap > 0.75) {
+            return { ok: false, error: { code: 'curve-end-mismatch',
+                message: 'A split curve point does not meet its end point. Move the point or remove it.' } };
+        }
+        const points = path.points.slice();
+        if (gap > 1e-6) points.push(B);
+        let lengthM = 0;
+        for (let i = 1; i < points.length; i++) lengthM += len(sub(points[i], points[i - 1]));
+        const speedKmH = rule ? speedCapForRadius(rule, radiusM) : null;
+        return {
+            ok: true,
+            kind: 'curve',
+            points,
+            lengthM,
+            radiusM,
+            spiralM: Number(seg.spiralM) || 0,
+            profile,
+            thetaRad: path.totalTurn,
+            startHeadingRad,
+            endHeadingRad: path.endHeading,
+            speedKmH
+        };
+    }
+    const d = sub(B, A);
+    const chordM = len(d);
+    const chordHeading = Math.atan2(d.y, d.x);
+    const solved = solveCurveTheta(radiusM, Number(seg.spiralM) || 0, chordM, turnSign);
+    if (!solved.ok) return { ok: false, error: solved };
+    const startHeadingRad = chordHeading - turnSign * solved.theta / 2;
+    const endHeadingRad = chordHeading + turnSign * solved.theta / 2;
+    const local = localCurvePoints(radiusM, Number(seg.spiralM) || 0, solved.theta, turnSign);
+    const cos = Math.cos(startHeadingRad);
+    const sin = Math.sin(startHeadingRad);
+    const points = [A];
+    for (const p of local.pts) {
+        const mapped = {
+            x: A.x + p.x * cos - p.y * sin,
+            y: A.y + p.x * sin + p.y * cos
+        };
+        const last = points[points.length - 1];
+        if (!last || len(sub(mapped, last)) > 1e-4) points.push(mapped);
+    }
+    if (len(sub(B, points[points.length - 1])) > 1e-6) points.push(B);
+    let lengthM = 0;
+    for (let i = 1; i < points.length; i++) lengthM += len(sub(points[i], points[i - 1]));
+    const speedKmH = rule ? speedCapForRadius(rule, radiusM) : null;
+    return {
+        ok: true,
+        kind: 'curve',
+        points,
+        lengthM,
+        radiusM,
+        spiralM: solved.spiralM,
+        thetaRad: solved.theta,
+        arcSweepRad: solved.delta,
+        arcLengthM: solved.arcLengthM,
+        startHeadingRad,
+        endHeadingRad,
+        speedKmH
+    };
+}
+
+/**
+ * buildTrackGeometry(line, curveRule, routeSpeedKmH)
+ *
+ * `line` is { nodes: [{ id, lat, lon, connection? }], segments: [{ id, from, to, kind, ... }] }.
+ * Returns { ok, errors, polyline, lengthM, curveCapKmH, arcs, segments }.
+ */
+export function buildTrackGeometry(line, curveRule, routeSpeedKmH = 20) {
+    const nodes = line && Array.isArray(line.nodes) ? line.nodes : [];
+    const segments = line && Array.isArray(line.segments) ? line.segments : [];
+    const errors = [];
+    if (nodes.length < 2 || segments.length < 1) {
+        return { ok: false, errors: [{ code: 'too-few-corners', message: 'A line needs at least two points and one segment.' }],
+            polyline: [], lengthM: 0, curveCapKmH: null, arcs: [], segments: [] };
+    }
+    for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i];
+        if (!n || !Number.isFinite(Number(n.lat)) || !Number.isFinite(Number(n.lon))) {
+            errors.push({ code: 'bad-node', nodeIndex: i, message: `Point ${i + 1} has no valid position.` });
+        }
+    }
+    if (segments.length !== nodes.length - 1) {
+        errors.push({ code: 'broken-chain', message: 'Every pair of neighbouring points needs one segment.' });
+    }
+    for (let i = 0; i < segments.length; i++) {
+        const s = segments[i];
+        if (!s || s.from !== nodes[i].id || s.to !== nodes[i + 1].id) {
+            errors.push({ code: 'broken-chain', message: `Segment ${i + 1} does not connect points ${i + 1} and ${i + 2}.` });
+        }
+    }
+    if (errors.length) {
+        return { ok: false, errors, polyline: [], lengthM: 0, curveCapKmH: null, arcs: [], segments: [] };
+    }
+
+    const proj = makeProjection(nodes);
+    const P = nodes.map(n => proj.toM(n.lat, n.lon));
+    const rule = curveRule || null;
+    const built = [];
+    const allPoints = [P[0]];
+    for (let i = 0; i < segments.length; i++) {
+        const part = buildSegmentGeometry(P[i], P[i + 1], segments[i], rule);
+        if (!part.ok) {
+            const e = part.error || { code: 'bad-segment', message: `Segment ${i + 1} cannot be built.` };
+            errors.push({ ...e, segmentIndex: i });
+            continue;
+        }
+        for (let j = 1; j < part.points.length; j++) {
+            const last = allPoints[allPoints.length - 1];
+            if (!last || len(sub(part.points[j], last)) > 1e-4) allPoints.push(part.points[j]);
+        }
+        built.push(part);
+    }
+    if (errors.length) {
+        return { ok: false, errors, polyline: [], lengthM: 0, curveCapKmH: null, arcs: [], segments: [] };
+    }
+
+    // Smooth joints: the end heading of one segment must equal the start heading of the next.
+    if (rule) {
+        for (let i = 1; i < built.length; i++) {
+            const diff = angleDiff(built[i - 1].endHeadingRad, built[i].startHeadingRad);
+            if (diff > JOINT_TOL_RAD) {
+                errors.push({
+                    code: 'joint-kink', nodeIndex: i,
+                    message: `Points ${i + 1} meet at a corner. Change a neighbouring segment to a curve to make the joint smooth.`
+                });
+                break;
+            }
+        }
+    }
+    if (errors.length) {
+        return { ok: false, errors, polyline: [], lengthM: 0, curveCapKmH: null, arcs: [], segments: [] };
+    }
+
+    let lengthM = 0;
+    let chainageM = 0;
+    const info = [];
+    for (let i = 0; i < built.length; i++) {
+        const part = built[i];
+        const seg = segments[i];
+        lengthM += part.lengthM;
+        const entry = {
+            index: i,
+            id: seg.id,
+            kind: part.kind,
+            from: nodes[i].id,
+            to: nodes[i + 1].id,
+            startChainageM: chainageM,
+            endChainageM: chainageM + part.lengthM,
+            lengthM: part.lengthM,
+            startHeadingRad: part.startHeadingRad,
+            endHeadingRad: part.endHeadingRad,
+            radiusM: part.radiusM,
+            spiralM: part.spiralM,
+            profile: part.profile,
+            thetaRad: part.thetaRad,
+            arcSweepRad: part.arcSweepRad,
+            arcLengthM: part.arcLengthM,
+            speedKmH: part.speedKmH
+        };
+        chainageM += part.lengthM;
+        info.push(entry);
+    }
+
+    const cleaned = [];
+    for (const p of allPoints) {
+        const last = cleaned[cleaned.length - 1];
+        if (!last || len(sub(p, last)) > 1e-4) cleaned.push(p);
+    }
+    if (hasSelfCross(cleaned)) {
+        return { ok: false, errors: [{ code: 'self-cross', message: 'The line crosses itself.' }],
+            polyline: [], lengthM: 0, curveCapKmH: null, arcs: [], segments: [] };
+    }
+    const polyline = cleaned.map(p => proj.toLatLon(p));
+    const arcs = info.filter(s => s.kind === 'curve');
+    const caps = arcs.map(a => a.speedKmH).filter(v => Number.isFinite(v) && v > 0);
+    const curveCapKmH = caps.length ? Math.min(...caps) : null;
+    return { ok: true, errors: [], polyline, lengthM, curveCapKmH, arcs, segments: info };
+}
+
+// Pure transformation: move one node and keep the tangent chain smooth.
+// Segment kinds do not change. The prefix keeps its shape. The previous segment is re-solved to
+// reach the new point and the suffix is rotated around the new point to keep its old tangents.
+// Returns { ok, line, geometry, movedNodeIds, reason }. ok=true only when the result builds.
+export function moveNodeInLine(line, nodeIndex, lat, lon, curveRule, routeSpeedKmH = 20) {
+    const nodes = line && Array.isArray(line.nodes) ? line.nodes : null;
+    const segments = line && Array.isArray(line.segments) ? line.segments : null;
+    if (!nodes || !segments || nodeIndex < 0 || nodeIndex >= nodes.length) {
+        return { ok: false, reason: 'the point does not exist' };
+    }
+    const before = buildTrackGeometry(line, curveRule, routeSpeedKmH);
+    if (!before.ok) return { ok: false, reason: before.errors.map(e => e.message).join(' ') };
+    const next = { ...line, nodes: nodes.map(n => ({ ...n })), segments: segments.map(s => ({ ...s })) };
+    const proj = makeProjection(next.nodes);
+    const targetM = proj.toM(lat, lon);
+    if (nodeIndex === 0) {
+        const oldM = proj.toM(next.nodes[0].lat, next.nodes[0].lon);
+        const delta = sub(targetM, oldM);
+        next.nodes = next.nodes.map(n => {
+            const p = add(proj.toM(n.lat, n.lon), delta);
+            const [la, lo] = proj.toLatLon(p);
+            return { ...n, lat: la, lon: lo };
+        });
+        const geometry = buildTrackGeometry(next, curveRule, routeSpeedKmH);
+        return { ok: geometry.ok, line: next, geometry, movedNodeIds: next.nodes.map(n => n.id), reason: geometry.ok ? null : geometry.errors.map(e => e.message).join(' ') };
+    }
+    const prevIndex = nodeIndex - 1;
+    const segInfo = before.segments[prevIndex];
+    const seg = next.segments[prevIndex];
+    if (!segInfo || !seg) return { ok: false, reason: 'the previous segment is missing' };
+    const startOld = next.nodes[prevIndex];
+    const endOld = next.nodes[nodeIndex];
+    const startM = proj.toM(startOld.lat, startOld.lon);
+    const endOldM = proj.toM(endOld.lat, endOld.lon);
+    const startHeading = segInfo.startHeadingRad;
+    const oldEndHeading = segInfo.endHeadingRad;
+    let newEndM = targetM;
+    let newEndHeading = oldEndHeading;
+    if (seg.kind === 'straight') {
+        const h = { x: Math.cos(startHeading), y: Math.sin(startHeading) };
+        const t = dot(sub(targetM, startM), h);
+        if (!(t > 0.05)) return { ok: false, reason: 'a straight segment cannot bend backward' };
+        newEndM = add(startM, mul(h, t));
+        newEndHeading = startHeading;
+    } else {
+        delete seg.profile;
+        delete seg.startHeadingRad;
+        const solved = solveCurveRadiusForTangentPoint(startM, startHeading, targetM, Number(seg.spiralM) || 0);
+        if (!solved.ok) return { ok: false, reason: solved.reason || 'no curve fits this point' };
+        seg.radiusM = solved.radiusM;
+        seg.turn = solved.turn;
+        newEndM = targetM;
+        newEndHeading = startHeading + solved.turnSign * solved.thetaRad;
+    }
+    const [newLat, newLon] = proj.toLatLon(newEndM);
+    next.nodes[nodeIndex] = { ...next.nodes[nodeIndex], lat: newLat, lon: newLon };
+    const deltaAngle = normAngle(newEndHeading - oldEndHeading);
+    const cos = Math.cos(deltaAngle);
+    const sin = Math.sin(deltaAngle);
+    for (let j = nodeIndex + 1; j < next.nodes.length; j++) {
+        const p = proj.toM(next.nodes[j].lat, next.nodes[j].lon);
+        const rel = sub(p, endOldM);
+        const moved = add(newEndM, { x: rel.x * cos - rel.y * sin, y: rel.x * sin + rel.y * cos });
+        const [la, lo] = proj.toLatLon(moved);
+        next.nodes[j] = { ...next.nodes[j], lat: la, lon: lo };
+    }
+    const geometry = buildTrackGeometry(next, curveRule, routeSpeedKmH);
+    return {
+        ok: geometry.ok,
+        line: next,
+        geometry,
+        movedNodeIds: next.nodes.slice(nodeIndex).map(n => n.id),
+        reason: geometry.ok ? null : geometry.errors.map(e => e.message).join(' ')
+    };
+}
+
+// Split one segment by inserting a point on it. A straight splits into two straights.
+// A curve splits at any point, including inside a transition spiral, into two tangent curves
+// that keep the path of the original curve.
+export function insertNodeOnLine(line, segmentIndex, lat, lon, curveRule, routeSpeedKmH = 20) {
+    const nodes = line && Array.isArray(line.nodes) ? line.nodes : null;
+    const segments = line && Array.isArray(line.segments) ? line.segments : null;
+    if (!nodes || !segments || segmentIndex < 0 || segmentIndex >= segments.length) {
+        return { ok: false, reason: 'the segment does not exist' };
+    }
+    const before = buildTrackGeometry(line, curveRule, routeSpeedKmH);
+    if (!before.ok) return { ok: false, reason: before.errors.map(e => e.message).join(' ') };
+    const old = segments[segmentIndex];
+    const info = before.segments[segmentIndex];
+    const snap = projectStopOnLine(line, curveRule, lat, lon, routeSpeedKmH);
+    if (!snap.ok) return { ok: false, reason: snap.reason };
+    if (old.kind === 'straight') {
+        const node = { id: makeTrackId('n'), lat: snap.lat, lon: snap.lon };
+        const left = { id: makeTrackId('s'), kind: 'straight', from: old.from, to: node.id };
+        const right = { id: makeTrackId('s'), kind: 'straight', from: node.id, to: old.to };
+        const next = {
+            ...line,
+            nodes: nodes.slice(0, segmentIndex + 1).concat([node], nodes.slice(segmentIndex + 1)),
+            segments: segments.slice(0, segmentIndex).concat([left, right], segments.slice(segmentIndex + 1))
+        };
+        const geometry = buildTrackGeometry(next, curveRule, routeSpeedKmH);
+        if (!geometry.ok) return { ok: false, reason: geometry.errors.map(e => e.message).join(' '), errors: geometry.errors };
+        return { ok: true, line: next, geometry, newNodeIndex: segmentIndex + 1 };
+    }
+    const radiusM = info.radiusM;
+    const turn = old.turn === 'right' ? 'right' : 'left';
+    const turnSign = turn === 'right' ? -1 : 1;
+    const startHeading = info.startHeadingRad;
+    const xM = clamp(snap.chainageM - info.startChainageM, 0, info.lengthM);
+    const profile = info.profile || symmetricCurveProfile(radiusM, info.spiralM, info.arcSweepRad);
+    const split = splitProfileAt(profile, xM);
+    if (!split.left.length || !split.right.length) {
+        return { ok: false, reason: 'the split point is too close to the end of the curve' };
+    }
+    const proj = makeProjection(nodes);
+    const A = proj.toM(nodes[segmentIndex].lat, nodes[segmentIndex].lon);
+    const leftPath = profileCurvePath(A, startHeading, split.left, turnSign);
+    const [nodeLat, nodeLon] = proj.toLatLon(leftPath.end);
+    const node = { id: makeTrackId('n'), lat: nodeLat, lon: nodeLon };
+    const base = { kind: 'curve', radiusM, turn, spiralM: Number(old.spiralM) || 0 };
+    const left = {
+        ...base, id: makeTrackId('s'), from: old.from, to: node.id,
+        profile: split.left, startHeadingRad: startHeading
+    };
+    const right = {
+        ...base, id: makeTrackId('s'), from: node.id, to: old.to,
+        profile: split.right, startHeadingRad: leftPath.endHeading
+    };
+    const next = {
+        ...line,
+        nodes: nodes.slice(0, segmentIndex + 1).concat([node], nodes.slice(segmentIndex + 1)),
+        segments: segments.slice(0, segmentIndex).concat([left, right], segments.slice(segmentIndex + 1))
+    };
+    const geometry = buildTrackGeometry(next, curveRule, routeSpeedKmH);
+    if (!geometry.ok) {
+        return { ok: false, reason: geometry.errors.map(e => e.message).join(' '), errors: geometry.errors };
+    }
+    return { ok: true, line: next, geometry, newNodeIndex: segmentIndex + 1 };
+}
+
+// Expand an old corner-radius line into nodes and explicit segments. The old corner builder
+// gives the tangent points, arc radius, turn and spiral length; those become straight and curve
+// segments. Connections move to the nearest new node (end points stay exact).
+export function convertCornerLineToSegments(oldLine, curveRule, routeSpeedKmH = 20) {
+    const mode = normalizeMode(oldLine && oldLine.mode);
+    const corners = Array.isArray(oldLine && oldLine.corners) ? oldLine.corners : [];
+    const plan = [];
+    const makeStraightLine = (needsReview) => {
+        const nodes = corners.map((c, i) => {
+            const node = { id: `n${i + 1}`, lat: Number(c.lat), lon: Number(c.lon) };
+            if (c.connection) node.connection = c.connection;
+            return node;
+        });
+        const segments = [];
+        for (let i = 0; i < nodes.length - 1; i++) {
+            segments.push({ id: `s${i + 1}`, kind: 'straight', from: nodes[i].id, to: nodes[i + 1].id });
+        }
+        const out = { ...oldLine, nodes, segments };
+        delete out.corners;
+        if (needsReview) out.needsReview = true;
+        return out;
+    };
+    if (corners.length < 2) {
+        return { ...oldLine, nodes: [], segments: [], needsReview: true, corners: undefined };
+    }
+    if (!curveRule || mode === 'ferry') return makeStraightLine(false);
+    const proj = makeProjection(corners);
+    const P = corners.map(c => proj.toM(c.lat, c.lon));
+    const speedMs = (Number(routeSpeedKmH) > 0 ? Number(routeSpeedKmH) : 20) / 3.6;
+    const names = [];
+    const segments = [];
+    let nodeCounter = 0;
+    const addNode = (p, connection) => {
+        nodeCounter++;
+        const [lat, lon] = proj.toLatLon(p);
+        const node = { id: `n${nodeCounter}`, lat, lon };
+        if (connection) node.connection = connection;
+        names.push(node);
+        return node;
+    };
+    let currentM = P[0];
+    const first = addNode(P[0], corners[0] && corners[0].connection);
+    const curves = [];
+    for (let i = 1; i < corners.length - 1; i++) {
+        const c = corners[i];
+        const u = unit(sub(P[i], P[i - 1]));
+        const v = unit(sub(P[i + 1], P[i]));
+        const theta = Math.acos(clamp(dot(u, v), -1, 1));
+        if (theta < 1e-4) continue;
+        const Rraw = c.radiusM;
+        const R = Number(Rraw);
+        if (Rraw === null || Rraw === undefined || Rraw === '' || !Number.isFinite(R) || !(R > 0)) {
+            return makeStraightLine(true);
+        }
+        const turn = cross(u, v) >= 0 ? 1 : -1;
+        let Ls = (Number(curveRule.transitionSeconds) || 0) > 0 ? speedMs * Number(curveRule.transitionSeconds) : 0;
+        let beta = 0;
+        let pShift = 0;
+        let qShift = 0;
+        if (Ls > 0) {
+            beta = Ls / (2 * R);
+            if (2 * beta >= theta * 0.9) {
+                Ls = R * theta * 0.4;
+                beta = Ls / (2 * R);
+            }
+            pShift = (Ls * Ls) / (24 * R);
+            qShift = Ls / 2 - (Ls * Ls * Ls) / (240 * R * R);
+        }
+        const T = (R + pShift) * Math.tan(theta / 2) + qShift;
+        const TS = sub(P[i], mul(u, T));
+        const ST = add(P[i], mul(v, T));
+        const conn = c.connection || null;
+        const storeAtCurve = {};
+        curves.push({ i, TS, ST, R, Ls, theta, turn, conn, storeAtCurve });
+    }
+    for (const curve of curves) {
+        if (len(sub(curve.TS, currentM)) >= 0.05) {
+            const prev = names[names.length - 1];
+            const toNode = addNode(curve.TS);
+            segments.push({ id: `s${segments.length + 1}`, kind: 'straight', from: prev.id, to: toNode.id });
+            currentM = curve.TS;
+        }
+        const fromNode = names[names.length - 1];
+        const toNode = addNode(curve.ST);
+        segments.push({
+            id: `s${segments.length + 1}`, kind: 'curve', from: fromNode.id, to: toNode.id,
+            radiusM: curve.R, turn: curve.turn > 0 ? 'left' : 'right', spiralM: curve.Ls
+        });
+        currentM = curve.ST;
+        curve.fromNode = fromNode;
+        curve.toNode = toNode;
+    }
+    const endConnection = corners[corners.length - 1] && corners[corners.length - 1].connection;
+    if (len(sub(P[P.length - 1], currentM)) >= 0.05) {
+        const prev = names[names.length - 1];
+        const endNode = addNode(P[P.length - 1], endConnection);
+        segments.push({ id: `s${segments.length + 1}`, kind: 'straight', from: prev.id, to: endNode.id });
+    } else if (endConnection) {
+        const lastNode = names[names.length - 1];
+        if (lastNode && !lastNode.connection) lastNode.connection = endConnection;
+    }
+    // Move old corner connections to the nearest new node. End connections are exact.
+    const allNodes = names;
+    const nearestNode = (pt) => {
+        let best = null;
+        for (const n of allNodes) {
+            const p = proj.toM(n.lat, n.lon);
+            const d = len(sub(p, pt));
+            if (!best || d < best.d) best = { n, d };
+        }
+        return best && best.n;
+    };
+    for (let i = 1; i < corners.length - 1; i++) {
+        const c = corners[i];
+        if (!c.connection) continue;
+        const target = nearestNode(P[i]);
+        if (target && !target.connection) target.connection = c.connection;
+    }
+    let out = { ...oldLine, nodes: allNodes, segments };
+    delete out.corners;
+    let geometry = buildTrackGeometry(out, curveRule, routeSpeedKmH);
+    if (!geometry.ok) {
+        // A line that only had valid corners can still differ by a tiny rounding step. Try the
+        // straight fallback so no user data is lost.
+        out = makeStraightLine(true);
+        geometry = buildTrackGeometry(out, curveRule, routeSpeedKmH);
+    }
+    return out;
+}
+
+// Check every line connected to a host line after the host shape changes.
+export function validateDependentLines(hostLine, lines, curveRule, routeSpeedKmH = 20) {
+    if (!hostLine || !Array.isArray(lines)) return [];
+    const hostMode = normalizeMode(hostLine.mode);
+    const problems = [];
+    for (const other of lines) {
+        if (!other || other.id === hostLine.id || !Array.isArray(other.nodes)) continue;
+        if (normalizeMode(other.mode) !== hostMode) continue;
+        const dependent = other.nodes.some(n => n && n.connection && n.connection.lineId === hostLine.id);
+        if (!dependent) continue;
+        const geometry = buildTrackGeometry({ nodes: other.nodes, segments: other.segments }, curveRule, routeSpeedKmH);
+        if (!geometry.ok) {
+            problems.push({ lineId: other.id, name: other.name || other.id, errors: geometry.errors });
+        }
+    }
+    return problems;
+}
+
+// Radius that the rule's default transition should use for a new curve of this mode.
+export function defaultSpiralM(curveRule, speedKmH) {
+    if (!curveRule) return 0;
+    const sec = Number(curveRule.transitionSeconds) || 0;
+    if (!(sec > 0)) return 0;
+    const speed = Number(speedKmH) > 0 ? Number(speedKmH) : 20;
+    return (speed / 3.6) * sec;
+}
+
+export function routeCurveCapKmH(route, curveRules, trackLines, routeSpeedKmH) {
+    const lineId = route && route.lineId;
+    if (!lineId) return null;
+    const line = (Array.isArray(trackLines) ? trackLines : []).find(l => l && l.id === lineId);
+    if (!line || normalizeMode(line.mode) !== normalizeMode(route.mode)) return null;
+    if (normalizeMode(line.mode) === 'ferry') return null;
+    const rule = curveRules && curveRules[normalizeMode(line.mode)];
+    if (!rule) return null;
+    const geometry = buildTrackGeometry(line, rule, routeSpeedKmH);
+    return geometry.ok ? geometry.curveCapKmH : null;
+}
+
+// Point at a distance along the line. Used by stops and connected points.
+export function pointAtChainage(line, curveRule, chainageM, routeSpeedKmH = 20) {
+    const geometry = buildTrackGeometry(line, curveRule, routeSpeedKmH);
+    if (!geometry.ok) return { ok: false, reason: geometry.errors.map(e => e.message).join(' ') };
+    const pts = geometry.polyline;
+    if (pts.length < 2) return { ok: false, reason: 'the line has no shape' };
+    const proj = makeProjection(pts.map(([la, lo]) => ({ lat: la, lon: lo })));
+    const ms = pts.map(([la, lo]) => proj.toM(la, lo));
+    const want = clamp(Number(chainageM) || 0, 0, geometry.lengthM);
+    let chain = 0;
+    for (let i = 1; i < ms.length; i++) {
+        const segLen = len(sub(ms[i], ms[i - 1]));
+        if (chain + segLen >= want || i === ms.length - 1) {
+            const t = segLen > 0 ? clamp((want - chain) / segLen, 0, 1) : 0;
+            const p = add(ms[i - 1], mul(sub(ms[i], ms[i - 1]), t));
+            const [lat, lon] = proj.toLatLon(p);
+            return { ok: true, lat, lon, chainageM: want };
+        }
+        chain += segLen;
+    }
+    const [lat, lon] = proj.toLatLon(ms[ms.length - 1]);
+    return { ok: true, lat, lon, chainageM: geometry.lengthM };
+}
+
+export function syncStopWithLine(route, stop, curveRules, trackLines, routeSpeedKmH = 20) {
+    if (!route || !stop || !route.lineId) return { ok: false, reason: 'no-line' };
+    const mode = normalizeMode(route.mode);
+    const line = (Array.isArray(trackLines) ? trackLines : []).find(l => l && l.id === route.lineId);
+    if (!line || normalizeMode(line.mode) !== mode) return { ok: false, reason: 'line-missing' };
+    const rule = mode === 'ferry' ? null : (curveRules && curveRules[mode]) || null;
+    if (route.stopChainage && typeof route.stopChainage === 'object') delete route.stopChainage[stop.id];
+    const snap = projectStopOnLine(line, rule, stop.lat, stop.lon, routeSpeedKmH);
+    if (!snap.ok) return snap;
+    if (snap.distanceM > 40) {
+        return { ok: true, snapped: false, offLine: true, distanceM: snap.distanceM };
+    }
+    stop.lat = snap.lat;
+    stop.lon = snap.lon;
+    route.stopChainage = route.stopChainage || {};
+    route.stopChainage[stop.id] = snap.chainageM;
+    return { ok: true, snapped: true, onLine: true, chainageM: snap.chainageM, distanceM: snap.distanceM };
+}
+
+// Nearest point on a line to a location, by distance along the sampled geometry.
+export function projectStopOnLine(line, curveRule, lat, lon, routeSpeedKmH = 20) {
+    const geometry = buildTrackGeometry(line, curveRule, routeSpeedKmH);
+    if (!geometry.ok) return { ok: false, reason: geometry.errors.map(e => e.message).join(' ') };
+    const pts = geometry.polyline;
+    if (pts.length < 2) return { ok: false, reason: 'the line has no shape' };
+    const proj = makeProjection(pts.map(([la, lo]) => ({ lat: la, lon: lo })));
+    const q = proj.toM(Number(lat), Number(lon));
+    let best = null;
+    let chain = 0;
+    for (let i = 1; i < pts.length; i++) {
+        const a = proj.toM(pts[i - 1][0], pts[i - 1][1]);
+        const b = proj.toM(pts[i][0], pts[i][1]);
+        const ab = sub(b, a);
+        const l2 = dot(ab, ab);
+        const t = l2 > 0 ? clamp(dot(sub(q, a), ab) / l2, 0, 1) : 0;
+        const foot = add(a, mul(ab, t));
+        const d = len(sub(q, foot));
+        const segLen = Math.sqrt(l2);
+        if (!best || d < best.distanceM) {
+            best = { distanceM: d, foot, chainageM: chain + t * segLen };
+        }
+        chain += segLen;
+    }
+    const [la, lo] = proj.toLatLon(best.foot);
+    return { ok: true, lat: la, lon: lo, chainageM: best.chainageM, distanceM: best.distanceM };
+}

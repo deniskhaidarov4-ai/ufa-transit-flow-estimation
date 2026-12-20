@@ -15,12 +15,14 @@ import {
     normalizeStationGroups,
     normalizeUnmergedStops,
     normalizeDutyRules,
+    normalizeDutyRulesByMode,
     normalizeRoutePricing,
     normalizeCostAssumptions,
     normalizeActiveRouteBySubview,
     routeStopIdsIn
 } from './workspaceMigrations.js';
 import { normalizeScenarioBase, normalizeScenarios, normalizeScenarioBar, normalizeScenarioStatsBase } from './scenarioStore.js';
+import { normalizeCurveRules, normalizeTrackLines } from './trackModel.js';
 
 export function buildWorkspacePayload() {
     // v7: persisted through the same normalisers the load path uses, so a saved
@@ -82,6 +84,8 @@ export function buildWorkspacePayload() {
         // that happened to have a count. Normalised on the way out for the same reason the other
         // fields are: an editor bug cannot persist a shape the load path would have to repair.
         observations: normalizeObservations(state.observations),
+        // v34: the curve rule table is data and always written, seeded with the defaults.
+        curveRules: normalizeCurveRules(state.curveRules),
         placeNameOverrides: state.placeNameOverrides || {},
         allocationSensitivity: state.allocationSensitivity ?? 5,
         _migratedBeta0_2_3_1: state._migratedBeta0_2_3_1 || false
@@ -105,8 +109,16 @@ export function buildWorkspacePayload() {
     if (stationGroups) payload.stationGroups = stationGroups;
     const unmergedStops = normalizeUnmergedStops(state.unmergedStops);
     if (unmergedStops.length) payload.unmergedStops = unmergedStops;
+    // v34: a line is written only once one exists. No line = no key, so an untouched workspace
+    // carries no empty geometry list.
+    const trackLines = normalizeTrackLines(state.trackLines);
+    if (trackLines.length) payload.trackLines = trackLines;
     const dutyRules = normalizeDutyRules(state.dutyRules, routeStopIdsIn(state.operators));
     if (dutyRules) payload.dutyRules = dutyRules;
+    // v35: non-bus duty rules are written only when one exists, the same conditional rule as the
+    // bus block. An empty map is left out so an untouched workspace carries no key.
+    const dutyRulesByMode = normalizeDutyRulesByMode(state.dutyRulesByMode, routeStopIdsIn(state.operators));
+    if (Object.keys(dutyRulesByMode).length) payload.dutyRulesByMode = dutyRulesByMode;
     // v18: per-route pricing, written the same conditional way and for the same reason. A workspace
     // in which nobody has typed a rate has NO pricing key at all, so its payload still says "nothing
     // priced here" instead of carrying an empty map that a reader could mistake for "priced at zero".

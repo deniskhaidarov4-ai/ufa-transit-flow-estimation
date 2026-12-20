@@ -37,6 +37,7 @@ export const MODEL_KEYS = [
     'deterrence',
     'allocationSensitivity',
     'dutyRules',
+    'dutyRulesByMode',
     'routePricing',
     'costAssumptions'
 ];

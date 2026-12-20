@@ -234,7 +234,7 @@ check('a departure the service does not produce is refused, and so is a stop off
 });
 
 check('a v15 payload loads byte-identically: the migration does not invent the key', () => {
-    assert.equal(SCHEMA_VERSION, 30, `SCHEMA_VERSION is ${SCHEMA_VERSION}`);
+    assert.equal(SCHEMA_VERSION, 36, `SCHEMA_VERSION is ${SCHEMA_VERSION}`);
     const versions = migrationVersions();
     // The chain is contiguous from v4 to the step below the current schema: a
     // missing step would strand every payload saved before it.
@@ -259,7 +259,9 @@ check('a v15 payload loads byte-identically: the migration does not invent the k
     // Nothing else may move either: every field the old file HAD survives unchanged.
     // One intended exception since this check was written: the v23 step materialises
     // startBoundaries/endBoundaries on every route (first=starting, last=ending are the
-    // defaults a boundary-less route always behaved as). Those two keys are stripped
+    // defaults a boundary-less route always behaved as), and the v31 step materialises
+    // `mode: 'bus'` on every route, and the v32 step materialises `number` and `name`.
+    // Those new keys are stripped
     // from the migrated side before comparing, so the pin still fails if a step ever
     // rewrites a value the file actually carried.
     for (const key of Object.keys(v15)) {
@@ -270,6 +272,9 @@ check('a v15 payload loads byte-identically: the migration does not invent the k
                 for (const route of Object.values(op.routes || {})) {
                     delete route.startBoundaries;
                     delete route.endBoundaries;
+                    delete route.mode;
+                    delete route.number;
+                    delete route.name;
                 }
             }
         }

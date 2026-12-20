@@ -10,11 +10,82 @@ import { drawAllRoutes } from './mapLayers.js';
 import { openGridInspector } from './mapInspector.js';
 import { getInteractionMode } from './interactionMode.js';
 import { queueHistoryAction } from './firebase.js';
+import { syncStopWithLine } from './trackCurves.js';
+import { routeDesignSpeedKmH } from './trackModel.js';
+import { stopTypeForMode } from './transitModes.js';
+import { handleGeometryEditorMapClick } from './trackEditor.js';
+
+function nearExistingStop(lat, lon) {
+    for (let id in state.stopDatabase) {
+        const s = state.stopDatabase[id];
+        if (!s || s.isWaypoint) continue;
+        if (isNaN(s.lat) || isNaN(s.lon)) continue;
+        if (getDistance(lat, lon, s.lat, s.lon) < 0.005) return true;
+    }
+    return false;
+}
+
+function createStopRecord(lat, lon, { isWaypoint = false, stopType = 'bus' } = {}) {
+    const newId = `stop_${state.nextStopId++}`;
+    state.stopDatabase[newId] = {
+        id: newId, lat, lon, rawPopulation: 0, population: 0,
+        populationSource: "estimate", populationSourceReason: "pending",
+        poisSource: "estimate", residentialRatio: null,
+        name: isWaypoint ? `Waypoint ${state.nextStopId - 1}` : `Stop ${state.nextStopId - 1}`,
+        isWaypoint, stopType, dataVersion: 0
+    };
+    zeroPoiFields(state.stopDatabase[newId]);
+    queueHistoryAction('stop_add', { stopId: newId, stopName: state.stopDatabase[newId].name });
+    return newId;
+}
+
+function startStopPoiFetch(stopRef) {
+    if (!stopRef) return;
+    state.pendingFetches++;
+    if (window.setBusyLabel) window.setBusyLabel('poi', "Fetching POI data");
+    (async () => {
+        try {
+            const result = await fetchStopData(stopRef.lat, stopRef.lon);
+            stopRef.rawPopulation = result.rawPopulation;
+            stopRef.population = result.population;
+            stopRef.populationSource = result.populationSource;
+            stopRef.populationSourceReason = result.populationSourceReason;
+            copyPoiFields(stopRef, result);
+            stopRef.poisSource = result.poisSource;
+            stopRef.residentialRatio = result.residentialRatio;
+            bumpStopVersion(stopRef.id); drawAllRoutes(); recalculateModel(); window.saveState?.();
+        } catch (err) { console.error("Background POI fetch failed:", err); }
+        finally {
+            state.pendingFetches--;
+            if (window.setBusyLabel) window.setBusyLabel('poi', null);
+            if (window.updateRetryButton) window.updateRetryButton();
+        }
+    })();
+}
 
 map.on('click', async (e) => {
     if (state.drawingMode) {
         state.drawingVertices.splice(state.drawingVertices.length - 1, 0, { lat: e.latlng.lat, lng: e.latlng.lng });
         if (window.renderDrawingUI) window.renderDrawingUI();
+        return;
+    }
+
+    // The open geometry editor is a separate level above the Add/Move/Inspect toggles. By default
+    // a click adds a corner to the line. Only when its stop toggle is on does a click place an
+    // orphan stop of the editor's mode, even when an active route exists.
+    const geometryClick = handleGeometryEditorMapClick(e.latlng);
+    if (geometryClick && geometryClick.action !== 'stop') return;
+    if (geometryClick) {
+        if (!state.isFirebaseReady) return;
+        if (!window.canEditWorkspace()) return;
+        const lat = e.latlng.lat; const lon = e.latlng.lng;
+        if (nearExistingStop(lat, lon)) return;
+        const newId = createStopRecord(lat, lon, { stopType: geometryClick.mode });
+        window.saveState?.();
+        drawAllRoutes();
+        if (window.updateRetryButton) window.updateRetryButton();
+        if (window.scheduleVoronoiRecompute) window.scheduleVoronoiRecompute();
+        startStopPoiFetch(state.stopDatabase[newId]);
         return;
     }
 
@@ -31,34 +102,33 @@ map.on('click', async (e) => {
     // (or created it). A route saved by another user must not capture the stop.
     const hasMyRoute = !!(state.activeRouteName && state._activeRouteMine);
     if (!hasMyRoute && !state.inventoryMode) return;
+    const activeRoute = hasMyRoute
+        ? state.operators?.[state.activeOperatorName]?.routes?.[state.activeRouteName]
+        : null;
 
     const lat = e.latlng.lat; const lon = e.latlng.lng;
     const isShiftClick = e.originalEvent.shiftKey;
     const makeWaypoint = isShiftClick && hasMyRoute;
 
-    if (!makeWaypoint) {
-        for (let id in state.stopDatabase) {
-            const s = state.stopDatabase[id];
-            if (!s || s.isWaypoint) continue;
-            if (isNaN(s.lat) || isNaN(s.lon)) continue;
-            if (getDistance(lat, lon, s.lat, s.lon) < 0.005) return;
-        }
-    }
+    if (!makeWaypoint && nearExistingStop(lat, lon)) return;
 
-    const newId = `stop_${state.nextStopId++}`;
-    state.stopDatabase[newId] = {
-        id: newId, lat, lon, rawPopulation: 0, population: 0,
-        populationSource: "estimate", populationSourceReason: "pending",
-        poisSource: "estimate", residentialRatio: null,
-        name: makeWaypoint ? `Waypoint ${state.nextStopId - 1}` : `Stop ${state.nextStopId - 1}`,
-        isWaypoint: makeWaypoint, stopType: "bus", dataVersion: 0
-    };
-    zeroPoiFields(state.stopDatabase[newId]);
-    queueHistoryAction('stop_add', { stopId: newId, stopName: state.stopDatabase[newId].name });
+    const newId = createStopRecord(lat, lon, {
+        isWaypoint: makeWaypoint,
+        // A new stop takes the active route's mode when that mode is not road (bus/trolleybus).
+        // Without a route, or with a road route, it stays a bus stop.
+        stopType: makeWaypoint ? 'bus' : stopTypeForMode(activeRoute && activeRoute.mode)
+    });
 
     if (hasMyRoute) {
-        const activeRoute = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName];
-        if (activeRoute) activeRoute.stopRefs.push({ id: newId, isEndStop: false });
+        if (activeRoute) {
+            activeRoute.stopRefs.push({ id: newId, isEndStop: false });
+            // A stop placed on a route with a custom line snaps to the nearest point on that line
+            // (within 40 m) and stores its chainage. A farther click stays off-line.
+            if (!makeWaypoint && activeRoute.lineId) {
+                syncStopWithLine(activeRoute, state.stopDatabase[newId], state.curveRules, state.trackLines,
+                    routeDesignSpeedKmH(activeRoute, state.modelConstants?.speedKmH));
+            }
+        }
         window.saveState?.();
         drawAllRoutes(); window.updateRoutePaths?.();
     } else { window.saveState?.(); drawAllRoutes(); }
@@ -66,25 +136,5 @@ map.on('click', async (e) => {
     if (!makeWaypoint && window.scheduleVoronoiRecompute) window.scheduleVoronoiRecompute();
     if (makeWaypoint) return;
 
-    const stopRef = state.stopDatabase[newId];
-    state.pendingFetches++;
-    if (window.setBusyLabel) window.setBusyLabel('poi', "Fetching POI data");
-    (async () => {
-        try {
-            const result = await fetchStopData(lat, lon);
-            stopRef.rawPopulation = result.rawPopulation;
-            stopRef.population = result.population;
-            stopRef.populationSource = result.populationSource;
-            stopRef.populationSourceReason = result.populationSourceReason;
-            copyPoiFields(stopRef, result);
-            stopRef.poisSource = result.poisSource;
-            stopRef.residentialRatio = result.residentialRatio;
-            bumpStopVersion(newId); drawAllRoutes(); recalculateModel(); window.saveState?.();
-        } catch (err) { console.error("Background POI fetch failed:", err); }
-        finally {
-            state.pendingFetches--;
-            if (window.setBusyLabel) window.setBusyLabel('poi', null);
-            if (window.updateRetryButton) window.updateRetryButton();
-        }
-    })();
+    startStopPoiFetch(state.stopDatabase[newId]);
 });

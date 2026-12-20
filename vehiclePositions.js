@@ -79,7 +79,8 @@
 import { state } from './state.js';
 import { buildRoutePath } from './busKinematics.js';
 import { expandDepartures, runsServingStop } from './serviceSchedule.js';
-import { roundSegmentMinutes } from './segmentTimes.js';
+import { roundSegmentMinutes, segmentTimeFor } from './segmentTimes.js';
+import { normalizeMode } from './transitModes.js';
 import { dwellPauses, endStopIds } from './stopDwell.js';
 import { MINUTES_PER_DAY } from './demandProfiles.js';
 import { getDistance } from './geo.js';
@@ -480,8 +481,8 @@ export function buildTrack(route, service, options = {}) {
         // Every link gets a time: the planner's rounded figure if there is one, otherwise length ÷
         // speed exactly. The clamp to the kinematic minimum happens below, once.
         (fromId, toId, km) => {
-            const typed = Number(overrides[`${fromId}||${toId}`]);
-            if (Number.isFinite(typed) && typed > 0) return { minutes: roundSegmentMinutes(typed), source: 'manual' };
+            const typed = segmentTimeFor(overrides, fromId, toId, normalizeMode(route && route.mode));
+            if (typed != null) return { minutes: roundSegmentMinutes(typed), source: 'manual' };
             return { minutes: speedKmH > 0 ? (km / speedKmH) * 60 : 0, source: 'derived' };
         }
     );

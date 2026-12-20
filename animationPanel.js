@@ -68,6 +68,7 @@
 import { state } from './state.js';
 import { simulationMinute, setSimulationMinute, onSimulationMinute } from './simulationClock.js';
 import { escapeHtml } from './utils.js';
+import { routeTitle } from './routeIdentity.js';
 import { MINUTES_PER_DAY, minutesToTime } from './demandProfiles.js';
 import { DEFAULT_PERIODS, periodLength } from './periods.js';
 import { resolveService } from './operatingModel.js';
@@ -231,13 +232,13 @@ export function normalizeEntries(list, dayTypeId = state.activeDayTypeId) {
         const route = item.route && typeof item.route === 'object' ? item.route : item;
         if (!route || typeof route !== 'object') return;
         const opKey = item.opKey != null ? String(item.opKey) : null;
-        const routeKey = item.routeKey != null ? String(item.routeKey) : (route.name ? String(route.name) : `route ${index + 1}`);
+        const routeKey = item.routeKey != null ? String(item.routeKey) : (route.number || route.name ? routeTitle(route) : `route ${index + 1}`);
         const key = item.key ? String(item.key) : `${opKey || ''}::${routeKey}`;
         if (seen.has(key)) return;
         seen.add(key);
         const base = item.label
             ? String(item.label)
-            : (opKey ? `${opKey} · ${routeKey}` : (route.name ? String(route.name) : routeKey));
+            : (opKey ? `${opKey} · ${routeTitle(route, routeKey)}` : routeTitle(route, routeKey));
         // Two operators may name a route the same thing; the filter must not collapse them into one
         // option that animates only whichever was found first.
         let label = base;

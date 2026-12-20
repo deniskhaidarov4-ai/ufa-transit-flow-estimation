@@ -2,6 +2,25 @@ import { state } from './state.js';
 import { map, updateAllLayerVisibilities, drawAllRoutes } from './map.js';
 import { saveState, queueHistoryAction } from './firebase.js';
 import { normalizeRouteService } from './operatingModel.js';
+import { TRANSIT_MODES, MODE_LABELS, DEFAULT_TRANSIT_MODE, normalizeMode, routeModeLocked } from './transitModes.js';
+import { normalizeRouteNumber, normalizeRouteName } from './routeIdentity.js';
+import { fillLineSelect, lineStopsReport } from './trackEditor.js';
+import { TRACK_MODES, normalizeCurveRules, RULE_MODES, routeDesignSpeedKmH } from './trackModel.js';
+import { projectStopOnLine } from './trackCurves.js';
+
+function fillModeSelect(select, selected) {
+    if (!select) return;
+    select.innerHTML = '';
+    const wanted = normalizeMode(selected);
+    for (const mode of TRANSIT_MODES) {
+        const opt = document.createElement('option');
+        opt.value = mode;
+        opt.innerText = MODE_LABELS[mode];
+        if (mode === wanted) opt.selected = true;
+        select.appendChild(opt);
+    }
+    select.value = wanted;
+}
 
 window.selectRoute = function(op, rte) {
     if (state.isViewingShared) return; 
@@ -49,10 +68,96 @@ window.openRouteSettings = function(op, rte) {
     if (state.isViewingShared) return;
     if (state.isWorkspaceLocked) return alert("Workspace is locked.");
     const route = state.operators[op].routes[rte];
-    document.getElementById('rs_name').value = rte; document.getElementById('rs_category').value = route.category || "current"; document.getElementById('rs_color').value = '#' + String(route.color || '0d6efd').replace(/^#/, '');
+    document.getElementById('rs_name').value = normalizeRouteNumber(route.number, rte);
+    const routeNameInput = document.getElementById('rs_label');
+    if (routeNameInput) routeNameInput.value = normalizeRouteName(route.name);
+    document.getElementById('rs_category').value = route.category || "current"; document.getElementById('rs_color').value = '#' + String(route.color || '0d6efd').replace(/^#/, '');
+    const locked = routeModeLocked(route);
+    const modeSelect = document.getElementById('rs_mode');
+    fillModeSelect(modeSelect, route.mode);
+    if (modeSelect) modeSelect.disabled = locked;
+    const modeHint = document.getElementById('rs_mode_hint');
+    if (modeHint) modeHint.innerText = locked
+        ? 'Locked: this route already has stops or geometry, so its mode cannot change.'
+        : 'The mode can change until the route has stops or geometry.';
     const opSelect = document.getElementById('rs_operator'); opSelect.innerHTML = ""; for (let o in state.operators) { const opt = document.createElement('option'); opt.value = o; opt.innerText = o; if (o === op) opt.selected = true; opSelect.appendChild(opt); }
+    if (modeSelect) modeSelect.onchange = () => renderRouteLinePanel(op, rte, modeSelect.value);
+    renderRouteLinePanel(op, rte);
     document.getElementById('routeSettingsModal').classList.add('show'); window.currentSettingsContext = { op, rte };
 };
+
+// Step 11/12: the line picker and the stops-on-line list inside Route Settings.
+// A route picks a line of its own mode. Lines are created and edited in the sidebar geometry editor.
+function renderRouteLinePanel(op, rte, modeOverride) {
+    const route = state.operators?.[op]?.routes?.[rte];
+    if (!route) return;
+    const mode = normalizeMode(modeOverride || route.mode);
+    const row = document.getElementById('rs_line_row');
+    const select = document.getElementById('rs_line');
+    const hint = document.getElementById('rs_line_hint');
+    const stopsHost = document.getElementById('rs_line_stops');
+    if (!row || !select) return;
+    const isTrack = TRACK_MODES.includes(mode);
+    row.style.display = isTrack ? '' : 'none';
+    if (!isTrack) return;
+    const currentRouteSelection = mode === normalizeMode(route.mode) ? (route.lineId || '') : '';
+    fillLineSelect(select, mode, currentRouteSelection);
+    const modeChanged = mode !== normalizeMode(route.mode);
+    if (hint) hint.innerText = modeChanged
+        ? 'A line belongs to one mode. Pick a line for the new mode. Create or edit lines in the sidebar Geometry editor.'
+        : 'The route runs on this line. Several routes can share one line. Create or edit lines in the sidebar Geometry editor.';
+
+    const refreshStops = () => {
+        if (!stopsHost) return;
+        const selectedId = select.value || '';
+        if (!selectedId) {
+            stopsHost.innerHTML = '<span class="hint small">No custom line selected. Stops stay where they are on the map.</span>';
+            return;
+        }
+        const report = lineStopsReport(route, selectedId);
+        if (!report.ok) { stopsHost.innerHTML = `<span style="color:#c92a2a;">${report.reason}</span>`; return; }
+        if (!report.stops.length) {
+            stopsHost.innerHTML = '<span class="hint small">This route has no stops yet. Add stops after saving the line; each stop snaps to the nearest point on the line and keeps its chainage.</span>';
+            return;
+        }
+        const rows = report.stops.map(s => {
+            if (s.error) return `<div>• ${s.name}: ${s.error}</div>`;
+            if (s.offLine) {
+                return `<div style="margin-bottom:3px;">• <b>${s.name}</b> is off the line (${Math.round(s.distanceM)} m away) <button type="button" class="cancel-btn" data-rs-snap-stop="${s.id}" style="padding:1px 7px; margin-left:4px;">Move to line</button></div>`;
+            }
+            return `<div style="margin-bottom:3px;">• ${s.name} — chainage ${Math.round(s.chainageM)} m, on line</div>`;
+        }).join('');
+        const warn = report.orderMismatch
+            ? '<div style="color:#e67700; margin-bottom:4px;">Warning: the stop order does not match the order along the line.</div>'
+            : '';
+        stopsHost.innerHTML = warn + rows;
+    };
+
+    select.onchange = () => { refreshStops(); };
+    stopsHost.onclick = (ev) => {
+        const btn = ev.target.closest && ev.target.closest('[data-rs-snap-stop]');
+        if (!btn) return;
+        const stopId = btn.getAttribute('data-rs-snap-stop');
+        const selectedId = select.value;
+        const line = (Array.isArray(state.trackLines) ? state.trackLines : []).find(l => l && l.id === selectedId);
+        const stop = state.stopDatabase[stopId];
+        if (!line || !stop) return;
+        const rule = RULE_MODES.includes(mode) ? normalizeCurveRules(state.curveRules)[mode] : null;
+        const ownSpeed = routeDesignSpeedKmH(route, state.modelConstants?.speedKmH);
+        const snap = projectStopOnLine(line, rule, stop.lat, stop.lon, ownSpeed);
+        if (!snap.ok) return alert(snap.reason || 'The line has no valid shape.');
+        stop.lat = snap.lat; stop.lon = snap.lon;
+        route.stopChainage = route.stopChainage || {};
+        route.stopChainage[stopId] = snap.chainageM;
+        // Moving a stop to the line also selects that line for the route.
+        if (route.lineId !== selectedId) route.lineId = selectedId;
+        saveState();
+        window.updateUI && window.updateUI();
+        refreshStops();
+    };
+    refreshStops();
+}
+window.renderRouteLinePanel = renderRouteLinePanel;
 
 window.forkRoute = function(op, rte) {
     if (state.isViewingShared) return alert("Read-only view.");
@@ -60,7 +165,8 @@ window.forkRoute = function(op, rte) {
     const sourceRoute = state.operators[op]?.routes?.[rte];
     if (!sourceRoute) return;
 
-    const baseName = rte.replace(/\s*\(Proposed(?:\s+\d+)?\)\s*$/i, '').trim();
+    const storedNumber = normalizeRouteNumber(sourceRoute.number, rte);
+    const baseName = storedNumber.replace(/\s*\(Proposed(?:\s+\d+)?\)\s*$/i, '').trim();
 
     let newName;
     if (!state.operators[op].routes[`${baseName} (Proposed)`]) {
@@ -86,7 +192,11 @@ window.forkRoute = function(op, rte) {
         creator: state.currentUserEmail || "",
         category: "proposed",
         color: String(sourceRoute.color || '0d6efd').replace(/^#/, ''),
-        annualRidership: 0
+        annualRidership: 0,
+        // A fork keeps the source mode: its stops and geometry belong to that mode.
+        mode: normalizeMode(sourceRoute.mode),
+        number: newName,
+        name: normalizeRouteName(sourceRoute.name)
     };
 
     state.activeOperatorName = op;
@@ -152,13 +262,33 @@ window.createNewRoute = function() {
     if (!targetOp) return alert("No operators exist. Create an operator first.");
     
     const defaultName = `New Route ${Object.keys(state.operators[targetOp].routes).length + 1}`;
-    const userInput = prompt("New route name:", defaultName);
-    if (userInput === null) return;
-    const newName = userInput.trim();
-    if (!newName) return alert("Route name cannot be empty.");
+    const nameInput = document.getElementById('nr_name');
+    if (nameInput) nameInput.value = defaultName;
+    const labelInput = document.getElementById('nr_label');
+    if (labelInput) labelInput.value = '';
+    fillModeSelect(document.getElementById('nr_mode'), DEFAULT_TRANSIT_MODE);
+    window.newRouteContext = { targetOp };
+    document.getElementById('newRouteModal')?.classList.add('show');
+    if (nameInput) nameInput.focus();
+};
+
+window.cancelNewRoute = function() {
+    document.getElementById('newRouteModal')?.classList.remove('show');
+    window.newRouteContext = null;
+};
+
+window.confirmNewRoute = function() {
+    if (state.isViewingShared) return alert("Read-only view.");
+    if (state.isWorkspaceLocked) return alert("Workspace is locked.");
+    const targetOp = window.newRouteContext && window.newRouteContext.targetOp;
+    if (!targetOp || !state.operators[targetOp]) return alert("The operator no longer exists.");
+    const newName = normalizeRouteNumber(document.getElementById('nr_name')?.value || '');
+    if (!newName) return alert("Route number cannot be empty.");
     if (state.operators[targetOp].routes[newName]) {
-        return alert(`A route named "${newName}" already exists in "${targetOp}".`);
+        return alert(`A route with number "${newName}" already exists in "${targetOp}".`);
     }
+    const newLabel = normalizeRouteName(document.getElementById('nr_label')?.value || '');
+    const newMode = normalizeMode(document.getElementById('nr_mode')?.value);
     
     state.operators[targetOp].routes[newName] = {
         stopRefs: [],
@@ -167,6 +297,9 @@ window.createNewRoute = function() {
         category: "current",
         color: '0d6efd',
         annualRidership: 0,
+        mode: newMode,
+        number: newName,
+        name: newLabel,
         // A new route opens on fleet-derived service with ONE bus (owner, 2026-02-20): the fleet
         // is the thing a depot knows, and the frequency is the answer. It can be changed in
         // the route service editor like any other mode; this is only the starting point.
@@ -179,6 +312,8 @@ window.createNewRoute = function() {
     state._insertAfterIndex = null;
     state._manageStopsSig = null;
     state._activeRouteMine = true;
+    document.getElementById('newRouteModal')?.classList.remove('show');
+    window.newRouteContext = null;
     
     queueHistoryAction('route_create', { routeKey: newName, operator: targetOp });    saveState();
     window.updateUI();
@@ -206,7 +341,10 @@ window.createNewOperator = function() {
                 creator: state.currentUserEmail || "",
                 category: "current",
                 color: '0d6efd',
-                annualRidership: 0
+                annualRidership: 0,
+                mode: DEFAULT_TRANSIT_MODE,
+                number: "Route 1",
+                name: ""
             }
         }
     };

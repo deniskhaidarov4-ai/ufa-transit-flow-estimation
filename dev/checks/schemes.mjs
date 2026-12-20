@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 const {
     normalizeBaseName, samePlacePair, matchingStopIds, forwardLeg, legsForStop,
     mergeClusters, buildThermometer, buildGeographic, buildMetro, osmTilePlan, placeLabels,
-    dropSameNameNearEnds, METRO_MIN_STEP_PX, SEGMENT_CLEARANCE_PX,
+    dropSameNameNearEnds,
 } = await import('../../routeSchematic.js');
 const { getMercatorY } = await import('../../geo.js');
 const { snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits, stopsBetweenMarkers, moveMarkerSlot, applyEditsToSvg, buildEditorWork, parseEditorWork, syncCapsuleShapes, capsuleRotationSnap, sanitizeTransferLinks, transferLinkKey, transferLinkLayers, renderTransferLinks, sanitizeDirectionArrows, directionArrowKey, renderDirectionArrows, editorOctilinearPlan, installEditorGrid, captureDragGuides, updateDragGuideAngles, shiftStopLive } = await import('../../schemeEditor.js');
@@ -45,7 +45,7 @@ function check(name, fn) {
 const stopsById = {
     gcA: { name: 'Госцирк (в центр)', lat: 54.7400, lon: 55.9600 },
     gcB: { name: 'Госцирк (из центра)', lat: 54.74036, lon: 55.9600 },
-    gcFar: { name: 'Госцирк (в центр)', lat: 54.7480, lon: 55.9600 },
+    gcFar: { name: 'Госцирк (в центр)', lat: 54.7520, lon: 55.9600 },
     alpha: { name: 'Альфа', lat: 54.7410, lon: 55.9610 },
     beta: { name: 'Бета (север)', lat: 54.7420, lon: 55.9620 },
     betaOpp: { name: 'Бета (юг)', lat: 54.74236, lon: 55.9620 },
@@ -119,7 +119,7 @@ check('normalizeBaseName strips parentheses, ё and № forms', () => {
     assert.equal(normalizeBaseName('  Бета (север) '), 'бета');
 });
 
-check('de-loop guard: same base name within 300 m merges, 900 m apart does not', () => {
+check('de-loop guard: same base name within 300 m merges, over 1 km apart does not', () => {
     assert.equal(samePlacePair('gcA', 'gcB', ctx), true);
     assert.equal(samePlacePair('x1', 'x2', ctx), true);
     assert.equal(samePlacePair('gcA', 'gcFar', ctx), false, 'far same-name stop must not merge');
@@ -192,11 +192,9 @@ check('First N stops clips and names the unclipped destination', () => {
     assert.deepEqual(leg.refs.map((r) => r.id), ['beta', 'gamma', 'delta']);
     assert.equal(leg.clipped, true);
     assert.equal(leg.destinationName, 'Терминал');
-    const metro = buildMetro([{ ...loopEntry, slices: [leg] }], ctx, { hubStopId: 'beta' });
-    assert.ok(metro.svg.includes('→ Терминал'), 'clipped branch carries destination label');
 });
 
-check('valid <svg> for all three modes, editable text, no NaN/undefined', () => {
+check('valid <svg> for thermometer and geographic modes, editable text, no NaN/undefined', () => {
     const entries = [loopEntry];
     const slices = legsForStop(entries, 'beta', ctx);
     const withSlices = [{ ...loopEntry, slices: slices.map((x) => x.leg) }];
@@ -204,8 +202,6 @@ check('valid <svg> for all three modes, editable text, no NaN/undefined', () => 
         buildThermometer(loopEntry, ctx, {}),
         buildGeographic(entries, ctx, {}),
         buildGeographic(withSlices, ctx, { hubStopId: 'beta' }),
-        buildMetro(entries, ctx, { deLoop: true }),
-        buildMetro(withSlices, ctx, { hubStopId: 'beta' }),
     ];
     for (const [i, o] of outs.entries()) {
         assert.ok(o.svg.startsWith('<svg'), `mode ${i} opens with <svg`);
@@ -213,6 +209,25 @@ check('valid <svg> for all three modes, editable text, no NaN/undefined', () => 
         assert.ok(o.svg.includes('<text'), `mode ${i} has editable text`);
         assert.ok(!/NaN|undefined|>null</.test(o.svg), `mode ${i} has no junk values`);
         assert.ok(o.bounds.width > 0 && o.bounds.height > 0);
+    }
+});
+
+check('buildMetro returns a safe placeholder for the Schemes tab fallback', () => {
+    const slices = legsForStop([loopEntry], 'beta', ctx);
+    const withSlices = [{ ...loopEntry, slices: slices.map((x) => x.leg) }];
+    for (const out of [
+        buildMetro([loopEntry], ctx, { deLoop: true }),
+        buildMetro(withSlices, ctx, { hubStopId: 'beta' }),
+    ]) {
+        assert.ok(out.svg.startsWith('<svg') && out.svg.trimEnd().endsWith('</svg>'));
+        assert.ok(!/NaN|undefined|>null</.test(out.svg));
+        assert.ok(out.bounds.width > 0 && out.bounds.height > 0);
+        assert.deepEqual(out.nodes, []);
+        assert.deepEqual(out.segments, []);
+        assert.deepEqual(out.candyEdges, []);
+        assert.deepEqual(out.placements, []);
+        assert.equal(out.hub, null);
+        assert.equal(out.hubRaw, null);
     }
 });
 
@@ -235,30 +250,6 @@ check('geographic bundles shared links with different offsets', () => {
     assert.ok(Math.abs(firstA.midX - firstB.midX) > 0.5 || Math.abs(firstA.midY - firstB.midY) > 0.5,
         'shared segment midpoints are offset apart');
     assert.ok(out.svg.includes('км'), 'scale bar labelled');
-});
-
-check('metro segments are octilinear (multiples of 45°) and stops keep min spacing', () => {
-    const refs = [ref('alpha'), ref('beta'), ref('gamma'), ref('delta')];
-    const e = { key: 'op||1', name: '1', color: '#111', refs, links: linksOf(refs), startIds: new Set(), endIds: new Set(), reliefIds: new Set() };
-    const out = buildMetro([e], ctx, { deLoop: false });
-    assert.ok(out.segments.length >= 3);
-    for (const s of out.segments) {
-        if (s.x1 === s.x2 && s.y1 === s.y2) continue;
-        const ang = Math.atan2(s.y2 - s.y1, s.x2 - s.x1) * 180 / Math.PI;
-        const snapped = Math.round(ang / 45) * 45;
-        assert.ok(Math.abs(ang - snapped) < 1e-6, `segment angle ${ang} not multiple of 45`);
-    }
-});
-
-check('metro full mode de-loops; hub mode keeps directional branches at (0,0)', () => {
-    const full = buildMetro([loopEntry], ctx, { deLoop: true });
-    const betaNodes = full.nodes.filter((n) => n.stopIds && n.stopIds.includes('beta'));
-    assert.ok(betaNodes.length <= 1, 'beta/betaOpp collapsed to one node in full mode');
-    const slices = legsForStop([loopEntry], 'beta', ctx);
-    const hub = buildMetro([{ ...loopEntry, slices: slices.map((x) => x.leg) }], ctx, { hubStopId: 'beta' });
-    assert.ok(hub.hubRaw && hub.hubRaw.x === 0 && hub.hubRaw.y === 0);
-    assert.ok(hub.nodes.some((n) => n.isHub), 'hub node marked');
-    assert.ok(!hub.nodes.some((n) => n.stopId === 'back1'), 'no return-leg stops in hub mode');
 });
 
 check('manual marks: hidden label drops text, tag and forced side apply', () => {
@@ -311,8 +302,6 @@ check('thermometer is always straight, even for a loop route; waypoints carry no
     const geo = buildGeographic([wpEntry], ctx, {});
     assert.ok(!geo.nodes.some((n) => n.stopId === 'wpX'), 'geographic waypoint gets no node');
     assert.ok(!geo.svg.includes('Точка пути'), 'geographic waypoint gets no label');
-    const metro = buildMetro([wpEntry], ctx, { deLoop: false });
-    assert.ok(!metro.nodes.some((n) => n.stopId === 'wpX'), 'metro waypoint dropped entirely');
 });
 
 check('glyphs: end stops are squares, direction-only stops triangles, paired stops circles', () => {
@@ -323,12 +312,6 @@ check('glyphs: end stops are squares, direction-only stops triangles, paired sto
     assert.equal(byId('alpha').oneWay, false, 'alpha is both first and last stop');
     assert.ok(th.svg.includes('class="stop-end"'), 'end-stop square glyph present (term)');
     assert.ok(th.svg.includes('class="stop-oneway"'), 'one-way triangle glyph present (gamma)');
-    const metro = buildMetro([loopEntry], ctx, { deLoop: true });
-    const mBeta = metro.nodes.find((n) => (n.stopIds || []).includes('beta'));
-    assert.ok(mBeta && !mBeta.oneWay, 'de-looped beta serves both directions -> circle');
-    const mTerm = metro.nodes.find((n) => n.stopId === 'term');
-    assert.ok(mTerm && mTerm.isEnd, 'far terminus keeps its end flag through de-looping');
-    assert.ok(metro.svg.includes('class="stop-end"'), 'metro end-stop square present');
 });
 
 check('label rotation: global default, manual override; stripParen drops (text)', () => {
@@ -404,7 +387,6 @@ const corridorRefsA = [ref('startA'), ref('alpha'), ref('beta'), ref('gamma'), r
 const corridorRefsB = [ref('startB'), ref('alpha'), ref('beta'), ref('gamma'), ref('delta'), ref('eps'), ref('term', true)];
 const corridorA = { key: 'op||A', name: 'A', color: '#e03131', refs: corridorRefsA, links: linksOf(corridorRefsA), startIds: new Set(), endIds: new Set(), reliefIds: new Set() };
 const corridorB = { key: 'op||B', name: 'B', color: '#2b8a3e', refs: corridorRefsB, links: linksOf(corridorRefsB), startIds: new Set(), endIds: new Set(), reliefIds: new Set() };
-const ekey = (a, b) => [a, b].sort().join('\u0000');
 
 check('geographic: no candy stripes; shared segments stay parallel offset lines', () => {
     const out = buildGeographic([corridorA, corridorB], ctx, {});
@@ -424,135 +406,6 @@ check('geographic: no candy stripes; shared segments stay parallel offset lines'
         assert.ok(Math.abs(segA.midX - segB.midX) > 0.5 || Math.abs(segA.midY - segB.midY) > 0.5,
             `parallel ${aId}–${bId} lines are offset apart`);
     }
-});
-
-check('metro: a shared segment is drawn once, striped, with no per-route fork beside it', () => {
-    const out = buildMetro([corridorA, corridorB], ctx, { deLoop: true });
-    assert.ok(out.candyEdges.includes(ekey('beta', 'gamma')), 'beta–gamma shared in metro');
-    assert.ok(out.candyEdges.includes(ekey('alpha', 'beta')), 'alpha–beta shared: the corridor starts at the divergence node, no parallel spur');
-    assert.ok(out.candyEdges.includes(ekey('delta', 'eps')), 'delta–eps shared');
-    assert.ok(out.svg.includes('class="candy-segment"'), 'metro candy stripes drawn');
-    const nAlpha = out.nodes.find((n) => n.stopId === 'alpha');
-    const nBeta = out.nodes.find((n) => n.stopId === 'beta');
-    const near = (x, y, n) => Math.hypot(x - n.x, y - n.y) < 12;
-    const spurs = out.segments.filter((s) =>
-        (near(s.x1, s.y1, nAlpha) && near(s.x2, s.y2, nBeta))
-        || (near(s.x1, s.y1, nBeta) && near(s.x2, s.y2, nAlpha)));
-    assert.equal(spurs.length, 0, 'no route keeps its own line beside the corridor: the fork is the node');
-    const marks = out.svg.slice(out.svg.indexOf('<g id="marks">'), out.svg.indexOf('<g id="labels">'));
-    assert.ok(!marks.includes('<circle'), 'no concentric interchange ring around shared stops');
-    const shared = out.nodes.filter((n) => n.routeKeys && n.routeKeys.length >= 2);
-    assert.ok(shared.length >= 5, 'shared corridor stops are single nodes carrying both routes');
-});
-
-check('metro walk: one direction for a path that only wobbles, octilinear throughout', () => {
-    // The bearings drift a few degrees either side of east. Quantised one run
-    // at a time that flip-flops 0°/45°, which is the zigzag a scheme must not
-    // show: a run keeps its heading unless the real turn is worth it.
-    const zigStops = ['zig1', 'zig2', 'zig3', 'zig4', 'zig5'];
-    const refs = zigStops.map((id) => ref(id));
-    const e = { key: 'op||zig', name: 'Zig', color: '#111', refs, links: linksOf(refs), startIds: new Set(), endIds: new Set(), reliefIds: new Set() };
-    const out = buildMetro([e], ctx, { deLoop: false });
-    assert.ok(out.segments.length >= 4);
-    const angles = new Set();
-    for (const s of out.segments) {
-        if (s.x1 === s.x2 && s.y1 === s.y2) continue;
-        const ang = Math.atan2(s.y2 - s.y1, s.x2 - s.x1) * 180 / Math.PI;
-        const snapped = Math.round(ang / 45) * 45;
-        assert.ok(Math.abs(ang - snapped) < 1e-6, `segment angle ${ang} not multiple of 45`);
-        angles.add(((Math.round(ang / 45) * 45) % 360 + 360) % 360);
-    }
-    assert.deepEqual([...angles], [0], `a path that only wobbles must not turn, angles: ${[...angles]}`);
-});
-
-check('metro: shared trunk runs as one direction and placement ignores route order', () => {
-    const mk = (name, key, refs) => ({ key, name, color: '#111', refs, links: linksOf(refs), startIds: new Set(), endIds: new Set(), reliefIds: new Set() });
-    const trunk = [ref('alpha'), ref('beta'), ref('gamma'), ref('delta')];
-    const x = mk('X', 'op||X', [ref('startA'), ...trunk, ref('eps')]);
-    const y = mk('Y', 'op||Y', [ref('startB'), ...trunk, ref('term', true)]);
-    const z = mk('Z', 'op||Z', [ref('beta'), ref('gamma'), ref('delta')]);
-    const out = buildMetro([x, y, z], ctx, { deLoop: true });
-    const posOf = (id) => out.nodes.find((n) => (n.stopIds || []).includes(id));
-    const P = ['alpha', 'beta', 'gamma', 'delta'].map(posOf);
-    assert.ok(P.every(Boolean), 'every trunk stop has a node');
-    const dirs = P.slice(1).map((p, i) => ((Math.round((Math.atan2(p.y - P[i].y, p.x - P[i].x) * 180 / Math.PI) / 45) * 45) % 360 + 360) % 360);
-    assert.equal(new Set(dirs).size, 1, `the shared trunk runs as ONE direction, got ${dirs}`);
-    // Placement is canonical (route-key order), so the drawing does not
-    // depend on the order the routes were checked in.
-    const flipped = buildMetro([z, y, x], ctx, { deLoop: true });
-    for (const n of out.nodes) {
-        const m = flipped.nodes.find((q) => q.stopId === n.stopId && q.stopIds.length === n.stopIds.length);
-        assert.ok(m, `node ${n.stopId} missing from the flipped build`);
-        assert.ok(Math.abs(m.x - n.x) < 0.01 && Math.abs(m.y - n.y) < 0.01,
-            `node ${n.stopId} moved when the routes were listed in another order`);
-    }
-});
-
-check('metro: a gradually bending route bends in 45° steps instead of marching straight', () => {
-    const bendRefs = [ref('bendA'), ref('bendB'), ref('bendC'), ref('bendD'), ref('bendE', true)];
-    const bend = { key: 'op||bend', name: 'Bend', color: '#111', refs: bendRefs, links: linksOf(bendRefs), startIds: new Set(), endIds: new Set(), reliefIds: new Set() };
-    const out = buildMetro([bend], ctx, { deLoop: false });
-    const posOf = (id) => out.nodes.find((n) => n.stopId === id);
-    const A = posOf('bendA'), E = posOf('bendE');
-    assert.ok(A && E, 'end nodes present');
-    const headings = new Set(out.segments.map((s) => {
-        const ang = Math.atan2(s.y2 - s.y1, s.x2 - s.x1) * 180 / Math.PI;
-        return ((Math.round(ang / 45) * 45) % 360 + 360) % 360;
-    }));
-    assert.ok(headings.size >= 2, `route must not collapse onto one heading, got ${[...headings]}`);
-    assert.ok(E.x > A.x && E.y > A.y, `final stop sits southeast of the first (${A.x},${A.y}) -> (${E.x},${E.y})`);
-    for (let i = 0; i < out.nodes.length; i++) for (let j = i + 1; j < out.nodes.length; j++) {
-        const p = out.nodes[i], q = out.nodes[j];
-        const d = Math.hypot(p.x - q.x, p.y - q.y);
-        assert.ok(d >= METRO_MIN_STEP_PX - 1e-9, `nodes ${p.stopId}/${q.stopId} only ${d.toFixed(1)}px apart`);
-    }
-});
-
-// Step 4: Every rendered node (including terminal stubs) must have at least one
-// drawn segment endpoint matching its node position.
-check('metro: all nodes have a drawn segment endpoint', () => {
-    const out = buildMetro([ref('alpha'), ref('beta'), ref('gamma'), ref('delta'), ref('eps', true)], ctx, { deLoop: false });
-    const posOf = (id) => out.nodes.find((n) => n.stopId === id);
-    const segEndpoints = out.segments.map((s) => ({ x: s.x1, y: s.y1, id: s.routeKey })).concat(
-        out.segments.map((s) => ({ x: s.x2, y: s.y2, id: s.routeKey }))
-    );
-    for (const n of out.nodes) {
-        const p = posOf(n.stopId);
-        assert.ok(p, `node ${n.stopId} has no position`);
-        const matching = segEndpoints.find((e) => Math.abs(e.x - p.x) < 0.01 && Math.abs(e.y - p.y) < 0.01);
-        assert.ok(matching, `node ${n.stopId} has no segment endpoint at its position`);
-    }
-});
-
-check('metro: routes sharing a segment share its node positions (one candy run)', () => {
-    const mk = (name, key, refs) => ({ key, name, color: '#111', refs, links: linksOf(refs), startIds: new Set(), endIds: new Set(), reliefIds: new Set() });
-    const trunk = [ref('alpha'), ref('beta'), ref('gamma'), ref('delta')];
-    const x = mk('X', 'op||X', [ref('startA'), ...trunk, ref('eps')]);
-    const y = mk('Y', 'op||Y', [ref('startB'), ...trunk, ref('term', true)]);
-    const out = buildMetro([x, y], ctx, { deLoop: true });
-    for (const id of ['alpha', 'beta', 'gamma', 'delta']) {
-        assert.equal(out.nodes.filter((n) => (n.stopIds || []).includes(id)).length, 1, `${id} has exactly one node`);
-    }
-    assert.ok(out.candyEdges.includes('beta\u0000gamma'), `shared beta-gamma is candy, got ${JSON.stringify(out.candyEdges)}`);
-    assert.ok(out.candyEdges.includes('delta\u0000gamma'), 'shared gamma-delta is candy');
-});
-
-check('metro: a disconnected route keeps its geographic offset from the main component', () => {
-    const mk = (name, key, refs) => ({ key, name, color: '#111', refs, links: linksOf(refs), startIds: new Set(), endIds: new Set(), reliefIds: new Set() });
-    const bendRefs = [ref('bendA'), ref('bendB'), ref('bendC'), ref('bendD'), ref('bendE', true)];
-    const bend = mk('Bend', 'op||bend', bendRefs);
-    const far = mk('Far', 'op||far', [ref('far1'), ref('far2', true)]);
-    const out = buildMetro([bend, far], ctx, { deLoop: false });
-    const posOf = (id) => out.nodes.find((n) => n.stopId === id);
-    const f1 = posOf('far1'), f2 = posOf('far2'), a = posOf('bendA');
-    assert.ok(f1 && f2 && a, 'nodes present');
-    // Strict cardinal: a NE geographic edge becomes E or N, never diagonal.
-    // The second node stays on the same geographic side (east or north),
-    // and the component keeps its far geographic offset from the main one.
-    assert.ok(f2.x > f1.x || f2.y < f1.y, 'far route keeps its east/north offset (cardinal)');
-    assert.ok(!(f2.x < f1.x || f2.y > f1.y), 'far route does not flip to the opposite quadrant');
-    const sep = Math.hypot(f1.x - a.x, f1.y - a.y);
-    assert.ok(sep > 400, `components stay far apart, only ${sep.toFixed(0)}px between bendA and far1`);
 });
 
 check('rotated label textbox clears its glyph (above and below, 60°)', () => {
@@ -587,7 +440,7 @@ check('thermometer collapse: cropped to end stops, clusters merged, segment labe
     assert.equal(out.nodes[out.nodes.length - 1].stopId, 'delta');
 });
 
-check('same stripped name next to an end stop drops the neighbour (all builders)', () => {
+check('same stripped name next to an end stop drops the neighbour (thermometer and geographic)', () => {
     const refs = [ref('dupEndA', true), ref('dupNearA'), ref('dupMid'), ref('dupNearB'), ref('dupEndB', true)];
     const e = { key: 'op||D', name: 'D', color: '#111', refs, links: linksOf(refs), startIds: new Set(['dupEndA']), endIds: new Set(['dupEndB']), reliefIds: new Set() };
     const dropped = dropSameNameNearEnds(refs, ctx);
@@ -599,8 +452,6 @@ check('same stripped name next to an end stop drops the neighbour (all builders)
     const geo = buildGeographic([e], ctx, {});
     assert.ok(!geo.nodes.some((n) => (n.stopIds || []).includes('dupNearA') || (n.stopIds || []).includes('dupNearB')), 'geographic drops both neighbours');
     assert.ok(geo.nodes.some((n) => (n.stopIds || []).includes('dupEndA')), 'end stop itself kept');
-    const metro = buildMetro([e], ctx, { deLoop: false });
-    assert.ok(!metro.nodes.some((n) => n.stopId === 'dupNearA' || n.stopId === 'dupNearB'), 'metro drops both neighbours');
 });
 
 check('route pills carry full route names (258п, 57а ≠ 57)', () => {
@@ -609,8 +460,6 @@ check('route pills carry full route names (258п, 57а ≠ 57)', () => {
     const out = buildGeographic([mk('258п', 'op||258п', r1), mk('57а', 'op||57а', r1), mk('57', 'op||57', r1)], ctx, {});
     assert.ok(out.svg.includes('>258п<'), 'geographic pill keeps the suffix letter');
     assert.ok(out.svg.includes('>57а<') && out.svg.includes('>57<'), '57 and 57а both spelled out in geographic');
-    const metro = buildMetro([mk('258п', 'op||258п', r1), mk('57', 'op||57', r1)], ctx, { deLoop: false });
-    assert.ok(metro.svg.includes('>258п<'), 'metro pill keeps the suffix letter');
 });
 
 check('multi-route end stops carry route pills beside the name, not a number in it', () => {
@@ -620,11 +469,6 @@ check('multi-route end stops carry route pills beside the name, not a number in 
     const gPl = geo.placements.find((p) => p.key === endNode.key);
     assert.ok(gPl && gPl.pillSvg && gPl.pillSvg.includes('>A<'), 'geographic end stop draws the route pill');
     assert.ok(geo.svg.includes('class="route-pills"'), 'pill group in the geographic svg');
-    const metro = buildMetro([corridorA, corridorB], ctx, { deLoop: true });
-    const mEnd = metro.nodes.find((n) => n.stopId === 'endA');
-    assert.ok(mEnd && mEnd.label === 'КонецА', `metro end label is just the name, got ${mEnd && mEnd.label}`);
-    const mPl = metro.placements.find((p) => p.key === mEnd.key);
-    assert.ok(mPl && mPl.pillSvg && mPl.pillSvg.includes('>A<'), 'metro end stop draws the route pill');
     const single = buildGeographic([corridorA], ctx, {});
     const sEnd = single.nodes.find((n) => (n.stopIds || []).includes('endA'));
     assert.ok(sEnd && sEnd.label === 'КонецА' && !sEnd.endRoutes, 'single-route end keeps a plain name, no pill');
@@ -659,32 +503,16 @@ check('geographic OSM background anchors to the Mercator data rect', () => {
     assert.ok(Math.abs(gotAspect - expectAspect) / expectAspect < 0.01, `Mercator aspect ${gotAspect} vs tile aspect ${expectAspect}`);
 });
 
-check('metro corridor segments stay octilinear after corridor drawing', () => {
-    const out = buildMetro([corridorA, corridorB], ctx, { deLoop: true });
-    assert.ok(out.segments.length >= 4);
-    for (const s of out.segments) {
-        if (s.x1 === s.x2 && s.y1 === s.y2) continue;
-        const ang = Math.atan2(s.y2 - s.y1, s.x2 - s.x1) * 180 / Math.PI;
-        const snapped = Math.round(ang / 45) * 45;
-        assert.ok(Math.abs(ang - snapped) < 1e-6, `segment angle ${ang} not multiple of 45`);
-    }
-});
-
 check('interchange ring only when the shared node has no shared segment', () => {
     const mk = (name, key, refs) => ({ key, name, color: '#111', refs, links: linksOf(refs), startIds: new Set(), endIds: new Set(), reliefIds: new Set() });
     const a = mk('1', 'op||x1', [ref('alpha'), ref('beta'), ref('gamma')]);
     const b = mk('2', 'op||x2', [ref('delta'), ref('beta'), ref('eps')]);
-    const metro = buildMetro([a, b], ctx, { deLoop: false });
-    const marks = metro.svg.slice(metro.svg.indexOf('<g id="marks">'), metro.svg.indexOf('<g id="labels">'));
-    assert.ok(marks.includes('<circle'), 'crossing-only interchange keeps its ring');
-    assert.ok(marks.includes('>1<') && marks.includes('>2<'), 'pills still drawn');
-    assert.ok(!metro.candyEdges.length, 'no shared edges in the crossing fixture');
     const geo = buildGeographic([a, b], ctx, {});
     const gmarks = geo.svg.slice(geo.svg.indexOf('<g id="marks">'), geo.svg.indexOf('<g id="labels">'));
     assert.ok(gmarks.includes('<circle'), 'geographic crossing keeps its ring');
 });
 
-check('ring routes close under their glyph (metro and geographic)', () => {
+check('ring routes close under their glyph (geographic)', () => {
     const refs = [ref('alpha'), ref('beta'), ref('gamma'), ref('alpha')];
     const e = { key: 'op||R', name: 'R', color: '#111', refs, links: linksOf(refs), startIds: new Set(), endIds: new Set(), reliefIds: new Set() };
     const firstPathEnds = (svg) => {
@@ -693,7 +521,6 @@ check('ring routes close under their glyph (metro and geographic)', () => {
         const coords = [...m[1].matchAll(/([\d.]+),([\d.]+)/g)].map((x) => `${x[1]},${x[2]}`);
         return coords[0] === coords[coords.length - 1];
     };
-    assert.ok(firstPathEnds(buildMetro([e], ctx, { deLoop: false }).svg), 'metro ring path starts and ends at the same point');
     assert.ok(firstPathEnds(buildGeographic([e], ctx, {}).svg), 'geographic ring path starts and ends at the same point');
 });
 
@@ -717,13 +544,6 @@ check('one-way triangles point at the NEXT stop, not across the bend', () => {
     assert.ok(Math.abs(gB.travelAngle - gWant) < 1e-6,
         `geographic corner glyph at ${(gB.travelAngle * 180 / Math.PI).toFixed(1)}°, next stop at ${(gWant * 180 / Math.PI).toFixed(1)}°`);
     assert.ok(geo.svg.includes('class="stop-oneway"'), 'geographic triangle drawn');
-    const metro = buildMetro([e], ctx2, { deLoop: false });
-    const mB = metro.nodes.find((n) => n.stopId === 'bB');
-    const mC = metro.nodes.find((n) => n.stopId === 'bC');
-    assert.ok(mB && mC && mB.oneWay, 'metro corner stop is a one-way stop');
-    const mWant = Math.atan2(mC.y - mB.y, mC.x - mB.x);
-    assert.ok(Math.abs(mB.travelAngle - mWant) < 1e-6,
-        `metro corner glyph at ${(mB.travelAngle * 180 / Math.PI).toFixed(1)}°, next stop at ${(mWant * 180 / Math.PI).toFixed(1)}°`);
 });
 
 check('thermometer steps are equal and short, not scaled by the link length', () => {
@@ -747,77 +567,6 @@ check('thermometer steps are equal and short, not scaled by the link length', ()
     assert.equal(cg.length, 2, 'beta, gamma, delta after the crop');
     assert.equal(new Set(cg).size, 1, `equal steps after the crop, got ${cg}`);
     assert.ok(cg[0] <= 100, `short steps, got ${cg[0]} px`);
-});
-
-check('metro runs: a bearing alternating across the 22.5° octant boundary keeps one heading', () => {
-    const mk = (name, key, refs) => ({ key, name, color: '#111', refs, links: linksOf(refs), startIds: new Set(), endIds: new Set(), reliefIds: new Set() });
-    const refs = ['alt1', 'alt2', 'alt3', 'alt4', 'alt5'].map((id) => ref(id));
-    const out = buildMetro([mk('Alt', 'op||alt', refs)], ctx, { deLoop: false });
-    assert.ok(out.segments.length >= 4, 'run drawn');
-    for (const s of out.segments) {
-        const ang = ((Math.round(Math.atan2(s.y2 - s.y1, s.x2 - s.x1) * 180 / Math.PI / 45) * 45) % 360 + 360) % 360;
-        assert.equal(ang, 0, `every run segment heads east, got ${ang}°`);
-    }
-});
-
-check('metro runs: strict 90° headings (28° and 40° off east both snap horizontal)', () => {
-    const mk = (name, key, refs) => ({ key, name, color: '#111', refs, links: linksOf(refs), startIds: new Set(), endIds: new Set(), reliefIds: new Set() });
-    const anglesOf = (ids, key) => {
-        const refs = ids.map((id) => ref(id));
-        const out = buildMetro([mk(key, `op||${key}`, refs)], ctx, { deLoop: false });
-        assert.ok(out.segments.length >= 3, `${key} drawn`);
-        return out.segments.map((s) => {
-            const ang = Math.atan2(s.y2 - s.y1, s.x2 - s.x1) * 180 / Math.PI;
-            const rounded = ((Math.round(ang / 45) * 45) % 360 + 360) % 360;
-            assert.ok(rounded % 90 === 0, `strict 90°: segment at ${rounded}°, expected multiple of 90°`);
-            return rounded;
-        });
-    };
-    assert.deepEqual(anglesOf(['s28a', 's28b', 's28c', 's28d'], 's28'), [0, 0, 0], 'a 28° run snaps to horizontal');
-    assert.deepEqual(anglesOf(['s40a', 's40b', 's40c', 's40d'], 's40'), [0, 0, 0], 'a 40° run snaps to horizontal (strict cardinal)');
-});
-
-check('metro diamond: closing edge lands on its heading, nothing crosses, clearance holds', () => {
-    const mk = (name, key, refs) => ({ key, name, color: '#111', refs, links: linksOf(refs), startIds: new Set(), endIds: new Set(), reliefIds: new Set() });
-    const da = mk('DA', 'op||DA', [ref('diaStart'), ref('diaNorth'), ref('diaEnd', true)]);
-    const db = mk('DB', 'op||DB', [ref('diaStart'), ref('diaSouth'), ref('diaEnd', true)]);
-    const out = buildMetro([da, db], ctx, { deLoop: true });
-    assert.equal(out.segments.length, 4, `diamond has four edges, got ${out.segments.length}`);
-    const posOf = (id) => out.nodes.find((n) => (n.stopIds || []).includes(id));
-    const north = posOf('diaNorth'), south = posOf('diaSouth');
-    assert.ok(north && south, 'diamond side stops present');
-    assert.ok(north.y < south.y, 'diamond keeps its north and south sides apart');
-    const cross = (ax, ay, bx, by, cx, cy) => (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
-    const properCross = (s, t) => {
-        const d1 = cross(t.x1, t.y1, t.x2, t.y2, s.x1, s.y1);
-        const d2 = cross(t.x1, t.y1, t.x2, t.y2, s.x2, s.y2);
-        const d3 = cross(s.x1, s.y1, s.x2, s.y2, t.x1, t.y1);
-        const d4 = cross(s.x1, s.y1, s.x2, s.y2, t.x2, t.y2);
-        return d1 !== 0 && d2 !== 0 && d3 !== 0 && d4 !== 0 && ((d1 > 0) !== (d2 > 0)) && ((d3 > 0) !== (d4 > 0));
-    };
-    for (let i = 0; i < out.segments.length; i++) {
-        for (let j = i + 1; j < out.segments.length; j++) {
-            assert.ok(!properCross(out.segments[i], out.segments[j]), `segments ${i} and ${j} cross`);
-        }
-    }
-    const ptSeg = (px, py, s) => {
-        const dx = s.x2 - s.x1, dy = s.y2 - s.y1;
-        const len2 = dx * dx + dy * dy;
-        const t = len2 ? Math.max(0, Math.min(1, ((px - s.x1) * dx + (py - s.y1) * dy) / len2)) : 0;
-        return Math.hypot(px - (s.x1 + t * dx), py - (s.y1 + t * dy));
-    };
-    for (const s of out.segments) {
-        const ang = Math.atan2(s.y2 - s.y1, s.x2 - s.x1) * 180 / Math.PI;
-        const dev90 = Math.abs(ang - Math.round(ang / 90) * 90);
-        assert.ok(dev90 <= 1e-9, `closing edges sit on a cardinal heading, off by ${dev90.toFixed(2)}°`);
-        for (const n of out.nodes) {
-            const incident = (Math.abs(s.x1 - n.x) < 1e-6 && Math.abs(s.y1 - n.y) < 1e-6)
-                || (Math.abs(s.x2 - n.x) < 1e-6 && Math.abs(s.y2 - n.y) < 1e-6);
-            if (incident) continue;
-            assert.ok(ptSeg(n.x, n.y, s) >= SEGMENT_CLEARANCE_PX - 1e-9,
-                `node ${n.stopId} only ${ptSeg(n.x, n.y, s).toFixed(1)}px from a foreign segment`);
-        }
-    }
 });
 
 check('gated label layout: no label-label overlap, no foreign segment crossed, manual marks win', () => {

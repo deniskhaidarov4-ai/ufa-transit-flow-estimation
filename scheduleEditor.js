@@ -20,7 +20,10 @@ import { dutyReport } from './duties.js';
 import { routeCycleMinutes, serviceDayWindow } from './vehiclePositions.js';
 import { routeDwell, describeDwell, setStopDwell, DEFAULT_DWELL_MINUTES, MAX_DWELL_MINUTES, stopsMarkedAsEnd } from './stopDwell.js';
 import { SLOT_MINUTES, MINUTES_PER_DAY, timeToMinutes, minutesToTime, clockOfDay, DEFAULT_FLAT_WINDOW } from './demandProfiles.js';
-import { findVehicle, resolveService } from './operatingModel.js';
+import { findVehicle, resolveService, vehiclesForMode, defaultVehicleForMode, vehicleModeProblem } from './operatingModel.js';
+import { modeLabel } from './transitModes.js';
+import { dutyRulesForMode } from './modeDutyRules.js';
+import { routeTitle } from './routeIdentity.js';
 import { segmentRows, applySegmentTime, routesSharingLink } from './routeProfile.js';
 import { openEditor, editorHostHint } from './editorShell.js';
 import { escapeHtml } from './utils.js';
@@ -29,6 +32,9 @@ import { openBusPreview } from './busPreview.js';
 import { FARE_COLLECTION_MODES, FARE_COLLECTION_LABELS, FARE_COLLECTION_HINTS, normalizeFareCollection } from './dwellModel.js';
 
 function clone(value) { return JSON.parse(JSON.stringify(value)); }
+function dutyRulesFor(route) {
+    return dutyRulesForMode(state.dutyRules, state.dutyRulesByMode, route && route.mode) || {};
+}
 
 function activeDayName() {
     const list = Array.isArray(state.dayTypes) ? state.dayTypes : [];
@@ -41,7 +47,7 @@ function routeEntries() {
     for (const opKey of Object.keys(state.operators || {})) {
         const routes = state.operators[opKey].routes || {};
         for (const routeKey of Object.keys(routes)) {
-            out.push({ opKey, routeKey, route: routes[routeKey], label: `${opKey} · ${routeKey}` });
+            out.push({ opKey, routeKey, route: routes[routeKey], label: `${opKey} · ${routeTitle(routes[routeKey], routeKey)}` });
         }
     }
     return out;
@@ -75,13 +81,14 @@ function timesToText(list) {
 // clock time a passenger reads, and says so when that clock is the next day's.
 const spanEndSuffix = (minute) => (Number.isFinite(Number(minute)) && Number(minute) >= MINUTES_PER_DAY ? ' (+1d)' : '');
 
-function blankService() {
+function blankService(route) {
+    const vehicle = defaultVehicleForMode(state.vehicleLibrary, route && route.mode);
     return normalizeService({
         mode: 'basic',
         fleetSize: 1,
         span: [7 * 60, null],
         spanEndOpen: true,
-        vehicleId: state.vehicleLibrary?.[0]?.id || null
+        vehicleId: vehicle ? vehicle.id : null
     });
 }
 
@@ -198,7 +205,7 @@ export function openScheduleEditor(preselect = null, options = {}) {
     for (const entry of routes) {
         const key = `${entry.opKey}||${entry.routeKey}`;
         const resolved = resolveService(entry.route, state.activeDayTypeId);
-        const seed = clone(resolved.spec || blankService());
+        const seed = clone(resolved.spec || blankService(entry.route));
         // The editor speaks Basic and Precise only. An older headway/fleet route opens as the Basic
         // day that describes the same fleet and bands; its precise timetable still opens as Precise.
         draft.routeState[key] = {
@@ -245,12 +252,28 @@ export function openScheduleEditor(preselect = null, options = {}) {
                 const prefix = dirty.length > 1 ? `${entry.routeKey}: ` : '';
                 const result = validateService(current.service, { cycleMinutes: cycleFor(entry.route) });
                 for (const err of result.errors) problems.push(prefix + err);
-                if (!noService && current.service.vehicleId && !findVehicle(state.vehicleLibrary, current.service.vehicleId)) {
+                const chosenVehicle = current.service.vehicleId
+                    ? findVehicle(state.vehicleLibrary, current.service.vehicleId)
+                    : null;
+                if (!noService && current.service.vehicleId && !chosenVehicle) {
                     problems.push(prefix + 'The selected vehicle no longer exists. Add it in the vehicles editor.');
                 }
-                if (!noService && (!state.vehicleLibrary || !state.vehicleLibrary.length)) {
-                    problems.push(prefix + 'There are no vehicles yet. Add one in the vehicles editor before saving a service.');
+                if (!noService && !vehiclesForMode(state.vehicleLibrary, entry.route.mode).length) {
+                    problems.push(prefix + `There are no ${modeLabel(entry.route.mode)} vehicles yet. Add one in the vehicles editor before saving a service.`);
                 }
+            }
+            // A stored wrong-mode vehicle blocks Save even when the route was not edited here:
+            // the assignment itself is wrong, so opening and saving must not leave it in place.
+            for (const entry of d.routes) {
+                const current = d.routeState[`${entry.opKey}||${entry.routeKey}`];
+                if (!current || !current.service || current.service.noService === true) continue;
+                const chosenVehicle = current.service.vehicleId
+                    ? findVehicle(state.vehicleLibrary, current.service.vehicleId)
+                    : null;
+                const modeProblem = vehicleModeProblem(chosenVehicle, entry.route.mode);
+                if (!modeProblem) continue;
+                const prefix = d.routes.length > 1 ? `${entry.routeKey}: ` : '';
+                problems.push(prefix + modeProblem.charAt(0).toUpperCase() + modeProblem.slice(1) + '.');
             }
             return problems;
         },
@@ -331,7 +354,7 @@ export function openScheduleEditor(preselect = null, options = {}) {
             // views of the same day, so each side is rebuilt from the other before the panel moves.
             current.service = target.dataset.mode === 'basic'
                 ? basicFromService(current.service, cycleFor(entry.route))
-                : preciseFromService(current.service, cycleFor(entry.route), state.dutyRules || {}, entry.route);
+                : preciseFromService(current.service, cycleFor(entry.route), dutyRulesFor(entry.route), entry.route);
             ui.refresh();
         } else if (act === 'clear-end') {
             current.service.spanEndOpen = true;
@@ -760,7 +783,9 @@ function renderSchedule(draft) {
     const spanEndRaw = rawSpan && rawSpan[1] != null && Number.isFinite(Number(rawSpan[1]))
         ? Number(rawSpan[1])
         : (current.service.spanEndOpen ? null : view.span[1]);
-    const vehicles = state.vehicleLibrary || [];
+    const vehicles = vehiclesForMode(state.vehicleLibrary, entry.route.mode);
+    const chosenVehicle = findVehicle(state.vehicleLibrary, svc.vehicleId);
+    const chosenFits = !!chosenVehicle && vehicles.some(v => v.id === chosenVehicle.id);
 
     // Travel time per link, from routeProfile so the editor and the preview cannot disagree.
     const { profile, rows: segmentRowsData } = segmentRows(entry.route);
@@ -778,11 +803,12 @@ function renderSchedule(draft) {
             .slice(0, firstEndIndex)
             .reduce((sum, link) => sum + (Number(link.minutes) || 0), 0)
         : null;
-    const stats = serviceStats(svc, { cycleMinutes, rules: state.dutyRules || {}, firstLegMinutes });
+    const routeRules = dutyRulesFor(entry.route);
+    const stats = serviceStats(svc, { cycleMinutes, rules: routeRules, firstLegMinutes });
     const basic = svc.mode === 'basic'
-        ? basicPlan(svc, { cycleMinutes, rules: state.dutyRules || {}, firstLegMinutes })
+        ? basicPlan(svc, { cycleMinutes, rules: routeRules, firstLegMinutes })
         : null;
-    const expanded = expandDepartures(svc, { cycleMinutes, rules: state.dutyRules || {}, firstLegMinutes });
+    const expanded = expandDepartures(svc, { cycleMinutes, rules: routeRules, firstLegMinutes });
     const fleet = routeFleet(expanded.out, profile.path, profile.speedKmH, dwell.totalMinutes);
     // "Runs" is the SHIFT PLANNER's count, not the number of entries in the departure list. A
     // generated route turns one departure into one run per end-stop-to-end-stop leg, and the shift
@@ -793,7 +819,7 @@ function renderSchedule(draft) {
     let shiftError = null;
     let shiftReport = null;
     try {
-        shiftReport = dutyReport(entry.route, svc, state.dutyRules || {}, {
+        shiftReport = dutyReport(entry.route, svc, routeRules, {
             // The service pane PLANS the day it is describing, so it reads the repaired plan (a day
             // cut in the middle when the shift clock cannot cover it), not the unrepaired one.
             shiftCuts: true,
@@ -950,21 +976,22 @@ function renderSchedule(draft) {
     const isLoop = stopRefs.length > 1 && String(stopRefs[0].id) === String(stopRefs[stopRefs.length - 1].id);
     const tripLabel = isLoop ? 'Round trip' : 'One-way trip';
     const linkCount = profile.links.length;
-    const sharing = profile.links.map(l => routesSharingLink(l.fromStopId, l.toStopId, draft.selectedKey));
+    const sharing = profile.links.map(l => routesSharingLink(l.fromStopId, l.toStopId, draft.selectedKey, entry.route && entry.route.mode));
     const sharedLinks = sharing.filter(list => list.length).length;
 
     const routeList = draft.routes.map(r => {
         const key = `${r.opKey}||${r.routeKey}`;
         const described = draft.routeState[key] && draft.routeState[key].service ? ' •' : '';
         return `<button class="pattern-row ${key === draft.selectedKey ? 'active' : ''}" data-act="select-route" data-key="${escapeHtml(key)}">
-            <span class="pattern-name">${escapeHtml(r.routeKey)}${described}</span>
+            <span class="pattern-name">${escapeHtml(routeTitle(r.route, r.routeKey))}${described}</span>
             <span class="pattern-badge dim">${escapeHtml(r.opKey)}</span>
         </button>`;
     }).join('');
 
-    const vehicleOptions = vehicles.length
-        ? vehicles.map(v => `<option value="${escapeHtml(v.id)}" ${v.id === svc.vehicleId ? 'selected' : ''}>${escapeHtml(v.name)} — ${v.seated}+${v.capacity - v.seated} seats</option>`).join('')
-        : `<option value="">— no vehicles yet —</option>`;
+    const vehicleOptions = (chosenFits ? '' : `<option value="" selected>— choose a ${escapeHtml(modeLabel(entry.route.mode))} vehicle —</option>`)
+        + (vehicles.length
+            ? vehicles.map(v => `<option value="${escapeHtml(v.id)}" ${v.id === svc.vehicleId ? 'selected' : ''}>${escapeHtml(v.name)} — ${v.seated}+${v.capacity - v.seated} seats</option>`).join('')
+            : `<option value="">— no ${escapeHtml(modeLabel(entry.route.mode))} vehicles yet —</option>`);
 
     const wait = stats.expectedWaitOut;
     const departurePreview = (svc.mode === 'timetable' ? svc.departures : [])
@@ -994,7 +1021,7 @@ function renderSchedule(draft) {
         </aside>
 
         <section class="editor-col-right">
-            <div class="editor-col-title">${escapeHtml(entry.routeKey)} — <span class="dim">${escapeHtml(entry.opKey)}</span></div>
+            <div class="editor-col-title">${escapeHtml(routeTitle(entry.route, entry.routeKey))} — <span class="dim">${escapeHtml(entry.opKey)}</span></div>
 
             <div class="editor-btn-row" style="margin-bottom:4px;background:#f6f7f9;padding:6px 8px;border-radius:6px;">
                 <label class="field-label">Save for</label>
