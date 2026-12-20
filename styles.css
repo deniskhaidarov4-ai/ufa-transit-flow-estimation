@@ -293,7 +293,8 @@ select { flex-grow: 1; padding: 8px; border-radius: 6px; border: 1px solid #ced4
 #trackEditorModal.modal-overlay { background: transparent; pointer-events: none; align-items: flex-start; justify-content: flex-end; padding: 12px; box-sizing: border-box; }
 #trackEditorModal .modal-content { box-shadow: 0 4px 20px rgba(0,0,0,0.25); border: 1px solid #dee2e6; box-sizing: border-box; }
 #trackEditorModal .modal-content.te-panel { pointer-events: auto; width: 440px; max-width: calc(100vw - 24px); max-height: calc(100vh - 24px); overflow-y: auto; gap: 10px; padding: 16px; }
-.te-map-tools { display: flex; gap: 0; border: 1px solid #dee2e6; border-radius: 6px; overflow: hidden; background: #f8f9fa; }
+#trackEditorModal .modal-content.te-panel > * { flex: 0 0 auto; }
+.te-map-tools { position: sticky; top: 0; z-index: 4; display: flex; gap: 0; border: 1px solid #dee2e6; border-radius: 6px; overflow: hidden; background: #f8f9fa; }
 .te-tool-btn { flex: 1 1 0; appearance: none; border: 0; border-right: 1px solid #dee2e6; background: transparent; font: inherit; font-size: 12px; font-weight: 600; color: #495057; padding: 7px 6px; cursor: pointer; }
 .te-tool-btn:last-child { border-right: 0; }
 .te-tool-btn:hover { background: #eef1f4; }
@@ -311,6 +312,10 @@ select { flex-grow: 1; padding: 8px; border-radius: 6px; border: 1px solid #ced4
 .te-drag-handle:active { cursor: grabbing; }
 .te-drag-spacer { display: inline-block; width: 12px; margin-right: 3px; }
 .te-corner-table input { width: 100%; padding: 4px 5px; font-size: 12px; border-radius: 4px; }
+.te-segment-table { table-layout: fixed; }
+#trackEditorModal .te-corner-table select, #trackEditorModal .te-corner-table input { width: 100%; min-width: 0; box-sizing: border-box; padding: 3px 4px; font-size: 12px; border-radius: 4px; }
+#trackEditorModal .te-corner-table select { padding: 3px 2px; font-size: 11.5px; }
+#trackEditorModal .te-segment-table th, #trackEditorModal .te-segment-table td { overflow: hidden; }
 .te-rules-details { border: 1px solid #dee2e6; border-radius: 6px; background: #fff; font-size: 12px; }
 .te-rules-details > summary { cursor: pointer; padding: 6px 8px; font-weight: 700; color: #495057; background: #f8f9fa; border-radius: 5px; }
 .te-rules-details[open] > summary { border-bottom: 1px solid #dee2e6; border-radius: 5px 5px 0 0; }

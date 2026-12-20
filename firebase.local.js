@@ -451,7 +451,7 @@ export function setupRealtimeListener() {
     // loadWorkspaceList() above.
 }
 
-export async function saveState(force = false) {
+export async function saveState(force = false, options = {}) {
     if (state.isViewingShared || !state.isFirebaseReady || !state.activeWorkspaceId) return;
     if (!force && !window.canEditWorkspace?.()) return;
     if (!state.isHydrated) { console.warn('[dev] Save blocked: workspace is not hydrated yet.'); return; }
@@ -516,6 +516,11 @@ export async function saveState(force = false) {
         }
     };
     _pendingCommit = commit;
+    if (options && options.immediate) {
+        _pendingCommit = null;
+        commit();
+        return;
+    }
     window.saveTimeout = setTimeout(() => {
         _pendingCommit = null;
         commit();

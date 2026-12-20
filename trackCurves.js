@@ -1387,8 +1387,7 @@ export function pointAtChainage(line, curveRule, chainageM, routeSpeedKmH = 20) 
     return { ok: true, lat, lon, chainageM: geometry.lengthM };
 }
 
-export function syncStopWithLine(route, stop, curveRules, trackLines, routeSpeedKmH = 20) {
-    if (!route || !stop) return { ok: false, reason: 'no-line' };
+function routeLineSnap(route, lat, lon, curveRules, trackLines, routeSpeedKmH) {
     const sequence = routeLineSequenceOf(route);
     if (!sequence.length) return { ok: false, reason: 'no-line' };
     const mode = normalizeMode(route.mode);
@@ -1402,11 +1401,18 @@ export function syncStopWithLine(route, stop, curveRules, trackLines, routeSpeed
     const rule = mode === 'ferry' ? null : (curveRules && curveRules[mode]) || null;
     let best = null;
     for (const line of candidates) {
-        const snap = projectStopOnLine(line, rule, stop.lat, stop.lon, routeSpeedKmH);
+        const snap = projectStopOnLine(line, rule, lat, lon, routeSpeedKmH);
         if (snap.ok && (!best || snap.distanceM < best.snap.distanceM)) best = { line, snap };
     }
     if (!best) return { ok: false, reason: 'the line has no shape' };
-    const { line, snap } = best;
+    return { ok: true, sequence, best };
+}
+
+export function syncStopWithLine(route, stop, curveRules, trackLines, routeSpeedKmH = 20) {
+    if (!route || !stop) return { ok: false, reason: 'no-line' };
+    const found = routeLineSnap(route, stop.lat, stop.lon, curveRules, trackLines, routeSpeedKmH);
+    if (!found.ok) return found;
+    const { line, snap } = found.best;
     if (snap.distanceM > 40) {
         return { ok: true, snapped: false, offLine: true, distanceM: snap.distanceM };
     }
@@ -1415,16 +1421,45 @@ export function syncStopWithLine(route, stop, curveRules, trackLines, routeSpeed
     const positions = routeStopPositionsOf(route);
     positions[stop.id] = { lineId: line.id, chainageM: snap.chainageM };
     // A write promotes an old single-line route to the schema 37 shape.
-    route.lines = sequence.map(item => ({ ...item }));
+    route.lines = found.sequence.map(item => ({ ...item }));
     route.stopPositions = positions;
     delete route.lineId;
     delete route.stopChainage;
     return { ok: true, snapped: true, onLine: true, lineId: line.id, chainageM: snap.chainageM, distanceM: snap.distanceM };
 }
 
+// Attach every unattached non-waypoint stop of a route to the nearest route line within 40 m.
+export function syncRouteStopsWithLines(route, stopDb, curveRules, trackLines, routeSpeedKmH = 20) {
+    if (!route) return { ok: false, reason: 'no-line', attached: 0 };
+    const sequence = routeLineSequenceOf(route);
+    if (!sequence.length) return { ok: false, reason: 'no-line', attached: 0 };
+    const lineIds = new Set(sequence.map(item => item.lineId));
+    const positions = routeStopPositionsOf(route);
+    let attached = 0;
+    for (const ref of Array.isArray(route.stopRefs) ? route.stopRefs : []) {
+        const id = ref && ref.id;
+        if (!id) continue;
+        const stop = stopDb && stopDb[id];
+        if (!stop || stop.isWaypoint) continue;
+        if (positions[id] && lineIds.has(positions[id].lineId)) continue;
+        const found = routeLineSnap(route, stop.lat, stop.lon, curveRules, trackLines, routeSpeedKmH);
+        if (!found.ok || !found.best.snap.ok || found.best.snap.distanceM > 40) continue;
+        stop.lat = found.best.snap.lat;
+        stop.lon = found.best.snap.lon;
+        positions[id] = { lineId: found.best.line.id, chainageM: found.best.snap.chainageM };
+        attached++;
+    }
+    if (!attached) return { ok: true, attached: 0 };
+    route.lines = sequence.map(item => ({ ...item }));
+    route.stopPositions = positions;
+    delete route.lineId;
+    delete route.stopChainage;
+    return { ok: true, attached };
+}
+
 // Nearest point on a line to a location, by distance along the sampled geometry.
-export function projectStopOnLine(line, curveRule, lat, lon, routeSpeedKmH = 20) {
-    const geometry = buildTrackGeometry(line, curveRule, routeSpeedKmH);
+export function projectStopOnLine(line, curveRule, lat, lon, routeSpeedKmH = 20, prebuiltGeometry = null) {
+    const geometry = prebuiltGeometry || buildTrackGeometry(line, curveRule, routeSpeedKmH);
     if (!geometry.ok) return { ok: false, reason: geometry.errors.map(e => e.message).join(' ') };
     const pts = geometry.polyline;
     if (pts.length < 2) return { ok: false, reason: 'the line has no shape' };

@@ -89,6 +89,7 @@ state.activeRouteName = 'T1';
 window.canEditWorkspace = () => true;
 window.canEditActiveRoute = () => true;
 window.saveState = () => {};
+window.confirm = () => true;
 // Stop the background POI lookup from reaching the network; the click path runs before it.
 window.fetch = () => new Promise(() => {});
 
@@ -465,6 +466,81 @@ async function run() {
         hostAfterSave.nodes = lineCheckBefore.nodes;
         hostAfterSave.segments = lineCheckBefore.segments;
     }
+
+    // The reported loss path: re-open the editor (New line active, saved line available), use
+    // Move a stop and click the map. A saved line must stay byte-for-byte unchanged.
+    const savedLineBefore = JSON.stringify(state.trackLines.find(l => l && l.id === 'line_check'));
+    openGeometryEditor({ mode: 'tram' });
+    await wait(40);
+    document.getElementById('te_tool_move')?.click();
+    await wait(20);
+    clickMapAt(54.708, 55.92);
+    await wait(20);
+    document.getElementById('te_cancel')?.click();
+    await wait(30);
+    const savedLineAfter = JSON.stringify(state.trackLines.find(l => l && l.id === 'line_check'));
+    record('re-opening the editor and using Move a stop keeps a saved line intact', () => {
+        assert(savedLineAfter === savedLineBefore, 'the saved line changed after re-open and Move a stop');
+        return 'same saved node and segment data';
+    });
+
+    // A large inventory stays on the canvas except stops in the Move a stop viewport and the active
+    // route. Those visible stops stay draggable DOM markers, so the map cannot hang on thousands of
+    // DOM markers while every stop the planner can see remains draggable.
+    openGeometryEditor({ mode: 'tram' });
+    await wait(40);
+    const bulkBase = Object.values(state.stopDatabase)[0];
+    const visibleBulkLat = 54.708, visibleBulkLon = 55.92;
+    state.stopDatabase.bulk_check_visible = {
+        ...bulkBase, id: 'bulk_check_visible', name: 'Bulk visible stop',
+        lat: visibleBulkLat, lon: visibleBulkLon
+    };
+    for (let i = 0; i < 399; i++) {
+        const id = `bulk_check_${i}`;
+        state.stopDatabase[id] = {
+            ...bulkBase, id, name: `Bulk check ${i}`,
+            lat: 56.00 + (i % 20) * 0.001, lon: 57.00 + Math.floor(i / 20) * 0.001
+        };
+    }
+    state.inventoryMode = true;
+    document.getElementById('te_tool_move')?.click();
+    await wait(80);
+    const bulkDomMarkers = document.querySelectorAll('.leaflet-marker-icon').length;
+    let visibleBulkDraggable = false;
+    map.eachLayer(layer => {
+        if (!layer || typeof layer.getLatLng !== 'function' || !layer.options || typeof layer.fire !== 'function') return;
+        const p = layer.getLatLng();
+        if (Math.abs(p.lat - visibleBulkLat) < 1e-6 && Math.abs(p.lng - visibleBulkLon) < 1e-6) {
+            visibleBulkDraggable = !!(layer.dragging && layer.dragging.enabled());
+        }
+    });
+    record('Move a stop keeps a large inventory draggable and off-canvas in DOM markers', () => {
+        assert(bulkDomMarkers <= 12, `expected only visible/active DOM markers, got ${bulkDomMarkers}`);
+        assert(visibleBulkDraggable, 'a visible inventory stop must be a draggable DOM marker');
+        return `${bulkDomMarkers} DOM marker(s) with 400 inventory stops; visible stop draggable`;
+    });
+    map.setView([56.0095, 57.0095], 13, { animate: false });
+    await wait(250);
+    let farBulkDraggable = false;
+    map.eachLayer(layer => {
+        if (!layer || typeof layer.getLatLng !== 'function' || !layer.options || typeof layer.fire !== 'function') return;
+        const p = layer.getLatLng();
+        if (Math.abs(p.lat - 56.00) < 1e-6 && Math.abs(p.lng - 57.00) < 1e-6) {
+            farBulkDraggable = !!(layer.dragging && layer.dragging.enabled());
+        }
+    });
+    const bulkDomMarkersAfterPan = document.querySelectorAll('.leaflet-marker-icon').length;
+    record('panning in Move a stop makes newly visible inventory stops draggable', () => {
+        assert(farBulkDraggable, 'a stop that scrolled into view must become a draggable DOM marker');
+        assert(bulkDomMarkersAfterPan > bulkDomMarkers, 'panning must rebuild the visible DOM markers');
+        return `${bulkDomMarkersAfterPan} visible DOM marker(s) after pan`;
+    });
+    delete state.stopDatabase.bulk_check_visible;
+    for (let i = 0; i < 399; i++) delete state.stopDatabase[`bulk_check_${i}`];
+    state.inventoryMode = false;
+    map.setView([54.708, 55.92], 13, { animate: false });
+    document.getElementById('te_cancel')?.click();
+    await wait(40);
 
     route.lines = [{ lineId: 'line_check' }];
     result.mode = result.fail ? 'failed' : 'done';

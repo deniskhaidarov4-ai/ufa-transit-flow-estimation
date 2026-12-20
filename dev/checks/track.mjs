@@ -17,7 +17,7 @@ import {
     validateDependentLines, moveNodeInLine, insertNodeOnLine, solveCurveRadiusForTangentPoint,
     defaultSpiralM, convertCornerLineToSegments, curveProfileRadiusM, MAX_CURVE_RADIUS_M,
     lineClosureProblems, lineIsClosedLoop, customRoutePathResolver,
-    routeLineSequenceOf, routeStopPositionsOf, routeSwitchProblems, syncStopWithLine
+    routeLineSequenceOf, routeStopPositionsOf, routeSwitchProblems, syncStopWithLine, syncRouteStopsWithLines
 } from '../../trackCurves.js';
 import { segmentMinutes, setSegmentTime, normalizeSegmentTimes, segmentKey } from '../../segmentTimes.js';
 import { getValidSegments } from '../../allocation.js';
@@ -1114,7 +1114,27 @@ check('route line sync writes stop positions and promotes old single-line fields
     assert.deepEqual(routeStopPositionsOf({ lines: [{ lineId: 'A' }], stopPositions: { q1: { lineId: 'A', chainageM: 12 } } }),
         { q1: { lineId: 'A', chainageM: 12 } }, 'saved stop positions win');
     assert.deepEqual(routeStopPositionsOf({ mode: 'bus' }), {}, 'a plain route has no positions');
-    return 'nearest line position; legacy keys promoted; far stop off-line; position reader';
+
+    const bulkRoute = {
+        mode: 'tram', lines: [{ lineId: 'A' }, { lineId: 'B' }], stopPositions: { kept: { lineId: 'A', chainageM: 321 } }, stopRefs: []
+    };
+    const bulkStops = {
+        kept: { ...node(500, 500), id: 'kept' },
+        nearB: { ...node(1000, 500), id: 'nearB' },
+        nearA: { ...node(250, 2), id: 'nearA' },
+        far: { ...node(500, 5000), id: 'far' },
+        way: { ...node(300, 0), id: 'way', isWaypoint: true }
+    };
+    bulkRoute.stopRefs = ['kept', 'nearB', 'nearA', 'far', 'way'].map(id => ({ id }));
+    const bulk = syncRouteStopsWithLines(bulkRoute, bulkStops, { tram: rules }, [lineA, lineB], 50);
+    assert.equal(bulk.attached, 2, `expected 2 newly attached stops, got ${bulk.attached}`);
+    assert.equal(bulkRoute.stopPositions.kept.chainageM, 321, 'an existing attached stop keeps its chainage');
+    assert.equal(bulkRoute.stopPositions.nearB.lineId, 'B', 'the stop near B attaches to B');
+    assert.equal(bulkRoute.stopPositions.nearA.lineId, 'A', 'the stop near A attaches to A');
+    assert.ok(!bulkRoute.stopPositions.far, 'a far stop stays unattached');
+    assert.ok(!bulkRoute.stopPositions.way, 'a waypoint stays unattached');
+    assert.ok(Math.abs(bulkStops.nearA.lat - node(250, 0).lat) < 1e-6, 'the attached stop moves onto the line');
+    return 'nearest line position; legacy keys promoted; far stop off-line; bulk attach skips kept/far/waypoint; position reader';
 });
 
 check('route switch problems name the broken switch for the UI and save validation', () => {

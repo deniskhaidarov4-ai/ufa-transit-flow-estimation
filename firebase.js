@@ -48,7 +48,7 @@ export function fetchGlobalRoles() { return pick().fetchGlobalRoles(); }
 export function writeGlobalRoles(access, admins) { return pick().writeGlobalRoles(access, admins); }
 export function fetchUserRoster() { return pick().fetchUserRoster(); }
 export function registerPresence() { return pick().registerPresence(); }
-export function saveState(force = false) { return pick().saveState(force); }
+export function saveState(force = false, options = {}) { return pick().saveState(force, options); }
 export function queueHistoryAction(actionType, actionData = {}) { return pick().queueHistoryAction(actionType, actionData); }
 export function flushSave() { return pick().flushSave(); }
 export function setupRealtimeListener() { return pick().setupRealtimeListener(); }

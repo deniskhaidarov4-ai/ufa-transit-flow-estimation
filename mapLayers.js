@@ -42,6 +42,8 @@ const inventoryMarkerLayer = L.layerGroup().addTo(map);
 let drawingLayer = L.layerGroup().addTo(map);
 let drawingMarkers = [];
 let previewPolyline = null;
+let _stopDragActive = false;
+let _moveStopViewportTimer = null;
 
 let activeGridLayerInstance = null;
 let activeGridDataUrl = null;
@@ -984,7 +986,13 @@ export function drawAllRoutes() {
     const moveStopMode = state._geometryEditorOpen
         ? !!state._geometryEditorMoveStops
         : getInteractionMode() === 'moveStop';
-    const bulkInventory = state.inventoryMode && !moveStopMode && Object.keys(state.stopDatabase).length > CANVAS_MARKER_LIMIT;
+    // A large inventory stays on the canvas, except stops in the Move a stop viewport and the
+    // active route stops. Those need a DOM marker to be draggable; building thousands of DOM
+    // markers for the whole inventory froze the map for many seconds.
+    const stopCount = Object.keys(state.stopDatabase).length;
+    const bulkInventory = state.inventoryMode && stopCount > CANVAS_MARKER_LIMIT;
+    const moveStopViewport = bulkInventory && moveStopMode && typeof map.getBounds === 'function'
+        ? map.getBounds().pad(0.1) : null;
     if (shouldRenderMarkers) {
         const activeRefs = (state.activeOperatorName && state.activeRouteName)
             ? (state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.stopRefs || [])
@@ -1034,9 +1042,11 @@ export function drawAllRoutes() {
                     isUsedByActive = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.stopRefs?.some(r => r.id === id) || false;
                 }
                 const orphan = !usedStopIds.has(id);
+                const inMoveStopViewport = !moveStopViewport
+                    || moveStopViewport.contains([Number(s.lat), Number(s.lon)]);
                 let marker;
                 if (s.isWaypoint) marker = L.marker([s.lat, s.lon], { icon: waypointIcon }).addTo(globalMarkerLayer);
-                else if (bulkInventory && !isUsedByActive) {
+                else if (bulkInventory && !isUsedByActive && !(moveStopMode && inMoveStopViewport)) {
                     // Bulk path: the same bus/tram glyph painted on one canvas instead of a DOM
                     // element per stop. Not draggable (route stops keep their draggable icons),
                     // but it opens the same popup with the same actions and looks like a stop,
@@ -1059,7 +1069,9 @@ export function drawAllRoutes() {
                         if (moveStopMode) marker.dragging.enable();
                         else marker.dragging.disable();
                     }
+                    marker.on('dragstart', function() { _stopDragActive = true; });
                     marker.on('dragend', function(e) {
+                        _stopDragActive = false;
                         const newLatLng = e.target.getLatLng();
                         const stop = state.stopDatabase[id];
                         if (!stop) return;
@@ -1279,4 +1291,22 @@ export function drawAllRoutes() {
             } catch(e) { console.error("Line error", e); }
         }
     }
+}
+
+// In Move a stop with a large inventory, panning brings new stops into the viewport. Rebuild the
+// markers after the move so the newly visible stops become draggable DOM markers. Skip while a
+// stop is being dragged, because auto-pan can fire moveend during the drag.
+if (map && typeof map.on === 'function') {
+    map.on('moveend', () => {
+        const moveStopMode = state._geometryEditorOpen
+            ? !!state._geometryEditorMoveStops
+            : getInteractionMode() === 'moveStop';
+        if (!moveStopMode || !state.inventoryMode || _stopDragActive) return;
+        if (Object.keys(state.stopDatabase).length <= CANVAS_MARKER_LIMIT) return;
+        if (_moveStopViewportTimer) clearTimeout(_moveStopViewportTimer);
+        _moveStopViewportTimer = setTimeout(() => {
+            _moveStopViewportTimer = null;
+            if (!_stopDragActive) drawAllRoutes();
+        }, 60);
+    });
 }
