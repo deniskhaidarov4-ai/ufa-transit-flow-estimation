@@ -46,8 +46,40 @@ let dragState = null;
 let dragFrame = null;
 let suppressVertexClickUntil = 0;
 let lastVertexClick = { index: -1, time: 0 };
+const POINT1_CLOSE_RADIUS_PX = 26;
+let point1HoverActive = false;
 
 function clone(value) { return JSON.parse(JSON.stringify(value)); }
+
+function isPointToolActive() {
+    return !!editor && editor.tool !== 'stop' && editor.tool !== 'move';
+}
+
+// A click near point 1 counts as a click on point 1. The radius is screen-space so it stays the
+// same target size at every zoom level.
+function isNearFirstPoint(latlng) {
+    if (!editor || !Array.isArray(editor.nodes) || editor.nodes.length < 2) return false;
+    if (!latlng || !map || typeof map.latLngToContainerPoint !== 'function') return false;
+    const first = editor.nodes[0];
+    const lat = Number(latlng.lat);
+    const lon = Number(latlng.lng != null ? latlng.lng : latlng.lon);
+    if (!first || !Number.isFinite(lat) || !Number.isFinite(lon)
+        || !Number.isFinite(Number(first.lat)) || !Number.isFinite(Number(first.lon))) return false;
+    try {
+        const clickPt = map.latLngToContainerPoint([lat, lon]);
+        const firstPt = map.latLngToContainerPoint([Number(first.lat), Number(first.lon)]);
+        return Math.hypot(clickPt.x - firstPt.x, clickPt.y - firstPt.y) <= POINT1_CLOSE_RADIUS_PX;
+    } catch (_) { return false; }
+}
+
+function setPoint1Hover(active) {
+    point1HoverActive = !!(active && isPointToolActive() && editor.nodes.length >= 2);
+    const marker = nodeMarkers[0];
+    const markerEl = marker && typeof marker.getElement === 'function' ? marker.getElement() : null;
+    if (markerEl) markerEl.classList.toggle('te-close-ready', point1HoverActive);
+    const mapEl = map && typeof map.getContainer === 'function' ? map.getContainer() : null;
+    if (mapEl) mapEl.classList.toggle('te-close-ready-cursor', point1HoverActive);
+}
 
 function ruleFor(mode) {
     if (!RULE_MODES.includes(mode)) return null;
@@ -117,6 +149,7 @@ function syncEditorToolToggle() {
 function setEditorTool(tool) {
     if (!editor) return;
     editor.tool = EDITOR_TOOLS.includes(tool) ? tool : 'point';
+    setPoint1Hover(false);
     syncEditorToolToggle();
     refreshPreview();
     refreshMapMarkers();
@@ -917,6 +950,7 @@ function scheduleDragPreview(index) {
 
 function beginNodeDrag(index) {
     if (!editor || !editor.nodes[index]) return;
+    setPoint1Hover(false);
     dragState = { index, before: lineSnapshot(), moved: false };
     editor.selectedNode = index;
     editor.selectedSegment = null;
@@ -1066,6 +1100,10 @@ function renderMapPreview(geometry, options = {}) {
                 hit.on('click', (ev) => {
                     if (!editor) return;
                     L.DomEvent.stopPropagation(ev);
+                    if (isNearFirstPoint(ev.latlng)) {
+                        handleGeometryEditorMapClick(ev.latlng);
+                        return;
+                    }
                     addPointOnLine(ev.latlng);
                 });
                 if (hit.bindTooltip) hit.bindTooltip('Click to add a point', { sticky: true });
@@ -1117,6 +1155,10 @@ function renderMapPreview(geometry, options = {}) {
         }).addTo(vertexLayer);
         if (label && pointTool) marker.bindTooltip(`${i + 1} · ${esc(label)}`, { direction: 'right', offset: [10, 0] });
         if (pointTool) {
+            if (canCloseLoop) {
+                marker.on('mouseover', () => setPoint1Hover(true));
+                marker.on('mouseout', () => setPoint1Hover(false));
+            }
             marker.on('dragstart', () => { if (editor) beginNodeDrag(i); });
             marker.on('drag', (ev) => {
                 if (!editor) return;
@@ -1170,6 +1212,7 @@ function renderMapPreview(geometry, options = {}) {
         }
         nodeMarkers[i] = marker;
     });
+    if (point1HoverActive) setPoint1Hover(point1HoverActive);
 }
 
 function refreshPreview() {
@@ -1493,6 +1536,7 @@ function loadEditor({ mode, existing }) {
     if (dragFrame != null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(dragFrame);
     dragFrame = null;
     dragState = null;
+    setPoint1Hover(false);
     lastVertexClick = { index: -1, time: 0 };
     const wanted = normalizeMode(mode);
     const ruleModes = RULE_MODES.includes(wanted);
@@ -1545,34 +1589,26 @@ export function handleGeometryEditorMapClick(latlng, options = {}) {
     let lat = Number(latlng.lat), lon = Number(latlng.lng);
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) return { action: 'corner' };
 
-    // A marker click on point 1 passes closeLoop: it closes the loop at point 1 without line snap.
+    // A marker or near click on point 1 closes the loop at point 1 without line snap. This gives
+    // the last node the same coordinates as the first node and wins over adding a point on a line.
     const forcedClose = options.closeLoop === true && editor.nodes.length >= 2;
-    const snapped = forcedClose ? null : findLineSnap(lat, lon);
-    const connection = snapped ? snapped.connection : null;
-    if (snapped) { lat = snapped.lat; lon = snapped.lon; }
-    // A click near the first point closes a loop exactly. This gives the last node the same
-    // coordinates as the first node.
     let closesLoop = false;
-    if (forcedClose) {
+    if (forcedClose || isNearFirstPoint(L.latLng(lat, lon))) {
         const first = editor.nodes[0];
         lat = Number(first.lat); lon = Number(first.lon);
         closesLoop = true;
-    } else if (!snapped && editor.nodes.length >= 2 && map && typeof map.latLngToContainerPoint === 'function') {
-        const first = editor.nodes[0];
-        if (first) {
-            try {
-                const clickPt = map.latLngToContainerPoint([lat, lon]);
-                const firstPt = map.latLngToContainerPoint([Number(first.lat), Number(first.lon)]);
-                const px = Math.hypot(clickPt.x - firstPt.x, clickPt.y - firstPt.y);
-                const mPerLon = METERS_PER_DEG_LAT * Math.cos(lat * Math.PI / 180);
-                const meters = Math.hypot((Number(first.lon) - lon) * mPerLon, (Number(first.lat) - lat) * METERS_PER_DEG_LAT);
-                if (px <= 16 && meters <= 150) {
-                    lat = Number(first.lat);
-                    lon = Number(first.lon);
-                    closesLoop = true;
-                }
-            } catch (_) {}
-        }
+    }
+    const snapped = (forcedClose || closesLoop) ? null : findLineSnap(lat, lon);
+    const connection = snapped ? snapped.connection : null;
+    if (snapped) { lat = snapped.lat; lon = snapped.lon; }
+
+    if (closesLoop && editor.nodes.length < 3) {
+        editor.selectedNode = 0;
+        editor.selectedSegment = null;
+        renderTables();
+        refreshPreview();
+        setStatusText('Cannot close the loop: point 1 needs one more point. Add a point ahead of the last point, then click point 1 again.', '#c92a2a');
+        return { action: 'corner', rejected: 'close-needs-point' };
     }
 
     const lastNode = editor.nodes[editor.nodes.length - 1];
@@ -1750,6 +1786,7 @@ export function closeGeometryEditor(options = {}) {
     }
     nodeMarkers = [];
     map.closePopup();
+    setPoint1Hover(false);
     document.getElementById('trackEditorModal')?.classList.remove('show');
     editor = null;
     state._geometryEditorOpen = false;
@@ -2144,4 +2181,15 @@ export function lineStopsReport(route, lineId) {
         });
     }
     return { ok: true, line, stops, orderMismatch };
+}
+
+if (map && typeof map.on === 'function') {
+    map.on('mousemove', (e) => {
+        if (!editor || !isPointToolActive() || dragState || editor.nodes.length < 2) {
+            if (point1HoverActive) setPoint1Hover(false);
+            return;
+        }
+        setPoint1Hover(isNearFirstPoint(e.latlng));
+    });
+    map.on('mouseout', () => { if (point1HoverActive) setPoint1Hover(false); });
 }

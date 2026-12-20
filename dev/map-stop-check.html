@@ -301,6 +301,12 @@ async function run() {
         }));
         return true;
     };
+    const dispatchOnMapAt = (type, clientX, clientY) => {
+        const el = document.getElementById('map');
+        el.dispatchEvent(new MouseEvent(type, {
+            bubbles: true, cancelable: true, view: window, button: 0, clientX, clientY
+        }));
+    };
     openGeometryEditor({ mode: 'railroad' });
     await wait(40);
     for (let k = 0; k < 8; k++) {
@@ -322,6 +328,36 @@ async function run() {
         const statusEl = document.getElementById('te_status');
         assert(statusEl && /Blueprint OK/.test(statusEl.textContent), `closing click status: ${statusEl && statusEl.textContent}`);
         return '9th point placed on point 1';
+    });
+    document.getElementById('te_cancel')?.click();
+    await wait(40);
+    // A click near point 1 must snap to point 1 and close the loop, not add a new point.
+    // Hovering near point 1 must also highlight the marker and show the close cursor.
+    openGeometryEditor({ mode: 'railroad' });
+    await wait(40);
+    for (let k = 0; k < 8; k++) {
+        const angle = k * Math.PI / 4;
+        clickMapOffset(Math.cos(angle) * 100, Math.sin(angle) * 100);
+        await wait(25);
+    }
+    const nearFirst = document.querySelector('.te-corner-icon');
+    const nr = nearFirst.getBoundingClientRect();
+    const p1x = nr.left + nr.width / 2, p1y = nr.top + nr.height / 2;
+    dispatchOnMapAt('mousemove', p1x + 18, p1y);
+    await wait(30);
+    const nearHoverHighlighted = nearFirst.classList.contains('te-close-ready')
+        && document.getElementById('map').classList.contains('te-close-ready-cursor');
+    dispatchOnMapAt('click', p1x + 20, p1y);
+    await wait(60);
+    record('hovering near point 1 highlights it and a nearby click closes the loop', () => {
+        assert(nearHoverHighlighted, 'hovering near point 1 must highlight the marker and show the close cursor');
+        assert(cornerRows() === 9, `expected 9 points after near-click close, got ${cornerRows()}`);
+        const marks = [...document.querySelectorAll('.te-corner-icon')];
+        const a = marks[0] && marks[0].getBoundingClientRect();
+        const b = marks[marks.length - 1] && marks[marks.length - 1].getBoundingClientRect();
+        assert(a && b && Math.abs(a.left - b.left) < 1 && Math.abs(a.top - b.top) < 1,
+            'the near click must close the loop onto point 1');
+        return 'highlighted near point 1; near click added the closing point on point 1';
     });
     document.getElementById('te_cancel')?.click();
     await wait(40);
