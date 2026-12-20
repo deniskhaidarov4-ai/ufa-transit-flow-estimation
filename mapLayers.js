@@ -21,6 +21,7 @@ import { getInteractionMode } from './interactionMode.js';
 import { routeCapacityReport } from './routeCapacity.js';
 import { busColourForLevel } from './busStyle.js';
 import { findWaypointPathTargets } from './waypointPaths.js';
+import { stopFitsRoute } from './transitModes.js';
 
 export { map };
 
@@ -999,6 +1000,9 @@ export function drawAllRoutes() {
         // Trade-off, accepted: with inventory off a stop of a neighbouring route can no
         // longer be dragged without selecting that route first.
         const activeStopIdSet = new Set(activeRefs.map(r => r && r.id).filter(Boolean));
+        const activeRoute = (state.activeOperatorName && state.activeRouteName)
+            ? (state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName] || null)
+            : null;
         // Building a route can reuse waypoint geometry from another route. Keep those target
         // stops on the map even with inventory off, so the planner can open their popup and add
         // them through the shared chain.
@@ -1133,14 +1137,14 @@ export function drawAllRoutes() {
 
                 if (canEditGlobally) {
                     if (!s.isWaypoint && orphan) popupHTML += `<button class="popup-btn toggle-stop-mode-btn" data-id="${id}">${s.stopType === 'tram' ? '🚌 Make Bus' : '🚋 Make Tram'}</button>`;
-                    if (canEditActive && !s.isWaypoint && s.stopType !== 'tram' && firstStopId === id && activeRefs.length >= 2 && !isRouteClosed) popupHTML += `<button class="popup-btn success add-stop-btn" data-id="${id}">🏁 Finish the route</button>`;
+                    if (canEditActive && !s.isWaypoint && stopFitsRoute(s, activeRoute) && firstStopId === id && activeRefs.length >= 2 && !isRouteClosed) popupHTML += `<button class="popup-btn success add-stop-btn" data-id="${id}">🏁 Finish the route</button>`;
                     // Any editable stop can be made a waypoint, not only a stop of the active route.
                     if (isUsedByActive && canEditActive) {
                         const isInsertAnchor = state._insertAfterStopId === id;
                         popupHTML += `<button class="popup-btn insert-after-btn" data-id="${id}">${isInsertAnchor ? '✓ Adding stops after this stop' : '➕ Add stops after this stop'}</button>`;
                         popupHTML += `<button class="popup-btn toggle-stop-type-btn" data-id="${id}">🔄 Make ${s.isWaypoint ? 'Stop' : 'Waypoint'}</button><button class="popup-btn danger remove-stop-btn" data-id="${id}">🗑️ Remove from Route</button>`;
                     } else {
-                        if (!isUsedByActive && canEditActive && s.stopType !== 'tram') {
+                        if (!isUsedByActive && canEditActive && stopFitsRoute(s, activeRoute)) {
                             const addLabel = insertAnchorName ? `🔗 Add after ${escapeHtml(insertAnchorName)}` : '🔗 Add to Active Route';
                             popupHTML += `<button class="popup-btn success add-stop-btn" data-id="${id}">${addLabel}</button>`;
                         }

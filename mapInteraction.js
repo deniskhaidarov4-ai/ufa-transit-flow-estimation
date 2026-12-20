@@ -70,9 +70,9 @@ map.on('click', async (e) => {
         return;
     }
 
-    // The open geometry editor is a separate level above the Add/Move/Inspect toggles. By default
-    // a click adds a corner to the line. Only when its stop toggle is on does a click place an
-    // orphan stop of the editor's mode, even when an active route exists.
+    // The open geometry editor is a separate level above the Add/Move/Inspect toggles. Its
+    // three-position tool decides what a click does: add a point, add an orphan stop of the
+    // editor's mode, or nothing (Move a stop allows dragging a stop only).
     const geometryClick = handleGeometryEditorMapClick(e.latlng);
     if (geometryClick && geometryClick.action !== 'stop') return;
     if (geometryClick) {

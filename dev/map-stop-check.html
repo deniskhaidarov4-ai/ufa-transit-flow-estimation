@@ -190,9 +190,9 @@ async function run() {
         return 'orphan stop stays bus';
     });
 
-    // The open geometry editor adds a corner on a map click by default. The stop toggle is off by
-    // default, and only when it is on does a click place an orphan stop of its mode above the
-    // interaction toggles.
+    // The open geometry editor has a three-position tool toggle: Add a point, Add a stop and
+    // Move a stop. Add a point is the default, Add a stop places an orphan stop of the editor's
+    // mode above the interaction toggles, and Move a stop ignores map clicks but allows dragging.
     state.activeOperatorName = 'TestOp';
     state.activeRouteName = 'T1';
     state._activeRouteMine = true;
@@ -201,54 +201,80 @@ async function run() {
     const { openGeometryEditor } = await import('../trackEditor.js');
     openGeometryEditor({ mode: 'railroad' });
     await wait(20);
-    const placeToggle = document.getElementById('te_place_stops');
+    const pointTool = document.getElementById('te_tool_point');
+    const stopTool = document.getElementById('te_tool_stop');
+    const moveTool = document.getElementById('te_tool_move');
     const cornerRows = () => document.querySelectorAll('#te_corner_table tbody tr').length;
-    const beforeCornerIds = new Set(Object.keys(state.stopDatabase));
+    // The editor's point markers are draggable in Add a point; only the stop markers matter here.
+    const draggableStops = () => [...document.querySelectorAll('.leaflet-marker-draggable')]
+        .filter(el => !el.classList.contains('te-corner-icon')).length;
+    const stopIdsNow = () => new Set(Object.keys(state.stopDatabase));
+    const newStopIdSince = (before) => Object.keys(state.stopDatabase).find(id => !before.has(id));
+    record('the geometry editor opens with the three-position tool toggle on Add a point', () => {
+        assert(pointTool && stopTool && moveTool, 'expected the three tool buttons');
+        assert(pointTool.getAttribute('aria-pressed') === 'true'
+            && stopTool.getAttribute('aria-pressed') === 'false'
+            && moveTool.getAttribute('aria-pressed') === 'false', 'Add a point must be pressed by default');
+        assert(pointTool.textContent.trim() === 'Add a point'
+            && stopTool.textContent.trim() === 'Add a stop'
+            && moveTool.textContent.trim() === 'Move a stop', 'tool labels must match the three positions');
+        return 'Add a point pressed; Add a stop and Move a stop unpressed';
+    });
     const cornersBefore = cornerRows();
+    const beforePointClick = stopIdsNow();
     clickMapAt(54.685, 55.955);
     await wait(20);
-    const cornerId = Object.keys(state.stopDatabase).find(id => !beforeCornerIds.has(id));
-    record('geometry editor map click adds a corner by default, with the stop toggle off', () => {
-        assert(placeToggle && placeToggle.checked === false, 'stop toggle must be off by default');
-        assert(!cornerId, 'a default geometry-editor click must not add a stop');
+    record('Add a point: a map click adds a point and no stop', () => {
+        assert(!newStopIdSince(beforePointClick), 'a point click must not add a stop');
         assert(cornerRows() === cornersBefore + 1, `expected ${cornersBefore + 1} corners, got ${cornerRows()}`);
         return 'corner added, no stop placed';
     });
-    placeToggle.checked = true;
-    placeToggle.dispatchEvent(new Event('change', { bubbles: true }));
-    await wait(10);
-    const beforeGeoIds = new Set(Object.keys(state.stopDatabase));
-    const cornersWithToggle = cornerRows();
+    stopTool.click();
+    await wait(60);
+    const cornersWithStopTool = cornerRows();
+    const beforeStopClick = stopIdsNow();
     clickMapAt(54.680, 55.965);
     await wait(20);
-    const geoId = Object.keys(state.stopDatabase).find(id => !beforeGeoIds.has(id));
+    const geoId = newStopIdSince(beforeStopClick);
     const geoStop = geoId && state.stopDatabase[geoId];
-    record('the editor stop toggle places an orphan stop of its mode above the interaction toggles', () => {
+    record('Add a stop: a map click places an orphan stop of its mode and no point', () => {
+        assert(pointTool.getAttribute('aria-pressed') === 'false' && stopTool.getAttribute('aria-pressed') === 'true'
+            && moveTool.getAttribute('aria-pressed') === 'false', 'Add a stop must be the only pressed tool');
         assert(geoStop, 'expected a geometry-editor stop');
         assert(geoStop.stopType === 'railroad', `expected a railroad stop, got ${geoStop.stopType}`);
         assert(!route.stopRefs.some(r => r.id === geoStop.id), 'geometry-editor stop must not join the active route');
-        assert(cornerRows() === cornersWithToggle, 'placing a stop must not add a corner');
+        assert(cornerRows() === cornersWithStopTool, 'placing a stop must not add a corner');
         return 'orphan railroad stop';
     });
-    // The editor has its own Move Stop toggle. It is exclusive with Add Stop and controls marker
-    // dragging while the editor is open, regardless of the main interaction mode.
-    const moveToggle = document.getElementById('te_move_stops');
-    moveToggle.checked = true;
-    moveToggle.dispatchEvent(new Event('change', { bubbles: true }));
+    moveTool.click();
     await wait(60);
-    const draggingOn = document.querySelectorAll('.leaflet-marker-draggable').length;
-    record('the editor Move Stop toggle enables dragging and turns off Add Stop', () => {
-        assert(placeToggle.checked === false, 'Add Stop must turn off when Move Stop turns on');
+    const draggingOn = draggableStops();
+    const cornersWithMoveTool = cornerRows();
+    const stopsWithMoveTool = stopIdsNow();
+    clickMapAt(54.675, 55.975);
+    await wait(20);
+    record('Move a stop: a map click does nothing and stop markers become draggable', () => {
+        assert(pointTool.getAttribute('aria-pressed') === 'false' && stopTool.getAttribute('aria-pressed') === 'false'
+            && moveTool.getAttribute('aria-pressed') === 'true', 'Move a stop must be the only pressed tool');
         assert(draggingOn > 0, 'expected draggable stop markers');
-        return `${draggingOn} draggable marker(s)`;
+        assert(cornerRows() === cornersWithMoveTool, 'a Move a stop click must not add a point');
+        assert(!newStopIdSince(stopsWithMoveTool), 'a Move a stop click must not add a stop');
+        return `${draggingOn} draggable marker(s), click ignored`;
     });
-    moveToggle.checked = false;
-    moveToggle.dispatchEvent(new Event('change', { bubbles: true }));
+    pointTool.click();
     await wait(60);
-    const draggingOff = document.querySelectorAll('.leaflet-marker-draggable').length;
-    record('turning the editor Move Stop toggle off disables dragging', () => {
-        assert(draggingOff === 0, `expected no draggable markers, got ${draggingOff}`);
-        return 'dragging off';
+    const draggingOff = draggableStops();
+    const cornersWithPointTool = cornerRows();
+    clickMapAt(54.670, 55.985);
+    await wait(20);
+    record('back on Add a point: stop dragging turns off, points stay draggable and a map click adds a point', () => {
+        assert(pointTool.getAttribute('aria-pressed') === 'true' && moveTool.getAttribute('aria-pressed') === 'false',
+            'Add a point must be pressed again');
+        assert(draggingOff === 0, `expected no draggable stop markers, got ${draggingOff}`);
+        assert(document.querySelectorAll('.te-corner-icon.leaflet-marker-draggable').length > 0,
+            'point markers must stay draggable in Add a point');
+        assert(cornerRows() === cornersWithPointTool + 1, `expected ${cornersWithPointTool + 1} corners, got ${cornerRows()}`);
+        return 'stop dragging off, corner added, point marker draggable';
     });
     document.getElementById('te_cancel')?.click();
 

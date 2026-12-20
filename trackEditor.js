@@ -87,12 +87,31 @@ function refreshMapMarkers() {
     }).catch(() => {});
 }
 
-function syncEditorToolCheckboxes() {
-    const add = document.getElementById('te_place_stops');
-    const move = document.getElementById('te_move_stops');
-    if (add) add.checked = !!(editor && editor.placeStops);
-    if (move) move.checked = !!(editor && editor.moveStops);
-    state._geometryEditorMoveStops = !!(editor && editor.moveStops);
+const EDITOR_TOOLS = ['point', 'stop', 'move'];
+const POINT_TOOL_HINT = 'Click the map to add the next point. A point along the current heading continues straight; a point to the side adds a tangent curve. Drag a point to move it. Click the line to add a point on it. Double-click a point to remove it. Change a segment type or radius in the table.';
+
+function syncEditorToolToggle() {
+    const tool = editor && EDITOR_TOOLS.includes(editor.tool) ? editor.tool : 'point';
+    document.querySelectorAll('#trackEditorModal [data-te-tool]').forEach(btn => {
+        const active = btn.getAttribute('data-te-tool') === tool;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    state._geometryEditorMoveStops = !!(editor && tool === 'move');
+    const hint = document.getElementById('te_map_hint');
+    if (hint && editor) {
+        if (tool === 'stop') hint.innerText = `Click the map to place an orphan ${modeLabel(editor.mode)} stop. The stop does not join a route.`;
+        else if (tool === 'move') hint.innerText = 'Drag a stop to move it. A click on the map does nothing.';
+        else hint.innerText = POINT_TOOL_HINT;
+    }
+}
+
+function setEditorTool(tool) {
+    if (!editor) return;
+    editor.tool = EDITOR_TOOLS.includes(tool) ? tool : 'point';
+    syncEditorToolToggle();
+    refreshPreview();
+    refreshMapMarkers();
 }
 
 function esc(text) {
@@ -114,11 +133,12 @@ function ensureModal() {
                 <div style="flex:1 1 200px;"><label style="font-size:11px; font-weight:bold; display:block;">Line</label><select id="te_line" style="width:100%;"></select></div>
               </div>
               <div class="hint small" id="te_mode_label"></div>
-              <div class="te-map-tools">
-                <label class="te-place-toggle"><input type="checkbox" id="te_place_stops"><span id="te_place_stops_label">Click map to place stops</span></label>
-                <label class="te-place-toggle"><input type="checkbox" id="te_move_stops"><span>Drag stops to move them</span></label>
+              <div class="te-map-tools" role="group" aria-label="Map click tool">
+                <button type="button" class="te-tool-btn" id="te_tool_point" data-te-tool="point" aria-pressed="true">Add a point</button>
+                <button type="button" class="te-tool-btn" id="te_tool_stop" data-te-tool="stop" aria-pressed="false">Add a stop</button>
+                <button type="button" class="te-tool-btn" id="te_tool_move" data-te-tool="move" aria-pressed="false">Move a stop</button>
               </div>
-              <div class="hint small" id="te_map_hint">Click the map to add the next point. A point along the current heading continues straight; a point to the side adds a tangent curve. Drag a point to move it. Click the line to add a point on it. Double-click a point to remove it. Change a segment type or radius in the table.</div>
+              <div class="hint small" id="te_map_hint">${POINT_TOOL_HINT}</div>
               <div style="display:flex; gap:8px; align-items:flex-end; flex-wrap:wrap;">
                 <div style="flex:1 1 170px;"><label style="font-size:11px; font-weight:bold; display:block;">Line name</label><input id="te_name" type="text" style="width:100%;"></div>
                 <div style="flex:0 0 120px;"><label style="font-size:11px; font-weight:bold; display:block;">Design speed (km/h)</label><input id="te_speed" type="number" min="1" max="250" step="1" style="width:100%;"></div>
@@ -906,6 +926,7 @@ function renderMapPreview(geometry, options = {}) {
     const layer = ensurePreviewLayer();
     layer.clearLayers();
     const keepMarkers = !!options.keepMarkers;
+    const pointTool = editor.tool !== 'stop' && editor.tool !== 'move';
     const color = modeColor(editor.mode);
     const pane = PREVIEW_PANE;
 
@@ -919,13 +940,15 @@ function renderMapPreview(geometry, options = {}) {
         if (pts.length < 2 || pts.some(p => !Number.isFinite(p[0]) || !Number.isFinite(p[1]))) continue;
         const option = L.polyline(pts, {
             pane, color, weight: 5, opacity: 0.22, dashArray: '5 5',
-            interactive: true, bubblingMouseEvents: false
+            interactive: pointTool, bubblingMouseEvents: false
         }).addTo(layer);
-        option.on('click', (ev) => {
-            if (!editor) return;
-            L.DomEvent.stopPropagation(ev);
-            showLineConfirmPopup(line, ev.latlng);
-        });
+        if (pointTool) {
+            option.on('click', (ev) => {
+                if (!editor) return;
+                L.DomEvent.stopPropagation(ev);
+                showLineConfirmPopup(line, ev.latlng);
+            });
+        }
     }
 
     if (editor.nodes.length >= 2) {
@@ -933,7 +956,7 @@ function renderMapPreview(geometry, options = {}) {
             L.polyline(geometry.polyline, {
                 pane, color, weight: 5, opacity: 0.9, interactive: false
             }).addTo(layer);
-            if (!keepMarkers) {
+            if (!keepMarkers && pointTool) {
                 const hit = L.polyline(geometry.polyline, {
                     pane, color: '#000', weight: 18, opacity: 0.001,
                     interactive: true, bubblingMouseEvents: false
@@ -976,36 +999,41 @@ function renderMapPreview(geometry, options = {}) {
             html: `<span style="background:${fill}; border-color:${border};">${i + 1}</span>`,
             iconSize: [20, 20], iconAnchor: [10, 10]
         });
+        // Point editing (select, drag, double-click remove) belongs to the "Add a point" tool.
+        // In the stop tools the points stay visible as a reference but let map clicks through.
         const marker = L.marker([lat, lon], {
-            icon, keyboard: false, bubblingMouseEvents: false, draggable: true, autoPan: true
+            icon, keyboard: false, interactive: pointTool, bubblingMouseEvents: false,
+            draggable: pointTool, autoPan: true
         }).addTo(vertexLayer);
-        if (label) marker.bindTooltip(`${i + 1} · ${esc(label)}`, { direction: 'right', offset: [10, 0] });
-        marker.on('dragstart', () => { if (editor) beginNodeDrag(i); });
-        marker.on('drag', (ev) => {
-            if (!editor) return;
-            moveNodeDrag(i, ev.target.getLatLng());
-        });
-        marker.on('dragend', (ev) => {
-            if (!editor) return;
-            endNodeDrag(i, ev.target.getLatLng());
-        });
-        marker.on('click', (ev) => {
-            L.DomEvent.stopPropagation(ev);
-            if (!editor || Date.now() < suppressVertexClickUntil) return;
-            const now = Date.now();
-            if (lastVertexClick.index === i && now - lastVertexClick.time < 400) {
-                lastVertexClick = { index: -1, time: 0 };
-                suppressVertexClickUntil = Date.now() + 250;
-                removeNodeAt(i);
-                return;
-            }
-            lastVertexClick = { index: i, time: now };
-            editor.selectedNode = i;
-            editor.selectedSegment = null;
-            renderTables();
-            refreshPreview();
-        });
-        marker.on('dblclick', (ev) => L.DomEvent.stopPropagation(ev));
+        if (label && pointTool) marker.bindTooltip(`${i + 1} · ${esc(label)}`, { direction: 'right', offset: [10, 0] });
+        if (pointTool) {
+            marker.on('dragstart', () => { if (editor) beginNodeDrag(i); });
+            marker.on('drag', (ev) => {
+                if (!editor) return;
+                moveNodeDrag(i, ev.target.getLatLng());
+            });
+            marker.on('dragend', (ev) => {
+                if (!editor) return;
+                endNodeDrag(i, ev.target.getLatLng());
+            });
+            marker.on('click', (ev) => {
+                L.DomEvent.stopPropagation(ev);
+                if (!editor || Date.now() < suppressVertexClickUntil) return;
+                const now = Date.now();
+                if (lastVertexClick.index === i && now - lastVertexClick.time < 400) {
+                    lastVertexClick = { index: -1, time: 0 };
+                    suppressVertexClickUntil = Date.now() + 250;
+                    removeNodeAt(i);
+                    return;
+                }
+                lastVertexClick = { index: i, time: now };
+                editor.selectedNode = i;
+                editor.selectedSegment = null;
+                renderTables();
+                refreshPreview();
+            });
+            marker.on('dblclick', (ev) => L.DomEvent.stopPropagation(ev));
+        }
         nodeMarkers[i] = marker;
     });
 }
@@ -1174,6 +1202,11 @@ function wireModal() {
         if (!editor) return;
         if (ev.target.id === 'te_cancel') { closeTrackEditor(); return; }
         if (ev.target.id === 'te_save') { saveTrackEditor(); return; }
+        const toolBtn = ev.target.closest && ev.target.closest('[data-te-tool]');
+        if (toolBtn && modal.contains(toolBtn)) {
+            setEditorTool(toolBtn.getAttribute('data-te-tool'));
+            return;
+        }
         if (ev.target.id === 'te_remove_corner') {
             if (editor.nodes.length) removeNodeAt(editor.nodes.length - 1);
             return;
@@ -1205,18 +1238,6 @@ function wireModal() {
     modal.addEventListener('change', (ev) => {
         if (!editor) return;
         const t = ev.target;
-        if (t.id === 'te_place_stops' || t.id === 'te_move_stops') {
-            if (t.id === 'te_place_stops') {
-                editor.placeStops = !!t.checked;
-                if (editor.placeStops) editor.moveStops = false;
-            } else {
-                editor.moveStops = !!t.checked;
-                if (editor.moveStops) editor.placeStops = false;
-            }
-            syncEditorToolCheckboxes();
-            refreshMapMarkers();
-            return;
-        }
         if (t.id === 'te_mode') {
             loadEditor({ mode: t.value, existing: null });
             return;
@@ -1346,8 +1367,7 @@ function loadEditor({ mode, existing }) {
         speedKmH: defaultSpeed(wanted),
         selectedNode: null,
         selectedSegment: null,
-        placeStops: false,
-        moveStops: false,
+        tool: 'point',
         rulesOpen: false
     };
     if (!ruleModes) editor.rules = null;
@@ -1355,10 +1375,8 @@ function loadEditor({ mode, existing }) {
     document.getElementById('te_mode_label').innerText = `${modeLabel(wanted)} · ${ruleModes ? 'minimum radius, transition curve and curve speed cap apply.' : 'schematic line, no curve rules.'}`;
     fillEditorModeSelect(document.getElementById('te_mode'), wanted);
     fillEditorLineSelect(document.getElementById('te_line'), wanted, existing ? existing.id : null);
-    const placeLabel = document.getElementById('te_place_stops_label');
-    if (placeLabel) placeLabel.innerText = `Click map to place orphan ${modeLabel(wanted)} stops`;
     state._geometryEditorOpen = true;
-    syncEditorToolCheckboxes();
+    syncEditorToolToggle();
     document.getElementById('te_name').value = editor.name;
     document.getElementById('te_speed').value = editor.speedKmH;
     renderTables();
@@ -1367,13 +1385,14 @@ function loadEditor({ mode, existing }) {
     refreshMapMarkers();
 }
 
-// The map calls this on every click while the geometry editor is open. With both stop toggles off,
-// a click adds the next point. If the line already has a direction, a click along that heading
-// extends a straight; any other click adds a tangent curve through the clicked point.
+// The map calls this on every click while the geometry editor is open. "Add a point" adds the
+// next point (a click along the current heading extends a straight, any other click adds a
+// tangent curve through the clicked point). "Add a stop" places an orphan stop of the editor's
+// mode. "Move a stop" does nothing on click; stops can only be dragged in that tool.
 export function handleGeometryEditorMapClick(latlng) {
     if (!editor || !latlng) return null;
-    if (editor.moveStops) return { action: 'move' };
-    if (editor.placeStops) return { action: 'stop', mode: editor.mode };
+    if (editor.tool === 'move') return { action: 'move' };
+    if (editor.tool === 'stop') return { action: 'stop', mode: editor.mode };
     let lat = Number(latlng.lat), lon = Number(latlng.lng);
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) return { action: 'corner' };
 

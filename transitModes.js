@@ -59,6 +59,15 @@ export function stopTypeForMode(value) {
     return mode === 'trolleybus' ? 'bus' : mode;
 }
 
+// A stop joins a route of its own kind: bus and trolleybus routes take bus stops, and a rail
+// or water route takes stops of its own mode. A waypoint may join any route, because it only
+// marks geometry between route stops.
+export function stopFitsRoute(stop, route) {
+    if (!stop) return false;
+    if (stop.isWaypoint) return true;
+    return (stop.stopType || 'bus') === stopTypeForMode(route && route.mode);
+}
+
 // True once a route has stops or a drawn line. From then on its mode is fixed: its
 // stops, geometry and timings belong to the mode that built them. Road geometry can
 // only exist between stops, so stops already cover the drawn-segment case.
